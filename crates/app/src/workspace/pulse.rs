@@ -1,69 +1,45 @@
 //! What the window shows of the panes' agents (Pulse): each pane's state
 //! ([`Workspace::pane_state`]: Working, Needs you, Done or none), its mark in the pane's header and
-//! the frame that breathes while the pane needs the user, the Activity button in the title bar
-//! (#687), and the notices when a pane wants the user: an OS notification while the window is in the
-//! background, a card where Settings puts them (#688) while another pane has the user's eye, and a
-//! second word for a pane blocked for ten minutes. The rules are `trunkr_pulse::state`'s and
-//! `display`'s. A sound goes with a pane that comes to need the user, or finishes where the user
-//! does not look (#758).
+//! the frame that breathes while the pane needs the user. A pane that comes to need the user, is
+//! done or fails is told ([`Workspace::raise`]): in the bell, as a message here while another pane
+//! has the user's eye, as a system notification while the window is in the background, and once more
+//! after ten minutes blocked. The rules are `trunkr_pulse::state`'s and `display`'s. A sound goes
+//! with a pane that comes to need the user, or finishes where the user does not look (#758).
 
 use std::path::Path;
 use std::time::Duration;
 
-use gpui::{
-    AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, Pixels, Point,
-    SharedString, SystemNotification, Transformation, Window, div, prelude::*, px, radians,
-};
-use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use gpui::{AnyElement, App, Context, Window, div, prelude::*, px};
+use trunkr_core::chrome::{ChromeTheme, Rgba};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::frame_size::FrameMetrics;
 use trunkr_core::layout::{self, PaneId};
-use trunkr_core::notice_place::{Across, NoticePlace};
 use trunkr_core::picker::OpenPane;
 use trunkr_core::sound::Sound;
-use trunkr_pulse::display::{self, Notice, NoticeKind};
-use trunkr_pulse::inbox::{Inbox, InboxPane, build_inbox};
+use trunkr_pulse::bell::Kind;
+use trunkr_pulse::display;
 use trunkr_pulse::queue;
 use trunkr_pulse::state::{self, AgentState, shown_state, state_line};
 use trunkr_pulse::wait::{self, DEFAULT_STUCK_AFTER_MS, WaitState};
-use trunkr_pulse::{Channel, PulseInfo, Status, notify_channel};
-use trunkr_ui::motion::{self, Curve, Side};
-use trunkr_ui::{
-    HoverLook, MarkShape, MenuFamily, MenuItem, Tip, hovering, hsla, mono_ms, open_dropdown,
-    shadow, toast_refused, ui_font,
-};
+use trunkr_pulse::{PulseInfo, notify_channel};
+use trunkr_ui::motion::{self, Curve};
+use trunkr_ui::{MarkShape, Tip, mono_ms};
 
 use super::Workspace;
 use super::parts::Part;
-use crate::icons;
 use crate::pulse::PulseSettings;
-use crate::window_chrome::TITLE_BAR_HEIGHT;
 
 /// How often the waits are checked for the ten-minute reminder.
 const SWEEP: Duration = Duration::from_secs(30);
 /// How often a pane that has heard from no agent looks for its agent's start report.
 const START_POLL: Duration = Duration::from_secs(1);
-/// One swell of a blinking frame and one ping of the Activity button's ring, once the inbox dot's,
-/// at the set speed.
+/// One swell of a blinking frame, at the set speed.
 const SWELL_MS: u64 = 1400;
-const PING_MS: u64 = 1800;
-/// How many steps the swell and the ring each move in. The blink looks at every display frame,
-/// but draws the window (all of it) only when one of them moved on a step, for as long as a pane
-/// waits, which can be hours: at 20, a swell is 40 frames (29 a second) whatever the display's
-/// rate, and even where it is steepest a 60 Hz frame moves it less than a step. The ring is a few
-/// pixels across.
+/// How many steps the swell moves in. The blink looks at every display frame, but draws the
+/// blinking cards only when it moved on a step, for as long as a pane waits, which can be hours: at
+/// 20, a swell is 40 frames (29 a second) whatever the display's rate, and even where it is steepest
+/// a 60 Hz frame moves it less than a step.
 const SWELL_STEPS: f32 = 20.0;
-const RING_STEPS: f32 = 12.0;
-/// A notice card's way in.
-pub(super) const NOTICE_IN_MS: u64 = 180;
-/// The Activity button's bell (#687): a swing when a pane comes to need the user.
-const BELL_MS: u64 = 900;
-/// The notices' room from the window's sides and bottom, and from the title bar above them (#688),
-/// as the agents' questions there have.
-const NOTICE_EDGE: f32 = 18.0;
-const NOTICE_UNDER_BAR: f32 = 8.0;
-/// A notice card's widest.
-const NOTICE_MAX_W: f32 = 320.0;
 /// What the workspace keeps of a pane's status, beside the status the pane itself holds.
 #[derive(Default)]
 pub(super) struct PanePulse {
@@ -71,7 +47,7 @@ pub(super) struct PanePulse {
     last_notice: Option<&'static str>,
     /// When its last notice went out (`mono_ms`), and its kind: at most one a second
     /// ([`display::notice_due`]).
-    last_shown: Option<(u64, display::NoticeKind)>,
+    last_shown: Option<(u64, Kind)>,
     /// How long it has been blocked on the user, for the reminder.
     wait: Option<WaitState>,
     /// Its state as if nobody had looked, and when it began (`mono_ms`, below 0 before the app's
@@ -102,19 +78,6 @@ fn swell(ms: u64, cycle: u64) -> f32 {
     Curve::EASE_IN_OUT.at(1.0 - (2.0 * t - 1.0).abs())
 }
 
-/// How far the Activity button's ring has grown `ms` into its `cycle`, 0 to 1, eased out over the
-/// first 70 %; then it rests, gone (`None`).
-fn ring(ms: u64, cycle: u64) -> Option<f32> {
-    let t = (ms % cycle) as f32 / cycle as f32;
-    (t < 0.7).then(|| Curve::EASE_OUT.at(t / 0.7))
-}
-
-/// The bell's angle `d` through its swing, in radians: three swings out to 16°, dying down to
-/// rest where it began.
-fn bell(d: f32) -> f32 {
-    16f32.to_radians() * (1.0 - d) * (d * 3.0 * std::f32::consts::TAU).sin()
-}
-
 /// The shape of a state's mark (#752): the states read apart without their colours.
 fn mark_shape(state: AgentState) -> MarkShape {
     match state {
@@ -137,52 +100,37 @@ fn on_ground(colour: Rgba, on: Rgba, t: &ChromeTheme) -> Rgba {
     if own { colour } else { colour.visible_on(on) }
 }
 
-/// The swell's cycle and the ping's at the set speed, in ms.
-fn cycles(cx: &App) -> (u64, u64) {
-    (motion::ms(cx, SWELL_MS).max(1), motion::ms(cx, PING_MS).max(1))
+/// The swell's cycle at the set speed, in ms.
+fn cycle(cx: &App) -> u64 {
+    motion::ms(cx, SWELL_MS).max(1)
 }
 
-/// Where the blink's look is, in steps: the frame's swell, and the Activity button's ring while it
-/// is out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Step {
-    swell: u8,
-    ring: Option<u8>,
+/// The step of the swell `ms` into its `cycle`.
+fn step_at(ms: u64, cycle: u64) -> u8 {
+    (swell(ms, cycle) * SWELL_STEPS).round() as u8
 }
 
-impl Step {
-    fn at(ms: u64, (swell_ms, ping_ms): (u64, u64)) -> Step {
-        let ring = ring(ms, ping_ms).map(|g| (g * RING_STEPS).round() as u8);
-        Step { swell: (swell(ms, swell_ms) * SWELL_STEPS).round() as u8, ring }
-    }
-}
-
-/// The running blink: when it started (`mono_ms`), and the step its look was drawn at.
+/// The running blink: when it started (`mono_ms`), and the step it was drawn at.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Blink {
     since: u64,
-    drawn: Step,
+    drawn: u8,
 }
 
 impl Blink {
-    fn start(now: u64, cycles: (u64, u64)) -> Blink {
-        Blink { since: now, drawn: Step::at(0, cycles) }
+    fn start(now: u64) -> Blink {
+        Blink { since: now, drawn: 0 }
     }
 
     /// A display frame at `now`: whether the look moved on a step, and so is drawn again.
-    fn frame(&mut self, now: u64, cycles: (u64, u64)) -> bool {
-        let step = Step::at(now.saturating_sub(self.since), cycles);
+    fn frame(&mut self, now: u64, cycle: u64) -> bool {
+        let step = step_at(now.saturating_sub(self.since), cycle);
         std::mem::replace(&mut self.drawn, step) != step
     }
 
     /// How far the frame is swollen as drawn, 0 to 1.
     fn swell(&self) -> f32 {
-        f32::from(self.drawn.swell) / SWELL_STEPS
-    }
-
-    /// How far the Activity button's ring has grown as drawn, while it is out.
-    fn ring(&self) -> Option<f32> {
-        self.drawn.ring.map(|r| f32::from(r) / RING_STEPS)
+        f32::from(self.drawn) / SWELL_STEPS
     }
 }
 
@@ -223,7 +171,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_activity_list(gpui::point(px(200.0), px(36.0)), window, cx);
+        self.open_bell(gpui::point(px(200.0), px(36.0)), window, cx);
     }
 
     /// The status of `pane`'s agent, if it has one.
@@ -334,9 +282,9 @@ impl Workspace {
         }
     }
 
-    /// Pane `id` has the new status `info` (`handlePaneStatus`): its dot, header and Activity
-    /// follow, the reminder's clock takes it in, and a move into a come-back state is announced
-    /// where the user will see it. `info` is the status the event was sent with, not the pane's
+    /// Pane `id` has the new status `info` (`handlePaneStatus`): its marks follow, the
+    /// reminder's clock takes it in, and a move into a come-back state is told where the user will
+    /// see it. `info` is the status the event was sent with, not the pane's
     /// latest: several statuses of one batch of output are each judged on their own.
     pub(super) fn on_pane_status(
         &mut self,
@@ -381,21 +329,23 @@ impl Workspace {
         let notice = display::next_notice(info, &mut pane.pulse.last_notice);
         let news = !again || before != drawn(&pane.pulse) || notice.is_some();
         if let Some(notice) = notice {
-            // A pane that came to need the user rings Activity's bell (#687).
-            let asks = matches!(notice.kind, NoticeKind::Input | NoticeKind::Approval);
-            if asks {
-                self.bell_rings += 1;
-            }
-            let status = info.map_or(Status::Idle, |i| i.status);
-            let pulse = settings(cx);
+            let asks = notice.kind == Kind::NeedsYou;
+            let (pulse, kind) = (settings(cx), notice.kind);
             let active = window.is_window_active();
-            let channel = notify_channel(&pulse.0, status, active, watched);
-            let (last, kind) = (&mut pane.pulse.last_shown, notice.kind);
-            let channel = channel.filter(|_| display::notice_due(last, kind, mono_ms()));
-            self.announce(id, notice, channel, cx);
-            // A finished pane sounds only where the user does not look (#758).
-            if asks || !(watched && active) {
-                self.sound(kind, &pulse, cx);
+            // With the status off a line that says one is forged: it tells nobody anything. What a
+            // helper finished goes to the agent that started it, not to the user.
+            let quiet = !pulse.enabled() || kind == Kind::Done && self.reports_to_agent(id, cx);
+            if !quiet && let Some(pane) = self.panes.get_mut(&id) {
+                let channel = notify_channel(&pulse.0, active, watched);
+                let last = &mut pane.pulse.last_shown;
+                let channel = channel.filter(|_| display::notice_due(last, kind, mono_ms()));
+                self.raise(id, notice, channel, watched && active, cx);
+                // A pane that came to need the user rings the bell (#687).
+                self.bell_rings += usize::from(asks);
+                // A finished pane sounds only where the user does not look (#758).
+                if asks || !(watched && active) {
+                    self.sound(kind, cx);
+                }
             }
             // Its tab, put away, comes back to the open tabs (#763).
             if asks {
@@ -412,16 +362,23 @@ impl Workspace {
         }
     }
 
-    /// The sound for a notice of `kind` (#758) while Pulse and the sounds are on: needs you for a
-    /// question, done for a Done. One for a storm: at most one a second over all panes, held as
+    /// Whether what pane `id` finishes goes to an agent: one started it, is still there, and the
+    /// user has not taken the pane over since.
+    fn reports_to_agent(&self, id: PaneId, cx: &App) -> bool {
+        let Some(started) = self.started.get(&id).filter(|s| !s.kept) else { return false };
+        let gone = |info: PulseInfo| info.status == trunkr_pulse::Status::Exited;
+        self.panes.contains_key(&started.by)
+            && !self.pulse_of(started.by, cx).is_some_and(gone)
+            && self.sends_freely(started.by, id)
+    }
+
+    /// The sound for a notice of `kind` (#758) while the sounds are on: needs you for a question,
+    /// done for the rest. One for a storm: at most one a second over all panes, held as
     /// [`display::notice_due`] holds a pane's notices (a question after a Done still sounds).
-    fn sound(&mut self, kind: NoticeKind, pulse: &PulseSettings, cx: &mut App) {
-        if pulse.0["enabled"] != true || !crate::sound::on(cx) {
-            return;
-        }
-        if display::notice_due(&mut self.last_sound, kind, mono_ms()) {
-            let done = kind == NoticeKind::Done;
-            crate::sound::play(if done { Sound::Done } else { Sound::NeedsYou }, cx);
+    fn sound(&mut self, kind: Kind, cx: &mut App) {
+        if crate::sound::on(cx) && display::notice_due(&mut self.last_sound, kind, mono_ms()) {
+            let asks = kind == Kind::NeedsYou;
+            crate::sound::play(if asks { Sound::NeedsYou } else { Sound::Done }, cx);
         }
     }
 
@@ -431,6 +388,11 @@ impl Workspace {
     fn is_watched(&self, id: PaneId) -> bool {
         let in_front = self.panes_in_front() && layout::contains(self.tabs.active(), id);
         id == self.active && (self.detached.panes.contains_key(&id) || in_front)
+    }
+
+    /// [`Self::is_watched`] with the window that shows the pane in front.
+    pub(super) fn looked_at(&self, id: PaneId, cx: &App) -> bool {
+        self.is_watched(id) && cx.active_window() == Some(self.window_of(id))
     }
 
     /// The reminder (`sweepWaits`): a pane blocked longer than ten minutes says so once more, on
@@ -452,8 +414,8 @@ impl Workspace {
             // The main window's focus: a torn-off pane is never the one looked at in it.
             let watched = self.is_watched(id) && !self.detached.panes.contains_key(&id);
             let active = window.is_window_active();
-            let channel = notify_channel(&pulse.0, Status::Waiting, active, watched);
-            self.announce(id, display::escalation_notice(due.kind, due.waited_ms), channel, cx);
+            let channel = notify_channel(&pulse.0, active, watched);
+            self.raise(id, display::escalation_notice(due.waited_ms), channel, false, cx);
         }
     }
 
@@ -470,7 +432,7 @@ impl Workspace {
 
     /// How long pane `id`'s state has held at `now` (`mono_ms`), in ms; for one that needs the user,
     /// how long this question has waited.
-    fn held_ms(&self, id: PaneId, now: u64) -> Option<u64> {
+    pub(super) fn held_ms(&self, id: PaneId, now: u64) -> Option<u64> {
         let pulse = &self.panes.get(&id)?.pulse;
         let since = pulse.wait.map(|w| w.since).or(pulse.since.map(|(_, since)| since))?;
         Some((now as i64).saturating_sub(since).max(0) as u64)
@@ -479,12 +441,6 @@ impl Workspace {
     /// The same in short, as a row says it (#753).
     pub(super) fn state_age(&self, id: PaneId, now: u64) -> Option<String> {
         self.held_ms(id, now).map(display::age)
-    }
-
-    /// How long the agent that has waited on the user longest has waited at `now`, in ms.
-    fn longest_wait(&self, now: u64) -> Option<u64> {
-        let waits = self.panes.values().filter_map(|p| p.pulse.wait);
-        waits.map(|w| (now as i64).saturating_sub(w.since).max(0) as u64).max()
     }
 
     /// The jump key (#753): the agent that has waited on the user longest gets the keys; pressed
@@ -510,61 +466,14 @@ impl Workspace {
         self.show_pane_of(&layout::leaf_id(next), window, cx);
     }
 
-    /// Says `notice` about pane `id` on `channel`: the OS's notification centre, or a card here.
-    fn announce(
-        &mut self,
-        id: PaneId,
-        notice: Notice,
-        channel: Option<Channel>,
-        cx: &mut Context<Self>,
-    ) {
-        let title = self.pane_label(id);
-        let leaf = layout::leaf_id(id);
-        match channel {
-            Some(Channel::Os) => cx.show_system_notification(SystemNotification {
-                // A newer notice about the same pane replaces the older one.
-                tag: leaf.into(),
-                title,
-                body: notice.body.into(),
-                actions: Vec::new(),
-            }),
-            Some(Channel::InApp) => {
-                let now = mono_ms();
-                self.notices.show(&leaf, &title, notice, now);
-                // Expired by its own deadline, not by the clock when the timer fires: a timer
-                // that fires a little early would otherwise leave the card for good.
-                let deadline = now + display::NOTICE_MS;
-                cx.spawn(async move |this, cx| {
-                    let wait = Duration::from_millis(display::NOTICE_MS);
-                    cx.background_executor().timer(wait).await;
-                    let _ = this.update(cx, |ws, cx| {
-                        if ws.notices.expire(deadline) {
-                            ws.notice_gone();
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            }
-            None => {}
-        }
-    }
-
     /// The open pane with leaf id `leaf`.
-    fn open_pane_of(&self, leaf: &str) -> Option<PaneId> {
+    pub(super) fn open_pane_of(&self, leaf: &str) -> Option<PaneId> {
         layout::pane_of(leaf).filter(|id| self.panes.contains_key(id))
     }
 
-    /// To the pane with leaf id `leaf`, from Activity's list. One closed meanwhile says so.
-    fn go_to_leaf(&mut self, leaf: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_pane_of(leaf).is_none() {
-            return toast_refused(window, cx, "Pane closed");
-        }
-        self.show_pane_of(leaf, window, cx);
-    }
-
-    /// A notification or a card about the pane with leaf id `leaf` was clicked: its window comes
-    /// forward with that pane active, wherever it is (`focusPaneById`).
+    /// A notification, a message or a row of the bell about the pane with leaf id `leaf` was clicked:
+    /// its window comes forward with that pane active, wherever it is. One closed meanwhile is
+    /// nowhere to go.
     pub fn show_pane_of(&mut self, leaf: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.open_pane_of(leaf) else { return };
         if self.focus_detached(id, cx) {
@@ -581,7 +490,7 @@ impl Workspace {
     /// Starts the blink, unless it runs already or nothing blinks; it stops itself once nothing
     /// does. It looks at each frame of the main window, not at a timer, and draws again only when
     /// the look moved on a step ([`SWELL_STEPS`]). While nothing may move (`trunkr_ui::motion`) it
-    /// does not run: the frame stays tinted and the Activity button does not ping.
+    /// does not run: the frame stays tinted.
     pub(super) fn keep_blinking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A minimized main window takes the frames up again when it comes back; a window of
         // its own could close with the blink still waiting for its next frame.
@@ -592,7 +501,7 @@ impl Workspace {
         if !self.blinking(cx) {
             return;
         }
-        self.blink = Some(Blink::start(mono_ms(), cycles(cx)));
+        self.blink = Some(Blink::start(mono_ms()));
         cx.notify();
         cx.on_next_frame(window, Self::blink_frame);
     }
@@ -606,17 +515,16 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let moved = blink.frame(mono_ms(), cycles(cx));
+        let moved = blink.frame(mono_ms(), cycle(cx));
         self.blink = Some(blink);
         if moved {
-            // Only what the step moves is drawn again: the blinking frames, and the Activity button
-            // in the title bar. A notify of the workspace would draw every card.
+            // Only the blinking frames are drawn again: a notify of the workspace would draw every
+            // card.
             for &id in self.panes.keys() {
                 if self.blink_color_of(id, cx).is_some() {
                     self.notify_part(Part::Card(id), cx);
                 }
             }
-            self.notify_part(Part::TitleBar, cx);
         }
         cx.on_next_frame(window, Self::blink_frame);
     }
@@ -636,6 +544,7 @@ impl Workspace {
     /// window is active. Done, its mark goes until its next state. One that needs the user keeps
     /// its mark until answered.
     pub(super) fn pulse_seen(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        self.messages_seen(id, cx);
         let Some(pane) = self.panes.get_mut(&id) else { return };
         let done = shown_state(pane.pulse.last.as_ref(), false) == Some(AgentState::Done);
         if done && !pane.pulse.seen {
@@ -695,438 +604,6 @@ impl Workspace {
         }
         open
     }
-
-    /// The inbox behind Activity (#687), if a pane works, waits or is done.
-    fn inbox(&self, cx: &App) -> Option<Inbox> {
-        self.with_inbox_panes(cx, build_inbox)
-    }
-
-    /// Every pane, tab by tab, as the inbox reads them.
-    pub(super) fn with_inbox_panes<R>(&self, cx: &App, read: impl FnOnce(&[InboxPane]) -> R) -> R {
-        let mut leaves = Vec::new();
-        for index in 0..self.tabs.count() {
-            for id in self.panes_in_tab(index) {
-                let name = self.tabs.name_of(id).or_else(|| {
-                    self.detached_leaf(id)?.get("name").and_then(serde_json::Value::as_str)
-                });
-                // Borrowed: the title bar asks on every frame.
-                let pulse = self.panes.get(&id).and_then(|p| p.view.read(cx).pulse());
-                leaves.push((layout::leaf_id(id), name, index, pulse, self.pane_state(id, cx)));
-            }
-        }
-        let panes: Vec<InboxPane> = leaves
-            .iter()
-            .map(|(leaf, name, index, pulse, state)| InboxPane {
-                leaf_id: leaf,
-                pane_name: *name,
-                // As the sidebar names it (#976).
-                tab_title: self.tabs.shown_title(*index),
-                pulse: *pulse,
-                state: *state,
-            })
-            .collect();
-        read(&panes)
-    }
-
-    /// The title bar's Activity (#624), which took the inbox pill in (#687). While a pane works,
-    /// waits or is done: the count in the worst state's colour. A pane that comes to need the
-    /// user swings it once like a bell; while one does, it glows, breathing with the blink and
-    /// its ring pinging (still, with motion off). A click opens the compact list under it.
-    pub(super) fn activity_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
-        let id = "tool-activity";
-        let inbox = self.inbox(cx);
-        let needs = inbox.as_ref().filter(|i| i.urgent).map(|i| t.state(i.state.color()));
-        let tip = trunkr_pulse::inbox::tip(inbox.as_ref(), self.longest_wait(mono_ms()));
-        // The state's colour as the bar can show it: a light theme darkens it.
-        let readable = needs.map(|c| c.readable_on(t.ground));
-        let glyph = icons::icon(icons::ACTIVITY, 16.0)
-            .text_color(hsla(readable.unwrap_or(t.text_dim)))
-            .group_hover(id, |s| s.text_color(hsla(readable.unwrap_or(t.text))));
-        // The bell: a swing per pane that came to need the user, not again for the same one.
-        // With motion off the animation is over at once, and its end is the glyph at rest.
-        let glyph = match needs {
-            Some(_) => glyph
-                .with_animation(
-                    ("activity-bell", self.bell_rings),
-                    motion::animation(cx, BELL_MS, Curve::LINEAR),
-                    |glyph, d| glyph.with_transformation(Transformation::rotate(radians(bell(d)))),
-                )
-                .into_any_element(),
-            None => glyph.into_any_element(),
-        };
-        let glow = needs.map(|c| {
-            // Breathing with the blink; with motion off it stays half lit.
-            let swell = self.blink.map_or(0.5, |b| b.swell());
-            let ping = self.blink.and_then(|b| b.ring()).map(|grown| {
-                // The ring grows 6 px out of the button and fades by 70 % of the cycle.
-                let out = 6.0 * grown;
-                div()
-                    .absolute()
-                    .top(px(-out))
-                    .left(px(-out))
-                    .size(px(28.0 + 2.0 * out))
-                    .rounded(trunkr_ui::rpx(7.0 + out))
-                    .border_1()
-                    .border_color(hsla(c.with_alpha(0.6 * (1.0 - grown))))
-            });
-            div()
-                .debug_selector(|| "activity-glow".into())
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .rounded(trunkr_ui::rpx(7.0))
-                .bg(hsla(c.with_alpha(0.12 + 0.16 * swell)))
-                .children(ping)
-        });
-        let badge = inbox.as_ref().map(|inbox| {
-            let c = t.state(inbox.state.color());
-            super::titlebar::count_badge(id, inbox.count, c, t.bg.readable_on(c))
-        });
-        let button = div()
-            .id(id)
-            .group(id)
-            .debug_selector(move || id.into())
-            // A button in the drag area must not move the window.
-            .occlude()
-            .relative()
-            // Its list hangs below the bar, right edges in line.
-            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(28.0))
-            .rounded(trunkr_ui::rpx(7.0))
-            .cursor_pointer()
-            .on_click(cx.listener(move |ws, event: &ClickEvent, window, cx| {
-                ws.open_activity_list(event.position(), window, cx)
-            }))
-            .children(glow)
-            .child(glyph)
-            .children(badge);
-        let button = hovering(id, button, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
-        Tip::new("tool-activity-tip", tip, button).flex_none().into_any_element()
-    }
-
-    /// Activity's compact list under its button (#687): the panes that want the user, most
-    /// urgent first, under Needs you, Done and Working (#583), a working one with what its pane
-    /// header says it does.
-    /// As narrow as the pane menus: a long row ends in "…" and shows whole on hover. A click on a
-    /// row goes to its pane.
-    pub(super) fn open_activity_list(
-        &mut self,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let this = cx.entity().downgrade();
-        let go = |leaf: String| {
-            let this = this.clone();
-            move |window: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |ws, cx| ws.go_to_leaf(&leaf, window, cx));
-            }
-        };
-        let now = mono_ms();
-        let mut items = Vec::new();
-        let mut group = "";
-        for row in self.inbox(cx).map(|inbox| inbox.rows).unwrap_or_default() {
-            if row.group != group {
-                group = row.group;
-                items.push(MenuItem::Caption(group.into()));
-            }
-            let leaf = row.leaf_id.clone();
-            let colour = crate::theme::state(row.state.color(), cx);
-            let item = MenuItem::item(row.label, go(leaf)).mark(mark_shape(row.state), colour);
-            // What it does now while no word at the end says more, and how long its state has held
-            // (#753). The age first: the menu cuts a row's meta at its end.
-            let id = layout::pane_of(&row.leaf_id);
-            let pulse = id.filter(|_| row.says.is_none()).and_then(|id| self.pulse_of(id, cx));
-            let age = id.and_then(|id| self.state_age(id, now));
-            let doing = pulse.and_then(|info| state::doing(&info));
-            let meta: Vec<String> = age.into_iter().chain(doing).collect();
-            let item = if meta.is_empty() { item } else { item.meta(meta.join(" \u{b7} ")) };
-            items.push(match row.says {
-                Some(says) => item.right(says),
-                None => item,
-            });
-        }
-        if items.is_empty() {
-            items.push(MenuItem::Note("No agent activity yet".into()));
-        }
-        open_dropdown(window, cx, MenuFamily::Floating, at, items);
-    }
-
-    /// Says `body` under `title` as a card among the agents' notices that stays until the user
-    /// closes it (#394): for what happened without a click right before it. What answers a click
-    /// is a toast.
-    pub fn notice(&mut self, title: &str, body: impl Into<String>, cx: &mut Context<Self>) {
-        self.notices.message(title, &body.into(), true);
-        cx.notify();
-    }
-
-    /// [`Self::notice`] for good news: without the warning dot.
-    pub fn good_notice(&mut self, title: &str, body: impl Into<String>, cx: &mut Context<Self>) {
-        self.notices.message(title, &body.into(), false);
-        cx.notify();
-    }
-
-    /// Takes the notice under `title` saying `body` away: what it said is over.
-    pub(super) fn drop_notice(&mut self, title: &str, body: &str, cx: &mut Context<Self>) {
-        if self.notices.drop_message(title, body) {
-            // As a click or an expiry does: a question card under the stack waits again.
-            self.notice_gone();
-            cx.notify();
-        }
-    }
-
-    /// The in-app cards where Settings puts them (#688, top right unless set): the newest three,
-    /// nearest the window's edge, and a `+N` line for the rest past them. A click goes to the pane
-    /// and takes the card away; the app's own messages carry a ×, a failure the warning dot, and a
-    /// click only closes them. Hovering an agent's card points at its pane
-    /// ([`Self::pointed_pane`]).
-    pub(super) fn render_notices(
-        &self,
-        t: &ChromeTheme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let visible = self.notices.visible();
-        if visible.is_empty() {
-            // The next stack covers every browser page until it is drawn (`notices_over`).
-            self.notices_at.set(Default::default());
-            return None;
-        }
-        // With the agents' cards Off, the app's own messages still come: at the default place.
-        let place = crate::config::settings(cx).and_then(NoticePlace::of).unwrap_or_default();
-        let side = if place.top() { Side::Above } else { Side::Below };
-        let waiting = self.notices.waiting();
-        let pages = self.pages_under(|page| self.notices_over(page), cx);
-        // A small card of its own around the count.
-        let more = (waiting > 0).then(|| {
-            div()
-                .px(px(10.0))
-                .py(px(3.0))
-                .bg(hsla(t.bg_elev))
-                .border_1()
-                .border_color(hsla(t.border_active))
-                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-                .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
-                .text_color(hsla(t.text_dim))
-                .debug_selector(|| "notices-more".into())
-                .child(format!("+{waiting}"))
-        });
-        // As wide as its text from 200 to 320 px, which wraps beyond that.
-        let accent = t.accent;
-        let cards = visible.iter().enumerate().map(|(index, card)| {
-            let (leaf, kind) = (card.pane.clone(), card.notice.kind);
-            let message = kind.is_message();
-            let over = leaf.clone();
-            let dot = match kind {
-                NoticeKind::Message => Some(t.warning),
-                NoticeKind::News => None,
-                _ => Some(t.state(card.notice.color)),
-            };
-            // Each card rises in once; a repeat is a new card.
-            let entrance = SharedString::from(format!("notice-in-{}-{}", card.pane, card.until));
-            let el = div()
-                .id(("notice", index))
-                // The selector lets the window tests click it as the user does.
-                .debug_selector(move || format!("notice-{index}"))
-                .occlude()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .min_w(px(200.0))
-                .max_w(px(NOTICE_MAX_W))
-                .px(px(14.0))
-                .py(px(10.0))
-                .bg(hsla(t.bg_elev))
-                .border_1()
-                .border_color(hsla(t.border_active))
-                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-                .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
-                .cursor_pointer()
-                .hover(move |s| s.border_color(hsla(accent)))
-                // An agent's card points at its pane while the pointer is on it.
-                .when(!message, |d| {
-                    d.on_hover(
-                        cx.listener(move |ws, on: &bool, _, cx| ws.hover_notice(&over, *on, cx)),
-                    )
-                })
-                .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
-                    ws.notices.take(&leaf, kind);
-                    ws.notice_gone();
-                    ws.show_pane_of(&leaf, window, cx);
-                    cx.notify();
-                }))
-                .children(dot.map(|c| div().flex_none().size(px(10.0)).rounded_full().bg(hsla(c))))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .min_w(px(0.0))
-                        .child(
-                            div()
-                                .text_size(px(tokens::UI_FONT_MD))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(hsla(t.text))
-                                .child(card.title.clone()),
-                        )
-                        .child(div().text_color(hsla(t.text_dim)).child(card.notice.body.clone())),
-                )
-                .when(message, |d| {
-                    d.child(div().ml_auto().flex_none().text_color(hsla(t.text_faint)).child("×"))
-                });
-            motion::card_in(el, entrance, NOTICE_IN_MS, side, Curve::EASE, cx).into_any_element()
-        });
-        // Oldest first; the newest nearest the edge they sit at, the `+N` past them.
-        let mut cards: Vec<AnyElement> = cards.collect();
-        if place.top() {
-            cards.reverse();
-        }
-        if let Some(more) = more {
-            let at = if place.top() { cards.len() } else { 0 };
-            cards.insert(at, more.into_any_element());
-        }
-        // It takes no mouse of its own: beside the cards the panes keep their clicks.
-        let notices_at = div().absolute().flex().map(|d| match place.across() {
-            Across::Left => d.left(px(NOTICE_EDGE)),
-            Across::Center => d.left_0().right_0().justify_center(),
-            Across::Right => d.right(px(NOTICE_EDGE)),
-        });
-        let notices_at = if place.top() {
-            let width = f32::from(window.viewport_size().width);
-            notices_at.top(px(self.notices_top(place, width, cx)))
-        } else {
-            notices_at.bottom(px(NOTICE_EDGE))
-        };
-        let at = self.notices_at.clone();
-        let stack = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .map(|d| match place.across() {
-                Across::Left => d.items_start(),
-                Across::Center => d.items_center(),
-                Across::Right => d.items_end(),
-            })
-            .font_family(ui_font())
-            .text_size(px(tokens::UI_FONT_SM))
-            // Where they lie, for the agents' cards under them (`notice_gone`) and the browser
-            // pages they cover (`notices_over`).
-            .child(
-                gpui::canvas(
-                    move |area, window, _| {
-                        at.set(area);
-                        let reaches = |page: Bounds<Pixels>| super::browser::reaches(area, page);
-                        if pages.iter().any(|(page, over)| reaches(page.get()) != *over) {
-                            window.on_next_frame(|window, _| window.refresh());
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-            .children(cards);
-        Some(notices_at.child(stack))
-    }
-
-    /// How far down the window the notices start at its top (#688): under the title bar, and
-    /// under what lies in their column and would lie over them or under them otherwise: the
-    /// agents' questions at their panes (#557), the update card (#685), and at the top right the
-    /// questions' stack. Each place is the last frame's; one that moves draws the window once
-    /// more.
-    /// shortcut: a stack of questions as tall as the window pushes them out of it; they come back
-    /// as the questions are answered.
-    fn notices_top(&self, place: NoticePlace, width: f32, cx: &App) -> f32 {
-        let mut top = TITLE_BAR_HEIGHT + NOTICE_UNDER_BAR;
-        let asks = self.asks_at.get();
-        if place == NoticePlace::TopRight && self.asks_stacked() && !asks.is_empty() {
-            // The stack's own bounds end in the room its cards' shadows have.
-            let bottom = f32::from(asks.bottom()) - super::agent_asks::SHADOW_ROOM;
-            top = top.max(bottom + NOTICE_UNDER_BAR);
-        }
-        // Their column across the window, as wide as a card gets.
-        let (from, to) = match place.across() {
-            Across::Left => (NOTICE_EDGE, NOTICE_EDGE + NOTICE_MAX_W),
-            Across::Center => ((width - NOTICE_MAX_W) / 2.0, (width + NOTICE_MAX_W) / 2.0),
-            Across::Right => (width - NOTICE_EDGE - NOTICE_MAX_W, width - NOTICE_EDGE),
-        };
-        // Each card in that column, top down: they go under the ones they would reach.
-        let update = self.update_notice_at(cx).filter(|c| !c.is_empty());
-        let mut cards: Vec<(f32, f32)> = self
-            .asks_at_panes()
-            .chain(update)
-            .chain(self.pane_headers_at(cx))
-            .filter(|c| f32::from(c.left()) < to && f32::from(c.right()) > from)
-            .map(|c| (f32::from(c.top()), f32::from(c.bottom())))
-            .collect();
-        cards.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // As high as they were drawn last, or about one card.
-        let high = f32::from(self.notices_at.get().size.height).max(60.0);
-        for (card_top, card_bottom) in cards {
-            if card_top < top + high {
-                top = top.max(card_bottom + NOTICE_UNDER_BAR);
-            }
-        }
-        top
-    }
-
-    /// Where the shown tab's pane headers were drawn last: a notice goes under them, not over
-    /// their buttons (#1182).
-    fn pane_headers_at(&self, cx: &App) -> Vec<Bounds<Pixels>> {
-        if self.page.is_some() {
-            return Vec::new();
-        }
-        let high = px(crate::theme::frame(cx).header_h);
-        // A maximized pane hides the others' headers.
-        let panes = match self.maximized_in_tab() {
-            Some(one) => vec![one],
-            None => layout::panes(self.tabs.active()),
-        };
-        let cards = panes.iter().filter_map(|id| self.drags.pane_bounds.get(id));
-        let cards = cards.map(|spot| spot.bounds.get()).filter(|b| !b.is_empty());
-        cards.map(|b| Bounds::new(b.origin, gpui::size(b.size.width, high))).collect()
-    }
-
-    /// The pointer went over the notice about pane `leaf`, or left it (#688).
-    fn hover_notice(&mut self, leaf: &str, over: bool, cx: &mut Context<Self>) {
-        if over {
-            self.notice_hover = Some(leaf.to_owned());
-        } else if self.notice_hover.as_deref() == Some(leaf) {
-            self.notice_hover = None;
-        }
-        cx.notify();
-    }
-
-    /// The pane a card points at while the pointer is on it: an agent's question's (#557), or a
-    /// notice's while that is still up (#688). The other panes dim, its row in the sidebar lights.
-    pub(super) fn pointed_pane(&self) -> Option<PaneId> {
-        let asking = self.ask_hover.filter(|&p| self.asking_pane(p));
-        asking.or_else(|| {
-            let leaf = self.notice_hover.as_deref()?;
-            let up = self.notices.visible().iter().any(|c| c.pane == leaf);
-            self.open_pane_of(leaf).filter(|_| up)
-        })
-    }
-}
-
-/// [`Workspace::notice`] from a view that is not the workspace: in the main window, after the
-/// update that says it (it may run inside the workspace's own). Without a workspace (the gallery)
-/// it is a refusal's toast in `window`.
-pub fn notice(window: &Window, cx: &mut App, title: impl Into<String>, body: impl Into<String>) {
-    let (title, body) = (title.into(), body.into());
-    let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()) else {
-        return trunkr_ui::toast_refused(window, cx, body);
-    };
-    cx.defer(move |cx| {
-        let _ = main.update(cx, |ws, _, cx| ws.notice(&title, body, cx));
-    });
 }
 
 /// The start reports of `panes` (each spawned as `pane-<id>`): when written, and the state.
@@ -1147,9 +624,15 @@ pub(super) mod tests {
     use trunkr_core::layout::Tabs;
     use trunkr_core::palette::ThemeId;
     use trunkr_core::shell::PaneLaunch;
+    use trunkr_pulse::Status;
     use trunkr_ui::motion::{Mode, Motion};
 
-    const CYCLES: (u64, u64) = (SWELL_MS, PING_MS);
+    impl PanePulse {
+        /// As if a second had passed since its last notice.
+        pub(in crate::workspace) fn forget_told(&mut self) {
+            self.last_shown = None;
+        }
+    }
 
     /// A 60 Hz display's frames after `start` for `ms`, in whole ms as `mono_ms` has them.
     fn frames(start: u64, ms: u64) -> impl Iterator<Item = u64> {
@@ -1175,25 +658,12 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_ring_grows_eased_out_then_rests() {
-        assert_eq!(ring(0, 1800), Some(0.0));
-        // Eased out: well past half its size at half its time.
-        let half = ring(630, 1800).unwrap();
-        assert!((half - Curve::EASE_OUT.at(0.5)).abs() < 1e-6 && half > 0.68);
-        assert!(ring(1250, 1800).unwrap() > 0.99);
-        assert_eq!(ring(1260, 1800), None);
-        assert_eq!(ring(1799, 1800), None);
-        assert_eq!(ring(1800, 1800), Some(0.0));
-    }
-
-    #[test]
     fn the_blink_draws_a_frame_per_step_and_never_skips_one() {
-        let mut blink = Blink::start(5_000, CYCLES);
-        let mut drawn = vec![blink.drawn.swell];
+        let mut blink = Blink::start(5_000);
+        let mut drawn = vec![blink.drawn];
         for now in frames(5_000, 3 * SWELL_MS) {
-            // A step of the ring alone is a frame of its own.
-            if blink.frame(now, CYCLES) && drawn.last() != Some(&blink.drawn.swell) {
-                drawn.push(blink.drawn.swell);
+            if blink.frame(now, SWELL_MS) {
+                drawn.push(blink.drawn);
             }
             // Within half a step of the curve at every frame: the ticker lagged up to 100 ms.
             let exact = swell(now - 5_000, SWELL_MS);
@@ -1203,21 +673,6 @@ pub(super) mod tests {
         assert_eq!(drawn.len(), 1 + 3 * 40);
         // One step at a time, even where the swell is steepest: the ticker jumped up to 0.27.
         assert!(drawn.windows(2).all(|w| w[0].abs_diff(w[1]) == 1), "{drawn:?}");
-    }
-
-    #[test]
-    fn the_ring_follows_the_same_blink() {
-        let mut blink = Blink::start(0, CYCLES);
-        let mut rings = vec![blink.drawn.ring];
-        for now in frames(0, PING_MS) {
-            blink.frame(now, CYCLES);
-            if rings.last() != Some(&blink.drawn.ring) {
-                rings.push(blink.drawn.ring);
-            }
-        }
-        // Out in twelve steps, one at a time, then at rest until the next ping.
-        let want: Vec<Option<u8>> = (0..=12).map(Some).chain([None, Some(0)]).collect();
-        assert_eq!(rings, want);
     }
 
     /// Panes 1 to `panes` side by side in a window in the background, the first one active.
@@ -1274,12 +729,21 @@ pub(super) mod tests {
     }
 
     /// Pane `id` waits for a permission.
-    fn ask_approval(view: &Entity<Workspace>, id: PaneId, cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn ask_approval(
+        view: &Entity<Workspace>,
+        id: PaneId,
+        cx: &mut VisualTestContext,
+    ) {
         let status = Status::Waiting;
         set_info(view, id, PulseInfo { status, needs_approval: true, ..Default::default() }, cx);
     }
 
-    fn set_info(view: &Entity<Workspace>, id: PaneId, info: PulseInfo, cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn set_info(
+        view: &Entity<Workspace>,
+        id: PaneId,
+        info: PulseInfo,
+        cx: &mut VisualTestContext,
+    ) {
         cx.update(|_, cx| {
             let pane = view.read(cx).panes[&id].view.clone();
             pane.update(cx, |pane, cx| pane.set_status(info, cx));
@@ -1389,7 +853,7 @@ pub(super) mod tests {
         assert!(!paused(cx));
     }
 
-    fn draw(cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn draw(cx: &mut VisualTestContext) {
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.refresh();
@@ -1397,109 +861,12 @@ pub(super) mod tests {
         });
     }
 
-    fn bodies(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
-        cx.update(|_, cx| {
-            let shown = view.read(cx).notices.visible();
-            shown.iter().map(|c| c.notice.body.clone()).collect()
-        })
-    }
-
-    /// An agent's notice about pane `leaf`, alone, drawn: where its card is.
-    fn notice_at(
-        view: &Entity<Workspace>,
-        leaf: &str,
-        cx: &mut VisualTestContext,
-    ) -> Bounds<Pixels> {
-        cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                ws.notices = Default::default();
-                let notice = Notice { kind: NoticeKind::Done, body: "Done".into(), color: 0 };
-                ws.notices.show(leaf, "Two", notice, mono_ms());
-                cx.notify();
-            })
-        });
-        draw(cx);
-        cx.debug_bounds("notice-0").expect("the notice is drawn")
-    }
-
-    /// #688: the notices show at the top right unless Settings says otherwise, then where it says;
-    /// Off is `notifications` off, which raises no agent's notice.
-    #[gpui::test]
-    fn the_notices_show_where_settings_puts_them(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 2);
-        // Where a card lies, not where it slides in from: 8 px above it, for the first frame.
-        cx.update(|_, cx| motion::set(cx, Motion { mode: Mode::Off, ..Motion::default() }));
-        let size = cx.update(|window, _| window.viewport_size());
-        let (mid_x, mid_y) = (size.width / 2.0, size.height / 2.0);
-        let card = notice_at(&view, "pane-2", cx);
-        assert!(card.left() > mid_x && card.top() < mid_y, "not at the top right: {card:?}");
-        assert!(card.top() > px(TITLE_BAR_HEIGHT), "over the title bar: {card:?}");
-        // #1182: WHEN a notice stays until closed THEN it does not cover a pane's
-        // controls: it lies under the header of the pane at the top right.
-        let header = cx.update(|_, cx| {
-            let ws = view.read(cx);
-            let card = ws.drags.pane_bounds[&2].bounds.get();
-            card.top() + px(crate::theme::frame(cx).header_h)
-        });
-        assert!(card.top() >= header, "over pane 2's header ({header:?}): {card:?}");
-        let set = |place: &str, cx: &mut VisualTestContext| {
-            let place = serde_json::Value::from(place);
-            cx.update(|_, cx| crate::config::set_setting(cx, "noticePlace", place));
-        };
-        for (place, right, low) in [
-            ("bottomRight", true, true),
-            ("bottomLeft", false, true),
-            ("topLeft", false, false),
-            ("topRight", true, false),
-        ] {
-            set(place, cx);
-            let card = notice_at(&view, "pane-2", cx);
-            let at = (card.left() > mid_x, card.top() > mid_y);
-            assert_eq!(at, (right, low), "{place}: {card:?}");
-        }
-        for (place, low) in [("topCenter", false), ("bottomCenter", true)] {
-            set(place, cx);
-            let card = notice_at(&view, "pane-2", cx);
-            let off = (f32::from(card.center().x) - f32::from(mid_x)).abs();
-            assert!(off < 1.0 && (card.top() > mid_y) == low, "{place}: {card:?}");
-        }
-        // Off: the switch is off, so no channel takes an agent's notice.
-        let pulse = serde_json::json!({"enabled": true, "inAppNotifications": false});
-        assert_eq!(notify_channel(&pulse, Status::Done, true, false), None);
-    }
-
     /// A click on what the window drew last under `selector`, and the frame after it.
-    fn click_on(selector: &'static str, cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn click_on(selector: &'static str, cx: &mut VisualTestContext) {
         draw(cx);
         let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"));
         cx.simulate_click(at.center(), gpui::Modifiers::none());
         draw(cx);
-    }
-
-    fn menu_open(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
-        cx.update(|_, cx| view.read(cx).overlay.read(cx).menu_open())
-    }
-
-    /// #687: Activity counts the agents, as the inbox pill did, and a click opens a list under
-    /// it, not a dialog: the panes that want the user; a click on one shows it.
-    #[gpui::test]
-    fn activity_counts_the_agents_and_lists_them_under_its_button(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 2);
-        draw(cx);
-        assert!(cx.debug_bounds("tool-activity-count").is_none(), "a count with no agent");
-        set_status(&view, 2, Status::Waiting, cx);
-        draw(cx);
-        assert!(cx.debug_bounds("tool-activity-count").is_some(), "no count for the agent");
-        let button = cx.debug_bounds("tool-activity").expect("Activity is drawn");
-        click_on("tool-activity", cx);
-        assert!(menu_open(&view, cx), "no list");
-        cx.update(|_, cx| assert_eq!(view.read(cx).overlay.read(cx).dialog_count(), 0));
-        // Row 0 is Needs you, row 1 the waiting pane.
-        let row = cx.debug_bounds("menu-row-1").expect("the pane's row is drawn");
-        assert!(row.top() > button.bottom(), "not under the button: {row:?} {button:?}");
-        click_on("menu-row-1", cx);
-        assert!(!menu_open(&view, cx), "the list stayed open");
-        cx.update(|_, cx| assert_eq!(view.read(cx).active, 2, "the pane is not shown"));
     }
 
     /// Each state is one mark in the pane's row and its header, and an idle agent has none; only one
@@ -1625,30 +992,9 @@ pub(super) mod tests {
         assert_eq!(age.as_deref(), Some("12m"));
         let wait = pulse(cx).1.expect("a wait");
         assert_eq!(wait.escalations, 1, "a reminder right behind its notice");
-        let longest = cx.update(|_, cx| view.read(cx).longest_wait(mono_ms())).unwrap();
-        assert!(longest >= 12 * 60_000, "{longest}");
         set_status(&view, 1, Status::Working, cx);
         let age = cx.update(|_, cx| view.read(cx).state_age(1, mono_ms()));
         assert_eq!(age.as_deref(), Some("<1m"));
-    }
-
-    /// #753: Activity's tooltip names the longest of several waits.
-    #[gpui::test]
-    fn activity_names_the_longest_of_several_waits(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 2);
-        set_status(&view, 1, Status::Waiting, cx);
-        set_status(&view, 2, Status::Waiting, cx);
-        let longest = cx.update(|_, cx| {
-            view.update(cx, |ws, _| {
-                ws.panes.get_mut(&1).unwrap().pulse.wait.as_mut().unwrap().since = 0;
-                ws.panes.get_mut(&2).unwrap().pulse.wait.as_mut().unwrap().since = 120_000;
-                ws.longest_wait(240_000)
-            })
-        });
-        assert_eq!(longest, Some(240_000));
-        let inbox = cx.update(|_, cx| view.read(cx).inbox(cx));
-        let tip = trunkr_pulse::inbox::tip(inbox.as_ref(), longest);
-        assert!(tip.ends_with(" · longest wait 4m"), "{tip}");
     }
 
     /// #753: the jump key gives the keys to the agent that has waited longest, then to the next
@@ -1703,293 +1049,6 @@ pub(super) mod tests {
         }
     }
 
-    /// #687: a click beside the list closes it, Escape too, and the keys stay where they were.
-    #[gpui::test]
-    fn activitys_list_closes_on_a_click_beside_it_and_on_escape(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 1);
-        click_on("tool-activity", cx);
-        assert!(menu_open(&view, cx), "no list");
-        cx.simulate_click(gpui::point(px(600.0), px(400.0)), gpui::Modifiers::none());
-        draw(cx);
-        assert!(!menu_open(&view, cx), "a click beside it left it open");
-        let focused = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx));
-        let before = focused(cx);
-        click_on("tool-activity", cx);
-        assert!(menu_open(&view, cx), "no list");
-        cx.simulate_keystrokes("escape");
-        draw(cx);
-        assert!(!menu_open(&view, cx), "Escape left it open");
-        assert_eq!(focused(cx), before, "the keys moved");
-    }
-
-    /// #687: a pane that comes to need the user swings the bell once and the button glows until
-    /// none does; with motion off it glows all the same, the blink still.
-    #[gpui::test]
-    fn a_pane_that_needs_the_user_rings_the_bell_and_lights_activity(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 2);
-        let rings = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).bell_rings);
-        let glows = |cx: &mut VisualTestContext| {
-            draw(cx);
-            cx.debug_bounds("activity-glow").is_some()
-        };
-        set_status(&view, 2, Status::Working, cx);
-        assert_eq!((rings(cx), glows(cx)), (0, false), "working needs nobody");
-        set_status(&view, 2, Status::Waiting, cx);
-        assert_eq!((rings(cx), glows(cx)), (1, true));
-        // The same need reported again rings nothing more.
-        set_status(&view, 2, Status::Waiting, cx);
-        assert_eq!(rings(cx), 1);
-        set_status(&view, 2, Status::Working, cx);
-        assert!(!glows(cx), "it glows on with nobody waiting");
-        cx.update(|_, cx| motion::set(cx, Motion { mode: Mode::Off, ..Motion::default() }));
-        set_status(&view, 2, Status::Waiting, cx);
-        // The blink that ran ends at its next frame.
-        next_frame(cx);
-        assert_eq!((rings(cx), glows(cx)), (2, true), "motion off: no glow");
-        assert!(blink(&view, cx).is_none(), "motion off, yet it moves");
-    }
-
-    #[test]
-    fn the_bell_swings_out_and_back_to_rest() {
-        assert_eq!(bell(0.0), 0.0);
-        assert!(bell(1.0).abs() < 1e-6);
-        let widest = (0..=100).map(|n| bell(n as f32 / 100.0).abs()).fold(0.0, f32::max);
-        assert!(widest > 0.2 && widest <= 16f32.to_radians(), "{widest}");
-    }
-
-    /// #688: at the top left the notices go under the update card there (#685), not over it.
-    #[gpui::test]
-    fn notices_at_the_top_left_go_under_the_update_card(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 2);
-        cx.update(|_, cx| {
-            // Where the card lies when its way in is over.
-            motion::set(cx, Motion { mode: Mode::Off, ..Motion::default() });
-            crate::config::set_setting(cx, "noticePlace", "topLeft".into());
-            crate::updates::staged_for_test(cx, "0.63.0");
-        });
-        // The pill's place, then the card's, then the notices under it: a frame each.
-        draw(cx);
-        draw(cx);
-        notice_at(&view, "pane-2", cx);
-        draw(cx);
-        let update = cx.debug_bounds("update-notice").expect("the update card is drawn");
-        let card = cx.debug_bounds("notice-0").expect("the notice is drawn");
-        assert!(card.top() > update.bottom(), "under the update card: {card:?} {update:?}");
-    }
-
-    /// #688: the pointer over an agent's notice dims every pane but its own and lights its row in
-    /// the sidebar, until it leaves or the notice goes.
-    #[gpui::test]
-    fn a_notice_points_at_its_pane_while_hovered(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 2);
-        let card = notice_at(&view, "pane-2", cx);
-        let hover = |at: Point<Pixels>, cx: &mut VisualTestContext| {
-            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
-            draw(cx);
-            draw(cx);
-        };
-        let marks = |cx: &mut VisualTestContext| {
-            let mut seen = |what: &str| cx.debug_bounds(what.to_owned().leak()).is_some();
-            (seen("ask-dim-1"), seen("ask-dim-2"), seen("pane-row-lit-2"))
-        };
-        assert_eq!(marks(cx), (false, false, false));
-        hover(card.center(), cx);
-        assert_eq!(marks(cx), (true, false, true), "over the notice: pane 1 dims, 2's row lights");
-        // A tab that lists no pane rows (folded here) lights its own row instead.
-        let fold = |folded: bool, cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                view.update(cx, |ws, cx| {
-                    let key = ws.tabs.tab_key(0).unwrap();
-                    match folded {
-                        true => ws.sidebar.folded.insert(key),
-                        false => ws.sidebar.folded.remove(&key),
-                    };
-                    cx.notify();
-                })
-            });
-            draw(cx);
-        };
-        fold(true, cx);
-        assert!(cx.debug_bounds("tab-row-lit-0").is_some(), "the folded tab's row is not lit");
-        fold(false, cx);
-        assert!(cx.debug_bounds("tab-row-lit-0").is_none(), "a listing tab's row lit");
-        hover(gpui::point(px(4.0), card.center().y), cx);
-        assert_eq!(marks(cx), (false, false, false), "the pointer left");
-        hover(card.center(), cx);
-        // It goes by its time with the pointer on it: no hover-out comes, nothing stays dimmed,
-        // not even when the pane's next notice comes up with the pointer elsewhere.
-        cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                ws.notices.take("pane-2", NoticeKind::Done);
-                ws.notice_gone();
-                cx.notify();
-            })
-        });
-        draw(cx);
-        assert_eq!(marks(cx), (false, false, false), "the notice went, the marks stayed");
-        // A move that is not over a notice: nothing sends a hover-out for the one that went.
-        hover(gpui::point(px(4.0), card.center().y), cx);
-        notice_at(&view, "pane-2", cx);
-        assert_eq!(marks(cx), (false, false, false), "the next notice dimmed without a hover");
-    }
-
-    /// #394: what comes with no click before it (here settings that could not be saved) is a
-    /// card where the notices are (#688: the top right unless set), among the agents' notices,
-    /// that stays until the user closes it.
-    #[gpui::test]
-    fn a_message_nobody_clicked_for_stays_until_closed(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 1);
-        // Off (#688) is for the agents' cards: the app's own still come, at the top right.
-        cx.update(|_, cx| {
-            let mut pulse = crate::config::setting_value(cx, "pulse").cloned().unwrap_or_default();
-            pulse["inAppNotifications"] = false.into();
-            crate::config::set_setting(cx, "pulse", pulse);
-        });
-        let said = super::super::SAVE_FAILED;
-        cx.update(|_, cx| view.update(cx, |ws, cx| ws.session_not_saved(cx)));
-        draw(cx);
-        assert_eq!(bodies(&view, cx), [said]);
-        cx.update(|_, cx| assert!(!view.read(cx).overlay.read(cx).toast_showing(), "a toast"));
-        // Long past the time an agent's card has.
-        cx.executor().advance_clock(Duration::from_millis(10 * display::NOTICE_MS));
-        draw(cx);
-        assert_eq!(bodies(&view, cx), [said], "it went by itself");
-        let card = cx.debug_bounds("notice-0").expect("the notice is drawn");
-        let size = cx.update(|window, _| window.viewport_size());
-        assert!(card.left() > size.width / 2.0 && card.top() < size.height / 2.0, "{card:?}");
-        cx.simulate_click(card.center(), gpui::Modifiers::none());
-        draw(cx);
-        assert!(bodies(&view, cx).is_empty(), "a click closes it");
-    }
-
-    /// #394: "Retrying" is over once a save works: its card goes with it, and a save that fails
-    /// again says so again.
-    #[gpui::test]
-    fn the_unsaved_settings_card_goes_once_a_save_works(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 1);
-        let said = super::super::SAVE_FAILED;
-        let failed = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.update(cx, |ws, cx| ws.session_not_saved(cx)));
-            draw(cx);
-        };
-        failed(cx);
-        failed(cx);
-        assert_eq!(bodies(&view, cx), [said], "said once");
-        cx.update(|_, cx| view.update(cx, |ws, cx| ws.session_saved("saved".into(), cx)));
-        draw(cx);
-        assert!(bodies(&view, cx).is_empty(), "it outlived the save that worked");
-        failed(cx);
-        assert_eq!(bodies(&view, cx), [said]);
-    }
-
-    /// #394: a sign-out by the server comes on its own and stays; the user's own Log out is
-    /// answered by a toast.
-    #[gpui::test]
-    fn a_sign_out_by_the_server_stays_and_ones_own_is_a_toast(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 1);
-        let sign_in = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| crate::account::testing::signed_in_without_server(cx));
-            draw(cx);
-        };
-        let sign_out = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                cx.update_global::<crate::account::Account, _>(|a, _| {
-                    a.state = trunkr_account::AuthState::logged_out();
-                });
-            });
-            draw(cx);
-        };
-        let said = super::super::SIGNED_OUT;
-        sign_in(cx);
-        sign_out(cx);
-        assert_eq!(bodies(&view, cx), [said]);
-        // Log out clicked once the server had signed this device out: its mark goes with it.
-        cx.update(|_, cx| crate::account::mark_logout_by_hand(cx));
-        sign_out(cx);
-        sign_in(cx);
-        assert!(bodies(&view, cx).is_empty(), "the card outlived the sign-out");
-        sign_out(cx);
-        assert_eq!(bodies(&view, cx), [said], "the old Log out made the server's a toast");
-        sign_in(cx);
-        cx.update(|_, cx| crate::account::mark_logout_by_hand(cx));
-        sign_out(cx);
-        assert!(bodies(&view, cx).is_empty(), "the user's own Log out stays");
-        cx.update(|_, cx| assert!(view.read(cx).overlay.read(cx).toast_showing(), "nothing said"));
-    }
-
-    /// #1087: a deletion's sign-out leaves "Account deleted" standing, whether the server's answer
-    /// (its toast) or the sign-out comes first; a Log out still says it signed out, and after a
-    /// failed deletion the server's sign-out is a notice.
-    #[gpui::test]
-    fn a_deleted_account_is_said_whichever_comes_first(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 1);
-        let sign_in = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| crate::account::testing::signed_in_without_server(cx));
-            draw(cx);
-        };
-        let sign_out = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                cx.update_global::<crate::account::Account, _>(|a, _| {
-                    a.state = trunkr_account::AuthState::logged_out();
-                });
-            });
-            draw(cx);
-        };
-        let answered = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| trunkr_ui::toast(window, cx, "Account deleted"));
-            draw(cx);
-        };
-        let last = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).overlay.read(cx).last_toast().map(|t| t.to_string()))
-        };
-        let deleted = Some("Account deleted".to_owned());
-        // The answer, then the sign-out.
-        sign_in(cx);
-        cx.update(|_, cx| crate::account::mark_delete(cx));
-        answered(cx);
-        sign_out(cx);
-        assert_eq!(last(cx), deleted, "the sign-out's toast replaced it");
-        // The sign-out, then the answer.
-        sign_in(cx);
-        cx.update(|_, cx| crate::account::mark_delete(cx));
-        sign_out(cx);
-        answered(cx);
-        assert_eq!(last(cx), deleted);
-        assert!(bodies(&view, cx).is_empty(), "no notice for one's own deletion");
-        // A Log out by hand is still said.
-        sign_in(cx);
-        cx.update(|_, cx| crate::account::mark_logout_by_hand(cx));
-        sign_out(cx);
-        assert_eq!(last(cx).as_deref(), Some(super::super::SIGNED_OUT));
-        // A failed deletion takes its mark: the server's next sign-out is a notice.
-        sign_in(cx);
-        cx.update(|_, cx| {
-            crate::account::mark_delete(cx);
-            crate::account::take_logout_by_hand(cx);
-        });
-        sign_out(cx);
-        assert_eq!(bodies(&view, cx), [super::super::SIGNED_OUT]);
-    }
-
-    /// #394: several pile up as the agents' notices do: the newest three, a `+N` over them.
-    #[gpui::test]
-    fn messages_pile_up_behind_a_count(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 1);
-        for n in 1..=4 {
-            // From a view other than the workspace (the Files panel's): after its update.
-            cx.update(|window, cx| notice(window, cx, "Files", format!("Message {n}")));
-        }
-        draw(cx);
-        assert_eq!(bodies(&view, cx), ["Message 2", "Message 3", "Message 4"]);
-        assert!(cx.debug_bounds("notices-more").is_some(), "no +N for the fourth");
-        assert!(cx.debug_bounds("notice-2").is_some());
-        let card = cx.debug_bounds("notice-2").unwrap();
-        cx.simulate_click(card.center(), gpui::Modifiers::none());
-        draw(cx);
-        assert_eq!(bodies(&view, cx), ["Message 1", "Message 2", "Message 3"]);
-        assert!(cx.debug_bounds("notices-more").is_none(), "the +N stayed");
-    }
-
     fn next_frame(cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             window.simulate_next_frame(cx);
@@ -2005,12 +1064,16 @@ pub(super) mod tests {
         cx.update(|_, cx| view.read(cx).blink_color_of(id, cx).is_some())
     }
 
-    fn activate(view: &Entity<Workspace>, id: PaneId, cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn activate(
+        view: &Entity<Workspace>,
+        id: PaneId,
+        cx: &mut VisualTestContext,
+    ) {
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(id, window, cx)));
         cx.run_until_parked();
     }
 
-    fn activate_window(cx: &mut VisualTestContext) {
+    pub(in crate::workspace) fn activate_window(cx: &mut VisualTestContext) {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         assert!(cx.update(|window, _| window.is_window_active()));
@@ -2031,8 +1094,7 @@ pub(super) mod tests {
         set_status(&view, 1, Status::Done, cx);
         assert!(!blinks(&view, 1, cx) && blink(&view, cx).is_none(), "done moves the frame");
         set_status(&view, 1, Status::Waiting, cx);
-        let started = blink(&view, cx).unwrap();
-        assert_eq!((started.swell(), started.ring()), (0.0, Some(0.0)));
+        assert_eq!(blink(&view, cx).unwrap().swell(), 0.0);
         // The frames move it, by the clock.
         std::thread::sleep(Duration::from_millis(400));
         next_frame(cx);
@@ -2240,19 +1302,19 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn a_blink_step_draws_the_blinking_card_and_activity_alone(cx: &mut TestAppContext) {
+    fn a_blink_step_draws_the_blinking_card_alone(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 2);
         set_status(&view, 1, Status::Waiting, cx);
-        // The window's fades end first: a fade's frames notify the whole workspace.
-        std::thread::sleep(Duration::from_millis(400));
+        // The window's fades and the bell's swing end first: a fade's frames notify the whole
+        // workspace, the swing's the title bar.
+        std::thread::sleep(Duration::from_millis(1000));
         next_frame(cx);
         let before = [Part::Card(1), Part::Card(2), Part::TitleBar].map(|p| draws(&view, p, cx));
         std::thread::sleep(Duration::from_millis(400));
         next_frame(cx);
         let after = [Part::Card(1), Part::Card(2), Part::TitleBar].map(|p| draws(&view, p, cx));
-        // Activity's ring goes with it.
-        assert!(after[0] > before[0] && after[2] > before[2], "{before:?} → {after:?}");
-        assert_eq!(after[1], before[1], "the other card");
+        assert!(after[0] > before[0], "{before:?} → {after:?}");
+        assert_eq!(after[1..], before[1..], "the other card, or the title bar");
         // A change of the workspace draws every part again.
         activate(&view, 2, cx);
         assert!(draws(&view, Part::Card(2), cx) > after[1]);
@@ -2330,7 +1392,7 @@ pub(super) mod tests {
         assert_eq!(state(&view, 1, cx), Some(AgentState::NeedsYou));
         switch(false, cx);
         assert_eq!(state(&view, 1, cx), None);
-        assert_eq!(cx.update(|_, cx| view.read(cx).longest_wait(mono_ms())), None);
+        assert_eq!(cx.update(|_, cx| view.read(cx).held_ms(1, mono_ms())), None);
         switch(true, cx);
         assert_eq!(state(&view, 1, cx), None, "an old state came back");
         ask_approval(&view, 1, cx);
@@ -2411,21 +1473,21 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn motion_off_keeps_the_frame_tinted_and_activity_still(cx: &mut TestAppContext) {
+    fn motion_off_keeps_the_frame_tinted_and_still(cx: &mut TestAppContext) {
         let off = Motion { mode: Mode::Off, ..Motion::default() };
         let (view, cx) = setup(cx, 1);
         cx.update(|_, cx| motion::set(cx, off));
         set_status(&view, 1, Status::Waiting, cx);
         next_frame(cx);
-        // No blink: the card draws its still 1 px line, Activity no ring.
+        // No blink: the card draws its still 1 px line.
         assert!(blink(&view, cx).is_none());
         cx.update(|_, cx| assert_eq!(view.read(cx).blink_swell(), None));
-        // On again (Settings): it starts, Activity pinging with it; off: it ends at its next frame.
+        // On again (Settings): it starts; off: it ends at its next frame.
         cx.update(|window, cx| {
             motion::set(cx, Motion { mode: Mode::On, ..off });
             view.update(cx, |ws, cx| ws.keep_blinking(window, cx));
         });
-        assert_eq!(blink(&view, cx).unwrap().ring(), Some(0.0));
+        assert_eq!(blink(&view, cx).unwrap().swell(), 0.0);
         cx.update(|_, cx| motion::set(cx, off));
         next_frame(cx);
         assert!(blink(&view, cx).is_none());

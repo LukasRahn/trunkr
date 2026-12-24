@@ -44,7 +44,7 @@ use trunkr_ui::{
     toast_result, ui_font,
 };
 
-use super::{OpenFolder, Workspace};
+use super::{Message, OpenFolder, Workspace};
 use crate::agent_tools::{Reply, ToolRequest};
 use crate::window_chrome::TITLE_BAR_HEIGHT;
 
@@ -110,7 +110,7 @@ const CARD_WIDTH: f32 = 268.0;
 /// column.
 const LABEL_WIDTH: f32 = 60.0;
 /// Room left of and below the cards for their shadow (`SHADOW_POPOVER`), inside the scroll area.
-pub(super) const SHADOW_ROOM: f32 = 32.0;
+const SHADOW_ROOM: f32 = 32.0;
 /// How far the stack at the top right reaches into the window, without its shadow's room.
 const STACK_WIDTH: f32 = CARD_WIDTH + 12.0 + GUTTER;
 /// Between a card at its pane (#557) and the pane's frame.
@@ -507,7 +507,7 @@ pub(super) struct AgentAsk {
     /// The least height of its pane's card that shows it whole, once a frame cut it there: what
     /// is agreed to is all of it, so until then it is in the stack.
     needs: Option<f32>,
-    /// Where the last frame drew it at its pane, for the notices (#688).
+    /// Where the last frame drew it at its pane, for the messages (#688).
     drawn: Rc<Cell<Bounds<Pixels>>>,
     /// What of its text has been on screen (#680), at its pane and in the stack alike: its yes
     /// (Allow, Once, …) takes a press only once all of it was.
@@ -1367,7 +1367,7 @@ impl Workspace {
             let _ = this.update(cx, |ws, cx| {
                 note_on_device(RULES_LOOKED_AT, cx);
                 if found {
-                    ws.good_notice("Agent tools", CLAUDE_ASKS_AGAIN, cx);
+                    ws.say(Message::news("Agent tools", CLAUDE_ASKS_AGAIN), cx);
                 }
             });
         })
@@ -1597,7 +1597,7 @@ impl Workspace {
     }
 
     /// Whether pane `id` is dimmed (#557): the pointer is over another pane's card, a question or
-    /// a notice (#688), whose pane stands out that way. Only then: a card takes no focus, and a
+    /// a message (#688), whose pane stands out that way. Only then: a card takes no focus, and a
     /// pane the user types in must stay readable. A card whose pane is not on screen (another
     /// tab, a window of its own, behind a maximized pane) dims nothing: there is nothing to stand
     /// out.
@@ -1737,25 +1737,27 @@ impl Workspace {
         self.answer(pane, true, window, cx);
     }
 
-    /// A notice went, by a click on it or by its time. The notices lie over the cards at the panes
-    /// (#557), so a card in a pane they reached may be uncovered under the pointer: it waits again
-    /// ([`ASK_GUARD`]), and a press meant for the notice answers nothing. Only those: the stack
-    /// lies over the notices, and a press on a card far from them must not be lost.
-    pub(super) fn notice_gone(&mut self) {
-        let (notices, now) = (self.notices_at.get(), Instant::now());
+    /// A message went, by a click on it or by its time. The messages, which lay at `messages`, can
+    /// be over the cards at the panes (#557), so a card in a pane they reached may be uncovered
+    /// under the pointer: it waits again ([`ASK_GUARD`]), and a press meant for the message answers
+    /// nothing. Only those: the stack lies over the messages, and a press on a card far from them
+    /// must not be lost.
+    pub(super) fn ask_uncovered(&mut self, messages: Bounds<Pixels>) {
+        let now = Instant::now();
         for ask in self.asks.iter_mut().filter(|a| a.at_pane == Some(true)) {
             let pane = self.drags.pane_bounds.get(&ask.pane).map(|s| s.bounds.get());
-            if pane.is_some_and(|pane| pane.intersects(&notices)) {
+            if pane.is_some_and(|pane| pane.intersects(&messages)) {
                 ask.shown = now;
             }
         }
-        // A notice gone from under the pointer sends no hover-out (#688): its pane's next one
-        // would dim the others at once.
-        let visible = self.notices.visible();
-        self.notice_hover.take_if(|leaf| !visible.iter().any(|c| c.pane == *leaf));
     }
 
-    /// Where the questions at their panes were drawn last (#557), for the notices at the top
+    /// The pane whose question the pointer is on (#557).
+    pub(super) fn asked_pane(&self) -> Option<PaneId> {
+        self.ask_hover.filter(|&pane| self.asking_pane(pane))
+    }
+
+    /// Where the questions at their panes were drawn last (#557), for the messages at the top
     /// right, which go under one they would lie over (#688).
     pub(super) fn asks_at_panes(&self) -> impl Iterator<Item = Bounds<Pixels>> + '_ {
         let at_pane = self.asks.iter().filter(|a| a.at_pane == Some(true));
@@ -1775,7 +1777,7 @@ impl Workspace {
         self.asks.iter_mut().for_each(|a| a.shown = now);
         // A card gone from under the pointer sends no hover-out: its pane's next card would dim
         // the others at once.
-        self.ask_hover = self.ask_hover.filter(|&p| self.asking_pane(p));
+        self.ask_hover = self.asked_pane();
     }
 
     /// The card of pane `pane` is answered: `yes` does what it asked.
@@ -3900,7 +3902,7 @@ impl Workspace {
             .flex_col()
             .items_end()
             .font_family(ui_font());
-        // Where it lies, for the notices at the top right, which go under it (#688). They are
+        // Where it lies, for the messages at the top right, which go under it (#688). They are
         // built before the panes: a card that moved draws the window once more.
         let drawn = ask.drawn.clone();
         let probe = gpui::canvas(
@@ -3918,9 +3920,14 @@ impl Workspace {
         Some(place.child(self.ask_card(ask, None, cx).child(probe)))
     }
 
-    /// Whether a question is in the stack at the top right (#557), not at its pane.
-    pub(super) fn asks_stacked(&self) -> bool {
-        self.asks.iter().any(|a| a.at_pane != Some(true))
+    /// Where the stack of questions at the top right was drawn last (#557), for the messages, which
+    /// go under it (#688); `None` while every question is at its pane. Its bounds hold the room its
+    /// cards' shadows have, which is free.
+    pub(super) fn asks_stack_at(&self) -> Option<Bounds<Pixels>> {
+        let stacked = self.asks.iter().any(|a| a.at_pane != Some(true));
+        let at = Some(self.asks_at.get()).filter(|at| stacked && !at.is_empty())?;
+        let low = gpui::point(at.right(), at.bottom() - px(SHADOW_ROOM));
+        Some(Bounds::from_corners(gpui::point(at.left() + px(SHADOW_ROOM), at.top()), low))
     }
 
     /// The open questions that are not at their pane (#557: it is on another tab, hidden or too
@@ -3960,7 +3967,7 @@ impl Workspace {
             TITLE_BAR_HEIGHT
         };
         let height = window.viewport_size().height - px(top);
-        // Where it lies, for the notices at the top right, which go under it (#688). They are
+        // Where it lies, for the messages at the top right, which go under it (#688). They are
         // built before it: a stack that grew or shrank draws the window once more.
         let at = self.asks_at.clone();
         let probe = gpui::canvas(
@@ -5274,43 +5281,42 @@ pub(super) mod tests {
         assert_eq!(cards(&view, cx), 0);
     }
 
-    /// #557: the notices lie over the cards at the panes. One that goes (a click on it here; its
-    /// time takes the same way) may uncover a card's buttons under the pointer: a card in a pane
-    /// the notices reached waits again, and no other, whose press would be lost for nothing.
+    /// #557: a message that lies where a card is (it may have come before the card) and goes (a
+    /// click on it here; its time takes the same way) may uncover a card's buttons under the
+    /// pointer: a card in a pane the messages reached waits again, and no other, whose press would
+    /// be lost for nothing.
     #[gpui::test]
-    fn a_notice_that_goes_makes_the_cards_under_it_wait_again(cx: &mut TestAppContext) {
-        use trunkr_pulse::display::{Notice, NoticeKind};
+    fn a_message_that_goes_makes_the_cards_under_it_wait_again(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
-        // Pane 2 reaches the window's top right, where the notices are; pane 1 does not.
+        // Pane 2 reaches the window's top right, where the messages are; pane 1 does not.
         ask(&view, 1, here.path().to_path_buf(), cx);
         ask(&view, 2, here.path().to_path_buf(), cx);
         assert!(at_pane(&view, cx));
         assert_eq!(placed(&view, 2, cx), Some(true));
-        let notice = Notice { kind: NoticeKind::Done, body: "Done".into(), color: 0 };
-        change(&view, cx, |ws, _, _| {
-            ws.notices.show("pane-1", "One", notice, trunkr_ui::mono_ms());
+        change(&view, cx, |ws, _, cx| {
+            ws.say(Message::news("One", "Something happened").pane(1), cx);
         });
         std::thread::sleep(ASK_GUARD);
         draw(cx);
-        let card = cx.debug_bounds("notice-0").expect("the notice is drawn");
+        let card = cx.debug_bounds("message-0").expect("the message is drawn");
         cx.simulate_click(card.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        cx.update(|_, cx| assert!(view.read(cx).notices.visible().is_empty(), "the notice went"));
+        cx.update(|_, cx| assert!(view.read(cx).messages().is_empty(), "the message went"));
         press_of(2, "No", cx);
         assert_eq!(cards(&view, cx), 2, "uncovered a moment ago: not for it");
         press_of(1, "No", cx);
-        assert_eq!(cards(&view, cx), 1, "far from the notices: its press counts");
+        assert_eq!(cards(&view, cx), 1, "far from the messages: its press counts");
         click_of(2, "No", cx);
         assert_eq!(cards(&view, cx), 0);
     }
 
-    /// #688: the notices at the top right go under the agents' questions there, never over them,
-    /// and back up once the questions are answered.
+    /// #688: the messages at the top right go under the agents' questions there, never over them.
+    /// They stay there when a question is answered, so none slips under the click that did it; the
+    /// next message is at the top again.
     #[gpui::test]
-    fn notices_at_the_top_right_go_under_the_questions(cx: &mut TestAppContext) {
-        use trunkr_pulse::display::{Notice, NoticeKind};
+    fn messages_go_under_the_questions(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
@@ -5320,42 +5326,43 @@ pub(super) mod tests {
         });
         ask(&view, 1, here.path().to_path_buf(), cx);
         assert_eq!(placed(&view, 1, cx), Some(false), "not in the stack");
-        let notice = Notice { kind: NoticeKind::Done, body: "Done".into(), color: 0 };
-        change(&view, cx, |ws, _, _| {
-            ws.notices.show("pane-2", "Two", notice, trunkr_ui::mono_ms());
+        change(&view, cx, |ws, _, cx| {
+            ws.say(Message::news("Two", "Something happened").pane(2), cx);
         });
-        // The stack's place is the last frame's: the notices take it in the next.
+        // The stack's place is the last frame's: the messages take it in the next.
         draw(cx);
         draw(cx);
         let no = cx.debug_bounds("agent-ask-1-No").expect("the question is drawn");
-        let card = cx.debug_bounds("notice-0").expect("the notice is drawn");
+        let card = cx.debug_bounds("message-0").expect("the message is drawn");
         assert!(card.top() > no.bottom(), "over the question: {card:?} {no:?}");
         click_of(1, "No", cx);
         draw(cx);
-        let card = cx.debug_bounds("notice-0").expect("the notice is drawn");
+        let still = cx.debug_bounds("message-0").expect("the message is drawn");
+        assert!(still.top() >= card.top(), "it moved under the click: {still:?}");
+        change(&view, cx, |ws, _, cx| ws.say(Message::news("One", "Something else"), cx));
+        draw(cx);
+        let card = cx.debug_bounds("message-0").expect("the message is drawn");
         assert!(card.top() < no.top(), "it stayed down: {card:?}");
     }
 
-    /// #688: a question at its pane at the window's right is in the notices' column too: they go
-    /// under it, and no notice lies over its words or buttons.
+    /// #688: a question at its pane at the window's right is in the messages' column too: they go
+    /// under it, and none lies over its words or buttons.
     #[gpui::test]
-    fn notices_at_the_top_right_go_under_a_question_at_its_pane(cx: &mut TestAppContext) {
-        use trunkr_pulse::display::{Notice, NoticeKind};
+    fn messages_go_under_a_question_at_its_pane(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         // Pane 2 is the right one of two: its card is at the window's top right.
         ask(&view, 2, here.path().to_path_buf(), cx);
         assert_eq!(placed(&view, 2, cx), Some(true), "not at its pane");
-        let notice = Notice { kind: NoticeKind::Done, body: "Done".into(), color: 0 };
-        change(&view, cx, |ws, _, _| {
-            ws.notices.show("pane-1", "One", notice, trunkr_ui::mono_ms());
+        change(&view, cx, |ws, _, cx| {
+            ws.say(Message::news("One", "Something happened").pane(1), cx);
         });
-        // The card's place is the last frame's: the notices take it in the next.
+        // The card's place is the last frame's: the messages take it in the next.
         draw(cx);
         draw(cx);
         let no = cx.debug_bounds("agent-ask-2-No").expect("the question is drawn");
-        let card = cx.debug_bounds("notice-0").expect("the notice is drawn");
+        let card = cx.debug_bounds("message-0").expect("the message is drawn");
         assert!(card.top() > no.bottom(), "over the question: {card:?} {no:?}");
     }
 
@@ -9276,12 +9283,12 @@ pub(super) mod tests {
                 cx.run_until_parked();
                 cx.update(|_, cx| {
                     assert!(noted_on_device(RULES_LOOKED_AT, cx));
-                    let visible = view.read(cx).notices.visible();
-                    visible.iter().filter(|n| n.notice.body == CLAUDE_ASKS_AGAIN).count()
+                    let shown = view.read(cx).messages();
+                    shown.iter().filter(|(_, line)| line == CLAUDE_ASKS_AGAIN).count()
                 })
             };
             assert_eq!(said(cx), says);
-            cx.update(|_, cx| view.update(cx, |ws, _| ws.notices = Default::default()));
+            cx.update(|_, cx| view.update(cx, |ws, _| ws.messages = Default::default()));
             assert_eq!(said(cx), 0, "once");
             let file = std::fs::read_to_string(claude.join("settings.local.json")).unwrap();
             assert_eq!(file, rules, "only read");

@@ -52,6 +52,10 @@ impl HoldClock {
         }
     }
 
+    pub fn hovered(&self) -> bool {
+        self.hovered
+    }
+
     /// Its time stands (`held`), or runs again. What is hidden stays hidden.
     pub fn hold(&mut self, held: bool, now_ms: u64) {
         let up = self.visible(now_ms);

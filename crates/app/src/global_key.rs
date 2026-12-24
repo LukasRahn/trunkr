@@ -14,6 +14,9 @@ use gpui::{AnyWindowHandle, App, Global};
 use trunkr_core::keybindings::Action;
 #[cfg(any(windows, test))]
 use trunkr_core::keybindings::{chord_tokens, is_well_formed_chord};
+use trunkr_pulse::bell::Target;
+
+use crate::workspace::Message;
 
 /// Whether this platform can hold the chord.
 pub const SUPPORTED: bool = cfg!(windows);
@@ -69,21 +72,20 @@ pub fn apply(cx: &mut App) {
         let Some(chord) = chord else { return };
         match win::hold(&chord, state.pressed.clone()) {
             Ok(held) => state.held = Some(held),
-            // At the start no window is open yet: the notice waits for the first one.
-            Err(text) => {
-                cx.spawn(async move |cx| cx.update(|cx| notice_in_front(cx, text))).detach()
-            }
+            // At the start no window is open yet: the message waits for the first one.
+            Err(text) => cx.spawn(async move |cx| cx.update(|cx| say_refused(cx, text))).detach(),
         }
     }
 }
 
-/// Mostly at the start, or after a sync brought other keys, with no click before it: a notice
-/// that stays (#394).
-fn notice_in_front(cx: &mut App, text: String) {
+/// Mostly at the start, or after a sync brought other keys, with no click before it: a message
+/// (#394), which leads to the keys.
+fn say_refused(cx: &mut App, text: String) {
     let window = cx.active_window().or_else(|| cx.windows().first().copied());
     if let Some(window) = window {
         let _ = window.update(cx, |_, window, cx| {
-            crate::workspace::notice(window, cx, "Shortcut", text);
+            let said = Message::failed("Shortcut", text).at(Target::Page("Keyboard"));
+            crate::workspace::say(window, cx, said);
         });
     }
 }
@@ -391,7 +393,7 @@ mod tests {
         assert_eq!(hotkey_of("Ctrl+~", us), None);
     }
 
-    // #620: the toast names the action, for a user who never set the default and its key.
+    // #620: the message names the action, for a user who never set the default and its key.
     #[cfg(windows)]
     #[test]
     fn a_refusal_names_bring_to_front() {
@@ -402,7 +404,7 @@ mod tests {
     }
 
     // Changing the chord drops the old hold: its key must be free again at once, for this app's
-    // next hold as for any other. Another holder's key is refused with the toast's words.
+    // next hold as for any other. Another holder's key is refused with the message's words.
     #[cfg(windows)]
     #[test]
     #[ignore = "needs a desktop session: the CI runner's service session holds no keys"]
@@ -433,13 +435,15 @@ mod tests {
         }
     }
 
-    // A chord Windows refuses says so in the window, which is not open yet at the start.
+    // A chord Windows refuses says so in the window, which is not open yet at the start. Without a
+    // workspace in it, as here, the line is a flash.
     #[gpui::test]
-    fn a_refused_chord_says_so_in_a_toast(cx: &mut TestAppContext) {
+    fn a_refused_chord_says_so_in_the_window(cx: &mut TestAppContext) {
         let window = cx.add_window(|window, cx| Root(OverlayHost::install(window, cx)));
         let text = "Bring to front: Ctrl+Alt+1 is taken by another app.";
-        cx.update(|cx| notice_in_front(cx, text.into()));
-        let said = window.update(cx, |root, _, cx| root.0.read(cx).last_toast()).unwrap();
+        cx.update(|cx| say_refused(cx, text.into()));
+        cx.run_until_parked();
+        let said = window.update(cx, |root, _, cx| root.0.read(cx).last_flash()).unwrap();
         assert_eq!(said.as_deref(), Some(text));
     }
 

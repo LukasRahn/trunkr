@@ -35,7 +35,6 @@ use trunkr_core::keybindings::{
     record_verdict, reset_binding, set_binding,
 };
 use trunkr_core::library_items::Kind;
-use trunkr_core::notice_place::{self, NoticePlace};
 use trunkr_core::onboarding::{COMMUNITY_DISCORD_URL, secure_storage_notice};
 use trunkr_core::palette::ThemeId;
 use trunkr_core::settings_index::{self as index, row_of};
@@ -234,7 +233,7 @@ const SCROLLBACK: [(&str, u64); 4] =
 const FRAMES: [(&str, FrameSize); 3] =
     [("Compact", FrameSize::Compact), ("Normal", FrameSize::Normal), ("Large", FrameSize::Large)];
 /// `settings.pulse`'s switches; their words are the index's `set-pulse-<n>`.
-const PULSE: [&str; 4] = ["enabled", "notifications", "inAppNotifications", "usage"];
+const PULSE: [&str; 3] = ["enabled", "notifications", "inAppNotifications"];
 
 /// Settings' list of the agent tools (#472): each tool, its plain name, and under it the tool's own
 /// name and, short, what it does; "asks" where a card asks the user first whatever the setting
@@ -470,8 +469,6 @@ pub(super) struct SettingsPanel {
     theme: Entity<Select>,
     /// What the Theme select was built from ([`theme_rows`]).
     theme_from: ThemeRows,
-    /// Where the in-app notices show, or Off (#688).
-    notice_place: Entity<Select>,
     default_account: Entity<Select>,
     /// What the default account's picker was built from ([`SettingsPanel::account_source`]).
     default_from: (Vec<Value>, Option<Value>),
@@ -570,13 +567,6 @@ impl SettingsPanel {
         let labels = shells.iter().map(|(_, label)| SharedString::from(*label)).collect();
         let shell = cx.new(|cx| Select::new(Size::Compact, labels, at, cx));
         let (theme, theme_changed) = Self::theme_select(cx);
-        // The places, then Off.
-        let place = crate::config::settings(cx).and_then(NoticePlace::of);
-        let at = place.and_then(|p| NoticePlace::ALL.iter().position(|q| *q == p));
-        let at = at.unwrap_or(NoticePlace::ALL.len());
-        let labels = NoticePlace::ALL.iter().map(|p| p.label()).chain(["Off"]);
-        let labels: Vec<SharedString> = labels.map(Into::into).collect();
-        let notice_place = cx.new(|cx| Select::new(Size::Compact, labels, at, cx));
         let start = setting_value(cx, "startCommand").and_then(Value::as_str).unwrap_or_default();
         let start = start.to_owned();
         let start_command = cx.new(|cx| {
@@ -601,9 +591,6 @@ impl SettingsPanel {
                 if let Some((kind, _)) = shell_options(cfg!(windows)).get(*i) {
                     set_setting(cx, "shell", json!(kind.as_str()));
                 }
-            }),
-            cx.subscribe(&notice_place, |_, _, SelectEvent::Changed(i), cx| {
-                set_notice_place(cx, NoticePlace::ALL.get(*i).copied())
             }),
             // Run on open's Mode chip comes and goes with a `claude` line (#681).
             cx.subscribe(&start_command, |_, _, e: &TextFieldEvent, cx| {
@@ -675,7 +662,6 @@ impl SettingsPanel {
             shell,
             theme,
             theme_from: theme_rows(cx),
-            notice_place,
             default_account,
             default_from: Self::account_source(cx),
             start_command,
@@ -1268,17 +1254,13 @@ impl SettingsPanel {
         let pulse = setting_value(cx, "pulse").cloned().unwrap_or(Value::Null);
         // The rest only works with Live status per pane (`PULSE[0]`): indented under it.
         let live = pulse[PULSE[0]] == true;
-        let ids: [&str; PULSE.len()] = ["set-pulse-0", "set-pulse-1", "set-pulse-2", "set-pulse-4"];
+        let ids: [&str; PULSE.len()] = ["set-pulse-0", "set-pulse-1", "set-pulse-2"];
         let mut switches: Vec<AnyElement> = PULSE
             .iter()
             .zip(ids)
             .enumerate()
             .map(|(i, (key, id))| {
                 let key = *key;
-                // In-app notices: where they show, or Off (#688).
-                if key == notice_place::SWITCH {
-                    return self.notice_place_row(id, live, t);
-                }
                 let row = icheck(id, pulse[key] == true, move |on, window, cx| {
                     set_pulse(window, cx, key, on)
                 });
@@ -1290,7 +1272,8 @@ impl SettingsPanel {
         let switch =
             icheck("set-sounds", sounds, |on, _, cx| set_setting(cx, sound::KEY, json!(on)));
         let own = Sound::ALL.map(|s| sound_row(s, live && sounds, t, cx));
-        switches.splice(3..3, [switch.under(live).into_any_element()].into_iter().chain(own));
+        switches.push(switch.under(live).into_any_element());
+        switches.extend(own);
         // Resume agent sessions: absent means on.
         let on = setting(cx, "resumeAgentSessions", true);
         let resume = icheck("set-resume-sessions", on, |on, _, cx| {
@@ -1298,25 +1281,6 @@ impl SettingsPanel {
         });
         switches.push(resume.under(live).into_any_element());
         div().child(card(switches, t))
-    }
-
-    /// Agent status' in-app notices (#688): a place or Off, indented under Live status as the
-    /// switch it replaces was.
-    fn notice_place_row(&self, id: &'static str, live: bool, t: &ChromeTheme) -> AnyElement {
-        let r = row_of(id);
-        let label = label_block(r.label, r.desc, r.tip.map(|tip| (id, tip)), t);
-        let place = div().w(px(150.0)).debug_selector(move || id.into());
-        let row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(24.0))
-            .px(px(14.0))
-            .py(px(12.0))
-            .pl(px(38.0))
-            .child(label.when(!live, |d| d.opacity(0.5)))
-            .child(place.child(self.notice_place.clone()));
-        spot(id, row)
     }
 
     /// Claude accounts: the default first, then every account a card of its own (#1204), and
@@ -1503,11 +1467,7 @@ impl SettingsPanel {
             ),
             (true, Some(true)) => {
                 let pulse = setting_value(cx, "pulse").cloned().unwrap_or(Value::Null);
-                let hint = usage_hint(
-                    pulse["enabled"] == true,
-                    pulse["usage"] == true,
-                    cfg!(target_os = "macos"),
-                );
+                let hint = usage_hint(pulse["enabled"] == true, cfg!(target_os = "macos"));
                 let view = card_usage(usage, trunkr_core::clock::epoch_now_ms() as f64, &hint);
                 (view.bars, view.footer, view.hint, false, view.resets)
             }
@@ -3147,14 +3107,6 @@ fn set_sound_file(cx: &mut App, which: Sound, path: Option<String>) {
     set_setting(cx, sound::FILES_KEY, Value::Object(files));
 }
 
-/// Agent status' in-app notices (#688): `place`, or Off for none. The on/off switch follows it.
-fn set_notice_place(cx: &mut App, place: Option<NoticePlace>) {
-    if let Some(place) = place {
-        set_setting(cx, notice_place::KEY, json!(place.id()));
-    }
-    save_pulse(cx, notice_place::SWITCH, place.is_some());
-}
-
 fn save_pulse(cx: &mut App, key: &str, on: bool) {
     let mut pulse = setting_value(cx, "pulse").cloned().filter(Value::is_object);
     let pulse = pulse.get_or_insert_with(|| json!({}));
@@ -3342,6 +3294,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_settings_on(Cat::Admin, window, cx);
+    }
+
+    /// Settings on the page called `name`, as a message names it
+    /// ([`trunkr_pulse::bell::Target::Page`]).
+    pub(super) fn open_settings_page(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(page) = Cat::ALL.into_iter().find(|page| page.label() == name) {
+            self.open_settings_on(page, window, cx);
+        }
     }
 
     /// Settings on `page`: a menu's link straight to a page ("Claude account settings"). A page no
@@ -4213,36 +4178,12 @@ mod tests {
         draw_now(cx);
     }
 
-    /// #688: Agent status' In-app notifications is a place or Off. A config with the switch off
-    /// opens on Off; a place switches it on again, Off switches it off.
-    #[gpui::test]
-    fn in_app_notifications_take_a_place_or_off(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
-        let open = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| {
-                view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
-            });
-            let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-            cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Pulse, cx)));
-            draw_now(cx);
-            assert!(cx.debug_bounds("set-pulse-2").is_some(), "the row is not drawn");
-            cx.update(|_, cx| panel.read(cx).notice_place.read(cx).selected())
-        };
-        let read = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| {
-                let s = crate::config::settings(cx).unwrap();
-                (NoticePlace::of(s), s["pulse"][notice_place::SWITCH].clone())
-            })
-        };
-        assert_eq!(open(cx), 0, "Top right unless set");
-        assert_eq!(read(cx), (Some(NoticePlace::TopRight), json!(true)));
-        cx.update(|_, cx| set_notice_place(cx, None));
-        assert_eq!(read(cx), (None, json!(false)), "Off is the switch off");
-        // Closed: the next one reads the config again.
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.open.settings = None));
-        assert_eq!(open(cx), NoticePlace::ALL.len(), "a config with the switch off opens on Off");
-        cx.update(|_, cx| set_notice_place(cx, Some(NoticePlace::BottomLeft)));
-        assert_eq!(read(cx), (Some(NoticePlace::BottomLeft), json!(true)));
+    /// The pages messages lead to are there under these names.
+    #[test]
+    fn every_page_a_message_names_exists() {
+        for name in ["Keyboard", "Port forwards", "Trunkr account"] {
+            assert!(Cat::ALL.iter().any(|page| page.label() == name), "{name}");
+        }
     }
 
     /// #641: the tools that always asked have Ask and Allow beside them as well; what still asks

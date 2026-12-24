@@ -2192,6 +2192,9 @@ impl Render for TerminalView {
                             let font = (&fonts.regular, font_size);
                             paint_composing(text, at, font, &theme, window, cx);
                         }
+                        if let Some(at) = caret.get() {
+                            trunkr_ui::note_typing(&input_focus, bounds, at, window, cx);
+                        }
                         let handler = WeakInput { view: input_view, bounds };
                         window.handle_input(&input_focus, handler, cx);
                     },

@@ -22,6 +22,7 @@ mod helpers;
 mod home;
 mod host_paste;
 mod memory;
+mod messages;
 pub(crate) mod onboarding;
 mod pane_agent;
 mod parts;
@@ -51,8 +52,9 @@ pub use side_panel::{ShowSideTab, ToggleSidePanel};
 pub use block_pane::OpenBlockPane;
 pub(crate) use block_pane::pane_blocks;
 pub use browser::SplitBrowser;
+pub use messages::{Message, say};
 pub use prompts::{OpenPrompts, UsePrompt};
-pub(crate) use pulse::{notice, state_mark};
+pub(crate) use pulse::state_mark;
 pub(crate) use saved::pick_relink;
 
 use std::cell::Cell;
@@ -90,7 +92,7 @@ use trunkr_core::tree::{self, Node};
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
 use trunkr_discord::View;
 use trunkr_pulse::agent_session::with_agent_sessions;
-use trunkr_pulse::display::NoticeStack;
+use trunkr_pulse::bell::Target;
 use trunkr_pulse::state::AgentState;
 use trunkr_ui::motion;
 use trunkr_ui::{InlineEdit, InlineEditEvent, OverlayHost, chrome, hsla, ui_font};
@@ -226,9 +228,9 @@ const CARD_RADIUS: f32 = tokens::RADIUS_MD;
 const CLOSE_ARM: Duration = Duration::from_millis(3000);
 /// How often the session is saved if it changed (`setInterval(persist, 5000)`).
 const AUTOSAVE_EVERY: Duration = Duration::from_secs(5);
-/// The toast when the autosave could not write the config: it tries again every tick.
-const SAVE_FAILED: &str = "Settings could not be saved. Retrying";
-const SIGNED_OUT: &str = "Signed out. Settings Sync is paused.";
+/// The message when the autosave could not write the config: it tries again every tick.
+const SAVE_FAILED: &str = "Could not be saved. Retrying";
+const SIGNED_OUT: &str = "Signed out. Sync is paused";
 /// How long the zoom keys rest before the global font size is saved (#201).
 const FONT_SAVE_DELAY: Duration = Duration::from_millis(500);
 /// The boot screen goes at the latest after this, output or not (`BOOT_WATCHDOG_MS`).
@@ -357,20 +359,16 @@ pub struct Workspace {
     projects: projects::Projects,
     /// A page drawn where the panes go, instead of them: Home (#14), the workspace wizard (#15).
     page: Option<AnyView>,
-    /// The in-app cards about panes that want the user, where Settings puts them (#688).
-    notices: NoticeStack,
-    /// Where they were drawn last: they lie over a card at a pane there (#557).
-    notices_at: Rc<Cell<Bounds<Pixels>>>,
+    /// The messages at the top right, and the bell that keeps them.
+    messages: messages::Messages,
     /// The agents' open questions (#401, #410), one card each.
     asks: Vec<agent_asks::AgentAsk>,
     /// The pane whose card the pointer is over (#557): the other panes dim meanwhile.
     ask_hover: Option<PaneId>,
     /// Where their stack is scrolled, when the cards are taller than the window.
     asks_scroll: gpui::ScrollHandle,
-    /// Where their stack at the top right was drawn last: the notices there go under it (#688).
+    /// Where their stack at the top right was drawn last: the messages go under it (#688).
     asks_at: Rc<Cell<Bounds<Pixels>>>,
-    /// The leaf of the pane whose notice the pointer is over (#688), as `ask_hover`.
-    notice_hover: Option<String>,
     /// The card under the update pill (#685).
     update_notice: titlebar::UpdateNotice,
     /// Whether this run looked once at offering Codex Trunkr's tools (#445).
@@ -394,10 +392,10 @@ pub struct Workspace {
     ssh_running: std::sync::Arc<std::sync::Mutex<HashSet<PaneId>>>,
     /// The blink while a frame blinks and things may move, else `None`.
     blink: Option<pulse::Blink>,
-    /// How often a pane came to need the user: each rings Activity's bell once (#687).
+    /// How often a pane came to need the user: each swings the bell once (#687).
     bell_rings: usize,
     /// When the last sound went out and for what (#758): one for a storm of statuses.
-    last_sound: Option<(u64, trunkr_pulse::display::NoticeKind)>,
+    last_sound: Option<(u64, trunkr_pulse::bell::Kind)>,
     /// The minute the rows' times were drawn for (#753): the sweep draws them again in the next.
     age_minute: u64,
     /// The pane the jump key went to last (#753): a torn-off one takes the keys in its own
@@ -753,13 +751,11 @@ impl Workspace {
             saved: saved::Saved::default(),
             projects: projects::Projects::default(),
             page: None,
-            notices: NoticeStack::default(),
-            notices_at: Rc::default(),
+            messages: messages::Messages::default(),
             asks: Vec::new(),
             ask_hover: None,
             asks_scroll: gpui::ScrollHandle::new(),
             asks_at: Rc::default(),
-            notice_hover: None,
             update_notice: titlebar::UpdateNotice::default(),
             codex_offered: false,
             started: HashMap::new(),
@@ -828,7 +824,7 @@ impl Workspace {
             this.start_autosave(cx);
             this.onboard(window, cx);
             if let Some(warning) = crate::config::load_warning(cx) {
-                this.notice("Settings", warning, cx);
+                this.say(Message::failed("Settings", warning), cx);
             }
             this.look_at_claudes_rules(cx);
         }
@@ -1026,18 +1022,18 @@ impl Workspace {
         (kept, live.len() + untabbed)
     }
 
-    /// The session as `key` is on disk: the notice that it could not be saved is over.
+    /// The session as `key` is on disk: the message that it could not be saved is over.
     fn session_saved(&mut self, key: String, cx: &mut Context<Self>) {
         self.autosave.persisted = Some(key);
         self.autosave.warned = false;
-        self.drop_notice("Settings", SAVE_FAILED, cx);
+        self.unsay("save", cx);
     }
 
     /// A save failed. The config is the user's settings too: a save that keeps failing is said,
     /// once, until one goes through.
     fn session_not_saved(&mut self, cx: &mut Context<Self>) {
         if !std::mem::replace(&mut self.autosave.warned, true) {
-            self.notice("Settings", SAVE_FAILED, cx);
+            self.say(Message::failed("Settings", SAVE_FAILED).stays("save"), cx);
         }
     }
 
@@ -1638,6 +1634,7 @@ impl Workspace {
     fn reopen_tab(&mut self, _: &ReopenTab, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.tabs.active_index();
         let Some(ids) = self.tabs.reopen() else { return };
+        self.drop_undo();
         // Its workspace is open again by now: that tab is selected instead.
         if ids.is_empty() {
             self.activate_in_tab(window, cx);
@@ -1671,6 +1668,7 @@ impl Workspace {
         self.end_rename_of(id);
         self.activated.forget(id);
         self.maximized.remove(&id);
+        self.forget_messages(id);
     }
 
     /// A sign-in or -out from anywhere (a submit, the heartbeat, the clock): the account button
@@ -1687,12 +1685,15 @@ impl Workspace {
             match by_hand {
                 ByHand::LogOut => trunkr_ui::toast(window, cx, SIGNED_OUT),
                 ByHand::Delete => {}
-                ByHand::No => self.notice("Account", SIGNED_OUT, cx),
+                ByHand::No => {
+                    let said = Message::failed("Account", SIGNED_OUT);
+                    self.say(said.at(Target::Page("Trunkr account")).stays("signed-out"), cx);
+                }
             }
         }
         self.signed_in = Some(signed_in);
         if signed_in {
-            self.drop_notice("Account", SIGNED_OUT, cx);
+            self.unsay("signed-out", cx);
             self.signed_in_under_welcome(window, cx);
             crate::account_dialogs::ensure_username(window, cx);
             self.welcome_premium(window, cx);
@@ -1718,9 +1719,12 @@ impl Workspace {
                 self.abandon_detached(pane, cx);
             }
         }
-        for id in self.tabs.close_tab(index) {
+        let title = self.tabs.shown_title(index).to_owned();
+        let closed = self.tabs.close_tab(index);
+        for &id in &closed {
             self.forget_pane(id);
         }
+        self.tab_closed(title, closed.len(), cx);
         // Closed from Home's menu (#582): Home stays, with its search (#891). The last tab:
         // Home comes up.
         let on_home = self.page.as_ref().is_some_and(|p| p.entity_id() == self.home.entity_id());
@@ -2716,9 +2720,9 @@ impl Render for Workspace {
             .child(body)
             // Over the title bar and the panes, under the menus, dialogs and cards.
             .children(self.render_cat(cx))
-            // Under Settings and the dialogs' dim (#1182): a notice that stays covers none of
+            // Under Settings and the dialogs' dim (#1182): a message that stays covers none of
             // their controls.
-            .children(self.render_notices(&t, window, cx));
+            .children(self.render_messages(&t, window, cx));
         // The overlay beside the content, not in it: no workspace key acts behind a dialog.
         let content = self.with_settings(content);
         let root = trunkr_ui::window_root(content, &self.overlay)

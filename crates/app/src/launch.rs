@@ -291,9 +291,6 @@ impl Launcher {
     pub fn reload(&mut self, config: &Config) {
         let settings = config.get("settings");
         let setting = |key: &str| settings.and_then(|s| s.get(key));
-        let pulse = |key: &str| {
-            setting("pulse").and_then(|p| p.get(key)).and_then(Value::as_bool).unwrap_or(false)
-        };
         self.shell = setting("shell")
             .and_then(Value::as_str)
             .and_then(ShellKind::parse)
@@ -302,7 +299,8 @@ impl Launcher {
             .run
             .clone()
             .or_else(|| setting("startCommand").and_then(Value::as_str).map(Into::into));
-        self.pulse = Pulse { enabled: pulse("enabled"), usage: pulse("usage") };
+        let pulse = setting("pulse").and_then(|p| p.get("enabled")).and_then(Value::as_bool);
+        self.pulse = Pulse { enabled: pulse.unwrap_or(false) };
         self.agent_modes =
             setting("agentModes").and_then(Value::as_object).cloned().unwrap_or_default();
         // Settings' switch for the agent tools (#472), on unless switched off.
@@ -1165,7 +1163,8 @@ mod tests {
         }
         assert_eq!(launch.lines, ["cd x", "claude"]);
         assert_eq!(var(&launch, names::PANE_ID_VAR), Some("pane-4"));
-        assert_eq!(var(&launch, names::USAGE_VAR), None);
+        // An older version's switch for the plan limits is not read: they come with the status.
+        assert_eq!(var(&launch, names::USAGE_VAR), Some("1"));
         let queue = Path::new("/h/.trunkr").join("prompt-queue").join("key").join("pane-4");
         assert_eq!(var(&launch, names::QUEUE_DIR_VAR), queue.to_str());
     }

@@ -62,9 +62,10 @@ pub fn no_questions(args: Vec<String>) -> Vec<String> {
     ["-o", "BatchMode=yes"].into_iter().map(String::from).chain(args).collect()
 }
 
-/// The toast when a forward went off with nobody watching (a retry, the restore at start).
-pub fn stopped_notice(name: &str, why: &str) -> String {
-    format!("Port forward {name} is off: {why}")
+/// What the message says when a forward went off with nobody watching (a retry, the restore at
+/// start).
+pub fn stopped_line(name: &str, why: &str) -> String {
+    format!("{name} is off: {why}")
 }
 
 /// Which way it forwards.
@@ -1067,7 +1068,7 @@ mod tests {
     fn an_automatic_attempt_without_askpass_asks_nothing() {
         let args = no_questions(vec!["-N".into(), "h".into()]);
         assert_eq!(args, ["-o", "BatchMode=yes", "-N", "h"]);
-        assert_eq!(stopped_notice("DB", "Login refused"), "Port forward DB is off: Login refused");
+        assert_eq!(stopped_line("DB", "Login refused"), "DB is off: Login refused");
     }
 
     #[test]

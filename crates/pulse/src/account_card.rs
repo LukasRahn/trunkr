@@ -76,13 +76,12 @@ pub fn reset_in(resets_at: Option<&str>, now: f64) -> Option<ResetIn> {
 }
 
 /// Why a card has no current reading, and what turns one on: a reading exists only while Claude
-/// Code runs in a pane of the account with the Pulse hook's usage switch on.
-pub fn usage_hint(pulse_on: bool, usage_on: bool, macos: bool) -> String {
-    let base = if pulse_on && usage_on {
+/// Code runs in a pane of the account with Pulse on.
+pub fn usage_hint(pulse_on: bool, macos: bool) -> String {
+    let base = if pulse_on {
         "Usage is measured while Claude Code runs in a pane of this account."
     } else {
-        "Turn on \u{201c}Live status per pane\u{201d} and \u{201c}Show account usage in the \
-         header\u{201d} in Agent status to measure usage."
+        "Turn on \u{201c}Live status per pane\u{201d} in Agent status to measure usage."
     };
     match plan_absence_note(macos, 0) {
         Some(mac) => format!("{base} {mac}"),
@@ -380,8 +379,8 @@ mod tests {
 
     #[test]
     fn the_hint_names_the_switches_while_they_are_off() {
-        assert!(usage_hint(true, true, false).starts_with("Usage is measured while"));
-        assert!(usage_hint(true, false, false).starts_with("Turn on"));
-        assert!(usage_hint(true, true, true).contains("Keychain"));
+        assert!(usage_hint(true, false).starts_with("Usage is measured while"));
+        assert!(usage_hint(false, false).starts_with("Turn on"));
+        assert!(usage_hint(true, true).contains("Keychain"));
     }
 }

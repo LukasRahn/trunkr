@@ -145,7 +145,7 @@ fn powershell_starts_in_the_folder_with_the_pane_variables() {
     let dir = folder_with_probe();
     let spec = shell(ShellKind::Powershell);
     assert!(spec.file.ends_with("System32\\WindowsPowerShell\\v1.0\\powershell.exe"), "{spec:?}");
-    let pulse = Pulse { enabled: true, usage: true };
+    let pulse = Pulse { enabled: true };
     let pane = start(spec, dir.path(), pulse);
     pane.type_line(&format!(
         "echo \"[$env:{}][$env:TERM][$env:{}][f$env:{}][$env:{}][$((Get-Location).Path)]\"",

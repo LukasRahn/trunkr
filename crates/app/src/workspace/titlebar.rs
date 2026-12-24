@@ -1,6 +1,6 @@
 //! The title bar: the brand, +, and on Windows the window's own buttons, drawn here because the
-//! window has no frame. The rest of the bar moves the window. After +, the update pill (#34); the
-//! agent inbox's pill went into Activity (#687). Being offline is the account button's line. At its
+//! window has no frame. The rest of the bar moves the window. After +, the update pill (#34). At the
+//! right the tools and the bell ([`super::messages`]). Being offline is the account button's line. At its
 //! two ends, over their columns, the buttons that hide and show the sidebar and the side panel
 //! (#437). Under the update pill, once per start, the card that says an update is ready (#685).
 
@@ -79,14 +79,14 @@ enum BarItem {
     NewTab,
     /// The update's pill, while it shows.
     Update,
-    Activity,
     Sftp,
     Forwards,
+    Bell,
 }
 
 /// The items on each side of the free stretch, from the left.
 const LEFT: [BarItem; 4] = [BarItem::Sidebar, BarItem::Brand, BarItem::NewTab, BarItem::Update];
-const RIGHT: [BarItem; 4] = [BarItem::Activity, BarItem::Sftp, BarItem::Forwards, BarItem::Panel];
+const RIGHT: [BarItem; 4] = [BarItem::Sftp, BarItem::Forwards, BarItem::Bell, BarItem::Panel];
 
 impl Workspace {
     /// The title bar in its place in the window: a cached part ([`super::parts`]) in the strip
@@ -285,9 +285,9 @@ impl Workspace {
                 });
                 return pill.into_iter().collect();
             }
-            BarItem::Activity => row("Activity", |ws, window, cx| {
-                ws.open_activity_list(window.mouse_position(), window, cx)
-            }),
+            BarItem::Bell => {
+                row("Messages", |ws, window, cx| ws.open_bell(window.mouse_position(), window, cx))
+            }
             BarItem::Sftp => {
                 row("SFTP", |ws, window, cx| ws.open_sftp(&crate::sftp::OpenSftp, window, cx))
             }
@@ -333,7 +333,7 @@ impl Workspace {
                 let pill = update_pill(t, &self.update_notice.pill, cx);
                 return pill.map(IntoElement::into_any_element).into_iter().collect();
             }
-            BarItem::Activity => return vec![self.activity_button(t, cx)],
+            BarItem::Bell => return vec![self.bell_button(t, cx)],
             BarItem::Sftp => {
                 let running = sftp_running(cx);
                 let label = trunkr_core::sftp::menu_label(running);
@@ -690,7 +690,7 @@ impl Workspace {
         .w(px(2.0 * ARROW_HALF))
         .h(px(ARROW_H + 1.0));
         // Where it lies, for the browser pages it covers: one it comes to reach, or no longer
-        // does, is told so in the next frame (as the notices do, `render_notices`).
+        // does, is told so in the next frame (as the messages do, `render_messages`).
         let at = self.update_notice.at.clone();
         let pages = self.pages_under(|page| super::browser::reaches(at.get(), page), cx);
         let probe = canvas(
@@ -714,7 +714,7 @@ impl Workspace {
         let notice = motion::card_in(
             notice,
             "update-notice-in",
-            super::pulse::NOTICE_IN_MS,
+            super::messages::MESSAGE_IN_MS,
             Side::Above,
             Curve::EASE,
             cx,
@@ -960,7 +960,7 @@ mod tests {
             cx.run_until_parked();
             cx.update(|_, cx| overlay.read(cx).tip_text().map(|t| t.to_string()))
         };
-        for (id, name) in [("tool-sftp", "sftp"), ("tool-activity", "activity")] {
+        for (id, name) in [("tool-sftp", "sftp"), ("tool-bell", "messages")] {
             let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center();
             cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
             cx.run_until_parked();
@@ -973,7 +973,7 @@ mod tests {
             let shown = tip(cx).unwrap_or_else(|| panic!("{id} shows no tooltip"));
             assert!(shown.to_lowercase().contains(name), "{id}: {shown}");
         }
-        let at = cx.debug_bounds("tool-activity").unwrap().center();
+        let at = cx.debug_bounds("tool-bell").unwrap().center();
         cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(tip(cx), None, "a press leaves the tooltip over what it opens");
@@ -1075,8 +1075,8 @@ mod tests {
             "brand",
             "new-tab",
             "search-pill",
-            "tool-activity",
             "tool-sftp",
+            "tool-bell",
             "side-panel-btn",
         ];
         let mut last = f32::NEG_INFINITY;

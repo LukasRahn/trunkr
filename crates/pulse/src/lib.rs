@@ -7,7 +7,7 @@
 //! accounts a pane runs under ([`accounts`]), the prompt queue the hook delivers ([`queue`]), and
 //! Claude Code's own memory notes across those accounts ([`memory`], on [`notes`]). For the user:
 //! the three states they read ([`state`]), who is blocked on them and for how long ([`wait`]), the
-//! inbox Activity lists them by ([`inbox`]), the notices a status gives ([`display`]), and the
+//! notices a status gives ([`display`]), the bell and the messages they go to ([`bell`]), and the
 //! agent start a pane hears from a file instead ([`start`]). From Claude Code's own transcripts:
 //! the tokens used in the last 30 days ([`usage`]), and how full a session's context window is
 //! ([`context`]). Other agents than Claude Code (#283): OpenCode reports through a bundled plugin
@@ -17,11 +17,11 @@
 pub mod account_card;
 pub mod accounts;
 pub mod agent_session;
+pub mod bell;
 pub mod context;
 pub mod display;
 pub mod handoff;
 pub mod hooks;
-pub mod inbox;
 pub mod memory;
 pub mod notes;
 pub mod opencode;
@@ -317,17 +317,12 @@ pub enum Channel {
     InApp,
 }
 
-/// Which channel a pane's new `status` notifies on, if any. `pulse` is the config's
+/// Which channel a pane's notice ([`display::next_notice`]) takes, if any. `pulse` is the config's
 /// `settings.pulse`. Its `enabled` gates both: with Pulse off the hook is not installed, so a
 /// status there can only come from a forged line, which must never raise a notification (#468).
-pub fn notify_channel(
-    pulse: &Value,
-    status: Status,
-    window_focused: bool,
-    pane_active: bool,
-) -> Option<Channel> {
+pub fn notify_channel(pulse: &Value, window_focused: bool, pane_active: bool) -> Option<Channel> {
     let on = |key: &str| pulse[key] == true;
-    if !on("enabled") || !matches!(status, Status::Waiting | Status::Done) {
+    if !on("enabled") {
         return None;
     }
     if !window_focused {
@@ -637,37 +632,30 @@ mod tests {
     fn notifies_on_no_channel_while_pulse_is_off() {
         // The shipped default: Pulse off, both channels on.
         let off = pulse(false, true, true);
-        for status in [Status::Waiting, Status::Done] {
-            for focused in [true, false] {
-                for active in [true, false] {
-                    assert_eq!(notify_channel(&off, status, focused, active), None);
-                }
+        for focused in [true, false] {
+            for active in [true, false] {
+                assert_eq!(notify_channel(&off, focused, active), None);
             }
         }
         // The same inputs do pick a channel with Pulse on, so the gate is what said no.
         let on = pulse(true, true, true);
-        assert_eq!(notify_channel(&on, Status::Waiting, false, false), Some(Channel::Os));
-        assert_eq!(notify_channel(&on, Status::Waiting, true, false), Some(Channel::InApp));
-        assert_eq!(notify_channel(&json!({}), Status::Done, false, false), None);
+        assert_eq!(notify_channel(&on, false, false), Some(Channel::Os));
+        assert_eq!(notify_channel(&on, true, false), Some(Channel::InApp));
+        assert_eq!(notify_channel(&json!({}), false, false), None);
     }
 
     #[test]
     fn picks_the_channel_by_focus_and_flags() {
         let on = pulse(true, true, true);
-        assert_eq!(notify_channel(&on, Status::Done, false, false), Some(Channel::Os));
-        assert_eq!(notify_channel(&on, Status::Done, false, true), Some(Channel::Os));
-        assert_eq!(notify_channel(&on, Status::Done, true, false), Some(Channel::InApp));
+        assert_eq!(notify_channel(&on, false, true), Some(Channel::Os));
         // The pane the user already watches says nothing.
-        assert_eq!(notify_channel(&on, Status::Waiting, true, true), None);
+        assert_eq!(notify_channel(&on, true, true), None);
         let no_os = pulse(true, false, true);
-        assert_eq!(notify_channel(&no_os, Status::Done, false, false), None);
-        assert_eq!(notify_channel(&no_os, Status::Done, true, false), Some(Channel::InApp));
+        assert_eq!(notify_channel(&no_os, false, false), None);
+        assert_eq!(notify_channel(&no_os, true, false), Some(Channel::InApp));
         let no_in_app = pulse(true, true, false);
-        assert_eq!(notify_channel(&no_in_app, Status::Done, true, false), None);
-        assert_eq!(notify_channel(&no_in_app, Status::Done, false, false), Some(Channel::Os));
-        for status in [Status::Working, Status::Idle, Status::Exited] {
-            assert_eq!(notify_channel(&on, status, false, false), None);
-        }
+        assert_eq!(notify_channel(&no_in_app, true, false), None);
+        assert_eq!(notify_channel(&no_in_app, false, false), Some(Channel::Os));
     }
 
     #[test]

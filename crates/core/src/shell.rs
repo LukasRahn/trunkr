@@ -349,11 +349,10 @@ pub fn resolve_spawn_cwd(
     }
 }
 
-/// The settings under `settings.pulse` that reach a pane's environment.
+/// What of `settings.pulse` reaches a pane's environment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pulse {
     pub enabled: bool,
-    pub usage: bool,
 }
 
 /// The environment a pane's shell gets on top of the app's own: `Some` sets a variable, `None`
@@ -386,8 +385,8 @@ pub fn pane_env(
         ("ARGV0".into(), None),
         (names::PANE_VAR.into(), Some("1".into())),
         (names::PANE_ID_VAR.into(), Some(pane_id.into())),
-        // Pulse's usage readout, only while Pulse is on.
-        (names::USAGE_VAR.into(), on(pulse.enabled && pulse.usage)),
+        // The account's plan limits come with the status.
+        (names::USAGE_VAR.into(), on(pulse.enabled)),
         // Only ever removed: nothing here reads the paths the hook would then report.
         (names::FILE_MENTIONS_VAR.into(), None),
         (names::QUEUE_DIR_VAR.into(), queue.map(|dir| dir.to_string_lossy().into_owned())),
@@ -860,7 +859,7 @@ mod tests {
     /// stays silent there, and ours reads its own.
     #[test]
     fn a_pane_gets_no_variable_of_the_former_app() {
-        let env = pane_env("pane-1", Pulse { enabled: true, usage: true }, |_| Some("/q".into()));
+        let env = pane_env("pane-1", Pulse { enabled: true }, |_| Some("/q".into()));
         let former = env.iter().filter(|(key, _)| key.starts_with(names::OLD_PANE_VAR));
         let mut removed: Vec<&str> = Vec::new();
         for (key, value) in former {
@@ -871,22 +870,17 @@ mod tests {
     }
 
     #[test]
-    fn pulse_variables_follow_pulse_and_its_sub_settings() {
+    fn pulse_variables_follow_pulse() {
         let queue = |id: &str| Some(PathBuf::from(format!("/q/{id}")));
-        let usage_only = Pulse { enabled: true, usage: true };
-        let env = pane_env("pane-1", usage_only, queue);
+        let on = Pulse { enabled: true };
+        let env = pane_env("pane-1", on, queue);
         assert_eq!(get(&env, names::USAGE_VAR), Some("1"));
         assert_eq!(get(&env, names::QUEUE_DIR_VAR), Some("/q/pane-1"));
-        let without = Pulse { enabled: true, usage: false };
-        let env = pane_env("pane-1", without, queue);
-        assert_eq!(get(&env, names::USAGE_VAR), None);
-        // Sub-settings without Pulse do nothing.
-        let off = Pulse { enabled: false, usage: true };
-        let env = pane_env("pane-1", off, queue);
+        let env = pane_env("pane-1", Pulse { enabled: false }, queue);
         assert_eq!(get(&env, names::USAGE_VAR), None);
         assert_eq!(get(&env, names::QUEUE_DIR_VAR), None);
         // A queue folder that cannot be had: none.
-        let env = pane_env("pane-1", usage_only, |_| None);
+        let env = pane_env("pane-1", on, |_| None);
         assert_eq!(get(&env, names::QUEUE_DIR_VAR), None);
     }
 

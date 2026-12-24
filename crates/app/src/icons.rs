@@ -174,8 +174,11 @@ pub const FOLDER: &[u8] = line_icon!(
 /// An arrow turning off its way: a symbolic link.
 pub const LINK: &[u8] =
     line_icon!(r#"<path d="m15 14 5-5-5-5"/>"#, r#"<path d="M4 20v-7a4 4 0 0 1 4-4h12"/>"#);
-/// A pulse line: the title bar's Activity (#624).
-pub const ACTIVITY: &[u8] = line_icon!(r#"<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>"#);
+/// A bell: the title bar's messages.
+pub const BELL: &[u8] = line_icon!(
+    r#"<path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9Z"/>"#,
+    r#"<path d="M10 20a2.2 2.2 0 0 0 4 0"/>"#
+);
 /// An arrow up and one down: the title bar's SFTP browser (#579).
 pub const TRANSFER: &[u8] =
     line_icon!(r#"<path d="M7 20V4M3 8l4-4 4 4"/>"#, r#"<path d="M17 4v16M13 16l4 4 4-4"/>"#);

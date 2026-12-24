@@ -40,7 +40,6 @@ pub mod memory_index;
 pub mod memory_note;
 pub mod motion;
 pub mod names;
-pub mod notice_place;
 pub mod onboarding;
 pub mod osc;
 pub mod page_files;

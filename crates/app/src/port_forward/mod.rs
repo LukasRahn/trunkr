@@ -23,11 +23,12 @@ use trunkr_askpass::Prompter;
 use trunkr_core::port_forward::{self as pf, Ended, Next};
 use trunkr_core::ssh_reconnect::Reconnect;
 use trunkr_core::ssh_tmux::EXEC_ENV;
+use trunkr_pulse::bell::Target;
 
 use crate::config;
 use crate::launch::SftpLease;
 use crate::ssh_ask::{self, SshQuestion};
-use crate::workspace::Workspace;
+use crate::workspace::{Message, Workspace};
 use run::{Run, RunState};
 
 // The editor in Settings (the Ctrl+K picker, the quick menu's "Edit forwards…"), and the title
@@ -355,14 +356,21 @@ fn fail(id: &str, why: String, cx: &mut App) {
     set_on(cx, id, None);
 }
 
+const TITLE: &str = "Port forwards";
+
+/// `message` leads to the forwards' page.
+fn about(message: Message) -> Message {
+    message.at(Target::Page("Port forwards"))
+}
+
 /// [`fail`] with its row perhaps out of sight (a retry, the restore at start, a switch in the quick
-/// menu): a notice in the main window says which forward went off and why.
+/// menu): a message in the main window says which forward went off and why.
 fn fail_unwatched(id: &str, why: String, cx: &mut App) {
-    let notice = pf::stopped_notice(&name_of(cx, id), &why);
+    let line = pf::stopped_line(&name_of(cx, id), &why);
     fail(id, why, cx);
     if cx.has_global::<PortForwards>() {
         let main = cx.global::<PortForwards>().main;
-        let _ = main.update(cx, |ws, _, cx| ws.notice("Port forwards", notice, cx));
+        let _ = main.update(cx, |ws, _, cx| ws.say(about(Message::failed(TITLE, line)), cx));
     }
 }
 
@@ -611,13 +619,9 @@ fn restore(cx: &mut App) {
     }
     let text = said.join(". ");
     let main = cx.global::<PortForwards>().main;
-    // Only a forward left off carries the warning dot.
-    let warn = !plan.changed.is_empty();
-    let _ = main.update(cx, |ws, _, cx| {
-        if warn {
-            ws.notice("Port forwards", text, cx);
-        } else {
-            ws.good_notice("Port forwards", text, cx);
-        }
-    });
+    // Only a forward left off is a failure.
+    let left_off = !plan.changed.is_empty();
+    let message = if left_off { Message::failed } else { Message::news };
+    let said = about(message(TITLE, text));
+    let _ = main.update(cx, |ws, _, cx| ws.say(said, cx));
 }

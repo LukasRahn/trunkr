@@ -33,6 +33,7 @@ use trunkr_ui::{
 
 use crate::config::AppConfig;
 use crate::editor_dialogs::{ask_discard, unreadable};
+use crate::workspace::Message;
 use crate::workspace::side_panel::{DocEvent, SideContext, SideTabView};
 use doc::{DocOut, FileDoc};
 
@@ -358,7 +359,7 @@ impl FilesPanel {
         let gone = self.workspace.as_deref().is_none_or(|id| self.roots(id, cx).0.is_none());
         if gone {
             let said = format!("Workspace removed: “{dirty}” not saved");
-            crate::workspace::notice(window, cx, "Files", said);
+            crate::workspace::say(window, cx, Message::failed("Files", said));
             return self.commit(workspace, name, root, home, cx);
         }
         let mut opts = DialogOptions::new(

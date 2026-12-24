@@ -35,7 +35,12 @@ pub enum MenuFamily {
     /// Memory's bucket lists: floating, but up to 520 px (90 % of the window at most), and a long
     /// row wraps instead of ending in "…".
     Wide,
+    /// The bell's list: floating, but up to 420 px, its labels at most [`LABEL_MAX`].
+    List,
 }
+
+/// The widest the labels of a [`MenuFamily::List`] get before what stands after them.
+const LABEL_MAX: f32 = 150.0;
 
 pub type OnSelect = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -436,6 +441,7 @@ fn with_host(
 struct Look {
     t: ChromeTheme,
     wide: bool,
+    list: bool,
     context: bool,
     hover_bg: Rgba,
     gutter: bool,
@@ -504,8 +510,9 @@ fn label_text(
             .when(look.wide, |d| d.whitespace_normal())
             .when(!look.wide, |d| d.overflow_hidden().whitespace_nowrap().text_ellipsis())
             .child(meta.clone());
-        // A pixel over the measured width: a label is never cut by its own column.
-        let name = div().flex_none().w(col + px(1.0)).whitespace_nowrap().child(label.clone());
+        // A pixel over the measured width: a label is never cut by its own column, but in a list.
+        let name = div().flex_none().w(col + px(1.0)).whitespace_nowrap();
+        let name = name.overflow_hidden().text_ellipsis().child(label.clone());
         let row = div().flex().flex_1().min_w(px(0.0)).debug_selector(sel).child(name).child(about);
         return match tip {
             Some(tip) => Tip::new(id, tip, row).flex_1().into_any_element(),
@@ -816,7 +823,11 @@ fn menu_box(look: Look, window: &Window) -> gpui::Div {
     let view = window.viewport_size();
     // The window's height less 8 px of room, 4 px of padding and the border at each end.
     let max_h = view.height - px(2.0 * tokens::MENU_EDGE + 2.0 * tokens::MENU_PAD + 2.0);
-    let max_w = if look.wide { px(520.0).min(view.width * 0.9) } else { px(260.0) };
+    let max_w = match (look.wide, look.list) {
+        (true, _) => px(520.0).min(view.width * 0.9),
+        (_, true) => px(420.0).min(view.width * 0.9),
+        _ => px(260.0),
+    };
     div()
         .relative()
         .flex()
@@ -894,13 +905,16 @@ fn render_submenu(menu: &MenuState, look: Look, window: &Window) -> Option<AnyEl
 pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement {
     let t = *chrome(cx);
     let context = menu.family == MenuFamily::Context;
+    let list = menu.family == MenuFamily::List;
     let look = Look {
         t,
         wide: menu.family == MenuFamily::Wide,
+        list,
         context,
         hover_bg: if context { t.hover } else { t.bg_active },
         gutter: menu.items.iter().any(MenuItem::checkable),
-        label_col: label_col(&menu.items, window),
+        label_col: label_col(&menu.items, window)
+            .map(|w| if list { w.min(px(LABEL_MAX)) } else { w }),
         prefix: "menu",
     };
     let rows: Vec<AnyElement> =

@@ -8,7 +8,6 @@
 use serde_json::{Map, Value, json};
 use trunkr_core::keybindings::sanitize_overrides;
 use trunkr_core::motion;
-use trunkr_core::notice_place::{self, NoticePlace};
 
 /// Stamped on every repaired config.
 pub const CONFIG_VERSION: u64 = 1;
@@ -267,16 +266,10 @@ fn repair_settings(
     if s.get("fullscreenWheel").is_some_and(|v| !matches!(v.as_str(), Some("arrows" | "page"))) {
         s.shift_remove("fullscreenWheel");
     }
-    // Motion (#192) and the notices' place (#688): absent means the default, a value nobody offers
-    // is dropped.
+    // Motion (#192): absent means the default, a value nobody offers is dropped.
     let modes = motion::Mode::ALL.map(motion::Mode::id);
     let speeds = motion::Speed::ALL.map(motion::Speed::id);
-    let places = NoticePlace::ALL.map(NoticePlace::id);
-    for (key, valid) in [
-        (motion::MODE_KEY, &modes[..]),
-        (motion::SPEED_KEY, &speeds[..]),
-        (notice_place::KEY, &places[..]),
-    ] {
+    for (key, valid) in [(motion::MODE_KEY, &modes[..]), (motion::SPEED_KEY, &speeds[..])] {
         if s.get(key).is_some_and(|v| !v.as_str().is_some_and(|v| valid.contains(&v))) {
             s.shift_remove(key);
         }
@@ -455,22 +448,6 @@ mod tests {
         for good in ["page", "arrows"] {
             let c = r(json!({"settings": {"fullscreenWheel": good}}));
             assert_eq!(settings(&c)["fullscreenWheel"], good);
-        }
-    }
-
-    /// #688: the notices' place, as motion's settings.
-    #[test]
-    fn keeps_the_notice_place_absent_and_drops_an_unknown_value() {
-        assert!(!settings(&r(json!({}))).contains_key("noticePlace"));
-        for bad in [json!("TopRight"), json!("middle"), json!(1), json!(true), Value::Null] {
-            let c = r(json!({"settings": {"noticePlace": bad}}));
-            assert!(!settings(&c).contains_key("noticePlace"), "{bad}");
-        }
-        let places =
-            ["topRight", "topCenter", "topLeft", "bottomRight", "bottomCenter", "bottomLeft"];
-        for good in places {
-            let c = r(json!({"settings": {"noticePlace": good}}));
-            assert_eq!(settings(&c)["noticePlace"], good);
         }
     }
 
