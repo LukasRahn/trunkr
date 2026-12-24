@@ -4,7 +4,7 @@
 //! `~/.ssh/config` aliases and groups.
 
 use crate::js::{js_space, js_truthy};
-use crate::names::TMUX_PREFIX;
+use crate::names::{FORMER_TMUX_PREFIX, TMUX_PREFIX};
 use crate::picker::ssh_key;
 use crate::ssh_options;
 use serde_json::{Map, Value, json};
@@ -438,24 +438,28 @@ pub const REATTACH_MARKER: &str = "[Trunkr] Re-attached";
 
 /// The remote command of a keep-alive pane, as one argv element: `tmux new-session -A` creates or
 /// attaches, after `has-session` said which (echoed as two words, so the command line itself never
-/// holds the marker). Without tmux the host gets a plain login shell and a warning. It holds no
-/// single quote, so the outer quoting cannot break. `None` for an invalid id: the pane connects
-/// plainly.
+/// holds the marker). A session that still runs under the app's former name is the pane's while
+/// there is none under the new one. Without tmux the host gets a plain login shell and a warning.
+/// It holds no single quote, so the outer quoting cannot break. `None` for an invalid id: the pane
+/// connects plainly.
 pub fn keep_alive_command(session_id: &str) -> Option<String> {
     if !is_valid_session_id(session_id) {
         return None;
     }
-    let s = format!("{TMUX_PREFIX}{session_id}");
     Some(format!(
         concat!(
             "sh -c 'command -v tmux >/dev/null 2>&1 && ",
-            "{{ tmux has-session -t {s} 2>/dev/null && ",
+            "{{ s={new}{id}; tmux has-session -t $s 2>/dev/null || ",
+            "{{ tmux has-session -t {former}{id} 2>/dev/null && s={former}{id}; }}; ",
+            "tmux has-session -t $s 2>/dev/null && ",
             "echo \"[Trunkr]\" \"Re-attached to the running tmux session.\"; ",
-            "exec tmux new-session -A -s {s}; }}",
+            "exec tmux new-session -A -s $s; }}",
             " || {{ echo \"[Trunkr] tmux not found on this host - session will NOT persist.\"; ",
             "exec \"${{SHELL:-sh}}\" -l; }}'"
         ),
-        s = s
+        new = TMUX_PREFIX,
+        former = FORMER_TMUX_PREFIX,
+        id = session_id
     ))
 }
 
@@ -1452,9 +1456,7 @@ mod profile_tests {
         assert!(tmux.args.join(" ").contains("-o ConnectTimeout=15"));
         let n = tmux.args.len();
         assert_eq!(tmux.args[n - 2], "example.com");
-        assert!(
-            tmux.args[n - 1].contains(&format!("tmux new-session -A -s {TMUX_PREFIX}abc12345"))
-        );
+        assert_eq!(Some(&tmux.args[n - 1]), keep_alive_command("abc12345").as_ref());
         for (p, id) in [(base(), Some("abc12345")), (ka.clone(), None), (ka, Some("BAD ID"))] {
             let args = resolve_spawn(&profile("p1"), &[p], id, &no_key).unwrap().args;
             assert_eq!(args.last().unwrap(), "example.com");
@@ -1462,18 +1464,21 @@ mod profile_tests {
         }
     }
 
-    /// #1185: nothing here can run the wrapper, so the whole string is pinned.
+    /// #1185: the whole string is pinned; the test after this one runs it where there is a shell.
     #[test]
     fn the_keep_alive_wrapper_is_exactly_this_one_liner() {
         let want = concat!(
             "sh -c 'command -v tmux >/dev/null 2>&1 && ",
-            "{ tmux has-session -t <session> 2>/dev/null && ",
+            "{ s=<session>; tmux has-session -t $s 2>/dev/null || ",
+            "{ tmux has-session -t <former> 2>/dev/null && s=<former>; }; ",
+            "tmux has-session -t $s 2>/dev/null && ",
             "echo \"[Trunkr]\" \"Re-attached to the running tmux session.\"; ",
-            "exec tmux new-session -A -s <session>; }",
+            "exec tmux new-session -A -s $s; }",
             " || { echo \"[Trunkr] tmux not found on this host - session will NOT persist.\"; ",
             "exec \"${SHELL:-sh}\" -l; }'"
         )
-        .replace("<session>", &format!("{TMUX_PREFIX}abc12345"));
+        .replace("<session>", &format!("{TMUX_PREFIX}abc12345"))
+        .replace("<former>", &format!("{FORMER_TMUX_PREFIX}abc12345"));
         let cmd = keep_alive_command("abc12345").unwrap();
         assert_eq!(cmd, want);
         assert_eq!(cmd.matches('\'').count(), 2);
@@ -1482,6 +1487,43 @@ mod profile_tests {
         for bad in ["", "ABC12345", "ab c", "x'; rm -rf", "ab.cd", long.as_str(), "abc"] {
             assert_eq!(keep_alive_command(bad), None, "{bad}");
         }
+    }
+
+    /// The wrapper on a host whose tmux runs the sessions `running`: the last thing it asks tmux
+    /// for, and whether it said that it re-attached.
+    #[cfg(unix)]
+    fn keep_alive_on_a_host(running: &str) -> (String, bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let tmux = dir.path().join("tmux");
+        let script = "#!/bin/sh\n\
+            [ \"$1\" = has-session ] || { echo \"ran $*\"; exit 0; }\n\
+            for s in $RUNNING; do [ \"$s\" = \"$3\" ] && exit 0; done; exit 1\n";
+        std::fs::write(&tmux, script).unwrap();
+        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap());
+        let out = std::process::Command::new("sh")
+            .args(["-c", &keep_alive_command("abc12345").unwrap()])
+            .env("PATH", path)
+            .env("RUNNING", running)
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        (said.lines().last().unwrap_or_default().to_owned(), said.contains(REATTACH_MARKER))
+    }
+
+    /// A session that runs on under the app's former name is attached, unless there is one under
+    /// the new name; without either a new one starts, under the new name.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_of_the_former_name_is_attached_first() {
+        let (new, former) =
+            (format!("{TMUX_PREFIX}abc12345"), format!("{FORMER_TMUX_PREFIX}abc12345"));
+        let ran = |name: &str| format!("ran new-session -A -s {name}");
+        assert_eq!(keep_alive_on_a_host("other"), (ran(&new), false));
+        assert_eq!(keep_alive_on_a_host(&former), (ran(&former), true));
+        assert_eq!(keep_alive_on_a_host(&new), (ran(&new), true));
+        assert_eq!(keep_alive_on_a_host(&format!("{former} {new}")), (ran(&new), true));
     }
 
     /// #1042: one rule at every sink, with the reason in words.
