@@ -760,13 +760,21 @@ mod tests {
         let [shop] = &folders(&root, ["shop"]);
         let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
             "grid": {"rows": 1, "cols": 1}}]);
-        let (_, cx) = window(entries, vec![tab(1, "1", shop, None)], cx);
+        let (view, cx) = window(entries, vec![tab(1, "1", shop, None)], cx);
+        crate::workspace::ssh_exit::wait_until_ended(&view, cx);
+        crate::workspace::pulse::tests::set_status(&view, 1, trunkr_pulse::Status::Working, cx);
         draw(cx);
-        assert!(row_of("pane-row-1", cx).is_some());
+        // The pane's row, and the project's own mark, which gives way to the buttons under the mouse.
+        let shown = |cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(gpui::point(px(900.0), px(500.0)), None, Modifiers::none());
+            draw(cx);
+            ["pane-row-1", "rolled-up"].map(|what| row_of(what, cx).is_some())
+        };
+        assert_eq!(shown(cx), [true, false]);
         click("fold-shop", cx);
-        assert!(row_of("pane-row-1", cx).is_none());
+        assert_eq!(shown(cx), [false, true]);
         click("fold-shop", cx);
-        assert!(row_of("pane-row-1", cx).is_some());
+        assert_eq!(shown(cx), [true, false]);
     }
 
     /// Hidden projects are at the foot of the list, under a row that opens them.
