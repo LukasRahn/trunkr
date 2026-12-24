@@ -178,9 +178,10 @@ impl MemoryPanel {
         }
     }
 
-    /// Repaints the panel and the open note.
+    /// Repaints the panel and the open note. The note is told by its id and never updated: its own
+    /// Esc and Ctrl+S come here from inside its update.
     fn changed(&mut self, cx: &mut Context<Self>) {
-        self.doc.update(cx, |_, cx| cx.notify());
+        gpui::App::notify(cx, self.doc.entity_id());
         cx.notify();
     }
 
@@ -2013,6 +2014,21 @@ Body
             let p = panel.read(cx);
             assert_eq!(p.bucket, Some(bucket(c)), "the older answer moved the panel");
             assert_eq!(p.pane_bucket, Some(bucket(c)));
+        });
+    }
+
+    /// The note's own keys reach the panel from inside the note's update: the panel updating the
+    /// note in turn ended the app.
+    #[gpui::test]
+    fn a_note_closes_from_inside_its_own_update(cx: &mut TestAppContext) {
+        let (panel, cx, _, _root) = setup(cx, &[("kept.md", "---\nname: kept\n---\n\nBody\n")]);
+        let at = here(cx, &panel);
+        cx.update(|window, cx| panel.update(cx, |p, cx| p.select("kept".into(), at, window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let doc = panel.read(cx).doc.clone();
+            doc.update(cx, |_, cx| panel.update(cx, |p, cx| p.close(window, cx)));
+            assert!(panel.read(cx).open.is_none());
         });
     }
 
