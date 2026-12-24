@@ -205,8 +205,8 @@ impl Workspace {
     }
 
     /// `to` as what a drop of `piece` does, if the layout takes it. A block this build does not
-    /// draw in the body (a mod's; port forwards or smoke checks with their flag off) moves only
-    /// in the header, or out.
+    /// draw in the body (a mod's; port forwards with their flag off) moves only in the header,
+    /// or out.
     fn lands(&self, drag: &Arranged, to: Landing) -> Option<Lands> {
         if !self.began_here(drag) {
             return None;
@@ -220,8 +220,7 @@ impl Workspace {
             },
         };
         let offered = |b: &Block| {
-            !matches!(b, Block::Forwards | Block::Smoke | Block::Mod(_))
-                || SideTab::of_block(b).is_some()
+            !matches!(b, Block::Forwards | Block::Mod(_)) || SideTab::of_block(b).is_some()
         };
         let body = matches!(to, Landing::Beside(..) | Landing::Onto(_));
         if body && block.is_some_and(|b| !offered(b)) {

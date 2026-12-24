@@ -46,13 +46,6 @@ pub const LAYOUTS: &[Item] = &[
 /// built-in part's place.
 pub const MODS: &[Item] = &[
     Item {
-        id: "manifold-smoke",
-        files: &[
-            ("mod.json", include_str!("../shipped-mods/manifold-smoke/mod.json")),
-            ("main.js", include_str!("../shipped-mods/manifold-smoke/main.js")),
-        ],
-    },
-    Item {
         id: "manifold-notifications",
         files: &[
             ("mod.json", include_str!("../shipped-mods/manifold-notifications/mod.json")),

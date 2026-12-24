@@ -93,8 +93,8 @@ pub(crate) struct TipShown {
 pub type ToastSink = std::rc::Rc<dyn Fn(SharedString, bool, &mut App) -> bool>;
 
 /// Where the toasts of a window without a sink of its own go (#1023:
-/// every window's toasts reach the notification mod, the Office's, SFTP's and a
-/// torn-off pane's too). The main window sets it with its own.
+/// every window's toasts reach the notification mod, SFTP's and a torn-off
+/// pane's too). The main window sets it with its own.
 #[derive(Clone)]
 pub struct AppToastSink(pub ToastSink);
 

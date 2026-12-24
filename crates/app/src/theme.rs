@@ -328,20 +328,19 @@ mod tests {
     }
 
     /// #997: every corner of the UI kit and the app goes through the theme's scale, so `radius: 0`
-    /// makes cards, buttons, menus and dialogs square. The office's pixel art and the state
-    /// marks' square stay as they are.
+    /// makes cards, buttons, menus and dialogs square. The state marks' square stays as
+    /// it is.
     #[test]
     fn every_corner_follows_the_themes_radius() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut left = Vec::new();
         for dir in [root.join("src"), root.join("../ui/src")] {
             walk(&dir, &mut |path, text| {
-                // The office's pixel art, and the state marks, whose square must not turn into the dot.
+                // The state marks, whose square must not turn into the dot.
                 // A layout's look (#1022): its radius is the theme's already where the theme sets one
                 // (`layout_look::with_theme`), so it is drawn as it is.
                 // A mod's canvas (#1056): its shapes' corners are the mod's drawing.
-                let art = path.ends_with("office.rs")
-                    || path.ends_with("mark.rs")
+                let art = path.ends_with("mark.rs")
                     || path.ends_with("workspace/look.rs")
                     || path.ends_with("workspace/mod_canvas.rs");
                 // `.rounded(` or a side's (`.rounded_t(`), then `px(`: built, so not found here.

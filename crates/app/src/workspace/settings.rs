@@ -266,7 +266,7 @@ const PULSE: [&str; 5] = ["enabled", "notifications", "inAppNotifications", "tel
 /// Settings' list of the agent tools (#472): each tool, its plain name, and under it the tool's own
 /// name and, short, what it does; "asks" where a card asks the user first whatever the setting
 /// (#621, #641: one that can act without a card has Ask and Allow beside it instead).
-const TOOL_LINES: [(&str, &str, &str); 29] = [
+const TOOL_LINES: [(&str, &str, &str); 28] = [
     ("open_folder", "Open a folder", "open_folder \u{b7} Opens a folder in a new tab"),
     (
         "run_in_pane",
@@ -339,11 +339,6 @@ const TOOL_LINES: [(&str, &str, &str); 29] = [
         "switch_workspace_folder \u{b7} Moves this workspace to another folder",
     ),
     ("get_context", "Where it is", "get_context \u{b7} Reads its tab, workspace and folders"),
-    (
-        "add_smoke_check",
-        "Add a smoke test",
-        "add_smoke_check \u{b7} Adds a check to your smoke-test list",
-    ),
     (
         "send_to_pane",
         "Send to a helper",
@@ -1760,13 +1755,11 @@ impl SettingsPanel {
         let codex = Button::new("set-codex-tools", "Add to Codex")
             .size(Size::Compact)
             .on_press(|_, window, cx| super::agent_asks::add_to_codex(window, cx));
-        let mut agents =
-            vec![irow("set-tools-claude", auto(), t), irow("set-tools-opencode", auto(), t)];
-        // Only where the agent pane exists, as the tool list below is gated.
-        if Flags::this_build().acp_pane {
-            agents.push(irow("set-tools-acp", auto(), t));
-        }
-        agents.push(irow("set-codex", codex, t));
+        let agents = vec![
+            irow("set-tools-claude", auto(), t),
+            irow("set-tools-opencode", auto(), t),
+            irow("set-codex", codex, t),
+        ];
         let listed = TOOL_LINES.iter().filter(|(tool, ..)| tool_listed(tool));
         let tools = listed
             .map(|&(tool, name, line)| {
@@ -2784,7 +2777,6 @@ fn row_shown(id: &str, cx: &App) -> bool {
         "set-whats-new" => !manifold_core::onboarding::CHANGELOG.is_empty(),
         "set-notices" => notices_file().is_some(),
         "set-account-premium" => crate::account::state(cx).premium.is_some(),
-        "set-tools-acp" => Flags::this_build().acp_pane,
         "set-cat" | "set-cat-sound" => Flags::this_build().title_bar_cat,
         "set-customise" => Flags::this_build().customise,
         id if id.starts_with("set-sync-") => super::settings_sync::row_shown(id, cx),

@@ -1,7 +1,7 @@
 //! A window without the system's frame, as all of Electron's are (`titleBarStyle: 'hidden'`):
 //! the app draws its own title bar, which moves the window, and on Windows the minimize,
-//! maximize and close buttons over its right end. The main window, a torn-off pane, SFTP and the
-//! office share it.
+//! maximize and close buttons over its right end. The main window, a torn-off pane and SFTP
+//! share it.
 
 use gpui::{
     Div, SharedString, TitlebarOptions, Window, WindowControlArea, div, point, prelude::*, px,

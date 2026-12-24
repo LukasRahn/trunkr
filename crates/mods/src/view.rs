@@ -35,13 +35,12 @@ pub const MAX_TEXT: usize = 2000;
 pub const STATES: [&str; 5] = ["working", "needsYou", "done", "idle", "exited"];
 
 /// Manifold's icons a mod may name (#1047): the app draws each as its own of that name.
-pub const ICONS: [&str; 32] = [
+pub const ICONS: [&str; 30] = [
     "activity",
     "agent",
     "back",
     "bolt",
     "branch",
-    "checklist",
     "chevron",
     "close",
     "copy",
@@ -56,7 +55,6 @@ pub const ICONS: [&str; 32] = [
     "maximize",
     "more",
     "note",
-    "office",
     "panel-left",
     "panel-right",
     "plus",

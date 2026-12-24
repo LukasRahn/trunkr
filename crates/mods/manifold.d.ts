@@ -183,9 +183,9 @@ interface ManifoldCanvas extends ManifoldMotion {
 
 /** One of Manifold's own icons (#1047), `size` px (8 to 48, 14 when left out). */
 type ManifoldIconName =
-  | "activity" | "agent" | "back" | "bolt" | "branch" | "checklist" | "chevron" | "close"
+  | "activity" | "agent" | "back" | "bolt" | "branch" | "chevron" | "close"
   | "copy" | "file" | "folder" | "forward" | "globe" | "home" | "layout" | "link" | "lock"
-  | "maximize" | "more" | "note" | "office" | "panel-left" | "panel-right" | "plus" | "prompt"
+  | "maximize" | "more" | "note" | "panel-left" | "panel-right" | "plus" | "prompt"
   | "queue" | "reload" | "search" | "server" | "shell" | "window" | "wrench";
 
 interface ManifoldIcon {
@@ -326,12 +326,9 @@ type ManifoldActionName =
   | "swap-up"
   | "swap-down"
   | "browser-pane"
-  | "agent-pane"
   | "customise"
   | "sftp"
-  | "office"
-  | "port-forwards"
-  | "smoke-tests";
+  | "port-forwards";
 
 interface ManifoldApi {
   /** What the tab shows now, until the next call. Throws on a view that is not this tree. */

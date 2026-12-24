@@ -344,7 +344,7 @@ impl Workspace {
                 (None, _) => area.flex_1().min_w(px(0.0)).min_h(px(0.0)),
             };
             // The sidebar and the panel fade in when they are shown (`#sidebar`,
-            // `#knowledge-panel`); never over the Office or SFTP, whose cached views would draw
+            // `#knowledge-panel`); never over SFTP, whose cached view would draw
             // again at the faded frame's opacity.
             line = match node.id.as_deref() {
                 Some("left") if !draws_cached(node) => {
@@ -534,28 +534,18 @@ fn named(area: Div, node: &Node) -> Div {
 }
 
 impl Workspace {
-    /// The Office's and the SFTP browser's views in the main window, made the first frame a
-    /// layout file draws them in the body (#940), and gone, with what they hold open, once the
-    /// layout in use no longer does: the browser's not while a file there has unsaved changes
-    /// (which the quit names) or a transfer waits to ask about a taken name.
+    /// The SFTP browser's view in the main window, made the first frame a layout file draws it in
+    /// the body (#940), and gone, with what it holds open, once the layout in use no longer does:
+    /// not while a file there has unsaved changes (which the quit names) or a transfer waits to
+    /// ask about a taken name.
     pub(super) fn make_block_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.window_handle() != self.main_window {
             return;
         }
         // A pane of it holds its view too, in a tab at the back as well.
-        let office = self.body_draws(&Block::Office) || self.pane_shows(&Block::Office);
         let sftp = self.body_draws(&Block::Sftp) || self.pane_shows(&Block::Sftp);
-        if !office {
-            self.office_view = None;
-        }
         if !sftp && self.sftp_view.as_ref().is_some_and(|v| v.read(cx).can_go(cx)) {
             self.sftp_view = None;
-        }
-        let Some(main) = window.window_handle().downcast::<Workspace>() else { return };
-        if self.office_view.is_none() && office {
-            let workspace = cx.entity();
-            let office = cx.new(|cx| super::office::Office::new(workspace, main, true, window, cx));
-            self.office_view = Some(office);
         }
         if self.sftp_view.is_none() && sftp {
             let workspace = cx.entity().downgrade();
@@ -619,9 +609,9 @@ impl Workspace {
     }
 }
 
-/// Whether `node` draws the Office or the SFTP browser, which are cached views.
+/// Whether `node` draws the SFTP browser, which is a cached view.
 fn draws_cached(node: &Node) -> bool {
-    let cached = |p: &Place| matches!(p.block, Block::Office | Block::Sftp);
+    let cached = |p: &Place| p.block == Block::Sftp;
     node.floats.iter().any(|f| cached(f.place()))
         || match &node.kind {
             Kind::Block(p) => cached(p),
@@ -651,7 +641,7 @@ pub(super) mod tests {
     use std::collections::HashSet;
     use std::rc::Rc;
 
-    /// A window 1400 × 900 of two tabs of agent panes (no shell): a plain one, then one of the
+    /// A window 1400 × 900 of two tabs of browser panes (no shell): a plain one, then one of the
     /// saved workspace `w1`.
     pub(in crate::workspace) fn window(
         cx: &mut TestAppContext,
@@ -668,7 +658,7 @@ pub(super) mod tests {
         });
         let tab = |title: &str, leaf: &str, workspace: Option<&str>| Tab {
             title: title.into(),
-            tree: json!({"type": "leaf", "id": leaf, "acp": {}}),
+            tree: json!({"type": "leaf", "id": leaf, "browser": {"url": ""}}),
             workspace_id: workspace.map(Into::into),
             open_root: None,
         };
@@ -1121,19 +1111,16 @@ pub(super) mod tests {
         assert!(shown("area-side", cx), "the tab list stayed hidden");
     }
 
-    /// #940: WHEN a layout places the port forwards, the smoke tests or the prompts in the body
-    /// THEN they show there, each where this build offers it.
+    /// #940: WHEN a layout places the port forwards or the prompts in the body THEN they show
+    /// there, each where this build offers it.
     #[gpui::test]
-    fn a_layout_file_places_forwards_smoke_and_prompts(cx: &mut TestAppContext) {
+    fn a_layout_file_places_forwards_and_prompts(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
-        let text =
-            r#"{"body":{"row":["panes",{"tabs":["forwards","smoke","prompts"],"size":300}]}}"#;
+        let text = r#"{"body":{"row":["panes",{"tabs":["forwards","prompts"],"size":300}]}}"#;
         use_file(&view, text, cx);
-        for (block, tab) in [
-            (Block::Forwards, "side-tab-forwards"),
-            (Block::Smoke, "side-tab-smoke"),
-            (Block::Prompts, "side-tab-prompts"),
-        ] {
+        for (block, tab) in
+            [(Block::Forwards, "side-tab-forwards"), (Block::Prompts, "side-tab-prompts")]
+        {
             let offered = SideTab::of_block(&block).is_some();
             assert_eq!(cx.debug_bounds(tab).is_some(), offered, "{tab}");
         }
@@ -1155,20 +1142,18 @@ pub(super) mod tests {
         assert!(drawable(&node("prompts")));
         let forwards = manifold_core::flags::Flags::this_build().port_forwards;
         assert_eq!(drawable(&node("forwards")), forwards);
-        assert_eq!(drawable(&node("smoke")), super::super::smoke_checks_offered());
-        assert!(drawable(&node("office")) && drawable(&node("sftp")));
+        assert!(drawable(&node("sftp")));
         assert_eq!(drawable(&node("mod:clock")), crate::mods::enabled(), "a mod draws its view");
     }
 
-    /// #940: WHEN a layout places the Office or the SFTP browser in the body THEN it shows there
-    /// in the main window, and no window of its own opens.
+    /// #940: WHEN a layout places the SFTP browser in the body THEN it shows there in the main
+    /// window, and no window of its own opens.
     #[gpui::test]
-    fn the_office_and_the_sftp_browser_show_in_the_body(cx: &mut TestAppContext) {
+    fn the_sftp_browser_shows_in_the_body(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
         let windows = cx.update(|_, cx| cx.windows().len());
-        let text = r#"{"body":{"row":["panes",{"tabs":["office","sftp"],"size":500}]}}"#;
+        let text = r#"{"body":{"row":["panes",{"tabs":["prompts","sftp"],"size":500}]}}"#;
         use_file(&view, text, cx);
-        assert!(shown("office-view", cx), "the office is not in the body");
         let sftp = at("side-tab-sftp", cx).center();
         cx.simulate_click(sftp, gpui::Modifiers::none());
         draw(cx);
@@ -1176,46 +1161,36 @@ pub(super) mod tests {
         assert_eq!(cx.update(|_, cx| cx.windows().len()), windows, "a window opened");
     }
 
-    /// #940: the Office and SFTP show in the body only where it draws them: not from a stack
-    /// (which draws the tabs, the workspaces and the account), not while Home covers the body.
-    /// There their buttons open the windows, as before.
+    /// #940: SFTP shows in the body only where it draws it: not from a stack (which draws the
+    /// tabs, the workspaces and the account), not while Home covers the body. There its button
+    /// opens the window, as before.
     #[gpui::test]
-    fn office_and_sftp_show_only_where_the_body_draws_them(cx: &mut TestAppContext) {
+    fn sftp_shows_only_where_the_body_draws_it(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
         let placed = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
-                view.update(cx, |ws, cx| {
-                    let office = ws.place_block(&Block::Office, window, cx);
-                    (office, ws.place_block(&Block::Sftp, window, cx))
-                })
+                view.update(cx, |ws, cx| ws.place_block(&Block::Sftp, window, cx))
             })
         };
-        use_file(&view, r#"{"body":{"row":[{"stack":["tabs","office","sftp"]},"panes"]}}"#, cx);
-        assert_eq!(placed(cx), (false, false), "a stack draws neither");
-        cx.update(|_, cx| {
-            let ws = view.read(cx);
-            assert!(ws.office_view.is_none() && ws.sftp_view.is_none(), "a view nobody sees");
-        });
-        use_file(&view, r#"{"body":{"row":["panes",{"tabs":["office","sftp"]}]}}"#, cx);
-        assert_eq!(placed(cx), (true, true));
+        use_file(&view, r#"{"body":{"row":[{"stack":["tabs","sftp"]},"panes"]}}"#, cx);
+        assert!(!placed(cx), "a stack draws it not");
+        cx.update(|_, cx| assert!(view.read(cx).sftp_view.is_none(), "a view nobody sees"));
+        use_file(&view, r#"{"body":{"row":["panes",{"tabs":["prompts","sftp"]}]}}"#, cx);
+        assert!(placed(cx));
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
         draw(cx);
-        assert_eq!(placed(cx), (false, false), "Home covers the body");
+        assert!(!placed(cx), "Home covers the body");
     }
 
-    /// #940: the Office's and SFTP's views go, with what they hold open, once the layout in use
-    /// no longer places them.
+    /// #940: SFTP's view goes, with what it holds open, once the layout in use no longer places
+    /// it.
     #[gpui::test]
-    fn the_placed_views_go_with_their_place(cx: &mut TestAppContext) {
+    fn the_placed_view_goes_with_its_place(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
-        use_file(&view, r#"{"body":{"row":["panes",{"tabs":["office","sftp"]}]}}"#, cx);
-        let views = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                let ws = view.read(cx);
-                (ws.office_view.is_some(), ws.sftp_view.is_some())
-            })
-        };
-        assert_eq!(views(cx), (true, true));
+        use_file(&view, r#"{"body":{"row":["panes",{"tabs":["prompts","sftp"]}]}}"#, cx);
+        let placed =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).sftp_view.is_some());
+        assert!(placed(cx));
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
                 ws.layout = Rc::new(manifold_core::window_layout::default_layout());
@@ -1224,62 +1199,39 @@ pub(super) mod tests {
             })
         });
         draw(cx);
-        assert_eq!(views(cx), (false, false), "the default keeps them");
+        assert!(!placed(cx), "the default keeps it");
     }
 
-    /// #940: Esc in the office a layout placed closes nothing: it has no window of its own.
+    /// #940: WHEN the header's SFTP button is clicked and the layout places that block THEN it
+    /// shows there, its window staying shut.
     #[gpui::test]
-    fn esc_in_the_placed_office_closes_nothing(cx: &mut TestAppContext) {
+    fn the_header_button_shows_the_placed_browser(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
-        use_file(&view, r#"{"body":{"row":["panes",{"block":"office","size":500}]}}"#, cx);
-        let office = cx.update(|_, cx| view.read(cx).office_view.clone()).expect("the office");
-        cx.update(|window, cx| {
-            let focus = office.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        });
-        cx.simulate_keystrokes("escape");
-        draw(cx);
-        assert!(shown("office-view", cx), "Esc took the office away");
-    }
-
-    /// #940: WHEN the header's Office or SFTP button is clicked and the layout places that block
-    /// THEN it shows there, its window staying shut.
-    #[gpui::test]
-    fn the_header_buttons_show_the_placed_office_and_browser(cx: &mut TestAppContext) {
-        let (view, cx) = window(cx);
-        let text = r#"{"body":{"row":["panes",{"id":"o","block":"office","hidden":true},
-            {"id":"s","block":"sftp","hidden":true}]}}"#;
+        let text = r#"{"body":{"row":["panes",{"id":"s","block":"sftp","hidden":true}]}}"#;
         use_file(&view, text, cx);
-        assert!(!shown("area-o", cx) && !shown("area-s", cx));
-        view.update_in(cx, |ws, window, cx| {
-            ws.open_office(&super::super::office::OpenOffice, window, cx);
-            ws.open_sftp(&crate::sftp::OpenSftp, window, cx);
-        });
+        assert!(!shown("area-s", cx));
+        view.update_in(cx, |ws, window, cx| ws.open_sftp(&crate::sftp::OpenSftp, window, cx));
         draw(cx);
-        assert!(shown("area-o", cx), "the Office button did not show its place");
         assert!(shown("area-s", cx), "the SFTP button did not show its place");
-        cx.update(|_, cx| {
-            let ws = view.read(cx);
-            assert!(ws.open.office.is_none() && ws.sftp_window().is_none(), "a window opened");
-        });
+        cx.update(|_, cx| assert!(view.read(cx).sftp_window().is_none(), "a window opened"));
     }
 
     /// #941: a mod's tab in front of the node with Activity gives way to what a header button
     /// shows there, and that block reads as hidden while the mod's tab covers it.
     #[gpui::test]
-    fn a_mods_tab_gives_way_to_the_office_its_button_shows(cx: &mut TestAppContext) {
+    fn a_mods_tab_gives_way_to_the_browser_its_button_shows(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
-        let text = r#"{"body":{"row":["panes",{"id":"right","tabs":["activity","office"]}]}}"#;
+        let text = r#"{"body":{"row":["panes",{"id":"right","tabs":["activity","sftp"]}]}}"#;
         use_file(&view, text, cx);
         cx.update(|_, cx| view.update(cx, |ws, _| ws.side.mod_tab = Some("ci".into())));
         view.update_in(cx, |ws, window, cx| {
-            ws.open_office(&super::super::office::OpenOffice, window, cx);
+            ws.open_sftp(&crate::sftp::OpenSftp, window, cx);
         });
         draw(cx);
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert_eq!(ws.side.mod_tab, None, "the mod's tab stayed in front");
-            assert!(ws.open.office.is_none(), "a window opened");
+            assert!(ws.sftp_window().is_none(), "a window opened");
         });
     }
 }

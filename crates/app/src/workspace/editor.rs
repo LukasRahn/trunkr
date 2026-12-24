@@ -129,7 +129,7 @@ mod tests {
         dir: &Path,
         data: &Path,
     ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
-        let (view, cx) = setup_with(cx, data, false, 1, Some(dir));
+        let (view, cx) = setup_with(cx, data, 1, Some(dir));
         cx.simulate_resize(gpui::size(gpui::px(1400.0), gpui::px(900.0)));
         draw(cx);
         (view, cx)

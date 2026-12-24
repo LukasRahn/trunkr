@@ -1104,29 +1104,6 @@ pub fn opencode_config(helper: &str, manifold: bool, servers: &[Server]) -> Opti
     (!list.is_empty()).then(|| json!({"mcp": list}).to_string())
 }
 
-/// The servers as ACP's `session/new` names them, for an agent pane: Manifold's own (`own`,
-/// [`crate::agent_tools::acp_server`]'s) and each program switched on, from the pane's variables
-/// `vars`. A server at an address is left out for now: ACP wants the agent to say it can
-/// (`mcpCapabilities.http`).
-pub fn acp_servers(vars: &[(&str, String)], own: Option<Value>, servers: &[Server]) -> Vec<Value> {
-    let var = |key: &str| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str());
-    let mut out: Vec<Value> = own.into_iter().collect();
-    let (Some(helper), Some(sock), Some(token)) = (var(HELPER_VAR), var(SOCK_VAR), var(TOKEN_VAR))
-    else {
-        return out;
-    };
-    let programs = live(servers).filter(|s| matches!(s.run, Run::Program { .. }));
-    out.extend(programs.map(|server| {
-        json!({
-            "name": server.id,
-            "command": helper,
-            "args": run_args(&server.id),
-            "env": [{"name": SOCK_VAR, "value": sock}, {"name": TOKEN_VAR, "value": token}]
-        })
-    }));
-    out
-}
-
 /// The helper's question's arguments ([`SPAWN`]).
 pub fn spawn_args(id: &str) -> Value {
     json!({"id": id})
@@ -1759,7 +1736,7 @@ mod tests {
     }
 
     #[test]
-    fn opencode_and_an_agent_pane_get_the_live_servers_too() {
+    fn opencode_gets_the_live_servers_too() {
         let mut off = program("off");
         off.on = false;
         let list = [program("obsidian"), at("linear", "https://mcp.linear.app/mcp"), off];
@@ -1783,22 +1760,6 @@ mod tests {
             "with no server it is the tools' own config"
         );
         assert_eq!(opencode_config("h", false, &[]), None);
-        let vars = [
-            (HELPER_VAR, "/h".to_owned()),
-            (SOCK_VAR, "/s".to_owned()),
-            (TOKEN_VAR, "t".to_owned()),
-        ];
-        let own = crate::agent_tools::acp_server(&vars);
-        let acp = acp_servers(&vars, own.clone(), &list);
-        assert_eq!(acp.len(), 2, "its own and the one program switched on: {acp:?}");
-        assert_eq!(acp[0], own.unwrap());
-        assert_eq!(
-            acp[1],
-            json!({"name": "obsidian", "command": "/h", "args": ["--mcp-run", "obsidian"],
-                "env": [{"name": SOCK_VAR, "value": "/s"}, {"name": TOKEN_VAR, "value": "t"}]})
-        );
-        assert_eq!(acp_servers(&vars, None, &list).len(), 1, "Manifold's own removed");
-        assert_eq!(acp_servers(&vars[..1], None, &list), Vec::<Value>::new(), "no way to the app");
     }
 
     /// The helper's question: the command with its keys opened, only for a server that is

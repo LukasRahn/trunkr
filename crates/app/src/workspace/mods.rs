@@ -26,11 +26,10 @@ use manifold_core::layout::{self, PaneId};
 use manifold_core::layout_look::{HeaderAt, HeaderShow};
 
 use super::Workspace;
-use super::agent_asks::READ_FIRST;
+use super::agent_asks::{ASK_GUARD, READ_FIRST};
 use super::mod_canvas::{self, Pictures};
 use super::mod_motion::{Kind, moving};
 use super::side_panel::SideTab;
-use crate::agent_pane::ASK_GUARD;
 use crate::agent_tools::Reply;
 use crate::mods::{self, AgentNow, Card, State};
 use manifold_mods::trust::Origin;
@@ -278,9 +277,7 @@ impl Workspace {
         self.close_ended_overlays(cx);
         self.take_mod_said(window, cx);
         for (act, args) in mods::take_acts(cx) {
-            if act.starts_with("smoke.") {
-                self.smoke_act(act, &args, window, cx);
-            } else if act == "prompts.use" {
+            if act == "prompts.use" {
                 self.prompts_act(&args, window, cx);
             } else if act.starts_with("forwards.") {
                 self.forwards_act(act, &args, window, cx);
@@ -487,8 +484,8 @@ fn mod_card(
 }
 
 impl Workspace {
-    /// The panes the layout's pane header mod is drawn on (#1022): the active tab's terminal and
-    /// agent panes, each with what its copy knows of it (`manifold.props().pane`). Without a
+    /// The panes the layout's pane header mod is drawn on (#1022): the active tab's terminals,
+    /// each with what its copy knows of it (`manifold.props().pane`). Without a
     /// header, or while a page covers the panes, every copy ends.
     fn feed_pane_copies(&self, rows: &[AgentRow], cx: &mut Context<Self>) {
         let header = self.layout.frame.header.as_ref().filter(|_| self.page.is_none());
@@ -761,7 +758,6 @@ pub(crate) fn mod_icon(name: &str) -> Option<&'static [u8]> {
         "back" => i::BACK,
         "bolt" => i::BOLT,
         "branch" => i::BRANCH,
-        "checklist" => i::CHECKLIST,
         "chevron" => i::CHEVRON,
         "close" => i::CLOSE,
         "copy" => i::COPY,
@@ -776,7 +772,6 @@ pub(crate) fn mod_icon(name: &str) -> Option<&'static [u8]> {
         "maximize" => i::MAXIMIZE,
         "more" => i::MORE,
         "note" => i::NOTE,
-        "office" => i::OFFICE,
         "panel-left" => i::PANEL_LEFT,
         "panel-right" => i::PANEL_RIGHT,
         "plus" => i::PLUS,

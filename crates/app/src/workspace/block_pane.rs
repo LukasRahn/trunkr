@@ -21,7 +21,7 @@ use super::Workspace;
 use super::side_panel::SideTab;
 use crate::icons;
 
-/// The picker's "Open <block> as a pane" (`--actions workspace::OpenBlockPane={"block":"office"}`):
+/// The picker's "Open <block> as a pane" (`--actions workspace::OpenBlockPane={"block":"files"}`):
 /// the block in a new pane beside the active one.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, gpui::Action)]
 #[action(namespace = workspace)]
@@ -196,10 +196,10 @@ impl Workspace {
         self.activate(id, window, cx);
     }
 
-    /// A block's pane torn off (#940): the Office and SFTP
-    /// go into windows of their own and the pane closes; every other block stays here and says
-    /// why. An SFTP pane with a file not saved or a transfer running stays too: its window, a new
-    /// browser, would have neither.
+    /// A block's pane torn off (#940): SFTP goes into a
+    /// window of its own and the pane closes; every other block stays here and says why. An SFTP
+    /// pane with a file not saved or a transfer running stays too: its window, a new browser,
+    /// would have neither.
     pub(super) fn tear_off_block(
         &mut self,
         pane: PaneId,
@@ -212,7 +212,7 @@ impl Workspace {
         if let Some(why) = stays(&block) {
             return toast_refused(window, cx, why);
         }
-        let refused = self.sftp_view.as_ref().filter(|_| block == Block::Sftp).and_then(|v| {
+        let refused = self.sftp_view.as_ref().and_then(|v| {
             let v = v.read(cx);
             if v.unsaved(cx).is_some() {
                 Some("Save the open file first")
@@ -224,10 +224,7 @@ impl Workspace {
             return toast_refused(window, cx, why);
         }
         self.close_pane(pane, window, cx);
-        match block {
-            Block::Office => self.open_office_window(window, cx),
-            _ => self.open_sftp_window(None, window, cx),
-        }
+        self.open_sftp_window(None, window, cx);
     }
 
     /// The pane menu's "Open as pane" rows: every block this build can show in a pane, beside
@@ -252,11 +249,11 @@ impl Workspace {
     }
 }
 
-/// Why `block`'s pane stays in the main window when torn off (#940); `None` for the Office and
-/// SFTP, which have windows of their own. The others act on this window's panes and tabs.
+/// Why `block`'s pane stays in the main window when torn off (#940); `None` for SFTP,
+/// which has a window of its own. The others act on this window's panes and tabs.
 pub(super) fn stays(block: &Block) -> Option<&'static str> {
     match block {
-        Block::Office | Block::Sftp => None,
+        Block::Sftp => None,
         Block::Memory | Block::Files => Some("Stays here: its editor is in this window"),
         _ => Some("Stays here: it controls this window"),
     }
@@ -264,17 +261,7 @@ pub(super) fn stays(block: &Block) -> Option<&'static str> {
 
 /// The blocks a pane can show in this build, in the layout files' order.
 pub(crate) fn pane_blocks() -> Vec<Block> {
-    let ids = [
-        "memory",
-        "files",
-        "workspaces",
-        "activity",
-        "office",
-        "sftp",
-        "forwards",
-        "smoke",
-        "prompts",
-    ];
+    let ids = ["memory", "files", "workspaces", "activity", "sftp", "forwards", "prompts"];
     ids.into_iter()
         .filter_map(Block::from_id)
         .filter(|b| *b == Block::Workspaces || SideTab::of_block(b).is_some())
@@ -289,10 +276,8 @@ pub(super) fn block_glyph(block: &Block) -> &'static [u8] {
         Block::Prompts => icons::PROMPT,
         Block::Workspaces => icons::FOLDER,
         Block::Activity => icons::ACTIVITY,
-        Block::Office => icons::OFFICE,
         Block::Sftp => icons::TRANSFER,
         Block::Forwards => icons::NAV_FORWARDS,
-        Block::Smoke => icons::CHECKLIST,
         _ => icons::LAYOUT,
     }
 }
@@ -386,59 +371,37 @@ mod tests {
         assert!(drawn(format!("block-note-{first}"), cx));
     }
 
-    /// #940: the Office opened as a pane draws its view there with no layout file, and the view
-    /// goes with the pane.
+    /// #940: SFTP opened as a pane draws its view there with no layout file, and the view goes
+    /// with the pane.
     #[gpui::test]
-    fn the_office_as_a_pane_has_its_view(cx: &mut TestAppContext) {
+    fn sftp_as_a_pane_has_its_view(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
-        let place = Place::of(Block::Office);
+        let place = Place::of(Block::Sftp);
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(&place, window, cx)));
         draw(cx);
         let pane = cx.update(|_, cx| view.read(cx).active);
-        assert!(cx.debug_bounds("office-view").is_some(), "the office is not in its pane");
+        assert!(cx.debug_bounds("sftp-view").is_some(), "SFTP is not in its pane");
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
         draw(cx);
-        assert!(cx.update(|_, cx| view.read(cx).office_view.is_none()), "the view stays");
+        assert!(cx.update(|_, cx| view.read(cx).sftp_view.is_none()), "the view stays");
     }
 
-    /// #940: a click inside the Office's pane leaves the keys with the Office (its + - 0).
-    #[gpui::test]
-    fn a_click_in_the_office_pane_leaves_it_the_keys(cx: &mut TestAppContext) {
-        let (view, cx) = window(cx);
-        let place = Place::of(Block::Office);
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(&place, window, cx)));
-        draw(cx);
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(1, window, cx)));
-        draw(cx);
-        let office = cx.debug_bounds("office-view").expect("the office is in its pane");
-        // Its floor's corner, away from the desks.
-        let corner =
-            office.origin + gpui::point(gpui::px(12.0), office.size.height - gpui::px(12.0));
-        cx.simulate_click(corner, Modifiers::none());
-        draw(cx);
-        let keys = cx.update(|window, cx| {
-            let office = view.read(cx).office_view.clone().expect("the office's view");
-            office.read(cx).focus.is_focused(window)
-        });
-        assert!(keys, "the click gave the keys to the window, not the Office");
-    }
-
-    /// #940: a block pane in a tab at the back gives its place back to the layout, and the
-    /// Office's view stays for it.
+    /// #940: a block pane in a tab at the back gives its place back to the layout, and
+    /// SFTP's view stays for it.
     #[gpui::test]
     fn a_block_pane_at_the_back_gives_its_place_back(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
-        let text = r#"{"body":{"row":["panes",{"id":"tools","block":"office","size":300}]}}"#;
+        let text = r#"{"body":{"row":["panes",{"id":"tools","block":"sftp","size":300}]}}"#;
         use_file(&view, text, cx);
-        let place = Place::of(Block::Office);
+        let place = Place::of(Block::Sftp);
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(&place, window, cx)));
         draw(cx);
         assert!(!drawn("area-tools".into(), cx), "its place takes room");
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.select_tab_of(2, window, cx)));
         draw(cx);
         assert!(drawn("area-tools".into(), cx), "its place is not back");
-        assert!(cx.debug_bounds("office-view").is_some(), "the office is not in its place");
-        assert!(cx.update(|_, cx| view.read(cx).office_view.is_some()));
+        assert!(cx.debug_bounds("sftp-view").is_some(), "SFTP is not in its place");
+        assert!(cx.update(|_, cx| view.read(cx).sftp_view.is_some()));
     }
 
     fn last_toast(cx: &mut VisualTestContext) -> Option<String> {
@@ -472,28 +435,21 @@ mod tests {
         draw(cx);
     }
 
-    /// #940: WHEN the user tears off the Office's or SFTP's
-    /// pane THEN it goes into a window of its own, and the pane closes.
+    /// #940: WHEN the user tears off SFTP's pane THEN it goes
+    /// into a window of its own, and the pane closes.
     #[gpui::test]
-    fn the_office_and_sftp_panes_tear_off_into_their_own_windows(cx: &mut TestAppContext) {
+    fn the_sftp_pane_tears_off_into_its_own_window(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
         let windows = cx.update(|_, cx| cx.windows().len());
-        for (block, n) in [(Block::Office, 1), (Block::Sftp, 2)] {
-            let place = Place::of(block.clone());
-            cx.update(|window, cx| {
-                view.update(cx, |ws, cx| ws.open_block_pane(&place, window, cx))
-            });
-            draw(cx);
-            let pane = cx.update(|_, cx| view.read(cx).active);
-            assert_eq!(window_row(&view, pane, cx), Some((false, None)), "{block:?}");
-            tear_off(&view, pane, cx);
-            assert_eq!(cx.update(|_, cx| cx.windows().len()), windows + n, "{block:?}: no window");
-            assert!(cx.update(|_, cx| view.read(cx).block_of(pane).is_none()), "the pane stays");
-        }
-        cx.update(|_, cx| {
-            let ws = view.read(cx);
-            assert!(ws.open.office.is_some() && ws.sftp_window().is_some());
-        });
+        let place = Place::of(Block::Sftp);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(&place, window, cx)));
+        draw(cx);
+        let pane = cx.update(|_, cx| view.read(cx).active);
+        assert_eq!(window_row(&view, pane, cx), Some((false, None)));
+        tear_off(&view, pane, cx);
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), windows + 1, "no window");
+        assert!(cx.update(|_, cx| view.read(cx).block_of(pane).is_none()), "the pane stays");
+        assert!(cx.update(|_, cx| view.read(cx).sftp_window().is_some()));
     }
 
     /// #940: every other block's pane stays in the main

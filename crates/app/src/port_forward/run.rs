@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use manifold_acp::process::read_lines;
 use manifold_core::port_forward::connected;
+use manifold_process::read_lines;
 
 /// The stderr lines kept, and the characters kept of each.
 const TAIL_LINES: usize = 40;

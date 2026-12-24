@@ -177,7 +177,7 @@ impl Kids {
             std::mem::take(&mut inner.1)
         };
         for (pid, exited) in kids {
-            manifold_acp::process::end_tree(pid, exited);
+            manifold_process::end_tree(pid, exited);
         }
     }
 
@@ -205,7 +205,7 @@ pub fn run(
     for name in env_drop {
         cmd.env_remove(name);
     }
-    // As for an agent pane (`manifold_acp::process`): no program from the current folder.
+    // As for an agent (`manifold_process`): no program from the current folder.
     cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
     #[cfg(unix)]
     {
@@ -223,7 +223,7 @@ pub fn run(
     let pid = child.id();
     let exited = Arc::new(AtomicBool::new(false));
     if !kids.add(pid, &exited) {
-        manifold_acp::process::end_tree(pid, exited.clone());
+        manifold_process::end_tree(pid, exited.clone());
         let _ = child.wait();
         exited.store(true, Ordering::SeqCst);
         return Err("the mod is off".into());
@@ -237,7 +237,7 @@ pub fn run(
             Ok(Some(status)) => break Some(status),
             Ok(None) if start.elapsed() > RUN_TIME => {
                 too_long = true;
-                manifold_acp::process::end_tree(pid, exited.clone());
+                manifold_process::end_tree(pid, exited.clone());
                 break child.wait().ok();
             }
             Ok(None) => thread::sleep(Duration::from_millis(20)),

@@ -1,12 +1,12 @@
-// What ci/agent-run/run.sh checks (#1003, #1008): the fake model's events.jsonl, the data folder,
-// the fake Discord's discord.jsonl, the chimes in played/ and the fake proxy's proxy.jsonl.
+// What ci/agent-run/run.sh checks (#1003, #1008): the fake model's events.jsonl, the fake
+// Discord's discord.jsonl, the chimes in played/ and the fake proxy's proxy.jsonl.
 //
-//   node ci/agent-run/check.mjs <out> <data>
+//   node ci/agent-run/check.mjs <out>
 // Prints one line per check ("ok" / "FAIL"); exit 1 when one failed.
 import fs from 'node:fs'
 import path from 'node:path'
 
-const [out, data] = process.argv.slice(2)
+const [out] = process.argv.slice(2)
 const events = fs
   .readFileSync(path.join(out, 'events.jsonl'), 'utf8')
   .split('\n')
@@ -26,12 +26,6 @@ check(!events.some((e) => e.missing), "every tool a scenario calls was offered t
 const context = result('get_context')
 check(context && !context.error && /"kind"/.test(context.result), "get_context answers with the agent's tab", context)
 check(result('name_pane') && !result('name_pane').error, 'name_pane names its own pane without a card', result('name_pane'))
-const smoke = result('add_smoke_check')
-let list = ''
-try {
-  list = fs.readFileSync(path.join(data, 'smoke-checks.json'), 'utf8')
-} catch {}
-check(smoke && !smoke.error && list.includes('agent-run: a check an agent added'), 'add_smoke_check lands in smoke-checks.json', smoke)
 check(result('hand_off') && !result('hand_off').error, 'hand_off starts a helper', result('hand_off'))
 const started = result('get_context', 1)
 check(started && /"started_panes":\[\{"name"/.test(started.result), "get_context lists the helper among the panes the agent started", started)

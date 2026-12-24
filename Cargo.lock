@@ -3639,7 +3639,6 @@ dependencies = [
  "libc",
  "log",
  "manifold_account",
- "manifold_acp",
  "manifold_askpass",
  "manifold_config",
  "manifold_core",
@@ -3647,7 +3646,7 @@ dependencies = [
  "manifold_git",
  "manifold_holder",
  "manifold_mods",
- "manifold_office",
+ "manifold_process",
  "manifold_pulse",
  "manifold_secrets",
  "manifold_sftp",
@@ -3687,17 +3686,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "ureq",
-]
-
-[[package]]
-name = "manifold_acp"
-version = "0.0.0"
-dependencies = [
- "async-channel",
- "libc",
- "manifold_core",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -3794,9 +3782,9 @@ dependencies = [
 name = "manifold_mods"
 version = "0.0.0"
 dependencies = [
- "manifold_acp",
  "manifold_config",
  "manifold_core",
+ "manifold_process",
  "rquickjs",
  "serde_json",
  "sha2",
@@ -3806,11 +3794,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "manifold_office"
+name = "manifold_process"
 version = "0.0.0"
 dependencies = [
- "manifold_config",
- "manifold_pulse",
+ "async-channel",
+ "libc",
+ "manifold_core",
+ "tempfile",
 ]
 
 [[package]]

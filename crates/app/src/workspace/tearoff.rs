@@ -468,7 +468,7 @@ impl Workspace {
         if self.detached.panes.contains_key(&pane) {
             return;
         }
-        // A block's pane (#940): the Office and SFTP go into windows of their own, the rest stays.
+        // A block's pane (#940): SFTP goes into a window of its own, the rest stays.
         if self.is_block(pane) {
             return self.tear_off_block(pane, window, cx);
         }
@@ -1806,8 +1806,8 @@ pub(super) mod tests {
         });
     }
 
-    /// "Send to pane…" greys out what it cannot reach, and a row goes through the office's send,
-    /// which answers in a toast (#292).
+    /// "Send to pane…" greys out what it cannot reach, and a row goes through the send, which
+    /// answers in a toast (#292).
     #[gpui::test]
     fn send_to_pane_greys_out_what_it_cannot_reach(cx: &mut TestAppContext) {
         let greyed = |item: &MenuItem| matches!(item, MenuItem::Item { disabled: true, .. });
@@ -1843,7 +1843,7 @@ pub(super) mod tests {
         });
     }
 
-    /// #510: "Send to pane…" (and the office's Reply…, Handoff's request: the same send) types
+    /// #510: "Send to pane…" (and Handoff's request: the same send) types
     /// into a pane Pulse calls Claude at its prompt only while its screen shows Claude's composer.
     /// A shell that printed a Pulse line gets nothing, its Enter least of all.
     #[gpui::test]

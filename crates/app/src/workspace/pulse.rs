@@ -523,10 +523,9 @@ impl Workspace {
         }
     }
 
-    /// The open pane with leaf id `leaf`: a shell's, or an agent pane (it has no shell, and its
-    /// agent's calls are in the activity log too).
+    /// The open pane with leaf id `leaf`.
     pub(super) fn open_pane_of(&self, leaf: &str) -> Option<PaneId> {
-        layout::pane_of(leaf).filter(|id| self.panes.contains_key(id) || self.agents.has(*id))
+        layout::pane_of(leaf).filter(|id| self.panes.contains_key(id))
     }
 
     /// A notification or a card about the pane with leaf id `leaf` was clicked: its window comes
@@ -619,12 +618,6 @@ impl Workspace {
             pane.pulse.seen = true;
             cx.notify();
         }
-    }
-
-    /// Pane `id` is done and was looked at since ([`Self::pulse_seen`]): the office takes the ✓
-    /// off its figure (#756).
-    pub(super) fn done_seen(&self, id: PaneId) -> bool {
-        self.panes.get(&id).is_some_and(|p| p.pulse.seen)
     }
 
     /// How far a blinking frame is swollen, 0 to 1, while the blink runs.

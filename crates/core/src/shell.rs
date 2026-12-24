@@ -358,17 +358,6 @@ pub struct Pulse {
     pub usage: bool,
 }
 
-/// The variables that tell the Pulse hook which pane it runs in and what it may do there.
-/// `MANIFOLD_FILE_MENTIONS` is only ever removed here: an Electron pane sets it, and nothing here
-/// reads the paths the hook would then report.
-pub const PANE_VARS: [&str; 5] = [
-    "MANIFOLD",
-    "MANIFOLD_PANE_ID",
-    "MANIFOLD_USAGE",
-    "MANIFOLD_FILE_MENTIONS",
-    "MANIFOLD_QUEUE_DIR",
-];
-
 /// The environment a pane's shell gets on top of the app's own: `Some` sets a variable, `None`
 /// removes it. Electron's `pty:spawn`, with one addition: the pane variables this pane does not
 /// set are removed — the app itself may have been started from a Manifold pane, and that pane's
@@ -398,6 +387,8 @@ pub fn pane_env(
         ("MANIFOLD_PANE_ID".into(), Some(pane_id.into())),
         // Pulse's usage readout, only while Pulse is on.
         ("MANIFOLD_USAGE".into(), on(pulse.enabled && pulse.usage)),
+        // Only ever removed: an Electron pane sets it, and nothing here reads the paths the hook
+        // would then report.
         ("MANIFOLD_FILE_MENTIONS".into(), None),
         ("MANIFOLD_QUEUE_DIR".into(), queue.map(|dir| dir.to_string_lossy().into_owned())),
     ]
@@ -862,10 +853,6 @@ mod tests {
         // Pulse off: none of its variables, even if the app inherited them.
         for key in ["MANIFOLD_USAGE", "MANIFOLD_FILE_MENTIONS", "MANIFOLD_QUEUE_DIR"] {
             assert_eq!(get(&env, key), None, "{key}");
-        }
-        // Every pane variable is either set or removed.
-        for key in PANE_VARS {
-            get(&env, key);
         }
     }
 

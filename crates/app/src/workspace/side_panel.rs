@@ -99,9 +99,7 @@ pub enum SideTab {
     Files,
     Activity,
     Forwards,
-    Smoke,
     Prompts,
-    Office,
     Sftp,
 }
 
@@ -117,9 +115,7 @@ impl SideTab {
             // Electron reads a tab it does not know as Memory (`sidePanelTabAvailable`).
             SideTab::Activity => "activity",
             SideTab::Forwards => "forwards",
-            SideTab::Smoke => "smoke",
             SideTab::Prompts => "prompts",
-            SideTab::Office => "office",
             SideTab::Sftp => "sftp",
         }
     }
@@ -134,9 +130,7 @@ impl SideTab {
             SideTab::Files => "Files",
             SideTab::Activity => "Activity",
             SideTab::Forwards => "Port forwards",
-            SideTab::Smoke => "Smoke tests",
             SideTab::Prompts => "Prompts",
-            SideTab::Office => "Office",
             SideTab::Sftp => "SFTP",
         }
     }
@@ -157,24 +151,20 @@ impl SideTab {
             SideTab::Files => Block::Files,
             SideTab::Activity => Block::Activity,
             SideTab::Forwards => Block::Forwards,
-            SideTab::Smoke => Block::Smoke,
             SideTab::Prompts => Block::Prompts,
-            SideTab::Office => Block::Office,
             SideTab::Sftp => Block::Sftp,
         }
     }
 
-    /// The tab that draws `block` (#940), where this build offers it: port forwards and smoke
-    /// tests only with their flags.
+    /// The tab that draws `block` (#940), where this build offers it: port forwards
+    /// only with their flag.
     pub(super) fn of_block(block: &Block) -> Option<SideTab> {
         match block {
             Block::Memory => Some(SideTab::Memory),
             Block::Files => Some(SideTab::Files),
             Block::Activity => Some(SideTab::Activity),
             Block::Forwards => Flags::this_build().port_forwards.then_some(SideTab::Forwards),
-            Block::Smoke => super::smoke_checks_offered().then_some(SideTab::Smoke),
             Block::Prompts => Some(SideTab::Prompts),
-            Block::Office => Some(SideTab::Office),
             Block::Sftp => Some(SideTab::Sftp),
             _ => None,
         }
@@ -716,9 +706,7 @@ impl Workspace {
                 SideTab::Files => icons::FILE,
                 SideTab::Activity => icons::ACTIVITY,
                 SideTab::Forwards => icons::NAV_FORWARDS,
-                SideTab::Smoke => icons::CHECKLIST,
                 SideTab::Prompts => icons::PROMPT,
-                SideTab::Office => icons::OFFICE,
                 SideTab::Sftp => icons::TRANSFER,
             };
             let colour = if active { t.accent } else { t.text_dim };
@@ -771,11 +759,11 @@ impl Workspace {
                     .border_color(hsla(t.border_soft()))
                     .children(bar),
             )
-            // Each tab's page fades in when it is picked (`.rp-pane`); the Office and SFTP do
-            // not: their cached views would draw again at the faded frame's opacity.
+            // Each tab's page fades in when it is picked (`.rp-pane`); SFTP does not:
+            // its cached view would draw again at the faded frame's opacity.
             .map(|card| {
                 let body = div().flex_1().min_h(px(0.0)).flex().flex_col().children(body);
-                if !page.starts_with(MOD_TAB) && matches!(shown, SideTab::Office | SideTab::Sftp) {
+                if !page.starts_with(MOD_TAB) && shown == SideTab::Sftp {
                     return card.child(body);
                 }
                 let key = SharedString::from(format!("rp-pane-{page}"));
@@ -908,13 +896,8 @@ impl Workspace {
                 })
             }
             SideTab::Forwards => Some(self.render_forwards_column(t, cx)),
-            SideTab::Smoke => Some(self.render_smoke_column(cx)),
             SideTab::Prompts => Some(self.render_prompts_column(t, cx)),
-            // Cached: the office steps four times a second, and the panes and the other cached
-            // parts need not draw again for it.
-            SideTab::Office => {
-                self.office_view.clone().map(|v| v.cached(full()).into_any_element())
-            }
+            // Cached: the panes and the other cached parts need not draw again for it.
             SideTab::Sftp => self.sftp_view.clone().map(|v| v.cached(full()).into_any_element()),
             tab => self.side.mount(tab).map(|m| m.view.clone().into_any_element()),
         }

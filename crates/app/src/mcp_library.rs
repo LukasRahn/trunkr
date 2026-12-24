@@ -15,8 +15,6 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, Global};
 use manifold_account::transport::{HttpTransport, Method, Request, Transport};
-use manifold_acp::agents::Launch;
-use manifold_acp::process::{Io, spawn};
 use manifold_config::atomic::write_atomic;
 use manifold_core::agent_tools::{HELPER_VAR, SOCK_VAR, TOKEN_VAR};
 use manifold_core::mcp_import::{self, Found, Import};
@@ -24,6 +22,7 @@ use manifold_core::mcp_library::{
     self as library, CATALOG_FILE, CATALOG_URL, Catalog, MAX_CATALOG, RUNNERS, Run, Server,
 };
 use manifold_core::mcp_probe::{self as probe, Heard, PROBE_SECS, Verdict};
+use manifold_process::{Io, Launch, spawn};
 use manifold_secrets::{SafeStorage, Zeroizing, decode_stored_key, is_js_whitespace};
 use manifold_update::updater::{Fetch, HttpFetch};
 
@@ -401,7 +400,7 @@ fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdi
 }
 
 /// Why a server's process ended, for its row. The process runner words an exit for an agent
-/// pane ("Agent exited with code 1: …"), and npm's last word on a package it could not get is
+/// ("Agent exited with code 1: …"), and npm's last word on a package it could not get is
 /// where its log is: neither says what happened here.
 fn exit_words(said: &str) -> String {
     let said = said.strip_prefix("Agent ").unwrap_or(said);

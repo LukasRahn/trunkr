@@ -68,9 +68,6 @@ impl Workspace {
         if self.is_browser(id) {
             return self.render_browser_card(id, cx);
         }
-        if self.is_agent(id) {
-            return self.render_agent_card(id, cx);
-        }
         if self.is_block(id) {
             return self.render_block_card(id, cx);
         }
@@ -226,107 +223,6 @@ impl Workspace {
         Self::card_drops(card, id, &t, cx)
             .child(header)
             .child(body)
-            .map(|d| self.card_lines(d, look, &t))
-            .into_any_element()
-    }
-
-    /// An agent pane's card (#360): the frame and a header like a browser pane's (the agent's
-    /// mark, its name, the close hint, its status, ⋯, maximize and close), the conversation
-    /// under it.
-    fn render_agent_card(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
-        let t = *chrome(cx);
-        let colour = self.session_colour(id).unwrap_or(t.text_faint);
-        let frame = crate::theme::frame(cx);
-        let look = self.card_look(id, &t, cx);
-        let card = div()
-            .id(("card", id))
-            .group("card")
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(hsla(t.bg))
-            .border(look.width)
-            .border_color(hsla(look.border))
-            .rounded(manifold_ui::rpx(CARD_RADIUS))
-            .children(self.frame_paint(id, cx));
-        let title = div()
-            .ml(px(6.0))
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(manifold_ui::cut_text(("pane-title-text", id), self.agent_title(id, cx)));
-        let status = self.acp_status(id, cx).map(|s| {
-            let (word, colour) = agent_status_look(s, &t);
-            // The marks and the badge of every other pane (#752).
-            use manifold_acp::Status as S;
-            use manifold_ui::MarkShape;
-            let shape = match s {
-                S::Starting | S::Ready => MarkShape::Ring,
-                S::Working => MarkShape::Arc,
-                S::Waiting => MarkShape::Target,
-                S::Ended => MarkShape::Square,
-            };
-            let label = match s {
-                S::Waiting => manifold_ui::badge(colour, t.bg).child(word),
-                _ => div().text_color(hsla(colour.readable_on(t.bg))).child(word),
-            };
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .child(label)
-                .child(manifold_ui::mark(shape, colour, t.bg, 6.0))
-        });
-        let hints = header_group(HINTS_GIVE_WAY, &frame)
-            .when(look.armed, |d| d.child(hint_pill("Press again to close", t.danger, &frame)));
-        let header = div()
-            .id(("header", id))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(frame.header_h))
-            .px(px(8.0))
-            .bg(hsla(t.bg))
-            .rounded_t(manifold_ui::inner_rpx(CARD_RADIUS))
-            .border_b(manifold_ui::line())
-            .border_color(hsla(if look.armed { t.danger } else { t.border_soft() }))
-            // A theme's fill (#997) under the header's parts.
-            .relative()
-            .children(header_fill(cx))
-            .text_size(px(frame.font))
-            // Every header as bright: the frame alone says which pane is active (#754).
-            .text_color(hsla(t.text))
-            .on_mouse_down(MouseButton::Right, Self::menu_on_right_click(id, cx))
-            .child(icon(self.agent_mark(id, cx), 14.0).text_color(hsla(colour)))
-            .child(title)
-            .child(div().flex_1().min_w(px(0.0)))
-            .child(hints)
-            .children(status)
-            .child(button_box(
-                id,
-                look.active,
-                &frame,
-                Self::header_buttons(id, look.active, &frame, &t, cx),
-            ));
-        let (top, bottom, over) = self.pane_mod_parts(id, &t, cx);
-        Self::card_drops(self.hover_for_header(card, id, cx), id, &t, cx)
-            .child(header)
-            .children(top)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .child(self.render_agent_body(id, cx))
-                    .children(over),
-            )
-            .children(bottom)
             .map(|d| self.card_lines(d, look, &t))
             .into_any_element()
     }
@@ -769,8 +665,8 @@ impl Workspace {
         // A pane in its own window sits in no tab: it has no tab to lay out, and is out already.
         // Nor has it the header field a rename types into.
         let detached = self.detached.panes.contains_key(&pane);
-        // A browser or agent pane's title is the page's or the agent's, and only a terminal tears
-        // off into a window of its own.
+        // A browser pane's title is the page's, and only a terminal tears off into a window of its
+        // own.
         let terminal = self.panes.contains_key(&pane);
         if !detached {
             if terminal {
@@ -783,7 +679,7 @@ impl Workspace {
                     on(|ws, pane, at, window, cx| ws.tear_off(pane, at, window, cx)),
                 ));
             } else if let Some(place) = self.block_of(pane) {
-                // #940: the Office's and SFTP's; every other block's says why it stays.
+                // #940: SFTP's; every other block's says why it stays.
                 let row = MenuItem::item(
                     "Open in new window",
                     on(|ws, pane, at, window, cx| ws.tear_off(pane, at, window, cx)),
@@ -1134,22 +1030,6 @@ pub(super) fn header_button(
         )
 }
 
-/// What an agent pane's header says of its status, and in which colour (Pulse's).
-pub(super) fn agent_status_look(
-    status: manifold_acp::Status,
-    t: &ChromeTheme,
-) -> (&'static str, Rgba) {
-    use manifold_acp::Status as S;
-    use manifold_pulse::Status as P;
-    match status {
-        S::Starting => ("Starting", t.text_faint),
-        S::Ready => ("Ready", t.state(P::Idle.color())),
-        S::Working => ("Working", t.state(P::Working.color())),
-        S::Waiting => (manifold_pulse::INPUT_LABEL, t.state(P::Waiting.color())),
-        S::Ended => ("Ended", t.state(P::Exited.color())),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1277,15 +1157,15 @@ mod tests {
         assert_eq!(frame_of(&view, active, cx).1, 0.0, "a lone pane is framed");
     }
 
-    /// #1022: the frame's background lies under an agent pane's card too.
+    /// #1022: the frame's background lies under a browser pane's card too.
     #[gpui::test]
-    fn a_frames_background_lies_under_an_agent_pane(cx: &mut TestAppContext) {
+    fn a_frames_background_lies_under_a_browser_pane(cx: &mut TestAppContext) {
         use super::super::areas::tests::{use_file, window};
         let (view, cx) = window(cx);
-        assert!(cx.update(|_, cx| view.read(cx).is_agent(1)), "pane 1 is no agent pane");
+        assert!(cx.update(|_, cx| view.read(cx).is_browser(1)), "pane 1 is no browser pane");
         let text = r##"{"body": {"block": "panes", "frame": {"background": "#102030"}}}"##;
         use_file(&view, text, cx);
-        assert!(cx.debug_bounds("pane-frame-bg-1").is_some(), "not under the agent pane");
+        assert!(cx.debug_bounds("pane-frame-bg-1").is_some(), "not under the browser pane");
     }
 
     /// #1022: a header whose mod is missing or off takes no room from the terminal.
@@ -1704,8 +1584,8 @@ mod tests {
         });
     }
 
-    /// #578 part b: a browser or agent pane (no terminal of the workspace's) gets the layout rows
-    /// and Close, but no Rename, no window of its own and nothing that restarts a terminal.
+    /// #578 part b: a browser pane (no terminal of the workspace's) gets the layout rows and Close,
+    /// but no Rename, no window of its own and nothing that restarts a terminal.
     #[gpui::test]
     fn a_pane_that_is_no_terminal_gets_the_layout_rows(cx: &mut TestAppContext) {
         let (view, cx) = two_panes(cx);

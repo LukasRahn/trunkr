@@ -31,7 +31,7 @@ use manifold_core::layout::{self, PaneId};
 use manifold_core::library_items::{self, Kind};
 use manifold_core::mcp_library;
 use manifold_core::shell::{
-    CachedWhich, PANE_VARS, PaneLaunch, Pulse, ShellEnv, ShellKind, pane_env, resolve_shell,
+    CachedWhich, PaneLaunch, Pulse, ShellEnv, ShellKind, pane_env, resolve_shell,
     resolve_spawn_cwd, resolve_start_command, scrub_claude_dir, spawn_shell_kind,
     start_command_lines,
 };
@@ -493,18 +493,6 @@ impl Launcher {
         }
     }
 
-    /// What agent pane `id`'s process gets on top of the app's environment: a parent Manifold's
-    /// Claude account and tools go, as for a terminal pane, and so do the pane variables: no
-    /// terminal, it has none of its own, and a parent pane's id and prompt queue must not reach
-    /// its agent's hooks.
-    pub fn agent_env(&self, id: PaneId) -> Vec<(String, Option<String>)> {
-        let mut env: Vec<_> = PANE_VARS.iter().map(|key| ((*key).to_owned(), None)).collect();
-        self.scrub(&mut env);
-        let library = self.library_dirs();
-        env.extend(tools_env(None, id, None, &library, |key| std::env::var(key).ok()));
-        env
-    }
-
     /// The plugin folders of the library's skills and plugins a pane starting now names (#637):
     /// only the ones there (a folder an install has not put in place yet would be named for
     /// nothing).
@@ -710,26 +698,6 @@ impl Launcher {
     /// What the panes' agents ask for (flag `AGENT_TOOLS`), for the main window; once.
     pub fn take_tool_requests(&mut self) -> Option<async_channel::Receiver<ToolRequest>> {
         self.tools.as_mut()?.take_requests()
-    }
-
-    /// Agent pane `id`'s servers (#408), as ACP's `session/new` offers them to its agent, with a
-    /// fresh token: Manifold's own tools while they are on, and the MCP library's programs
-    /// (#629), the ones its workspace chose (`choice`, #631; `None`: all). Empty: none (flag
-    /// off, no helper beside the app, no listener).
-    pub fn agent_pane_tools(&self, id: PaneId, choice: Option<&[String]>) -> Vec<Value> {
-        let Some(tools) = self.tools.as_ref().filter(|t| t.serves_for(choice)) else {
-            return Vec::new();
-        };
-        let Some(vars) = tools.pane_env(id, choice) else { return Vec::new() };
-        let own = tools.is_on().then(|| manifold_core::agent_tools::acp_server(&vars)).flatten();
-        let mut servers = mcp_library::acp_servers(&vars, own, &tools.library_for(choice));
-        // The workspace's About (#1091) beside Manifold's own server.
-        if let Some(about) =
-            tools.is_on().then(|| manifold_core::agent_tools::acp_about_server(&vars)).flatten()
-        {
-            servers.insert(1.min(servers.len()), about);
-        }
-        servers
     }
 
     /// The shell a pane with `pane`'s picks, in a workspace with `workspace`'s, runs.
@@ -1341,18 +1309,6 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_pane_gets_no_pane_variables_and_no_parent_manifolds_account_or_tools() {
-        let env = launcher_on(json!({}), None, true).agent_env(1);
-        let keys = manifold_core::shell::PANE_VARS.into_iter().chain(super::TOOL_VARS);
-        for key in keys.chain(["CLAUDE_CONFIG_DIR"]) {
-            assert!(env.contains(&(key.to_owned(), None)), "{key}: {env:?}");
-        }
-        // A folder of the user's own stays.
-        let env = launcher_on(json!({}), None, false).agent_env(1);
-        assert!(!env.iter().any(|(k, _)| k == "CLAUDE_CONFIG_DIR"), "{env:?}");
-    }
-
-    #[test]
     fn a_pane_without_tools_drops_a_parent_manifolds_way_in() {
         let launch = launcher(json!({}), None).launch(1, &PaneLaunch::default());
         for key in super::TOOL_VARS {
@@ -1473,7 +1429,7 @@ mod tests {
     }
 
     /// #637: what the library installed is loaded by every Claude Code a pane starts from now on,
-    /// a terminal pane's and an agent pane's alike, with no tools as well; removed, it is not.
+    /// with no tools as well; removed, it is not.
     #[test]
     fn a_pane_names_the_librarys_skills_and_plugins() {
         let data = tempfile::tempdir().unwrap();
@@ -1502,8 +1458,6 @@ mod tests {
         let pane = dirs(&l.launch(1, &PaneLaunch::default()).spec.env);
         assert!(pane.ends_with(&ours), "{pane:?}");
         assert!(!pane.iter().any(|d| d.ends_with("half")), "{pane:?}");
-        let agent = dirs(&l.agent_env(1));
-        assert!(agent.ends_with(&ours), "{agent:?}");
         // Removed: the panes started from now on do not name them.
         l.reload(&config(Vec::new(), Vec::new()));
         let pane = dirs(&l.launch(2, &PaneLaunch::default()).spec.env);

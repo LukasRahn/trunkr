@@ -45,9 +45,9 @@ use crate::icons;
 use crate::workspace::screenshot;
 use crate::workspace::{
     AskManifold, ClosePane, CloseTab, Duplicate, EvenPanes, FindInPane, FlipSplit, NewTab,
-    OpenBlockPane, OpenFolder, OpenHome, OpenOffice, OpenSettings, OpenSsh, OpenWorkspace,
-    ReopenTab, SetLayout, ShowPane, ShowSideTab, SplitAgent, SplitBrowser, SplitDown, SplitRight,
-    SwitchPaneSsh, ToggleMaximize, ToggleSidePanel, ToggleSidebar,
+    OpenBlockPane, OpenFolder, OpenHome, OpenSettings, OpenSsh, OpenWorkspace, ReopenTab,
+    SetLayout, ShowPane, ShowSideTab, SplitBrowser, SplitDown, SplitRight, SwitchPaneSsh,
+    ToggleMaximize, ToggleSidePanel, ToggleSidebar,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss, Close, SwitchMode]);
@@ -742,13 +742,10 @@ pub(crate) fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "home" => Box::new(OpenHome),
         "settings" => Box::new(OpenSettings),
         "customise" => Box::new(crate::workspace::OpenCustomise),
-        "office" => Box::new(OpenOffice),
         "activity" => Box::new(crate::workspace::OpenActivity),
         "sftp" => Box::new(crate::sftp::OpenSftp),
         "port-forwards" => Box::new(crate::port_forward::OpenPortForwards),
-        "smoke-tests" => Box::new(crate::workspace::OpenSmokeChecks),
         "browser-pane" => Box::new(SplitBrowser),
-        "agent-pane" => Box::new(SplitAgent),
         _ => return None,
     };
     Some(action)
@@ -914,10 +911,10 @@ mod tests {
     /// #940: "Open <block> as a pane" opens that block beside the active pane.
     #[test]
     fn a_block_pane_row_opens_that_block_beside() {
-        let target = Target::BlockPane { block: "office".into() };
-        let (key, label) = ("block-pane:office".into(), "Open Office as a pane".into());
+        let target = Target::BlockPane { block: "files".into() };
+        let (key, label) = ("block-pane:files".into(), "Open Files as a pane".into());
         let entry = Entry { key, label, detail: String::new(), target, badge: None };
-        let want = crate::workspace::OpenBlockPane { block: "office".into() };
+        let want = crate::workspace::OpenBlockPane { block: "files".into() };
         assert!(entry_action(&entry, None).unwrap().partial_eq(&want));
     }
 

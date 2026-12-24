@@ -158,7 +158,7 @@ impl Workspace {
                 true
             }) as manifold_ui::ToastSink
         });
-        // The other windows' toasts (Office, SFTP, torn-off panes) go the same way.
+        // The other windows' toasts (SFTP, torn-off panes) go the same way.
         match &sink {
             Some(sink) => cx.set_global(manifold_ui::AppToastSink(sink.clone())),
             None if cx.has_global::<manifold_ui::AppToastSink>() => {
@@ -1196,8 +1196,8 @@ pub(super) mod tests {
         }
     }
 
-    /// #1023: WHEN another window of the app (the Office,
-    /// SFTP, a torn-off pane) shows a toast THEN it goes to the layout's notification mod too.
+    /// #1023: WHEN another window of the app (SFTP, a
+    /// torn-off pane) shows a toast THEN it goes to the layout's notification mod too.
     #[gpui::test]
     fn another_windows_toast_goes_to_the_mod_too(cx: &mut TestAppContext) {
         struct Other(Entity<manifold_ui::OverlayHost>);

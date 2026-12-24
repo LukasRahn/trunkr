@@ -9,7 +9,6 @@ mod activity_log;
 mod agent;
 mod agent_asks;
 mod agent_folder;
-mod agents;
 mod apply;
 mod areas;
 mod arrange;
@@ -29,8 +28,6 @@ mod handoff;
 mod helpers;
 mod home;
 mod host_paste;
-mod lane_compare;
-mod lanes;
 mod layouts;
 mod look;
 mod memory;
@@ -38,7 +35,6 @@ mod mod_canvas;
 mod mod_motion;
 mod mod_parts;
 mod mods;
-mod office;
 pub(crate) mod onboarding;
 mod parts;
 mod prompts;
@@ -47,13 +43,13 @@ mod queue_form;
 mod quit;
 mod saved;
 pub(crate) mod screenshot;
+mod send;
 mod settings;
 mod settings_account;
 mod settings_admin;
 mod settings_sync;
 pub(crate) mod side_panel;
 mod sidebar;
-mod smoke;
 mod ssh_exit;
 mod ssh_menu;
 mod start;
@@ -67,7 +63,6 @@ pub use settings::{OpenSettings, bindings as settings_bindings};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
 
 pub use activity_log::OpenActivity;
-pub use agents::SplitAgent;
 pub use block_pane::OpenBlockPane;
 pub(crate) use block_pane::pane_blocks;
 pub use browser::SplitBrowser;
@@ -75,12 +70,9 @@ pub use customise::{AskManifold, OpenCustomise};
 pub use dropdown::ShowBlock;
 pub(crate) use layouts::choices as layout_choices;
 pub use layouts::{Duplicate, LayoutsMenu, NextLayout, SetLayout, duplicate_choices};
-pub use office::OpenOffice;
 pub use prompts::{OpenPrompts, UsePrompt};
 pub(crate) use pulse::notice;
 pub(crate) use saved::pick_relink;
-pub use smoke::OpenSmokeChecks;
-use smoke::SmokeChecks;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -372,15 +364,12 @@ pub struct Workspace {
     /// Arrange (#940), while it is on: the layout file shown is rearranged by hand. Never on
     /// while the default shows.
     arrange: Option<arrange::Arranging>,
-    /// The smoke-test list where a layout places it, made on its first draw (#940).
-    smoke_list: std::cell::OnceCell<Entity<smoke::SmokeList>>,
     /// The prompt library's column where a layout places it (#940).
     prompt_column: prompts::PromptColumn,
     /// Where the port forwards' column is scrolled to (#940).
     forwards_scroll: gpui::ScrollHandle,
-    /// The Office and the SFTP browser in this window, made the first time a layout places them
-    /// (#940); their own windows are `open`'s.
-    office_view: Option<Entity<office::Office>>,
+    /// The SFTP browser in this window, made the first time a layout places it (#940); its own
+    /// window is `open`'s.
     sftp_view: Option<Entity<crate::sftp::SftpWindow>>,
     /// A header button's block dropped down over the panes (#940), and the last one a press
     /// outside closed, with where: that press on its button is no new drop.
@@ -477,13 +466,10 @@ pub struct Workspace {
     jumped: Option<PaneId>,
     /// The title-bar cat (#748): her view while she is wanted, and her room.
     cat: cat::CatHome,
-    /// Lane tasks waiting for their Claude to come up.
-    briefs: Vec<lanes::Brief>,
+    /// The lines waiting for a new pane's Claude to come up.
+    briefs: Vec<send::Brief>,
     /// The Customise drawer and its agent (#995).
     customise: customise::Drawer,
-    /// The worktrees of the lanes marked Keep in "Compare lanes…".
-    /// shortcut: gone with the app, save them if a mark should outlast a restart.
-    kept_lanes: std::collections::HashSet<String>,
     /// The panes whose handoff (#290) waits for its brief.
     handoffs: HashSet<PaneId>,
     /// Esc twice leaves a maximized pane.
@@ -498,8 +484,6 @@ pub struct Workspace {
     browsers: browser::Browsers,
     /// Which pane draws each block a pane shows ([`block_pane`]).
     block_panes: block_pane::BlockPanes,
-    /// The agent panes and their agents ([`agents`]).
-    agents: agents::Agents,
     /// The cards and the title bar as cached views ([`parts`]).
     parts: parts::Parts,
     /// The panes whose program starts on a thread now ([`start`]).
@@ -576,8 +560,6 @@ struct Open {
     prompts: Option<(Entity<crate::prompt_list::PromptList>, Subscription)>,
     /// The workspace wizard.
     wizard: Option<saved::OpenWizard>,
-    /// The agent office's window (#32).
-    office: Option<gpui::WindowHandle<office::Office>>,
     /// A gallery theme on screen for a look, from the library's page (#942).
     trial: Option<apply::Trial>,
     /// The gallery entry whose Try was clicked last and is still fetching (#942).
@@ -693,8 +675,6 @@ actions!(
         OpenTestMenu,
         OpenTestDialog,
         OpenInbox,
-        OpenLaneDialog,
-        OpenLaneCompare,
         OpenWorktrees,
         TearOffActive,
         AddForwardCardTest,
@@ -821,10 +801,8 @@ impl Workspace {
             layout_told: HashSet::new(),
             nodes: HashMap::new(),
             arrange: None,
-            smoke_list: std::cell::OnceCell::new(),
             prompt_column: prompts::PromptColumn::default(),
             forwards_scroll: gpui::ScrollHandle::new(),
-            office_view: None,
             sftp_view: None,
             dropped: None,
             dropped_shut: None,
@@ -883,7 +861,6 @@ impl Workspace {
             cat: Default::default(),
             briefs: Vec::new(),
             customise: Default::default(),
-            kept_lanes: Default::default(),
             handoffs: HashSet::new(),
             esc: EscPair::default(),
             ssh_panes: HashMap::new(),
@@ -891,7 +868,6 @@ impl Workspace {
             activity_log: Default::default(),
             browsers: browser::Browsers::default(),
             block_panes: block_pane::BlockPanes::default(),
-            agents: agents::Agents::default(),
             parts: parts::Parts::default(),
             starts: start::Starts::default(),
         };
@@ -922,10 +898,6 @@ impl Workspace {
         Self::watch_keys(window, cx);
         this.serve_agent_tools(window, cx);
         cx.default_global::<agent_asks::SshLog>();
-        // The title bar counts the open smoke checks from the start (#400).
-        if Flags::this_build().smoke_checks {
-            SmokeChecks::get(cx);
-        }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(BOOT_WATCHDOG).await;
             let _ = this.update(cx, |this, cx| this.end_boot(cx));
@@ -1002,12 +974,11 @@ impl Workspace {
             }
         })
         .detach();
-        cx.observe_global::<smoke::SmokeChecks>(|_, cx| cx.notify()).detach();
         Self::watch_sftp(cx);
         // A window that gets the focus refreshes the session (a laptop that woke up) and syncs.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                this.window_activated(cx);
+                this.window_activated();
                 crate::account::window_focused(cx);
                 crate::sync::window_focused(cx);
                 crate::updates::window_focused(cx);
@@ -1082,9 +1053,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut live: Vec<PaneId> =
-            self.panes.keys().copied().filter(|&p| self.is_live(p)).collect();
-        live.extend(self.running_agents(cx));
+        let live: Vec<PaneId> = self.panes.keys().copied().filter(|&p| self.is_live(p)).collect();
         let unsaved = self.unsaved_docs(cx);
         let (kept, running) = self.quit_counts(&live, cx);
         let keep = choice.unwrap_or_else(|| KeepTerminals::of(crate::config::settings(cx)));
@@ -1546,7 +1515,6 @@ impl Workspace {
         let handle = match (self.onboarding.focus(), &view) {
             (Some(overlay), _) => overlay.clone(),
             (None, Some(view)) => view.read(cx).focus_handle().clone(),
-            (None, None) if self.is_agent(id) => self.agent_focus(id, cx),
             (None, None) => self.browser_focus(id, cx),
         };
         // An open dialog keeps them too (a notification's click under it, #891): the pane gets
@@ -1889,10 +1857,9 @@ impl Workspace {
         self.panes.get(&pane).is_some_and(|p| p.refusal.is_none()) && !ended
     }
 
-    /// What closing tab `index` ends: its running shells and its agents mid-session (#859).
-    fn running_in_tab(&self, index: usize, cx: &gpui::App) -> usize {
-        let panes = self.panes_in_tab(index);
-        panes.iter().filter(|&&p| self.is_live(p) || self.agent_running(p, cx)).count()
+    /// What closing tab `index` ends: its running shells (#859).
+    fn running_in_tab(&self, index: usize) -> usize {
+        self.panes_in_tab(index).iter().filter(|&&p| self.is_live(p)).count()
     }
 
     /// The user closes the tab holding `pane` (Ctrl+W, a row's × or menu): with running
@@ -1901,7 +1868,7 @@ impl Workspace {
     fn close_tab_of(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tab_index_of_pane(pane) else { return };
         let panes = self.panes_in_tab(index);
-        let live = self.running_in_tab(index, cx);
+        let live = self.running_in_tab(index);
         // As the sidebar names it: screenshot mode keeps a folder's name out of it (#834).
         let shown = self.shown_tab_title(index, cx);
         let Some((title, body)) = close_tab_question(&shown, live) else {
@@ -2215,7 +2182,7 @@ impl Workspace {
         let picker = cx.new(|cx| Picker::new(query, &state, &panes, switch, window, cx));
         let marks = panes
             .iter()
-            .map(|p| (p.id, self.pane_mark(p.id, self.pulse_of(p.id, cx).as_ref(), cx)))
+            .map(|p| (p.id, self.pane_mark(p.id, self.pulse_of(p.id, cx).as_ref())))
             .collect();
         picker.update(cx, |picker, cx| picker.set_marks(marks, cx));
         let events = cx.subscribe_in(&picker, window, Self::picker_closed);
@@ -2418,7 +2385,6 @@ impl Workspace {
         if tree::is_leaf(node) {
             return match layout::pane_of(tree::id_of(node)) {
                 // A page leaves its hole in the ground at every frame: its card is never cached.
-                // An agent pane's card is not cached either: its view is drawn as it streams.
                 Some(id) if self.no_shell(id) => self.render_card(id, cx),
                 Some(id) => {
                     let style = StyleRefinement::default().size_full();
@@ -2656,20 +2622,11 @@ impl Workspace {
 /// every build.
 pub(crate) fn picker_flags() -> Vec<Flag> {
     let on = Flags::this_build();
-    let mut flags = vec![Flag::AgentOffice, Flag::Sftp];
+    let mut flags = vec![Flag::Sftp];
     flags.extend(on.browser_pane.then_some(Flag::BrowserPane));
-    flags.extend(on.acp_pane.then_some(Flag::AgentPane));
     flags.extend(on.port_forwards.then_some(Flag::PortForwards));
-    flags.extend(smoke_checks_offered().then_some(Flag::SmokeChecks));
     flags.extend(on.customise.then_some(Flag::Customise));
     flags
-}
-
-/// Whether this build offers the smoke-test list: where the agents can add to it, the agent
-/// tools are on too. The title bar's icon and Ctrl+K go by it.
-pub(crate) fn smoke_checks_offered() -> bool {
-    let on = Flags::this_build();
-    on.smoke_checks && on.agent_tools
 }
 
 /// The ids of a split's children; none for no split.
@@ -2695,7 +2652,6 @@ impl Workspace {
             .on_action(cx.listener(Self::switch_pane_ssh))
             .on_action(cx.listener(Self::find_in_pane))
             .on_action(cx.listener(Self::split_browser))
-            .on_action(cx.listener(Self::split_agent))
             .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::set_frame_size))
             .on_action(cx.listener(Self::open_settings))
@@ -2738,9 +2694,7 @@ impl Workspace {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::open_picker))
             .on_action(cx.listener(Self::reopen_tab))
-            .on_action(cx.listener(Self::open_office))
             .on_action(cx.listener(Self::open_activity))
-            .on_action(cx.listener(Self::open_smoke_checks))
             .on_action(cx.listener(Self::open_customise))
             .on_action(cx.listener(Self::ask_manifold))
             .on_action(cx.listener(Self::open_sftp))
@@ -2766,8 +2720,6 @@ impl Workspace {
                     .on_action(cx.listener(Self::open_header_menu_here))
                     .on_action(cx.listener(Self::simulate_pulse))
                     .on_action(cx.listener(Self::open_inbox_here))
-                    .on_action(cx.listener(Self::open_lane_dialog_here))
-                    .on_action(cx.listener(Self::open_lane_compare_here))
                     .on_action(cx.listener(Self::open_worktrees_here))
                     .on_action(cx.listener(Self::tear_off_active))
                     .on_action(cx.listener(Self::open_sftp_test))
@@ -2834,7 +2786,6 @@ impl Render for Workspace {
         // The browser panes drawn now, before their cards are.
         let drawn = if self.page.is_none() { layout::panes(&tab) } else { Vec::new() };
         self.prepare_browsers(&drawn, window, cx);
-        self.prepare_agents(&drawn, window, cx);
         self.prepare_block_panes(&drawn);
         self.retain_parts();
         // Only the splits drawn now keep their bounds; an id is never used twice.
@@ -3033,7 +2984,7 @@ mod close_tests {
         cx.run_until_parked();
     }
 
-    /// Agent panes (no shell): a tab of one pane, and one of two side by side, the left a
+    /// Browser panes (no shell): a tab of one pane, and one of two side by side, the left a
     /// third wide. `both`: the one-pane tab first, else only the other.
     fn window_of(
         cx: &mut gpui::TestAppContext,
@@ -3050,11 +3001,11 @@ mod close_tests {
         let tab = |tree| Tab { title: "Agents".into(), tree, workspace_id: None, open_root: None };
         let split = json!({"type": "split", "id": "split-1", "direction": "row",
             "sizes": [0.3, 0.7], "children": [
-                {"type": "leaf", "id": "pane-2", "acp": {}},
-                {"type": "leaf", "id": "pane-3", "acp": {}}]});
+                {"type": "leaf", "id": "pane-2", "browser": {"url": ""}},
+                {"type": "leaf", "id": "pane-3", "browser": {"url": ""}}]});
         let mut tabs = vec![tab(split)];
         if both {
-            tabs.insert(0, tab(json!({"type": "leaf", "id": "pane-1", "acp": {}})));
+            tabs.insert(0, tab(json!({"type": "leaf", "id": "pane-1", "browser": {"url": ""}})));
         }
         let tabs = Tabs::from_session(tabs, 0, 1).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {

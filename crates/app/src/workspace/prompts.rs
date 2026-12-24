@@ -22,7 +22,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::Workspace;
-use super::office::{Sent, press_enter};
+use super::send::{Sent, press_enter};
 use crate::pane::clipboard_text;
 use crate::prompt_list::{PromptList, PromptListEvent};
 
@@ -75,7 +75,7 @@ impl Workspace {
             return toast_refused(window, cx, "Nothing to send");
         };
         let whole = view.read(cx).takes_whole(&text);
-        match delivery(self.office_route(pane, cx), action.send, whole) {
+        match delivery(self.send_route(pane, cx), action.send, whole) {
             Delivery::Paste => view.update(cx, |view, cx| view.paste_text(text, window, cx)),
             Delivery::Insert => view.read(cx).paste_whole(&text),
             Delivery::Send => {

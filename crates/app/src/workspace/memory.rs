@@ -37,7 +37,7 @@ use manifold_ui::{
 };
 
 use super::Workspace;
-use super::office::{AgentPane, send_reply};
+use super::send::{AgentPane, send_text};
 use super::side_panel::{DocEvent, SideContext, SideTabView};
 use crate::config::AppConfig;
 use crate::editor_dialogs::{Conflict, ask_conflict, ask_discard};
@@ -1064,8 +1064,7 @@ impl MemoryPanel {
         self.workspace.upgrade().map_or_else(Vec::new, |w| w.read(cx).agent_panes(cx))
     }
 
-    /// Send to pane ▸: the agents to send the note to; greyed out with none to send to, as Reply…
-    /// in the office.
+    /// Send to pane ▸: the agents to send the note to; greyed out with none to send to.
     pub(super) fn send_entry(
         &self,
         slug: String,
@@ -1099,8 +1098,8 @@ impl MemoryPanel {
         items
     }
 
-    /// The line that points the agent in `pane` at the note, on the office's way there: typed at
-    /// its prompt, else through its queue.
+    /// The line that points the agent in `pane` at the note: typed at its prompt, else through its
+    /// queue.
     fn send_note(
         &self,
         slug: String,
@@ -1124,7 +1123,7 @@ impl MemoryPanel {
     ) {
         let Some(main) = window.window_handle().downcast::<Workspace>() else { return };
         cx.spawn_in(window, async move |_, cx| {
-            let said = send_reply(main, pane, &line, cx).await;
+            let said = send_text(main, pane, &line, cx).await;
             let _ = cx.update(|window, cx| toast_result(window, cx, said));
         })
         .detach();

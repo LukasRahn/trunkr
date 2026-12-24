@@ -46,8 +46,7 @@ pub struct Inbox {
 }
 
 /// The pane's bucket, most urgent first. Working is one bucket whatever the tool, so Activity and
-/// its rows never flap with each tool call. Blocked on the user is [`wait_kind_of`]'s call, the
-/// one definition the agent office counts by too.
+/// its rows never flap with each tool call. Blocked on the user is [`wait_kind_of`]'s call.
 pub(crate) fn bucket(p: &PulseInfo) -> Option<usize> {
     match wait_kind_of(Some(p)) {
         Some(WaitKind::Approval) => Some(0),
@@ -292,8 +291,7 @@ mod tests {
     }
 
     /// The panes blocked on the user, over every Pulse shape a pane can be in, the odd ones
-    /// included: an approval riding a working or a finished turn, or a dead shell (#1260). The
-    /// agent office counts by the same `wait_kind_of`.
+    /// included: an approval riding a working or a finished turn, or a dead shell (#1260).
     #[test]
     fn blocked_means_the_same_for_every_shape() {
         let with = |status, needs_approval| PulseInfo { needs_approval, ..info(status) };

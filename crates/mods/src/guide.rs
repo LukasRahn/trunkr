@@ -141,15 +141,7 @@ mod tests {
     #[test]
     fn the_guide_names_every_action() {
         use manifold_core::picker::{Flag, mod_actions};
-        let flags = [
-            Flag::Sftp,
-            Flag::AgentOffice,
-            Flag::BrowserPane,
-            Flag::AgentPane,
-            Flag::PortForwards,
-            Flag::SmokeChecks,
-            Flag::Customise,
-        ];
+        let flags = [Flag::Sftp, Flag::BrowserPane, Flag::PortForwards, Flag::Customise];
         let guide = guide();
         for (name, _) in mod_actions(&flags, false) {
             assert!(guide.contains(&format!("`{name}`")), "{name} is not in the guide");

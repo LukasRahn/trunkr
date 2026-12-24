@@ -10,8 +10,8 @@ license.workspace = true
 manifold_core = { path = "../core" }
 # `paths::is_within` for the folders no mod may touch, as `--data-dir` is checked.
 manifold_config = { path = "../config" }
-# `process::end_tree`: a mod's command ends with its tree, as an agent does.
-manifold_acp = { path = "../acp" }
+# `end_tree`: a mod's command ends with its tree, as an agent does.
+manifold_process = { path = "../process" }
 serde_json = "1"
 # The hash a yes is bound to. Already built.
 sha2 = "0.10"

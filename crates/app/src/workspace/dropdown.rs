@@ -95,15 +95,12 @@ impl Workspace {
             return;
         }
         match block {
-            Block::Office if open == Open::Window => self.open_office_window(window, cx),
             Block::Sftp if open == Open::Window => self.open_sftp_window(None, window, cx),
-            Block::Office => self.open_office(&super::office::OpenOffice, window, cx),
             Block::Sftp => self.open_sftp(&crate::sftp::OpenSftp, window, cx),
             Block::Activity => self.open_activity_list(window.mouse_position(), window, cx),
             Block::Forwards => {
                 self.port_forwards_menu(&crate::port_forward::PortForwardsMenu, window, cx)
             }
-            Block::Smoke => self.open_smoke_checks(&super::OpenSmokeChecks, window, cx),
             Block::Account => super::sidebar::account_dropdown(window.mouse_position(), window, cx),
             Block::Memory | Block::Files | Block::Prompts | Block::Workspaces => {
                 self.drop_down(block.clone(), window, cx)
@@ -405,18 +402,18 @@ mod tests {
         assert!(shown("dropdown-files", cx), "the menu's press closed the drop-down");
     }
 
-    /// #940: `"open": "window"` opens the Office's own window even where the layout places it.
+    /// #940: `"open": "window"` opens SFTP's own window even where the layout places it.
     #[gpui::test]
-    fn open_window_opens_the_office_window_even_where_it_is_placed(cx: &mut TestAppContext) {
+    fn open_window_opens_the_sftp_window_even_where_it_is_placed(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
-        let text = r#"{"header":["brand","space",{"block":"office","open":"window"}],
-            "body":{"row":["panes",{"block":"office","size":400}]}}"#;
+        let text = r#"{"header":["brand","space",{"block":"sftp","open":"window"}],
+            "body":{"row":["panes",{"block":"sftp","size":400}]}}"#;
         use_file(&view, text, cx);
         focus_pane(&view, cx);
         let windows = cx.update(|_, cx| cx.windows().len());
-        click("tool-office", cx);
+        click("tool-sftp", cx);
         assert_eq!(cx.update(|_, cx| cx.windows().len()), windows + 1, "no window of its own");
-        assert!(cx.update(|_, cx| view.read(cx).open.office.is_some()));
+        assert!(cx.update(|_, cx| view.read(cx).sftp_window().is_some()));
     }
 
     /// #940: an item's `open` wins over the block's own click: Activity set to `place` shows its

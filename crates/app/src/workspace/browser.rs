@@ -55,6 +55,11 @@ impl Workspace {
         self.tabs.leaf(pane).is_some_and(is_browser_leaf)
     }
 
+    /// Whether `pane` gets no shell: a browser pane, or a block's (#940).
+    pub(super) fn no_shell(&self, pane: PaneId) -> bool {
+        self.is_browser(pane) || self.is_block(pane)
+    }
+
     /// What takes the keys when browser pane `pane` becomes the active one: its own pick, else
     /// the workspace (a pane without a page takes none).
     pub(super) fn browser_focus(&self, pane: PaneId, cx: &App) -> FocusHandle {
@@ -128,13 +133,12 @@ impl Workspace {
         }
     }
 
-    /// Whether an agent in `pane`'s tab is at work, in a terminal or an agent pane (#513).
+    /// Whether an agent in `pane`'s tab is at work (#513).
     fn agent_working_beside(&self, pane: PaneId, cx: &App) -> bool {
         let Some(tab) = self.tab_index_of_pane(pane) else { return false };
         self.panes_in_tab(tab).into_iter().any(|id| {
             let pulse = self.panes.get(&id).and_then(|p| p.view.read(cx).pulse());
             pulse.is_some_and(|info| info.status == manifold_pulse::Status::Working)
-                || self.acp_status(id, cx) == Some(manifold_acp::Status::Working)
         })
     }
 

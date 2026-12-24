@@ -130,27 +130,26 @@ test("a Stop counts the subagents Claude Code lists, not the markers an internal
   assert.equal(pane.event('stop').state.k, 'subagent')
 })
 
-test("a subagent's calls repeat the main agent's line, with who runs and what each does (#457, #458)", (t) => {
+test("a subagent's calls repeat the main agent's line, with how many run (#457)", (t) => {
   const pane = hookPane(t)
   pane.event('prompt', { prompt: 'hi' })
   const spawn = pane.event('pre', { tool_name: 'Agent', tool_input: { subagent_type: 'Explore' } }).state
   assert.deepEqual([spawn.k, spawn.detail], ['subagent', 'Explore'])
   pane.event('subagent-start', { agent_id: 'a1', agent_type: 'Explore' })
   const started = pane.event('subagent-start', { agent_id: 'a2', agent_type: 'Plan' }).state
-  assert.deepEqual([started.k, started.detail, started.subs.map((s) => s.id)], ['subagent', 'Explore', ['a1', 'a2']])
+  assert.deepEqual([started.k, started.detail, started.sub], ['subagent', 'Explore', 2])
   const call = (event, id, tool) => pane.event(event, { agent_id: id, tool_name: tool }).state
   // Their calls repeat the spawn's line, whatever the tool.
   const first = call('pre', 'a1', 'Read')
   assert.deepEqual([first.k, first.detail, first.sub], ['subagent', 'Explore', 2])
-  assert.deepEqual(first.subs, [{ id: 'a1', t: 'Explore', k: 'reading' }, { id: 'a2', t: 'Plan', k: 'thinking' }])
   // The main agent works on beside them: their calls repeat its line.
   const own = pane.event('pre', { tool_name: 'Bash', tool_input: { command: 'ls' } }).state
-  assert.deepEqual([own.k, own.sub, own.subs.length], ['shell', 2, 2])
+  assert.deepEqual([own.k, own.sub], ['shell', 2])
   const repeat = call('pre', 'a2', 'WebFetch')
-  assert.deepEqual([repeat.k, repeat.detail, repeat.sub, repeat.subs[1].k], ['shell', 'ls', 2, 'web'])
+  assert.deepEqual([repeat.k, repeat.detail, repeat.sub], ['shell', 'ls', 2])
   assert.equal(call('pre', 'prompt-suggestion', 'Read'), null, 'an internal agent started no marker')
   const left = pane.event('subagent-stop', { agent_id: 'a1' }).state
-  assert.deepEqual([left.k, left.sub, left.subs.map((s) => s.id)], ['shell', 1, ['a2']])
+  assert.deepEqual([left.k, left.sub], ['shell', 1])
   // The main agent's own question stays up while they work.
   pane.event('pre', { tool_name: 'AskUserQuestion' })
   assert.equal(call('post', 'a2', 'Read'), null)
@@ -159,10 +158,10 @@ test("a subagent's calls repeat the main agent's line, with who runs and what ea
   assert.equal(call('pre', 'a2', 'AskUserQuestion').k, 'input')
   assert.equal(call('post', 'a2', 'AskUserQuestion').k, 'subagent')
   pane.event('notify', { notification_type: 'permission_prompt', message: 'Claude needs your permission' })
-  assert.deepEqual([call('post', 'a2', 'Read').k, call('post', 'a2', 'Read').subs[0].k], ['subagent', 'thinking'])
+  assert.equal(call('post', 'a2', 'Read').k, 'subagent')
   pane.event('subagent-stop', { agent_id: 'a2' })
   const done = pane.event('stop').state
-  assert.deepEqual([done.k, done.sub, done.subs], ['done', undefined, undefined])
+  assert.deepEqual([done.k, done.sub], ['done', undefined])
   assert.equal(pane.event('subagent-stop', { agent_id: 'btw' }).state, null, 'after the Done, nothing')
 })
 

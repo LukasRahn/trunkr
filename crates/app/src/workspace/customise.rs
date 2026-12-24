@@ -20,20 +20,21 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    Action, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Entity, Focusable,
-    KeyDownEvent, Pixels, ScrollHandle, SharedString, Subscription, Window, actions, div,
-    prelude::*, px,
+    Action, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, Focusable,
+    FontWeight, KeyDownEvent, Pixels, ScrollHandle, SharedString, StyledText, Subscription,
+    TextRun, Window, actions, div, prelude::*, px, relative,
 };
-use manifold_acp::process::{self, Io, Running};
 use manifold_config::atomic::write_atomic;
 use manifold_core::agent_tools::Outcome;
 use manifold_core::chrome::{ChromeTheme, tokens};
 use manifold_core::customise::{self, FOLDER, GUIDE, NOT_INSTALLED};
 use manifold_core::customise_run::{self, Conversation, Event, MCP_FILE, PANE, StepState, Undo};
 use manifold_core::flags::Flags;
+use manifold_core::markdown::{self, Block, Link, Rich};
+use manifold_process::{self as process, Io, Running};
 use manifold_ui::{
     Button, IconButton, IconKind, Pressed, ScrollArea, Size, TextField, TextFieldEvent,
-    TextFieldOptions, Tip, cut_text, hsla, toast_refused,
+    TextFieldOptions, Tip, cut_text, hsla, mono_font, toast_refused, ui_font,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -164,7 +165,7 @@ impl WaitingRows {
 
     /// Whether a press counts.
     fn settled(&self) -> bool {
-        self.since.get().is_some_and(|since| since.elapsed() >= crate::agent_pane::ASK_GUARD)
+        self.since.get().is_some_and(|since| since.elapsed() >= super::agent_asks::ASK_GUARD)
     }
 }
 
@@ -386,7 +387,7 @@ impl Workspace {
         let dirs: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
         let guide = dir.join(GUIDE);
         let args = customise_run::args(&dirs, &dir.join(MCP_FILE), &guide);
-        let launch = manifold_acp::agents::Launch { program, args };
+        let launch = process::Launch { program, args };
         let env = self.launcher.customise_env();
         process::spawn(&launch, dir, &env).map_err(|e| e.to_string())
     }
@@ -972,10 +973,10 @@ impl Workspace {
             Some(answer) if turn.failed => {
                 Some(said().text_color(hsla(t.danger)).child(answer.clone()))
             }
-            // Formatted as an agent pane's answer (#1172): its Markdown without the asterisks.
+            // Formatted (#1172): its Markdown without the asterisks.
             Some(answer) => {
-                let blocks = manifold_core::markdown::parse(answer);
-                let body = crate::agent_pane::markdown_body(ti, &blocks, t);
+                let blocks = markdown::parse(answer);
+                let body = markdown_body(ti, &blocks, t);
                 Some(said().text_color(hsla(t.text)).child(body))
             }
             None if turn.steps.iter().all(|s| s.state != StepState::Running) => {
@@ -1052,6 +1053,116 @@ impl Workspace {
     }
 }
 
+/// The agent's answer as Markdown (the Memory preview's subset), its links to the browser.
+fn markdown_body(i: usize, blocks: &[Block], t: &ChromeTheme) -> gpui::Stateful<Div> {
+    // The ids below nest under the entry's, a list's items under the list's.
+    div()
+        .id(("agent-md-body", i))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .line_height(relative(1.45))
+        .children(blocks.iter().enumerate().map(|(id, b)| {
+            match b {
+                Block::Heading { text: r, .. } => {
+                    div().font_weight(FontWeight::BOLD).child(rich(id, r, t)).into_any_element()
+                }
+                Block::Para(r) => div().child(rich(id, r, t)).into_any_element(),
+                Block::List { ordered, items } => div()
+                    .id(("agent-md-list", id))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .pl(px(6.0))
+                    .children(items.iter().enumerate().map(|(k, item)| {
+                        let marker =
+                            if *ordered { format!("{}.", k + 1) } else { "\u{2022}".into() };
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(div().flex_none().min_w(px(14.0)).child(marker))
+                            .child(div().flex_1().min_w(px(0.0)).child(rich(k, item, t)))
+                    }))
+                    .into_any_element(),
+                Block::Quote(r) => div()
+                    .pl(px(10.0))
+                    .border_l_2()
+                    .border_color(hsla(t.border))
+                    .text_color(hsla(t.text_dim))
+                    .child(rich(id, r, t))
+                    .into_any_element(),
+                Block::Rule => div().h(px(1.0)).bg(hsla(t.border)).into_any_element(),
+                Block::Code(code) => div()
+                    .id(("agent-md-code", id))
+                    .overflow_x_scroll()
+                    .p(px(8.0))
+                    .rounded(manifold_ui::rpx(4.0))
+                    .bg(hsla(t.bg_elev))
+                    .font_family(mono_font())
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .whitespace_nowrap()
+                    .children(code.lines().map(|l| div().child(l.to_owned())))
+                    .into_any_element(),
+            }
+        }))
+}
+
+/// One block's styled text: bold, italic, code in the monospace font, links in the accent, their
+/// target in a tooltip, and to the system's browser on a click (http(s) only; asked first when
+/// the label names another host).
+fn rich(id: usize, r: &Rich, t: &ChromeTheme) -> AnyElement {
+    let mut clicks: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let runs = r
+        .runs
+        .iter()
+        .map(|run| {
+            let mut font = gpui::font(if run.code { mono_font() } else { ui_font() });
+            if run.bold {
+                font.weight = FontWeight::BOLD;
+            }
+            if run.italic {
+                font.style = gpui::FontStyle::Italic;
+            }
+            let colour = match &run.link {
+                Some(Link::Url(url)) => {
+                    match clicks.last_mut() {
+                        // One link's runs (a bold word in its label) act as one.
+                        Some((range, last)) if last == url && range.end == run.range.start => {
+                            range.end = run.range.end;
+                        }
+                        _ => clicks.push((run.range.clone(), url.clone())),
+                    }
+                    t.accent
+                }
+                _ if run.code => t.text_dim,
+                _ => t.text,
+            };
+            TextRun {
+                len: run.range.len(),
+                font,
+                color: hsla(colour),
+                background_color: run.code.then(|| hsla(t.bg_elev)),
+                underline: None,
+                strikethrough: None,
+            }
+        })
+        .collect();
+    let styled = StyledText::new(r.text.clone()).with_runs(runs);
+    if clicks.is_empty() {
+        return styled.into_any_element();
+    }
+    let target = |url: &String| Some(SharedString::from(url.trim().to_owned()));
+    let links = clicks.iter().map(|(range, url)| (range.clone(), target(url))).collect();
+    let text = r.text.clone();
+    manifold_ui::link_text(("agent-md", id), styled, links, move |n, window, cx| {
+        if let Some((range, url)) = clicks.get(n) {
+            let label = text.get(range.clone()).unwrap_or_default();
+            crate::pane::open_markdown_link(label, url, window, cx);
+        }
+    })
+    .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
@@ -1060,9 +1171,9 @@ mod tests {
     use serde_json::json;
 
     use super::super::Workspace;
+    use super::super::agent_asks::ASK_GUARD;
     use super::super::tearoff::tests::setup;
     use super::{AskManifold, Fake, NOT_HERE, reach_said};
-    use crate::agent_pane::ASK_GUARD;
     use crate::agent_tools::ToolRequest;
     use crate::config::AppConfig;
     use manifold_core::agent_tools::Outcome;

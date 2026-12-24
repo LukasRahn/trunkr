@@ -523,8 +523,8 @@ mod tests {
         let (ws, cx) = window(cx);
         let room = cx.update(|_, cx| ws.read(cx).cat_room().get());
         let sidebar = cx.debug_bounds("sidebar-btn").expect("drawn");
-        let office = cx.debug_bounds("tool-office").expect("drawn");
-        assert!(room.left() >= sidebar.right() && room.right() <= office.left(), "{room:?}");
+        let tool = cx.debug_bounds("tool-activity").expect("drawn");
+        assert!(room.left() >= sidebar.right() && room.right() <= tool.left(), "{room:?}");
         let view = view_of(&ws, cx);
         for _ in 0..600 {
             later(0.034, cx);

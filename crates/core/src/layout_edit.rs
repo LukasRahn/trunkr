@@ -718,7 +718,7 @@ mod tests {
 
     /// The panes, Files and Memory as tabs with a toggle, and Activity as a board.
     const NOTES: &str = r#"{"name": "Notes",
-        "header": ["brand", "future", "space", {"toggle": "notes"}, "office", "layouts"],
+        "header": ["brand", "future", "space", {"toggle": "notes"}, "sftp", "layouts"],
         "body": {"row": [
             "panes",
             {"id": "notes", "tabs": ["files", "memory"], "size": 300, "mine": 1},
@@ -818,11 +818,11 @@ mod tests {
                 item.as_str() == Some(id) || item.get("block").and_then(Value::as_str) == Some(id)
             })
         };
-        let bare = r#"{"body": {"row": ["panes", "files", "office"]}}"#;
-        let office = HeaderItem::Block(Place::of(Block::Office));
-        assert!(shown.contains(&office), "the default header has no Office any more");
-        let file = dropped(bare, body("office"), Landing::Remove);
-        assert!(!in_header(&file, "office"), "still in the header: {}", file["header"]);
+        let bare = r#"{"body": {"row": ["panes", "files", "sftp"]}}"#;
+        let sftp = HeaderItem::Block(Place::of(Block::Sftp));
+        assert!(shown.contains(&sftp), "the default header has no SFTP any more");
+        let file = dropped(bare, body("sftp"), Landing::Remove);
+        assert!(!in_header(&file, "sftp"), "still in the header: {}", file["header"]);
         assert_eq!(file["body"]["row"], json(r#"["panes", "files"]"#));
     }
 
@@ -951,11 +951,11 @@ mod tests {
     /// the header by the same drop, past what the parser left out.
     #[test]
     fn a_drop_on_the_header_makes_the_piece_an_item_there() {
-        // The layout's header: brand, space, the toggle, office, layouts.
+        // The layout's header: brand, space, the toggle, SFTP, layouts.
         let file = dropped(NOTES, body("activity"), Landing::Header(1));
         let want = json(
             r#"["brand", "future", {"block": "activity", "form": "board"}, "space",
-                {"toggle": "notes"}, "office", "layouts"]"#,
+                {"toggle": "notes"}, "sftp", "layouts"]"#,
         );
         assert_eq!(file["header"], want);
         assert_eq!(file["body"]["row"].as_array().unwrap().len(), 2);
@@ -965,15 +965,14 @@ mod tests {
         assert_eq!(file["body"]["row"][1]["tabs"], json(r#"["files"]"#));
         // An item of the header to another place in it.
         let file = dropped(NOTES, Piece::Header(1), Landing::Header(5));
-        let want =
-            json(r#"["brand", "future", {"toggle": "notes"}, "office", "layouts", "space"]"#);
+        let want = json(r#"["brand", "future", {"toggle": "notes"}, "sftp", "layouts", "space"]"#);
         assert_eq!(file["header"], want);
         let file = dropped(NOTES, Piece::Header(3), Landing::Header(0));
-        assert_eq!(file["header"][0], "office");
+        assert_eq!(file["header"][0], "sftp");
         assert_eq!(file["header"].as_array().unwrap().len(), 6);
         // And a block's item into the body.
         let file = dropped(NOTES, Piece::Header(3), beside("#notes", Edge::Top));
-        assert_eq!(file["body"]["row"][1]["column"][0], "office");
+        assert_eq!(file["body"]["row"][1]["column"][0], "sftp");
         let want = json(r#"["brand", "future", "space", {"toggle": "notes"}, "layouts"]"#);
         assert_eq!(file["header"], want);
     }
@@ -1000,7 +999,7 @@ mod tests {
         let file = dropped(NOTES, body("activity"), Landing::Remove);
         assert_eq!(file["body"]["row"].as_array().unwrap().len(), 2);
         let file = dropped(NOTES, Piece::Header(3), Landing::Remove);
-        assert!(!file["header"].as_array().unwrap().contains(&"office".into()));
+        assert!(!file["header"].as_array().unwrap().contains(&"sftp".into()));
         // The last tab takes its node along.
         let one = NOTES.replace(r#"["files", "memory"]"#, r#"["files"]"#);
         let file = dropped(&one, body("files"), Landing::Remove);
@@ -1021,7 +1020,7 @@ mod tests {
     /// #940: where a block lands it is placed once: a second place of it there goes.
     #[test]
     fn a_second_place_of_the_block_goes_where_it_lands() {
-        let twice = NOTES.replace(r#""office", "layouts""#, r#""activity", "files", "layouts""#);
+        let twice = NOTES.replace(r#""sftp", "layouts""#, r#""activity", "files", "layouts""#);
         // The header's Activity into the body, which has one: the drop is its place.
         let file = dropped(&twice, Piece::Header(3), beside("body.row[0]", Edge::Right));
         assert_eq!(
@@ -1062,7 +1061,7 @@ mod tests {
             (Piece::Header(0), beside("#notes", Edge::Left), "Home stays in the header"),
             (Piece::Header(0), onto("#notes"), "Home stays in the header"),
             (Piece::Header(1), Landing::Remove, "the Layouts menu stays in the header"),
-            (body("office"), Landing::Remove, "that block is no longer there"),
+            (body("sftp"), Landing::Remove, "that block is no longer there"),
             (Piece::Header(2), Landing::Remove, "that block is no longer there"),
             (body("files"), beside("#nope", Edge::Left), "that block is no longer there"),
             (body("files"), beside("body", Edge::Left), "that block is no longer there"),
@@ -1110,15 +1109,15 @@ mod tests {
     fn a_drop_nested_too_deep_is_refused() {
         let deep = r#"{"body": {"row": ["panes", "sftp", {"column": ["tabs", {"row":
             ["workspaces", {"row": ["account", {"row": ["memory", {"row": ["files",
-            {"row": ["activity", "office"]}]}]}]}]}]}]}}"#;
+            {"row": ["activity", "prompts"]}]}]}]}]}]}]}}"#;
         let layout = parse("x", deep).layout.unwrap();
-        let office = layout.way_to(&Block::Office).last().unwrap().key.clone();
-        let to = beside(&office, Edge::Right);
+        let prompts = layout.way_to(&Block::Prompts).last().unwrap().key.clone();
+        let to = beside(&prompts, Edge::Right);
         assert_eq!(check(&layout, &body("sftp"), &to), Ok(()));
         let refused = arrange("x", deep, &body("sftp"), &to).unwrap_err();
         assert!(refused.0.ends_with("nested deeper than 8"), "{refused}");
         // On its middle, it fits.
-        dropped(deep, body("sftp"), onto(&office));
+        dropped(deep, body("sftp"), onto(&prompts));
     }
 
     /// A drop where the piece is already changes nothing, the text's spacing included.

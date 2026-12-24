@@ -329,11 +329,7 @@ function deriveState(event, payload, extra) {
   const mode = resolveMode(payload)
   if (mode) out.mode = mode
   if (needsApprovalFrom(event, payload)) out.needsApproval = true
-  if (typeof extra.sub === 'number' && extra.sub > 0) {
-    out.sub = extra.sub
-    // Who they are and what each does (#458). Electron's parser ignores the field.
-    if (Array.isArray(extra.subs) && extra.subs.length) out.subs = extra.subs
-  }
+  if (typeof extra.sub === 'number' && extra.sub > 0) out.sub = extra.sub
   if (extra.dur) out.dur = extra.dur
   // The active model is only in the payload at SessionStart; report it once so Manifold can show it.
   if (event === 'start' && typeof extra.model === 'string' && extra.model) out.model = extra.model
@@ -428,50 +424,20 @@ function runningAgents(payload) {
   return payload.background_tasks.filter((t) => live(t) && (t.type === 'subagent' || t.type === 'workflow')).length
 }
 function clearSubagents(sid) {
-  for (const p of [subDir(sid), actDir(sid), mainFile(sid)]) {
+  for (const p of [subDir(sid), mainFile(sid)]) {
     try { fs.rmSync(p, { recursive: true, force: true }) } catch { /* ignore */ }
   }
 }
 
-// What each running subagent is and does (#458): a file per subagent, never in the marker folder,
-// whose file count is the subagent count (Electron's copy of this hook counts every file there).
-function actDir(sid) { return path.join(DIR, 'subagent-acts', sid) }
-// The main agent's last line: what a subagent's event repeats (#457).
+// The main agent's last line: what a subagent's event repeats (#457). Never in the marker folder,
+// whose file count is the subagent count.
 function mainFile(sid) { return path.join(DIR, 'subagent-acts', sid + '.json') }
-const SUBS_MAX = 6 // the office's meeting table has six seats
-
-function noteActivity(sid, id, type, k) {
-  try {
-    const file = path.join(actDir(sid), id)
-    const t = truncate(type, 40) || (readJsonFile(file) || {}).t || ''
-    fs.mkdirSync(actDir(sid), { recursive: true })
-    fs.writeFileSync(file, JSON.stringify({ t: t, k: k }))
-  } catch { /* ignore */ }
-}
-
-// The running subagents in the order they started, at most SUBS_MAX: id, type, what it does.
-function listSubagents(sid) {
-  try {
-    const started = []
-    for (const f of fs.readdirSync(subDir(sid))) {
-      try { started.push([fs.statSync(path.join(subDir(sid), f)).mtimeMs, f]) } catch { /* ignore */ }
-    }
-    return started.sort((a, b) => a[0] - b[0]).slice(0, SUBS_MAX).map(([, f]) => {
-      const a = readJsonFile(path.join(actDir(sid), f)) || {}
-      const s = { id: f.slice(0, 64) }
-      if (typeof a.t === 'string' && a.t) s.t = a.t
-      if (typeof a.k === 'string') s.k = a.k
-      return s
-    })
-  } catch { return [] }
-}
-
 // Keeps `state`, the main agent's line, minus what only this event says. `ask`: it waits on the
 // answer to its own question.
 function keepMainState(sid, state, ask) {
   try {
     const kept = Object.assign({}, state)
-    for (const f of ['files', 'wk', 's5', 'sub', 'subs']) delete kept[f]
+    for (const f of ['files', 'wk', 's5', 'sub']) delete kept[f]
     if (ask) kept.ask = true
     fs.mkdirSync(path.dirname(mainFile(sid)), { recursive: true })
     fs.writeFileSync(mainFile(sid), JSON.stringify(kept))
@@ -667,7 +633,7 @@ const SILENT = JSON.stringify({ suppressOutput: true })
 const RESTING_KEYS = ['done', 'input', 'ready', 'idle']
 
 // A subagent's own event: its start, its end, or a tool call (Claude Code marks those with
-// agent_id). It keeps the subagent list, and its line repeats the main agent's with the fresh list,
+// agent_id). It keeps the subagent count, and its line repeats the main agent's with the fresh count,
 // so parallel subagents no longer take turns in the header (#457). undefined: not a subagent's.
 function subagentEvent(event, payload, sid) {
   const id = safeId(payload.agent_id)
@@ -678,13 +644,10 @@ function subagentEvent(event, payload, sid) {
     if (!id || k === 'input') return undefined
     // An internal agent (prompt suggestions, /btw) started no marker: its calls say nothing.
     if (!fs.existsSync(path.join(subDir(sid), id))) return SILENT
-    noteActivity(sid, id, payload.agent_type, k)
   } else if (event === 'subagent-start') {
     addSubagent(sid, payload.agent_id)
-    if (id) noteActivity(sid, id, payload.agent_type, 'thinking')
   } else if (event === 'subagent-stop') {
     removeSubagent(sid, payload.agent_id, runningAgents(payload) !== null)
-    try { if (id) fs.rmSync(path.join(actDir(sid), id), { force: true }) } catch { /* ignore */ }
   } else return undefined
   const main = readJsonFile(mainFile(sid))
   const mk = main && typeof main.k === 'string' ? main.k : ''
@@ -701,7 +664,7 @@ function subagentEvent(event, payload, sid) {
     if (safeId(payload.session_id)) state.sid = safeId(payload.session_id)
   }
   const sub = countSubagents(sid)
-  if (sub > 0) Object.assign(state, { sub: sub, subs: listSubagents(sid) })
+  if (sub > 0) state.sub = sub
   attachUsage(state)
   return JSON.stringify({ suppressOutput: true, terminalSequence: buildSequence(state) })
 }
@@ -804,8 +767,7 @@ function main() {
 
   const sub = listed === null ? countSubagents(sid) : listed
   const state = deriveState(event, payload, {
-    sub: sub, subs: sub > 0 ? listSubagents(sid).slice(0, sub) : [], dur: dur, model: payload.model,
-    sid: safeId(payload.session_id)
+    sub: sub, dur: dur, model: payload.model, sid: safeId(payload.session_id)
   })
   // shortcut: a session killed before its SessionEnd leaves this file (a few hundred bytes), like
   // its turn-start file; prune by age if that ever matters.

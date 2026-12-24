@@ -7,8 +7,7 @@
 //!   file.
 //! - The trust gate: in a repository the user has not vouched for on this device, nothing runs but
 //!   the root probe (`rev-parse --show-toplevel --is-inside-work-tree`), which converts no file and
-//!   so starts no filter driver; in a lane of a trusted repository, also the `rev-parse` that tells
-//!   whether it is one (`Git::lane_root`). `filter.<name>.clean` carries a name only the folder
+//!   so starts no filter driver. `filter.<name>.clean` carries a name only the folder
 //!   knows, so no `-c` switches it off; [`Git::status`] and every menu action refuse instead.
 //! - Even the probe reads the folder's config, with its includes, and goes where it points: a
 //!   share there is an SMB login on Windows. [`preflight`] reads all that first, and in a folder
@@ -28,22 +27,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use manifold_core::diff_lines::{DiffLine, added_lines, diff_lines};
 use manifold_core::git_names::{validate_branch_name, worktree_path};
 use manifold_core::js::js_space;
 use manifold_core::path_links::is_network_path;
 use manifold_core::sftp::visible_name;
 
-use crate::lanes::{
-    DIFF_ARGS, GIT_DIRS_ARGS, LaneFile, MAX_DIFF_BYTES, is_binary_diff, is_linked_git_dir,
-    is_object_id, parse_changes,
-};
 use crate::preflight;
 use crate::status::{GitStatus, parse_status_v2};
 use crate::trust::{TrustStore, UNTRUSTED_ACTION_MESSAGE};
 use crate::worktrees::{
     LIST_ARGS, MERGED_ARGS, Row, build_rows, parse_list, parse_names, plan_removal,
-    removal_needs_force, same_path,
+    removal_needs_force,
 };
 
 /// In front of every git call: switches off `core.fsmonitor`, a command `git status` would start.
@@ -69,7 +63,6 @@ const STATUS_ARGS: [&str; 7] = [
 const ROOT_PROBE: [&str; 3] = ["rev-parse", "--show-toplevel", "--is-inside-work-tree"];
 
 const COULD_NOT_RUN: &str = "Could not run git";
-const WORKTREE_GONE: &str = "This worktree is gone";
 const DID_NOT_FINISH: &str = "git did not finish";
 
 /// The message for a call that did not run to an exit code.
@@ -98,37 +91,26 @@ pub enum Failed {
     TimedOut,
 }
 
-/// How long one call may take, what it adds to the environment, and how much of each output it
-/// keeps.
+/// How long one call may take, and what it adds to the environment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Opts {
     pub timeout: Duration,
     pub env: &'static [(&'static str, &'static str)],
-    /// Past this many bytes the rest is read and dropped, and the output holds one byte more, so a
-    /// caller can tell.
-    pub max_out: usize,
 }
 
 /// What a call keeps of each output: more than any answer here needs, and the memory stays bounded.
-const MAX_OUT: usize = 64 * 1024 * 1024;
+const MAX_OUT: u64 = 64 * 1024 * 1024;
 
 /// Every local call: they finish in milliseconds.
-pub const LOCAL: Opts = Opts { timeout: Duration::from_secs(4), env: &[], max_out: MAX_OUT };
+pub const LOCAL: Opts = Opts { timeout: Duration::from_secs(4), env: &[] };
 
 /// `pull` goes over the network. No prompt: a remote that wants a password fails at once instead
 /// of waiting for an answer nobody can give, and without that a longer timeout is a longer hang.
-pub const PULL: Opts = Opts {
-    timeout: Duration::from_secs(60),
-    env: &[("GIT_TERMINAL_PROMPT", "0")],
-    max_out: MAX_OUT,
-};
+pub const PULL: Opts =
+    Opts { timeout: Duration::from_secs(60), env: &[("GIT_TERMINAL_PROMPT", "0")] };
 
-/// A lane's diff and the badge's status re-hash a whole worktree: longer than [`LOCAL`] in a large
-/// repository.
-pub const DIFF: Opts = Opts { timeout: Duration::from_secs(20), env: &[], max_out: MAX_OUT };
-
-/// One file's diff: past [`MAX_DIFF_BYTES`] it is not shown anyway.
-pub const DIFF_FILE: Opts = Opts { max_out: MAX_DIFF_BYTES, ..DIFF };
+/// The badge's status re-hashes a whole worktree: longer than [`LOCAL`] in a large repository.
+pub const SCAN: Opts = Opts { timeout: Duration::from_secs(20), env: &[] };
 
 /// Calls that rewrite the working tree (worktree add and remove, checkout, branch delete). In a
 /// large repository with a virus scan they outlast [`LOCAL`], and a kill half way leaves a
@@ -276,7 +258,7 @@ impl Git {
             return GitStatus::Untrusted { root: root.to_owned() };
         }
         let last = last.filter(|s| !matches!(s, GitStatus::Untrusted { .. })).cloned();
-        match self.run(&STATUS_ARGS, root, &DIFF) {
+        match self.run(&STATUS_ARGS, root, &SCAN) {
             Ok(out) if out.code == 0 => GitStatus::Repo(parse_status_v2(&out.stdout)),
             Ok(_) => last.unwrap_or(GitStatus::NotRepo),
             Err(_) => last.unwrap_or(GitStatus::NoGit),
@@ -379,8 +361,7 @@ impl Git {
     }
 
     /// Every worktree of the repository, for "Manage worktrees". `panes` is (pane id, folder) for
-    /// every pane in a repository, a terminal's root or an agent pane's folder, to tell which rows
-    /// are in use ([`build_rows`]).
+    /// every pane in a repository, to tell which rows are in use ([`build_rows`]).
     pub fn list_worktrees(&self, root: &str, panes: &[(&str, &str)]) -> Result<Vec<Row>, String> {
         self.gate(root)?;
         self.worktree_rows(root, panes).map(|(rows, _)| rows)
@@ -412,155 +393,6 @@ impl Git {
             _ => Vec::new(),
         };
         Ok((build_rows(entries, &merged, panes), main))
-    }
-
-    /// The commit the lanes of one launch started from: where `branches` last met. One lane left
-    /// meets the main checkout's HEAD and the commit its branch was made at, and the newer meeting
-    /// point counts: the second for lanes started in another worktree, main's for a lane rebased
-    /// onto it since. Asked there: `root` may be a lane itself, or a worktree older than the
-    /// lanes. `branches` are names `git worktree list` gave.
-    pub fn lane_base(&self, root: &str, branches: &[String]) -> Result<String, String> {
-        self.gate(root)?;
-        let (_, main) = self.worktree_rows(root, &[])?;
-        let refs: Vec<String> = branches.iter().map(|b| format!("refs/heads/{b}")).collect();
-        let mut args = vec!["merge-base", "--octopus"];
-        if refs.len() < 2 {
-            args.push("HEAD");
-        }
-        args.extend(refs.iter().map(String::as_str));
-        let base = self.merge_base(&args, &main)?;
-        let [lane] = refs.as_slice() else { return Ok(base) };
-        let Some(made) = self.made_at(lane, &main) else { return Ok(base) };
-        let Ok(since) = self.merge_base(&["merge-base", &made, lane], &main) else {
-            return Ok(base);
-        };
-        let newer = self.run(&["merge-base", "--is-ancestor", &base, &since], &main, &LOCAL);
-        Ok(if newer.is_ok_and(|out| out.code == 0) { since } else { base })
-    }
-
-    /// The commit `git <args>` (a `merge-base`) answers.
-    fn merge_base(&self, args: &[&str], main: &str) -> Result<String, String> {
-        let out = self.run(args, main, &LOCAL).map_err(not_run)?;
-        let base = out.stdout.trim();
-        if out.code != 0 || !is_object_id(base) {
-            return Err(failure(&out.stderr, "These lanes share no commit"));
-        }
-        Ok(base.to_owned())
-    }
-
-    /// The commit branch ref `r` was made at: the oldest entry of its reflog, when that is the
-    /// creation ("branch: Created from HEAD", which `add_worktree`'s `-b` writes). `None` when the
-    /// reflog is off or that entry expired.
-    fn made_at(&self, r: &str, main: &str) -> Option<String> {
-        let args = ["log", "-g", "--format=%H %gs", r, "--"];
-        let out = self.run(&args, main, &LOCAL).ok().filter(|out| out.code == 0)?;
-        let (id, subject) = out.stdout.lines().rfind(|l| !l.is_empty())?.split_once(' ')?;
-        (is_object_id(id) && subject.starts_with("branch: Created from")).then(|| id.to_owned())
-    }
-
-    /// What the lane at `path` changed against `base`: its work whether committed or not, then the
-    /// files git does not track yet. `path` must BE a worktree: of a folder a removed lane left
-    /// behind git would answer for whatever repository encloses it (`taskChanges`).
-    pub fn lane_changes(
-        &self,
-        root: &str,
-        path: &str,
-        base: &str,
-    ) -> Result<Vec<LaneFile>, String> {
-        let root = self.lane_root(root, path, base)?;
-        let args: Vec<&str> = DIFF_ARGS
-            .iter()
-            .chain(&["--numstat", "-z", "--no-renames", base, "--"])
-            .copied()
-            .collect();
-        let diff = self.run(&args, &root, &DIFF).map_err(not_run)?;
-        if diff.code != 0 {
-            return Err(failure(&diff.stderr, "git diff failed"));
-        }
-        let others = ["ls-files", "--others", "--exclude-standard", "-z"];
-        let others = self.run(&others, &root, &DIFF).map_err(not_run)?;
-        if others.code != 0 {
-            return Err(failure(&others.stderr, "git ls-files failed"));
-        }
-        // A list cut short would end in half a path.
-        if diff.stdout.len() > DIFF.max_out || others.stdout.len() > DIFF.max_out {
-            return Err("Too many changes".into());
-        }
-        Ok(parse_changes(&diff.stdout, &others.stdout))
-    }
-
-    /// One file of [`Git::lane_changes`] as rows. `Err` says in a few words why there are none.
-    pub fn lane_diff(
-        &self,
-        root: &str,
-        path: &str,
-        base: &str,
-        file: &LaneFile,
-    ) -> Result<Vec<DiffLine>, String> {
-        let root = self.lane_root(root, path, base)?;
-        if file.untracked {
-            return untracked_lines(&root, &file.path);
-        }
-        // Literal: a file may be called `:(top)x` or `*.rs`. `--` ends the options and revisions.
-        let args: Vec<&str> = ["--literal-pathspecs"]
-            .iter()
-            .chain(&DIFF_ARGS)
-            .chain(&[base, "--", file.path.as_str()])
-            .copied()
-            .collect();
-        let out = self.run(&args, &root, &DIFF_FILE).map_err(not_run)?;
-        if out.code != 0 {
-            return Err(failure(&out.stderr, "git diff failed"));
-        }
-        if out.stdout.len() > MAX_DIFF_BYTES {
-            return Err("Too large to show".into());
-        }
-        if is_binary_diff(&out.stdout) {
-            return Err("Binary file".into());
-        }
-        Ok(diff_lines(&out.stdout))
-    }
-
-    /// The gate of the two lane reads. `base` is a full id: it stands before `--`, where anything
-    /// else would be read as an option or a ref. `path` is a worktree's own root, and still one of
-    /// `repo`'s: an agent owns its worktree, `.git` included, and a git folder of its own there
-    /// brings its own config, whose clean filter `git diff` would start. A worktree with no trust
-    /// of its own (a lane made outside the app) goes on `repo`'s, as `add_worktree` hands it on,
-    /// and until it shows to be one of `repo`'s only `rev-parse` runs there, which like the probe
-    /// converts no file.
-    ///
-    /// shortcut: `repo` is the asking pane's root, so from the swapped lane's own pane this asks
-    /// the agent about itself (the badge's `git status` already runs there). Record the git folder
-    /// in `add_worktree` to close both. Only an agent confined to its worktree gains from either:
-    /// one that can write the repository's `.git/config` needs none of this.
-    fn lane_root(&self, repo: &str, path: &str, base: &str) -> Result<String, String> {
-        if !is_object_id(base) {
-            return Err("Not a commit".into());
-        }
-        // git cannot even start in a folder that is gone.
-        let why = |no: NoRoot| if Path::new(path).is_dir() { no.message() } else { WORKTREE_GONE };
-        let root = self.resolve_root(path).map_err(|no| why(no).to_owned())?;
-        if !same_path(&root, path) {
-            return Err(WORKTREE_GONE.into());
-        }
-        if !self.is_trusted(&root) {
-            self.gate(repo)?;
-        }
-        let (own, _) = self.git_dirs(&root)?;
-        let (_, common) = self.git_dirs(repo)?;
-        if !is_linked_git_dir(&own, &common) {
-            return Err(WORKTREE_GONE.into());
-        }
-        Ok(root)
-    }
-
-    /// `dir`'s own git folder and the repository's ([`GIT_DIRS_ARGS`]).
-    fn git_dirs(&self, dir: &str) -> Result<(String, String), String> {
-        let out = self.run(&GIT_DIRS_ARGS, dir, &LOCAL).map_err(not_run)?;
-        match (out.code, out.stdout.lines().collect::<Vec<_>>().as_slice()) {
-            (0, [own, common]) => Ok(((*own).to_owned(), (*common).to_owned())),
-            _ => Err(failure(&out.stderr, "git rev-parse failed")),
-        }
     }
 
     /// Removes one worktree, and its branch only when merged ([`plan_removal`]). The folder goes
@@ -639,27 +471,6 @@ fn is_gone(root: &str) -> bool {
     !entries.any(|entry| entry.is_err() || entry.is_ok_and(|e| fold(&e.file_name()) == name))
 }
 
-/// An untracked file as all-added rows. Only a plain file: a link in an agent's worktree may
-/// point anywhere, and this would show what it points at.
-fn untracked_lines(root: &str, file: &str) -> Result<Vec<DiffLine>, String> {
-    let path = Path::new(root).join(file);
-    let unreadable = |_| "Could not read this file".to_owned();
-    let meta = fs::symlink_metadata(&path).map_err(unreadable)?;
-    // The real path too: a folder on the way may have become a link since the list was read.
-    let inside = fs::canonicalize(&path).map_err(unreadable)?;
-    if !meta.is_file() || !inside.starts_with(fs::canonicalize(root).map_err(unreadable)?) {
-        return Err("Not a plain file".into());
-    }
-    if meta.len() > MAX_DIFF_BYTES as u64 {
-        return Err("Too large to show".into());
-    }
-    let bytes = fs::read(&path).map_err(unreadable)?;
-    if bytes.contains(&0) {
-        return Err("Binary file".into());
-    }
-    Ok(added_lines(&String::from_utf8_lossy(&bytes)))
-}
-
 /// The line of git's stderr that names the failure. Not simply the first: git writes progress
 /// there too, and first ("Preparing worktree (new branch 'x')" before "fatal: a branch named 'x'
 /// already exists"). Falls back to the first line, so a failure git does not prefix still shows.
@@ -701,8 +512,8 @@ pub fn run_git(args: &[&str], cwd: &str, opts: &Opts) -> Result<Output, Failed> 
     let mut child = cmd.spawn().map_err(|_| Failed::Spawn)?;
     let tree = Tree::of(&child);
     // Both pipes drain on threads of their own, so a full pipe cannot stall git.
-    let stdout = drain(child.stdout.take(), opts.max_out);
-    let stderr = drain(child.stderr.take(), opts.max_out);
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -787,7 +598,7 @@ impl Tree {
     }
 
     /// shortcut: once git itself is reaped, a pid wrap in this very moment could hit another
-    /// group (as in `manifold_acp`); `waitid` with WNOWAIT closes that, should it ever matter.
+    /// group (as in `manifold_process`); `waitid` with WNOWAIT closes that, should it ever matter.
     fn kill(&self) {
         // SAFETY: a plain signal to git's own process group.
         unsafe { libc::kill(-self.0, libc::SIGKILL) };
@@ -861,14 +672,14 @@ fn git_program() -> Option<PathBuf> {
     Some(PathBuf::from("git"))
 }
 
-/// Reads a pipe to its end on a thread of its own and hands over its first `max` bytes, and one
-/// more when there were more. The rest is read and dropped: git must not stall on a full pipe.
-fn drain(pipe: Option<impl Read + Send + 'static>, max: usize) -> mpsc::Receiver<Vec<u8>> {
+/// Reads a pipe to its end on a thread of its own and hands over its first [`MAX_OUT`] bytes. The
+/// rest is read and dropped: git must not stall on a full pipe.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
-            let _ = (&mut pipe).take(max as u64 + 1).read_to_end(&mut bytes);
+            let _ = (&mut pipe).take(MAX_OUT).read_to_end(&mut bytes);
             let _ = io::copy(&mut pipe, &mut io::sink());
         }
         let _ = tx.send(bytes);
@@ -1059,7 +870,7 @@ mod tests {
         assert_eq!(lines(&calls), [status]);
         let call = calls.lock().unwrap()[0].clone();
         // A big repository's status passes LOCAL's 4 s, and a killed one drops the badge.
-        assert_eq!((call.cwd.as_str(), call.opts), ("/repo", DIFF));
+        assert_eq!((call.cwd.as_str(), call.opts), ("/repo", SCAN));
     }
 
     #[test]
@@ -1226,42 +1037,6 @@ mod tests {
         assert_eq!(calls[0].line(), LIST_ARGS.join(" "));
         assert_eq!(calls[0].cwd, "/repo.worktrees/done");
         assert_eq!((calls[1].line(), calls[1].cwd.as_str()), (MERGED_ARGS.join(" "), "/repo"));
-    }
-
-    #[test]
-    fn one_lane_meets_where_its_branch_was_made_unless_main_s_head_is_newer() {
-        // Where the lane meets main's HEAD (`b`), and the commit its branch was made at (`e`).
-        let (at_head, at_made) = ("b".repeat(40), "e".repeat(40));
-        let made = "c".repeat(40);
-        let lane = format!("{} commit: lane\n", "d".repeat(40));
-        let created = format!("{lane}{made} branch: Created from HEAD\n");
-        let base = |reflog: String, head_is_older: bool| {
-            let (head, since) = (at_head.clone(), at_made.clone());
-            let (git, calls) = make(&["/repo.worktrees/open"], move |args, cwd| match args {
-                ["log", ..] => ok(&reflog),
-                ["merge-base", "--is-ancestor", ..] => fail(if head_is_older { 0 } else { 1 }, ""),
-                ["merge-base", "--octopus", "HEAD", _] => ok(&head),
-                ["merge-base", ..] => ok(&since),
-                _ => worktrees(args, cwd),
-            });
-            let base = git.lane_base("/repo.worktrees/open", &["mani/open".to_owned()]);
-            let calls = calls.lock().unwrap();
-            let log = calls.iter().find(|c| c.line().starts_with("log -g"));
-            assert_eq!(log.map(|c| c.cwd.as_str()), Some("/repo"), "read in the main checkout");
-            (base.unwrap(), calls.iter().map(Call::line).collect::<Vec<_>>())
-        };
-        // Started in another worktree: main's HEAD meets the lane further back.
-        let (newer, calls) = base(created.clone(), true);
-        assert_eq!(newer, at_made);
-        assert!(calls.contains(&format!("merge-base {made} refs/heads/mani/open")));
-        assert!(calls.contains(&format!("merge-base --is-ancestor {at_head} {at_made}")));
-        // Rebased onto a newer main since: main's changes are not the lane's.
-        assert_eq!(base(created, false).0, at_head);
-        // Expired down to a commit, or no reflog at all: main's HEAD alone, as before.
-        let (expired, calls) = base(lane, true);
-        assert_eq!(expired, at_head);
-        assert_eq!(calls.iter().filter(|l| l.starts_with("merge-base")).count(), 1);
-        assert_eq!(base(String::new(), true).0, at_head);
     }
 
     #[test]
@@ -1434,15 +1209,6 @@ mod tests {
         let count = |needle: String| code.iter().filter(|l| l.contains(&needle)).count();
         assert_eq!(count(["Command", "::new("].concat()), 1, "git is started outside run_git");
         assert_eq!(count(["run_git", "("].concat()), 1, "run_git is called past the guard");
-    }
-
-    #[test]
-    fn output_past_its_limit_is_dropped_and_one_byte_more_says_so() {
-        let kept = |bytes: &'static [u8]| {
-            drain(Some(bytes), 3).recv_timeout(Duration::from_secs(5)).unwrap()
-        };
-        assert_eq!(kept(&b"abcdef"[..]), b"abcd");
-        assert_eq!(kept(&b"abc"[..]), b"abc");
     }
 
     #[test]

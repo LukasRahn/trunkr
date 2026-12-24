@@ -119,7 +119,6 @@ impl Workspace {
             ToolRequest::ClosePane { name, .. } => format!("close pane {name}"),
             ToolRequest::CloseTab { name: Some(name), .. } => format!("close tab {name}"),
             ToolRequest::CloseTab { name: None, .. } => "close its tab".to_owned(),
-            ToolRequest::AddSmokeCheck { check, .. } => format!("add smoke test {check}"),
         };
         // An agent wrote it: its control and bidi characters show, as on its card.
         let text = format!("Asked to {}", visible_name(&asked));

@@ -13,7 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 manifold_account = { path = "../account" }
-manifold_acp = { path = "../acp" }
 manifold_askpass = { path = "../askpass" }
 manifold_config = { path = "../config" }
 manifold_core = { path = "../core" }
@@ -21,7 +20,7 @@ manifold_discord = { path = "../discord" }
 manifold_git = { path = "../git" }
 manifold_holder = { path = "../holder" }
 manifold_mods = { path = "../mods" }
-manifold_office = { path = "../office" }
+manifold_process = { path = "../process" }
 manifold_pulse = { path = "../pulse" }
 manifold_secrets = { path = "../secrets" }
 manifold_sftp = { path = "../sftp" }
@@ -35,16 +34,14 @@ gpui = { package = "gpui-pre", version = "=0.3.9" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", features = ["wayland", "x11"] }
 anyhow = "1"
 async-channel = "2"
-# The account's times in the user's zone ("Synced · 14:02") and the office's time of day; gpui
-# builds it already.
+# The account's times in the user's zone ("Synced · 14:02"); gpui builds it already.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "5"
 env_logger = "0.11"
 # The hash of each file a library install fetches (#637). Already locked (manifold_core's tests).
 sha2 = "0.10"
-# The office's picture as a GPU image: gpui takes one as an `image::Frame`. A pasted clipboard
-# image as PNG (`pane/file_paste.rs`): the formats gpui reads from a clipboard, all of them built
-# for gpui already.
+# A pasted clipboard image as PNG (`pane/file_paste.rs`): the formats gpui reads from a clipboard,
+# all of them built for gpui already.
 image = { version = "0.25", default-features = false, features = [
     "png", "jpeg", "webp", "gif", "bmp", "tiff", "ico", "pnm",
 ] }

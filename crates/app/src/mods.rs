@@ -2520,7 +2520,7 @@ pub fn take_acts(cx: &mut App) -> Vec<(&'static str, Value)> {
     cx.update_global::<Mods, _>(|mods, _| std::mem::take(&mut mods.acts))
 }
 
-/// Manifold's data `name` (`smokeChecks`) is now `value`: every running mod of the user's own
+/// Manifold's data `name` is now `value`: every running mod of the user's own
 /// (and Manifold's shipped ones) is told, and each that starts later; one from the gallery, a
 /// link or another device never is.
 pub fn set_part(cx: &mut App, name: &'static str, value: Value) {
@@ -2608,12 +2608,6 @@ pub(crate) fn test_look(cx: &mut App) {
     took(look(&dir, &last, &others, &places, &running), began, cx);
 }
 
-/// For the workspace's tests: the number of mod `id`'s current instance.
-#[cfg(test)]
-pub(crate) fn test_run(cx: &App, id: &str) -> u64 {
-    cx.global::<Mods>().mods[id].run
-}
-
 /// For the workspace's tests: the rights mod `id` runs with, `None` while it does not run.
 #[cfg(test)]
 pub(crate) fn test_rights(cx: &App, id: &str) -> Option<Rights> {
@@ -2651,9 +2645,9 @@ mod tests {
             let loaded = read(&at, item.id, &places).unwrap();
             assert!(loaded.reach.is_empty(), "{}: {:?}", item.id, loaded.reach);
         }
-        let at = tmp.path().join("manifold-smoke");
+        let at = tmp.path().join("manifold-notifications");
         fs::write(at.join("main.js"), "manifold.fetch('https://example.com');").unwrap();
-        let edited = read(&at, "manifold-smoke", &places).unwrap();
+        let edited = read(&at, "manifold-notifications", &places).unwrap();
         assert_eq!(edited.reach, ["Reaches the network"]);
     }
 

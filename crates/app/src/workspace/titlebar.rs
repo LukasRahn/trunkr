@@ -608,8 +608,8 @@ impl Workspace {
         .detach();
     }
 
-    /// A block's button in the header (#940): today's tools (Activity, Office, SFTP, port
-    /// forwards, smoke checks), each behind the flag that offers it, the account's avatar, and
+    /// A block's button in the header (#940): today's tools (Activity, SFTP, port
+    /// forwards), each behind the flag that offers it, the account's avatar, and
     /// a button for Memory, Files, the prompts and the workspaces. A click opens the block as
     /// the item's `open` says ([`super::ShowBlock`]); today's tools keep their own click while
     /// it is theirs. The tabs' header form comes later.
@@ -633,10 +633,6 @@ impl Workspace {
             Block::Files => ("tool-files", icons::FILE, "Files".into(), 0, show()),
             Block::Prompts => ("tool-prompts", icons::PROMPT, "Prompts".into(), 0, show()),
             Block::Workspaces => ("tool-workspaces", icons::FOLDER, "Workspaces".into(), 0, show()),
-            Block::Office => {
-                let action = pick(Box::new(super::OpenOffice));
-                ("tool-office", icons::OFFICE, "Office".into(), 0, action)
-            }
             Block::Sftp => {
                 let running = sftp_running(cx);
                 let label = manifold_core::sftp::menu_label(running);
@@ -649,12 +645,6 @@ impl Workspace {
                 let label = manifold_core::port_forward::menu_label(on);
                 let action = pick(Box::new(crate::port_forward::PortForwardsMenu));
                 ("tool-forwards", icons::NAV_FORWARDS, label, on, action)
-            }
-            Block::Smoke if super::smoke_checks_offered() => {
-                let open = super::SmokeChecks::open_count(cx);
-                let label = manifold_core::smoke_checks::menu_label(open);
-                let action = pick(Box::new(super::OpenSmokeChecks));
-                ("tool-smoke", icons::CHECKLIST, label, open, action)
             }
             _ => return None,
         };
@@ -711,13 +701,10 @@ impl Workspace {
         Some(format!("Update{version} is ready. {body}{ending}{lost} Continue?"))
     }
 
-    /// The running sessions that end with the app: those in no holder (#765), agent panes mid-
-    /// session among them (#859).
+    /// The running sessions that end with the app: those in no holder (#765).
     pub(super) fn live_outside_holders(&self, cx: &App) -> usize {
         let panes = self.panes.iter();
-        let terminals =
-            panes.filter(|(id, p)| self.is_live(**id) && !p.view.read(cx).on_holder()).count();
-        terminals + self.running_agents(cx).len()
+        panes.filter(|(id, p)| self.is_live(**id) && !p.view.read(cx).on_holder()).count()
     }
 
     /// The card's title while it is up: not closed this start, with an update staged.
@@ -1138,7 +1125,7 @@ mod tests {
             cx.run_until_parked();
             cx.update(|_, cx| overlay.read(cx).tip_text().map(|t| t.to_string()))
         };
-        for (id, name) in [("tool-office", "office"), ("tool-activity", "activity")] {
+        for (id, name) in [("tool-sftp", "sftp"), ("tool-activity", "activity")] {
             let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center();
             cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
             cx.run_until_parked();
@@ -1184,7 +1171,7 @@ mod tests {
     #[gpui::test]
     fn a_full_header_folds_from_the_right_into_a_menu(cx: &mut TestAppContext) {
         let (view, cx) = crate::workspace::areas::tests::window(cx);
-        let text = r#"{"header":["brand","newTab","space","activity","office","sftp","memory",
+        let text = r#"{"header":["brand","newTab","space","activity","prompts","sftp","memory",
             "files","layouts"],"body":{"row":["panes"]}}"#;
         crate::workspace::areas::tests::use_file(&view, text, cx);
         assert!(cx.debug_bounds("fold-chip").is_none(), "folded at 1400");
@@ -1227,7 +1214,7 @@ mod tests {
         };
         let left = cx.update(|_, cx| view.update(cx, label));
         assert!(left.ends_with(" sidebar"), "the default's left toggle reads {left:?}");
-        let text = r#"{"header":["brand","space","activity","office","sftp","memory","files",
+        let text = r#"{"header":["brand","space","activity","prompts","sftp","memory","files",
             "layouts","newTab"],"body":{"row":["panes"]}}"#;
         crate::workspace::areas::tests::use_file(&view, text, cx);
         let (left, right) = window_chrome::insets(10.0);
@@ -1264,12 +1251,11 @@ mod tests {
         let (_, cx) = setup(cx);
         draw(cx);
         // #940: and the layouts menu before the panel's button.
-        const ORDER: [&str; 8] = [
+        const ORDER: [&str; 7] = [
             "sidebar-btn",
             "brand",
             "new-tab",
             "tool-activity",
-            "tool-office",
             "tool-sftp",
             "tool-layouts",
             "side-panel-btn",
@@ -1298,7 +1284,7 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("brand").is_some());
         assert!(cx.debug_bounds("tool-sftp").is_some());
-        for gone in ["tool-office", "sidebar-btn", "side-panel-btn", "new-tab"] {
+        for gone in ["tool-activity", "sidebar-btn", "side-panel-btn", "new-tab"] {
             assert!(cx.debug_bounds(gone).is_none(), "{gone} is drawn");
         }
     }

@@ -1,7 +1,6 @@
 //! Branch and worktree names, checked before they reach `git` (Electron's
 //! `src/shared/git-status.ts` at 1d9af70f, plus the worktree folder rule from its
-//! `src/main/ipc-handlers.ts`). Lanes generate branch names here; the git badge and its menu will
-//! take the same checks.
+//! `src/main/ipc-handlers.ts`): the checks of the git badge's menu and of `manifold_git`.
 
 use crate::js::js_space;
 use std::path::{Path, PathBuf};

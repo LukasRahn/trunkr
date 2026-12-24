@@ -34,7 +34,7 @@ pub const SIDE_COLUMNS: [&str; 2] = ["left", "right"];
 pub const DEFAULT_JSON: &str = r#"{
   "name": "Default",
   "header": [{"toggle": "left"}, "brand", "newTab", "update", "space", "activity",
-             "office", "sftp", "forwards", "smoke", "layouts", {"toggle": "right"}],
+             "sftp", "forwards", "layouts", {"toggle": "right"}],
   "body": {"row": [
     {"id": "left", "stack": ["tabs", "workspaces", "account"], "size": 220, "hideBelow": 800},
     "panes",
@@ -54,10 +54,8 @@ pub enum Block {
     Memory,
     Files,
     Activity,
-    Office,
     Sftp,
     Forwards,
-    Smoke,
     Prompts,
     /// The files opened from Files, one tab each (#996): where they show instead of over the
     /// panes. In the body only.
@@ -66,7 +64,7 @@ pub enum Block {
     Mod(String),
 }
 
-const BUILT_IN: [(&str, Block); 13] = [
+const BUILT_IN: [(&str, Block); 11] = [
     ("panes", Block::Panes),
     ("tabs", Block::Tabs),
     ("workspaces", Block::Workspaces),
@@ -74,10 +72,8 @@ const BUILT_IN: [(&str, Block); 13] = [
     ("memory", Block::Memory),
     ("files", Block::Files),
     ("activity", Block::Activity),
-    ("office", Block::Office),
     ("sftp", Block::Sftp),
     ("forwards", Block::Forwards),
-    ("smoke", Block::Smoke),
     ("prompts", Block::Prompts),
     ("editor", Block::Editor),
 ];
@@ -102,10 +98,10 @@ impl Block {
     }
 
     /// What its header button does without an `open`: today's drop-down for Activity, the port
-    /// forwards, the smoke tests and the account; the others show where the layout placed them.
+    /// forwards and the account; the others show where the layout placed them.
     pub fn default_open(&self) -> Open {
         match self {
-            Block::Activity | Block::Forwards | Block::Smoke | Block::Account => Open::Drop,
+            Block::Activity | Block::Forwards | Block::Account => Open::Drop,
             _ => Open::Place,
         }
     }
@@ -125,10 +121,8 @@ impl Block {
             Block::Memory => "Memory",
             Block::Files => "Files",
             Block::Activity => "Activity",
-            Block::Office => "Office",
             Block::Sftp => "SFTP",
             Block::Forwards => "Port forwards",
-            Block::Smoke => "Smoke tests",
             Block::Prompts => "Prompts",
             Block::Editor => "Editor",
             Block::Mod(id) => id,
@@ -144,7 +138,7 @@ pub enum Form {
 }
 
 /// What a header button of a block does when clicked (`open`): show the block where the layout
-/// placed it, drop it down over the panes, or open its window (the Office and SFTP only).
+/// placed it, drop it down over the panes, or open its window (SFTP only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Open {
     Place,
@@ -766,8 +760,8 @@ fn place(
                     return Err(Problem(format!("{path}.open: {} {what}", shown(open))));
                 }
             };
-            if parsed == Open::Window && !matches!(place.block, Block::Office | Block::Sftp) {
-                let what = "only office and sftp have a window";
+            if parsed == Open::Window && place.block != Block::Sftp {
+                let what = "only sftp has a window";
                 warnings.push(Problem(format!("{path}.open: {what}")));
             } else {
                 place.open = Some(parsed);
@@ -1302,7 +1296,7 @@ pub fn preview(
 }
 
 /// What each block is, for the guide: its id, and what it shows.
-const BLOCK_GUIDE: [(&str, &str); 14] = [
+const BLOCK_GUIDE: [(&str, &str); 12] = [
     ("panes", "the active tab's panes. In the body only, exactly once."),
     (
         "tabs",
@@ -1316,10 +1310,8 @@ const BLOCK_GUIDE: [(&str, &str); 14] = [
         "activity",
         "what the agents do. `form`: `board` shows the agents as cards in columns by state.",
     ),
-    ("office", "the agent office."),
     ("sftp", "the SFTP browser."),
     ("forwards", "the port forwards with their switches."),
-    ("smoke", "the smoke-test list."),
     ("prompts", "the prompt library."),
     (
         "editor",
@@ -1408,7 +1400,7 @@ pub fn guide_with(gallery: bool) -> String {
         - `{{\"toggle\": \"<id>\"}}`: a button that shows and hides the body's node of that id.\n\
         - a block's id, or an object with `block` and `open`: the block's button. `open` is \
         `place` (show it where the body places it), `drop` (drop it down over the panes) or \
-        `window` (its own window: `office` and `sftp` only).\n\n\
+        `window` (its own window: `sftp` only).\n\n\
         Each item is in the header once; `space` may repeat.\n\n\
         ## Floating blocks\n\n\
         Any node may have `float`: a list of blocks that float over its area, each a block's id \
@@ -1644,7 +1636,7 @@ pub fn is_block_leaf(leaf: &Value) -> bool {
     leaf.get("block").is_some_and(|b| !b.is_null())
 }
 
-/// The block a pane's leaf shows (`{"block": "office"}`, `"form": "board"` for Activity); `None`
+/// The block a pane's leaf shows (`{"block": "sftp"}`, `"form": "board"` for Activity); `None`
 /// for a terminal's leaf, a block this version does not know and one no pane can show.
 pub fn pane_block(leaf: &Value) -> Option<Place> {
     let block = Block::from_id(leaf.get("block")?.as_str()?).filter(Block::can_be_pane)?;
@@ -1660,9 +1652,9 @@ mod tests {
     #[test]
     fn a_leaf_with_a_block_shows_it_and_gets_no_shell() {
         use serde_json::json;
-        let office = json!({"type": "leaf", "id": "pane-7", "block": "office"});
-        assert!(is_block_leaf(&office) && crate::agent_pane::needs_no_shell(&office));
-        assert_eq!(pane_block(&office), Some(Place::of(Block::Office)));
+        let sftp = json!({"type": "leaf", "id": "pane-7", "block": "sftp"});
+        assert!(is_block_leaf(&sftp) && crate::browser_pane::needs_no_shell(&sftp));
+        assert_eq!(pane_block(&sftp), Some(Place::of(Block::Sftp)));
         let board = json!({"type": "leaf", "block": "activity", "form": "board"});
         assert_eq!(pane_block(&board).and_then(|p| p.form), Some(Form::Board));
         // A form only Activity has; a block no pane shows; one this version does not know.
@@ -1670,7 +1662,7 @@ mod tests {
         for id in ["panes", "tabs", "account", "nope"] {
             let leaf = json!({"type": "leaf", "block": id});
             assert_eq!(pane_block(&leaf), None, "{id}");
-            assert!(crate::agent_pane::needs_no_shell(&leaf), "{id} gets a shell");
+            assert!(crate::browser_pane::needs_no_shell(&leaf), "{id} gets a shell");
         }
         assert!(!is_block_leaf(&json!({"type": "leaf", "block": null})));
         let fields = Place { block: Block::Activity, form: Some(Form::Board), open: None };
@@ -1681,11 +1673,11 @@ mod tests {
     #[test]
     fn a_block_a_pane_shows_takes_no_room_in_its_place() {
         let text = r#"{"body":{"row":[{"id":"left","stack":["tabs","workspaces"]},"panes",
-            {"tabs":["memory","files"]},"office"]}}"#;
+            {"tabs":["memory","files"]},"sftp"]}}"#;
         let layout = parse("x", text).layout.unwrap();
-        let out = layout.without(&[Block::Files, Block::Office, Block::Workspaces]);
+        let out = layout.without(&[Block::Files, Block::Sftp, Block::Workspaces]);
         let kids = row(&out);
-        assert_eq!(kids.len(), 3, "the office's node goes");
+        assert_eq!(kids.len(), 3, "the browser's node goes");
         assert_eq!(kids[0].kind, Kind::Stack(vec![Place::of(Block::Tabs)]));
         assert_eq!(kids[0].key, row(&layout)[0].key, "a node keeps its key");
         assert_eq!(kids[2].kind, Kind::Tabs(vec![Place::of(Block::Memory)]));
@@ -1888,7 +1880,7 @@ mod tests {
 
     #[test]
     fn each_block_opens_as_the_spec_says() {
-        let drop = [Block::Activity, Block::Forwards, Block::Smoke, Block::Account];
+        let drop = [Block::Activity, Block::Forwards, Block::Account];
         for (id, block) in &BUILT_IN {
             let want = if drop.contains(block) { Open::Drop } else { Open::Place };
             assert_eq!(block.default_open(), want, "{id}");
@@ -1902,19 +1894,19 @@ mod tests {
     #[test]
     fn forms_opens_and_toggles() {
         let text = r#"{"header":[{"toggle":"side"},{"toggle":"gone"},
-            {"block":"office","open":"window"},{"block":"files","open":"window"}],
+            {"block":"sftp","open":"window"},{"block":"files","open":"window"}],
             "body":{"row":["panes",{"id":"side","column":[{"block":"activity","form":"board"},
             {"block":"memory","form":"board"}]}]}}"#;
         let p = parse("x", text);
         // the toggle naming no node, files' window, memory's form
         assert_eq!(p.warnings.len(), 3, "{:?}", p.warnings);
         let layout = p.layout.unwrap();
-        let office = Place { block: Block::Office, form: None, open: Some(Open::Window) };
+        let sftp = Place { block: Block::Sftp, form: None, open: Some(Open::Window) };
         assert_eq!(
             layout.header,
             [
                 HeaderItem::Toggle("side".into()),
-                HeaderItem::Block(office),
+                HeaderItem::Block(sftp),
                 HeaderItem::Block(Place::of(Block::Files)),
             ]
         );
@@ -2074,7 +2066,7 @@ mod tests {
         assert!(p.warnings.is_empty(), "{:?}", p.warnings);
         let layout = p.layout.unwrap();
         assert_eq!(layout.name, "Default");
-        assert!(layout.places(&Block::Workspaces) && !layout.places(&Block::Office));
+        assert!(layout.places(&Block::Workspaces) && !layout.places(&Block::Sftp));
         assert_eq!(layout.node("left").unwrap().size, Some(220.0));
         assert_eq!(layout.node("left").unwrap().hide_below, Some(800.0));
         assert!(layout.node("right").unwrap().hidden);

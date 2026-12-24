@@ -324,7 +324,7 @@ pub fn remint_leaf_ids_where(tree: &Node, next: &mut impl FnMut(&str) -> Option<
 /// The leaf fields [`set_leaf_meta`] patches, in the order it applies them: a field the leaf did
 /// not have yet is appended, so the order is part of the saved JSON. `id`, `type` and `cwd` are
 /// not among them — a patch never renames a leaf, turns it into a split or moves its folder.
-pub const LEAF_META_FIELDS: [&str; 13] = [
+pub const LEAF_META_FIELDS: [&str; 12] = [
     "name",
     "color",
     "fontSize",
@@ -334,7 +334,6 @@ pub const LEAF_META_FIELDS: [&str; 13] = [
     "startCommand",
     "shell",
     "browser",
-    "acp",
     "nameBy",
     "block",
     "form",
@@ -369,13 +368,25 @@ pub fn set_leaf_meta(tree: &Node, leaf_id: &str, patch: &Map<String, Value>) -> 
 /// `sizes` (from a legacy binary `ratio`, else even), and nested splits of one direction flatten.
 /// `None` for a tree Electron cannot read either (its `normalizeTree` throws): a node that is not
 /// an object, or a split without a `children` array.
+///
+/// A leaf an earlier version saved for a kind of pane that is gone (`acp`: an agent without a
+/// terminal) is dropped, its siblings take its room; a tree of nothing else becomes one plain
+/// leaf.
 pub fn normalize_tree(node: &Node) -> Option<Node> {
+    let tree = normalize_node(node)?;
+    let gone = |leaf: &Node| leaf.get("acp").is_some_and(|v| !v.is_null());
+    let Some(first) = all_leaves(&tree).into_iter().find(|l| gone(l)) else { return Some(tree) };
+    let plain = create_leaf(id_of(first), first.get("cwd").and_then(Value::as_str));
+    Some(retain_leaves(&tree, &mut |leaf: &Node| !gone(leaf)).unwrap_or(plain))
+}
+
+fn normalize_node(node: &Node) -> Option<Node> {
     let map = node.as_object()?;
     if is_leaf(node) {
         return Some(node.clone());
     }
     let kids: Vec<Node> =
-        map.get("children")?.as_array()?.iter().map(normalize_tree).collect::<Option<_>>()?;
+        map.get("children")?.as_array()?.iter().map(normalize_node).collect::<Option<_>>()?;
     let stored = map.get("sizes").and_then(Value::as_array).filter(|s| s.len() == kids.len());
     let sizes = match (stored, map.get("ratio").and_then(Value::as_f64)) {
         (Some(_), _) => normalize(&self::sizes(node)),
@@ -759,6 +770,33 @@ mod tests {
         // A leaf is taken as it is, whatever else it carries.
         let odd = json!({"type": "leaf", "browser": {"url": "x"}});
         assert_eq!(normalize_tree(&odd), Some(odd));
+    }
+
+    /// A pane an earlier version saved for an agent without a terminal goes: its sibling takes the
+    /// room, and a tree of nothing else is one plain terminal pane.
+    #[test]
+    fn normalize_drops_the_leaves_of_a_kind_that_is_gone() {
+        let acp = |id: &str| {
+            json!({"type": "leaf", "id": id, "cwd": "/w", "name": "Agent",
+            "startCommand": "x", "acp": {"agent": "claude"}})
+        };
+        let split = |kids: Vec<Node>| {
+            json!({"type": "split", "id": "s", "direction": "row",
+            "sizes": even(kids.len()), "children": kids})
+        };
+        let one = normalize_tree(&split(vec![acp("pane-1"), leaf("pane-2")])).unwrap();
+        assert_eq!(one, leaf("pane-2"));
+        let nested = split(vec![leaf("pane-1"), split(vec![acp("pane-2"), acp("pane-3")])]);
+        assert_eq!(normalize_tree(&nested).unwrap(), leaf("pane-1"));
+        let three = split(vec![leaf("pane-1"), acp("pane-2"), leaf("pane-3")]);
+        let left = normalize_tree(&three).unwrap();
+        assert_eq!(all_leaf_ids(&left), ["pane-1", "pane-3"]);
+        assert_eq!(sizes(&left), [0.5, 0.5]);
+        let plain = json!({"type": "leaf", "id": "pane-1", "cwd": "/w"});
+        assert_eq!(normalize_tree(&acp("pane-1")).unwrap(), plain);
+        assert_eq!(normalize_tree(&split(vec![acp("pane-1"), acp("pane-2")])).unwrap(), plain);
+        let empty = json!({"type": "leaf", "id": "pane-1", "acp": {}});
+        assert_eq!(normalize_tree(&empty).unwrap(), leaf("pane-1"));
     }
 
     #[test]

@@ -138,8 +138,8 @@ of their own in share/doc/rust/COPYRIGHT-library.html.
 Icons
 ========================================================================
 
-The marks of Claude Code, Codex, OpenCode, Gemini CLI, Qwen Code, GitHub
-Copilot and Goose in Manifold are from LobeHub's lobe-icons
+The marks of Claude Code, Codex and OpenCode in Manifold are from LobeHub's
+lobe-icons
 (https://github.com/lobehub/lobe-icons). The marks themselves belong to their
 vendors.
 

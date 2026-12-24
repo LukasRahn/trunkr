@@ -71,8 +71,8 @@ folder by a relative path (`./lib/format.js`), nothing else: no npm, no URLs. A 
   `settings`, `home`, `activity`, `launcher`, `prompts`, `next-session`, `prev-session`,
   `next-waiting`, `screenshot-mode`, `next-layout`, `copy`, `paste`, `focus-left`,
   `focus-right`, `focus-up`, `focus-down`, `swap-left`, `swap-right`, `swap-up`, `swap-down`,
-  and where this build has them `browser-pane`, `agent-pane`, `customise`, `sftp`, `office`,
-  `port-forwards`, `smoke-tests`. An unknown name throws. What asks the user before it acts
+  and where this build has them `browser-pane`, `customise`, `sftp`, `port-forwards`.
+  An unknown name throws. What asks the user before it acts
   still asks (a tab with running sessions), and `close-pane` closes only on a second click
   within a moment, as the key does.
 - A click sends one of Manifold's actions at most: a second `act`, `smoke.…`, `usePrompt` or
@@ -180,8 +180,8 @@ A call Manifold refuses throws `NotAllowed` with why (`manifold.open works only 
   in it, have at most 20000 points.
 - `icon`: `{ icon: "branch", size: 14 }`, one of Manifold's own icons, `size` px (8 to 48, 14
   when left out), in the `dim` colour unless `color` says another: `activity`, `agent`, `back`,
-  `bolt`, `branch`, `checklist`, `chevron`, `close`, `copy`, `file`, `folder`, `forward`,
-  `globe`, `home`, `layout`, `link`, `lock`, `maximize`, `more`, `note`, `office`,
+  `bolt`, `branch`, `chevron`, `close`, `copy`, `file`, `folder`, `forward`,
+  `globe`, `home`, `layout`, `link`, `lock`, `maximize`, `more`, `note`,
   `panel-left`, `panel-right`, `plus`, `prompt`, `queue`, `reload`, `search`, `server`, `shell`,
   `window`, `wrench`.
 - `image`: `{ image: "logo.svg", width: 24, height: 24 }`, an SVG file of the mod's folder (at

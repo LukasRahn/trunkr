@@ -73,19 +73,6 @@ impl Kind {
     }
 }
 
-/// The ids of shipped items whose feature is off in this build: not written, and a copy a start
-/// wrote earlier stays as it is (never retired). `smoke`: the smoke-test list (#400) is on.
-pub(crate) fn held_back(smoke: bool) -> &'static [&'static str] {
-    if smoke { &[] } else { &["manifold-smoke"] }
-}
-
-/// What a start writes of `kind`: what this version ships, less what [`held_back`] names.
-fn to_write(kind: Kind, smoke: bool) -> Vec<Item> {
-    let held = held_back(smoke);
-    let held = |item: &Item| kind == Kind::Mods && held.contains(&item.id);
-    kind.items().iter().filter(|item| !held(item)).copied().collect()
-}
-
 /// Whether `id` is one of Manifold's own of `kind`.
 pub fn is_shipped(kind: Kind, id: &str) -> bool {
     shipped::ships(kind.items(), id)
@@ -116,9 +103,7 @@ pub fn install_all(data: &Path, config: &mut ConfigFile) -> Vec<String> {
             Kind::Mods => crate::mods::carry_over_at_start(config, from, to),
         };
         let dir = data.join(kind.folder());
-        let smoke = manifold_core::flags::Flags::this_build().smoke_checks;
-        let held = if kind == Kind::Mods { held_back(smoke) } else { &[][..] };
-        lines.extend(install_with(kind, &dir, &to_write(kind, smoke), held, written, carry));
+        lines.extend(install_with(kind, &dir, kind.items(), written, carry));
         if kind == Kind::Mods {
             end_marks(&dir, config);
         }
@@ -156,7 +141,7 @@ pub(crate) fn install(
     items: &[Item],
     written: &mut BTreeMap<String, String>,
 ) -> Vec<String> {
-    install_with(kind, dir, items, &[], written, &mut |_, _| Ok(()))
+    install_with(kind, dir, items, written, &mut |_, _| Ok(()))
 }
 
 /// [`install_all`] for one folder: `written` holds what the last start wrote, by id, and is
@@ -165,7 +150,6 @@ fn install_with(
     kind: Kind,
     dir: &Path,
     items: &[Item],
-    held: &[&str],
     written: &mut BTreeMap<String, String>,
     carry: Carry<'_>,
 ) -> Vec<String> {
@@ -201,11 +185,8 @@ fn install_with(
         }
     }
     // Shipped no more: gone when unchanged, else the user's.
-    let retired: Vec<String> = written
-        .keys()
-        .filter(|id| !shipped::ships(items, id) && !held.contains(&id.as_str()))
-        .cloned()
-        .collect();
+    let retired: Vec<String> =
+        written.keys().filter(|id| !shipped::ships(items, id)).cloned().collect();
     for id in retired {
         let was = written.remove(&id).unwrap_or_default();
         let place = kind.place(dir, &id);
@@ -644,30 +625,6 @@ mod tests {
         // Shipped no more and unchanged: gone.
         assert!(install(Kind::Mods, &mods, &[], &mut wm).is_empty());
         assert!(!mods.join("manifold-clock").exists() && wm.is_empty());
-    }
-
-    /// #1140: WHEN the smoke-test list is off THEN `manifold-smoke` is not written, and a copy a
-    /// start wrote earlier stays.
-    #[test]
-    fn the_smoke_mod_is_written_only_with_the_smoke_list_on() {
-        let items = |smoke| to_write(Kind::Mods, smoke);
-        assert!(items(true).iter().any(|i| i.id == "manifold-smoke"));
-        assert!(!items(false).iter().any(|i| i.id == "manifold-smoke"));
-        assert_eq!(items(false).len() + 1, items(true).len());
-        assert_eq!(to_write(Kind::Layouts, false).len(), Kind::Layouts.items().len());
-        let tmp = tempfile::tempdir().unwrap();
-        let mods = tmp.path().join("mods");
-        let mut written = BTreeMap::new();
-        let mut carry = |_: &str, _: &str| -> Result<(), String> { Ok(()) };
-        let off = items(false);
-        install_with(Kind::Mods, &mods, &off, held_back(false), &mut written, &mut carry);
-        assert!(!mods.join("manifold-smoke").exists() && !written.contains_key("manifold-smoke"));
-        assert!(mods.join("manifold-notifications").is_dir());
-        // A copy from a start with the list on stays when it is off.
-        install_with(Kind::Mods, &mods, &items(true), &[], &mut written, &mut carry);
-        assert!(mods.join("manifold-smoke").is_dir());
-        install_with(Kind::Mods, &mods, &off, held_back(false), &mut written, &mut carry);
-        assert!(mods.join("manifold-smoke").is_dir() && written.contains_key("manifold-smoke"));
     }
 
     /// Acceptance: WHEN a shipped file was edited THEN the next start keeps the edit as

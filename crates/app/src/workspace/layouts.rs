@@ -1131,8 +1131,8 @@ mod tests {
         assert!(cx.debug_bounds("arrange-done").is_none(), "Done left Arrange on");
         let in_pane = cx.update(|window, cx| {
             let ws = view.read(cx);
-            // The window's panes are agent panes.
-            ws.agent_focus(ws.active, cx).is_focused(window)
+            // The window's panes are browser panes.
+            ws.browser_focus(ws.active, cx).is_focused(window)
         });
         assert!(in_pane, "the keys stayed on the Done button");
         let layouts = at("tool-layouts", cx).center();
@@ -1518,31 +1518,27 @@ mod tests {
         assert!(cx.debug_bounds("dropdown-files").is_none(), "a second Files view");
     }
 
-    /// #1023: WHEN a float holds the Office or SFTP THEN its view is made and shows,
-    /// and its button hides and shows it.
+    /// #1023: WHEN a float holds SFTP THEN its view is made and shows, and its
+    /// button hides and shows it.
     #[gpui::test]
-    fn a_floating_office_and_sftp_have_their_views(cx: &mut TestAppContext) {
+    fn a_floating_sftp_has_its_view(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
         let tmp = tempfile::tempdir().unwrap();
         let text = r#"{"name":"Floats","body":{"row":["panes"],"float":[
-            {"block":"office","edge":"top","width":400,"height":300},
             {"block":"sftp","edge":"left","width":400,"height":300}]}}"#;
         write(tmp.path(), "floats", text);
         open(tmp.path(), cx);
         set(&view, "floats", cx);
         draw(cx);
-        let views = cx.update(|_, cx| {
-            let ws = view.read(cx);
-            (ws.office_view.is_some(), ws.sftp_view.is_some())
-        });
-        assert_eq!(views, (true, true), "a float's card stays empty");
+        let made = cx.update(|_, cx| view.read(cx).sftp_view.is_some());
+        assert!(made, "a float's card stays empty");
         let press = |cx: &mut VisualTestContext| {
-            let office = crate::workspace::ShowBlock { block: "office".into() };
+            let sftp = crate::workspace::ShowBlock { block: "sftp".into() };
             cx.update(|window, cx| {
-                view.update(cx, |ws, cx| ws.show_block_action(&office, window, cx))
+                view.update(cx, |ws, cx| ws.show_block_action(&sftp, window, cx))
             });
             draw(cx);
-            cx.debug_bounds("float-office").is_some()
+            cx.debug_bounds("float-sftp").is_some()
         };
         assert!(!press(cx), "its button does not hide it");
         assert!(press(cx), "its button does not bring it back");

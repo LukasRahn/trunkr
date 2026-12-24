@@ -465,11 +465,6 @@ impl Tabs {
         self.set_meta(pane, place.leaf_fields());
     }
 
-    /// Stores agent pane `pane`'s state (`leaf.acp`, [`crate::agent_pane::leaf_state`]).
-    pub fn set_acp(&mut self, pane: PaneId, state: Value) {
-        self.set_meta(pane, Map::from_iter([("acp".to_owned(), state)]));
-    }
-
     /// Gives ssh pane `pane` its tmux session id, once (Electron's `ensurePane`): it is
     /// appended to the leaf, after its name.
     pub fn set_ssh_session(&mut self, pane: PaneId, session: &str) {
