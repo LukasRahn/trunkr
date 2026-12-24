@@ -1,6 +1,6 @@
-//! A vertical scroll area with Electron's scrollbar (`27-scrollbars.css`): a 10 px gutter beside
-//! the content while it overflows, a thumb 6 px wide inside it (2 px transparent all round),
-//! `--scroll`, `--scroll-hover` under the pointer. Drag the thumb, click the gutter to page.
+//! A vertical scroll area with its bar: a 10 px gutter beside the content while it overflows, a
+//! thumb 6 px wide inside it (2 px transparent all round), brighter under the pointer. Drag the
+//! thumb, click the gutter to page.
 
 use gpui::{
     AnyElement, App, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,

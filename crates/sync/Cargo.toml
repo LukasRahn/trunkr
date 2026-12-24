@@ -25,11 +25,11 @@ manifold_config = { path = "../config" }
 manifold_core = { path = "../core" }
 # The memory folders the notes' round reads and writes (#280).
 manifold_pulse = { path = "../pulse" }
-# The vault store is sealed by `safeStorage`, as Electron's.
+# The vault store is sealed by `SafeStorage`.
 manifold_secrets = { path = "../secrets" }
 # Only the KDF: the `simple` default (password-hash strings) is not used.
 scrypt = { version = "0.11", default-features = false }
-# `preserve_order`: an envelope is written in Electron's key order.
+# `preserve_order`: an envelope is written in its key order.
 serde_json = { version = "1", features = ["preserve_order"] }
 # The vault store's file name (and, in the tests, the digest of the golden file's random matrix).
 sha2 = "0.10"

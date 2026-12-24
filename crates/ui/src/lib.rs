@@ -1,6 +1,6 @@
-//! The app's building blocks in the Electron app's look: buttons, checkboxes, text fields,
-//! selects, dialogs, tooltips, menus, scroll areas and the toast. Colours and sizes come from
-//! `manifold_core::chrome`; the logic behind them lives in `manifold_core` too.
+//! The app's building blocks: buttons, checkboxes, text fields, selects, dialogs, tooltips, menus,
+//! scroll areas and the toast. Colours and sizes come from `manifold_core::chrome`; the logic
+//! behind them lives in `manifold_core` too.
 
 mod button;
 mod checkbox;
@@ -90,8 +90,8 @@ pub use theme::{
 };
 pub use tooltip::{InfoTip, LinkText, Tip, cut_text, info_tip, link_text};
 
-/// Electron's two control tiers: regular (34 px, dialogs and the wizard) and compact (30 px,
-/// the settings).
+/// The two control tiers: regular (34 px, dialogs and the wizard) and compact (30 px, the
+/// settings).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Size {
     #[default]

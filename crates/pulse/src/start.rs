@@ -1,8 +1,7 @@
-//! The agent start Claude Code never shows a pane (Electron's `agent-start.ts` and `startInfo` in
-//! `tasks-host.ts` at 1d9af70f, #1356). At an ordinary start Claude Code drops the hook's `ready`
-//! line, since its screen is not up yet, so a pane with an agent at its prompt stayed silent until
-//! the first prompt. The hook also writes that state into the pane's queue folder
-//! ([`crate::queue::read_session_start`]), and a pane takes it from there when it is news.
+//! The agent start Claude Code never shows a pane. At an ordinary start Claude Code drops the
+//! hook's `ready` line, since its screen is not up yet, so a pane with an agent at its prompt
+//! stayed silent until the first prompt. The hook also writes that state into the pane's queue
+//! folder ([`crate::queue::read_session_start`]), and a pane takes it from there when it is news.
 
 use crate::{Agent, Key, PULSE_PREFIX, PulseInfo, parse_pulse_osc};
 

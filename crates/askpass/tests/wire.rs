@@ -1,6 +1,6 @@
-//! The broker over its pipe (Windows) or socket (elsewhere), as the helper reaches it: Electron's
-//! "over its socket" tests, which there ran on POSIX only, here on both. The limits are small so a
-//! deadline is seen within the test; every bound checked is generous against a loaded machine.
+//! The broker over its pipe (Windows) or socket (elsewhere), as the helper reaches it. The limits
+//! are small so a deadline is seen within the test; every bound checked is generous against a
+//! loaded machine.
 
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -125,7 +125,7 @@ fn the_helpers_own_call_gets_the_reply_line() {
 }
 
 /// A file put into `MANIFOLD_ASKPASS_SOCK` that reads like an answer is never opened: only a pipe
-/// name is (Electron's helper checks the same prefix).
+/// name is.
 #[cfg(windows)]
 #[test]
 fn a_file_in_place_of_the_pipe_is_never_asked() {
@@ -251,7 +251,7 @@ fn a_stopped_broker_takes_no_more_connections() {
 
 /// A client that keeps sending after its line, faster than the broker reads: every read then
 /// completes at once, and no deadline may be skipped for that. Its writes fail once the broker has
-/// closed, which must come within Electron's hard deadline (read timeout + target wait + linger).
+/// closed, which must come within the hard deadline (read timeout + target wait + linger).
 #[test]
 fn a_client_flooding_after_its_line_is_still_dropped() {
     let s = start(opts());

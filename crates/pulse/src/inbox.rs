@@ -1,7 +1,7 @@
-//! The agent inbox (Electron's `src/renderer/inbox-model.ts` at 1d9af70f, #624): which panes want
-//! the user, behind the title bar's Activity. Only the come-back states are rows (needs approval,
-//! waiting, done), plus working panes at the bottom so Activity says something while agents run.
-//! Idle and exited panes are what the sidebar dots already cover.
+//! The agent inbox (#624): which panes want the user, behind the title bar's Activity. Only the
+//! come-back states are rows (needs approval, waiting, done), plus working panes at the bottom so
+//! Activity says something while agents run. Idle and exited panes are what the sidebar dots
+//! already cover.
 
 use crate::display::RowStatus;
 use crate::wait::{WaitKind, wait_kind_of};

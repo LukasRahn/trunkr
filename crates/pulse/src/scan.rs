@@ -1,13 +1,12 @@
-//! Finds the OSCs a pane reads itself in its raw pty output: the Pulse lines (OSC 777), a
-//! program's own status (OSC 7501, [`crate::program`]), and the clipboard writes (OSC 52) and
-//! folder reports (OSC 7) the terminal answers with Electron's rules rather than alacritty's.
-//! Framed as xterm's parser frames an OSC: `ESC ]`, then everything up to BEL or the next ESC
-//! (`ESC \` is the usual end). CAN and SUB abort it; other C0 controls inside
-//! it are dropped. Works across reads, since a line can arrive in two. Any other OSC is skipped as
-//! soon as its first bytes rule out every wanted one, so it is never collected. An OSC of any
-//! number that runs past [`OSC_MAX`] (a title past [`TITLE_MAX`]) is aborted, and
-//! [`OscScanner::aborted`] says where, so the terminal's own parser (which keeps every byte of an
-//! OSC) gets a CAN there too.
+//! Finds the OSCs a pane reads itself in its raw pty output: the Pulse lines (OSC 777), a program's
+//! own status (OSC 7501, [`crate::program`]), and the clipboard writes (OSC 52) and folder reports
+//! (OSC 7) the terminal answers by its own rules rather than alacritty's. Framed as xterm's parser
+//! frames an OSC: `ESC ]`, then everything up to BEL or the next ESC (`ESC \` is the usual end).
+//! CAN and SUB abort it; other C0 controls inside it are dropped. Works across reads, since a line
+//! can arrive in two. Any other OSC is skipped as soon as its first bytes rule out every wanted
+//! one, so it is never collected. An OSC of any number that runs past [`OSC_MAX`] (a title past
+//! [`TITLE_MAX`]) is aborted, and [`OscScanner::aborted`] says where, so the terminal's own parser
+//! (which keeps every byte of an OSC) gets a CAN there too.
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;

@@ -1,6 +1,6 @@
-//! What a repository's state reads as (Electron's `src/shared/git-status.ts`): the parse of
-//! `git status --porcelain=v2 --branch -z`, the badge text and its spelled-out lines. The branch
-//! name check and the worktree folder from the same file are `manifold_core::git_names`.
+//! What a repository's state reads as: the parse of `git status --porcelain=v2 --branch -z`, the
+//! badge text and its spelled-out lines. The branch name check and the worktree folder from the
+//! same file are `manifold_core::git_names`.
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -172,9 +172,9 @@ pub fn menu_head(s: &RepoStatus) -> Vec<String> {
 /// A header tag shows at most this many characters; its tooltip carries the whole text.
 pub const TAG_MAX_CHARS: usize = 24;
 
-/// The badge as the pane header's tag shows it (`tagText`): without the leading `⎇ `, which the
-/// tag's icon stands for, and capped with an ellipsis so one long branch name cannot push the rest
-/// of the header out. By grapheme, so a cap never splits an emoji or an accented letter.
+/// The badge as the pane header's tag shows it: without the leading `⎇ `, which the tag's icon
+/// stands for, and capped with an ellipsis so one long branch name cannot push the rest of the
+/// header out. By grapheme, so a cap never splits an emoji or an accented letter.
 pub fn tag_text(badge: &str) -> String {
     let bare = badge.strip_prefix("⎇ ").unwrap_or(badge);
     let graphemes: Vec<&str> = bare.graphemes(true).collect();

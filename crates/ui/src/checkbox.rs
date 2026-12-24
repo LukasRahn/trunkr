@@ -1,5 +1,4 @@
-//! A checkbox row as in Electron's settings (`.chk`): the box, a title, an optional sub-line and
-//! an optional ⓘ. Electron leaves the box to Chromium; it is drawn here to match that look.
+//! A checkbox row: the box, a title, an optional sub-line and an optional ⓘ.
 
 use std::rc::Rc;
 
@@ -75,7 +74,7 @@ impl Checkbox {
         self
     }
 
-    /// No row padding: the checkbox inside a dialog card (`.confirm-card .chk`).
+    /// No row padding: the checkbox inside a dialog card.
     pub fn dense(mut self) -> Self {
         self.dense = true;
         self

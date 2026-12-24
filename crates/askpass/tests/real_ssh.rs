@@ -1,7 +1,6 @@
-//! The whole path end to end (Electron's `ssh-askpass.test.ts`): this platform's REAL ssh in a REAL
-//! pty (ConPTY on Windows) against a real sshd, with the helper and the broker exactly as the app
-//! runs them. The broker's lease env goes into the spawn, ssh does the rest, and the test types
-//! into the pane only what a user would.
+//! The whole path end to end: this platform's REAL ssh in a REAL pty (ConPTY on Windows) against a
+//! real sshd, with the helper and the broker exactly as the app runs them. The broker's lease env
+//! goes into the spawn, ssh does the rest, and the test types into the pane only what a user would.
 //!
 //! `#[ignore]`d: it needs Docker and the sshd image (`lscr.io/linuxserver/openssh-server`, pinned below):
 //! `cargo test -p manifold_askpass --test real_ssh -- --ignored`.

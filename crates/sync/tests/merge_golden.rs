@@ -1,13 +1,11 @@
-//! The merge against the Electron app's own answers. `fixtures/sync-merge-electron.json` is
-//! `src/shared/__golden__/sync-merge.json` at 1d9af70f, unchanged, and this file is its generator
-//! (`src/shared/sync-merge.golden.test.ts` there) in Rust:
+//! The merge against frozen answers (`fixtures/sync-merge-electron.json`), and their generator:
 //! - the base x mine x theirs truth table for one entry,
 //! - the same table as one list, in every list field at once (so the order is pinned too),
 //! - the named list shapes,
 //! - a seeded random matrix of 4000 merges, compared by its digest.
 //!
-//! Settings are the same on all three sides, so only list conflicts appear. Without a `now`
-//! Electron caps nothing; `u64::MAX` does the same here.
+//! Settings are the same on all three sides, so only list conflicts appear. `u64::MAX` as `now`
+//! caps nothing.
 
 use manifold_config::format::to_compact;
 use manifold_sync::payload::{Conflict, merge};
@@ -58,8 +56,8 @@ fn entry(field: &str, key: &str, v: &str) -> Value {
     }
 }
 
-/// Electron's `lists(run(...))`: the lists, the session bag and the conflicts as `JSON.stringify`
-/// writes them, or what a throw leaves.
+/// The lists, the session bag and the conflicts as `JSON.stringify` writes them, or what a throw
+/// leaves.
 fn run(base: Option<&Value>, mine: &Value, theirs: &Value) -> String {
     let Some(m) = merge(base, mine, theirs, u64::MAX) else {
         return r#"{"threw":"TypeError"}"#.into();
@@ -77,7 +75,7 @@ fn run(base: Option<&Value>, mine: &Value, theirs: &Value) -> String {
     to_compact(&Value::Object(out))
 }
 
-/// Every base x mine x theirs state of one entry, named as Electron names them.
+/// Every base x mine x theirs state of one entry, by name.
 fn combos() -> Vec<(String, [&'static str; 3])> {
     let mut out = Vec::new();
     for b in ["-", "X", "Y"] {
@@ -99,7 +97,7 @@ fn one(v: &str, stamp: u64) -> Value {
     payload(&json!({ "workspaces": at("workspaces", "w", v) }), stamp)
 }
 
-/// Our table against Electron's: the same cases, the same answer for each.
+/// Our table against the frozen one: the same cases, the same answer for each.
 fn assert_same(what: &str, ours: &Map<String, Value>, golden: &Value) {
     let golden = golden.as_object().unwrap();
     let (mut a, mut b): (Vec<_>, Vec<_>) = (ours.keys().collect(), golden.keys().collect());
@@ -159,7 +157,7 @@ fn the_whole_table_as_one_list_in_every_field() {
     assert_same("combined", &out, &golden()["combined"]);
 }
 
-/// Electron's `ws(id, name, extra)`; a `null` id is `undefined`, which leaves the key out.
+/// A workspace; a `null` id is `undefined`, which leaves the key out.
 fn ws_with(id: Value, name: &str, extra: Value) -> Value {
     let mut w = Map::new();
     if !id.is_null() {
@@ -183,7 +181,7 @@ fn keyless(name: &str) -> Value {
     ws_with(Value::Null, name, json!({}))
 }
 
-/// Electron's `W(...)`: lists with only these workspaces.
+/// Lists with only these workspaces.
 fn w(entries: &[&Value]) -> Value {
     json!({ "workspaces": entries })
 }
@@ -207,7 +205,7 @@ fn fav(label: &str, path: &str) -> Value {
 /// name, base (`None`: no base), mine, theirs.
 type Scenario = (&'static str, Option<Value>, Value, Value);
 
-/// Electron's `SCENARIOS`, in its order.
+/// The scenarios, in the fixture's order.
 fn scenarios() -> Vec<Scenario> {
     let (a, b, c) = (ws("a", "A"), ws("b", "B"), ws("c", "C"));
     let (a1, a2, b2) = (ws("a", "A1"), ws("a", "A2"), ws("b", "B2"));
@@ -346,7 +344,7 @@ fn the_named_list_shapes() {
     assert_same("scenarios", &out, &golden()["scenarios"]);
 }
 
-/// mulberry32, Electron's `prng`: the same numbers from the same seed.
+/// mulberry32: the same numbers from the same seed.
 struct Rng(u32);
 
 impl Rng {

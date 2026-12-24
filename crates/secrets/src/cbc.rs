@@ -58,8 +58,7 @@ impl std::fmt::Debug for Key {
     }
 }
 
-/// An empty `plain` gives an empty value, without prefix: Chromium's shortcut on these platforms
-/// (Electron 43's `encryptString('')` is a 0-byte buffer there).
+/// An empty `plain` gives an empty value, without prefix: Chromium's shortcut on these platforms.
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn seal(key: &Key, plain: &[u8]) -> Vec<u8> {
     if plain.is_empty() {
@@ -69,9 +68,8 @@ pub(crate) fn seal(key: &Key, plain: &[u8]) -> Vec<u8> {
     [key.prefix.as_slice(), &cipher.encrypt_padded_vec_mut::<Pkcs7>(plain)].concat()
 }
 
-/// Decrypts what [`seal`] (or Electron) produced: `Format` for a value without the key's prefix
-/// or not whole blocks, `Decrypt` for bad padding. An empty value is the empty string, as in
-/// Chromium.
+/// Decrypts what [`seal`] (or Chromium) produced: `Format` for a value without the key's prefix or
+/// not whole blocks, `Decrypt` for bad padding. An empty value is the empty string, as in Chromium.
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn open(key: &Key, data: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretsError> {
     if data.is_empty() {

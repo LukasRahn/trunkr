@@ -1,7 +1,6 @@
-//! The keystore password on macOS, where Electron keeps it: a generic password in the login
-//! keychain, service `<app> Safe Storage`, account `<app> Key` (Electron's names for Chromium's
-//! `KeychainPassword`). Reading it from this app's binary shows macOS's own "allow access" prompt
-//! once.
+//! The keystore password on macOS: a generic password in the login keychain, service `<app> Safe
+//! Storage`, account `<app> Key` (Chromium's `KeychainPassword`). Reading it from this app's binary
+//! shows macOS's own "allow access" prompt once.
 
 use crate::{SecretsError, Zeroizing};
 use core_foundation::data::CFData;

@@ -1,8 +1,8 @@
-//! Settings Sync in the Electron app's format (gotcha #18), UI-free: the zero-knowledge vault, its
-//! recovery key, the payload with its 3-way merge, the vault's sealed copy on this device, where
-//! synced entries came from, the per-area report of a sync, and Claude Code's memory notes (#280):
-//! their merge (`memory`), their base on this device (`memory_store`) and their round
-//! (`manager::memory`); and theme files (#943, `themes`).
+//! Settings Sync, UI-free: the zero-knowledge vault, its recovery key, the payload with its 3-way
+//! merge, the vault's sealed copy on this device, where synced entries came from, the per-area
+//! report of a sync, and Claude Code's memory notes (#280): their merge (`memory`), their base on
+//! this device (`memory_store`) and their round (`manager::memory`); and theme files (#943,
+//! `themes`).
 
 pub mod copy;
 pub mod manager;

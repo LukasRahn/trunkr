@@ -1,7 +1,6 @@
-//! The Settings Sync section's words and shape, UI-free (Electron's `settings-sync.ts`,
-//! `settings-sync-dialogs.ts` and `shared/sync-setup-error.ts` at 1d9af70f): the status line, which
-//! buttons a state offers, the details toggle, the passphrase checks of the dialogs and the one
-//! table a failed setup or reset is told through.
+//! The Settings Sync section's words and shape, UI-free: the status line, which buttons a state
+//! offers, the details toggle, the passphrase checks of the dialogs and the one table a failed
+//! setup or reset is told through.
 
 use crate::manager::{
     Held, MemoryProblem, MemoryState, Moved, Note, SetupError, SyncState, key_label,
@@ -152,7 +151,7 @@ pub fn details_toggle_label(open: bool, trouble: usize) -> String {
     }
 }
 
-/// Which parts of the section a state shows (Electron's `reflectSync`).
+/// Which parts of the section a state shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
     /// Signed out: only the sign-in offer, no sync buttons.

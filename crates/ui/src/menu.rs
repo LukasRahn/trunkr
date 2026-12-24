@@ -1,6 +1,6 @@
-//! Menus as in Electron: the context menu (`.ctx-menu`) and the floating menu (`.color-menu`,
-//! the pane/model/git menus). A menu takes no focus: typing, Ctrl+C and Ctrl+V go on to the
-//! terminal or field that has it; only Esc is taken (it closes the menu).
+//! Menus: the context menu and the floating menu (the pane, model and git menus). A menu takes no
+//! focus: typing, Ctrl+C and Ctrl+V go on to the terminal or field that has it; only Esc is taken
+//! (it closes the menu).
 //!
 //! Every menu follows one grammar (#575): ✓ in a left gutter for the current choice or a switch
 //! that is on (the gutter is there as soon as any row can carry one), the label, then a right
@@ -45,7 +45,7 @@ type Loader = Rc<dyn Fn(SubmenuHandle, &mut Window, &mut App)>;
 pub enum MenuItem {
     Item {
         label: SharedString,
-        /// Faint text after the label (`.mp-path`), at normal weight even on the current row.
+        /// Faint text after the label, at normal weight even on the current row.
         meta: Option<SharedString>,
         /// `meta` starts at the same x in every such row of the menu (`about`).
         aligned: bool,
@@ -53,8 +53,7 @@ pub enum MenuItem {
         right: Option<SharedString>,
         danger: bool,
         disabled: bool,
-        /// Not a choice, but not greyed out either (`.inert`): the current row that cannot be
-        /// picked again.
+        /// Not a choice, but not greyed out either: the current row that cannot be picked again.
         inert: bool,
         /// The current choice, or a switch that is on: ✓ in the gutter.
         current: bool,
@@ -64,7 +63,7 @@ pub enum MenuItem {
         dot: Option<(MarkShape, Rgba)>,
         /// `right` as a state's badge in this colour (#752).
         badge: Option<Rgba>,
-        /// Said on hover (Electron's `title` on a row), in place of the cut label.
+        /// Said on hover, in place of the cut label.
         tip: Option<SharedString>,
         /// An × at the row's right end that removes what the row stands for (#583).
         remove: Option<OnSelect>,
@@ -82,11 +81,11 @@ pub enum MenuItem {
     Head(SharedString),
     /// A faint small line.
     Note(SharedString),
-    /// A section caption over a group of items (`.menu-cap`): a note in capitals, semibold.
+    /// A section caption over a group of items: a note in capitals, semibold.
     Caption(SharedString),
     Separator,
-    /// A row of colour dots and a last "no colour" one (`.swatch-row` of the pane header menu):
-    /// a click picks that colour (`None` for the last), then closes the menu.
+    /// A row of colour dots and a last "no colour" one (the pane header menu's): a click picks that
+    /// colour (`None` for the last), then closes the menu.
     Swatches {
         colours: Vec<Rgba>,
         on_pick: OnPick,
@@ -834,7 +833,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
 fn menu_box(look: Look, window: &Window) -> gpui::Div {
     let t = look.t;
     let view = window.viewport_size();
-    // Electron: `max-height: calc(100vh - 2*8px - 2*4px - 2px)`.
+    // The window's height less 8 px of room, 4 px of padding and the border at each end.
     let max_h = view.height - px(2.0 * tokens::MENU_EDGE + 2.0 * tokens::MENU_PAD + 2.0);
     let max_w = if look.wide { px(520.0).min(view.width * 0.9) } else { px(260.0) };
     div()
@@ -946,7 +945,7 @@ pub(crate) fn render(menu: &MenuState, window: &Window, cx: &App) -> AnyElement 
                 let host = host.entity_id();
                 window.on_next_frame(move |_, cx| cx.notify(host));
             }
-            // Electron closes a menu when something else scrolls.
+            // A menu closes when something else scrolls.
             let sub = sub.clone();
             window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, cx| {
                 let inside = bounds.contains(&e.position)

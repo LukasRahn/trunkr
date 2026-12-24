@@ -1,6 +1,6 @@
-//! The downloaded artifact against the signed manifest (Electron's `verifyStagedInstaller`): right
-//! before it runs, the file on disk must have the SIGNED size and SHA-512. Checked again then, not
-//! at the download: the file sits in a folder other programs can write to in between.
+//! The downloaded artifact against the signed manifest: right before it runs, the file on disk must
+//! have the SIGNED size and SHA-512. Checked again then, not at the download: the file sits in a
+//! folder other programs can write to in between.
 //!
 //! The check hands back the file still OPEN ([`Verified`]), and the caller hands it on to the
 //! installer it starts ([`Verified::hand_to`]): on Windows it is opened sharing read only, so while

@@ -1,6 +1,6 @@
-//! The config reset that outlives its session (Electron's `openReset` in `config-store.ts` at
-//! 1d9af70f, #1334): a config that fell back to defaults is no opinion of the user's, so for each
-//! account it stays [`ConfigReset::pending`] until that account's reconciling round ran.
+//! The config reset that outlives its session: a config that fell back to defaults is no opinion of
+//! the user's, so for each account it stays [`ConfigReset::pending`] until that account's
+//! reconciling round ran.
 //!
 //! A marker beside the config (`<config>.sync-reset`) carries it across restarts: the first
 //! autosave writes the defaults as an ordinary, readable file, and without the marker the next
@@ -104,7 +104,7 @@ mod tests {
         let config = dir.path().join("manifold.config.json");
         let r = MarkerReset::open(&config, true, false);
         assert!(r.pending("ann@b.de") && r.pending("bob@b.de"));
-        // The email as Electron normalizes it: the same account.
+        // The email as it is normalized: the same account.
         r.reconciled(" Ann@B.de");
         assert!(!r.pending("ann@b.de") && r.pending("bob@b.de"));
         let text = std::fs::read_to_string(sync_reset_marker(&config)).unwrap();

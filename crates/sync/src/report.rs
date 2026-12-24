@@ -1,6 +1,6 @@
-//! What the last sync did, per area (Electron's `src/shared/sync-report.ts` at 1d9af70f): the facts
-//! a sync collects (counts, and why an area is not clean), the rows the settings page shows (a
-//! level, a one-line summary, the reasons behind the ⓘ), and the plain-text dump it copies.
+//! What the last sync did, per area: the facts a sync collects (counts, and why an area is not
+//! clean), the rows the settings page shows (a level, a one-line summary, the reasons behind the
+//! ⓘ), and the plain-text dump it copies.
 //!
 //! Codes, counts and the names Settings shows anyway, never an error's text or a path: a parse
 //! error can quote the decrypted payload, and the dump goes into bug reports. A favorite is keyed
@@ -12,7 +12,7 @@ use manifold_core::picker::label_from_cwd;
 use manifold_pulse::memory::sync::Wait;
 use serde_json::{Map, Value};
 
-/// Where the sync stands (Electron's `SyncStatus`).
+/// Where the sync stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Off,
@@ -168,7 +168,7 @@ pub enum IssueCode {
     /// Both devices changed the same entry; the device that synced last won. Not "the newer
     /// change": a payload is stamped when it is picked for a sync, not when it was edited (#772).
     Conflict,
-    /// The entry's folder is not on this device. Stays synced (gotcha #20).
+    /// The entry's folder is not on this device. Stays synced.
     MissingPath,
     /// No OS keystore here: the area's secrets are neither uploaded nor stored.
     NoKeystore,
@@ -208,7 +208,7 @@ pub struct AreaFact {
 /// One fact per area, in [`Area::ALL`] order: `facts[area as usize]`.
 pub type AreaFacts = [AreaFact; 8];
 
-/// What one finished sync knew (Electron's `AreaFactsInput`).
+/// What one finished sync knew.
 #[derive(Clone, Copy)]
 pub struct FactsInput<'a> {
     /// The payload this device ended with: applied here and pushed.
@@ -235,8 +235,7 @@ fn issue(code: IssueCode, label: Option<String>) -> Issue {
     Issue { code, label, kept: None }
 }
 
-/// Electron's `buildSyncAreaFacts`: counts from the merged payload, issues from the merge and from
-/// what this device can do.
+/// Counts from the merged payload, issues from the merge and from what this device can do.
 pub fn facts(input: &FactsInput) -> AreaFacts {
     let FactsInput { merged, mine, config, conflicts, missing_paths, keystore } = *input;
     let size = |key: &str| merged.get(key).and_then(Value::as_object).map_or(0, Map::len);
@@ -308,7 +307,7 @@ pub fn facts(input: &FactsInput) -> AreaFacts {
 /// legacy one's (whose label is its path) by the path's last segment, and by nothing when the
 /// favorite is gone, never by the path it is keyed by.
 fn conflict_target(c: &Conflict, merged: &Value) -> (Area, Option<String>) {
-    // The last entry under that key, as the `Map` Electron builds from the list keeps it.
+    // The last entry under that key.
     let last = |field: &str, key: &str| {
         list(merged, field).iter().rev().find(|e| e.get(key) == c.id.as_ref())
     };
@@ -407,7 +406,7 @@ fn issue_tail(issues: &[Issue]) -> String {
     parts.join(" · ")
 }
 
-/// The sentence behind the ⓘ for one issue (Electron's `issueDetail`).
+/// The sentence behind the ⓘ for one issue.
 pub fn issue_detail(area: Area, issue: &Issue) -> String {
     let what = issue.label.as_ref().map_or_else(|| "An entry".into(), |l| format!("\"{l}\""));
     match issue.code {
@@ -443,7 +442,7 @@ pub fn issue_detail(area: Area, issue: &Issue) -> String {
     }
 }
 
-/// A failed sync's note code in words (Electron's `syncNoteLabel`); an unknown code as it is.
+/// A failed sync's note code in words; an unknown code as it is.
 pub fn note_label(note: &str) -> &str {
     match note {
         "rollback" => {
@@ -498,8 +497,8 @@ fn global_row(status: Status, note: Option<&str>) -> Option<(Level, &'static str
     }
 }
 
-/// One row per area (Electron's `buildSyncReport`). A whole-sync state paints every row alike;
-/// otherwise a row is red if something in it did not sync, amber for a caveat, else green.
+/// One row per area. A whole-sync state paints every row alike; otherwise a row is red if something
+/// in it did not sync, amber for a caveat, else green.
 pub fn rows(status: Status, areas: Option<&AreaFacts>, note: Option<&str>) -> Vec<Row> {
     let global = global_row(status, note);
     Area::ALL
@@ -536,8 +535,7 @@ pub fn rows(status: Status, areas: Option<&AreaFacts>, note: Option<&str>) -> Ve
         .collect()
 }
 
-/// The whole report as plain text, for "Copy details" and a bug report (Electron's
-/// `formatSyncReport`).
+/// The whole report as plain text, for "Copy details" and a bug report.
 pub fn format(status: Status, areas: Option<&AreaFacts>, note: Option<&str>) -> String {
     let note = note.filter(|n| !n.is_empty());
     let suffix = note.map(|n| format!(" ({n})")).unwrap_or_default();

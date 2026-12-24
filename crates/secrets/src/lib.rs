@@ -1,12 +1,10 @@
-//! Secrets in the Electron app's format: what Electron's `safeStorage` does, which is Chromium's
-//! os_crypt. UI-free.
+//! Secrets in the format of Electron's `safeStorage`, which is Chromium's os_crypt. UI-free.
 //!
 //! - **Windows:** a random AES-256 key lives DPAPI-wrapped in the data folder's `Local State`;
 //!   each secret is base64 of `v10` + nonce + AES-GCM ciphertext + tag.
 //! - **Linux and macOS:** a random password lives in the OS keystore (the Secret Service, or
-//!   KWallet on KDE; the Keychain) where Electron keeps it, so one entry serves both apps and
-//!   every data folder; each secret is base64 of `v11` (Linux) / `v10` (macOS) + AES-128-CBC
-//!   ciphertext.
+//!   KWallet on KDE; the Keychain), one entry for every data folder; each secret is base64 of `v11`
+//!   (Linux) / `v10` (macOS) + AES-128-CBC ciphertext.
 //!
 //! Never a secret in the clear on disk: without a key nothing encrypts, and there is no fallback.
 
@@ -36,8 +34,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
-/// Electron's app name, its `package.json` `name` (it has no `productName`): it names Electron's
-/// data folder and its keystore entry on Linux and macOS. Measured with Electron 43 on Linux.
+/// The name of the keystore entry on Linux and macOS.
 #[cfg(not(windows))]
 const ELECTRON_APP: &str = "manifold";
 
@@ -52,8 +49,8 @@ enum Key {
     Cbc(cbc::Key),
 }
 
-/// Electron's `safeStorage` for one data folder: strings in and out, encrypted with the key in
-/// that folder's `Local State` (Windows) or the OS keystore's one (Linux, macOS).
+/// The secrets of one data folder: strings in and out, encrypted with the key in that folder's
+/// `Local State` (Windows) or the OS keystore's one (Linux, macOS).
 pub struct SafeStorage {
     /// `None` = no keystore: everything is refused.
     key: Option<Key>,
@@ -87,8 +84,7 @@ impl SafeStorage {
         }
     }
 
-    /// One that refuses everything, for when opening failed: Electron's `safeStorage` without a
-    /// keystore.
+    /// One that refuses everything, for when opening failed.
     pub fn unavailable() -> SafeStorage {
         SafeStorage { key: None }
     }
@@ -118,11 +114,11 @@ impl SafeStorage {
         Ok(STANDARD.encode(sealed))
     }
 
-    /// `safeStorage.decryptString(Buffer.from(enc, 'base64'))`, but stricter on what it accepts:
-    /// only padded standard base64 (Node also takes whitespace, missing padding and the URL-safe
-    /// alphabet), only this platform's prefix (`v10`; `v11` on Linux), and only UTF-8 inside
-    /// (Electron decodes lossily). Each of these is all either app ever writes; anything else
-    /// fails as `Format`. Off Windows an empty value is the empty string, as Chromium writes it.
+    /// The secret in `enc`. Strict on what it accepts: only padded standard base64 (Node also takes
+    /// whitespace, missing padding and the URL-safe alphabet), only this platform's prefix (`v10`;
+    /// `v11` on Linux), and only UTF-8 inside. Each of these is all the app ever writes; anything
+    /// else fails as `Format`. Off Windows an empty value is the empty string, as Chromium writes
+    /// it.
     pub fn decrypt_string(&self, enc: &str) -> Result<Zeroizing<String>, SecretsError> {
         let key = self.key.as_ref().ok_or(SecretsError::NoKeystore)?;
         let raw = STANDARD.decode(enc).map_err(|_| SecretsError::Format)?;
@@ -141,7 +137,7 @@ impl fmt::Debug for SafeStorage {
     }
 }
 
-/// The OS keystore off Windows: one password, Electron's, for every data folder.
+/// The OS keystore off Windows: one password for every data folder.
 #[cfg(not(windows))]
 mod os_keystore {
     use super::{ELECTRON_APP, Key, SafeStorage, SecretsError, Zeroizing, cbc};
@@ -185,8 +181,7 @@ mod os_keystore {
         assert!(cached(&slot, || panic!("read a second time")).unwrap() == key());
     }
 
-    /// Electron's name, then the bundle's. Electron makes `manifold Safe Storage`, account
-    /// `manifold Key`: measured with stock Electron on CI and with the released app on a Mac (#35).
+    /// The entry's name, then the bundle's: `manifold Safe Storage`, account `manifold Key` (#35).
     /// The bundle's name costs one lookup and stays as the fallback. A new entry gets the first.
     #[cfg(target_os = "macos")]
     const MAC_APPS: [&str; 2] = [ELECTRON_APP, "Manifold"];
@@ -235,7 +230,7 @@ pub enum SecretsError {
     NoKeystore,
     /// The secret was empty after trimming; carries the caller's message.
     Empty(&'static str),
-    /// A legacy `plain:` value from before Electron refused cleartext. Never honoured.
+    /// A legacy `plain:` value, cleartext. Never honoured.
     LegacyPlain,
     /// Not base64, not this platform's prefix, too short, or not UTF-8 inside.
     Format,
@@ -261,7 +256,6 @@ const KEY_HOME: &str = if cfg!(windows) {
 impl fmt::Display for SecretsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            // Electron's texts (`encryptSecret`, `decodeStoredKey`), word for word.
             SecretsError::NoKeystore => {
                 f.write_str("No OS keystore available, so this secret cannot be stored securely")
             }

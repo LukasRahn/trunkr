@@ -1,12 +1,11 @@
-//! A folder of Markdown notes (Electron's `src/shared/knowledge.ts`, `src/main/note-store.ts` and
-//! `src/shared/file-stamp.ts` at 1d9af70f): a note's id, its frontmatter, the graph of its
-//! `[[wikilinks]]`, and reading, searching, saving, creating and deleting a note by its id. The
-//! memory panel ([`crate::memory`]) is the user; it resolves and guards the folder, this takes it.
+//! A folder of Markdown notes: a note's id, its frontmatter, the graph of its `[[wikilinks]]`, and
+//! reading, searching, saving, creating and deleting a note by its id. The memory panel
+//! ([`crate::memory`]) is the user; it resolves and guards the folder, this takes it.
 //!
 //! A note's id is its file name normalized to a kebab slug, so a note is found by SCANNING the
-//! folder for the file whose name normalizes to it (gotcha 15b), never by building `<slug>.md`:
-//! `My Note.md` is the note `my-note`. Only a real file is a note, never a symlink or a folder.
-//! Two files with one slug: the first in [`compare_note_sort_keys`] order wins everywhere.
+//! folder for the file whose name normalizes to it, never by building `<slug>.md`: `My Note.md` is
+//! the note `my-note`. Only a real file is a note, never a symlink or a folder. Two files with one
+//! slug: the first in [`compare_note_sort_keys`] order wins everywhere.
 
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use icu_properties::{CodePointSetData, props::Diacritic};
@@ -62,10 +61,10 @@ pub(crate) fn is_slug(s: &str) -> bool {
 }
 
 /// A note's id from its file name (or a bare `[[link]]` target): trimmed, `.md` dropped,
-/// lowercased, accents folded (NFD, then every `\p{Diacritic}` dropped, so `Größe` and `Grüße`
-/// stay apart), and every run of anything else but `a-z0-9` one `-`. `ß` stays a separator. A name
-/// with nothing left gets `note-<hash>` of what it was, never an empty id: the same name always
-/// gives the same one, the very value Electron gives.
+/// lowercased, accents folded (NFD, then every `\p{Diacritic}` dropped, so `Größe` and `Grüße` stay
+/// apart), and every run of anything else but `a-z0-9` one `-`. `ß` stays a separator. A name with
+/// nothing left gets `note-<hash>` of what it was, never an empty id: the same name always gives
+/// the same one.
 pub fn normalize_slug(raw: &str) -> String {
     let lower = strip_md(raw.trim_matches(js_space)).to_lowercase();
     let diacritic = CodePointSetData::new::<Diacritic>();
@@ -87,7 +86,7 @@ pub fn normalize_slug(raw: &str) -> String {
     }
 }
 
-/// FNV-1a (32 bit) over the UTF-16 units, in base 36: Electron's `hashSlugSeed`.
+/// FNV-1a (32 bit) over the UTF-16 units, in base 36.
 fn fnv1a36(s: &str) -> String {
     let mut h: u32 = 0x811c_9dc5;
     for unit in s.encode_utf16() {
@@ -618,8 +617,8 @@ mod tests {
     }
 
     #[test]
-    fn a_name_without_ascii_letters_gets_electrons_hash() {
-        // The values Electron's normalizeSlug gives, so both apps give such a note the same id.
+    fn a_name_without_ascii_letters_gets_a_hash() {
+        // Frozen: another value would give the note another id.
         assert_eq!(normalize_slug("日本語"), "note-nbamha");
         assert_eq!(normalize_slug("日本語.md"), "note-nbamha");
         assert_eq!(normalize_slug("!!!"), "note-ckr8de");
@@ -645,7 +644,7 @@ mod tests {
         ];
         names.sort_by(|a, b| compare_note_sort_keys(a, b));
         // V8's localeCompare: a space before `_`, `-`, `.`; lowercase before uppercase.
-        let electron = [
+        let want = [
             "alpha.md",
             "my note.md",
             "My Note.md",
@@ -655,7 +654,7 @@ mod tests {
             "my.note.md",
             "zeta.md",
         ];
-        assert_eq!(names, electron);
+        assert_eq!(names, want);
         let mut words = ["résumé", "RESUME", "resume", "Resume"];
         words.sort_by(|a, b| locale_compare(a, b));
         assert_eq!(words, ["resume", "Resume", "RESUME", "résumé"]);

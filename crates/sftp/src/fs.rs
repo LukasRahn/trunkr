@@ -1,7 +1,7 @@
-//! One file system interface, two sides (Electron's `fs-backend.ts`): this device's own disk
-//! ([`LocalFs`]) and an open SFTP session ([`RemoteFs`]). The transfer engine and the editor's text
-//! I/O speak [`Fs`] and never care which side they are on, which is what lets host to host copies
-//! exist without a third code path.
+//! One file system interface, two sides: this device's own disk ([`LocalFs`]) and an open SFTP
+//! session ([`RemoteFs`]). The transfer engine and the editor's text I/O speak [`Fs`] and never
+//! care which side they are on, which is what lets host to host copies exist without a third code
+//! path.
 //!
 //! Two rules every side keeps, because the layers above rely on them for safety:
 //! 1. `lstat` and `list` never follow a link when describing an entry, and `unlink` removes the

@@ -1,8 +1,6 @@
-//! The vault (Electron's `src/shared/vault-crypto.ts` and `nodeCryptoPrims` in
-//! `src/main/vault-store.ts` at 1d9af70f, gotcha #18). A random 256-bit vault master key (VMK)
-//! seals the payload with AES-256-GCM. The VMK itself is sealed twice, under scrypt of the
-//! passphrase and scrypt of the recovery key, so either one opens it. Only the envelope (salts
-//! and sealed boxes) leaves the device.
+//! The vault. A random 256-bit vault master key (VMK) seals the payload with AES-256-GCM. The VMK
+//! itself is sealed twice, under scrypt of the passphrase and scrypt of the recovery key, so either
+//! one opens it. Only the envelope (salts and sealed boxes) leaves the device.
 
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{Aead, KeyInit, OsRng};
@@ -28,7 +26,7 @@ const TAG_LEN: usize = 16;
 const SCRYPT_LOG_N: u8 = 17;
 /// The crate's own unit tests derive at N = 2^10 (#1141): the real cost was most of the whole
 /// workspace's test time. What ships is built without `cfg(test)`, and so is `tests/vault_cost.rs`,
-/// which opens the vault Electron wrote: only the real cost opens it.
+/// which opens a frozen vault: only the real cost opens it.
 #[cfg(test)]
 const SCRYPT_LOG_N: u8 = 10;
 
@@ -105,8 +103,7 @@ fn bytes(v: &Value, key: &str) -> Result<Vec<u8>, VaultError> {
     STANDARD.decode(text).map_err(|_| VaultError::Malformed)
 }
 
-/// What [`seal`] (or Electron) sealed. A nonce or tag of any other length is refused before
-/// decrypting.
+/// What [`seal`] sealed. A nonce or tag of any other length is refused before decrypting.
 fn open(key: &[u8; KEY_LEN], sealed: &Value) -> Result<Zeroizing<Vec<u8>>, VaultError> {
     let nonce = bytes(sealed, "nonce")?;
     let tag = bytes(sealed, "tag")?;
@@ -125,7 +122,7 @@ fn check_schema(envelope: &Value) -> Result<(), VaultError> {
     if schema == Some(SCHEMA as f64) { Ok(()) } else { Err(VaultError::Schema) }
 }
 
-/// A new vault for `plain`: the envelope, in Electron's key order, and its VMK.
+/// A new vault for `plain`: the envelope, in its key order, and its VMK.
 pub fn create(passphrase: &str, recovery_key: &str, plain: &[u8]) -> (Value, Vmk) {
     let vmk = Vmk::generate();
     let salt_pass: [u8; SALT_LEN] = random();
@@ -181,8 +178,8 @@ pub fn reseal_payload(envelope: &Value, vmk: &Vmk, plain: &[u8]) -> Result<Value
 //
 // Claude Code's memory notes travel beside the vault, not in it: `{schema, vault, payload}`, the
 // payload sealed as the vault's is but under a key of their own, derived from the VMK. So whoever
-// opens the vault opens the notes, with no wraps of their own, and a box moved between the
-// settings and the notes does not open. The vault's envelope stays as Electron reads it.
+// opens the vault opens the notes, with no wraps of their own, and a box moved between the settings
+// and the notes does not open.
 
 /// The notes' envelope's `schema`; a higher one is a newer Manifold's.
 pub const MEMORY_SCHEMA: u64 = 1;
@@ -292,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn an_envelope_has_electrons_keys_in_electrons_order_and_lengths() {
+    fn an_envelope_has_its_keys_in_order_and_at_their_lengths() {
         let (envelope, _) = create(PASS, RECOVERY, b"12345");
         assert_eq!(
             keys(&envelope),

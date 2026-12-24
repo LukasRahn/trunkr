@@ -561,7 +561,7 @@ fn a_prompt_checks_and_hands_back_the_trimmed_text(cx: &mut TestAppContext) {
         });
         frame(cx);
     };
-    // Electron's promptDialog: `validate(input.value.trim())`, resolves `input.value.trim()`.
+    // The check and the result get the text trimmed.
     open(cx, "  hi  ");
     cx.simulate_keystrokes("enter");
     frame(cx);
@@ -651,7 +651,7 @@ fn a_button_that_disables_itself_keeps_the_dialogs_keys(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn the_toast_lets_the_mouse_through_as_in_electron(cx: &mut TestAppContext) {
+fn the_toast_lets_the_mouse_through(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     let right = root.read_with(cx, |r, _| r.right_clicks.clone());
     cx.update(|window, cx| manifold_ui::toast(window, cx, "Copied"));

@@ -1,8 +1,7 @@
-//! Dialogs as in Electron's `confirm-dialog.ts`: a dimmed backdrop, a card with title, text,
-//! optional content and buttons on the right. Esc, a click on the backdrop and the ✕ dismiss; Enter
-//! takes the focused button or the default one; Tab stays inside; only the top dialog acts; the
-//! focus goes back where it was. The safety rule (no destructive dismissal or default) is
-//! `manifold_core::dialog::check_safe_defaults`.
+//! Dialogs: a dimmed backdrop, a card with title, text, optional content and buttons on the right.
+//! Esc, a click on the backdrop and the ✕ dismiss; Enter takes the focused button or the default
+//! one; Tab stays inside; only the top dialog acts; the focus goes back where it was. The safety
+//! rule (no destructive dismissal or default) is `manifold_core::dialog::check_safe_defaults`.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -67,8 +66,7 @@ pub struct DialogOptions<T> {
     /// What gets the focus on opening instead of a button (a form's first field).
     pub focus_view: Option<FocusHandle>,
     pub close_button: bool,
-    /// The card's content width, as Electron's CSS gives it (380 px); padding and border come on
-    /// top.
+    /// The card's content width; padding and border come on top.
     pub width: f32,
     /// Its colours instead of the window's: a question that asks for a yes keeps the base theme's
     /// under a theme file (#815).
@@ -147,9 +145,8 @@ impl DialogView {
 }
 
 impl DialogView {
-    /// Electron's `trapTab`: Tab walks every control in the card in its order (the content's,
-    /// the buttons left to right, the ✕) and comes round from the last to the first; it never
-    /// reaches the window behind.
+    /// Tab walks every control in the card in its order (the content's, the buttons left to right,
+    /// the ✕) and comes round from the last to the first; it never reaches the window behind.
     fn move_focus(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
         if backwards {
             window.focus_prev(cx);
@@ -264,11 +261,11 @@ impl Render for DialogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.chrome.unwrap_or(*chrome(cx));
         let view = window.viewport_size();
-        // Electron's card is content-box: `width` plus 2 × 20 px padding and 2 × 1 px border.
-        // Never wider than the window less 40 px (Electron's max-width, there on the content).
+        // `width` plus 2 × 20 px padding and 2 × 1 px border. Never wider than the window less 40
+        // px.
         let width = px(self.width + 2.0 * 20.0 + 2.0).min(view.width - px(40.0));
-        // Never taller than the window less 2 × 40 px (Electron's `.ssh-card`): the title, the
-        // text and the buttons keep their height, and only the content scrolls.
+        // Never taller than the window less 2 × 40 px: the title, the text and the buttons keep
+        // their height, and only the content scrolls.
         let max_height = (view.height - px(80.0)).max(px(0.0));
         let buttons = self.choices.iter().enumerate().map(|(i, c)| {
             let variant = match c.kind {
@@ -348,7 +345,7 @@ impl Render for DialogView {
                         })),
                 )
             }))
-            // Electron's `settings-in`: fades in while it drops 8 px into place.
+            // Fades in while it drops 8 px into place.
             .with_animation(
                 ("dialog-in", self.id as usize),
                 motion::animation(cx, tokens::DIALOG_IN_MS, Curve::EASE_OUT),
@@ -537,7 +534,7 @@ pub fn open_card(
     Some(handle)
 }
 
-/// Electron's `confirmDialog`: `[cancel][confirm]`, the confirm button destructive, Cancel focused.
+/// `[cancel][confirm]`, the confirm button destructive, Cancel focused.
 pub fn confirm(
     window: &mut Window,
     cx: &mut App,
@@ -568,7 +565,7 @@ impl Render for PromptContent {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         div().flex().flex_col().child(div().mb(px(8.0)).child(self.field.clone())).child(
-            // `.prompt-error`: one line tall even when empty, so the card does not jump.
+            // One line tall even when empty, so the card does not jump.
             div()
                 .mb(px(12.0))
                 .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
@@ -593,9 +590,9 @@ pub struct PromptOptions {
     pub validate: Option<CheckText>,
 }
 
-/// Electron's `promptDialog`: a field (focused, its text selected) and `[cancel][ok]`. `validate`
-/// and `on_close` get the text trimmed; a failing check shows its message under the field (the
-/// field itself stays as it is) and selects the text again.
+/// A field (focused, its text selected) and `[cancel][ok]`. `validate` and `on_close` get the text
+/// trimmed; a failing check shows its message under the field (the field itself stays as it is) and
+/// selects the text again.
 pub fn prompt(
     window: &mut Window,
     cx: &mut App,

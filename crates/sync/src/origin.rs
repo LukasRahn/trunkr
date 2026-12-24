@@ -4,17 +4,16 @@
 //! a sync brings in is marked with the account it ran for, and a push under another account holds
 //! it back ([`Origins::foreign`]) until the user keeps it (it becomes that account's) or removes it.
 //!
-//! The marks are device-local and never in the config (whose format Electron shares):
-//! `<data folder>/sync-origins.json`, per list (the payload's lists and the port forwards in the
-//! settings) the entry's key (its `id`, a favorite's `path`) and the account as [`account_key`],
-//! never the email. An entry without a mark was made here, or came before marks were kept: it is
-//! this device's own and never held back. A mark lives as long as its entry is in the config
-//! ([`Origins::prune`]). A file that is there but cannot be read or parsed at the start (#858)
-//! leaves the marks unknown: it is never written over, and a push holds back every entry the
-//! account's vault lacks that no sync marked as its own ([`Origins::held`]). Each save reads it
-//! again: once it reads, the session's marks go over its own; until then they wait in
-//! [`PENDING`], which the next start that reads the file lays over it. A [`PENDING`] that does not
-//! read leaves the marks unknown too, and stays until a save reads it.
+//! The marks are device-local and never in the config: `<data folder>/sync-origins.json`, per list
+//! (the payload's lists and the port forwards in the settings) the entry's key (its `id`, a
+//! favorite's `path`) and the account as [`account_key`], never the email. An entry without a mark
+//! was made here, or came before marks were kept: it is this device's own and never held back. A
+//! mark lives as long as its entry is in the config ([`Origins::prune`]). A file that is there but
+//! cannot be read or parsed at the start (#858) leaves the marks unknown: it is never written over,
+//! and a push holds back every entry the account's vault lacks that no sync marked as its own
+//! ([`Origins::held`]). Each save reads it again: once it reads, the session's marks go over its
+//! own; until then they wait in [`PENDING`], which the next start that reads the file lays over it.
+//! A [`PENDING`] that does not read leaves the marks unknown too, and stays until a save reads it.
 
 use crate::report::Area;
 use crate::store::account_key;
@@ -465,7 +464,7 @@ mod tests {
         foreign.sort();
         let expected = [("favorites", "/p".to_string()), ("workspaces", "w-a".to_string())];
         assert_eq!(foreign, expected);
-        // The email as Electron normalizes it: the same account, nothing foreign.
+        // The email as it is normalized: the same account, nothing foreign.
         assert!(o.foreign(&after, " ANN@x.de", None, &[]).is_empty());
         // What the account's vault has is its own, and an area kept off never goes up.
         let vault = json!({"workspaces": [{"id": "w-a"}], "favorites": []});

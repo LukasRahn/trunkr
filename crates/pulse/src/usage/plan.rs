@@ -1,5 +1,4 @@
-//! A plan reading's age and freshness (Electron's `shared/claude-usage.ts` and
-//! `renderer/usage-view.ts` at 1d9af70f): what the pane header's plan readout and the account card
+//! A plan reading's age and freshness: what the pane header's plan readout and the account card
 //! show of the 7-day and 5-hour limits the Pulse hook reads.
 
 /// How long a plan reading counts as current: the Pulse hook's own 15 minutes.
@@ -10,9 +9,9 @@ pub fn plan_reading_fresh(at: f64, now: f64) -> bool {
     at > 0.0 && at <= now && now - at < PLAN_FRESH_MS
 }
 
-/// Why the plan limits are missing, when that is known (`planAbsenceNote`): only macOS has one
-/// sure reason (Claude Code keeps its login token in the Keychain, which the Pulse hook does not
-/// ask). Elsewhere the reasons cannot be told apart, and a guess would be worse than nothing.
+/// Why the plan limits are missing, when that is known: only macOS has one sure reason (Claude Code
+/// keeps its login token in the Keychain, which the Pulse hook does not ask). Elsewhere the reasons
+/// cannot be told apart, and a guess would be worse than nothing.
 pub fn plan_absence_note(macos: bool, fresh: usize) -> Option<&'static str> {
     (fresh == 0 && macos).then_some(
         "No current reading. On macOS Claude Code keeps its login token in the Keychain, and the \
@@ -22,7 +21,7 @@ pub fn plan_absence_note(macos: bool, fresh: usize) -> Option<&'static str> {
     )
 }
 
-/// How old a plan reading is (`planAge`); `None` for never read.
+/// How old a plan reading is; `None` for never read.
 pub fn plan_age(at: f64, now: f64) -> Option<String> {
     if at <= 0.0 || at > now {
         return None;

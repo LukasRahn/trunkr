@@ -1,5 +1,4 @@
-//! Claude Code's own memory notes, across every profile (Electron's `src/shared/claude-memory.ts`
-//! and `src/main/claude-memory-store.ts` at 1d9af70f; gotcha 15). Claude Code keeps them in
+//! Claude Code's own memory notes, across every profile. Claude Code keeps them in
 //! `<profile>/projects/<mangled cwd>/memory/*.md`, with `MEMORY.md` as the index it loads at a
 //! session start. Manifold owns the profiles (System and every Claude account), so it alone can
 //! show them side by side and move or copy a note between them. The notes themselves are
@@ -44,10 +43,9 @@ pub struct Profile {
 }
 
 /// The profiles to look across: System first, in `system_dir`, then every Claude account in config
-/// order under its name. ONE rule (Electron's `memoryProfilesOf`), for memory and usage alike.
-/// `system_dir` is the caller's: Electron's `claudeDir()`, which refuses an inherited
-/// `CLAUDE_CONFIG_DIR` inside `claude-profiles/` (gotcha 15f). An account whose id cannot be a
-/// folder is left out, and so is one called `default`: that ref is System's.
+/// order under its name. ONE rule, for memory and usage alike. `system_dir` is the caller's, which
+/// refuses an inherited `CLAUDE_CONFIG_DIR` inside `claude-profiles/`. An account whose id cannot
+/// be a folder is left out, and so is one called `default`: that ref is System's.
 pub fn memory_profiles(
     accounts: &[Value],
     system_dir: &Path,
@@ -191,7 +189,7 @@ pub fn recover_cwd(project_dir: &Path) -> Option<String> {
         let Some(modified) = fs::metadata(&path).ok().and_then(|m| m.modified().ok()) else {
             continue;
         };
-        // Strictly newer: of two with one time, the first listed stays, as in Electron.
+        // Strictly newer: of two with one time, the first listed stays.
         if newest.as_ref().is_none_or(|(t, _)| modified > *t) {
             newest = Some((modified, path));
         }
@@ -359,7 +357,7 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 const LINE_ENDS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
 /// `/^\s*<key>:\s*(.+)$/mi` over the frontmatter. `\s*` crosses line ends, so `name:` with nothing
-/// after it takes the next line's text, as in Electron.
+/// after it takes the next line's text.
 fn front_value<'a>(front: &'a str, key: &str) -> Option<&'a str> {
     let starts = std::iter::once(0).chain(front.match_indices(LINE_ENDS).map(|(i, m)| i + m.len()));
     for start in starts {
@@ -396,7 +394,7 @@ fn read_index(dir: &Path) -> Option<String> {
     }
 }
 
-/// Best effort, like Electron's: the note landed either way, and Claude Code re-derives the index.
+/// Best effort: the note landed either way, and Claude Code re-derives the index.
 // shortcut: a read-modify-write, so a Claude session rewriting MEMORY.md in the same instant can
 // lose rows (never a note). Take a file stamp around it if that is ever seen.
 fn write_index(dir: &Path, index: &str) {

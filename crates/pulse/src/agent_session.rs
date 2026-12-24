@@ -1,8 +1,7 @@
-//! Resume agent sessions (Electron #1224): a pane the start restores
-//! continues the Claude Code session it was running, instead of starting `claude` from nothing.
-//! Ported from Electron's `shared/agent-session.ts` (which session a pane remembers, how it rides
-//! the session snapshot, what is typed at the restore) and `main/resume-session.ts` (whether Claude
-//! Code will FIND that session).
+//! Resume agent sessions: a pane the start restores continues the Claude Code session it was
+//! running, instead of starting `claude` from nothing. Here is which session a pane remembers, how
+//! it rides the session snapshot, what is typed at the restore, and whether Claude Code will FIND
+//! that session.
 //!
 //! Claude Code only, local panes only: an SSH pane runs Claude on the far side, where our hook is
 //! not installed, so there is no session id to remember.
@@ -20,8 +19,8 @@ use crate::accounts::profile_dir;
 use crate::memory::mangle_project_dir;
 use crate::{Agent, Key, PulseInfo, Status, is_session_id};
 
-/// The session a pane remembers for a resume, after one status (`nextAgentSession`). It follows
-/// whether the agent is still IN the pane:
+/// The session a pane remembers for a resume, after one status. It follows whether the agent is
+/// still IN the pane:
 /// - a status that carries a valid sid is a live session (`ready` from SessionStart included);
 /// - key `idle` is SessionEnd: the agent left, forget it;
 /// - the shell's exit and no status at all (a restart) forget it too;
@@ -43,11 +42,11 @@ pub fn next_agent_session(
     }
 }
 
-/// Words in the last start line that mean the user's own command already picks a session (or is
-/// not an interactive session at all): a `--resume` appended there would contradict it. `--x=y` is
+/// Words in the last start line that mean the user's own command already picks a session (or is not
+/// an interactive session at all): a `--resume` appended there would contradict it. `--x=y` is
 /// compared by the part before `=`. Wider than needed on purpose: an extra entry only means a plain
-/// start where a resume could have been, never the other way round. Beyond Electron: `--`, after
-/// which an appended `--resume <id>` would be prompt text, not an option.
+/// start where a resume could have been, never the other way round. So is `--`, after which an
+/// appended `--resume <id>` would be prompt text, not an option.
 const SESSION_FLAGS: [&str; 10] = [
     "--",
     "-r",
@@ -85,8 +84,8 @@ fn resumable_claude_line(line: &str) -> bool {
     })
 }
 
-/// The lines a restored pane types to continue `sid` (`resumeStartLines`), the ONE place the
-/// resume line is built, or `None` to type the pane's own lines unchanged:
+/// The lines a restored pane types to continue `sid`, the ONE place the resume line is built, or
+/// `None` to type the pane's own lines unchanged:
 /// - no lines: `claude --resume <sid>`;
 /// - the LAST line starts Claude interactively and picks no session of its own: that line gets
 ///   ` --resume <sid>` appended, so it is the one claude;
@@ -116,9 +115,9 @@ fn is_ssh(leaf: &Value) -> bool {
     leaf.get("ssh").is_some_and(js_truthy)
 }
 
-/// `tree` with every leaf's `agentSession` set from `session_of(leaf id)` (`withAgentSessions`):
-/// the session snapshot (`lastLayout`) is the only tree that may carry one. A leaf whose answer is
-/// not a valid sid, and every SSH leaf, carries none (an old value is removed, never kept).
+/// `tree` with every leaf's `agentSession` set from `session_of(leaf id)`: the session snapshot
+/// (`lastLayout`) is the only tree that may carry one. A leaf whose answer is not a valid sid, and
+/// every SSH leaf, carries none (an old value is removed, never kept).
 pub fn with_agent_sessions(tree: &Value, session_of: &impl Fn(&str) -> Option<String>) -> Value {
     let mut out = tree.clone();
     if tree.get("type").and_then(Value::as_str) == Some("split") {
@@ -153,8 +152,7 @@ pub fn remembered_sessions(tree: &Value) -> Vec<(String, String)> {
     }
 }
 
-/// The user's "Resume agent sessions" (`resumeSessionsOn`). ABSENT MEANS ON: only an explicit
-/// `false` turns it off.
+/// The user's "Resume agent sessions". ABSENT MEANS ON: only an explicit `false` turns it off.
 pub fn resume_sessions_on(settings: Option<&Value>) -> bool {
     settings.and_then(|s| s.get("resumeAgentSessions")) != Some(&Value::Bool(false))
 }
@@ -197,10 +195,10 @@ impl TranscriptCheck<'_> {
     }
 }
 
-/// Whether Claude Code will find session `sid` for a pane under `account` in `cwd`
-/// (`sessionTranscriptExists`): `<profile>/projects/<mangled spawn folder>/<sid>.jsonl` is a
-/// regular file younger than [`MAX_TRANSCRIPT_AGE`]. A mismatch can only mean "not found", which is
-/// a plain start, never a wrong session: the id itself is what is looked for.
+/// Whether Claude Code will find session `sid` for a pane under `account` in `cwd`:
+/// `<profile>/projects/<mangled spawn folder>/<sid>.jsonl` is a regular file younger than
+/// [`MAX_TRANSCRIPT_AGE`]. A mismatch can only mean "not found", which is a plain start, never a
+/// wrong session: the id itself is what is looked for.
 ///
 /// `sid` is shape-checked HERE and never joined into a path: the project folder is LISTED and its
 /// entry names compared. `cwd` becomes a folder name only through `mangle_project_dir`, whose

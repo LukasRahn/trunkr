@@ -1,6 +1,5 @@
-//! Defaults and repair of a config, ported from Electron's `defaultConfig` / `repairConfig`
-//! (`src/main/config-store.ts` at 1d9af70f). Any JSON goes in, a complete, valid config comes out;
-//! every key either app does not know is kept, in its place.
+//! Defaults and repair of a config. Any JSON goes in, a complete, valid config comes out; every key
+//! the app does not know is kept, in its place.
 //!
 //! Key order is part of the result: it follows JavaScript's object spread (a key keeps its place
 //! when it is set again, a new key goes last), and a key is dropped with `shift_remove` — a plain
@@ -56,8 +55,8 @@ const SCROLLBACK_CHOICES: [f64; 4] = [1000.0, 5000.0, 10000.0, 25000.0];
 const MIN_FONT_SIZE: f64 = 6.0;
 const MAX_FONT_SIZE: f64 = 40.0;
 
-/// A fresh config, as Electron's `defaultConfig` builds it. The pane keys are Cmd on macOS, where
-/// Option plus a letter types a character (#570).
+/// A fresh config. The pane keys are Cmd on macOS, where Option plus a letter types a character
+/// (#570).
 pub fn default_config(p: Platform) -> Config {
     let v = json!({
         "version": CONFIG_VERSION,
@@ -100,8 +99,8 @@ pub fn default_config(p: Platform) -> Config {
     config
 }
 
-/// Electron's `repairConfig`: merges `parsed` over the defaults and repairs every field a hand
-/// edit or another writer can break. Never fails; a non-object (an array too) gives the defaults.
+/// Merges `parsed` over the defaults and repairs every field a hand edit or another writer can
+/// break. Never fails; a non-object (an array too) gives the defaults.
 pub fn repair(parsed: &Value, p: Platform) -> Config {
     let base = default_config(p);
     let input = parsed.as_object();
@@ -141,8 +140,8 @@ fn object(v: &Value) -> &Map<String, Value> {
     v.as_object().expect("the defaults hold an object here")
 }
 
-/// JavaScript's `typeof x === 'object' && x !== null`, the element test of Electron's list
-/// repairs: arrays count.
+/// JavaScript's `typeof x === 'object' && x !== null`, the element test of the list repairs: arrays
+/// count.
 fn js_object(v: &Value) -> bool {
     v.is_object() || v.is_array()
 }
@@ -228,8 +227,8 @@ fn repair_settings(
     };
     s.insert("fontSize".into(), font);
 
-    // A hand-edited or foreign `keybindings` never reaches the dispatcher (#856 in Electron), and
-    // nothing left means the key goes rather than staying as `{}`.
+    // A hand-edited or foreign `keybindings` never reaches the dispatcher, and nothing left means
+    // the key goes rather than staying as `{}`.
     match s.get("keybindings").and_then(sanitize_overrides) {
         Some(kb) => {
             s.insert("keybindings".into(), Value::Object(kb));
@@ -268,8 +267,8 @@ fn repair_settings(
     if s.get("fullscreenWheel").is_some_and(|v| !matches!(v.as_str(), Some("arrows" | "page"))) {
         s.shift_remove("fullscreenWheel");
     }
-    // Motion (#192) and the notices' place (#688), native only: absent means the default, a value
-    // nobody offers is dropped.
+    // Motion (#192) and the notices' place (#688): absent means the default, a value nobody offers
+    // is dropped.
     let modes = motion::Mode::ALL.map(motion::Mode::id);
     let speeds = motion::Speed::ALL.map(motion::Speed::id);
     let places = NoticePlace::ALL.map(NoticePlace::id);
@@ -581,7 +580,7 @@ mod tests {
             "sshProfiles": [{"id": "s1", "name": "S"}, null],
             "lastLayout": {"tabs": [null, {"title": "T", "tree": {}}, 3], "activeTab": 0}
         }));
-        // To JavaScript an array is an object too, so Electron keeps one; so does the port.
+        // An array counts as an object here, so it is kept.
         assert_eq!(c["favorites"], json!([{"label": "A", "path": "C:/A"}, [1]]));
         assert_eq!(c["recents"], json!(["C:/r"]));
         assert_eq!(c["workspaces"], json!([{"id": "w1", "name": "W", "rootCwd": "C:/W"}]));
@@ -704,9 +703,9 @@ mod tests {
         assert_eq!(r(json!({}))["version"], 1);
     }
 
-    /// Electron's characterization test (#1088 there): one input with junk in every field.
+    /// One input with junk in every field.
     #[test]
-    fn a_kitchen_sink_input_comes_out_as_in_electron() {
+    fn a_kitchen_sink_input_comes_out_valid() {
         let out = r(json!({
             "version": 99,
             "extraTopLevel": {"kept": true},

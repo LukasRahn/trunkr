@@ -1,7 +1,7 @@
 //! Pulse: the per-pane agent status that the bundled Claude Code hook reports through the pane's
-//! pty, as a private `ESC ] 777 ; manifold ; <json> BEL` line. Ported from Electron's
-//! `src/shared/pulse.ts` (1d9af70f): the vocabulary, the parsing of an untrusted line, and the
-//! decisions the UI asks for. [`scan`] finds the lines in a pane's raw output.
+//! pty, as a private `ESC ] 777 ; manifold ; <json> BEL` line. Here are the vocabulary, the parsing
+//! of an untrusted line, and the decisions the UI asks for. [`scan`] finds the lines in a pane's
+//! raw output.
 //!
 //! Beside it, what else ties a pane to Claude Code: the hook's registration ([`hooks`]), the
 //! accounts a pane runs under ([`accounts`]), the prompt queue the hook delivers ([`queue`]), and
@@ -191,7 +191,7 @@ pub struct PulseInfo {
     /// Running subagents.
     pub sub: Option<f64>,
     /// The first of them by start (#458), each with its type and what it does; empty from a hook
-    /// that does not list them (Electron's copy).
+    /// that does not list them.
     pub subs: Vec<Sub>,
     /// The turn's duration, `4s` or `1m4s`.
     pub dur: Option<String>,
@@ -407,9 +407,9 @@ fn clamp_str(s: &str, max: usize) -> String {
         .collect()
 }
 
-/// Electron's `stripControlChars` (`src/shared/auth-contract.ts`): C0 and C1 controls, the
-/// Arabic letter mark, zero-width space, the direction marks, bidi embeddings, overrides and
-/// isolates, word joiner and BOM. ZWJ and ZWNJ stay: they carry meaning (emoji, scripts).
+/// What is taken out of a line: C0 and C1 controls, the Arabic letter mark, zero-width space, the
+/// direction marks, bidi embeddings, overrides and isolates, word joiner and BOM. ZWJ and ZWNJ
+/// stay: they carry meaning (emoji, scripts).
 pub(crate) fn strippable(c: char) -> bool {
     matches!(
         c,

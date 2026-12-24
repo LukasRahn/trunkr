@@ -1,6 +1,5 @@
-//! What the updater is doing, as the app shows it (Electron's `src/shared/update-status.ts` at
-//! 1d9af70f): one status, folded from the engine's events, for Windows and macOS alike. Linux has
-//! no update channel yet (#35).
+//! What the updater is doing, as the app shows it: one status, folded from the engine's events, for
+//! Windows and macOS alike. Linux has no update channel yet (#35).
 
 /// Where an update stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +17,7 @@ pub enum Phase {
     Error,
 }
 
-/// Why nothing ever checks. Travels with the status, so no view guesses it (Electron's #559).
+/// Why nothing ever checks. Travels with the status, so no view guesses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unavailable {
     /// Not an installed app: there is nothing to replace.
@@ -67,8 +66,8 @@ impl UpdateStatus {
     }
 
     /// The status after `ev`. A downloaded update stays visible: a background re-check, a
-    /// re-announcement of the same version or a passing network error never hides it (Electron's
-    /// #188); only a newer version moves on from it.
+    /// re-announcement of the same version or a passing network error never hides it; only a newer
+    /// version moves on from it.
     pub fn reduce(&self, ev: UpdateEvent) -> UpdateStatus {
         if self.phase == Phase::Downloaded {
             let keep = match &ev {
@@ -116,8 +115,7 @@ impl UpdateStatus {
         }
     }
 
-    /// The Settings line (Electron's `updateStatusLabel`): the download is silent, so the phase
-    /// the user acts on is the staged one.
+    /// The Settings line: the download is silent, so the phase the user acts on is the staged one.
     pub fn line(&self) -> String {
         let v = self.new_version.as_deref().unwrap_or_default();
         match self.phase {
@@ -140,8 +138,8 @@ impl UpdateStatus {
         })
     }
 
-    /// The title of the card under the pill (#685, Electron's `updateNoticeFor`), while there is
-    /// something to install: checking and downloading stay silent.
+    /// The title of the card under the pill (#685), while there is something to install: checking
+    /// and downloading stay silent.
     pub fn notice_title(&self) -> Option<String> {
         (self.phase == Phase::Downloaded).then(|| match &self.new_version {
             Some(v) => format!("Update {v} is ready"),
@@ -159,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn events_fold_into_the_status_electron_shows() {
+    fn events_fold_into_the_status() {
         let s = UpdateStatus::idle("0.57.0", None).reduce(UpdateEvent::Checking);
         assert_eq!(s.phase, Phase::Checking);
         let s = s.reduce(UpdateEvent::Available("0.58.0".into()));

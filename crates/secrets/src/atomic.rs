@@ -1,6 +1,5 @@
-//! Atomic writes, Electron's contract (`src/main/fs-write.ts` there): write a tmp sibling
-//! `<file>.<pid>.<random>.tmp`, flush it to disk, rename it over the target. A crash leaves the
-//! old file or the new one, never half of one.
+//! Atomic writes: write a tmp sibling `<file>.<pid>.<random>.tmp`, flush it to disk, rename it over
+//! the target. A crash leaves the old file or the new one, never half of one.
 //!
 //! The tmp name carries the writer's pid so the sweep at startup can tell a crashed writer's
 //! leftover from the in-flight tmp of another instance that is saving right now.
@@ -16,9 +15,8 @@ use std::time::Duration;
 use aes_gcm::aead::OsRng;
 use aes_gcm::aead::rand_core::RngCore;
 
-/// The tmp sibling to write before renaming onto `target`. Its random part (Electron's sequence
-/// number, in digits as there) keeps it apart from every other call's, and nobody can guess it to
-/// put a file or a link there first (#510).
+/// The tmp sibling to write before renaming onto `target`. Its random part (digits) keeps it apart
+/// from every other call's, and nobody can guess it to put a file or a link there first (#510).
 pub(crate) fn tmp_path(target: &Path) -> PathBuf {
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.{}.tmp", std::process::id(), OsRng.next_u64()));
@@ -96,7 +94,7 @@ fn sync_dir(dir: &Path) {
 }
 
 /// On Windows a rename over the target fails for a moment while another handle holds it (a virus
-/// scanner, the search indexer). Retried briefly, as Electron does; a lasting failure is returned.
+/// scanner, the search indexer). Retried briefly; a lasting failure is returned.
 fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     let mut attempt = 0;
     loop {
@@ -374,7 +372,7 @@ mod tests {
     }
 
     /// Windows refuses a rename over a file another handle holds without share-delete (a virus
-    /// scanner, the search indexer). Electron retries that briefly; so does this.
+    /// scanner, the search indexer). That is retried briefly.
     #[cfg(windows)]
     #[test]
     fn a_briefly_locked_target_is_retried() {

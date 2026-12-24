@@ -1,6 +1,5 @@
-//! When the 30-day token total is read for the status line (Electron's `UsageTotalPoller` in
-//! `usage-total.ts`). Nothing is read until it is wanted (the user's "Show tokens" and a Discord
-//! that is there); then:
+//! When the 30-day token total is read for the status line. Nothing is read until it is wanted (the
+//! user's "Show tokens" and a Discord that is there); then:
 //! - no reading yet, or the last one [`REFRESH`] ago or longer: read now; else wait out the rest;
 //! - the next read is counted from when the previous one FINISHED, failed ones included, so a
 //!   reader that keeps failing costs one run per interval however often "wanted" flips, and two

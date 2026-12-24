@@ -1,5 +1,4 @@
-//! List rows as in Electron: the settings' account rows (`.acct-row`) and the picker's rows
-//! (`.launcher-item`).
+//! List rows: the settings' account rows and the picker's rows.
 
 use gpui::{AnyElement, App, ElementId, Hsla, SharedString, Window, div, prelude::*, px};
 use manifold_core::chrome::tokens;
@@ -55,7 +54,7 @@ impl ListRow {
         self
     }
 
-    /// The tighter padding of a list inside a dialog (`.wt-list .acct-row`).
+    /// The tighter padding of a list inside a dialog.
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
@@ -76,7 +75,7 @@ impl RenderOnce for ListRow {
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text));
         let name = if cut { name.when_cut() } else { name };
-        // `.acct-name`'s floor (12em) keeps a long meta line from squeezing the name away.
+        // The name's floor (12em) keeps a long meta line from squeezing the name away.
         let name = div().flex_1().min_w(px(144.0)).overflow_hidden().child(name);
         let meta = self.meta.map(|meta| {
             let line = div()

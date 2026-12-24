@@ -1,7 +1,5 @@
 //! Discord Rich Presence: Manifold shows up in the user's Discord as a running app, with its logo,
-//! the time since the start and "3 Tabs · 7 Panes · 2 agents working". Ported from Electron's
-//! `src/shared/discord-presence.ts`, `src/shared/discord-rpc-frame.ts` and
-//! `src/main/discord-presence.ts` (1d9af70f).
+//! the time since the start and "3 Tabs · 7 Panes · 2 agents working".
 //!
 //! It talks only to the LOCAL Discord client, over the `discord-ipc-N` named pipe (Windows) or
 //! Unix socket a running Discord listens on: no network, no account. Without a running Discord
@@ -108,8 +106,7 @@ const FIELD_MIN: usize = 2;
 /// Nothing longer than this is even looked at.
 const RAW_NAME_CAP: usize = 512;
 
-/// Control characters and the invisible ones that reorder or hide text (Electron's
-/// `stripControlChars`).
+/// Control characters and the invisible ones that reorder or hide text.
 fn strippable(c: char) -> bool {
     let c = u32::from(c);
     matches!(c, 0..=0x1f | 0x7f..=0x9f | 0x61c | 0x200b | 0x200e | 0x200f | 0x202a..=0x202e)
@@ -129,9 +126,8 @@ fn clean_workspace_name(raw: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// The 30-day total as the status line writes it, Electron's Usage page's number. `None` for
-/// anything not worth showing: unknown (not read yet, or the read failed), zero, or no count at
-/// all. Never "0 tokens".
+/// The 30-day total as the status line writes it. `None` for anything not worth showing: unknown
+/// (not read yet, or the read failed), zero, or no count at all. Never "0 tokens".
 pub fn tokens_text(total: Option<f64>) -> Option<String> {
     const SAFE: f64 = 9_007_199_254_740_991.0;
     let total = total.filter(|t| t.fract() == 0.0 && *t > 0.0 && *t <= SAFE)?;

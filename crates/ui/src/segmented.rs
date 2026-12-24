@@ -1,5 +1,5 @@
-//! The segmented control (`.seg`): a row of choices, the active one filled with an inset ring.
-//! Each choice is a button as in Electron: a Tab stop that Enter or Space presses.
+//! The segmented control: a row of choices, the active one filled with an inset ring. Each choice
+//! is a button: a Tab stop that Enter or Space presses.
 
 use std::rc::Rc;
 
@@ -15,8 +15,8 @@ use crate::{focus_ring, focus_visible, hsla};
 
 type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-/// A segmented control (`.seg`, also the sync unlock dialog's): `options` as (label, active); a
-/// press picks that index.
+/// A segmented control (the sync unlock dialog's too): `options` as (label, active); a press picks
+/// that index.
 pub fn segmented<L: Into<SharedString> + Clone>(
     id: &'static str,
     options: &[(L, bool)],
@@ -54,7 +54,7 @@ impl RenderOnce for Segmented {
             let id = ElementId::from((self.id, i));
             let focus = own_focus(&id, window, cx);
             let ringed = focus_visible(&focus, window);
-            // An option not picked eases into its hover look (`.seg button`'s transition).
+            // An option not picked eases into its hover look.
             let fade = HoverFade::new(&id, window, cx);
             let a = if active { 0.0 } else { fade.amount(window, cx) };
             let (click, press) = (self.pick.clone(), self.pick.clone());

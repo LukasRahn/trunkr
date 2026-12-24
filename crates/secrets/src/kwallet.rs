@@ -1,9 +1,9 @@
-//! The keystore password on KDE, where Electron keeps it: Chromium's `key_storage_kwallet.cc`,
-//! over KWallet's D-Bus interface (`org.kde.KWallet`). The entry is the folder `Chromium Keys`,
-//! the password `Chromium Safe Storage`, in the network wallet: measured with Electron 43 on
-//! kwalletd5 and on kwalletd6, which hands each call to ksecretd (`scripts/kwallet-test.sh`, #1092).
-//! Both names are the same for every Chromium-branded app, so on KDE Electron apps share one
-//! password; the app name only goes to KWallet as `appid`.
+//! The keystore password on KDE: Chromium's `key_storage_kwallet.cc`, over KWallet's D-Bus
+//! interface (`org.kde.KWallet`). The entry is the folder `Chromium Keys`, the password `Chromium
+//! Safe Storage`, in the network wallet: measured on kwalletd5 and on kwalletd6, which hands each
+//! call to ksecretd (`scripts/kwallet-test.sh`, #1092). Both names are the same for every
+//! Chromium-branded app, so on KDE these apps share one password; the app name only goes to KWallet
+//! as `appid`.
 //!
 //! A lookup asks `keyDoesNotExist`, which reads the wallet file's index without opening the
 //! wallet, so finding nothing never prompts and never creates a wallet. Opening the wallet may
@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use zbus::Connection;
 use zbus::zvariant::DynamicType;
 
-/// Chromium's `KeyStorageLinux::kFolderName` and `kKey` (Chromium branding: Electron's).
+/// Chromium's `KeyStorageLinux::kFolderName` and `kKey` (Chromium branding).
 const FOLDER: &str = "Chromium Keys";
 const KEY: &str = "Chromium Safe Storage";
 const INTERFACE: &str = "org.kde.KWallet";
@@ -196,9 +196,9 @@ impl Handle<'_> {
             log::debug!("kwallet: writePassword failed ({written})");
             return Err(SecretsError::NoKeystore);
         }
-        // KWallet writes over, so a first start of Electron's at the same moment leaves whichever
-        // wrote last: read back what is there, so the values sealed now open after the next start.
-        // (The two writes can only race inside this short window; neither checks again later.)
+        // KWallet writes over, so another first start at the same moment leaves whichever wrote
+        // last: read back what is there, so the values sealed now open after the next start. (The
+        // two writes can only race inside this short window; neither checks again later.)
         match self.password().await? {
             Some(stored) => Ok(stored),
             None => Err(SecretsError::KeyUnreadable),

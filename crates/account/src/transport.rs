@@ -1,6 +1,6 @@
-//! The one place the account talks HTTP (Electron's `AuthManager.request`): JSON in and out, a
-//! 10 s timeout unless a request asks for another, never an error. Status 0 = no answer. Behind a
-//! trait, so the manager's tests run without a network.
+//! The one place the account talks HTTP: JSON in and out, a 10 s timeout unless a request asks for
+//! another, never an error. Status 0 = no answer. Behind a trait, so the manager's tests run
+//! without a network.
 
 use manifold_secrets::Zeroizing;
 use serde_json::{Map, Value};
@@ -29,7 +29,7 @@ pub struct Request {
     /// Sent as `authorization: Bearer <token>`.
     pub token: Option<Zeroizing<String>>,
     /// Sent as JSON with its content type. A request without a body sends neither: the server
-    /// refuses an empty body that claims to be JSON (Electron's refresh bug).
+    /// refuses an empty body that claims to be JSON.
     pub body: Option<Value>,
     /// The whole request's time, `None` for [`REQUEST_TIMEOUT`]: the memory notes' route moves up
     /// to 4 MiB (#280).
@@ -55,9 +55,8 @@ pub trait Transport: Send + Sync {
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// HTTPS through the system's certificate store and proxy (`HTTPS_PROXY`/`NO_PROXY`, and on
-/// Windows the system setting), as Chromium's network stack does for Electron. A redirect is
-/// followed without the token (ureq's default).
+/// HTTPS through the system's certificate store and proxy (`HTTPS_PROXY`/`NO_PROXY`, and on Windows
+/// the system setting). A redirect is followed without the token (ureq's default).
 pub struct HttpTransport {
     agent: ureq::Agent,
 }
@@ -317,7 +316,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&sent).unwrap(), json!({ "email": "a@b.de" }));
     }
 
-    /// Electron's refresh bug: an empty body that claims to be JSON is refused by the server.
+    /// An empty body that claims to be JSON is refused by the server.
     #[test]
     fn no_body_sends_no_content_type_and_a_non_json_answer_reads_as_empty() {
         let (url, rx) = serve(200, "not json");

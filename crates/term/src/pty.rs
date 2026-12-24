@@ -53,7 +53,7 @@ const MAX_QUEUED_REPLIES: usize = 1024;
 /// How long an exit waits for the reader to take the program's last output.
 const DRAIN_WAIT: Duration = Duration::from_millis(500);
 
-/// Lines kept above the screen, as the Electron app keeps by default.
+/// Lines kept above the screen by default.
 const SCROLLBACK: usize = 10_000;
 
 /// Pulse lines kept until the UI takes them, the newest: the UI takes them after every batch of
@@ -135,9 +135,9 @@ impl Shared {
         self.changes.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// An OSC 52, 7 or 7501 from the shell's output (Electron's handlers in `terminal-pane.ts`):
-    /// a clipboard write is kept for the UI thread, a folder report taken if it can be a local one,
-    /// a program's status kept for the UI and its question whether we speak that answered.
+    /// An OSC 52, 7 or 7501 from the shell's output: a clipboard write is kept for the UI thread, a
+    /// folder report taken if it can be a local one, a program's status kept for the UI and its
+    /// question whether we speak that answered.
     fn take_osc(&self, osc: &Osc, hostname: &str) {
         match osc.number {
             7501 => match program::parse(&osc.payload) {
@@ -349,10 +349,10 @@ impl EventListener for Listener {
 }
 
 /// The terminal's settings: `scrollback` lines of history; OSC 52 left to our own handling
-/// (`crate::osc`, Electron's rules); a cursor that blinks unless a program asks for a steady one
-/// (DECSCUSR, DECRST 12) — whether it blinks at all is the pane's call (only the active one).
-/// A double-click's word ends where xterm.js's `wordSeparator` says (plus a tab), so a path, a
-/// URL or `file:line:col` is one word; alacritty's own set also ends one at `:`, `|`, `<`, `>`.
+/// (`crate::osc`); a cursor that blinks unless a program asks for a steady one (DECSCUSR, DECRST
+/// 12) — whether it blinks at all is the pane's call (only the active one). A double-click's word
+/// ends where xterm.js's `wordSeparator` says (plus a tab), so a path, a URL or `file:line:col` is
+/// one word; alacritty's own set also ends one at `:`, `|`, `<`, `>`.
 fn term_config(scrollback: usize) -> Config {
     Config {
         scrolling_history: scrollback,
@@ -405,8 +405,7 @@ fn mouse_bytes(
 }
 
 /// [`Terminal::set_theme`] on the parts, so tests run it without a shell. Colours a program set
-/// itself (OSC 4/10/11/12) are dropped, as xterm.js does when Electron hands it a new theme: its
-/// `ThemeService` rebuilds every colour from the theme.
+/// itself (OSC 4/10/11/12) are dropped, as xterm.js does: a new theme sets every colour anew.
 fn retheme(term: &mut Term<Listener>, shared: &Shared, theme: Theme) {
     *shared.theme.lock().unwrap() = theme;
     let named = [NamedColor::Foreground, NamedColor::Background, NamedColor::Cursor];
@@ -801,8 +800,7 @@ impl Terminal {
         self.write(bytes);
     }
 
-    /// What the user sends: keys, a paste, a wheel turn or a mouse report. The guards see it
-    /// first, as Electron's `pty:write` feeds them before it writes.
+    /// What the user sends: keys, a paste, a wheel turn or a mouse report. The guards see it first.
     fn write(&self, bytes: &[u8]) {
         #[cfg(feature = "test-support")]
         self.sent.lock().unwrap().extend_from_slice(bytes);
@@ -1211,10 +1209,10 @@ fn term_size(size: WindowSize) -> TermSize {
 }
 
 /// Where program `cmd` is on this process's `PATH`, absolute folders only (`find_in_path`). On
-/// Windows only `.exe` is tried, not all of `PATHEXT` (a dozen extensions on a developer's PC,
-/// each a file check per folder): what is looked up here is started directly, and only an
-/// `.exe` can be. A folder on an unreachable network drive still makes the search slow, as it
-/// makes Electron's `where`; the caller's cache keeps that to once a minute.
+/// Windows only `.exe` is tried, not all of `PATHEXT` (a dozen extensions on a developer's PC, each
+/// a file check per folder): what is looked up here is started directly, and only an `.exe` can be.
+/// A folder on an unreachable network drive still makes the search slow; the caller's cache keeps
+/// that to once a minute.
 pub fn which(cmd: &str) -> Option<PathBuf> {
     let path = std::env::var("PATH").ok()?;
     find_in_path(cmd, &path, Some(".exe"), cfg!(windows), is_program)
@@ -1853,7 +1851,7 @@ mod tests {
     }
 
     #[test]
-    fn osc_52_keeps_the_last_write_for_the_clipboard_with_electrons_decoding() {
+    fn osc_52_keeps_the_last_write_for_the_clipboard() {
         let (_, shared, _) = term(ThemeId::Graphite);
         let osc = |payload: &str| super::Osc { number: 52, payload: payload.into() };
         shared.take_osc(&osc("c;aGVsbG8="), "box");

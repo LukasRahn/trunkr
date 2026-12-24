@@ -1,7 +1,7 @@
-//! The transfer queue (Electron's `transfer-engine.ts`): copies sources from one side into a folder
-//! on another (or the same) side, recursively, with progress, cancel and conflict questions. It
-//! knows nothing about SSH or the UI: it gets two [`Fs`] and a way to ask, so it is tested on real
-//! folders and a real `sftp-server` alike.
+//! The transfer queue: copies sources from one side into a folder on another (or the same) side,
+//! recursively, with progress, cancel and conflict questions. It knows nothing about SSH or the UI:
+//! it gets two [`Fs`] and a way to ask, so it is tested on real folders and a real `sftp-server`
+//! alike.
 //!
 //! SAFETY RULES, in the order a transfer meets them:
 //! 1. Every name that becomes a DESTINATION path segment is checked for the destination first
@@ -22,8 +22,8 @@
 //!    cancel or a crash cannot empty or delete it, and two writers can never both take one free
 //!    name.
 //!
-//! Threads where Electron has promises: a transfer runs on a thread of its own, lists folders and
-//! copies files on a few more, and blocks while the user answers a question.
+//! A transfer runs on a thread of its own, lists folders and copies files on a few more, and blocks
+//! while the user answers a question.
 
 use crate::lock;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -40,7 +40,7 @@ use crate::session::{Error, ErrorKind, Result};
 
 /// Folder listings (and source stats) in flight while walking. Requests on one SFTP session are
 /// pipelined, so the wait is per round trip: a walk that waited for each of 223 folders sat at
-/// "Preparing…" for 39 s in Electron's measurement.
+/// "Preparing…" for 39 s.
 const WALK_CONCURRENCY: usize = 16;
 /// Transfers running at once.
 const MAX_JOBS: usize = 2;

@@ -4,7 +4,7 @@
  *
  * Reports the running agent's state back to Manifold by writing a private OSC 777 line into the
  * pane's terminal (via the hook's `terminalSequence` output, which Claude Code writes to the PTY).
- * Manifold's xterm parses `ESC ] 777 ; manifold ; <json> BEL` per pane.
+ * Manifold parses `ESC ] 777 ; manifold ; <json> BEL` per pane.
  *
  * Bundled with Manifold and registered into Claude Code's settings.json when the user enables
  * "Manifold Pulse" in Settings. Invoked as: node hook.cjs <event>
@@ -24,7 +24,7 @@ const BASE = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
 const DIR = path.join(BASE, 'manifold-pulse')
 
 // --- Plan-usage readout (Week/5h %) for the pane's Claude account ---------------------------------
-// The hook NEVER fetches inline (it must never block Claude — gotcha #10). Instead each invocation
+// The hook NEVER fetches inline (it must never block Claude). Instead each invocation
 // reads a small cache file (microseconds) and attaches the last-known usage to the OSC line; at turn
 // boundaries, if the cache is stale, it spawns a DETACHED, unref'd worker (`node hook.cjs
 // usage-refresh`) that does the HTTPS GET and writes the cache for next time. Per-account for free:
@@ -240,8 +240,7 @@ function truncate(s, n) {
 }
 
 // A short human detail for the current tool (file name, command, query …). The caps only bound
-// the OSC payload — display truncation is the renderer's job (CSS ellipsis), so a wide/maximized
-// pane can use its full header width instead of showing a 40-char stump.
+// the OSC payload: the header cuts what does not fit, so a wide pane shows more of it.
 function deriveDetail(toolName, input) {
   if (!input || typeof input !== 'object') return ''
   if (/^mcp__/.test(toolName)) return ''
@@ -331,7 +330,7 @@ function deriveState(event, payload, extra) {
   if (needsApprovalFrom(event, payload)) out.needsApproval = true
   if (typeof extra.sub === 'number' && extra.sub > 0) {
     out.sub = extra.sub
-    // Who they are and what each does (#458). Electron's parser ignores the field.
+    // Who they are and what each does (#458).
     if (Array.isArray(extra.subs) && extra.subs.length) out.subs = extra.subs
   }
   if (extra.dur) out.dur = extra.dur
@@ -342,7 +341,7 @@ function deriveState(event, payload, extra) {
   // fallback, which is a placeholder and matches no real session.
   if (typeof extra.sid === 'string' && extra.sid) out.sid = extra.sid
   // Claude Code's working folder, which follows its `cd` (#398): Manifold offers to follow an agent
-  // that moved to another repository. Electron's parser ignores the field.
+  // that moved to another repository.
   if (payload && typeof payload.cwd === 'string' && payload.cwd) out.cwd = payload.cwd
   return out
 }
@@ -434,7 +433,7 @@ function clearSubagents(sid) {
 }
 
 // What each running subagent is and does (#458): a file per subagent, never in the marker folder,
-// whose file count is the subagent count (Electron's copy of this hook counts every file there).
+// whose file count is the subagent count.
 function actDir(sid) { return path.join(DIR, 'subagent-acts', sid) }
 // The main agent's last line: what a subagent's event repeats (#457).
 function mainFile(sid) { return path.join(DIR, 'subagent-acts', sid + '.json') }
@@ -554,7 +553,7 @@ function fmtDuration(ms) {
 
 // ---- main() and the steps it is made of ---------------------------------------------------------
 // Every disk access on the way carries its own try/catch, so a failing one never costs the line or
-// the exit code (gotcha #10). It can cost what that access fed, though: an unreadable subagents dir
+// the exit code. It can cost what that access fed, though: an unreadable subagents dir
 // counts as no subagents, so a mid-turn Stop is then taken for the final one.
 
 const SILENT = JSON.stringify({ suppressOutput: true })

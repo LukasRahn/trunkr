@@ -1,11 +1,8 @@
-//! The local logs in the data folder (Electron's `src/main/rotating-log.ts`, `crash-log.ts` and
-//! `src/shared/boot-timings.ts` at 1d9af70f): `crash.log` takes every panic verbatim, `boot.log`
-//! one timing line per boot. Neither ever leaves the machine, and nothing here may fail or panic:
-//! one caller is the panic hook.
+//! The local logs in the data folder: `crash.log` takes every panic verbatim, `boot.log` one timing
+//! line per boot. Neither ever leaves the machine, and nothing here may fail or panic: one caller
+//! is the panic hook.
 //!
-//! Not ported: Node's `silenceStreamErrors` and the console latch. They exist because a dead
-//! stdout turns `console.error` into another exception; here the default panic hook ignores a
-//! failed stderr write, and so does everything below.
+//! The default panic hook ignores a failed stderr write, and so does everything below.
 
 use std::backtrace::Backtrace;
 use std::fs::{self, OpenOptions};
@@ -106,9 +103,8 @@ pub fn log_panics(file: PathBuf) {
     }));
 }
 
-/// The phases of a boot, in the order they happen (Electron's, without its splash and update gate,
-/// which this app does not have). The gap printed beside a phase is measured against the previous
-/// one that happened.
+/// The phases of a boot, in the order they happen. The gap printed beside a phase is measured
+/// against the previous one that happened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootPhase {
     /// The platform is up: everything before is OS and loading, not ours.
@@ -123,12 +119,12 @@ pub enum BootPhase {
 
 const BOOT_PHASES: [&str; 4] = ["ready", "window", "setup", "paint"];
 
-/// How long after the window the line is written even without a first frame. Generous: a cold
-/// start measured ~16 s in Electron, and a late line is still a line.
+/// How long after the window the line is written even without a first frame. Generous: a cold start
+/// can take many seconds, and a late line is still a line.
 pub const BOOT_PAINT_DEADLINE_MS: u64 = 60_000;
 
-/// The one `boot.log` line of a boot (#996 in Electron): when each phase happened, so a slow start
-/// can be put down to a phase instead of guessed at. Measurement only.
+/// The one `boot.log` line of a boot: when each phase happened, so a slow start can be put down to
+/// a phase instead of guessed at. Measurement only.
 #[derive(Debug)]
 pub struct BootTimings {
     version: String,

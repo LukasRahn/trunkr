@@ -1,6 +1,5 @@
-//! Ported from Electron's `src/main/auth-manager.test.ts` at 1d9af70f, against a fake transport.
-//! A request that has to stay in flight while the test does something else runs on a thread and
-//! waits at a [`Gate`].
+//! The manager against a fake transport. A request that has to stay in flight while the test does
+//! something else runs on a thread and waits at a [`Gate`].
 
 use super::*;
 use crate::contract::ADMIN_INVITE_CREATE_MAX;
@@ -276,8 +275,7 @@ fn the_session_answer_says_whether_the_address_is_confirmed() {
     assert_eq!(h.m.state().email_confirmed, None);
 }
 
-/// Electron #174: a store that cannot be written degrades "stay signed in", it does not fail the
-/// sign-in.
+/// A store that cannot be written degrades "stay signed in", it does not fail the sign-in.
 #[test]
 fn a_store_write_failure_degrades_instead_of_failing_the_login() {
     let dir = tempfile::tempdir().unwrap();
@@ -290,7 +288,7 @@ fn a_store_write_failure_degrades_instead_of_failing_the_login() {
     assert!(!path.exists());
 }
 
-/// Electron #177: the sign-in the user asked for last wins, not the one that answered last.
+/// The sign-in the user asked for last wins, not the one that answered last.
 #[test]
 fn a_superseded_login_never_overwrites_the_session_last_requested() {
     let gate = Gate::new();
@@ -312,7 +310,7 @@ fn a_superseded_login_never_overwrites_the_session_last_requested() {
     assert_eq!(h.m.state().email.as_deref(), Some("y@b.de"));
 }
 
-/// Electron #284: a sign-out voids a sign-in in flight.
+/// A sign-out voids a sign-in in flight.
 #[test]
 fn logout_invalidates_an_in_flight_login() {
     let gate = Gate::new();
@@ -329,8 +327,8 @@ fn logout_invalidates_an_in_flight_login() {
     assert!(!h.path.exists());
 }
 
-/// Electron #284's other half: a dead session's 401 is not a user's intent, so it does not void
-/// the sign-in made after leaving that session.
+/// A dead session's 401 is not a user's intent, so it does not void the sign-in made after leaving
+/// that session.
 #[test]
 fn a_stale_401_of_a_session_left_does_not_supersede_a_concurrent_login() {
     let sync_gate = Gate::new();
@@ -357,8 +355,7 @@ fn a_stale_401_of_a_session_left_does_not_supersede_a_concurrent_login() {
     assert_eq!(h.m.state().email.as_deref(), Some("y@b.de"));
 }
 
-/// Stricter than Electron (see the module doc): the old session's 401 landing AFTER the new
-/// sign-in does not end the new one either.
+/// The old session's 401 landing AFTER the new sign-in does not end the new one either.
 #[test]
 fn a_401_for_a_session_no_longer_held_never_ends_the_current_one() {
     let sync_gate = Gate::new();
@@ -384,8 +381,8 @@ fn a_401_for_a_session_no_longer_held_never_ends_the_current_one() {
     assert!(h.path.exists());
 }
 
-/// Electron #174/#281: a refresh whose write fails keeps the user signed in and the store on
-/// disk, and the next refresh writes again.
+/// A refresh whose write fails keeps the user signed in and the store on disk, and the next refresh
+/// writes again.
 #[test]
 fn a_transient_write_failure_during_refresh_keeps_the_session_and_the_store() {
     let dir = tempfile::tempdir().unwrap();
@@ -407,8 +404,8 @@ fn a_transient_write_failure_during_refresh_keeps_the_session_and_the_store() {
     assert_ne!(on_disk.ticket, stale.ticket, "re-persisted once the disk is back");
 }
 
-/// Electron #296: a keystore gone for one call during a refresh neither signs out nor drops the
-/// store; it is written again once the keystore is back.
+/// A keystore gone for one call during a refresh neither signs out nor drops the store; it is
+/// written again once the keystore is back.
 #[test]
 fn a_keystore_gone_for_a_moment_during_refresh_keeps_the_store() {
     let stale = StoredAuth { ticket: ticket("a@b.de", T0 + 3_600_000), ..remembered("tok", T0) };
@@ -424,8 +421,8 @@ fn a_keystore_gone_for_a_moment_during_refresh_keeps_the_store() {
     assert_ne!(store::load(&h.path, &h.storage).unwrap().ticket, stale.ticket);
 }
 
-/// Electron #296's other half: a sign-in that cannot be written leaves no EARLIER account behind
-/// for the next start to boot into.
+/// A sign-in that cannot be written leaves no EARLIER account behind for the next start to boot
+/// into.
 #[test]
 fn a_login_that_cannot_persist_leaves_no_previous_account_on_disk() {
     let h =
@@ -654,7 +651,7 @@ fn an_older_store_write_never_lands_over_a_newer_one() {
     assert!(!h.path.exists());
 }
 
-/// Electron #139: the boot tells the state even when the first refresh gets no answer.
+/// The boot tells the state even when the first refresh gets no answer.
 #[test]
 fn start_tells_the_boot_state_while_offline() {
     let h = harness_with(Setup { stored: Some(remembered("tok", T0)), ..Setup::default() }, |_| {
@@ -883,8 +880,8 @@ fn a_refresh_200_landing_after_logout_does_not_resurrect_the_session() {
     assert!(!h.path.exists());
 }
 
-/// Stricter than Electron: a refresh of the session left behind does not take over the session
-/// signed into meanwhile (a sign-in does not bump the epoch).
+/// A refresh of the session left behind does not take over the session signed into meanwhile (a
+/// sign-in does not bump the epoch).
 #[test]
 fn a_refresh_of_a_replaced_session_is_not_applied() {
     let gate = Gate::new();
@@ -1018,7 +1015,7 @@ fn sync_put_maps_a_conflict_and_a_401() {
     assert_eq!(h.m.sync_put(1, "X"), Err(SyncError::Unauthorized));
 }
 
-/// Electron #775: the server's size cap is its own answer, not "offline, retries by itself".
+/// The server's size cap is its own answer, not "offline, retries by itself".
 #[test]
 fn a_413_is_too_large_on_both_sync_routes() {
     let h = routed(|_| err(413, "payload-too-large"));
@@ -1836,7 +1833,7 @@ fn invite_expires_at_may_be_a_number_or_absent_only() {
     for bad in [json!("soon"), Value::Null, json!({})] {
         assert_eq!(with(Some(bad.clone())), Err(Code::InvalidRequest), "{bad}");
     }
-    // usedAt and usedByEmail must be there (null or a value), as Electron checks.
+    // usedAt and usedByEmail must be there (null or a value).
     *lock(&body) = json!({ "id": 1, "prefix": "abcdef12", "createdAt": 1 });
     assert_eq!(h.m.admin_invite_list(), Err(Code::InvalidRequest));
 }
@@ -2533,8 +2530,7 @@ fn an_enrollment_answer_for_a_session_left_sets_no_flag() {
     assert_eq!(h.m.state().totp_enabled, None, "a@b.de's enrollment decorates y@b.de");
 }
 
-/// A refresh whose transport panics still clears its in-flight marker, so the next refresh is
-/// sent (Electron's `.finally` clears it on a throw).
+/// A refresh whose transport panics still clears its in-flight marker, so the next refresh is sent.
 #[test]
 fn a_panicking_refresh_does_not_stop_the_heartbeat() {
     let n = Arc::new(AtomicUsize::new(0));
@@ -2551,8 +2547,7 @@ fn a_panicking_refresh_does_not_stop_the_heartbeat() {
     assert_eq!(h.count("/v1/refresh"), 2, "the second refresh must be sent");
 }
 
-/// Electron #284 for the second factor: a code answer landing after a sign-out does not sign back
-/// in.
+/// The second factor: a code answer landing after a sign-out does not sign back in.
 #[test]
 fn logout_voids_a_code_in_flight() {
     let gate = Gate::new();

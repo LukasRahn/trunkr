@@ -1,8 +1,7 @@
-//! The offline ticket (Electron's `src/shared/auth-ticket.ts` at 1d9af70f):
-//! `base64url(JSON payload) "." base64url(Ed25519 signature)`. The server signs it; the app checks
-//! it with the public key built in, so whose session this is cannot be forged without a network
-//! call. Its expiry ends what only a fresh ticket may show (the admin area), never the session:
-//! the account is optional, and offline is not signed out (#547).
+//! The offline ticket: `base64url(JSON payload) "." base64url(Ed25519 signature)`. The server signs
+//! it; the app checks it with the public key built in, so whose session this is cannot be forged
+//! without a network call. Its expiry ends what only a fresh ticket may show (the admin area),
+//! never the session: the account is optional, and offline is not signed out (#547).
 
 use base64::Engine;
 use base64::engine::DecodePaddingMode;
@@ -10,8 +9,8 @@ use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STAN
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde_json::Value;
 
-/// The public half of the key `api.rahnlab.de` signs tickets with (Electron's `auth-pubkey.ts`).
-/// Replace it only when the server's key pair is regenerated.
+/// The public half of the key `api.rahnlab.de` signs tickets with. Replace it only when the
+/// server's key pair is regenerated.
 pub const PROD_PUBKEY_PEM: &str = "-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAKZwYH/4E+9NkqxtlJbczulxzUY+FZVT0XWLn2gHDyZo=
 -----END PUBLIC KEY-----
@@ -95,8 +94,8 @@ impl TicketPayload {
     }
 }
 
-/// The shape check after the signature (Electron's `typeof` checks): numbers, a string, and `adm`
-/// a boolean when present. A signed body that is not an object is refused too.
+/// The shape check after the signature: numbers, a string, and `adm` a boolean when present. A
+/// signed body that is not an object is refused too.
 fn parse_payload(body: &[u8]) -> Option<TicketPayload> {
     let v: Value = serde_json::from_slice(body).ok()?;
     let o = v.as_object()?;

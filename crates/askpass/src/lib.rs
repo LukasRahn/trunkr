@@ -1,6 +1,6 @@
-//! A stored SSH password through `SSH_ASKPASS` (#20; Electron's `src/main/ssh-askpass-broker.ts`
-//! and `ssh-askpass.ts` at 1d9af70f): the broker that answers the helper, and the helper's half of
-//! the wire. What is answered is decided in [`manifold_core::askpass`]; this carries it out.
+//! A stored SSH password through `SSH_ASKPASS` (#20): the broker that answers the helper, and the
+//! helper's half of the wire. What is answered is decided in [`manifold_core::askpass`]; this
+//! carries it out.
 //!
 //! Per ssh spawn the broker holds a LEASE: a 256-bit random token, the target the password belongs
 //! to (from `ssh -G`, looked up on a thread of its own) and a `reveal` that decrypts the stored
@@ -53,7 +53,7 @@ pub const LINGER: Duration = Duration::from_secs(1);
 /// Connections open at once; ssh runs one helper at a time per pane.
 pub const MAX_CONNECTIONS: usize = 32;
 
-/// The broker's limits; [`Default`] is Electron's.
+/// The broker's limits.
 #[derive(Clone, Copy, Debug)]
 pub struct Opts {
     pub ttl: Duration,
@@ -385,14 +385,14 @@ pub(crate) fn random_hex(bytes: usize) -> std::io::Result<String> {
     Ok(random.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// How long `ssh -G` may take (Electron's `execSsh`).
+/// How long `ssh -G` may take.
 const SSH_G_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Who a spawn's stored password is for (Electron's `resolveAskpassTarget`): `ssh -G` with the
-/// pane's EXACT arguments, so the very config the spawned ssh evaluates (Host, Match, Include,
-/// HostKeyAlias) decides the user and host its prompt will name. `profile_key` is the profile's
-/// own key file, the only one whose passphrase may be answered. `None` when ssh cannot tell: then
-/// every prompt is relayed. For [`Broker::lease`], which runs it off the spawn path.
+/// Who a spawn's stored password is for: `ssh -G` with the pane's EXACT arguments, so the very
+/// config the spawned ssh evaluates (Host, Match, Include, HostKeyAlias) decides the user and host
+/// its prompt will name. `profile_key` is the profile's own key file, the only one whose passphrase
+/// may be answered. `None` when ssh cannot tell: then every prompt is relayed. For
+/// [`Broker::lease`], which runs it off the spawn path.
 pub fn resolve_target(
     ssh: &std::path::Path,
     args: &[String],

@@ -1,8 +1,8 @@
 //! Mouse reports for a program that asked for the mouse (vim, tmux, Claude Code), as xterm.js's
 //! `CoreMouseService` (6.0.0) builds them: which events the program's mode wants (DECSET 1000
-//! clicks, 1002 drags, 1003 every move) and their bytes, the default `ESC [ M` form or SGR
-//! (`ESC [ <`, DECSET 1006). xterm.js dropped the UTF-8 (1005) and urxvt (1015) forms, so a
-//! program asking for one of those gets the default form, as in Electron.
+//! clicks, 1002 drags, 1003 every move) and their bytes, the default `ESC [ M` form or SGR (`ESC [
+//! <`, DECSET 1006). xterm.js dropped the UTF-8 (1005) and urxvt (1015) forms, so a program asking
+//! for one of those gets the default form.
 
 use alacritty_terminal::term::TermMode;
 

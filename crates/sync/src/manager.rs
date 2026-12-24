@@ -1,30 +1,27 @@
-//! The sync manager (Electron's `src/main/sync-manager.ts` at 1d9af70f, gotcha #18): it holds the
-//! unlocked vault key (VMK) and drives each round as pull, 3-way merge, apply, push, with the
-//! server's revision as an optimistic lock. The crypto, the merge and the report are the pure
-//! modules next to this one; here they are only sequenced, against injected seams (the API, the
-//! config, the vault files, the keystore), so the whole flow runs in tests without a server.
+//! The sync manager: it holds the unlocked vault key (VMK) and drives each round as pull, 3-way
+//! merge, apply, push, with the server's revision as an optimistic lock. The crypto, the merge and
+//! the report are the pure modules next to this one; here they are only sequenced, against injected
+//! seams (the API, the config, the vault files, the keystore), so the whole flow runs in tests
+//! without a server.
 //!
-//! The calls block (the network, scrypt) and may come from several threads. `sync_now`,
-//! `disable`, `reset_vault` and `unlock` run one at a time (Electron's promise chain; unlock
-//! joins it here because an unlock takes a scrypt and a pull, not one tick: a round started in
-//! the middle of a first unlock would merge the vault against the config before the union and
-//! push every vault-only entry as deleted). The state lock is
-//! never held across a request or a key derivation, so after every one of them the manager checks
-//! that the world it started in still stands, in the same locked step as the change it guards:
+//! The calls block (the network, scrypt) and may come from several threads. `sync_now`, `disable`,
+//! `reset_vault` and `unlock` run one at a time (unlock too, because it takes a scrypt and a pull:
+//! a round started in the middle of a first unlock would merge the vault against the config before
+//! the union and push every vault-only entry as deleted). The state lock is never held across a
+//! request or a key derivation, so after every one of them the manager checks that the world it
+//! started in still stands, in the same locked step as the change it guards:
 //! - the signed-in account (`account`), for setup, unlock and reset;
 //! - the VMK generation (`vmk_gen`, bumped whenever the key is set or dropped), for a round.
 //!
 //! A round that finds either moved changes nothing and says nothing.
 //!
-//! Deliberate differences from Electron:
-//! - The VMK is a `Zeroizing` key: dropping it wipes it, so no explicit `fill(0)` is needed.
-//! - The legacy single-file store is not migrated: this app never wrote one.
-//! - A reset re-wraps this device's trust onto the new key (Electron keeps the old wrap, which
-//!   then boots into a vault it cannot open).
-//! - The idle check ignores order ([`same_content`]): Electron's never settles once two devices
-//!   have each added an entry.
-//! - The button clears what a failed unlock left ([`SyncManager::try_again`]), which Electron's
-//!   does not, and a device locked by a reset stays locked through an offline unlock.
+//! Beside the rounds:
+//! - A reset re-wraps this device's trust onto the new key (the old wrap would boot into a vault it
+//!   cannot open).
+//! - The idle check ignores order ([`same_content`]): else two devices that each added an entry
+//!   never settle.
+//! - The button clears what a failed unlock left ([`SyncManager::try_again`]), and a device locked
+//!   by a reset stays locked through an offline unlock.
 //! - A key file is probed as a launch reads it (`~`, a `.pub` beside it), not as written.
 //! - Entries another account's sync brought in stay out of this account's vault until the user
 //!   keeps or removes them (#285, [`crate::origin`]).
@@ -163,7 +160,7 @@ impl SyncApi for AuthManager {
     }
 }
 
-/// This device's keystore (`safeStorage`): the secrets in the config and the device wrap.
+/// This device's keystore: the secrets in the config and the device wrap.
 pub trait Secrets: Send + Sync {
     fn available(&self) -> bool;
     fn encrypt(&self, plain: &str) -> Option<String>;
@@ -263,9 +260,9 @@ impl VaultFiles for FileVaults {
     }
 }
 
-/// Electron's `localConfigReset` (#1334): this device's config fell back to defaults, so for
-/// `account` it is no opinion of the user's. While `pending`, a round merges as a union (nothing
-/// deleted, settings from the vault) instead of pushing "everything was deleted" to every device.
+/// This device's config fell back to defaults, so for `account` it is no opinion of the user's.
+/// While `pending`, a round merges as a union (nothing deleted, settings from the vault) instead of
+/// pushing "everything was deleted" to every device.
 pub trait ConfigReset: Send + Sync {
     fn pending(&self, account: &str) -> bool;
     fn reconciled(&self, account: &str);
@@ -305,8 +302,8 @@ pub struct SyncDeps {
     /// Writes a synced config made from `before`, the config the round read; only while the
     /// config's synced fields are still `before`'s ([`Written::Changed`]). Until the app took it,
     /// `read_config` reads it back, whatever the user changes meanwhile: the base holds what it
-    /// brought (#896). The app redacts what it then pushes to its views (gotcha #18). It must not
-    /// block: the answer comes on the [`Saved`] it returns.
+    /// brought (#896). The app redacts what it then pushes to its views. It must not block: the
+    /// answer comes on the [`Saved`] it returns.
     pub write_config: WriteConfig,
     /// A login account's `.credentials.json` text on this device.
     pub read_session: ReadSession,
@@ -423,7 +420,7 @@ impl SyncState {
     }
 }
 
-/// Why setup or a reset did not make a vault. `as_str` is Electron's code.
+/// Why setup or a reset did not make a vault. `as_str` is the code the dialogs' words go by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetupError {
     NotSignedIn,
@@ -685,11 +682,11 @@ fn updated_at(p: &Value) -> f64 {
     p.get("updatedAt").and_then(Value::as_f64).unwrap_or(f64::NAN)
 }
 
-/// Electron's `samePayloadContent`: equal apart from the stamps, with the sessions compared by
-/// WHICH accounts have one (a token refresh changes the content and must not cause a push). Unlike
-/// Electron's, order does not count either: a merge keeps each device's own, so two devices that
-/// each added an entry would otherwise push their order at each other on every round, for ever.
-/// Can only under-report equality of what entries hold, never equate two that differ.
+/// Equal apart from the stamps, with the sessions compared by WHICH accounts have one (a token
+/// refresh changes the content and must not cause a push). Order does not count either: a merge
+/// keeps each device's own, so two devices that each added an entry would otherwise push their
+/// order at each other on every round, for ever. Can only under-report equality of what entries
+/// hold, never equate two that differ.
 fn same_content(a: &Value, b: &Value) -> bool {
     let norm = |p: &Value| {
         // A later build's field passes on unread: it changes nothing here (#943).
@@ -1093,8 +1090,8 @@ impl SyncManager {
         (self.deps.write_config)(&before, applied)
     }
 
-    /// The per-area facts of a round, and the labels of entries whose folder this device lacks
-    /// (Electron's `portPaths`). A folder re-linked here is probed where it lives here.
+    /// The per-area facts of a round, and the labels of entries whose folder this device lacks. A
+    /// folder re-linked here is probed where it lives here.
     fn area_facts(
         &self,
         merged: &Value,
@@ -1679,9 +1676,9 @@ impl SyncManager {
         }
     }
 
-    /// One pull-to-push attempt. The order is load-bearing (gotcha #18): foreign-vault check,
-    /// decrypt and validate, anti-rollback, the #770 repair of `mine`, merge, the idle
-    /// short-circuit (against the repaired `mine`), apply, reseal and push.
+    /// One pull-to-push attempt. The order is load-bearing: foreign-vault check, decrypt and
+    /// validate, anti-rollback, the #770 repair of `mine`, merge, the idle short-circuit (against
+    /// the repaired `mine`), apply, reseal and push.
     fn round(
         &self,
         pulled: Option<(String, u64)>,
@@ -1718,12 +1715,12 @@ impl SyncManager {
             }
         };
         // Anti-rollback: a vault older than our last synced one is a stale or replayed blob, whose
-        // missing entries would merge as deletions. `updatedAt` is inside the authenticated payload.
-        // shortcut: only older than OUR last base is caught. A hostile server can serve a device
-        // long offline an authentic vault newer than that but older than its latest, and the
+        // missing entries would merge as deletions. `updatedAt` is inside the authenticated
+        // payload. shortcut: only older than OUR last base is caught. A hostile server can serve a
+        // device long offline an authentic vault newer than that but older than its latest, and the
         // merge reverts what others added since (#511). A counter in the payload would not tell
         // that device more than `updatedAt` does; closing it needs the devices to vouch for each
-        // other's latest vault, a format change Electron would have to read too.
+        // other's latest vault, a change of the format.
         if let (Some(r), Some(b)) = (&remote, &base)
             && updated_at(r) < updated_at(b)
         {

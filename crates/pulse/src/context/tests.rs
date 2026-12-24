@@ -1,7 +1,5 @@
-//! Electron's `context-fill.test.ts`, `context-reader.test.ts` and `context-schedule.test.ts` at
-//! 1d9af70f, ported. The reader runs against real files in a temp folder: what is under test is
-//! the reading itself (chunks, the cap, names on disk), and a fake file system would only prove
-//! that it was called.
+//! The reader runs against real files in a temp folder: what is under test is the reading itself
+//! (chunks, the cap, names on disk), and a fake file system would only prove that it was called.
 
 use super::*;
 use serde_json::json;
@@ -10,7 +8,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
-// --- Transcript lines, in the shapes Claude Code 2.1.x writes them (`transcript-lines.ts`). ---
+// --- Transcript lines, in the shapes Claude Code 2.1.x writes them. ---
 
 /// The usage numbers of an assistant line: each key only when given.
 #[derive(Default)]

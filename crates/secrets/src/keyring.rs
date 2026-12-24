@@ -1,9 +1,8 @@
-//! The keystore password on Linux, where Electron keeps it. On KDE that is KWallet
-//! ([`crate::kwallet`]); everywhere else Chromium's libsecret item (`key_storage_libsecret.cc`) in
-//! the Secret Service (GNOME Keyring, or anything else speaking `org.freedesktop.secrets`), found
-//! by its `application` attribute in any collection, as libsecret's lookup does, and created in
-//! the default collection with Chromium's label and schema. Which one is Chromium's choice for the
-//! desktop ([`store`]), so both apps always use the same password.
+//! The keystore password on Linux. On KDE that is KWallet ([`crate::kwallet`]); everywhere else
+//! Chromium's libsecret item (`key_storage_libsecret.cc`) in the Secret Service (GNOME Keyring, or
+//! anything else speaking `org.freedesktop.secrets`), found by its `application` attribute in any
+//! collection, as libsecret's lookup does, and created in the default collection with Chromium's
+//! label and schema. Which one is Chromium's choice for the desktop ([`store`]).
 
 use crate::kwallet::{self, Daemon};
 use crate::{SecretsError, Zeroizing};
@@ -65,9 +64,9 @@ fn read_or_create_secret_service(
             .create_item(LABEL, &attributes, fresh.as_str(), false, None)
             .await
             .map_err(unavailable)?;
-        // Another first start (this app's or Electron's) may have created one at the same moment.
-        // Every later lookup takes the first item found, so that one is the password: take it and
-        // drop ours, or values sealed now would not open after the next start.
+        // Another first start may have created one at the same moment. Every later lookup takes the
+        // first item found, so that one is the password: take it and drop ours, or values sealed
+        // now would not open after the next start.
         match find(&service, app).await.ok().flatten() {
             Some(first) if first.path().as_str() != mine.path().as_str() => {
                 let theirs = secret_of(&first).await?;
@@ -125,7 +124,7 @@ fn unreadable(e: oo7::dbus::Error) -> SecretsError {
     SecretsError::KeyUnreadable
 }
 
-/// Where Electron keeps the password on this desktop.
+/// Where the password is kept on this desktop.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Store {
     SecretService,
@@ -133,10 +132,9 @@ pub(crate) enum Store {
 }
 
 /// Chromium's choice (`SelectBackend` over `GetDesktopEnvironment`): KWallet on KDE 4, 5 and 6,
-/// nothing on KDE 3 (`None`: Electron has no keystore there, so storing a password would make one
-/// Electron never sees). Every other desktop gets the Secret Service: Chromium's own list, and
-/// also where Chromium has none (sway, no desktop), where the native app still uses a Secret
-/// Service that answers.
+/// nothing on KDE 3 (`None`). Every other desktop gets the Secret Service: Chromium's own list, and
+/// also where Chromium has none (sway, no desktop), where a Secret Service that answers is still
+/// used.
 ///
 /// `XDG_CURRENT_DESKTOP` first (a `:` list, the first desktop it knows decides; KDE's version is
 /// `KDE_SESSION_VERSION`), then `DESKTOP_SESSION`, then the old variables.
@@ -212,11 +210,11 @@ mod tests {
         for (vars, daemon) in kde {
             assert_eq!(on(vars), wallet(daemon), "{vars:?}");
         }
-        // KDE 3: Electron has no keystore there, so neither does the native app.
+        // KDE 3: no keystore.
         assert_eq!(on(&[("DESKTOP_SESSION", "kde")]), None);
         assert_eq!(on(&[("KDE_FULL_SESSION", "true")]), None);
-        // Electron 43 measured: GNOME and XFCE take libsecret; sway and nothing take none, where
-        // the native app still uses a Secret Service that answers.
+        // GNOME and XFCE take libsecret; on sway and without a desktop a Secret Service that
+        // answers is used.
         for vars in [
             &[("XDG_CURRENT_DESKTOP", "GNOME")][..],
             &[("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")],

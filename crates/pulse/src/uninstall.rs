@@ -4,8 +4,9 @@
 //! never at an update, never at a silent uninstall); on Linux the user runs
 //! `manifold-native --delete-user-data` before `apt remove` (`ci/linux/README.md`).
 //!
-//! What stays: Electron's data folder (never written, not even here), the OS keystore entry on
-//! Linux and macOS (shared with Electron), and what the account and Sync keep on the server.
+//! What stays: the data folder of the app's predecessor (`electron_dir`, never written, not even
+//! here), the OS keystore entry on Linux and macOS, and what the account and Sync keep on the
+//! server.
 
 use std::fs::{self, OpenOptions, TryLockError};
 use std::io;
@@ -29,17 +30,18 @@ const IN_USE_WAIT: Duration = Duration::from_secs(10);
 /// What gets deleted, each `None` when this user has no such place.
 #[derive(Debug, Default, Clone)]
 pub struct Targets {
-    /// The native data folder, `manifold-native` (`manifold_config::paths::native_dir`).
+    /// The data folder, `manifold-native` (`manifold_config::paths::native_dir`).
     pub data_dir: Option<PathBuf>,
     /// The updater's folder, `manifold-native-updater` (`%LOCALAPPDATA%` on Windows).
     pub updater_dir: Option<PathBuf>,
     /// `~/.manifold`: the Claude login profiles (logins, transcripts, memory) and the prompt
-    /// queues. Shared with Electron.
+    /// queues.
     pub manifold_home: Option<PathBuf>,
     /// The Claude folder the hook is registered in (`~/.claude`, or the inherited
     /// `CLAUDE_CONFIG_DIR`). Only our registration and our hook folder go, the folder stays.
     pub claude_dir: Option<PathBuf>,
-    /// Electron's data folder: neither it, nor anything in it, nor a folder holding it is deleted.
+    /// The predecessor's data folder: neither it, nor anything in it, nor a folder holding it is
+    /// deleted.
     pub electron_dir: Option<PathBuf>,
     /// Runs with `data_dir` once the app was found not running, before anything is deleted: ends
     /// what runs on from the data folder (kept terminals' holders, #806).
@@ -51,7 +53,7 @@ pub struct Targets {
 pub enum Refused {
     /// The app runs on this data folder; it would write the config back right away.
     Running,
-    /// A place is not one of ours (wrong name, or Electron's folder in or around it).
+    /// A place is not one of ours (wrong name, or the predecessor's folder in or around it).
     NotOurs(PathBuf),
 }
 
@@ -162,9 +164,9 @@ fn unhook(targets: &Targets, report: &mut Report) {
     }
 }
 
-/// Whether `a` is `b`, lies in it or holds it: as written (a link in Electron's folder is in it,
-/// whatever it points at) and as resolved, case ignored there ([`is_within`]: a false match only
-/// refuses the run, a missed one would delete in Electron's folder).
+/// Whether `a` is `b`, lies in it or holds it: as written (a link in that folder is in it, whatever
+/// it points at) and as resolved, case ignored there ([`is_within`]: a false match only refuses the
+/// run, a missed one would delete in that folder).
 fn overlaps(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a) || is_within(a, b) || is_within(b, a)
 }
@@ -231,8 +233,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     /// A user as the app leaves them: data folder, updater folder, Manifold home with two login
-    /// profiles and a prompt queue, the hook installed and registered everywhere, and Electron's
-    /// folder beside the native one.
+    /// profiles and a prompt queue, the hook installed and registered everywhere, and the
+    /// predecessor's folder beside it.
     struct User {
         _root: tempfile::TempDir,
         targets: Targets,
@@ -412,8 +414,8 @@ mod tests {
         let renamed = |t: &mut Targets| t.updater_dir = Some(u.electron.parent().unwrap().into());
         let electron_inside =
             |t: &mut Targets| t.manifold_home = Some(u.electron.join("sub").join(".manifold"));
-        // Electron's folder in another case: the same folder on Windows and macOS, and on Linux a
-        // refusal too, the safe side.
+        // The predecessor's folder in another case: the same folder on Windows and macOS, and on
+        // Linux a refusal too, the safe side.
         let other_case = |t: &mut Targets| {
             t.manifold_home = Some(u.electron.with_file_name("MANIFOLD").join(".manifold"))
         };

@@ -1,6 +1,6 @@
-//! The keys a release manifest is checked against (Electron's `update-pubkey.ts`): the public halves
-//! of the Ed25519 pair(s) CI signs with (`UPDATE_SIGNING_KEY`; the private key's backup lives with
-//! the user, never in a repository).
+//! The keys a release manifest is checked against: the public halves of the Ed25519 pair(s) CI
+//! signs with (`UPDATE_SIGNING_KEY`; the private key's backup lives with the user, never in a
+//! repository).
 //!
 //! A LIST on purpose (key rotation): while a rotation is in flight a client must take a release
 //! signed by either key, or every client that has not updated yet is stranded on the old one. To
@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use ring::signature::{ED25519, UnparsedPublicKey};
 
-/// Electron's `PROD_UPDATE_PUBKEYS_PEM`.
+/// The keys of a shipped build, as PEM.
 pub const PROD_UPDATE_PUBKEYS_PEM: [&str; 1] = ["-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAdYd48Xc0QH9SuTtrqNE0OHMgtXdI0i2W0DBu7zrovsY=
 -----END PUBLIC KEY-----
@@ -33,8 +33,8 @@ pub(crate) const SPKI_ED25519: [u8; 12] =
 pub struct UpdateKeys(Vec<[u8; 32]>);
 
 impl UpdateKeys {
-    /// The keys of `pems` that are usable Ed25519 public keys. One that is not is left out, as
-    /// Electron's client skips it; a list left empty refuses every release.
+    /// The keys of `pems` that are usable Ed25519 public keys. One that is not is left out; a list
+    /// left empty refuses every release.
     pub fn from_pems<'a>(pems: impl IntoIterator<Item = &'a str>) -> UpdateKeys {
         UpdateKeys(pems.into_iter().filter_map(key_from_pem).collect())
     }

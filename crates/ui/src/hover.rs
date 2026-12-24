@@ -1,7 +1,6 @@
-//! Hover transitions (#192): Electron eases an element's colours into its hover look over 120 ms
-//! (`transition: background .12s ease, color .12s ease, border-color .12s ease`); gpui's
-//! `.hover()` switches at once. An element keeps where it is between its two looks in a state of
-//! its own, by its id, while it is drawn frame after frame.
+//! Hover transitions (#192): an element's colours ease into its hover look over 120 ms, where
+//! gpui's `.hover()` switches at once. An element keeps where it is between its two looks in a
+//! state of its own, by its id, while it is drawn frame after frame.
 
 use gpui::{
     App, Div, ElementId, Entity, MouseButton, Stateful, StatefulInteractiveElement, Svg,
@@ -30,7 +29,7 @@ impl HoverState {
     }
 }
 
-/// Electron's hover transitions (`.12s ease`).
+/// How long a hover transition takes.
 const HOVER_MS: u64 = 120;
 
 impl HoverFade {
@@ -201,8 +200,8 @@ impl RenderOnce for Grow {
     }
 }
 
-/// An icon that turns between its rest and `angle` (radians), eased: Electron's chevrons
-/// (`transition: transform .12s ease`). The first frame shows it where it is, unturned.
+/// An icon that turns between its rest and `angle` (radians), eased. The first frame shows it where
+/// it is, unturned.
 #[derive(IntoElement)]
 pub struct Turn {
     id: ElementId,

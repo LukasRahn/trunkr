@@ -1,5 +1,5 @@
-//! Everything between a pane's ssh spawn and the broker (Electron's `startSshAskpass`): is askpass
-//! usable for THIS spawn, where the helper is, and the env the ssh process gets.
+//! Everything between a pane's ssh spawn and the broker: is askpass usable for THIS spawn, where
+//! the helper is, and the env the ssh process gets.
 //!
 //! Three conditions, all required, else no lease (the pane then asks as it always did):
 //!   1. the profile has a stored password;

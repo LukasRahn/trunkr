@@ -1,7 +1,5 @@
-//! What the window shows of a pane's status, UI-free: the header's status line and its frame blink
-//! (Electron's `terminal-pane.ts` `renderStatus` at 1d9af70f), the sidebar's words and dots
-//! (`sidebar-model.ts`), and the notices a status gives (`app-shell.ts` `handlePaneStatus`,
-//! `escalate`; `notify-toast.ts` for the in-app cards).
+//! What the window shows of a pane's status, UI-free: the header's status line and its frame blink,
+//! the sidebar's words and dots, and the notices a status gives.
 
 use manifold_config::format::js_number;
 
@@ -26,8 +24,8 @@ pub fn status_parts(info: &PulseInfo, telemetry: bool) -> Vec<String> {
     parts
 }
 
-/// A status that waits on the user or reports a finished turn (`loudStatus`): its text takes the
-/// Pulse colour instead of the dim one.
+/// A status that waits on the user or reports a finished turn: its text takes the Pulse colour
+/// instead of the dim one.
 pub fn loud(info: &PulseInfo) -> bool {
     info.needs_approval || matches!(info.status, Status::Waiting | Status::Done)
 }
@@ -60,9 +58,9 @@ pub fn is_agent(info: Option<&PulseInfo>) -> bool {
     info.is_some_and(|i| i.status != Status::Exited || i.agent == crate::Agent::Program)
 }
 
-/// A pane's word in the sidebar (`paneStatusText`): the state that wants the user, the working
-/// label, and nothing for an idle pane or none at all, whose dot says it. Approval, input and work
-/// in the header's own words ([`status_parts`]), so both name a state the same.
+/// A pane's word in the sidebar: the state that wants the user, the working label, and nothing for
+/// an idle pane or none at all, whose dot says it. Approval, input and work in the header's own
+/// words ([`status_parts`]), so both name a state the same.
 pub fn status_word(info: Option<&PulseInfo>) -> Option<String> {
     let info = info?;
     if info.needs_approval {
@@ -87,7 +85,7 @@ pub enum RowStatus {
     Pulse(Status),
 }
 
-/// Attention first (`aggregateStatus`'s `PRIORITY`).
+/// Attention first.
 const PRIORITY: [Status; 5] =
     [Status::Waiting, Status::Working, Status::Done, Status::Exited, Status::Idle];
 
@@ -114,7 +112,7 @@ impl RowStatus {
         if info.needs_approval { RowStatus::Approval } else { RowStatus::Pulse(info.status) }
     }
 
-    /// The dot's fill (`dotColor`).
+    /// The dot's fill.
     pub fn dot_color(self) -> u32 {
         match self {
             RowStatus::Approval => APPROVAL_COLOR,
@@ -132,8 +130,8 @@ impl RowStatus {
         }
     }
 
-    /// The colour of a pane row's word (`wordColor`): the four states that want a look; the
-    /// others keep the row's own.
+    /// The colour of a pane row's word: the four states that want a look; the others keep the row's
+    /// own.
     pub fn word_color(self) -> Option<u32> {
         match self {
             RowStatus::Approval => Some(APPROVAL_COLOR),
@@ -547,7 +545,7 @@ mod tests {
 
     #[test]
     fn an_approval_on_a_working_turn_is_no_notice() {
-        // Electron's rule: only waiting and done notify; the frame and the inbox show it.
+        // Only waiting and done notify; the frame and the inbox show it.
         let mut last = None;
         assert_eq!(next_notice(Some(&approval(Status::Working)), &mut last), None);
     }

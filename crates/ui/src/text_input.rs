@@ -1243,9 +1243,9 @@ impl Element for TextElement {
         // A placeholder taller than the field is cut, never scrolled.
         let rows = if empty { 1 } else { ranges.len() };
         let content_h = line_height * rows as f32;
-        // Several lines that overflow get the slim bar of a scroll area at the right, in a
-        // gutter of their own that the text keeps clear of (`27-scrollbars.css`).
-        // Half a pixel of slack: a border snapped to device pixels can take a sliver of a row.
+        // Several lines that overflow get the slim bar of a scroll area at the right, in a gutter
+        // of their own that the text keeps clear of. Half a pixel of slack: a border snapped to
+        // device pixels can take a sliver of a row.
         let bar = input.multiline && overflows(rows);
         let mut view = bounds.size;
         if bar {

@@ -1,6 +1,5 @@
-//! Getting one line to a pane's agent (Electron's `agentRoute` in `src/shared/task-view.ts` and
-//! `agentLine`, `sendToAgent` in `src/renderer/tasks-host.ts` at 1d9af70f): typed into its input
-//! only while it sits at its own prompt, and as one clean line.
+//! Getting one line to a pane's agent: typed into its input only while it sits at its own prompt,
+//! and as one clean line.
 
 use manifold_core::js::js_space;
 

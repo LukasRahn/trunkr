@@ -1,21 +1,20 @@
 //! The vault at the cost that ships (#1141). The crate's unit tests derive their keys at a lower
 //! scrypt cost; this file is built without `cfg(test)`, as the app is, so here the cost is the real
-//! one: the vault Electron's own code wrote (`fixtures/vault-electron.json`, N = 2^17) opens only
-//! at that cost.
+//! one: a frozen vault (`fixtures/vault-electron.json`, N = 2^17) opens only at that cost.
 
 use manifold_sync::vault::{
     VaultError, decrypt_payload, unlock_with_passphrase, unlock_with_recovery,
 };
 use serde_json::Value;
 
-/// Written by Electron's own code, frozen.
-fn electron() -> Value {
+/// Frozen.
+fn frozen() -> Value {
     serde_json::from_str(include_str!("fixtures/vault-electron.json")).unwrap()
 }
 
 #[test]
-fn a_vault_electron_wrote_opens_here_with_either_secret() {
-    let f = electron();
+fn a_frozen_vault_opens_with_either_secret() {
+    let f = frozen();
     let (envelope, plain) = (&f["envelope"], f["plaintext"].as_str().unwrap());
     let pass = f["passphrase"].as_str().unwrap();
     let recovery = f["recoveryKey"].as_str().unwrap();

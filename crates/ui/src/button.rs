@@ -1,5 +1,4 @@
-//! Buttons as in Electron: the regular tier (`.confirm-btn`, 34 px), the compact tier
-//! (`.settings-btn`, 30 px) and the small icon buttons (`.settings-close`, `.nav-btn`).
+//! Buttons: the regular tier (34 px), the compact tier (30 px) and the small icon buttons.
 
 use std::rc::Rc;
 
@@ -35,12 +34,12 @@ pub enum ButtonVariant {
     Standard,
     Primary,
     Danger,
-    /// Electron's `.ssh-btn-secondary`: no fill, dim text, a faint border.
+    /// No fill, dim text, a faint border.
     Ghost,
-    /// A row's text button (`.acct-edit`, `.acct-dup`, `.acct-action`): no border, faint 12 px
-    /// text, filled under the mouse. Its size is its own.
+    /// A row's text button: no border, faint 12 px text, filled under the mouse. Its size is its
+    /// own.
     Text,
-    /// An accent text link (`.bug-link`): 13 px, underlined under the mouse. Its size is its own.
+    /// An accent text link: 13 px, underlined under the mouse. Its size is its own.
     Link,
     /// A sign-in provider's "Continue with …" (#694): `ChromeTheme::logo_ground` as its fill, on
     /// which a logo keeps its own colours visible in every theme. The fill stays under the mouse
@@ -105,7 +104,7 @@ impl Button {
         self
     }
 
-    /// Electron's `:disabled`: 45 % opacity, no hover, no press.
+    /// 45 % opacity, no hover, no press.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -117,8 +116,7 @@ impl Button {
         self
     }
 
-    /// Electron's `.loading`: a turning ring before the label while a request runs (disable the
-    /// button too).
+    /// A turning ring before the label while a request runs (disable the button too).
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;
         self
@@ -170,7 +168,7 @@ fn look(variant: ButtonVariant, size: Size, t: &ChromeTheme) -> Look {
             hover_border: t.primary_hover(),
             weight: FontWeight::SEMIBOLD,
         },
-        // `.settings-btn`: the accent fill with a transparent border, a brighter hover.
+        // The accent fill with a transparent border, a brighter hover.
         (ButtonVariant::Primary, Size::Compact) => Look {
             bg: t.accent,
             fg: t.accent_contrast,
@@ -263,7 +261,7 @@ impl RenderOnce for Button {
         let focus = self.focus.clone().unwrap_or_else(|| own_focus(&self.id, window, cx));
         let ringed = self.force == ForcedState::Focus || focus_visible(&focus, window);
         let enabled = !self.disabled;
-        // How far into its hover look (eased, Electron's `.12s ease`); none while disabled.
+        // How far into its hover look (eased); none while disabled.
         let fade = HoverFade::new(&self.id, window, cx);
         if !enabled {
             fade.rest(cx);
@@ -340,8 +338,8 @@ pub enum IconKind {
     Close,
     /// A small row button like the sidebar's: 22×22, radius 5.
     Nav,
-    /// A panel header's glyph (`.sf-icon-btn`, the Files and Memory headers): dim, padding
-    /// 2 px 5 px, radius 5, `--hover` under the mouse.
+    /// A panel header's glyph (the Files and Memory headers): dim, padding 2 px 5 px, radius 5,
+    /// `--hover` under the mouse.
     Header,
 }
 

@@ -1,8 +1,6 @@
-//! What the app says about the account (Electron's `auth-screen.ts`, `shared/account-button.ts`,
-//! the Account card of `settings-panel.ts`, `username-dialog.ts` / `shared/username-save.ts` and
-//! `totp-ui.ts` at 1d9af70f). Offline is worded as a state, not as Electron's deadline (#547).
-//! Pure, so the wording and the form's checks are tested without a window. Times come in as
-//! labels from the caller: formatting in the user's time zone is the app's business.
+//! What the app says about the account. Offline is worded as a state, not as a deadline (#547).
+//! Pure, so the wording and the form's checks are tested without a window. Times come in as labels
+//! from the caller: formatting in the user's time zone is the app's business.
 
 use crate::contract::{
     Code, PASSWORD_MAX, PASSWORD_MIN, USERNAME_MAX, USERNAME_MIN, is_valid_backup_code_format,
@@ -643,7 +641,7 @@ pub fn methods_error_text(code: &Code) -> &'static str {
     }
 }
 
-/// A failed admin call (`adminErrorText`): the server sends codes, never prose.
+/// A failed admin call: the server sends codes, never prose.
 pub fn admin_error_text(code: &Code) -> &'static str {
     match code {
         Code::Network => "Server unreachable. Try again in a moment.",
@@ -658,7 +656,7 @@ pub fn admin_error_text(code: &Code) -> &'static str {
     }
 }
 
-/// "just now", "5 min ago", "3 h ago", else the date (`relativeTime`).
+/// "just now", "5 min ago", "3 h ago", else the date.
 pub fn relative_time(at: i64, now: i64, date: impl Fn(i64) -> String) -> String {
     match now - at {
         d if d < 60_000 => "just now".into(),

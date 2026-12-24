@@ -1,5 +1,4 @@
-//! Manifold's `SSH_ASKPASS` helper (#20; Electron's `askpass/askpass.cjs` and
-//! `askpass/manifold-askpass.cs` at 1d9af70f). ssh runs it for EVERY prompt
+//! Manifold's `SSH_ASKPASS` helper (#20). ssh runs it for EVERY prompt
 //! (`SSH_ASKPASS_REQUIRE=force`), with the prompt as its one argument and `SSH_ASKPASS_PROMPT` as a
 //! hint (`confirm` for a yes/no, `none` for a notification).
 //!

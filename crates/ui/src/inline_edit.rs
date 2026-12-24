@@ -1,7 +1,6 @@
-//! The inline rename field (Electron's `inline-edit.ts`, `.pane-title-edit` / `.sb-edit`): a bare
-//! line of text with an accent underline in place of a label. Enter or leaving it saves, Esc
-//! drops the edit. gpui runs key bindings before key listeners, so the view that shows the field
-//! keeps its own chords off while it is up (Electron's chord stand-down in a field, #507).
+//! The inline rename field: a bare line of text with an accent underline in place of a label. Enter
+//! or leaving it saves, Esc drops the edit. gpui runs key bindings before key listeners, so the
+//! view that shows the field keeps its own chords off while it is up.
 
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString,
@@ -29,7 +28,7 @@ pub struct InlineEdit {
 impl EventEmitter<InlineEditEvent> for InlineEdit {}
 
 impl InlineEdit {
-    /// A field holding `value`, all of it selected and focused, as Electron's `beginInlineEdit`.
+    /// A field holding `value`, all of it selected and focused.
     pub fn new(value: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             let mut input = TextInput::new(false, value, cx);

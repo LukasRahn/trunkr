@@ -1,6 +1,6 @@
-//! The 30-day token total (`manifold_pulse::usage`) against the Electron app's own reader: the
-//! random transcript trees and timestamp strings of `FIXTURE_SEED`, against its answers frozen in
-//! `fixtures/usage-electron.json` (made in UTC, so it runs anywhere).
+//! The 30-day token total (`manifold_pulse::usage`) against frozen answers: the random transcript
+//! trees and timestamp strings of `FIXTURE_SEED`, and the answers in `fixtures/usage-electron.json`
+//! (made in UTC, so it runs anywhere).
 //!
 //! The generator writes what Claude Code writes and what can go wrong around it: copied turns
 //! (always the same line, as Claude Code copies it), subagent files, corrupt and empty lines, a
@@ -129,7 +129,7 @@ fn usage_line(rng: &mut Rng, id: &str, now: u64) -> String {
         0 => format!("{{\"usage\":{usage}{content}}}"),
         1 => format!("{{\"id\":\"\",\"usage\":{usage}}}"),
         2 => format!("{{\"id\":7,\"usage\":{usage}}}"),
-        // The key escaped: JSON's `usage`, but not the text Electron looks for before parsing.
+        // The key escaped: JSON's `usage`, but not the text looked for before parsing.
         3 => format!("{{\"id\":\"{id}\",\"us\\u0061ge\":{usage}}}"),
         _ => format!("{{\"id\":\"{id}\",\"model\":\"claude-x\",\"usage\":{usage}{content}}}"),
     };
@@ -298,13 +298,13 @@ fn compare(theirs: &Value, ours: &Value, dates: &[String]) {
     assert_eq!(t.len(), o.len());
     for (i, (a, b)) in t.iter().zip(o).enumerate() {
         if a.as_f64() != b.as_f64() {
-            wrong.push(format!("case {i}: Electron {a}, ours {b}"));
+            wrong.push(format!("case {i}: want {a}, got {b}"));
         }
     }
     let (t, o) = (theirs["dates"].as_array().unwrap(), ours["dates"].as_array().unwrap());
     for (i, (a, b)) in t.iter().zip(o).enumerate() {
         if a.as_f64() != b.as_f64() {
-            wrong.push(format!("date {:?}: Electron {a}, ours {b}", dates[i]));
+            wrong.push(format!("date {:?}: want {a}, got {b}", dates[i]));
         }
     }
     assert!(wrong.is_empty(), "{} differences:\n{}", wrong.len(), wrong.join("\n"));
@@ -315,7 +315,7 @@ fn fixture() -> PathBuf {
 }
 
 #[test]
-fn the_fixture_cases_read_as_electron_read_them() {
+fn the_fixture_cases_read_as_frozen() {
     let dir = tempfile::tempdir().unwrap();
     let (cases, dates) = cases(FIXTURE_SEED, FIXTURE_CASES, dir.path());
     let frozen: Value = serde_json::from_str(&std::fs::read_to_string(fixture()).unwrap()).unwrap();

@@ -1,6 +1,6 @@
-//! The session on disk (Electron's `src/main/auth-store.ts` at 1d9af70f): the session token and
-//! the offline ticket, `safeStorage`-sealed, in `auth-store.json` beside the config, never in it.
-//! Without a keystore nothing is written (gotcha #14): "stay signed in" then degrades to off.
+//! The session on disk: the session token and the offline ticket, `safeStorage`-sealed, in
+//! `auth-store.json` beside the config, never in it. Without a keystore nothing is written: "stay
+//! signed in" then degrades to off.
 
 use manifold_config::atomic::{sweep_orphan_tmps, write_atomic};
 use manifold_secrets::{SafeStorage, Zeroizing, open_store_file, seal_store_file};
@@ -28,7 +28,7 @@ pub struct StoredAuth {
     /// bring back what an expired ticket no longer shows. Older stores lack it.
     pub max_seen_at: Option<i64>,
     /// The provider the session signed in through (`oauth::PROVIDERS`), so a re-proof goes the same
-    /// way; `None` = the password. Older stores and Electron's lack it.
+    /// way; `None` = the password. Older stores lack it.
     pub provider: Option<String>,
 }
 
@@ -45,7 +45,7 @@ impl fmt::Debug for StoredAuth {
 }
 
 impl StoredAuth {
-    /// The JSON inside the sealed file, in Electron's key order.
+    /// The JSON inside the sealed file, in its key order.
     fn to_json(&self) -> Zeroizing<String> {
         let mut v = Map::new();
         v.insert("email".into(), self.email.clone().into());

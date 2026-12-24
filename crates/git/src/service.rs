@@ -1,4 +1,4 @@
-//! The one way into git for the badge and its menu (Electron's `src/main/git-service.ts`).
+//! The one way into git for the badge and its menu.
 //!
 //! A folder the user opens is untrusted input: its `.git/config` can name commands git starts on
 //! its own. Two halves keep that shut:
@@ -460,7 +460,7 @@ impl Git {
 
     /// What the lane at `path` changed against `base`: its work whether committed or not, then the
     /// files git does not track yet. `path` must BE a worktree: of a folder a removed lane left
-    /// behind git would answer for whatever repository encloses it (`taskChanges`).
+    /// behind git would answer for whatever repository encloses it.
     pub fn lane_changes(
         &self,
         root: &str,
