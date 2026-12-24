@@ -1040,6 +1040,8 @@ pub(super) mod tests {
                 MenuItem::Submenu { label, .. } => Some((label.to_string(), None)),
                 _ => None,
             })
+            // The shell runs in this checkout, and git may have told already that nobody trusts it.
+            .filter(|(label, _)| label != "Trust this folder\u{2026}")
             .collect();
         let want = ["Copy path", "Connection", "Close pane"].map(|row| (row.to_string(), None));
         assert_eq!(shown, want, "a torn-off pane's menu");

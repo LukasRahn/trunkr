@@ -938,6 +938,9 @@ mod tests {
         let want = ["SFTP", "Port forwards", "Prompts"].into_iter();
         let want: Vec<&str> = want.filter(|row| forwards || *row != "Port forwards").collect();
         assert_eq!(labels, want);
+        // The library is a folder beside the config.
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| cx.set_global(AppConfig(crate::config::load_isolated(dir.path()))));
         click("tools-btn", cx);
         draw(cx);
         click(if forwards { "menu-row-2" } else { "menu-row-1" }, cx);

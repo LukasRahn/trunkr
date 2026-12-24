@@ -1,15 +1,16 @@
 //! What a pane is started with: its shell, folder, environment and run-on-open lines, from the
 //! pane's own picks and the settings, by the rules of `trunkr_core::shell`, and its account's
 //! variables (`trunkr_pulse::accounts`); what a Codex or OpenCode account needs on the disk comes
-//! there on the thread that starts the shell ([`Launch::make_ready`]). An SSH pane starts the system ssh instead: no
-//! shell, no account, its stored password through askpass or else the screen-reading autofill, and
-//! its run-on-open lines typed after login. With Pulse on a local pane also names the folder of the
-//! OpenCode plugin (`trunkr_pulse::opencode`). With the agent tools (flag `AGENT_TOOLS`) a local
-//! pane names their Claude Code plugin, gets its token (`crate::agent_tools`), and gives OpenCode
-//! their server in `OPENCODE_CONFIG_CONTENT` (#445). A command not confirmed on this device (one
-//! that came through Settings Sync or from outside Trunkr, `trunkr_core::confirmed_commands`,
-//! #500, #864) is not typed: the pane starts without it and says which one waits
-//! ([`Launch::held`]). An agent's pane is made by [`Launcher::agent_launch`].
+//! there on the thread that starts the shell ([`Launch::make_ready`]). An SSH pane starts the
+//! system ssh instead: no shell, no account, its stored password through askpass or else the
+//! screen-reading autofill, and its run-on-open lines typed after login. With Pulse on a local pane
+//! also names the folder of the OpenCode plugin (`trunkr_pulse::opencode`). With the agent tools
+//! (flag `AGENT_TOOLS`) a local pane names their Claude Code plugin, gets its token
+//! (`crate::agent_tools`), and gives OpenCode their server in `OPENCODE_CONFIG_CONTENT` (#445). A
+//! command not confirmed on this device (one that came through Settings Sync or from outside
+//! Trunkr, `trunkr_core::confirmed_commands`, #500, #864) is not typed: the pane starts without it
+//! and says which one waits ([`Launch::held`]). An agent's pane is made by
+//! [`Launcher::agent_launch`].
 
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
@@ -371,8 +372,8 @@ impl Launcher {
     }
 
     /// The picks of a pane that is made new (a new tab, the first panes): Claude Code's default
-    /// account, nothing else of its own. A split takes its pane's picks instead ([`PaneLaunch::split`]), and
-    /// a restored pane its leaf's.
+    /// account, nothing else of its own. A split takes its pane's picks instead
+    /// ([`PaneLaunch::split`]), and a restored pane its leaf's.
     pub fn fresh(&self) -> PaneLaunch {
         PaneLaunch { account: self.default_account("claude"), ..PaneLaunch::default() }
     }

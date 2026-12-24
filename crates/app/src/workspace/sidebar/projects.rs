@@ -162,8 +162,7 @@ impl Workspace {
             }
             return;
         }
-        let all: Vec<PaneId> =
-            (0..project.checkouts.len()).flat_map(panes_in).copied().collect();
+        let all: Vec<PaneId> = (0..project.checkouts.len()).flat_map(panes_in).copied().collect();
         let line = Line {
             folds: Some(folded),
             chosen: folded && chosen.is_some(),
@@ -448,6 +447,7 @@ impl Workspace {
         let chosen = line.chosen && self.page.is_none();
         let fill = chosen.then(|| tab_fill(true, t, cx)).flatten();
         let mark = self.rolled_up(line.panes, fill.unwrap_or(t.bg), t, cx);
+        let mark = mark.map(|mark| div().debug_selector(|| "row-mark".into()).child(mark));
         let says = |text: SharedString| {
             div()
                 .min_w(px(0.0))
@@ -773,7 +773,7 @@ mod tests {
         let shown = |cx: &mut VisualTestContext| {
             cx.simulate_mouse_move(gpui::point(px(900.0), px(500.0)), None, Modifiers::none());
             draw(cx);
-            ["pane-row-1", "rolled-up"].map(|what| row_of(what, cx).is_some())
+            ["pane-row-1", "row-mark"].map(|what| row_of(what, cx).is_some())
         };
         assert_eq!(shown(cx), [true, false]);
         click("fold-shop", cx);

@@ -406,8 +406,7 @@ impl Workspace {
         cx: &App,
     ) -> Option<AnyElement> {
         let state = roll_up(panes.iter().map(|&id| self.pane_state(id, cx)))?;
-        let mark = div().flex_none().debug_selector(|| "rolled-up".into());
-        Some(mark.child(state_mark(state, on, MARK, t)).into_any_element())
+        Some(div().flex_none().child(state_mark(state, on, MARK, t)).into_any_element())
     }
 
     /// What pane `id`'s row calls it: a block by what it shows and a page by its title, as their

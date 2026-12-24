@@ -1300,6 +1300,10 @@ mod tests {
             assert_eq!([rows[0].open, rows[1].open], [true, false]);
         });
 
+        // Its button is there while the mouse is on the row.
+        draw(cx);
+        let row = cx.debug_bounds("home-project-1").expect("the row").center();
+        cx.simulate_mouse_move(row, None, Modifiers::none());
         click("home-project-more-1", cx);
         cx.update(|_, cx| {
             let ws = view.read(cx);
