@@ -485,6 +485,43 @@ fn a_link_goes_and_comes_back_as_the_link_it_is() {
     assert_eq!(fs::read_to_string(tmp.path().join("outside.txt")).unwrap(), "theirs\n");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worktree_on_another_disk_keeps_and_gets_its_files_the_same() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let Ok(far) = tempfile::tempdir_in("/dev/shm") else { return };
+    if fs::metadata(tmp.path()).unwrap().dev() == fs::metadata(far.path()).unwrap().dev() {
+        return;
+    }
+    let open = Checkout::new(tmp.path());
+    let feat = far.path().join("feat");
+    plain(&open.dir, &["worktree", "add", "-q", "-b", "feat", feat.to_str().unwrap()]);
+    let feat = Checkout::at(&real(&feat), Box::new(run_git));
+    feat.write("a.txt", "mine\n");
+    feat.write("dir/run.sh", "mine\n");
+    fs::set_permissions(feat.dir.join("dir/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("a.txt", feat.dir.join("link")).unwrap();
+    let before = feat.states();
+    let done = feat.git.discard(&feat.at, &feat.changes().entries).unwrap();
+    assert_eq!((done.files, done.left), (3, vec![]));
+    assert_eq!((feat.states(), feat.read("a.txt")), (vec![], "a\n".into()));
+    let names = |folder: &Path| {
+        let mut names: Vec<_> =
+            fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&feat.dir), [".git", "a.txt", "dir"], "nothing lies about");
+    let undone = feat.git.undo_discard(&feat.at, &done.id).unwrap();
+    assert_eq!((undone.files, undone.left), (3, vec![]));
+    assert_eq!((feat.states(), feat.read("a.txt")), (before, "mine\n".into()));
+    let mode = fs::metadata(feat.dir.join("dir/run.sh")).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
+    assert_eq!(fs::read_link(feat.dir.join("link")).unwrap(), Path::new("a.txt"));
+    assert_eq!(names(&feat.dir), [".git", "a.txt", "dir", "link"]);
+}
+
 #[test]
 fn a_worktree_has_its_own_discards_in_the_store_they_share() {
     let tmp = tempfile::tempdir().unwrap();

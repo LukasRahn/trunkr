@@ -398,8 +398,8 @@ impl Git {
     }
 
     /// Commits what is staged, which must be what `shown` has staged on the branch it shows: an agent
-    /// may have staged something in between. `amend` puts the last commit's place to it. Answers the
-    /// new commit's id. Hooks and signing run as git runs them.
+    /// may have staged something in between. With `amend` it replaces the last commit. Answers the new
+    /// commit's id. Hooks and signing run as git runs them.
     pub fn commit(
         &self,
         at: &RepoAt,
@@ -671,7 +671,8 @@ mod tests {
 
     #[test]
     fn counts_know_a_rename_a_binary_file_and_an_odd_name() {
-        let found = parse_counts("12\t3\tsrc/a b.rs\01\t0\t\0old\tname\0new.rs\0-\t-\tx.png\04\t");
+        let records = ["12\t3\tsrc/a b.rs", "1\t0\t", "old\tname", "new.rs", "-\t-\tx.png"];
+        let found = parse_counts(&format!("{}4\t", raw(&records)));
         let expected = [("src/a b.rs", Some((12, 3))), ("new.rs", Some((1, 0))), ("x.png", None)];
         assert_eq!(found, expected.map(|(path, lines)| (path.to_owned(), lines)).into());
     }

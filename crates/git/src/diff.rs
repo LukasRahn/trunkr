@@ -355,7 +355,7 @@ mod tests {
         let odd = "index aaa..bbb 100644\n--- \"a/\\tx\"\n+++ \"b/\\tx\"\n";
         assert!(diff(odd).patch.is_some());
         for head in [
-            format!("new file mode 100644\nindex 000..bbb\n--- /dev/null\n+++ b/x\n"),
+            "new file mode 100644\nindex 000..bbb\n--- /dev/null\n+++ b/x\n".to_owned(),
             format!("old mode 100644\nnew mode 100755\nindex aaa..bbb\n{names}"),
             format!("similarity index 90%\nrename from y\nrename to x\nindex a..b 100644\n{names}"),
             format!("index aaa..bbb 160000\n{names}"),

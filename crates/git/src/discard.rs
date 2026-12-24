@@ -263,7 +263,8 @@ impl Git {
         if stuck == 0 {
             return Err(failed);
         }
-        Err(format!("{failed}. {stuck} files are kept in {}", shelf.folder.join(FILES).display()))
+        let files = if stuck == 1 { "1 file is".to_owned() } else { format!("{stuck} files are") };
+        Err(format!("{failed}. {files} kept in {}", shelf.folder.join(FILES).display()))
     }
 
     /// The discards of the checkout `at` that can be taken back, the last one first.
@@ -383,12 +384,11 @@ fn is_plain_path(path: &str) -> bool {
     let plain = |part: &str| {
         let git = [".git", "git~1"].iter().any(|name| part.eq_ignore_ascii_case(name));
         let odd = cfg!(windows) && (part.contains(['\\', ':']) || part.ends_with(['.', ' ']));
-        !part.is_empty() && !git && !odd
+        // The system reads over a `.` without a word.
+        !part.is_empty() && part != "." && !git && !odd
     };
     path.split('/').all(plain)
         && Path::new(path).components().all(|part| matches!(part, Component::Normal(_)))
-        // `a/./b` has no such component.
-        && !path.split('/').any(|part| part == ".")
 }
 
 impl Shelf {
