@@ -30,8 +30,9 @@ pub const SHELL: &[u8] = line_icon!(r#"<path d="m5 7 5 5-5 5"/>"#, r#"<path d="M
 /// A four-pointed spark with hollow sides: a pane an agent works in.
 pub const AGENT: &[u8] =
     line_icon!(r#"<path d="M12 3Q13 11 21 12Q13 13 12 21Q11 13 3 12Q11 11 12 3Z"/>"#);
-/// The agents' own marks (#755) where there is one, from LobeHub's icons (MIT, github.com/lobehub/lobe-icons); the
-/// marks are their vendors'. Filled, where the line icons are stroked.
+/// The agents' own marks (#755) where there is one, from LobeHub's icons (MIT,
+/// github.com/lobehub/lobe-icons; `ci/notices/notices.hbs` names them); the marks are their
+/// vendors'. Filled, where the line icons are stroked.
 macro_rules! brand_icon {
     ($path:literal) => {
         concat!(
