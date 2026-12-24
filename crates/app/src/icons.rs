@@ -30,7 +30,7 @@ pub const SHELL: &[u8] = line_icon!(r#"<path d="m5 7 5 5-5 5"/>"#, r#"<path d="M
 /// A four-pointed spark with hollow sides: a pane an agent works in.
 pub const AGENT: &[u8] =
     line_icon!(r#"<path d="M12 3Q13 11 21 12Q13 13 12 21Q11 13 3 12Q11 11 12 3Z"/>"#);
-/// The agents' own marks (#755), from LobeHub's icons (MIT, github.com/lobehub/lobe-icons); the
+/// The agents' own marks (#755) where there is one, from LobeHub's icons (MIT, github.com/lobehub/lobe-icons); the
 /// marks are their vendors'. Filled, where the line icons are stroked.
 macro_rules! brand_icon {
     ($path:literal) => {
@@ -54,18 +54,79 @@ pub const CODEX: &[u8] = brand_icon!(
 /// OpenCode's mark.
 pub const OPENCODE: &[u8] = brand_icon!(r#"<path d="M16 6H8v12h8V6zm4 16H4V2h16v20z"/>"#);
 
-/// The icon of a pane an agent works in, by what its status says it is (#755): the agent's own
-/// mark, the generic one for a program reporting through OSC 7501 (#759); `None` for a pane no
-/// agent reported in, or whose shell ended.
-pub fn agent_icon(info: Option<&trunkr_pulse::PulseInfo>) -> Option<&'static [u8]> {
-    use trunkr_pulse::Agent;
-    let info = info.filter(|i| trunkr_pulse::display::is_agent(Some(i)))?;
-    Some(match info.agent {
-        Agent::Claude => CLAUDE,
-        Agent::Codex => CODEX,
-        Agent::OpenCode => OPENCODE,
-        Agent::Program => AGENT,
+/// Gemini CLI's mark.
+pub const GEMINI: &[u8] = brand_icon!(
+    r#"<path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z"/>"#
+);
+/// Qwen Code's mark.
+pub const QWEN: &[u8] = brand_icon!(
+    r#"<path d="M19.713 2.825h-5.907c0-.251-.066-.503-.196-.728L12.819.728A1.46 1.46 0 0 0 11.559 0h-1.58c-.52 0-1 .275-1.26.728l-2.42 4.19a1.45 1.45 0 0 0 0 1.453l.791 1.37c.26.448.74.727 1.26.727h11.36c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-.79-1.37a1.46 1.46 0 0 0-1.26-.728zM.195 9.905l2.951 5.115a1.46 1.46 0 0 0-.531.531l-.791 1.37a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h4.84c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451L5.086 7.083a1.46 1.46 0 0 0-1.26-.728h-1.58c-.52 0-1 .276-1.26.728l-.79 1.37a1.45 1.45 0 0 0 0 1.452m15.888 13.367 2.951-5.115c.217.125.469.196.728.196h1.582c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-2.42-4.191a1.46 1.46 0 0 0-1.259-.728h-1.582c-.52 0-1 .276-1.259.728l-5.678 9.838a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h1.582c.52 0 1-.275 1.26-.728z"/>"#
+);
+/// GitHub Copilot's mark.
+pub const COPILOT: &[u8] = brand_icon!(
+    r#"<path d="M19.245 5.364c1.322 1.36 1.877 3.216 2.11 5.817.622 0 1.2.135 1.592.654l.73.964c.21.278.323.61.323.955v2.62c0 .339-.173.669-.453.868C20.239 19.602 16.157 21.5 12 21.5c-4.6 0-9.205-2.583-11.547-4.258-.28-.2-.452-.53-.453-.868v-2.62c0-.345.113-.679.321-.956l.73-.963c.392-.517.974-.654 1.593-.654l.029-.297c.25-2.446.81-4.213 2.082-5.52 2.461-2.54 5.71-2.851 7.146-2.864h.198c1.436.013 4.685.323 7.146 2.864zm-7.244 4.328c-.284 0-.613.016-.962.05-.123.447-.305.85-.57 1.108-1.05 1.023-2.316 1.18-2.994 1.18-.638 0-1.306-.13-1.851-.464-.516.165-1.012.403-1.044.996a65.882 65.882 0 00-.063 2.884l-.002.48c-.002.563-.005 1.126-.013 1.69.002.326.204.63.51.765 2.482 1.102 4.83 1.657 6.99 1.657 2.156 0 4.504-.555 6.985-1.657a.854.854 0 00.51-.766c.03-1.682.006-3.372-.076-5.053-.031-.596-.528-.83-1.046-.996-.546.333-1.212.464-1.85.464-.677 0-1.942-.157-2.993-1.18-.266-.258-.447-.661-.57-1.108-.32-.032-.64-.049-.96-.05zm-2.525 4.013c.539 0 .976.426.976.95v1.753c0 .525-.437.95-.976.95a.964.964 0 01-.976-.95v-1.752c0-.525.437-.951.976-.951zm5 0c.539 0 .976.426.976.95v1.753c0 .525-.437.95-.976.95a.964.964 0 01-.976-.95v-1.752c0-.525.437-.951.976-.951zM7.635 5.087c-1.05.102-1.935.438-2.385.906-.975 1.037-.765 3.668-.21 4.224.405.394 1.17.657 1.995.657h.09c.649-.013 1.785-.176 2.73-1.11.435-.41.705-1.433.675-2.47-.03-.834-.27-1.52-.63-1.813-.39-.336-1.275-.482-2.265-.394zm6.465.394c-.36.292-.6.98-.63 1.813-.03 1.037.24 2.06.675 2.47.968.957 2.136 1.104 2.776 1.11h.044c.825 0 1.59-.263 1.995-.657.555-.556.765-3.187-.21-4.224-.45-.468-1.335-.804-2.385-.906-.99-.088-1.875.058-2.265.394zM12 7.615c-.24 0-.525.015-.84.044.03.16.045.336.06.526l-.001.159a2.94 2.94 0 01-.014.25c.225-.022.425-.027.612-.028h.366c.187 0 .387.006.612.028-.015-.146-.015-.277-.015-.409.015-.19.03-.365.06-.526a9.29 9.29 0 00-.84-.044z"/>"#
+);
+/// Goose's mark.
+pub const GOOSE: &[u8] = brand_icon!(
+    r#"<path d="M21.595 23.61c1.167-.254 2.405-.944 2.405-.944l-2.167-1.784a12.124 12.124 0 01-2.695-3.131 12.127 12.127 0 00-3.97-4.049l-.794-.462a1.115 1.115 0 01-.488-.815.844.844 0 01.154-.575c.413-.582 2.548-3.115 2.94-3.44.503-.416 1.065-.762 1.586-1.159.074-.056.148-.112.221-.17.003-.002.007-.004.009-.007.167-.131.325-.272.45-.438.453-.524.563-.988.59-1.193-.061-.197-.244-.639-.753-1.148.319.02.705.272 1.056.569.235-.376.481-.773.727-1.171.165-.266-.08-.465-.086-.471h-.001V3.22c-.007-.007-.206-.25-.471-.086-.567.35-1.134.702-1.639 1.021 0 0-.597-.012-1.305.599a2.464 2.464 0 00-.438.45l-.007.009c-.058.072-.114.147-.17.221-.397.521-.743 1.083-1.16 1.587-.323.391-2.857 2.526-3.44 2.94a.842.842 0 01-.574.153 1.115 1.115 0 01-.815-.488l-.462-.794a12.123 12.123 0 00-4.049-3.97 12.133 12.133 0 01-3.13-2.695L1.332 0S.643 1.238.39 2.405c.352.428 1.27 1.49 2.34 2.302C1.58 4.167.73 3.75.06 3.4c-.103.765-.063 1.92.043 2.816.726.317 1.961.806 3.219 1.066-1.006.236-2.11.278-2.961.262.15.554.358 1.119.64 1.688.119.263.25.52.39.77.452.125 2.222.383 3.164.171l-2.51.897a27.776 27.776 0 002.544 2.726c2.031-1.092 2.494-1.241 4.018-2.238-2.467 2.008-3.108 2.828-3.8 3.67l-.483.678c-.25.351-.469.725-.65 1.117-.61 1.31-1.47 4.1-1.47 4.1-.154.486.202.842.674.674 0 0 2.79-.861 4.1-1.47.392-.182.766-.4 1.118-.65l.677-.483c.227-.187.453-.37.701-.586 0 0 1.705 2.02 3.458 3.349l.896-2.511c-.211.942.046 2.712.17 3.163.252.142.509.272.772.392.569.28 1.134.49 1.688.64-.016-.853.026-1.956.261-2.962.26 1.258.75 2.493 1.067 3.219.895.106 2.051.146 2.816.043a73.87 73.87 0 01-1.308-2.67c.811 1.07 1.874 1.988 2.302 2.34h-.001z"/>"#
+);
+
+/// The drawn mark of the agent `id` (`trunkr_core::agents`); the others show letters.
+fn drawn_mark(id: &str) -> Option<&'static [u8]> {
+    Some(match id {
+        "claude" => CLAUDE,
+        "codex" => CODEX,
+        "opencode" => OPENCODE,
+        "gemini" => GEMINI,
+        "qwen-code" => QWEN,
+        "copilot" => COPILOT,
+        "goose" => GOOSE,
+        _ => return None,
     })
+}
+
+/// The mark of the agent `id` (`trunkr_core::agents`), `size` px square and all in `colour`: its
+/// own where one is drawn, else its letters in a rounded square, and the spark for an id the
+/// catalog does not have. The one function every view shows an agent with.
+pub fn agent_mark(id: &str, size: f32, colour: Rgba) -> AnyElement {
+    if let Some(data) = drawn_mark(id) {
+        return icon(data, size).text_color(hsla(colour)).into_any_element();
+    }
+    let Some(def) = trunkr_core::agents::find(id) else {
+        return icon(AGENT, size).text_color(hsla(colour)).into_any_element();
+    };
+    div()
+        .flex()
+        .flex_none()
+        .size(px(size))
+        .items_center()
+        .justify_center()
+        .rounded(trunkr_ui::rpx(size * 0.25))
+        .border_1()
+        .border_color(hsla(colour))
+        .text_size(px(size * 0.56))
+        .line_height(px(size - 2.0))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(hsla(colour))
+        .whitespace_nowrap()
+        .child(def.mark)
+        .into_any_element()
+}
+
+/// What the rows and headers show a pane as: one of the icons here, or its agent by its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneMark {
+    Icon(&'static [u8]),
+    Agent(&'static str),
+}
+
+impl PaneMark {
+    pub fn draw(self, size: f32, colour: Rgba) -> AnyElement {
+        match self {
+            PaneMark::Icon(data) => icon(data, size).text_color(hsla(colour)).into_any_element(),
+            PaneMark::Agent(id) => agent_mark(id, size, colour),
+        }
+    }
 }
 
 /// Two stacked server units: a pane on another machine.
@@ -449,30 +510,27 @@ mod tests {
         }
     }
 
-    /// #755: each agent has a mark of its own that draws; a pane no agent reported in, or whose
-    /// shell ended, keeps its other icon.
+    /// #755: each drawn mark is an agent's of the catalog, its own, and draws; the ids the status
+    /// reports are the catalog's too, so a report finds its mark.
     #[test]
-    fn each_agent_has_its_own_icon_that_draws() {
-        use trunkr_pulse::{Agent, PulseInfo, Status};
-        let of =
-            |agent, status| agent_icon(Some(&PulseInfo { agent, status, ..PulseInfo::default() }));
-        let agents = [Agent::Claude, Agent::Codex, Agent::OpenCode];
-        let icons = agents.map(|a| of(a, Status::Working).expect("an agent's icon"));
-        for (i, icon) in icons.iter().enumerate() {
-            assert!(icons[..i].iter().all(|other| other != icon), "{:?} shares an icon", agents[i]);
-            assert_ne!(*icon, AGENT, "{:?} has the generic icon", agents[i]);
-            let drawn = solid(Logo::Mono(icon)).len();
-            assert!(drawn >= 20, "{:?}: {drawn} pixels drawn", agents[i]);
+    fn each_drawn_mark_is_an_agents_and_draws() {
+        use trunkr_pulse::Agent;
+        let ids: Vec<_> = trunkr_core::agents::AGENTS.iter().map(|def| def.id).collect();
+        let drawn: Vec<_> = ids.iter().filter_map(|id| Some((*id, drawn_mark(id)?))).collect();
+        assert_eq!(drawn.len(), 7, "a mark whose id is no agent's");
+        for (i, (id, mark)) in drawn.iter().enumerate() {
+            assert!(drawn[..i].iter().all(|(_, other)| other != mark), "{id} shares a mark");
+            let pixels = solid(Logo::Mono(mark)).len();
+            assert!(pixels >= 20, "{id}: {pixels} pixels drawn");
+        }
+        for agent in [Agent::Claude, Agent::Codex, Agent::OpenCode] {
+            assert!(drawn_mark(agent.name()).is_some(), "{agent:?}");
+            assert!(ids.contains(&agent.name()), "{agent:?}");
         }
         // The even-odd rule keeps OpenCode's square hollow.
         let drawn = pixels(Logo::Mono(OPENCODE));
         let side = (drawn.len() as f64).sqrt() as usize;
         assert_eq!(drawn[side / 2 * side + side / 2].1, 0, "OpenCode's mark is filled in");
-        assert_eq!(agent_icon(None), None);
-        assert_eq!(of(Agent::Codex, Status::Exited), None, "an ended shell");
-        // #759: any other program keeps the generic icon, its error too (its shell still runs).
-        assert_eq!(of(Agent::Program, Status::Working), Some(AGENT));
-        assert_eq!(of(Agent::Program, Status::Exited), Some(AGENT));
     }
 
     /// #694: no provider's button is without its logo, and each file draws: a path cut short or

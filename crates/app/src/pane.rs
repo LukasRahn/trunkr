@@ -560,6 +560,9 @@ pub struct TerminalView {
     cwd_look: CwdLook,
     /// Text the user typed that no Enter took yet ([`Self::has_draft`]).
     draft: Cell<bool>,
+    /// When the system was last asked whether the pane's shell runs a program, and its answer
+    /// ([`Self::runs_program`]).
+    busy: Cell<Option<(u64, bool)>>,
     /// When the shell started and when the last status came, in ms since the epoch (0: none).
     started: u64,
     status_at: u64,
@@ -753,6 +756,7 @@ impl TerminalView {
             program_watch: false,
             cwd_look: CwdLook::default(),
             draft: Cell::new(false),
+            busy: Cell::new(None),
             started,
             status_at: 0,
             composing: None,
@@ -975,6 +979,19 @@ impl TerminalView {
         self.draft.set(after);
     }
 
+    /// Whether the pane's shell has a program running; `None` where no shell runs. It reads the
+    /// system's list of processes, unless its last answer is younger than `max_age` ms.
+    pub fn runs_program(&self, max_age: u64) -> Option<bool> {
+        let pid = self.terminal.pid()?;
+        let now = trunkr_ui::mono_ms();
+        let known = self.busy.get().filter(|(at, _)| now.saturating_sub(*at) < max_age);
+        let busy = known.map_or_else(|| trunkr_askpass::peer::has_children(pid), |(_, busy)| busy);
+        if known.is_none() {
+            self.busy.set(Some((now, busy)));
+        }
+        Some(busy)
+    }
+
     /// Whether the user typed text into this pane that no Enter (or Ctrl+C) has taken since: their
     /// words may wait in the program's prompt (#761).
     pub fn has_draft(&self) -> bool {
@@ -989,6 +1006,11 @@ impl TerminalView {
         let shown =
             |row: &String| row.trim_start_matches('\u{276f}').trim_start().starts_with(&head);
         composer_row(&rows).is_some_and(|at| shown(&rows[at]))
+    }
+
+    /// Whether the program here asked for pastes as such, which then arrive as text, never as keys.
+    pub fn bracketed_paste(&self) -> bool {
+        self.terminal.bracketed_paste()
     }
 
     /// Whether `text` lands here as one block: bracketed paste, or one line.

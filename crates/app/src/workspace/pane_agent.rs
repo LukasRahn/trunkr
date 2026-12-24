@@ -1,0 +1,172 @@
+//! Which agent a pane is for, whether it runs right now, and a new tab for one.
+
+use std::path::PathBuf;
+
+use gpui::{Action, App, Context, Window};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use trunkr_core::agents::{AgentDef, Home, find, of_line};
+use trunkr_core::layout::PaneId;
+use trunkr_core::shell::PaneLaunch;
+use trunkr_pulse::{Agent, Key, PulseInfo, Status};
+use trunkr_ui::flash_refused;
+
+use super::Workspace;
+use crate::agents::{default_agent, found, look_if_old};
+
+/// A new tab with the agent `id` (`trunkr_core::agents`; the default one without), in the checkout
+/// of the tab in front. Under `account`, else the one its new panes get.
+#[derive(Clone, Default, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct NewAgent {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub account: Option<String>,
+}
+
+/// How old an answer of the system's process list may be for [`Workspace::runs_agent`].
+const BUSY_MS: u64 = 2_000;
+
+/// What a pane's status says of its agent running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Runs {
+    Yes,
+    No,
+    /// Only while the pane's shell has a program running: nobody says when it ended.
+    IfBusy,
+}
+
+/// `by_line`: the pane's start command started an agent.
+fn runs(info: Option<&PulseInfo>, by_line: bool) -> Runs {
+    let Some(info) = info else { return if by_line { Runs::IfBusy } else { Runs::No } };
+    match info.agent {
+        // Codex is read off its title, which says nothing of its end; a program's last word stays.
+        Agent::Program => Runs::IfBusy,
+        // The shell ended, or the agent said that its session did.
+        _ if info.status == Status::Exited || info.key == Some(Key::Idle) => Runs::No,
+        Agent::Codex => Runs::IfBusy,
+        Agent::Claude | Agent::OpenCode => Runs::Yes,
+    }
+}
+
+impl Workspace {
+    /// The agent the start command of a pane with the picks `launch` starts. Not on another
+    /// machine, whose command is typed after the login.
+    pub(super) fn agent_by_line(
+        &self,
+        pane: PaneId,
+        launch: &PaneLaunch,
+        cx: &App,
+    ) -> Option<&'static AgentDef> {
+        if launch.ssh.is_some() {
+            return None;
+        }
+        let line = self.launcher.start_command(launch, &self.workspace_launch(pane, cx))?;
+        of_line(&line)
+    }
+
+    /// Which agent pane `pane` is for: the one that reported, else the one its start command
+    /// started. For its icon, name and account; whether it runs is [`Workspace::runs_agent`].
+    pub(super) fn agent_of(&self, pane: PaneId, cx: &App) -> Option<&'static AgentDef> {
+        let p = self.panes.get(&pane)?;
+        // The app's own word that the shell ended names no agent.
+        let reported = p.view.read(cx).pulse().filter(|info| info.status != Status::Exited);
+        reported.and_then(|info| find(info.agent.name())).or(p.by_line)
+    }
+
+    /// Whether an agent runs in pane `pane` right now: its status says so, or, where nobody says
+    /// that it ended (Codex, a program's report, an agent without any), the pane's shell still has
+    /// a program running. That answer may be 2 s old, so a row can ask as it draws.
+    pub(super) fn runs_agent(&self, pane: PaneId, cx: &App) -> bool {
+        let Some(p) = self.panes.get(&pane) else { return false };
+        let view = p.view.read(cx);
+        match runs(view.pulse(), p.by_line.is_some()) {
+            Runs::Yes => true,
+            Runs::No => false,
+            // An SSH pane's program is ssh itself, which runs as long as the pane does.
+            Runs::IfBusy => p.launch.ssh.is_none() && view.runs_program(BUSY_MS) == Some(true),
+        }
+    }
+
+    pub(super) fn new_agent(
+        &mut self,
+        action: &NewAgent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let def = match action.id.as_deref() {
+            Some(id) => found(cx).iter().map(|(def, _)| *def).find(|def| def.id == id),
+            None => default_agent(cx),
+        };
+        let Some(def) = def else {
+            // It may have been installed since the last look.
+            look_if_old(cx);
+            let name = action.id.as_deref().and_then(find).map(|def| def.name);
+            let said = name.map_or("No agents found".into(), |n| format!("{n} is not installed"));
+            return flash_refused(window, cx, said);
+        };
+        let place = self.place_of_tab(self.tabs.active_index());
+        let folder = place.as_ref().map(|at| PathBuf::from(&at.folder));
+        let folder = folder.or_else(|| Some(self.panes.get(&self.active)?.cwd.clone()));
+        let default = || self.launcher.fresh().account.filter(|_| def.home == Some(Home::Claude));
+        let account = action.account.clone().or_else(default);
+        let folder = folder.unwrap_or_default();
+        let launch = self.launcher.agent_launch(def, account.as_deref(), &folder);
+        self.open_tab_at(launch, place, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    fn info(agent: Agent, status: Status, key: Key) -> PulseInfo {
+        PulseInfo { agent, status, key: Some(key), ..PulseInfo::default() }
+    }
+
+    #[test]
+    fn an_agent_runs_until_it_or_its_shell_says_otherwise() {
+        assert_eq!(runs(None, false), Runs::No, "a plain shell");
+        assert_eq!(runs(None, true), Runs::IfBusy, "started by the line, silent");
+        for agent in [Agent::Claude, Agent::OpenCode] {
+            assert_eq!(runs(Some(&info(agent, Status::Working, Key::Tool)), true), Runs::Yes);
+            // `/exit`: back at the shell.
+            assert_eq!(runs(Some(&info(agent, Status::Idle, Key::Idle)), true), Runs::No);
+        }
+        let ready = info(Agent::Codex, Status::Idle, Key::Ready);
+        assert_eq!(runs(Some(&ready), false), Runs::IfBusy, "its title never says it ended");
+        let failed = info(Agent::Program, Status::Exited, Key::Done);
+        assert_eq!(runs(Some(&failed), false), Runs::IfBusy, "an error report, no exit");
+        let exited = PulseInfo { status: Status::Exited, ..PulseInfo::default() };
+        assert_eq!(runs(Some(&exited), true), Runs::No, "the shell ended");
+    }
+
+    /// The pane's report names its agent, else its start command does.
+    #[gpui::test]
+    fn a_pane_is_for_the_agent_that_reports_else_its_lines(cx: &mut TestAppContext) {
+        let (view, cx) = super::super::tearoff::tests::setup(cx);
+        let of = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).agent_of(1, cx).map(|def| def.id))
+        };
+        assert_eq!(of(cx), None);
+        let gemini = PaneLaunch { start_command: Some("gemini -i".into()), ..Default::default() };
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let by_line = ws.agent_by_line(1, &gemini, cx);
+                ws.panes.get_mut(&1).unwrap().by_line = by_line;
+            })
+        });
+        assert_eq!(of(cx), Some("gemini"));
+        let mut report = |info: PulseInfo| {
+            let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.clone());
+            cx.update(|_, cx| pane.update(cx, |pane, cx| pane.set_status(info, cx)));
+            of(cx)
+        };
+        assert_eq!(report(info(Agent::Program, Status::Working, Key::Tool)), Some("gemini"));
+        assert_eq!(report(info(Agent::Codex, Status::Working, Key::Tool)), Some("codex"));
+        let exited = PulseInfo { status: Status::Exited, ..PulseInfo::default() };
+        assert_eq!(report(exited), Some("gemini"), "the shell's end names no agent");
+    }
+}

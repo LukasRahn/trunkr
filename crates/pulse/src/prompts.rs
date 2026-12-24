@@ -19,7 +19,6 @@ use crate::notes::{
     note_path_in, read_graph_from_dir, read_note_from_dir, strip_frontmatter, write_note_in_dir,
 };
 use crate::queue::MAX_PROMPT_BYTES;
-use crate::send::Route;
 use crate::strippable;
 
 /// The gap the clipboard's text fills by itself.
@@ -189,33 +188,6 @@ pub fn agent_text(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// How a filled prompt reaches the pane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Delivery {
-    /// Through the pane's paste funnel: a shell, or anything else that may run each line, so
-    /// several lines ask first unless the user turned that off. No Enter after the last line.
-    Paste,
-    /// Into the agent's input as one block, for the user's Enter.
-    Insert,
-    /// Into the agent's input as one block, then Enter.
-    Send,
-    /// Through the agent's prompt queue, which takes any text.
-    Queue,
-}
-
-/// Which way a prompt goes. `route` is how a line would reach the pane's agent now, `send` the
-/// user's wish for an Enter, and `whole` whether the pane takes the text as one block (bracketed
-/// paste, or one line). An Enter only ever goes to an agent at its own prompt: a shell would run
-/// the text, and one line of an unbracketed paste would be sent alone.
-pub fn delivery(route: Option<Route>, send: bool, whole: bool) -> Delivery {
-    match route {
-        Some(Route::Queue) => Delivery::Queue,
-        Some(Route::Type) if whole && send => Delivery::Send,
-        Some(Route::Type) if whole => Delivery::Insert,
-        _ => Delivery::Paste,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,25 +350,5 @@ mod tests {
         let typed = agent_text("  one\r\n\ttwo\rthree\x1b[31m\u{202e}\x03\x7f \n");
         assert_eq!(typed.as_deref(), Some("one\n\ttwo\nthree[31m"));
         assert_eq!(agent_text(" \n\t\x07 "), None);
-    }
-
-    #[test]
-    fn an_enter_goes_to_an_agent_at_its_own_prompt_only() {
-        use Delivery::*;
-        for (route, send, whole, want) in [
-            (Some(Route::Type), true, true, Send),
-            (Some(Route::Type), false, true, Insert),
-            // Not one block: each line would be a prompt of its own, so it asks.
-            (Some(Route::Type), true, false, Paste),
-            (Some(Route::Type), false, false, Paste),
-            // A working or blocked agent: an Enter could answer its permission prompt.
-            (Some(Route::Queue), true, true, Queue),
-            (Some(Route::Queue), false, false, Queue),
-            // A shell: Enter would run it.
-            (None, true, true, Paste),
-            (None, false, false, Paste),
-        ] {
-            assert_eq!(delivery(route, send, whole), want, "{route:?} {send} {whole}");
-        }
     }
 }

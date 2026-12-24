@@ -10,6 +10,7 @@
 //! `hook.cjs` carries its own copy of the entries' names (it runs outside the build);
 //! `hook.test.mjs` runs it on files as this module writes them.
 
+use std::borrow::Cow;
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
@@ -92,8 +93,9 @@ fn create(path: &Path, body: &str) -> Result<(), String> {
 }
 
 /// Appends a prompt and answers its file name. An empty or oversized prompt, or a full queue, is
-/// refused with the words the pane shows, never trimmed: the user typed it and should know.
-pub fn enqueue(root: &Path, pane_id: &str, text: &str) -> Result<String, String> {
+/// refused with the words the pane shows, never trimmed: the user typed it and should know. What
+/// the system says of a file that could not be written is an owned text, which may not be English.
+pub fn enqueue(root: &Path, pane_id: &str, text: &str) -> Result<String, Cow<'static, str>> {
     let body = text.trim();
     if body.is_empty() {
         return Err("Nothing to queue".into());
@@ -106,7 +108,8 @@ pub fn enqueue(root: &Path, pane_id: &str, text: &str) -> Result<String, String>
     create_private_dir(&dir).map_err(|e| e.to_string())?;
     let existing = names_in(&dir);
     if existing.len() >= MAX_QUEUE_LENGTH {
-        return Err(format!("This pane already has {MAX_QUEUE_LENGTH} queued prompts"));
+        // `MAX_QUEUE_LENGTH`, as a test holds.
+        return Err("This pane already has 20 queued prompts".into());
     }
     let name = next_entry_name(&existing, &random_suffix());
     create(&dir.join(&name), body)?;
@@ -228,16 +231,17 @@ mod tests {
     #[test]
     fn enqueue_refuses_with_words() {
         let root = tempfile::tempdir().unwrap();
-        assert_eq!(enqueue(root.path(), "p1", "   "), Err("Nothing to queue".to_string()));
+        assert_eq!(enqueue(root.path(), "p1", "   "), Err("Nothing to queue".into()));
         let long = "x".repeat(MAX_PROMPT_BYTES + 1);
-        let too_long = Err("That prompt is too long to queue".to_string());
+        let too_long = Err("That prompt is too long to queue".into());
         assert_eq!(enqueue(root.path(), "p1", &long), too_long);
-        assert_eq!(enqueue(root.path(), "../x", "hi"), Err("Invalid pane id".to_string()));
+        assert_eq!(enqueue(root.path(), "../x", "hi"), Err("Invalid pane id".into()));
         for i in 0..MAX_QUEUE_LENGTH {
             enqueue(root.path(), "p1", &format!("task {i}")).unwrap();
         }
         let full = enqueue(root.path(), "p1", "one more");
-        assert_eq!(full, Err("This pane already has 20 queued prompts".to_string()));
+        let words = format!("This pane already has {MAX_QUEUE_LENGTH} queued prompts");
+        assert_eq!(full, Err(words.into()));
     }
 
     /// An entry on disk with a goal to repeat until is a plain follow-up.

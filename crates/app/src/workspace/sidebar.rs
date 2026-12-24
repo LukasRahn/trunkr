@@ -25,7 +25,6 @@ use trunkr_core::path_links::ws_link_key;
 use trunkr_core::sidebar::{SidebarDrag, clamp_sidebar_width};
 use trunkr_core::window_layout::Block;
 use trunkr_core::workspaces;
-use trunkr_pulse::PulseInfo;
 use trunkr_pulse::state::{AgentState, roll_up};
 use trunkr_ui::{
     Align, HoverLook, MenuFamily, MenuItem, Tip, chrome, hovering, hsla, menu_anchor,
@@ -36,7 +35,7 @@ use super::home::{set_hidden, set_pinned};
 use super::pulse::state_mark;
 use super::{CARD_RADIUS, Drag, GUTTER, PaneDrag, Rename, Renamed, Workspace};
 use crate::config::AppConfig;
-use crate::icons::{self, icon};
+use crate::icons::{self, PaneMark, icon};
 
 mod put_away;
 
@@ -477,9 +476,8 @@ impl Workspace {
         });
         let close =
             nav_button(("close-pane", id), PANE_CLOSE, icons::CLOSE, t).on_click(close_pane);
-        let info = self.pulse_of(id, cx);
         let state = self.pane_state(id, cx);
-        let kind = self.pane_mark(id, info.as_ref());
+        let kind = self.pane_mark(id, cx);
         let detached = self.detached.panes.contains_key(&id);
         // Only the active pane's row carries the tab's fill; the others are no tabs.
         let fill = active.then(|| tab_fill(true, t, cx)).flatten();
@@ -567,7 +565,7 @@ impl Workspace {
                     .when(self.pointed_pane() == Some(id), |d| {
                         d.child(pointed_ring(6.0, ("pane-row-lit", id as usize), t))
                     })
-                    .child(icon(kind, 14.0).text_color(hsla(t.text_faint)))
+                    .child(kind.draw(14.0, t.text_faint))
                     .child(name)
                     .children(own_window)
                     .child(tail.flex_none()),
@@ -576,20 +574,29 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// The mark pane `id` shows in its sidebar row and in Ctrl+K: what it is, an agent by its
-    /// own mark (#755, #990), else a shell.
-    pub(super) fn pane_mark(&self, id: PaneId, info: Option<&PulseInfo>) -> &'static [u8] {
-        if self.is_browser(id) {
+    /// The mark pane `id` shows in its sidebar row, its header and Ctrl+K: what it is, an agent's
+    /// own, else a shell's.
+    pub(super) fn pane_mark(&self, id: PaneId, cx: &App) -> PaneMark {
+        let glyph = if self.is_browser(id) {
             icons::GLOBE
         } else if let Some(block) = self.block_of(id) {
             super::block_pane::block_glyph(block)
         } else if self.panes.get(&id).is_some_and(|p| p.launch.ssh.is_some()) {
             icons::SERVER
-        } else if let Some(own) = icons::agent_icon(info) {
-            own
         } else {
-            icons::SHELL
+            return self.agent_mark_of(id, cx).unwrap_or(PaneMark::Icon(icons::SHELL));
+        };
+        PaneMark::Icon(glyph)
+    }
+
+    /// Pane `id`'s agent by its mark ([`Workspace::agent_of`]); the spark for a program that
+    /// reports its status and is none of the catalog's (#759). `None`: no agent.
+    pub(super) fn agent_mark_of(&self, id: PaneId, cx: &App) -> Option<PaneMark> {
+        if let Some(def) = self.agent_of(id, cx) {
+            return Some(PaneMark::Agent(def.id));
         }
+        let info = self.pulse_of(id, cx)?;
+        (info.agent == trunkr_pulse::Agent::Program).then_some(PaneMark::Icon(icons::AGENT))
     }
 
     /// An open document (#1215): a click brings it in front of the panes, × closes it (its panel
@@ -1844,12 +1851,13 @@ mod scroll_tests {
 
 #[cfg(test)]
 mod mark_tests {
+    use super::PaneMark;
     use gpui::TestAppContext;
     use trunkr_pulse::state::AgentState;
     use trunkr_pulse::{Agent, PulseInfo, Status};
 
     /// #990: Ctrl+K's list of open panes shows what each pane is as the sidebar does (Claude Code's
-    /// and Codex's own mark, a shell's for a shell) and its agent's state.
+    /// own mark, a shell's for a shell) and its agent's state.
     #[gpui::test]
     fn ctrl_k_shows_each_panes_mark(cx: &mut TestAppContext) {
         let (view, cx) = super::super::tearoff::tests::setup(cx);
@@ -1864,10 +1872,9 @@ mod mark_tests {
         cx.update(|_, cx| {
             let ws = view.read(cx);
             let picker = ws.open.picker.as_ref().expect("Ctrl+K is open").0.read(cx);
-            assert_eq!(picker.mark_of(1), Some((crate::icons::CLAUDE, Some(AgentState::Working))));
-            assert_eq!(picker.mark_of(2), Some((crate::icons::SHELL, None)));
-            let codex = working(Agent::Codex);
-            assert_eq!(ws.pane_mark(2, Some(&codex)), crate::icons::CODEX);
+            let working = Some(AgentState::Working);
+            assert_eq!(picker.mark_of(1), Some((PaneMark::Agent("claude"), working)));
+            assert_eq!(picker.mark_of(2), Some((PaneMark::Icon(crate::icons::SHELL), None)));
         });
     }
 }

@@ -15,7 +15,7 @@ mod pty;
 pub mod search;
 
 pub use frame::{Cursor, CursorShape, Frame, Row, Run, Segment, Span, Style};
-pub use pty::{Before, Remote, SpawnSpec, Tap, Terminal, which};
+pub use pty::{Before, Remote, SpawnSpec, Tap, Terminal, is_program, pane_path, which};
 
 /// A pane's size in cells and the size of one cell in pixels.
 pub use alacritty_terminal::event::WindowSize;

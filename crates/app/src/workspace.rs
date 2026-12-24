@@ -23,6 +23,7 @@ mod home;
 mod host_paste;
 mod memory;
 pub(crate) mod onboarding;
+mod pane_agent;
 mod parts;
 pub(crate) mod projects;
 mod prompts;
@@ -71,6 +72,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use trunkr_config::repair::Config;
 use trunkr_config::store::Saver;
+use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::dialog::{close_tab_question, quit_question};
 use trunkr_core::flags::Flags;
@@ -238,6 +240,8 @@ struct Pane {
     view: Entity<TerminalView>,
     /// Its own picks, which a split passes on.
     launch: PaneLaunch,
+    /// The agent its start command starts ([`Workspace::agent_of`]).
+    by_line: Option<&'static AgentDef>,
     /// The folder its shell started in, which the header names.
     cwd: PathBuf,
     /// What its git badge shows.
@@ -799,6 +803,12 @@ impl Workspace {
         this.start_report_poll(cx);
         this.observe_workspace_layouts(cx);
         this.refresh_projects(cx);
+        // Only now is it known which project's start command each pane got.
+        let of_pane = |(id, p): (&PaneId, &Pane)| (*id, this.agent_by_line(*id, &p.launch, cx));
+        for (id, def) in this.panes.iter().map(of_pane).collect::<Vec<_>>() {
+            this.panes.get_mut(&id).into_iter().for_each(|p| p.by_line = def);
+        }
+        this.launcher.set_agents(crate::agents::found(cx));
         Self::follow_tabs(cx);
         // Whatever changed in the workspace, every chrome part draws it ([`parts`]).
         cx.observe_self(|this, cx| this.notify_parts(cx)).detach();
@@ -858,6 +868,11 @@ impl Workspace {
         // on type it (#500).
         cx.observe_global::<crate::config::Confirmed>(|this, cx| {
             this.launcher.set_confirmed(crate::config::confirmed_here(cx));
+        })
+        .detach();
+        // A look for the installed agents ended: the panes started from here on type what it found.
+        cx.observe_global::<crate::agents::Agents>(|this, cx| {
+            this.launcher.set_agents(crate::agents::found(cx));
         })
         .detach();
         // The account button follows a sign-in, a sign-out and the clock.
@@ -1200,9 +1215,11 @@ impl Workspace {
         let ssh = launch.ssh.as_ref();
         let profiles = ssh.map(|_| crate::config::ssh_profiles(cx)).unwrap_or_default();
         let ssh_connection = host_paste::profile_connection(ssh, &profiles);
+        let by_line = self.agent_by_line(id, &launch, cx);
         let pane = Pane {
             view,
             launch,
+            by_line,
             cwd,
             git,
             pulse,
@@ -2064,7 +2081,7 @@ impl Workspace {
         let marks = panes
             .iter()
             .map(|p| {
-                let mark = self.pane_mark(p.id, self.pulse_of(p.id, cx).as_ref());
+                let mark = self.pane_mark(p.id, cx);
                 (p.id, (mark, self.pane_state(p.id, cx)))
             })
             .collect();
@@ -2503,6 +2520,7 @@ impl Workspace {
             .on_action(cx.listener(Self::open_workspace_action))
             .on_action(cx.listener(Self::show_pane))
             .on_action(cx.listener(Self::use_prompt))
+            .on_action(cx.listener(Self::new_agent))
             .on_action(cx.listener(Self::open_prompts))
             .on_action(cx.listener(Self::new_workspace_pane))
             .on_action(cx.listener(Self::new_workspace))
