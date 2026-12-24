@@ -12,9 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
-use crate::browser_pane::{
-    Refusal, file_input, is_claude_artifact_url, is_local_url, normalize_input,
-};
+use crate::browser_pane::{Go, Refusal, address, file_input, is_claude_artifact_url, is_local_url};
 use crate::flags::Flags;
 use crate::js::js_space;
 use crate::names;
@@ -1646,7 +1644,7 @@ fn plain_name_char(c: char) -> bool {
 
 /// `open_url`'s address, as the browser pane's address bar takes it (a bare `localhost:5173` gets
 /// `http://`), in its canonical form: a page on this computer or a claude.ai artifact (#691),
-/// never a feed or the rest of the web. Or an HTML file's path or `file:` address (#691), as its
+/// never the rest of the web. Or an HTML file's path or `file:` address (#691), as its
 /// `file:` address once found on the disk; `wide`: the folders never served whole
 /// ([`html_file`]).
 pub fn open_url_arg(args: &Value, wide: &[PathBuf]) -> Result<String, String> {
@@ -1662,9 +1660,9 @@ pub fn open_url_arg(args: &Value, wide: &[PathBuf]) -> Result<String, String> {
             _ => format!("{}: {}", why.text(), raw.trim()),
         });
     }
-    match normalize_input(raw) {
+    match address(raw) {
         // A claude.ai artifact (#691), which the card shows as it is: no other claude.ai page.
-        Ok(url) if is_local_url(&url) || is_claude_artifact_url(&url) => Ok(url),
+        Ok(Go::Page(url)) if is_local_url(&url) || is_claude_artifact_url(&url) => Ok(url),
         _ => Err(format!(
             "Only a page on this computer (localhost, 127.0.0.1, [::1]), the absolute path of an \
              .html file or a claude.ai artifact opens in a browser pane: {raw}"

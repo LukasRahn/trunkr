@@ -24,6 +24,8 @@ url = "2"
 # Codex's `config.toml`, edited with its comments and order kept (#445). Already locked, with these
 # features (parse, display), for gpui's build.
 toml_edit = "0.22"
+# A project's own browser profile is named by its folder's hash. Already built (trunkr_config).
+sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 # `O_NOFOLLOW` and `ELOOP` for the Files editor's save, `setsid` for an ssh without a terminal.
@@ -33,5 +35,4 @@ libc = "0.2"
 [dev-dependencies]
 # The config file's own JSON text, to compare trees and answers as JavaScript writes them.
 trunkr_config = { path = "../config" }
-sha2 = "0.10"
 tempfile = "3"

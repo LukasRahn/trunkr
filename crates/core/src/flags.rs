@@ -30,16 +30,15 @@ impl FlagState {
     }
 }
 
-/// The browser pane: a pane that shows a local web page (localhost, 127.0.0.0/8, [::1]) or a
-/// short-video feed (#296) in an isolated WebView2 instead of a terminal: address bar, back,
-/// forward, reload and a responsive preview (`trunkr_core::browser_pane`). At most four at once,
-/// never in a torn-off window; Windows only for now.
+/// The browser pane: a pane that shows any http(s) page or a local HTML file instead of a terminal,
+/// in the system's own engine: address bar, back, forward, reload and a responsive preview
+/// (`trunkr_core::browser_pane`, where a page may go too). At most four at once.
 ///
 /// `On` since #478 (its page is a native
 /// window under the app's own drawing, whose placement only an eye can check). Gated at the ways
 /// in: the picker's "Browser pane" and the pane menu's. Without it no page is ever made; a leaf a
-/// session or a sync brings with `browser` shows "Browser pane unavailable" and never a shell.
-/// Off Windows `Flags::resolve` keeps it off (#487): no page can open there yet, so no way in shows.
+/// session or a sync brings with `browser` shows "Browser unavailable" and never a shell.
+/// Where a run can show no page (#487), `Flags::resolve` keeps it off, so no way in shows.
 pub const BROWSER_PANE: FlagState = FlagState::On;
 
 /// Port forward profiles (#387, `trunkr_core::port_forward`): "Port forwards" in the title

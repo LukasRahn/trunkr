@@ -1,17 +1,24 @@
-//! A browser pane: a pane that shows a local web page or a short-video feed (#296) instead of a
-//! terminal. This is its toolbar (back, forward, reload, the address, the "Local" tag, the preview
-//! size and rotation) and its stage, where the page goes.
+//! A browser pane: a pane that shows a web page or a local HTML file instead of a terminal. This
+//! is its toolbar (back, forward, reload, the address, the "Local" tag, the preview size and
+//! rotation) and its stage, where the page goes; what the stage shows besides one is `start`.
 //!
-//! On Windows the page is a native window UNDER the app's drawing ([`page`]): it shows only where
+//! On Windows the page is a native window UNDER the app's drawing (`page.rs`): it shows only where
 //! the window paints nothing. So the stage paints its ground around the page and hands the page's
 //! rectangle to the workspace ([`Holes`]), which paints its own ground around it too. On macOS it
 //! is a WKWebView OVER gpui's view (`page_mac.rs`), placed in the same rectangle. While
-//! anything of the app lies over the pane (a menu, a dialog, the picker, a page), or its tab is not
-//! shown, the page hides: it would take the clicks meant for what lies over it.
+//! anything of the app lies over the pane (a menu, a dialog, the picker, a page), its tab is not
+//! shown, or the address field has its rows in the stage, the page hides: it would take the clicks
+//! meant for what lies over it.
 //!
 //! Where there is no page (no flag, Linux, no WebView2, a fifth pane) the stage says
 //! why, and the pane never becomes a terminal either.
 
+// Where a build has no page, what takes in a page's word is there without one.
+#![cfg_attr(not(page), allow(dead_code))]
+
+#[cfg(page)]
+mod guard;
+mod history;
 #[cfg(windows)]
 mod page;
 #[cfg(target_os = "macos")]
@@ -20,36 +27,47 @@ mod page;
 #[cfg(all(target_os = "linux", page))]
 #[path = "browser_pane/page_linux.rs"]
 mod page;
+mod start;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, ClickEvent, Context, Corners, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    Stateful, Subscription, Window, canvas, container_query, div, fill, linear_color_stop,
-    linear_gradient, outline, point, prelude::*, px, size,
+    AnyElement, App, Bounds, ClickEvent, Context, Corners, CursorStyle, Div, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, HighlightStyle, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, StyledText, Subscription,
+    Window, canvas, container_query, div, fill, outline, point, prelude::*, px, relative, size,
 };
 use serde_json::Value;
 use trunkr_core::browser_pane::{
-    DEV_PORTS, Device, FEEDS, Kept, LeafState, PageBox, Refusal, Zone, around, dev_url, file_input,
-    is_local_page, is_local_url, normalize_input, parse_recent, preview_viewport, zoom_step,
+    Device, Engine, FEEDS, Go, LeafState, LoadError, PageBox, Refusal, Store, Zone, address,
+    allowed_url, around, error_text, file_input, here_addresses, host_of, is_feed_url, is_here,
+    is_local_page, preview_viewport, scheme_guessed, search_url, shown_address, zoom_step,
 };
-use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::Rect;
 use trunkr_core::page_files::{FileServer, html_file};
+use trunkr_core::web_history::{Row, RowKind};
+use trunkr_ui::text_input_actions::{Delete, Down, Up};
 use trunkr_ui::{
-    Button, MenuFamily, MenuItem, Size, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome,
-    hsla, info_tip, mono_font, open_dropdown,
+    Button, MenuFamily, MenuItem, ScrollArea, Size, TextField, TextFieldEvent, TextFieldOptions,
+    Tip, chrome, cut_text, hsla, info_tip, open_dropdown, ui_font,
 };
 
 use crate::icons::{self, icon};
 
+use start::{Failed, Rows, Why};
+
 #[cfg(page)]
-use page::{DEV_TOOLS, SIGN_OUT};
+use guard::{NO_RULES, PageEvent, PageState};
+#[cfg(page)]
+use page::{DEV_TOOLS, ERROR_IS_A_PAGE, SIGN_OUT};
 #[cfg(not(page))]
 const DEV_TOOLS: bool = false;
+#[cfg(not(page))]
+const ERROR_IS_A_PAGE: bool = false;
 #[cfg(not(page))]
 const SIGN_OUT: bool = false;
 
@@ -81,65 +99,34 @@ fn served_by_address(title: &str) -> bool {
     title.strip_prefix("http://").unwrap_or(title).starts_with("127.0.0.1:")
 }
 
-/// The recent local pages (#515), on this device only: `browser-recent.json` in the data folder,
-/// read once.
-struct Recent(Vec<(String, String)>);
-
-impl gpui::Global for Recent {}
-
-fn recent_file(cx: &App) -> Option<std::path::PathBuf> {
-    crate::config::data_dir(cx).map(|d| d.join("browser-recent.json"))
-}
-
-fn recent(cx: &mut App) -> Vec<(String, String)> {
-    if !cx.has_global::<Recent>() {
-        let read = recent_file(cx).and_then(|f| std::fs::read(f).ok());
-        let list = read.and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-        cx.set_global(Recent(list.map(|v| parse_recent(&v)).unwrap_or_default()));
+/// Whether a page's title is only its address, as an engine names a page without one.
+fn is_its_address(title: &str, url: &str) -> bool {
+    fn bare(text: &str) -> &str {
+        let rest = text.strip_prefix("https://").or_else(|| text.strip_prefix("http://"));
+        rest.unwrap_or(text).trim_end_matches('/')
     }
-    cx.global::<Recent>().0.clone()
-}
-
-/// A local page loaded: it leads the recent list, here and in its file.
-#[cfg(page)]
-fn remember(url: &str, title: &str, cx: &mut App) {
-    use trunkr_core::browser_pane::{push_recent, recent_json};
-    let mut list = recent(cx);
-    let before = list.clone();
-    push_recent(&mut list, url, title);
-    if list == before {
-        return;
-    }
-    if let Some(file) = recent_file(cx)
-        && let Err(e) =
-            trunkr_config::atomic::write_atomic(&file, recent_json(&list).to_string().as_bytes())
-    {
-        log::error!("browser pane: recent pages not saved: {e}");
-    }
-    cx.set_global(Recent(list));
+    bare(title) == bare(url)
 }
 
 /// The dev ports a server answers on right now, asked on loopback in both families at once.
 #[cfg(not(test))]
 fn listening_ports() -> Vec<u16> {
-    use std::net::{Ipv6Addr, SocketAddr, TcpStream};
-    let wait = std::time::Duration::from_millis(150);
+    use trunkr_core::browser_pane::{DEV_PORTS, dev_url};
+    let wait = Duration::from_millis(150);
     std::thread::scope(|s| {
         let asked: Vec<_> = DEV_PORTS
             .iter()
-            .map(|&(port, _)| {
-                s.spawn(move || {
-                    let both = [
-                        SocketAddr::from(([127, 0, 0, 1], port)),
-                        (Ipv6Addr::LOCALHOST, port).into(),
-                    ];
-                    both.iter().any(|a| TcpStream::connect_timeout(a, wait).is_ok())
-                })
-            })
+            .map(|&(port, _)| s.spawn(move || answers(&here_addresses(&dev_url(port)), wait)))
             .collect();
         let up = DEV_PORTS.iter().zip(asked);
         up.filter_map(|(&(port, _), up)| up.join().unwrap_or(false).then_some(port)).collect()
     })
+}
+
+/// Whether something takes a connection at one of `places`, each given `wait`.
+#[cfg(not(test))]
+fn answers(places: &[std::net::SocketAddr], wait: Duration) -> bool {
+    places.iter().any(|place| std::net::TcpStream::connect_timeout(place, wait).is_ok())
 }
 
 /// Where the pages showed in the last frame, in the window's pixels: the holes the window's
@@ -197,7 +184,6 @@ impl BarRoom {
 }
 
 /// What a pane tells the workspace.
-#[cfg_attr(not(page), allow(dead_code))]
 pub enum BrowserEvent {
     /// Its leaf's `browser` changed (a new address, preview size or rotation): store it.
     Save(Value),
@@ -206,7 +192,6 @@ pub enum BrowserEvent {
 }
 
 /// Whether the pane has its page.
-#[cfg_attr(not(page), allow(dead_code))]
 enum Made {
     /// Asked for, not there yet.
     Pending,
@@ -215,7 +200,7 @@ enum Made {
     Off(SharedString),
     /// Four have one already.
     Limit,
-    /// Its browser process ended: Reload makes a new page.
+    /// Its browser ended: Reload makes a new page.
     Gone,
 }
 
@@ -229,25 +214,42 @@ impl Made {
 /// What the page last said about itself.
 #[derive(Default)]
 struct Shown {
+    /// The page's address; empty before the first page is there.
     url: String,
     title: String,
     loading: bool,
     can_back: bool,
     can_forward: bool,
-    /// Why the last top-frame load failed.
-    error: Option<String>,
-    /// The user stopped this load: what it leaves is no page to remember.
-    #[cfg_attr(not(page), allow(dead_code))]
-    stopped: bool,
-    /// The leaf's HTML file is gone (#691), and `error` is its address.
-    missing: bool,
+    /// Why the last load of the top frame brought no page. It stays until one is there.
+    error: Option<Failed>,
+}
+
+/// A load the user asked for, until its page is there, it failed or it was stopped.
+struct Asked {
+    url: String,
+    /// What was typed for it, where that was an address.
+    typed: Option<String>,
+    /// The engine has begun it: what it says from then on is of this load.
+    begun: bool,
 }
 
 pub struct BrowserPane {
     state: LeafState,
     shown: Shown,
     made: Made,
+    asked: Option<Asked>,
+    /// The address of the load under way.
+    under_way: Option<String>,
+    /// The page's own address is the one it shows: no load under way, and no error over it.
+    settled: bool,
+    /// The page the history took last, and when: its title may come late.
+    recorded: Option<(String, Instant)>,
     field: Entity<TextField>,
+    /// The text the app put into the field last: any other was typed.
+    put: Option<String>,
+    /// The rows while the field is in use; the page hides under them.
+    rows: Option<Rows>,
+    rows_scroll: ScrollHandle,
     focus: FocusHandle,
     holes: Holes,
     /// Something of the app lies over the pane this frame; the workspace says so as it draws.
@@ -261,10 +263,10 @@ pub struct BrowserPane {
     agent_worked: bool,
     /// The last agent in its tab finished: a feed stops until one works again, or a click.
     paused: bool,
-    /// The user's own mute of a feed, and zoom of a local page: this pane's, not saved.
+    /// The user's own mute, and zoom: this pane's, not saved.
     muted: bool,
     zoom: f64,
-    /// The dev ports a server answers on, while the start page shows.
+    /// The dev ports a server answers on, while the start page or the rows show.
     listening: Vec<u16>,
     /// "Find on page" is open, and its field.
     finding: bool,
@@ -278,6 +280,19 @@ pub struct BrowserPane {
     pub(crate) reloads: usize,
     #[cfg(page)]
     page: Option<Rc<page::Page>>,
+    /// Counts its pages: what an earlier one still says is not heard.
+    #[cfg(page)]
+    page_count: usize,
+    /// The browser takes a while to start, and the stage says so.
+    slow_start: bool,
+    /// The page gets the keyboard as soon as it is drawn: the user went to it from the field.
+    keys_to_page: Rc<Cell<bool>>,
+    /// The origins of this computer and its network this pane has been on.
+    #[cfg(page)]
+    known: guard::Known,
+    /// What a page would say, where a test has none.
+    #[cfg(all(test, page))]
+    fake: Option<PageState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -302,17 +317,31 @@ impl BrowserPane {
             TextField::new(
                 TextFieldOptions {
                     size: Size::Compact,
-                    placeholder: "localhost:5173".into(),
+                    placeholder: "Address or search".into(),
                     initial: state.url.clone().into(),
                     masked: false,
                 },
                 cx,
             )
         });
-        let submit = cx.subscribe_in(&field, window, |this, field, event, window, cx| {
-            if matches!(event, TextFieldEvent::Submit) {
-                let text = field.read(cx).text(cx);
-                this.navigate(&text, window, cx);
+        let submit = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
+            TextFieldEvent::Changed => this.typed(cx),
+            TextFieldEvent::Submit => this.submit(window, cx),
+        });
+        let keys = field.focus_handle(cx);
+        // The keys come back to the field with the window too: what is typed stays then.
+        let focused = cx.on_focus(&keys, window, |this, _, cx| {
+            this.keys_to_page.set(false);
+            if this.untouched(cx) {
+                this.field.update(cx, |f, cx| f.select_all(cx));
+            }
+            cx.notify();
+        });
+        let blurred = cx.on_blur(&keys, window, |this, window, cx| {
+            if !this.field.focus_handle(cx).is_focused(window) {
+                this.rows = None;
+                this.restore_address(cx);
+                cx.notify();
             }
         });
         let find = cx.new(|cx| {
@@ -331,33 +360,41 @@ impl BrowserPane {
                 this.find_next(false, cx);
             }
         });
-        // The start page asks which dev servers are up, every few seconds while it shows.
+        // Every two seconds: which dev servers are up, for the start page and the rows, and whether
+        // a server of this computer that refused the page answers now.
         #[cfg(not(test))]
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             loop {
-                let asking = this.read_with(cx, |p, _| p.ready() && p.is_empty() && !p.hidden);
-                let Ok(asking) = asking else { break };
-                if asking {
-                    let up = cx.background_executor().spawn(async { listening_ports() }).await;
-                    let told = this.update(cx, |p, cx| {
-                        if p.listening != up {
-                            p.listening = up;
-                            cx.notify();
-                        }
-                    });
-                    if told.is_err() {
-                        break;
-                    }
+                let Ok((servers, places)) = this.read_with(cx, |p, _| p.to_ask()) else { break };
+                let ask = async move {
+                    let up = servers.then(listening_ports);
+                    (up, answers(&places, Duration::from_millis(300)))
+                };
+                let (up, answers) = cx.background_executor().spawn(ask).await;
+                if this.update_in(cx, |p, window, cx| p.heard(up, answers, window, cx)).is_err() {
+                    break;
                 }
-                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         })
         .detach();
+        let asked = (!state.url.is_empty()).then(|| Asked {
+            url: state.url.clone(),
+            typed: None,
+            begun: false,
+        });
         let mut this = BrowserPane {
+            put: Some(state.url.clone()),
             state,
             shown: Shown::default(),
             made: Made::Pending,
+            asked,
+            under_way: None,
+            settled: false,
+            recorded: None,
             field,
+            rows: None,
+            rows_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             holes,
             covered: false,
@@ -376,7 +413,15 @@ impl BrowserPane {
             reloads: 0,
             #[cfg(page)]
             page: None,
-            _subscriptions: vec![submit, found],
+            #[cfg(page)]
+            page_count: 0,
+            slow_start: false,
+            keys_to_page: Rc::default(),
+            #[cfg(page)]
+            known: Default::default(),
+            #[cfg(all(test, page))]
+            fake: None,
+            _subscriptions: vec![submit, found, focused, blurred],
         };
         // The window moved: the page's own popups follow it.
         #[cfg(page)]
@@ -401,6 +446,9 @@ impl BrowserPane {
             None => Made::Limit,
             Some(slot) => this.open(slot, window, cx),
         };
+        if this.made.without_page() {
+            this.asked = None;
+        }
         this
     }
 
@@ -413,132 +461,108 @@ impl BrowserPane {
         })
     }
 
-    /// Makes the page in gpui's X11 window, in a context of its own (a feed's: the feeds' one),
-    /// and takes in what it reports. Linux needs no profile slot: each local page's context is
-    /// new.
-    #[cfg(all(target_os = "linux", page))]
-    fn open(&mut self, _slot: usize, window: &mut Window, cx: &mut Context<Self>) -> Made {
+    /// Makes the page for the address asked for, in its store under the data folder, and takes in
+    /// what it reports.
+    #[cfg(page)]
+    fn open(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) -> Made {
         let Some(folder) = crate::config::data_dir(cx).map(|d| d.join(FOLDER)) else {
             return Made::Off("This run has no data folder.".into());
         };
-        let Some(parent) = page::x11_window(window) else {
-            return Made::Off(NO_SESSION.into());
+        let Some(parent) = page_parent(window) else {
+            return Made::Off(NO_PARENT.into());
         };
+        static OLDER: std::sync::Once = std::sync::Once::new();
+        OLDER.call_once(|| page::forget_claude(&folder));
         let (tx, rx) = async_channel::unbounded();
-        let kept = Kept::of(&self.state.url);
-        match page::Page::open(parent, &folder, kept, tx, cx) {
+        let store = Store::of(self.asked.as_ref().map_or("", |asked| &asked.url), slot);
+        let known = self.known.clone();
+        #[cfg(target_os = "linux")]
+        let made = page::Page::open(parent, &folder, store, known, tx, cx);
+        #[cfg(not(target_os = "linux"))]
+        let made = page::Page::open(parent, &folder, store, known, tx);
+        match made {
             Ok(page) => self.page = Some(Rc::new(page)),
             Err(e) => {
                 log::error!("browser pane: {e}");
                 return Made::Off(START_FAILED.into());
             }
         }
+        self.page_count += 1;
+        let this_one = self.page_count;
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = rx.recv().await {
-                if this.update_in(cx, |this, window, cx| this.on_page(event, window, cx)).is_err() {
+                let heard = this.update_in(cx, |this, window, cx| {
+                    if this.page_count == this_one {
+                        this.on_page(event, window, cx);
+                    }
+                });
+                if heard.is_err() {
                     break;
                 }
             }
         })
         .detach();
-        Made::Pending
-    }
-
-    /// Makes the page, in its own profile under the data folder, and takes in what it reports.
-    #[cfg(windows)]
-    fn open(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) -> Made {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let Some(folder) = crate::config::data_dir(cx).map(|d| d.join(FOLDER)) else {
-            return Made::Off("This run has no data folder.".into());
-        };
-        let parent = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Win32(h)) => windows::Win32::Foundation::HWND(h.hwnd.get() as _),
-            _ => return Made::Off("No window to show the page in.".into()),
-        };
-        let (tx, rx) = async_channel::unbounded();
-        let kept = Kept::of(&self.state.url);
-        match page::Page::open(parent, &folder, slot, kept, tx) {
-            Ok(page) => self.page = Some(Rc::new(page)),
-            Err(e) => {
-                log::error!("browser pane: {e}");
-                return Made::Off("WebView2 is missing or failed to start.".into());
-            }
-        }
-        cx.spawn_in(window, async move |this, cx| {
-            while let Ok(event) = rx.recv().await {
-                if this.update_in(cx, |this, window, cx| this.on_page(event, window, cx)).is_err() {
-                    break;
+        self.slow_start = false;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.page_count == this_one && matches!(this.made, Made::Pending) {
+                    this.slow_start = true;
+                    cx.notify();
                 }
-            }
-        })
-        .detach();
-        Made::Pending
-    }
-
-    /// Makes the page beside gpui's view, in a store of its own (a feed's: the feeds' one), and
-    /// takes in what it reports. macOS needs no profile slot: each local page's store is new.
-    #[cfg(target_os = "macos")]
-    fn open(&mut self, _slot: usize, window: &mut Window, cx: &mut Context<Self>) -> Made {
-        let Some(folder) = crate::config::data_dir(cx).map(|d| d.join(FOLDER)) else {
-            return Made::Off("This run has no data folder.".into());
-        };
-        let Some(host) = page::host_view(window) else {
-            return Made::Off("No window to show the page in.".into());
-        };
-        let (tx, rx) = async_channel::unbounded();
-        let kept = Kept::of(&self.state.url);
-        match page::Page::open(host, &folder, kept, tx) {
-            Ok(page) => self.page = Some(Rc::new(page)),
-            Err(e) => {
-                log::error!("browser pane: {e}");
-                return Made::Off("WebKit failed to start.".into());
-            }
-        }
-        cx.spawn_in(window, async move |this, cx| {
-            while let Ok(event) = rx.recv().await {
-                if this.update_in(cx, |this, window, cx| this.on_page(event, window, cx)).is_err() {
-                    break;
-                }
-            }
+            });
         })
         .detach();
         Made::Pending
     }
 
     #[cfg(page)]
-    fn on_page(&mut self, event: page::PageEvent, window: &mut Window, cx: &mut Context<Self>) {
-        use page::PageEvent;
+    fn on_page(&mut self, event: PageEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             PageEvent::Ready => {
                 self.made = Made::Ready;
                 // Its tab may have gone while the page was being made.
                 self.sound();
-                if !self.state.url.is_empty() {
-                    self.load();
-                }
+                self.load(window, cx);
             }
             PageEvent::Failed(e) => {
                 log::error!("browser pane: {e}");
                 self.page = None;
-                self.made = Made::Off(START_FAILED.into());
+                self.asked = None;
+                self.made = Made::Off(if e == NO_RULES { NO_RULES } else { START_FAILED }.into());
             }
             PageEvent::Changed => self.read_page(window, cx),
-            PageEvent::Loading => {
+            PageEvent::Loading(url) => {
                 self.shown.loading = true;
-                self.shown.error = None;
-                self.shown.stopped = false;
-            }
-            PageEvent::Loaded(error) => {
-                self.shown.loading = false;
-                self.shown.error = error;
-                self.read_page(window, cx);
-                if self.shown.error.is_none() && !self.shown.stopped {
-                    let (url, title) = (self.shown.url.clone(), self.shown.title.clone());
-                    remember(&url, &title, cx);
+                self.settled = false;
+                self.under_way = self.address_of(&url);
+                if let Some(asked) = &mut self.asked {
+                    asked.begun = true;
                 }
             }
-            PageEvent::Blocked(host) => {
-                trunkr_ui::toast_refused(window, cx, format!("Blocked: {host}"))
+            PageEvent::Commit => self.page_there(window, cx),
+            PageEvent::Loaded(Ok(())) => {
+                self.shown.loading = false;
+                // A move inside the page ends without another one.
+                self.page_there(window, cx);
+                self.remember(cx);
+            }
+            PageEvent::Loaded(Err(why)) => self.failed(Why::Load(why), window, cx),
+            PageEvent::Stopped => {
+                self.shown.loading = false;
+                self.asked = self.asked.take().filter(|asked| !asked.begun);
+                self.under_way = None;
+                self.settled = self.shown.error.is_none();
+                self.read_page(window, cx);
+                self.put_address(window, cx);
+            }
+            PageEvent::Blocked(host, clicked) => {
+                if clicked {
+                    trunkr_ui::flash_refused(window, cx, format!("Blocked: {host}"));
+                }
+            }
+            PageEvent::Leave(url) => {
+                self.navigate(&url, window, cx);
             }
             PageEvent::Focus(true) => cx.emit(BrowserEvent::Activate),
             PageEvent::Focus(false) => {}
@@ -546,92 +570,357 @@ impl BrowserPane {
             PageEvent::Gone => {
                 self.page = None;
                 self.made = Made::Gone;
-                self.shown.loading = false;
+                if let Some(asked) = &mut self.asked {
+                    asked.begun = true;
+                }
+                self.failed(Why::Load(LoadError::BrowserEnded), window, cx);
             }
         }
         cx.notify();
     }
 
-    /// Takes over the page's address, title and history.
-    #[cfg(page)]
-    fn read_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(read) = self.page.as_ref().and_then(|p| p.state()) else { return };
-        self.shown.title = read.title;
-        self.shown.can_back = read.can_back;
-        self.shown.can_forward = read.can_forward;
-        let Some(url) = self.address_of(&read.url) else { return };
-        if !self.field.read(cx).focus_handle(cx).is_focused(window) {
-            self.field.update(cx, |f, cx| f.set_text(&url, cx));
+    /// The page of the load under way is there: nothing hides it any more, and its address is the
+    /// leaf's.
+    fn page_there(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settled = true;
+        self.shown.error = None;
+        self.under_way = None;
+        self.read_page(window, cx);
+        if self.asked.as_ref().is_some_and(|asked| asked.begun) {
+            self.asked = None;
         }
-        self.page_went(url, cx);
+        self.put_address(window, cx);
     }
 
-    /// The address the bar shows for the page's own `url`. The guard keeps the top frame on
-    /// allowed hosts and a feed's sign-in pages; anything else (`about:blank`) is no address. A
-    /// file's page (#691) has its file's address only, never its server's: no leaf or recent
-    /// list holds that one's token.
-    #[cfg_attr(not(page), allow(dead_code))]
+    /// The load under way brought no page. The bar has the address that failed, the leaf keeps its
+    /// own. An error of the load before one that was just asked for is nobody's.
+    fn failed(&mut self, why: Why, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asked.as_ref().is_some_and(|asked| !asked.begun) {
+            return;
+        }
+        let (asked, typed) = self.asked.take().map(|a| (a.url, a.typed)).unzip();
+        let url = self.under_way.take().or(asked).unwrap_or_else(|| self.page_url().to_owned());
+        self.shown.loading = false;
+        self.shown.title.clear();
+        self.shown.error = Some(Failed { why, url, typed: typed.flatten() });
+        self.settled = false;
+        self.keys_to_page.set(false);
+        self.put_address(window, cx);
+        cx.notify();
+    }
+
+    #[cfg(page)]
+    fn page_state(&self) -> Option<PageState> {
+        #[cfg(test)]
+        if let Some(state) = &self.fake {
+            return Some(state.clone());
+        }
+        self.page.as_ref()?.state()
+    }
+
+    /// Takes over the page's history, and its address and title once they are what it shows.
+    fn read_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(page)]
+        {
+            let Some(read) = self.page_state() else { return };
+            self.shown.can_back = read.can_back;
+            self.shown.can_forward = read.can_forward;
+            let Some(url) = self.address_of(&read.url).filter(|_| self.settled) else { return };
+            self.shown.title = read.title;
+            if let Some((page, at)) = &self.recorded
+                && *page == url
+                && at.elapsed() < Duration::from_secs(5)
+            {
+                history::retitle(&url, &self.own_title(&url), cx);
+            }
+            self.page_went(url, cx);
+            self.put_address(window, cx);
+        }
+        #[cfg(not(page))]
+        let _ = (window, cx);
+    }
+
+    /// The page's title, without one that is only its address.
+    fn own_title(&self, url: &str) -> String {
+        let title = self.shown.title.trim();
+        if is_its_address(title, url) { String::new() } else { title.to_owned() }
+    }
+
+    /// A load ended well: the page is in the history now. A file is not.
+    fn remember(&mut self, cx: &mut Context<Self>) {
+        let url = self.shown.url.clone();
+        if url.is_empty() || self.files.is_some() || self.asked.is_some() {
+            return;
+        }
+        history::record(&url, &self.own_title(&url), cx);
+        self.recorded = Some((url, Instant::now()));
+    }
+
+    /// The address the bar shows for the page's own `url`; anything a page may not have
+    /// (`about:blank`) is none. A file's page (#691) has its file's address only, never its
+    /// server's: no leaf holds that one's token.
     fn address_of(&self, url: &str) -> Option<String> {
-        use trunkr_core::browser_pane::{allowed_url, top_frame_url};
         match &self.files {
             Some(server) => server.file_of(url),
-            None => allowed_url(url).or_else(|| top_frame_url(Zone::Feed, url)),
+            None => allowed_url(url),
         }
     }
 
-    /// Whether the address bar's `url` needs a new page, the one there made in profile `held`.
-    /// Between a local page and a feed the profile changes. And a file's page (#691) shares its
-    /// page with no other address: Back would lead to its server's address, which a local
-    /// page's zone allows, and its cookies would be a local server's too. A page that has
-    /// loaded nothing yet takes a file as it is.
-    #[cfg_attr(not(page), allow(dead_code))]
-    fn needs_new_page(&self, held: Option<Kept>, url: &str) -> bool {
-        let to_file = file_input(url).is_some() && !self.shown.url.is_empty();
-        held != Kept::of(url) || self.files.is_some() || to_file
+    /// Whether a typed or picked `url` needs a new page, the one there made in `held`: another
+    /// store's. And a file's page (#691) shares its page with no other address: Back would lead
+    /// to its server's address, and its cookies would be a local server's too.
+    fn needs_new_page(&self, held: &Store, url: &str) -> bool {
+        *held != Store::of(url, self.slot.unwrap_or_default()) || self.files.is_some()
     }
 
-    /// The page went to `url` on its own. A local page's address is the leaf's now. A feed keeps
-    /// the one the address bar gave it: its address changes with every video, so following it
-    /// would write the config per swipe and reopen the workspace on an old video (#310). So does
-    /// an HTML file (#691): its folder is the opened file's, which a page of a subfolder is not.
-    #[cfg_attr(not(page), allow(dead_code))]
+    /// The page is on `url` now, and so is the leaf. A page moves by itself too, and then two do
+    /// not take the leaf along: a feed, whose address changes with every video, so that the config
+    /// is not written per swipe nor the tab reopened on an old video (#310); and an HTML file
+    /// (#691), whose folder is the opened file's, which a page of a subfolder is not.
     pub(crate) fn page_went(&mut self, url: String, cx: &mut Context<Self>) {
         self.shown.url = url.clone();
-        if is_local_url(&url) && url != self.state.url {
-            self.state.url = url;
-            cx.emit(BrowserEvent::Save(self.state.to_json()));
+        let by_user = self.asked.as_ref().is_some_and(|asked| asked.begun);
+        let swiped = is_feed_url(&url) && is_feed_url(&self.state.url);
+        if !by_user && (swiped || url.starts_with("file:")) {
+            return;
+        }
+        let before = self.state.to_json();
+        self.state.url = url;
+        let now = self.state.to_json();
+        if now != before {
+            cx.emit(BrowserEvent::Save(now));
         }
     }
 
-    /// The leaf's address as the pane holds it: the whole of it.
+    /// The address the pane is on, whole: the one asked for or that failed, else the leaf's.
     pub(crate) fn url(&self) -> &str {
-        &self.state.url
+        self.ahead().unwrap_or(&self.state.url)
     }
 
-    /// Loads the leaf's address in the page: an HTML file through the server for its folder
-    /// (#691), this pane's or a new one; a file that is gone says so instead.
-    fn load(&mut self) {
-        let url = self.state.url.clone();
-        self.shown.url = url.clone();
-        self.shown.missing = false;
+    /// The address asked for, or the one that failed.
+    fn ahead(&self) -> Option<&str> {
+        let asked = self.asked.as_ref().map(|asked| asked.url.as_str());
+        asked.or(self.shown.error.as_ref().map(|failed| failed.url.as_str()))
+    }
+
+    /// The address of the page itself, the leaf's before there is one.
+    fn page_url(&self) -> &str {
+        if self.shown.url.is_empty() { &self.state.url } else { &self.shown.url }
+    }
+
+    /// What the address field says while nobody types.
+    fn bar_url(&self) -> &str {
+        self.ahead().unwrap_or(self.page_url())
+    }
+
+    /// Puts the pane's address into the field, unless the user is typing there.
+    fn put_address(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let focused = self.field.focus_handle(cx).is_focused(window);
+        if focused && (self.rows.is_some() || !self.untouched(cx)) {
+            return;
+        }
+        // Only a new address is selected anew: the caret may be in this one.
+        if self.restore_address(cx) && focused {
+            self.field.update(cx, |f, cx| f.select_all(cx));
+        }
+    }
+
+    /// Whether the field had another text.
+    fn restore_address(&mut self, cx: &mut Context<Self>) -> bool {
+        let url = self.bar_url().to_owned();
+        let other = self.field.read(cx).text(cx) != url;
+        if other {
+            self.field.update(cx, |f, cx| f.set_text(&url, cx));
+        }
+        self.put = Some(url);
+        other
+    }
+
+    /// The field has what the app put there.
+    fn untouched(&self, cx: &App) -> bool {
+        self.put.as_deref() == Some(self.field.read(cx).text(cx).as_ref())
+    }
+
+    /// The field's text changed: typed, unless it is what the app put there.
+    fn typed(&mut self, cx: &mut Context<Self>) {
+        if self.untouched(cx) {
+            return;
+        }
+        self.put = None;
+        self.show_rows(self.rows_now(cx), cx);
+    }
+
+    /// The rows for the field as it is: the start page's while nothing is typed.
+    fn rows_now(&self, cx: &mut App) -> Rows {
+        let text = self.field.read(cx).text(cx);
+        if self.untouched(cx) || text.trim().is_empty() {
+            let list = history::start_rows(&self.listening, cx);
+            return Rows { list, at: None, refusal: None, start: true };
+        }
+        let refusal = address(&text).err().map(Refusal::text);
+        let list = history::suggest(&text, &self.listening, cx);
+        Rows { list, at: refusal.is_none().then_some(0), refusal, start: false }
+    }
+
+    fn show_rows(&mut self, rows: Rows, cx: &mut Context<Self>) {
+        self.rows_scroll.scroll_to_item(rows.at.map_or(0, |at| rows.drawn_at(at)));
+        self.rows = Some(rows);
+        cx.notify();
+    }
+
+    /// Up or Down in the field: another row, and Down opens them.
+    fn step_row(&mut self, down: bool, cx: &mut Context<Self>) {
+        // While an IME composes they pick its candidate.
+        if self.field.read(cx).is_composing(cx) {
+            return;
+        }
+        cx.stop_propagation();
+        let mut rows = match self.rows.take() {
+            Some(rows) => rows,
+            None if down => self.rows_now(cx),
+            None => return,
+        };
+        let last = rows.list.len().checked_sub(1);
+        rows.at = match rows.at {
+            None if down => last.map(|_| 0),
+            Some(at) if down => last.map(|last| (at + 1).min(last)),
+            at => at.map(|at| at.saturating_sub(1)),
+        };
+        self.show_rows(rows, cx);
+    }
+
+    /// Delete on a page of the history takes it out; anywhere else it is the text's.
+    fn forget_row(&mut self, cx: &mut Context<Self>) {
+        let Some(rows) = &self.rows else { return };
+        let page = rows.picked().filter(|row| row.kind == RowKind::Page);
+        let (Some(url), Some(at)) = (page.map(|row| row.url.clone()), rows.at) else { return };
+        if self.field.read(cx).is_composing(cx) {
+            return;
+        }
+        cx.stop_propagation();
+        history::remove(&url, cx);
+        let mut rows = self.rows_now(cx);
+        rows.at = rows.list.len().checked_sub(1).map(|last| at.min(last));
+        self.show_rows(rows, cx);
+    }
+
+    /// Enter in the field: the picked row, else the text.
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = self.rows.as_ref().and_then(Rows::picked).cloned();
+        match picked.filter(|row| !matches!(row.kind, RowKind::Enter(_))) {
+            Some(row) => self.open_row(&row, window, cx),
+            None => {
+                let text = self.field.read(cx).text(cx);
+                if self.navigate(&text, window, cx) {
+                    self.leave_field(window, cx);
+                }
+            }
+        }
+    }
+
+    /// Goes where `row` leads.
+    fn open_row(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(row.kind, RowKind::Enter(_)) {
+            let text = self.field.read(cx).text(cx);
+            if !self.navigate(&text, window, cx) {
+                return;
+            }
+        } else {
+            self.go(row.url.clone(), None, window, cx);
+        }
+        self.leave_field(window, cx);
+    }
+
+    /// From the field to the page, which gets the keys once it shows.
+    fn leave_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rows = None;
+        window.focus(&self.focus, cx);
+        self.keys_to_page.set(true);
+        self.restore_address(cx);
+        cx.notify();
+    }
+
+    /// Esc in the field: the page's address again and no rows; then the keys to the page.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field.read(cx).is_composing(cx) {
+            return;
+        }
+        if self.rows.take().is_some() || !self.untouched(cx) {
+            cx.stop_propagation();
+            self.restore_address(cx);
+            self.field.update(cx, |f, cx| f.select_all(cx));
+            cx.notify();
+        } else if !self.shown.url.is_empty() && self.shown.error.is_none() {
+            cx.stop_propagation();
+            self.leave_field(window, cx);
+        }
+    }
+
+    /// What to ask this computer now: whether its dev servers are up, and where a page waits for
+    /// its server.
+    #[cfg_attr(test, allow(dead_code))]
+    fn to_ask(&self) -> (bool, Vec<std::net::SocketAddr>) {
+        if self.hidden {
+            return (false, Vec::new());
+        }
+        let servers = self.rows.is_some() || (self.ready() && self.is_empty());
+        let waits = self.shown.error.as_ref().filter(|e| self.asked.is_none() && e.waits());
+        (servers, waits.map(|failed| here_addresses(&failed.url)).unwrap_or_default())
+    }
+
+    /// The answers to [`Self::to_ask`]: a server that answers now gets its page loaded again.
+    #[cfg_attr(test, allow(dead_code))]
+    fn heard(
+        &mut self,
+        up: Option<Vec<u16>>,
+        answers: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(up) = up.filter(|up| *up != self.listening) {
+            self.listening = up;
+            if let Some(old) = &self.rows {
+                // The picked row stays picked, wherever it is now.
+                let picked = old.picked().cloned();
+                let mut rows = self.rows_now(cx);
+                if let Some(picked) = picked {
+                    rows.at = rows.list.iter().position(|row| *row == picked).or(rows.at);
+                }
+                self.rows = Some(rows);
+            }
+            cx.notify();
+        }
+        let waits = |failed: &&Failed| answers && self.asked.is_none() && failed.waits();
+        if self.shown.error.as_ref().filter(waits).is_some() {
+            self.reload(window, cx);
+        }
+    }
+
+    /// Loads the address asked for in the page: an HTML file through the server for its folder
+    /// (#691), this pane's or a new one; one that is gone says so instead.
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(url) = self.asked.as_ref().map(|asked| asked.url.clone()) else { return };
         let served = match file_input(&url) {
             None => {
                 self.files = None;
-                Ok((url.clone(), Zone::of(&url)))
+                Ok((url, Zone::Web))
             }
             Some(path) => path.and_then(|path| self.serve(&path)),
         };
-        let (page, zone) = match served {
-            Ok(at) => at,
-            Err(why) => {
-                self.shown.missing = why == Refusal::NoFile;
-                self.shown.error = Some(if self.shown.missing { url } else { why.text().into() });
-                return;
+        match served {
+            Ok((_page, _zone)) => {
+                #[cfg(page)]
+                self.with_page(|p| p.navigate(&_page, _zone));
             }
-        };
-        #[cfg(page)]
-        self.with_page(|p| p.navigate(&page, zone));
-        let _ = (page, zone);
+            Err(refusal) => {
+                if let Some(asked) = &mut self.asked {
+                    asked.begun = true;
+                }
+                let gone = refusal == Refusal::NoFile;
+                let why = if gone { Why::Load(LoadError::FileGone) } else { Why::File(refusal) };
+                self.failed(why, window, cx);
+            }
+        }
     }
 
     /// The address the page loads for HTML file `path`, and its zone: on the server for its
@@ -660,15 +949,10 @@ impl BrowserPane {
         {
             self.reloads += 1;
         }
-        let on_it = self.shown.error.is_none() && self.shown.url == self.state.url;
-        if !self.ready() || on_it {
+        if self.ahead().is_none() && self.page_url() == self.state.url {
             return self.reload(window, cx);
         }
-        let url = self.state.url.clone();
-        self.field.update(cx, |f, cx| f.set_text(&url, cx));
-        self.shown.error = None;
-        self.load();
-        cx.notify();
+        self.ask(self.url().to_owned(), None, false, window, cx);
     }
 
     #[cfg(page)]
@@ -684,7 +968,7 @@ impl BrowserPane {
 
     /// Nothing loaded and nothing asked for: the start page shows.
     fn is_empty(&self) -> bool {
-        self.state.url.is_empty() && self.shown.url.is_empty()
+        self.bar_url().is_empty()
     }
 
     /// Back to the start page (#515): the leaf's address goes, and the page with it, so a feed's
@@ -695,17 +979,49 @@ impl BrowserPane {
         }
         self.state.url.clear();
         cx.emit(BrowserEvent::Save(self.state.to_json()));
-        self.field.update(cx, |f, cx| f.set_text("", cx));
-        self.shown = Shown::default();
-        self.files = None;
+        self.asked = None;
         self.finding = false;
-        #[cfg(page)]
-        if let Some(slot) = self.slot {
-            self.page = None;
-            self.made = self.open(slot, window, cx);
-        }
-        let _ = &window;
+        self.renew(window, cx);
+        self.put_address(window, cx);
         cx.notify();
+    }
+
+    /// A new page in the place of this one, which loads what is asked for once it is there.
+    fn renew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slot) = self.slot else { return };
+        self.files = None;
+        self.shown = Shown::default();
+        self.under_way = None;
+        self.settled = false;
+        #[cfg(page)]
+        {
+            self.page = None;
+        }
+        self.made = self.open(slot, window, cx);
+    }
+
+    /// Whether Back does something.
+    fn can_go_back(&self) -> bool {
+        self.shown.can_back || self.page_under_error()
+    }
+
+    /// The page before a failed load is still there, under the error.
+    fn page_under_error(&self) -> bool {
+        let failed = self.shown.error.as_ref();
+        !ERROR_IS_A_PAGE && !self.shown.url.is_empty() && failed.is_some_and(|f| !f.page_died())
+    }
+
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page_under_error() {
+            self.shown.error = None;
+            self.settled = true;
+            self.read_page(window, cx);
+            self.put_address(window, cx);
+            cx.notify();
+            return;
+        }
+        #[cfg(page)]
+        self.with_page(|p| p.back());
     }
 
     fn set_zoom(&mut self, zoom: f64, cx: &mut Context<Self>) {
@@ -752,10 +1068,10 @@ impl BrowserPane {
         cx.notify();
     }
 
-    /// Asks before every feed's login goes.
+    /// Asks before every site's login goes.
     fn ask_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        let body = "Signs out of YouTube, TikTok and Instagram here. Saved passwords stay.";
+        let body = "Signs you out of every site in the browser panes. Saved passwords stay.";
         let asked = move |yes: bool, _: &mut Window, cx: &mut App| {
             if yes {
                 let _ = this.update(cx, |_this, _| {
@@ -764,7 +1080,7 @@ impl BrowserPane {
                 });
             }
         };
-        trunkr_ui::confirm(window, cx, "Sign out of feeds?", body, "Sign out", "Cancel", asked);
+        trunkr_ui::confirm(window, cx, "Sign out of all sites?", body, "Sign out", "Cancel", asked);
     }
 
     /// The bar's last button: what has no button of its own, after those of `bar_acts` past the
@@ -807,7 +1123,8 @@ impl BrowserPane {
             })
         };
         let url = self.shown.url.clone();
-        let (loaded, local) = (!url.is_empty(), is_local_page(&url));
+        let loaded = !url.is_empty();
+        let engine = history::engine(cx);
         let follow = crate::config::setting(cx, FOLLOW_AGENT, true);
         let mut items = Vec::new();
         if loaded {
@@ -820,7 +1137,7 @@ impl BrowserPane {
             items.push(act("Find on page", |pane, window, cx| pane.open_find(window, cx)));
             items.push(act("Hard reload", |pane, _, _| pane.hard_reload()));
         }
-        if DEV_TOOLS && local {
+        if DEV_TOOLS && loaded {
             items.push(act("Dev tools", |pane, _, _| pane.dev_tools()));
         }
         if !items.is_empty() {
@@ -832,86 +1149,97 @@ impl BrowserPane {
         });
         let tip = "A feed stops when the agents in its tab finish, and plays on when one works \
                    again.";
+        let engines = Engine::ALL.into_iter().map(|e| {
+            let item = MenuItem::item(e.label(), move |_, cx| history::set_engine(e, cx));
+            item.current(e == engine)
+        });
+        items.push(MenuItem::submenu("Search with", engines.collect()).right(engine.label()));
         items.push(switch.current(follow).tip(tip));
-        if SIGN_OUT && loaded && Kept::of(&self.state.url) == Some(Kept::Feeds) {
-            let ask =
-                act("Sign out of feeds\u{2026}", |pane, window, cx| pane.ask_sign_out(window, cx));
+        if SIGN_OUT && loaded && self.files.is_none() {
+            let ask = act("Sign out of all sites\u{2026}", |pane, window, cx| {
+                pane.ask_sign_out(window, cx)
+            });
             items.push(ask.danger());
         }
         items
     }
 
-    /// The address bar's text (or a quick-start tile's): loaded when it may be, else why not. An
-    /// HTML file's path or `file:` address (#691) as its `file:` address once found on the disk.
-    fn navigate(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ready() {
+    /// Goes where `text` leads, as typed into the address field: to an address, to a search for
+    /// it, or to an HTML file (#691), as its `file:` address once found on the disk. Whether it
+    /// did; else the refusal says why, and the text stays.
+    fn navigate(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let to = address(text).and_then(|go| match go {
+            Go::Page(url) => Ok((url, Some(text.trim().to_owned()))),
+            Go::Search(query) => Ok((search_url(history::engine(cx), &query), None)),
+            Go::File(path) => html_file(&path, &wide_folders()).map(|file| (file.url(), None)),
+        });
+        match to {
+            Ok((url, typed)) => {
+                self.go(url, typed, window, cx);
+                true
+            }
+            Err(refusal) => {
+                trunkr_ui::flash_refused(window, cx, refusal.text());
+                false
+            }
+        }
+    }
+
+    /// Goes to `url`, which the user typed (`typed`) or picked.
+    fn go(
+        &mut self,
+        url: String,
+        typed: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(page)]
+        let held = self.page.as_ref().map(|page| page.store().clone());
+        #[cfg(not(page))]
+        let held = None::<Store>;
+        let fresh = held.is_some_and(|held| self.needs_new_page(&held, &url));
+        self.ask(url, typed, fresh, window, cx);
+    }
+
+    /// Asks for `url`, in a new page where `fresh` or where the old one is gone.
+    fn ask(
+        &mut self,
+        url: String,
+        typed: Option<String>,
+        fresh: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.made.without_page() {
             return;
         }
-        let url = match file_input(text) {
-            Some(path) => path.and_then(|p| html_file(&p, &wide_folders())).map(|f| f.url()),
-            None => normalize_input(text),
-        };
-        match url {
-            Ok(url) => {
-                self.field.update(cx, |f, cx| f.set_text(&url, cx));
-                self.state.url = url.clone();
-                cx.emit(BrowserEvent::Save(self.state.to_json()));
-                // Another profile, or to or from a file: a new page, which loads the leaf's
-                // address once it is there.
-                #[cfg(page)]
-                if let Some(held) = self.page.as_ref().map(|p| p.holds())
-                    && self.needs_new_page(held, &url)
-                    && let Some(slot) = self.slot
-                {
-                    self.files = None;
-                    self.page = None;
-                    self.shown = Shown::default();
-                    self.made = self.open(slot, window, cx);
-                    cx.notify();
-                    return;
-                }
-                self.shown.error = None;
-                self.load();
-                // From a local page to a feed in the same page: a stopped pane's feed is silent.
-                self.sound();
-            }
-            Err(refusal) => trunkr_ui::toast_refused(window, cx, refusal.text()),
+        self.asked = Some(Asked { url, typed, begun: false });
+        if fresh || matches!(self.made, Made::Gone) {
+            self.renew(window, cx);
+        } else if self.ready() {
+            self.load(window, cx);
         }
+        self.put_address(window, cx);
+        // From a local page to a feed in the same page: a stopped pane's feed is silent.
+        self.sound();
         cx.notify();
     }
 
-    /// Reload; after an error, or with nothing loaded yet, what the address bar says. After its
-    /// browser ended, a new page, which loads the leaf's address once it is there.
+    /// Reload; after an error the address that failed, and after its browser ended in a new page.
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.made, Made::Gone)
-            && let Some(slot) = self.slot
-        {
-            self.shown = Shown::default();
-            self.made = self.open(slot, window, cx);
-            cx.notify();
-            return;
-        }
-        let retry = self.shown.error.is_some() || self.shown.url.is_empty();
-        if retry {
-            let text = self.field.read(cx).text(cx);
-            // A feed's sign-in page is no address to type, but the page may try it again. A file
-            // (#691) opens again as typed.
-            #[cfg(page)]
-            if !text.is_empty()
-                && text == self.shown.url
-                && normalize_input(&text).is_err()
-                && file_input(&text).is_none()
-            {
-                self.with_page(|p| p.navigate(&text, Zone::first(p.holds())));
-                self.shown.error = None;
-                cx.notify();
-                return;
+        let again = match &self.shown.error {
+            Some(failed) if !failed.page_died() => Some((failed.url.clone(), failed.typed.clone())),
+            _ if matches!(self.made, Made::Gone) || self.shown.url.is_empty() => {
+                Some((self.url().to_owned(), None))
             }
-            self.navigate(&text, window, cx);
-        }
-        #[cfg(page)]
-        if !retry {
-            self.with_page(|p| p.reload());
+            _ => None,
+        };
+        match again.filter(|(url, _)| !url.is_empty()) {
+            Some((url, typed)) => self.ask(url, typed, false, window, cx),
+            None => {
+                #[cfg(page)]
+                self.with_page(|p| p.reload());
+            }
         }
     }
 
@@ -970,7 +1298,7 @@ impl BrowserPane {
 
     /// A feed is stopped: a local page never is, it is what the agent built.
     pub(crate) fn feed_paused(&self) -> bool {
-        self.paused && Kept::of(&self.state.url) == Some(Kept::Feeds)
+        self.paused && is_feed_url(self.page_url())
     }
 
     /// The page's sound, off while it is not shown.
@@ -979,8 +1307,8 @@ impl BrowserPane {
     fn sound(&self) {
         #[cfg(page)]
         self.with_page(|p| {
-            // The Sound button is a feed's: a local page never keeps its mute.
-            let muted = self.muted && !is_local_page(&self.state.url);
+            // A local page has no Sound button: it never keeps a mute.
+            let muted = self.muted && !is_local_page(self.page_url());
             p.mute(self.hidden || muted || self.feed_paused())
         });
     }
@@ -1028,30 +1356,15 @@ impl BrowserPane {
         }
     }
 
-    /// The one line the stage shows instead of a page, and its ⓘ.
+    /// The one line the stage shows where there will be no page, and its ⓘ.
     fn note(&self) -> Option<(&'static str, SharedString)> {
         match &self.made {
-            Made::Off(why) => Some(("Browser pane unavailable", why.clone())),
+            Made::Off(why) => Some(("Browser unavailable", why.clone())),
             Made::Limit => Some((
                 "Too many browser panes",
                 "At most four at a time. Close one, then reopen this layout.".into(),
             )),
-            Made::Pending => None,
-            Made::Gone => {
-                Some(("Can't load this page", "Its browser ended. Reload starts it again.".into()))
-            }
-            Made::Ready => match &self.shown.error {
-                // #691: the leaf's file is gone (another device's, say): its address in the ⓘ.
-                Some(file) if self.shown.missing => Some(("File not found", file.clone().into())),
-                Some(error) => Some(("Can't load this page", error.clone().into())),
-                None if self.state.url.is_empty() && self.shown.url.is_empty() => Some((
-                    "Enter an address",
-                    "Local pages (localhost, 127.0.0.1 or [::1], any port), an .html file's \
-                     path, claude.ai, YouTube, TikTok or Instagram."
-                        .into(),
-                )),
-                None => None,
-            },
+            _ => None,
         }
     }
 
@@ -1085,11 +1398,8 @@ impl BrowserPane {
                 id: "bp-back",
                 glyph: icons::BACK,
                 label: "Back",
-                enabled: ready && self.shown.can_back,
-                run: |_this, _, _| {
-                    #[cfg(page)]
-                    _this.with_page(|p| p.back());
-                },
+                enabled: ready && self.can_go_back(),
+                run: |this, window, cx| this.go_back(window, cx),
             },
             BarAct {
                 id: "bp-forward",
@@ -1111,7 +1421,6 @@ impl BrowserPane {
                     run: |this, _, cx| {
                         #[cfg(page)]
                         this.with_page(|p| p.stop());
-                        this.shown.stopped = true;
                         this.shown.loading = false;
                         cx.notify();
                     },
@@ -1121,7 +1430,7 @@ impl BrowserPane {
                     id: "bp-reload",
                     glyph: icons::RELOAD,
                     label: "Reload",
-                    enabled: ready || matches!(self.made, Made::Gone),
+                    enabled: (ready && !self.is_empty()) || matches!(self.made, Made::Gone),
                     run: |this, window, cx| this.reload(window, cx),
                 }
             },
@@ -1187,13 +1496,11 @@ impl BrowserPane {
             cx.listener(|this, _: &ClickEvent, window, cx| {
                 if !this.shown.url.is_empty() {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(this.shown.url.clone()));
-                    trunkr_ui::toast(window, cx, "Address copied");
+                    trunkr_ui::flash(window, cx, "Copied");
                 }
             }),
         );
-        // A feed has its sound, a local page its zoom: the bar stays short.
-        let is_local = is_local_page(&self.shown.url);
-        let sound = (loaded && !is_local).then(|| {
+        let sound = (loaded && !is_local_page(&self.shown.url)).then(|| {
             let (glyph, label) =
                 if self.muted { (icons::SOUND_OFF, "Sound on") } else { (icons::SOUND_ON, "Mute") };
             bar_button("bp-sound", glyph, label, true, t).on_click(cx.listener(
@@ -1204,7 +1511,7 @@ impl BrowserPane {
                 },
             ))
         });
-        let zoom = (loaded && is_local).then(|| {
+        let zoom = loaded.then(|| {
             let step = |id: &'static str, sign: &'static str, up: bool| {
                 div().id(id).px(px(5.0)).cursor_pointer().child(sign).on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
@@ -1244,8 +1551,8 @@ impl BrowserPane {
                     }
                 }),
             );
-        // Esc puts back the address the page is on. A pane that will have no page shows the field
-        // greyed out and takes nothing.
+        // Without the keys the field is only a box with the address. A pane that will have no page
+        // shows it greyed out and takes nothing.
         let field = div().debug_selector(|| "bp-address".into());
         let field = if room.address {
             field.relative().flex_1().min_w(px(ADDRESS_LEAST))
@@ -1261,26 +1568,33 @@ impl BrowserPane {
                     .text_color(hsla(t.text_faint))
                     // One line: the bar is as tall as a button, and a second would lie over the
                     // header.
-                    .child(trunkr_ui::cut_text("bp-address-off", "localhost:5173")),
+                    .child(cut_text("bp-address-off", "Address or search")),
             )
         } else {
             field
                 .when(self.shown.loading, |d| d.opacity(0.8))
-                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                .capture_action(cx.listener(|this, _: &Down, _, cx| this.step_row(true, cx)))
+                .capture_action(cx.listener(|this, _: &Up, _, cx| this.step_row(false, cx)))
+                .capture_action(cx.listener(|this, _: &Delete, _, cx| this.forget_row(cx)))
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" {
-                        let shown = &this.shown.url;
-                        let url = if shown.is_empty() { &this.state.url } else { shown }.clone();
-                        this.field.update(cx, |f, cx| f.set_text(&url, cx));
+                        this.escape(window, cx);
                     }
                 }))
-                .child(self.field.clone())
+                .map(|field| {
+                    let in_use = self.field.focus_handle(cx).is_focused(window);
+                    match in_use || !room.address || self.bar_url().is_empty() {
+                        true => field.child(self.field.clone()),
+                        false => field.child(self.address_box(t, cx)),
+                    }
+                })
         };
         // The load line, under the address while a page loads.
         let line = loading.then(|| {
             div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(hsla(t.text_dim))
         });
         let field = field.children(line);
-        let local = (ready && is_local_url(&self.shown.url)).then(|| {
+        let local = (ready && is_here(self.bar_url())).then(|| {
             let badge = tag(div().id("bp-local-tag"), t).child("Local");
             Tip::new("bp-local", "Local connection", badge)
         });
@@ -1345,6 +1659,50 @@ impl BrowserPane {
             .child(more)
     }
 
+    /// The address field without the keys: the host stands out, so nobody takes one site for
+    /// another. A click gives the field the keys with the whole address selected.
+    fn address_box(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (before, host, rest) = shown_address(self.bar_url());
+        let text = SharedString::from(format!("{before}{host}{rest}"));
+        let end = before.len() + host.len();
+        let faint = HighlightStyle { color: Some(hsla(t.text_faint)), ..Default::default() };
+        let parts = [0..before.len(), end..text.len()].into_iter().filter(|part| !part.is_empty());
+        let shown = StyledText::new(text.clone()).with_highlights(parts.map(|part| (part, faint)));
+        div()
+            .id("bp-address-box")
+            .debug_selector(|| "bp-address-box".into())
+            .flex()
+            .items_center()
+            .h(px(tokens::CTL_H_SM))
+            .px(px(tokens::SPACE_SM))
+            .bg(hsla(t.bg_elev))
+            .border_1()
+            .border_color(hsla(t.field_line()))
+            .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
+            .font_family(ui_font())
+            .text_size(px(tokens::CTL_FONT_SM))
+            .line_height(relative(tokens::LINE_HEIGHT))
+            .text_color(hsla(t.text))
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    // The pane's own box would take the keys.
+                    window.prevent_default();
+                    window.focus(&this.field.focus_handle(cx), cx);
+                }),
+            )
+            .child(
+                Tip::new("bp-address-text", text, shown)
+                    .when_cut()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+            )
+    }
+
     /// "Find on page": the text, the match before and the next one, and its close. Enter finds
     /// the next, Esc closes.
     fn render_find(&mut self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
@@ -1375,15 +1733,9 @@ impl BrowserPane {
         })
     }
 
-    /// The stage: its ground around the page, the page placed in it, or the note (an empty pane's
-    /// with the quick-start tiles under it).
+    /// The stage: its ground around the page, the page placed in it, and what shows instead of one.
     fn render_stage(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let show = self.ready()
-            && !self.shown.url.is_empty()
-            && self.shown.error.is_none()
-            && !self.covered
-            && !self.hidden
-            && !self.feed_paused();
+        let show = self.shows_page();
         let device = self.state.device.unwrap_or(Device::Fit);
         let rotated = self.state.rotated;
         let (holes, page_at) = (self.holes.clone(), self.page_at.clone());
@@ -1391,11 +1743,15 @@ impl BrowserPane {
         let radius = trunkr_ui::inner_rpx(tokens::RADIUS_MD);
         #[cfg(page)]
         let page = self.page.clone();
-        let empty = self.ready() && self.is_empty();
-        // The zoom is a local page's: a feed has no control to undo it.
-        let user_zoom = if is_local_page(&self.shown.url) { self.zoom } else { 1.0 };
-        let tiles = empty.then(|| render_quick_start(t, &self.listening, recent(cx), cx));
-        let note = self.note().map(|(text, tip)| {
+        #[cfg(page)]
+        let (keys, focus) = (self.keys_to_page.clone(), self.focus.clone());
+        let user_zoom = self.zoom;
+        let rows = self.render_rows(t, cx);
+        let error = self.render_error(t, cx);
+        let starting = matches!(self.made, Made::Pending) && self.slow_start && self.rows.is_none();
+        let starting = starting.then(|| ("Starting the browser\u{2026}", None));
+        let note = self.note().map(|(text, tip)| (text, Some(tip))).or(starting);
+        let note = note.map(|(text, tip)| {
             div()
                 .absolute()
                 .top_0()
@@ -1417,12 +1773,12 @@ impl BrowserPane {
                         .gap(px(4.0))
                         .text_size(px(tokens::UI_FONT_SM))
                         .text_color(hsla(t.text_faint))
-                        .child(trunkr_ui::cut_text("bp-note-text", text))
-                        .child(div().flex_none().child(info_tip("bp-note", tip))),
+                        .child(cut_text("bp-note-text", text))
+                        .children(tip.map(|tip| div().flex_none().child(info_tip("bp-note", tip)))),
                 )
-                .children(tiles)
         });
-        let paused = (self.ready() && self.feed_paused()).then(|| {
+        let stopped = self.ready() && self.feed_paused();
+        let paused = (stopped && self.rows.is_none() && self.shown.error.is_none()).then(|| {
             let tip = "A feed stops when the agents in this tab finish, and plays on when one \
                        works again.";
             div()
@@ -1488,6 +1844,11 @@ impl BrowserPane {
                 if let Some(page) = &page {
                     let scale = window.scale_factor();
                     page.place(hole.map(|h| (physical(h, scale), zoom * user_zoom)));
+                    // The user went on from the field to another part of the app: not to the page.
+                    let asked = hole.is_some() && window.is_window_active() && keys.take();
+                    if asked && focus.is_focused(window) {
+                        page.take_keys();
+                    }
                 }
                 let _ = (zoom, user_zoom);
             },
@@ -1504,6 +1865,19 @@ impl BrowserPane {
             .child(stage)
             .children(note)
             .children(paused)
+            .children(error)
+            .children(rows)
+    }
+
+    /// Whether its page shows: nothing of the app is in its place.
+    fn shows_page(&self) -> bool {
+        self.ready()
+            && !self.shown.url.is_empty()
+            && self.shown.error.is_none()
+            && self.rows.is_none()
+            && !self.covered
+            && !self.hidden
+            && !self.feed_paused()
     }
 }
 
@@ -1527,129 +1901,6 @@ impl Render for BrowserPane {
             .children(find)
             .child(self.render_stage(&t, cx))
     }
-}
-
-/// An empty pane's quick start (#299): the dev servers as quiet chips, the port in the terminal's
-/// font; the feeds as small portrait cards, the shape of what they play, washed in their brands'
-/// colours darkened enough for white text in either theme.
-fn render_quick_start(
-    t: &ChromeTheme,
-    listening: &[u16],
-    recent: Vec<(String, String)>,
-    cx: &mut Context<BrowserPane>,
-) -> Div {
-    let (hover, edge) = (hsla(t.hover), hsla(t.border_active));
-    let any_recent = !recent.is_empty();
-    // The last local pages (#515): the address without its scheme, and the title it had.
-    let recents =
-        recent.into_iter().enumerate().map(|(i, (url, title))| {
-            let label = url.trim_start_matches("http://").trim_end_matches('/').to_owned();
-            div()
-                .id(("bp-recent", i))
-                .flex()
-                .justify_between()
-                .gap(px(12.0))
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
-                .text_size(px(tokens::UI_FONT_SM))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .child(div().truncate().text_color(hsla(t.text)).child(label))
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(px(160.0))
-                        .truncate()
-                        .text_color(hsla(t.text_faint))
-                        .child(title),
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.navigate(&url, window, cx)
-                }))
-        });
-    let recents = div().flex().flex_col().w_full().max_w(px(360.0)).children(recents);
-    let recents = any_recent.then_some(recents);
-    let ports = DEV_PORTS.iter().map(|&(port, server)| {
-        // A server answers on it right now: the chip is brighter.
-        let up = listening.contains(&port);
-        div()
-            .id(("bp-port", usize::from(port)))
-            .flex()
-            .flex_col()
-            .items_center()
-            .w(px(68.0))
-            .py(px(6.0))
-            .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
-            .border_1()
-            .border_color(hsla(if up { t.ring() } else { t.border }))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover).border_color(edge))
-            .child(
-                div()
-                    .font_family(mono_font())
-                    .text_size(px(tokens::UI_FONT_LG))
-                    .text_color(hsla(t.text))
-                    .child(format!(":{port}")),
-            )
-            .child(
-                div()
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(if up { t.text } else { t.text_faint }))
-                    .child(server),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.navigate(&dev_url(port), window, cx)
-            }))
-    });
-    let (black, white) = (Rgba::hex(0x000000), Rgba::hex(0xFFFFFF));
-    let feeds = FEEDS.iter().enumerate().map(|(i, feed)| {
-        let (top, bottom) = feed.tint;
-        let wash = linear_gradient(
-            180.0,
-            linear_color_stop(hsla(top.mix(black, 0.85)), 0.0),
-            linear_color_stop(hsla(bottom.mix(black, 0.55)), 1.0),
-        );
-        let url = feed.url;
-        div()
-            .id(("bp-feed", i))
-            .flex()
-            .flex_col()
-            .justify_end()
-            .w(px(96.0))
-            .h(px(160.0))
-            .p(px(10.0))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-            .bg(wash)
-            .border_1()
-            .border_color(hsla(white.with_alpha(0.08)))
-            .cursor_pointer()
-            .hover(move |s| s.border_color(hsla(white.with_alpha(0.6))))
-            .child(
-                div()
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(white.with_alpha(0.75)))
-                    .child(feed.site),
-            )
-            .child(
-                div()
-                    .text_size(px(tokens::UI_FONT_LG))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hsla(white))
-                    .child(feed.name),
-            )
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| this.navigate(url, window, cx)),
-            )
-    });
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(18.0))
-        .child(div().flex().flex_wrap().justify_center().gap(px(6.0)).children(ports))
-        .children(recents)
-        .child(div().flex().flex_wrap().justify_center().gap(px(8.0)).children(feeds))
 }
 
 /// How wide the size chip is with `label` whole ([`tag`]'s padding and border around it).
@@ -1720,10 +1971,29 @@ const START_FAILED: &str = if cfg!(windows) {
 /// Why a Linux session under Wayland has no page.
 const NO_SESSION: &str = "Browser panes need an X11 session on Linux for now.";
 
+/// Why there is no page without the window to put it in.
+#[cfg(page)]
+const NO_PARENT: &str =
+    if cfg!(target_os = "linux") { NO_SESSION } else { "No window to show the page in." };
+
 /// Why Linux without a working WebKit sandbox has no page (#502): bubblewrap and xdg-dbus-proxy
 /// missing, or bubblewrap refused its user namespace.
 #[cfg(all(target_os = "linux", page))]
 const NO_SANDBOX: &str = "Browser panes need a working bubblewrap sandbox.";
+
+/// What of `window` a page goes into.
+#[cfg(windows)]
+fn page_parent(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(windows::Win32::Foundation::HWND(h.hwnd.get() as _)),
+        _ => None,
+    }
+}
+#[cfg(target_os = "macos")]
+use page::host_view as page_parent;
+#[cfg(all(target_os = "linux", page))]
+use page::x11_window as page_parent;
 
 /// Whether this window's session can hold a page: everywhere but Linux under Wayland.
 fn page_session(_window: &Window) -> bool {
@@ -1931,7 +2201,7 @@ mod tests {
         let (host, cx) = narrow_pane(Device::Fit, cx);
         let pane = host.update(cx, |h, _| h.pane.clone());
         pane.update(cx, |p, cx| {
-            p.made = Made::Gone;
+            p.made = Made::Limit;
             cx.notify();
         });
         let overlay = host.update(cx, |h, _| h.overlay.clone());
@@ -2110,56 +2380,49 @@ mod tests {
         cx.update(|_, cx| assert!(field.read(cx).text(cx).contains('x'), "the keys went nowhere"));
     }
 
+    /// The leaf's address asked for again, as at a start.
+    fn load_leaf(pane: &Entity<BrowserPane>, cx: &mut VisualTestContext) {
+        pane.update_in(cx, |p, window, cx| {
+            p.made = Made::Ready;
+            let url = p.state.url.clone();
+            p.ask(url, None, false, window, cx);
+        });
+    }
+
     /// #691: a leaf on an HTML file, as the app starts again, has its folder served again.
     #[gpui::test]
     fn a_file_leaf_is_served_from_its_folder_again(cx: &mut TestAppContext) {
         let (_top, site) = mockups();
         let file = html_file(&site.join("a.html"), &[]).unwrap();
         let (pane, cx) = pane_on(&file.url(), cx);
-        pane.update(cx, |p, _| p.load());
+        load_leaf(&pane, cx);
         cx.update(|_, cx| {
             let p = pane.read(cx);
             assert_eq!(p.url(), file.url());
             assert_eq!(p.files.as_ref().map(|s| s.folder()), Some(file.folder.as_path()));
-            assert_eq!((p.shown.error.as_deref(), p.shown.missing), (None, false));
+            assert_eq!(p.shown.error, None);
         });
     }
 
-    /// #691: a leaf on an HTML file that is gone (another device's) says so in its one line.
+    /// #691: a leaf on an HTML file that is gone (another device's: a Mac's path on Windows, and
+    /// the other way) says so, and keeps its address, so no save syncs an empty one back.
     #[gpui::test]
     fn a_file_leaf_whose_file_is_gone_says_so(cx: &mut TestAppContext) {
         let (_top, site) = mockups();
         let gone = HtmlFile { folder: site, name: "gone.html".into() }.url();
-        let (pane, cx) = pane_on(&gone, cx);
-        pane.update(cx, |p, _| {
-            p.made = Made::Ready;
-            p.load();
-        });
-        cx.update(|_, cx| {
-            let p = pane.read(cx);
-            assert!(p.files.is_none());
-            let (line, tip) = p.note().expect("a line in the stage");
-            assert_eq!((line, tip.to_string()), ("File not found", gone.clone()));
-        });
-    }
-
-    /// #691: a leaf on another device's file (a Mac's path on Windows, and the other way) keeps
-    /// its address, so no save syncs an empty one back, and says the file is not found.
-    #[gpui::test]
-    fn a_file_leaf_from_another_device_says_file_not_found(cx: &mut TestAppContext) {
         let theirs =
             if cfg!(windows) { "file:///Users/me/m/a.html" } else { "file:///C:/m/a.html" };
-        let (pane, cx) = pane_on(theirs, cx);
-        pane.update(cx, |p, _| {
-            p.made = Made::Ready;
-            p.load();
-        });
-        cx.update(|_, cx| {
-            let p = pane.read(cx);
-            assert_eq!(p.url(), theirs);
-            let (line, tip) = p.note().expect("a line in the stage");
-            assert_eq!((line, tip.to_string()), ("File not found", theirs.to_owned()));
-        });
+        for url in [gone.as_str(), theirs] {
+            let (pane, cx) = pane_on(url, cx);
+            load_leaf(&pane, cx);
+            cx.update(|_, cx| {
+                let p = pane.read(cx);
+                assert!(p.files.is_none());
+                assert_eq!((p.url(), p.state.url.as_str()), (url, url));
+                let failed = p.shown.error.as_ref().expect("an error page");
+                assert_eq!(failed.says().0, "File not found");
+            });
+        }
     }
 
     /// #691: a file right in the temp folder is not served: its page would read what every
@@ -2177,24 +2440,25 @@ mod tests {
 
     /// #691: a file's pane shows a file's address only, never its server's, and a file shares
     /// its page with no other address: Back would lead to its server's address, which the leaf
-    /// and the recent list would then hold.
+    /// would then hold. Every site shares one profile, a feed's too.
     #[gpui::test]
     fn a_files_page_is_shared_with_no_other_address(cx: &mut TestAppContext) {
         let (_top, site) = mockups();
         let file = html_file(&site.join("a.html"), &[]).unwrap().url();
         let local = "http://localhost:5173/";
         let (pane, cx) = pane_on("", cx);
-        pane.update(cx, |p, _| {
-            // A page that loaded nothing takes a file as it is; a local server's page takes none.
-            assert!(!p.needs_new_page(None, local) && !p.needs_new_page(None, &file));
-            p.shown.url = local.into();
-            assert!(p.needs_new_page(None, &file) && !p.needs_new_page(None, "http://[::1]:3000/"));
-            assert!(p.needs_new_page(None, "https://www.youtube.com/"), "another profile");
+        pane.update_in(cx, |p, window, cx| {
+            let shared = Store::of(local, 1);
+            assert!(p.needs_new_page(&shared, &file));
+            for other in [local, "https://www.youtube.com/", "https://example.com/"] {
+                assert!(!p.needs_new_page(&shared, other), "{other}");
+            }
             assert_eq!(p.address_of(local).as_deref(), Some(local));
             // On a file: nothing else in its page, and no address but a file's of its folder.
-            p.state.url = file.clone();
-            p.load();
-            assert!(p.needs_new_page(None, local) && p.needs_new_page(None, &file));
+            p.made = Made::Ready;
+            p.go(file.clone(), None, window, cx);
+            let private = Store::of(&file, 1);
+            assert!(p.needs_new_page(&private, local) && p.needs_new_page(&private, &file));
             let server = p.files.as_ref().expect("its folder's server");
             let (at, base) = (server.url_of("a.html"), server.zone().file_base().unwrap());
             assert_eq!(p.address_of(&at), Some(file.clone()));
@@ -2215,6 +2479,7 @@ mod tests {
         let file = html_file(&site.join("a.html"), &[]).unwrap();
         let (opened, other) = (file.url(), HtmlFile { name: "b.html".into(), ..file }.url());
         let (pane, cx) = pane_on(&opened, cx);
+        load_leaf(&pane, cx);
         let offers = |p: &BrowserPane, cx: &Context<BrowserPane>| {
             let named = |i: &MenuItem| match i {
                 MenuItem::Item { label, .. } => label.as_ref() == "Open in system browser",
@@ -2223,18 +2488,20 @@ mod tests {
             p.more_items(cx).iter().any(named)
         };
         pane.update_in(cx, |p, window, cx| {
-            p.made = Made::Ready;
-            p.load();
-            // The user clicked on to b.html: the leaf stays on the file the agent opened.
+            // The page came, and the user clicked on to b.html: the leaf stays on the file the
+            // agent opened.
+            p.asked = None;
             p.page_went(other.clone(), cx);
             assert_eq!((p.shown.url.as_str(), p.url()), (other.as_str(), opened.as_str()));
             p.reload_for_agent(window, cx);
-            assert_eq!((p.shown.url.as_str(), p.reloads), (opened.as_str(), 1));
-            // After a failed load too: the page the agent names, not what the address bar says.
-            p.shown.error = Some("refused".into());
+            let asked = p.asked.as_ref().map(|asked| asked.url.as_str());
+            assert_eq!((asked, p.reloads), (Some(opened.as_str()), 1));
+            // After a failed load too: the page the agent names, not what the field says.
+            p.asked.as_mut().unwrap().begun = true;
+            p.failed(Why::Load(LoadError::Reset), window, cx);
             p.field.update(cx, |f, cx| f.set_text("localhost:9", cx));
             p.reload_for_agent(window, cx);
-            assert_eq!((p.url(), p.shown.error.as_deref()), (opened.as_str(), None));
+            assert_eq!(p.asked.as_ref().map(|asked| asked.url.as_str()), Some(opened.as_str()));
             // WebView2 names a page without a title by its address: the server's, token and all.
             let served = p.files.as_ref().expect("its folder's server").url_of("a.html");
             for title in [served.replacen("http://", "", 1), served] {
@@ -2247,6 +2514,192 @@ mod tests {
             p.files = None;
             p.shown.url = "http://localhost:5173/".into();
             assert!(offers(p, cx));
+        });
+    }
+
+    /// The rows under the address field are in the page's place: it hides while they show, and is
+    /// back as it was on Esc. Another Esc leaves the field.
+    #[gpui::test]
+    fn the_rows_hide_the_page_until_esc(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        let shows = |cx: &mut VisualTestContext| {
+            pane.update(cx, |p, _| p.holes.borrow_mut().clear());
+            drawn_wide(&host, 900.0, cx);
+            pane.update(cx, |p, _| p.holes.borrow().len() == 1)
+        };
+        assert!(shows(cx));
+        // A click takes the whole address, and shows no rows yet.
+        let address = cx.debug_bounds("bp-address-box").expect("the address");
+        cx.simulate_click(address.center(), gpui::Modifiers::none());
+        assert!(shows(cx));
+        assert!(cx.debug_bounds("bp-address-box").is_none(), "the field has the keys");
+        cx.simulate_input("exa");
+        assert!(!shows(cx), "the page lies under the rows");
+        assert!(cx.debug_bounds("bp-row-0").is_some());
+        pane.update(cx, |p, cx| assert_eq!(p.field.read(cx).text(cx), "exa"));
+
+        cx.simulate_keystrokes("escape");
+        assert!(shows(cx), "the page is not back");
+        pane.update_in(cx, |p, window, cx| {
+            assert_eq!(p.field.read(cx).text(cx), "http://localhost:5173/");
+            assert_eq!(p.shown.url, "http://localhost:5173/");
+            assert!(p.field.focus_handle(cx).is_focused(window));
+        });
+        cx.simulate_keystrokes("escape");
+        pane.update_in(cx, |p, window, cx| {
+            assert!(!p.field.focus_handle(cx).is_focused(window));
+            assert!(p.keys_to_page.get(), "the page gets the keys");
+        });
+    }
+
+    /// Down and Up walk the rows, Enter opens the one that is picked, Delete takes a page out of
+    /// the history, and a refused text says why in the first row's place.
+    #[gpui::test]
+    fn the_rows_are_walked_opened_and_forgotten(cx: &mut TestAppContext) {
+        let (host, cx) = narrow_pane(Device::Fit, cx);
+        let pane = host.update(cx, |h, _| h.pane.clone());
+        cx.update(|_, cx| {
+            history::record("https://example.com/a", "First", cx);
+            history::record("https://example.com/b", "Second", cx);
+            history::record("https://example.com/b", "Second", cx);
+        });
+        let urls = |cx: &mut VisualTestContext| {
+            pane.update(cx, |p, _| {
+                let rows = p.rows.as_ref().expect("the rows");
+                let urls: Vec<_> = rows.list.iter().map(|row| row.url.clone()).collect();
+                (urls, rows.at)
+            })
+        };
+        let field = pane.update(cx, |p, cx| p.field.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&field, cx));
+        drawn_wide(&host, 900.0, cx);
+        cx.simulate_input("exam");
+        drawn_wide(&host, 900.0, cx);
+        let (search, a, b) = (
+            "https://duckduckgo.com/?q=exam".to_owned(),
+            "https://example.com/a".to_owned(),
+            "https://example.com/b".to_owned(),
+        );
+        assert_eq!(urls(cx), (vec![search.clone(), b.clone(), a.clone()], Some(0)));
+        cx.simulate_keystrokes("down down down up");
+        assert_eq!(urls(cx).1, Some(1));
+        cx.simulate_keystrokes("delete");
+        assert_eq!(urls(cx), (vec![search, a.clone()], Some(1)));
+        pane.update(cx, |p, cx| assert_eq!(p.field.read(cx).text(cx), "exam", "the text stays"));
+        cx.simulate_keystrokes("enter");
+        pane.update(cx, |p, _| {
+            assert!(p.rows.is_none());
+            assert_eq!(p.asked.as_ref().map(|asked| asked.url.as_str()), Some(a.as_str()));
+        });
+
+        cx.update(|window, cx| window.focus(&field, cx));
+        drawn_wide(&host, 900.0, cx);
+        cx.simulate_input("javascript:x");
+        drawn_wide(&host, 900.0, cx);
+        assert!(cx.debug_bounds("bp-refusal").is_some());
+        assert_eq!(urls(cx), (Vec::new(), None));
+        cx.simulate_keystrokes("enter");
+        pane.update(cx, |p, cx| {
+            assert_eq!(p.asked.as_ref().map(|asked| asked.url.as_str()), Some(a.as_str()));
+            assert_eq!(p.field.read(cx).text(cx), "javascript:x", "the refused text went");
+        });
+    }
+
+    /// What a page would say: its address and title now.
+    #[cfg(page)]
+    fn page_at(url: &str, title: &str) -> Option<PageState> {
+        Some(PageState {
+            url: url.into(),
+            title: title.into(),
+            can_back: false,
+            can_forward: false,
+        })
+    }
+
+    /// The bar shows an address that failed; the leaf keeps its own until a load succeeds, which
+    /// takes the error away. A typed one is known as typed.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_failed_load_leaves_the_leaf_where_it_was(cx: &mut TestAppContext) {
+        let local = "http://localhost:5173/";
+        let (pane, cx) = pane_on(local, cx);
+        pane.update_in(cx, |p, window, cx| {
+            p.made = Made::Ready;
+            p.shown.url = local.into();
+            assert!(p.navigate("example.com/x?token=1", window, cx));
+            let site = "https://example.com/x?token=1";
+            assert_eq!((p.url(), p.state.url.as_str()), (site, local));
+            // What the load before says on its way out is nobody's error.
+            p.on_page(PageEvent::Loaded(Err(LoadError::Reset)), window, cx);
+            assert_eq!(p.shown.error, None);
+
+            p.on_page(PageEvent::Loading(site.into()), window, cx);
+            p.on_page(PageEvent::Loaded(Err(LoadError::Refused)), window, cx);
+            let failed = p.shown.error.clone().expect("an error page");
+            assert_eq!(
+                (failed.url.as_str(), failed.typed.as_deref()),
+                (site, Some("example.com/x?token=1"))
+            );
+            assert_eq!((p.bar_url(), p.state.url.as_str()), (site, local));
+            assert!(!p.shows_page());
+
+            // Again: the error stays until a page is there, and the leaf has no token.
+            p.reload(window, cx);
+            assert!(p.shown.error.is_some() && p.asked.is_some());
+            p.on_page(PageEvent::Loading(site.into()), window, cx);
+            p.fake = page_at(site, "Example");
+            p.on_page(PageEvent::Commit, window, cx);
+            assert_eq!((p.shown.error.as_ref(), p.asked.is_none()), (None, true));
+            assert_eq!((p.state.url.as_str(), p.shows_page()), (site, true));
+            assert_eq!(p.state.to_json()["url"], "https://example.com/x");
+
+            // It is in the history, and takes its title when that comes late.
+            p.on_page(PageEvent::Loaded(Ok(())), window, cx);
+            p.fake = page_at(site, "Example, loaded");
+            p.on_page(PageEvent::Changed, window, cx);
+            let rows = history::start_rows(&[], cx);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].url, "https://example.com/x");
+            assert_eq!(rows[0].title, "Example, loaded");
+        });
+    }
+
+    /// A load that was stopped leaves the page that was there, or the error; a page that crashed
+    /// is loaded again.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_stopped_load_leaves_what_was_there(cx: &mut TestAppContext) {
+        let local = "http://localhost:5173/";
+        let (pane, cx) = pane_on(local, cx);
+        pane.update_in(cx, |p, window, cx| {
+            p.made = Made::Ready;
+            p.fake = page_at(local, "Shop");
+            p.shown.url = local.into();
+            let stop = |p: &mut BrowserPane, window: &mut Window, cx: &mut Context<BrowserPane>| {
+                p.go("https://example.com/".into(), None, window, cx);
+                p.on_page(PageEvent::Loading("https://example.com/".into()), window, cx);
+                assert_eq!(p.bar_url(), "https://example.com/");
+                p.on_page(PageEvent::Stopped, window, cx);
+            };
+            stop(p, window, cx);
+            assert_eq!((p.bar_url(), p.shows_page()), (local, true));
+
+            p.on_page(PageEvent::Loading(format!("{local}a")), window, cx);
+            p.on_page(PageEvent::Loaded(Err(LoadError::Refused)), window, cx);
+            stop(p, window, cx);
+            let failed = p.shown.error.as_ref().expect("the error before");
+            assert_eq!(failed.url, format!("{local}a"));
+            // Its server is asked for, and its page loads as soon as it answers.
+            assert_eq!(p.to_ask().1.len(), 2);
+            p.heard(None, true, window, cx);
+            assert_eq!(p.url(), format!("{local}a"));
+            assert!(p.to_ask().1.is_empty(), "one load at a time");
+
+            p.asked = None;
+            p.on_page(PageEvent::Gone, window, cx);
+            assert_eq!(p.shown.error.as_ref().unwrap().says().0, "The browser ended");
+            assert!(p.shown.error.as_ref().unwrap().page_died());
         });
     }
 }
