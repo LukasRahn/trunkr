@@ -483,7 +483,7 @@ pub fn tour_steps(
             ..step(
                 "tabs",
                 "Tabs",
-                "We just opened a scratch tab. Up here are the tabs of the project you are in.",
+                "We just opened a scratch tab. Up here are the tabs of a project.",
                 [app_key("new-tab", "new tab"), app_key("close-tab", "close tab")].concat(),
                 Tabbar,
             )
