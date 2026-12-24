@@ -95,15 +95,15 @@ pub const SYNTAX_KEYS: [(&str, &str); 11] = [
     ("meta", "meta and preprocessor lines"),
 ];
 
-/// The agents' state colours (sidebar dots, tabs, pane headers, Activity), in
-/// [`STATE_DEFAULTS`]' order.
+/// The agents' state colours (sidebar, tabs, pane headers, Activity), in [`STATE_DEFAULTS`]' order.
+/// The last three colour nothing any more: a file that sets them stays good.
 pub const STATE_KEYS: [(&str, &str); 6] = [
     ("working", "an agent at work"),
-    ("needsYou", "an agent that waits for the user's answer"),
+    ("needsYou", "an agent that needs the user: an answer or an approval"),
     ("done", "an agent that finished"),
-    ("idle", "an agent at rest"),
-    ("exited", "a shell that ended"),
-    ("approval", "an agent that waits for the user's approval"),
+    ("idle", "no longer shown"),
+    ("exited", "no longer shown"),
+    ("approval", "no longer shown"),
 ];
 
 /// Every colour a theme draws in: the chrome (with the agents' states), the terminal and the
