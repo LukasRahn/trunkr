@@ -94,10 +94,67 @@
 
 !macro customUnInstallCheck
   !insertmacro updateBannerUninstallCheck
+  !insertmacro uninstallOlderApp SHELL_CONTEXT
 !macroend
 
 !macro customUnInstallCheckCurrentUser
   !insertmacro updateBannerUninstallCheck
+  !insertmacro uninstallOlderApp HKCU
+!macroend
+
+; The app had another name before, and with it another appId: to the template an install of it is a
+; stranger, and both would stand side by side. So this runs that one's own uninstaller, as the
+; template's uninstallOldVersion runs the last version's: silently and in its update mode
+; (`--updated /KEEP_APP_DATA`), which deletes no data - the app moves that at its first start
+; (trunkr_config::rename). Never with a switch that deletes any. The checks above are the place for
+; it: the last one before the new files are unpacked, so nothing of theirs is removed where both
+; have one folder, and only reached once this install is known to go on.
+;
+; Where that uninstaller fails (a file in use, a policy), the older app stays beside this one, and
+; the next update tries again: no reason to stop. A per-machine install of it is only seen by a
+; per-machine install of this one (SHELL_CONTEXT): removing it takes the rights that one has.
+;
+; The key is electron-builder's GUID of the former appId; `takeover.test.mjs` sets its own.
+!ifndef OLDER_APP_KEY
+  !define OLDER_APP_KEY "b17bc380-4a7f-59fa-8591-5404dacd14b0"
+!endif
+
+!macro uninstallOlderApp ROOT
+  ReadRegStr $R1 ${ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\${OLDER_APP_KEY}" "UninstallString"
+  ${If} $R1 != ""
+    ; `"<folder>\Uninstall <name>.exe" /currentuser`
+    !insertmacro GetInQuotes $R1 "$R1"
+  ${EndIf}
+  ${If} $R1 != ""
+  ${AndIf} ${FileExists} "$R1"
+    ReadRegStr $R2 ${ROOT} "Software\${OLDER_APP_KEY}" "InstallLocation"
+    ${If} $R2 == ""
+      Push $R1
+      Call GetFileParent
+      Pop $R2
+    ${EndIf}
+    ${If} "${ROOT}" == "HKCU"
+    ${OrIf} $installMode == "CurrentUser"
+      StrCpy $R3 "/currentuser"
+    ${Else}
+      StrCpy $R3 "/allusers"
+    ${EndIf}
+    ; From a copy, as its folder goes.
+    CopyFiles /SILENT "$R1" "$PLUGINSDIR\older-uninstaller.exe"
+    ${For} $R4 1 5
+      ClearErrors
+      ExecWait '"$PLUGINSDIR\older-uninstaller.exe" /S /KEEP_APP_DATA $R3 --updated _?=$R2' $R0
+      ${If} ${Errors}
+        StrCpy $R0 "not started"
+      ${EndIf}
+      ${If} $R0 == 0
+        ${ExitFor}
+      ${EndIf}
+      Sleep 1000
+    ${Next}
+    DetailPrint "The older version's uninstaller: $R0"
+    ClearErrors
+  ${EndIf}
 !macroend
 
 ; #363 - "delete my data" at the uninstall.
@@ -106,8 +163,8 @@
 ; template deletes $APPDATA\<name> and knows nothing else of ours (app-builder-lib 26.15.3,
 ; templates/nsis/uninstaller.nsh). Instead the app itself deletes, as
 ; `Trunkr.exe --delete-user-data` (trunkr_pulse::uninstall, where `cargo test` reaches it): the
-; data folder, the updater's folder, the app's folder in the home folder and the Pulse hook, the
-; hook's registration first. customUnInstall runs before the template removes the files, so the exe
+; data folder, the updater's folder, the app's folder in the home folder and the Pulse hook, under
+; the app's former name too, the hook's registration first. customUnInstall runs before the template removes the files, so the exe
 ; is still there.
 ;
 ; Deleted only when the user asked:
