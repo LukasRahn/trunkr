@@ -1,5 +1,5 @@
 # The scripted run's own check (#1005): each kind of step against the app's real window.
-# Its config (basics.json) has a workspace whose name the sidebar cuts.
+# Its config (basics.json) has a project whose name the sidebar cuts.
 
 wait "Tab 1" 30s
 
@@ -10,13 +10,13 @@ wait "123321" 10s
 
 # A chord does what it does from a keyboard: Ctrl+Shift+H opens Home.
 keys ctrl-shift-h
-wait "Search workspaces and folders" 5s
+wait "Search projects and folders" 5s
 picture home
 click "Resume"
-gone "Search workspaces and folders" 5s
+gone "Search projects and folders" 5s
 
 # A right-click on the pane's header opens its menu, Escape closes it.
-right-click 400,58
+right-click 400,94
 wait "Copy path" 5s
 keys escape
 gone "Copy path" 5s
