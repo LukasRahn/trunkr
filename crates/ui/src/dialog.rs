@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt, AnyView, App, Context, Entity, FocusHandle, Focusable, KeyBinding, MouseButton,
-    ScrollHandle, SharedString, WeakEntity, WeakFocusHandle, Window, actions, div, prelude::*, px,
-    relative,
+    ScrollHandle, SharedString, WeakEntity, WeakFocusHandle, Window, actions, canvas, div,
+    prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::dialog::{ChoiceKind, ChoiceSpec, check_safe_defaults, enter_target};
@@ -280,8 +280,9 @@ impl Render for DialogView {
                 .focus_handle(&c.focus)
                 .on_press(cx.listener(move |this, _, window, cx| this.choose(i, false, window, cx)))
         });
+        let id = self.id;
         let card = div()
-            .id(("dialog-card", self.id as usize))
+            .id(("dialog-card", id as usize))
             .key_context(CONTEXT)
             .track_focus(&self.card_focus)
             .on_action(cx.listener(Self::on_dismiss))
@@ -334,6 +335,19 @@ impl Render for DialogView {
             .children(self.footer.clone().map(|footer| div().flex_none().child(footer)))
             .child(
                 div().flex().flex_none().flex_wrap().justify_end().gap(px(10.0)).children(buttons),
+            )
+            // Where the card is, for a flash under it.
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        if let Some(host) = OverlayHost::for_window(window, cx) {
+                            host.update(cx, |h, _| h.dialog_drawn(id, bounds));
+                        }
+                    },
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .inset_0(),
             )
             .children(self.close.clone().map(|handle| {
                 div().absolute().top(px(10.0)).right(px(10.0)).child(

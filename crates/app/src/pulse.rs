@@ -40,11 +40,6 @@ impl PulseSettings {
     pub fn enabled(&self) -> bool {
         self.0["enabled"] == true
     }
-
-    /// The header shows the mode, the subagents and the turn's duration too.
-    pub fn telemetry(&self) -> bool {
-        self.0["telemetry"] == true
-    }
 }
 
 /// Whether the app runs with Pulse on.
@@ -324,10 +319,10 @@ mod tests {
 
     #[test]
     fn the_settings_read_only_a_real_true() {
-        let on = config(json!({"settings": {"pulse": {"enabled": true, "telemetry": "yes"}}}));
-        let pulse = PulseSettings::from_config(&on);
-        assert!(pulse.enabled());
-        assert!(!pulse.telemetry());
+        let on = config(json!({"settings": {"pulse": {"enabled": true}}}));
+        assert!(PulseSettings::from_config(&on).enabled());
+        let text = config(json!({"settings": {"pulse": {"enabled": "yes"}}}));
+        assert!(!PulseSettings::from_config(&text).enabled());
         assert!(!PulseSettings::from_config(&config(json!({}))).enabled());
     }
 

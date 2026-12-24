@@ -674,6 +674,62 @@ fn a_refusal_toast_carries_a_dot_and_a_success_none(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("toast-dot").is_none(), "a success carries the refusal's dot");
 }
 
+/// A flash hangs under what it answers: the press; after a key the top dialog's card, and with no
+/// dialog the window's home. A modifier let go is no key.
+#[gpui::test]
+fn a_flash_hangs_under_the_press_or_after_a_key_under_the_dialog_or_the_home(
+    cx: &mut TestAppContext,
+) {
+    let (root, cx) = setup(cx);
+    let said = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| trunkr_ui::flash(window, cx, "Copied"));
+        frame(cx);
+        bounds(cx, "flash").origin
+    };
+    // Untouched yet, and no home: under the title bar, from its middle.
+    let middle = cx.update(|window, _| window.viewport_size().width / 2.0);
+    assert_eq!(said(cx), point(middle, px(8.0)));
+
+    let home = gpui::Bounds::new(point(px(200.0), px(40.0)), gpui::size(px(300.0), px(30.0)));
+    root.update(cx, |r, cx| r.overlay.update(cx, |h, _| h.set_home(move || Some(home))));
+    assert_eq!(said(cx), point(px(200.0), px(76.0)), "not under the home");
+
+    let press = point(px(320.0), px(200.0));
+    click(cx, press);
+    let beside = said(cx);
+    assert_eq!(beside.x, press.x);
+    assert!(beside.y > press.y && beside.y < press.y + px(30.0), "{beside:?}");
+    cx.simulate_modifiers_change(Modifiers::control());
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(said(cx), beside, "Ctrl let go moved it");
+
+    cx.simulate_keystrokes("a");
+    assert_eq!(said(cx), point(px(200.0), px(76.0)), "a key, yet not under the home");
+    open_confirm(cx, Rc::default());
+    cx.simulate_keystrokes("tab");
+    let dialog = said(cx);
+    assert!(dialog.y > px(76.0) && dialog.x != px(200.0), "not under the dialog: {dialog:?}");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(said(cx), point(px(200.0), px(76.0)), "still under the closed dialog");
+}
+
+#[gpui::test]
+fn a_flash_lets_the_mouse_through_and_a_refusal_carries_a_dot(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let right = root.read_with(cx, |r, _| r.right_clicks.clone());
+    cx.update(|window, cx| trunkr_ui::flash_refused(window, cx, "That pane is closed"));
+    frame(cx);
+    assert!(cx.debug_bounds("flash-dot").is_some(), "a refusal looks like a success");
+    let at = bounds(cx, "flash").center();
+    right_click(cx, at);
+    assert_eq!(right.get(), 1, "the flash ate a right-click");
+    cx.update(|window, cx| trunkr_ui::flash_result(window, cx, Ok::<_, String>("Queued")));
+    frame(cx);
+    assert!(cx.debug_bounds("flash-dot").is_none(), "a success carries the refusal's dot");
+    let said = root.read_with(cx, |r, cx| r.overlay.read(cx).last_flash());
+    assert_eq!(said.as_deref(), Some("Queued"), "one flash replaces the other");
+}
+
 #[gpui::test]
 fn a_list_opens_in_a_window_that_is_not_in_front(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);

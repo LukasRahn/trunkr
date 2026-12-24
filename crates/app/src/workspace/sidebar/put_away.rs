@@ -7,12 +7,11 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::PaneId;
-use trunkr_pulse::PulseInfo;
-use trunkr_pulse::display;
+use trunkr_pulse::state::roll_up;
 use trunkr_ui::hsla;
 
-use super::{RowMenu, count, cut_name, dot, group_heading};
-use crate::workspace::{PutAwayTab, Workspace};
+use super::{MARK, RowMenu, count, cut_name, group_heading};
+use crate::workspace::{PutAwayTab, Workspace, state_mark};
 
 impl Workspace {
     /// The tab holding `pane` put away (its row's menu); the nearest open tab takes the screen
@@ -102,7 +101,7 @@ impl Workspace {
     }
 
     /// A put-away tab's row, dim as a closed workspace's: its title, its panes' most urgent
-    /// status and their count. A click brings it back.
+    /// state and their count. A click brings it back.
     fn away_row(
         &self,
         index: usize,
@@ -112,14 +111,12 @@ impl Workspace {
     ) -> AnyElement {
         let first = panes[0];
         let title = SharedString::from(self.tabs.shown_title(index).to_owned());
-        let pulses: Vec<Option<PulseInfo>> =
-            panes.iter().map(|&id| self.pulse_of(id, cx)).collect();
-        let status = display::row_status(pulses.iter().map(Option::as_ref));
+        let state = roll_up(panes.iter().map(|&id| self.pane_state(id, cx)));
         let tail = div()
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(dot(status, t.bg, t))
+            .children(state.map(|state| state_mark(state, t.bg, MARK, t)))
             .child(count(panes.len(), t));
         let row = div()
             .id(("away-row", index))

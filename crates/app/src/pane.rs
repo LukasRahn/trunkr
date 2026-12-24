@@ -32,9 +32,9 @@ use trunkr_core::timers::CursorBlink;
 use trunkr_core::workspace_files::terminal_path_resolver;
 use trunkr_core::zoom::{ZoomIntent, zoom_intent};
 use trunkr_core::{DRAG_SCROLL_MS, cell_at, drag_scroll_lines, grid_size, input};
-use trunkr_pulse::display::RowStatus;
 use trunkr_pulse::program::{self, program_status};
 use trunkr_pulse::start::{is_new_start, open_for_start, start_info};
+use trunkr_pulse::state::AgentState;
 use trunkr_pulse::title::title_status;
 use trunkr_pulse::{PulseInfo, parse_pulse_osc, status_after_key};
 use trunkr_term::link::{Link, LogicalLine, Target};
@@ -1063,7 +1063,7 @@ impl TerminalView {
     // shortcut: two states restart at an attach: Codex's, read from its title, which the terminal
     // does not know as one; and a program's after an agent that exited, whose line comes first.
     // Have the holder time what a pane shows if one is missed.
-    pub fn held(&self, state: RowStatus) -> u64 {
+    pub fn held(&self, state: AgentState) -> u64 {
         let told = self.terminal.state_since().filter(|&(shown, _)| shown == state);
         told.map_or(0, |(_, since)| epoch_now_ms().saturating_sub(since))
     }

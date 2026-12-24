@@ -1,21 +1,24 @@
-//! When the toast and a tooltip show: the toast hides its reading time after its last message
-//! (#394) but not while the pointer is on it; a tooltip comes 300 ms after the pointer, or
-//! at once for keyboard focus. Esc twice in quick succession leaves a maximized pane
-//! (`ESC_EXIT_WINDOW_MS`). Times are milliseconds on any monotonic clock.
+//! When what the app says shows: a message, a flash or the toast hides its reading time after its
+//! last text (#394) but not while the pointer is on it or its time is held; a tooltip comes 300 ms
+//! after the pointer, or at once for keyboard focus. Esc twice in quick succession leaves a
+//! maximized pane (`ESC_EXIT_WINDOW_MS`). Times are milliseconds on any monotonic clock.
 
-/// The window's one toast.
+/// How long something said shows. Its time stands while the pointer is on it ([`Self::hover`]) or
+/// while it could pass unseen ([`Self::hold`]: the window behind another one, a dialog over it),
+/// and starts anew after.
 #[derive(Default, Debug)]
-pub struct ToastClock {
+pub struct HoldClock {
     shown: bool,
-    /// When it hides; `None` while the pointer holds it.
+    /// When it hides; `None` while its time stands, or for one that stays.
     deadline: Option<u64>,
     hovered: bool,
-    /// The message's reading time.
-    stay_ms: u64,
+    held: bool,
+    /// How long it shows; `None`: until it is taken away.
+    stay_ms: Option<u64>,
 }
 
-impl ToastClock {
-    /// The least a toast stays and the most.
+impl HoldClock {
+    /// The least a text stays and the most.
     pub const MIN_MS: u64 = 1100;
     pub const MAX_MS: u64 = 8000;
 
@@ -24,32 +27,50 @@ impl ToastClock {
         (900 + 55 * text.chars().count() as u64).clamp(Self::MIN_MS, Self::MAX_MS)
     }
 
-    /// `text` arrived: (re)start the time it stays.
+    /// `text` arrived: (re)starts its reading time.
     pub fn show(&mut self, now_ms: u64, text: &str) {
-        self.shown = true;
-        self.stay_ms = Self::reading_ms(text);
-        self.deadline = if self.hovered { None } else { Some(now_ms + self.stay_ms) };
+        self.show_for(now_ms, Self::reading_ms(text));
     }
 
-    /// The pointer entered or left the toast. Hovering keeps a visible toast; leaving restarts
-    /// its time. Hovering where a hidden toast was does nothing.
+    /// Shows for `ms` from now on.
+    pub fn show_for(&mut self, now_ms: u64, ms: u64) {
+        (self.shown, self.stay_ms) = (true, Some(ms));
+        self.restart(now_ms);
+    }
+
+    /// Shows until it is taken away: what it says still holds.
+    pub fn stay(&mut self) {
+        (self.shown, self.stay_ms, self.deadline) = (true, None, None);
+    }
+
+    /// The pointer came on it or left it. What is hidden stays hidden.
     pub fn hover(&mut self, inside: bool, now_ms: u64) {
-        if inside {
-            if self.visible(now_ms) {
-                self.hovered = true;
-                self.deadline = None;
-            }
-        } else if self.hovered {
-            self.hovered = false;
-            self.deadline = Some(now_ms + self.stay_ms);
+        let up = self.visible(now_ms);
+        let inside = inside && up;
+        if inside != std::mem::replace(&mut self.hovered, inside) && up {
+            self.restart(now_ms);
         }
+    }
+
+    /// Its time stands (`held`), or runs again. What is hidden stays hidden.
+    pub fn hold(&mut self, held: bool, now_ms: u64) {
+        let up = self.visible(now_ms);
+        if held != std::mem::replace(&mut self.held, held) && up {
+            self.restart(now_ms);
+        }
+    }
+
+    fn restart(&mut self, now_ms: u64) {
+        let runs = !self.hovered && !self.held;
+        self.deadline = self.stay_ms.filter(|_| runs).map(|ms| now_ms + ms);
     }
 
     pub fn visible(&self, now_ms: u64) -> bool {
         self.shown && self.deadline.is_none_or(|d| now_ms < d)
     }
 
-    /// When the toast hides next, for scheduling a repaint; `None` while it is held or hidden.
+    /// When it hides next, for scheduling a repaint; `None` while its time stands, for one that
+    /// stays, and before the first.
     pub fn deadline(&self) -> Option<u64> {
         self.deadline
     }
@@ -149,7 +170,7 @@ impl EscPair {
 
 #[cfg(test)]
 mod tests {
-    use super::{CursorBlink, EscPair, EscPress, ToastClock, TooltipClock};
+    use super::{CursorBlink, EscPair, EscPress, HoldClock, TooltipClock};
 
     #[test]
     fn the_cursor_blinks_600_on_600_off_from_its_last_restart() {
@@ -162,8 +183,8 @@ mod tests {
     }
 
     #[test]
-    fn toast_hides_1100ms_after_the_last_show() {
-        let mut t = ToastClock::default();
+    fn it_hides_1100ms_after_the_last_show() {
+        let mut t = HoldClock::default();
         assert!(!t.visible(0));
         t.show(0, "Ok");
         assert!(t.visible(1099));
@@ -174,14 +195,14 @@ mod tests {
     }
 
     #[test]
-    fn a_toast_stays_for_its_reading_time() {
+    fn a_text_stays_for_its_reading_time() {
         // 1.1 s at least, about 55 ms a character more, 8 s at most (#394).
         let long = "Not saved: notes.md changed on disk";
-        let stay = ToastClock::reading_ms(long);
+        let stay = HoldClock::reading_ms(long);
         assert_eq!(stay, 900 + 55 * 35);
-        assert_eq!(ToastClock::reading_ms("Ok"), 1100);
-        assert_eq!(ToastClock::reading_ms(&"x".repeat(400)), 8000);
-        let mut t = ToastClock::default();
+        assert_eq!(HoldClock::reading_ms("Ok"), 1100);
+        assert_eq!(HoldClock::reading_ms(&"x".repeat(400)), 8000);
+        let mut t = HoldClock::default();
         t.show(0, long);
         assert!(t.visible(stay - 1));
         assert!(!t.visible(stay));
@@ -194,17 +215,46 @@ mod tests {
     }
 
     #[test]
-    fn toast_stays_while_hovered() {
-        let mut t = ToastClock::default();
+    fn it_stays_while_hovered() {
+        let mut t = HoldClock::default();
         t.show(0, "Ok");
         t.hover(true, 1000);
         assert!(t.visible(5000));
         t.hover(false, 5000);
         assert!(t.visible(6099));
         assert!(!t.visible(6100));
-        // Hovering where a hidden toast was brings nothing back.
+        // Hovering where a hidden one was brings nothing back.
         t.hover(true, 7000);
         assert!(!t.visible(7000));
+    }
+
+    /// A message's time stands while it could pass unseen, then starts anew; the pointer on it
+    /// keeps it still; one that stays has no end.
+    #[test]
+    fn held_time_starts_anew_and_what_stays_never_ends() {
+        let mut t = HoldClock::default();
+        t.hold(true, 0);
+        t.show_for(0, 6000);
+        assert!(t.visible(60_000) && t.deadline().is_none(), "the window is behind another");
+        t.hover(true, 60_000);
+        t.hold(false, 61_000);
+        assert!(t.deadline().is_none(), "the pointer is still on it");
+        t.hover(false, 62_000);
+        assert_eq!(t.deadline(), Some(68_000));
+        // Said again every frame, it changes nothing.
+        t.hold(false, 65_000);
+        assert_eq!(t.deadline(), Some(68_000));
+        // Gone, a hold brings nothing back.
+        t.hold(true, 68_000);
+        t.hold(false, 70_000);
+        assert!(!t.visible(70_000));
+        t.stay();
+        t.hover(true, 80_000);
+        t.hover(false, 90_000);
+        assert!(t.visible(u64::MAX) && t.deadline().is_none());
+        t.hold(false, 95_000);
+        t.show_for(100_000, 1000);
+        assert!(!t.visible(101_000), "a new text with a time of its own");
     }
 
     #[test]

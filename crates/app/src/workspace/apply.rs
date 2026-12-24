@@ -121,6 +121,9 @@ impl Workspace {
         }
         if now.pulse != before.pulse {
             cx.set_global(crate::pulse::PulseSettings(now.pulse.clone()));
+            if !crate::pulse::enabled(cx) {
+                self.drop_states(cx);
+            }
         }
         if now.keys != before.keys {
             crate::bind_all_keys(cx);

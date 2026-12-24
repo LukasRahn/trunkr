@@ -270,7 +270,10 @@ mod tests {
         cx.update(|cx| {
             assert_eq!(palette(cx), Palette::builtin(ThemeId::Graphite), "before any theme");
             activate(own, Some("forest".into()), cx);
-            assert_eq!(state(trunkr_pulse::Status::Waiting.color(), cx), Rgba::hex(0xaabbcc));
+            assert_eq!(
+                state(trunkr_pulse::state::AgentState::NeedsYou.color(), cx),
+                Rgba::hex(0xaabbcc)
+            );
             assert_eq!(state(0x123456, cx), Rgba::hex(0x123456));
             assert_eq!(palette(cx), own);
             assert_eq!(*trunkr_ui::chrome(cx), own.chrome);

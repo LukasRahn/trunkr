@@ -1,11 +1,9 @@
-//! The agent inbox (#624): which panes want the user, behind the title bar's Activity. Only the
-//! come-back states are rows (needs approval, waiting, done), plus working panes at the bottom so
-//! Activity says something while agents run. Idle and exited panes are what the sidebar dots
-//! already cover.
+//! The agent inbox (#624): which panes want the user, behind the title bar's Activity: each pane
+//! with a state, most urgent first.
 
-use crate::display::RowStatus;
-use crate::wait::{WaitKind, wait_kind_of};
-use crate::{APPROVAL_COLOR, APPROVAL_LABEL, INPUT_LABEL, PulseInfo, Status};
+use crate::PulseInfo;
+use crate::state::AgentState;
+use crate::wait::wait_kind_of;
 
 /// One pane, as the app collects it across every tab.
 #[derive(Clone, Copy, Debug)]
@@ -14,6 +12,8 @@ pub struct InboxPane<'a> {
     pub pane_name: Option<&'a str>,
     pub tab_title: &'a str,
     pub pulse: Option<&'a PulseInfo>,
+    /// What the user reads of it ([`crate::state::shown_state`]).
+    pub state: Option<AgentState>,
 }
 
 /// One row of Activity's list (#583): `<pane> · <tab>` under its group's caption, the state on the
@@ -25,11 +25,9 @@ pub struct InboxRow {
     /// Needs you, Done or Working: the caption the row sits under.
     pub group: &'static str,
     /// What it waits for, or how long a finished turn took.
-    pub state: Option<String>,
-    /// The colour every other Pulse dot of that state has.
-    pub color: u32,
-    /// Its state, for its mark and badge (#752).
-    pub status: RowStatus,
+    pub says: Option<String>,
+    /// Its state, for its mark (#752).
+    pub state: AgentState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,27 +35,16 @@ pub struct Inbox {
     pub rows: Vec<InboxRow>,
     /// Activity's number: the panes blocked on the user, else the finished ones, else the working.
     pub count: usize,
-    /// The worst state's colour (approval, waiting, done, working).
-    pub color: u32,
+    /// The first row's state: Activity's colour.
+    pub state: AgentState,
     /// Something is blocked on the user: Activity's ping.
     pub urgent: bool,
     /// Activity's tooltip.
     pub title: String,
 }
 
-/// The pane's bucket, most urgent first. Working is one bucket whatever the tool, so Activity and
-/// its rows never flap with each tool call. Blocked on the user is [`wait_kind_of`]'s call.
-fn bucket(p: &PulseInfo) -> Option<usize> {
-    match wait_kind_of(Some(p)) {
-        Some(WaitKind::Approval) => Some(0),
-        Some(WaitKind::Input) => Some(1),
-        None if p.status == Status::Done => Some(2),
-        None if p.status == Status::Working => Some(3),
-        None => None,
-    }
-}
-
-const GROUP: [&str; 4] = ["Needs you", "Needs you", "Done", "Working"];
+/// The rows' order: who needs the user, then what is done, then what still works.
+const ORDER: [AgentState; 3] = [AgentState::NeedsYou, AgentState::Done, AgentState::Working];
 
 /// How a row names its pane: `<pane> · <tab>`.
 /// A tab named as its pane (#976) is not said twice.
@@ -82,44 +69,26 @@ pub fn tip(inbox: Option<&Inbox>, longest_wait_ms: Option<u64>) -> String {
 
 /// Activity's count and list, or `None` when nothing wants the user.
 pub fn build_inbox(panes: &[InboxPane]) -> Option<Inbox> {
-    let mut entries: Vec<(usize, InboxRow)> = panes
-        .iter()
-        .filter_map(|p| {
-            let pulse = p.pulse?;
-            let b = bucket(pulse)?;
-            let state = match (b, pulse.dur.as_deref()) {
-                (0, _) => Some(APPROVAL_LABEL.to_owned()),
-                (1, _) => Some(INPUT_LABEL.to_owned()),
-                (2, Some(dur)) if !dur.is_empty() => Some(format!("took {dur}")),
-                _ => None,
+    let mut rows = Vec::new();
+    for state in ORDER {
+        // The tab order stands within a state.
+        for p in panes.iter().filter(|p| p.state == Some(state)) {
+            let says = match state {
+                AgentState::NeedsYou => wait_kind_of(p.pulse).map(|kind| kind.text().to_owned()),
+                AgentState::Done => {
+                    let dur = p.pulse.and_then(|i| i.dur.as_deref()).filter(|d| !d.is_empty());
+                    dur.map(|dur| format!("took {dur}"))
+                }
+                AgentState::Working => None,
             };
-            let color = if b == 0 { APPROVAL_COLOR } else { pulse.status.color() };
-            let row = InboxRow {
-                leaf_id: p.leaf_id.into(),
-                label: label(p),
-                group: GROUP[b],
-                state,
-                color,
-                status: RowStatus::of(pulse),
-            };
-            Some((b, row))
-        })
-        .collect();
-    if entries.is_empty() {
-        return None;
+            let (leaf_id, label) = (p.leaf_id.into(), label(p));
+            rows.push(InboxRow { leaf_id, label, group: state.word(), says, state });
+        }
     }
-    // Stable: the tab order stands within a bucket.
-    entries.sort_by_key(|(b, _)| *b);
-    let in_bucket = |pick: fn(usize) -> bool| entries.iter().filter(|(b, _)| pick(*b)).count();
-    let (needs_you, done, working) =
-        (in_bucket(|b| b < 2), in_bucket(|b| b == 2), in_bucket(|b| b == 3));
-    let count = if needs_you > 0 {
-        needs_you
-    } else if done > 0 {
-        done
-    } else {
-        working
-    };
+    let state = rows.first()?.state;
+    let of = |state| rows.iter().filter(|r| r.state == state).count();
+    let [needs_you, done, working] = ORDER.map(of);
+    let count = of(state);
     let mut parts = Vec::new();
     if needs_you > 0 {
         parts.push(format!("{needs_you} need{} you", if needs_you == 1 { "s" } else { "" }));
@@ -130,16 +99,16 @@ pub fn build_inbox(panes: &[InboxPane]) -> Option<Inbox> {
     if working > 0 {
         parts.push(format!("{working} working"));
     }
-    let total = entries.len();
+    let total = rows.len();
     let title = format!("{total} agent{}: {}", if total == 1 { "" } else { "s" }, parts.join(", "));
-    let color = entries[0].1.color;
-    let rows = entries.into_iter().map(|(_, row)| row).collect();
-    Some(Inbox { rows, count, color, urgent: needs_you > 0, title })
+    Some(Inbox { rows, count, state, urgent: needs_you > 0, title })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Status;
+    use crate::state::shown_state;
 
     fn info(status: Status) -> PulseInfo {
         PulseInfo { status, label: "x".into(), ..PulseInfo::default() }
@@ -150,7 +119,12 @@ mod tests {
     }
 
     fn pane<'a>(id: &'a str, pulse: Option<&'a PulseInfo>) -> InboxPane<'a> {
-        InboxPane { leaf_id: id, pane_name: Some(id), tab_title: "Tab", pulse }
+        named(id, "Tab", pulse)
+    }
+
+    fn named<'a>(id: &'a str, tab: &'a str, pulse: Option<&'a PulseInfo>) -> InboxPane<'a> {
+        let state = shown_state(pulse, false);
+        InboxPane { leaf_id: id, pane_name: Some(id), tab_title: tab, pulse, state }
     }
 
     fn ids(inbox: &Inbox) -> Vec<&str> {
@@ -180,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn approval_before_waiting_before_done_before_working_in_tab_order() {
+    fn who_needs_the_user_leads_then_done_then_working_in_tab_order() {
         let (work, done, wait, appr) =
             (info(Status::Working), info(Status::Done), info(Status::Waiting), approval());
         let m = build_inbox(&[
@@ -188,24 +162,10 @@ mod tests {
             pane("done1", Some(&done)),
             pane("wait1", Some(&wait)),
             pane("appr1", Some(&appr)),
-            pane("wait2", Some(&wait)),
         ])
         .unwrap();
-        assert_eq!(ids(&m), ["appr1", "wait1", "wait2", "done1", "work1"]);
-    }
-
-    #[test]
-    fn the_most_urgent_tier_counts_and_the_worst_state_colours() {
-        let (done, wait, appr, work) =
-            (info(Status::Done), info(Status::Waiting), approval(), info(Status::Working));
-        let m = build_inbox(&[
-            pane("d", Some(&done)),
-            pane("w", Some(&wait)),
-            pane("a", Some(&appr)),
-            pane("r", Some(&work)),
-        ])
-        .unwrap();
-        assert_eq!((m.count, m.color, m.urgent), (2, APPROVAL_COLOR, true));
+        assert_eq!(ids(&m), ["wait1", "appr1", "done1", "work1"]);
+        assert_eq!((m.count, m.state, m.urgent), (2, AgentState::NeedsYou, true));
         assert_eq!(m.title, "4 agents: 2 need you, 1 done, 1 working");
         let one = build_inbox(&[pane("w", Some(&wait))]).unwrap();
         assert_eq!(one.title, "1 agent: 1 needs you");
@@ -220,24 +180,18 @@ mod tests {
             pane("r", Some(&work)),
         ])
         .unwrap();
-        assert_eq!((m.count, m.color, m.urgent), (2, Status::Done.color(), false));
+        assert_eq!((m.count, m.state, m.urgent), (2, AgentState::Done, false));
         assert_eq!(m.title, "3 agents: 2 done, 1 working");
         let m = build_inbox(&[pane("r", Some(&work))]).unwrap();
-        assert_eq!((m.count, m.color, m.urgent), (1, Status::Working.color(), false));
+        assert_eq!((m.count, m.state, m.urgent), (1, AgentState::Working, false));
         assert_eq!(m.title, "1 agent: 1 working");
     }
 
     /// #976: a tab named as its pane is not said twice.
     #[test]
     fn a_tab_named_as_its_pane_is_said_once() {
-        let p = |tab| InboxPane {
-            leaf_id: "a",
-            pane_name: Some("Fix login"),
-            tab_title: tab,
-            pulse: None,
-        };
-        assert_eq!(label(&p("Fix login")), "Fix login");
-        assert_eq!(label(&p("Backend")), "Fix login \u{b7} Backend");
+        assert_eq!(label(&named("Fix login", "Fix login", None)), "Fix login");
+        assert_eq!(label(&named("Fix login", "Backend", None)), "Fix login \u{b7} Backend");
     }
 
     #[test]
@@ -245,64 +199,24 @@ mod tests {
         let appr = approval();
         let done = PulseInfo { dur: Some("1m4s".into()), ..info(Status::Done) };
         let (wait, work) = (info(Status::Waiting), info(Status::Working));
+        let nameless = InboxPane { pane_name: None, ..named("c", "Play", Some(&wait)) };
         let m = build_inbox(&[
-            InboxPane {
-                leaf_id: "a",
-                pane_name: Some("Alpha"),
-                tab_title: "Work",
-                pulse: Some(&appr),
-            },
-            InboxPane {
-                leaf_id: "b",
-                pane_name: Some("Beta"),
-                tab_title: "Play",
-                pulse: Some(&done),
-            },
-            InboxPane { leaf_id: "c", pane_name: None, tab_title: "Play", pulse: Some(&wait) },
-            InboxPane {
-                leaf_id: "d",
-                pane_name: Some("Delta"),
-                tab_title: "Work",
-                pulse: Some(&work),
-            },
+            named("Alpha", "Work", Some(&appr)),
+            named("Beta", "Play", Some(&done)),
+            nameless,
+            named("Delta", "Work", Some(&work)),
         ])
         .unwrap();
         let rows: Vec<(&str, &str, Option<&str>)> =
-            m.rows.iter().map(|r| (r.group, r.label.as_str(), r.state.as_deref())).collect();
+            m.rows.iter().map(|r| (r.group, r.label.as_str(), r.says.as_deref())).collect();
         assert_eq!(
             rows,
             [
-                ("Needs you", "Alpha \u{b7} Work", Some("Needs approval")),
-                ("Needs you", "Terminal \u{b7} Play", Some("Needs input")),
+                ("Needs you", "Alpha \u{b7} Work", Some("Wants your approval")),
+                ("Needs you", "Terminal \u{b7} Play", Some("Waits for your answer")),
                 ("Done", "Beta \u{b7} Play", Some("took 1m4s")),
                 ("Working", "Delta \u{b7} Work", None),
             ]
         );
-    }
-
-    /// The panes blocked on the user, over every Pulse shape a pane can be in, the odd ones
-    /// included: an approval riding a working or a finished turn, or a dead shell (#1260).
-    #[test]
-    fn blocked_means_the_same_for_every_shape() {
-        let with = |status, needs_approval| PulseInfo { needs_approval, ..info(status) };
-        let shapes = [
-            (with(Status::Idle, false), false),
-            (with(Status::Exited, false), false),
-            (with(Status::Working, false), false),
-            (with(Status::Done, false), false),
-            (with(Status::Waiting, false), true),
-            (with(Status::Waiting, true), true),
-            (with(Status::Working, true), true),
-            (with(Status::Done, true), true),
-            (with(Status::Exited, true), true),
-        ];
-        for (p, blocked) in &shapes {
-            let m = build_inbox(&[pane("p", Some(p))]);
-            let needs_you = m.as_ref().is_some_and(|m| m.urgent);
-            assert_eq!(needs_you, *blocked, "{:?} approval={}", p.status, p.needs_approval);
-            assert_eq!(wait_kind_of(Some(p)).is_some(), *blocked);
-        }
-        let all: Vec<InboxPane> = shapes.iter().map(|(p, _)| pane("p", Some(p))).collect();
-        assert_eq!(build_inbox(&all).unwrap().count, 5);
     }
 }

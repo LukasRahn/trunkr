@@ -216,11 +216,10 @@ mod tests {
 
     /// Acceptance: error shows the program stopped with one.
     #[test]
-    fn error_is_a_stop_in_red_with_its_message() {
+    fn error_is_a_stop_with_its_message() {
         let error = status(&format!("state=error:msg={}", b64("Tests failed")));
         assert_eq!((error.status, error.label.as_str()), (Status::Exited, "Error"));
         assert_eq!(error.detail.as_deref(), Some("Tests failed"));
-        assert_eq!(error.color(), Status::Exited.color());
     }
 
     /// Acceptance: what is malformed, too long or holds a control character is ignored whole.

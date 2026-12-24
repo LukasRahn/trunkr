@@ -1,12 +1,13 @@
-//! The layer over a window's content that holds what floats: the toast, a tooltip, a menu, the
-//! open list of a select, dialogs. One per window; the window's root view creates it and draws it
-//! as its last child, so anything in the window can show something through it.
+//! The layer over a window's content that holds what floats: the toast, a flash, a tooltip, a
+//! menu, the open list of a select, dialogs. One per window; the window's root view creates it and
+//! draws it as its last child, so anything in the window can show something through it.
 //!
 //! The layer must be a sibling of the element that carries the window's key context, not inside
 //! it: a dialog's keys then never reach the window's bindings (Ctrl+W behind a dialog), see
 //! [`window_root`].
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -17,9 +18,10 @@ use gpui::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::placement::Align;
-use trunkr_core::timers::ToastClock;
+use trunkr_core::timers::HoldClock;
 
 use crate::dialog::DialogView;
+use crate::flash::Flash;
 use crate::menu::{self, MenuFamily, MenuItem, MenuState};
 use crate::motion::{self, Curve, Side};
 use crate::popup::{Place, Popup};
@@ -32,8 +34,11 @@ use crate::{chrome, hsla, shadow, ui_font};
 const TOAST: usize = 1;
 /// The first dialog; the n-th one opened is drawn at `DIALOGS + n`.
 const DIALOGS: usize = 10;
-/// Menus, a select's open list and (one higher) tooltips: over every dialog.
+/// Menus, a select's open list and (one higher) flashes and tooltips: over every dialog.
 pub(crate) const ABOVE_DIALOGS: usize = usize::MAX / 2;
+
+/// What the pointer covers under the point it presses: a flash hangs under that.
+const POINTER: f32 = 16.0;
 
 /// The window's root element: `content` carries the window's key context and its actions, the
 /// overlay layer goes next to it. While a dialog has the focus, the content is not on the focus
@@ -69,7 +74,7 @@ struct ToastState {
     /// It says something was refused or failed: a dot in front, so it does not look like a
     /// success (#394).
     refused: bool,
-    clock: ToastClock,
+    clock: HoldClock,
     /// Counts messages, so each one fades in anew.
     seq: usize,
 }
@@ -88,9 +93,19 @@ pub(crate) struct TipShown {
     pub chrome: Option<ChromeTheme>,
 }
 
+/// Where a window's home is, asked when a flash needs it.
+type Home = Rc<dyn Fn() -> Option<Bounds<Pixels>>>;
+
 #[derive(Default)]
 pub struct OverlayHost {
     toast: Option<ToastState>,
+    flash: Option<Flash>,
+    /// Where the window's last press was; a key since then forgets it.
+    last_press: Option<Point<Pixels>>,
+    /// What a flash after a key hangs under with no dialog open ([`Self::set_home`]).
+    home: Option<Home>,
+    /// The top dialog's card, by the dialog's id, as last drawn.
+    card: Option<(u64, Bounds<Pixels>)>,
     tip: Option<TipShown>,
     menu: Option<MenuState>,
     menu_seq: usize,
@@ -171,6 +186,7 @@ impl OverlayHost {
     /// after it). So a right-click on a button whose menu was open before, or a list asked for
     /// by a key later, finds none.
     fn pressed(&mut self, e: &MouseDownEvent) {
+        self.last_press = Some(e.position);
         let noted_here = self.anchor.is_some_and(|(.., at)| at == e.position);
         if e.button != MouseButton::Left || !noted_here {
             self.anchor = None;
@@ -178,6 +194,23 @@ impl OverlayHost {
         if e.button != MouseButton::Left || self.shut != Some(e.position) {
             self.shut = None;
         }
+    }
+
+    /// What a flash after a key hangs under while no dialog is open: the app's active pane's
+    /// header. Without one it hangs under the window's title bar.
+    pub fn set_home(&mut self, home: impl Fn() -> Option<Bounds<Pixels>> + 'static) {
+        self.home = Some(Rc::new(home));
+    }
+
+    /// The card of dialog `id` was drawn there.
+    pub(crate) fn dialog_drawn(&mut self, id: u64, card: Bounds<Pixels>) {
+        if self.is_top_dialog(id) {
+            self.card = Some((id, card));
+        }
+    }
+
+    fn is_top_dialog(&self, id: u64) -> bool {
+        self.dialogs.last().is_some_and(|(top, _)| *top == id)
     }
 
     /// The menu button just pressed, if `at` lies in it, as `anchor_at`; `Err` when that press
@@ -320,7 +353,7 @@ impl OverlayHost {
 
     /// Whether it was the top one.
     pub(crate) fn remove_dialog(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
-        let top = self.dialogs.last().is_some_and(|(i, _)| *i == id);
+        let top = self.is_top_dialog(id);
         self.dialogs.retain(|(i, _)| *i != id);
         cx.notify();
         top
@@ -361,6 +394,16 @@ impl OverlayHost {
         self.toast.as_ref().map(|t| t.text.clone())
     }
 
+    /// Whether a flash is up.
+    pub fn flash_showing(&self) -> bool {
+        self.flash.as_ref().is_some_and(Flash::showing)
+    }
+
+    /// What the last flash said, up or gone.
+    pub fn last_flash(&self) -> Option<SharedString> {
+        self.flash.as_ref().map(|f| f.text.clone())
+    }
+
     /// Whose tooltip shows, if one does.
     pub fn tip_owner(&self) -> Option<&ElementId> {
         self.tip.as_ref().map(|t| &t.owner)
@@ -391,8 +434,16 @@ impl OverlayHost {
 
     /// The same before any key binding sees Esc (#1177): gpui runs a binding's action before the
     /// key listeners, so a view's own Esc (Settings' Close) would act under its open menu.
-    pub(crate) fn intercept_escape(cx: &mut App) {
+    /// It also notes that the window's last input is a key now, not a press: a bound key reaches
+    /// no key listener. A modifier let go comes here too and is none (Ctrl held for a click).
+    pub(crate) fn intercept_keys(cx: &mut App) {
         cx.intercept_keystrokes(|e, window, cx| {
+            let modifier = ["shift", "control", "alt", "platform", "function"];
+            if !modifier.contains(&e.keystroke.key.as_str())
+                && let Some(host) = OverlayHost::for_window(window, cx)
+            {
+                host.update(cx, |h, _| h.last_press = None);
+            }
             if Self::escape_closes_menu(&e.keystroke, window, cx) {
                 cx.stop_propagation();
             }
@@ -409,6 +460,44 @@ impl OverlayHost {
         let Some(host) = host else { return false };
         host.update(cx, |h, cx| h.close_menu(cx));
         true
+    }
+
+    pub(crate) fn show_flash(
+        &mut self,
+        text: SharedString,
+        refused: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = self.flash_anchor(window);
+        let seq = self.flash.as_ref().map_or(0, |f| f.seq + 1);
+        let mut clock = HoldClock::default();
+        clock.show(mono_ms(), &text);
+        self.repaint_after(HoldClock::reading_ms(&text), cx);
+        self.flash = Some(Flash { text, refused, anchor, clock, seq });
+        cx.notify();
+    }
+
+    /// The last press; after a key the top dialog's card, else the window's home, else the middle
+    /// of its title bar.
+    fn flash_anchor(&self, window: &Window) -> Bounds<Pixels> {
+        if let Some(at) = self.last_press {
+            return Bounds::new(at, gpui::size(px(0.0), px(POINTER)));
+        }
+        let card = self.card.filter(|(id, _)| self.is_top_dialog(*id)).map(|(_, card)| card);
+        card.or_else(|| self.home.as_ref()?()).unwrap_or_else(|| {
+            let bar = gpui::size(px(0.0), px(self.title_bar));
+            Bounds::new(gpui::point(window.viewport_size().width / 2.0, px(0.0)), bar)
+        })
+    }
+
+    /// Draw again once `ms` are over.
+    fn repaint_after(&self, ms: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(ms + 10)).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
     }
 
     fn show_toast(&mut self, text: SharedString, refused: bool, cx: &mut Context<Self>) {
@@ -546,8 +635,9 @@ impl OverlayHost {
         )
     }
 
+    /// The tooltip, unless a flash is up: the two would lie over each other at the pointer.
     fn render_tip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let tip = self.tip.as_ref()?;
+        let tip = self.tip.as_ref().filter(|_| !self.flash_showing())?;
         let t = tip.chrome.unwrap_or(*chrome(cx));
         let id = SharedString::from(format!("tip-{:?}", tip.owner));
         // Painted after every element that can own a tooltip, so this frame's report is in.
@@ -669,5 +759,9 @@ impl Render for OverlayHost {
             }))
             .children(menu.map(|m| deferred(m).with_priority(ABOVE_DIALOGS)))
             .children(self.render_tip(cx).map(|t| deferred(t).with_priority(ABOVE_DIALOGS + 1)))
+            .children(
+                (self.flash.as_ref().filter(|f| f.showing()))
+                    .map(|f| deferred(f.render(cx)).with_priority(ABOVE_DIALOGS + 1)),
+            )
     }
 }
