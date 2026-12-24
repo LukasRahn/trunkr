@@ -3,7 +3,7 @@ param(
   [string[]] $Arguments = @(),
   [string] $Out = "$PSScriptRoot\shot.png",
   [int] $WaitMs = 4000,
-  # Optional title regex for a secondary window of THIS process, e.g. '^Headquarters'.
+  # Optional title regex for a secondary window of THIS process, e.g. '^SFTP'.
   [string] $WindowTitle = "",
   # Points to read the colour at, "x,y;x,y" in window pixels: prints e.g. "pixel 558,370 = #f4f4f3".
   [string] $Probe = "",
