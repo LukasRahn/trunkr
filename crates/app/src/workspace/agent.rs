@@ -9,6 +9,7 @@ use gpui::{App, Context, Window};
 use trunkr_core::claude_models::{MODEL_CHOICES, ModelChoice, label_for_model, plan_readout};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::{self, PaneId};
+use trunkr_core::sftp::visible_name;
 use trunkr_pulse::agent_session::next_agent_session;
 use trunkr_pulse::context::{ContextSchedule, context_readout};
 use trunkr_pulse::memory::tildify;
@@ -70,7 +71,9 @@ impl Workspace {
         } else {
             let home = trunkr_config::paths::home_dir();
             let folder = p.git.reported().unwrap_or(&p.cwd).to_string_lossy();
-            facts.folder = Some(tildify(&folder, home.as_deref().and_then(|h| h.to_str())));
+            let folder = tildify(&folder, home.as_deref().and_then(|h| h.to_str()));
+            // The program in the pane says it, so it may hold what would draw lines of its own.
+            facts.folder = Some(visible_name(&folder));
         }
         let Some(agent) = self.agent_of(pane, cx) else { return tip(&facts) };
         facts.agent = Some(agent.name.to_owned());
