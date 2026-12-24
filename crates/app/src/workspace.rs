@@ -4,7 +4,6 @@
 
 mod about;
 mod accounts;
-mod activity;
 mod agent;
 mod agent_asks;
 mod agent_folder;
@@ -410,8 +409,6 @@ pub struct Workspace {
     esc: EscPair,
     /// SSH panes' reconnect ladders and exit overlays.
     ssh_panes: HashMap<PaneId, ssh_exit::SshPaneState>,
-    /// Panes that printed while another had the keys ([`activity`]).
-    activity: activity::Activity,
     /// The browser panes and the holes their pages leave in the ground ([`browser`]).
     browsers: browser::Browsers,
     /// Which pane draws each block a pane shows ([`block_pane`]).
@@ -777,7 +774,6 @@ impl Workspace {
             handoffs: HashSet::new(),
             esc: EscPair::default(),
             ssh_panes: HashMap::new(),
-            activity: activity::Activity::default(),
             browsers: browser::Browsers::default(),
             block_panes: block_pane::BlockPanes::default(),
             parts: parts::Parts::default(),
@@ -1258,7 +1254,6 @@ impl Workspace {
             PaneEvent::Exited => this.shell_exited(id, cx),
             PaneEvent::Zoom(intent) => this.zoom(*intent, id, window, cx),
             PaneEvent::FirstOutput => this.end_boot(cx),
-            PaneEvent::Output => this.pane_output(id, cx),
             PaneEvent::Status(info) => this.on_pane_status(id, info, window, cx),
             PaneEvent::Cwd(dir) => this.pane_reported_cwd(id, dir, cx),
             PaneEvent::OpenPath { workspace, rel, line, col } => {
@@ -1405,7 +1400,6 @@ impl Workspace {
             self.close_arm.pane = None;
         }
         let previous = std::mem::replace(&mut self.active, id);
-        self.activity.seen(id);
         // Made the active pane in a window the user is in: looked at. The pane that is active
         // already when its agent finishes takes a click or a key for that.
         if previous != id && window.is_window_active() {
@@ -1443,7 +1437,6 @@ impl Workspace {
         if self.tabs.count() == 0 {
             return;
         }
-        self.tab_seen();
         if let Some(id) = self.last_active(self.tabs.active()) {
             self.activate(id, window, cx);
         }
@@ -1661,7 +1654,6 @@ impl Workspace {
         self.end_rename_of(id);
         self.activated.forget(id);
         self.maximized.remove(&id);
-        self.pane_seen(id);
     }
 
     /// A sign-in or -out from anywhere (a submit, the heartbeat, the clock): the account button
@@ -2636,7 +2628,8 @@ impl Render for Workspace {
         self.drags.split_bounds.retain(|id, _| drawn.contains(id.as_str()));
         // A tab that comes into view fades in, by its own key: a split or a closed pane in it is no
         // new view.
-        let view_key = self.shown_tab().map_or(0, |k| k.number() as usize);
+        let shown = self.tabs.tab_key(self.tabs.active_index());
+        let view_key = shown.map_or(0, |k| k.number() as usize);
         let body = match self.page.clone() {
             // A page covers the sidebar too, under the title bar, and fades in.
             Some(page) => {

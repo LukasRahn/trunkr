@@ -402,7 +402,6 @@ impl Workspace {
             .child(div().flex_1().min_w(px(0.0)))
             .children(self.render_agent(id, info.as_ref(), &frame, t, cx))
             .children(self.render_mark(id, &frame, t, cx))
-            .child(self.render_activity(id, t, cx))
             .child(
                 header_group(HINTS_GIVE_WAY, &frame)
                     .when(look.swap_target(), |d| d.child(hint_pill("Swap", t.accent, &frame)))

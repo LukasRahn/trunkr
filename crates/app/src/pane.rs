@@ -343,8 +343,6 @@ pub enum PaneEvent {
     Exited,
     /// Its shell printed something for the first time.
     FirstOutput,
-    /// Its shell printed something: once per batch of output.
-    Output,
     /// Its agent's status changed to this ([`TerminalView::pulse`]). Carried along: the events of
     /// one batch of output arrive after it, each with its own status.
     Status(PulseInfo),
@@ -811,7 +809,6 @@ impl TerminalView {
                     if std::mem::take(&mut first) {
                         cx.emit(PaneEvent::FirstOutput);
                     }
-                    cx.emit(PaneEvent::Output);
                     if let Some(text) = view.terminal.take_clipboard_write() {
                         view.program_copied(text, window, cx);
                     }
