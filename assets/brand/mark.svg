@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<!-- Falz flach mark. 8-unit grid: stem 240, crossbar 208, arms 232, notch depth 56. -->
+<defs>
+  <linearGradient id="f1mfa" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FF7A4E"/><stop offset="1" stop-color="#FF5A36"/></linearGradient>
+  <linearGradient id="f1mst" x1="632" y1="192" x2="392" y2="600" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#A8200C"/><stop offset="0.35" stop-color="#D93318"/><stop offset="1" stop-color="#E8401F"/></linearGradient>
+</defs>
+<path d="M160 192L392 192L392 400L160 400ZM632 192L864 192L864 400L632 400Z" fill="url(#f1mfa)"/>
+<path d="M392 192L512 248L392 304Z" fill="#A8200C"/>
+<path d="M632 192L632 832L392 832L392 304Z" fill="url(#f1mst)"/>
+</svg>

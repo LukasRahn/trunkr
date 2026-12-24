@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<!-- Falz flach, one colour. Stem 240, crossbar 208, arms 232, notch 56; one crease gap of 20. -->
+<path fill="currentColor" d="M160 192L392 192L500.18 242.48L392 292.96L392 400L160 400ZM632 192L864 192L864 400L632 400L632 832L392 832L392 315.04L632 203.04Z"/>
+</svg>
