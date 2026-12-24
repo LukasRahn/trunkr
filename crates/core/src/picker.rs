@@ -1203,7 +1203,7 @@ mod tests {
         let key = |s: &&str| s.to_string();
         assert_eq!(fuzzy_filter(items.clone(), "   ", key), items);
         assert_eq!(fuzzy_filter(items.clone(), "mp", key), ["my-project"]);
-        assert!(fuzzy_filter(items, "MAN", key).contains(&"Trunkr"));
+        assert!(fuzzy_filter(items, "TNK", key).contains(&"Trunkr"));
         assert_eq!(fuzzy_filter(vec!["abxxxc", "abc"], "abc", key)[0], "abc");
         // Positions in UTF-16 units: the emoji counts two, so "xabc" starts earlier.
         let emoji = vec!["\u{1F600}abc", "xabc"];

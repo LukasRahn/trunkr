@@ -1253,8 +1253,12 @@ mod tests {
         assert_eq!(unique_id("linear", &taken), "linear");
         assert_eq!(slug("  My Server (dev) "), "my-server-dev");
         assert_eq!(slug("!!!"), "server");
-        assert_eq!(slug("Trunkr"), "server");
-        assert_eq!(slug("Trunkr About"), "server", "the About's server is Trunkr's own");
+        assert_eq!(slug(&PLUGIN.to_uppercase()), "server");
+        assert_eq!(
+            slug(&ABOUT_SERVER.replace('-', " ")),
+            "server",
+            "the About's server is Trunkr's own"
+        );
     }
 
     /// A list's text with a bidi override or a zero-width character is not shown or run: it
