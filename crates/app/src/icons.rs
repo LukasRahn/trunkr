@@ -254,7 +254,7 @@ pub const NAV_ADMIN: &[u8] = nav_icon!(
 );
 
 /// A category's icon in a Settings-style nav: 15px, the row's colour at 75% (it follows the row's
-/// hover through `group`), the accent in full on the active row.
+/// hover through `group`), the text colour in full on the active row.
 pub fn nav(data: &'static [u8], active: bool, group: SharedString, t: &ChromeTheme) -> Svg {
     let svg = icon(data, 15.0);
     if active {

@@ -1724,7 +1724,7 @@ fn note_body(
     }))
 }
 
-/// One block's styled text: bold, italic, code in the monospace font, and links in the accent
+/// One block's styled text: bold, italic, code in the monospace font, and underlined links
 /// that act on a click (`a.wikilink`, `a[href]`). A heading's is bold all through.
 fn rich_text(
     id: impl Into<gpui::ElementId>,

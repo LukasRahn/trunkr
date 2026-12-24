@@ -53,7 +53,7 @@ impl CardLook {
 }
 
 impl Workspace {
-    /// A pane as a card: the header on top, the terminal under it, one line around it in the accent
+    /// A pane as a card: the header on top, the terminal under it, one brighter line around it
     /// while it is the active pane (#754: never its session colour, which shows on the header's
     /// icon only).
     pub(super) fn render_card(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {

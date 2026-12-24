@@ -26,7 +26,7 @@ const CELL: f32 = 10.0;
 const GAP: f32 = 3.0;
 /// A year and the week it began in.
 const MAX_WEEKS: u32 = 53;
-/// How strong the accent is on a day of each shade, 1 to 4.
+/// How strong the text colour is on a day of each shade, 1 to 4.
 const SHADES: [f32; 4] = [0.3, 0.5, 0.75, 1.0];
 const STREAK_TIP: &str = "Days in a row with Claude Code: now, and the most so far";
 const PICKED_TIP: &str = "Show every workspace and folder again (Esc)";

@@ -752,14 +752,10 @@ impl Render for WhatsNew {
                 div()
                     .mt(px(if i == 0 { 0.0 } else { 16.0 }))
                     .mb(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .text_size(px(tokens::UI_FONT_SM))
+                    .text_size(px(tokens::UI_FONT_XS))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hsla(t.text_dim))
+                    .text_color(hsla(t.text_faint))
                     .child(release.version)
-                    .child(div().flex_1().h(px(1.0)).bg(hsla(t.border_active)))
                     .into_any_element(),
             );
             for note in release.notes {

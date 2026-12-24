@@ -67,8 +67,8 @@ pub fn button_model(cx: &App) -> ButtonModel {
     copy::button_model(&state(cx), crate::sync::shown(cx), clock_label, date_label)
 }
 
-/// The account's avatar, `size` px wide: the initial in the accent on an accent tint, hollow with
-/// no account. With Premium (#695) the gold ring goes around it, under the name `ring` gives it.
+/// The account's avatar, `size` px wide: the initial on a quiet fill, hollow with no
+/// account. With Premium (#695) the gold ring goes around it, under the name `ring` gives it.
 pub fn avatar(
     initial: Option<String>,
     ring: Option<&'static str>,

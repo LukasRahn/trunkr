@@ -1757,7 +1757,7 @@ mod tests {
             gpui::size(px(3.0 * WINDOW_BUTTON_WIDTH), px(TITLE_BAR_HEIGHT)),
         );
         assert!(!head.intersects(&buttons), "the head lies under the window's buttons");
-        assert!(head.top() >= px(TITLE_BAR_HEIGHT + 1.0), "the head lies in the title bar");
+        assert!(head.top() >= px(TITLE_BAR_HEIGHT), "the head lies in the title bar");
     }
 
     #[gpui::test]

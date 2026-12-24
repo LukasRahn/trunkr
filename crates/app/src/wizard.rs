@@ -940,7 +940,7 @@ enum Chip {
 /// The tooltip of the SSH panes' note: what they run instead, with `runs` (each pane's `who:
 /// command`), the first [`TIP_RUNS`] of them: a tooltip does not scroll.
 fn ssh_note_tip(runs: &[String]) -> String {
-    let why = "After login an SSH pane runs its own \u{26a1} Run on open, by default its \
+    let why = "After login an SSH pane runs its own Run on open, by default its \
         profile's On connect command.";
     let mut shown: Vec<String> = runs.iter().take(TIP_RUNS).cloned().collect();
     if runs.len() > TIP_RUNS {
@@ -1023,7 +1023,7 @@ fn prop(
         .cursor_pointer()
         .text_size(px(tokens::UI_FONT_SM))
         .whitespace_nowrap()
-        .bg(hsla(t.bg_active))
+        .bg(hsla(t.button()))
         .text_color(hsla(text))
         .hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.button_hover())))
         .when_some(key, |d, key| d.child(div().text_color(hsla(faint)).child(key.to_owned())))
@@ -1229,7 +1229,7 @@ impl Wizard {
                                 .text_size(px(tokens::UI_FONT_XS))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(hsla(t.text_faint))
-                                .child("SSH GROUP"),
+                                .child("SSH group"),
                         )
                         .children(chips),
                 )
@@ -1290,7 +1290,7 @@ impl Wizard {
             .h(px(tokens::CTL_H))
             .px(px(12.0))
             .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS))
-            .bg(hsla(t.bg_active))
+            .bg(hsla(t.button()))
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_dim))
             .cursor_pointer()
@@ -1349,15 +1349,15 @@ impl Wizard {
         }
         let lit = meta.start_command.as_deref().is_some_and(|c| !c.trim().is_empty())
             || on_connect.is_some();
-        let run = prop("wiz-cmd-toggle", None, "\u{26a1} Run on open".into(), lit, t).on_click(
-            cx.listener(move |this, _, window, cx| {
+        let run = prop("wiz-cmd-toggle", None, "Run on open".into(), lit, t).on_click(cx.listener(
+            move |this, _, window, cx| {
                 // An empty box closes again; one with a command in it stays.
                 let has = this.cells.get(&i).is_some_and(|m| m.start_command.is_some());
                 this.cmd_open = if shown && !has { None } else { Some(i) };
                 window.focus(&this.pane_cmd.focus_handle(cx), cx);
                 cx.notify();
-            }),
-        );
+            },
+        ));
         bar = bar.child(run);
         if shown {
             bar = bar.children(self.mode_chip("wiz-mode", Chip::PaneMode, t, cx));
@@ -1408,7 +1408,7 @@ impl Wizard {
                 badges.push(badge(account.0, false));
             }
             if meta.start_command.as_deref().is_some_and(|c| !c.trim().is_empty()) {
-                badges.push(badge("\u{26a1}".into(), false));
+                badges.push(badge("Runs on open".into(), false));
             }
             if let (Some(shell), None) = (&meta.shell, &meta.ssh) {
                 badges.push(badge(shell_label(shell, WINDOWS), false));
