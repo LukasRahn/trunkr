@@ -550,7 +550,7 @@ pub(super) mod tests {
         reap(stand_ins);
     }
 
-    /// Always with one pane outside a holder (an agent pane): that one is still asked about.
+    /// Always with one pane outside a holder: that one is still asked about.
     #[gpui::test]
     fn always_still_asks_about_what_ends_anyway(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, Some("always"), &[1]);

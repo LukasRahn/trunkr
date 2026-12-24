@@ -4,7 +4,6 @@
 //! `src/main/repo-trust-store.ts` and `git-service.ts` (1d9af70f).
 
 pub mod agent_folder;
-pub mod lanes;
 pub mod preflight;
 pub mod service;
 pub mod status;

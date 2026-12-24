@@ -292,6 +292,24 @@ mod tests {
         assert_eq!(r.tabs[1].tree["sizes"], json!([0.25, 0.75]));
     }
 
+    /// A session with a pane of a kind that is gone opens: the pane goes, its tab stays, with one
+    /// plain pane where it held nothing else.
+    #[test]
+    fn a_session_with_an_agent_pane_without_a_terminal_opens() {
+        let acp = |id: &str| json!({"type": "leaf", "id": id, "cwd": "/w", "acp": {"agent": "x"}});
+        let split = json!({"type": "split", "id": "split-1", "direction": "row",
+            "sizes": [0.3, 0.7], "children": [leaf("pane-1", "/a"), acp("pane-2")]});
+        let c = config(json!({"lastLayout": {"tabs": [
+            {"title": "A", "tree": split}, {"title": "B", "tree": acp("pane-3")}
+        ], "activeTab": 1}}));
+        let r = restore(&c).unwrap();
+        let want = [
+            tab("A", leaf("pane-1", "/a"), None, None),
+            tab("B", leaf("pane-3", "/w"), None, None),
+        ];
+        assert_eq!((r.tabs.as_slice(), r.active), (want.as_slice(), 1));
+    }
+
     #[test]
     fn the_selection_falls_back_to_the_tab_before_a_left_out_one() {
         let active = |at: u64| {

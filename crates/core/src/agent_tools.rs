@@ -89,29 +89,6 @@ pub const MCP_JSON: &str = r#"{
 }
 "#;
 
-/// The server as ACP's `session/new` names it (a stdio `McpServer`, #408): the agent pane's way
-/// to the tools, from the variables a terminal pane gets (helper, socket, token); `None` when one
-/// is missing.
-pub fn acp_server(vars: &[(&str, String)]) -> Option<Value> {
-    let var = |key: &str| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str());
-    let env = |key: &str| Some(json!({"name": key, "value": var(key)?}));
-    Some(json!({
-        "name": PLUGIN,
-        "command": var(HELPER_VAR)?,
-        "args": SERVER_ARGS,
-        "env": [env(SOCK_VAR)?, env(TOKEN_VAR)?]
-    }))
-}
-
-/// [`acp_server`] for the About server (#1091); `None` where that has no way to the app, or the
-/// build has no About.
-pub fn acp_about_server(vars: &[(&str, String)]) -> Option<Value> {
-    let mut server = acp_server(vars).filter(|_| about_on())?;
-    server["name"] = ABOUT_SERVER.into();
-    server["args"] = json!(ABOUT_ARGS);
-    Some(server)
-}
-
 /// OpenCode (1.18+) reads config from this variable on top of its files: a pane's way for OpenCode
 /// to the server (#445), with nothing written to disk.
 pub const OPENCODE_CONTENT_VAR: &str = "OPENCODE_CONFIG_CONTENT";
@@ -544,9 +521,6 @@ pub fn tools() -> Value {
         list.as_array_mut().into_iter().for_each(all);
     }
     list.as_array_mut().into_iter().for_each(|tools| tools.push(hand_off_tool()));
-    if Flags::this_build().smoke_checks {
-        list.as_array_mut().into_iter().for_each(|tools| tools.push(smoke_check_tool()));
-    }
     list.as_array_mut().into_iter().for_each(|tools| tools.extend(ssh_tools()));
     list.as_array_mut().into_iter().for_each(|tools| tools.extend(place_tools()));
     list.as_array_mut().into_iter().for_each(|tools| tools.extend(helper_tools()));
@@ -696,8 +670,8 @@ fn place_tools() -> [Value; 5] {
             "description": format!("Where you are in Manifold, as JSON: this tab's title, its saved \
                 workspace (name and folder, null in a plain tab){}, the folder open_file shows \
                 files from, this pane's name and folder, this tab's panes (each with its name, \
-                its kind: terminal, ssh, browser, agent or block, whether its session has ended, \
-                and which one is active; agent means an agent pane, a terminal running an agent \
+                its kind: terminal, ssh, browser or block, whether its session has ended, \
+                and which one is active; a terminal running an agent \
                 is a terminal, block a part of Manifold's window such as Files), the panes you started with run_in_pane, each with its name, the \
                 user's saved workspaces (name, folder on this computer, whether one is open in a \
                 tab), where Manifold has them, their port forwards (name, kind, port, state), the \
@@ -1021,38 +995,6 @@ fn add_forward_tool() -> Value {
     })
 }
 
-/// `add_smoke_check`, in a build with the smoke-test list (#400).
-fn smoke_check_tool() -> Value {
-    json!({
-        "name": ADD_SMOKE_CHECK,
-        "description": "Add a check to the user's smoke-test list in Manifold: something to \
-            try once your work is done that no test of yours checks (a click, a look, how it \
-            feels), and where it runs. One call per check, one short concrete line each. Done at \
-            once, nothing is asked. If the user marks it as not working, their note comes back to \
-            Claude Code in this pane (queued, or typed into its prompt for the user to send) or to \
-            a Manifold agent pane's agent; other agents are not sent it.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "check": {
-                    "type": "string",
-                    "description": "What to try and what should happen, e.g. \"Settings > \
-                        Sync: the device row fits on one line\""
-                },
-                "where": {
-                    "type": "string",
-                    "enum": ["runner", "pc", "user"],
-                    "description": "Where it runs: \"runner\" (a CI job can check it), \
-                        \"pc\" (an agent can check it on the user's own computer without them) \
-                        or \"user\" (only the user can: feel, look); left out, \"user\""
-                }
-            },
-            "required": ["check"],
-            "additionalProperties": false
-        }
-    })
-}
-
 /// `open_url`, in a build with the browser pane.
 fn open_url_tool() -> Value {
     json!({
@@ -1098,7 +1040,6 @@ pub const LIST_SSH_PROFILES: &str = "list_ssh_profiles";
 pub const SSH_RUN: &str = "ssh_run";
 pub const TEST_SSH: &str = "test_ssh_profile";
 pub const ADD_SSH: &str = "add_ssh_profile";
-pub const ADD_SMOKE_CHECK: &str = "add_smoke_check";
 pub const SWITCH_FOLDER: &str = "switch_workspace_folder";
 pub const GET_CONTEXT: &str = "get_context";
 pub const OPEN_WORKSPACE: &str = "open_workspace";
@@ -1121,7 +1062,6 @@ pub fn is_tool(name: &str) -> bool {
         || [START_FORWARD, STOP_FORWARD, ADD_FORWARD].contains(&name)
             && Flags::this_build().port_forwards
         || name == HAND_OFF
-        || name == ADD_SMOKE_CHECK && Flags::this_build().smoke_checks
         || name == UPDATE_ABOUT && Flags::this_build().workspace_about
 }
 
@@ -1260,13 +1200,6 @@ pub fn instructions() -> String {
         " When the user wants another agent to take over or to work on part of the task beside \
         you, call hand_off with a brief for it.",
     );
-    if Flags::this_build().smoke_checks {
-        text.push_str(
-            " When you end a piece of work with checks no test of yours covers, call \
-            add_smoke_check once per check, saying where it runs: Manifold collects them in one \
-            list for the user.",
-        );
-    }
     text.push_str(
         " To make or change a Manifold theme, call get_context for the themes folder and read \
         AGENTS.md there; set_theme switches to it. window_picture shows \
@@ -2460,23 +2393,10 @@ mod tests {
         assert_eq!(is_tool(UPDATE_ABOUT), Flags::this_build().workspace_about);
     }
 
-    /// #1091: the About server reaches an agent pane and OpenCode as Manifold's own server does,
-    /// and an OpenCode config with it is still one a Manifold wrote.
+    /// #1091: the About server reaches OpenCode as Manifold's own server does, and an OpenCode
+    /// config with it is still one a Manifold wrote.
     #[test]
     fn the_about_server_is_named_where_manifolds_own_is() {
-        let vars = [
-            (HELPER_VAR, "/h".to_owned()),
-            (SOCK_VAR, "/s".to_owned()),
-            (TOKEN_VAR, "t".to_owned()),
-        ];
-        let server = acp_about_server(&vars);
-        assert_eq!(server.is_some(), about_on());
-        if let Some(server) = server {
-            assert_eq!(server["name"], ABOUT_SERVER);
-            assert_eq!(server["args"], json!(ABOUT_ARGS));
-            assert_eq!(server["env"], acp_server(&vars).unwrap()["env"]);
-        }
-        assert!(acp_about_server(&vars[..1]).is_none(), "no way to the app");
         let config: Value = serde_json::from_str(&opencode_config("/h")).unwrap();
         assert_eq!(config["mcp"].get(ABOUT_SERVER).is_some(), about_on());
         assert!(is_opencode_config(&opencode_config("/h")));
@@ -2685,12 +2605,6 @@ mod tests {
             all.extend([START_FORWARD, STOP_FORWARD, ADD_FORWARD]);
         }
         all.push(HAND_OFF);
-        let smoke = Flags::this_build().smoke_checks;
-        if smoke {
-            all.push(ADD_SMOKE_CHECK);
-        }
-        assert_eq!(is_tool(ADD_SMOKE_CHECK), smoke, "no list, no add_smoke_check");
-        assert_eq!(instructions().contains(ADD_SMOKE_CHECK), smoke);
         all.extend([LIST_SSH_PROFILES, SSH_RUN, TEST_SSH, ADD_SSH]);
         all.extend([SWITCH_FOLDER, GET_CONTEXT, OPEN_WORKSPACE, CLOSE_PANE, CLOSE_TAB]);
         assert!(instructions().contains(SWITCH_FOLDER) && instructions().contains(GET_CONTEXT));
@@ -3426,28 +3340,6 @@ mod tests {
         let up = format!("{abs}{sep}project{sep}..{sep}..{sep}elsewhere");
         assert!(run_in_pane_args(&json!({"command": "ls", "cwd": up}), yes).is_err());
         assert!(open_folder_path(&json!({"path": up}), yes).is_err());
-    }
-
-    #[test]
-    fn the_acp_server_is_the_plugins_server_with_its_variables_given() {
-        let vars = [
-            (TOKEN_VAR, "t0k".to_owned()),
-            (HELPER_VAR, "/app/manifold-askpass".to_owned()),
-            (SOCK_VAR, "/run/sock".to_owned()),
-        ];
-        let server = acp_server(&vars).unwrap();
-        assert_eq!(server["command"], "/app/manifold-askpass");
-        assert_eq!(acp_server(&vars[..2]), None, "no socket, no server");
-        let mcp: Value = serde_json::from_str(MCP_JSON).unwrap();
-        let plugin = &mcp["mcpServers"][PLUGIN];
-        assert_eq!(server["name"], PLUGIN);
-        assert_eq!(server["args"], plugin["args"]);
-        let env =
-            json!([{"name": SOCK_VAR, "value": "/run/sock"}, {"name": TOKEN_VAR, "value": "t0k"}]);
-        assert_eq!(server["env"], env);
-        let named: Vec<&str> =
-            plugin["env"].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(named, [SOCK_VAR, TOKEN_VAR], "the plugin's variables, no more");
     }
 
     /// A Windows path goes in as JSON, backslashes escaped, and nothing in it is left for OpenCode

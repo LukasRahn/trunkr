@@ -203,8 +203,6 @@ pub struct TextInput {
     thumb_drag: Option<(Pixels, f32)>,
     caret_on: bool,
     blink: Option<Task<()>>,
-    /// A multi-line field whose Enter submits, as a chat's composer: Shift+Enter breaks the line.
-    submit_on_enter: bool,
     /// What the caret, the selection and the placeholder draw in instead of the window's chrome
     /// (#815).
     pub(crate) chrome: Option<manifold_core::chrome::ChromeTheme>,
@@ -232,7 +230,6 @@ impl TextInput {
             thumb_drag: None,
             caret_on: true,
             blink: None,
-            submit_on_enter: false,
             chrome: None,
         }
     }
@@ -240,11 +237,6 @@ impl TextInput {
     /// Draws in `t`, not the window's chrome (#815: ssh's questions keep the base theme's).
     pub fn set_chrome(&mut self, t: manifold_core::chrome::ChromeTheme) {
         self.chrome = Some(t);
-    }
-
-    /// Enter submits this multi-line field (a chat's composer); Shift+Enter breaks the line.
-    pub fn set_submit_on_enter(&mut self, on: bool) {
-        self.submit_on_enter = on;
     }
 
     /// Long lines go on in the next row instead of scrolling sideways.
@@ -785,7 +777,7 @@ impl TextInput {
         if !submit_on_enter(self.is_composing()) {
             return;
         }
-        if self.multiline && !self.submit_on_enter {
+        if self.multiline {
             self.buffer.insert("\n");
             self.changed(true, cx);
             return;

@@ -19,20 +19,19 @@ use manifold_askpass::service::{app_helper, installed_helper};
 use manifold_askpass::tools::{Handler, ToolServer};
 use manifold_config::atomic::write_atomic;
 use manifold_core::agent_tools::{
-    ADD_FORWARD, ADD_SMOKE_CHECK, ADD_SSH, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk,
-    GET_CONTEXT, HAND_OFF, LIST_SSH_PROFILES, NAME_PANE, OPEN_FILE, OPEN_FOLDER, OPEN_URL,
-    OPEN_WORKSPACE, Outcome, PLUGIN_DIR, PLUGIN_FILES, PaneAsk, READ_OUTPUT, RUN_IN_PANE,
-    SEND_TO_PANE, SSH_RUN, START_FORWARD, STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk,
-    TEST_SSH, TOOLS_ON, UNREACHABLE, WAIT_FOR_PANE, add_forward_args, add_ssh_args, close_pane_arg,
-    close_tab_arg, create_workspace_args, forward_name_arg, hand_off_brief, is_tool,
-    open_file_args, open_folder_path, open_url_arg, pane_name_arg, read_output_lines, replace_arg,
+    ADD_FORWARD, ADD_SSH, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, GET_CONTEXT,
+    HAND_OFF, LIST_SSH_PROFILES, NAME_PANE, OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE,
+    Outcome, PLUGIN_DIR, PLUGIN_FILES, PaneAsk, READ_OUTPUT, RUN_IN_PANE, SEND_TO_PANE, SSH_RUN,
+    START_FORWARD, STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, TEST_SSH, TOOLS_ON,
+    UNREACHABLE, WAIT_FOR_PANE, add_forward_args, add_ssh_args, close_pane_arg, close_tab_arg,
+    create_workspace_args, forward_name_arg, hand_off_brief, is_tool, open_file_args,
+    open_folder_path, open_url_arg, pane_name_arg, read_output_lines, replace_arg,
     run_in_pane_args, run_on_server_args, send_to_pane_args, ssh_run_args, ssh_test_args,
     wait_for_pane_args, with_earlier, workspace_name_arg,
 };
 use manifold_core::flags::Flags;
 use manifold_core::layout::PaneId;
 use manifold_core::mcp_library::{self, SPAWN, Server};
-use manifold_core::smoke_checks::{Runs, check_arg, runs_arg};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -213,8 +212,6 @@ pub enum ToolRequest {
     SshTest { pane: PaneId, profile: String, until: Instant, reply: Reply },
     /// Offer to add the SSH profile `ask` describes (#706).
     AddSsh { pane: PaneId, ask: SshProfileAsk, reply: Reply },
-    /// Put `check` on the user's smoke-test list, at once (#400).
-    AddSmokeCheck { pane: PaneId, check: String, runs: Runs, reply: Reply },
     /// Type `text` into the agent of the pane named `target` and send it (#761): at once into a
     /// pane `pane` started, else once a card agreed; the call stops waiting at `until`.
     SendToPane { pane: PaneId, target: String, text: String, until: Instant, reply: Reply },
@@ -259,7 +256,6 @@ impl ToolRequest {
             | ToolRequest::SshRun { pane, .. }
             | ToolRequest::SshTest { pane, .. }
             | ToolRequest::AddSsh { pane, .. }
-            | ToolRequest::AddSmokeCheck { pane, .. }
             | ToolRequest::SendToPane { pane, .. }
             | ToolRequest::WaitForPane { pane, .. }
             | ToolRequest::SetTheme { pane, .. }
@@ -295,7 +291,6 @@ impl ToolRequest {
             | ToolRequest::SshRun { reply, .. }
             | ToolRequest::SshTest { reply, .. }
             | ToolRequest::AddSsh { reply, .. }
-            | ToolRequest::AddSmokeCheck { reply, .. }
             | ToolRequest::SendToPane { reply, .. }
             | ToolRequest::WaitForPane { reply, .. }
             | ToolRequest::SetTheme { reply, .. }
@@ -907,12 +902,6 @@ fn window_handler(tx: Sender<ToolRequest>, asking: Asking, answer: Duration) -> 
                 card(Ok(ToolRequest::WindowPicture { pane, reply }))
             }
             LIST_SSH_PROFILES => now(Ok(ToolRequest::ListSshProfiles { pane, reply })),
-            ADD_SMOKE_CHECK => {
-                let runs = runs_arg(args);
-                now(check_arg(args).and_then(|check| {
-                    Ok(ToolRequest::AddSmokeCheck { pane, check, runs: runs?, reply })
-                }))
-            }
             GET_CONTEXT => now(Ok(ToolRequest::GetContext { pane, reply })),
             SWITCH_FOLDER => {
                 card(open_folder_path(args, Path::is_dir).map(|path| ToolRequest::SwitchFolder {
@@ -1265,47 +1254,6 @@ mod tests {
         assert!(handler(3, SSH_RUN, &json!({"profile": "box"})).is_error, "no command");
         drop(handler);
         assert_eq!(window.join().unwrap(), ["list", "box: uptime true"]);
-    }
-
-    /// #400: a smoke check goes to the window at once, past an open question, as one line; a
-    /// build without the list knows no such tool.
-    #[test]
-    fn add_smoke_check_goes_at_once_and_only_where_the_list_is() {
-        let (tx, rx) = async_channel::unbounded();
-        let asking = Asking::default();
-        let handler = handler(tx, asking.clone(), on(), ANSWER_WAIT);
-        let window = std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            while let Ok(request) = rx.recv_blocking() {
-                match request {
-                    ToolRequest::AddSmokeCheck { pane, check, runs, reply } => {
-                        seen.push(format!("{pane} {check} {}", runs.id()));
-                        reply.send(Outcome::ok("added")).unwrap();
-                    }
-                    _ => panic!("another tool"),
-                }
-            }
-            seen
-        });
-        asking.lock().insert(4);
-        let check = json!({"check": " Open Settings:\n the row fits "});
-        let added = handler(4, ADD_SMOKE_CHECK, &check);
-        let smoke = manifold_core::flags::Flags::this_build().smoke_checks;
-        if smoke {
-            assert_eq!(added, Outcome::ok("added"), "an open question does not hold it up");
-            assert!(handler(4, ADD_SMOKE_CHECK, &json!({"check": " "})).is_error);
-            assert!(handler(4, ADD_SMOKE_CHECK, &json!({})).is_error);
-            // #1011: where it runs goes with it; a place no one knows is refused.
-            let pc = json!({"check": "Measure", "where": "pc"});
-            assert_eq!(handler(4, ADD_SMOKE_CHECK, &pc), Outcome::ok("added"));
-            assert!(handler(4, ADD_SMOKE_CHECK, &json!({"check": "x", "where": "?"})).is_error);
-        } else {
-            assert_eq!(added, Outcome::error(format!("Unknown tool: {ADD_SMOKE_CHECK}")));
-        }
-        drop(handler);
-        let want: &[&str] =
-            if smoke { &["4 Open Settings: the row fits user", "4 Measure pc"] } else { &[] };
-        assert_eq!(window.join().unwrap(), want);
     }
 
     /// #616: `open_workspace` is a card, which holds the pane's one question; no name asks nothing.

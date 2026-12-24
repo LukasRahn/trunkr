@@ -44,9 +44,12 @@ use manifold_ui::{
 };
 
 use super::{OpenFolder, Workspace};
-use crate::agent_pane::ASK_GUARD;
 use crate::agent_tools::{Reply, ToolRequest};
 use crate::window_chrome::TITLE_BAR_HEIGHT;
+
+/// A press on an ask this soon after it was first drawn is not for it: a double click or a held
+/// Enter meant for the one before.
+pub(super) const ASK_GUARD: Duration = Duration::from_millis(500);
 
 /// The device's note (`ui`, never synced) that Codex was offered Manifold's tools once.
 const CODEX_OFFERED: &str = "codexToolsOffered";
@@ -1104,7 +1107,7 @@ impl Workspace {
     ) {
         let pane = request.pane();
         // Its pane was closed meanwhile: nobody is left to have asked.
-        let gone = !self.panes.contains_key(&pane) && !self.agents.has(pane);
+        let gone = !self.panes.contains_key(&pane);
         if !gone {
             self.log_tool_call(&request, cx);
         }
@@ -1162,15 +1165,6 @@ impl Workspace {
                     Outcome::error(UNKNOWN_PANE)
                 } else {
                     Outcome::ok(ssh_profiles_text(&crate::config::list(cx, "sshProfiles")))
-                };
-                let _ = reply.try_send(outcome);
-                return;
-            }
-            ToolRequest::AddSmokeCheck { check, runs, reply, .. } => {
-                let outcome = if gone {
-                    Outcome::error(UNKNOWN_PANE)
-                } else {
-                    self.add_smoke_check(pane, &check, runs, window, cx)
                 };
                 let _ = reply.try_send(outcome);
                 return;
@@ -1562,13 +1556,10 @@ impl Workspace {
     /// Whether pane `id` can show its card itself (#557): it is what the user looks at (the tab on
     /// screen, which a pane in a window of its own is on none of; no page, document or Settings
     /// over the panes, which all lie under the stack; not behind a maximized pane) and was drawn
-    /// with room for a card, as high as this one `needs` where a frame found that out. Never an
-    /// agent pane: its own question to the user is drawn in it, and a card over that would hide
-    /// part of what its buttons agree to.
+    /// with room for a card, as high as this one `needs` where a frame found that out.
     fn ask_fits(&self, id: PaneId, needs: Option<f32>) -> bool {
         let on_screen = self.panes_in_front()
             && self.open.settings.is_none()
-            && !self.is_agent(id)
             && self.tabs.tab_of(id) == Some(self.tabs.active_index())
             && self.maximized_in_tab().is_none_or(|max| max == id);
         let size = self.drags.pane_bounds.get(&id).map(|s| s.bounds.get().size).unwrap_or_default();
@@ -1667,7 +1658,7 @@ impl Workspace {
     }
 
     /// A click on a button of pane `pane`'s card. Too soon after the card came up or moved, it was
-    /// meant for what was under the pointer (the agent pane's [`ASK_GUARD`]); while the window is
+    /// meant for what was under the pointer ([`ASK_GUARD`]); while the window is
     /// not in front, it is the click that brings it there, which reaches the button (#919).
     fn press(&mut self, pane: PaneId, yes: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !window.is_window_active() || self.ask_settling(pane) || (yes && self.ask_unread(pane)) {
@@ -1716,10 +1707,9 @@ impl Workspace {
     }
 
     /// The window came to the front (#919): what was under the pointer then was a window behind
-    /// it, so every card, the agent panes' asks too, waits as one that just came up.
-    pub(super) fn window_activated(&mut self, cx: &mut Context<Self>) {
+    /// it, so every card waits as one that just came up.
+    pub(super) fn window_activated(&mut self) {
         self.asks_moved();
-        self.agents_window_activated(cx);
     }
 
     /// A card went, so the others may have moved under the pointer: the ones below it up, and,
@@ -2665,7 +2655,7 @@ impl Workspace {
         let Some((index, key)) = index.and_then(|i| Some((i, self.tabs.tab_key(i)?))) else {
             return self.refuse(pane, &reply, "This pane is in no tab.");
         };
-        let live = self.running_in_tab(index, cx);
+        let live = self.running_in_tab(index);
         // As the sidebar names it (#976).
         let title = self.shown_tab_title(index, cx).to_string();
         let workspace = self.workspace_name(index, cx).is_some();
@@ -3080,8 +3070,6 @@ impl Workspace {
         let panes = index.map(|i| self.panes_in_tab(i)).unwrap_or_default().into_iter().map(|id| {
             let (kind, ended) = if self.is_browser(id) {
                 ("browser", false)
-            } else if self.is_agent(id) {
-                ("agent", self.acp_status(id, cx) == Some(manifold_acp::Status::Ended))
             } else if self.is_block(id) {
                 ("block", false)
             } else {
@@ -3101,8 +3089,7 @@ impl Workspace {
             let folder = config.map(|c| manifold_core::path_links::effective_path(c, root, &key));
             Some(serde_json::json!({"name": text(w, "name"), "folder": folder, "open": open}))
         });
-        let folder =
-            self.pane_folder(pane).or_else(|| self.agents.has(pane).then(|| self.agent_cwd(pane)));
+        let folder = self.pane_folder(pane);
         let mut context = serde_json::json!({
             // As the sidebar names it (#976).
             "tab": index.filter(|_| tab.is_some()).map(|i| self.tabs.shown_title(i)),
@@ -3253,8 +3240,7 @@ impl Workspace {
     /// The user sent pane `id` a prompt of their own (#778): if it is an agent's helper, that
     /// agent's next message to it asks on a card first, and what it still has in the helper's
     /// queue is taken back: the Stop hook would deliver it after theirs, with no card.
-    // shortcut: only an Enter in the pane marks it, not the office's Reply…, a prompt from the
-    // list or its queue; mark there too once the user gives helpers their tasks that way. A
+    // shortcut: only an Enter in the pane marks it, not a prompt from the list or its queue; mark there too once the user gives helpers their tasks that way. A
     // helper whose Claude was killed without its end hook stays one, so a `claude "task"` typed
     // at the shell there is no prompt of their own.
     pub(super) fn prompted_in_started(&mut self, id: PaneId, cx: &mut Context<Self>) {
@@ -3322,7 +3308,7 @@ impl Workspace {
             return self.send_to_helper(pane, target, name, line, until, reply, window, cx);
         }
         // No card for what no click would change.
-        if self.office_route(target, cx).is_none() {
+        if self.send_route(target, cx).is_none() {
             return self.refuse(pane, &reply, super::helpers::NO_AGENT);
         }
         if manifold_pulse::wait::wait_kind_of(self.pulse_of(target, cx).as_ref()).is_some() {
@@ -3498,7 +3484,7 @@ impl Workspace {
     }
 
     /// What pane `pane`'s files are under and their folder on this device: what `open_file` shows
-    /// from. Its tab's workspace (an agent pane's too), else in a plain tab the folder its shell
+    /// from. Its tab's workspace, else in a plain tab the folder its shell
     /// started in (#485); none for an SSH pane.
     fn tool_files_root(&self, pane: PaneId, cx: &App) -> Option<(String, PathBuf)> {
         if self.panes.get(&pane).is_some_and(|p| p.launch.ssh.is_some()) || self.files.is_none() {
@@ -3543,7 +3529,7 @@ impl Workspace {
                         format!("Not a file in this tab's Files folder ({}).", root.display());
                     return ws.refuse(pane, &reply, why);
                 };
-                if !ws.panes.contains_key(&pane) && !ws.agents.has(pane) {
+                if !ws.panes.contains_key(&pane) {
                     return ws.refuse(pane, &reply, UNKNOWN_PANE);
                 }
                 ws.put_card(pane, Card::ShowFile { workspace, rel, line }, Some(reply), cx);
@@ -3973,12 +3959,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self.tabs.tab_of(pane).is_none() {
+        let Some(asking) = self.panes.get(&pane).filter(|_| self.tabs.tab_of(pane).is_some())
+        else {
             return Err("Not run: its pane is not in a tab".into());
-        }
-        // Beside an agent pane (#408), a shell of the default kind.
-        let source =
-            self.panes.get(&pane).map_or_else(|| self.launcher.fresh(), |p| p.launch.split());
+        };
+        let source = asking.launch.split();
         // Again at the click: a folder gone since the ask would start the pane in the home folder.
         // shortcut: checked by path, so a folder swapped for a link meanwhile is followed; an
         // agent that can do that can run the command itself anyway.
@@ -4129,15 +4114,13 @@ pub(super) mod tests {
         cx: &'a mut TestAppContext,
         data: &Path,
     ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
-        setup_with(cx, data, false, 1, None)
+        setup_with(cx, data, 1, None)
     }
 
-    /// One tab: pane 1 an agent pane with no agent picked (`agent`), or panes 1 to `count` whose
-    /// shells never started. With `root`, the tab is workspace `w1` on that folder.
+    /// One tab: panes 1 to `count`, whose shells never started. With `root`, the tab is workspace `w1` on that folder.
     pub(in crate::workspace) fn setup_with<'a>(
         cx: &'a mut TestAppContext,
         data: &Path,
-        agent: bool,
         count: u64,
         root: Option<&Path>,
     ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
@@ -4164,43 +4147,31 @@ pub(super) mod tests {
         // test's thread: gpui's check for that stands down.
         cx.executor().allow_parking();
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let (tabs, shells) = if agent {
-                let tree = serde_json::json!({"type": "leaf", "id": "pane-1", "acp": {}});
+            let none = || "none".to_owned();
+            let ids: Vec<(u64, PaneLaunch)> =
+                (1..=count).map(|id| (id, PaneLaunch::default())).collect();
+            let started = ids.iter().map(|(id, launch)| {
+                let shell = Shell::start_pane(
+                    Err(none()),
+                    Some(none()),
+                    manifold_core::theme_file::Palette::builtin(ThemeId::default()),
+                )
+                .unwrap();
+                (*id, launch.clone(), shell)
+            });
+            let mut tabs = Tabs::new(&ids, 1);
+            if root.is_some() {
+                let tree = serde_json::json!({"type": "leaf", "id": "pane-1"});
+                let workspace_id = Some("w1".to_owned());
                 let tab = manifold_core::session::Tab {
-                    title: "Agent".into(),
+                    title: "W1".into(),
                     tree,
-                    workspace_id: root.map(|_| "w1".to_owned()),
+                    workspace_id,
                     open_root: None,
                 };
-                (Tabs::from_session(vec![tab], 0, 1).unwrap(), vec![])
-            } else {
-                let none = || "none".to_owned();
-                let ids: Vec<(u64, PaneLaunch)> =
-                    (1..=count).map(|id| (id, PaneLaunch::default())).collect();
-                let started = ids.iter().map(|(id, launch)| {
-                    let shell = Shell::start_pane(
-                        Err(none()),
-                        Some(none()),
-                        manifold_core::theme_file::Palette::builtin(ThemeId::default()),
-                    )
-                    .unwrap();
-                    (*id, launch.clone(), shell)
-                });
-                let mut tabs = Tabs::new(&ids, 1);
-                if root.is_some() {
-                    let tree = serde_json::json!({"type": "leaf", "id": "pane-1"});
-                    let workspace_id = Some("w1".to_owned());
-                    let tab = manifold_core::session::Tab {
-                        title: "W1".into(),
-                        tree,
-                        workspace_id,
-                        open_root: None,
-                    };
-                    tabs = Tabs::from_session(vec![tab], 0, 1).unwrap();
-                }
-                (tabs, started.collect())
-            };
-            let mut ws = Workspace::new(tabs, shells, launcher, false, window, cx);
+                tabs = Tabs::from_session(vec![tab], 0, 1).unwrap();
+            }
+            let mut ws = Workspace::new(tabs, started.collect(), launcher, false, window, cx);
             ws.boot = super::super::Boot::Gone;
             ws
         });
@@ -4775,41 +4746,11 @@ pub(super) mod tests {
         assert!(!asking(&view, 1, cx));
     }
 
-    /// An agent pane's agent asks (#408): Run opens a shell pane beside it, in its tab.
-    #[gpui::test]
-    fn an_agent_pane_asks_and_run_opens_a_shell_beside_it(cx: &mut TestAppContext) {
-        let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), true, 0, None);
-        cx.update(|_, cx| assert!(view.read(cx).agents.has(1), "the agent pane is drawn"));
-        let cwd = here.path().to_path_buf();
-        send(
-            &view,
-            ToolRequest::RunInPane {
-                pane: 1,
-                command: "ls".into(),
-                cwd: cwd.clone(),
-                reply: noreply(),
-            },
-            cx,
-        );
-        assert_eq!(cards(&view, cx), 1, "an agent pane may ask");
-        // Its own questions are drawn in it: this one is in the stack, over none of them (#557).
-        assert_eq!(placed(&view, 1, cx), Some(false));
-        click("Run", cx);
-        cx.update(|_, cx| {
-            let ws = view.read(cx);
-            assert_eq!(ws.tabs.count(), 1);
-            let shell = ws.panes.keys().copied().find(|&id| id != 1).expect("a shell pane");
-            assert_eq!(ws.panes[&shell].cwd, cwd);
-            assert_eq!(manifold_core::layout::panes(ws.tabs.active()).len(), 2, "beside it");
-        });
-    }
-
     /// Two panes ask: each card answers for its own pane, and a closed pane takes its card along.
     #[gpui::test]
     fn each_card_answers_for_its_pane_and_goes_with_it(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         ask(&view, 1, here.path().to_path_buf(), cx);
         ask(&view, 2, here.path().to_path_buf(), cx);
         assert_eq!(cards(&view, cx), 2);
@@ -4826,7 +4767,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_card_brings_its_put_away_tab_back(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         let away = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).tabs.is_away(0));
         // Pane 2 in a tab of its own, on screen, and pane 1's tab put away.
         cx.update(|_, cx| {
@@ -5020,7 +4961,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_card_marks_its_pane_and_its_hover_dims_the_others(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         // What the last frame drew on pane `id`: its accent ring, its dim.
         let drawn = |id: u64, cx: &mut VisualTestContext| {
             let mut seen = |what: &str| cx.debug_bounds(format!("{what}-{id}").leak()).is_some();
@@ -5129,7 +5070,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_card_names_the_tab_as_the_sidebar_does(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 1, None);
+        let (view, cx) = setup_with(cx, here.path(), 1, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         change(&view, cx, |ws, _, _| {
             ws.tabs.rename_tab(0, "Tab 1");
@@ -5155,7 +5096,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_card_sits_at_its_pane_while_that_has_room_on_screen(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         ask(&view, 1, here.path().to_path_buf(), cx);
         let from = |cx: &mut VisualTestContext| {
@@ -5213,7 +5154,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn the_stack_leaves_settings_close_button_clickable(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 1, None);
+        let (view, cx) = setup_with(cx, here.path(), 1, None);
         // Narrow enough that the stack's column reaches over Settings' right end.
         cx.simulate_resize(gpui::size(px(1100.0), px(800.0)));
         change(&view, cx, |ws, _, cx| ws.put_card(9, Card::CodexTools, None, cx));
@@ -5237,7 +5178,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_card_that_moved_with_its_pane_waits_again(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         // Their shells' end draws the window in its own time, which is no move of a pane.
         super::super::ssh_exit::wait_until_ended(&view, cx);
         ask(&view, 1, here.path().to_path_buf(), cx);
@@ -5278,7 +5219,7 @@ pub(super) mod tests {
     fn a_notice_that_goes_makes_the_cards_under_it_wait_again(cx: &mut TestAppContext) {
         use manifold_pulse::display::{Notice, NoticeKind};
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         // Pane 2 reaches the window's top right, where the notices are; pane 1 does not.
         ask(&view, 1, here.path().to_path_buf(), cx);
@@ -5309,7 +5250,7 @@ pub(super) mod tests {
     fn notices_at_the_top_right_go_under_the_questions(cx: &mut TestAppContext) {
         use manifold_pulse::display::{Notice, NoticeKind};
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         // Pane 1 behind a maximized pane 2: its question is in the stack at the top right.
         change(&view, cx, |ws, _, _| {
@@ -5339,7 +5280,7 @@ pub(super) mod tests {
     fn notices_at_the_top_right_go_under_a_question_at_its_pane(cx: &mut TestAppContext) {
         use manifold_pulse::display::{Notice, NoticeKind};
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         // Pane 2 is the right one of two: its card is at the window's top right.
         ask(&view, 2, here.path().to_path_buf(), cx);
@@ -5362,7 +5303,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_card_too_long_for_its_pane_is_whole_at_the_top_right(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         // Their shells' end draws the window in its own time: a frame too many below.
         super::super::ssh_exit::wait_until_ended(&view, cx);
         // Room for a card, not for this one's text: twelve lines of a held command.
@@ -5536,7 +5477,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn what_was_read_at_its_pane_counts_in_the_stack(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         cx.simulate_resize(gpui::size(px(1200.0), px(900.0)));
         let command = (1..=12).map(|n| format!("echo {n}")).collect::<Vec<_>>().join("\n");
@@ -5588,26 +5529,11 @@ pub(super) mod tests {
         assert_eq!(logged(cx).len(), 2, "a closed pane's call was logged");
     }
 
-    /// #624: an agent pane's call is logged too, and its entry finds the pane open: it has no
-    /// shell, and is a pane to go to all the same.
-    #[gpui::test]
-    fn an_agent_panes_call_is_logged_and_its_pane_is_found(cx: &mut TestAppContext) {
-        let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), true, 0, None);
-        ask(&view, 1, here.path().to_path_buf(), cx);
-        cx.update(|_, cx| {
-            let ws = view.read(cx);
-            assert_eq!(ws.activity_log.newest_first().len(), 1);
-            assert_eq!(ws.open_pane_of("pane-1"), Some(1));
-            assert_eq!(ws.open_pane_of("pane-9"), None);
-        });
-    }
-
     /// #442: done at once, no card, as a rename in the header.
     #[gpui::test]
     fn name_pane_names_it_at_once(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         let name = |name: &str| {
             let name = name.to_owned();
             move |reply| ToolRequest::NamePane { pane: 1, name, reply }
@@ -5632,42 +5558,6 @@ pub(super) mod tests {
         let gone =
             done(&view, |reply| ToolRequest::NamePane { pane: 9, name: "x".into(), reply }, cx);
         assert!(gone.is_error);
-    }
-
-    /// #400: a check goes on the list at once, no card, with its pane and workspace; the same
-    /// one again from the same pane is not added twice.
-    #[gpui::test]
-    fn add_smoke_check_puts_it_on_the_list_at_once(cx: &mut TestAppContext) {
-        use super::super::smoke::{ADDED, ALREADY, checks};
-        use manifold_core::smoke_checks::Runs;
-        let data = tempfile::tempdir().unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 2, Some(root.path()));
-        let add = |pane: PaneId, check: &str| {
-            let check = check.to_owned();
-            move |reply| ToolRequest::AddSmokeCheck { pane, check, runs: Runs::Runner, reply }
-        };
-        assert_eq!(done(&view, add(1, "Open Settings"), cx), Outcome::ok(ADDED));
-        assert_eq!(done(&view, add(1, "Open Settings"), cx), Outcome::ok(ALREADY));
-        assert_eq!(done(&view, add(2, "Open Settings"), cx), Outcome::ok(ADDED));
-        assert_eq!(cards(&view, cx), 0);
-        assert!(done(&view, add(9, "x"), cx).is_error, "a closed pane asks nothing");
-        let list = cx.update(|_, cx| checks(cx));
-        assert_eq!(list.len(), 2);
-        let first = &list[1];
-        assert_eq!((first.pane, first.workspace.as_deref()), (Some(1), Some("W1")));
-        // #1011: where it runs comes with it, and is what its row shows first.
-        assert_eq!(first.runs, Runs::Runner);
-        assert!(first.detail().starts_with("Runner \u{b7} "), "{}", first.detail());
-        assert!(!first.pane_name.is_empty());
-        // The card opens on it and draws it.
-        cx.update(|window, cx| {
-            view.update(cx, |ws, cx| {
-                ws.open_smoke_checks(&super::super::OpenSmokeChecks, window, cx)
-            });
-            window.refresh();
-        });
-        cx.run_until_parked();
     }
 
     /// A Claude at its prompt in pane `pane`, as its Pulse and its screen say, `typed` in its
@@ -5751,7 +5641,7 @@ pub(super) mod tests {
         cx: &mut TestAppContext,
     ) {
         let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, data.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         let helper = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
         let name = cx.update(|_, cx| view.read(cx).pane_label(2).to_string());
@@ -5847,7 +5737,7 @@ pub(super) mod tests {
     fn a_message_waits_until_the_user_has_stopped_typing_there(cx: &mut TestAppContext) {
         use manifold_core::clock::epoch_now_ms;
         let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, data.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         let helper = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
         let name = cx.update(|_, cx| view.read(cx).pane_label(2).to_string());
@@ -5884,7 +5774,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_started_pane_is_found_by_its_first_name_after_a_title(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, data.path(), 2, None);
         let first = cx.update(|_, cx| view.read(cx).pane_label(2).to_string());
         change(&view, cx, |ws, _, _| {
             let given = first.clone();
@@ -5907,7 +5797,7 @@ pub(super) mod tests {
     fn a_hand_off_helper_stays_the_agents_while_it_lives(cx: &mut TestAppContext) {
         use manifold_pulse::{Key, Status};
         let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, data.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         helper_of_1(&view, cx);
         pulse(&view, 2, Status::Working, Key::Thinking, cx);
@@ -5965,7 +5855,7 @@ pub(super) mod tests {
         data: &Path,
     ) -> (Entity<Workspace>, Entity<crate::pane::TerminalView>, String, &'a mut VisualTestContext)
     {
-        let (view, cx) = setup_with(cx, data, false, 2, None);
+        let (view, cx) = setup_with(cx, data, 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         let helper = cx.update(|_, cx| view.read(cx).panes[&2].view.clone());
         let name = cx.update(|_, cx| view.read(cx).pane_label(2).to_string());
@@ -6217,7 +6107,7 @@ pub(super) mod tests {
     fn wait_for_pane_answers_done_needs_you_or_its_limit(cx: &mut TestAppContext) {
         use manifold_pulse::{Key, Status};
         let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, data.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         let name = cx.update(|_, cx| view.read(cx).pane_label(2).to_string());
         let wait = |secs: u64| {
@@ -6253,56 +6143,12 @@ pub(super) mod tests {
         assert_eq!(cards(&view, cx), 0, "never a card");
     }
 
-    /// #400: a failed check's note is typed into Claude at its prompt but never sent: the Enter
-    /// is the user's, as a Claude that ended without a word leaves a frame that looks the same
-    /// over a shell. Where no agent reads it, or its pane is gone, the toast says it was not sent.
-    #[gpui::test]
-    fn a_failed_checks_note_is_typed_at_claudes_prompt_or_said_not_sent(cx: &mut TestAppContext) {
-        use manifold_core::smoke_checks::{Checks, Origin, failed_prompt};
-        use manifold_pulse::send::{SUBMIT_GAP_MS, agent_line};
-        let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 2, None);
-        // Their shells' end marks them exited (#419): before the status below, not over it.
-        super::super::ssh_exit::wait_until_ended(&view, cx);
-        let mut list = Checks::default();
-        for pane in [1, 2, 9] {
-            list.add("Open Settings", Origin { pane: Some(pane), ..Origin::default() }, 0).unwrap();
-        }
-        let claude = cx.update(|_, cx| view.read(cx).panes[&1].view.clone());
-        cx.update(|_, cx| {
-            let ready = manifold_pulse::PulseInfo {
-                status: manifold_pulse::Status::Idle,
-                key: Some(manifold_pulse::Key::Ready),
-                ..Default::default()
-            };
-            claude.update(cx, |pane, cx| pane.set_status(ready, cx));
-            let rule = "\u{2500}".repeat(30);
-            let screen = format!("\x1b[2J\x1b[H\u{25cf} ok\r\n\r\n{rule}\r\n\u{276f} \r\n{rule}");
-            claude.read(cx).feed_output(screen.as_bytes());
-        });
-        let note = |pane: PaneId, cx: &mut VisualTestContext| {
-            let check = list.list().iter().find(|c| c.pane == Some(pane)).unwrap().clone();
-            view.update_in(cx, |ws, window, cx| ws.send_smoke_note(&check, "it wraps", window, cx));
-            cx.run_until_parked();
-            cx.executor().advance_clock(std::time::Duration::from_millis(SUBMIT_GAP_MS));
-            cx.run_until_parked();
-            let said = cx.update(|_, cx| view.read(cx).overlay.read(cx).last_toast());
-            said.map(|s| s.to_string()).unwrap_or_default()
-        };
-        assert_eq!(note(1, cx), "Typed into the agent's prompt");
-        let line = agent_line(&failed_prompt("Open Settings", "it wraps")).unwrap();
-        assert_eq!(cx.update(|_, cx| claude.read(cx).take_sent()), line, "no Enter, ever");
-        assert_eq!(note(2, cx), "Not sent: no agent", "a plain shell");
-        assert_eq!(note(9, cx), "Saved. Its pane is closed");
-        assert_eq!(cx.update(|_, cx| claude.read(cx).take_sent()), "", "typed once");
-    }
-
     /// #553: a name the user typed is replaced only on their click, asked once until the pane
     /// starts again; a first name and an agent's own are replaced at once.
     #[gpui::test]
     fn name_pane_asks_before_it_replaces_a_name_the_user_typed(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         let name = |pane: u64, name: &str| {
             let name = name.to_owned();
             move |reply| ToolRequest::NamePane { pane, name, reply }
@@ -6365,7 +6211,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_sessions_title_names_a_pane_nobody_named(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         let title = |cx: &mut VisualTestContext, pane: u64, title: &str| {
             cx.update(|_, cx| {
                 view.update(cx, |ws, cx| {
@@ -6409,7 +6255,7 @@ pub(super) mod tests {
     fn switch_workspace_folder_moves_the_tabs_saved_workspace(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
         let (root, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (view, cx) = setup_with(cx, data.path(), false, 1, Some(root.path()));
+        let (view, cx) = setup_with(cx, data.path(), 1, Some(root.path()));
         let to = |path: &Path| {
             let path = path.to_owned();
             move |reply| ToolRequest::SwitchFolder { pane: 1, path, reply }
@@ -6507,7 +6353,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn get_context_lists_panes_workspaces_and_forwards(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 3, None);
+        let (view, cx) = setup_with(cx, data.path(), 3, None);
         let ssh = serde_json::json!({"kind": "config-host", "host": "bastion"});
         let db = serde_json::json!({"id": "f1", "name": "DB prod", "kind": "local", "port": 8080,
             "host": "db.internal", "hostPort": 5432, "ssh": ssh});
@@ -6575,7 +6421,7 @@ pub(super) mod tests {
         std::fs::write(&file, "fn main() {\n    run();\n}\n").unwrap();
         let outside = data.path().join("other.rs");
         std::fs::write(&outside, "").unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 1, Some(root.path()));
+        let (view, cx) = setup_with(cx, data.path(), 1, Some(root.path()));
         let open = |path: &Path, line: Option<u32>| {
             let path = path.to_path_buf();
             move |reply| ToolRequest::OpenFile { pane: 1, path, line, reply }
@@ -6601,29 +6447,6 @@ pub(super) mod tests {
         assert!(!focused(cx), "shown on the click: the document has the keyboard");
         let agreed = "The user agreed: the file is open in Manifold's Files panel.";
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(agreed)));
-    }
-
-    /// An agent pane in a workspace tab shows files too.
-    #[gpui::test]
-    fn an_agent_pane_asks_to_show_a_file(cx: &mut TestAppContext) {
-        let data = tempfile::tempdir().unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let file = root.path().join("notes.md");
-        std::fs::write(&file, "# notes\n").unwrap();
-        let (view, cx) = setup_with(cx, data.path(), true, 0, Some(root.path()));
-        let asked = done(
-            &view,
-            |reply| ToolRequest::OpenFile { pane: 1, path: file, line: None, reply },
-            cx,
-        );
-        assert_eq!(asked, Outcome::ok(CARD_UP));
-        assert_eq!(cards(&view, cx), 1);
-        // #554: get_context names its folder too, though no shell reports one.
-        let context = done(&view, |reply| ToolRequest::GetContext { pane: 1, reply }, cx);
-        let context: serde_json::Value = serde_json::from_str(&context.text).unwrap();
-        assert!(context["pane"]["folder"].is_string(), "{context}");
-        // #639: listed as an agent pane.
-        assert_eq!(context["panes"][0]["kind"], "agent", "{context}");
     }
 
     /// #485: a plain tab shows a file from the folder its pane's shell started in, and only one
@@ -6866,7 +6689,7 @@ pub(super) mod tests {
             return;
         }
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         let ssh = serde_json::json!({"kind": "config-host", "host": "bastion"});
         let db = serde_json::json!({"id": "f1", "name": "DB prod", "kind": "local", "port": 8080,
             "host": "db", "hostPort": 5432, "ssh": ssh});
@@ -8470,7 +8293,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn close_pane_asks_and_closes_a_pane_of_its_tab_by_its_name(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 4, None);
+        let (view, cx) = setup_with(cx, data.path(), 4, None);
         let close = |name: &str| {
             let name = name.to_owned();
             move |reply| ToolRequest::ClosePane { pane: 1, name, reply }
@@ -8540,7 +8363,7 @@ pub(super) mod tests {
     fn close_pane_set_to_allow_closes_only_what_the_agent_started(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         // Pane 1's agent closes; pane 2 is another agent's.
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         let run = |by: u64, cx: &mut VisualTestContext| run_by(&view, by, here.path(), cx);
         let own = pane_name(&view, 1, cx);
         let (_, started) = run(1, cx);
@@ -8629,7 +8452,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn close_pane_of_its_own_start_closes_after_a_notice(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         let (new, name) = run_by(&view, 1, here.path(), cx);
         let heard = asked(&view, close_of(1, &name), cx);
         draw(cx);
@@ -8661,7 +8484,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_cancelled_close_notice_keeps_the_pane_for_the_user(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         let (new, name) = run_by(&view, 1, here.path(), cx);
         let heard = asked(&view, close_of(1, &name), cx);
         click("Cancel", cx);
@@ -8690,7 +8513,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_close_notice_waits_while_it_is_not_seen(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         let (new, name) = run_by(&view, 1, here.path(), cx);
         let heard = asked(&view, close_of(1, &name), cx);
         draw(cx);
@@ -8766,7 +8589,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn close_pane_asks_for_what_is_not_the_agents_untouched_start(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         let question = |name: &str, cx: &mut VisualTestContext| {
             let heard = asked(&view, close_of(1, name), cx);
             assert_eq!(card_up(&view, cx).0, format!("Close pane {name}?"));
@@ -8819,7 +8642,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_close_notice_counts_only_while_all_of_it_shows(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 3, None);
+        let (view, cx) = setup_with(cx, here.path(), 3, None);
         cx.simulate_resize(gpui::size(px(640.0), px(480.0)));
         // Pane `by`'s notice that it closes pane `target`, which it started with `command`.
         let notice = |by: u64, target: u64, command: String, cx: &mut VisualTestContext| {
@@ -8887,7 +8710,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn run_in_pane_replaces_a_pane_the_agent_started(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, here.path(), 2, None);
         let folder = here.path().to_path_buf();
         // A pane the agent in pane `by` starts, as the user agrees to it: its id and its name.
         let run = |by: u64, cx: &mut VisualTestContext| {
@@ -8966,7 +8789,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn close_tab_and_get_context_name_a_tab_as_the_sidebar_does(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), false, 1, None);
+        let (view, cx) = setup_with(cx, here.path(), 1, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
         change(&view, cx, |ws, _, _| {
             ws.tabs.rename_tab(0, "Tab 1");
@@ -8999,7 +8822,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn close_tab_asks_and_closes_its_own_tab_or_one_found_by_its_title(cx: &mut TestAppContext) {
         let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (view, cx) = setup_with(cx, data.path(), false, 1, Some(root.path()));
+        let (view, cx) = setup_with(cx, data.path(), 1, Some(root.path()));
         let close = |pane: u64, name: Option<&str>| {
             let name = name.map(str::to_owned);
             move |reply| ToolRequest::CloseTab { pane, name, reply }
@@ -9102,7 +8925,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn closing_a_tab_that_never_started_asks_nothing(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, data.path(), 2, None);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 fail_to_start(ws, window, cx);
@@ -9116,7 +8939,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn close_tab_counts_no_pane_that_never_started(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, data.path(), 2, None);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 fail_to_start(ws, window, cx);
@@ -9131,7 +8954,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn quit_counts_no_pane_that_never_started(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, data.path(), 2, None);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 fail_to_start(ws, window, cx);
@@ -9144,7 +8967,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn get_context_lists_a_pane_that_never_started_as_ended(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 2, None);
+        let (view, cx) = setup_with(cx, data.path(), 2, None);
         let (reply, heard) = std::sync::mpsc::sync_channel(1);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
@@ -9176,7 +8999,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_files_pane_shows_the_folder_of_the_terminal_beside_it(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, data.path(), false, 1, None);
+        let (view, cx) = setup_with(cx, data.path(), 1, None);
         let files = super::super::side_panel::SideTab::Files;
         let before = cx.update(|_, cx| view.read(cx).side_context(files, cx).files);
         assert!(before.is_some(), "the terminal's folder is not known");
@@ -9644,7 +9467,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn an_agents_start_hears_its_workspace_and_its_about(cx: &mut TestAppContext) {
         let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (view, cx) = setup_with(cx, data.path(), false, 1, Some(root.path()));
+        let (view, cx) = setup_with(cx, data.path(), 1, Some(root.path()));
         let start = |cx: &mut VisualTestContext| {
             done(&view, |reply| ToolRequest::AboutStart { pane: 1, reply }, cx)
         };
@@ -9686,7 +9509,7 @@ pub(super) mod tests {
     fn a_workspace_not_kept_from_another_account_tells_no_about(cx: &mut TestAppContext) {
         let (_vault, _dir, signed_in) = crate::sync::tests::signed_in_with_sync(cx);
         let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (view, cx) = setup_with(&mut signed_in.cx, data.path(), false, 1, Some(root.path()));
+        let (view, cx) = setup_with(&mut signed_in.cx, data.path(), 1, Some(root.path()));
         let about = "Lab VPN configs.";
         cx.update(|_, cx| crate::config::update(cx, |c| workspace_about::set(c, "w1", about)));
         // A card up before the workspace was found another account's: its yes saves nothing.
@@ -9726,7 +9549,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn an_about_update_is_saved_at_once_unless_refused(cx: &mut TestAppContext) {
         let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (view, cx) = setup_with(cx, data.path(), false, 1, Some(root.path()));
+        let (view, cx) = setup_with(cx, data.path(), 1, Some(root.path()));
         let first = "Lab VPN configs.\nThe inventory is in ./hosts.";
         assert_eq!(done(&view, update(first, ""), cx), Outcome::ok("The About is saved."));
         assert_eq!((about_now(cx).as_deref(), cards(&view, cx)), (Some(first), 0));
@@ -9760,7 +9583,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn an_about_that_drops_most_lines_asks_first(cx: &mut TestAppContext) {
         let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let (view, cx) = setup_with(cx, data.path(), false, 1, Some(root.path()));
+        let (view, cx) = setup_with(cx, data.path(), 1, Some(root.path()));
         let old = "Lab VPN configs.\nInventory in ./hosts.\nBackups at 02:00.\nOwner: me.";
         cx.update(|_, cx| crate::config::update(cx, |c| workspace_about::set(c, "w1", old)));
         let version = workspace_about::version(Some(old));

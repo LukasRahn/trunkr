@@ -1,19 +1,18 @@
 [package]
-name = "manifold_acp"
+name = "manifold_process"
 version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
 [dependencies]
-# `find_in_path`, the shell's own PATH search: an agent is looked up the way a shell is.
+# `system32`: Windows' own taskkill by its place.
 manifold_core = { path = "../core" }
-serde_json = "1"
-# The agent's lines to the UI thread, which awaits them (the app uses the same crate).
+# The program's lines to the UI thread, which awaits them (the app uses the same crate).
 async-channel = "2"
 
 [target.'cfg(unix)'.dependencies]
-# The end of the agent's process group.
+# The end of the program's process group.
 libc = "0.2"
 
 [dev-dependencies]

@@ -19,7 +19,7 @@ pub enum WaitKind {
 pub const DEFAULT_STUCK_AFTER_MS: i64 = 10 * 60 * 1000;
 
 /// Whether this report means the pane is blocked ON THE USER, and how: the one definition the
-/// inbox, the agent office and the escalation all ask. Approval is checked before the status: a
+/// inbox and the escalation both ask. Approval is checked before the status: a
 /// permission prompt can be up while the turn still reads as working, and that pane is every bit
 /// as blocked. `Done` is no wait: it holds nothing up.
 pub fn wait_kind_of(info: Option<&PulseInfo>) -> Option<WaitKind> {

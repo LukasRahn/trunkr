@@ -60,7 +60,7 @@ impl Workspace {
             return;
         }
         let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
-        // A pane started there already: a lane's, or a tab opened from here before.
+        // A pane started there already: a tab opened from here before, say.
         let started_there = |p: &super::Pane| {
             p.launch.cwd.as_ref().is_some_and(|c| same(&c.to_string_lossy(), &cwd))
         };

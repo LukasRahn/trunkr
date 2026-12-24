@@ -27,15 +27,8 @@ publish = false
 [profile.dev.package."*"]
 opt-level = 3
 
-# The one workspace crate optimized in a debug build too: the office draws its pixel art on the CPU
-# (`manifold_office::scene`, the whole building at every step, four a second) and grows it to the
-# window's pixels (`manifold_office::picture`, at every step and every move of a pan), all on the
-# UI thread. The office stuttered in the user's debug build (#32).
-[profile.dev.package.manifold_office]
-opt-level = 3
-
-# The terminal's hot path too, so the everyday build (`cargo run`, a debug build) feels like the
-# one that ships: every pane's reader scans its bytes (`manifold_term::osc`), every redraw walks
+# The terminal's hot path is optimized in a debug build too, so `cargo run` feels like the build
+# that ships: every pane's reader scans its bytes (`manifold_term::osc`), every redraw walks
 # the whole grid (`frame`, with `manifold_core::contrast` per cell), and link detection and search
 # run on mouse moves and key presses (`link`, `search`, `manifold_core::terminal_paths`), all
 # several times slower unoptimized (#201). The cost: these two rebuild slower, and step worse in a

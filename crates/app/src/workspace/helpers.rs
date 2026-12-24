@@ -1,5 +1,5 @@
 //! More work for a pane an agent started, and its end (#761): `send_to_pane` types a message into
-//! its agent's prompt as the office's Reply… does (`office::send_line`: typed at its own prompt
+//! its agent's prompt (`send::send_line`: typed at its own prompt
 //! and sent, queued while it works), `wait_for_pane` answers once it is done, needs the user or
 //! has ended. Pull only: nothing is pushed into the asking agent's own prompt, it asks when it
 //! wants to know. A pane it did not start gets a card first; one that waits for the user is not
@@ -15,7 +15,7 @@ use manifold_pulse::wait::{WaitKind, wait_kind_of};
 use manifold_pulse::{Key, PulseInfo, Status};
 
 use super::Workspace;
-use super::office::{Sent, send_line};
+use super::send::{Sent, send_line};
 use crate::agent_tools::Reply;
 
 /// How often a send or a wait looks again.

@@ -103,9 +103,8 @@ pub fn within(path: &str, dir: &str) -> bool {
     path == dir || path.starts_with(&format!("{dir}/"))
 }
 
-/// The rows the dialog shows. `panes` is (pane id, folder) for every pane in a repository: a
-/// terminal's repository root, an agent pane's working folder, which may lie below its worktree's
-/// root. A row is in use by every pane in its folder or below it.
+/// The rows the dialog shows. `panes` is (pane id, folder) for every pane in a repository. A
+/// row is in use by every pane in its folder or below it (a worktree inside a worktree).
 pub fn build_rows(entries: Vec<Entry>, merged: &[String], panes: &[(&str, &str)]) -> Vec<Row> {
     let rows = entries.into_iter().enumerate().map(|(i, entry)| {
         let in_use = panes.iter().filter(|(_, at)| within(at, &entry.path));
@@ -331,7 +330,7 @@ mod tests {
         assert_eq!(r[2].in_use, ["p1"]);
         let r = rows(&[], &[("p1", r"\REPO.worktrees\Open\")]);
         assert_eq!(r[2].in_use, ["p1"]);
-        // An agent pane's folder below a worktree's root; a sibling that only starts alike is not.
+        // A folder below a worktree's root; a sibling that only starts alike is not.
         let r = rows(&[], &[("a1", r"\repo.worktrees\done\src"), ("a2", "/repo.worktrees/done-2")]);
         assert_eq!(r[1].in_use, ["a1"]);
         assert!(r[0].in_use.is_empty() && r[2].in_use.is_empty());

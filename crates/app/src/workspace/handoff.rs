@@ -1,8 +1,8 @@
 //! Handoff (#290): a pane's agent writes a brief, and a new pane beside it, under
-//! any account, is told to read it. The rules are `manifold_pulse::handoff`'s. The request goes the
-//! way the office's replies go, typed at a prompt and queued while the agent works; the follow-up
-//! the way a lane's task goes, typed once the new agent is ready, never on a command line. The old
-//! pane is never touched after the request, and no brief is ever deleted.
+//! any account, is told to read it. The rules are `manifold_pulse::handoff`'s. The request is
+//! typed at its prompt, or queued while the agent works (`send::send_line`); the follow-up is typed
+//! once the new agent is ready, never on a command line. The old pane is never touched after the
+//! request, and no brief is ever deleted.
 
 use std::fs;
 use std::path::Path;
@@ -21,7 +21,7 @@ use manifold_ui::{MenuItem, mono_ms, toast, toast_refused};
 use uuid::Uuid;
 
 use super::Workspace;
-use super::office::{Sent, send_line};
+use super::send::{Sent, send_line};
 
 /// What the new pane runs: the plain agent, for this start only.
 const AGENT_COMMAND: &str = "claude";
@@ -57,7 +57,7 @@ impl Workspace {
             return None;
         }
         self.tabs.tab_of(pane)?;
-        self.office_route(pane, cx)?;
+        self.send_route(pane, cx)?;
         Some(MenuItem::submenu("Hand off", self.handoff_choices(pane, cx)?))
     }
 
@@ -222,7 +222,7 @@ async fn await_brief(
     loop {
         cx.background_executor().timer(Duration::from_millis(TICK_MS)).await;
         let at_prompt = this.update(cx, |ws, cx| {
-            ws.panes.contains_key(&pane).then(|| ws.office_route(pane, cx) == Some(Route::Type))
+            ws.panes.contains_key(&pane).then(|| ws.send_route(pane, cx) == Some(Route::Type))
         });
         let Ok(Some(at_prompt)) = at_prompt else { return Err(NoBrief::Later(GONE)) };
         let now = mono_ms();

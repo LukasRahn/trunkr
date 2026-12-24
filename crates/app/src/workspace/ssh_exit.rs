@@ -496,7 +496,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| {
             let ws = view.read(cx);
-            assert!(ws.blink_color_of(1, cx).is_some() && ws.office_route(1, cx).is_some());
+            assert!(ws.blink_color_of(1, cx).is_some() && ws.send_route(1, cx).is_some());
         });
         cx.update(|_, cx| view.update(cx, |ws, cx| ws.shell_exited(1, cx)));
         cx.run_until_parked();
@@ -506,7 +506,7 @@ mod tests {
             assert_eq!(info.status, Status::Exited);
             assert!(info.label.starts_with("Exited") && !info.needs_approval, "{info:?}");
             assert!(ws.blink_color_of(1, cx).is_none(), "a dead pane does not blink");
-            assert!(ws.office_route(1, cx).is_none(), "nobody reads a reply");
+            assert!(ws.send_route(1, cx).is_none(), "nobody reads a reply");
         });
     }
 

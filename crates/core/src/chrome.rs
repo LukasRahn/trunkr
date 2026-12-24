@@ -115,7 +115,7 @@ pub struct ChromeTheme {
     pub accent_contrast: Rgba,
     pub danger: Rgba,
     pub warning: Rgba,
-    /// The agent pane's added diff lines (#815): no colour of Electron's, the same green in every
+    /// A diff's added lines (#815): no colour of Electron's, the same green in every
     /// built-in theme, which a theme file can change.
     pub added: Rgba,
     /// The agents' state colours (#815), in `theme_file::STATE_KEYS`' order: Pulse's in every

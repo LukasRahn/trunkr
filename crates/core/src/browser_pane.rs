@@ -49,6 +49,11 @@ pub fn is_browser_leaf(leaf: &Node) -> bool {
     leaf.get("browser").is_some_and(|b| !b.is_null())
 }
 
+/// Whether a leaf gets no shell: a browser or a block's pane (#940).
+pub fn needs_no_shell(leaf: &Node) -> bool {
+    is_browser_leaf(leaf) || crate::window_layout::is_block_leaf(leaf)
+}
+
 /// Why an address was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {

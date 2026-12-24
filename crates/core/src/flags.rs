@@ -47,16 +47,6 @@ impl FlagState {
 /// Off Windows `Flags::resolve` keeps it off (#487): no page can open there yet, so no way in shows.
 pub const BROWSER_PANE: FlagState = FlagState::On;
 
-/// The agent pane (#360, `manifold_acp`): a pane that runs a coding agent over ACP (the Agent
-/// Client Protocol) and draws its conversation (messages, thoughts, tool calls, the plan, its
-/// permission requests) instead of a terminal.
-///
-/// `Dev`: a new kind of pane that starts a program of the user's (an agent on `PATH`), seen by
-/// nobody yet. Gated at the one way in: the picker's "Agent pane". Without it no agent is ever
-/// started; a leaf a session or a sync brings with `acp` shows "Agent pane unavailable" and never
-/// a shell.
-pub const ACP_PANE: FlagState = FlagState::Dev;
-
 /// Port forward profiles (#387, `manifold_core::port_forward`): "Port forwards" in the title
 /// bar, its window, and the restore at start. `On` since 2026-11-17. Without it no forward ever starts; the stored profiles sync along untouched.
 pub const PORT_FORWARDS: FlagState = FlagState::On;
@@ -68,13 +58,6 @@ pub const PORT_FORWARDS: FlagState = FlagState::On;
 /// a pane its token only under it, and the helper starts no server without it. Off, a pane gets
 /// no tools and loses a parent Manifold's.
 pub const AGENT_TOOLS: FlagState = FlagState::On;
-
-/// The smoke-test list (#400, `manifold_core::smoke_checks`): the agents' `add_smoke_check` tool
-/// and the list from the title bar, where the user marks a check Works or Doesn't work, the
-/// note going back to the agent's pane. `Dev`: its page waits for the user's design decision.
-/// Gated at both ways in: the tool is offered only under it (and `AGENT_TOOLS`), the menu row
-/// shows only under it. Off, no check is ever added; a file left from a dev run is never read.
-pub const SMOKE_CHECKS: FlagState = FlagState::Dev;
 
 /// The MCP library (#629, `manifold_core::mcp_library`): MCP servers installed once in Manifold
 /// (Settings, "MCP library"), which every agent started here then has, picked from a catalog that
@@ -147,10 +130,8 @@ pub const PACKAGED: bool = !cfg!(debug_assertions);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Flags {
     pub browser_pane: bool,
-    pub acp_pane: bool,
     pub port_forwards: bool,
     pub agent_tools: bool,
-    pub smoke_checks: bool,
     pub mcp_library: bool,
     pub keep_terminals: bool,
     pub title_bar_cat: bool,
@@ -166,10 +147,8 @@ impl Flags {
         Flags {
             // Only where this run can show a page: `this_build` asks [`page_support`] (#487).
             browser_pane: BROWSER_PANE.enabled(packaged),
-            acp_pane: ACP_PANE.enabled(packaged),
             port_forwards: PORT_FORWARDS.enabled(packaged),
             agent_tools: AGENT_TOOLS.enabled(packaged),
-            smoke_checks: SMOKE_CHECKS.enabled(packaged),
             mcp_library: MCP_LIBRARY.enabled(packaged),
             keep_terminals: KEEP_TERMINALS.enabled(packaged),
             title_bar_cat: TITLE_BAR_CAT.enabled(packaged),
@@ -223,11 +202,8 @@ mod tests {
 
     #[test]
     fn the_dev_features_run_in_a_debug_build_only() {
-        let dev = [ACP_PANE, SMOKE_CHECKS, GALLERY];
-        assert_eq!(dev, [FlagState::Dev; 3]);
+        assert_eq!(GALLERY, FlagState::Dev);
         let (debug, release) = (Flags::resolve(false), Flags::resolve(true));
-        assert!(debug.acp_pane && !release.acp_pane);
-        assert!(debug.smoke_checks && !release.smoke_checks);
         // #942: no release asks for the gallery's list before its repository and key exist.
         assert!(debug.gallery && !release.gallery);
     }

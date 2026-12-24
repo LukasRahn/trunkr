@@ -1,21 +1,19 @@
-//! The agent's process: started with its stdio piped, one thread writing the client's lines, one
-//! reading the agent's (bounded, so a line without end cannot fill the memory), one keeping the
-//! last lines of stderr for the reason it ended. Dropping [`Running`] ends the agent and what it
-//! started (an npm shim's node, the model's shell): its process group on Unix, its tree on
-//! Windows. An agent seen to end by itself, its stdout closed, takes its process group along; one
-//! that leaves too many of the client's lines unread is ended.
+//! A program the app talks to line by line over its stdio (an agent, an MCP server): one thread
+//! writes the client's lines, one reads the agent's (bounded, so a line without end cannot fill
+//! the memory), one keeps the last lines of stderr for the reason it ended. Dropping [`Running`]
+//! ends the agent and what it started (an npm shim's node, the model's shell): its process group
+//! on Unix, its tree on Windows. An agent seen to end by itself, its stdout closed, takes its
+//! process group along; one that leaves too many of the client's lines unread is ended.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-
-use crate::agents::Launch;
 
 /// A longer line from the agent is dropped.
 pub const MAX_LINE: usize = 16 * 1024 * 1024;
@@ -32,6 +30,13 @@ const STDERR_TAIL: usize = 20;
 /// The characters kept of each: the last one is the reason it ended, one line in the pane.
 const STDERR_LINE: usize = 300;
 
+/// What to start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launch {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+}
+
 /// What the agent's side says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Io {
@@ -41,7 +46,7 @@ pub enum Io {
 }
 
 pub struct Running {
-    /// `None` for the demo, which runs on threads of this process.
+    /// `None` for a [`scripted`] one, which runs on a thread of this process.
     pid: Option<u32>,
     stdin: mpsc::SyncSender<String>,
     pub events: async_channel::Receiver<Io>,
@@ -51,7 +56,7 @@ pub struct Running {
 }
 
 impl Running {
-    /// The agent's process id; `None` for the demo.
+    /// The agent's process id; `None` for a [`scripted`] one.
     pub fn pid(&self) -> Option<u32> {
         self.pid
     }
@@ -124,7 +129,7 @@ pub fn spawn(launch: &Launch, cwd: &Path, env: &[(String, Option<String>)]) -> i
     let unread = Arc::new(AtomicBool::new(false));
     let tail = Arc::new(Mutex::new(VecDeque::new()));
 
-    thread::Builder::new().name("acp-write".into()).spawn(move || {
+    thread::Builder::new().name("process-write".into()).spawn(move || {
         let mut stdin = stdin;
         for line in stdin_rx {
             let ok = stdin.write_all(line.as_bytes()).and_then(|_| stdin.write_all(b"\n"));
@@ -135,7 +140,7 @@ pub fn spawn(launch: &Launch, cwd: &Path, env: &[(String, Option<String>)]) -> i
     })?;
     let err_tail = tail.clone();
     let (err_done, err_finished) = mpsc::channel::<()>();
-    thread::Builder::new().name("acp-stderr".into()).spawn(move || {
+    thread::Builder::new().name("process-stderr".into()).spawn(move || {
         let _done = err_done;
         // Read to its end whatever comes: a closed pipe would fail the agent's next write.
         read_lines(stderr, |line| {
@@ -149,7 +154,7 @@ pub fn spawn(launch: &Launch, cwd: &Path, env: &[(String, Option<String>)]) -> i
     })?;
     let done = exited.clone();
     let ended_unread = unread.clone();
-    thread::Builder::new().name("acp-read".into()).spawn(move || {
+    thread::Builder::new().name("process-read".into()).spawn(move || {
         read_lines(stdout, |line| tx.send_blocking(Io::Line(line)).is_ok());
         let status = child.wait();
         // What it started ends with it. Here and not at the pane's close: by then the group's
@@ -185,35 +190,6 @@ pub fn spawn(launch: &Launch, cwd: &Path, env: &[(String, Option<String>)]) -> i
     Ok(Running { pid: Some(pid), stdin: stdin_tx, events, exited, unread })
 }
 
-/// The demo agent ([`crate::demo`]) on threads of this process, over pipes as a real agent's
-/// stdio; `step` is its pause between steps. It ends when the [`Running`] is dropped: its input
-/// closes.
-pub fn demo(step: Duration) -> io::Result<Running> {
-    let (agent_in, mut to_agent) = io::pipe()?;
-    let (from_agent, agent_out) = io::pipe()?;
-    let (tx, events) = async_channel::bounded(QUEUE);
-    let (stdin_tx, stdin_rx) = mpsc::sync_channel::<String>(OUT_QUEUE);
-    let exited = Arc::new(AtomicBool::new(false));
-    thread::Builder::new()
-        .name("acp-demo".into())
-        .spawn(move || crate::demo::run(agent_in, agent_out, step))?;
-    thread::Builder::new().name("acp-write".into()).spawn(move || {
-        for line in stdin_rx {
-            if writeln!(to_agent, "{line}").and_then(|_| to_agent.flush()).is_err() {
-                break;
-            }
-        }
-    })?;
-    let done = exited.clone();
-    thread::Builder::new().name("acp-read".into()).spawn(move || {
-        read_lines(from_agent, |line| tx.send_blocking(Io::Line(line)).is_ok());
-        done.store(true, Ordering::SeqCst);
-        let _ = tx.send_blocking(Io::Exited("Agent ended".into()));
-    })?;
-    let unread = Arc::new(AtomicBool::new(false));
-    Ok(Running { pid: None, stdin: stdin_tx, events, exited, unread })
-}
-
 /// An agent on a thread of this process that answers each line it is sent with the lines
 /// `answer` gives for it, and ends when the [`Running`] is dropped: for tests of what runs one.
 pub fn scripted(
@@ -223,7 +199,7 @@ pub fn scripted(
     let (stdin_tx, stdin_rx) = mpsc::sync_channel::<String>(OUT_QUEUE);
     let exited = Arc::new(AtomicBool::new(false));
     let done = exited.clone();
-    thread::Builder::new().name("acp-scripted".into()).spawn(move || {
+    thread::Builder::new().name("process-scripted".into()).spawn(move || {
         for line in stdin_rx {
             for out in answer(&line) {
                 if tx.send_blocking(Io::Line(out)).is_err() {
@@ -305,7 +281,7 @@ fn end_tree(pid: u32, exited: Arc<AtomicBool>) {
     {
         term_group(pid);
         // What does not end by itself in a moment is killed.
-        let _ = thread::Builder::new().name("acp-kill".into()).spawn(move || {
+        let _ = thread::Builder::new().name("process-kill".into()).spawn(move || {
             thread::sleep(Duration::from_secs(3));
             if !exited.load(Ordering::SeqCst) {
                 // SAFETY: a plain signal to the agent's own process group.
@@ -435,9 +411,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_environment_given_reaches_the_agent() {
-        let script = "echo \"[$ACP_GIVEN][$HOME][$NoDefaultCurrentDirectoryInExePath]\"";
+        let script = "echo \"[$PROCESS_GIVEN][$HOME][$NoDefaultCurrentDirectoryInExePath]\"";
         let launch = Launch { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()] };
-        let env = [("ACP_GIVEN".to_owned(), Some("7".to_owned())), ("HOME".to_owned(), None)];
+        let env = [("PROCESS_GIVEN".to_owned(), Some("7".to_owned())), ("HOME".to_owned(), None)];
         let run = spawn(&launch, Path::new("/"), &env).unwrap();
         assert_eq!(next(&run), Io::Line("[7][][1]".into()));
     }
@@ -461,11 +437,11 @@ mod tests {
     #[test]
     fn an_npm_shim_never_runs_a_program_from_the_agents_folder() {
         let folder = tempfile::tempdir().unwrap();
-        std::fs::write(folder.path().join("zzacpprobe.cmd"), "@echo PLANTED\r\n").unwrap();
+        std::fs::write(folder.path().join("zzprocessprobe.cmd"), "@echo PLANTED\r\n").unwrap();
         let bin = tempfile::tempdir().unwrap();
         let shim = bin.path().join("agent.cmd");
         // A batch that calls another without `call` never comes back: no SHIM-DONE after it.
-        std::fs::write(&shim, "@zzacpprobe --version\r\n@echo SHIM-DONE\r\n").unwrap();
+        std::fs::write(&shim, "@zzprocessprobe --version\r\n@echo SHIM-DONE\r\n").unwrap();
         // The counter-check: without the variable (the test may run in a pane that has it), cmd
         // runs the planted one.
         let open = Command::new(&shim)

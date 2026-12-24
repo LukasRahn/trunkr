@@ -552,11 +552,8 @@ fn score(haystack: &str, needle: &str) -> Option<i64> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flag {
     Sftp,
-    AgentOffice,
     BrowserPane,
-    AgentPane,
     PortForwards,
-    SmokeChecks,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -594,7 +591,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 23] = [
+pub static ACTIONS: [ActionDef; 20] = [
     act("new-tab", "New tab", "", Needs::Nothing, None),
     act("close-tab", "Close tab", "", Needs::Tab, None),
     act("reopen-tab", "Reopen closed tab", "", Needs::ClosedTab, None),
@@ -611,13 +608,6 @@ pub static ACTIONS: [ActionDef; 23] = [
         Needs::Tab,
         Some(Flag::BrowserPane),
     ),
-    act(
-        "agent-pane",
-        "Agent pane",
-        "acp agent client protocol opencode gemini codex claude chat",
-        Needs::Tab,
-        Some(Flag::AgentPane),
-    ),
     act("find", "Find", "search in terminal", Needs::Tab, None),
     act("sidebar", "Toggle sidebar", "", Needs::Nothing, None),
     act("side-panel", "Memory & Files", "toggle side right panel", Needs::Nothing, None),
@@ -632,7 +622,6 @@ pub static ACTIONS: [ActionDef; 23] = [
         Needs::Nothing,
         Some(Flag::Sftp),
     ),
-    act("office", "Office", "agents overview", Needs::Nothing, Some(Flag::AgentOffice)),
     act("activity", "Activity", "agents log what happened", Needs::Nothing, None),
     act(
         "port-forwards",
@@ -641,7 +630,6 @@ pub static ACTIONS: [ActionDef; 23] = [
         Needs::Nothing,
         Some(Flag::PortForwards),
     ),
-    act("smoke-tests", "Smoke tests", "checks list", Needs::Nothing, Some(Flag::SmokeChecks)),
 ];
 
 /// What decides which actions are worth offering.
@@ -978,7 +966,7 @@ mod tests {
     #[test]
     fn the_selection_starts_past_a_blocked_pane() {
         let mut f = fixture();
-        // Named so that no action matches what is typed for it ("Agent" would find "Agent pane").
+        // Named so that no action matches what is typed for it.
         f.panes = vec![pane(2, "Reviewer", "Needs approval", true)];
         let entries = f.entries();
         let list = rows(&entries, "", &mru(&["ws:w1"]));
@@ -1247,14 +1235,7 @@ mod tests {
         available_actions(s).iter().map(|a| a.id).collect()
     }
 
-    const ALL_FLAGS: [Flag; 6] = [
-        Flag::Sftp,
-        Flag::AgentOffice,
-        Flag::BrowserPane,
-        Flag::AgentPane,
-        Flag::PortForwards,
-        Flag::SmokeChecks,
-    ];
+    const ALL_FLAGS: [Flag; 3] = [Flag::Sftp, Flag::BrowserPane, Flag::PortForwards];
 
     #[test]
     fn action_ids_are_unique_and_all_are_offered_when_allowed() {
@@ -1266,19 +1247,15 @@ mod tests {
     #[test]
     fn a_flag_gates_exactly_its_own_action() {
         let off = ids(&state(&[]));
-        let flagged =
-            ["sftp", "office", "browser-pane", "agent-pane", "port-forwards", "smoke-tests"];
+        let flagged = ["sftp", "browser-pane", "port-forwards"];
         for id in flagged {
             assert!(!off.contains(&id), "{id}");
         }
         assert_eq!(off.len(), ACTIONS.len() - flagged.len());
         let gated = [
             (Flag::Sftp, "sftp"),
-            (Flag::AgentOffice, "office"),
             (Flag::BrowserPane, "browser-pane"),
-            (Flag::AgentPane, "agent-pane"),
             (Flag::PortForwards, "port-forwards"),
-            (Flag::SmokeChecks, "smoke-tests"),
         ];
         for (flag, id) in gated {
             let others: Vec<Flag> = ALL_FLAGS.into_iter().filter(|f| *f != flag).collect();
@@ -1301,7 +1278,6 @@ mod tests {
             "even",
             "flip-split",
             "browser-pane",
-            "agent-pane",
         ];
         for id in tab_only {
             assert!(!no_tab.contains(&id), "{id}");
@@ -1318,10 +1294,10 @@ mod tests {
     /// #940: a block opens as a pane from the picker, `Open <block> as a pane`.
     #[test]
     fn blocks_open_as_panes_from_the_actions() {
-        let blocks = [("office".to_owned(), "Office".to_owned())];
+        let blocks = [("sftp".to_owned(), "SFTP".to_owned())];
         let entries = block_pane_entries(&blocks);
-        assert_eq!(entries[0].target, Target::BlockPane { block: "office".into() });
-        let found = shape(&rows(&entries, ">office", &[]));
-        assert_eq!(found, ["# Actions", "action:Open Office as a pane"]);
+        assert_eq!(entries[0].target, Target::BlockPane { block: "sftp".into() });
+        let found = shape(&rows(&entries, ">sftp", &[]));
+        assert_eq!(found, ["# Actions", "action:Open SFTP as a pane"]);
     }
 }

@@ -274,11 +274,6 @@ pub const CHANGELOG: &[Release] = &[
                 body: Some("After a restart, a pane continues its Claude Code session."),
             },
             ReleaseNote {
-                kind: NoteKind::Feature,
-                title: "Compare agent lanes",
-                body: Some("See what each lane changed, keep one and discard the rest."),
-            },
-            ReleaseNote {
                 kind: NoteKind::Improvement,
                 title: "Drop a file on a pane",
                 body: Some("Its path is typed in, quoted for the shell."),

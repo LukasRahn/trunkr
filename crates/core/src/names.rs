@@ -90,8 +90,7 @@ pub fn pick_name(used: &HashSet<String>, rand: impl FnOnce() -> f64) -> String {
 }
 
 /// The note a leaf keeps beside its name (`nameBy`, #553): who gave it (`"user"`: typed it;
-/// `"agent"`: its `name_pane`, or a name no title replaces, as a lane's branch; `"title"`:
-/// Manifold, from a session's title or a hand-off), the name itself, and for an agent's the
+/// `"agent"`: its `name_pane`; `"title"`: Manifold, from a session's title or a hand-off), the name itself, and for an agent's the
 /// session it was given in. The name is in it so that the note ends with the name: a rename that
 /// knows no note (Electron's) leaves it in the leaf, where it then says nothing.
 pub fn name_note(by: &str, name: &str, sid: Option<&str>) -> Value {

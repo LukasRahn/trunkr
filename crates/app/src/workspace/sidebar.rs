@@ -485,7 +485,7 @@ impl Workspace {
             nav_button(("close-pane", id), PANE_CLOSE, icons::CLOSE, t).on_click(close_pane);
         let info = self.pulse_of(id, cx);
         let status = display::row_status([info.as_ref()]);
-        let kind = self.pane_mark(id, info.as_ref(), cx);
+        let kind = self.pane_mark(id, info.as_ref());
         let detached = self.detached.panes.contains_key(&id);
         let shown_word = display::status_word(info.as_ref());
         // Only the active pane's row carries the tab's fill; the others are no tabs.
@@ -614,16 +614,9 @@ impl Workspace {
 impl Workspace {
     /// The mark pane `id` shows in its sidebar row and in Ctrl+K: what it is, an agent by its
     /// own mark (#755, #990), else a shell.
-    pub(super) fn pane_mark(
-        &self,
-        id: PaneId,
-        info: Option<&PulseInfo>,
-        cx: &App,
-    ) -> &'static [u8] {
+    pub(super) fn pane_mark(&self, id: PaneId, info: Option<&PulseInfo>) -> &'static [u8] {
         if self.is_browser(id) {
             icons::GLOBE
-        } else if self.is_agent(id) {
-            self.agent_mark(id, cx)
         } else if let Some(block) = self.block_of(id) {
             super::block_pane::block_glyph(block)
         } else if self.panes.get(&id).is_some_and(|p| p.launch.ssh.is_some()) {
@@ -1960,7 +1953,7 @@ mod scroll_tests {
         });
         let tab = |n: usize| Tab {
             title: format!("Tab {n}"),
-            tree: json!({"type": "leaf", "id": format!("pane-{n}"), "acp": {}}),
+            tree: json!({"type": "leaf", "id": format!("pane-{n}"), "browser": {"url": ""}}),
             workspace_id: None,
             open_root: None,
         };
@@ -1988,6 +1981,35 @@ mod scroll_tests {
         let row = cx.debug_bounds("tab-row-0").expect("the first row is drawn");
         let list = cx.update(|_, cx| view.read(cx).sidebar.scroll.bounds());
         assert!(row.top() >= list.top(), "{row:?} above {list:?}");
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use gpui::TestAppContext;
+    use manifold_pulse::{Agent, PulseInfo, Status};
+
+    /// #990: Ctrl+K's list of open panes shows each pane's mark as the sidebar does: Claude Code's
+    /// and Codex's own, a shell's for a shell.
+    #[gpui::test]
+    fn ctrl_k_shows_each_panes_mark(cx: &mut TestAppContext) {
+        let (view, cx) = super::super::tearoff::tests::setup(cx);
+        let working = |agent| PulseInfo { agent, status: Status::Working, ..PulseInfo::default() };
+        let claude = cx.update(|_, cx| view.read(cx).panes[&1].view.clone());
+        cx.update(|_, cx| {
+            claude.update(cx, |pane, cx| pane.set_status(working(Agent::Claude), cx))
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_picker(&Default::default(), window, cx))
+        });
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let picker = ws.open.picker.as_ref().expect("Ctrl+K is open").0.read(cx);
+            assert_eq!(picker.mark_of(1), Some(crate::icons::CLAUDE));
+            assert_eq!(picker.mark_of(2), Some(crate::icons::SHELL));
+            let codex = working(Agent::Codex);
+            assert_eq!(ws.pane_mark(2, Some(&codex)), crate::icons::CODEX);
+        });
     }
 }
 

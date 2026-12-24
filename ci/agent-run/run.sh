@@ -7,8 +7,8 @@
 # The app, on a fresh data folder with Pulse and the agent tools on (all allowed, as the user's
 # "Allow all" would), runs the real Claude Code (npm, the version below) in a pane. Claude Code
 # talks to the scripted fake model (model.mjs), which plays the scenarios: Manifold's tools reach
-# the app with the pane's token, a pane is named, a smoke check is added, a hand_off starts a
-# helper, send_to_pane gives it more work, and wait_for_pane hears it done and then needing the
+# the app with the pane's token, a pane is named, a hand_off starts a helper,
+# send_to_pane gives it more work, and wait_for_pane hears it done and then needing the
 # user (Claude Code's own permission prompt, reported by Manifold's hook). Then it starts OpenCode
 # and Codex (npm, the versions below) with run_in_pane against the same fake model: OpenCode calls
 # Manifold's tools and reports its status through Manifold's plugin, Codex's status is its title.
@@ -193,7 +193,6 @@ wait "$pid" 2>/dev/null
 kill "$model" "$discord" "$proxy" "$proxy_codex" 2>/dev/null
 # What Codex leaves running after its TUI ended (its app server).
 pkill -f "$HOME/.codex/" 2>/dev/null
-cp "$data/smoke-checks.json" "$out/" 2>/dev/null
 
-node "$here/check.mjs" "$out" "$data" | tee -a "$out/summary.txt"
+node "$here/check.mjs" "$out" | tee -a "$out/summary.txt"
 exit "${PIPESTATUS[0]}"

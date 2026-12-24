@@ -57,15 +57,6 @@ pub(super) struct PaneGit {
 }
 
 impl PaneGit {
-    /// The branch the badge shows, once the status came in (`None`: no repository, a detached
-    /// head, or not asked yet).
-    pub(super) fn branch(&self) -> Option<&str> {
-        match &self.status {
-            Some(GitStatus::Repo(s)) => s.branch.as_deref(),
-            _ => None,
-        }
-    }
-
     /// The pane's repository root, once the probe found one.
     pub(super) fn root(&self) -> Option<&str> {
         self.root.as_ref()?.as_deref().ok()
@@ -140,8 +131,7 @@ struct Answer {
     status: Option<GitStatus>,
 }
 
-/// How many repositories' `git status` a poll round runs at once: each one walks a whole tree, and
-/// an 8-lane launch in a big repository is 8 of them.
+/// How many repositories' `git status` a poll round runs at once: each one walks a whole tree.
 const AT_ONCE: usize = 4;
 
 /// One poll round, off the main thread: the root of each pane without a verdict yet (the probe,
@@ -214,8 +204,6 @@ enum Job {
     Pull,
     NewPane,
     NewTab,
-    Lanes,
-    CompareLanes,
     Manage,
     Refresh,
 }
@@ -522,8 +510,6 @@ impl Workspace {
             MenuItem::Caption("Worktrees".into()),
             MenuItem::item("New worktree pane", on(Job::NewPane)),
             MenuItem::item("New worktree tab", on(Job::NewTab)),
-            MenuItem::item("Agent lanes…", on(Job::Lanes)),
-            MenuItem::item("Compare lanes…", on(Job::CompareLanes)),
             MenuItem::item("Manage worktrees…", on(Job::Manage)),
             MenuItem::Separator,
             MenuItem::item("Refresh", on(Job::Refresh)),
@@ -556,8 +542,6 @@ impl Workspace {
             ),
             Job::NewPane => self.new_worktree(pane, root, false, window, cx),
             Job::NewTab => self.new_worktree(pane, root, true, window, cx),
-            Job::Lanes => self.open_lane_dialog(root, window, cx),
-            Job::CompareLanes => self.open_lane_compare(root, window, cx),
             Job::Manage => self.manage_worktrees(root, window, cx),
         }
     }
@@ -706,7 +690,6 @@ impl Workspace {
                     move |git| git.add_worktree(&root, &branch),
                     move |ws, added, window, cx| match added {
                         Ok(new) => {
-                            ws.forget_kept(&new.path);
                             ws.open_worktree(pane, &new.path, tab, window, cx);
                             toast(window, cx, format!("Worktree ready · {}", new.path));
                         }
@@ -818,24 +801,6 @@ mod tests {
                 assert_eq!(state("dev"), Some((false, false)), "another one");
             })
         });
-    }
-
-    /// #253: the worktree rows offer "Compare lanes…" right after "Agent lanes…".
-    #[gpui::test]
-    fn the_menu_offers_to_compare_lanes(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = crate::workspace::saved::tests::setup(cx, false);
-        let labels = cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                let menu = ws.repo_menu(1, "/repo", &RepoStatus::default(), cx);
-                let label = |i: &MenuItem| match i {
-                    MenuItem::Item { label, .. } => Some(label.to_string()),
-                    _ => None,
-                };
-                menu.iter().filter_map(label).collect::<Vec<_>>()
-            })
-        });
-        let at = labels.iter().position(|l| l == "Agent lanes…").expect("Agent lanes…");
-        assert_eq!(labels.get(at + 1).map(String::as_str), Some("Compare lanes…"), "{labels:?}");
     }
 
     #[test]

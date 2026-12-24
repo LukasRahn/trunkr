@@ -131,7 +131,7 @@ pub fn confirm(
 /// nothing on disk tells the user's entry from a planted one). So does one for a command the
 /// config no longer holds, so the list never outgrows it. Without a keystore (`open` is `None`)
 /// nothing counts and nothing goes. Only at the start: a command confirmed while the app runs (a
-/// lane's agent, `run_in_pane`'s) may be in no saved layout yet, which the quit saves.
+/// `run_in_pane`'s) may be in no saved layout yet, which the quit saves.
 /// shortcut: an entry dropped here counts again when put back with its command (it was sealed
 /// here once); nothing on disk can tell, only a list kept elsewhere could.
 pub fn at_start(config: &Config, open: Option<Open<'_>>) -> (Option<Config>, Vec<String>) {

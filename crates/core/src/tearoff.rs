@@ -97,14 +97,14 @@ pub struct Detached {
 
 /// Takes leaf `leaf_id` out of `tree`, in which `active` is selected; `root` is the tab's folder.
 /// The selection stays unless it was this leaf; then the first pane left gets it. `None` for a
-/// leaf the tree does not have and for a browser or agent pane, which never leaves its tab. When
+/// leaf the tree does not have and for a pane without a shell, which never leaves its tab. When
 /// the window then fails to open, the pane goes straight back rather than being left in no tree at
 /// all. The
 /// caller ends the tab's maximize first, as Electron's `clearMaximize()` does on both ways out and
 /// in: a hidden pane leaving would otherwise keep the tab maximized.
 pub fn detach(tree: &Node, active: &str, leaf_id: &str, root: &str) -> Option<Detached> {
     let found = find_leaf(tree, leaf_id)?;
-    if crate::agent_pane::needs_no_shell(found) {
+    if crate::browser_pane::needs_no_shell(found) {
         return None;
     }
     // Electron's pane keeps the folder it was spawned in (`leaf.cwd || rootCwd`), never one a
@@ -138,9 +138,6 @@ pub const MAIN_WINDOW_MIN: WindowMin = WindowMin { width: 640.0, height: 480.0 }
 /// A torn-off pane. In Electron: its header beside the caption buttons, and 8 rows at the default
 /// font.
 pub const PANE_WINDOW_MIN: WindowMin = WindowMin { width: 480.0, height: 200.0 };
-/// The agent office. In Electron its scene dropped to 1x below it, where the figures were
-/// unreadable.
-pub const OFFICE_WINDOW_MIN: WindowMin = WindowMin { width: 560.0, height: 400.0 };
 
 /// The SFTP window's size as it opens on a screen whose visible area is `area` (#541): 1040×660,
 /// at most three quarters of the area so the screen shows around it, never under the window's
@@ -212,10 +209,8 @@ mod tests {
     fn window_floors_are_pinned_and_a_child_is_smaller_than_the_main_window() {
         assert_eq!(MAIN_WINDOW_MIN, WindowMin { width: 640.0, height: 480.0 });
         assert_eq!(PANE_WINDOW_MIN, WindowMin { width: 480.0, height: 200.0 });
-        assert_eq!(OFFICE_WINDOW_MIN, WindowMin { width: 560.0, height: 400.0 });
-        for m in [PANE_WINDOW_MIN, OFFICE_WINDOW_MIN] {
-            assert!(m.width < MAIN_WINDOW_MIN.width && m.height < MAIN_WINDOW_MIN.height);
-        }
+        let (pane, main) = (PANE_WINDOW_MIN, MAIN_WINDOW_MIN);
+        assert!(pane.width < main.width && pane.height < main.height);
     }
 
     fn row() -> Node {

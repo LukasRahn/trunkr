@@ -83,22 +83,13 @@ enum BarItem {
     /// The update's pill and the screenshot mode chip, while they show.
     Update,
     Activity,
-    Office,
     Sftp,
     Forwards,
-    Smoke,
 }
 
 /// The items on each side of the free stretch, from the left.
 const LEFT: [BarItem; 4] = [BarItem::Sidebar, BarItem::Brand, BarItem::NewTab, BarItem::Update];
-const RIGHT: [BarItem; 6] = [
-    BarItem::Activity,
-    BarItem::Office,
-    BarItem::Sftp,
-    BarItem::Forwards,
-    BarItem::Smoke,
-    BarItem::Panel,
-];
+const RIGHT: [BarItem; 4] = [BarItem::Activity, BarItem::Sftp, BarItem::Forwards, BarItem::Panel];
 
 impl Workspace {
     /// The title bar in its place in the window: a cached part ([`super::parts`]) in the strip
@@ -306,17 +297,11 @@ impl Workspace {
             BarItem::Activity => row("Activity", |ws, window, cx| {
                 ws.open_activity_list(window.mouse_position(), window, cx)
             }),
-            BarItem::Office => {
-                row("Office", |ws, window, cx| ws.open_office(&super::OpenOffice, window, cx))
-            }
             BarItem::Sftp => {
                 row("SFTP", |ws, window, cx| ws.open_sftp(&crate::sftp::OpenSftp, window, cx))
             }
             BarItem::Forwards => row("Port forwards", |ws, window, cx| {
                 ws.port_forwards_menu(&crate::port_forward::PortForwardsMenu, window, cx)
-            }),
-            BarItem::Smoke => row("Smoke tests", |ws, window, cx| {
-                ws.open_smoke_checks(&super::OpenSmokeChecks, window, cx)
             }),
         };
         vec![one]
@@ -360,10 +345,6 @@ impl Workspace {
                 return both.map(IntoElement::into_any_element).collect();
             }
             BarItem::Activity => return vec![self.activity_button(t, cx)],
-            BarItem::Office => {
-                let action = Box::new(super::OpenOffice);
-                tool_button("tool-office", icons::OFFICE, "Office".into(), 0, action, t)
-            }
             BarItem::Sftp => {
                 let running = sftp_running(cx);
                 let label = manifold_core::sftp::menu_label(running);
@@ -377,13 +358,7 @@ impl Workspace {
                 let action = Box::new(crate::port_forward::PortForwardsMenu);
                 tool_button("tool-forwards", icons::NAV_FORWARDS, label, on, action, t)
             }
-            BarItem::Smoke if super::smoke_checks_offered() => {
-                let open = super::SmokeChecks::open_count(cx);
-                let label = manifold_core::smoke_checks::menu_label(open);
-                let action = Box::new(super::OpenSmokeChecks);
-                tool_button("tool-smoke", icons::CHECKLIST, label, open, action, t)
-            }
-            BarItem::Forwards | BarItem::Smoke => return Vec::new(),
+            BarItem::Forwards => return Vec::new(),
         };
         vec![tool]
     }
@@ -606,13 +581,10 @@ impl Workspace {
         Some(format!("Update{version} is ready. {body}{ending}{lost} Continue?"))
     }
 
-    /// The running sessions that end with the app: those in no holder (#765), agent panes mid-
-    /// session among them (#859).
+    /// The running sessions that end with the app: those in no holder (#765).
     pub(super) fn live_outside_holders(&self, cx: &App) -> usize {
         let panes = self.panes.iter();
-        let terminals =
-            panes.filter(|(id, p)| self.is_live(**id) && !p.view.read(cx).on_holder()).count();
-        terminals + self.running_agents(cx).len()
+        panes.filter(|(id, p)| self.is_live(**id) && !p.view.read(cx).on_holder()).count()
     }
 
     /// The card's title while it is up: not closed this start, with an update staged.
@@ -999,7 +971,7 @@ mod tests {
             cx.run_until_parked();
             cx.update(|_, cx| overlay.read(cx).tip_text().map(|t| t.to_string()))
         };
-        for (id, name) in [("tool-office", "office"), ("tool-activity", "activity")] {
+        for (id, name) in [("tool-sftp", "sftp"), ("tool-activity", "activity")] {
             let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center();
             cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
             cx.run_until_parked();
@@ -1110,13 +1082,12 @@ mod tests {
     fn the_title_bar_draws_its_buttons_in_order(cx: &mut TestAppContext) {
         let (_, cx) = setup(cx);
         draw(cx);
-        const ORDER: [&str; 8] = [
+        const ORDER: [&str; 7] = [
             "sidebar-btn",
             "brand",
             "new-tab",
             "search-pill",
             "tool-activity",
-            "tool-office",
             "tool-sftp",
             "side-panel-btn",
         ];

@@ -56,27 +56,17 @@ impl Workspace {
         row.into_any_element()
     }
 
-    /// The Office's and the SFTP browser's views in the main window, made the first frame a pane
-    /// shows them (#940), in a tab at the back as well, and gone, with what they hold open, once
-    /// none does: the browser's not while a file there has unsaved changes (which the quit names)
-    /// or a transfer waits to ask about a taken name.
+    /// The SFTP browser's view in the main window, made the first frame a pane shows it (#940), in
+    /// a tab at the back as well, and gone, with what it holds open, once none does: not while a
+    /// file there has unsaved changes (which the quit names) or a transfer waits to ask about a
+    /// taken name.
     pub(super) fn make_block_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.window_handle() != self.main_window {
             return;
         }
-        let office = self.pane_shows(Block::Office);
         let sftp = self.pane_shows(Block::Sftp);
-        if !office {
-            self.office_view = None;
-        }
         if !sftp && self.sftp_view.as_ref().is_some_and(|v| v.read(cx).can_go(cx)) {
             self.sftp_view = None;
-        }
-        let Some(main) = window.window_handle().downcast::<Workspace>() else { return };
-        if self.office_view.is_none() && office {
-            let workspace = cx.entity();
-            let office = cx.new(|cx| super::office::Office::new(workspace, main, true, window, cx));
-            self.office_view = Some(office);
         }
         if self.sftp_view.is_none() && sftp {
             let workspace = cx.entity().downgrade();
@@ -102,7 +92,7 @@ pub(super) mod tests {
     use manifold_core::session::Tab;
     use serde_json::json;
 
-    /// A window 1400 × 900 of two tabs of agent panes (no shell): a plain one, then one of the
+    /// A window 1400 × 900 of two tabs of browser panes (no shell): a plain one, then one of the
     /// saved workspace `w1`.
     pub(in crate::workspace) fn window(
         cx: &mut TestAppContext,
@@ -119,7 +109,7 @@ pub(super) mod tests {
         });
         let tab = |title: &str, leaf: &str, workspace: Option<&str>| Tab {
             title: title.into(),
-            tree: json!({"type": "leaf", "id": leaf, "acp": {}}),
+            tree: json!({"type": "leaf", "id": leaf, "browser": {"url": ""}}),
             workspace_id: workspace.map(Into::into),
             open_root: None,
         };

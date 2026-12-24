@@ -1,6 +1,5 @@
 //! The UI-free part of the app, testable with plain `cargo test`.
 
-pub mod agent_pane;
 pub mod agent_tools;
 pub mod askpass;
 pub mod browser_pane;
@@ -12,7 +11,6 @@ pub mod clock;
 pub mod confirmed_commands;
 pub mod contrast;
 pub mod dialog;
-pub mod diff_lines;
 pub mod doc_tabs;
 pub mod drop_path_quote;
 pub mod file_stamp;
@@ -28,7 +26,6 @@ pub mod input;
 pub mod js;
 pub mod keep_terminals;
 pub mod keybindings;
-pub mod lanes;
 pub mod layout;
 pub mod library_items;
 pub mod links;
@@ -61,7 +58,6 @@ pub mod settings_index;
 pub mod sftp;
 pub mod shell;
 pub mod sidebar;
-pub mod smoke_checks;
 pub mod sound;
 pub mod ssh;
 pub mod ssh_config;

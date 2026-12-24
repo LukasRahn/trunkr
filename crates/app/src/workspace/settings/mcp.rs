@@ -701,7 +701,7 @@ impl LibraryPage {
             .items_center()
             .justify_between()
             .gap(px(12.0))
-            .child(note("set-mcp-agents", "Claude Code, OpenCode and agent panes get them", None))
+            .child(note("set-mcp-agents", "Claude Code and OpenCode get them", None))
             .child(note("set-mcp-codex", "Codex", Some(codex)));
         let refresh = library::FETCH_LISTS.then(|| {
             Button::new("set-mcp-refresh", "Refresh")

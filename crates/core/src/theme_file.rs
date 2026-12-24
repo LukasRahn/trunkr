@@ -49,7 +49,7 @@ pub const CHROME_KEYS: [(&str, &str); 17] = [
     ("accentContrast", "text on the accent"),
     ("danger", "errors, Delete and End buttons, removed diff lines"),
     ("warning", "warnings"),
-    ("added", "added lines in an agent pane's diffs"),
+    ("added", "added lines in a diff"),
 ];
 
 /// The terminal's colours a file can set, with where each shows.
@@ -536,7 +536,7 @@ pub fn guide_with(gallery: bool) -> String {
         ### `terminal`: every terminal pane\n\n{terminal}\n\
         ### `syntax`: code in Files and the SFTP editor\n\n{syntax}\n\
         ### `states`: the agents' states (sidebar dots, tabs, pane headers, Activity)\n\n{states}\n\
-        Keeps its colours in every theme: the office's and the title bar cat's pixel art, the \
+        Keeps its colours in every theme: the title bar cat's pixel art, the \
         account's dot, the check box, \
         Windows' close button, the dialogs' backdrop and the browser start page's tiles.\n\n\
         {style}\n\

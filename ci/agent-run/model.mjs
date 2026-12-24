@@ -52,12 +52,11 @@ const started = (seen, script) => {
 const run = (script) => ({ tool: 'run_in_pane', input: { command: `bash ${process.env.HOME}/${script}`, cwd: `${process.env.HOME}/work` } })
 
 const scenarios = {
-  // The lead agent: its tools reach the app, it names its pane, adds a smoke check, hands work to
-  // a helper, gives it more, and hears when that helper needs the user.
+  // The lead agent: its tools reach the app, it names its pane, hands work to a helper,
+  // gives it more, and hears when that helper needs the user.
   lead: [
     () => ({ tool: 'get_context', input: {} }),
     () => ({ tool: 'name_pane', input: { name: 'Lead' } }),
-    () => ({ tool: 'add_smoke_check', input: { check: 'agent-run: a check an agent added shows in the list' } }),
     () => ({ tool: 'hand_off', input: { brief: '[[scenario:helper]] Count the files in this folder and say how many.' } }),
     () => ({ tool: 'get_context', input: {} }),
     (seen) => ({ tool: 'wait_for_pane', input: { pane: helper(seen), seconds: 40 } }),

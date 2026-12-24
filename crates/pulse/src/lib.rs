@@ -192,9 +192,6 @@ pub struct PulseInfo {
     pub needs_approval: bool,
     /// Running subagents.
     pub sub: Option<f64>,
-    /// The first of them by start (#458), each with its type and what it does; empty from a hook
-    /// that does not list them (Electron's copy).
-    pub subs: Vec<Sub>,
     /// The turn's duration, `4s` or `1m4s`.
     pub dur: Option<String>,
     /// Plan usage of the pane's account in percent: the 7-day and the 5-hour limit.
@@ -206,17 +203,6 @@ pub struct PulseInfo {
     pub sid: Option<String>,
     /// The folder the agent works in (#398), shape-checked ([`is_folder_text`]).
     pub cwd: Option<String>,
-}
-
-/// A running subagent as the line lists it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Sub {
-    /// Claude Code's id for it, shape-checked like a session id: it keeps its figure in the office.
-    pub id: String,
-    /// Its type: `Explore`, `Plan`, a custom agent's name; empty when the line has none.
-    pub kind: String,
-    /// What it does: the hook's key for its last call.
-    pub key: Option<Key>,
 }
 
 impl PulseInfo {
@@ -235,9 +221,6 @@ const MAX_MODE: usize = 32;
 const MAX_MODEL: usize = 64;
 /// Far above a real path (Windows' long paths end at 32767 UTF-16 units, Linux's at 4096 bytes).
 const MAX_CWD: usize = 4096;
-/// The hook lists at most six, the seats of the office's table.
-const MAX_SUBS: usize = 6;
-const MAX_SUB_KIND: usize = 40;
 
 /// A line's payload (what follows `777;`) as the pane's new status, or `None` when it is not ours
 /// or malformed. Every string on this wire is untrusted (#468): any program writing to the pane
@@ -269,23 +252,12 @@ pub fn parse_pulse_osc(data: &str) -> Option<PulseInfo> {
     info.needs_approval = p["needsApproval"] == true;
     // A number carries no control character and no length worth capping.
     info.sub = p["sub"].as_f64();
-    info.subs = p["subs"].as_array().map_or(Vec::new(), |subs| parse_subs(subs));
     info.dur = p["dur"].as_str().filter(|d| is_duration(d)).map(str::to_string);
     info.sid = p["sid"].as_str().filter(|s| is_session_id(s)).map(str::to_string);
     info.cwd = p["cwd"].as_str().filter(|s| is_folder_text(s)).map(str::to_string);
     info.wk = clamp_pct(&p["wk"]);
     info.s5 = clamp_pct(&p["s5"]);
     Some(info)
-}
-
-/// The listed subagents whose id fits, at most [`MAX_SUBS`]: the list is as untrusted as the rest.
-fn parse_subs(subs: &[Value]) -> Vec<Sub> {
-    let sub = |s: &Value| {
-        let id = s["id"].as_str().filter(|id| is_session_id(id))?;
-        let key = s["k"].as_str().and_then(Key::from_name);
-        Some(Sub { id: id.to_string(), kind: clamp_field(&s["t"], MAX_SUB_KIND), key })
-    };
-    subs.iter().take(MAX_SUBS).filter_map(sub).collect()
 }
 
 /// A model name from an untrusted source, cleaned and capped like every string on the wire; `""`
@@ -452,7 +424,7 @@ pub(crate) fn clamp_pct(v: &Value) -> Option<u8> {
 mod tests {
     use super::{
         APPROVAL_COLOR, Agent, Channel, Key, MAX_CWD, PULSE_PREFIX, PulseInfo, SessionFolder,
-        Status, Sub, clamp_model, is_session_id, notify_channel, parse_pulse_osc, status_after_key,
+        Status, clamp_model, is_session_id, notify_channel, parse_pulse_osc, status_after_key,
     };
     use serde_json::{Value, json};
 
@@ -551,30 +523,6 @@ mod tests {
             ..PulseInfo::default()
         };
         assert_eq!(info, want);
-    }
-
-    /// #458: the subagents the hook lists, as untrusted as the rest of the line.
-    #[test]
-    fn parses_the_listed_subagents_and_drops_what_does_not_fit() {
-        let sub = |id: &str, kind: &str, key| Sub { id: id.into(), kind: kind.into(), key };
-        let info = parsed(json!({"k": "shell", "sub": 9, "subs": [
-            {"id": "a1", "t": "Explore", "k": "reading"},
-            {"id": "a2"},
-            {"id": "../x", "t": "Plan"},
-            {"t": "no id"},
-            "a3",
-            {"id": "a4", "t": "Pl\u{202e}an", "k": "nonsense"},
-            {"id": "a5"}, {"id": "a6"}, {"id": "a7"}
-        ]}));
-        let want = [
-            sub("a1", "Explore", Some(Key::Reading)),
-            sub("a2", "", None),
-            sub("a4", "Plan", None),
-        ];
-        assert_eq!(info.subs, want, "the first six entries, of which three fit");
-        let long = parsed(json!({"k": "shell", "subs": [{"id": "a", "t": "x".repeat(100)}]}));
-        assert_eq!(long.subs[0].kind.chars().count(), 40);
-        assert!(parsed(json!({"k": "shell", "subs": {"id": "a"}})).subs.is_empty());
     }
 
     /// #808: `reading` and `shell` are both `working` and both carry a detail; only the key tells
@@ -894,7 +842,6 @@ mod tests {
             mode: Some("PLAN".into()),
             needs_approval: false,
             sub: Some(2.0),
-            subs: vec![Sub { id: "a1".into(), kind: "Explore".into(), key: None }],
             dur: Some("4s".into()),
             wk: Some(40),
             s5: Some(12),

@@ -360,7 +360,6 @@ pub const ROWS: &[Row] = &[
     ),
     row("Agent tools", "Agents", "set-tools-claude", "Claude Code", None, None),
     row("Agent tools", "Agents", "set-tools-opencode", "OpenCode", None, None),
-    row("Agent tools", "Agents", "set-tools-acp", "Agent pane", None, None),
     row(
         "Agent tools",
         "Agents",
@@ -405,12 +404,12 @@ pub const ROWS: &[Row] = &[
         "Active",
         "set-mcp-agents",
         "Agents",
-        Some("Claude Code, OpenCode and agent panes."),
+        Some("Claude Code and OpenCode."),
         Some(
             "Every agent started in Manifold from now on has the servers that are switched on; \
              one already running keeps what it started with. Nothing is written into an \
              agent's own settings. A saved workspace can choose its servers in its menu, MCP \
-             servers. A server at an address is not offered to agent panes yet.",
+             servers.",
         ),
     ),
     row(

@@ -14,22 +14,18 @@ pub enum Block {
     Memory,
     Files,
     Activity,
-    Office,
     Sftp,
     Forwards,
-    Smoke,
     Prompts,
 }
 
-const BLOCKS: [(&str, Block); 9] = [
+const BLOCKS: [(&str, Block); 7] = [
     ("workspaces", Block::Workspaces),
     ("memory", Block::Memory),
     ("files", Block::Files),
     ("activity", Block::Activity),
-    ("office", Block::Office),
     ("sftp", Block::Sftp),
     ("forwards", Block::Forwards),
-    ("smoke", Block::Smoke),
     ("prompts", Block::Prompts),
 ];
 
@@ -51,10 +47,8 @@ impl Block {
             Block::Memory => "Memory",
             Block::Files => "Files",
             Block::Activity => "Activity",
-            Block::Office => "Office",
             Block::Sftp => "SFTP",
             Block::Forwards => "Port forwards",
-            Block::Smoke => "Smoke tests",
             Block::Prompts => "Prompts",
         }
     }
@@ -71,7 +65,7 @@ pub fn is_block_leaf(leaf: &Value) -> bool {
     leaf.get("block").is_some_and(|b| !b.is_null())
 }
 
-/// The block a pane's leaf shows (`{"block": "office"}`); `None` for a terminal's leaf and a
+/// The block a pane's leaf shows (`{"block": "sftp"}`); `None` for a terminal's leaf and a
 /// block this version does not know.
 pub fn pane_block(leaf: &Value) -> Option<Block> {
     Block::from_id(leaf.get("block")?.as_str()?)
@@ -84,14 +78,14 @@ mod tests {
     #[test]
     fn a_leaf_with_a_block_shows_it_and_gets_no_shell() {
         use serde_json::json;
-        let office = json!({"type": "leaf", "id": "pane-7", "block": "office"});
-        assert!(is_block_leaf(&office) && crate::agent_pane::needs_no_shell(&office));
-        assert_eq!(pane_block(&office), Some(Block::Office));
+        let sftp = json!({"type": "leaf", "id": "pane-7", "block": "sftp"});
+        assert!(is_block_leaf(&sftp) && crate::browser_pane::needs_no_shell(&sftp));
+        assert_eq!(pane_block(&sftp), Some(Block::Sftp));
         // One this version does not know, and one no pane shows.
         for id in ["panes", "tabs", "nope"] {
             let leaf = json!({"type": "leaf", "block": id});
             assert_eq!(pane_block(&leaf), None, "{id}");
-            assert!(crate::agent_pane::needs_no_shell(&leaf), "{id} gets a shell");
+            assert!(crate::browser_pane::needs_no_shell(&leaf), "{id} gets a shell");
         }
         assert!(!is_block_leaf(&json!({"type": "leaf", "block": null})));
         for (_, block) in BLOCKS {

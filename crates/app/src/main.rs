@@ -3,7 +3,6 @@
 mod account;
 mod account_card;
 mod account_dialogs;
-mod agent_pane;
 mod agent_tools;
 mod browser_pane;
 mod config;
@@ -63,7 +62,7 @@ use manifold_config::instance;
 use manifold_config::log::{BOOT_PAINT_DEADLINE_MS, BootPhase, log_panics};
 use manifold_config::paths::native_dir;
 use manifold_config::repair::{Config, Platform};
-use manifold_core::agent_pane::needs_no_shell;
+use manifold_core::browser_pane::needs_no_shell;
 use manifold_core::flags::Flags;
 use manifold_core::keybindings::{
     PaneModifier, ResolvedBindings, default_pane_modifier, resolve_bindings,
@@ -788,7 +787,7 @@ fn start_panes(
 
 /// A shell for every pane of `tabs`, in its leaf's folder with its shell and command, else its
 /// workspace's (an SSH leaf's ssh); one that does not start says why in its place, and only a
-/// pane without even that (no pty) is left out (logged). A browser or agent pane gets none.
+/// pane without even that (no pty) is left out (logged). A browser pane gets none.
 fn start_shells(
     mut tabs: Tabs,
     (launcher, profiles, resumes, config): Start<'_>,
