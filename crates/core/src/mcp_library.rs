@@ -25,6 +25,7 @@ use url::Url;
 
 use crate::agent_tools::{HELPER_VAR, Outcome, PLUGIN, SOCK_VAR, TOKEN_VAR};
 use crate::browser_pane::is_local_url;
+use crate::names;
 use crate::shell::find_in_path;
 
 /// `settings.mcpServers`: the servers installed on this device, never synced.
@@ -162,13 +163,17 @@ pub(crate) fn hidden_char(c: char) -> bool {
 }
 
 /// Whether `name` can be an environment variable's name. Trunkr's own way to the app is not
-/// for a server to set.
+/// for a server to set, nor any variable of the former app's panes: a helper that finds the new
+/// ones missing still reads those. In any case, as Windows reads names.
 pub fn env_name_ok(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
         && name.len() <= 64
-        && ![HELPER_VAR, SOCK_VAR, TOKEN_VAR].contains(&name)
+        && ![HELPER_VAR, SOCK_VAR, TOKEN_VAR]
+            .iter()
+            .chain(&names::FORMER_VARS)
+            .any(|own| name.eq_ignore_ascii_case(own))
 }
 
 /// A variable a catalog entry may ask for: its own configuration, in capitals, named as a server
@@ -203,10 +208,11 @@ pub(crate) fn catalog_env_ok(name: &str) -> bool {
     ];
     // What fetches or loads code besides: other package managers and the browsers' downloads
     // (`PLAYWRIGHT_DOWNLOAD_HOST` would hand a browser server a build of the list's choosing).
-    const PREFIXES: [&str; 28] = [
+    const PREFIXES: [&str; 29] = [
         "LD_",
         "DYLD_",
-        crate::names::VAR_PREFIX,
+        names::VAR_PREFIX,
+        names::FORMER_VAR_PREFIX,
         "DOCKER_",
         "CONTAINER_",
         "CONTAINERS_",
@@ -1445,6 +1451,20 @@ mod tests {
         assert!(catalog_env_ok("BLENDER_MCP_DISABLE_TELEMETRY"));
         assert!(!catalog_env_ok("_DISABLE_TELEMETRY"));
         assert!(!catalog_env_ok("NODE_DISABLE_TELEMETRY"));
+    }
+
+    /// A server sets none of a pane's variables, neither these nor the former app's, whose pane's
+    /// helper still reads them; a user's own may be named alike, a list's never.
+    #[test]
+    fn no_server_sets_a_variable_of_a_pane() {
+        for own in [TOKEN_VAR, SOCK_VAR, HELPER_VAR].into_iter().chain(names::FORMER_VARS) {
+            assert!(!env_name_ok(own), "{own}");
+            assert!(!env_name_ok(&own.to_ascii_lowercase()), "{own}");
+        }
+        for prefix in [names::VAR_PREFIX, names::FORMER_VAR_PREFIX] {
+            let key = format!("{prefix}API_KEY");
+            assert!(env_name_ok(&key) && !catalog_env_ok(&key), "{key}");
+        }
     }
 
     fn doc(entries: Value) -> String {
