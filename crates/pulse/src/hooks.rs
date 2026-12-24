@@ -694,7 +694,7 @@ mod tests {
     /// #739): no line ending converted.
     #[test]
     fn the_hook_is_shipped_byte_for_byte() {
-        assert_eq!(HOOK_JS.len(), 43072);
+        assert_eq!(HOOK_JS.len(), 41354);
         assert!(!HOOK_JS.contains('\r'));
         assert!(HOOK_JS.starts_with("#!/usr/bin/env node\n"));
         assert!(HOOK_JS.contains(r"'\x1b]777;manifold;'"));

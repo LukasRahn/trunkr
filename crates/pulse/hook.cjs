@@ -432,6 +432,7 @@ function clearSubagents(sid) {
 // The main agent's last line: what a subagent's event repeats (#457). Never in the marker folder,
 // whose file count is the subagent count.
 function mainFile(sid) { return path.join(DIR, 'subagent-acts', sid + '.json') }
+
 // Keeps `state`, the main agent's line, minus what only this event says. `ask`: it waits on the
 // answer to its own question.
 function keepMainState(sid, state, ask) {
@@ -633,7 +634,7 @@ const SILENT = JSON.stringify({ suppressOutput: true })
 const RESTING_KEYS = ['done', 'input', 'ready', 'idle']
 
 // A subagent's own event: its start, its end, or a tool call (Claude Code marks those with
-// agent_id). It keeps the subagent count, and its line repeats the main agent's with the fresh count,
+// agent_id). It keeps the subagent count, and its line repeats the main agent's with the fresh one,
 // so parallel subagents no longer take turns in the header (#457). undefined: not a subagent's.
 function subagentEvent(event, payload, sid) {
   const id = safeId(payload.agent_id)
