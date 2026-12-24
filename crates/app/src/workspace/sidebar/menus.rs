@@ -20,7 +20,12 @@ const SAVED_TABS: usize = 2;
 
 type Act = Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
-fn item(label: impl Into<SharedString>, f: Act, cx: &Context<Workspace>) -> MenuItem {
+/// A row that runs `f` on the workspace.
+pub(in crate::workspace) fn item(
+    label: impl Into<SharedString>,
+    f: Act,
+    cx: &Context<Workspace>,
+) -> MenuItem {
     let this = cx.weak_entity();
     MenuItem::item(label, move |window, cx| {
         let _ = this.update(cx, |ws, cx| f(ws, window, cx));
@@ -34,20 +39,19 @@ fn copy(label: &'static str, text: String) -> MenuItem {
 }
 
 impl Workspace {
-    /// The installed agents, each a new tab in `place`.
+    /// The installed agents, each a new tab in `place` (`None`: in no project).
     pub(in crate::workspace) fn agent_items(
         &self,
-        place: &Place,
+        place: Option<&Place>,
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
         crate::agents::look_if_old(cx);
         let found: Vec<_> = crate::agents::found(cx).iter().map(|(def, _)| *def).collect();
         let agent = |def: &'static trunkr_core::agents::AgentDef| {
-            let place = place.clone();
+            let place = place.cloned();
             let action = NewAgent { id: Some(def.id.into()), account: None };
-            let act: Act = Box::new(move |ws, window, cx| {
-                ws.new_agent_in(&action, Some(place.clone()), window, cx)
-            });
+            let act: Act =
+                Box::new(move |ws, window, cx| ws.new_agent_in(&action, place.clone(), window, cx));
             item(def.name, act, cx)
         };
         found.into_iter().map(agent).collect()
@@ -55,29 +59,33 @@ impl Workspace {
 
     /// "New agent" of a project's or a checkout's menu.
     fn agent_menu(&self, place: &Place, cx: &mut Context<Self>) -> MenuItem {
-        let agents = self.agent_items(place, cx);
+        let agents = self.agent_items(Some(place), cx);
         if agents.is_empty() {
             return MenuItem::item("New agent", |_, _| {}).disabled().right("None found");
         }
         MenuItem::submenu("New agent", agents)
     }
 
-    fn terminal_item(&self, place: &Place, cx: &Context<Self>) -> MenuItem {
-        let place = place.clone();
-        let act: Act =
-            Box::new(move |ws, window, cx| ws.new_tab_in(Some(place.clone()), window, cx));
+    fn terminal_item(&self, place: Option<&Place>, cx: &Context<Self>) -> MenuItem {
+        let place = place.cloned();
+        let act: Act = Box::new(move |ws, window, cx| ws.new_tab_in(place.clone(), window, cx));
         item("Terminal", act, cx)
     }
 
-    /// What can be opened in `place`: the menu of a row's ＋.
-    pub(super) fn new_tab_items(&self, place: Place, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        let mut items = self.agent_items(&place, cx);
+    /// What can be opened in `place`, `None` in no project: the menu of a row's ＋ and of the
+    /// strip's arrow.
+    pub(in crate::workspace) fn new_tab_items(
+        &self,
+        place: Option<Place>,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuItem> {
+        let mut items = self.agent_items(place.as_ref(), cx);
         if items.len() > AGENTS {
             let more = items.split_off(AGENTS - 1);
             items.push(MenuItem::submenu("More agents", more));
         }
         let chord = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
-        let terminal = self.terminal_item(&place, cx);
+        let terminal = self.terminal_item(place.as_ref(), cx);
         items.push(match chord.chord(KeyAction::NewTab) {
             Some(chord) => terminal.right(chord.to_owned()),
             None => terminal,
@@ -85,17 +93,27 @@ impl Workspace {
         if Flags::this_build().browser_pane {
             let at = place.clone();
             let act: Act =
-                Box::new(move |ws, window, cx| ws.browser_tab_in(Some(at.clone()), window, cx));
+                Box::new(move |ws, window, cx| ws.browser_tab_in(at.clone(), window, cx));
             items.push(item("Browser", act, cx));
         }
         let at = place.clone();
         // The hosts are Ctrl+K's, which opens one where the user is.
         let act: Act = Box::new(move |ws, window, cx| {
-            ws.go_to_place(at.clone(), window, cx);
+            if let Some(at) = at.clone() {
+                ws.go_to_place(at, window, cx);
+            }
             ws.open_picker(&OpenPicker { query: "@".into() }, window, cx);
         });
         items.push(item("SSH\u{2026}", act, cx));
         items.push(MenuItem::Separator);
+        let Some(place) = place else {
+            // Without a project it is one in the home folder, which its first page changes.
+            let act: Act = Box::new(|ws, window, cx| {
+                ws.new_workspace(&crate::workspace::NewWorkspace, window, cx)
+            });
+            items.push(item("New saved tab\u{2026}", act, cx));
+            return items;
+        };
         items.extend(self.saved_items(&place, cx));
         let folder = place.folder.clone();
         let act: Act = Box::new(move |ws, window, cx| ws.new_saved_tab(folder.clone(), window, cx));
@@ -163,7 +181,8 @@ impl Workspace {
             Box::new(move |ws, window, cx| f(ws, &id, window, cx))
         };
         let off = |row: MenuItem| if missing { row.disabled() } else { row };
-        let mut items = vec![off(self.agent_menu(&place, cx)), off(self.terminal_item(&place, cx))];
+        let mut items =
+            vec![off(self.agent_menu(&place, cx)), off(self.terminal_item(Some(&place), cx))];
         items.extend(self.new_worktree_item(at, cx));
         if trouble == Some(Trouble::Untrusted) {
             items.push(item("Trust\u{2026}", on(Workspace::ask_project_trust), cx));
@@ -213,7 +232,7 @@ impl Workspace {
         let rename = folder.to_owned();
         let mut items = vec![
             off(self.agent_menu(&place, cx)),
-            off(self.terminal_item(&place, cx)),
+            off(self.terminal_item(Some(&place), cx)),
             MenuItem::Separator,
             item(
                 "Rename\u{2026}",
@@ -383,7 +402,7 @@ mod tests {
                 let project = among(ws.workspace_menu_items("shop", cx), &keep);
                 let first = if trusted { "New worktree\u{2026}" } else { "Trust\u{2026}" };
                 assert_eq!(project, [first, "Change folder\u{2026}"]);
-                let place = ws.place_at((0, 0)).unwrap();
+                let place = ws.place_at((0, 0));
                 let new = among(ws.new_tab_items(place, cx), &["Terminal", "New worktree"]);
                 assert_eq!(new.len(), if trusted { 2 } else { 1 }, "{new:?}");
                 let checkout = |folder: &String| RowMenu::Checkout("shop".into(), folder.clone());

@@ -1,15 +1,16 @@
-//! The title bar: the brand, +, and on Windows the window's own buttons, drawn here because the
-//! window has no frame. The rest of the bar moves the window. After +, the update pill (#34). At the
-//! right the tools and the bell ([`super::messages`]). Being offline is the account button's line. At its
-//! two ends, over their columns, the buttons that hide and show the sidebar and the side panel
-//! (#437). Under the update pill, once per start, the card that says an update is ready (#685).
+//! The title bar: the toggle of the sidebar, the brand (Home), Ctrl+K's button, the free stretch
+//! that moves the window, the update pill (#34), the tools, the bell ([`super::messages`]) and the
+//! toggle of the side panel (#437); on Windows the window's own buttons, drawn here because the
+//! window has no frame. Nothing folds: the free stretch gives way first, then Ctrl+K's button is an
+//! icon. Being offline is the account button's line. Under the update pill, once per start, the
+//! card that says an update is ready (#685). The window's own title is told from here too.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Action, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, PathBuilder, Pixels,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, PathBuilder, Pixels,
     SharedString, StyleRefinement, Window, WindowControlArea, actions, canvas, div, point,
     prelude::*, px, relative,
 };
@@ -18,10 +19,11 @@ use trunkr_core::dialog::{quit_question, unsaved_line};
 use trunkr_core::flags::Flags;
 use trunkr_core::header_fit;
 use trunkr_core::keybindings::{Action as KeyAction, ResolvedBindings};
+use trunkr_core::projects;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::{
-    Button, ButtonVariant, HoverLook, IconButton, IconKind, Tip, confirm, hovering, hsla, shadow,
-    ui_font,
+    Align, Button, ButtonVariant, HoverLook, IconButton, IconKind, MenuFamily, MenuItem, Tip,
+    confirm, hovering, hsla, menu_anchor, open_dropdown, shadow, ui_font,
 };
 use trunkr_update::status::Phase;
 
@@ -29,15 +31,16 @@ use trunkr_update::status::Phase;
 actions!(workspace, [RestartToUpdate]);
 
 use super::parts::Part;
-use super::{NewTab, ToggleSidePanel, ToggleSidebar, Workspace};
+use super::sidebar::item;
+use super::{OpenPrompts, ToggleSidePanel, ToggleSidebar, Workspace};
 use crate::config::AppConfig;
 use crate::icons;
 use crate::window_chrome::{self, TITLE_BAR_HEIGHT};
 
-/// How often the SFTP badge looks at the transfers ([`Workspace::watch_sftp`]).
+/// How often the tools' badge looks at the transfers ([`Workspace::watch_sftp`]).
 const SFTP_LOOK: Duration = Duration::from_secs(1);
 
-/// The SFTP transfers not finished yet: the badge's count.
+/// The SFTP transfers not finished yet.
 fn sftp_running(cx: &App) -> usize {
     let engine = cx.try_global::<crate::sftp::SftpEngine>();
     engine.map_or(0, |e| e.0.snapshot().iter().filter(|s| !s.state.finished()).count())
@@ -76,17 +79,15 @@ enum BarItem {
     Sidebar,
     Panel,
     Brand,
-    NewTab,
     /// The update's pill, while it shows.
     Update,
-    Sftp,
-    Forwards,
+    Tools,
     Bell,
 }
 
-/// The items on each side of the free stretch, from the left.
-const LEFT: [BarItem; 4] = [BarItem::Sidebar, BarItem::Brand, BarItem::NewTab, BarItem::Update];
-const RIGHT: [BarItem; 4] = [BarItem::Sftp, BarItem::Forwards, BarItem::Bell, BarItem::Panel];
+/// The items on each side of Ctrl+K's button and the free stretch, from the left.
+const LEFT: [BarItem; 2] = [BarItem::Sidebar, BarItem::Brand];
+const RIGHT: [BarItem; 4] = [BarItem::Update, BarItem::Tools, BarItem::Bell, BarItem::Panel];
 
 impl Workspace {
     /// The title bar in its place in the window: a cached part ([`super::parts`]) in the strip
@@ -111,37 +112,20 @@ impl Workspace {
         // macOS keeps its traffic lights at the left; Windows gets our buttons at the right.
         let (left, right) = window_chrome::insets(10.0);
         let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
-        // Each item's elements and natural width. What draws nothing here (a tool its flag hides)
-        // takes no room and never folds.
-        let mut before = Vec::new();
-        for item in LEFT.into_iter().chain(RIGHT) {
-            let elements = self.bar_item(item, t, &bindings, cx);
-            if !elements.is_empty() {
-                before.push((item, elements, item_width(item, cx)));
-            }
-        }
-        // Too full: the items fold from the right. Ctrl+K's button (#986) keeps at least the
-        // icon's room; it is the pill where the stretch has room for that.
-        let widths: Vec<f32> = before.iter().map(|(_, _, width)| *width).collect();
+        // Ctrl+K's button (#986) is the pill where the free stretch has room for that.
+        let items = LEFT.into_iter().chain(RIGHT);
+        let widths = items.map(|item| item_width(item, cx)).filter(|width| *width > 0.0);
+        let widths: Vec<f32> = widths.chain([header_fit::SEARCH_ICON]).collect();
         let avail = f32::from(window.viewport_size().width) - left - right;
-        let avail = avail - header_fit::SEARCH_ICON - header_fit::GAP;
-        let fold = header_fit::fit(&widths, avail);
-        let pill = header_fit::search_pill(header_fit::space(&widths, fold, avail));
-        let folded = before.split_off(before.len() - fold);
-        let folded: Vec<BarItem> = folded.into_iter().map(|(item, _, _)| item).collect();
-        let tools = before.iter().position(|(item, _, _)| RIGHT.contains(item));
-        let after = before.split_off(tools.unwrap_or(before.len()));
-        let elements = |(_, elements, _): (BarItem, Vec<AnyElement>, f32)| elements;
-        let mut items: Vec<AnyElement> = before.into_iter().flat_map(elements).collect();
-        // The cat's room, then the pill in the stretch's middle (the icon at its end).
-        items.push(self.cat_room_element(!folded.is_empty()));
-        items.push(self.search_button(pill, t, &bindings, cx));
-        if pill {
-            items.push(div().flex_1().h_full().into_any_element());
+        let pill = header_fit::search_pill(header_fit::space(&widths, avail));
+        let mut items: Vec<AnyElement> = Vec::new();
+        for item in LEFT {
+            items.extend(self.bar_item(item, t, &bindings, cx));
         }
-        items.extend(after.into_iter().flat_map(elements));
-        if !folded.is_empty() {
-            items.push(self.fold_button(folded, t, cx));
+        items.push(self.search_button(pill, t, &bindings, cx));
+        items.push(self.cat_room_element());
+        for item in RIGHT {
+            items.extend(self.bar_item(item, t, &bindings, cx));
         }
         div()
             .flex()
@@ -222,94 +206,15 @@ impl Workspace {
         Tip::new("search-pill-tip", tip, button).flex_none().into_any_element()
     }
 
-    /// `…`: the items that do not fit (#940), in a menu, from the left.
-    fn fold_button(
-        &self,
-        folded: Vec<BarItem>,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id = "fold-chip";
-        let button = div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .occlude()
-            .relative()
-            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(header_fit::FOLD))
-            .rounded(trunkr_ui::rpx(7.0))
-            .cursor_pointer()
-            .text_color(hsla(t.text_dim))
-            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                let rows = folded.iter().flat_map(|item| this.fold_rows(*item, cx)).collect();
-                trunkr_ui::open_dropdown(
-                    window,
-                    cx,
-                    trunkr_ui::MenuFamily::Context,
-                    e.position(),
-                    rows,
-                );
-            }))
-            .child("\u{2026}");
-        let button = hovering(id, button, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
-        Tip::new("fold-chip-tip", "More", button).flex_none().into_any_element()
-    }
-
-    /// A folded item's rows in the `…` menu: each does what the item's click does.
-    fn fold_rows(&self, item: BarItem, cx: &mut Context<Self>) -> Vec<trunkr_ui::MenuItem> {
-        let this = cx.entity().downgrade();
-        let row = |label: &str, run: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
-            let this = this.clone();
-            trunkr_ui::MenuItem::item(label.to_owned(), move |window, cx| {
-                let _ = this.update(cx, |ws, cx| run(ws, window, cx));
-            })
-        };
-        let one = match item {
-            BarItem::Sidebar => row(&self.toggle_text(item), |ws, window, cx| {
-                ws.toggle_sidebar(&ToggleSidebar, window, cx)
-            }),
-            BarItem::Panel => row(&self.toggle_text(item), |ws, window, cx| {
-                ws.toggle_side_panel(&ToggleSidePanel, window, cx)
-            }),
-            BarItem::Brand => row("Home", |ws, window, cx| ws.show_home(window, cx)),
-            BarItem::NewTab => row("New tab", |ws, window, cx| ws.new_tab(&NewTab, window, cx)),
-            BarItem::Update => {
-                let pill = crate::updates::status(cx).pill_title().is_some().then(|| {
-                    row("Restart & install", |ws, window, cx| {
-                        ws.restart_to_update(&RestartToUpdate, window, cx)
-                    })
-                });
-                return pill.into_iter().collect();
-            }
-            BarItem::Bell => {
-                row("Messages", |ws, window, cx| ws.open_bell(window.mouse_position(), window, cx))
-            }
-            BarItem::Sftp => {
-                row("SFTP", |ws, window, cx| ws.open_sftp(&crate::sftp::OpenSftp, window, cx))
-            }
-            BarItem::Forwards => row("Port forwards", |ws, window, cx| {
-                ws.port_forwards_menu(&crate::port_forward::PortForwardsMenu, window, cx)
-            }),
-        };
-        vec![one]
-    }
-
     /// The free middle of the bar: the cat's room (#748), which moves the window.
-    fn cat_room_element(&self, cramped: bool) -> AnyElement {
-        // A bar that folds items into `…` has no room for her, whatever a fold freed (#1035).
-        self.set_cat_cramped(cramped);
+    fn cat_room_element(&self) -> AnyElement {
         let room = super::onboarding::probe(self.cat_room());
         // At least its least, so the window stays movable by its title bar (#940).
         let least = px(header_fit::SPACE_MIN);
         div().flex_1().min_w(least).h_full().relative().child(room).into_any_element()
     }
 
-    /// What one item of the bar draws: none for a tool its flag hides, or for a column's toggle
-    /// while a page covers the body.
+    /// What one item of the bar draws: none for the pill without an update.
     fn bar_item(
         &self,
         item: BarItem,
@@ -317,39 +222,110 @@ impl Workspace {
         bindings: &ResolvedBindings,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let flags = Flags::this_build();
-        let tool = match item {
-            BarItem::Sidebar | BarItem::Panel if self.page.is_some() => return Vec::new(),
-            BarItem::Sidebar => return vec![self.toggle_button(item, t, bindings, cx)],
+        match item {
+            BarItem::Sidebar => vec![self.toggle_button(item, t, bindings, cx)],
+            // A page covers the panel too, so its toggle would do nothing to see: its place stays
+            // empty, and nothing beside it moves.
+            BarItem::Panel if self.page.is_some() => {
+                vec![div().flex_none().w(px(item_width(item, cx))).into_any_element()]
+            }
             BarItem::Panel => {
                 // A thin line between the tools and the panel's toggle.
                 let line = div().flex_none().w(px(1.0)).h(px(16.0)).mx(px(4.0));
                 let line = line.bg(hsla(t.border)).into_any_element();
-                return vec![line, self.toggle_button(item, t, bindings, cx)];
+                vec![line, self.toggle_button(item, t, bindings, cx)]
             }
-            BarItem::Brand => return vec![self.brand(t, bindings, cx)],
-            BarItem::NewTab => return vec![self.new_tab_button(t, bindings, cx)],
+            BarItem::Brand => vec![self.brand(t, bindings, cx)],
             BarItem::Update => {
                 let pill = update_pill(t, &self.update_notice.pill, cx);
-                return pill.map(IntoElement::into_any_element).into_iter().collect();
+                pill.map(IntoElement::into_any_element).into_iter().collect()
             }
-            BarItem::Bell => return vec![self.bell_button(t, cx)],
-            BarItem::Sftp => {
-                let running = sftp_running(cx);
-                let label = trunkr_core::sftp::menu_label(running);
-                let action = Box::new(crate::sftp::OpenSftp);
-                tool_button("tool-sftp", icons::TRANSFER, label, running, action, t)
-            }
-            BarItem::Forwards if flags.port_forwards => {
-                let forwards = cx.try_global::<crate::port_forward::PortForwards>();
-                let on = forwards.map_or(0, |p| p.on_count());
-                let label = trunkr_core::port_forward::menu_label(on);
-                let action = Box::new(crate::port_forward::PortForwardsMenu);
-                tool_button("tool-forwards", icons::NAV_FORWARDS, label, on, action, t)
-            }
-            BarItem::Forwards => return Vec::new(),
+            BarItem::Bell => vec![self.bell_button(t, cx)],
+            BarItem::Tools => vec![self.tools_button(t, cx)],
+        }
+    }
+
+    /// The tools used now and then, behind one button (SFTP, port forwards, the prompt library),
+    /// and a small count while transfers or forwards run.
+    fn tools_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+        let id = "tools-btn";
+        let count = sftp_running(cx) + forwards_on(cx);
+        let glyph = icons::icon(icons::WRENCH, 16.0)
+            .text_color(hsla(t.text_dim))
+            .group_hover(id, |s| s.text_color(hsla(t.text)));
+        let badge = (count > 0).then(|| count_badge(id, count, t.text, t.bg));
+        let button = div()
+            .id(id)
+            .group(id)
+            .debug_selector(|| id.into())
+            // A button in the drag area must not move the window.
+            .occlude()
+            .relative()
+            .child(menu_anchor(Align::Right))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(28.0))
+            .rounded(trunkr_ui::rpx(7.0))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                let rows = this.tool_rows(cx);
+                open_dropdown(window, cx, MenuFamily::Floating, e.position(), rows);
+            }))
+            .child(glyph)
+            .children(badge);
+        let button = hovering(id, button, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
+        Tip::new("tools-btn-tip", "Tools", button).flex_none().into_any_element()
+    }
+
+    /// The menu of the tools, each with what runs in it.
+    fn tool_rows(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let says = |row: MenuItem, says: Option<String>| match says {
+            Some(says) => row.right(says),
+            None => row,
         };
-        vec![tool]
+        let running = sftp_running(cx);
+        let sftp = item(
+            "SFTP",
+            Box::new(|ws, window, cx| ws.open_sftp(&crate::sftp::OpenSftp, window, cx)),
+            cx,
+        );
+        let mut rows = vec![says(sftp, (running > 0).then(|| format!("{running} running")))];
+        if Flags::this_build().port_forwards {
+            let on = forwards_on(cx);
+            let forwards = item(
+                "Port forwards",
+                Box::new(|ws, window, cx| {
+                    ws.port_forwards_menu(&crate::port_forward::PortForwardsMenu, window, cx)
+                }),
+                cx,
+            );
+            rows.push(says(forwards, (on > 0).then(|| format!("{on} on"))));
+        }
+        let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
+        let prompts = item(
+            "Prompts",
+            Box::new(|ws, window, cx| ws.open_prompts(&OpenPrompts, window, cx)),
+            cx,
+        );
+        rows.push(says(prompts, bindings.chord(KeyAction::Prompts).map(str::to_owned)));
+        rows
+    }
+
+    /// The window's own title, as the taskbar has it: where the user is, "shop · fix/header", a tab
+    /// of no project by its title.
+    pub(super) fn tell_window_title(&mut self, window: &mut Window) {
+        let nowhere = self.tabs.count() == 0 && !self.on_empty_place();
+        let title = match self.chosen_spot() {
+            _ if self.page.is_some() || nowhere => "Trunkr".to_owned(),
+            Some(spot) => projects::label(&self.projects.built, spot),
+            None => self.tabs.shown_title(self.tabs.active_index()).to_owned(),
+        };
+        if self.window_title != title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
     }
 
     /// The brand, which opens Home.
@@ -362,7 +338,7 @@ impl Workspace {
         Tip::new(
             "brand-tip",
             // The chords as bound now, as in the menus.
-            bindings.labeled("Home: workspaces & recent folders", KeyAction::Home),
+            bindings.labeled("Home: projects & recent folders", KeyAction::Home),
             // The brand opens Home. Its fill eases in.
             hovering(
                 "brand",
@@ -388,47 +364,6 @@ impl Workspace {
                     .text_color(hsla(t.text))
                     .child(icons::mark(18.0))
                     .child("Trunkr"),
-                HoverLook::bg(Rgba::hexa(0, 0.0), t.hover),
-            ),
-        )
-        .flex_none()
-        .into_any_element()
-    }
-
-    /// The + of a new tab.
-    fn new_tab_button(
-        &self,
-        t: &ChromeTheme,
-        bindings: &ResolvedBindings,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        Tip::new(
-            "new-tab-tip",
-            bindings.labeled("New tab", KeyAction::NewTab),
-            hovering(
-                "new-tab",
-                div()
-                    .id("new-tab")
-                    .debug_selector(|| "new-tab".into())
-                    // A button in the drag area must not move the window.
-                    .occlude()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(32.0))
-                    .ml(px(2.0))
-                    .rounded(trunkr_ui::rpx(8.0))
-                    .cursor_pointer()
-                    .group("new-tab")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.new_tab(&NewTab, window, cx)
-                    }))
-                    .child(
-                        icons::icon(icons::PLUS, 16.0)
-                            .text_color(hsla(t.text_dim))
-                            .group_hover("new-tab", |s| s.text_color(hsla(t.text))),
-                    ),
                 HoverLook::bg(Rgba::hexa(0, 0.0), t.hover),
             ),
         )
@@ -495,7 +430,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The SFTP badge follows the transfers: they run on threads that tell no window, and the
+    /// The tools' badge follows the transfers: they run on threads that tell no window, and the
     /// SFTP window, which looks at them, may be closed (#612). A look a second, a draw only when
     /// the count moved.
     pub(super) fn watch_sftp(cx: &mut Context<Self>) {
@@ -815,12 +750,16 @@ pub(super) fn count_badge(id: &'static str, count: usize, fill: Rgba, text: Rgba
         .child(count.to_string())
 }
 
-/// An item's natural width in the bar, about (#940): its buttons; the brand's mark, name and
-/// padding; the update pill, as it shows.
+/// The port forwards that are on.
+fn forwards_on(cx: &App) -> usize {
+    cx.try_global::<crate::port_forward::PortForwards>().map_or(0, |forwards| forwards.on_count())
+}
+
+/// An item's width in the bar, about (#940): its buttons; the brand's mark, name and padding; the
+/// update pill, as it shows.
 fn item_width(item: BarItem, cx: &App) -> f32 {
     match item {
         BarItem::Brand => 125.0,
-        BarItem::NewTab => 34.0,
         // The pill with its margin.
         BarItem::Update => {
             if crate::updates::status(cx).pill_title().is_some() {
@@ -833,45 +772,6 @@ fn item_width(item: BarItem, cx: &App) -> f32 {
         BarItem::Panel => 39.0,
         _ => 28.0,
     }
-}
-
-/// A tool's button in the title bar: its icon, and a small count while something runs.
-fn tool_button(
-    id: &'static str,
-    glyph: &'static [u8],
-    tip: String,
-    count: usize,
-    action: Box<dyn Action>,
-    t: &ChromeTheme,
-) -> AnyElement {
-    let glyph = icons::icon(glyph, 16.0)
-        .text_color(hsla(t.text_dim))
-        .group_hover(id, |s| s.text_color(hsla(t.text)));
-    let badge = (count > 0).then(|| count_badge(id, count, t.text, t.bg));
-    let button = div()
-        .id(id)
-        .group(id)
-        .debug_selector(move || id.into())
-        // A button in the drag area must not move the window.
-        .occlude()
-        .relative()
-        // The tool with a menu hangs it below the bar, right edges in line. No other tool is
-        // marked: its press would stay noted for a menu a key opens later.
-        .when(id == "tool-forwards", |d| d.child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right)))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(28.0))
-        .rounded(trunkr_ui::rpx(7.0))
-        .cursor_pointer()
-        .on_click(move |_: &ClickEvent, window, cx| {
-            window.dispatch_action(action.boxed_clone(), cx)
-        })
-        .child(glyph)
-        .children(badge);
-    let button = hovering(id, button, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
-    Tip::new(SharedString::from(format!("{id}-tip")), tip, button).flex_none().into_any_element()
 }
 
 #[cfg(test)]
@@ -960,7 +860,7 @@ mod tests {
             cx.run_until_parked();
             cx.update(|_, cx| overlay.read(cx).tip_text().map(|t| t.to_string()))
         };
-        for (id, name) in [("tool-sftp", "sftp"), ("tool-bell", "messages")] {
+        for (id, name) in [("tools-btn", "tools"), ("tool-bell", "messages")] {
             let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center();
             cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
             cx.run_until_parked();
@@ -1000,85 +900,84 @@ mod tests {
         assert_eq!(widths, [header_fit::SEARCH_PILL, header_fit::SEARCH_ICON]);
     }
 
-    /// #940: WHEN the bar holds more than fits THEN the window can still be moved
-    /// by it, and what does not fit folds into one menu, from the right.
+    /// The bar folds nothing: at the window's least width every button is there, the search is the
+    /// icon, and the free stretch keeps its least, so the window still moves by its bar.
     #[gpui::test]
-    fn a_full_bar_folds_from_the_right_into_a_menu(cx: &mut TestAppContext) {
-        let (view, cx) = crate::workspace::areas::tests::window(cx);
-        assert!(cx.debug_bounds("fold-chip").is_none(), "folded at 1400");
-        let (left, right) = window_chrome::insets(10.0);
-        cx.simulate_resize(gpui::size(px(left + right + 300.0), px(600.0)));
+    fn the_narrowest_bar_has_every_button(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        cx.update(|_, cx| crate::updates::staged_for_test(cx, "0.62.0"));
+        cx.simulate_resize(gpui::size(px(640.0), px(480.0)));
         draw(cx);
-        assert!(cx.debug_bounds("fold-chip").is_some(), "nothing folded");
-        assert!(cx.debug_bounds("brand").is_some(), "the first items folded");
-        assert!(cx.debug_bounds("side-panel-btn").is_none(), "the last item did not fold");
+        let mut last = f32::NEG_INFINITY;
+        for id in ORDER.into_iter().chain(["update-btn"]) {
+            let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is not drawn"));
+            assert!(at.right() <= px(640.0), "{id} runs out of the window: {at:?}");
+            last = last.max(f32::from(at.right()));
+        }
+        let (_, right) = window_chrome::insets(10.0);
+        assert!(last <= 640.0 - right + 0.5, "under the window's own buttons: {last}");
         let room = cx.update(|_, cx| view.read(cx).cat_room().get());
-        assert!(room.size.width >= px(47.5), "the free stretch is gone: {room:?}");
-        // The menu names each folded item as its click.
-        let folded = [BarItem::Sidebar, BarItem::Sftp, BarItem::Panel];
-        let labels: Vec<String> = cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                let rows = folded.iter().flat_map(|item| ws.fold_rows(*item, cx));
-                rows.filter_map(|row| match row {
-                    trunkr_ui::MenuItem::Item { label, .. } => Some(label.to_string()),
-                    _ => None,
-                })
-                .collect()
-            })
-        });
-        assert_eq!(labels[1..], ["SFTP", "Show Memory & Files"]);
-        assert!(labels[0].ends_with(" sidebar"), "{labels:?}");
+        assert!(room.size.width >= px(header_fit::SPACE_MIN - 0.5), "no free stretch: {room:?}");
     }
 
-    /// #940: the `…` opens its menu, and a row does what its item does.
+    /// One button has the tools: its menu opens each, and its badge counts what runs in them.
     #[gpui::test]
-    fn the_fold_menu_runs_its_rows(cx: &mut TestAppContext) {
-        let (view, cx) = crate::workspace::areas::tests::window(cx);
-        let (left, right) = window_chrome::insets(10.0);
-        cx.simulate_resize(gpui::size(px(left + right + 300.0), px(600.0)));
+    fn the_tools_are_behind_one_button(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
         draw(cx);
-        let fold = cx.debug_bounds("fold-chip").expect("nothing folded");
-        cx.simulate_click(fold.center(), gpui::Modifiers::none());
-        draw(cx);
-        let open = cx.update(|window, cx| {
-            trunkr_ui::OverlayHost::for_window(window, cx).is_some_and(|o| o.read(cx).menu_open())
+        assert!(cx.debug_bounds("tools-btn-count").is_none(), "nothing runs");
+        let labels: Vec<String> = cx.update(|_, cx| {
+            let rows = view.update(cx, |ws, cx| ws.tool_rows(cx));
+            let label = |row| match row {
+                MenuItem::Item { label, .. } => Some(label.to_string()),
+                _ => None,
+            };
+            rows.into_iter().filter_map(label).collect()
         });
-        assert!(open, "the … opened no menu");
-        // The rows go from the left: the panel's toggle, the bar's last item, is the last one.
-        const ROWS: [&str; 8] = [
-            "menu-row-0",
-            "menu-row-1",
-            "menu-row-2",
-            "menu-row-3",
-            "menu-row-4",
-            "menu-row-5",
-            "menu-row-6",
-            "menu-row-7",
-        ];
-        let shown = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).side.shown_width().is_some())
-        };
-        let before = shown(cx);
-        let last = ROWS.iter().rev().find_map(|id| cx.debug_bounds(id)).expect("no rows");
-        cx.simulate_click(last.center(), gpui::Modifiers::none());
+        let forwards = Flags::this_build().port_forwards;
+        let want = ["SFTP", "Port forwards", "Prompts"].into_iter();
+        let want: Vec<&str> = want.filter(|row| forwards || *row != "Port forwards").collect();
+        assert_eq!(labels, want);
+        click("tools-btn", cx);
         draw(cx);
-        assert_eq!(shown(cx), !before, "the panel did not toggle");
+        click(if forwards { "menu-row-2" } else { "menu-row-1" }, cx);
+        cx.update(|_, cx| assert!(view.read(cx).open.prompts.is_some(), "no prompt library"));
     }
 
+    /// The window's own title says where the user is.
+    #[gpui::test]
+    fn the_window_says_where_the_user_is(cx: &mut TestAppContext) {
+        use crate::workspace::projects::tests::{folders, repository, tab, window};
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["shop", "fix"]);
+        repository(&all, true, cx);
+        let entries = serde_json::json!([{"id": "shop", "name": "Shop", "rootCwd": all[0],
+            "grid": {"rows": 1, "cols": 1}}]);
+        let tabs = vec![tab(1, "1", &all[1], None), tab(2, "Router", "/elsewhere", None)];
+        let (view, cx) = window(entries, tabs, cx);
+        let title = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|_, cx| view.read(cx).window_title.clone())
+        };
+        assert_eq!(title(cx), "Shop \u{b7} fix-1");
+        let show = |pane: PaneId, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |ws, cx| ws.select_tab_of(pane, window, cx)));
+        };
+        show(2, cx);
+        assert_eq!(title(cx), "Router");
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
+        assert_eq!(title(cx), "Trunkr");
+    }
+
+    const ORDER: [&str; 6] =
+        ["sidebar-btn", "brand", "search-pill", "tools-btn", "tool-bell", "side-panel-btn"];
+
+    /// The bar's buttons, in their order.
     /// The bar's buttons, in their order.
     #[gpui::test]
     fn the_title_bar_draws_its_buttons_in_order(cx: &mut TestAppContext) {
         let (_, cx) = setup(cx);
         draw(cx);
-        const ORDER: [&str; 7] = [
-            "sidebar-btn",
-            "brand",
-            "new-tab",
-            "search-pill",
-            "tool-sftp",
-            "tool-bell",
-            "side-panel-btn",
-        ];
         let mut last = f32::NEG_INFINITY;
         for id in ORDER {
             let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is not drawn"));
@@ -1088,7 +987,7 @@ mod tests {
         }
     }
 
-    /// #612: the SFTP badge follows the transfers with nothing else drawing the window: a
+    /// #612: the tools' badge follows the transfers with nothing else drawing the window: a
     /// started transfer and a finished one each draw the title bar again within a look, and a
     /// quiet look draws nothing.
     #[gpui::test]
@@ -1236,8 +1135,7 @@ mod tests {
             click("side-panel-btn", cx);
         }
         assert_eq!(state(cx), (true, true), "shown while wide");
-        // Under 800, where the panel steps aside, with room for the whole bar: narrower, the
-        // button folds into the `…` menu first (#940).
+        // Under 800, where the panel steps aside.
         resize(760.0, cx);
         assert_eq!(state(cx), (false, true), "out of the way, the setting kept");
         click("side-panel-btn", cx);

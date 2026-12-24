@@ -1,9 +1,10 @@
-//! The Home page's lists, search and keyboard. Two columns side by side, Workspaces and Recent
+//! The Home page's lists, search and keyboard. Two columns side by side, Projects and Recent
 //! folders; a selection is a column and an index into what that column shows right now.
 
 use crate::layout::Rect;
+use crate::projects::Project;
 use crate::tree;
-use crate::workspaces::{self, is_hidden};
+use crate::workspaces;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
@@ -17,26 +18,66 @@ pub fn pasted_query(text: &str) -> String {
         .join(" ")
 }
 
-/// The workspaces Home lists, in their order. A hidden one is left out (#1228), except while it is
-/// open in a tab, and a typed search goes over all of them: Home has no folding group, so the
-/// search is how a hidden one is reached from here.
-pub fn listed_workspaces<'a>(
-    workspaces: &'a [Value],
-    query: &str,
-    is_open: impl Fn(&str) -> bool,
-) -> Vec<&'a Value> {
-    let searching = !query.trim().is_empty();
-    let open = |w: &Value| w.get("id").and_then(Value::as_str).is_some_and(&is_open);
-    workspaces.iter().filter(|w| searching || !is_hidden(w) || open(w)).collect()
+/// When `project` was opened last, by the newest of its saved tabs; 0: never.
+pub fn last_opened(config: &Map<String, Value>, project: &Project) -> u64 {
+    let entries = project.entries.iter().filter_map(|id| workspaces::find(config, id));
+    let at = entries.filter_map(|w| w.get("lastOpenedAt").and_then(Value::as_f64));
+    at.fold(0.0, f64::max) as u64
 }
 
-/// What the Workspaces column says when it lists nothing. `total` counts hidden ones too: with
-/// some, an empty resting list means all are hidden, and "No workspaces yet" would be untrue.
-pub fn workspaces_empty_note(searching: bool, total: usize) -> &'static str {
+/// The projects Home lists, by their index: the one opened last first. A hidden one is left out
+/// (#1228), except while it `is_open` in a tab, and a typed search goes over all of them: Home has
+/// no folding group, so the search is how a hidden one is reached from here. It finds a project by
+/// its name, its folder and its saved tabs' names.
+pub fn listed_projects(
+    config: &Map<String, Value>,
+    projects: &[Project],
+    query: &str,
+    is_open: impl Fn(usize) -> bool,
+) -> Vec<usize> {
+    let searching = !query.trim().is_empty();
+    let found = |project: &Project| {
+        let saved = project.checkouts.iter().flat_map(|c| &c.saved).map(|s| s.name.as_str());
+        let fields: Vec<&str> =
+            [&*project.name, &*project.folder].into_iter().chain(saved).collect();
+        matches_query(query, &fields)
+    };
+    let listed = |&at: &usize| {
+        let project = &projects[at];
+        if searching { found(project) } else { !project.hidden || is_open(at) }
+    };
+    let mut rows: Vec<usize> = (0..projects.len()).filter(listed).collect();
+    rows.sort_by_key(|&at| std::cmp::Reverse(last_opened(config, &projects[at])));
+    rows
+}
+
+/// What the Projects column says when it lists nothing. `total` counts hidden ones too: with some,
+/// an empty resting list means all are hidden, and "No projects yet" would be untrue.
+pub fn projects_empty_note(searching: bool, total: usize) -> &'static str {
     match (searching, total) {
-        (true, _) => "No workspace matches.",
-        (false, 0) => "No workspaces yet. Create one with \u{201c}New workspace\u{201d}.",
+        (true, _) => "No project matches.",
+        (false, 0) => "No projects yet. Add a folder to start.",
         (false, _) => "All hidden. Search finds them.",
+    }
+}
+
+/// `path` as a row shows it: the home folder it is in as `~`, and what follows with `/`.
+pub fn short_path(path: &str, home: &str, windows: bool) -> String {
+    let home = home.trim_end_matches(['/', '\\']);
+    let rest = path.get(home.len()..).filter(|_| inside(path, home, windows));
+    match rest {
+        Some(rest) if windows => format!("~{}", rest.replace('\\', "/")),
+        Some(rest) => format!("~{rest}"),
+        None => path.to_owned(),
+    }
+}
+
+/// The line under a project's name: its worktrees, once git listed more than its own folder, and
+/// where it is.
+pub fn project_line(checkouts: usize, folder: &str) -> String {
+    match checkouts {
+        0 | 1 => folder.to_owned(),
+        n => format!("{n} worktrees \u{b7} {folder}"),
     }
 }
 
@@ -61,17 +102,17 @@ pub fn inside(path: &str, root: &str, windows: bool) -> bool {
         && (path == root || path.strip_prefix(&root).is_some_and(|rest| rest.starts_with(sep)))
 }
 
-/// A picked day's folders (#677) as the Recent folders column lists them: those inside no saved
-/// workspace's folder (that workspace's row stands for them), the ones missing here last.
+/// A picked day's folders (#677) as the Recent folders column lists them: those inside no project's
+/// `roots` (that project's row stands for them), the ones missing here last.
 pub fn day_folders(
     folders: &[String],
-    workspace_roots: &[&str],
+    roots: &[&str],
     missing: &HashSet<String>,
     windows: bool,
 ) -> Vec<RecentFolder> {
     let rows = folders
         .iter()
-        .filter(|f| !workspace_roots.iter().any(|r| inside(f, r, windows)))
+        .filter(|f| !roots.iter().any(|r| inside(f, r, windows)))
         .map(|f| RecentFolder { path: f.clone(), missing: missing.contains(f) })
         .collect();
     missing_last(rows, |r| r.missing)
@@ -92,18 +133,18 @@ pub struct RecentFolder {
 }
 
 /// The Recent folders column: the recents without the home folder ("Empty terminal" opens there
-/// already) and without every workspace's folder (a row in the other column already), the ones
+/// already) and without every project's `roots` (a row in the other column already), the ones
 /// missing here last. An empty `home` (not known yet) drops nothing.
 pub fn recent_folders(
     recents: &[String],
     home: &str,
-    workspace_roots: &[&str],
+    roots: &[&str],
     missing: &HashSet<String>,
     windows: bool,
 ) -> Vec<RecentFolder> {
     let dup = |p: &str| {
         (!home.is_empty() && same_path(p, home, windows))
-            || workspace_roots.iter().any(|r| same_path(p, r, windows))
+            || roots.iter().any(|r| same_path(p, r, windows))
     };
     let rows = recents
         .iter()
@@ -113,7 +154,7 @@ pub fn recent_folders(
     missing_last(rows, |r| r.missing)
 }
 
-/// How long ago a workspace was opened: "5 min ago", "2 h ago", "3 days ago", "2 wk ago",
+/// How long ago a project was opened: "5 min ago", "2 h ago", "3 days ago", "2 wk ago",
 /// "4 mo ago", "2 yr ago". `None` for never (0) or a time in the future (a synced entry from a
 /// device whose clock runs ahead): the row then shows no age.
 pub fn age(at_ms: u64, now_ms: u64) -> Option<String> {
@@ -156,18 +197,7 @@ pub fn add_recent(config: &Map<String, Value>, path: &str, max: usize) -> Map<St
     next
 }
 
-/// A workspace's layout in words (`paneSummary`): "1 pane", "3 panes" from its tree, its grid as
-/// "2×3" for an entry from before trees.
-pub fn pane_summary(w: &Value) -> String {
-    if w.get("tree").is_some_and(Value::is_object) {
-        let n = workspaces::saved_panes(w);
-        return format!("{n} pane{}", if n == 1 { "" } else { "s" });
-    }
-    let n = |key: &str| w["grid"][key].as_f64().unwrap_or(0.0);
-    format!("{}\u{d7}{}", n("rows"), n("cols"))
-}
-
-/// One cell of a workspace's layout preview, in fractions of the preview.
+/// One cell of a saved tab's layout preview, in fractions of the preview.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Thumb {
     pub rect: Rect,
@@ -178,7 +208,7 @@ pub struct Thumb {
 /// The most cells a preview draws: an absurd grid stays a preview.
 pub const THUMB_CELLS: usize = 24;
 
-/// The preview of workspace `w`: its saved tree (normalized first, as every stored tree is), or for
+/// The preview of saved tab `w`: its saved tree (normalized first, as every stored tree is), or for
 /// an entry from before trees its `rows × cols` grid, row by row. Only `direction: "row"` lays
 /// children side by side.
 pub fn thumb_rects(w: &Value) -> Vec<Thumb> {
@@ -225,47 +255,13 @@ pub fn thumb_rects(w: &Value) -> Vec<Thumb> {
     out
 }
 
-/// A row of a workspace's menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MenuRow {
-    Pin,
-    Unpin,
-    /// The pin, refused up front: Home holds no more (a sync merge can take it past the cap).
-    PinFull,
-    Hide,
-    Show,
-}
-
-impl MenuRow {
-    /// Pin is one row, ✓ while pinned (#582).
-    pub fn label(self) -> &'static str {
-        match self {
-            MenuRow::Pin | MenuRow::Unpin | MenuRow::PinFull => "Pin to Home",
-            MenuRow::Hide => "Hide",
-            MenuRow::Show => "Show",
-        }
-    }
-}
-
-/// The Pin / Unpin row of workspace `id`, decided on `config`. A hidden one that still carries a
-/// pin is not pinned (#1228), so it is offered the pin; pinning it shows it again.
-pub fn pin_row(config: &Map<String, Value>, id: &str) -> MenuRow {
-    if workspaces::find(config, id).is_some_and(workspaces::is_pinned) {
-        MenuRow::Unpin
-    } else if workspaces::can_pin(config, id, workspaces::MAX_PINNED) {
-        MenuRow::Pin
-    } else {
-        MenuRow::PinFull
-    }
-}
-
 /// Lowercase and one kind of separator, so `c:/users` finds `C:\Users`.
 fn fold(s: &str) -> String {
     s.to_lowercase().replace('\\', "/")
 }
 
 /// Whether every whitespace-separated word of `query` occurs, ignoring case, in some field: `mani
-/// src` finds a workspace named "Trunkr" in `…\src`. A blank query matches everything.
+/// src` finds a project named "Trunkr" in `…\src`. A blank query matches everything.
 pub fn matches_query(query: &str, fields: &[&str]) -> bool {
     let hay: Vec<String> = fields.iter().map(|f| fold(f)).collect();
     fold(query).split_whitespace().all(|t| hay.iter().any(|f| f.contains(t)))
@@ -273,15 +269,15 @@ pub fn matches_query(query: &str, fields: &[&str]) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
-    Workspaces,
+    Projects,
     Folders,
 }
 
 impl Column {
     fn other(self) -> Column {
         match self {
-            Column::Workspaces => Column::Folders,
-            Column::Folders => Column::Workspaces,
+            Column::Projects => Column::Folders,
+            Column::Folders => Column::Projects,
         }
     }
 }
@@ -295,14 +291,14 @@ pub struct Selection {
 /// How many rows each column shows now.
 #[derive(Clone, Copy, Debug)]
 pub struct Sizes {
-    pub workspaces: usize,
+    pub projects: usize,
     pub folders: usize,
 }
 
 impl Sizes {
     fn of(&self, c: Column) -> usize {
         match c {
-            Column::Workspaces => self.workspaces,
+            Column::Projects => self.projects,
             Column::Folders => self.folders,
         }
     }
@@ -339,16 +335,16 @@ pub fn reconcile(sel: Option<Selection>, sizes: &Sizes) -> Option<Selection> {
 
 /// The selection after an arrow key. ↑/↓ move within the column and stop at its ends, ←/→ switch
 /// column keeping the row as far as the other reaches, an empty column is never entered. With
-/// nothing selected an arrow selects: → in Folders, the others in Workspaces.
+/// nothing selected an arrow selects: → in Folders, the others in Projects.
 pub fn move_selection(sel: Option<Selection>, key: NavKey, sizes: &Sizes) -> Option<Selection> {
     let Some(cur) = reconcile(sel, sizes) else {
-        let prefer = if key == NavKey::Right { Column::Folders } else { Column::Workspaces };
+        let prefer = if key == NavKey::Right { Column::Folders } else { Column::Projects };
         return initial_selection(sizes, prefer);
     };
     let target = match key {
         NavKey::Up => return Some(at(cur.column, cur.index.saturating_sub(1), sizes)),
         NavKey::Down => return Some(at(cur.column, cur.index + 1, sizes)),
-        NavKey::Left => Column::Workspaces,
+        NavKey::Left => Column::Projects,
         NavKey::Right => Column::Folders,
     };
     if target == cur.column || sizes.of(target) == 0 {
@@ -357,16 +353,16 @@ pub fn move_selection(sel: Option<Selection>, key: NavKey, sizes: &Sizes) -> Opt
     Some(at(target, cur.index, sizes))
 }
 
-/// Each column's rows as identities (a workspace id, a folder path), in display order.
+/// Each column's rows as identities (a project's id, a folder path), in display order.
 pub struct ColumnKeys<'a> {
-    pub workspaces: &'a [String],
+    pub projects: &'a [String],
     pub folders: &'a [String],
 }
 
 impl ColumnKeys<'_> {
     fn of(&self, c: Column) -> &[String] {
         match c {
-            Column::Workspaces => self.workspaces,
+            Column::Projects => self.projects,
             Column::Folders => self.folders,
         }
     }
@@ -376,14 +372,14 @@ impl ColumnKeys<'_> {
 pub fn selected_key<'a>(sel: Option<Selection>, keys: &ColumnKeys<'a>) -> Option<&'a str> {
     let sel = sel?;
     let column = match sel.column {
-        Column::Workspaces => keys.workspaces,
+        Column::Projects => keys.projects,
         Column::Folders => keys.folders,
     };
     column.get(sel.index).map(String::as_str)
 }
 
-/// The selection kept on the same row across a re-render, by identity: the Workspaces column is
-/// sorted by last opened, so a row removed above it or a peer opening another workspace shifts
+/// The selection kept on the same row across a re-render, by identity: the Projects column is
+/// sorted by last opened, so a row removed above it or a peer opening another project shifts
 /// every index, and Enter would open one the user never chose. `prev_key` is what
 /// [`selected_key`] said before. Only when that row is gone does the position rule decide.
 pub fn follow_selection(
@@ -396,7 +392,7 @@ pub fn follow_selection(
     if let Some(index) = prev_key.and_then(|k| column.iter().position(|r| r == k)) {
         return Some(Selection { column: sel.column, index });
     }
-    let sizes = Sizes { workspaces: keys.workspaces.len(), folders: keys.folders.len() };
+    let sizes = Sizes { projects: keys.projects.len(), folders: keys.folders.len() };
     reconcile(Some(sel), &sizes)
 }
 
@@ -441,11 +437,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const W: Column = Column::Workspaces;
+    const W: Column = Column::Projects;
     const F: Column = Column::Folders;
 
-    fn sizes(workspaces: usize, folders: usize) -> Sizes {
-        Sizes { workspaces, folders }
+    fn sizes(projects: usize, folders: usize) -> Sizes {
+        Sizes { projects, folders }
     }
 
     fn sel(column: Column, index: usize) -> Option<Selection> {
@@ -485,40 +481,70 @@ mod tests {
         assert!(ids("zzz").is_empty());
     }
 
-    fn ws(id: &str, hidden: Value) -> Value {
-        let mut w = json!({"id": id, "name": format!("Project {id}"), "path": format!("/s/{id}")});
-        if !hidden.is_null() {
-            w["hidden"] = hidden;
-        }
-        w
+    /// A config's saved tabs: id, folder, when it was opened last, hidden.
+    fn config_of(entries: &[(&str, &str, u64, bool)]) -> Map<String, Value> {
+        let entry = |&(id, folder, at, hidden): &(&str, &str, u64, bool)| {
+            json!({"id": id, "name": format!("Tab {id}"), "rootCwd": folder,
+                "lastOpenedAt": at, "hidden": hidden, "grid": {"rows": 1, "cols": 1}})
+        };
+        let list: Vec<Value> = entries.iter().map(entry).collect();
+        json!({ "workspaces": list }).as_object().unwrap().clone()
     }
 
-    fn ids(rows: &[&Value]) -> Vec<String> {
-        rows.iter().map(|w| w["id"].as_str().unwrap().to_string()).collect()
+    fn projects_of(config: &Map<String, Value>) -> Vec<Project> {
+        crate::projects::build(&crate::projects::Look {
+            config,
+            listings: &Default::default(),
+            used: &[],
+            kept: &Default::default(),
+            home: "/home/ann",
+            windows: false,
+        })
     }
 
-    /// #1228: off the resting list, but an open one stays and a search finds them all.
+    /// #1228: a hidden project is off the resting list, but an open one stays and a search finds
+    /// them all, by a saved tab's name too. The one opened last by any of its tabs comes first.
     #[test]
-    fn home_lists_hidden_workspaces_only_when_open_or_searched() {
-        let (t, n) = (json!(true), json!(null));
-        let list = [ws("a", n.clone()), ws("parked", t.clone()), ws("b", n), ws("o", t)];
-        let none = |_: &str| false;
-        assert_eq!(ids(&listed_workspaces(&list, "", none)), ["a", "b"]);
-        assert_eq!(ids(&listed_workspaces(&list, "   ", none)), ["a", "b"]);
-        let open = |id: &str| id == "o" || id == "b";
-        assert_eq!(ids(&listed_workspaces(&list, "", open)), ["a", "b", "o"]);
-        assert_eq!(ids(&listed_workspaces(&list, "parked", none)), ["a", "parked", "b", "o"]);
-        let odd = [ws("x", json!("yes")), ws("y", json!(1)), ws("z", json!(false))];
-        assert_eq!(ids(&listed_workspaces(&odd, "", none)), ["x", "y", "z"]);
+    fn home_lists_the_projects_opened_last_first_and_hidden_ones_when_searched() {
+        let config = config_of(&[
+            ("a", "/s/a", 5, false),
+            ("parked", "/s/parked", 9, true),
+            ("b", "/s/b", 1, false),
+            ("b2", "/s/b", 7, false),
+        ]);
+        let projects = projects_of(&config);
+        let ids = |query: &str, open: Option<&str>| -> Vec<&str> {
+            let is_open = |at: usize| Some(projects[at].id.as_str()) == open;
+            let rows = listed_projects(&config, &projects, query, is_open);
+            rows.into_iter().map(|at| projects[at].id.as_str()).collect()
+        };
+        assert_eq!(ids("", None), ["b", "a"]);
+        assert_eq!(ids("   ", None), ["b", "a"]);
+        assert_eq!(ids("", Some("parked")), ["parked", "b", "a"]);
+        assert_eq!(ids("s/parked", None), ["parked"]);
+        assert_eq!(ids("tab b2", None), ["b"]);
+        assert_eq!(last_opened(&config, &projects[0]), 5);
     }
 
     #[test]
-    fn the_empty_workspaces_column_says_why() {
-        assert_eq!(workspaces_empty_note(true, 0), "No workspace matches.");
-        assert_eq!(workspaces_empty_note(true, 3), "No workspace matches.");
-        let none = "No workspaces yet. Create one with \u{201c}New workspace\u{201d}.";
-        assert_eq!(workspaces_empty_note(false, 0), none);
-        assert_eq!(workspaces_empty_note(false, 2), "All hidden. Search finds them.");
+    fn the_empty_projects_column_says_why() {
+        assert_eq!(projects_empty_note(true, 0), "No project matches.");
+        assert_eq!(projects_empty_note(true, 3), "No project matches.");
+        assert_eq!(projects_empty_note(false, 0), "No projects yet. Add a folder to start.");
+        assert_eq!(projects_empty_note(false, 2), "All hidden. Search finds them.");
+    }
+
+    #[test]
+    fn a_folder_reads_short_under_the_home_folder_only() {
+        let win = |p: &str| short_path(p, "C:\\Users\\ann\\", true);
+        assert_eq!(win("C:\\Users\\ann\\code\\shop"), "~/code/shop");
+        assert_eq!(win("c:/users/ann/code"), "~/code");
+        assert_eq!(win("C:\\Users\\anna"), "C:\\Users\\anna");
+        assert_eq!(win("D:\\code"), "D:\\code");
+        assert_eq!(short_path("/home/ann", "/home/ann", false), "~");
+        assert_eq!(short_path("/srv", "", false), "/srv");
+        assert_eq!(project_line(1, "~/shop"), "~/shop");
+        assert_eq!(project_line(3, "~/shop"), "3 worktrees \u{b7} ~/shop");
     }
 
     #[test]
@@ -527,13 +553,13 @@ mod tests {
         assert!(inside("/code/app", "/code/app/", false));
         assert!(!inside("/code/app-site", "/code/app", false), "a name that starts alike");
         assert!(!inside("/code/App/src", "/code/app", false));
-        assert!(!inside("/code/app", "", false), "a workspace without a folder");
+        assert!(!inside("/code/app", "", false), "a project without a folder");
         assert!(!inside("/code", "/code/app", false));
     }
 
-    /// #677: a day's folders, less those a saved workspace stands for.
+    /// #677: a day's folders, less those a project stands for.
     #[test]
-    fn a_days_folders_leave_out_the_workspaces_ones() {
+    fn a_days_folders_leave_out_the_projects_ones() {
         let folders: Vec<String> =
             ["/code/app/wt", "/gone", "/home/ann", "/notes"].map(String::from).to_vec();
         let missing = HashSet::from(["/gone".to_owned()]);
@@ -552,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn recent_folders_drop_home_and_workspace_folders() {
+    fn recent_folders_drop_home_and_project_folders() {
         let (home, roots) = ("C:\\Users\\me", ["C:\\Users\\me\\Trunkr"]);
         let list = strings(&["C:\\Users\\me\\trunkr\\", "c:\\users\\me", "C:\\Users\\me\\Down"]);
         let rows = recent_folders(&list, home, &roots, &HashSet::new(), true);
@@ -638,7 +664,7 @@ mod tests {
         assert_eq!(reconcile(None, &sizes(3, 2)), None);
     }
 
-    /// `move_selection` from `from` by `key` with `w` workspace and `f` folder rows.
+    /// `move_selection` from `from` by `key` with `w` project and `f` folder rows.
     fn mv(from: Option<Selection>, key: NavKey, w: usize, f: usize) -> Option<Selection> {
         move_selection(from, key, &sizes(w, f))
     }
@@ -691,11 +717,11 @@ mod tests {
         let none: Vec<String> = Vec::new();
         let abc = strings(&["A", "B", "C"]);
         let (bc, dabc) = (strings(&["B", "C"]), strings(&["D", "A", "B", "C"]));
-        let col = |workspaces: &[String]| -> Option<Selection> {
-            let keys = ColumnKeys { workspaces, folders: &none };
+        let col = |projects: &[String]| -> Option<Selection> {
+            let keys = ColumnKeys { projects, folders: &none };
             follow_selection(sel(W, 1), Some("B"), &keys)
         };
-        let keys = ColumnKeys { workspaces: &abc, folders: &none };
+        let keys = ColumnKeys { projects: &abc, folders: &none };
         assert_eq!(selected_key(sel(W, 1), &keys), Some("B"));
         assert_eq!(selected_key(sel(W, 5), &keys), None);
         assert_eq!(selected_key(None, &keys), None);
@@ -707,15 +733,15 @@ mod tests {
     #[test]
     fn a_vanished_row_falls_back_to_its_position() {
         let (ab, f, none) = (strings(&["A", "B"]), strings(&["/f"]), Vec::new());
-        let follow = |workspaces: &[String], folders: &[String]| {
-            follow_selection(sel(W, 2), Some("C"), &ColumnKeys { workspaces, folders })
+        let follow = |projects: &[String], folders: &[String]| {
+            follow_selection(sel(W, 2), Some("C"), &ColumnKeys { projects, folders })
         };
         assert_eq!(follow(&ab, &none), sel(W, 1));
         assert_eq!(follow(&none, &f), sel(F, 0));
         assert_eq!(follow(&none, &none), None);
         // The same text in the other column is not the row.
         let (y, x) = (strings(&["y"]), strings(&["x"]));
-        let keys = ColumnKeys { workspaces: &y, folders: &x };
+        let keys = ColumnKeys { projects: &y, folders: &x };
         assert_eq!(follow_selection(sel(W, 0), Some("x"), &keys), sel(W, 0));
     }
 
@@ -814,52 +840,6 @@ mod tests {
         });
         let rects = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("still counting");
         assert!(rects.is_empty());
-    }
-
-    #[test]
-    fn a_layout_in_words() {
-        let one = json!({"tree": {"type": "leaf", "id": "a"}, "grid": {"rows": 1, "cols": 1}});
-        assert_eq!(pane_summary(&one), "1 pane");
-        let two = json!({"tree": {"type": "split", "id": "s", "children": [
-            {"type": "leaf", "id": "a"}, {"type": "leaf", "id": "b"}]}});
-        assert_eq!(pane_summary(&two), "2 panes");
-        assert_eq!(pane_summary(&json!({"grid": {"rows": 2, "cols": 3}})), "2\u{d7}3");
-    }
-
-    fn entry(id: &str, pinned: bool, hidden: Value) -> Value {
-        let mut w = json!({"id": id, "name": id.to_uppercase(), "lastOpenedAt": 1});
-        if pinned {
-            w["pinned"] = json!(true);
-        }
-        if !hidden.is_null() {
-            w["hidden"] = hidden;
-        }
-        w
-    }
-
-    fn config_of(list: Vec<Value>) -> Map<String, Value> {
-        json!({ "workspaces": list }).as_object().unwrap().clone()
-    }
-
-    // The pin row.
-    #[test]
-    fn the_pin_row_offers_what_the_entry_allows() {
-        let null = Value::Null;
-        let pins = |n: usize| (0..n).map(|i| entry(&format!("p{i}"), true, Value::Null));
-        assert_eq!(pin_row(&config_of(vec![entry("a", false, null.clone())]), "a"), MenuRow::Pin);
-        assert_eq!(pin_row(&config_of(vec![entry("a", true, null.clone())]), "a"), MenuRow::Unpin);
-        // The fifth pin is refused up front, also past the cap.
-        for n in [4, 6] {
-            let list = pins(n).chain([entry("a", false, null.clone())]).collect();
-            assert_eq!(pin_row(&config_of(list), "a"), MenuRow::PinFull);
-        }
-        // Hidden wins: a pin nobody sees is offered again, and does not count against the cap.
-        let stale = config_of(vec![entry("a", true, json!(true))]);
-        assert_eq!(pin_row(&stale, "a"), MenuRow::Pin);
-        let rest = [entry("x", true, json!(true)), entry("a", false, null)];
-        assert_eq!(pin_row(&config_of(pins(3).chain(rest).collect()), "a"), MenuRow::Pin);
-        let labels = [MenuRow::Pin, MenuRow::Unpin, MenuRow::PinFull].map(MenuRow::label);
-        assert_eq!(labels, ["Pin to Home"; 3], "one row, ✓ while pinned");
     }
 }
 

@@ -204,14 +204,14 @@ impl MemoryPanel {
 
     // ---- what the panel looks at ----
 
-    /// Follows the active pane. The same bucket again keeps the open note, any edit and the All
-    /// view, and only refreshes: a context comes again whenever the panel is shown or hidden.
-    /// Another bucket asks about an unsaved edit first.
+    /// Follows the checkout the user is in. The same bucket again keeps the open note, any edit and
+    /// the All view, and only refreshes: a context comes again whenever the panel is shown or
+    /// hidden. Another bucket asks about an unsaved edit first.
     fn follow(&mut self, context: &SideContext, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_gen += 1;
         let generation = self.follow_gen;
         self.profiles = profiles(cx);
-        let cwd = context.pane_cwd.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let cwd = context.folder.as_ref().map(|p| p.to_string_lossy().into_owned());
         let project = cwd.as_deref().map(mangle_project_dir).filter(|p| !p.is_empty());
         let profile = context.account.clone().unwrap_or_else(|| "default".into());
         let next = project.map(|project| BucketRef { profile, project });
@@ -1899,7 +1899,7 @@ mod tests {
         });
         let (panel, cx) =
             cx.add_window_view(|_, cx| MemoryPanel::new(WeakEntity::new_invalid(), cx));
-        let context = SideContext { shown: true, pane_cwd: Some(cwd.into()), ..Default::default() };
+        let context = SideContext { shown: true, folder: Some(cwd.into()), ..Default::default() };
         cx.update(|window, cx| panel.update(cx, |p, cx| p.follow(&context, window, cx)));
         cx.run_until_parked();
         (panel, cx, context, root)
@@ -1965,7 +1965,7 @@ Body
                 assert!(p.dirty(cx));
             })
         });
-        let to = |cwd: &str| SideContext { pane_cwd: Some(cwd.into()), ..context.clone() };
+        let to = |cwd: &str| SideContext { folder: Some(cwd.into()), ..context.clone() };
         let bucket =
             |cwd: &str| BucketRef { profile: "default".into(), project: mangle_project_dir(cwd) };
         let (b, c) = ("C:/work/b", "C:/work/c");

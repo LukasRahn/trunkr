@@ -547,11 +547,11 @@ impl Workspace {
     }
 
     /// Where the messages stand: at the window's right under the title bar, clear of what lies in
-    /// their column: the agents' questions, the update card, the shown panes' headers with their
-    /// buttons (#1182), and the lines the user types in. They stay where they are while that is
-    /// free, until the next one comes: nothing moves under the pointer. A web page that has the
-    /// keyboard shows only a still picture under what covers it: they stand left of it, where there
-    /// is room. Every spot is the last frame's.
+    /// their column: the agents' questions, the update card, the tab strip and the shown panes'
+    /// headers with their buttons (#1182), and the lines the user types in. They stay where they
+    /// are while that is free, until the next one comes: nothing moves under the pointer. A web
+    /// page that has the keyboard shows only a still picture under what covers it: they stand left
+    /// of it, where there is room. Every spot is the last frame's.
     fn messages_place(&self, window: &Window, cx: &App) -> (f32, f32) {
         let view = window.viewport_size();
         let (width, height) = (f32::from(view.width), f32::from(view.height));
@@ -585,7 +585,7 @@ impl Workspace {
         (left, top)
     }
 
-    /// Where the shown tab's pane headers were drawn last.
+    /// Where the shown tab's pane headers were drawn last, and after them the tab strip.
     fn pane_headers_at(&self, cx: &App) -> Vec<Bounds<Pixels>> {
         if self.page.is_some() {
             return Vec::new();
@@ -598,7 +598,8 @@ impl Workspace {
         };
         let cards = panes.iter().filter_map(|id| self.drags.pane_bounds.get(id));
         let cards = cards.map(|spot| spot.bounds.get()).filter(|b| !b.is_empty());
-        cards.map(|b| Bounds::new(b.origin, gpui::size(b.size.width, high))).collect()
+        let headers = cards.map(|b| Bounds::new(b.origin, gpui::size(b.size.width, high)));
+        headers.chain([self.onboarding.spots.strip.get()]).collect()
     }
 
     /// The panes whose agent needs the user, the one that has waited longest first.

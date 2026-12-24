@@ -351,7 +351,7 @@ impl Workspace {
     }
 
     /// The row of a checkout before what stands in it: a click chooses it, and while it is the
-    /// chosen one it has the ground of a chosen row and a bar at its edge.
+    /// chosen one, with no page over it, it has the ground of a chosen row and a bar at its edge.
     #[allow(clippy::too_many_arguments)]
     fn place_row(
         &self,
@@ -363,7 +363,8 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let fill = line.chosen.then(|| tab_fill(true, t, cx)).flatten();
+        let chosen = line.chosen && self.page.is_none();
+        let fill = chosen.then(|| tab_fill(true, t, cx)).flatten();
         let place = self.place_at(spot);
         let bar = div()
             .absolute()
@@ -374,10 +375,10 @@ impl Workspace {
             .rounded(trunkr_ui::rpx(1.0))
             .bg(hsla(t.accent));
         let key = SharedString::from(key);
-        row(key.clone(), depth, fill, line.chosen, t)
+        row(key.clone(), depth, fill, chosen, t)
             .debug_selector(move || key.to_string())
             .cursor_pointer()
-            .when(line.chosen, |d| d.child(bar))
+            .when(chosen, |d| d.child(bar))
             .when(line.probed, |d| d.child(onboarding::probe(&self.sidebar.active_row)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(place) = place.clone() {
@@ -421,7 +422,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 if let Some(place) = place.clone() {
-                    let items = this.new_tab_items(place, cx);
+                    let items = this.new_tab_items(Some(place), cx);
                     open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
                 }
             }));
@@ -444,7 +445,8 @@ impl Workspace {
             "More",
             more,
         ));
-        let fill = line.chosen.then(|| tab_fill(true, t, cx)).flatten();
+        let chosen = line.chosen && self.page.is_none();
+        let fill = chosen.then(|| tab_fill(true, t, cx)).flatten();
         let mark = self.rolled_up(line.panes, fill.unwrap_or(t.bg), t, cx);
         let says = |text: SharedString| {
             div()

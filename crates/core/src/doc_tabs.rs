@@ -20,7 +20,7 @@ pub struct DocInfo {
     pub tip: String,
 }
 
-/// A document's row in the sidebar.
+/// An open document, as its chip in the tab strip shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocRow {
     pub kind: DocKind,
@@ -40,7 +40,7 @@ pub struct Effects {
 
 #[derive(Clone, Debug, Default)]
 pub struct DocTabs {
-    /// Oldest first, as the sidebar lists them.
+    /// Oldest first, as the strip has them.
     open: Vec<(DocKind, DocInfo)>,
     front: Option<DocKind>,
 }
@@ -55,7 +55,7 @@ impl DocTabs {
         self.open.iter().any(|(k, _)| *k == kind)
     }
 
-    /// The open documents, oldest first, for the sidebar.
+    /// The open documents, oldest first, for the strip.
     pub fn rows(&self) -> Vec<DocRow> {
         let row = |(kind, info): &(DocKind, DocInfo)| DocRow {
             kind: *kind,
@@ -89,7 +89,7 @@ impl DocTabs {
         fx
     }
 
-    /// A document's row was clicked: it comes to the front and takes the keyboard.
+    /// A document's chip was clicked: it comes to the front and takes the keyboard.
     pub fn show(&mut self, kind: DocKind) -> Effects {
         if !self.has(kind) {
             return Effects::default();

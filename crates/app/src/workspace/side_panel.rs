@@ -1,5 +1,7 @@
-//! The right side panel with its tabs Memory and Files, and the document tabs (#1215): a note or a file a tab opened, drawn over the panes while it is in front. The tab
-//! underneath stays active and running, as under Home.
+//! The right side panel with its tabs Files and Memory, and the documents (#1215): a file or a note
+//! a tab opened, drawn over the panes while it is in front. The tab underneath stays active and
+//! running, as under Home. The panel shows the checkout the user is in, whichever of its panes is
+//! active; for a tab of no project its active pane's folder.
 //!
 //! A tab's view is mounted with [`Workspace::mount_side_tab`]; it implements [`SideTabView`] and
 //! reports its document with [`DocEvent`]. What it shows and when its document closes stay with
@@ -8,7 +10,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -20,12 +22,11 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
-use trunkr_core::doc_tabs::{DocInfo, DocKind, DocTabs, Effects};
+use trunkr_core::doc_tabs::{DocInfo, DocKind, DocRow, DocTabs, Effects};
 use trunkr_core::layout::Dir;
-use trunkr_core::path_links::{effective_path, ws_link_key};
+use trunkr_core::projects::{Place, label};
 use trunkr_core::sidebar::{PanelDrag, clamp_panel_width};
 use trunkr_core::window_layout::Block;
-use trunkr_core::workspaces;
 use trunkr_ui::{HoverLook, Tip, hovering, hsla};
 
 use super::{
@@ -49,12 +50,12 @@ pub struct ShowSideTab {
 /// The right panel's tabs, in the order of its tab bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SideTab {
-    Memory,
     Files,
+    Memory,
 }
 
 impl SideTab {
-    pub(super) const ALL: [SideTab; 2] = [SideTab::Memory, SideTab::Files];
+    pub(super) const ALL: [SideTab; 2] = [SideTab::Files, SideTab::Memory];
 
     /// As `ui.sidePanelTab` keeps it.
     fn id(self) -> &'static str {
@@ -115,17 +116,14 @@ pub struct SideContext {
     /// The panel is open on this tab. A tab that is not shown and has no document open stops
     /// watching.
     pub shown: bool,
-    /// The saved workspace the active tab shows, in any other tab of a project its first one
-    /// (`None`: a loose tab, or none), and its folder on this device. The name only of the one the
-    /// tab shows itself.
-    pub workspace: Option<String>,
-    pub workspace_name: Option<String>,
-    pub workspace_cwd: Option<String>,
-    /// The active pane's folder and Claude account: Memory's bucket is profile × project.
-    pub pane_cwd: Option<PathBuf>,
+    /// The checkout the user is in, in words: "shop · fix/header". `None`: a loose tab, or none.
+    pub name: Option<String>,
+    /// Its folder, for a loose tab the active pane's, and the active pane's Claude account:
+    /// Memory's bucket is profile × project.
+    pub folder: Option<PathBuf>,
     pub account: Option<String>,
-    /// What Files shows: the saved workspace, else in a plain tab its active pane's folder
-    /// ([`Workspace::files_id`], #485).
+    /// What Files shows: that folder's key, while it is on this device ([`Workspace::files_id`],
+    /// #485).
     pub files: Option<String>,
 }
 
@@ -168,6 +166,8 @@ pub(super) struct SidePanel {
     width: f32,
     tab: SideTab,
     docs: DocTabs,
+    /// The checkout each open document was opened in; `None`: with a loose tab in front.
+    docs_at: HashMap<DocKind, Option<Place>>,
     mounts: Vec<Mount>,
     /// What each tab was last told.
     told: HashMap<SideTab, SideContext>,
@@ -182,7 +182,7 @@ pub(super) struct SidePanel {
 
 impl SidePanel {
     /// As the config left it (`ui.knowledgePanelVisible`, `knowledgePanelWidth`, `sidePanelTab`;
-    /// a tab this build does not know opens on Memory).
+    /// a tab this build does not know opens on Files).
     pub(super) fn load(cx: &App) -> SidePanel {
         let ui = cx.try_global::<AppConfig>().and_then(|c| c.0.config.get("ui"));
         let get = |key: &str| ui.and_then(|u| u.get(key));
@@ -193,8 +193,9 @@ impl SidePanel {
             width: clamp_panel_width(
                 get("knowledgePanelWidth").and_then(Value::as_f64).unwrap_or(300.0) as f32,
             ),
-            tab: tab.unwrap_or(SideTab::Memory),
+            tab: tab.unwrap_or(SideTab::Files),
             docs: DocTabs::default(),
+            docs_at: HashMap::new(),
             mounts: Vec::new(),
             told: HashMap::new(),
             drawn: HashSet::new(),
@@ -251,8 +252,14 @@ impl SidePanel {
         let _ = self.docs.show(kind);
     }
 
-    pub(super) fn doc_rows(&self) -> Vec<trunkr_core::doc_tabs::DocRow> {
-        self.docs.rows()
+    /// The documents opened in `place` (`None`: with a loose tab in front), oldest first.
+    pub(super) fn docs_in(&self, place: Option<&Place>) -> Vec<DocRow> {
+        let here = |row: &DocRow| match (self.docs_at.get(&row.kind), place) {
+            (Some(Some(at)), Some(place)) => at.same(place, cfg!(windows)),
+            (Some(None) | None, None) => true,
+            _ => false,
+        };
+        self.docs.rows().into_iter().filter(here).collect()
     }
 
     fn mount(&self, tab: SideTab) -> Option<&Mount> {
@@ -275,10 +282,17 @@ impl Workspace {
             cx.subscribe_in(&view, window, move |this, _, event: &DocEvent, window, cx| {
                 let doc = match event {
                     DocEvent::Open { title, tip, front } => {
+                        if *front || !this.side.docs.has(kind) {
+                            let place = this.chosen_place();
+                            this.side.docs_at.insert(kind, place);
+                        }
                         let info = DocInfo { title: title.clone(), tip: tip.clone() };
                         this.side.docs.report(kind, Some(info), *front)
                     }
-                    DocEvent::Closed => this.side.docs.report(kind, None, false),
+                    DocEvent::Closed => {
+                        this.side.docs_at.remove(&kind);
+                        this.side.docs.report(kind, None, false)
+                    }
                 };
                 this.doc_effects(kind, doc, window, cx);
             });
@@ -334,21 +348,21 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What pane `id`'s files are under: its tab's saved workspace, else, in a plain tab, the
-    /// folder its shell started in (#485). `None` for an SSH pane in a plain tab, whose folder is
-    /// on another machine, and for a pane in no tab.
+    /// What pane `id`'s files are under: its tab's checkout, else, in a loose tab, the folder its
+    /// shell started in (#485). `None` for an SSH pane in a loose tab, whose folder is on another
+    /// machine, and for a pane in no tab.
     pub(super) fn files_id(&self, id: PaneId) -> Option<String> {
-        let tab = self.tabs.tab(self.tab_index_of_pane(id)?)?;
-        if let Some(workspace) = &tab.workspace_id {
-            return Some(workspace.clone());
+        if let Some(place) = self.place_of_pane(id) {
+            return crate::files_panel::pane_folder_key(Path::new(&place.folder));
         }
+        self.tab_index_of_pane(id)?;
         let pane = self.panes.get(&id).filter(|p| p.launch.ssh.is_none())?;
         crate::files_panel::pane_folder_key(&pane.cwd)
     }
 
-    /// Where pane `id`'s printed paths lead (#848): its files' folder on this device (from the
-    /// workspace id, [`Workspace::files_id`]), and the folder its shell started in. None in an SSH
-    /// pane, whose paths are on another machine.
+    /// Where pane `id`'s printed paths lead (#848): its files' folder on this device
+    /// ([`Workspace::files_id`]), and the folder its shell started in. None in an SSH pane, whose
+    /// paths are on another machine.
     pub(super) fn path_context(&self, id: PaneId, cx: &App) -> Option<PathContext> {
         let pane = self.panes.get(&id)?;
         if pane.launch.ssh.is_some() {
@@ -359,8 +373,8 @@ impl Workspace {
         Some(PathContext { workspace, root, base: pane.cwd.clone() })
     }
 
-    /// A printed path was clicked in pane `pane`: its tab in front, the Files tab shown on that
-    /// workspace, the file open at its line. Nothing when the tab is another workspace by now: the
+    /// A printed path was clicked in pane `pane`: its tab in front, the Files tab shown on its
+    /// folder, the file open at its line. Nothing when the tab is in another checkout by now: the
     /// path was checked against that one's folder.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open_path(
@@ -378,19 +392,19 @@ impl Workspace {
             return;
         }
         let Some(files) = self.files.clone() else { return };
-        if self.tabs.active_index() != index {
+        let covered = self.on_empty_place() || self.page.is_some();
+        if self.tabs.active_index() != index || covered {
             self.tabs.select(index);
             self.activate_in_tab(window, cx);
         }
-        // A plain tab's Files follows its active pane's folder (#485): this pane's, then.
-        let plain = self.tabs.tab(index).is_some_and(|t| t.workspace_id.is_none());
-        if plain && self.active != pane {
+        // A loose tab's Files follows its active pane's folder (#485): this pane's, then.
+        if self.place_of_tab(index).is_none() && self.active != pane {
             self.activate(pane, window, cx);
         }
         self.show_tab(SideTab::Files);
         // The panel follows the tab at once, not at the next frame: the file opens in it now.
         self.side.drawn.insert(SideTab::Files);
-        let context = self.side_context(SideTab::Files, cx);
+        let context = self.side_context(SideTab::Files);
         files.update(cx, |files, cx| {
             files.set_context(&context, window, cx);
             files.open_at(workspace, rel, line, col, window, cx);
@@ -398,14 +412,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A document's row was clicked: in front, with the keyboard.
+    /// A document's chip was clicked: in front, with the keyboard.
     pub(super) fn show_doc(&mut self, kind: DocKind, window: &mut Window, cx: &mut Context<Self>) {
         let fx = self.side.docs.show(kind);
         self.doc_effects(kind, fx, window, cx);
     }
 
-    /// × on a document's row, or the close-tab chord while it is in front: its panel asks first
-    /// about unsaved changes, and the row goes when the panel reports it closed.
+    /// × on a document's chip, or the close-tab chord while it is in front: its panel asks first
+    /// about unsaved changes, and the chip goes when the panel reports it closed.
     pub(super) fn close_doc(&mut self, kind: DocKind, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mount) = self.side.mount(SideTab::of(kind)) {
             (mount.close_doc)(window, cx);
@@ -430,7 +444,7 @@ impl Workspace {
         // The document in front closed. The keyboard goes back to the panes only from the
         // document itself (or from nothing): a field elsewhere keeps it.
         if fx.back && (doc.contains_focused(window, cx) || window.focused(cx).is_none()) {
-            if self.tabs.count() > 0 {
+            if self.tabs.count() > 0 && !self.on_empty_place() {
                 self.activate_in_tab(window, cx);
             } else {
                 window.focus(&self.focus, cx);
@@ -475,15 +489,15 @@ impl Workspace {
         d
     }
 
-    /// Tells each tab what to look at when that changed: the active tab's workspace and pane, and
-    /// whether the panel shows it. After this frame, as a tab's view is not to be updated while the
+    /// Tells each tab what to look at when that changed: the checkout or the folder, and whether
+    /// the panel shows it. After this frame, as a tab's view is not to be updated while the
     /// window draws.
     pub(super) fn tell_side_tabs(&mut self, window: &Window, cx: &mut Context<Self>) {
         for tab in SideTab::ALL {
             if self.side.mount(tab).is_none() {
                 continue;
             }
-            let context = self.side_context(tab, cx);
+            let context = self.side_context(tab);
             if self.side.told.get(&tab) == Some(&context) {
                 continue;
             }
@@ -496,35 +510,38 @@ impl Workspace {
         }
     }
 
-    pub(super) fn side_context(&self, tab: SideTab, cx: &App) -> SideContext {
+    /// What `tab` is to look at now.
+    pub(super) fn side_context(&self, tab: SideTab) -> SideContext {
         let shown = self.side.drawn.contains(&tab) && self.page.is_none();
-        let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
-        let open = self.tabs.tab(self.tabs.active_index());
-        let level = self.level_of_tab(self.tabs.active_index());
-        // Only a tab that shows a saved entry goes by its name.
-        let name = open.filter(|_| level.own.is_some()).map(|t| t.title.clone());
-        let workspace = level.own.or(level.ids.into_iter().next());
-        let saved = workspace.as_deref().zip(config).and_then(|(id, c)| {
-            let w = workspaces::find(c, id)?;
-            let root = w.get("rootCwd").and_then(Value::as_str).unwrap_or_default();
-            Some(effective_path(c, root, &ws_link_key(id)).to_owned())
-        });
+        let open = self.tabs.count() > 0;
         // A block pane has no folder: the terminal beside it speaks (#940).
         let at = self.context_pane();
-        let pane = self.panes.get(&at).filter(|_| open.is_some());
-        let leaf = self.tabs.leaf(at).filter(|_| open.is_some());
-        let leaf_cwd = leaf.and_then(|l| l.get("cwd")).and_then(Value::as_str);
+        let pane = self.panes.get(&at).filter(|_| open);
+        let account = pane.and_then(|p| p.launch.account.clone());
+        if let Some(spot) = self.chosen_spot()
+            && let Some(place) = self.place_at(spot)
+        {
+            let folder = PathBuf::from(&place.folder);
+            return SideContext {
+                shown,
+                name: Some(label(&self.projects.built, spot)),
+                files: crate::files_panel::pane_folder_key(&folder),
+                folder: Some(folder).filter(|f| !f.as_os_str().is_empty()),
+                // Without a tab there, the account a new one would take.
+                account: match self.on_empty_place() {
+                    true => self.launcher.fresh().account,
+                    false => account,
+                },
+            };
+        }
+        let leaf_cwd = self.tabs.leaf(at).filter(|_| open).and_then(|l| l.get("cwd"));
+        let started = leaf_cwd.and_then(Value::as_str).filter(|c| !c.is_empty()).map(PathBuf::from);
         SideContext {
             shown,
-            workspace_name: name,
-            workspace_cwd: saved,
-            workspace,
-            pane_cwd: match leaf_cwd.filter(|c| !c.is_empty()) {
-                Some(cwd) => Some(PathBuf::from(cwd)),
-                None => pane.map(|p| p.cwd.clone()),
-            },
-            account: pane.and_then(|p| p.launch.account.clone()),
-            files: open.and(self.files_id(at)),
+            name: None,
+            folder: started.or_else(|| pane.map(|p| p.cwd.clone())),
+            account,
+            files: self.files_id(at).filter(|_| open),
         }
     }
 
@@ -808,6 +825,63 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::projects::tests::{change, folders, repository, tab, window};
+    use gpui::TestAppContext;
+    use serde_json::json;
+
+    /// Files and Memory look at the checkout the user is in: with another tab in front they go
+    /// along, and to a checkout with nothing open too.
+    #[gpui::test]
+    fn the_panel_follows_the_checkout(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["shop", "fix", "idle", "notes"]);
+        repository(&all[..3], true, cx);
+        let [shop, fix, idle, notes] = &all;
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let tabs =
+            vec![tab(1, "1", shop, None), tab(2, "2", fix, None), tab(3, "Notes", notes, None)];
+        let (view, cx) = window(entries, tabs, cx);
+        let looks_at = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let context = view.read(cx).side_context(SideTab::Files);
+                (context.folder, context.name.is_some(), context.files.is_some())
+            })
+        };
+        for (pane, folder, named) in [(2, fix, true), (1, shop, true), (3, notes, false)] {
+            change(&view, cx, |ws, window, cx| ws.select_tab_of(pane, window, cx));
+            assert_eq!(looks_at(cx), (Some(PathBuf::from(folder)), named, true), "pane {pane}");
+        }
+        change(&view, cx, |ws, window, cx| ws.choose(Place::here(shop, idle), window, cx));
+        assert_eq!(looks_at(cx), (Some(PathBuf::from(idle)), true, true));
+    }
+
+    /// A document is one of the checkout it was opened in: the strip of another has no chip of it.
+    #[gpui::test]
+    fn a_document_stands_in_its_checkouts_strip(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["shop", "fix"]);
+        repository(&all, true, cx);
+        let [shop, fix] = &all;
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", shop, None), tab(2, "2", fix, None)], cx);
+        change(&view, cx, |ws, window, cx| {
+            ws.select_tab_of(2, window, cx);
+            ws.open_test_doc(&OpenTestDoc, window, cx);
+        });
+        let docs = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                ws.side.docs_in(ws.chosen_place().as_ref()).len()
+            })
+        };
+        assert_eq!(docs(cx), 1);
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(1, window, cx));
+        assert_eq!(docs(cx), 0, "it stands in another checkout's strip");
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(2, window, cx));
+        assert_eq!(docs(cx), 1);
+    }
 
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(w), px(h)))

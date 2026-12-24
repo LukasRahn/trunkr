@@ -328,19 +328,31 @@ impl Workspace {
         }
     }
 
-    /// The tab of `place` that was active last, one whose panes are not all out in windows of
-    /// their own before the others. `false`: it has none.
+    /// The tab of `place` that was active last. `false`: it has none.
     fn show_tab_in(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let here =
-            |index: &usize| self.place_of_tab(*index).is_some_and(|at| at.same(place, WINDOWS));
-        let tabs = (0..self.tabs.count()).filter(here);
+        let Some(pane) = self.last_pane_in(Some(place)) else { return false };
+        self.select_tab_of(pane, window, cx);
+        true
+    }
+
+    /// The pane that was active last in the tabs of `place` (`None`: in those of no project).
+    pub(super) fn last_pane_in(&self, place: Option<&Place>) -> Option<PaneId> {
+        self.last_pane_of(|index| match (self.place_of_tab(index), place) {
+            (Some(at), Some(place)) => at.same(place, WINDOWS),
+            (None, None) => true,
+            _ => false,
+        })
+    }
+
+    /// The pane that was active last in the tabs `among` takes, one that is out in a window of its
+    /// own after the others.
+    pub(super) fn last_pane_of(&self, among: impl Fn(usize) -> bool) -> Option<PaneId> {
+        let tabs = (0..self.tabs.count()).filter(|&index| among(index));
         let panes: Vec<PaneId> = tabs.flat_map(|index| self.panes_in_tab(index)).collect();
         let last =
             |pane: &&PaneId| (!self.detached.panes.contains_key(pane), self.activated.when(**pane));
         // Of panes never active, the first.
-        let Some(&pane) = panes.iter().rev().max_by_key(last) else { return false };
-        self.select_tab_of(pane, window, cx);
-        true
+        panes.iter().rev().max_by_key(last).copied()
     }
 
     /// The one saved tab of `place` a click opens at once.
@@ -355,7 +367,8 @@ impl Workspace {
         full.next().is_none().then(|| first.id.clone())
     }
 
-    fn show_empty(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+    /// The empty view of `place`, in front.
+    pub(super) fn show_empty(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_page();
         self.side.send_back();
         self.browser_keys_back(None, cx);
@@ -376,7 +389,6 @@ impl Workspace {
     }
 
     /// The checkout pane `pane`'s tab belongs to, also while the pane is out in a window.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the git panel and the agents' list ask it"))]
     pub(super) fn place_of_pane(&self, pane: PaneId) -> Option<Place> {
         self.place_of_tab(self.tab_index_of_pane(pane)?)
     }

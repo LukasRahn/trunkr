@@ -1,0 +1,625 @@
+//! The strip over the panes: a chip for each tab of the checkout the user is in (the tabs of no
+//! project while one of those is in front), then the documents opened there, and at the right end ＋
+//! with the menu of what else a tab can be. It is there with one tab too, and without any, so ＋
+//! never moves. Chips that do not fit go into one `+N` menu.
+
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Div, ElementId, MouseButton, MouseDownEvent, Pixels,
+    Point, Stateful, Window, div, prelude::*, px,
+};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::doc_tabs::{DocKind, DocRow};
+use trunkr_core::header_fit::{self, CHIP_MAX, CHIP_MIN, GAP};
+use trunkr_core::keybindings::Action as KeyAction;
+use trunkr_core::layout::{PaneId, panes};
+use trunkr_core::sftp::visible_name;
+use trunkr_pulse::state::roll_up;
+use trunkr_ui::{
+    Align, MenuFamily, MenuItem, Tip, cut_text, hsla, menu_anchor, open_dropdown, open_menu,
+};
+
+use super::block_pane::stays;
+use super::pulse::mark_shape;
+use super::sidebar::{BUTTON, DraggedTab, ROW, hover_on, item, nav_button, swap, tab_fill};
+use super::{EditWorkspace, NewTab, PaneDrag, Renamed, Workspace};
+use crate::config::AppConfig;
+use crate::icons::{self, icon};
+
+/// How tall the strip is.
+pub(super) const HEIGHT: f32 = 36.0;
+
+/// The arrow beside ＋.
+const ARROW: f32 = 18.0;
+
+/// What the strip's right end takes: ＋ and the arrow, with the gap before each.
+const END: f32 = tokens::ROW_H + ARROW + 2.0 * GAP;
+
+/// One chip of the strip.
+#[derive(Clone)]
+enum Chip {
+    /// Tab `index`, which its clicks name by its first pane (see `select_tab_of`).
+    Tab {
+        index: usize,
+        first: PaneId,
+    },
+    Doc(DocRow),
+}
+
+impl Workspace {
+    /// The tabs the strip shows, by their index: those that belong where the user is.
+    pub(super) fn strip_tabs(&self) -> Vec<usize> {
+        let here = self.chosen_spot();
+        let shown = |index: &usize| {
+            !self.panes_in_tab(*index).is_empty() && self.spot_of_tab(*index) == here
+        };
+        (0..self.tabs.count()).filter(shown).collect()
+    }
+
+    /// Whether tab `index` is what the user looks at.
+    pub(super) fn is_front_tab(&self, index: usize) -> bool {
+        self.panes_in_front() && index == self.tabs.active_index()
+    }
+
+    fn chips(&self) -> Vec<Chip> {
+        let tab = |index| Some(Chip::Tab { index, first: *self.panes_in_tab(index).first()? });
+        let docs = self.side.docs_in(self.chosen_place().as_ref());
+        let tabs = self.strip_tabs().into_iter().filter_map(tab);
+        tabs.chain(docs.into_iter().map(Chip::Doc)).collect()
+    }
+
+    /// The strip, `width` wide.
+    pub(super) fn render_tab_strip(
+        &self,
+        width: f32,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let chips = self.chips();
+        let front = chips.iter().position(|chip| match chip {
+            Chip::Tab { index, .. } => self.is_front_tab(*index),
+            Chip::Doc(doc) => doc.active,
+        });
+        let fit = header_fit::chips(chips.len(), width - END);
+        let drawn = header_fit::drawn(chips.len(), fit, front);
+        let (mut shown, mut folded) = (Vec::new(), Vec::new());
+        for (i, chip) in chips.into_iter().enumerate() {
+            match chip {
+                chip if !drawn.contains(&i) => folded.push(chip),
+                Chip::Tab { index, first } => shown.push(self.tab_chip(index, first, t, cx)),
+                Chip::Doc(doc) => shown.push(self.doc_chip(&doc, t, cx)),
+            }
+        }
+        let more = (!folded.is_empty()).then(|| self.more_chip(folded, t, cx));
+        let free = div().relative().flex_1().h_full();
+        let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
+        let plus = nav_button("strip-new", icons::PLUS, t)
+            .debug_selector(|| "strip-new".into())
+            .size(px(tokens::ROW_H))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.new_tab(&NewTab, window, cx);
+            }));
+        let arrow = nav_button("strip-menu", icons::CHEVRON, t)
+            .debug_selector(|| "strip-menu".into())
+            .w(px(ARROW))
+            .h(px(tokens::ROW_H))
+            .child(menu_anchor(Align::Right))
+            .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                let items = this.new_tab_items(this.chosen_place(), cx);
+                open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
+            }));
+        let tip = bindings.labeled("New terminal", KeyAction::NewTab);
+        div()
+            .relative()
+            .debug_selector(|| "area-strip".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(GAP))
+            .w_full()
+            .h(px(HEIGHT))
+            .child(super::onboarding::probe(&self.onboarding.spots.strip))
+            .children(shown)
+            .children(more)
+            .child(free.child(super::onboarding::probe(&self.strip_free)))
+            .child(Tip::new("strip-new-tip", tip, plus).flex_none())
+            .child(Tip::new("strip-menu-tip", "New agent, browser, SSH\u{2026}", arrow).flex_none())
+    }
+
+    /// A tab's chip: its title, its panes' most urgent state, and × in that one's place while the
+    /// mouse is on it. A saved tab says so with a bookmark, one whose panes are all out in windows
+    /// of their own with a window.
+    fn tab_chip(
+        &self,
+        index: usize,
+        first: PaneId,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = self.is_front_tab(index);
+        let own = self.panes_in_tab(index);
+        let fill = tab_fill(active, t, cx);
+        let title = self.row_title(index, &own, cx);
+        let glyph = |glyph| icon(glyph, 12.0).flex_none().text_color(hsla(t.text_faint));
+        let saved = self.tabs.tab(index).is_some_and(|tab| tab.workspace_id.is_some()).then(|| {
+            let project = self.spot_of_tab(index).and_then(|at| self.projects.built.get(at.0));
+            let says = match project {
+                Some(project) => format!("Saved in {}", visible_name(&project.name)),
+                None => "Saved tab".to_owned(),
+            };
+            Tip::new(("tab-chip-saved", index), says, glyph(icons::SAVED))
+                .flex_none()
+                .into_any_element()
+        });
+        let out = own.iter().all(|pane| self.detached.panes.contains_key(pane));
+        let out = out.then(|| {
+            Tip::new(("tab-chip-out", index), super::tearoff::ALL_OUT, glyph(icons::WINDOW))
+                .flex_none()
+        });
+        let renamed = self.renaming.as_ref().filter(|rename| match rename.what {
+            Renamed::Tab(pane) => rename.in_strip && own.contains(&pane),
+            Renamed::Pane(_) => false,
+        });
+        let name = match renamed {
+            Some(rename) => {
+                div().flex_1().min_w(px(0.0)).child(rename.field.clone()).into_any_element()
+            }
+            None => div()
+                .id(("tab-chip-title", index))
+                .flex_auto()
+                .min_w(px(0.0))
+                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                    if e.click_count() == 2 {
+                        cx.stop_propagation();
+                        this.rename_in_strip(first, window, cx);
+                    }
+                }))
+                .child(cut_text(("tab-chip-name", index), title.clone()))
+                .into_any_element(),
+        };
+        let close = nav_button(("close-chip", index), icons::CLOSE, t)
+            .debug_selector(move || format!("close-chip-{index}"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.close_tab_of(first, window, cx);
+            }));
+        let mark = self.rolled_up(&own, fill.unwrap_or(t.ground), t, cx);
+        let rest = div().flex().items_center().children(mark);
+        let hover = t.hover;
+        chip_box(("tab-chip", index), active, t, cx)
+            .debug_selector(move || format!("tab-chip-{index}"))
+            // As wide as a chip gets while its name is typed.
+            .when(renamed.is_some(), |d| d.w(px(CHIP_MAX)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.show_tab_of(first, window, cx);
+            }))
+            .on_aux_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                if e.is_middle_click() {
+                    this.close_tab_of(first, window, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let items = this.chip_menu(first, e.position, cx);
+                    open_menu(window, cx, MenuFamily::Context, e.position, items);
+                }),
+            )
+            // Not while a name is being typed.
+            .when_some(self.tabs.tab_key(index).filter(|_| self.renaming.is_none()), |d, key| {
+                d.on_drag(DraggedTab { key, title }, |tab, grab, _, cx| {
+                    trunkr_ui::drag_chip(tab.clone(), grab, cx)
+                })
+            })
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                if let Some(from) = this.tabs.index_of_key(dragged.key) {
+                    this.move_tab(from, index, cx);
+                }
+            }))
+            .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(hsla(hover)))
+            // A pane's header let go here moves that pane into this tab. Lit only for one of
+            // another tab: only those move.
+            .on_drop(cx.listener(move |this, dragged: &PaneDrag, window, cx| {
+                this.move_pane_to_tab_of(dragged.pane, first, window, cx);
+            }))
+            .drag_over::<PaneDrag>(
+                move |s, drag, _, _| {
+                    if own.contains(&drag.pane) { s } else { s.bg(hsla(hover)) }
+                },
+            )
+            .children(saved)
+            .children(out)
+            .child(name)
+            .child(swap(BUTTON, rest, close))
+            .into_any_element()
+    }
+
+    /// An open document (#1215): a click brings it in front of the panes, × closes it (its panel
+    /// asks first about unsaved changes). It is a file or a note, no set of panes: nothing to
+    /// rename and nothing to drag.
+    fn doc_chip(&self, doc: &DocRow, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+        let kind = doc.kind;
+        let (key, glyph) = match kind {
+            DocKind::File => (0usize, icons::FILE),
+            DocKind::Note => (1, icons::NOTE),
+        };
+        let close = nav_button(("close-doc", key), icons::CLOSE, t).on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.close_doc(kind, window, cx);
+            },
+        ));
+        // Its path.
+        let name = Tip::new(("doc-chip-name", key), doc.info.tip.clone(), doc.info.title.clone())
+            .flex_auto()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis();
+        chip_box(("doc-chip", key), doc.active, t, cx)
+            .debug_selector(move || format!("doc-chip-{key}"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.show_doc(kind, window, cx);
+            }))
+            .on_aux_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                if e.is_middle_click() {
+                    this.close_doc(kind, window, cx);
+                }
+            }))
+            .child(icon(glyph, 14.0).flex_none().text_color(hsla(t.text_faint)))
+            .child(name)
+            .child(swap(BUTTON, div(), close))
+            .into_any_element()
+    }
+
+    /// `+N`: the chips that do not fit, in a menu, with the most urgent state of what is in them.
+    fn more_chip(&self, folded: Vec<Chip>, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+        let inside = folded.iter().filter_map(|chip| match chip {
+            Chip::Tab { index, .. } => Some(self.panes_in_tab(*index)),
+            Chip::Doc(_) => None,
+        });
+        let inside: Vec<PaneId> = inside.flatten().collect();
+        let mark = self.rolled_up(&inside, t.ground, t, cx);
+        let label = format!("+{}", folded.len());
+        let chip = chip_box("more-chip", false, t, cx)
+            .debug_selector(|| "more-chip".into())
+            .min_w(px(0.0))
+            .w(px(header_fit::MORE))
+            .justify_center()
+            .child(menu_anchor(Align::Left))
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                let items = folded.iter().map(|chip| this.folded_row(chip, cx)).collect();
+                open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
+            }))
+            .child(label)
+            .children(mark);
+        Tip::new("more-chip-tip", "More tabs", chip).flex_none().into_any_element()
+    }
+
+    /// A chip as a row of `+N`'s menu.
+    fn folded_row(&self, chip: &Chip, cx: &mut Context<Self>) -> MenuItem {
+        match chip {
+            Chip::Tab { index, first } => {
+                let first = *first;
+                let own = self.panes_in_tab(*index);
+                let title = self.row_title(*index, &own, cx);
+                let row = item(
+                    title,
+                    Box::new(move |ws, window, cx| ws.show_tab_of(first, window, cx)),
+                    cx,
+                );
+                match roll_up(own.iter().map(|&id| self.pane_state(id, cx))) {
+                    Some(state) => {
+                        let colour = trunkr_ui::chrome(cx).state(state.color());
+                        row.mark(mark_shape(state), colour)
+                    }
+                    None => row,
+                }
+            }
+            Chip::Doc(doc) => {
+                let kind = doc.kind;
+                item(
+                    doc.info.title.clone(),
+                    Box::new(move |ws, window, cx| ws.show_doc(kind, window, cx)),
+                    cx,
+                )
+            }
+        }
+    }
+
+    /// The inline field over the title of the tab holding `pane`, in its chip.
+    fn rename_in_strip(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.is_some() {
+            return;
+        }
+        self.begin_rename_tab(pane, window, cx);
+        if let Some(rename) = &mut self.renaming {
+            rename.in_strip = true;
+        }
+    }
+
+    /// The menu of the chip of the tab holding `pane`, opened at `at`.
+    fn chip_menu(&self, pane: PaneId, at: Point<Pixels>, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let Some(index) = self.tab_index_of_pane(pane) else { return Vec::new() };
+        let Some(tab) = self.tabs.tab(index) else { return Vec::new() };
+        let docked = panes(&tab.tree);
+        let save = match &tab.workspace_id {
+            Some(id) => {
+                let edit = EditWorkspace { id: id.clone() };
+                item(
+                    "Edit layout and commands\u{2026}",
+                    Box::new(move |ws, window, cx| ws.edit_workspace(&edit, window, cx)),
+                    cx,
+                )
+            }
+            None => {
+                // A tab of no project is not saved in one: its folder becomes one with it.
+                let label = match self.spot_of_tab(index) {
+                    Some(_) => "Save in project\u{2026}",
+                    None => "Save tab\u{2026}",
+                };
+                let save = item(
+                    label,
+                    Box::new(move |ws, window, cx| ws.prompt_save_tab(pane, window, cx)),
+                    cx,
+                );
+                // One whose panes are all out in windows of their own has nothing to save.
+                if docked.is_empty() { save.disabled() } else { save }
+            }
+        };
+        let window = match self.own_window(&docked) {
+            Ok(pane) => item(
+                "Open in window",
+                Box::new(move |ws, window, cx| ws.tear_off(pane, at, window, cx)),
+                cx,
+            ),
+            Err(why) => MenuItem::item("Open in window", |_, _| {}).disabled().tip(why),
+        };
+        vec![
+            item(
+                "Rename",
+                Box::new(move |ws, window, cx| ws.rename_in_strip(pane, window, cx)),
+                cx,
+            ),
+            save,
+            window,
+            MenuItem::Separator,
+            item("Close", Box::new(move |ws, window, cx| ws.close_tab_of(pane, window, cx)), cx),
+        ]
+    }
+
+    /// The pane a tab with the panes `docked` can hand to a window of its own, or why it cannot: a
+    /// window holds one pane, and what works on the main window stays in it.
+    fn own_window(&self, docked: &[PaneId]) -> Result<PaneId, &'static str> {
+        let &[pane] = docked else {
+            return Err(match docked {
+                [] => "It is in its own window",
+                _ => "A window holds one pane",
+            });
+        };
+        match self.block_of(pane).map(stays) {
+            Some(Some(why)) => Err(why),
+            None if !self.panes.contains_key(&pane) => Err("A page stays in this window"),
+            _ => Ok(pane),
+        }
+    }
+}
+
+/// A chip's box: as tall as a row, raised while it is the one in front. The chips give way together
+/// down to their least width.
+fn chip_box(id: impl Into<ElementId>, active: bool, t: &ChromeTheme, cx: &App) -> Stateful<Div> {
+    let fill = tab_fill(active, t, cx);
+    let tint = hover_on(fill, t);
+    div()
+        .id(id)
+        .group(ROW)
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .min_w(px(CHIP_MIN))
+        .max_w(px(CHIP_MAX))
+        .h(px(tokens::ROW_H))
+        .pl(px(10.0))
+        .pr(px(tokens::SPACE_XS))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(if active { t.text } else { t.text_dim }))
+        .when_some(fill, |d, fill| d.bg(hsla(fill)))
+        .when(!active, |d| d.hover(|s| s.bg(hsla(tint)).text_color(hsla(t.text))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::areas::tests::{at, draw};
+    use crate::workspace::projects::tests::{change, folders, tab, window};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, size};
+    use serde_json::json;
+
+    /// Tabs 0 and 2 in the project Shop, tab 1 in Docs and tab 3 in none, Shop's first in front.
+    fn three_places<'a>(
+        root: &tempfile::TempDir,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Workspace>, [String; 2], &'a mut VisualTestContext) {
+        let [shop, docs] = folders(root, ["shop", "docs"]);
+        let entries = json!([
+            {"id": "shop", "name": "Shop", "rootCwd": shop, "grid": {"rows": 1, "cols": 1}},
+            {"id": "docs", "name": "Docs", "rootCwd": docs, "grid": {"rows": 1, "cols": 1}},
+        ]);
+        let tabs = vec![
+            tab(1, "Shop", &shop, Some("shop")),
+            tab(2, "Notes", &docs, None),
+            tab(3, "Logs", &shop, None),
+            tab(4, "Router", "/elsewhere", None),
+        ];
+        let (view, cx) = window(entries, tabs, cx);
+        cx.simulate_resize(size(px(1400.0), px(800.0)));
+        draw(cx);
+        (view, [shop, docs], cx)
+    }
+
+    fn click(id: &'static str, cx: &mut VisualTestContext) {
+        let center = at(id, cx).center();
+        cx.simulate_click(center, Modifiers::none());
+        draw(cx);
+    }
+
+    fn active(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+        cx.update(|_, cx| view.read(cx).tabs.active_index())
+    }
+
+    /// The strip has the tabs of the checkout the user is in and no others, and follows the user to
+    /// the next one; the tabs of no project are a place of their own.
+    #[gpui::test]
+    fn the_strip_has_the_tabs_of_the_chosen_checkout(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let (view, _, cx) = three_places(&root, cx);
+        let drawn = |cx: &mut VisualTestContext| {
+            draw(cx);
+            let ids = ["tab-chip-0", "tab-chip-1", "tab-chip-2", "tab-chip-3"];
+            ids.map(|id| cx.debug_bounds(id).is_some())
+        };
+        assert_eq!(drawn(cx), [true, false, true, false]);
+        let plus = at("strip-new", cx);
+        let docs = cx.update(|_, cx| view.read(cx).place_of_tab(1).unwrap());
+        change(&view, cx, |ws, window, cx| ws.choose(docs, window, cx));
+        assert_eq!(drawn(cx), [false, true, false, false]);
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(4, window, cx));
+        assert_eq!(drawn(cx), [false, false, false, true]);
+        assert_eq!(at("strip-new", cx), plus, "\u{ff0b} moved");
+    }
+
+    #[gpui::test]
+    fn a_tab_chip_selects_its_tab_and_its_cross_closes_it(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let (view, _, cx) = three_places(&root, cx);
+        click("tab-chip-2", cx);
+        assert_eq!(active(&view, cx), 2);
+        // × is there while the mouse is on the chip.
+        let chip = at("tab-chip-0", cx).center();
+        cx.simulate_mouse_move(chip, None, Modifiers::none());
+        draw(cx);
+        click("close-chip-0", cx);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.tabs.count(), 3);
+            assert_eq!(ws.panes_in_tab(ws.tabs.active_index()), [3], "another tab came in front");
+        });
+    }
+
+    /// The next and the previous tab are those of the checkout, whatever lies between them.
+    #[gpui::test]
+    fn next_and_previous_stay_in_the_checkout(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let (view, _, cx) = three_places(&root, cx);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            change(&view, cx, |ws, window, cx| ws.next_tab(&super::super::NextTab, window, cx));
+            seen.push(active(&view, cx));
+        }
+        assert_eq!(seen, [2, 0, 2]);
+        change(&view, cx, |ws, window, cx| ws.prev_tab(&super::super::PrevTab, window, cx));
+        assert_eq!(active(&view, cx), 0);
+    }
+
+    /// The last tab of a checkout leaves its empty view, not a tab of another one; the last tab of
+    /// all leaves Home.
+    #[gpui::test]
+    fn the_last_tab_of_a_checkout_leaves_its_empty_view(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let (view, [_, docs], cx) = three_places(&root, cx);
+        change(&view, cx, |ws, window, cx| {
+            ws.select_tab_of(2, window, cx);
+            ws.close_tab_at(1, window, cx);
+            assert_eq!(ws.chosen_place().map(|place| place.folder), Some(docs.clone()));
+            assert!(ws.on_empty_place() && ws.page.is_none() && ws.strip_tabs().is_empty());
+        });
+        draw(cx);
+        at("empty-checkout", cx);
+        at("strip-new", cx);
+        // Another tab closing behind it brings nothing up.
+        change(&view, cx, |ws, window, cx| {
+            ws.close_tab_at(0, window, cx);
+            assert!(ws.on_empty_place() && ws.page.is_none());
+            while ws.tabs.count() > 0 {
+                ws.close_tab_at(0, window, cx);
+            }
+            assert!(ws.on_home());
+        });
+    }
+
+    /// What does not fit is in the `+N` menu; the tab in front always has its chip.
+    #[gpui::test]
+    fn tabs_that_do_not_fit_go_into_more(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = folders(&root, ["shop"]);
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let tabs = (1..=12).map(|pane| tab(pane, "A tab with a name", &shop, None)).collect();
+        let (view, cx) = window(entries, tabs, cx);
+        cx.simulate_resize(size(px(900.0), px(600.0)));
+        draw(cx);
+        assert!(cx.debug_bounds("tab-chip-11").is_none(), "all twelve fit");
+        let more = at("more-chip", cx);
+        assert!(more.right() <= at("strip-new", cx).left(), "the chips run into \u{ff0b}");
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(12, window, cx));
+        draw(cx);
+        at("tab-chip-11", cx);
+        click("more-chip", cx);
+        at("menu-row-0", cx);
+    }
+
+    /// A tab is renamed in its chip: the sidebar has no row for a tab of a project.
+    #[gpui::test]
+    fn a_tab_is_renamed_in_its_chip(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let (view, _, cx) = three_places(&root, cx);
+        change(&view, cx, |ws, window, cx| ws.rename_in_strip(3, window, cx));
+        draw(cx);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("Server");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.tabs.shown_title(2), "Server");
+            assert!(ws.renaming.is_none());
+        });
+    }
+
+    /// What a chip's menu saves goes by where the tab is, and only a pane that can be in a window
+    /// of its own is offered one.
+    #[gpui::test]
+    fn a_chips_menu_goes_by_its_tab(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let (view, _, cx) = three_places(&root, cx);
+        let rows = |pane: PaneId, cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, _, cx| {
+                let items = ws.chip_menu(pane, Point::default(), cx);
+                let row = |item| match item {
+                    MenuItem::Item { label, disabled, .. } => Some((label.to_string(), !disabled)),
+                    _ => None,
+                };
+                items.into_iter().filter_map(row).collect::<Vec<_>>()
+            })
+        };
+        let want = |save: &str, window: bool| {
+            let rows =
+                [("Rename", true), (save, true), ("Open in window", window), ("Close", true)];
+            rows.map(|(label, on)| (label.to_owned(), on)).to_vec()
+        };
+        assert_eq!(rows(1, cx), want("Edit layout and commands\u{2026}", true));
+        assert_eq!(rows(3, cx), want("Save in project\u{2026}", true));
+        assert_eq!(rows(4, cx), want("Save tab\u{2026}", true));
+        change(&view, cx, |ws, window, cx| {
+            ws.select_tab_of(3, window, cx);
+            ws.split_browser(&crate::workspace::SplitBrowser, window, cx);
+        });
+        if trunkr_core::flags::Flags::this_build().browser_pane {
+            assert_eq!(rows(3, cx), want("Save in project\u{2026}", false));
+        }
+    }
+}

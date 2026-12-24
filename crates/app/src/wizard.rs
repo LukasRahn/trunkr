@@ -56,6 +56,8 @@ const FOLDER_HINT: &str =
 const WINDOWS: bool = cfg!(windows);
 /// The page's width and its padding above the head.
 const WIDTH: f32 = 860.0;
+/// What the page keeps free at its sides where it has less room than that.
+const SIDE: f32 = 24.0;
 const PAD_TOP: f32 = 56.0;
 /// How long the Copy button says "Copied".
 const COPIED: Duration = Duration::from_millis(1200);
@@ -1593,7 +1595,6 @@ impl Render for Wizard {
         if std::mem::take(&mut self.refocus) {
             window.focus(&self.focus, cx);
         }
-        let width = WIDTH.min(f32::from(window.viewport_size().width) - 64.0).max(320.0);
         let body: AnyElement = match self.step {
             Step::Basics => self.render_basics(&t, cx).into_any_element(),
             Step::Panes => self.render_panes(&t, cx).into_any_element(),
@@ -1608,7 +1609,9 @@ impl Render for Wizard {
             Curve::EASE,
             cx,
         );
-        let column = |d: Div| d.w(px(width)).flex().flex_col();
+        // It stands beside the sidebar, so the window's width says nothing.
+        let column =
+            |d: Div| d.w_full().max_w(px(WIDTH + 2.0 * SIDE)).px(px(SIDE)).flex().flex_col();
         let page = div().flex().flex_col().items_center().child(
             column(div())
                 .debug_selector(|| "wiz-page".into())

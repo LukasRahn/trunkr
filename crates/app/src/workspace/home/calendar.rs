@@ -1,6 +1,6 @@
 //! The activity calendar on Home (#677, flag `ACTIVITY_CALENDAR`): a year of what Claude Code did,
 //! one square a day, darker the more its agents worked, and the current and longest streak beside
-//! its title. A click on a day narrows Home's two lists to the workspaces and folders Claude Code
+//! its title. A click on a day narrows Home's two lists to the projects and folders Claude Code
 //! worked in that day (`Home::picked`): the calendar is a way back into the work. What a day holds
 //! and the record that keeps it are `trunkr_pulse::usage::days`; this file reads them off the
 //! UI thread and draws them.
@@ -29,7 +29,7 @@ const MAX_WEEKS: u32 = 53;
 /// How strong the text colour is on a day of each shade, 1 to 4.
 const SHADES: [f32; 4] = [0.3, 0.5, 0.75, 1.0];
 const STREAK_TIP: &str = "Days in a row with Claude Code: now, and the most so far";
-const PICKED_TIP: &str = "Show every workspace and folder again (Esc)";
+const PICKED_TIP: &str = "Show every project and folder again (Esc)";
 const NOTHING: &str = "No Claude Code sessions on this device yet.";
 /// How long Home opens go without a read after one.
 const READ_AGAIN_MS: u64 = 5 * 60_000;
@@ -161,7 +161,7 @@ impl Home {
         self.picked = (self.picked != Some(date)).then_some(date);
         self.sel = None;
         self.navigated = false;
-        self.ws_scroll.set_offset(gpui::Point::default());
+        self.project_scroll.set_offset(gpui::Point::default());
         self.folder_scroll.set_offset(gpui::Point::default());
         // The day's folders may be gone on this device.
         self.probe(cx);
@@ -292,38 +292,51 @@ fn streak_line(now: u32, best: u32, t: &ChromeTheme) -> Div {
 mod tests {
     use std::collections::BTreeMap;
 
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, WeakEntity, size};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, size};
     use serde_json::json;
-    use trunkr_config::repair::Platform;
-    use trunkr_config::store::ConfigFile;
 
     use super::*;
-    use crate::config::AppConfig;
+    use crate::workspace::projects::tests::{change, tab, window};
 
-    /// Home over two saved workspaces and two recent folders, with `record` read.
+    /// Home over two projects and two recent folders, with `record` read.
     fn home_with(
         record: Record,
         cx: &mut TestAppContext,
     ) -> (Entity<Home>, &mut VisualTestContext) {
-        cx.update(|cx| {
-            trunkr_ui::init(cx);
-            cx.bind_keys(crate::key_bindings(None));
-            let mut file = ConfigFile::detached(Platform::current());
-            let workspaces = json!([
-                {"id": "app", "name": "App", "rootCwd": "/code/app", "lastOpenedAt": 2},
-                {"id": "site", "name": "Site", "rootCwd": "/code/site", "lastOpenedAt": 1},
-            ]);
-            file.config.insert("workspaces".into(), workspaces);
-            file.config.insert("recents".into(), json!(["/notes", "/code/site"]));
-            cx.set_global(AppConfig(file));
-            cx.set_global(Activity { record: Some(Arc::new(record)), ..Activity::default() });
+        let project = |id: &str, name: &str, folder: &str, at: u64| {
+            json!({"id": id, "name": name, "rootCwd": folder, "lastOpenedAt": at,
+                "grid": {"rows": 1, "cols": 1}})
+        };
+        let entries = json!([
+            project("app", "App", "/code/app", 2),
+            project("site", "Site", "/code/site", 1)
+        ]);
+        let (view, cx) = window(entries, vec![tab(1, "Notes", "/elsewhere", None)], cx);
+        cx.update(|_, cx| {
+            crate::config::update(cx, |config| {
+                let mut config = config.clone();
+                config.insert("recents".into(), json!(["/notes", "/code/site"]));
+                config
+            });
+            // `reading`: no read of this machine's own transcripts starts.
+            let record = Some(Arc::new(record));
+            cx.set_global(Activity { record, reading: true, ..Activity::default() });
         });
-        let (home, cx) =
-            cx.add_window_view(|window, cx| Home::new(WeakEntity::new_invalid(), window, cx));
-        cx.update(|window, cx| window.focus(&home.read(cx).focus.clone(), cx));
-        cx.simulate_resize(size(px(1280.0), px(900.0)));
-        cx.run_until_parked();
+        cx.simulate_resize(size(px(1500.0), px(900.0)));
+        change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
+        draw(cx);
+        let home = cx.update(|_, cx| view.read(cx).home.clone());
         (home, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
     }
 
     fn worked(folders: &[&str]) -> Day {
@@ -332,7 +345,7 @@ mod tests {
     }
 
     fn keys(home: &Entity<Home>, cx: &mut VisualTestContext) -> (Vec<String>, Vec<String>) {
-        cx.update(|_, cx| (home.read(cx).ws_keys.clone(), home.read(cx).folder_keys.clone()))
+        cx.update(|_, cx| (home.read(cx).project_keys.clone(), home.read(cx).folder_keys.clone()))
     }
 
     /// A day's square's selector (`debug_bounds` takes only a `'static` one).
@@ -343,7 +356,7 @@ mod tests {
     fn click(selector: &'static str, cx: &mut VisualTestContext) {
         let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"));
         cx.simulate_click(at.center(), Modifiers::none());
-        cx.run_until_parked();
+        draw(cx);
     }
 
     /// #677: WHEN the user opens Home THEN they see the last 12 months as a calendar, one square
@@ -358,19 +371,19 @@ mod tests {
             assert!(cx.debug_bounds(square(date)).is_some(), "{date} is drawn");
         }
         assert!(cx.debug_bounds("home-streak").is_some());
-        cx.simulate_resize(size(px(700.0), px(900.0)));
-        cx.run_until_parked();
+        cx.simulate_resize(size(px(800.0), px(900.0)));
+        draw(cx);
         assert!(cx.debug_bounds(square(today)).is_some());
         assert!(cx.debug_bounds(square(a_year_ago)).is_none(), "fewer weeks");
     }
 
-    /// #677: WHEN they click a day THEN Home's Workspaces and Folders lists show only the
-    /// workspaces and folders Claude Code worked in that day; clicking it again or Esc shows
+    /// #677: WHEN they click a day THEN Home's lists show only the projects and
+    /// folders Claude Code worked in that day; clicking it again or Esc shows
     /// everything again, and typing a search ends it.
     #[gpui::test]
     fn a_click_on_a_day_narrows_homes_lists_to_where_claude_code_worked(cx: &mut TestAppContext) {
         let day = Local::now().date_naive().pred_opt().unwrap();
-        // A worktree inside a workspace's folder is that workspace's row.
+        // A worktree inside a project's folder is that project's row.
         let days =
             BTreeMap::from([(day, worked(&["/code/app/.claude/worktrees/7-x", "/scratch"]))]);
         let (home, cx) = home_with(Record { days, read_at: 1.0 }, cx);
@@ -387,7 +400,7 @@ mod tests {
 
         click(cell, cx);
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        draw(cx);
         assert_eq!(keys(&home, cx), all, "Esc");
 
         click(cell, cx);
@@ -398,7 +411,7 @@ mod tests {
         cx.update(|_, cx| {
             home.read(cx).search.clone().update(cx, |search, cx| search.set_text("n", cx))
         });
-        cx.run_until_parked();
+        draw(cx);
         cx.update(|_, cx| assert_eq!(home.read(cx).picked, None, "a search ends the day"));
     }
 
@@ -428,7 +441,7 @@ mod tests {
         assert!(cx.debug_bounds("home-calendar-empty").is_some());
         assert!(cx.debug_bounds("home-streak").is_none());
         cx.update(|_, cx| cx.set_global(Activity::default()));
-        cx.run_until_parked();
+        draw(cx);
         assert!(cx.debug_bounds("home-calendar-empty").is_none());
     }
 

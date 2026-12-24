@@ -1,8 +1,10 @@
-//! The window's body under the title bar: the sidebar, the panes and the right panel in a row. The
-//! sidebar and the panel each have their state, drag and narrow-window rule (`SidebarState`,
-//! `SidePanel`), and leave out what a pane shows meanwhile (#940).
+//! The window's body under the title bar: the sidebar, the tab strip over the panes, and the right
+//! panel in a row. The sidebar and the panel each have their state, drag and narrow-window rule
+//! (`SidebarState`, `SidePanel`), and leave out what a pane shows meanwhile (#940). A page (Home, a
+//! wizard) stands beside the sidebar, where the other two are otherwise.
 
 use gpui::{AnyElement, Context, Div, Entity, Window, div, prelude::*, px};
+use trunkr_core::chrome::ChromeTheme;
 use trunkr_core::sidebar::fit_side_columns;
 use trunkr_core::window_layout::Block;
 use trunkr_ui::{chrome, motion};
@@ -18,7 +20,7 @@ impl Workspace {
         }
     }
 
-    /// The body, with `panes` between the sidebar and the panel.
+    /// The body, with `panes` under the tab strip between the sidebar and the panel.
     pub(super) fn render_body(
         &mut self,
         panes: Div,
@@ -32,18 +34,16 @@ impl Workspace {
             .collect();
         let sidebar = self.sidebar.visible.then_some(self.sidebar.width);
         let panel = self.side.shown_width().filter(|_| !tabs.is_empty());
-        let (left, right) = fit_side_columns(Self::row_width(window), sidebar, panel, GUTTER);
-        let mut row = div().flex_1().min_h(px(0.0)).flex().px(px(GUTTER)).pb(px(GUTTER));
-        // Both fade in when they are shown.
-        if sidebar.is_some() {
-            let area = self.render_sidebar(cx).debug_selector(|| "area-left".into());
-            let area = area.flex_none().w(px(left));
-            row = row
-                .child(motion::fade_in(area, "sidebar", cx))
-                .child(self.render_sidebar_divider(&t, cx));
-        }
+        let wide = Self::row_width(window);
+        let (left, right) = fit_side_columns(wide, sidebar, panel, GUTTER);
+        let beside = |shown: bool, width: f32| if shown { width + GUTTER } else { 0.0 };
+        let middle = wide - beside(sidebar.is_some(), left) - beside(panel.is_some(), right);
+        let strip = self.render_tab_strip(middle, &t, cx);
         let panes = panes.debug_selector(|| "area-panes".into());
-        row = row.child(panes.flex_1().min_w(px(0.0)).min_h(px(0.0)));
+        let column = div().flex_1().min_w(px(0.0)).min_h(px(0.0)).flex().flex_col();
+        let column = column.child(strip).child(panes.flex_1().min_w(px(0.0)).min_h(px(0.0)));
+        let mut row = self.body_row(left, &t, cx).child(column);
+        // It fades in when it is shown, as the sidebar does.
         if panel.is_some() {
             let area = self.render_side_panel(&tabs, &t, cx).debug_selector(|| "area-right".into());
             let area = area.flex_none().w(px(right));
@@ -54,6 +54,34 @@ impl Workspace {
             ));
         }
         row.into_any_element()
+    }
+
+    /// The body while `page` shows: beside the sidebar, over the strip, the panes and the panel.
+    pub(super) fn render_page_body(
+        &mut self,
+        page: AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = *chrome(cx);
+        let sidebar = self.sidebar.visible.then_some(self.sidebar.width);
+        let wide = Self::row_width(window);
+        let (left, _) = fit_side_columns(wide, sidebar, None, GUTTER);
+        let width = if sidebar.is_some() { wide - left - GUTTER } else { wide };
+        self.home.update(cx, |home, _| home.width = width);
+        let page = div().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(page);
+        self.body_row(left, &t, cx).child(page).into_any_element()
+    }
+
+    /// The body's row, with the sidebar in it while it shows, `left` wide.
+    fn body_row(&self, left: f32, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let row = div().flex_1().min_h(px(0.0)).flex().px(px(GUTTER)).pb(px(GUTTER));
+        if !self.sidebar.visible {
+            return row;
+        }
+        let area = self.render_sidebar(cx).debug_selector(|| "area-left".into());
+        let area = area.flex_none().w(px(left));
+        row.child(motion::fade_in(area, "sidebar", cx)).child(self.render_sidebar_divider(t, cx))
     }
 
     /// The SFTP browser's view in the main window, made the first frame a pane shows it (#940), in
@@ -138,7 +166,8 @@ pub(super) mod tests {
         cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is not drawn"))
     }
 
-    /// The body is the sidebar at its 220, the panes, the panel at its 300, left to right.
+    /// The body is the sidebar at its 220, the panes, the panel at its 300, left to right, and the
+    /// strip over the panes alone.
     #[gpui::test]
     fn the_body_is_sidebar_panes_and_panel(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
@@ -157,6 +186,9 @@ pub(super) mod tests {
         assert_eq!(f32::from(right.size.width), 300.0);
         assert!(left.right() < panes.left() && panes.right() < right.left());
         assert_eq!(f32::from(right.right()), 1400.0 - GUTTER);
+        let strip = at("area-strip", cx);
+        assert_eq!((strip.left(), strip.right()), (panes.left(), panes.right()));
+        assert_eq!((strip.top(), strip.bottom()), (left.top(), panes.top()));
         // Narrower than the columns want: they give way as `fit_side_columns` has them, which the
         // dividers' drags use too.
         cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.width = 400.0));
@@ -169,6 +201,33 @@ pub(super) mod tests {
         let (left, right) = (at("area-left", cx), at("area-right", cx));
         assert!((f32::from(left.size.width) - sidebar).abs() < 0.5, "{left:?} vs {sidebar}");
         assert!((f32::from(right.size.width) - panel).abs() < 0.5, "{right:?} vs {panel}");
+    }
+
+    /// A page stands beside the sidebar, over the strip, the panes and the panel; a click on a row
+    /// of the sidebar leaves it.
+    #[gpui::test]
+    fn a_page_keeps_the_sidebar(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.sidebar.visible = true;
+                ws.side.show(SideTab::Files);
+                ws.show_home(window, cx);
+            })
+        });
+        draw(cx);
+        let (left, page) = (at("area-left", cx), at("area-page", cx));
+        assert_eq!(page.left() - left.right(), px(GUTTER));
+        assert_eq!(f32::from(page.right()), 1400.0 - GUTTER);
+        assert_eq!((page.top(), page.bottom()), (left.top(), left.bottom()));
+        for gone in ["area-strip", "area-panes", "area-right"] {
+            assert!(cx.debug_bounds(gone).is_none(), "{gone} is under a page");
+        }
+        let row = at("tab-row-0", cx).center();
+        cx.simulate_click(row, gpui::Modifiers::none());
+        draw(cx);
+        assert!(cx.debug_bounds("area-page").is_none(), "the page stayed");
+        at("area-strip", cx);
     }
 
     /// #940: what a pane shows takes no room in the panel: its tab goes meanwhile, and the panel

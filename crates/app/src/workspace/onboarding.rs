@@ -80,6 +80,8 @@ pub(super) struct Onboarding {
 #[derive(Default)]
 pub(super) struct Spots {
     pub(super) sidebar: Rc<Cell<Bounds<Pixels>>>,
+    /// The strip of the tabs over the panes.
+    pub(super) strip: Rc<Cell<Bounds<Pixels>>>,
     pub(super) account: Rc<Cell<Bounds<Pixels>>>,
     /// The title bar's Memory & Files button.
     pub(super) panel: Rc<Cell<Bounds<Pixels>>>,
@@ -361,13 +363,15 @@ impl Workspace {
         if target == TourTarget::SettingsNav {
             return self.open.settings.is_some().then(|| spots.settings_nav.clone());
         }
-        // A page (Home, the wizard) covers the sidebar and the panes.
-        if self.page.is_some() {
+        // A page (Home, the wizard) covers all but the sidebar.
+        let beside = matches!(target, TourTarget::Sidebar | TourTarget::AccountButton);
+        if self.page.is_some() && !beside {
             return None;
         }
         let cell = match target {
             TourTarget::Center | TourTarget::SettingsNav => return None,
-            TourTarget::Tabbar | TourTarget::Sidebar => &spots.sidebar,
+            TourTarget::Tabbar => &spots.strip,
+            TourTarget::Sidebar => &spots.sidebar,
             TourTarget::AccountButton => &spots.account,
             TourTarget::PanelButton => &spots.panel,
             TourTarget::Pane => &spots.pane,
