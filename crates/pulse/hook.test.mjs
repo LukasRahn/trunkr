@@ -16,11 +16,11 @@ function tmp(t) {
   return dir
 }
 
-// This environment without what a pane or the test runner put in it.
+// This environment without what a pane (of either name) or the test runner put in it.
 function cleanEnv(extra) {
   const env = { ...process.env, ...extra }
   for (const k of Object.keys(env)) {
-    if ((k.startsWith('MANIFOLD_') && !(k in extra)) || k === 'ANTHROPIC_API_KEY' || k === 'NODE_TEST_CONTEXT') delete env[k]
+    if ((/^(TRUNKR|MANIFOLD)_/.test(k) && !(k in extra)) || k === 'ANTHROPIC_API_KEY' || k === 'NODE_TEST_CONTEXT') delete env[k]
   }
   return env
 }
@@ -34,7 +34,7 @@ function run(dir, event, payload, preload, extra = {}) {
     timeout: 20_000,
     env: cleanEnv({
       CLAUDE_CONFIG_DIR: dir,
-      MANIFOLD_PANE_ID: '1',
+      TRUNKR_PANE_ID: '1',
       NODE_OPTIONS: `--require "${preload.split(path.sep).join('/')}"`,
       ...extra
     })
@@ -68,7 +68,7 @@ test('a usage worker that cannot start still exits 0, silently, with the queued 
     '}'
   ].join('\n'))
 
-  const res = run(dir, 'stop', { session_id: 'sid-1' }, preload, { MANIFOLD_USAGE: '1', MANIFOLD_QUEUE_DIR: queue })
+  const res = run(dir, 'stop', { session_id: 'sid-1' }, preload, { TRUNKR_USAGE: '1', TRUNKR_QUEUE_DIR: queue })
 
   assert.equal(fs.readFileSync(failed, 'utf8'), '1', 'the spawn failed, and the hook listened')
   assert.deepEqual([res.status, res.stderr], [0, ''])
@@ -86,11 +86,11 @@ function hookPane(t) {
   const preload = path.join(dir, 'none.cjs')
   fs.writeFileSync(preload, '')
   const event = (name, payload = {}) => {
-    const res = run(dir, name, { session_id: 'sid-1', ...payload }, preload, { MANIFOLD_QUEUE_DIR: queue })
+    const res = run(dir, name, { session_id: 'sid-1', ...payload }, preload, { TRUNKR_QUEUE_DIR: queue })
     assert.deepEqual([res.status, res.stderr], [0, ''])
     const out = JSON.parse(res.stdout)
     const line = out.terminalSequence
-    return { out, state: line ? JSON.parse(line.slice('\x1b]777;manifold;'.length, -1)) : null }
+    return { out, state: line ? JSON.parse(line.slice('\x1b]777;trunkr;'.length, -1)) : null }
   }
   return { queue, event }
 }
@@ -278,9 +278,9 @@ function refreshAgainst(t, dir, body) {
     '  return req',
     '}'
   ].join('\n'))
-  const res = run(dir, 'usage-refresh', {}, preload, { MANIFOLD_USAGE: '1' })
+  const res = run(dir, 'usage-refresh', {}, preload, { TRUNKR_USAGE: '1' })
   assert.deepEqual([res.status, res.stderr], [0, ''])
-  const file = path.join(dir, 'manifold-pulse', 'usage-cache.json')
+  const file = path.join(dir, 'trunkr-pulse', 'usage-cache.json')
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null
 }
 
@@ -288,9 +288,9 @@ test('an answer without any limit keeps the last reading; one with limits replac
   const dir = tmp(t)
   fs.writeFileSync(path.join(dir, '.credentials.json'),
     JSON.stringify({ claudeAiOauth: { accessToken: 'test-token', expiresAt: Date.now() + 3_600_000 } }))
-  fs.mkdirSync(path.join(dir, 'manifold-pulse'))
+  fs.mkdirSync(path.join(dir, 'trunkr-pulse'))
   const last = { wk: 40, s5: 7, at: 1000, lim: [{ k: 'five_hour', u: 7, r: null }], rs: [] }
-  fs.writeFileSync(path.join(dir, 'manifold-pulse', 'usage-cache.json'), JSON.stringify(last))
+  fs.writeFileSync(path.join(dir, 'trunkr-pulse', 'usage-cache.json'), JSON.stringify(last))
 
   for (const body of ['{}', '{"error":{"type":"rate_limit"}}', '[]', 'null', '{"five_hour":null}']) {
     assert.deepEqual(refreshAgainst(t, dir, body), last, body)
@@ -298,6 +298,82 @@ test('an answer without any limit keeps the last reading; one with limits replac
   const fresh = refreshAgainst(t, dir, '{"five_hour":{"utilization":12},"seven_day":{"utilization":50}}')
   assert.deepEqual([fresh.s5, fresh.wk, fresh.lim.map((l) => l.k)], [12, 50, ['five_hour', 'seven_day']])
   assert.ok(fresh.at > last.at)
+})
+
+// --- Beside the app's former name -----------------------------------------------------------------
+
+// One event of the hook with just these pane variables, in a Claude folder whose settings.json
+// registers `hooks`: what it says and writes.
+function beside(t, hooks, env, event = 'stop') {
+  const dir = tmp(t)
+  const preload = path.join(dir, 'none.cjs')
+  fs.writeFileSync(preload, '')
+  const command = (name) => ({ hooks: [{ type: 'command', command: `node "${dir}/${name}/hook.cjs" ${event}` }] })
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ hooks: { Stop: hooks.map(command) } }))
+  const queue = (name, text) => {
+    fs.mkdirSync(path.join(dir, name))
+    fs.writeFileSync(path.join(dir, name, '0000000001-aaa111.txt'), text)
+    return path.join(dir, name)
+  }
+  const all = { TRUNKR_PANE_ID: '7', TRUNKR_QUEUE_DIR: queue('q', 'ours'), MANIFOLD_PANE_ID: '3', MANIFOLD_QUEUE_DIR: queue('fq', 'theirs') }
+  const pane = Object.fromEntries(Object.entries(all).filter(([k]) => env.includes(k.split('_')[0])))
+  const res = run(dir, event, { session_id: 'sid-1' }, preload, { TRUNKR_PANE_ID: '', ...pane })
+  assert.deepEqual([res.status, res.stderr], [0, ''])
+  const out = JSON.parse(res.stdout)
+  const left = ['q', 'fq'].filter((name) => fs.readdirSync(path.join(dir, name)).length > 0)
+  return { token: /^\x1b\]777;(\w+);/.exec(out.terminalSequence)?.[1], reason: out.reason, left }
+}
+const BOTH = ['trunkr-pulse', 'manifold-pulse']
+
+test('a pane of this app is reported by this hook, whichever else is registered', (t) => {
+  for (const hooks of [['trunkr-pulse'], BOTH]) {
+    const { token, reason, left } = beside(t, hooks, ['TRUNKR'])
+    assert.equal(token, 'trunkr')
+    assert.match(reason, /ours$/)
+    assert.deepEqual(left, ['fq'])
+  }
+})
+
+test('a pane of the former app is left to its own hook, its queued prompts too', (t) => {
+  // Both sets: the former app, started from a pane of this one, starts a pane.
+  for (const env of [['MANIFOLD'], ['MANIFOLD', 'TRUNKR']]) {
+    const { token, reason, left } = beside(t, BOTH, env)
+    assert.deepEqual([token, reason, left], [undefined, undefined, ['q', 'fq']])
+  }
+})
+
+test('without that hook, this one answers there, in the words of that pane', (t) => {
+  for (const env of [['MANIFOLD'], ['MANIFOLD', 'TRUNKR']]) {
+    const { token, reason, left } = beside(t, ['trunkr-pulse'], env)
+    assert.equal(token, 'manifold')
+    assert.match(reason, /theirs$/)
+    assert.deepEqual(left, ['q'])
+  }
+})
+
+test('outside a pane it says nothing', (t) => {
+  assert.equal(beside(t, ['trunkr-pulse'], []).token, undefined)
+})
+
+test('the usage shown is the newer reading of both hooks', (t) => {
+  const dir = tmp(t)
+  const preload = path.join(dir, 'none.cjs')
+  fs.writeFileSync(preload, '')
+  const reading = (name, at, wk) => {
+    fs.mkdirSync(path.join(dir, name), { recursive: true })
+    fs.writeFileSync(path.join(dir, name, 'usage-cache.json'), JSON.stringify({ wk, s5: 1, at, lim: [], rs: [] }))
+  }
+  const week = () => {
+    const out = JSON.parse(run(dir, 'prompt', { session_id: 'sid-1' }, preload, { TRUNKR_USAGE: '1' }).stdout)
+    return JSON.parse(out.terminalSequence.slice('\x1b]777;trunkr;'.length, -1)).wk
+  }
+  const now = Date.now()
+  reading('manifold-pulse', now - 3000, 40)
+  assert.equal(week(), 40)
+  reading('trunkr-pulse', now - 2000, 41)
+  assert.equal(week(), 41)
+  reading('manifold-pulse', now - 1000, 42)
+  assert.equal(week(), 42)
 })
 
 test('the cache to write is the full cache, or null when it holds no limit (#739)', () => {

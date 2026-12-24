@@ -4,13 +4,14 @@
  *
  * Reports the running agent's state back to Trunkr by writing a private OSC 777 line into the
  * pane's terminal (via the hook's `terminalSequence` output, which Claude Code writes to the PTY).
- * Trunkr parses `ESC ] 777 ; manifold ; <json> BEL` per pane.
+ * Trunkr parses `ESC ] 777 ; trunkr ; <json> BEL` per pane.
  *
  * Bundled with Trunkr and registered into Claude Code's settings.json when the user enables
  * "Trunkr Pulse" in Settings. Invoked as: node hook.cjs <event>
  *
  * Invariants: must NEVER crash, block, or print to stderr (Claude Code runs it on every tool call).
- * Emits nothing unless MANIFOLD_PANE_ID is set, so it's a no-op outside Trunkr.
+ * Emits nothing unless TRUNKR_PANE_ID is set, so it's a no-op outside Trunkr (PANE below: or the
+ * same variable under the app's former name).
  *
  * CommonJS + zero dependencies on purpose: maximally portable and directly `require`-able by the
  * unit test (which exercises the pure helpers below).
@@ -21,7 +22,46 @@ const os = require('os')
 const path = require('path')
 
 const BASE = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
-const DIR = path.join(BASE, 'manifold-pulse')
+const DIR = path.join(BASE, 'trunkr-pulse')
+
+// --- The app's former name -------------------------------------------------------------------------
+// The app was called Manifold. That one may be installed beside this one, with a hook of its own in
+// the same settings.json, and a shell it started may run on in this one. Claude Code then runs both
+// hooks at every event, and only one of them may answer:
+//  - A pane of this app has only the TRUNKR_ variables, so the former hook is silent there.
+//  - A pane with the former variables is the former app's, or was kept running from it. This app takes
+//    them out of the panes it starts (pane_env), so where both sets are there, the former app was
+//    started from one of our panes, and its own count. There the former hook answers, and this one
+//    only where Claude Code does not run that one, with the former line, which both apps read.
+const FORMER_DIR = 'manifold-pulse'
+
+function paneFrom(env) {
+  if (env.MANIFOLD_PANE_ID) {
+    return {
+      id: env.MANIFOLD_PANE_ID,
+      former: true,
+      usage: !!env.MANIFOLD_USAGE,
+      mentions: !!env.MANIFOLD_FILE_MENTIONS,
+      queue: env.MANIFOLD_QUEUE_DIR || ''
+    }
+  }
+  return {
+    id: env.TRUNKR_PANE_ID || '',
+    former: false,
+    usage: !!env.TRUNKR_USAGE,
+    mentions: !!env.TRUNKR_FILE_MENTIONS,
+    queue: env.TRUNKR_QUEUE_DIR || ''
+  }
+}
+const PANE = paneFrom(process.env)
+
+// Whether Claude Code runs the former hook as well: a hook command names its folder.
+function formerHookRuns() {
+  try {
+    const text = fs.readFileSync(path.join(BASE, 'settings.json'), 'utf8').replace(/^\uFEFF/, '')
+    return JSON.stringify(JSON.parse(text).hooks || {}).includes(FORMER_DIR)
+  } catch { return false }
+}
 
 // --- Plan-usage readout (Week/5h %) for the pane's Claude account ---------------------------------
 // The hook NEVER fetches inline (it must never block Claude). Instead each invocation
@@ -30,6 +70,8 @@ const DIR = path.join(BASE, 'manifold-pulse')
 // usage-refresh`) that does the HTTPS GET and writes the cache for next time. Per-account for free:
 // BASE follows CLAUDE_CONFIG_DIR, which login accounts set (resolveAccountEnv).
 const USAGE_CACHE = path.join(DIR, 'usage-cache.json')
+// The former hook's, about the same account (readCache takes the newer one).
+const FORMER_USAGE_CACHE = path.join(BASE, FORMER_DIR, 'usage-cache.json')
 const USAGE_LOCK = path.join(DIR, 'usage-refresh.lock')
 // `cedar_ember=1` adds the limit resets the account holds (#679), as Claude Code reads them. Not its
 // `skip_spend=1`: that would leave out the `extra_usage` the cards show.
@@ -118,12 +160,19 @@ function usageCacheToWrite(body, now) {
   return c.lim.length ? c : null
 }
 
+// The account's last reading, whichever hook took it; null for none.
+function readCache() {
+  const [own, former] = [USAGE_CACHE, FORMER_USAGE_CACHE].map(readJsonFile)
+    .map((c) => (c && typeof c.at === 'number' ? c : null))
+  return own && former ? (former.at > own.at ? former : own) : own || former
+}
+
 // Last-known usage to attach to the OSC line, or null if absent / too old to trust. Gated on
-// MANIFOLD_USAGE (Trunkr sets it per-pane only when the Pulse "account usage" sub-flag is on).
+// TRUNKR_USAGE (Trunkr sets it per-pane only when the Pulse "account usage" sub-flag is on).
 function readUsage() {
-  if (!process.env.MANIFOLD_USAGE) return null
-  const c = readJsonFile(USAGE_CACHE)
-  if (!c || typeof c.at !== 'number' || Date.now() - c.at > USAGE_SHOW_MS) return null
+  if (!PANE.usage) return null
+  const c = readCache()
+  if (!c || Date.now() - c.at > USAGE_SHOW_MS) return null
   const out = {}
   if (typeof c.wk === 'number') out.wk = c.wk
   if (typeof c.s5 === 'number') out.s5 = c.s5
@@ -137,10 +186,10 @@ function lockFresh() {
 // At a turn boundary, if the cache is stale and no refresher is already in flight, kick off the
 // detached worker. Best-effort throughout — usage must never affect Pulse or Claude.
 function maybeRefreshUsage(event) {
-  if (!process.env.MANIFOLD_USAGE) return
+  if (!PANE.usage) return
   if (event !== 'start' && event !== 'prompt' && event !== 'stop') return
-  const c = readJsonFile(USAGE_CACHE)
-  if (c && typeof c.at === 'number' && Date.now() - c.at < USAGE_TTL_MS) return
+  const c = readCache()
+  if (c && Date.now() - c.at < USAGE_TTL_MS) return
   if (lockFresh() || !oauthToken()) return
   try {
     fs.mkdirSync(DIR, { recursive: true })
@@ -168,7 +217,7 @@ function refreshUsage() {
       'anthropic-beta': 'oauth-2025-04-20',
       'anthropic-version': '2023-06-01',
       accept: 'application/json',
-      'user-agent': 'manifold-pulse'
+      'user-agent': 'trunkr-pulse'
     }
   }, (res) => {
     let body = ''
@@ -342,9 +391,9 @@ function deriveState(event, payload, extra) {
   return out
 }
 
-// The private OSC line Trunkr parses (ESC ] 777 ; manifold ; <json> BEL).
+// The private OSC line Trunkr parses (ESC ] 777 ; trunkr ; <json> BEL).
 function buildSequence(state) {
-  return '\x1b]777;manifold;' + JSON.stringify(state) + '\x07'
+  return (PANE.former ? '\x1b]777;manifold;' : '\x1b]777;trunkr;') + JSON.stringify(state) + '\x07'
 }
 
 // ---- I/O helpers (guarded; a hook must never throw) ----
@@ -444,7 +493,7 @@ function keepMainState(sid, state, ask) {
   } catch { /* ignore */ }
 }
 // ---- prompt queue (per-pane follow-up tasks) ----------------------------------------------------
-// MANIFOLD_QUEUE_DIR is this pane's OWN queue dir, resolved and guarded in main — the hook does no
+// TRUNKR_QUEUE_DIR is this pane's OWN queue dir, resolved and guarded in main — the hook does no
 // path math, so a hostile value can only point this at a directory main already vouched for.
 // Unset (a pane spawned by an older build, or any Claude outside Trunkr) → the whole feature is
 // inert. One file per prompt: taking the oldest is a readdir + unlink with no read-modify-write, so
@@ -454,7 +503,7 @@ const QUEUE_ENTRY_RE = /^\d{10}-[a-z0-9]{6}\.txt$/
 // Mirrors queue.rs: the hook runs OUTSIDE the build, under the plain `node` Claude Code spawns. The
 // duplication is one regex and one sort.
 function takeQueuedPrompt() {
-  const dir = process.env.MANIFOLD_QUEUE_DIR
+  const dir = PANE.queue
   if (!dir) return null
   let names
   // By code unit, as queue.rs sorts. NOT localeCompare: locale-independent order is the whole point
@@ -482,14 +531,14 @@ function takeQueuedPrompt() {
 // never hears "ready". (After a folder-trust question it does, because the screen is up by then,
 // which is how this went unnoticed.)
 //
-// So the start is ALSO written to a file in MANIFOLD_QUEUE_DIR, this pane's own dir, resolved and
+// So the start is ALSO written to a file in TRUNKR_QUEUE_DIR, this pane's own dir, resolved and
 // guarded in main like the prompt queue below: no path math here. It holds exactly the state the
 // terminalSequence carries, and Trunkr hands it to the pane where the line did not arrive. The
 // name can never be taken for a queued prompt (QUEUE_ENTRY_RE).
 const SESSION_START_FILE = 'session-started.json'
 
 function noteSessionStart(state) {
-  const dir = process.env.MANIFOLD_QUEUE_DIR
+  const dir = PANE.queue
   if (!dir) return
   try {
     fs.mkdirSync(dir, { recursive: true })
@@ -499,7 +548,7 @@ function noteSessionStart(state) {
 
 // The session is over: a file that says "started" must not outlive it.
 function forgetSessionStart() {
-  const dir = process.env.MANIFOLD_QUEUE_DIR
+  const dir = PANE.queue
   if (!dir) return
   try { fs.rmSync(path.join(dir, SESSION_START_FILE), { force: true }) } catch { /* ignore */ }
 }
@@ -593,7 +642,7 @@ function turnDuration(event, sid, liveSubs) {
 // File-mention mirror: on prompt submit, if enabled per-pane, attach the @-mentioned paths so
 // Trunkr can reveal them in the Files panel. Best-effort — never disturb Pulse.
 function attachMentions(event, payload, state) {
-  if (event !== 'prompt' || !process.env.MANIFOLD_FILE_MENTIONS) return
+  if (event !== 'prompt' || !PANE.mentions) return
   try {
     const files = extractMentions(typeof payload.prompt === 'string' ? payload.prompt : '')
     if (files.length) state.files = files
@@ -630,8 +679,9 @@ function attachQueuedPrompt(out) {
 // caller controls flushing before exit (issue #194: a bare process.exit(0) can truncate a large
 // async pipe write on macOS/Linux, same trap knowledge/hook.cjs already guards against).
 function main() {
-  // Outside Trunkr: do nothing (never touch a foreign terminal).
-  if (!process.env.MANIFOLD_PANE_ID) return JSON.stringify({ suppressOutput: true })
+  // Outside Trunkr: do nothing (never touch a foreign terminal). Nor where the former hook answers:
+  // the event would be reported twice, and its pane's queued prompt taken by the wrong one.
+  if (!PANE.id || (PANE.former && formerHookRuns())) return SILENT
 
   const arg = process.argv[2] || 'pre'
   // StopFailure runs instead of Stop when the turn ends on an API error (a rate limit, say): the

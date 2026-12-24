@@ -22,6 +22,7 @@ use trunkr_core::mcp_library::{
     self as library, CATALOG_FILE, CATALOG_URL, Catalog, MAX_CATALOG, RUNNERS, Run, Server,
 };
 use trunkr_core::mcp_probe::{self as probe, Heard, PROBE_SECS, Verdict};
+use trunkr_core::names;
 use trunkr_process::{Io, Launch, spawn};
 use trunkr_secrets::{SafeStorage, Zeroizing, decode_stored_key, is_js_whitespace};
 use trunkr_update::updater::{Fetch, HttpFetch};
@@ -364,8 +365,9 @@ fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdi
     };
     let mut env: Vec<(String, Option<String>)> =
         run.env.into_iter().map(|(k, v)| (k, Some(v))).collect();
-    // Never the way into a Trunkr this app was started from.
-    env.extend([HELPER_VAR, SOCK_VAR, TOKEN_VAR].map(|key| (key.to_owned(), None)));
+    // Never the way into a Trunkr this app was started from, of either name.
+    let ways_in = [HELPER_VAR, SOCK_VAR, TOKEN_VAR].into_iter().chain(names::FORMER_VARS);
+    env.extend(ways_in.map(|key| (key.to_owned(), None)));
     let cwd = trunkr_config::paths::home_dir().unwrap_or_else(std::env::temp_dir);
     let running = match spawn(&Launch { program, args: run.args }, &cwd, &env) {
         Ok(running) => running,

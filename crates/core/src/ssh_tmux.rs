@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value};
 
 use crate::js::{js_space, js_truthy};
-use crate::names::TMUX_PREFIX;
+use crate::names::{FORMER_TMUX_PREFIX, TMUX_PREFIX};
 use crate::ssh::{self, is_valid_session_id};
 use crate::ssh_guard::{last_visible_line, strip_terminal_noise};
 
@@ -87,10 +87,11 @@ fn exec_args(
     Ok(args)
 }
 
-/// The argv that lists the host's sessions of ours ([`TMUX_PREFIX`]). The remote command is one word holding no
-/// single quote (like [`ssh::keep_alive_command`]); the format sits in double quotes, since `#`
-/// starts a comment in a POSIX shell. It always exits 0 on the host ("no server running" is no
-/// error), so a failed ssh always means the connection failed, never the query.
+/// The argv that lists the host's tmux sessions, of which [`parse_list`] takes ours. The remote
+/// command is one word holding no single quote (like [`ssh::keep_alive_command`]); the format sits
+/// in double quotes, since `#` starts a comment in a POSIX shell. It always exits 0 on the host
+/// ("no server running" is no error), so a failed ssh always means the connection failed, never
+/// the query.
 pub fn list_args(p: &Value, key_exists: &dyn Fn(&str) -> bool) -> Result<Vec<String>, String> {
     let remote = concat!(
         "sh -c 'command -v tmux >/dev/null 2>&1 || { echo trunkr:no-tmux; exit 0; }; ",
@@ -103,12 +104,26 @@ pub fn list_args(p: &Value, key_exists: &dyn Fn(&str) -> bool) -> Result<Vec<Str
 /// A session of ours on a host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteSession {
-    /// The name without [`TMUX_PREFIX`], checked again on the way in.
+    /// The name without its prefix, checked again on the way in.
     pub id: String,
+    /// Started under the app's former name ([`FORMER_TMUX_PREFIX`]).
+    pub former: bool,
     /// When tmux made it, in Unix seconds.
     pub created: u64,
     /// A client is attached to it right now (some pane, somewhere).
     pub attached: bool,
+}
+
+impl RemoteSession {
+    /// Its name on the host.
+    pub fn name(&self) -> String {
+        session_name(&self.id, self.former)
+    }
+}
+
+/// What tmux calls session `id`.
+fn session_name(id: &str, former: bool) -> String {
+    format!("{}{id}", if former { FORMER_TMUX_PREFIX } else { TMUX_PREFIX })
 }
 
 /// The list command's output: whether the host has no tmux, and our sessions on it (none: tmux
@@ -125,7 +140,9 @@ pub fn parse_list(output: &str) -> (bool, Vec<RemoteSession>) {
             no_tmux = true;
             continue;
         }
-        let Some(rest) = line.strip_prefix(TMUX_PREFIX) else { continue };
+        let ours = line.strip_prefix(TMUX_PREFIX).map(|rest| (rest, false));
+        let former = || line.strip_prefix(FORMER_TMUX_PREFIX).map(|rest| (rest, true));
+        let Some((rest, former)) = ours.or_else(former) else { continue };
         let fields: Vec<&str> = rest.split(' ').collect();
         let [id, created, attached] = fields[..] else { continue };
         if !is_valid_session_id(id) || !digits(created, 12) || !digits(attached, 6) {
@@ -133,6 +150,7 @@ pub fn parse_list(output: &str) -> (bool, Vec<RemoteSession>) {
         }
         sessions.push(RemoteSession {
             id: id.to_owned(),
+            former,
             created: created.parse().unwrap_or_default(),
             attached: attached.parse::<u32>().is_ok_and(|n| n > 0),
         });
@@ -140,13 +158,15 @@ pub fn parse_list(output: &str) -> (bool, Vec<RemoteSession>) {
     (no_tmux, sessions)
 }
 
-/// The argv that ends one session, and the only way to one: the id is checked against the
-/// generated charset again (it came from the host), and a session a pane still uses is refused
-/// here too, not only by a button that is not drawn. The host swallows tmux's own failure (gone
-/// already is the goal); the list read afterwards is what counts.
+/// The argv that ends session `id`, one from under the app's former name (`former`) or not, and
+/// the only way to one: the id is checked against the generated charset again (it came from the
+/// host), and a session a pane still uses is refused here too, not only by a button that is not
+/// drawn (whichever name it has: which of the two that pane is in, only the host knows). The host
+/// swallows tmux's own failure (gone already is the goal); the list read afterwards is what counts.
 pub fn kill_args(
     p: &Value,
     id: &str,
+    former: bool,
     live: &HashSet<String>,
     key_exists: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<String>, String> {
@@ -156,7 +176,8 @@ pub fn kill_args(
     if live.contains(id) {
         return Err("Session is still in use by a pane".into());
     }
-    let remote = format!("sh -c 'tmux kill-session -t {TMUX_PREFIX}{id} 2>/dev/null; exit 0'");
+    let name = session_name(id, former);
+    let remote = format!("sh -c 'tmux kill-session -t {name} 2>/dev/null; exit 0'");
     exec_args(p, &remote, key_exists)
 }
 
@@ -289,7 +310,7 @@ mod tests {
         let bad = json!({"id": "p1", "host": "-oProxyCommand=x", "keepAlive": true});
         assert!(list_args(&bad, &|_| false).is_err());
         let live = HashSet::new();
-        assert!(kill_args(&bad, "abcd1234", &live, &|_| false).is_err());
+        assert!(kill_args(&bad, "abcd1234", false, &live, &|_| false).is_err());
     }
 
     #[test]
@@ -297,6 +318,8 @@ mod tests {
         let out = concat!(
             "<ours>abcd1234 1700000000 0\r\n",
             "  <ours>zz99 1700000001 2  \n",
+            "<former>abcd1234 1690000000 0\n",
+            "<former>ABCD1234 1 0\n",
             "other 1700000000 1\n",
             "<ours>ABCD1234 1 0\n",
             "<ours>abc 1 0\n",
@@ -307,16 +330,26 @@ mod tests {
             "trunkr:no-tmux-x\n",
             "\n"
         )
-        .replace("<ours>", TMUX_PREFIX);
+        .replace("<ours>", TMUX_PREFIX)
+        .replace("<former>", FORMER_TMUX_PREFIX);
         let (no_tmux, sessions) = parse_list(&out);
         assert!(!no_tmux);
+        let session = |id: &str, former, created, attached| RemoteSession {
+            id: id.into(),
+            former,
+            created,
+            attached,
+        };
         assert_eq!(
             sessions,
             [
-                RemoteSession { id: "abcd1234".into(), created: 1_700_000_000, attached: false },
-                RemoteSession { id: "zz99".into(), created: 1_700_000_001, attached: true },
+                session("abcd1234", false, 1_700_000_000, false),
+                session("zz99", false, 1_700_000_001, true),
+                session("abcd1234", true, 1_690_000_000, false),
             ]
         );
+        assert_eq!(sessions[0].name(), format!("{TMUX_PREFIX}abcd1234"));
+        assert_eq!(sessions[2].name(), format!("{FORMER_TMUX_PREFIX}abcd1234"));
         assert_eq!(parse_list("trunkr:no-tmux\n"), (true, vec![]));
         assert_eq!(parse_list(""), (false, vec![]));
     }
@@ -326,19 +359,21 @@ mod tests {
         let live: HashSet<String> = ["inuse123".to_string()].into();
         let p = profile();
         assert_eq!(
-            kill_args(&p, "x'; rm -rf ~", &live, &|_| false).unwrap_err(),
+            kill_args(&p, "x'; rm -rf ~", false, &live, &|_| false).unwrap_err(),
             "Invalid session id"
         );
-        assert_eq!(
-            kill_args(&p, "inuse123", &live, &|_| false).unwrap_err(),
-            "Session is still in use by a pane"
-        );
-        let args = kill_args(&p, "gone1234", &live, &|_| false).unwrap();
-        assert_eq!(args[..EXEC_ARGS.len()], EXEC_ARGS);
-        assert_eq!(
-            args.last().unwrap(),
-            &format!("sh -c 'tmux kill-session -t {TMUX_PREFIX}gone1234 2>/dev/null; exit 0'")
-        );
+        for (former, prefix) in [(false, TMUX_PREFIX), (true, FORMER_TMUX_PREFIX)] {
+            assert_eq!(
+                kill_args(&p, "inuse123", former, &live, &|_| false).unwrap_err(),
+                "Session is still in use by a pane"
+            );
+            let args = kill_args(&p, "gone1234", former, &live, &|_| false).unwrap();
+            assert_eq!(args[..EXEC_ARGS.len()], EXEC_ARGS);
+            assert_eq!(
+                args.last().unwrap(),
+                &format!("sh -c 'tmux kill-session -t {prefix}gone1234 2>/dev/null; exit 0'")
+            );
+        }
     }
 
     #[test]

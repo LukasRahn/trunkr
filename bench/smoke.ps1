@@ -68,10 +68,10 @@ if ($Config) {
 }
 
 # The app inherits this process's environment: what a session or a shell set for itself
-# (CLAUDE*, the panes' own, TRUNKR*, NO_COLOR) goes for the run and comes back after it.
+# (CLAUDE*, the panes' own, NO_COLOR) goes for the run and comes back after it.
 $cleaned = @{}
-$paneVar = Get-StoredName 'PANE_VAR'
-Get-ChildItem Env: | Where-Object { $_.Name -like 'CLAUDE*' -or $_.Name -like "$paneVar*" -or $_.Name -like 'TRUNKR*' -or $_.Name -eq 'NO_COLOR' } |
+$paneVar, $formerVar = (Get-StoredName 'PANE_VAR'), (Get-StoredName 'FORMER_PANE_VAR')
+Get-ChildItem Env: | Where-Object { $_.Name -like 'CLAUDE*' -or $_.Name -like "$paneVar*" -or $_.Name -like "$formerVar*" -or $_.Name -eq 'NO_COLOR' } |
   ForEach-Object { $cleaned[$_.Name] = $_.Value }
 foreach ($name in $cleaned.Keys) { Remove-Item -LiteralPath "Env:$name" }
 # Whatever the config says, the run stays out of the user's real Discord status.

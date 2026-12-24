@@ -38,7 +38,7 @@ done
 # keystore settings.
 . "$here/../names.sh"
 config=$(stored CONFIG_FILE)
-for v in $(compgen -e | grep -E "^(CLAUDE|ANTHROPIC|TRUNKR|$(stored PANE_VAR)|OPENAI|DBUS_|GNOME_KEYRING|KDE_)"); do unset "$v"; done
+for v in $(compgen -e | grep -E "^(CLAUDE|ANTHROPIC|$(stored PANE_VAR)|$(stored FORMER_PANE_VAR)|OPENAI|DBUS_|GNOME_KEYRING|KDE_)"); do unset "$v"; done
 unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR DESKTOP_SESSION
 root=$(mktemp -d)
 

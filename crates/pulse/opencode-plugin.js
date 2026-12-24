@@ -3,11 +3,17 @@
 // Trunkr puts this file in a folder of its own and points `OPENCODE_CONFIG_DIR` at that folder,
 // only in the environment of its panes, so OpenCode loads it there and nowhere else. Nothing of
 // the user's OpenCode config is touched. It writes the same private line as the Claude Code hook,
-// `ESC ] 777 ; manifold ; <json> BEL`, straight onto OpenCode's own terminal (in the TUI that is
+// `ESC ] 777 ; trunkr ; <json> BEL`, straight onto OpenCode's own terminal (in the TUI that is
 // the pane's pty), with `agent: "opencode"`. Only when that terminal is a TTY and the pane set
-// `MANIFOLD_PANE_ID`: piped (`opencode run | …`), the line would end up in the output.
+// `TRUNKR_PANE_ID`: piped (`opencode run | …`), the line would end up in the output.
+//
+// The app was called Manifold, and a pane from then can run on in this one: it has only the former
+// variable, and gets the former line, which both apps read. Unless the former plugin still lies
+// beside this one: OpenCode loads both, and that one answers there.
 //
 // OpenCode loads every exported function of a plugin file as a plugin: export nothing else.
+
+import { existsSync } from 'node:fs'
 
 const LABELS = {
   shell: 'Shell', editing: 'Editing', reading: 'Reading', subagent: 'Subagent',
@@ -53,9 +59,14 @@ function detailFor(tool, args) {
 }
 
 // The hooks for one OpenCode process, writing to `out` (its stdout) with `env` (its environment);
-// `proc` (the process) says when it exits.
-function pulseHooks(env, out, proc) {
-  const live = !!(env && env.MANIFOLD_PANE_ID && out && out.isTTY)
+// `proc` (the process) says when it exits, `formerBeside` whether the former plugin runs too.
+function pulseHooks(env, out, proc, formerBeside) {
+  // As in the Claude Code hook: this app takes the former variables out of its own panes, so a pane
+  // that has them is not one of them.
+  const former = !!(env && env.MANIFOLD_PANE_ID)
+  const pane = former ? !formerBeside : !!(env && env.TRUNKR_PANE_ID)
+  const live = !!(pane && out && out.isTTY)
+  const start = former ? '\x1b]777;manifold;' : '\x1b]777;trunkr;'
   // Sessions a subagent runs in: their status is not the pane's (their idle is not the turn's end).
   const children = new Set()
   // Sessions whose turn runs: the end of one is reported once, though OpenCode says it twice
@@ -70,7 +81,7 @@ function pulseHooks(env, out, proc) {
     const line = JSON.stringify(state)
     if (line === last) return
     last = line
-    try { out.write('\x1b]777;manifold;' + line + '\x07') } catch { /* a closed terminal */ }
+    try { out.write(start + line + '\x07') } catch { /* a closed terminal */ }
   }
 
   function onEvent(event) {
@@ -138,7 +149,12 @@ function pulseHooks(env, out, proc) {
   }
 }
 
-export const TrunkrPulse = async () => pulseHooks(process.env, process.stdout, process)
+function formerPluginBeside() {
+  try { return existsSync(new URL('./manifold-pulse.js', import.meta.url)) } catch { return false }
+}
+
+export const TrunkrPulse = async () =>
+  pulseHooks(process.env, process.stdout, process, formerPluginBeside())
 
 // For the tests: a property, not an export (see above).
 TrunkrPulse.pulseHooks = pulseHooks

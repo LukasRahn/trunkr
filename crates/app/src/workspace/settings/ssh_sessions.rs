@@ -11,7 +11,6 @@ use chrono::TimeZone;
 use gpui::{AnyElement, App, Context, Task, WeakEntity, Window, div, prelude::*, px};
 use serde_json::{Map, Value};
 use trunkr_core::chrome::{ChromeTheme, tokens};
-use trunkr_core::names::TMUX_PREFIX;
 use trunkr_core::ssh::identity_file_on_disk;
 use trunkr_core::ssh_tmux::{self, RemoteSession};
 use trunkr_ui::{Button, ButtonVariant, Pressed, Size, Tip, confirm, hsla};
@@ -81,14 +80,16 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// Ends session `id` on `profile`'s host, then reads the list again: that is what counts.
-    fn end_ssh_session(&mut self, profile: String, id: &str, cx: &mut Context<Self>) {
+    /// Ends session `s` on `profile`'s host, then reads the list again: that is what counts.
+    fn end_ssh_session(&mut self, profile: String, s: &RemoteSession, cx: &mut Context<Self>) {
         if self.ssh_sessions.as_ref().is_none_or(|s| s.profile != profile) {
             return;
         }
         // Decided now, against what runs now and the config, never from what the list showed.
         let live = self.live_ssh_sessions(cx);
-        let args = profile_args(cx, &profile, |p, key| ssh_tmux::kill_args(p, id, &live, key));
+        let args = profile_args(cx, &profile, |p, key| {
+            ssh_tmux::kill_args(p, &s.id, s.former, &live, key)
+        });
         let Some(open) = &mut self.ssh_sessions else { return };
         match args {
             Err(note) => open.view = View::Note(note),
@@ -162,18 +163,18 @@ fn session_row(
     } else {
         "orphaned"
     };
-    let key = hash(&s.id);
+    let key = hash(&s.name());
     let meta = format!("{} \u{b7} {state}", created_text(s.created));
     let end = (!live).then(|| {
-        let (profile, id, attached) = (profile.to_owned(), s.id.clone(), s.attached);
-        let end = Button::new(("set-ssh-sess-end", hash(&s.id)), "End")
+        let (profile, session) = (profile.to_owned(), s.clone());
+        let end = Button::new(("set-ssh-sess-end", key), "End")
             .size(Size::Compact)
             .variant(ButtonVariant::Ghost)
             .on_press(cx.listener(move |_, _: &Pressed, window, cx| {
                 let panel = cx.entity().downgrade();
-                ask_end(panel, &profile, &id, attached, window, cx);
+                ask_end(panel, &profile, &session, window, cx);
             }));
-        Tip::new(("set-ssh-sess-end-tip", hash(&s.id)), "End this remote tmux session", end)
+        Tip::new(("set-ssh-sess-end-tip", key), "End this remote tmux session", end)
     });
     div()
         .flex()
@@ -182,7 +183,7 @@ fn session_row(
         .pr(px(14.0))
         .py(px(6.0))
         .child(
-            trunkr_ui::cut_text(("set-ssh-sess-name", key), format!("{TMUX_PREFIX}{}", s.id))
+            trunkr_ui::cut_text(("set-ssh-sess-name", key), s.name())
                 .flex_1()
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text)),
@@ -218,21 +219,20 @@ fn created_text(secs: u64) -> String {
 fn ask_end(
     panel: WeakEntity<SettingsPanel>,
     profile: &str,
-    id: &str,
-    attached: bool,
+    s: &RemoteSession,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let title = format!("End session \u{201c}{TMUX_PREFIX}{id}\u{201d}?");
-    let body = if attached {
+    let title = format!("End session \u{201c}{}\u{201d}?", s.name());
+    let body = if s.attached {
         "A client is attached to this session right now. Ending it terminates whatever runs inside."
     } else {
         "Ends the remote tmux session and whatever still runs inside it."
     };
-    let (profile, id) = (profile.to_owned(), id.to_owned());
+    let (profile, s) = (profile.to_owned(), s.clone());
     confirm(window, cx, title, body, "End session", "Cancel", move |ok, _, cx| {
         if ok {
-            let _ = panel.update(cx, |panel, cx| panel.end_ssh_session(profile, &id, cx));
+            let _ = panel.update(cx, |panel, cx| panel.end_ssh_session(profile, &s, cx));
         }
     });
 }

@@ -359,8 +359,9 @@ pub struct Pulse {
 /// The environment a pane's shell gets on top of the app's own: `Some` sets a variable, `None`
 /// removes it. The pane variables this pane does not set are removed: the app itself may have been
 /// started from a Trunkr pane, and that pane's id and queue folder must not reach a pane here (the
-/// hook would take that pane's queued prompts). `queue_dir` gives the pane's prompt-queue folder,
-/// asked only while Pulse is on.
+/// hook would take that pane's queued prompts). So are the former app's ([`names::FORMER_VARS`]):
+/// with them its hook and ours would take the pane for one of its own. `queue_dir` gives the pane's
+/// prompt-queue folder, asked only while Pulse is on.
 pub fn pane_env(
     pane_id: &str,
     pulse: Pulse,
@@ -368,7 +369,9 @@ pub fn pane_env(
 ) -> Vec<(String, Option<String>)> {
     let on = |set: bool| set.then(|| "1".to_owned());
     let queue = if pulse.enabled { queue_dir(pane_id) } else { None };
-    vec![
+    let mut env: Vec<(String, Option<String>)> =
+        names::FORMER_VARS.map(|key| (key.to_owned(), None)).into();
+    env.extend([
         // Programs like Claude Code pick their colours and drawing from these.
         ("TERM".into(), Some("xterm-256color".into())),
         ("COLORTERM".into(), Some("truecolor".into())),
@@ -385,11 +388,11 @@ pub fn pane_env(
         (names::PANE_ID_VAR.into(), Some(pane_id.into())),
         // Pulse's usage readout, only while Pulse is on.
         (names::USAGE_VAR.into(), on(pulse.enabled && pulse.usage)),
-        // Only ever removed: a pane of an earlier app sets it, and nothing here reads the paths the
-        // hook would then report.
+        // Only ever removed: nothing here reads the paths the hook would then report.
         (names::FILE_MENTIONS_VAR.into(), None),
         (names::QUEUE_DIR_VAR.into(), queue.map(|dir| dir.to_string_lossy().into_owned())),
-    ]
+    ]);
+    env
 }
 
 /// Whether an inherited `CLAUDE_CONFIG_DIR` must be dropped: when it lies inside Trunkr's own
@@ -851,6 +854,20 @@ mod tests {
         for key in [names::USAGE_VAR, names::FILE_MENTIONS_VAR, names::QUEUE_DIR_VAR] {
             assert_eq!(get(&env, key), None, "{key}");
         }
+    }
+
+    /// Whatever the app was started from: no variable of the former app reaches a pane, so its hook
+    /// stays silent there, and ours reads its own.
+    #[test]
+    fn a_pane_gets_no_variable_of_the_former_app() {
+        let env = pane_env("pane-1", Pulse { enabled: true, usage: true }, |_| Some("/q".into()));
+        let former = env.iter().filter(|(key, _)| key.starts_with(names::FORMER_PANE_VAR));
+        let mut removed: Vec<&str> = Vec::new();
+        for (key, value) in former {
+            assert_eq!(*value, None, "{key}");
+            removed.push(key);
+        }
+        assert_eq!(removed, names::FORMER_VARS);
     }
 
     #[test]

@@ -1,6 +1,11 @@
 //! The hook in Claude Code's `settings.json`. The file also belongs to Claude Code and other tools,
 //! so only what is ours is touched, a file that cannot be understood is never written, and nothing
 //! is written when nothing changed.
+//!
+//! The app under its former name has a hook of its own in the same file, in a folder of its own
+//! ([`FORMER_MARKER`]). While that app is here, its hook is a foreign one like any other: both are
+//! registered, and `hook.cjs` sees to it that one of them answers in a pane. Once it is gone, its
+//! registration goes too ([`retire_former`]).
 
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -14,6 +19,8 @@ use crate::uninstall::subfolders;
 
 /// Every command of ours contains it: it is the folder the hook is installed in.
 pub const MARKER: &str = names::PULSE_DIR;
+/// Every command of the former app's hook contains it.
+pub const FORMER_MARKER: &str = names::OLD_PULSE_DIR;
 
 /// The hook. Subagents' calls repeat the main agent's line (#457).
 pub const HOOK_JS: &str = include_str!("../hook.cjs");
@@ -36,7 +43,8 @@ const EVENTS: [(&str, &str, Option<&str>); 11] = [
 
 type Settings = Map<String, Value>;
 
-/// The settings.json as it was before our first edit, beside it ([`write_settings`]).
+/// The settings.json as it was before our first edit, beside it ([`write_settings`]). The former
+/// app's own copy is older still: beside that one, none is made.
 pub const SETTINGS_BACKUP: &str = names::CLAUDE_SETTINGS_BACKUP;
 
 /// Where Claude Code runs the hook from: `<claude dir>/<MARKER>/hook.cjs`, spelled as Node's
@@ -79,15 +87,29 @@ fn node_normalize(p: &str, win: bool) -> String {
     if body.is_empty() && prefix.is_empty() { ".".into() } else { format!("{prefix}{body}") }
 }
 
-/// A group is ours when one of its commands contains the marker. Total over junk a foreign tool
-/// left in the shared file: a junk entry is simply not ours.
-fn is_ours(group: &Value) -> bool {
-    let Some(hooks) = group.get("hooks").and_then(Value::as_array) else { return false };
-    hooks.iter().any(|h| h.get("command").and_then(Value::as_str).is_some_and(is_marked))
+/// Whether a hook's command contains `marker`. Total over junk a foreign tool left in the shared
+/// file: a junk entry simply has none.
+fn is_marked(hook: &Value, marker: &str) -> bool {
+    hook.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(marker))
 }
 
-fn is_marked(command: &str) -> bool {
-    command.contains(MARKER)
+/// A group is ours when one of its commands contains the marker.
+fn is_ours(group: &Value) -> bool {
+    has_marked(group, MARKER)
+}
+
+fn has_marked(group: &Value, marker: &str) -> bool {
+    let hooks = group.get("hooks").and_then(Value::as_array);
+    hooks.is_some_and(|hooks| hooks.iter().any(|h| is_marked(h, marker)))
+}
+
+/// `group` without the hooks `marker` marks; `None` when it has no other. A tool that sorts the
+/// file by matcher puts another's hook into our group.
+fn others_in(group: &Value, marker: &str) -> Option<Value> {
+    let mut rest = group.clone();
+    let hooks = rest.get_mut("hooks").and_then(Value::as_array_mut)?;
+    hooks.retain(|h| !is_marked(h, marker));
+    (!hooks.is_empty()).then_some(rest)
 }
 
 /// An event's group list; `null` counts as empty.
@@ -100,10 +122,13 @@ fn walkable(list: &Value) -> bool {
     list.is_null() || list.as_array().is_some_and(|l| l.iter().all(Value::is_object))
 }
 
-/// The groups that are not ours, or `None` when dropping ours emptied the event. A list that was
-/// empty already stays (#157): it is a foreign key, not ours to delete.
-fn without_ours(all: &[Value]) -> Option<Value> {
-    let kept: Vec<Value> = all.iter().filter(|g| !is_ours(g)).cloned().collect();
+/// The groups without the hooks `marker` marks, or `None` when that emptied the event. A list that
+/// was empty already stays (#157): it is a foreign key, not ours to delete.
+fn without(all: &[Value], marker: &str) -> Option<Value> {
+    let kept = all
+        .iter()
+        .filter_map(|g| if has_marked(g, marker) { others_in(g, marker) } else { Some(g.clone()) });
+    let kept: Vec<Value> = kept.collect();
     (!kept.is_empty() || all.is_empty()).then_some(Value::Array(kept))
 }
 
@@ -131,7 +156,10 @@ pub fn add(settings: &Settings, hook: &str) -> Settings {
                 for g in all {
                     if !is_ours(g) {
                         next.push(g.clone());
-                    } else if !inserted {
+                        continue;
+                    }
+                    next.extend(others_in(g, MARKER));
+                    if !inserted {
                         next.push(group(hook, arg, matcher));
                         inserted = true;
                     }
@@ -142,7 +170,7 @@ pub fn add(settings: &Settings, hook: &str) -> Settings {
                 hooks.insert(event.clone(), Value::Array(next));
             }
             None => {
-                if let Some(kept) = without_ours(all) {
+                if let Some(kept) = without(all, MARKER) {
                     hooks.insert(event.clone(), kept);
                 }
             }
@@ -160,11 +188,15 @@ pub fn add(settings: &Settings, hook: &str) -> Settings {
 
 /// `settings` without our groups; foreign groups and other keys stay.
 pub fn remove(settings: &Settings) -> Settings {
+    remove_marked(settings, MARKER)
+}
+
+fn remove_marked(settings: &Settings, marker: &str) -> Settings {
     let mut next = settings.clone();
     let Some(existing) = settings.get("hooks").and_then(Value::as_object) else { return next };
     let hooks: Settings = existing
         .iter()
-        .filter_map(|(event, list)| without_ours(groups(list)).map(|kept| (event.clone(), kept)))
+        .filter_map(|(event, list)| without(groups(list), marker).map(|kept| (event.clone(), kept)))
         .collect();
     next.insert("hooks".into(), Value::Object(hooks));
     next
@@ -221,7 +253,8 @@ pub fn write_settings(dir: &Path, settings: &Settings) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let path = dir.join("settings.json");
     let bak = dir.join(SETTINGS_BACKUP);
-    if path.exists() && !bak.exists() {
+    let former = dir.join(names::FORMER_CLAUDE_SETTINGS_BACKUP);
+    if path.exists() && !bak.exists() && !former.exists() {
         fs::copy(&path, &bak)?;
     }
     // A link (into a dotfiles repo) stays a link: the file it points at is written.
@@ -256,9 +289,21 @@ fn command_safe(hook: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Takes our groups out of `dir`'s settings.json; a missing file stays missing.
+/// Takes our groups out of `dir`'s settings.json, and the former app's, for "Delete my data", which
+/// deletes both hooks: a registration left without its file fails at every event. A missing file
+/// stays missing.
 pub fn unregister(dir: &Path) -> io::Result<()> {
-    update(dir, remove)
+    update(dir, |settings| remove_marked(&remove(settings), FORMER_MARKER))
+}
+
+/// Takes the former app's hook, and no other, out of the settings.json of `claude_dir` and of every
+/// login profile of `profiles`: only where that app is gone, as its hook then only costs a start of
+/// Node at every event. The hook's file stays: a Claude Code that has been running since still
+/// calls it. Best effort, as [`refresh`].
+pub fn retire_former(claude_dir: &Path, profiles: &[PathBuf]) {
+    for dir in profiles.iter().map(PathBuf::as_path).chain([claude_dir]) {
+        let _ = update(dir, |settings| remove_marked(settings, FORMER_MARKER));
+    }
 }
 
 /// Puts the bundled hook at `hook`, unless it is there byte for byte. Atomic, so Claude Code never
@@ -293,11 +338,11 @@ pub fn enable(claude_dir: &Path, profiles: &[PathBuf]) -> io::Result<()> {
 /// profile that cannot be written keeps the hook copy: it may still name it, and Claude Code would
 /// fail on every event there without it.
 pub fn disable(claude_dir: &Path, profiles: &[PathBuf], profiles_root: &Path) -> io::Result<()> {
-    unregister(claude_dir)?;
+    update(claude_dir, remove)?;
     let mut all_out = true;
     let on_disk = subfolders(profiles_root);
     for dir in profiles.iter().chain(&on_disk) {
-        all_out &= unregister(dir).is_ok();
+        all_out &= update(dir, remove).is_ok();
     }
     if all_out {
         let _ = fs::remove_file(hook_path(claude_dir));
@@ -323,8 +368,9 @@ pub fn refresh(claude_dir: &Path, profiles: &[PathBuf]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HOOK_JS, Settings, add, disable, enable, groups, hook_path, install_into, is_ours,
-        node_normalize, read_settings, refresh, remove, write_settings,
+        FORMER_MARKER, HOOK_JS, Settings, add, disable, enable, groups, hook_path, install_into,
+        is_ours, node_normalize, read_settings, refresh, remove, retire_former, unregister,
+        write_settings,
     };
     use serde_json::{Map, Value, json};
     use std::fs;
@@ -335,20 +381,33 @@ mod tests {
     /// ones as `names.rs`, or a pane goes silent.
     #[test]
     fn the_scripts_say_the_names_of_names_rs() {
-        let osc = format!("'\\x1b]777;{}'", names::PULSE_OSC);
+        let osc = |name: &str| format!("'\\x1b]777;{name}'");
         let var = |name: &str| format!("env.{name}");
         let hook = [
-            osc.clone(),
+            osc(names::PULSE_OSC),
+            osc(names::FORMER_PULSE_OSC),
             format!("path.join(BASE, '{}')", names::PULSE_DIR),
+            format!("FORMER_DIR = '{}'", names::OLD_PULSE_DIR),
             var(names::PANE_ID_VAR),
             var(names::USAGE_VAR),
             var(names::QUEUE_DIR_VAR),
             var(names::FILE_MENTIONS_VAR),
+            var(names::FORMER_PANE_ID_VAR),
+            var(names::FORMER_USAGE_VAR),
+            var(names::FORMER_QUEUE_DIR_VAR),
+            var(names::FORMER_FILE_MENTIONS_VAR),
         ];
         for word in &hook {
             assert!(HOOK_JS.contains(word), "hook.cjs has no {word}");
         }
-        for word in [osc, var(names::PANE_ID_VAR)] {
+        let plugin = [
+            osc(names::PULSE_OSC),
+            osc(names::FORMER_PULSE_OSC),
+            var(names::PANE_ID_VAR),
+            var(names::FORMER_PANE_ID_VAR),
+            format!("'./{}'", names::FORMER_OPENCODE_PLUGIN),
+        ];
+        for word in plugin {
             assert!(crate::opencode::PLUGIN_JS.contains(&word), "opencode-plugin.js has no {word}");
         }
     }
@@ -383,6 +442,11 @@ mod tests {
 
     fn stale(arg: &str) -> Value {
         group(format!("node \"/old/{}/hook.cjs\" {arg}", names::PULSE_DIR))
+    }
+
+    /// The former app's hook, as that app registers it.
+    fn formers(arg: &str) -> Value {
+        group(format!("node \"/x/{FORMER_MARKER}/hook.cjs\" {arg}"))
     }
 
     fn hooks_of(settings: &Map<String, Value>) -> Value {
@@ -527,6 +591,100 @@ mod tests {
         let command = format!("node \"{}\" start", hook());
         let mixed = json!({"hooks": [null, {"type": "command", "command": command}]});
         assert!(has(&obj(json!({"hooks": {"SessionStart": [mixed]}}))));
+    }
+
+    /// A hook another tool put into our group is not ours to drop, whether ours goes or is
+    /// written again.
+    #[test]
+    fn another_hook_in_our_group_stays() {
+        let both = json!({"matcher": "*", "hooks": [
+            {"type": "command", "command": format!("node \"{}\" pre", hook())},
+            {"type": "command", "command": "node o.js"},
+        ]});
+        let other = json!({"matcher": "*", "hooks": [{"type": "command", "command": "node o.js"}]});
+        let s = obj(json!({"hooks": {"PreToolUse": [both]}}));
+        assert_eq!(hooks_of(&remove(&s)), json!({"PreToolUse": [other]}));
+        let next = add(&s, &hook());
+        let ours = add(&Map::new(), &hook())["hooks"]["PreToolUse"][0].clone();
+        assert_eq!(next["hooks"]["PreToolUse"], json!([other, ours]));
+        assert_eq!(add(&next, &hook()), next);
+    }
+
+    /// The former app installed beside this one: neither switching Pulse on, nor a start, nor
+    /// switching it off touches its hook; what it does to the file is the same the other way
+    /// round, as each knows its own marker only.
+    #[test]
+    fn the_former_apps_hook_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join(".claude");
+        let theirs = json!({"model": "opus", "hooks": {
+            "PreToolUse": [formers("pre")], "Stop": [formers("stop"), foreign("a")],
+        }});
+        write_settings(&claude, &obj(theirs.clone())).unwrap();
+        let former_hook = claude.join(FORMER_MARKER).join("hook.cjs");
+        fs::create_dir_all(former_hook.parent().unwrap()).unwrap();
+        fs::write(&former_hook, "theirs").unwrap();
+
+        enable(&claude, &[]).unwrap();
+        refresh(&claude, &[]).unwrap();
+        let settings = read_settings(&claude).unwrap();
+        let stop = settings["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop[..2], [formers("stop"), foreign("a")]);
+        assert!(stop.len() == 3 && is_ours(&stop[2]));
+        assert_eq!(settings["hooks"]["PreToolUse"][0], formers("pre"));
+        assert!(!FORMER_MARKER.contains(super::MARKER) && !super::MARKER.contains(FORMER_MARKER));
+
+        disable(&claude, &[], &dir.path().join("claude-profiles")).unwrap();
+        assert_eq!(Value::Object(read_settings(&claude).unwrap()), theirs);
+        assert_eq!(fs::read_to_string(&former_hook).unwrap(), "theirs");
+
+        // Only the deletion of all data, which deletes both hooks' files, takes both out.
+        enable(&claude, &[]).unwrap();
+        unregister(&claude).unwrap();
+        let rest = json!({"model": "opus", "hooks": {"Stop": [foreign("a")]}});
+        assert_eq!(Value::Object(read_settings(&claude).unwrap()), rest);
+    }
+
+    /// The former app gone: its hook leaves the settings and ours stays, once in each event. Its
+    /// file stays for a Claude Code that still runs, and nothing is written a second time.
+    #[test]
+    fn a_former_app_that_is_gone_leaves_no_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let (claude, account) = (dir.path().join(".claude"), dir.path().join("account"));
+        for folder in [&claude, &account] {
+            let theirs =
+                json!({"hooks": {"Stop": [formers("stop"), foreign("a")], "Old": [formers("x")]}});
+            write_settings(folder, &obj(theirs)).unwrap();
+        }
+        let former_hook = claude.join(FORMER_MARKER).join("hook.cjs");
+        fs::create_dir_all(former_hook.parent().unwrap()).unwrap();
+        fs::write(&former_hook, "theirs").unwrap();
+        let accounts = std::slice::from_ref(&account);
+        refresh(&claude, accounts).unwrap();
+        retire_former(&claude, accounts);
+        for folder in [&claude, &account] {
+            let settings = read_settings(folder).unwrap();
+            assert!(!Value::Object(settings.clone()).to_string().contains(FORMER_MARKER));
+            let stop = settings["hooks"]["Stop"].as_array().unwrap();
+            assert!(stop.len() == 2 && stop[0] == foreign("a") && is_ours(&stop[1]));
+            assert!(settings["hooks"].get("Old").is_none());
+        }
+        assert!(former_hook.is_file());
+        let compact = serde_json::to_string(&read_settings(&claude).unwrap()).unwrap();
+        fs::write(settings_file(&claude), &compact).unwrap();
+        retire_former(&claude, accounts);
+        assert_eq!(fs::read_to_string(settings_file(&claude)).unwrap(), compact);
+    }
+
+    /// The former app's copy of the file is from before either app: no second one beside it, which
+    /// would hold that app's registration.
+    #[test]
+    fn beside_the_former_apps_backup_none_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(settings_file(dir.path()), "{}").unwrap();
+        fs::write(dir.path().join(names::FORMER_CLAUDE_SETTINGS_BACKUP), "{\"a\": 1}").unwrap();
+        enable(dir.path(), &[]).unwrap();
+        assert!(!dir.path().join(names::CLAUDE_SETTINGS_BACKUP).exists());
     }
 
     fn settings_file(dir: &Path) -> PathBuf {
@@ -709,7 +867,6 @@ mod tests {
     fn the_hook_is_shipped_with_its_own_line_endings() {
         assert!(!HOOK_JS.contains('\r'));
         assert!(HOOK_JS.starts_with("#!/usr/bin/env node\n"));
-        assert!(HOOK_JS.contains(&format!(r"'\x1b]777;{}'", names::PULSE_OSC)));
     }
 
     #[test]
