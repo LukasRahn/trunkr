@@ -104,7 +104,7 @@ pub fn agent_mark(id: &str, size: f32, colour: Rgba) -> AnyElement {
         .rounded(trunkr_ui::rpx(size * 0.25))
         .border_1()
         .border_color(hsla(colour))
-        .text_size(px(size * 0.56))
+        .text_size(px(size * 0.5))
         .line_height(px(size - 2.0))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(hsla(colour))

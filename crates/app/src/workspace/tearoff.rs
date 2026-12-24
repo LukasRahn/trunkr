@@ -1822,15 +1822,15 @@ pub(super) mod tests {
         };
         cx.update(|_, cx| {
             let ws = view.read(cx);
-            let (claude, codex) = (ws.panes[&1].view.clone(), ws.panes[&2].view.clone());
+            let (claude, other) = (ws.panes[&1].view.clone(), ws.panes[&2].view.clone());
             claude.update(cx, |pane, cx| pane.set_status(status(Agent::Claude), cx));
-            codex.update(cx, |pane, cx| pane.set_status(status(Agent::Codex), cx));
+            other.update(cx, |pane, cx| pane.set_status(status(Agent::OpenCode), cx));
         });
         let entry = panel.update(cx, |p, cx| p.send_entry("n".into(), bucket.clone(), cx));
         assert!(matches!(entry, MenuItem::Submenu { .. }), "the agents as a list beside it");
         let rows = panel.update(cx, |p, cx| p.send_rows("n", &bucket, cx));
         assert_eq!(rows.iter().map(greyed).collect::<Vec<_>>(), [false, true]);
-        // Nothing reaches Codex: the send says so.
+        // Nothing reaches OpenCode: the send says so.
         panel.update_in(cx, |p, window, cx| p.send_line("x".into(), 2, window, cx));
         cx.run_until_parked();
         cx.update(|_, cx| {

@@ -108,9 +108,7 @@ impl Workspace {
         let Some(p) = running else { return Err(NOT_RUNNING) };
         let here = p.launch.ssh.is_none();
         let view = p.view.read(cx);
-        // An agent that was killed leaves its last report behind, and maybe its frame on the
-        // screen: asked now, not from memory.
-        if here && view.runs_program(0) == Some(false) {
+        if self.agent_gone(pane, cx) {
             return Err(NOT_RUNNING);
         }
         let route = self.send_route(pane, cx).filter(|_| put == Put::Send);
@@ -146,6 +144,14 @@ impl Workspace {
         })
         .detach();
         Ok(Delivered::Sent)
+    }
+
+    /// Whether `pane`'s shell runs nothing any more: an agent that was killed leaves its last report
+    /// behind, and its prompt on the screen, over the shell that would get the text. Asked now, not
+    /// from memory.
+    fn agent_gone(&self, pane: PaneId, cx: &App) -> bool {
+        let here = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none());
+        here.is_some_and(|p| p.view.read(cx).runs_program(0) == Some(false))
     }
 
     /// `text` into `pane`'s prompt queue, with its lines, for [`Workspace::deliver`].
@@ -260,7 +266,7 @@ impl Workspace {
             let pulse = self.pulse_of(brief.pane, cx);
             let ready = pulse.as_ref().is_some_and(|p| p.key == Some(Key::Ready))
                 && self.at_claudes_prompt(brief.pane, cx);
-            if ready && brief.seen_ready {
+            if ready && brief.seen_ready && !self.agent_gone(brief.pane, cx) {
                 due.push(brief);
             } else {
                 brief.seen_ready = ready;
@@ -379,7 +385,7 @@ pub(super) async fn send_line(
             // Only where the screen shows Claude's composer too: a Pulse line is output, which any
             // program in the pane can print (#510).
             let typed = main.update(cx, |ws, _, cx| {
-                let view = ws.panes.get(&pane)?.view.read(cx);
+                let view = ws.panes.get(&pane).filter(|_| !ws.agent_gone(pane, cx))?.view.read(cx);
                 let shown = view.shows_claude_composer();
                 if shown {
                     view.type_text(line);
@@ -545,6 +551,69 @@ mod tests {
         let asks = reports(Agent::OpenCode, Status::Waiting, Key::Input);
         let (said, sent) = delivered(&view, (on, asks), ("1", Put::Insert), cx);
         assert_eq!((said, sent.as_str()), (Err(TAKES_NONE), ""), "it could answer a question");
+    }
+
+    /// A real shell that runs `line`, and nothing without one, for a minute at most.
+    fn shell(line: Option<&str>) -> crate::pane::Shell {
+        let (program, flag) = if cfg!(windows) {
+            (std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into()), "/c")
+        } else {
+            ("/bin/sh".into(), "-c")
+        };
+        let args = line.map_or(Vec::new(), |line| vec![flag.to_owned(), line.to_owned()]);
+        let launch = crate::launch::Launch {
+            spec: trunkr_term::SpawnSpec {
+                program: program.into(),
+                args,
+                cwd: std::env::temp_dir(),
+                env: Vec::new(),
+            },
+            lines: Vec::new(),
+            account_error: None,
+            guards: None,
+            ssh_label: None,
+            held: None,
+            keep: None,
+        };
+        let palette =
+            trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());
+        crate::pane::Shell::start(launch, palette).unwrap()
+    }
+
+    /// The shell's own processes decide: a killed Claude left its last word and its prompt on the
+    /// screen over a shell; an agent that reports nothing runs while its process does.
+    #[gpui::test]
+    fn a_killed_agents_prompt_is_a_shell_and_a_silent_agent_runs(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let open = |pane, shell, line: Option<&str>, cx: &mut VisualTestContext| {
+            let start_command = line.map(str::to_owned);
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    let launch =
+                        trunkr_core::shell::PaneLaunch { start_command, ..Default::default() };
+                    ws.new_pane(pane, shell, launch, window, cx);
+                })
+            });
+        };
+        open(1, shell(None), None, cx);
+        let ready = reports(Agent::Claude, Status::Idle, Key::Ready);
+        let (said, _) = delivered(&view, (CLAUDE, ready), ("rm x", Put::Send), cx);
+        assert_eq!(said, Err(NOT_RUNNING));
+
+        let wait = if cfg!(windows) { "ping -n 60 127.0.0.1 >nul" } else { "sleep 60; true" };
+        open(2, shell(Some(wait)), Some("aider"), cx);
+        // Its start takes the system a moment, and an answer is kept for two seconds.
+        let runs = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            cx.update(|_, cx| view.read(cx).runs_agent(2, cx))
+        });
+        assert!(runs, "the agent of the start line was not seen");
+        open(3, shell(None), Some("aider"), cx);
+        cx.update(|_, cx| assert!(!view.read(cx).runs_agent(3, cx), "back at the shell"));
+        for pane in [1, 2, 3] {
+            cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
+        }
+        cx.run_until_parked();
     }
 
     /// #510: a hand-off's brief is typed only once the screen shows Claude's composer too: a shell
