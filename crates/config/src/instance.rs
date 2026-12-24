@@ -38,6 +38,12 @@ pub struct Instance {
 /// lock instead, for a start that a quitting instance made (it holds the lock until it ends).
 pub fn claim(dir: &Path, wait: bool) -> io::Result<Option<Instance>> {
     fs::create_dir_all(dir)?;
+    claim_existing(dir, wait)
+}
+
+/// [`claim`] of a folder that is there: one that went meanwhile (another start gave it its new
+/// name) is `NotFound` and never made again.
+pub fn claim_existing(dir: &Path, wait: bool) -> io::Result<Option<Instance>> {
     let path = dir.join(LOCK_FILE);
     let mut open = OpenOptions::new();
     open.create(true).truncate(false).write(true);
@@ -59,6 +65,13 @@ pub fn claim(dir: &Path, wait: bool) -> io::Result<Option<Instance>> {
     let address = format!("{} {token}\n", listener.local_addr()?.port());
     crate::atomic::write_atomic(&dir.join(ADDRESS_FILE), address.as_bytes())?;
     Ok(Some(Instance { _lock: lock, listener, token }))
+}
+
+/// Whether an app holds `dir`'s instance lock. Opened, never created: a folder without the file
+/// has no app.
+pub fn is_held(dir: &Path) -> bool {
+    let Ok(lock) = OpenOptions::new().write(true).open(dir.join(LOCK_FILE)) else { return false };
+    matches!(lock.try_lock(), Err(TryLockError::WouldBlock))
 }
 
 /// Asks `dir`'s running instance to come forward. A start just after the instance took the lock
@@ -141,7 +154,7 @@ fn new_token() -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{claim, hand_over};
+    use super::{claim, claim_existing, hand_over, is_held};
     use std::io::Write;
     use std::net::{Ipv4Addr, TcpStream};
     use std::time::Duration;
@@ -154,8 +167,17 @@ mod tests {
         let first = claim(a.path(), false).unwrap().expect("a free folder");
         assert!(claim(a.path(), false).unwrap().is_none(), "the folder's lock is held");
         assert!(claim(b.path(), false).unwrap().is_some(), "another folder is free");
+        assert!(is_held(a.path()) && !is_held(b.path()));
         drop(first);
         assert!(claim(a.path(), false).unwrap().is_some(), "free again once the first is gone");
+    }
+
+    #[test]
+    fn a_folder_that_went_is_not_made_again() {
+        let gone = tempfile::tempdir().unwrap().path().join("gone");
+        let claimed = claim_existing(&gone, false).err().expect("no folder to claim");
+        assert_eq!(claimed.kind(), std::io::ErrorKind::NotFound);
+        assert!(!is_held(&gone) && !gone.exists());
     }
 
     #[cfg(unix)]
