@@ -147,7 +147,7 @@ pub const ROWS: &[Row] = &[
         "Theme",
         "set-framesize",
         "Frame size",
-        Some("Title bar height, badge size, and pane padding."),
+        Some("Pane header height, text size, and pane padding."),
         None,
     ),
     row(

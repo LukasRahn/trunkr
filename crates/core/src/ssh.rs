@@ -1902,11 +1902,11 @@ mod ref_tests {
         let local = menu_choices(None, &targets);
         assert_eq!(
             names(&local),
-            [("Local terminal".into(), true), ("web".into(), false), ("box".into(), false)]
+            [("This PC".into(), true), ("web".into(), false), ("box".into(), false)]
         );
         assert_eq!(local[1].target, Some(json!({"kind": "profile", "id": "p1"})));
         let on_web = menu_choices(Some(&json!({"kind": "profile", "id": "p1"})), &targets);
-        assert_eq!(names(&on_web)[..2], [("Local terminal".into(), false), ("web".into(), true)]);
+        assert_eq!(names(&on_web)[..2], [("This PC".into(), false), ("web".into(), true)]);
         let adhoc = json!({"kind": "adhoc", "host": "h", "user": "u"});
         let typed = menu_choices(Some(&adhoc), &targets);
         assert_eq!(typed[1], MenuChoice { target: Some(adhoc), name: "u@h".into(), current: true });

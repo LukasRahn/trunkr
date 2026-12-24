@@ -15,11 +15,11 @@ picture home
 click "Resume"
 gone "Search workspaces and folders" 5s
 
-# A click opens a menu, Escape closes it.
-click "Local"
-wait "Switching restarts the terminal." 5s
+# A right-click on the pane's header opens its menu, Escape closes it.
+right-click 400,58
+wait "Copy path" 5s
 keys escape
-gone "Switching restarts the terminal." 5s
+gone "Copy path" 5s
 
 # A cut name shows whole only in its tooltip, on hover as for a real mouse.
 gone "A workspace whose name is far too long for the sidebar" 10s

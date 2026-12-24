@@ -24,7 +24,7 @@ use trunkr_core::shell::PaneLaunch;
 use super::{Boot, Workspace};
 use crate::browser_pane::{BrowserEvent, BrowserPane, Holes};
 
-// The picker's "Browser pane" and the pane menu's: one beside the active pane.
+// The picker's "Browser pane" and the pane menu's "Browser beside": one beside the active pane.
 actions!(workspace, [SplitBrowser]);
 
 /// The window's browser panes, and the holes their pages leave in its ground.

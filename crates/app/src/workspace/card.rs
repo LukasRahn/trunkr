@@ -303,8 +303,8 @@ impl Workspace {
     /// `[icon] Name … hint … ●`: a terminal's header as a page's, and nothing more at rest. The rest
     /// of what there is to say is the tooltip's ([`Workspace::header_tip`]) and the menu's. Its
     /// buttons show while the pointer is on it or its menu is open, over what lies there, so
-    /// neither the name nor the state's mark moves. In a narrow header the hint goes first, then the
-    /// name is cut. While its name is typed there is nothing beside the field.
+    /// neither the name nor the state's mark moves. In a narrow header the name is cut, and gives
+    /// way to a hint. While its name is typed there is no button and no hint beside the field.
     fn render_header(
         &self,
         id: PaneId,
@@ -318,11 +318,15 @@ impl Workspace {
         let drag = PaneDrag { pane: id, label: title.clone() };
         let workspace = cx.weak_entity();
         let mark = self.render_mark(id, &frame, t, cx);
-        // Where the armed close's own button lies: left of the mark's room.
-        let close = frame.header_h - HEADER_PAD
-            + ICON_GAP
-            + if mark.is_none() { mark_room(&frame) } else { 0.0 };
+        // An agent's mark comes and goes, a click into a done pane takes it: its room stays, so
+        // the buttons left of it keep their place and a second click does not hit another one.
+        let agent = mark.is_none() && self.agent_of(id, cx).is_some();
+        let kept = if agent { mark_room(&frame) } else { 0.0 };
+        let beside = if mark.is_some() { mark_room(&frame) } else { 0.0 };
+        // Where the armed close's own button lies.
+        let close = frame.header_h - HEADER_PAD + ICON_GAP + kept;
         let hint = self.hint_of(id).map(|hint| render_hint(id, hint, t));
+        let (name, hint) = name_and_hint(self.render_name(id, kind, title, t, cx), hint);
         div()
             .id(("header", id))
             .group(HEADER)
@@ -347,17 +351,13 @@ impl Workspace {
             .text_size(px(frame.font))
             .text_color(hsla(if look.active { t.text } else { t.text_dim }))
             .on_mouse_down(MouseButton::Right, Self::menu_on_right_click(id, cx))
-            .child(self.render_name(id, kind, title, t, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    // The close's own button, under the pointer that armed it, stays beside the hint.
-                    .when(look.armed, |d| d.pr(px(close)))
-                    .children(hint),
-            )
+            .child(name)
+            // The close's own button, under the pointer that armed it, stays beside the hint.
+            .child(hint.when(look.armed, |d| d.pr(px(close))))
             .children(mark)
-            .when(!self.renames(id), |d| d.child(self.header_buttons(id, look, &frame, t, cx)))
+            .when(!self.renames(id), |d| {
+                d.child(self.header_buttons(id, look, (beside, kept), t, cx))
+            })
     }
 
     /// Whether pane `id`'s name is being typed.
@@ -381,16 +381,17 @@ impl Workspace {
     /// The header's buttons, left of the state's mark: ⋯, which opens the menu a right-click on the
     /// header opens; maximize, where the tab has other panes; close, a press of the two-press
     /// close, alone once it is armed. In a box with the header's own ground, over the name where
-    /// that is long. Always as far from the edge as the mark takes, whether there is one or not: a
-    /// click into a done pane takes its mark, and a second one must not hit another button.
+    /// that is long. It leaves `beside` px of the header's end to the mark, and keeps `kept` px
+    /// free for one that is not there now.
     fn header_buttons(
         &self,
         id: PaneId,
         look: CardLook,
-        frame: &FrameMetrics,
+        (beside, kept): (f32, f32),
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Div {
+        let frame = &crate::theme::frame(cx);
         let keys = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
         let more = (!look.armed).then(|| {
             header_button(("more", id), icons::MORE, "Menu", frame, t)
@@ -403,8 +404,8 @@ impl Workspace {
                 }))
         });
         let maximized = self.maximized_in_tab() == Some(id);
-        let beside = maximized || layout::panes(self.tabs.active()).len() > 1;
-        let maximize = (beside && !look.armed).then(|| {
+        let others = maximized || layout::panes(self.tabs.active()).len() > 1;
+        let maximize = (others && !look.armed).then(|| {
             let tip = if maximized { "Restore panes" } else { "Maximize pane" };
             let tip = keys.labeled(tip, KeyAction::Maximize);
             header_button(("max", id), icons::MAXIMIZE, tip, frame, t).on_click(cx.listener(
@@ -422,7 +423,7 @@ impl Workspace {
                     this.close_press(id, window, cx);
                 }
             }));
-        let right = HEADER_PAD + mark_room(frame);
+        let right = HEADER_PAD + beside;
         // The theme's fill as it lies under the whole header, seen through this box.
         let card = self.drags.pane_bounds.get(&id).map(|spot| spot.bounds.get().size.width);
         let ground = header_fill(cx).zip(card).map(|(fill, card)| {
@@ -437,6 +438,7 @@ impl Workspace {
             .bottom_0()
             .right(px(right))
             .pl(px(ICON_GAP))
+            .pr(px(kept))
             .flex()
             .items_center()
             .gap(px(2.0))
@@ -478,11 +480,11 @@ impl Workspace {
     ) -> AnyElement {
         let row = header_icon(kind, self.session_colour(id), t);
         if let Some(Rename { field, .. }) = self.renaming.as_ref().filter(|_| self.renames(id)) {
-            // 130 px that may shrink.
+            // Room for a long name, less where the header has none.
             let field = div()
+                .debug_selector(move || format!("pane-rename-{id}"))
                 .ml(px(ICON_GAP))
-                .flex_shrink_1()
-                .flex_basis(px(130.0))
+                .w(px(240.0))
                 .min_w(px(0.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(field.clone());
@@ -828,6 +830,15 @@ pub(super) fn header_named(
     .min_w(px(0.0))
 }
 
+/// A header's `name` and the slot after it with what the pane has to say. That shows for a moment
+/// and may want an answer, so where both do not fit it is the name that is cut, down to its icon.
+pub(super) fn name_and_hint(name: impl IntoElement, hint: Option<Div>) -> (Div, Div) {
+    let said = hint.is_some();
+    let name = div().flex().min_w(px(HEADER_ICON)).when(said, |d| d.flex_shrink(1e6)).child(name);
+    let slot = div().flex().flex_1().min_w(px(0.0)).when(said, |d| d.flex_auto()).children(hint);
+    (name, slot)
+}
+
 /// A header's hint, plain text after the name, whole on hover where it is cut.
 pub(super) fn render_hint(
     id: PaneId,
@@ -1063,6 +1074,31 @@ mod tests {
         }
     }
 
+    /// WHEN a double-click on a pane's name renames it THEN the field has room to type in, and the
+    /// header has no button and no hint beside it.
+    #[gpui::test]
+    fn a_name_being_typed_has_the_header_to_itself(cx: &mut TestAppContext) {
+        let (view, cx) = two_panes(cx);
+        let id = cx.update(|_, cx| view.read(cx).active);
+        draw(cx);
+        let name = bounds("pane-title", id, cx).center();
+        cx.simulate_mouse_move(name, None, NONE);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.begin_rename(id, window, cx)));
+        view.update(cx, |ws, cx| ws.hint(id, "Copied", false, cx));
+        draw(cx);
+        let field = bounds("pane-rename", id, cx);
+        assert_eq!(field.size.width, px(240.0));
+        assert_eq!(button("more", id, cx), None, "a button beside the field");
+        assert!(cx.debug_bounds(format!("pane-hint-{id}").leak()).is_none(), "a hint beside it");
+        cx.simulate_resize(gpui::size(px(260.0), px(400.0)));
+        draw(cx);
+        let narrow = bounds("pane-rename", id, cx);
+        assert!(
+            narrow.right() <= bounds("pane-terminal", id, cx).right(),
+            "{narrow:?} leaves its pane"
+        );
+    }
+
     /// WHEN a close waits for its second press THEN the header says so, and of its buttons only the
     /// close is left, where it was.
     #[gpui::test]
@@ -1087,6 +1123,22 @@ mod tests {
         cx.simulate_mouse_up(close.center(), MouseButton::Left, NONE);
         cx.run_until_parked();
         assert!(cx.update(|_, cx| !view.read(cx).panes.contains_key(&id)), "it did not close");
+    }
+
+    /// WHEN a pane's name fills its header THEN what the pane has to say still shows whole, and the
+    /// name is cut meanwhile.
+    #[gpui::test]
+    fn a_long_name_gives_way_to_a_hint(cx: &mut TestAppContext) {
+        let (view, cx) = two_panes(cx);
+        view.update(cx, |ws, cx| ws.hint(1, "No image in the clipboard", true, cx));
+        draw(cx);
+        let whole = bounds("pane-hint", 1, cx).size.width;
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.rename(1, &"long name ".repeat(9))));
+        cx.simulate_resize(gpui::size(px(700.0), px(400.0)));
+        draw(cx);
+        let (name, hint) = (bounds("pane-title", 1, cx), bounds("pane-hint", 1, cx));
+        assert_eq!(hint.size.width, whole, "the hint is cut");
+        assert!(name.size.width > px(10.0) && name.right() <= hint.left(), "{name:?} {hint:?}");
     }
 
     /// WHEN a pane has something to say THEN its header says it for its reading time, a refusal

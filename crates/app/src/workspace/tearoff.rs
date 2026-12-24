@@ -19,7 +19,9 @@ use trunkr_core::tree::Node;
 use trunkr_ui::{OverlayHost, chrome, hsla, ui_font};
 
 use super::Workspace;
-use super::card::{header_button, header_icon, header_name, header_named, render_hint};
+use super::card::{
+    header_button, header_icon, header_name, header_named, name_and_hint, render_hint,
+};
 use super::hints::HintKind;
 use super::ssh_exit::{EndedLook, render_ssh_ended};
 use crate::config::AppConfig;
@@ -231,6 +233,8 @@ impl PaneWindow {
         };
         let row = header_icon(kind, colour, t).child(header_name(pane, self.name.clone()));
         let named = header_named(pane, self.name.clone(), row, workspace.clone());
+        let hint = hint.map(|hint| render_hint(pane, hint, t));
+        let (name, hint) = name_and_hint(named, hint);
         let more = header_button(("more", pane), icons::MORE, "Menu", &frame, t)
             .debug_selector(|| "tearoff-more".into())
             .occlude()
@@ -247,17 +251,10 @@ impl PaneWindow {
             // The icon and the name move the window themselves (#965): in a narrow one they are
             // what is left to grab.
             .child(
-                div()
-                    .flex()
-                    .min_w(px(0.0))
-                    .debug_selector(|| "tearoff-name".into())
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(named),
+                name.debug_selector(|| "tearoff-name".into())
+                    .window_control_area(WindowControlArea::Drag),
             )
-            // The hint gives way before the name.
-            .child(
-                div().flex_1().min_w(px(0.0)).children(hint.map(|hint| render_hint(pane, hint, t))),
-            )
+            .child(hint)
             // The state's mark and ⋯ never give way.
             .children(mark)
             .child(more)

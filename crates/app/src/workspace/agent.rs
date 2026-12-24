@@ -111,7 +111,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let read = async move { queue::list(&root, &layout::leaf_id(pane)) };
             let queued = cx.background_executor().spawn(read).await;
-            let _ = this.update(cx, |ws, cx| {
+            let _ = this.update(cx, |ws, _| {
                 let Some(p) = ws.panes.get_mut(&pane) else { return };
                 if p.agent.queue_reads == read_no {
                     p.agent.queued = queued;
