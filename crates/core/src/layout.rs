@@ -251,9 +251,6 @@ pub struct Tabs {
     /// The panes out in a window of their own ([`Tabs::detach_pane`]), each with the tab it comes
     /// back to: that tab stays open while one is out, also with no pane left in its tree.
     torn_off: Vec<(TabKey, PaneId)>,
-    /// The tabs put away (#763): out of the open tabs, their panes running on. Never the active
-    /// one. Session-only: a restart shows them open again.
-    away: Vec<TabKey>,
     /// The state of the random numbers new pane names are drawn with.
     rng: u64,
 }
@@ -290,7 +287,6 @@ impl Tabs {
             ids,
             closed: Vec::new(),
             torn_off: Vec::new(),
-            away: Vec::new(),
             rng: seed | 1,
         };
         tabs.name_new();
@@ -481,7 +477,6 @@ impl Tabs {
             ids: Ids::default(),
             closed: Vec::new(),
             torn_off: Vec::new(),
-            away: Vec::new(),
             rng: 1,
         };
         edit(&mut lone);
@@ -513,7 +508,6 @@ impl Tabs {
             ids: Ids::default(),
             closed: Vec::new(),
             torn_off: Vec::new(),
-            away: Vec::new(),
             rng: seed | 1,
         };
         for tab in &tabs {
@@ -759,7 +753,7 @@ impl Tabs {
         }
     }
 
-    /// The next open tab of those `among` takes, past the put-away ones (#763).
+    /// The next tab of those `among` takes.
     pub fn next(&mut self, among: impl Fn(usize) -> bool) {
         self.step(1, among);
     }
@@ -768,53 +762,15 @@ impl Tabs {
         self.step(self.tabs.len().saturating_sub(1), among);
     }
 
-    /// Moves `by` tabs on, wrapping, to the first one that `among` takes and that is not put away.
-    /// Nothing moves without one.
+    /// Moves `by` tabs on, wrapping, to the first one that `among` takes. Nothing moves
+    /// without one.
     fn step(&mut self, by: usize, among: impl Fn(usize) -> bool) {
         let n = self.tabs.len();
         let mut on = (1..=n).map(|i| (self.active + by * i) % n);
-        let next = on.find(|&i| among(i) && !self.is_away(i));
+        let next = on.find(|&i| among(i));
         if let Some(next) = next {
             self.active = next;
         }
-    }
-
-    /// Puts tab `index` away (#763): it leaves the open tabs, its panes run on. The active one
-    /// hands over to the nearest open tab. False, with nothing changed, for the last open tab, one
-    /// put away already or one out of range.
-    pub fn put_away(&mut self, index: usize) -> bool {
-        if !self.can_put_away(index) {
-            return false;
-        }
-        self.away.push(self.keys[index]);
-        if index == self.active {
-            self.active = self.nearest_open(index).unwrap_or(index);
-        }
-        true
-    }
-
-    /// Whether tab `index` is open and not the last open one: what [`Tabs::put_away`] takes.
-    pub fn can_put_away(&self, index: usize) -> bool {
-        index < self.tabs.len() && !self.is_away(index) && self.tabs.len() - self.away.len() > 1
-    }
-
-    /// Whether tab `index` is put away.
-    pub fn is_away(&self, index: usize) -> bool {
-        self.keys.get(index).is_some_and(|key| self.away.contains(key))
-    }
-
-    /// Tab `index` among the open tabs again, as it was; the tab on screen stays. False when it
-    /// was not put away.
-    pub fn bring_back(&mut self, index: usize) -> bool {
-        let Some(key) = self.keys.get(index) else { return false };
-        let before = self.away.len();
-        self.away.retain(|k| k != key);
-        self.away.len() < before
-    }
-
-    /// The open tab nearest after `index`, else before it.
-    fn nearest_open(&self, index: usize) -> Option<usize> {
-        (index + 1..self.tabs.len()).chain((0..index).rev()).find(|&i| !self.is_away(i))
     }
 
     /// Every tab's tree, in tab order.
@@ -822,12 +778,10 @@ impl Tabs {
         self.tabs.iter().map(|t| &t.tree)
     }
 
-    /// Makes tab `index` active, back among the open tabs if it was put away; out of range
-    /// changes nothing.
+    /// Makes tab `index` active; out of range changes nothing.
     pub fn select(&mut self, index: usize) {
         if index < self.tabs.len() {
             self.active = index;
-            self.bring_back(index);
         }
     }
 
@@ -906,8 +860,6 @@ impl Tabs {
         let patch = carried_meta(leaf, false);
         next = tree::set_leaf_meta(&next, &leaf_id(id), &patch);
         self.tabs[index].tree = next;
-        // Back where the user sees it: its tab, put away, comes back too.
-        self.bring_back(index);
         self.name_new();
         Some(id)
     }
@@ -1045,19 +997,9 @@ impl Tabs {
         self.tabs.remove(index);
         let key = self.keys.remove(index);
         self.torn_off.retain(|&(k, _)| k != key);
-        self.away.retain(|&k| k != key);
         // The active tab keeps being active when one before it goes.
         if index < self.active || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
-        }
-        // Never a put-away one: the nearest open tab, or with none left this one comes back.
-        if self.is_away(self.active) {
-            match self.nearest_open(self.active) {
-                Some(open) => self.active = open,
-                None => {
-                    self.bring_back(self.active);
-                }
-            }
         }
     }
 
@@ -1549,58 +1491,6 @@ mod tests {
         assert_eq!(tabs.tab_of(1), Some(0));
         assert_eq!(tabs.tab_of(3), None);
         assert_eq!(tabs.close_tab(7), Vec::<PaneId>::new());
-    }
-
-    /// #763: a put-away tab leaves the open tabs with its panes and layout, the cycle passes it
-    /// by, and picking it brings it back as it was.
-    #[test]
-    fn a_put_away_tab_keeps_its_panes_and_comes_back_as_it_was() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
-        tabs.split(1, Dir::Row, 2, &none());
-        tabs.open_tab(3, &none());
-        tabs.open_tab(4, &none());
-        tabs.select(0);
-        let before = tabs.tab(0).cloned();
-        assert!(tabs.put_away(0));
-        assert!(tabs.is_away(0) && !tabs.put_away(0));
-        // The nearest open tab takes over the screen; the panes stay in theirs.
-        assert_eq!(tabs.active_index(), 1);
-        assert_eq!((tabs.tab_of(1), tabs.tab_of(2)), (Some(0), Some(0)));
-        tabs.next(|_| true);
-        tabs.next(|_| true);
-        assert_eq!(tabs.active_index(), 1, "the cycle went through the put-away tab");
-        tabs.prev(|_| true);
-        assert_eq!(tabs.active_index(), 2);
-        // The last open tab stays open.
-        assert!(tabs.put_away(1));
-        assert!(!tabs.put_away(2));
-        assert_eq!(tabs.active_index(), 2);
-        // The mark goes with the tab when the tabs move.
-        tabs.move_tab(0, 1);
-        assert!(tabs.is_away(1) && tabs.is_away(0));
-        tabs.move_tab(1, 0);
-        tabs.select(0);
-        assert!(!tabs.is_away(0));
-        assert_eq!(tabs.tab(0).cloned(), before);
-        // Back by itself (its agent needs the user): the tab on screen stays.
-        assert!(tabs.bring_back(1));
-        assert!(!tabs.bring_back(1));
-        assert_eq!(tabs.active_index(), 0);
-    }
-
-    /// #763: the screen never shows a put-away tab: closing the open ones hands over to the
-    /// nearest open tab, and with none left a put-away one comes back.
-    #[test]
-    fn closing_the_last_open_tab_brings_a_put_away_one_back() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
-        tabs.open_tab(2, &none());
-        tabs.open_tab(3, &none());
-        tabs.select(1);
-        assert!(tabs.put_away(0));
-        assert_eq!(tabs.close_tab(1), [2]);
-        assert_eq!((panes(tabs.active()), tabs.is_away(0)), (vec![3], true));
-        assert_eq!(tabs.close_tab(1), [3]);
-        assert_eq!((tabs.active_index(), tabs.is_away(0)), (0, false));
     }
 
     #[test]

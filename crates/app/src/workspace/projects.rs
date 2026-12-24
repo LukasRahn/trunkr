@@ -1,25 +1,35 @@
 //! The projects in the window, worked out from the config's saved workspaces
-//! ([`trunkr_core::projects`]), and which of their checkouts each open tab belongs to.
+//! ([`trunkr_core::projects`]) and what git lists for their folders ([`watch`]), which of their
+//! checkouts each open tab belongs to, and which one the user is in.
 //!
 //! A tab that shows a saved entry belongs where that entry is. Every other one keeps its place in
 //! the session, so a `cd` or an agent working elsewhere does not move it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use gpui::{App, Context, Window};
 use serde_json::Value;
 use trunkr_config::repair::Config;
+use trunkr_core::home::same_path;
 use trunkr_core::layout::{PaneId, Tabs};
+use trunkr_core::path_links::ws_link_key;
 use trunkr_core::projects::{
-    self, Look, Place, Project, TabFacts, build, is_local, place_at, place_of, saved_order,
+    self, Kept, Listing, Look, Place, Project, TabFacts, Trouble, build, is_local, listing_key,
+    place_at, place_of,
 };
 use trunkr_core::session::Tab;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::workspaces;
+use trunkr_ui::flash_refused;
 
 use super::Workspace;
 use crate::config::AppConfig;
+
+mod empty;
+mod manage;
+mod watch;
 
 const WINDOWS: bool = cfg!(windows);
 
@@ -31,13 +41,26 @@ pub(super) struct Projects {
     home: String,
     /// What the open tabs were placed by when `built` was made, in their order.
     seen: Vec<Seen>,
+    /// What git said, by [`listing_key`] of the project's folder.
+    listings: HashMap<String, Listing>,
+    watch: watch::Watch,
+    /// The checkout the user chose that has no tab open: its empty view stands where the panes do,
+    /// until a pane becomes the active one. Not saved.
+    pub(super) chosen: Option<Place>,
+    /// The order, the folds and the names, of this device.
+    pub(super) kept: Kept,
+    /// The config has `kept`, or gets it with the next save. Without it a start writes nothing.
+    keeps: bool,
+    /// The projects that list all of their checkouts, by id. Not saved.
+    pub(super) all_shown: HashSet<String>,
 }
 
-/// A tab's [`TabFacts`], kept.
+/// A tab's [`TabFacts`], kept, and the checkout they led to.
 struct Seen {
     entry: Option<String>,
     place: Option<Place>,
     folder: Option<String>,
+    spot: Option<(usize, usize)>,
 }
 
 impl Seen {
@@ -72,19 +95,17 @@ fn is_linked(tab: &Tab, config: &Config) -> bool {
 }
 
 /// The projects of `config` while `tabs` are open.
-fn built(config: &Config, tabs: &Tabs, home: &str) -> Vec<Project> {
+fn built(
+    config: &Config,
+    tabs: &Tabs,
+    listings: &HashMap<String, Listing>,
+    kept: &Kept,
+    home: &str,
+) -> Vec<Project> {
     let open = (0..tabs.count()).filter_map(|i| tabs.tab(i));
     let used: Vec<Place> =
         open.filter(|tab| !is_linked(tab, config)).filter_map(|tab| tab.place.clone()).collect();
-    let order = saved_order(config);
-    build(&Look {
-        config,
-        listings: &HashMap::new(),
-        used: &used,
-        order: &order,
-        home,
-        windows: WINDOWS,
-    })
+    build(&Look { config, listings, used: &used, kept, home, windows: WINDOWS })
 }
 
 fn level(tab: &TabFacts, built: &[Project], home: &str) -> Level {
@@ -98,7 +119,7 @@ fn level(tab: &TabFacts, built: &[Project], home: &str) -> Level {
 /// a window ([`Workspace::workspace_launch`] once there is one).
 pub(crate) fn launches(config: &Config, tabs: &Tabs) -> Vec<PaneLaunch> {
     let home = home();
-    let built = built(config, tabs, &home);
+    let built = built(config, tabs, &HashMap::new(), &Kept::load(config), &home);
     let launch = |tab: &Tab| {
         let leaves = trunkr_core::tree::all_leaves(&tab.tree);
         let first = leaves.into_iter().find(|leaf| is_local(leaf));
@@ -107,6 +128,23 @@ pub(crate) fn launches(config: &Config, tabs: &Tabs) -> Vec<PaneLaunch> {
         projects::launch_of(config, level.own.as_deref(), &level.ids)
     };
     (0..tabs.count()).map(|i| tabs.tab(i).map(launch).unwrap_or_default()).collect()
+}
+
+impl Projects {
+    /// What the config of this device keeps of them; the projects themselves come with
+    /// [`Workspace::refresh_projects`].
+    pub(super) fn load(cx: &App) -> Projects {
+        let Some(config) = cx.try_global::<AppConfig>().map(|c| &c.0.config) else {
+            return Projects::default();
+        };
+        let keeps = config.get("ui").is_some_and(|ui| ui.get("projects").is_some());
+        Projects { kept: Kept::load(config), keeps, ..Projects::default() }
+    }
+
+    /// `ui.projects` as the session saves it; `None` while there is nothing to save.
+    pub(super) fn to_save(&self) -> Option<Value> {
+        self.keeps.then(|| self.kept.to_json())
+    }
 }
 
 impl Workspace {
@@ -123,8 +161,14 @@ impl Workspace {
                 self.tabs.set_place(index, Some(place));
             }
         }
-        self.projects.home = home();
-        self.projects.built = built(config, &self.tabs, &self.projects.home);
+        let projects = &mut self.projects;
+        projects.home = home();
+        projects.built =
+            built(config, &self.tabs, &projects.listings, &projects.kept, &projects.home);
+        projects.seen.clear();
+        let answered = watch::all_answered(&projects.built, &projects.listings);
+        projects.kept.prune(&projects.built, answered, WINDOWS);
+        self.keep_chosen();
         for index in 0..self.tabs.count() {
             if self.tabs.tab(index).is_none_or(|tab| is_linked(tab, config)) {
                 continue;
@@ -141,9 +185,33 @@ impl Workspace {
                 entry: tab.workspace_id.clone(),
                 place: tab.place.clone(),
                 folder: self.tab_folder(index),
+                spot: self.spot_of_tab(index),
             })
         };
         self.projects.seen = (0..self.tabs.count()).filter_map(seen).collect();
+    }
+
+    /// A chosen checkout that is no more gives way to its project's own folder, and one of a
+    /// removed project to the tab in front.
+    fn keep_chosen(&mut self) {
+        let Some(chosen) = &self.projects.chosen else { return };
+        if self.spot_of_place(chosen).is_some() {
+            return;
+        }
+        let named =
+            |p: &Project| p.id == chosen.project || same_path(&p.folder, &chosen.project, WINDOWS);
+        let project = self.projects.built.iter().position(named);
+        self.projects.chosen =
+            project.and_then(|p| place_at(&self.projects.built, (p, 0), WINDOWS));
+    }
+
+    /// Changes what this device keeps of the projects, and shows it.
+    fn keep(&mut self, change: impl FnOnce(&mut Kept, &[Project]), cx: &mut Context<Self>) {
+        let projects = &mut self.projects;
+        change(&mut projects.kept, &projects.built);
+        projects.keeps = true;
+        self.refresh_projects(cx);
+        cx.notify();
     }
 
     /// The projects follow the tabs: one opened, closed, moved, saved, or its first pane gone.
@@ -172,10 +240,128 @@ impl Workspace {
     }
 
     /// Tab `index`'s project and checkout in `built`; `None`: a loose tab.
-    fn spot_of_tab(&self, index: usize) -> Option<(usize, usize)> {
+    pub(super) fn spot_of_tab(&self, index: usize) -> Option<(usize, usize)> {
         let folder = self.tab_folder(index);
         let tab = facts(self.tabs.tab(index)?, folder.as_deref());
+        // Every row asks as it is drawn, and the places compare by their folders.
+        if let Some(seen) = self.projects.seen.get(index).filter(|seen| seen.is(&tab)) {
+            return seen.spot;
+        }
         place_of(&tab, &self.projects.built, &self.projects.home, WINDOWS)
+    }
+
+    /// `place` in `built`; `None`: its checkout is no more.
+    pub(super) fn spot_of_place(&self, place: &Place) -> Option<(usize, usize)> {
+        let named = TabFacts { entry: None, place: Some(place), folder: None };
+        place_of(&named, &self.projects.built, &self.projects.home, WINDOWS)
+    }
+
+    pub(super) fn place_at(&self, spot: (usize, usize)) -> Option<Place> {
+        place_at(&self.projects.built, spot, WINDOWS)
+    }
+
+    /// Whether the empty view of a chosen checkout stands where the panes do, or would under a
+    /// page.
+    pub(super) fn on_empty_place(&self) -> bool {
+        self.projects.chosen.is_some()
+    }
+
+    /// The checkout the user is in: the one chosen without a tab, else the tab's in front. `None`:
+    /// a loose tab, or no tab at all.
+    pub(super) fn chosen_spot(&self) -> Option<(usize, usize)> {
+        match &self.projects.chosen {
+            Some(chosen) => self.spot_of_place(chosen),
+            None => self.spot_of_tab(self.tabs.active_index()),
+        }
+    }
+
+    pub(super) fn chosen_place(&self) -> Option<Place> {
+        self.place_at(self.chosen_spot()?)
+    }
+
+    /// What keeps checkout `spot`'s row from showing its branch.
+    pub(super) fn trouble(&self, spot: (usize, usize)) -> Option<Trouble> {
+        let project = self.projects.built.get(spot.0)?;
+        let missing = self.saved.missing.contains(&ws_link_key(&project.id));
+        Trouble::of(project, spot.1, missing)
+    }
+
+    /// Why git's last look at project `project` failed.
+    pub(super) fn listing_error(&self, project: &Project) -> Option<&str> {
+        let listing = self.projects.listings.get(&listing_key(&project.folder, WINDOWS))?;
+        listing.error.as_deref()
+    }
+
+    /// Whether something new can start in `place`; says why where it cannot.
+    pub(super) fn can_start_in(&self, place: &Place, window: &Window, cx: &mut App) -> bool {
+        let why = match self.spot_of_place(place).and_then(|spot| self.trouble(spot)) {
+            Some(Trouble::Gone) => "The folder is gone",
+            Some(Trouble::Missing) => "The folder is not on this PC",
+            None | Some(Trouble::Untrusted | Trouble::Unsafe) => return true,
+        };
+        flash_refused(window, cx, why);
+        false
+    }
+
+    /// A click on a checkout: the tab of it that was active last. Without one its only saved tab
+    /// opens, as long as that is more than a plain terminal; else its empty view. Nothing else is
+    /// started by it.
+    pub(super) fn choose(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_tab_in(&place, window, cx) {
+            return;
+        }
+        match self.only_saved(&place) {
+            Some(id) => self.open_or_focus(&id, window, cx),
+            None => self.show_empty(place, window, cx),
+        }
+    }
+
+    /// `place` without opening anything: its tab that was active last, else its empty view.
+    pub(super) fn go_to_place(
+        &mut self,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.show_tab_in(&place, window, cx) {
+            self.show_empty(place, window, cx);
+        }
+    }
+
+    /// The tab of `place` that was active last, one whose panes are not all out in windows of
+    /// their own before the others. `false`: it has none.
+    fn show_tab_in(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let here =
+            |index: &usize| self.place_of_tab(*index).is_some_and(|at| at.same(place, WINDOWS));
+        let tabs = (0..self.tabs.count()).filter(here);
+        let panes: Vec<PaneId> = tabs.flat_map(|index| self.panes_in_tab(index)).collect();
+        let last =
+            |pane: &&PaneId| (!self.detached.panes.contains_key(pane), self.activated.when(**pane));
+        // Of panes never active, the first.
+        let Some(&pane) = panes.iter().rev().max_by_key(last) else { return false };
+        self.select_tab_of(pane, window, cx);
+        true
+    }
+
+    /// The one saved tab of `place` a click opens at once.
+    fn only_saved(&self, place: &Place) -> Option<String> {
+        let spot = self.spot_of_place(place)?;
+        if matches!(self.trouble(spot), Some(Trouble::Missing | Trouble::Gone)) {
+            return None;
+        }
+        let checkout = &self.projects.built[spot.0].checkouts[spot.1];
+        let mut full = checkout.saved.iter().filter(|saved| !saved.bare);
+        let first = full.next()?;
+        full.next().is_none().then(|| first.id.clone())
+    }
+
+    fn show_empty(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_page();
+        self.side.send_back();
+        self.browser_keys_back(None, cx);
+        self.projects.chosen = Some(place);
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// The checkout tab `index` belongs to; `None`: a loose tab.
@@ -222,6 +408,43 @@ impl Workspace {
             .collect()
     }
 
+    /// A terminal in a tab of its own, in the folder of `place`; without one in the home folder.
+    pub(super) fn new_tab_in(
+        &mut self,
+        place: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if place.as_ref().is_some_and(|place| !self.can_start_in(place, window, cx)) {
+            return;
+        }
+        let folder =
+            place.as_ref().map(|at| at.folder.as_str()).filter(|folder| !folder.is_empty());
+        let launch = PaneLaunch { cwd: folder.map(PathBuf::from), ..self.launcher.fresh() };
+        self.open_tab_at(launch, place, window, cx);
+    }
+
+    /// A terminal in the new worktree `folder` of the repository on `root`. No listing has it yet:
+    /// its tab belongs to that repository's project at once.
+    pub(super) fn open_new_worktree(
+        &mut self,
+        root: &str,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_root = |p: &&Project| {
+            p.checkouts.iter().any(|checkout| same_path(&checkout.folder, root, WINDOWS))
+        };
+        let own = self.projects.built.iter().find(on_root).map(|p| p.folder.clone());
+        let place = own.as_ref().map(|own| Place::here(own, folder));
+        let launch = PaneLaunch { cwd: Some(folder.into()), ..self.launcher.fresh() };
+        self.open_tab_at(launch, place, window, cx);
+        if let Some(own) = own {
+            self.look_at_project(&own, true, cx);
+        }
+    }
+
     /// A new tab with one pane, in front. It belongs to `place`, or without one to the checkout its
     /// folder is in. The tab is there before its shell starts, which takes its project's picks.
     pub(super) fn open_tab_at(
@@ -236,20 +459,67 @@ impl Workspace {
         self.tabs.set_place(self.tabs.active_index(), place);
         self.refresh_projects(cx);
         self.start_pane(id, launch, window, cx);
-        self.activate(id, window, cx);
+        self.activate_in_main(id, window, cx);
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::pane::Shell;
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::json;
-    use trunkr_core::home::same_path;
+    use trunkr_config::repair::Platform;
     use trunkr_core::palette::ThemeId;
     use trunkr_core::theme_file::Palette;
+    use trunkr_git::run::{Call, Failed, Output};
+    use trunkr_git::service::Git;
+    use trunkr_git::trust::TrustStore;
     use trunkr_pulse::Status;
+
+    /// A git that knows one repository: `folders`, its main checkout first, the others its
+    /// worktrees on the branches "fix-1", "fix-2" and so on.
+    pub(in crate::workspace) fn repository(
+        folders: &[String],
+        trusted: bool,
+        cx: &mut TestAppContext,
+    ) {
+        let branch = |i: usize| if i == 0 { "main".to_owned() } else { format!("fix-{i}") };
+        let row = |(i, folder): (usize, &String)| {
+            format!("worktree {folder}\0HEAD abc1234\0branch refs/heads/{}\0\0", branch(i))
+        };
+        let listed: String = folders.iter().enumerate().map(row).collect();
+        let main = folders[0].clone();
+        let mut store = TrustStore::open(None, Platform::current());
+        if trusted {
+            store.trust(&main);
+        }
+        let run = move |call: &Call| {
+            let here = same_path(call.cwd, &main, WINDOWS);
+            let (code, stdout) = match call.args[2] {
+                "rev-parse" if here => (0, format!("{}\ntrue\n", call.cwd)),
+                "rev-parse" => (128, String::new()),
+                "worktree" => (0, listed.clone()),
+                _ => (0, String::new()),
+            };
+            Ok::<_, Failed>(Output { code, stdout, ..Output::default() })
+        };
+        let git = Git::new(Box::new(run), store);
+        cx.update(|cx| crate::workspace::git::use_git(git, cx));
+    }
+
+    /// `names` as folders in `root`, as paths.
+    pub(in crate::workspace) fn folders<const N: usize>(
+        root: &tempfile::TempDir,
+        names: [&str; N],
+    ) -> [String; N] {
+        let root = trunkr_git::preflight::real(root.path());
+        names.map(|name| {
+            let folder = root.join(name);
+            std::fs::create_dir(&folder).unwrap();
+            folder.to_string_lossy().into_owned()
+        })
+    }
 
     /// A project "Shop" with a second entry "API" in the same folder, and one "Docs".
     fn entries() -> Value {
@@ -264,7 +534,12 @@ mod tests {
     }
 
     /// One tab of one pane in `cwd`, as a session from before there were places has it.
-    fn tab(pane: PaneId, title: &str, cwd: &str, entry: Option<&str>) -> Tab {
+    pub(in crate::workspace) fn tab(
+        pane: PaneId,
+        title: &str,
+        cwd: &str,
+        entry: Option<&str>,
+    ) -> Tab {
         Tab {
             title: title.into(),
             tree: json!({"type": "leaf", "id": format!("pane-{pane}"), "cwd": cwd}),
@@ -274,18 +549,26 @@ mod tests {
         }
     }
 
-    /// A window on that session, no shell of which started.
     fn setup(
         cx: &mut TestAppContext,
         tabs: Vec<Tab>,
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        window(entries(), tabs, cx)
+    }
+
+    /// A window on `entries` and that session, no shell of which started.
+    pub(in crate::workspace) fn window(
+        entries: Value,
+        tabs: Vec<Tab>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
         let mut file =
             trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
-        file.config.insert("workspaces".into(), entries());
+        file.config.insert("workspaces".into(), entries);
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
+            crate::bind_all_keys(cx);
         });
         // A new pane's shell has threads of its own.
         cx.executor().allow_parking();
@@ -306,7 +589,7 @@ mod tests {
         (view, cx)
     }
 
-    fn change<R>(
+    pub(in crate::workspace) fn change<R>(
         view: &Entity<Workspace>,
         cx: &mut VisualTestContext,
         change: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
@@ -369,17 +652,25 @@ mod tests {
         assert_eq!(places(&view, cx)[3], at("/elsewhere"));
     }
 
-    /// A new tab belongs where the user is, whatever folder it opens in, and takes the project's
-    /// shell but never its command; a folder opened from Home goes by the folder.
+    /// A new tab opens in the folder of the checkout the user is in and belongs there; it takes the
+    /// project's shell but never its command. A folder opened from Home goes by the folder.
     #[gpui::test]
     fn a_new_tab_belongs_to_the_place_the_user_is_in(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, vec![tab(1, "API", "/shop", Some("shop"))]);
+        let root = tempfile::tempdir().unwrap();
+        let [shop, docs] = &folders(&root, ["shop", "docs"]);
+        let mut entries = entries();
+        for (entry, folder) in [(0, shop), (1, shop), (2, docs)] {
+            entries[entry]["rootCwd"] = folder.as_str().into();
+        }
+        let (view, cx) = window(entries, vec![tab(1, "API", shop, Some("shop"))], cx);
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
-        let docs = super::super::OpenFolder { path: "/docs/api".into() };
-        change(&view, cx, |ws, window, cx| ws.open_folder(&docs, window, cx));
-        assert_eq!(places(&view, cx), [at("/shop"), at("/shop"), at("/docs")]);
+        let api = super::super::OpenFolder { path: format!("{docs}/api") };
+        change(&view, cx, |ws, window, cx| ws.open_folder(&api, window, cx));
+        assert_eq!(places(&view, cx), [at(shop), at(shop), at(docs)]);
         cx.update(|_, cx| {
             let ws = view.read(cx);
+            let opened = &ws.panes[&ws.panes_in_tab(1)[0]];
+            assert_eq!(opened.launch.cwd, Some(PathBuf::from(shop)));
             let launches = [0, 1].map(|tab| ws.workspace_launch(ws.panes_in_tab(tab)[0], cx));
             assert_eq!(launches[0].start_command.as_deref(), Some("echo shop"));
             assert!(launches[1].shell.is_some());
@@ -388,9 +679,106 @@ mod tests {
         });
         // Closed and opened again, it is back in its place.
         change(&view, cx, |ws, window, cx| ws.close_tab_at(1, window, cx));
-        assert_eq!(places(&view, cx), [at("/shop"), at("/docs")]);
+        assert_eq!(places(&view, cx), [at(shop), at(docs)]);
         change(&view, cx, |ws, window, cx| ws.reopen_tab(&super::super::ReopenTab, window, cx));
-        assert_eq!(places(&view, cx), [at("/shop"), at("/docs"), at("/shop")]);
+        assert_eq!(places(&view, cx), [at(shop), at(docs), at(shop)]);
+    }
+
+    /// Nothing starts in a folder that is not on this device.
+    #[gpui::test]
+    fn no_tab_opens_in_a_folder_that_is_not_there(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, vec![tab(1, "API", "/shop", Some("shop"))]);
+        change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
+        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.count(), 1));
+    }
+
+    /// A worktree just made belongs to its repository's project before any listing has it, and its
+    /// terminal takes the project's shell.
+    #[gpui::test]
+    fn a_new_worktree_opens_in_its_project(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop, new] = &folders(&root, ["shop", "new"]);
+        repository(&[shop.clone()], true, cx);
+        let mut entries = entries();
+        entries[0]["rootCwd"] = shop.as_str().into();
+        let (view, cx) = window(entries, vec![tab(1, "1", "/elsewhere", None)], cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.open_new_worktree(shop, new, window, cx);
+                let place = ws.chosen_place().unwrap();
+                assert_eq!((&place.project, &place.folder), (shop, new));
+                let launch = ws.workspace_launch(ws.active, cx);
+                assert!(launch.shell.is_some() && launch.start_command.is_none());
+            })
+        });
+    }
+
+    /// Order, folds and names are kept once the user changed one of them, and a start on what was
+    /// saved has them again. Until then a session saves nothing about the projects.
+    #[gpui::test]
+    fn what_the_user_arranged_is_kept(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, vec![tab(1, "API", "/shop", Some("shop"))]);
+        let ids = |ws: &Workspace| -> Vec<String> {
+            ws.projects.built.iter().map(|p| p.id.clone()).collect()
+        };
+        change(&view, cx, |ws, _, cx| {
+            assert_eq!(ids(ws), ["shop", "docs"]);
+            assert!(ws.session_state().1.get("projects").is_none());
+            ws.move_project("docs", "shop", cx);
+            ws.fold_project("shop", cx);
+            assert_eq!(ids(ws), ["docs", "shop"]);
+        });
+        let saved = cx.update(|_, cx| view.read(cx).session_state().1["projects"].clone());
+        cx.update(|_, cx| {
+            let mut config = cx.global::<AppConfig>().0.config.clone();
+            config.insert("ui".into(), json!({"projects": saved}));
+            let kept = Kept::load(&config);
+            let ws = view.read(cx);
+            assert_eq!(kept.to_json(), saved);
+            assert!(
+                kept.is_folded(&ws.projects.built[1]) && !kept.is_folded(&ws.projects.built[0])
+            );
+        });
+    }
+
+    /// Hidden, a project is so with all its entries. Removed, it is gone with them, and its tabs
+    /// run on without one.
+    #[gpui::test]
+    fn a_project_hides_and_goes_whole(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, vec![tab(1, "API", "/shop", Some("api"))]);
+        let hidden = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let entries = &cx.global::<AppConfig>().0.config["workspaces"];
+                let of = |e: &Value| e["hidden"].as_bool().unwrap_or_default();
+                entries.as_array().unwrap().iter().map(of).collect::<Vec<_>>()
+            })
+        };
+        change(&view, cx, |ws, window, cx| ws.hide_project("shop", true, window, cx));
+        assert_eq!(hidden(cx), [true, true, false]);
+        change(&view, cx, |ws, window, cx| ws.hide_project("shop", false, window, cx));
+        assert_eq!(hidden(cx), [false; 3]);
+        change(&view, cx, |ws, window, cx| ws.ask_remove_project("shop", window, cx));
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert_eq!(hidden(cx), [false]);
+        assert_eq!(places(&view, cx), [None]);
+    }
+
+    /// The projects lead a moved repository's tabs along, and find their folder for every entry.
+    #[gpui::test]
+    fn a_projects_tabs_go_with_its_folder(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [new] = &folders(&root, ["new"]);
+        let tabs = vec![tab(1, "1", "/shop/src", None)];
+        let (view, cx) = setup(cx, tabs);
+        cx.update(|_, cx| assert_eq!(view.read(cx).trouble((0, 0)), Some(Trouble::Missing)));
+        change(&view, cx, |ws, window, cx| ws.move_project_folder("shop", new, window, cx));
+        assert_eq!(places(&view, cx), [at(new)]);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.projects.built[0].entries, ["shop", "api"]);
+            assert_eq!(ws.trouble((0, 0)), None);
+        });
     }
 
     /// The entry a tab shows goes (removed here, or by a sync): the tab stays in the project

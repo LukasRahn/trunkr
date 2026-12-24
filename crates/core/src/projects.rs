@@ -12,7 +12,7 @@ use crate::home::{inside, path_key, same_path};
 use crate::js::js_truthy;
 use crate::mcp_library::workspace_choice;
 use crate::pane_names::is_first_name;
-use crate::path_links::{effective_path, ws_link_key};
+use crate::path_links::{effective_path, set_path_link, ws_link_key};
 use crate::sftp::visible_name;
 use crate::shell::PaneLaunch;
 use crate::tree::{Node, all_leaves, normalize_tree};
@@ -53,9 +53,11 @@ pub struct Project {
 }
 
 /// One working folder of a project: its own, or one of the repository's worktrees.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Checkout {
     pub folder: String,
+    /// The name the user gave its row on this device ([`Kept::names`]), in place of the branch.
+    pub name: Option<String>,
     /// `None`: detached, or no git.
     pub branch: Option<String>,
     /// The commit checked out.
@@ -72,7 +74,7 @@ pub struct Checkout {
 }
 
 /// A saved tab: one entry of the config's `workspaces`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Saved {
     pub id: String,
     pub name: String,
@@ -83,7 +85,7 @@ pub struct Saved {
 
 /// What git said about a project's folder and the worktrees beside it, in git's order. A bare
 /// repository's own row is not among them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Listing {
     pub state: GitState,
     pub rows: Vec<Checkout>,
@@ -137,8 +139,8 @@ pub struct Look<'a> {
     pub listings: &'a HashMap<String, Listing>,
     /// The places of the open tabs that show no saved entry.
     pub used: &'a [Place],
-    /// The projects as the user dragged them: `ui.projects.order` ([`saved_order`]).
-    pub order: &'a [String],
+    /// The order the user dragged the projects into, and the names of their checkouts.
+    pub kept: &'a Kept,
     pub home: &'a str,
     pub windows: bool,
 }
@@ -148,10 +150,116 @@ pub fn listing_key(folder: &str, windows: bool) -> String {
     path_key(folder, windows)
 }
 
-/// The order the user dragged the projects into; empty for none, or for anything that is no list.
-pub fn saved_order(config: &Config) -> Vec<String> {
-    let order = config.get("ui").and_then(|ui| ui.get("projects")?.get("order")?.as_array());
-    order.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+/// How this device shows the projects, kept in `ui.projects`, which never syncs. A part that does
+/// not read is empty.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Kept {
+    /// Project ids, as the user dragged them.
+    pub order: Vec<String>,
+    /// The ids of the folded projects.
+    pub folded: Vec<String>,
+    /// The folders of the folded checkouts.
+    pub folded_checkouts: Vec<String>,
+    /// The names the user gave checkouts, by their folder.
+    pub names: Vec<(String, String)>,
+}
+
+impl Kept {
+    pub fn load(config: &Config) -> Kept {
+        let kept = config.get("ui").and_then(|ui| ui.get("projects"));
+        let list = |key: &str| {
+            let list = kept.and_then(|kept| kept.get(key)?.as_array()).into_iter().flatten();
+            list.filter_map(Value::as_str).map(str::to_owned).collect()
+        };
+        let names = kept.and_then(|kept| kept.get("names")?.as_object()).into_iter().flatten();
+        let name =
+            |(folder, name): (&String, &Value)| Some((folder.clone(), name.as_str()?.into()));
+        Kept {
+            order: list("order"),
+            folded: list("folded"),
+            folded_checkouts: list("foldedCheckouts"),
+            names: names.filter_map(name).collect(),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let names: Map<String, Value> = self
+            .names
+            .iter()
+            .map(|(folder, name)| (folder.clone(), name.as_str().into()))
+            .collect();
+        json!({
+            "order": self.order,
+            "folded": self.folded,
+            "foldedCheckouts": self.folded_checkouts,
+            "names": names,
+        })
+    }
+
+    /// Whether `project` is folded: under any of its ids, as its lead may have gone since.
+    pub fn is_folded(&self, project: &Project) -> bool {
+        self.folded.iter().any(|id| project.entries.contains(id))
+    }
+
+    /// Folds `project`, or unfolds it.
+    pub fn fold(&mut self, project: &Project, fold: bool) {
+        self.folded.retain(|id| !project.entries.contains(id));
+        if fold {
+            self.folded.push(project.id.clone());
+        }
+    }
+
+    pub fn is_checkout_folded(&self, folder: &str, windows: bool) -> bool {
+        self.folded_checkouts.iter().any(|f| same_path(f, folder, windows))
+    }
+
+    pub fn fold_checkout(&mut self, folder: &str, fold: bool, windows: bool) {
+        self.folded_checkouts.retain(|f| !same_path(f, folder, windows));
+        if fold {
+            self.folded_checkouts.push(folder.to_owned());
+        }
+    }
+
+    pub fn name_of(&self, folder: &str, windows: bool) -> Option<&str> {
+        self.names.iter().find(|(f, _)| same_path(f, folder, windows)).map(|(_, name)| &**name)
+    }
+
+    /// The checkout in `folder` goes by `name`; blank brings its branch back.
+    pub fn set_name(&mut self, folder: &str, name: &str, windows: bool) {
+        self.names.retain(|(f, _)| !same_path(f, folder, windows));
+        if !name.trim().is_empty() {
+            self.names.push((folder.to_owned(), name.trim().to_owned()));
+        }
+    }
+
+    /// Project `id` put where project `onto` stands: before it when it comes from below, after it
+    /// from above, as a dragged row lands. The order it is taken from is the one of `projects`,
+    /// which the first drag pins.
+    pub fn move_project(&mut self, projects: &[Project], id: &str, onto: &str) {
+        let mut order: Vec<String> = projects.iter().map(|p| p.id.clone()).collect();
+        let at = |id: &str| projects.iter().position(|p| p.id == id);
+        let (Some(from), Some(to)) = (at(id), at(onto)) else { return };
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        self.order = order;
+    }
+
+    /// Without what no longer exists: projects that are gone and, once git has said what there is
+    /// for every one of `projects`, the folders none of them has. Before that a folder may just not
+    /// be listed yet.
+    pub fn prune(&mut self, projects: &[Project], answered: bool, windows: bool) {
+        let there = |id: &String| projects.iter().any(|p| p.entries.contains(id));
+        self.order.retain(there);
+        self.folded.retain(there);
+        if answered {
+            let there = |folder: &str| {
+                let all = projects.iter().flat_map(|p| &p.checkouts);
+                all.into_iter().any(|c| same_path(&c.folder, folder, windows))
+            };
+            self.folded_checkouts.retain(|folder| there(folder));
+            self.names.retain(|(folder, _)| there(folder));
+        }
+    }
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -289,8 +397,12 @@ pub fn build(look: &Look) -> Vec<Project> {
         project.checkouts.push(Checkout { folder, gone: answered, ..Checkout::default() });
     }
 
-    let dragged =
-        |p: &Project| p.entries.iter().find_map(|id| look.order.iter().position(|o| o == id));
+    for checkout in projects.iter_mut().flat_map(|p| &mut p.checkouts) {
+        checkout.name = look.kept.name_of(&checkout.folder, look.windows).map(str::to_owned);
+    }
+
+    let order = &look.kept.order;
+    let dragged = |p: &Project| p.entries.iter().find_map(|id| order.iter().position(|o| o == id));
     projects.sort_by_cached_key(|p| {
         let at = dragged(p);
         (at.unwrap_or(usize::MAX), at.is_none() && !pinned.contains(&p.id))
@@ -368,14 +480,124 @@ pub fn label(projects: &[Project], at: (usize, usize)) -> String {
     }
 }
 
-/// A checkout's branch, else its short commit, else a worktree's folder.
-fn checkout_name(checkout: &Checkout, own: bool) -> Option<String> {
-    let commit = || Some(checkout.head.as_ref()?.chars().take(7).collect());
+/// What a checkout goes by: the name the user gave it, its branch, its short commit, else a
+/// worktree's folder. `None` for a project's `own` folder of which none is known.
+pub fn checkout_name(checkout: &Checkout, own: bool) -> Option<String> {
     let folder = || {
         let path = checkout.folder.trim_end_matches(['/', '\\']);
         path.rsplit(['/', '\\']).next().filter(|n| !own && !n.is_empty()).map(str::to_owned)
     };
-    checkout.branch.clone().or_else(commit).or_else(folder)
+    checkout.name.clone().or_else(|| branch_name(checkout)).or_else(folder)
+}
+
+/// A checkout's branch, or the short commit it is detached at.
+pub fn branch_name(checkout: &Checkout) -> Option<String> {
+    let commit = || Some(checkout.head.as_ref()?.chars().take(7).collect());
+    checkout.branch.clone().or_else(commit)
+}
+
+/// What keeps a row from showing its branch: something is up with its folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// The project's folder is not on this device.
+    Missing,
+    Untrusted,
+    Unsafe,
+    /// A worktree whose folder is not there any more.
+    Gone,
+}
+
+impl Trouble {
+    /// Of checkout `at` of `project`; `missing`: this device does not have the project's folder.
+    pub fn of(project: &Project, at: usize, missing: bool) -> Option<Trouble> {
+        if at > 0 {
+            return project.checkouts.get(at).filter(|c| c.gone).map(|_| Trouble::Gone);
+        }
+        match project.git {
+            _ if missing => Some(Trouble::Missing),
+            GitState::Untrusted => Some(Trouble::Untrusted),
+            GitState::Unsafe => Some(Trouble::Unsafe),
+            GitState::Unknown | GitState::Folder | GitState::Repo => None,
+        }
+    }
+
+    /// Said where the branch stands otherwise; one that ends in "…" can be clicked.
+    pub fn text(self) -> &'static str {
+        match self {
+            Trouble::Missing => "Find folder\u{2026}",
+            Trouble::Untrusted => "Trust\u{2026}",
+            Trouble::Unsafe => "No git here",
+            Trouble::Gone => "Folder is gone",
+        }
+    }
+
+    /// Why, for the tooltip. `tabs`: the row still has open ones.
+    pub fn tip(self, folder: &str, tabs: bool) -> String {
+        match self {
+            Trouble::Missing => format!("{folder} is not on this PC"),
+            Trouble::Untrusted => "A repository can make git run its own commands.".into(),
+            Trouble::Unsafe => "This repository's git files point outside it".into(),
+            Trouble::Gone if tabs => "Close its tabs to remove this row".into(),
+            Trouble::Gone => "git still lists it".into(),
+        }
+    }
+}
+
+/// How many checkouts with nothing open a project lists before the row that says how many more.
+const IDLE_SHOWN: usize = 5;
+
+/// The checkouts of `project` the sidebar lists, in their order, and how many it leaves out. Always
+/// the project's own folder, the `chosen` one and those `in_use` (with a tab open), of the others the
+/// first few: agents leave dozens of them behind. Choosing one of these brings in no other, so no
+/// row moves under the click. All of them with `all`, or when the row that counts them would stand
+/// for one.
+pub fn shown_checkouts(
+    project: &Project,
+    chosen: Option<usize>,
+    in_use: impl Fn(usize) -> bool,
+    all: bool,
+) -> (Vec<usize>, usize) {
+    let every = 0..project.checkouts.len();
+    let idle = every.clone().filter(|&i| i > 0 && !in_use(i));
+    let hidden: Vec<usize> = idle.skip(IDLE_SHOWN).filter(|&i| Some(i) != chosen).collect();
+    if all || hidden.len() <= 1 {
+        return (every.collect(), 0);
+    }
+    (every.filter(|i| !hidden.contains(i)).collect(), hidden.len())
+}
+
+/// `project` on `path` on this device: the re-link of every entry on its own folder, and of every
+/// other one that was synced with the same folder and is `missing` here (its keys as
+/// [`ws_link_key`] has them). Moved alone, one entry would leave its project.
+pub fn relink(
+    config: &Config,
+    project: &Project,
+    missing: &HashSet<String>,
+    path: &str,
+    windows: bool,
+) -> Config {
+    let list = config.get("workspaces").and_then(Value::as_array).into_iter().flatten();
+    let root = |w: &Value| text(w, "rootCwd").unwrap_or_default().to_owned();
+    let entries: Vec<(&str, String)> =
+        list.filter_map(|w| Some((text(w, "id")?, root(w)))).collect();
+    let own = |id: &str| project.checkouts[0].saved.iter().any(|saved| saved.id == id);
+    let synced = |root: &str| entries.iter().any(|(id, r)| own(id) && same_path(r, root, windows));
+    let moves = |id: &str, root: &str| {
+        own(id) || (!root.is_empty() && missing.contains(&ws_link_key(id)) && synced(root))
+    };
+    let moved = entries.iter().filter(|(id, root)| moves(id, root));
+    moved.fold(config.clone(), |config, (id, root)| {
+        // Back on the synced folder there is nothing to keep.
+        let link = Some(path).filter(|path| !same_path(path, root, windows));
+        set_path_link(&config, &ws_link_key(id), link)
+    })
+}
+
+/// `name`, or with a number after it where one of `taken` has that name already, in any case.
+pub fn free_name(name: &str, taken: &[&str]) -> String {
+    let free = |name: &str| !taken.iter().any(|t| t.trim().to_lowercase() == name.to_lowercase());
+    let numbered = (2..).map(|n| format!("{name} {n}"));
+    std::iter::once(name.to_owned()).chain(numbered).find(|name| free(name)).unwrap_or_default()
 }
 
 /// What the panes of a tab take from the level above their own picks. `own` is the saved entry the
@@ -455,7 +677,8 @@ mod tests {
         used: &[Place],
         order: &[String],
     ) -> Vec<Project> {
-        build(&Look { config, listings, used, order, home: HOME, windows: false })
+        let kept = Kept { order: order.to_vec(), ..Kept::default() };
+        build(&Look { config, listings, used, kept: &kept, home: HOME, windows: false })
     }
 
     fn built(config: &Config, listings: &HashMap<String, Listing>) -> Vec<Project> {
@@ -504,6 +727,34 @@ mod tests {
         assert_eq!(folders(first), ["/code/shop"]);
         let saved: Vec<&str> = first.checkouts[0].saved.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(saved, ["shop", "agents"]);
+    }
+
+    /// A project found again takes the entries of its folder along that are missing too, and none
+    /// that is somewhere of its own; put back where it was synced, no link stays behind.
+    #[test]
+    fn a_project_on_another_folder_stays_one_project() {
+        let mut c = workspaces(vec![
+            entry("shop", "/code/shop"),
+            entry("agents", "/code/shop"),
+            entry("mine", "/code/shop"),
+            entry("docs", "/code/docs"),
+        ]);
+        let links = json!({"links": {"workspace:mine": "/own", "workspace:agents": "/lost"}});
+        c.insert("pathLinks".into(), links);
+        let missing = ["shop", "agents", "docs"].map(ws_link_key).into_iter().collect();
+        let all = built(&c, &HashMap::new());
+        let moved = relink(&c, &all[0], &missing, "/new/shop", false);
+        let all = built(&moved, &HashMap::new());
+        assert_eq!(ids(&all), [vec!["shop", "agents"], vec!["mine"], vec!["docs"]]);
+        assert_eq!(all[0].folder, "/new/shop");
+        let back = relink(&moved, &all[0], &HashSet::new(), "/code/shop", false);
+        assert_eq!(back["pathLinks"]["links"], json!({"workspace:mine": "/own"}));
+    }
+
+    #[test]
+    fn a_taken_name_gets_a_number() {
+        assert_eq!(free_name("shop", &["docs"]), "shop");
+        assert_eq!(free_name("shop", &["Shop ", "shop 2"]), "shop 3");
     }
 
     #[test]
@@ -672,11 +923,95 @@ mod tests {
         assert_eq!(lead(&[]), ["d", "a", "b", "c"]);
         // `e` led its project when the user dragged it; `gone` is none any more.
         assert_eq!(lead(&order(&["gone", "e", "b"])), ["c", "b", "d", "a"]);
+        // The first drag pins the order as it was shown.
+        let shown = built_with(&c, &HashMap::new(), &[], &[]);
+        let mut kept = Kept::default();
+        kept.move_project(&shown, "d", "b");
+        assert_eq!(kept.order, ["a", "b", "d", "c"]);
+        kept.move_project(&built_with(&c, &HashMap::new(), &[], &kept.order), "c", "a");
+        assert_eq!(kept.order, ["c", "a", "b", "d"]);
+    }
+
+    #[test]
+    fn what_the_device_keeps_of_the_projects_reads_back_and_drops_what_is_gone() {
+        let c = workspaces(vec![entry("shop", "/code/shop"), entry("api", "/code/shop")]);
+        let all = built(&c, &listed(vec![("/code/shop", shop())]));
+        let mut kept = Kept { order: vec!["shop".into(), "gone".into()], ..Kept::default() };
+        kept.fold(&all[0], true);
+        kept.fold_checkout("/code/shop.worktrees/fix", true, false);
+        kept.set_name("/code/shop.worktrees/fix/", " Header ", false);
+        kept.set_name("/code/old", "Old", false);
+        let ui = |kept: &Kept| config(json!({"ui": {"projects": kept.to_json()}}));
+        assert_eq!(Kept::load(&ui(&kept)), kept);
+        // The lead went: the fold is the project's still.
+        let rest = built(&workspaces(vec![entry("api", "/code/shop")]), &HashMap::new());
+        assert!(kept.is_folded(&all[0]) && !kept.is_folded(&rest[0]));
+        kept.fold(&all[0], false);
+        assert!(kept.folded.is_empty());
+        // A folder goes only once git said what there is.
+        kept.prune(&all, false, false);
+        assert_eq!((kept.order.len(), kept.names.len()), (1, 2));
+        kept.prune(&all, true, false);
+        assert_eq!(kept.names, [("/code/shop.worktrees/fix/".to_owned(), "Header".to_owned())]);
+        assert!(kept.is_checkout_folded("/code/shop.worktrees/fix", false));
+        let listings = listed(vec![("/code/shop", shop())]);
+        let look = Look {
+            config: &c,
+            listings: &listings,
+            used: &[],
+            kept: &kept,
+            home: HOME,
+            windows: false,
+        };
+        assert_eq!(label(&build(&look), (0, 1)), "shop \u{b7} Header");
+        kept.set_name("/code/shop.worktrees/fix", " ", false);
+        assert!(kept.names.is_empty(), "blank brings the branch back");
+        // A damaged one reads as far as it goes.
+        let odd = json!({"ui": {"projects": {"order": ["b", 3, "a"], "folded": 1, "names": []}}});
         assert_eq!(
-            saved_order(&config(json!({"ui": {"projects": {"order": ["b", 3, "a"]}}}))),
-            ["b", "a"]
+            Kept::load(&config(odd)),
+            Kept { order: vec!["b".into(), "a".into()], ..Kept::default() }
         );
-        assert!(saved_order(&config(json!({"ui": {"projects": "x"}}))).is_empty());
+        assert_eq!(Kept::load(&config(json!({"ui": {"projects": "x"}}))), Kept::default());
+    }
+
+    #[test]
+    fn a_row_says_what_is_up_with_its_folder() {
+        let c = workspaces(vec![entry("shop", "/code/shop")]);
+        let of = |state, at, missing| {
+            let mut listing = Listing { state, ..shop() };
+            listing.rows[1].gone = true;
+            Trouble::of(&built(&c, &listed(vec![("/code/shop", listing)]))[0], at, missing)
+        };
+        assert_eq!(of(GitState::Repo, 0, false), None);
+        assert_eq!(of(GitState::Repo, 1, true), Some(Trouble::Gone));
+        assert_eq!(of(GitState::Untrusted, 0, false), Some(Trouble::Untrusted));
+        assert_eq!(of(GitState::Untrusted, 0, true), Some(Trouble::Missing), "nothing to trust");
+        assert_eq!(of(GitState::Unknown, 0, false), None);
+    }
+
+    #[test]
+    fn a_project_lists_a_few_idle_checkouts_and_all_in_use() {
+        let c = workspaces(vec![entry("shop", "/code/shop")]);
+        let with = |worktrees: usize| {
+            let mut rows = vec![row("/code/shop", "main", true)];
+            rows.extend((1..=worktrees).map(|n| row(&format!("/w/{n}"), "b", false)));
+            built(&c, &listed(vec![("/code/shop", repo(rows))])).remove(0)
+        };
+        let none = |_| false;
+        let twelve = with(12);
+        assert_eq!(shown_checkouts(&twelve, None, none, false), (vec![0, 1, 2, 3, 4, 5], 7));
+        let open = |i| i == 2 || i == 11;
+        assert_eq!(shown_checkouts(&twelve, None, open, false), (vec![0, 1, 2, 3, 4, 5, 6, 11], 5));
+        assert_eq!(shown_checkouts(&twelve, None, none, true).0.len(), 13);
+        assert_eq!(
+            shown_checkouts(&with(6), None, none, false),
+            ((0..7).collect(), 0),
+            "not \"1 more\""
+        );
+        let chosen = |i| shown_checkouts(&twelve, Some(i), none, false);
+        assert_eq!(chosen(2), (vec![0, 1, 2, 3, 4, 5], 7), "a click moved the rows");
+        assert_eq!(chosen(9), (vec![0, 1, 2, 3, 4, 5, 9], 6));
     }
 
     #[test]

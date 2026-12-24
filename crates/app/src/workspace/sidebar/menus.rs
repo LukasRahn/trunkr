@@ -1,0 +1,516 @@
+//! The menus of the sidebar's rows: a new tab in a checkout, a project, a checkout, a closed saved
+//! tab and a tab of no project. No shortcut but Ctrl+T's: a chord acts on what the user is in, not on
+//! this row.
+
+use gpui::ClipboardItem;
+use trunkr_core::layout::panes;
+use trunkr_core::path_links::is_network_path;
+use trunkr_core::projects::{GitState, Place, Saved, Trouble, branch_name};
+use trunkr_core::sftp::visible_name;
+
+use super::projects::RowMenu;
+use super::*;
+use crate::workspace::pane_agent::NewAgent;
+use crate::workspace::{EditWorkspace, OpenPicker};
+
+/// The most agents and the most saved tabs a menu lists itself; more go into a submenu, so the menu
+/// keeps to a dozen rows.
+const AGENTS: usize = 4;
+const SAVED_TABS: usize = 2;
+
+type Act = Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+fn item(label: impl Into<SharedString>, f: Act, cx: &Context<Workspace>) -> MenuItem {
+    let this = cx.weak_entity();
+    MenuItem::item(label, move |window, cx| {
+        let _ = this.update(cx, |ws, cx| f(ws, window, cx));
+    })
+}
+
+fn copy(label: &'static str, text: String) -> MenuItem {
+    MenuItem::item(label, move |_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+    })
+}
+
+impl Workspace {
+    /// The installed agents, each a new tab in `place`.
+    pub(in crate::workspace) fn agent_items(
+        &self,
+        place: &Place,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuItem> {
+        crate::agents::look_if_old(cx);
+        let found: Vec<_> = crate::agents::found(cx).iter().map(|(def, _)| *def).collect();
+        let agent = |def: &'static trunkr_core::agents::AgentDef| {
+            let place = place.clone();
+            let action = NewAgent { id: Some(def.id.into()), account: None };
+            let act: Act = Box::new(move |ws, window, cx| {
+                ws.new_agent_in(&action, Some(place.clone()), window, cx)
+            });
+            item(def.name, act, cx)
+        };
+        found.into_iter().map(agent).collect()
+    }
+
+    /// "New agent" of a project's or a checkout's menu.
+    fn agent_menu(&self, place: &Place, cx: &mut Context<Self>) -> MenuItem {
+        let agents = self.agent_items(place, cx);
+        if agents.is_empty() {
+            return MenuItem::item("New agent", |_, _| {}).disabled().right("None found");
+        }
+        MenuItem::submenu("New agent", agents)
+    }
+
+    fn terminal_item(&self, place: &Place, cx: &Context<Self>) -> MenuItem {
+        let place = place.clone();
+        let act: Act =
+            Box::new(move |ws, window, cx| ws.new_tab_in(Some(place.clone()), window, cx));
+        item("Terminal", act, cx)
+    }
+
+    /// What can be opened in `place`: the menu of a row's ＋.
+    pub(super) fn new_tab_items(&self, place: Place, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let mut items = self.agent_items(&place, cx);
+        if items.len() > AGENTS {
+            let more = items.split_off(AGENTS - 1);
+            items.push(MenuItem::submenu("More agents", more));
+        }
+        let chord = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
+        let terminal = self.terminal_item(&place, cx);
+        items.push(match chord.chord(KeyAction::NewTab) {
+            Some(chord) => terminal.right(chord.to_owned()),
+            None => terminal,
+        });
+        if Flags::this_build().browser_pane {
+            let at = place.clone();
+            let act: Act =
+                Box::new(move |ws, window, cx| ws.browser_tab_in(Some(at.clone()), window, cx));
+            items.push(item("Browser", act, cx));
+        }
+        let at = place.clone();
+        // The hosts are Ctrl+K's, which opens one where the user is.
+        let act: Act = Box::new(move |ws, window, cx| {
+            ws.go_to_place(at.clone(), window, cx);
+            ws.open_picker(&OpenPicker { query: "@".into() }, window, cx);
+        });
+        items.push(item("SSH\u{2026}", act, cx));
+        items.push(MenuItem::Separator);
+        items.extend(self.saved_items(&place, cx));
+        let folder = place.folder.clone();
+        let act: Act = Box::new(move |ws, window, cx| ws.new_saved_tab(folder.clone(), window, cx));
+        items.push(item("New saved tab\u{2026}", act, cx));
+        if let Some((spot, _)) = self.spot_of_place(&place)
+            && let Some(row) = self.new_worktree_item(spot, cx)
+        {
+            items.extend([MenuItem::Separator, row]);
+        }
+        items
+    }
+
+    /// The closed saved tabs of `place`.
+    fn saved_items(&self, place: &Place, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let Some((project, checkout)) = self.spot_of_place(place) else { return Vec::new() };
+        let project = &self.projects.built[project];
+        let saved = self.closed_tabs(project, checkout, true);
+        let row = |named: bool, saved: &Saved| {
+            let (name, id) = (visible_name(&saved.name), saved.id.clone());
+            let label = if named { format!("Saved: {name}") } else { name };
+            let act: Act = Box::new(move |ws, window, cx| ws.open_or_focus(&id, window, cx));
+            item(label, act, cx)
+        };
+        if saved.len() > SAVED_TABS {
+            let all = saved.into_iter().map(|saved| row(false, saved)).collect();
+            return vec![MenuItem::submenu("Saved tabs", all)];
+        }
+        saved.into_iter().map(|saved| row(true, saved)).collect()
+    }
+
+    /// "New worktree…" of project `at`, in a repository the user trusted.
+    fn new_worktree_item(&self, at: usize, cx: &Context<Self>) -> Option<MenuItem> {
+        let project = self.projects.built.get(at)?;
+        let id = project.id.clone();
+        self.trusted_root(&id)?;
+        let act: Act = Box::new(move |ws, window, cx| {
+            if let Some(root) = ws.trusted_root(&id) {
+                // No pane it hangs on: it opens a tab.
+                ws.new_worktree(0, root, true, window, cx);
+            }
+        });
+        Some(item("New worktree\u{2026}", act, cx))
+    }
+
+    pub(super) fn place_menu(&self, menu: &RowMenu, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        match menu {
+            RowMenu::Project(id) => self.project_menu(id, cx),
+            RowMenu::Checkout(id, folder) => self.checkout_menu(id, folder, cx),
+        }
+    }
+
+    /// The menu of the project saved entry `id` leads.
+    fn project_menu(&self, id: &str, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let Some(at) = self.projects.built.iter().position(|p| p.entries.iter().any(|e| e == id))
+        else {
+            return Vec::new();
+        };
+        let project = &self.projects.built[at];
+        let Some(place) = self.place_at((at, 0)) else { return Vec::new() };
+        let trouble = self.trouble((at, 0));
+        let missing = trouble == Some(Trouble::Missing);
+        let (id, hidden, folder) = (project.id.clone(), project.hidden, project.folder.clone());
+        let on = |f: fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)| -> Act {
+            let id = id.clone();
+            Box::new(move |ws, window, cx| f(ws, &id, window, cx))
+        };
+        let off = |row: MenuItem| if missing { row.disabled() } else { row };
+        let mut items = vec![off(self.agent_menu(&place, cx)), off(self.terminal_item(&place, cx))];
+        items.extend(self.new_worktree_item(at, cx));
+        if trouble == Some(Trouble::Untrusted) {
+            items.push(item("Trust\u{2026}", on(Workspace::ask_trust), cx));
+        }
+        let find = if missing { "Find folder\u{2026}" } else { "Change folder\u{2026}" };
+        let hide = if hidden { "Show again" } else { "Hide" };
+        let hide_id = id.clone();
+        items.extend([
+            MenuItem::Separator,
+            item("Rename\u{2026}", on(Workspace::ask_rename_entry), cx),
+            item(
+                hide,
+                Box::new(move |ws, window, cx| ws.hide_project(&hide_id, !hidden, window, cx)),
+                cx,
+            ),
+            item(find, on(Workspace::pick_project_folder), cx),
+        ]);
+        let mut of_agents = Vec::new();
+        of_agents.extend(self.about_row(&id, cx));
+        of_agents.extend(self.mcp_servers_row(&id, cx));
+        // "Sync Claude memory" (#280): this device's switch for its memory notes.
+        of_agents.extend(crate::sync::memory_switch(Some(&format!("ws:{id}")), cx));
+        if !of_agents.is_empty() {
+            items.push(MenuItem::Separator);
+            items.append(&mut of_agents);
+        }
+        items.push(MenuItem::Separator);
+        items.extend(folder_items(&folder, missing, cx));
+        items.push(MenuItem::Separator);
+        items.push(item("Remove project\u{2026}", on(Workspace::ask_remove_project), cx).danger());
+        items
+    }
+
+    /// The menu of the checkout in `folder` of project `id`.
+    fn checkout_menu(&self, id: &str, folder: &str, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let found = self.projects.built.iter().enumerate().find_map(|(at, project)| {
+            let checkout = project.checkouts.iter().position(|c| c.folder == folder)?;
+            (project.entries.iter().any(|entry| entry == id)).then_some((at, checkout))
+        });
+        let Some(spot) = found else { return Vec::new() };
+        let Some(place) = self.place_at(spot) else { return Vec::new() };
+        let project = &self.projects.built[spot.0];
+        let checkout = &project.checkouts[spot.1];
+        let trouble = self.trouble(spot);
+        let away = matches!(trouble, Some(Trouble::Missing | Trouble::Gone));
+        let off = |row: MenuItem| if away { row.disabled() } else { row };
+        let rename = folder.to_owned();
+        let mut items = vec![
+            off(self.agent_menu(&place, cx)),
+            off(self.terminal_item(&place, cx)),
+            MenuItem::Separator,
+            item(
+                "Rename\u{2026}",
+                Box::new(move |ws, window, cx| ws.ask_rename_checkout(&rename, window, cx)),
+                cx,
+            ),
+        ];
+        items.extend(folder_items(folder, away, cx));
+        if let Some(branch) = branch_name(checkout) {
+            let label = if checkout.branch.is_some() { "Copy branch" } else { "Copy commit" };
+            items.push(copy(label, branch));
+        }
+        // git keeps its main worktree, and the project stands on its own folder.
+        let listed = project.git == GitState::Repo && spot.1 > 0 && !checkout.main;
+        if let Some(root) = self.trusted_root(id).filter(|_| listed) {
+            let gone = trouble == Some(Trouble::Gone);
+            let label = if gone { "Clean up\u{2026}" } else { "Remove worktree\u{2026}" };
+            let act: Act =
+                Box::new(move |ws, window, cx| ws.manage_worktrees(root.clone(), window, cx));
+            items.extend([MenuItem::Separator, item(label, act, cx).danger()]);
+        }
+        items
+    }
+
+    /// The menu of a closed saved tab.
+    pub(super) fn saved_menu(&self, id: &str, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let on = |f: fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)| -> Act {
+            let id = id.to_owned();
+            Box::new(move |ws, window, cx| f(ws, &id, window, cx))
+        };
+        let edit = EditWorkspace { id: id.to_owned() };
+        vec![
+            item("Open", on(Workspace::open_or_focus), cx),
+            MenuItem::Separator,
+            item("Rename\u{2026}", on(Workspace::ask_rename_entry), cx),
+            item(
+                "Edit layout and commands\u{2026}",
+                Box::new(move |ws, window, cx| ws.edit_workspace(&edit, window, cx)),
+                cx,
+            ),
+            MenuItem::Separator,
+            item("Delete saved tab\u{2026}", on(Workspace::ask_delete_saved), cx).danger(),
+        ]
+    }
+
+    /// Saved entry `id`'s menu for Home (#582): its project's where it leads one, else its own.
+    pub(in crate::workspace) fn workspace_menu_items(
+        &self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuItem> {
+        if self.projects.built.iter().any(|p| p.id == id) {
+            self.project_menu(id, cx)
+        } else {
+            self.saved_menu(id, cx)
+        }
+    }
+
+    pub(super) fn open_tab_menu(
+        &mut self,
+        pane: PaneId,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.tab_menu(pane, cx);
+        trunkr_ui::open_menu(window, cx, MenuFamily::Context, at, items);
+    }
+
+    /// The menu of the tab of no project that holds `pane`.
+    fn tab_menu(&self, pane: PaneId, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let on = |f: fn(&mut Workspace, PaneId, &mut Window, &mut Context<Workspace>)| -> Act {
+            Box::new(move |ws, window, cx| f(ws, pane, window, cx))
+        };
+        // One whose panes are all out in windows of their own has nothing to save: the click would
+        // do nothing.
+        let tab = self.tab_index_of_pane(pane).and_then(|index| self.tabs.tab(index));
+        let can_save = tab.is_some_and(|tab| !panes(&tab.tree).is_empty());
+        let save = item("Save tab\u{2026}", on(Workspace::prompt_save_tab), cx);
+        let mut items = vec![
+            item("Rename", on(Workspace::begin_rename_tab), cx),
+            if can_save { save } else { save.disabled() },
+        ];
+        if self.addable_folder(pane).is_some() {
+            items.push(item("Add as project", on(Workspace::add_as_project), cx));
+        }
+        items.extend([MenuItem::Separator, item("Close tab", on(Workspace::close_tab_of), cx)]);
+        items
+    }
+
+    /// "MCP servers…" of a project's menu (#631, with the MCP library): which of the installed
+    /// servers its agents get. Its value says how many it chose, or "All".
+    fn mcp_servers_row(&self, id: &str, cx: &mut Context<Self>) -> Option<MenuItem> {
+        if !Flags::this_build().mcp_library {
+            return None;
+        }
+        let chosen = crate::mcp_library::workspace_choice(cx, id);
+        let value = chosen.map_or_else(|| "All".to_owned(), |chosen| chosen.len().to_string());
+        let id = id.to_owned();
+        let act: Act = Box::new(move |ws, window, cx| ws.ask_mcp_servers(&id, window, cx));
+        Some(item("MCP servers\u{2026}", act, cx).right(value))
+    }
+}
+
+/// "Open folder" and "Copy path". `away`: the folder is not there. One on the network is only shown,
+/// never looked at.
+fn folder_items(folder: &str, away: bool, cx: &Context<Workspace>) -> [MenuItem; 2] {
+    let path = folder.to_owned();
+    let act: Act = Box::new(move |ws, window, cx| ws.open_in_system(path.clone(), window, cx));
+    let open = item("Open folder", act, cx);
+    let shut = away || folder.is_empty() || is_network_path(folder);
+    [if shut { open.disabled() } else { open }, copy("Copy path", folder.to_owned())]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::projects::tests::{change, folders, repository, tab, window};
+    use gpui::TestAppContext;
+    use serde_json::json;
+
+    /// Each row as it reads: label, [right], (off) when greyed out, (red).
+    fn read(items: Vec<MenuItem>) -> Vec<String> {
+        let row = |i: MenuItem| match i {
+            MenuItem::Item { label, right, disabled, danger, .. } => {
+                let right = right.map(|r| format!(" [{r}]")).unwrap_or_default();
+                let off = if disabled { " (off)" } else { "" };
+                let red = if danger { " (red)" } else { "" };
+                format!("{label}{right}{off}{red}")
+            }
+            MenuItem::Submenu { label, .. } => label.to_string(),
+            MenuItem::Separator => "--".into(),
+            _ => "?".into(),
+        };
+        items.into_iter().map(row).collect()
+    }
+
+    /// The rows named `keep` of `items`: which agents and switches there are is this PC's and the
+    /// build's.
+    fn among(items: Vec<MenuItem>, keep: &[&str]) -> Vec<String> {
+        read(items).into_iter().filter(|row| keep.iter().any(|k| row.starts_with(k))).collect()
+    }
+
+    fn pick(items: Vec<MenuItem>, label: &str, cx: &mut gpui::VisualTestContext) {
+        let row = items.into_iter().find_map(|i| match i {
+            MenuItem::Item { label: l, on_select, .. } if l.as_ref() == label => Some(on_select),
+            _ => None,
+        });
+        let row = row.unwrap_or_else(|| panic!("no {label}"));
+        cx.update(|window, cx| row(window, cx));
+        cx.run_until_parked();
+    }
+
+    /// What can be done to a worktree is only on the rows of those git lists beside the project's
+    /// own folder, and only in a repository the user trusted.
+    #[gpui::test]
+    fn a_menu_offers_what_its_row_can_do(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["shop", "fix"]);
+        for trusted in [false, true] {
+            repository(&all, trusted, cx);
+            let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": all[0],
+                "grid": {"rows": 1, "cols": 1}}]);
+            let (view, cx) = window(entries, vec![tab(1, "1", &all[0], None)], cx);
+            change(&view, cx, |ws, _, cx| {
+                let keep = ["Trust", "New worktree", "Change folder", "Find folder"];
+                let project = among(ws.workspace_menu_items("shop", cx), &keep);
+                let first = if trusted { "New worktree\u{2026}" } else { "Trust\u{2026}" };
+                assert_eq!(project, [first, "Change folder\u{2026}"]);
+                let place = ws.place_at((0, 0)).unwrap();
+                let new = among(ws.new_tab_items(place, cx), &["Terminal", "New worktree"]);
+                assert_eq!(new.len(), if trusted { 2 } else { 1 }, "{new:?}");
+                let checkout = |folder: &String| RowMenu::Checkout("shop".into(), folder.clone());
+                if trusted {
+                    let remove = ["Copy branch", "Remove worktree"];
+                    let of = |ws: &Workspace, folder, cx: &mut _| {
+                        among(ws.place_menu(&checkout(folder), cx), &remove)
+                    };
+                    assert_eq!(of(ws, &all[0], cx), ["Copy branch"]);
+                    let linked = ["Copy branch", "Remove worktree\u{2026} (red)"];
+                    assert_eq!(of(ws, &all[1], cx), linked);
+                }
+            });
+        }
+    }
+
+    /// A project whose folder is not here starts nothing and says where to look for it.
+    #[gpui::test]
+    fn a_missing_projects_menu_finds_its_folder(cx: &mut TestAppContext) {
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": "/no/such/shop",
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", "/elsewhere", None)], cx);
+        change(&view, cx, |ws, _, cx| {
+            let keep = ["Terminal", "Find folder", "Change folder", "Open folder", "Hide"];
+            let menu = among(ws.workspace_menu_items("shop", cx), &keep);
+            let want = ["Terminal (off)", "Hide", "Find folder\u{2026}", "Open folder (off)"];
+            assert_eq!(menu, want);
+        });
+    }
+
+    /// #631: a project's menu has "MCP servers…", which says how many it chose and opens the dialog
+    /// that chooses them.
+    #[gpui::test]
+    fn a_projects_menu_chooses_its_mcp_servers(cx: &mut TestAppContext) {
+        if !Flags::this_build().mcp_library {
+            return;
+        }
+        let entries = json!([{"id": "a", "name": "Net", "rootCwd": "/x"}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", "/elsewhere", None)], cx);
+        let row = |cx: &mut gpui::VisualTestContext| {
+            change(&view, cx, |ws, _, cx| among(ws.workspace_menu_items("a", cx), &["MCP"]))
+        };
+        assert_eq!(row(cx), ["MCP servers\u{2026} [All]"]);
+        cx.update(|_, cx| {
+            let chosen = ["git".to_owned(), "time".to_owned()];
+            crate::mcp_library::set_workspace_choice(cx, "a", Some(&chosen));
+        });
+        assert_eq!(row(cx), ["MCP servers\u{2026} [2]"]);
+        let items = change(&view, cx, |ws, _, cx| ws.workspace_menu_items("a", cx));
+        pick(items, "MCP servers\u{2026}", cx);
+        cx.update(|_, cx| assert_eq!(view.read(cx).overlay.read(cx).dialog_count(), 1));
+    }
+
+    /// A new name reaches the entry and its open tab.
+    #[gpui::test]
+    fn a_projects_menu_renames_it(cx: &mut TestAppContext) {
+        let entries = json!([{"id": "a", "name": "Net", "rootCwd": "/x"}]);
+        let (view, cx) = window(entries, vec![tab(1, "Net", "/x", Some("a"))], cx);
+        let items = change(&view, cx, |ws, _, cx| ws.workspace_menu_items("a", cx));
+        pick(items, "Rename\u{2026}", cx);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("Web");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.projects.built[0].name, "Web");
+            assert_eq!(ws.tabs.shown_title(0), "Web");
+        });
+    }
+
+    /// #642: a tab of no project saves as it is from its row's menu, and is one of a project's then.
+    #[gpui::test]
+    fn a_loose_tab_is_saved_from_its_menu(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [solo] = &folders(&root, ["solo"]);
+        let (view, cx) = window(json!([]), vec![tab(1, "Tab 1", solo, None)], cx);
+        let items = change(&view, cx, |ws, _, cx| ws.tab_menu(1, cx));
+        let save = "Save tab\u{2026}";
+        assert_eq!(read(items.clone()), ["Rename", save, "Add as project", "--", "Close tab"]);
+        pick(items, save, cx);
+        cx.simulate_input("Solo");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let id = ws.tabs.tab(0).unwrap().workspace_id.clone().expect("the tab is not saved");
+            let saved = trunkr_core::workspaces::find(&cx.global::<AppConfig>().0.config, &id);
+            let saved = saved.unwrap();
+            assert_eq!(saved["name"], "Solo");
+            assert_eq!(trunkr_core::tree::all_leaf_ids(&saved["tree"]), ["pane-1"]);
+            assert_eq!(ws.panes_in_tab(0), [1], "the pane left its tab");
+        });
+    }
+
+    /// "Add as project" makes the folder a project under its own name, with the tab in it.
+    #[gpui::test]
+    fn a_loose_tabs_folder_becomes_a_project(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [solo] = &folders(&root, ["solo"]);
+        let (view, cx) = window(json!([]), vec![tab(1, "Tab 1", solo, None)], cx);
+        let items = change(&view, cx, |ws, _, cx| ws.tab_menu(1, cx));
+        pick(items, "Add as project", cx);
+        change(&view, cx, |ws, _, cx| {
+            assert_eq!(ws.projects.built[0].name, "solo");
+            assert_eq!(ws.place_of_tab(0).unwrap().folder, *solo);
+            // The entry is a plain terminal: nothing of the tab was saved with it.
+            assert!(ws.tabs.tab(0).unwrap().workspace_id.is_none());
+            assert_eq!(ws.addable_folder(1), None);
+            cx.notify();
+        });
+    }
+
+    /// #642: a tab whose panes are all out in windows of their own has nothing to save: the row is
+    /// greyed out, not a click that does nothing.
+    #[gpui::test]
+    fn a_tab_with_its_panes_torn_off_saves_nothing(cx: &mut TestAppContext) {
+        use crate::workspace::tearoff::tests::{setup, tear_off};
+        let (view, cx) = setup(cx);
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.set_workspace(0, None)));
+        tear_off(&view, 2, cx);
+        tear_off(&view, 1, cx);
+        let rows = change(&view, cx, |ws, _, cx| {
+            let tab = ws.tabs.tab(0).expect("the tab stays");
+            assert!(panes(&tab.tree).is_empty(), "a pane is left in the tab");
+            read(ws.tab_menu(ws.panes_in_tab(0)[0], cx))
+        });
+        assert!(rows.iter().any(|r| r == "Save tab\u{2026} (off)"), "{rows:?}");
+    }
+}

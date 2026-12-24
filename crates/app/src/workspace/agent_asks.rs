@@ -1457,10 +1457,6 @@ impl Workspace {
             && servers.as_ref().is_some_and(|s| super::settings::servers_trusted(s, cx));
         let shown = Instant::now();
         let once = false;
-        // A call that waits on the user: its tab, put away, comes back to the open tabs (#763).
-        if reply.is_some() && !auto {
-            self.bring_back_tab_of(pane);
-        }
         // A notice (#951): what a setting lets through goes at once, as before.
         let countdown = (!auto && counts_down(&card)).then(|| Rc::new(Cell::new(CLOSE_NOTICE)));
         if let Some(left) = countdown.clone() {
@@ -4829,31 +4825,6 @@ pub(super) mod tests {
         cx.update(|_, cx| view.update(cx, |ws, _| ws.forget_pane(1)));
         assert_eq!(cards(&view, cx), 0, "its pane closed");
         assert!(!asking(&view, 1, cx));
-    }
-
-    /// #763: a card its call waits on brings the asking pane's tab back from Put away; one an
-    /// Allow answers, with nobody asked, leaves it there.
-    #[gpui::test]
-    fn a_card_brings_its_put_away_tab_back(cx: &mut TestAppContext) {
-        let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup_with(cx, here.path(), 2, None);
-        let away = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).tabs.is_away(0));
-        // Pane 2 in a tab of its own, on screen, and pane 1's tab put away.
-        cx.update(|_, cx| {
-            view.update(cx, |ws, _| {
-                ws.tabs.close_pane(2);
-                ws.tabs.open_tab(2, &PaneLaunch::default());
-                assert!(ws.tabs.put_away(0));
-            })
-        });
-        cx.update(|_, cx| crate::config::set_setting(cx, ALLOW_ALL, true.into()));
-        ask(&view, 1, here.path().to_path_buf(), cx);
-        assert_eq!(cards(&view, cx), 0, "Allow all answered it");
-        assert!(away(cx), "back without a question");
-        cx.update(|_, cx| crate::config::set_setting(cx, ALLOW_ALL, false.into()));
-        ask(&view, 1, here.path().to_path_buf(), cx);
-        assert_eq!(cards(&view, cx), 1);
-        assert!(!away(cx), "still put away while its agent waits on the user");
     }
 
     /// The card's text is what the user agrees to: the command and the folder, in full.

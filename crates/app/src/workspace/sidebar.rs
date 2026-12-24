@@ -1,8 +1,8 @@
-//! The sidebar: one line per tab, its panes under it joined by tree lines while it has more than
-//! one, the saved workspaces, and the account button at its foot. Nothing moves when the mouse
-//! crosses a row: a row's mark and count trade places with its buttons. A tab's mark is the most
-//! urgent state of its panes; a pane that needs the user says how long, too. An open workspace is
-//! listed once, under Workspaces.
+//! The sidebar: the projects with their checkouts, the panes in each and the saved tabs that are
+//! closed ([`projects`]), then the tabs that belong to none, the hidden projects, and the Library and
+//! the account at its foot. Nothing moves when the mouse crosses a row: what stands at its end
+//! trades places with its buttons. A row's mark is the most urgent state of what it stands for; a
+//! pane that needs the user says how long, too.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -12,32 +12,28 @@ use gpui::{
     Action, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, MouseButton,
     MouseDownEvent, Pixels, Point, SharedString, Stateful, Window, div, prelude::*, px,
 };
-use serde_json::Value;
 use trunkr_account::AuthStatus;
 use trunkr_account::copy::SyncShown;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::doc_tabs::{DocKind, DocRow};
-use trunkr_core::home::{MenuRow, pin_row};
+use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::Action as KeyAction;
-use trunkr_core::layout::{self, Dir, PaneId, TabKey};
+use trunkr_core::layout::{Dir, PaneId, TabKey, is_new_title};
 use trunkr_core::onboarding::COMMUNITY_DISCORD_URL;
-use trunkr_core::path_links::ws_link_key;
 use trunkr_core::sidebar::{SidebarDrag, clamp_sidebar_width};
-use trunkr_core::window_layout::Block;
-use trunkr_core::workspaces;
 use trunkr_pulse::state::{AgentState, roll_up};
 use trunkr_ui::{
     Align, HoverLook, MenuFamily, MenuItem, Tip, chrome, hovering, hsla, menu_anchor,
-    open_dropdown_above, open_menu, turn, ui_font,
+    open_dropdown_above, turn, ui_font,
 };
 
-use super::home::{set_hidden, set_pinned};
 use super::pulse::state_mark;
 use super::{CARD_RADIUS, Drag, GUTTER, PaneDrag, Rename, Renamed, Workspace};
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark, icon};
 
-mod put_away;
+mod menus;
+mod projects;
 
 /// Below this window width the sidebar and the right panel step aside on their own: at 220 px
 /// the sidebar left two panes side by side too little room for their names (#532).
@@ -68,24 +64,20 @@ pub(super) struct SidebarState {
     pub(super) width: f32,
     /// Where the list is scrolled to.
     scroll: gpui::ScrollHandle,
-    /// Where the active tab's row was drawn last, the tab the list last brought into view, and
-    /// the one whose row is being drawn to be (#1187): a tab made active is scrolled to once.
+    /// Where the row of what the user is in was drawn last, what the list last brought into view,
+    /// and what is being drawn to be (#1187): a pane made active is scrolled to once.
     active_row: Rc<Cell<Bounds<Pixels>>>,
-    in_view: Cell<Option<usize>>,
-    /// The list's size when it last brought a tab into view.
+    in_view: Cell<Option<Spot>>,
+    /// The list's size when it last brought a row into view.
     in_view_at: Cell<gpui::Size<Pixels>>,
-    to_view: Cell<Option<usize>>,
+    to_view: Cell<Option<Spot>>,
     /// Frames its row was looked for and not drawn: one more is waited for, then none.
     unseen: Cell<u8>,
-    /// The tabs whose pane list the user folded, by key, so a fold stays with its tab through
+    /// The tabs of no project whose pane list the user folded, by key, so a fold stays with its tab through
     /// a reorder or a close (#891). Session-only.
     pub(super) folded: HashSet<TabKey>,
-    /// The Hidden group is unfolded. Session-only, folded at start (#1228).
+    /// The hidden projects are unfolded. Session-only, folded at start (#1228).
     hidden_open: bool,
-    /// The Closed group is folded. Session-only, open at start.
-    closed_folded: bool,
-    /// The Put away group (#763) is folded. Session-only, open at start.
-    away_folded: bool,
 }
 
 impl SidebarState {
@@ -107,8 +99,6 @@ impl SidebarState {
             unseen: Cell::new(0),
             folded: HashSet::new(),
             hidden_open: false,
-            closed_folded: false,
-            away_folded: false,
         }
     }
 
@@ -125,6 +115,12 @@ impl SidebarState {
     }
 }
 
+/// What the user is in: the active pane, or the checkout chosen without one.
+type Spot = (PaneId, Option<(usize, usize)>);
+
+/// The group of a row, whose buttons show while the mouse is on it.
+const ROW: &str = "nav-row";
+
 /// A tab row being dragged to another place in the list.
 #[derive(Clone)]
 struct DraggedTab {
@@ -135,28 +131,34 @@ struct DraggedTab {
 
 impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
-        div()
-            .flex()
-            .items_center()
-            .h(px(26.0))
-            .px(px(8.0))
-            .rounded(trunkr_ui::rpx(7.0))
-            .bg(hsla(tab_fill(true, &t, cx).unwrap_or(t.bg_active)))
-            .border_1()
-            .border_color(hsla(t.border))
-            .font_family(ui_font())
-            .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.text))
-            .child(self.title.clone())
+        dragged_row(self.title.clone(), cx)
     }
 }
 
+/// A row on its way with the mouse.
+fn dragged_row(title: SharedString, cx: &App) -> Div {
+    let t = *chrome(cx);
+    div()
+        .flex()
+        .items_center()
+        .h(px(tokens::ROW_H))
+        .px(px(tokens::SPACE_SM))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+        .bg(hsla(tab_fill(true, &t, cx).unwrap_or(t.bg_active)))
+        .border_1()
+        .border_color(hsla(t.border))
+        .font_family(ui_font())
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text))
+        .child(title)
+}
+
 impl Workspace {
-    /// A tab made active out of the list's view is scrolled to (#1187): the frame after the
-    /// switch, once its row was drawn, the list moves just enough to show it whole.
-    fn keep_active_tab_in_view(&self, cx: &mut Context<Self>) {
-        let (active, side) = (self.tabs.active_index(), &self.sidebar);
+    /// A pane made active, or a checkout chosen, out of the list's view is scrolled to (#1187): the
+    /// frame after, once its row was drawn, the list moves just enough to show it whole.
+    fn keep_active_in_view(&self, cx: &mut Context<Self>) {
+        let empty = self.chosen_spot().filter(|_| self.on_empty_place());
+        let (active, side) = ((self.active, empty), &self.sidebar);
         let handle = &side.scroll;
         // A list that changed size (the window shrank) looks again.
         let size = handle.bounds().size;
@@ -176,7 +178,7 @@ impl Workspace {
         }
         let (row, view) = (side.active_row.get(), handle.bounds());
         if row.is_empty() || view.is_empty() {
-            // One frame more, then given up (the sidebar hidden, the tab under a group).
+            // One frame more, then given up (the sidebar hidden, the row in a folded group).
             if side.unseen.get() == 0 {
                 side.unseen.set(1);
                 return again(cx);
@@ -196,33 +198,37 @@ impl Workspace {
         handle.set_offset(offset);
     }
 
-    /// The sidebar: the tabs and the workspaces in one list that scrolls, the account at its foot.
+    /// The sidebar: the projects and the other tabs in one list that scrolls, the Library and the
+    /// account at its foot.
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
         let t = *chrome(cx);
         let tabs = self.panes_by_tab();
-        let mut rows = self.tab_list(rail_list(), &tabs, &t, cx);
-        // A pane that shows the workspaces lists them instead (#940).
-        if self.block_pane_of(Block::Workspaces).is_none() {
-            rows = rows.children(self.workspace_rows(&tabs, &t, cx));
-        }
-        self.keep_active_tab_in_view(cx);
+        let rows = rail_list()
+            .children(self.project_rows(&tabs, &t, cx))
+            .children(self.other_tabs(&tabs, &t, cx))
+            .children(self.hidden_rows(&tabs, &t, cx));
+        self.keep_active_in_view(cx);
         let list = trunkr_ui::ScrollArea::new("sidebar-list", &self.sidebar.scroll).child(rows);
-        let account = div()
-            .relative()
-            .flex_none()
-            .p(px(6.0))
-            .child(super::onboarding::probe(&self.onboarding.spots.account))
-            .child(account_button(false, &t, cx));
+        let library = Flags::this_build().mcp_library.then(|| library_row(&t, cx));
+        let foot = div().flex_none().p(px(LIST_PAD)).children(library).child(
+            div()
+                .relative()
+                .child(super::onboarding::probe(&self.onboarding.spots.account))
+                .child(account_button(false, &t, cx)),
+        );
         rail_card(&t, cx)
             .child(super::onboarding::probe(&self.onboarding.spots.sidebar))
             .child(div().flex_1().min_h(px(0.0)).child(list))
-            .child(account)
+            .child(foot)
     }
 
-    /// The workspaces as a pane shows them (#940), in a list of their own that scrolls.
+    /// The projects as a pane shows them (#940), in a list of their own that scrolls.
     pub(super) fn render_workspaces_pane(&self, cx: &mut Context<Self>) -> Div {
         let t = *chrome(cx);
-        let rows = rail_list().children(self.workspace_rows(&self.panes_by_tab(), &t, cx));
+        let tabs = self.panes_by_tab();
+        let rows = rail_list()
+            .children(self.project_rows(&tabs, &t, cx))
+            .children(self.hidden_rows(&tabs, &t, cx));
         let scroll = &self.block_panes.scroll;
         let list = trunkr_ui::ScrollArea::new("block-workspaces", scroll).child(rows);
         rail_card(&t, cx).child(div().flex_1().min_h(px(0.0)).child(list))
@@ -232,35 +238,26 @@ impl Workspace {
         (0..self.tabs.count()).map(|index| self.panes_in_tab(index)).collect()
     }
 
-    /// The rows under Tabs: the plain tabs with their panes, the documents and Put away. A tab
-    /// that shows a saved workspace is that workspace's row, under Workspaces.
-    fn tab_list(
+    /// The tabs that belong to no project, and the open documents.
+    fn other_tabs(
         &self,
-        mut list: Div,
         tabs: &[Vec<PaneId>],
         t: &ChromeTheme,
         cx: &mut Context<Self>,
-    ) -> Div {
-        // A put-away tab is in Put away (#763).
-        let plain: Vec<usize> = (0..tabs.len())
-            .filter(|&i| self.saved_workspace_of(i, cx).is_none() && !self.tabs.is_away(i))
-            .collect();
-        let docs = self.side.doc_rows();
-        let away = self.away_rows(tabs, t, cx);
-        if !plain.is_empty() || !docs.is_empty() || !away.is_empty() {
-            list = list.child(section("Tabs", t));
+    ) -> Vec<AnyElement> {
+        let loose = (0..tabs.len())
+            .filter(|&index| !tabs[index].is_empty() && self.spot_of_tab(index).is_none());
+        let mut rows = Vec::new();
+        for index in loose {
+            rows.extend(self.tab_rows(index, &tabs[index], t, cx));
         }
-        for index in plain {
-            if tabs[index].is_empty() {
-                continue;
-            }
-            let rows = self.tab_rows(index, &tabs[index], t, cx);
-            list = list.children(self.with_menu(rows, RowMenu::Tab(tabs[index][0]), cx));
+        for doc in self.side.doc_rows() {
+            rows.push(self.doc_row(doc, t, cx));
         }
-        for doc in docs {
-            list = list.child(self.doc_row(doc, t, cx));
+        if !rows.is_empty() {
+            rows.insert(0, section("Other tabs", t).into_any_element());
         }
-        list.children(away)
+        rows
     }
 
     /// The gap beside the sidebar: its resize grip, with the dividers' pill.
@@ -287,7 +284,8 @@ impl Workspace {
             )
     }
 
-    /// A tab's row, and its pane rows while it lists them: a tab of one pane IS its row.
+    /// The row of a tab that belongs to no project, and its pane rows while it lists them: a tab
+    /// of one pane IS its row.
     fn tab_rows(
         &self,
         index: usize,
@@ -296,7 +294,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         // Under a document no tab row is the active one: the document's row is.
-        let active_tab = index == self.tabs.active_index() && self.side.front().is_none();
+        let active_tab = index == self.tabs.active_index()
+            && self.side.front().is_none()
+            && !self.on_empty_place();
         let lists = panes.len() > 1;
         let key = self.tabs.tab_key(index);
         let folded = key.is_some_and(|key| self.sidebar.folded.contains(&key));
@@ -305,34 +305,16 @@ impl Workspace {
         // active pane's row carries the fill.
         let filled = active_tab && !listing;
         let fill = tab_fill(filled, t, cx);
-        let ground = fill.unwrap_or(t.bg);
         // A card points at a pane of this tab, which lists no rows of its own (#688).
         let pointed = self.pointed_pane();
         let lit = !listing && pointed.is_some_and(|p| panes.contains(&p));
-        let title = SharedString::from(self.tabs.shown_title(index).to_owned());
+        let title = self.row_title(index, panes, cx);
         let hover = t.hover;
         let own = panes.to_vec();
         // Clicks name the tab by a pane in it (see `select_tab_of`).
         let first = panes[0];
-        let workspace = self.saved_workspace_of(index, cx);
-        let warning = workspace.as_ref().and_then(|id| {
-            let key = ws_link_key(id);
-            self.saved.missing.contains(&key).then(|| {
-                let tag = relink_tag(t, true).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.relink(key.clone(), cx);
-                    },
-                ));
-                Tip::new(
-                    ("open-workspace-relink", index),
-                    "This workspace's folder is missing on this device. Click to re-link",
-                    tag,
-                )
-            })
-        });
         let slot = if lists {
-            twisty(index, folded, t)
+            twisty(format!("twisty-{index}"), folded, t)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     // Folding must not also select the row.
                     cx.stop_propagation();
@@ -345,122 +327,116 @@ impl Workspace {
                 }))
                 .into_any_element()
         } else {
-            div()
-                .flex_none()
-                .size(px(16.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(icons::SHELL, 14.0).text_color(hsla(t.text_faint)))
-                .into_any_element()
+            self.pane_mark(first, cx).draw(tokens::ICON, t.text_faint).into_any_element()
         };
         let close_tab = cx.listener(move |this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             this.close_tab_of(first, window, cx);
         });
-        let close = nav_button(("close-tab", index), 22.0, icons::CLOSE, t).on_click(close_tab);
-        let buttons = div()
-            .flex()
-            .gap(px(2.0))
-            .children(workspace.as_ref().map(|id| {
-                let id = id.clone();
-                Tip::new(
-                    ("new-workspace-pane-tip", index),
-                    "New pane",
-                    nav_button(("new-workspace-pane", index), 22.0, icons::PLUS, t).on_click(
-                        cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.new_workspace_pane(
-                                &super::NewWorkspacePane { id: id.clone() },
-                                window,
-                                cx,
-                            );
-                        }),
-                    ),
-                )
-            }))
-            .child(close);
+        let close = nav_button(("close-tab", index), icons::CLOSE, t).on_click(close_tab);
         // Its panes' most urgent state, while they are not listed with their own.
-        let state = roll_up(panes.iter().map(|&id| self.pane_state(id, cx)));
-        let mark = state.filter(|_| !listing).map(|state| state_mark(state, ground, MARK, t));
-        let rest =
-            div().flex().items_center().gap(px(6.0)).children(mark).child(count(panes.len(), t));
-        let row = div()
-            .id(("tab-row", index))
+        let mark = self.rolled_up(panes, fill.unwrap_or(t.bg), t, cx).filter(|_| !listing);
+        let rest = div().flex().items_center().children(mark);
+        let row = row(("tab-row", index), 0, fill, filled, t)
             .debug_selector(move || format!("tab-row-{index}"))
-            .group("nav-row")
-            .relative()
-            .when(active_tab, |d| d.child(super::onboarding::probe(&self.sidebar.active_row)))
-            .flex_none()
-            .h(px(30.0))
-            .py(px(2.0))
+            .when(filled, |d| d.child(super::onboarding::probe(&self.sidebar.active_row)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.show_tab_of(first, window, cx)
             }))
-            // Not while a name is being typed (`draggable = false`).
-            .when_some(
-                self.tabs.tab_key(index).filter(|_| self.renaming.is_none() && workspace.is_none()),
-                |d, key| {
-                    d.on_drag(DraggedTab { key, title: title.clone() }, |tab, grab, _, cx| {
-                        trunkr_ui::drag_chip(tab.clone(), grab, cx)
-                    })
-                },
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_tab_menu(first, e.position, window, cx);
+                }),
             )
+            // Not while a name is being typed (`draggable = false`).
+            .when_some(key.filter(|_| self.renaming.is_none()), |d, key| {
+                d.on_drag(DraggedTab { key, title: title.clone() }, |tab, grab, _, cx| {
+                    trunkr_ui::drag_chip(tab.clone(), grab, cx)
+                })
+            })
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
                 if let Some(from) = this.tabs.index_of_key(dragged.key) {
                     this.move_tab(from, index, cx)
                 }
             }))
-            // A pane header let go here moves that pane into this tab (`moveSession`).
+            // A pane header let go here moves that pane into this tab (`moveSession`). Lit while a
+            // header from another tab is over it: only those move.
             .on_drop(cx.listener(move |this, dragged: &PaneDrag, window, cx| {
                 this.move_pane_to_tab_of(dragged.pane, first, window, cx)
             }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h_full()
-                    .pl(px(6.0))
-                    .pr(px(4.0))
-                    .rounded(trunkr_ui::rpx(7.0))
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(t.text))
-                    .when_some(fill, |d, fill| d.bg(hsla(fill)))
-                    .when(!filled, |d| d.group_hover("nav-row", |s| s.bg(hsla(hover_on(fill, t)))))
-                    // Lit while a header from another tab is over it: only those move.
-                    .drag_over::<PaneDrag>(move |s, drag, _, _| {
-                        if own.contains(&drag.pane) { s } else { s.bg(hsla(hover)) }
-                    })
-                    .when(lit, |d| d.child(pointed_ring(7.0, ("tab-row-lit", index), t)))
-                    .child(slot)
-                    .child(self.tab_title(index, first, title, cx))
-                    .children(warning)
-                    .child(swap("nav-row", 46.0, rest, buttons)),
-            );
+            .drag_over::<PaneDrag>(
+                move |s, drag, _, _| {
+                    if own.contains(&drag.pane) { s } else { s.bg(hsla(hover)) }
+                },
+            )
+            .when(lit, |d| d.child(pointed_ring(("tab-row-lit", index), t)))
+            .child(slot)
+            .child(self.tab_title(index, first, title, cx))
+            .child(swap(BUTTON, rest, close));
         let mut rows = vec![row.into_any_element()];
         if listing {
-            let last = panes.len() - 1;
-            for (at, &id) in panes.iter().enumerate() {
-                let active = active_tab && id == self.active;
-                rows.push(self.pane_row(id, active, at == last, t, cx).into_any_element());
+            for &id in panes {
+                rows.push(self.pane_row(id, 1, t, cx).into_any_element());
             }
         }
         rows
     }
 
-    /// A pane under its tab's row: a click shows it full-frame (or the layout again, on the one
-    /// that fills the frame), × closes it the way Alt+W does, in two presses. A pane in its own
-    /// window has the window icon instead of ×: closing that window brings it home.
+    /// The name of tab `index`: that of the block it is, unless somebody gave it one.
+    fn row_title(&self, index: usize, panes: &[PaneId], cx: &App) -> SharedString {
+        let title = self.tabs.shown_title(index);
+        match panes {
+            &[only] if self.block_of(only).is_some() && is_new_title(title) => {
+                self.row_label(only, cx)
+            }
+            _ => title.to_owned().into(),
+        }
+    }
+
+    /// Whether pane `id` is what the user is in: active, in the tab on screen, with nothing over
+    /// the panes.
+    fn is_active_row(&self, id: PaneId) -> bool {
+        let shown = self.tab_index_of_pane(id) == Some(self.tabs.active_index());
+        id == self.active && shown && self.side.front().is_none() && !self.on_empty_place()
+    }
+
+    /// The mark of the most urgent state of `panes`, on the ground `on`.
+    fn rolled_up(
+        &self,
+        panes: &[PaneId],
+        on: Rgba,
+        t: &ChromeTheme,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let state = roll_up(panes.iter().map(|&id| self.pane_state(id, cx)))?;
+        let mark = div().flex_none().debug_selector(|| "rolled-up".into());
+        Some(mark.child(state_mark(state, on, MARK, t)).into_any_element())
+    }
+
+    /// What pane `id`'s row calls it: a block by what it shows and a page by its title, as their
+    /// headers do.
+    fn row_label(&self, id: PaneId, cx: &App) -> SharedString {
+        match self.block_of(id) {
+            Some(block) => block.name().into(),
+            None if self.is_browser(id) => self.browser_title(id, cx),
+            None => self.pane_label(id),
+        }
+    }
+
+    /// A pane's row: a click shows its tab with it active, a double click also lets it fill the
+    /// frame (or brings the layout back, on the one that does). × closes it the way Alt+W does, in
+    /// two presses. A pane in its own window has the window icon instead of ×: closing that window
+    /// brings it home.
     fn pane_row(
         &self,
         id: PaneId,
-        active: bool,
-        last: bool,
+        depth: usize,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let line = hsla(t.border_soft());
+        let active = self.is_active_row(id);
         let close_pane = cx.listener(move |this, event: &ClickEvent, window, cx| {
             cx.stop_propagation();
             // The second click of a double-click is no confirmation.
@@ -470,26 +446,25 @@ impl Workspace {
                 this.close_press(id, window, cx);
             }
         });
-        let close =
-            nav_button(("close-pane", id), PANE_CLOSE, icons::CLOSE, t).on_click(close_pane);
+        let close = nav_button(("close-pane", id), icons::CLOSE, t).on_click(close_pane);
         let state = self.pane_state(id, cx);
-        let kind = self.pane_mark(id, cx);
+        let ended = !self.no_shell(id) && !self.is_live(id);
         let detached = self.detached.panes.contains_key(&id);
         // Only the active pane's row carries the tab's fill; the others are no tabs.
         let fill = active.then(|| tab_fill(true, t, cx)).flatten();
-        let ground = fill.unwrap_or(t.bg);
-        let label = self.pane_label(id);
+        let label = self.row_label(id, cx);
         // The mark hides while the mouse is on the row, so its name says the state then.
-        let name = match state {
-            Some(state) => {
-                let tip = format!("{label} \u{b7} {}", self.state_tip(id, state, cx));
-                Tip::new(("pane-row-name", id), tip, label)
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-            }
+        let says = match state {
+            Some(state) => Some(self.state_tip(id, state, cx)),
+            None => ended.then(|| "Ended".to_owned()),
+        };
+        let name = match says {
+            Some(says) => Tip::new(("pane-row-name", id), format!("{label} \u{b7} {says}"), label)
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis(),
             None => cut_name(("pane-row-name", id), label),
         };
         let own_window = detached.then(|| {
@@ -508,13 +483,22 @@ impl Workspace {
                 .child(age)
         });
         let mark = state.map(|state| {
-            let mark = state_mark(state, ground, MARK, t);
+            let mark = state_mark(state, fill.unwrap_or(t.bg), MARK, t);
             div().flex_none().debug_selector(move || format!("pane-row-mark-{id}")).child(mark)
         });
-        let rest = div().flex().items_center().gap(px(6.0)).children(age).children(mark);
-        let tail = if detached { rest } else { swap("nav-pane", PANE_CLOSE, rest, close) };
-        div()
-            .id(("pane-row", id))
+        let rest =
+            div().flex().items_center().gap(px(tokens::SPACE_XS)).children(age).children(mark);
+        let tail = if detached { rest.flex_none() } else { swap(BUTTON, rest, close) };
+        let colour = match (active, ended) {
+            (true, false) => t.text,
+            (false, false) => t.text_dim,
+            (_, true) => t.text_faint,
+        };
+        let hover = t.hover;
+        let own = self.tab_index_of_pane(id).map(|tab| self.panes_in_tab(tab)).unwrap_or_default();
+        row(("pane-row", id), depth, fill, active, t)
+            .debug_selector(move || format!("pane-row-{id}"))
+            .when(active, |d| d.child(super::onboarding::probe(&self.sidebar.active_row)))
             // The pane's own menu (#578), on the pane: its tab comes up and it is the active one.
             .on_mouse_down(
                 MouseButton::Right,
@@ -523,49 +507,47 @@ impl Workspace {
                     this.open_pane_row_menu(id, e.position, window, cx);
                 }),
             )
-            .group("nav-pane")
-            .relative()
-            .flex_none()
-            .ml(px(24.0))
-            .h(px(28.0))
-            .py(px(3.0))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.maximize_pane(id, window, cx)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.pick_pane_row(id, event.click_count() == 2, window, cx)
             }))
-            // The tree lines, left of the row: down from the row above (to the middle on the last
-            // row), and a branch to this one.
-            .child(
-                div()
-                    .absolute()
-                    .left(px(-10.0))
-                    .top(px(0.0))
-                    .w(px(1.0))
-                    .h(px(if last { 14.0 } else { 28.0 }))
-                    .bg(line),
+            // A header let go here moves its pane into this one's tab, as on a tab's row.
+            .on_drop(cx.listener(move |this, dragged: &PaneDrag, window, cx| {
+                this.move_pane_to_tab_of(dragged.pane, id, window, cx)
+            }))
+            .drag_over::<PaneDrag>(
+                move |s, drag, _, _| {
+                    if own.contains(&drag.pane) { s } else { s.bg(hsla(hover)) }
+                },
             )
-            .child(div().absolute().left(px(-10.0)).top(px(14.0)).w(px(8.0)).h(px(1.0)).bg(line))
-            .child(
-                div()
-                    .debug_selector(move || format!("pane-row-{id}"))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h_full()
-                    .pl(px(6.0))
-                    .pr(px(4.0))
-                    .rounded(trunkr_ui::rpx(6.0))
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(if active { t.text } else { t.text_dim }))
-                    .when_some(fill, |d, fill| d.bg(hsla(fill)))
-                    .when(!active, |d| d.group_hover("nav-pane", |s| s.bg(hsla(t.hover))))
-                    .when(self.pointed_pane() == Some(id), |d| {
-                        d.child(pointed_ring(6.0, ("pane-row-lit", id as usize), t))
-                    })
-                    .child(kind.draw(14.0, t.text_faint))
-                    .child(name)
-                    .children(own_window)
-                    .child(tail.flex_none()),
-            )
+            .text_color(hsla(colour))
+            .when(self.pointed_pane() == Some(id), |d| {
+                d.child(pointed_ring(("pane-row-lit", id as usize), t))
+            })
+            .child(self.pane_mark(id, cx).draw(tokens::ICON, t.text_faint))
+            .child(name)
+            .children(own_window)
+            .child(tail)
+    }
+
+    fn pick_pane_row(
+        &mut self,
+        id: PaneId,
+        fill: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if fill {
+            return self.maximize_pane(id, window, cx);
+        }
+        if self.focus_detached(id, cx) {
+            return;
+        }
+        self.select_tab_of(id, window, cx);
+        // Behind another one's maximize it would stay unseen.
+        if self.maximized_in_tab().is_some_and(|max| max != id) {
+            self.restore();
+        }
+        self.activate(id, window, cx);
     }
 }
 
@@ -596,58 +578,28 @@ impl Workspace {
     }
 
     /// An open document (#1215): a click brings it in front of the panes, × closes it (its panel
-    /// asks first about unsaved changes). No dot, no count, no rename and no drag: it is a file or
-    /// a note, not a set of sessions.
+    /// asks first about unsaved changes). No mark, no rename and no drag: it is a file or a note,
+    /// not a set of sessions.
     fn doc_row(&self, doc: DocRow, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let kind = doc.kind;
         let (key, glyph) = match kind {
             DocKind::File => (0usize, icons::FILE),
             DocKind::Note => (1, icons::NOTE),
         };
-        let close = nav_button(("close-doc", key), 22.0, icons::CLOSE, t).on_click(cx.listener(
+        let close = nav_button(("close-doc", key), icons::CLOSE, t).on_click(cx.listener(
             move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.close_doc(kind, window, cx);
             },
         ));
-        let fill = tab_fill(doc.active, t, cx);
         let row =
-            div()
-                .id(("doc-row", key))
-                .group("nav-row")
-                .flex_none()
-                .h(px(30.0))
-                .py(px(2.0))
+            row(("doc-row", key), 0, tab_fill(doc.active, t, cx), doc.active, t)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.show_doc(kind, window, cx)
                 }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .h_full()
-                        .pl(px(6.0))
-                        .pr(px(4.0))
-                        .rounded(trunkr_ui::rpx(7.0))
-                        .text_size(px(tokens::UI_FONT_SM))
-                        .text_color(hsla(t.text))
-                        .when_some(fill, |d, fill| d.bg(hsla(fill)))
-                        .when(!doc.active, |d| {
-                            d.group_hover("nav-row", |s| s.bg(hsla(hover_on(fill, t))))
-                        })
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(px(16.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon(glyph, 14.0).text_color(hsla(t.text_faint))),
-                        )
-                        .child(name(doc.info.title.clone().into()))
-                        .child(swap("nav-row", 22.0, div(), close)),
-                );
+                .child(icon(glyph, tokens::ICON).text_color(hsla(t.text_faint)))
+                .child(name(doc.info.title.clone().into()))
+                .child(swap(BUTTON, div(), close));
         // Its path.
         Tip::new(("doc-tip", key), doc.info.tip, row).into_any_element()
     }
@@ -682,492 +634,74 @@ impl Workspace {
     }
 }
 
-/// Which menu a row's right click opens.
-#[derive(Clone)]
-enum RowMenu {
-    /// A plain tab, named by a pane in it.
-    Tab(PaneId),
-    /// An open workspace and a pane of its tab.
-    Open(String, PaneId),
-    /// A closed workspace; `true` in the Hidden group.
-    Closed(String, bool),
-    /// A put-away tab (#763), named by a pane in it.
-    Away(PaneId),
-}
-
-type Act = Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
-
-impl Workspace {
-    /// The saved workspace tab `index` shows, if it shows one that still exists.
-    fn saved_workspace_of(&self, index: usize, cx: &gpui::App) -> Option<String> {
-        let id = self.tabs.tab(index)?.workspace_id.clone()?;
-        let config = &cx.try_global::<AppConfig>()?.0.config;
-        workspaces::find(config, &id).map(|_| id)
-    }
-
-    /// The saved workspaces the sidebar lists, most recently opened first: whether there is any,
-    /// then the open ones, the closed ones and the hidden closed ones. A put-away one is in Put
-    /// away, under Tabs (#763).
-    pub(super) fn listed_workspaces(&self, cx: &App) -> (bool, Vec<Value>, Vec<Value>, Vec<Value>) {
-        let mut saved = cx
-            .try_global::<AppConfig>()
-            .map(|c| workspaces::recent(&c.0.config))
-            .unwrap_or_default();
-        let id_of = |w: &Value| w["id"].as_str().unwrap_or_default().to_owned();
-        let none = saved.is_empty();
-        saved.retain(|w| {
-            self.tabs.tab_of_workspace(&id_of(w)).is_none_or(|i| !self.tabs.is_away(i))
-        });
-        let (open, closed): (Vec<Value>, Vec<Value>) =
-            saved.into_iter().partition(|w| self.tabs.tab_of_workspace(&id_of(w)).is_some());
-        let (hidden, closed): (Vec<Value>, Vec<Value>) =
-            closed.into_iter().partition(workspaces::is_hidden);
-        (none, open, closed, hidden)
-    }
-
-    /// The saved workspaces under their heading (`buildSidebarModel`): the open ones first, each
-    /// with its panes like a tab, then the closed ones, most recently opened first. The hidden ones
-    /// that are closed come last, under a heading that folds them and starts folded (#1228).
-    fn workspace_rows(
-        &self,
-        tabs: &[Vec<PaneId>],
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let id_of = |w: &Value| w["id"].as_str().unwrap_or_default().to_owned();
-        let (none, open, closed, hidden) = self.listed_workspaces(cx);
-        let add = nav_button("new-workspace", 22.0, icons::PLUS, t).on_click(cx.listener(
-            |this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.new_workspace(&super::NewWorkspace, window, cx);
-            },
-        ));
-        let heading = section("Workspaces", t).child(div().flex_1()).child(add);
-        let mut rows = vec![heading.into_any_element()];
-        if none {
-            rows.push(
-                div()
-                    .pt(px(2.0))
-                    .px(px(8.0))
-                    .pb(px(8.0))
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_faint))
-                    .child("No workspaces yet. Create one with +.")
-                    .into_any_element(),
-            );
-        }
-        for w in &open {
-            let id = id_of(w);
-            // As under Tabs: a tab with no pane has no row to show (`tab_rows` takes its first).
-            let Some(index) = self.tabs.tab_of_workspace(&id).filter(|&i| !tabs[i].is_empty())
-            else {
-                continue;
-            };
-            let row = self.tab_rows(index, &tabs[index], t, cx);
-            rows.extend(self.with_menu(row, RowMenu::Open(id, tabs[index][0]), cx));
-        }
-        // "Closed" has its heading only with open ones above to set it apart from.
-        let headed = !closed.is_empty() && !open.is_empty();
-        if headed {
-            let toggle = cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.sidebar.closed_folded = !this.sidebar.closed_folded;
-                cx.notify();
-            });
-            let folded = self.sidebar.closed_folded;
-            let heading = group_heading("Closed", closed.len(), folded, t).on_click(toggle);
-            rows.push(heading.into_any_element());
-        }
-        if !headed || !self.sidebar.closed_folded {
-            for w in &closed {
-                rows.push(self.closed_row(w, false, t, cx));
-            }
-        }
-        if !hidden.is_empty() {
-            let open = self.sidebar.hidden_open;
-            let toggle = cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.sidebar.hidden_open = !this.sidebar.hidden_open;
-                cx.notify();
-            });
-            let heading = group_heading("Hidden", hidden.len(), !open, t).on_click(toggle);
-            rows.push(heading.into_any_element());
-            if open {
-                for w in &hidden {
-                    rows.push(self.closed_row(w, true, t, cx));
-                }
-            }
-        }
-        rows
-    }
-
-    /// A closed workspace's row (`closedRow`): dim, its name and how many panes it saves, or the
-    /// re-link tag when its folder is missing on this device. A click opens it.
-    fn closed_row(
-        &self,
-        w: &Value,
-        hidden: bool,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id = w["id"].as_str().unwrap_or_default().to_owned();
-        let title: SharedString = w["name"].as_str().unwrap_or_default().to_owned().into();
-        let key = ws_link_key(&id);
-        let tail = if self.saved.missing.contains(&key) {
-            relink_tag(t, false)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.relink(key.clone(), cx);
-                }))
-                .into_any_element()
-        } else {
-            count(workspaces::saved_panes(w), t).into_any_element()
-        };
-        let open = id.clone();
-        let row = div()
-            .id(SharedString::from(format!("ws-{id}")))
-            .flex_none()
-            .h(px(30.0))
-            .py(px(2.0))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open_or_focus(&open, window, cx)
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h_full()
-                    .pl(px(6.0))
-                    .pr(px(4.0))
-                    .rounded(trunkr_ui::rpx(7.0))
-                    .cursor_pointer()
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(t.text_dim))
-                    .hover(|s| s.bg(hsla(t.hover)))
-                    // The slot stays empty: a closed workspace has no panes to fold.
-                    .child(div().flex_none().size(px(16.0)))
-                    .child(cut_name(SharedString::from(format!("ws-name-{id}")), title))
-                    .child(tail),
-            );
-        let mut rows =
-            self.with_menu(vec![row.into_any_element()], RowMenu::Closed(id, hidden), cx);
-        rows.pop().unwrap_or_else(|| div().into_any_element())
-    }
-
-    /// `rows` with the first one opening `menu` on a right click.
-    fn with_menu(
-        &self,
-        mut rows: Vec<AnyElement>,
-        menu: RowMenu,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        if rows.is_empty() {
-            return rows;
-        }
-        let first = rows.remove(0);
-        let wrapped = div()
-            .flex_none()
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.open_row_menu(&menu, e.position, window, cx);
-                }),
-            )
-            .child(first);
-        rows.insert(0, wrapped.into_any_element());
-        rows
-    }
-
-    fn open_row_menu(
-        &mut self,
-        menu: &RowMenu,
-        at: gpui::Point<gpui::Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let items = self.row_menu_items(menu, false, cx);
-        open_menu(window, cx, MenuFamily::Context, at, items);
-    }
-
-    /// Workspace `id`'s menu for Home (#582): the sidebar's, open or closed as it is now.
-    pub(super) fn workspace_menu_items(&self, id: &str, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        let pane =
-            self.tabs.tab_of_workspace(id).and_then(|i| self.panes_in_tab(i).first().copied());
-        let menu = match pane {
-            Some(pane) => RowMenu::Open(id.to_owned(), pane),
-            None => {
-                let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
-                let found = config.and_then(|c| workspaces::find(c, id));
-                RowMenu::Closed(id.to_owned(), found.is_some_and(workspaces::is_hidden))
-            }
-        };
-        self.row_menu_items(&menu, true, cx)
-    }
-
-    /// The row menus: a plain tab's, an open workspace's, a closed one's and a hidden one's (#582),
-    /// and a put-away tab's (#763). No shortcuts: a chord acts on the active tab, not on this row.
-    /// From Home (`home`), the rows that act on an open workspace's tab switch to it first.
-    fn row_menu_items(&self, menu: &RowMenu, home: bool, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        let this = cx.weak_entity();
-        let item = |label: &'static str, f: Act| {
-            let this = this.clone();
-            MenuItem::item(label, move |window: &mut Window, cx: &mut gpui::App| {
-                let _ = this.update(cx, |ws, cx| f(ws, window, cx));
-            })
-        };
-        // Greyed out on the last open tab: the screen shows one.
-        let put_away = |pane: PaneId| {
-            let put =
-                Box::new(move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    ws.put_away_tab_of(pane, window, cx)
-                });
-            let row = item("Put away", put);
-            let can = self.tab_index_of_pane(pane).is_some_and(|i| self.tabs.can_put_away(i));
-            if can { row } else { row.disabled() }
-        };
-        let config = cx.try_global::<AppConfig>().map(|c| c.0.config.clone()).unwrap_or_default();
-        match menu.clone() {
-            RowMenu::Tab(pane) => {
-                // A plain tab with a pane in it, one too (#642). One whose panes are all out in
-                // windows of their own has nothing to save: the click would do nothing.
-                let tab = self.tab_index_of_pane(pane).and_then(|i| self.tabs.tab(i));
-                let can_save = tab.is_some_and(|t| {
-                    t.workspace_id.is_none() && !layout::panes(&t.tree).is_empty()
-                });
-                let save = item(
-                    "Save as workspace\u{2026}",
-                    Box::new(move |ws, window, cx| ws.prompt_save_tab(pane, window, cx)),
-                );
-                vec![
-                    item(
-                        "Rename",
-                        Box::new(move |ws, window, cx| ws.begin_rename_tab(pane, window, cx)),
-                    ),
-                    if can_save { save } else { save.disabled() },
-                    put_away(pane),
-                    MenuItem::Separator,
-                    item(
-                        "Close tab",
-                        Box::new(move |ws, window, cx| ws.close_tab_of(pane, window, cx)),
-                    ),
-                ]
-            }
-            RowMenu::Open(id, pane) => {
-                let remove = id.clone();
-                let (add, shown) = (id.clone(), id.clone());
-                let mut items = vec![
-                    item(
-                        "New pane",
-                        Box::new(move |ws, window, cx| {
-                            // It selects the tab, which takes Home away too.
-                            ws.new_workspace_pane(
-                                &super::NewWorkspacePane { id: add.clone() },
-                                window,
-                                cx,
-                            );
-                        }),
-                    ),
-                    item(
-                        "Rename",
-                        Box::new(move |ws, window, cx| {
-                            // From Home: its tab, and the sidebar its field lives in.
-                            if home {
-                                ws.open_or_focus(&shown, window, cx);
-                                ws.sidebar.visible = true;
-                            }
-                            ws.begin_rename_tab(pane, window, cx)
-                        }),
-                    ),
-                    menu_row(pin_row(&config, &id), &id, cx),
-                ];
-                items.extend(self.about_row(&id, cx));
-                items.extend(self.mcp_servers_row(&id, cx));
-                // "Sync Claude memory" (#280): this device's switch for its memory notes.
-                items.extend(crate::sync::memory_switch(Some(&format!("ws:{id}")), cx));
-                items.extend([
-                    put_away(pane),
-                    MenuItem::Separator,
-                    item(
-                        "Close workspace",
-                        Box::new(move |ws, window, cx| ws.close_tab_of(pane, window, cx)),
-                    ),
-                    item(
-                        "Remove workspace\u{2026}",
-                        Box::new(move |ws, window, cx| {
-                            ws.confirm_remove(remove.clone(), window, cx)
-                        }),
-                    )
-                    .danger(),
-                ]);
-                items
-            }
-            RowMenu::Closed(id, hidden) => {
-                let (open, remove) = (id.clone(), id.clone());
-                let mut items = vec![item(
-                    "Open",
-                    Box::new(move |ws, window, cx| ws.open_or_focus(&open, window, cx)),
-                )];
-                // No Pin in the Hidden group: hiding dropped it, and a pin brings it back.
-                if !hidden {
-                    items.push(menu_row(pin_row(&config, &id), &id, cx));
-                }
-                let hide = if hidden { MenuRow::Show } else { MenuRow::Hide };
-                items.push(menu_row(hide, &id, cx));
-                items.extend(self.about_row(&id, cx));
-                items.extend(self.mcp_servers_row(&id, cx));
-                // "Sync Claude memory" (#280): this device's switch for its memory notes.
-                items.extend(crate::sync::memory_switch(Some(&format!("ws:{id}")), cx));
-                items.push(MenuItem::Separator);
-                items.push(
-                    item(
-                        "Remove workspace\u{2026}",
-                        Box::new(move |ws, window, cx| {
-                            ws.confirm_remove(remove.clone(), window, cx)
-                        }),
-                    )
-                    .danger(),
-                );
-                items
-            }
-            RowMenu::Away(pane) => {
-                let saved =
-                    self.tab_index_of_pane(pane).and_then(|i| self.saved_workspace_of(i, cx));
-                let close = if saved.is_some() { "Close workspace" } else { "Close tab" };
-                vec![
-                    item(
-                        "Bring back",
-                        Box::new(move |ws, window, cx| ws.bring_back_shown(pane, window, cx)),
-                    ),
-                    MenuItem::Separator,
-                    item(close, Box::new(move |ws, window, cx| ws.close_tab_of(pane, window, cx))),
-                ]
-            }
-        }
-    }
-}
-
-impl Workspace {
-    /// "MCP servers…" of a saved workspace's menu (#631, with the MCP library): which of the
-    /// installed servers its agents get. Its value says how many it chose, or "All".
-    fn mcp_servers_row(&self, id: &str, cx: &mut Context<Self>) -> Option<MenuItem> {
-        if !trunkr_core::flags::Flags::this_build().mcp_library {
-            return None;
-        }
-        let chosen = crate::mcp_library::workspace_choice(cx, id);
-        let value = chosen.map_or_else(|| "All".to_owned(), |chosen| chosen.len().to_string());
-        let (id, this) = (id.to_owned(), cx.weak_entity());
-        let row = MenuItem::item("MCP servers\u{2026}", move |window, cx| {
-            let _ = this.update(cx, |ws, cx| ws.ask_mcp_servers(&id, window, cx));
-        });
-        Some(row.right(value))
-    }
-}
-
-/// A Pin / Hide / Show row (`pinMenuItem`, `hideMenuItem`): Pin to Home is a ✓ switch, greyed
-/// out with "Home full" when Home holds no more.
-fn menu_row(row: MenuRow, id: &str, cx: &Context<Workspace>) -> MenuItem {
-    let (id, this) = (id.to_owned(), cx.weak_entity());
-    let item = MenuItem::item(row.label(), move |window, cx| {
-        match row {
-            MenuRow::Pin => set_pinned(&id, true, window, cx),
-            MenuRow::Unpin => set_pinned(&id, false, window, cx),
-            MenuRow::Hide => set_hidden(&id, true, window, cx),
-            MenuRow::Show => set_hidden(&id, false, window, cx),
-            MenuRow::PinFull => {}
-        }
-        let _ = this.update(cx, |_, cx| cx.notify());
-    });
-    match row {
-        MenuRow::Pin => item.current(false),
-        MenuRow::Unpin => item.current(true),
-        MenuRow::PinFull => item.current(false).disabled().right("Home full"),
-        MenuRow::Hide | MenuRow::Show => item,
-    }
-}
-
-/// A synced workspace whose folder is missing on this device: a word in the danger colour that
-/// re-links on click, a "!" where only a mark fits.
-fn relink_tag(t: &ChromeTheme, compact: bool) -> Stateful<Div> {
-    div()
-        .id("relink")
-        .flex_none()
-        .px(px(tokens::SPACE_XS))
-        .rounded(trunkr_ui::rpx(4.0))
-        .hover(|s| s.bg(hsla(t.danger.with_alpha(0.16))))
-        .cursor_pointer()
-        .text_size(px(tokens::UI_FONT_XS))
-        .line_height(gpui::relative(1.5))
-        .text_color(hsla(t.danger))
-        .when(compact, |d| d.font_weight(FontWeight::SEMIBOLD))
-        .child(if compact { "!" } else { "Re-link" })
-}
-
-/// The heading of a group of rows that folds them: chevron, word, count, and a line to the edge.
-fn group_heading(label: &'static str, rows: usize, folded: bool, t: &ChromeTheme) -> Stateful<Div> {
-    let chevron = icon(icons::CHEVRON, 12.0)
-        .text_color(hsla(t.text_faint))
-        .group_hover("nav-closed", |s| s.text_color(hsla(t.text_dim)));
-    // It turns as the group folds and unfolds (`.nav-closed svg`'s transition).
-    let chevron = turn(
-        SharedString::from(format!("turn-{label}")),
-        chevron,
-        folded,
-        -std::f32::consts::FRAC_PI_2,
-    );
-    div()
-        .id(label)
-        .group("nav-closed")
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(6.0))
-        .w_full()
-        .h(px(28.0))
-        .mt(px(4.0))
-        .pl(px(8.0))
-        .pr(px(6.0))
-        .rounded(trunkr_ui::rpx(7.0))
-        .cursor_pointer()
-        .text_size(px(tokens::UI_FONT_XS))
-        .text_color(hsla(t.text_faint))
-        .hover(|s| s.text_color(hsla(t.text_dim)))
-        .child(chevron)
-        .child(label)
-        .child(count(rows, t))
-}
-
 /// The ring around the row of the pane a card points at (#688): over the row, so it moves
 /// nothing in it.
-fn pointed_ring(radius: f32, id: (&'static str, usize), t: &ChromeTheme) -> Div {
+fn pointed_ring(id: (&'static str, usize), t: &ChromeTheme) -> Div {
     div()
         .debug_selector(move || format!("{}-{}", id.0, id.1))
         .absolute()
         .top_0()
         .left_0()
         .size_full()
-        .rounded(trunkr_ui::rpx(radius))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
         .border_1()
         .border_color(hsla(t.ring()))
 }
 
-/// A row's count.
-fn count(n: usize, t: &ChromeTheme) -> Div {
-    div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(n.to_string())
-}
-
-/// A section heading: "Tabs", "Workspaces", as Settings' and Home's (`settings::eyebrow`).
+/// The heading of a section: "Projects", "Other tabs".
 fn section(label: &'static str, t: &ChromeTheme) -> Div {
     div()
         .flex()
         .flex_none()
         .items_center()
-        .h(px(32.0))
-        .pl(px(8.0))
-        .pr(px(4.0))
+        .h(px(tokens::ROW_H))
+        .mt(px(tokens::SPACE_XS))
+        .pl(px(tokens::SPACE_SM))
+        .pr(px(tokens::SPACE_XS))
         .text_size(px(tokens::UI_FONT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(t.text_faint))
         .child(label)
+}
+
+/// A row of the list, `depth` steps in, before what stands in it. `fill` is its ground; one that is
+/// `filled`, as the current one is, takes no tint from the mouse.
+fn row(
+    id: impl Into<gpui::ElementId>,
+    depth: usize,
+    fill: Option<Rgba>,
+    filled: bool,
+    t: &ChromeTheme,
+) -> Stateful<Div> {
+    let tint = hover_on(fill, t);
+    div()
+        .id(id)
+        .group(ROW)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(tokens::SPACE_SM))
+        .h(px(tokens::ROW_H))
+        .pl(px(tokens::SPACE_SM + depth as f32 * STEP))
+        .pr(px(tokens::SPACE_XS))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text))
+        .when_some(fill, |d, fill| d.bg(hsla(fill)))
+        .when(!filled, |d| d.hover(|s| s.bg(hsla(tint))))
+}
+
+/// The way to the Library, at the foot.
+fn library_row(t: &ChromeTheme, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    row("library-row", 0, None, false, t)
+        .debug_selector(|| "library-row".into())
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.open_mcp_library(&super::settings::OpenMcpLibrary, window, cx)
+        }))
+        .child(icon(icons::NAV_LIBRARY, tokens::ICON).text_color(hsla(t.text_faint)))
+        .child(name("Library".into()))
 }
 
 /// [`name`] for a row without a tooltip of its own: the whole name on hover while it is cut.
@@ -1194,12 +728,18 @@ fn hover_on(fill: Option<Rgba>, t: &ChromeTheme) -> Rgba {
 /// A row's mark: big enough that its shape reads.
 const MARK: f32 = 7.0;
 
-/// A pane row's ×: what its tail keeps room for.
-const PANE_CLOSE: f32 = 20.0;
+/// How far a row's name moves in for each step down.
+const STEP: f32 = tokens::ICON;
+
+/// The side of a row's button.
+const BUTTON: f32 = 22.0;
+
+/// What the list keeps free at its sides.
+const LIST_PAD: f32 = 6.0;
 
 /// A row's tail: what it shows at rest, and its buttons in the same place while the mouse is on
-/// the row (`group`), so the name keeps its box. `min` is the wider of the two.
-fn swap(group: &'static str, min: f32, rest: Div, acts: impl IntoElement) -> Div {
+/// the row, so the name keeps its box. `min` is the room the buttons take.
+fn swap(min: f32, rest: Div, acts: impl IntoElement) -> Div {
     div()
         .relative()
         .flex()
@@ -1208,7 +748,7 @@ fn swap(group: &'static str, min: f32, rest: Div, acts: impl IntoElement) -> Div
         .justify_end()
         .min_w(px(min))
         .h_full()
-        .child(rest.group_hover(group, |s| s.invisible()))
+        .child(rest.group_hover(ROW, |s| s.invisible()))
         .child(
             div()
                 .absolute()
@@ -1218,27 +758,27 @@ fn swap(group: &'static str, min: f32, rest: Div, acts: impl IntoElement) -> Div
                 .flex()
                 .items_center()
                 .invisible()
-                .group_hover(group, |s| s.visible())
+                .group_hover(ROW, |s| s.visible())
                 .child(acts),
         )
 }
 
-/// A row's × or ＋.
+/// A row's button: ×, ＋ or "…".
 fn nav_button(
     id: impl Into<gpui::ElementId>,
-    side: f32,
     glyph: &'static [u8],
     t: &ChromeTheme,
 ) -> Stateful<Div> {
     div()
         .id(id)
         .group("nav-btn")
+        .relative()
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(side))
-        .rounded(trunkr_ui::rpx(5.0))
+        .size(px(BUTTON))
+        .rounded(trunkr_ui::rpx(4.0))
         .cursor_pointer()
         .hover(|s| s.bg(hsla(t.bg_active)))
         .child(
@@ -1248,22 +788,24 @@ fn nav_button(
         )
 }
 
-/// The chevron that folds a row's panes: down while they show, turned while folded.
-fn twisty(index: usize, folded: bool, t: &ChromeTheme) -> Stateful<Div> {
+/// The chevron that folds what is under a row: down while it shows, turned while folded.
+fn twisty(id: String, folded: bool, t: &ChromeTheme) -> Stateful<Div> {
     let chevron = icon(icons::CHEVRON, 12.0)
         .text_color(hsla(t.text_faint))
         .group_hover("twisty", |s| s.text_color(hsla(t.text)));
+    let id = SharedString::from(id);
+    let turned = SharedString::from(format!("{id}-turn"));
     // It turns as the row folds and unfolds (`.nav-closed svg`'s transition).
-    let chevron = turn(("twisty-turn", index), chevron, folded, -std::f32::consts::FRAC_PI_2);
+    let chevron = turn(turned, chevron, folded, -std::f32::consts::FRAC_PI_2);
     div()
-        .id(("twisty", index))
-        .debug_selector(move || format!("twisty-{index}"))
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .group("twisty")
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(16.0))
+        .size(px(tokens::ICON))
         .rounded(trunkr_ui::rpx(4.0))
         .cursor_pointer()
         .child(chevron)
@@ -1271,7 +813,7 @@ fn twisty(index: usize, folded: bool, t: &ChromeTheme) -> Stateful<Div> {
 
 /// The room the sidebar's rows lie in.
 fn rail_list() -> Div {
-    div().flex().flex_col().pt(px(4.0)).px(px(6.0)).pb(px(8.0))
+    div().flex().flex_col().px(px(LIST_PAD)).pb(px(tokens::SPACE_SM))
 }
 
 /// The sidebar's card, a theme's fill (#997) under what goes in it: no line, its ground sets it
@@ -1579,206 +1121,6 @@ mod premium_ring_tests {
             // The same on Home, whose foot has the button too.
             cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
         }
-    }
-}
-
-#[cfg(test)]
-mod row_menu_tests {
-    use super::*;
-    use serde_json::json;
-
-    /// Each row as it reads: ✓, label, [right], (off) when greyed out, (red).
-    fn rows(items: Vec<MenuItem>) -> Vec<String> {
-        let row = |i: MenuItem| match i {
-            MenuItem::Item { label, current, right, disabled, danger, .. } => {
-                let tick = if current { "\u{2713} " } else { "" };
-                let right = right.map(|r| format!(" [{r}]")).unwrap_or_default();
-                let off = if disabled { " (off)" } else { "" };
-                let red = if danger { " (red)" } else { "" };
-                format!("{tick}{label}{right}{off}{red}")
-            }
-            MenuItem::Separator => "--".into(),
-            _ => "?".into(),
-        };
-        items.into_iter().map(row).collect()
-    }
-
-    /// #582: Home shows a closed workspace with the sidebar's menu: Pin to Home is a ✓ switch,
-    /// greyed out with "Home full" when Home holds no more; a hidden one offers Show instead.
-    #[gpui::test]
-    fn a_closed_workspace_pins_with_a_tick(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
-        let ws = |id: String, pinned: bool, hidden: bool| json!({"id": id, "name": id, "rootCwd": "/x", "pinned": pinned, "hidden": hidden});
-        let menu = |list: Vec<Value>, cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| {
-                crate::config::update(cx, |c| {
-                    let mut c = c.clone();
-                    c.insert("workspaces".into(), Value::Array(list));
-                    c
-                });
-                view.update(cx, |ws, cx| rows(ws.workspace_menu_items("a", cx)))
-            })
-        };
-        // #631: with the MCP library, which servers its agents get.
-        let library = trunkr_core::flags::Flags::this_build().mcp_library;
-        let mcp = if library { "|MCP servers\u{2026} [All]" } else { "" };
-        // #1091: its About.
-        let about = if trunkr_core::flags::Flags::this_build().workspace_about {
-            "|About\u{2026}"
-        } else {
-            ""
-        };
-        let remove = format!("{about}{mcp}|--|Remove workspace\u{2026} (red)");
-        let read = |rows: Vec<String>| rows.join("|");
-        let pinned = menu(vec![ws("a".into(), true, false)], cx);
-        assert_eq!(read(pinned), format!("Open|\u{2713} Pin to Home|Hide{remove}"));
-        let others = (0..workspaces::MAX_PINNED).map(|i| ws(format!("p{i}"), true, false));
-        let full = menu(others.chain([ws("a".into(), false, false)]).collect(), cx);
-        assert_eq!(read(full), format!("Open|Pin to Home [Home full] (off)|Hide{remove}"));
-        let hidden = menu(vec![ws("a".into(), false, true)], cx);
-        assert_eq!(read(hidden), format!("Open|Show{remove}"));
-    }
-
-    /// #631: a saved workspace's menu, open or closed, has "MCP servers…", which says how many
-    /// it chose and opens the dialog that chooses them.
-    #[gpui::test]
-    fn a_workspaces_menu_chooses_its_mcp_servers(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
-        cx.update(|_, cx| {
-            crate::config::update(cx, |c| {
-                let mut c = c.clone();
-                c.insert("workspaces".into(), json!([{"id": "a", "name": "Net", "rootCwd": "/x"}]));
-                c
-            });
-        });
-        let row = |cx: &mut gpui::VisualTestContext| {
-            let items =
-                cx.update(|_, cx| view.update(cx, |ws, cx| ws.workspace_menu_items("a", cx)));
-            let found = rows(items).into_iter().find(|r| r.starts_with("MCP servers"));
-            found.expect("the menu has no MCP servers row")
-        };
-        assert_eq!(row(cx), "MCP servers\u{2026} [All]");
-        cx.update(|_, cx| {
-            let chosen = ["git".to_owned(), "time".to_owned()];
-            crate::mcp_library::set_workspace_choice(cx, "a", Some(&chosen));
-        });
-        assert_eq!(row(cx), "MCP servers\u{2026} [2]");
-        // Open, its menu has the row too; picked, the dialog is up.
-        cx.update(|_, cx| {
-            view.update(cx, |ws, _| ws.tabs.set_workspace(0, Some(("a".into(), "/x".into()))))
-        });
-        assert_eq!(row(cx), "MCP servers\u{2026} [2]");
-        let items = cx.update(|_, cx| view.update(cx, |ws, cx| ws.workspace_menu_items("a", cx)));
-        let pick = items.into_iter().find_map(|i| match i {
-            MenuItem::Item { label, on_select, .. } if label.starts_with("MCP servers") => {
-                Some(on_select)
-            }
-            _ => None,
-        });
-        cx.update(|window, cx| pick.expect("the row")(window, cx));
-        cx.run_until_parked();
-        cx.update(|_, cx| assert_eq!(view.read(cx).overlay.read(cx).dialog_count(), 1));
-    }
-
-    /// #582: Rename from Home shows the workspace's tab and the sidebar its field lives in, a
-    /// hidden sidebar too.
-    #[gpui::test]
-    fn an_open_workspace_from_home_renames_in_the_sidebar(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
-        let on_home = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| {
-                // Saved, or the tab would run on as a plain one (`commit_layouts`).
-                crate::config::update(cx, |c| {
-                    let mut c = c.clone();
-                    let saved = json!([{"id": "a", "name": "a", "rootCwd": "/x"}]);
-                    c.insert("workspaces".into(), saved);
-                    c
-                });
-                view.update(cx, |ws, cx| {
-                    ws.tabs.set_workspace(0, Some(("a".into(), "/x".into())));
-                    ws.show_home(window, cx);
-                    ws.sidebar.visible = false;
-                })
-            });
-        };
-        let pick = |label: &str, cx: &mut gpui::VisualTestContext| {
-            let items =
-                cx.update(|_, cx| view.update(cx, |ws, cx| ws.workspace_menu_items("a", cx)));
-            let row = items.into_iter().find_map(|i| match i {
-                MenuItem::Item { label: l, on_select, .. } if l.as_ref() == label => {
-                    Some(on_select)
-                }
-                _ => None,
-            });
-            let row = row.unwrap_or_else(|| panic!("an open workspace's menu has {label}"));
-            cx.update(|window, cx| row(window, cx));
-            cx.run_until_parked();
-        };
-        on_home(cx);
-        pick("Rename", cx);
-        cx.update(|_, cx| {
-            let ws = view.read(cx);
-            assert!(ws.page.is_none(), "Home stayed over the tab");
-            assert!(ws.sidebar.visible, "the field's sidebar stayed hidden");
-            assert!(ws.renaming.is_some(), "no rename began");
-        });
-    }
-
-    /// #642: a plain tab with one pane saves as a workspace from its row's menu, and the
-    /// workspace's own menu then offers no Save as workspace.
-    #[gpui::test]
-    fn a_one_pane_tab_saves_as_a_workspace(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
-        let items = cx.update(|_, cx| {
-            view.update(cx, |ws, cx| ws.row_menu_items(&RowMenu::Tab(1), false, cx))
-        });
-        let save = "Save as workspace\u{2026}";
-        // Put away (#763) is greyed out: this is the last open tab.
-        let want = format!("Rename|{save}|Put away (off)|--|Close tab");
-        assert_eq!(rows(items.clone()).join("|"), want);
-        let row = items.into_iter().find_map(|i| match i {
-            MenuItem::Item { label, on_select, .. } if label.as_ref() == save => Some(on_select),
-            _ => None,
-        });
-        cx.update(|window, cx| row.expect("the row")(window, cx));
-        cx.run_until_parked();
-        cx.simulate_input("Solo");
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        let id = cx.update(|_, cx| {
-            let ws = view.read(cx);
-            let id = ws.saved_workspace_of(0, cx).expect("the tab is no workspace");
-            let saved = workspaces::find(&cx.global::<AppConfig>().0.config, &id).unwrap();
-            assert_eq!(saved["name"], "Solo");
-            let leaves = trunkr_core::tree::all_leaf_ids(&saved["tree"]);
-            assert_eq!(leaves, ["pane-1"], "the workspace holds the pane");
-            assert_eq!(ws.panes_in_tab(0), vec![1], "the pane stayed in its tab");
-            id
-        });
-        let items = cx.update(|_, cx| view.update(cx, |ws, cx| ws.workspace_menu_items(&id, cx)));
-        assert!(!rows(items).iter().any(|r| r.starts_with(save)), "a workspace saves again");
-    }
-
-    /// #642: a plain tab whose panes are all out in windows of their own has nothing to save: the
-    /// row is greyed out, not a click that does nothing.
-    #[gpui::test]
-    fn a_tab_with_its_panes_torn_off_saves_nothing(cx: &mut gpui::TestAppContext) {
-        use crate::workspace::tearoff::tests::{setup, tear_off};
-        let (view, cx) = setup(cx);
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.set_workspace(0, None)));
-        tear_off(&view, 2, cx);
-        tear_off(&view, 1, cx);
-        let items = cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                let tab = ws.tabs.tab(0).expect("the tab stays");
-                assert!(layout::panes(&tab.tree).is_empty(), "a pane is left in the tab");
-                let row = ws.panes_in_tab(0)[0];
-                ws.row_menu_items(&RowMenu::Tab(row), false, cx)
-            })
-        });
-        let rows = rows(items);
-        let save = "Save as workspace\u{2026} (off)";
-        assert!(rows.iter().any(|r| r == save), "{rows:?}");
     }
 }
 

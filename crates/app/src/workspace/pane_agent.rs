@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use trunkr_core::agents::{AgentDef, Home, find, of_line};
 use trunkr_core::layout::PaneId;
+use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 use trunkr_ui::flash_refused;
@@ -15,7 +16,7 @@ use super::Workspace;
 use crate::agents::{default_agent, found, look_if_old};
 
 /// A new tab with the agent `id` (`trunkr_core::agents`; the default one without), in the checkout
-/// of the tab in front. Under `account`, else the one its new panes get.
+/// the user is in. Under `account`, else the one its new panes get.
 #[derive(Clone, Default, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = workspace)]
 pub struct NewAgent {
@@ -95,6 +96,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.new_agent_in(action, self.chosen_place(), window, cx);
+    }
+
+    /// [`NewAgent`] in checkout `place`; without one, in the folder of the pane in front.
+    pub(super) fn new_agent_in(
+        &mut self,
+        action: &NewAgent,
+        place: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if place.as_ref().is_some_and(|place| !self.can_start_in(place, window, cx)) {
+            return;
+        }
         let def = match action.id.as_deref() {
             Some(id) => found(cx).iter().map(|(def, _)| *def).find(|def| def.id == id),
             None => default_agent(cx),
@@ -106,7 +121,6 @@ impl Workspace {
             let said = name.map_or("No agents found".into(), |n| format!("{n} is not installed"));
             return flash_refused(window, cx, said);
         };
-        let place = self.place_of_tab(self.tabs.active_index());
         let folder = place.as_ref().map(|at| PathBuf::from(&at.folder));
         let folder = folder.or_else(|| Some(self.panes.get(&self.active)?.cwd.clone()));
         let default = || self.launcher.fresh().account.filter(|_| def.home == Some(Home::Claude));

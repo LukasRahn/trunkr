@@ -1,0 +1,380 @@
+//! What git says about each project's folder, and when it is asked again. Every few seconds a look
+//! at a handful of small files ([`Git::worktrees_stamp`]) says whether anything changed; git lists
+//! the worktrees only then, and once a minute anyway. All of it off the UI thread and each project
+//! on its own, so a folder that does not answer holds up no other.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gpui::Context;
+use trunkr_core::home::{inside, same_path};
+use trunkr_core::layout::PaneId;
+use trunkr_core::path_links::is_network_path;
+use trunkr_core::projects::{Checkout, GitState, Listing, Project, listing_key};
+use trunkr_git::preflight;
+use trunkr_git::service::{Git, NoRoot};
+use trunkr_git::worktrees::Row;
+
+use super::WINDOWS;
+use crate::workspace::Workspace;
+use crate::workspace::git::{AT_ONCE, service};
+
+/// How often each project is looked at, while the window is in front and while it is not.
+const IN_FRONT: Duration = Duration::from_secs(3);
+const BEHIND: Duration = Duration::from_secs(30);
+/// How old a listing gets though nothing seems to have changed: a repository can keep its branches
+/// where the look does not see them.
+const LIST_EVERY: Duration = Duration::from_secs(60);
+/// The same where git did not answer.
+const ASK_AGAIN: Duration = Duration::from_secs(10);
+
+const NO_ANSWER: &str = "git did not answer in time";
+
+/// The projects under watch, by [`listing_key`] of their folder.
+#[derive(Default)]
+pub(super) struct Watch {
+    by: HashMap<String, Watched>,
+    /// Whose look waits for one of the [`AT_ONCE`] places.
+    queue: VecDeque<String>,
+    running: usize,
+}
+
+#[derive(Default)]
+struct Watched {
+    /// Raised by what the app itself changed there: the answer of a look from before is dropped.
+    generation: u64,
+    running: bool,
+    /// Asked for while a look ran.
+    again: bool,
+    /// Git lists at the next look, whatever the stamp says.
+    list: bool,
+    last: Option<Last>,
+}
+
+/// What the disk looked like at a project's last listing.
+#[derive(Clone, Debug)]
+struct Last {
+    at: Instant,
+    /// How old it gets at most.
+    keep: Duration,
+    /// The repository's root, as git spells it.
+    root: Option<String>,
+    stamp: Option<u64>,
+    /// Which of the folders and files it hangs on were there.
+    there: Vec<(PathBuf, bool)>,
+}
+
+impl Last {
+    fn is_stale(&self, git: &Git) -> bool {
+        self.at.elapsed() >= self.keep
+            || self.there.iter().any(|(path, there)| path.exists() != *there)
+            || self.root.as_ref().and_then(|root| git.worktrees_stamp(root)) != self.stamp
+    }
+
+    /// Whether the project's own folder was there.
+    fn folder_there(&self) -> bool {
+        self.there.first().is_some_and(|(_, there)| *there)
+    }
+}
+
+/// One look, as it leaves the UI thread.
+struct Ask {
+    folder: String,
+    /// The listing the rows show now.
+    now: Option<Listing>,
+    last: Option<Last>,
+    list: bool,
+}
+
+/// `None`: nothing changed since the last listing.
+fn look(git: &Git, ask: &Ask) -> Option<(Listing, Last)> {
+    if !ask.list && ask.last.as_ref().is_some_and(|last| !last.is_stale(git)) {
+        return None;
+    }
+    let at = Instant::now();
+    // From before the listing: a change while git lists is seen by the next look.
+    let (listing, root, stamp) = list(git, &ask.folder, ask.now.as_ref());
+    let folder = Path::new(&ask.folder);
+    let rows = listing.rows.iter().filter(|row| !is_network_path(&row.folder));
+    let mut there = vec![folder.to_path_buf(), folder.join(".git")];
+    there.extend(rows.map(|row| PathBuf::from(&row.folder)));
+    let there = there.into_iter().map(|path| (path.exists(), path));
+    let there = there.map(|(there, path)| (path, there)).collect();
+    let answered = listing.state != GitState::Unknown && listing.error.is_none();
+    let keep = if answered { LIST_EVERY } else { ASK_AGAIN };
+    Some((listing, Last { at, keep, root, stamp, there }))
+}
+
+/// Whether `folder` is `root` itself, the root of a repository as git spells it: with every link
+/// resolved.
+pub(super) fn is_whole(root: &str, folder: &str) -> bool {
+    let real = preflight::real(Path::new(folder));
+    same_path(root, folder, WINDOWS) || same_path(root, &real.to_string_lossy(), WINDOWS)
+}
+
+fn state(state: GitState) -> Listing {
+    Listing { state, rows: Vec::new(), error: None }
+}
+
+/// Asks git about `folder`: the listing, the repository's root and its stamp. In a repository the
+/// user has not trusted nothing runs after the root probe. No answer never empties the rows of
+/// `now`.
+fn list(git: &Git, folder: &str, now: Option<&Listing>) -> (Listing, Option<String>, Option<u64>) {
+    let kept = |error: String| match now {
+        Some(now) => Listing { error: Some(error), ..now.clone() },
+        None => Listing { error: Some(error), ..state(GitState::Unknown) },
+    };
+    // Not on this device, or on a drive that is not there now.
+    if !Path::new(folder).is_dir() {
+        return (state(GitState::Unknown), None, None);
+    }
+    let root = match git.resolve_root(folder) {
+        Ok(root) => root,
+        Err(NoRoot::Unsafe) => return (state(GitState::Unsafe), None, None),
+        Err(NoRoot::NotRepo) => return (state(GitState::Folder), None, None),
+        // Without git nobody knows what the folder is.
+        Err(NoRoot::NoGit) => return (state(GitState::Unknown), None, None),
+        Err(NoRoot::Unknown) => return (kept(NO_ANSWER.into()), None, None),
+        Err(why @ NoRoot::Owner) => {
+            let error = Some(why.message().to_owned());
+            return (Listing { error, ..state(GitState::Folder) }, None, None);
+        }
+    };
+    let whole = is_whole(&root, folder);
+    if !git.is_trusted(&root) {
+        let said = if whole { GitState::Untrusted } else { GitState::Folder };
+        return (state(said), Some(root), None);
+    }
+    let stamp = git.worktrees_stamp(&root);
+    let rows = match git.list_worktrees(&root, &[]) {
+        Ok(rows) => rows,
+        Err(error) => return (kept(error), Some(root), stamp),
+    };
+    // The project's own row goes by the project's own spelling, the others by the system's.
+    let checkout = |row: Row| {
+        let own = same_path(&row.entry.path, &root, WINDOWS);
+        let path = if WINDOWS { row.entry.path.replace('/', "\\") } else { row.entry.path };
+        Checkout {
+            folder: if own { folder.to_owned() } else { path },
+            branch: row.entry.branch,
+            head: Some(row.entry.head).filter(|head| !head.is_empty()),
+            main: row.main,
+            locked: row.entry.locked,
+            gone: row.gone,
+            merged: row.merged,
+            ..Checkout::default()
+        }
+    };
+    let mut rows: Vec<Checkout> =
+        rows.into_iter().filter(|row| !row.entry.bare).map(checkout).collect();
+    if !whole {
+        // A folder in a repository: its branch, but none of the worktrees.
+        rows.retain(|row| row.folder == folder);
+        return (Listing { rows, ..state(GitState::Folder) }, Some(root), stamp);
+    }
+    (Listing { rows, ..state(GitState::Repo) }, Some(root), stamp)
+}
+
+/// Whether git has said what there is for every one of `projects`.
+pub(super) fn all_answered(projects: &[Project], listings: &HashMap<String, Listing>) -> bool {
+    projects.iter().all(|project| {
+        let said = listings.get(&listing_key(&project.folder, WINDOWS));
+        said.is_some_and(|said| {
+            said.error.is_none() && matches!(said.state, GitState::Folder | GitState::Repo)
+        })
+    })
+}
+
+impl Workspace {
+    /// Looks at every project now and then, as long as the window is there.
+    pub(in crate::workspace) fn watch_projects(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let every = this.update(cx, |ws, cx| {
+                    ws.look_at_projects(cx);
+                    if cx.active_window().is_some() { IN_FRONT } else { BEHIND }
+                });
+                let Ok(every) = every else { break };
+                cx.background_executor().timer(every).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Looks at every project now: the window came to the front, or git changed something.
+    pub(in crate::workspace) fn look_at_projects(&mut self, cx: &mut Context<Self>) {
+        let folders: Vec<String> =
+            self.projects.built.iter().map(|project| project.folder.clone()).collect();
+        let keys: HashSet<String> = folders.iter().map(|f| listing_key(f, WINDOWS)).collect();
+        let watch = &mut self.projects.watch;
+        watch.by.retain(|key, watched| watched.running || keys.contains(key));
+        for folder in folders {
+            self.look_at_project(&folder, false, cx);
+        }
+    }
+
+    /// Looks at the project on `folder`; with `list` git lists its worktrees whatever the look says.
+    pub(in crate::workspace) fn look_at_project(
+        &mut self,
+        folder: &str,
+        list: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let key = listing_key(folder, WINDOWS);
+        // Never looked at: a share answers with a login, and the home folder is no project's.
+        let blind = folder.is_empty()
+            || is_network_path(folder)
+            || same_path(folder, &self.projects.home, WINDOWS);
+        if blind {
+            self.projects.listings.entry(key).or_insert_with(|| state(GitState::Folder));
+            return;
+        }
+        let watch = &mut self.projects.watch;
+        let watched = watch.by.entry(key.clone()).or_default();
+        watched.list |= list;
+        if watched.running {
+            watched.again |= list;
+        } else if !watch.queue.contains(&key) {
+            watch.queue.push_back(key);
+        }
+        self.start_looks(cx);
+    }
+
+    /// The app itself changed the repository on `folder` (its trust, a worktree): what git was
+    /// asked before that does not count any more, and it lists again.
+    pub(in crate::workspace) fn project_changed(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let watched = self.projects.watch.by.entry(listing_key(folder, WINDOWS)).or_default();
+        watched.generation += 1;
+        self.look_at_project(folder, true, cx);
+    }
+
+    /// The agent in pane `pane` ended its turn, or its shell reported the folder `reported`: the
+    /// project it is in may have a new worktree.
+    pub(in crate::workspace) fn look_after_pane(
+        &mut self,
+        pane: PaneId,
+        reported: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self.tab_index_of_pane(pane).and_then(|index| self.spot_of_tab(index));
+        let Some(project) = project.and_then(|(p, _)| self.projects.built.get(p)) else { return };
+        let known = |dir: &Path| {
+            let dir = dir.to_string_lossy();
+            project.checkouts.iter().any(|c| inside(&dir, &c.folder, WINDOWS))
+        };
+        let folder = project.folder.clone();
+        let list = reported.is_none_or(|dir| !known(dir));
+        self.look_at_project(&folder, list, cx);
+    }
+
+    /// The root of the repository on `folder`, as git spelled it at the last listing.
+    pub(super) fn root_of(&self, folder: &str) -> Option<String> {
+        self.projects.watch.by.get(&listing_key(folder, WINDOWS))?.last.as_ref()?.root.clone()
+    }
+
+    /// Starts the looks that wait, [`AT_ONCE`] at a time.
+    fn start_looks(&mut self, cx: &mut Context<Self>) {
+        while self.projects.watch.running < AT_ONCE {
+            let Some(key) = self.projects.watch.queue.pop_front() else { return };
+            let folder = self.projects.built.iter().map(|project| &project.folder);
+            // Removed while it waited.
+            let Some(folder) = folder.into_iter().find(|f| listing_key(f, WINDOWS) == key) else {
+                continue;
+            };
+            let folder = folder.clone();
+            let now = self.projects.listings.get(&key).cloned();
+            let Some(watched) = self.projects.watch.by.get_mut(&key) else { continue };
+            watched.running = true;
+            let list = std::mem::take(&mut watched.list);
+            let ask = Ask { folder, now, last: watched.last.clone(), list };
+            let generation = watched.generation;
+            self.projects.watch.running += 1;
+            let git = service(cx);
+            let task = cx.background_executor().spawn(async move { look(&git, &ask) });
+            cx.spawn(async move |this, cx| {
+                let answer = task.await;
+                let _ = this.update(cx, |ws, cx| ws.looked(&key, generation, answer, cx));
+            })
+            .detach();
+        }
+    }
+
+    fn looked(
+        &mut self,
+        key: &str,
+        generation: u64,
+        answer: Option<(Listing, Last)>,
+        cx: &mut Context<Self>,
+    ) {
+        let watch = &mut self.projects.watch;
+        watch.running -= 1;
+        if let Some(watched) = watch.by.get_mut(key) {
+            watched.running = false;
+            let current = watched.generation == generation;
+            if std::mem::take(&mut watched.again) || !current {
+                watched.list = true;
+                watch.queue.push_back(key.to_owned());
+            }
+            if let Some((listing, last)) = answer.filter(|_| current) {
+                let there = last.folder_there();
+                let was = watched.last.as_ref().map(Last::folder_there);
+                let root = last.root.clone();
+                watched.last = Some(last);
+                self.take_listing(key, listing, root, cx);
+                // Its drive came or went.
+                if was.is_some_and(|was| was != there) {
+                    self.refresh_missing(cx);
+                }
+            }
+        }
+        self.start_looks(cx);
+    }
+
+    fn take_listing(
+        &mut self,
+        key: &str,
+        listing: Listing,
+        root: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(root) = root.filter(|_| listing.state == GitState::Repo) {
+            self.adopt_worktrees(root, &listing, cx);
+        }
+        if self.projects.listings.get(key) != Some(&listing) {
+            self.projects.listings.insert(key.to_owned(), listing);
+            self.refresh_projects(cx);
+            cx.notify();
+        }
+    }
+
+    /// The worktrees git lists for `root` take its trust, each after a look at its own git files
+    /// ([`Git::adopt_linked`]); the panes in one then show its branch at once.
+    fn adopt_worktrees(&self, root: String, listing: &Listing, cx: &mut Context<Self>) {
+        let git = service(cx);
+        let there = listing.rows.iter().filter(|r| !r.gone && !is_network_path(&r.folder));
+        let new: Vec<String> =
+            there.map(|r| r.folder.clone()).filter(|folder| !git.is_trusted(folder)).collect();
+        if new.is_empty() {
+            return;
+        }
+        let used = |folder: &String| {
+            self.panes.values().any(|p| inside(&p.cwd.to_string_lossy(), folder, WINDOWS))
+        };
+        // Those with a pane first: its header asks for the trust until then.
+        let (used, rest): (Vec<String>, Vec<String>) = new.into_iter().partition(used);
+        cx.spawn(async move |this, cx| {
+            for some in [used, rest] {
+                let (git, root) = (git.clone(), root.clone());
+                let adopt = cx.background_executor().spawn(async move {
+                    // Not `any`, which stops at the first.
+                    some.iter().filter(|folder| git.adopt_linked(&root, folder)).count() > 0
+                });
+                if adopt.await {
+                    let _ = this.update(cx, |ws, cx| ws.refresh_panes(None, cx).detach());
+                }
+            }
+        })
+        .detach();
+    }
+}

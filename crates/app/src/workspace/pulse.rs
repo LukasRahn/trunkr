@@ -347,9 +347,9 @@ impl Workspace {
                     self.sound(kind, cx);
                 }
             }
-            // Its tab, put away, comes back to the open tabs (#763).
-            if asks {
-                self.bring_back_tab_of(id);
+            // Agents make worktrees in their turns.
+            if kind == Kind::Done {
+                self.look_after_pane(id, None, cx);
             }
         }
         self.keep_blinking(window, cx);
@@ -790,7 +790,7 @@ pub(super) mod tests {
         ask_approval(&view, 2, cx);
         draw(cx);
         let row = cx.debug_bounds("pane-row-2").expect("its row");
-        let on_name = gpui::point(row.left() + px(40.0), row.center().y);
+        let on_name = gpui::point(row.left() + px(60.0), row.center().y);
         cx.simulate_mouse_move(on_name, None, gpui::Modifiers::none());
         cx.run_until_parked();
         // The tooltip's clock is the real one (`mono_ms`), its timer the test executor's.

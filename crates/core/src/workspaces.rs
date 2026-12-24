@@ -176,20 +176,33 @@ pub fn set_pinned(config: &Config, id: &str, pinned: bool, max: usize) -> Result
     }))
 }
 
-/// Hides or shows `id` (#1228). Hiding drops the pin; showing deletes the key and brings no pin
-/// back.
-pub fn set_hidden(config: &Config, id: &str, hidden: bool) -> Result<Config, Refused> {
-    if find(config, id).is_none() {
+/// Hides or shows every one of `ids` (#1228), the entries of a project; those no workspace has are
+/// passed over, unless none is left. Hiding drops the pin; showing deletes the key and brings no
+/// pin back.
+pub fn set_hidden(config: &Config, ids: &[String], hidden: bool) -> Result<Config, Refused> {
+    if !ids.iter().any(|id| find(config, id).is_some()) {
         return Err(Refused::Missing);
     }
-    Ok(map_one(config, id, |w| {
+    let change = |w: &mut Map<String, Value>| {
         if hidden {
             w.shift_remove("pinned");
             w.insert("hidden".into(), true.into());
         } else {
             w.shift_remove("hidden");
         }
-    }))
+    };
+    Ok(ids.iter().fold(config.clone(), |config, id| map_one(&config, id, change)))
+}
+
+/// `id` without a layout of its own, which leaves the project its first entry stands for: one plain
+/// terminal, no command and no shell.
+pub fn clear_layout(config: &Config, id: &str) -> Config {
+    map_one(config, id, |w| {
+        for key in ["tree", "startCommand", "shell"] {
+            w.shift_remove(key);
+        }
+        w.insert("grid".into(), serde_json::json!({"rows": 1, "cols": 1}));
+    })
 }
 
 /// How many are pinned (and so visible as pinned).
@@ -699,7 +712,10 @@ mod tests {
         let three = pins_then(&["a", "b", "c"], vec![ws("d", 0)]);
         assert!(can_pin(&three, "d", MAX_PINNED));
         assert_eq!(set_pinned(&cfg(vec![ws("a", 0)]), "zzz", true, 4), Err(Refused::Missing));
-        assert_eq!(set_hidden(&cfg(vec![ws("a", 0)]), "zzz", false), Err(Refused::Missing));
+        assert_eq!(
+            set_hidden(&cfg(vec![ws("a", 0)]), &["zzz".into()], false),
+            Err(Refused::Missing)
+        );
         assert!(!can_pin(&cfg(vec![ws("a", 0)]), "zzz", MAX_PINNED));
     }
 
@@ -783,24 +799,46 @@ mod tests {
     #[test]
     fn hiding_spreads_drops_the_pin_and_showing_restores_the_entry() {
         let w0 = with(ws("a", 7), "futureField", json!({"x": 1}));
-        let out = set_hidden(&cfg(vec![w0.clone(), ws("b", 0)]), "a", true).unwrap();
+        let out = set_hidden(&cfg(vec![w0.clone(), ws("b", 0)]), &["a".into()], true).unwrap();
         same(&list(&out)[0], &with(w0.clone(), "hidden", json!(true)));
-        let back = set_hidden(&out, "a", false).unwrap();
+        let back = set_hidden(&out, &["a".into()], false).unwrap();
         assert_eq!(text(&list(&back)[0]), text(&w0));
         let plain_f = with(ws("a", 3), "f", json!(1));
         let pinned_f = cfg(vec![with(pinned_ws("a", 3), "f", json!(1))]);
-        let hid = set_hidden(&pinned_f, "a", true).unwrap();
+        let hid = set_hidden(&pinned_f, &["a".into()], true).unwrap();
         same(&list(&hid)[0], &with(plain_f.clone(), "hidden", json!(true)));
         // Showing brings no pin back; hiding an entry with both flags repairs it.
-        same(&list(&set_hidden(&hid, "a", false).unwrap())[0], &plain_f);
-        let repaired = set_hidden(&cfg(vec![both_ws("a", 0)]), "a", true).unwrap();
+        same(&list(&set_hidden(&hid, &["a".into()], false).unwrap())[0], &plain_f);
+        let repaired = set_hidden(&cfg(vec![both_ws("a", 0)]), &["a".into()], true).unwrap();
         same(&list(&repaired)[0], &hidden_ws("a", 0));
+        // Every entry of a project at once, one that went meanwhile passed over.
+        let ids = ["a", "gone", "b"].map(str::to_owned);
+        let both = set_hidden(&cfg(vec![ws("a", 0), pinned_ws("b", 0), ws("c", 0)]), &ids, true);
+        let hidden: Vec<bool> = list(&both.unwrap()).iter().map(is_hidden).collect();
+        assert_eq!(hidden, [true, true, false]);
         // No-ops byte for byte: hiding a hidden one, showing a listed (pinned) one.
         let h = cfg(vec![hidden_ws("a", 5), ws("b", 0)]);
-        assert_eq!(text(&set_hidden(&h, "a", true).unwrap()["workspaces"]), text(&h["workspaces"]));
+        assert_eq!(
+            text(&set_hidden(&h, &["a".into()], true).unwrap()["workspaces"]),
+            text(&h["workspaces"])
+        );
         let listed = cfg(vec![with(pinned_ws("a", 5), "f", json!(1))]);
-        let shown = set_hidden(&listed, "a", false).unwrap();
+        let shown = set_hidden(&listed, &["a".into()], false).unwrap();
         assert_eq!(text(&shown["workspaces"]), text(&listed["workspaces"]));
+    }
+
+    #[test]
+    fn a_cleared_layout_leaves_the_entry_its_id_name_pin_and_unknown_fields() {
+        let mut w = with(pinned_ws("a", 7), "futureField", json!({"x": 1}));
+        w["grid"] = json!({"rows": 2, "cols": 2});
+        let mut want = w.clone();
+        want["grid"] = json!({"rows": 1, "cols": 1});
+        w["startCommand"] = json!("claude");
+        w["shell"] = json!("wsl");
+        w["tree"] = json!({"type": "leaf", "id": "pane-1"});
+        let out = clear_layout(&cfg(vec![w, ws("b", 0)]), "a");
+        same(&list(&out)[0], &want);
+        same(&list(&out)[1], &ws("b", 0));
     }
 
     #[test]
