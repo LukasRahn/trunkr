@@ -1,10 +1,9 @@
-// The release-ref guard (Electron's scripts/check-release-tag.mjs, #513 there): the checks a `v*`
-// tag must pass before release.yml builds or publishes anything.
+// The release-ref guard: the checks a `v*` tag must pass before release.yml builds or publishes anything.
 //
 //   1. the tag is a plain vX.Y.Z (no prerelease: there is no prerelease channel to publish to);
 //   2. the CHANGELOG at that commit has an entry for X.Y.Z. This app's version is not in the
 //      repository (Cargo.toml and package.json carry 0.0.0, the build sets the tag's version), so
-//      the release bump is the changelog entry, and this is Electron's "tag matches package.json";
+//      the release bump is the changelog entry;
 //   3. the tagged commit is REACHABLE FROM main: a tag on a branch would otherwise build and
 //      publish past the CI run on main. A second check only: this file comes from the tag's own
 //      tree, so the one that counts is release.yml's `guard`, in main's YAML (#303).
@@ -100,7 +99,7 @@ function main() {
   console.log(`release ref OK: ${tag} has its CHANGELOG entry and is reachable from ${mainRef}`)
 }
 
-// import.meta.url is this file's REALPATH, process.argv[1] whatever form invoked it (Electron #706).
+// import.meta.url is this file's REALPATH, process.argv[1] whatever form invoked it.
 /** @param {string} p */
 function realFileUrl(p) {
   let real = p

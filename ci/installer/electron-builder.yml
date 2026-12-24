@@ -1,10 +1,8 @@
-# The native app's Windows installer (#34): electron-builder's NSIS around the prepackaged native
-# build (`--prepackaged`, as CI and the release run it), with the Electron app's identity: the
-# same appId, productName and package name (`package.json` here), so the same install folder,
-# uninstall entry and shortcuts. An install therefore replaces the Electron app in place, and the
-# Electron app's own updater can take it as its next update (#36). The NSIS settings below and
-# `build/installer.nsh` are the Electron app's, at 1d9af70f.
-appId: com.manifold.app
+# The Windows installer (#34): electron-builder's NSIS around the prepackaged build
+# (`--prepackaged <folder>`, which holds the app as `Trunkr.exe` beside its helpers). It installs into `Programs\Trunkr`; the appId is
+# the uninstall entry's and the shortcuts' app user model id, which the app itself runs under too
+# (`APP_ID` in crates/app).
+appId: dev.trunkr.app
 productName: Trunkr
 # Never used (the app is prepackaged and holds no Electron); electron-builder wants a value
 # instead of looking for an `electron` package.

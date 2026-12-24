@@ -21,6 +21,9 @@ import {
   renderReleaseNotes
 } from './publish-github-release.mjs'
 
+// The repository the app reads its releases from, by the one line that names it.
+const REPO = /github\.com\/([\w-]+\/[\w-]+)\/releases\//.exec(readFileSync(new URL('../../crates/update/src/feed.rs', import.meta.url), 'utf8'))[1]
+
 const rust = (body) => `use x;\n/// doc\npub const CHANGELOG: &[Release] = ${body};\n\nfn rest() { let a = 'c' as u8 + 1 >> 2; #[x] }\n`
 
 // ---- changelog.mjs ----
@@ -91,7 +94,7 @@ test('every CHANGELOG kind has a section on the public page', () => {
 
 test('the manifests a release needs are the ones the clients read', () => {
   const feed = readFileSync(new URL('../../crates/update/src/feed.rs', import.meta.url), 'utf8')
-  const read = [...feed.matchAll(/releases\/latest\/download\/(latest[a-z-]*\.yml)"/g)].map((m) => m[1])
+  const read = [...feed.matchAll(/releases!\("latest\/download\/(latest[a-z-]*\.yml)"\)/g)].map((m) => m[1])
   assert.deepEqual([...new Set(read)].sort(), [...FEED_MANIFESTS].sort())
 })
 
@@ -201,21 +204,21 @@ test('the tag guard against a real repository', () => {
 
 function artifacts(version = '0.58.0') {
   const dir = mkdtempSync(join(tmpdir(), 'release-pub-'))
-  const exe = join(dir, `Manifold-${version}-setup.exe`)
+  const exe = join(dir, `Trunkr-${version}-setup.exe`)
   const bytes = Buffer.from('installer bytes')
   writeFileSync(exe, bytes)
   writeFileSync(`${exe}.blockmap`, 'map')
   const sha512 = createHash('sha512').update(bytes).digest('base64')
   const manifest = join(dir, 'latest.yml')
-  const text = `version: ${version}\nfiles:\n  - url: Manifold-${version}-setup.exe\n    sha512: ${sha512}\n    size: ${bytes.length}\n` +
-    `path: Manifold-${version}-setup.exe\nsha512: ${sha512}\nreleaseDate: '2026-10-24T00:00:00.000Z'\nreleaseSignature: abc.def\n`
+  const text = `version: ${version}\nfiles:\n  - url: Trunkr-${version}-setup.exe\n    sha512: ${sha512}\n    size: ${bytes.length}\n` +
+    `path: Trunkr-${version}-setup.exe\nsha512: ${sha512}\nreleaseDate: '2026-10-24T00:00:00.000Z'\nreleaseSignature: abc.def\n`
   writeFileSync(manifest, text)
   return { dir, exe, manifest, text, assets: [exe, `${exe}.blockmap`] }
 }
 
 test('the invocation and the manifest are checked before anything is sent', () => {
   const a = artifacts()
-  const base = { tag: 'v0.58.0', repo: 'LukasRahn/manifold-releases', token: 't', manifestPath: a.manifest, assetPaths: a.assets }
+  const base = { tag: 'v0.58.0', repo: REPO, token: 't', manifestPath: a.manifest, assetPaths: a.assets }
   assert.equal(inputProblem(base), null)
   assert.match(inputProblem({ ...base, token: ' ' }), /RELEASES_REPO_TOKEN/)
   assert.match(inputProblem({ ...base, tag: 'v0.58.0-rc.1' }), /not a release tag/)
@@ -236,8 +239,8 @@ test('release notes come from the changelog, Windows and macOS downloads', () =>
     notes: [{ kind: 'fix', title: 'A fix' }, { kind: 'feature', title: 'Native', body: 'Faster.' }]
   }])
   assert.match(notes, /### ✨ New\n\n- \*\*Native\.\*\* Faster\.\n\n### 🐛 Fixed\n\n- \*\*A fix\*\*/)
-  assert.match(notes, /Manifold-0\.58\.0-setup\.exe/)
-  assert.match(notes, /Manifold-0\.58\.0-universal\.dmg/)
+  assert.match(notes, /Trunkr-0\.58\.0-setup\.exe/)
+  assert.match(notes, /Trunkr-0\.58\.0-universal\.dmg/)
   assert.doesNotMatch(notes, /AppImage|\.deb/)
   assert.match(renderReleaseNotes('0.58.0', [{ version: '0.58.0', notes: [] }]), /No user-facing changes/)
   assert.equal(renderReleaseNotes('0.59.0', LOG), null)
@@ -265,7 +268,7 @@ function fakeGh({ assets = null, latest = 'v0.57.0', createFails = false, prerel
       return ok()
     }
     if (args[0] === 'release' && args[1] === 'upload') {
-      for (const p of args.slice(3).filter((x) => !x.startsWith('--') && x !== 'LukasRahn/manifold-releases')) {
+      for (const p of args.slice(3).filter((x) => !x.startsWith('--') && x !== REPO)) {
         const name = basename(p)
         if (!state.assets.includes(name)) state.assets.push(name)
       }
@@ -282,7 +285,7 @@ function fakeGh({ assets = null, latest = 'v0.57.0', createFails = false, prerel
 }
 
 const publish = (gh, a, version = '0.58.0', log = () => {}) => publishRelease({
-  tag: `v${version}`, version, repo: 'LukasRahn/manifold-releases', manifestPath: a.manifest,
+  tag: `v${version}`, version, repo: REPO, manifestPath: a.manifest,
   assetPaths: a.assets, notesFile: join(a.dir, 'notes.md'), gh, log
 })
 
@@ -295,9 +298,9 @@ test('a Windows-only release stays a pre-release and names the by-hand promote',
   assert.equal(state.prerelease, true)
   assert.equal(state.latest, 'v0.57.0')
   const uploads = state.calls.filter((c) => c[1] === 'upload')
-    .map((c) => c.slice(3).filter((x) => !x.startsWith('--') && x !== 'LukasRahn/manifold-releases').map((p) => basename(p)))
-  assert.deepEqual(uploads, [['Manifold-0.58.0-setup.exe', 'Manifold-0.58.0-setup.exe.blockmap'], ['latest.yml']], 'artifacts first, the manifest last')
-  assert.ok(lines.some((l) => l.includes('gh release edit v0.58.0 --repo LukasRahn/manifold-releases --prerelease=false --latest')))
+    .map((c) => c.slice(3).filter((x) => !x.startsWith('--') && x !== REPO).map((p) => basename(p)))
+  assert.deepEqual(uploads, [['Trunkr-0.58.0-setup.exe', 'Trunkr-0.58.0-setup.exe.blockmap'], ['latest.yml']], 'artifacts first, the manifest last')
+  assert.ok(lines.some((l) => l.includes(`gh release edit v0.58.0 --repo ${REPO} --prerelease=false --latest`)))
   assert.ok(!state.calls.some((c) => c[1] === 'edit'), 'nothing is promoted')
 })
 
@@ -342,13 +345,13 @@ test('a create lost to another run adds to that release; any other failure throw
 // rerun after a failed publish) takes any file.
 test('a live release never gets a file replaced; a missing platform or a pre-release still uploads', () => {
   const a = artifacts()
-  const live = fakeGh({ assets: ['latest-mac.yml', 'Manifold-0.58.0-setup.exe'], prerelease: false })
-  assert.throws(() => publish(live.gh, a), /v0\.58\.0 .* is live and already has Manifold-0\.58\.0-setup\.exe:/)
+  const live = fakeGh({ assets: ['latest-mac.yml', 'Trunkr-0.58.0-setup.exe'], prerelease: false })
+  assert.throws(() => publish(live.gh, a), /v0\.58\.0 .* is live and already has Trunkr-0\.58\.0-setup\.exe:/)
   assert.ok(!live.state.calls.some((c) => c[0] === 'release'), 'nothing created, uploaded or edited')
-  const lacking = fakeGh({ assets: ['latest-mac.yml', 'Manifold-0.58.0-arm64.dmg'], prerelease: false })
+  const lacking = fakeGh({ assets: ['latest-mac.yml', 'Trunkr-0.58.0-arm64.dmg'], prerelease: false })
   assert.deepEqual(publish(lacking.gh, a), { latest: false, missing: ['latest-linux.yml'] })
   assert.ok(lacking.state.assets.includes('latest.yml'))
-  const building = fakeGh({ assets: ['latest-mac.yml', 'Manifold-0.58.0-setup.exe'] })
+  const building = fakeGh({ assets: ['latest-mac.yml', 'Trunkr-0.58.0-setup.exe'] })
   assert.deepEqual(publish(building.gh, a), { latest: false, missing: ['latest-linux.yml'] })
   assert.ok(building.state.calls.some((c) => c[1] === 'upload' && c.includes('--clobber')))
 })
@@ -358,7 +361,7 @@ test('a live release never gets a file replaced; a missing platform or a pre-rel
 const here = (name) => new URL(name, import.meta.url)
 
 test('the uninstall deletes the user data only when asked, never at an update or silently', () => {
-  const nsh = readFileSync(here('build/installer.nsh'), 'utf8')
+  const nsh = readFileSync(here('build/installer.nsh'), 'utf8').replaceAll('\r\n', '\n')
   const macro = nsh.match(/!macro customUnInstall\n([\s\S]*?)!macroend/)
   assert.ok(macro, 'customUnInstall is defined')
   const body = macro[1].split('\n').filter((l) => !l.trim().startsWith(';')).join('\n')
@@ -370,7 +373,7 @@ test('the uninstall deletes the user data only when asked, never at an update or
   const ask = body.split('\n').find((l) => l.includes('MessageBox MB_YESNO'))
   assert.match(ask, /\/SD IDNO/)
   assert.match(ask, /MB_DEFBUTTON2/)
-  // The app deletes, by its own flag; never electron-builder's, which would take Electron's folder.
+  // The app deletes, by its own flag; never electron-builder's, which knows only one folder and does not ask.
   assert.match(body, /--delete-user-data/)
   const code = nsh.split('\n').filter((l) => !l.trim().startsWith(';'))
   assert.ok(!code.some((l) => l.includes('--delete-app-data')), 'electron-builder\'s flag is not used')

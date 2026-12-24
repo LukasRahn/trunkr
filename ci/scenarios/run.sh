@@ -14,6 +14,8 @@ app=$(realpath "$1")
 shift
 here=$(cd "$(dirname "$0")" && pwd)
 out=$PWD/scenarios
+. "$here/../names.sh"
+config_file=.config/$(stored DATA_DIR)/$(stored CONFIG_FILE)
 mkdir -p "$out"
 failed=0
 
@@ -26,8 +28,8 @@ play() {
   mkdir -p "$dir"
   home=$(mktemp -d)
   if [ -n "$config" ]; then
-    mkdir -p "$home/.config/manifold-native"
-    cp "$config" "$home/.config/manifold-native/manifold.config.json"
+    mkdir -p "$(dirname "$home/$config_file")"
+    cp "$config" "$home/$config_file"
   fi
   # The app's own watchdog ends a run that hangs; `timeout` is the last resort.
   HOME=$home TRUNKR_TEST_HOME=$home SHELL=/bin/bash TRUNKR_DISCORD_OFF=1 RUST_LOG=info XDG_CONFIG_HOME= \

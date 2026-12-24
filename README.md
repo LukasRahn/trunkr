@@ -1,13 +1,14 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Trunkr: run Claude Code, Codex and OpenCode side by side in one window" width="800">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/lockup.svg">
+    <img src="assets/brand/lockup-light.svg" alt="Trunkr" width="420">
+  </picture>
 </p>
 
 Trunkr is a native terminal workspace for running AI coding agents and shells side by side:
 tabs, splits and workspaces, git worktrees, SSH and SFTP, and a live status of every Claude Code,
 Codex or OpenCode session. Written in Rust on [gpui](https://github.com/zed-industries/zed) and
 [`alacritty_terminal`](https://github.com/alacritty/alacritty), for Windows, macOS and Linux.
-
-![Six Claude Code sessions at work in Trunkr](assets/screenshot.jpg)
 
 ## Key features
 
@@ -36,8 +37,8 @@ source for now ([Linux packaging](ci/linux/README.md)).
 ```sh
 node scripts/conpty.mjs target/debug target/release        # Windows: Microsoft's pseudoconsole, once
 cargo build --release -p trunkr_askpass -p trunkr_holder   # the helpers, once
-cargo run --release -p manifold     # Windows, Linux
-cargo run --release -p manifold --features gpui_platform/runtime_shaders,gpui_platform/font-kit   # macOS without Xcode
+cargo run --release -p trunkr     # Windows, Linux
+cargo run --release -p trunkr --features gpui_platform/runtime_shaders,gpui_platform/font-kit   # macOS without Xcode
 ```
 
 The app looks for its helpers next to its own executable: `trunkr-askpass` (stored SSH

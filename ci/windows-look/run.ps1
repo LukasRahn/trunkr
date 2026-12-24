@@ -5,7 +5,7 @@ param(
 # Windows' own look and real input (#1007), on GitHub's Windows runner only: a machine of its own,
 # thrown away after the job, with a desktop, so real key presses there reach nobody's window.
 #
-#   powershell -File ci/windows-look/run.ps1 <manifold-native.exe> [<out folder>]
+#   powershell -File ci/windows-look/run.ps1 <trunkr.exe> [<out folder>]
 #
 # 1. The scenario look.txt through the app's --script: pictures of the window (scenario/).
 # 2. A plain start on a throwaway data folder, so the run owns it and holds Bring to front: a

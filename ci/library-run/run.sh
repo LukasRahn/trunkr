@@ -22,6 +22,9 @@ CLAUDE_CODE=2.1.325
 app=$(realpath "$1")
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
+. "$here/../names.sh"
+skills=$(stored SKILLS_DIR)
+plugins=$(stored PLUGINS_DIR)
 out=$PWD/library-run
 mkdir -p "$out"
 # An empty home: the app's data folder and the shells' dotfiles stay out of the runner's own.
@@ -73,7 +76,7 @@ shot 30 --actions "$open,settings::InstallLibraryItem={\"kind\":\"skill\",\"id\"
 shot 30 --actions "$open,settings::InstallLibraryItem={\"kind\":\"plugin\",\"id\":\"commit-commands\"}" --keys enter
 {
   echo "== files in the data folder"
-  (cd "$data" && find manifold-skills manifold-plugins -type f 2>&1 | sort)
+  (cd "$data" && find "$skills" "$plugins" -type f 2>&1 | sort)
 } > "$out/installed.txt"
 cat "$out/installed.txt"
 
@@ -91,12 +94,12 @@ check() {
 pane=$(cat "$out"/request-*.json 2>/dev/null)
 control=$(cat "$out"/control/request-*.json 2>/dev/null)
 {
-  check "$([ -f "$data/manifold-skills/skills/pdf/SKILL.md" ] && echo ok)" "the skill's files are in place"
-  check "$([ -f "$data/manifold-plugins/commit-commands/.claude-plugin/plugin.json" ] && echo ok)" \
+  check "$([ -f "$data/$skills/skills/pdf/SKILL.md" ] && echo ok)" "the skill's files are in place"
+  check "$([ -f "$data/$plugins/commit-commands/.claude-plugin/plugin.json" ] && echo ok)" \
     "the plugin's files are in place"
   check "$([ -n "$control" ] && echo ok)" "the control reached the fake API"
   check "$([ -n "$pane" ] && echo ok)" "the pane's claude reached the fake API"
-  for name in manifold-skills:pdf commit-commands:commit; do
+  for name in "$skills:pdf" commit-commands:commit; do
     check "$(grep -q "$name" <<< "$pane" && echo ok)" "the pane's claude has $name"
     check "$(grep -q "$name" <<< "$control" || echo ok)" "the control has no $name"
   done

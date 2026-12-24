@@ -4,7 +4,7 @@
 # its ProcessStartInfo.ArgumentList quotes each argument.)
 [CmdletBinding(PositionalBinding = $false)]
 param(
-  # A config to start with (copied into the throwaway folder as manifold.config.json); without
+  # A config to start with (copied into the throwaway folder); without
   # one, a config with Discord's presence off.
   [string] $Config = "",
   # The release build instead of the debug build.
@@ -31,20 +31,26 @@ if ([Environment]::OSVersion.Platform -ne 'Win32NT') {
 }
 
 $root = Split-Path $PSScriptRoot -Parent
+# A name the app stored, from the one file they are written in.
+function Get-StoredName([string] $Constant) {
+  $names = Get-Content -Raw -LiteralPath (Join-Path $root 'crates\core\src\names.rs')
+  if ($names -notmatch "(?m)^pub const ${Constant}: &str = `"(.*)`";") { throw "no $Constant in names.rs" }
+  $Matches[1]
+}
 $buildProfile = if ($Release) { 'release' } else { 'debug' }
-$exe = Join-Path $root "target\$buildProfile\manifold-native.exe"
+$exe = Join-Path $root "target\$buildProfile\trunkr.exe"
 if ($Config -and -not (Test-Path -LiteralPath $Config -PathType Leaf)) {
   Write-Output "No config at $Config."
   exit 1
 }
 
-$build = @('build', '-p', 'manifold', '-p', 'trunkr_askpass', '-p', 'trunkr_holder')
+$build = @('build', '-p', 'trunkr', '-p', 'trunkr_askpass', '-p', 'trunkr_holder')
 if ($Release) { $build += '--release' }
 Push-Location $root
 try { & cargo @build } finally { Pop-Location }
 if ($LASTEXITCODE -ne 0) { Write-Output "Build failed."; exit $LASTEXITCODE }
 
-$data = Join-Path ([IO.Path]::GetTempPath()) ("manifold-smoke-" + [guid]::NewGuid().ToString('N'))
+$data = Join-Path ([IO.Path]::GetTempPath()) ("trunkr-smoke-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $data | Out-Null
 # The temp folder can come in its short 8.3 form, a process's path always in its long one.
 Add-Type -Namespace Smoke -Name Path -MemberDefinition @'
@@ -53,7 +59,7 @@ public static extern uint GetLongPathNameW(string shortPath, System.Text.StringB
 '@
 $long = [Text.StringBuilder]::new(32768)
 if ([Smoke.Path]::GetLongPathNameW($data, $long, $long.Capacity) -gt 0) { $data = $long.ToString() }
-$configFile = Join-Path $data 'manifold.config.json'
+$configFile = Join-Path $data (Get-StoredName 'CONFIG_FILE')
 if ($Config) {
   Copy-Item -LiteralPath $Config -Destination $configFile
 } else {
@@ -62,9 +68,10 @@ if ($Config) {
 }
 
 # The app inherits this process's environment: what a session or a shell set for itself
-# (CLAUDE*, MANIFOLD*, NO_COLOR) goes for the run and comes back after it.
+# (CLAUDE*, the panes' own, TRUNKR*, NO_COLOR) goes for the run and comes back after it.
 $cleaned = @{}
-Get-ChildItem Env: | Where-Object { $_.Name -like 'CLAUDE*' -or $_.Name -like 'MANIFOLD*' -or $_.Name -eq 'NO_COLOR' } |
+$paneVar = Get-StoredName 'PANE_VAR'
+Get-ChildItem Env: | Where-Object { $_.Name -like 'CLAUDE*' -or $_.Name -like "$paneVar*" -or $_.Name -like 'TRUNKR*' -or $_.Name -eq 'NO_COLOR' } |
   ForEach-Object { $cleaned[$_.Name] = $_.Value }
 foreach ($name in $cleaned.Keys) { Remove-Item -LiteralPath "Env:$name" }
 # Whatever the config says, the run stays out of the user's real Discord status.

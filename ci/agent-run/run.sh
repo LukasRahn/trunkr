@@ -32,7 +32,8 @@ mkdir -p "$out"
 rm -rf "$out/played"
 # Nothing of the shell that started this run reaches the app or its panes' agents: a session's own
 # Claude Code, Trunkr or model settings.
-for v in $(compgen -e | grep -E '^(CLAUDE|CCR_|ANTHROPIC|MANIFOLD|NO_COLOR$|OPENAI|CODEX_|OPENCODE_)'); do unset "$v"; done
+. "$here/../names.sh"
+for v in $(compgen -e | grep -E "^(CLAUDE|CCR_|ANTHROPIC|TRUNKR|$(stored PANE_VAR)|NO_COLOR\$|OPENAI|CODEX_|OPENCODE_)"); do unset "$v"; done
 # An empty home: the app's data folder, Claude Code's settings and the shells' dotfiles stay out
 # of the runner's own.
 HOME=$(mktemp -d)
@@ -66,8 +67,9 @@ node -e '
 # The plain permission mode (auto mode's check runs on Anthropic's server, which is not here) with
 # Trunkr's tools allowed, as a user who trusts them would: Bash still asks (the helper's prompt).
 mkdir -p "$HOME/.claude"
-cat > "$HOME/.claude/settings.json" <<'EOF'
-{"permissions":{"defaultMode":"default","allow":["mcp__plugin_manifold_manifold"]}}
+tools=$(stored TOOLS_PLUGIN)
+cat > "$HOME/.claude/settings.json" <<EOF
+{"permissions":{"defaultMode":"default","allow":["mcp__plugin_${tools}_$tools"]}}
 EOF
 
 # OpenCode on the fake model, as an OpenAI-compatible provider, with nothing to fetch: its plugin
@@ -121,7 +123,7 @@ trace_exporter = "none"
 show_tooltips = false
 EOF
 
-cat > "$data/manifold.config.json" <<'EOF'
+cat > "$data/$(stored CONFIG_FILE)" <<'EOF'
 {"settings":{"pulse":{"enabled":true},"agentTools":true,"agentToolsAllowAll":true,"discordPresence":true,"sounds":true,"titleBarCat":false},"ui":{"welcomeSeen":true,"tourDone":true}}
 EOF
 

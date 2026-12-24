@@ -4,9 +4,9 @@
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleDisplayName</key><string>Trunkr</string>
-  <key>CFBundleExecutable</key><string>manifold-native</string>
+  <key>CFBundleExecutable</key><string>Trunkr</string>
   <key>CFBundleIconFile</key><string>Trunkr</string>
-  <key>CFBundleIdentifier</key><string>com.manifold.app</string>
+  <key>CFBundleIdentifier</key><string>dev.trunkr.app</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>Trunkr</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -16,7 +16,7 @@
   <!-- gpui's floor (its Metal shaders are built for it); the build's MACOSX_DEPLOYMENT_TARGET too. -->
   <key>LSMinimumSystemVersion</key><string>10.15.7</string>
   <key>NSHighResolutionCapable</key><true/>
-  <!-- macOS's folder prompts: it blames a process in a pane on the app (Electron's extendInfo). -->
+  <!-- macOS's folder prompts: it blames a process in a pane on the app. -->
   <key>NSDocumentsFolderUsageDescription</key><string>Trunkr is a terminal. A program you run in it (your shell, Claude Code, a search over your home folder) wants to read this folder.</string>
   <key>NSDesktopFolderUsageDescription</key><string>Trunkr is a terminal. A program you run in it (your shell, Claude Code, a search over your home folder) wants to read this folder.</string>
   <key>NSDownloadsFolderUsageDescription</key><string>Trunkr is a terminal. A program you run in it (your shell, Claude Code, a search over your home folder) wants to read this folder.</string>

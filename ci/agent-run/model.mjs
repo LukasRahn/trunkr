@@ -18,6 +18,7 @@
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
+import { stored } from '../names.mjs'
 
 const [port, out] = process.argv.slice(2)
 const events = path.join(out, 'events.jsonl')
@@ -109,8 +110,9 @@ const scenarioOf = (messages) => {
 }
 
 // A tool's name without the prefix an agent gives Trunkr's: Claude Code's `mcp__<plugin>__`,
-// OpenCode's `manifold_` (its MCP server's name).
-const bare = (name) => name.replace(/^mcp__.*__/, '').replace(/^manifold_/, '')
+// OpenCode's `<server>_`.
+const TOOLS = stored('TOOLS_PLUGIN')
+const bare = (name) => name.replace(/^mcp__.*__/, '').replace(new RegExp(`^${TOOLS}_`), '')
 
 const parse = (json) => {
   try {
@@ -209,7 +211,7 @@ function answer(j) {
   const justSearched = Array.isArray(lastCall) && lastCall.some((b) => b.type === 'tool_use' && b.name === 'ToolSearch')
   if (!tool && offered.includes('ToolSearch') && !justSearched) {
     const named = JSON.stringify(j).match(new RegExp(`mcp__[A-Za-z0-9_-]+__${next.tool}\\b`))?.[0]
-    const query = `select:${named ?? `mcp__plugin_manifold_manifold__${next.tool}`}`
+    const query = `select:${named ?? `mcp__plugin_${TOOLS}_${TOOLS}__${next.tool}`}`
     log({ scenario: name, step: turn, search: query })
     return { tool: 'ToolSearch', input: { query } }
   }

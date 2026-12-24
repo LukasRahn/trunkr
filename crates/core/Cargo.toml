@@ -10,7 +10,7 @@ license.workspace = true
 # e + accent), not by code point.
 unicode-segmentation = "1"
 # Layout trees, SSH profiles and groups are JSON from the config: `preserve_order` keeps their
-# keys in file order, `float_roundtrip` reads sizes back as the very numbers Electron wrote.
+# keys in file order, `float_roundtrip` reads sizes back as the very numbers written.
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 # NFD for sorting file names without their accents. Already built for idna (same features).
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
@@ -18,7 +18,7 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 zeroize = "1"
 # A pasted image's file name: random. Already built (trunkr_askpass, trunkr_sftp).
 getrandom = "0.2"
-# The browser pane's address rules on WHATWG's parser, as Electron's `new URL()` judges them.
+# The browser pane's address rules on WHATWG's parser, as a browser judges them.
 # Already built for gpui.
 url = "2"
 # Codex's `config.toml`, edited with its comments and order kept (#445). Already locked, with these

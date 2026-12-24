@@ -99,7 +99,7 @@ function sendConfirmation(u, base) {
   // email-confirm.ts confirmMail
   mail(u.email, 'Confirm your Trunkr address',
     `Confirm the address of your Trunkr account:\n\n${base}/v1/email/confirm?t=${t}\n\n` +
-    'The link works for 7 days. If you did not make this account, ignore this mail.\n\nManifold')
+    'The link works for 7 days. If you did not make this account, ignore this mail.\n\nTrunkr')
 }
 
 const routes = {

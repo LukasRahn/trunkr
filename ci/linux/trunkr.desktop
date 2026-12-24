@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Trunkr Native
-Comment=Native terminal workspace
-Exec=manifold-native
-TryExec=manifold-native
-Icon=manifold-native
+Name=Trunkr
+Comment=Terminal workspace for shells and coding agents
+Exec=trunkr
+TryExec=trunkr
+Icon=trunkr
 Terminal=false
-StartupWMClass=manifold-native
+StartupWMClass=trunkr
 Categories=System;TerminalEmulator;
 Keywords=terminal;ssh;workspace;

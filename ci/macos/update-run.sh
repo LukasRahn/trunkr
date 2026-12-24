@@ -2,7 +2,7 @@
 # The macOS update end to end (#1009): the dmg of N, installed in an Applications folder, finds a
 # locally served N+1 signed with a throwaway key, and the user's "Restart & update" (a script in
 # the app presses it) swaps the bundle; then N+1 must start by itself and the staging folder
-# `.manifold-update` must be gone.
+# `.trunkr-update` must be gone.
 #
 # Runs on the user's Mac (`bash ci/macos/update-run.sh` from the repository's root) and on GitHub's
 # macOS runner (ci.yml, `macos_update`). Everything happens in a throwaway home: the app takes it
@@ -30,25 +30,27 @@ if ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep -q '<true/>';
 fi
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
+. ci/names.sh
 out=${UPDATE_RUN_OUT:-$root/update-run-out}
 port=${UPDATE_RUN_PORT:-8766}
-bundle_id=com.manifold.app.update-run
+bundle_id=dev.trunkr.app.update-run
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/manifold-update-run.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/trunkr-update-run.XXXXXX")
 work=$(cd "$work" && pwd -P)
 home=$work/home
 apps=$home/Applications
-app=$apps/Manifold.app
-exe=$app/Contents/MacOS/manifold-native
-data="$home/Library/Application Support/manifold-native"
+app=$apps/Trunkr.app
+exe=$app/Contents/MacOS/Trunkr
+data="$home/Library/Application Support/$(stored DATA_DIR)"
 keychain=$home/Library/Keychains/login.keychain-db
+key=$(stored KEYSTORE_APP)
 mkdir -p "$apps" "$work/keep"
 rm -rf "$out"
 mkdir -p "$out"
 cp crates/app/Cargo.toml Cargo.lock "$work/keep/"
 # A keychain of the run's own, the throwaway home's default and only one: the app keeps its key
-# there (`manifold Safe Storage`). With no keychain at all, macOS would ask where to keep it, and
+# there (`<name> Safe Storage`). With no keychain at all, macOS would ask where to keep it, and
 # the app would wait for that answer.
 mkdir -p "$(dirname "$keychain")"
 # The search list and default keychain as they were: the preferences daemon may keep them per user,
@@ -66,8 +68,8 @@ HOME=$home security list-keychains -d user -s "$keychain"
 HOME=$home security default-keychain -d user -s "$keychain"
 # The key made here, open to any app: one the app made would trust only 0.0.1's ad-hoc signature,
 # and the keychain would ask before 0.0.2 reads it, a prompt nobody answers on a runner (#1009).
-HOME=$home security add-generic-password -A -s "manifold Safe Storage" -a "manifold Key" \
-  -l "manifold Safe Storage" -w "$(openssl rand -base64 16)" "$keychain"
+HOME=$home security add-generic-password -A -s "$key Safe Storage" -a "$key Key" \
+  -l "$key Safe Storage" -w "$(openssl rand -base64 16)" "$keychain"
 
 server=''
 # Every process this run started, by pid: the feed, the app's runs from the throwaway bundle.
@@ -83,14 +85,14 @@ cleanup() {
   cp "$data"/{updates.log,mac-swap.log,boot.log,crash.log} "$out/" 2>/dev/null
   cp "$work"/*.log "$out/" 2>/dev/null
   # LaunchServices learned the bundles `open` started: it forgets them before they go.
-  for bundle in "$app" "$apps/.manifold-update"/*.app "$work"/stage-*/Manifold.app; do
+  for bundle in "$app" "$apps/.trunkr-update"/*.app "$work"/stage-*/Trunkr.app; do
     [[ -d $bundle ]] && "$lsregister" -u "$bundle" 2>/dev/null
   done
   # A failed run says whether the keychain held an app: the key's access, and what securityd did.
   if [[ $status != 0 ]]; then
     HOME=$home security dump-keychain -a "$keychain" > "$out/keychain.txt" 2>&1
     log show --last 15m --style compact --predicate \
-      'process == "securityd" OR process == "SecurityAgent" OR process == "manifold-native"' \
+      'process == "securityd" OR process == "SecurityAgent" OR process == "Trunkr"' \
       > "$out/security.log" 2>&1
   fi
   security list-keychains -d user -s ${searched[@]+"${searched[@]}"} 2>/dev/null
@@ -114,12 +116,11 @@ target=${CARGO_TARGET_DIR:-$root/target}
 dmg_of() {
   local version=$1 stage=$work/stage-$1
   sed -i '' -E "s/^version = \"[0-9.]+\"/version = \"$version\"/" crates/app/Cargo.toml
-  cargo build -p manifold -p trunkr_askpass -p trunkr_holder ${features[@]+"${features[@]}"}
-  local bundle=$stage/Manifold.app
+  cargo build -p trunkr -p trunkr_askpass -p trunkr_holder ${features[@]+"${features[@]}"}
+  local bundle=$stage/Trunkr.app
   mkdir -p "$bundle/Contents/MacOS"
-  for name in manifold-native trunkr-askpass trunkr-holder; do
-    cp "$target/debug/$name" "$bundle/Contents/MacOS/$name"
-  done
+  cp "$target/debug/trunkr" "$bundle/Contents/MacOS/Trunkr"
+  cp "$target"/debug/trunkr-{askpass,holder} "$bundle/Contents/MacOS/"
   sed "s/@VERSION@/$version/g" ci/macos/Info.plist > "$bundle/Contents/Info.plist"
   local plist=$bundle/Contents/Info.plist
   /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$plist"
@@ -130,7 +131,7 @@ dmg_of() {
   codesign --force --deep --sign - "$bundle"
   mkdir -p "$work/dist-$version"
   hdiutil create -quiet -volname Trunkr -srcfolder "$stage" -format UDZO -ov \
-    "$work/dist-$version/Manifold-$version-universal.dmg"
+    "$work/dist-$version/Trunkr-$version-universal.dmg"
 }
 dmg_of 0.0.1
 dmg_of 0.0.2
@@ -139,19 +140,19 @@ dmg_of 0.0.2
 # (an ad-hoc signature's partition) go into its list, with the keychain's own password.
 partitions=apple-tool:,apple:,unsigned:
 for version in 0.0.1 0.0.2; do
-  cdhash=$(codesign -dvvv "$work/stage-$version/Manifold.app" 2>&1 | sed -n 's/^CDHash=//p')
+  cdhash=$(codesign -dvvv "$work/stage-$version/Trunkr.app" 2>&1 | sed -n 's/^CDHash=//p')
   [[ -n $cdhash ]] || fail "no code hash for $version"
   partitions+=",cdhash:$cdhash"
 done
 HOME=$home security set-generic-password-partition-list -S "$partitions" -k update-run \
-  -s "manifold Safe Storage" -a "manifold Key" "$keychain" > /dev/null
+  -s "$key Safe Storage" -a "$key Key" "$keychain" > /dev/null
 say "the key's partitions: $partitions"
 cp "$work/keep/Cargo.toml" crates/app/Cargo.toml
 cp "$work/keep/Cargo.lock" Cargo.lock
 
 # --- the feed: latest-mac.yml as the release writes it, signed with the throwaway key -------
 dist=$work/dist-0.0.2
-dmg=Manifold-0.0.2-universal.dmg
+dmg=Trunkr-0.0.2-universal.dmg
 sha512=$(openssl dgst -sha512 -binary "$dist/$dmg" | base64)
 size=$(stat -f %z "$dist/$dmg")
 printf '%s\n' 'version: 0.0.2' 'files:' "  - url: $dmg" "    sha512: $sha512" "    size: $size" \
@@ -177,8 +178,8 @@ caffeinate -d -w $$ &
 
 # --- N installed as a user drags it out of its dmg ------------------------------------------
 mount=$work/mount
-hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$work/dist-0.0.1/Manifold-0.0.1-universal.dmg"
-ditto "$mount/Manifold.app" "$app"
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$work/dist-0.0.1/Trunkr-0.0.1-universal.dmg"
+ditto "$mount/Trunkr.app" "$app"
 hdiutil detach -quiet "$mount"
 [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist") == 0.0.1 ]] ||
   fail '0.0.1 is not installed'
@@ -221,8 +222,8 @@ done
 # and does a second `open` by this script start it, or bring a running one to paint.
 diagnose() {
   set +e
-  local real=$HOME/Library/Application\ Support/manifold-native/boot.log
-  echo '--- processes'; ps -axo pid,ppid,etime,command | grep -iE 'manifold' | grep -v grep
+  local real=$HOME/Library/Application\ Support/$(stored DATA_DIR)/boot.log
+  echo '--- processes'; ps -axo pid,ppid,etime,command | grep -iE 'trunkr' | grep -v grep
   echo '--- data folder'; ls -la "$data"
   echo "--- real home's boot.log"; tail -3 "$real"
   echo '--- LSEnvironment'; /usr/libexec/PlistBuddy -c 'Print :LSEnvironment' "$app/Contents/Info.plist"
@@ -236,9 +237,9 @@ diagnose() {
     grep -q '\[boot 0.0.2\]' "$data/boot.log" 2>/dev/null && { echo 'boot line after the second open'; break; }
     sleep 1
   done
-  ps -axo pid,ppid,etime,command | grep -iE 'manifold' | grep -v grep
+  ps -axo pid,ppid,etime,command | grep -iE 'trunkr' | grep -v grep
   log show --last 5m --style compact --predicate \
-    'process == "manifold-native" OR eventMessage CONTAINS[c] "update-run" OR eventMessage CONTAINS[c] "Manifold.app"' \
+    'process == "Trunkr" OR eventMessage CONTAINS[c] "update-run" OR eventMessage CONTAINS[c] "Trunkr.app"' \
     > "$out/system.log" 2>&1
 }
 [[ -n $started ]] || {
@@ -247,5 +248,5 @@ diagnose() {
 }
 pgrep -f "^$exe" > /dev/null || fail '0.0.2 painted its window but no longer runs'
 say '0.0.2 started by itself'
-[[ ! -e $apps/.manifold-update ]] || fail "$apps/.manifold-update is still there: $(ls -A "$apps/.manifold-update")"
-say "$apps/.manifold-update is gone"
+[[ ! -e $apps/.trunkr-update ]] || fail "$apps/.trunkr-update is still there: $(ls -A "$apps/.trunkr-update")"
+say "$apps/.trunkr-update is gone"

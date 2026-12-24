@@ -6,8 +6,8 @@
 //
 //   node scripts/usage-probe.mjs [<Claude config folder>] [--save <folder>]
 //
-// The folder defaults to CLAUDE_CONFIG_DIR, else ~/.claude; a login account of Trunkr is
-// ~/.manifold/claude-profiles/<id>. The token goes only to api.anthropic.com and is never
+// The folder defaults to CLAUDE_CONFIG_DIR, else ~/.claude; a login account of Trunkr has its own
+// in the app's home folder (`HOME_DIR` in crates/core/src/names.rs), under claude-profiles/<id>. The token goes only to api.anthropic.com and is never
 // printed. `--save` writes each answer as `<variant>.json` there (usage figures, no secret), to
 // become a test's recorded answer: look for account ids in it first, `scripts/` goes public.
 //
@@ -18,6 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { stored } from '../ci/names.mjs'
 
 const hook = createRequire(import.meta.url)('../crates/pulse/hook.cjs')
 
@@ -86,7 +87,7 @@ async function ask(url, bearer) {
       'anthropic-beta': 'oauth-2025-04-20',
       'anthropic-version': '2023-06-01',
       accept: 'application/json',
-      'user-agent': 'manifold-pulse',
+      'user-agent': stored('PULSE_DIR'),
     },
     // As the hook's https.request: a redirect is an answer, not followed.
     redirect: 'manual',

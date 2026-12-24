@@ -9,7 +9,7 @@
 # $SHOTS: one launch per screenshot, separated by ';'. Each is the app's arguments split on blanks,
 # so no blank inside one argument: "--gallery;--actions workspace::SplitRight,workspace::NewTab".
 # $WAIT: seconds from the start to the picture (default 8; --actions run 400 ms apart).
-# $SHOT_CONFIG: a config to start from (manifold.config.json), else the app's defaults.
+# $SHOT_CONFIG: a config to start from , else the app's defaults.
 # Writes shots/<n>.png, shots/<n>.log (the app's log at info level) and shots/index.txt.
 set -euo pipefail
 
@@ -23,12 +23,14 @@ else
   shoot() { import -window root "$1"; }
   # An empty home: the app's data folder and the shells' dotfiles stay out of the runner's own.
   HOME=$(mktemp -d)
-  # A container has no $SHELL, and the app's fallback (zsh, as Electron's) is not installed.
+  # A container has no $SHELL, and the app's fallback (zsh) is not installed.
   export HOME TRUNKR_TEST_HOME="$HOME" SHELL=/bin/bash
   unset XDG_CONFIG_HOME
   if [ -n "${SHOT_CONFIG:-}" ]; then
-    mkdir -p "$HOME/.config/manifold-native"
-    printf '%s' "$SHOT_CONFIG" > "$HOME/.config/manifold-native/manifold.config.json"
+    . "$(dirname "$0")/../ci/names.sh"
+    data=$HOME/.config/$(stored DATA_DIR)
+    mkdir -p "$data"
+    printf '%s' "$SHOT_CONFIG" > "$data/$(stored CONFIG_FILE)"
   fi
 fi
 

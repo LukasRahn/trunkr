@@ -29,7 +29,7 @@ function proc() {
 }
 
 function plugin(env = PANE, out = tty(), p = proc()) {
-  return { hooks: mod.ManifoldPulse.pulseHooks(env, out, p), out, proc: p }
+  return { hooks: mod.TrunkrPulse.pulseHooks(env, out, p), out, proc: p }
 }
 
 const status = (sessionID, type) =>
@@ -37,8 +37,8 @@ const status = (sessionID, type) =>
 const idle = (sessionID) => ({ event: { type: 'session.idle', properties: { sessionID } } })
 
 test('OpenCode loads one plugin from the file: nothing else is exported', () => {
-  assert.deepEqual(Object.keys(mod), ['ManifoldPulse'])
-  assert.equal(typeof mod.ManifoldPulse, 'function')
+  assert.deepEqual(Object.keys(mod), ['TrunkrPulse'])
+  assert.equal(typeof mod.TrunkrPulse, 'function')
 })
 
 test('only a TTY in a Trunkr pane gets a line', async () => {
@@ -115,8 +115,8 @@ test("OpenCode's exit frees the pane: idle", async () => {
   proc.exit()
   assert.deepEqual(lines(out).map((l) => l.k), ['ready', 'thinking', 'done', 'idle'])
   // Without a process to listen to (or outside a pane) nothing breaks.
-  mod.ManifoldPulse.pulseHooks(PANE, tty(), undefined)
-  mod.ManifoldPulse.pulseHooks({}, tty(), proc)
+  mod.TrunkrPulse.pulseHooks(PANE, tty(), undefined)
+  mod.TrunkrPulse.pulseHooks({}, tty(), proc)
 })
 
 test('an idle without a turn says nothing; junk events are ignored', async () => {
@@ -132,6 +132,6 @@ test('an idle without a turn says nothing; junk events are ignored', async () =>
 
 test('a terminal that throws on write does not break OpenCode', async () => {
   const out = { isTTY: true, write: () => { throw new Error('EPIPE') } }
-  const hooks = mod.ManifoldPulse.pulseHooks(PANE, out)
+  const hooks = mod.TrunkrPulse.pulseHooks(PANE, out)
   await hooks.event(status('s', 'busy'))
 })
