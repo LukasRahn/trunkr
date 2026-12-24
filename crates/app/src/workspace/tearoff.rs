@@ -518,6 +518,7 @@ impl Workspace {
             return;
         };
         let root_focus = terminal.read(cx).focus_handle().clone();
+        let had_keys = root_focus.is_focused(window);
         let ended = self.ssh_ended_look(pane);
         let opened = cx.open_window(options, {
             let workspace = workspace.clone();
@@ -540,6 +541,12 @@ impl Workspace {
             pane,
             DetachedPane { tab: tab_key, leaf: detached.leaf, origin, window: handle },
         );
+        // The keys do not go with the pane: back in this window, its chords and typing work.
+        if had_keys {
+            let left = self.active_docked().and_then(|id| self.panes.get(&id));
+            let focus = left.map_or(self.focus.clone(), |p| p.view.read(cx).focus_handle().clone());
+            window.focus(&focus, cx);
+        }
         let rebind = workspace.clone();
         let _ = handle.update(cx, move |_, child, cx| {
             child.defer(cx, move |child, cx| {
@@ -1546,6 +1553,32 @@ pub(super) mod tests {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(saved_names(cx), ["Bea"], "a closed pane stayed in the workspace");
+    }
+
+    /// WHEN the pane with the keyboard is torn off THEN the pane left in the main window has it
+    /// there, and with none left the window itself: its chords work after Alt+Tab, unclicked.
+    #[gpui::test]
+    fn a_torn_off_pane_leaves_the_keyboard_in_the_main_window(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
+        tear_off(&view, 2, cx);
+        cx.update(|window, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.active, 1);
+            assert!(ws.panes[&1].view.read(cx).focus_handle().is_focused(window), "no keyboard");
+        });
+        tear_off(&view, 1, cx);
+        cx.update(|window, cx| {
+            let ws = view.read(cx);
+            for id in [1, 2] {
+                let pane = ws.panes[&id].view.read(cx).focus_handle();
+                assert!(
+                    !pane.is_focused(window),
+                    "the keys are with pane {id}, out of this window"
+                );
+            }
+            assert!(ws.focus.contains_focused(window, cx), "no keyboard");
+        });
     }
 
     /// Ctrl+K lists a pane out in its own window under its tab (#276), and a row goes to its pane.
