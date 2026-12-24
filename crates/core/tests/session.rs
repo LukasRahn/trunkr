@@ -3,6 +3,7 @@
 use serde_json::json;
 use trunkr_config::repair::Platform;
 use trunkr_config::store::{ConfigFile, Fallback};
+use trunkr_core::projects::Place;
 use trunkr_core::session::{self, Restored, Tab};
 
 #[test]
@@ -15,6 +16,7 @@ fn a_saved_session_comes_back_after_a_restart_and_stays_the_same() {
             tree: json!({"type": "leaf", "id": "pane-1", "cwd": "/home/u", "name": "Adalbert"}),
             workspace_id: None,
             open_root: None,
+            place: Some(Place::here("/home/u/proj", "/home/u/proj.worktrees/fix")),
         },
         Tab {
             title: "proj".into(),
@@ -24,6 +26,7 @@ fn a_saved_session_comes_back_after_a_restart_and_stays_the_same() {
             ], "sizes": [0.25, 0.75]}),
             workspace_id: Some("w1".into()),
             open_root: Some("/home/u/proj".into()),
+            place: None,
         },
     ];
 

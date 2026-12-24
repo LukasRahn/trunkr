@@ -164,11 +164,12 @@ pub fn move_folders(config: &mut Map<String, Value>, moves: &[(PathBuf, PathBuf)
         }
         moved
     }
-    /// The strings under `cwd` and `openRoot`, however deep: a start command is never touched.
+    /// The strings under `cwd` and `openRoot` and a tab's `place`, however deep: a start command
+    /// is never touched.
     fn session(v: &mut Value, moves: &[(PathBuf, PathBuf)]) -> bool {
         match v {
             Value::Object(map) => map.iter_mut().fold(false, |any, (key, v)| {
-                let folder = matches!(key.as_str(), "cwd" | "openRoot");
+                let folder = matches!(key.as_str(), "cwd" | "openRoot" | "project" | "folder");
                 (if folder { text(v, moves) } else { session(v, moves) }) | any
             }),
             Value::Array(list) => list.iter_mut().fold(false, |any, v| session(v, moves) | any),
@@ -331,6 +332,7 @@ mod tests {
                 },
                 "lastLayout": {"activeTab": 0, "tabs": [{
                     "openRoot": under(dir, "themes"),
+                    "place": {"project": "/work/shop", "folder": under(dir, "themes")},
                     "tree": {"kind": "split", "children": [
                         {"kind": "leaf", "id": "pane-1", "cwd": under(dir, "themes"),
                             "startCommand": "/c/older/run.sh"},

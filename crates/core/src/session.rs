@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use crate::js::js_truthy;
 use crate::layout::{PaneId, pane_of};
 use crate::path_links::{effective_path, reroot_tree, ws_link_key};
+use crate::projects::Place;
 use crate::tree::{Node, all_leaf_ids, all_leaves, normalize_tree};
 use crate::workspaces::{find, strip_agent_sessions};
 use serde_json::{Map, Value, json};
@@ -13,7 +14,7 @@ use serde_json::{Map, Value, json};
 type Config = Map<String, Value>;
 
 /// One tab as the session records it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Tab {
     pub title: String,
     pub tree: Node,
@@ -22,10 +23,25 @@ pub struct Tab {
     /// Where that workspace's panes were started on this device (#821): what a restore moves
     /// their folders from. Only recorded together with `workspace_id`.
     pub open_root: Option<String>,
+    /// The project and the checkout it belongs to. `None`: it shows a workspace, whose project it
+    /// is in, or it is in none.
+    pub place: Option<Place>,
+}
+
+/// As the session records them.
+impl PartialEq for Tab {
+    fn eq(&self, other: &Tab) -> bool {
+        let place = |t: &Tab| t.place.as_ref().map(Place::to_json);
+        self.title == other.title
+            && self.tree == other.tree
+            && self.workspace_id == other.workspace_id
+            && self.open_root == other.open_root
+            && place(self) == place(other)
+    }
 }
 
 /// `lastLayout` for `tabs` with `active` selected: `{tabs: [{title, tree, workspaceId?,
-/// openRoot?}], activeTab}`, the keys in this order.
+/// openRoot?, place?}], activeTab}`, the keys in this order.
 pub fn snapshot(tabs: &[Tab], active: usize) -> Value {
     let tabs: Vec<Value> = tabs
         .iter()
@@ -39,6 +55,9 @@ pub fn snapshot(tabs: &[Tab], active: usize) -> Value {
                 if let Some(root) = t.open_root.as_deref().filter(|r| !r.is_empty()) {
                     tab.insert("openRoot".into(), root.into());
                 }
+            }
+            if let Some(place) = &t.place {
+                tab.insert("place".into(), place.to_json());
             }
             Value::Object(tab)
         })
@@ -113,6 +132,7 @@ pub fn restore(config: &Config) -> Option<Restored> {
             tree,
             workspace_id: workspace_id.map(Into::into),
             open_root: open_root.map(Into::into),
+            place: saved.get("place").and_then(Place::from_json),
         });
     }
     sessions.retain(|pane, _| seen.get(pane) == Some(&1));
@@ -148,6 +168,7 @@ mod tests {
             tree,
             workspace_id: ws.map(Into::into),
             open_root: root.map(Into::into),
+            place: None,
         }
     }
 
@@ -171,6 +192,28 @@ mod tests {
             {"title": "empty root", "tree": leaf("pane-6", "/v"), "workspaceId": "w3"}
         ], "activeTab": 1});
         assert_eq!(snapshot(&tabs, 1).to_string(), want.to_string());
+    }
+
+    /// A session from before places has none, and is written as it was.
+    #[test]
+    fn a_place_goes_through_the_session_and_an_old_one_loads_without() {
+        let place = Place::here("C:\\code\\shop", "C:\\code\\shop.worktrees\\fix");
+        let mut placed = tab("fix", leaf("pane-1", "/w"), None, None);
+        placed.place = Some(place);
+        let snap = snapshot(&[placed.clone(), tab("old", leaf("pane-2", "/a"), None, None)], 0);
+        assert_eq!(
+            snap["tabs"][0]["place"].to_string(),
+            r#"{"project":"C:\\code\\shop","folder":"C:\\code\\shop.worktrees\\fix"}"#
+        );
+        assert!(snap["tabs"][1].get("place").is_none());
+        let back = restore(&config(json!({"lastLayout": snap.clone()}))).unwrap();
+        assert_eq!(back.tabs[0], placed);
+        assert_eq!(snapshot(&back.tabs, back.active).to_string(), snap.to_string());
+        // A damaged one is none.
+        let mut odd = snap;
+        odd["tabs"][0]["place"] = json!({"project": "", "folder": 3});
+        let back = restore(&config(json!({"lastLayout": odd}))).unwrap();
+        assert!(back.tabs[0].place.is_none());
     }
 
     #[test]

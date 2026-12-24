@@ -52,6 +52,7 @@ pub mod permission_mode;
 pub mod picker;
 pub mod placement;
 pub mod port_forward;
+pub mod projects;
 pub mod rename;
 pub mod scenario;
 pub mod seen_text;

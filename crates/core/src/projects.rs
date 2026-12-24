@@ -1,0 +1,771 @@
+//! Projects, worked out from the saved workspaces of the config and never stored: the entries on
+//! one folder are one project, its checkouts are that folder and the worktrees git lists for it.
+//! Devices on an older version go on reading and writing the same list. Here too: which checkout
+//! an open tab belongs to ([`place_of`]), and what a tab's panes take from its project.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::{Map, Value, json};
+
+use crate::browser_pane::needs_no_shell;
+use crate::home::{inside, path_key, same_path};
+use crate::js::js_truthy;
+use crate::mcp_library::workspace_choice;
+use crate::pane_names::is_first_name;
+use crate::path_links::{effective_path, ws_link_key};
+use crate::sftp::visible_name;
+use crate::shell::PaneLaunch;
+use crate::tree::{Node, all_leaves, normalize_tree};
+use crate::workspace_about;
+use crate::workspaces::{self, is_hidden, is_pinned, saved_panes};
+
+type Config = Map<String, Value>;
+
+/// What git said about a project's folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitState {
+    /// Not asked yet, or no answer in time.
+    Unknown,
+    /// No repository, or a folder inside one that is not its root.
+    Folder,
+    /// A repository the user has not trusted: nothing more was asked.
+    Untrusted,
+    /// Its git files point outside of it.
+    Unsafe,
+    Repo,
+}
+
+/// A folder the user added, with every saved workspace on it.
+#[derive(Clone, Debug)]
+pub struct Project {
+    /// The first entry's id. It changes when that entry goes, so whoever keeps a project keeps
+    /// all of [`Project::entries`].
+    pub id: String,
+    pub name: String,
+    /// On this device, after its path links.
+    pub folder: String,
+    pub hidden: bool,
+    pub git: GitState,
+    /// Never empty; the first is the project's own folder.
+    pub checkouts: Vec<Checkout>,
+    /// The ids of all its entries, the lead first.
+    pub entries: Vec<String>,
+}
+
+/// One working folder of a project: its own, or one of the repository's worktrees.
+#[derive(Clone, Debug, Default)]
+pub struct Checkout {
+    pub folder: String,
+    /// `None`: detached, or no git.
+    pub branch: Option<String>,
+    /// The commit checked out.
+    pub head: Option<String>,
+    /// Git's main worktree.
+    pub main: bool,
+    /// Why git keeps it, where someone locked it.
+    pub locked: Option<String>,
+    /// Its folder is not there any more.
+    pub gone: bool,
+    /// Its branch is merged.
+    pub merged: bool,
+    pub saved: Vec<Saved>,
+}
+
+/// A saved tab: one entry of the config's `workspaces`.
+#[derive(Clone, Debug)]
+pub struct Saved {
+    pub id: String,
+    pub name: String,
+    pub panes: usize,
+    /// It holds no layout, only the project: one plain terminal ([`is_bare`]).
+    pub bare: bool,
+}
+
+/// What git said about a project's folder and the worktrees beside it, in git's order. A bare
+/// repository's own row is not among them.
+#[derive(Clone, Debug)]
+pub struct Listing {
+    pub state: GitState,
+    pub rows: Vec<Checkout>,
+    /// Why the last look failed; `rows` are then those of the one before.
+    pub error: Option<String>,
+}
+
+/// Which checkout an open tab belongs to: the project's folder and the checkout's. On this device
+/// only. No `PartialEq`: two spellings of a folder are one place ([`Place::same`]).
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub project: String,
+    pub folder: String,
+}
+
+impl Place {
+    pub fn here(project: &str, folder: &str) -> Place {
+        Place { project: project.to_owned(), folder: folder.to_owned() }
+    }
+
+    pub fn same(&self, other: &Place, windows: bool) -> bool {
+        same_path(&self.project, &other.project, windows)
+            && same_path(&self.folder, &other.folder, windows)
+    }
+
+    /// A place as the session keeps it; `None` for anything else.
+    pub fn from_json(v: &Value) -> Option<Place> {
+        let field = |key: &str| v.get(key).and_then(Value::as_str);
+        let project = field("project").filter(|p| !p.is_empty())?;
+        Some(Place::here(project, field("folder")?))
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({"project": self.project, "folder": self.folder})
+    }
+}
+
+/// What [`place_of`] goes by for one tab.
+pub struct TabFacts<'a> {
+    /// The saved entry it shows.
+    pub entry: Option<&'a str>,
+    pub place: Option<&'a Place>,
+    /// The folder its first local pane started in.
+    pub folder: Option<&'a str>,
+}
+
+/// What [`build`] works from.
+pub struct Look<'a> {
+    pub config: &'a Config,
+    /// What git said, by [`listing_key`] of the project's folder.
+    pub listings: &'a HashMap<String, Listing>,
+    /// The places of the open tabs that show no saved entry.
+    pub used: &'a [Place],
+    /// The projects as the user dragged them: `ui.projects.order` ([`saved_order`]).
+    pub order: &'a [String],
+    pub home: &'a str,
+    pub windows: bool,
+}
+
+/// The key of a project's folder in [`Look::listings`]: one for every spelling of it.
+pub fn listing_key(folder: &str, windows: bool) -> String {
+    path_key(folder, windows)
+}
+
+/// The order the user dragged the projects into; empty for none, or for anything that is no list.
+pub fn saved_order(config: &Config) -> Vec<String> {
+    let order = config.get("ui").and_then(|ui| ui.get("projects")?.get("order")?.as_array());
+    order.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+/// Whether entries on `folder` are one project. The home folder and an empty one hold unrelated
+/// entries (most SSH workspaces sit there): each stays a project of its own.
+fn groups(folder: &str, home: &str, windows: bool) -> bool {
+    !folder.is_empty() && (home.is_empty() || !same_path(folder, home, windows))
+}
+
+/// Whether a pane of `leaf` runs in a folder of this computer: no server's, page's or block's.
+pub fn is_local(leaf: &Node) -> bool {
+    !leaf.get("ssh").is_some_and(js_truthy) && !needs_no_shell(leaf)
+}
+
+/// Whether saved entry `w` holds no layout: one plain terminal, without a command and without a
+/// name the user gave it. A click on its project opens nothing by itself.
+fn is_bare(w: &Value) -> bool {
+    let named = |leaf: &Node| {
+        let Some(name) = text(leaf, "name") else { return false };
+        let note = leaf.get("nameBy").filter(|note| text(note, "name") == Some(name));
+        match note.and_then(|note| text(note, "by")) {
+            Some(by) => by == "user",
+            None => !is_first_name(name),
+        }
+    };
+    let plain = |leaf: &Node| {
+        is_local(leaf) && PaneLaunch::of_leaf(leaf).start_command.is_none() && !named(leaf)
+    };
+    saved_panes(w) == 1
+        && text(w, "startCommand").is_none_or(|c| c.trim().is_empty())
+        && w.get("tree")
+            .and_then(normalize_tree)
+            .is_none_or(|tree| all_leaves(&tree).into_iter().all(plain))
+}
+
+/// The projects of the config, in the order the sidebar has them: as the user dragged them, then
+/// the pinned ones, then as the list has them. Every entry is in exactly one.
+pub fn build(look: &Look) -> Vec<Project> {
+    let same = |a: &str, b: &str| same_path(a, b, look.windows);
+    let groups = |folder: &str| groups(folder, look.home, look.windows);
+    let list = look.config.get("workspaces").and_then(Value::as_array);
+    let mut found: Vec<Project> = Vec::new();
+    let mut pinned: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for w in list.into_iter().flatten() {
+        // Two entries with one id: only the first can be opened.
+        let Some(id) = text(w, "id").filter(|id| seen.insert(id)) else { continue };
+        let root = text(w, "rootCwd").unwrap_or_default();
+        let folder = effective_path(look.config, root, &ws_link_key(id));
+        let name = text(w, "name").unwrap_or_default().to_owned();
+        let saved =
+            Saved { id: id.into(), name: name.clone(), panes: saved_panes(w), bare: is_bare(w) };
+        let known = found.iter_mut().find(|p| groups(folder) && same(&p.folder, folder));
+        if let Some(project) = known {
+            // Hiding marks every entry, so one that is not marked shows the project.
+            project.hidden &= is_hidden(w);
+            project.entries.push(id.into());
+            project.checkouts[0].saved.push(saved);
+            continue;
+        }
+        if is_pinned(w) {
+            pinned.insert(id.into());
+        }
+        let own = Checkout { folder: folder.into(), saved: vec![saved], ..Checkout::default() };
+        found.push(Project {
+            id: id.into(),
+            name,
+            folder: folder.into(),
+            hidden: is_hidden(w),
+            git: GitState::Unknown,
+            checkouts: vec![own],
+            entries: vec![id.into()],
+        });
+    }
+
+    let listing = |p: &Project| look.listings.get(&listing_key(&p.folder, look.windows));
+    let repo = |p: &Project| listing(p).filter(|l| l.state == GitState::Repo);
+    // A project on a linked worktree is a checkout of the one on the repository's main folder.
+    let host = |p: &Project| {
+        found.iter().position(|h| {
+            let rows = repo(h).map(|l| l.rows.as_slice()).unwrap_or_default();
+            rows.iter().any(|r| r.main && same(&r.folder, &h.folder))
+                && rows.iter().any(|r| !r.main && same(&r.folder, &p.folder))
+        })
+    };
+    let hosts: Vec<Option<usize>> =
+        found.iter().map(|p| host(p).filter(|_| groups(&p.folder))).collect();
+    let mut guests: HashMap<usize, Vec<Project>> = HashMap::new();
+    let mut projects: Vec<(usize, Project)> = Vec::new();
+    for (i, project) in found.iter().enumerate() {
+        // Two listings that contradict each other move nothing: no entry may get lost.
+        match hosts[i].filter(|&host| hosts[host].is_none()) {
+            Some(host) => guests.entry(host).or_default().push(project.clone()),
+            None => projects.push((i, project.clone())),
+        }
+    }
+    for (i, project) in &mut projects {
+        let mut moved_in = guests.remove(i).unwrap_or_default();
+        let Some(said) = listing(project) else { continue };
+        project.git = said.state;
+        // The project's own row, whatever its folder is to git; the others only of a repository.
+        for row in &said.rows {
+            if same(&row.folder, &project.folder) {
+                let own = &mut project.checkouts[0];
+                let (folder, saved) =
+                    (std::mem::take(&mut own.folder), std::mem::take(&mut own.saved));
+                *own = Checkout { folder, saved, ..row.clone() };
+            } else if said.state == GitState::Repo {
+                let mut saved = Vec::new();
+                for guest in moved_in.iter_mut().filter(|g| same(&g.folder, &row.folder)) {
+                    project.entries.append(&mut guest.entries);
+                    saved.append(&mut guest.checkouts[0].saved);
+                }
+                project.checkouts.push(Checkout { saved, ..row.clone() });
+            }
+        }
+    }
+
+    let mut projects: Vec<Project> = projects.into_iter().map(|(_, p)| p).collect();
+    // A worktree with a tab open keeps its row: not listed yet, or gone from the disk.
+    for place in look.used {
+        let Some(at) = project_at(&projects, &place.project, look.windows) else { continue };
+        let project = &mut projects[at];
+        if project.checkouts.iter().any(|c| same(&c.folder, &place.folder)) {
+            continue;
+        }
+        let answered = look
+            .listings
+            .get(&listing_key(&project.folder, look.windows))
+            .is_some_and(|l| l.state == GitState::Repo && l.error.is_none());
+        let folder = place.folder.clone();
+        project.checkouts.push(Checkout { folder, gone: answered, ..Checkout::default() });
+    }
+
+    let dragged =
+        |p: &Project| p.entries.iter().find_map(|id| look.order.iter().position(|o| o == id));
+    projects.sort_by_cached_key(|p| {
+        let at = dragged(p);
+        (at.unwrap_or(usize::MAX), at.is_none() && !pinned.contains(&p.id))
+    });
+    projects
+}
+
+/// The project a [`Place`] names: by its folder, or by its id where several share one.
+fn project_at(projects: &[Project], project: &str, windows: bool) -> Option<usize> {
+    projects.iter().position(|p| p.id == project).or_else(|| {
+        projects.iter().position(|p| !p.folder.is_empty() && same_path(&p.folder, project, windows))
+    })
+}
+
+/// The place of checkout `at` ([`place_of`]'s answer). A project that shares its folder with
+/// another one (the home folder's) goes by its id, or its tabs would all be the first one's.
+pub fn place_at(projects: &[Project], at: (usize, usize), windows: bool) -> Option<Place> {
+    let project = projects.get(at.0)?;
+    let checkout = project.checkouts.get(at.1)?;
+    let alone = !project.folder.is_empty()
+        && projects.iter().filter(|p| same_path(&p.folder, &project.folder, windows)).count() == 1;
+    Some(Place::here(if alone { &project.folder } else { &project.id }, &checkout.folder))
+}
+
+/// Which project and which of its checkouts a tab belongs to; `None`: a loose tab. By the entry it
+/// shows, by its place, by its place's folder where that is another project's now, and without a
+/// place by the folder it runs in: the deepest checkout around it, never one on the home folder,
+/// which would take every plain terminal.
+pub fn place_of(
+    tab: &TabFacts,
+    projects: &[Project],
+    home: &str,
+    windows: bool,
+) -> Option<(usize, usize)> {
+    let checkouts = || {
+        projects.iter().enumerate().flat_map(|(p, project)| {
+            project.checkouts.iter().enumerate().map(move |(c, at)| ((p, c), at))
+        })
+    };
+    if let Some(entry) = tab.entry
+        && let Some((at, _)) = checkouts().find(|(_, c)| c.saved.iter().any(|s| s.id == entry))
+    {
+        return Some(at);
+    }
+    if let Some(place) = tab.place {
+        let here = |c: &Checkout| same_path(&c.folder, &place.folder, windows);
+        if let Some(p) = project_at(projects, &place.project, windows)
+            && let Some(c) = projects[p].checkouts.iter().position(here)
+        {
+            return Some((p, c));
+        }
+        // A project's own folder before another one's worktree there.
+        let there = checkouts().filter(|(_, c)| groups(&c.folder, home, windows) && here(c));
+        return there.min_by_key(|((_, c), _)| *c != 0).map(|(at, _)| at);
+    }
+    let folder = tab.folder?;
+    let around = checkouts()
+        .filter(|(_, c)| groups(&c.folder, home, windows) && inside(folder, &c.folder, windows));
+    // The first of the deepest ones.
+    around
+        .min_by_key(|((_, c), at)| {
+            (std::cmp::Reverse(path_key(&at.folder, windows).len()), *c != 0)
+        })
+        .map(|(at, _)| at)
+}
+
+/// Checkout `at` in words: "shop · fix/header", the project alone where its branch is not known.
+/// Whole: who shows it cuts it.
+pub fn label(projects: &[Project], at: (usize, usize)) -> String {
+    let Some(project) = projects.get(at.0) else { return String::new() };
+    let name = visible_name(&project.name);
+    match project.checkouts.get(at.1).and_then(|c| checkout_name(c, at.1 == 0)) {
+        Some(checkout) => format!("{name} \u{b7} {}", visible_name(&checkout)),
+        None => name,
+    }
+}
+
+/// A checkout's branch, else its short commit, else a worktree's folder.
+fn checkout_name(checkout: &Checkout, own: bool) -> Option<String> {
+    let commit = || Some(checkout.head.as_ref()?.chars().take(7).collect());
+    let folder = || {
+        let path = checkout.folder.trim_end_matches(['/', '\\']);
+        path.rsplit(['/', '\\']).next().filter(|n| !own && !n.is_empty()).map(str::to_owned)
+    };
+    checkout.branch.clone().or_else(commit).or_else(folder)
+}
+
+/// What the panes of a tab take from the level above their own picks. `own` is the saved entry the
+/// tab shows, `ids` all entries of its project, the lead first; both empty for a loose tab. The
+/// shell and the start command are the entry's own; a tab without one takes the lead's shell and
+/// no command. The choice of MCP servers is the project's: a server one of its entries left out
+/// reaches none of its panes.
+pub fn launch_of(config: &Config, own: Option<&str>, ids: &[String]) -> PaneLaunch {
+    let entry = own.or(ids.first().map(String::as_str));
+    let mut launch = entry.map(|id| workspaces::launch_of(config, id)).unwrap_or_default();
+    if own.is_none() {
+        launch.start_command = None;
+    }
+    let settings = config.get("settings");
+    launch.mcp_servers = ids
+        .iter()
+        .filter_map(|id| workspace_choice(settings, id))
+        .reduce(|both, next| both.into_iter().filter(|server| next.contains(server)).collect());
+    launch
+}
+
+/// The entry whose About the agents of a tab hear and keep: the one the tab shows if it has an
+/// About, else the project's lead. One `held` back (another account's sync brought it in) is
+/// passed over.
+pub fn about_entry<'a>(
+    config: &Config,
+    own: Option<&'a str>,
+    ids: &'a [String],
+    held: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let free = |id: &&str| !held(id);
+    own.filter(|id| workspace_about::text(config, id).is_some())
+        .filter(free)
+        .or(ids.first().map(String::as_str).filter(free))
+        .or(own.filter(free))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOME: &str = "/home/u";
+
+    fn config(v: Value) -> Config {
+        v.as_object().unwrap().clone()
+    }
+
+    fn entry(id: &str, folder: &str) -> Value {
+        json!({"id": id, "name": id, "rootCwd": folder, "grid": {"rows": 1, "cols": 1}})
+    }
+
+    fn workspaces(entries: Vec<Value>) -> Config {
+        config(json!({"workspaces": entries}))
+    }
+
+    fn row(folder: &str, branch: &str, main: bool) -> Checkout {
+        let branch = Some(branch.to_owned());
+        Checkout { folder: folder.into(), branch, main, ..Checkout::default() }
+    }
+
+    fn repo(rows: Vec<Checkout>) -> Listing {
+        Listing { state: GitState::Repo, rows, error: None }
+    }
+
+    /// `/code/shop` with one worktree beside it, as git lists them.
+    fn shop() -> Listing {
+        repo(vec![row("/code/shop", "main", true), row("/code/shop.worktrees/fix", "fix", false)])
+    }
+
+    fn listed(all: Vec<(&str, Listing)>) -> HashMap<String, Listing> {
+        all.into_iter().map(|(folder, l)| (listing_key(folder, false), l)).collect()
+    }
+
+    fn built_with(
+        config: &Config,
+        listings: &HashMap<String, Listing>,
+        used: &[Place],
+        order: &[String],
+    ) -> Vec<Project> {
+        build(&Look { config, listings, used, order, home: HOME, windows: false })
+    }
+
+    fn built(config: &Config, listings: &HashMap<String, Listing>) -> Vec<Project> {
+        built_with(config, listings, &[], &[])
+    }
+
+    fn ids(projects: &[Project]) -> Vec<Vec<&str>> {
+        projects.iter().map(|p| p.entries.iter().map(String::as_str).collect()).collect()
+    }
+
+    fn folders(p: &Project) -> Vec<&str> {
+        p.checkouts.iter().map(|c| c.folder.as_str()).collect()
+    }
+
+    fn at(
+        projects: &[Project],
+        entry: Option<&str>,
+        place: Option<&Place>,
+        folder: &str,
+    ) -> Option<(usize, usize)> {
+        let folder = Some(folder).filter(|f| !f.is_empty());
+        place_of(&TabFacts { entry, place, folder }, projects, HOME, false)
+    }
+
+    #[test]
+    fn entries_on_one_folder_are_one_project_and_home_never_groups() {
+        let mut c = workspaces(vec![
+            entry("shop", "/code/shop"),
+            entry("server", HOME),
+            entry("agents", "/elsewhere"),
+            entry("router", "/home/u/"),
+            entry("none", ""),
+            entry("nothing", ""),
+        ]);
+        // Linked to the shop's folder on this device.
+        c.insert("pathLinks".into(), json!({"links": {"workspace:agents": "/code/shop/"}}));
+        let all = built(&c, &HashMap::new());
+        let want =
+            [vec!["shop", "agents"], vec!["server"], vec!["router"], vec!["none"], vec!["nothing"]];
+        assert_eq!(ids(&all), want);
+        let first = &all[0];
+        assert_eq!(
+            (first.id.as_str(), first.name.as_str(), first.git),
+            ("shop", "shop", GitState::Unknown)
+        );
+        assert_eq!(folders(first), ["/code/shop"]);
+        let saved: Vec<&str> = first.checkouts[0].saved.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(saved, ["shop", "agents"]);
+    }
+
+    #[test]
+    fn a_project_is_hidden_while_all_its_entries_are() {
+        let hidden = |id: &str| {
+            let mut w = entry(id, "/code/shop");
+            w["hidden"] = json!(true);
+            w
+        };
+        let both = built(&workspaces(vec![hidden("a"), hidden("b")]), &HashMap::new());
+        assert!(both[0].hidden);
+        let one = built(&workspaces(vec![hidden("a"), entry("b", "/code/shop")]), &HashMap::new());
+        assert!(!one[0].hidden, "an entry nobody hid went out of sight");
+    }
+
+    /// Alone until git answered, then a saved tab of the main checkout's project.
+    #[test]
+    fn an_entry_on_a_linked_worktree_joins_the_main_checkouts_project() {
+        let c =
+            workspaces(vec![entry("fix", "/code/shop.worktrees/fix"), entry("shop", "/code/shop")]);
+        assert_eq!(ids(&built(&c, &HashMap::new())), [["fix"], ["shop"]]);
+        let all = built(&c, &listed(vec![("/code/shop", shop())]));
+        assert_eq!(ids(&all), [["shop", "fix"]]);
+        assert_eq!(folders(&all[0]), ["/code/shop", "/code/shop.worktrees/fix"]);
+        assert_eq!(all[0].checkouts[1].saved[0].id, "fix");
+        assert_eq!(all[0].checkouts[0].branch.as_deref(), Some("main"));
+        // Without a project on the main checkout it stays what it is, its own folder first.
+        let alone = workspaces(vec![entry("fix", "/code/shop.worktrees/fix")]);
+        let all = built(&alone, &listed(vec![("/code/shop.worktrees/fix", shop())]));
+        assert_eq!(ids(&all), [["fix"]]);
+        assert_eq!(folders(&all[0]), ["/code/shop.worktrees/fix", "/code/shop"]);
+    }
+
+    /// Only a trusted repository's own root shows its worktrees.
+    #[test]
+    fn a_folder_that_is_no_open_repository_has_one_checkout() {
+        let c = workspaces(vec![entry("shop", "/code/shop")]);
+        for state in [GitState::Folder, GitState::Untrusted, GitState::Unsafe, GitState::Unknown] {
+            let all = built(&c, &listed(vec![("/code/shop", Listing { state, ..shop() })]));
+            assert_eq!((all[0].git, folders(&all[0])), (state, vec!["/code/shop"]));
+            assert_eq!(all[0].checkouts[0].branch.as_deref(), Some("main"));
+        }
+    }
+
+    #[test]
+    fn every_entry_of_a_full_config_is_in_exactly_one_project() {
+        let folders =
+            ["/code/shop", "/code/shop.worktrees/fix", HOME, "", "/code/shop/api", "/notes"];
+        let all: Vec<Value> =
+            (0..50).map(|n| entry(&format!("w{n}"), folders[n % folders.len()])).collect();
+        let c = workspaces(all);
+        // Each claims to be the other's main checkout: a damaged answer.
+        let odd = repo(vec![row("/notes", "a", true), row("/code/shop", "b", false)]);
+        let mut crossed = shop();
+        crossed.rows.push(row("/notes", "c", false));
+        for listings in [
+            HashMap::new(),
+            listed(vec![("/code/shop", shop())]),
+            listed(vec![("/code/shop", crossed), ("/notes", odd)]),
+        ] {
+            let projects = built(&c, &listings);
+            let mut got: Vec<&String> = projects.iter().flat_map(|p| &p.entries).collect();
+            let mut saved: Vec<&String> = projects
+                .iter()
+                .flat_map(|p| p.checkouts.iter().flat_map(|c| c.saved.iter().map(|s| &s.id)))
+                .collect();
+            got.sort();
+            saved.sort();
+            assert_eq!(got, saved);
+            got.dedup();
+            assert_eq!(got.len(), 50);
+        }
+    }
+
+    #[test]
+    fn a_tab_finds_the_deepest_checkout_and_none_in_the_home_folder() {
+        let c = workspaces(vec![
+            entry("home", HOME),
+            entry("shop", "/code/shop"),
+            entry("api", "/code/shop/api"),
+        ]);
+        let all = built(&c, &listed(vec![("/code/shop", shop())]));
+        assert_eq!(at(&all, None, None, "/code/shop/api/src"), Some((2, 0)));
+        assert_eq!(at(&all, None, None, "/code/shop/web"), Some((1, 0)));
+        assert_eq!(at(&all, None, None, "/code/shop.worktrees/fix/web"), Some((1, 1)));
+        assert_eq!(at(&all, None, None, HOME), None);
+        assert_eq!(at(&all, None, None, "/home/u/x"), None);
+        assert_eq!(at(&all, None, None, ""), None);
+        // A tab that shows an entry is where the entry is, whatever else it says.
+        let elsewhere = Place::here("/code/shop", "/code/shop");
+        assert_eq!(at(&all, Some("home"), Some(&elsewhere), "/code/shop"), Some((0, 0)));
+        // The entry is gone: by what is left.
+        assert_eq!(at(&all, Some("gone"), Some(&elsewhere), ""), Some((1, 0)));
+    }
+
+    #[test]
+    fn a_place_holds_when_the_projects_around_it_change() {
+        let fix = Place::here("/code/shop", "/code/shop.worktrees/fix");
+        let c = workspaces(vec![entry("shop", "/code/shop"), entry("api", "/code/shop/api")]);
+        let used = std::slice::from_ref(&fix);
+        // Before git answered the row is there already, and not called gone.
+        let all = built_with(&c, &HashMap::new(), used, &[]);
+        assert_eq!(folders(&all[0]), ["/code/shop", "/code/shop.worktrees/fix"]);
+        assert!(!all[0].checkouts[1].gone);
+        // By its place, not by the folder it runs in.
+        assert_eq!(at(&all, None, Some(&fix), "/code/shop/api"), Some((0, 1)));
+        // Its project removed: loose, until a project has that folder again.
+        let others = built_with(
+            &workspaces(vec![entry("api", "/code/shop/api")]),
+            &HashMap::new(),
+            used,
+            &[],
+        );
+        assert_eq!(at(&others, None, Some(&fix), "/code/shop/api"), None);
+        let own = workspaces(vec![entry("x", "/x"), entry("fix", "/code/shop.worktrees/fix")]);
+        let own = built_with(&own, &HashMap::new(), used, &[]);
+        assert_eq!(at(&own, None, Some(&fix), ""), Some((1, 0)));
+        assert!(
+            place_at(&own, (1, 0), false)
+                .unwrap()
+                .same(&Place::here("/code/shop.worktrees/fix", "/code/shop.worktrees/fix/"), false)
+        );
+    }
+
+    /// Each of several projects on the home folder keeps the tabs opened in it.
+    #[test]
+    fn projects_that_share_the_home_folder_keep_their_own_tabs() {
+        let c = workspaces(vec![entry("router", HOME), entry("server", HOME)]);
+        let all = built(&c, &HashMap::new());
+        let second = place_at(&all, (1, 0), false).unwrap();
+        let back = Place::from_json(&second.to_json()).unwrap();
+        assert_eq!(at(&all, None, Some(&back), HOME), Some((1, 0)));
+        assert!(!second.same(&place_at(&all, (0, 0), false).unwrap(), false));
+    }
+
+    #[test]
+    fn a_failed_listing_keeps_its_rows_and_a_gone_worktree_stays_with_its_tab() {
+        let c = workspaces(vec![entry("shop", "/code/shop")]);
+        let old = Place::here("/code/shop", "/code/shop.worktrees/old");
+        let used = std::slice::from_ref(&old);
+        let failed = Listing { error: Some("timed out".into()), ..shop() };
+        let all = built_with(&c, &listed(vec![("/code/shop", failed)]), used, &[]);
+        assert_eq!(all[0].checkouts.len(), 3);
+        assert!(!all[0].checkouts[2].gone, "nobody knows while git does not answer");
+        let listings = listed(vec![("/code/shop", shop())]);
+        let all = built_with(&c, &listings, used, &[]);
+        assert_eq!((all[0].checkouts.len(), all[0].checkouts[2].gone), (3, true));
+        assert_eq!(folders(&built(&c, &listings)[0]).len(), 2, "without a tab the row goes");
+    }
+
+    #[test]
+    fn the_dragged_order_comes_first_then_the_pinned_ones() {
+        let mut pinned = entry("d", "/d");
+        pinned["pinned"] = json!(true);
+        let c = workspaces(vec![
+            entry("a", "/a"),
+            entry("b", "/b"),
+            entry("c", "/c"),
+            pinned,
+            entry("e", "/c"),
+        ]);
+        let order = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let lead = |order: &[String]| -> Vec<String> {
+            built_with(&c, &HashMap::new(), &[], order).into_iter().map(|p| p.id).collect()
+        };
+        assert_eq!(lead(&[]), ["d", "a", "b", "c"]);
+        // `e` led its project when the user dragged it; `gone` is none any more.
+        assert_eq!(lead(&order(&["gone", "e", "b"])), ["c", "b", "d", "a"]);
+        assert_eq!(
+            saved_order(&config(json!({"ui": {"projects": {"order": ["b", 3, "a"]}}}))),
+            ["b", "a"]
+        );
+        assert!(saved_order(&config(json!({"ui": {"projects": "x"}}))).is_empty());
+    }
+
+    #[test]
+    fn an_entry_of_one_plain_terminal_is_bare() {
+        let with = |key: &str, v: Value| {
+            let mut w = entry("a", "/a");
+            w[key] = v;
+            is_bare(&w)
+        };
+        let leaf = |extra: Value| {
+            let mut leaf = json!({"type": "leaf", "id": "pane-1", "cwd": "/a", "name": "Otto"});
+            leaf.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            with("tree", leaf)
+        };
+        assert!(is_bare(&entry("a", "/a")));
+        // As an older device leaves one it opened, an agent's title on its pane.
+        assert!(leaf(json!({"accountId": "x"})));
+        assert!(leaf(json!({"name": "Fix login", "nameBy": {"name": "Fix login", "by": "title"}})));
+        assert!(!with("startCommand", json!("npm run dev")));
+        assert!(!with("grid", json!({"rows": 1, "cols": 2})));
+        assert!(!leaf(json!({"startCommand": "claude"})));
+        assert!(!leaf(json!({"ssh": {"kind": "profile", "id": "p"}})));
+        assert!(!leaf(json!({"browser": {"url": "http://localhost:3000"}})));
+        assert!(!leaf(json!({"name": "Server"})));
+    }
+
+    #[test]
+    fn a_label_names_the_project_and_its_checkout() {
+        let c = workspaces(vec![entry("shop", "/code/shop")]);
+        assert_eq!(label(&built(&c, &HashMap::new()), (0, 0)), "shop");
+        let mut listing = shop();
+        let detached =
+            Checkout { head: Some("1a2b3c4d5e".into()), branch: None, ..row("/w", "", false) };
+        listing.rows.push(detached);
+        listing.rows.push(Checkout { branch: Some("x\u{202e}y".into()), ..row("/x", "", false) });
+        let all = built_with(
+            &c,
+            &listed(vec![("/code/shop", listing)]),
+            &[Place::here("/code/shop", "/old/cart/")],
+            &[],
+        );
+        let labels: Vec<String> = (0..5).map(|c| label(&all, (0, c))).collect();
+        assert_eq!(
+            labels,
+            [
+                "shop \u{b7} main",
+                "shop \u{b7} fix",
+                "shop \u{b7} 1a2b3c4",
+                "shop \u{b7} x\\u{202E}y",
+                "shop \u{b7} cart"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tabs_panes_take_their_entrys_command_or_the_leads_shell() {
+        let mut lead = entry("shop", "/code/shop");
+        lead["shell"] = json!("wsl");
+        lead["startCommand"] = json!("npm run dev");
+        let mut agents = entry("agents", "/code/shop");
+        agents["startCommand"] = json!("claude");
+        let mut c = workspaces(vec![lead, agents]);
+        c.insert(
+            "settings".into(),
+            json!({"mcpWorkspaces": {"shop": ["docs", "git"], "agents": ["git", "time"]}}),
+        );
+        let ids = ["shop".to_owned(), "agents".to_owned()];
+        let picks = |own: Option<&str>, ids: &[String]| {
+            let l = launch_of(&c, own, ids);
+            (l.shell, l.start_command, l.mcp_servers)
+        };
+        // What one of the two left out reaches neither.
+        let servers = Some(vec!["git".to_owned()]);
+        assert_eq!(picks(Some("agents"), &ids), (None, Some("claude".into()), servers.clone()));
+        assert_eq!(picks(None, &ids), (Some("wsl".into()), None, servers));
+        assert_eq!(launch_of(&c, None, &[]), PaneLaunch::default());
+    }
+
+    #[test]
+    fn a_tab_without_an_about_of_its_own_has_the_leads() {
+        let c = config(json!({"workspaceAbout": [
+            {"id": "shop", "text": "The shop"}, {"id": "agents", "text": "Its agents"}
+        ]}));
+        let ids = ["shop".to_owned(), "agents".to_owned(), "plain".to_owned()];
+        let nobody = |_: &str| false;
+        assert_eq!(about_entry(&c, Some("agents"), &ids, nobody), Some("agents"));
+        assert_eq!(about_entry(&c, Some("plain"), &ids, nobody), Some("shop"));
+        assert_eq!(about_entry(&c, None, &ids, nobody), Some("shop"));
+        assert_eq!(about_entry(&c, None, &[], nobody), None);
+        assert_eq!(about_entry(&c, Some("plain"), &ids, |id| id == "shop"), Some("plain"));
+    }
+}
