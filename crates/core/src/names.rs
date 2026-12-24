@@ -90,8 +90,8 @@ pub const FORMER_TOOLS_DIR: &str = "manifold-agent-tools";
 pub const FORMER_ASKPASS_PIPE: &str = "manifold-askpass-";
 pub const FORMER_HOLDER_PIPE: &str = "manifold-holder-";
 pub const FORMER_SOCKET_DIR: &str = "manifold-";
-/// The program of a kept pane's holder from before the rename, without `.exe`.
-pub const FORMER_HOLDER_BINARY: &str = "manifold-holder";
+/// The holder's file name in an older install's data folder, without `.exe`.
+pub const OLD_HOLDER: &str = "manifold-holder";
 
 // --- On an SSH host and in the network ---
 

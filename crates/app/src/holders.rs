@@ -815,15 +815,15 @@ fn end_holder(pid: u32, _bins: &Path) {
     end_process(pid);
 }
 
-/// Whether `image` is a holder in a folder of `bins` (canonical), by its former name too (a pane
-/// that ran on since): both as the file system has
+/// Whether `image` is a holder in a folder of `bins` (canonical): both as the file system has
 /// them, so another spelling of one path (case, 8.3 names, a link) matches.
 #[cfg(windows)]
 fn is_holder_in(image: &Path, bins: &Path) -> bool {
     let Ok(image) = std::fs::canonicalize(image) else { return false };
     let named = |p: &Path, name: &str| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name));
-    let former = format!("{}.exe", names::FORMER_HOLDER_BINARY);
-    (named(&image, BINARY) || named(&image, &former))
+    // An older install's holder has the name of its day.
+    let old = format!("{}.exe", names::OLD_HOLDER);
+    (named(&image, BINARY) || named(&image, &old))
         && image.parent().and_then(Path::parent) == Some(bins)
 }
 
@@ -1650,7 +1650,7 @@ pub(crate) mod tests {
         let bins = std::fs::canonicalize(dir.path()).unwrap();
         let build = bins.join("0.1.0-ab");
         std::fs::create_dir(&build).unwrap();
-        let former = format!("{}.exe", names::FORMER_HOLDER_BINARY);
+        let former = format!("{}.exe", names::OLD_HOLDER);
         for (file, holder) in [(BINARY, true), (&former, true), (HELPER, false)] {
             std::fs::write(build.join(file), b"x").unwrap();
             assert_eq!(super::is_holder_in(&build.join(file), &bins), holder, "{file}");

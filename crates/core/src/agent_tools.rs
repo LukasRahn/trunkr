@@ -31,8 +31,9 @@ use crate::ssh_tmux::{HOST_KEY_HINT, host_key_refusal};
 /// `mcp__plugin_<plugin>_<server>__<tool>`.
 pub use crate::names::TOOLS_PLUGIN as PLUGIN;
 
-/// The plugin's folder in the data folder. One of this name inherited in `CLAUDE_CODE_PLUGIN_DIRS`
-/// (or of the former one) belongs to the Trunkr this app was started from: [`plugin_dirs`] drops it.
+/// The plugin's folder in the data folder. One of this name, or of the former one, inherited in
+/// `CLAUDE_CODE_PLUGIN_DIRS` belongs to the Trunkr this app was started from: [`plugin_dirs`]
+/// drops it.
 pub use crate::names::TOOLS_DIR as PLUGIN_DIR;
 
 /// Claude Code (v2.1.280+) loads each folder named here as a plugin, for that session only.
