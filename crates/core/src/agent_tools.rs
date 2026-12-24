@@ -307,12 +307,14 @@ pub fn codex_config_is_former(config: &str) -> bool {
     })
 }
 
-/// Whether a `settings.json` of Claude Code's allows a tool of Trunkr's plugin by its former name:
-/// Claude asks again for those. Only read: the rules are the user's.
-pub fn allows_former_tools(settings: &Value) -> bool {
+/// Whether a `settings.json` of Claude Code's allows or denies a tool of Trunkr's plugin by its
+/// former name: neither holds any more, so Claude asks for those. Only read: the rules are the
+/// user's.
+pub fn rules_for_former_tools(settings: &Value) -> bool {
     let rule = format!("mcp__plugin_{}_", names::OLD_TOOLS_PLUGIN);
-    let allow = settings["permissions"]["allow"].as_array();
-    allow.into_iter().flatten().any(|r| r.as_str().is_some_and(|r| r.starts_with(&rule)))
+    let rules = ["allow", "deny"].map(|list| settings["permissions"][list].as_array());
+    let mut rules = rules.into_iter().flatten().flatten();
+    rules.any(|r| r.as_str().is_some_and(|r| r.starts_with(&rule)))
 }
 
 /// The plugin's files: their place in the plugin folder, and what they hold.
@@ -3587,17 +3589,21 @@ mod tests {
         let allow = |rule: String| json!({"permissions": {"allow": ["Bash(ls:*)", rule]}});
         let former = names::OLD_TOOLS_PLUGIN;
         for rest in [format!("{former}__open_folder"), "obsidian".into(), format!("{former}__*")] {
-            assert!(allows_former_tools(&allow(format!("mcp__plugin_{former}_{rest}"))), "{rest}");
+            assert!(
+                rules_for_former_tools(&allow(format!("mcp__plugin_{former}_{rest}"))),
+                "{rest}"
+            );
         }
         for other in
             [format!("mcp__plugin_{PLUGIN}_{PLUGIN}__open_folder"), format!("Read({former})")]
         {
-            assert!(!allows_former_tools(&allow(other)));
+            assert!(!rules_for_former_tools(&allow(other)));
         }
-        let denied = format!("mcp__plugin_{former}_{former}__open_folder");
-        assert!(!allows_former_tools(&json!({"permissions": {"deny": [denied]}})));
+        let named = [format!("mcp__plugin_{former}_{former}__open_folder")];
+        assert!(rules_for_former_tools(&json!({"permissions": {"deny": named}})));
+        assert!(!rules_for_former_tools(&json!({"permissions": {"ask": named}})), "still asks");
         for none in [json!({}), json!([]), json!({"permissions": {"allow": "x"}})] {
-            assert!(!allows_former_tools(&none));
+            assert!(!rules_for_former_tools(&none));
         }
     }
 

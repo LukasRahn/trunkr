@@ -1360,7 +1360,7 @@ impl Workspace {
             .chain(projects.map(|path| Path::new(&path).join(".claude")))
             .collect();
         let look = cx.background_spawn(async move {
-            folders.iter().any(|folder| crate::agent_tools::claude_allows_former(folder))
+            folders.iter().any(|folder| crate::agent_tools::claude_has_former_rules(folder))
         });
         cx.spawn(async move |this, cx| {
             let found = look.await;

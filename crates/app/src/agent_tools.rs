@@ -639,15 +639,15 @@ fn codex_text() -> Option<String> {
     codex_config_path().and_then(|path| fs::read_to_string(path).ok())
 }
 
-/// Whether Claude Code's rules in `dir` (a Claude folder, or a project's `.claude`) allow Trunkr's
-/// tools by the plugin's former name. Only ever read.
-pub fn claude_allows_former(dir: &Path) -> bool {
+/// Whether Claude Code's rules in `dir` (a Claude folder, or a project's `.claude`) allow or deny
+/// Trunkr's tools by the plugin's former name. Only ever read.
+pub fn claude_has_former_rules(dir: &Path) -> bool {
     ["settings.json", "settings.local.json"].iter().any(|name| {
         let file = dir.join(name);
         // Never a pipe: a look at one waits for whoever writes it.
         let text = file.is_file().then(|| fs::read_to_string(&file).ok()).flatten();
         let settings = text.and_then(|text| serde_json::from_str(&text).ok());
-        settings.is_some_and(|settings| trunkr_core::agent_tools::allows_former_tools(&settings))
+        settings.is_some_and(|settings| trunkr_core::agent_tools::rules_for_former_tools(&settings))
     })
 }
 
@@ -1480,15 +1480,15 @@ mod tests {
     fn claudes_rules_are_read_from_both_files_of_a_folder() {
         let dir = tempfile::tempdir().unwrap();
         let claude = dir.path().join(".claude");
-        assert!(!claude_allows_former(&claude), "no folder");
+        assert!(!claude_has_former_rules(&claude), "no folder");
         fs::create_dir(&claude).unwrap();
         fs::write(claude.join("settings.json"), "{ half").unwrap();
-        assert!(!claude_allows_former(&claude));
+        assert!(!claude_has_former_rules(&claude));
         let plugin = names::OLD_TOOLS_PLUGIN;
         let rule = format!("mcp__plugin_{plugin}_{plugin}__open_folder");
         let rules = serde_json::json!({"permissions": {"allow": [rule]}}).to_string();
         fs::write(claude.join("settings.local.json"), &rules).unwrap();
-        assert!(claude_allows_former(&claude));
+        assert!(claude_has_former_rules(&claude));
         assert_eq!(fs::read_to_string(claude.join("settings.local.json")).unwrap(), rules);
     }
 
