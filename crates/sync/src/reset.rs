@@ -12,6 +12,9 @@
 //! the email; any other account is pending. It is never deleted on its own (an account that first
 //! syncs long after the reset still needs its union round), only restarted by the next fallback.
 //! An unreadable marker counts as empty: the safe direction.
+//!
+//! Both files had other names once, and a start renames them one after the other
+//! (`trunkr_config::rename`): the marker is read under either name, wherever that start ended.
 
 use crate::manager::ConfigReset;
 use crate::store::account_key;
@@ -20,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use trunkr_config::atomic::write_atomic;
-use trunkr_config::paths::sync_reset_marker;
+use trunkr_config::paths::{other_reset_marker, sync_reset_marker};
 
 /// The config's reset, as the manager reads it.
 pub struct MarkerReset {
@@ -57,7 +60,11 @@ impl MarkerReset {
     /// this session (it could not be read).
     pub fn open(config: &Path, fell_back: bool, read_only: bool) -> MarkerReset {
         let marker = sync_reset_marker(config);
-        let from_disk = if fell_back { None } else { read_marker(&marker) };
+        let from_disk = if fell_back {
+            None
+        } else {
+            read_marker(&marker).or_else(|| read_marker(&other_reset_marker(config)?))
+        };
         let done = if fell_back {
             let done = BTreeSet::new();
             write_marker(&marker, &done);
@@ -116,6 +123,25 @@ mod tests {
         // A new fallback restarts it.
         let fresh = MarkerReset::open(&config, true, false);
         assert!(fresh.pending("ann@b.de"));
+    }
+
+    /// A start that takes an older install over ended between the marker's rename and the config's,
+    /// or could not rename one of them.
+    #[test]
+    fn the_marker_is_read_under_either_name() {
+        for (config, marker) in [
+            (names::OLD_CONFIG_FILE, names::CONFIG_FILE),
+            (names::CONFIG_FILE, names::OLD_CONFIG_FILE),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (config, marker) = (dir.path().join(config), dir.path().join(marker));
+            MarkerReset::open(&marker, true, false).reconciled("bob@b.de");
+            let r = MarkerReset::open(&config, false, false);
+            assert!(r.pending("ann@b.de") && !r.pending("bob@b.de"));
+            r.reconciled("ann@b.de");
+            let again = MarkerReset::open(&config, false, false);
+            assert!(!again.pending("ann@b.de") && !again.pending("bob@b.de"));
+        }
     }
 
     #[test]
