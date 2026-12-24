@@ -55,14 +55,12 @@ pub use leftover::{Leftover, leftover};
 pub use list::{ListRow, PickerRow};
 pub use manifold_core::dialog::ChoiceKind;
 pub use manifold_core::placement::Align;
-pub use mark::{MarkShape, badge, badge_colours, mark, mark_turned};
+pub use mark::{MarkShape, badge, badge_colours, mark};
 pub use menu::{
     MenuFamily, MenuItem, OnPick, SubmenuHandle, menu_anchor, open_dropdown, open_dropdown_above,
     open_menu,
 };
-pub use overlay::{
-    AppToastSink, OverlayHost, ToastSink, mono_ms, toast, toast_refused, toast_result, window_root,
-};
+pub use overlay::{OverlayHost, mono_ms, toast, toast_refused, toast_result, window_root};
 pub use popup::{Place, Popup};
 pub use scroll::{GUTTER, ScrollArea, offset_for_thumb, page, thumb_metrics};
 pub use segmented::{Segmented, segmented};
@@ -80,7 +78,7 @@ pub mod text_input_actions {
     };
 }
 pub use style::{
-    PlainFont, fill_layer, in_plain_font, inner_rpx, line, plain_font, rpx, set_style, with_radius,
+    PlainFont, fill_layer, in_plain_font, inner_rpx, line, plain_font, rpx, set_style,
 };
 pub use text_field::{AreaLook, FieldLook, TextArea, TextField, TextFieldOptions};
 pub use text_input::{TextFieldEvent, TextInput, submit_on_enter};

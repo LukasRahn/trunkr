@@ -215,18 +215,13 @@ impl Workspace {
     }
 }
 
-/// The prompt library where a layout places `prompts` (#940): the prompts as the list orders them
-/// with nothing typed, `None` until the column first draws.
+/// The prompt library in a pane (#940): the prompts as the list orders them with nothing typed,
+/// `None` until the column first draws.
 #[derive(Default)]
 pub(super) struct PromptColumn {
     rows: RefCell<Option<Vec<Prompt>>>,
     scroll: ScrollHandle,
-    /// When the library was last read for `manifold-prompts` (#1074).
-    fed: Option<std::time::Instant>,
 }
-
-/// How often the library is read for the mods (#1074).
-const FEED_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Workspace {
     /// The library as the column lists it.
@@ -293,43 +288,6 @@ impl Workspace {
                 ScrollArea::new("prompts-column-list", &self.prompt_column.scroll).children(items),
             )
             .into_any_element()
-    }
-
-    /// The library for the mods (`manifold.prompts()`) while one runs: read off the UI thread,
-    /// again at most every 2 seconds as the window draws.
-    /// shortcut: no watch of the library, as for the column; a prompt saved while nothing draws
-    /// shows with the next frame. A folder watch if that is ever missed.
-    pub(super) fn feed_prompts(&mut self, running: bool, cx: &mut Context<Self>) {
-        let due = self.prompt_column.fed.is_none_or(|at| at.elapsed() >= FEED_EVERY);
-        let Some(data_dir) = crate::config::data_dir(cx).filter(|_| running && due) else {
-            return;
-        };
-        self.prompt_column.fed = Some(std::time::Instant::now());
-        let one = |p: &Prompt| {
-            let line = p.body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
-            serde_json::json!({ "id": p.id, "title": p.title, "line": line })
-        };
-        let read = cx.background_executor().spawn(async move {
-            let rows = search(list(&library_dir(&data_dir)), "", &recent(&data_dir));
-            serde_json::Value::Array(rows.iter().map(one).collect())
-        });
-        cx.spawn(async move |_, cx| {
-            let rows = read.await;
-            cx.update(|cx| crate::mods::set_part(cx, "prompts", rows));
-        })
-        .detach();
-    }
-
-    /// `manifold.usePrompt(id)` of a mod's click (#1074): as a row of the column.
-    pub(super) fn prompts_act(
-        &mut self,
-        args: &serde_json::Value,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(id) = args["id"].as_str() {
-            self.pick_prompt(id, window, cx);
-        }
     }
 
     /// A row of the prompts column: the prompt list for the active pane, on that prompt.
@@ -837,61 +795,28 @@ mod tests {
         cx.update(|window, _| assert!(pane.is_focused(window), "the keyboard is not in the pane"));
     }
 
-    /// The layout file `test` in use, its prompts column beside the panes (#940).
+    /// The prompts in a pane beside the terminal (#940).
     fn place_prompts(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
-        let text = r#"{"body":{"row":["panes",{"block":"prompts","size":300}]}}"#;
-        let layout = manifold_core::window_layout::parse("test", text).layout.unwrap();
-        cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                ws.layout = std::rc::Rc::new(layout);
-                ws.layout_id = Some("test".into());
-                cx.notify();
-            })
-        });
         cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(800.0)));
+        let block = manifold_core::window_layout::Block::Prompts;
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(block, window, cx)));
         draw(cx);
-        cx.run_until_parked();
     }
 
-    /// #940: WHEN a layout places the prompts in the body THEN a click on one asks for its gaps
-    /// in the prompt list, and it goes into the active pane.
-    #[gpui::test]
-    fn a_prompt_clicked_in_the_column_asks_its_gaps_then_goes(cx: &mut TestAppContext) {
-        let dir = TempDir::new().unwrap();
-        save(dir.path(), "Fix {{what}}");
-        let (view, cx) = setup(dir.path(), cx);
-        place_prompts(&view, cx);
-        let row = cx.debug_bounds("prompts-column-row-0").expect("the prompt is listed");
-        cx.simulate_click(row.center(), gpui::Modifiers::none());
-        draw(cx);
-        let list = list_of(&view, cx).expect("the list opened");
-        assert_eq!(asking(&list, cx).as_deref(), Some("what"));
-        type_in(&list, "the tests", cx);
-        enter(&list, cx);
-        draw(cx);
-        cx.run_until_parked();
-        assert!(list_of(&view, cx).is_none(), "the list closed");
-        assert_eq!(toast_of(&view, cx), None, "nothing refused");
-        assert_eq!(recent(dir.path()), ["fix"], "the prompt went into the pane");
-    }
-
-    /// #940: a prompt clicked in a Prompts pane goes into the terminal beside it, not into the
-    /// Prompts pane the click made active.
+    /// #940: a prompt clicked in a Prompts pane asks for its gaps and goes into the terminal beside
+    /// it, not into the Prompts pane the click made active.
     #[gpui::test]
     fn a_prompt_clicked_in_a_prompts_pane_goes_to_the_terminal(cx: &mut TestAppContext) {
         let dir = TempDir::new().unwrap();
         save(dir.path(), "Fix {{what}}");
         let (view, cx) = setup(dir.path(), cx);
-        cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(800.0)));
-        let place =
-            manifold_core::window_layout::Place::of(manifold_core::window_layout::Block::Prompts);
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(&place, window, cx)));
-        draw(cx);
+        place_prompts(&view, cx);
         let row = cx.debug_bounds("prompts-column-row-0").expect("the prompt is in the pane");
         cx.simulate_click(row.center(), gpui::Modifiers::none());
         draw(cx);
         assert_eq!(toast_of(&view, cx), None, "the click was refused");
         let list = list_of(&view, cx).expect("the list opened");
+        assert_eq!(asking(&list, cx).as_deref(), Some("what"));
         type_in(&list, "the tests", cx);
         enter(&list, cx);
         draw(cx);
@@ -899,14 +824,13 @@ mod tests {
         assert_eq!(recent(dir.path()), ["fix"], "the prompt went nowhere");
     }
 
-    /// #940: with no pane on screen to take it (a document over the panes), a click on a prompt
-    /// says so and opens nothing.
+    /// #940: with no pane on screen to take it (a document over the panes), a picked prompt says
+    /// so and opens nothing.
     #[gpui::test]
     fn a_prompt_clicked_with_no_pane_on_screen_is_refused(cx: &mut TestAppContext) {
         let dir = TempDir::new().unwrap();
         save(dir.path(), "Fix it");
         let (view, cx) = setup(dir.path(), cx);
-        place_prompts(&view, cx);
         // From the pane's keys up to the workspace.
         let pane =
             cx.update(|_, cx| view.read(cx).panes[&PANE].view.read(cx).focus_handle().clone());
@@ -914,8 +838,7 @@ mod tests {
         cx.dispatch_action(crate::workspace::side_panel::OpenTestDoc);
         cx.run_until_parked();
         cx.update(|_, cx| assert!(view.read(cx).side.front().is_some(), "no document in front"));
-        let row = cx.debug_bounds("prompts-column-row-0").expect("the prompt is listed");
-        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        view.update_in(cx, |ws, window, cx| ws.pick_prompt("fix", window, cx));
         draw(cx);
         assert!(list_of(&view, cx).is_none(), "the list opened");
         assert_eq!(toast_of(&view, cx).as_deref(), Some("Pane not on screen"));
@@ -934,192 +857,5 @@ mod tests {
         cx.simulate_mouse_move(column.center(), None, gpui::Modifiers::none());
         draw(cx);
         assert!(cx.debug_bounds("prompts-column-row-0").is_some(), "the new prompt is missing");
-    }
-
-    /// #1074: WHEN a layout names `manifold-prompts`, or the user's copy of it, THEN it lists
-    /// the library; WHEN the user clicks a prompt there THEN the prompt list asks its gaps and it
-    /// goes into the active pane. A copy: what Duplicate makes, which gets the same.
-    #[gpui::test]
-    fn the_prompts_mod_lists_the_library_and_a_click_uses_one(cx: &mut TestAppContext) {
-        use manifold_mods::runner::Out;
-        use manifold_mods::view::Node;
-        let dir = TempDir::new().unwrap();
-        save(dir.path(), "Fix {{what}}");
-        let (view, cx) = setup(dir.path(), cx);
-        const COPY: &str = "prompts-copy";
-        let item = manifold_core::shipped::MODS.iter().find(|m| m.id == "manifold-prompts");
-        let file = |name: &str| item.unwrap().files.iter().find(|(p, _)| *p == name).unwrap().1;
-        let mods = [(COPY, file("mod.json"), file("main.js"))];
-        let said = cx.update(|_, cx| crate::mods::test_mods(cx, dir.path(), &mods));
-        let text = r#"{"body":{"row":["panes",{"block":"mod:prompts-copy","size":300}]}}"#;
-        let layout = manifold_core::window_layout::parse("test", text).layout.unwrap();
-        cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                ws.layout = std::rc::Rc::new(layout);
-                cx.notify();
-            })
-        });
-        draw(cx);
-        cx.run_until_parked();
-        let end = std::time::Instant::now() + Duration::from_secs(20);
-        // What the mod said next, taken in as the app takes it: the click of its first row's
-        // button (labelled `Fix`) when it showed the list, and whether it asked for an action.
-        let next = |cx: &mut VisualTestContext| {
-            let left = end.saturating_duration_since(std::time::Instant::now());
-            let out = said.recv_timeout(left).expect("the mod said nothing within 20 seconds");
-            let first = |rows: &[Node]| match rows.first() {
-                Some(Node::Column(row)) => match row.first() {
-                    Some(Node::Button { label, click }) if label == "Fix" => Some(*click),
-                    _ => None,
-                },
-                _ => None,
-            };
-            let click = match &out {
-                Out::Show(_, Node::Column(rows)) => first(rows),
-                _ => None,
-            };
-            let act = matches!(out, Out::Act(..));
-            cx.update(|_, cx| crate::mods::take_out(out, cx));
-            draw(cx);
-            cx.run_until_parked();
-            (click, act)
-        };
-        let click = loop {
-            if let (Some(click), _) = next(cx) {
-                break click;
-            }
-        };
-        cx.update(|_, cx| crate::mods::click(cx, COPY, None, click));
-        while !next(cx).1 {}
-        let list = list_of(&view, cx).expect("the list opened");
-        assert_eq!(asking(&list, cx).as_deref(), Some("what"));
-        type_in(&list, "the tests", cx);
-        enter(&list, cx);
-        draw(cx);
-        cx.run_until_parked();
-        assert_eq!(toast_of(&view, cx), None, "nothing refused");
-        assert_eq!(recent(dir.path()), ["fix"], "the prompt went into the pane");
-    }
-
-    const SHIPPED: &str = "manifold-prompts";
-    const BROKEN: &str = "prompts-copy";
-
-    /// The shipped prompts mod and a copy of it that throws from its first save (#1122), read.
-    fn shipped_and_broken_copy(
-        dir: &Path,
-        cx: &mut VisualTestContext,
-    ) -> std::sync::mpsc::Receiver<manifold_mods::runner::Out> {
-        let item = manifold_core::shipped::MODS.iter().find(|m| m.id == SHIPPED).unwrap();
-        let file = |name: &str| item.files.iter().find(|(p, _)| *p == name).unwrap().1;
-        let copy = r#"{ "name": "Prompts copy", "from": "manifold-prompts" }"#;
-        let mods = [
-            (SHIPPED, file("mod.json"), file("main.js")),
-            (BROKEN, copy, "throw new Error('broken');"),
-        ];
-        cx.update(|_, cx| crate::mods::test_mods(cx, dir, &mods))
-    }
-
-    /// The window on layout `text`.
-    fn use_layout(view: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) {
-        let layout = manifold_core::window_layout::parse("test", text).layout.unwrap();
-        cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                ws.layout = std::rc::Rc::new(layout);
-                ws.layout_id = Some("test".into());
-                cx.notify();
-            })
-        });
-        cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(800.0)));
-        draw(cx);
-        cx.run_until_parked();
-    }
-
-    /// Takes in what the mods say, as the app does, until `done` holds: 20 seconds at most.
-    fn pump(
-        said: &std::sync::mpsc::Receiver<manifold_mods::runner::Out>,
-        what: &str,
-        cx: &mut VisualTestContext,
-        done: impl Fn(&mut VisualTestContext) -> bool,
-    ) {
-        let end = std::time::Instant::now() + Duration::from_secs(20);
-        while !done(cx) {
-            assert!(std::time::Instant::now() < end, "{what}: not within 20 seconds");
-            if let Ok(out) = said.recv_timeout(Duration::from_millis(20)) {
-                cx.update(|_, cx| crate::mods::take_out(out, cx));
-            }
-            draw(cx);
-            cx.run_until_parked();
-        }
-    }
-
-    fn broken(cx: &mut VisualTestContext) -> bool {
-        cx.update(|_, cx| {
-            let m = cx.global::<crate::mods::Mods>().mods.get(BROKEN);
-            let failed = m.is_some_and(|m| matches!(m.state, crate::mods::State::Error(_)));
-            failed && !crate::mods::running(cx, BROKEN)
-        })
-    }
-
-    fn shipped_runs(cx: &mut VisualTestContext) -> bool {
-        cx.update(|_, cx| crate::mods::running(cx, SHIPPED))
-    }
-
-    /// Whether the shipped prompts mod's view, with the saved prompt's button, is drawn.
-    fn shipped_view_drawn(cx: &mut VisualTestContext) -> bool {
-        (1..=8).any(|n| {
-            let selector = format!("button:mod-{SHIPPED}-button-{n}");
-            cx.debug_bounds(selector.leak()).is_some()
-        })
-    }
-
-    /// #1122: WHEN a duplicated shipped block mod's copy fails from its first save
-    /// THEN its tab shows the shipped part's view with the copy's error line.
-    #[gpui::test]
-    fn a_broken_copy_of_a_shipped_block_shows_the_shipped_view(cx: &mut TestAppContext) {
-        let dir = TempDir::new().unwrap();
-        save(dir.path(), "Fix it");
-        let (view, cx) = setup(dir.path(), cx);
-        let said = shipped_and_broken_copy(dir.path(), cx);
-        use_layout(
-            &view,
-            r#"{"body":{"row":["panes",{"block":"mod:prompts-copy","size":300}]}}"#,
-            cx,
-        );
-        pump(&said, "the shipped view in the copy's place", cx, |cx| {
-            broken(cx) && shipped_runs(cx) && shipped_view_drawn(cx)
-        });
-        let stand_in = cx.update(|_, cx| crate::mods::stand_in(BROKEN, cx));
-        assert_eq!(stand_in.as_deref(), Some(SHIPPED));
-        assert!(cx.debug_bounds("mod-tab-prompts-copy").is_some(), "the copy's place is not drawn");
-        assert!(cx.debug_bounds("mod-kept-prompts-copy").is_some(), "no line says what is wrong");
-    }
-
-    /// #1122: WHEN a broken copy of a shipped mod is used only as a part or in the
-    /// pane header THEN its shipped original does not start. Placed as a block, it does.
-    #[gpui::test]
-    fn a_broken_copy_used_only_as_a_part_starts_no_original(cx: &mut TestAppContext) {
-        let dir = TempDir::new().unwrap();
-        let (view, cx) = setup(dir.path(), cx);
-        let said = shipped_and_broken_copy(dir.path(), cx);
-        let only_there = [
-            r#"{"body":{"row":["panes"]},"parts":{"notifications":"mod:prompts-copy"}}"#,
-            r#"{"body":{"row":["panes"]},"parts":{"activity":"mod:prompts-copy"}}"#,
-            r#"{"body":{"row":[{"block":"panes","frame":{"header":{"mod":"prompts-copy"}}}]}}"#,
-        ];
-        for text in only_there {
-            use_layout(&view, text, cx);
-            pump(&said, "the copy failing", cx, broken);
-            for _ in 0..5 {
-                draw(cx);
-                cx.run_until_parked();
-            }
-            assert!(!shipped_runs(cx), "the shipped original started for {text}");
-        }
-        use_layout(
-            &view,
-            r#"{"body":{"row":["panes",{"block":"mod:prompts-copy","size":300}]}}"#,
-            cx,
-        );
-        pump(&said, "the original starting for the block", cx, shipped_runs);
     }
 }

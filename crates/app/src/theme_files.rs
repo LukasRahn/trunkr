@@ -26,18 +26,18 @@ use crate::theme_history::listed;
 pub const FOLDER: &str = "themes";
 /// The device-local setting: the id of the theme file in use.
 pub const SETTING: &str = "themeFile";
-pub(crate) const GUIDE: &str = "AGENTS.md";
-pub(crate) const PROBLEMS: &str = "PROBLEMS.txt";
-pub(crate) const WATCH_EVERY: Duration = Duration::from_secs(1);
+const GUIDE: &str = "AGENTS.md";
+const PROBLEMS: &str = "PROBLEMS.txt";
+const WATCH_EVERY: Duration = Duration::from_secs(1);
 /// The warning of a file whose name is not plain (#943).
 const NOT_PLAIN: &str = "not a plain name (letters, digits, space, - _ .): no history and no sync";
 
 /// A file's size and time: a change of either reads it again.
 // shortcut: a save of the same size within one tick of a coarse clock (FAT, exFAT, HFS+) is read
 // only with the next save; add the content's hash if a theme on such a disk is seen to stick.
-pub(crate) type Stamp = (u64, Option<SystemTime>);
+type Stamp = (u64, Option<SystemTime>);
 /// Every file's problems by id, as a look found them: refused or not, and the warnings.
-pub(crate) type Problems = BTreeMap<String, (Result<(), Problem>, Vec<Problem>)>;
+type Problems = BTreeMap<String, (Result<(), Problem>, Vec<Problem>)>;
 
 /// The theme files as last read.
 #[derive(Clone, Default)]
@@ -109,15 +109,10 @@ pub fn in_use_of(settings: Option<&Value>) -> Option<&str> {
 
 /// Makes the folder and writes its guide when it differs from this version's.
 pub fn ensure(dir: &Path) -> io::Result<()> {
-    ensure_guide(dir, &theme_file::guide())
-}
-
-/// Makes the folder `dir` and writes `guide` into its `AGENTS.md` when that differs; the layouts
-/// folder's too (#940).
-pub(crate) fn ensure_guide(dir: &Path, guide: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
+    let guide = theme_file::guide();
     let path = dir.join(GUIDE);
-    if fs::read_to_string(&path).ok().as_deref() != Some(guide) {
+    if fs::read_to_string(&path).ok().as_deref() != Some(&guide) {
         // A new file in place: agents write in this folder, so never through a link of theirs.
         write_atomic(&path, guide.as_bytes())?;
     }
@@ -133,7 +128,7 @@ pub fn open(dir: Option<PathBuf>) -> ThemeFiles {
             log::error!("themes folder {}: {e}", dir.display());
         }
         let look = look(dir, &Look::default()).unwrap_or_default();
-        write_problems(dir, &look);
+        write_problems(dir, &look.problems);
         if let Some(root) = &history {
             let now = epoch_now_ms();
             // What is there now was saved before this run: no save of this run replaces it.
@@ -194,7 +189,7 @@ pub fn look(dir: &Path, last: &Look) -> Option<Look> {
 }
 
 /// What a theme whose image does not read says after why (#1181).
-pub(crate) const WITHOUT_IMAGE: &str = "the theme applies without it";
+const WITHOUT_IMAGE: &str = "the theme applies without it";
 
 /// What only this computer can tell of a theme's `style` (#997), each a line in `PROBLEMS.txt`:
 /// a font `has_font` does not know shows the default one; an image that is no file of `dir` (a
@@ -202,7 +197,7 @@ pub(crate) const WITHOUT_IMAGE: &str = "the theme applies without it";
 /// an image is dropped. A good image keeps its bytes as read here, and its size.
 // shortcut: an image is checked when its theme is read; one put in after shows once the theme is
 // saved again (the guide says to put it in first). Watch the named image's stamp if that bites.
-pub(crate) fn check_style(
+fn check_style(
     dir: &Path,
     style: &mut Style,
     has_font: impl Fn(&str) -> bool,
@@ -233,7 +228,7 @@ type ImageRead = (Vec<u8>, Option<(u32, u32)>);
 /// name and draw a file outside the folder, a GIF would animate and redraw the window). Opened
 /// without following a link and without waiting, then checked on the open file, so a link
 /// swapped in after a check is never read.
-pub(crate) fn read_image(path: &Path, name: &str) -> Result<ImageRead, String> {
+fn read_image(path: &Path, name: &str) -> Result<ImageRead, String> {
     let mut open = fs::OpenOptions::new();
     open.read(true);
     #[cfg(unix)]
@@ -330,16 +325,16 @@ pub(crate) fn check_fonts(cx: &mut App) {
         }
     }
     if added {
-        write_problems_of(&dir, &problems);
+        write_problems(&dir, &problems);
         cx.update_global::<ThemeFiles, _>(|files, _| files.look.problems = problems);
     }
 }
 
 /// One look at `dir` at `now`: read again where it changed, `PROBLEMS.txt` written, and each good
 /// change and delete recorded in the history beside it; `None` when nothing changed.
-pub(crate) fn step(dir: &Path, last: &Look, now: u64) -> Option<Look> {
+fn step(dir: &Path, last: &Look, now: u64) -> Option<Look> {
     let next = look(dir, last)?;
-    write_problems(dir, &next);
+    write_problems(dir, &next.problems);
     if let Some(root) = crate::theme_history::root(dir) {
         remember(&root, last, &next, now);
     }
@@ -363,14 +358,7 @@ fn remember(root: &Path, last: &Look, next: &Look, now: u64) {
 
 /// The ids `next` read again or lost, against `last`.
 fn changed(last: &Look, next: &Look) -> Vec<String> {
-    changed_ids(&last.stamps, &next.stamps)
-}
-
-/// The ids whose stamp differs between `last` and `next`, or that only one of them has.
-pub(crate) fn changed_ids(
-    last: &BTreeMap<String, Stamp>,
-    next: &BTreeMap<String, Stamp>,
-) -> Vec<String> {
+    let (last, next) = (&last.stamps, &next.stamps);
     let mut ids: Vec<String> = last.keys().chain(next.keys()).cloned().collect();
     ids.sort();
     ids.dedup();
@@ -403,34 +391,30 @@ pub(crate) fn stamps(dir: &Path) -> BTreeMap<String, Stamp> {
 /// The theme file `<id>.json` at `path`, of `size` bytes, and its text where it was read: one over
 /// the cap is not read at all.
 pub(crate) fn read(path: &Path, id: &str, size: u64) -> (Parsed, Option<String>) {
-    match read_text(path, size, MAX_BYTES) {
+    match read_text(path, size) {
         Ok(text) => (theme_file::parse(id, &text), Some(text)),
         Err(problem) => (Parsed { theme: Err(problem), warnings: Vec::new() }, None),
     }
 }
 
-/// The text of the file at `path`, `size` bytes as its stamp says, if it is at most `max` bytes:
-/// a larger one is not read at all (a theme's, a layout's).
-pub(crate) fn read_text(path: &Path, size: u64, max: u64) -> Result<String, Problem> {
-    let large = || Problem(format!("larger than {} KB", max / 1024));
-    if size > max {
+/// The text of the file at `path`, `size` bytes as its stamp says, if it is at most [`MAX_BYTES`]:
+/// a larger one is not read at all.
+fn read_text(path: &Path, size: u64) -> Result<String, Problem> {
+    let large = || Problem(format!("larger than {} KB", MAX_BYTES / 1024));
+    if size > MAX_BYTES {
         return Err(large());
     }
     // A file that grew since its stamp is read no further than the cap either.
     let mut bytes = Vec::new();
-    match fs::File::open(path).and_then(|f| f.take(max + 1).read_to_end(&mut bytes)) {
-        Ok(_) if bytes.len() as u64 > max => Err(large()),
+    match fs::File::open(path).and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes)) {
+        Ok(_) if bytes.len() as u64 > MAX_BYTES => Err(large()),
         Ok(_) => String::from_utf8(bytes).map_err(|_| Problem("not UTF-8 text".into())),
         Err(e) => Err(Problem(format!("cannot be read: {e}"))),
     }
 }
 
-fn write_problems(dir: &Path, look: &Look) {
-    write_problems_of(dir, &look.problems);
-}
-
 /// Writes `dir`'s `PROBLEMS.txt`: the time of the look, then the `problems` a line each.
-pub(crate) fn write_problems_of(dir: &Path, problems: &Problems) {
+fn write_problems(dir: &Path, problems: &Problems) {
     let checked = chrono::Local::now().format("%H:%M:%S").to_string();
     let files: Vec<_> = problems
         .iter()

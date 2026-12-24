@@ -35,8 +35,6 @@ pub(super) struct Browsers {
     pub(super) holes: Holes,
     /// The window lets show what it does not paint: a page is up.
     pub(super) see_through: bool,
-    /// The window's ground as last asked of the system (#1022: a layout's `windowBlur` too).
-    pub(super) appearance: Option<WindowBackgroundAppearance>,
     /// The whole address an agent's `open_url` gave a pane not made yet: its leaf keeps only
     /// origin and path ([`manifold_core::browser_pane::stored_url`]).
     pub(super) first_url: HashMap<PaneId, String>,
@@ -117,14 +115,13 @@ impl Workspace {
             });
         }
         let see_through = self.browsers.panes.values().any(|b| b.view.read(cx).has_page());
-        self.browsers.see_through = see_through;
-        let blur = self.layout.look.window_blur;
-        let appearance = super::look::appearance(see_through, blur);
         // Opaque is where a window starts: asked only once something else was.
-        let was = self.browsers.appearance.unwrap_or(WindowBackgroundAppearance::Opaque);
-        if appearance != was {
-            self.browsers.appearance = Some(appearance);
-            window.set_background_appearance(appearance);
+        if std::mem::replace(&mut self.browsers.see_through, see_through) != see_through {
+            window.set_background_appearance(if see_through {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Opaque
+            });
         }
     }
 
@@ -163,10 +160,8 @@ impl Workspace {
             || self.boot != Boot::Gone
             // A header in flight lands on the cards, not in a page.
             || self.drags.header.is_some()
-            // An agent's or a mod's question at the top right: its buttons, not a page, take the
-            // click.
+            // An agent's question at the top right: its buttons, not a page, take the click.
             || !self.asks.is_empty()
-            || !self.mod_asks.is_empty()
     }
 
     /// Whether the notice cards (where Settings puts them, #688) lie over a page at `page`: they

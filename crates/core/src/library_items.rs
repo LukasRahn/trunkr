@@ -65,9 +65,6 @@ pub enum Kind {
     /// A theme of the gallery (#942, [`crate::gallery`]): one `theme.json`, installed as a file
     /// in the themes folder, never into a folder Claude Code loads.
     Theme,
-    /// A package of the gallery (#1026, [`crate::gallery::Contents`]): a theme, a layout and the
-    /// mods it needs, with its `RECIPE.md`; each part goes into its own folder.
-    Package,
 }
 
 impl Kind {
@@ -77,7 +74,6 @@ impl Kind {
             Kind::Skill => "skills",
             Kind::Plugin => "plugins",
             Kind::Theme => "themes",
-            Kind::Package => "packages",
         }
     }
 
@@ -87,7 +83,6 @@ impl Kind {
             Kind::Skill => "skill",
             Kind::Plugin => "plugin",
             Kind::Theme => "theme",
-            Kind::Package => "package",
         }
     }
 
@@ -98,7 +93,6 @@ impl Kind {
             Kind::Skill => "librarySkills",
             Kind::Plugin => "libraryPlugins",
             Kind::Theme => "galleryThemes",
-            Kind::Package => "galleryPackages",
         }
     }
 
@@ -115,7 +109,6 @@ impl Kind {
             // Its `theme.json`, and its `RECIPE.md` and `preview.png` (#1026): the entry's
             // `gallery.json` is the list's, never installed.
             Kind::Theme => (3, crate::theme_file::MAX_BYTES + crate::gallery::MAX_EXTRAS),
-            Kind::Package => (crate::gallery::MAX_PACKAGE_FILES, crate::gallery::MAX_PACKAGE_BYTES),
         }
     }
 
@@ -124,7 +117,7 @@ impl Kind {
         match self {
             Kind::Skill => include_str!("library_skills.json"),
             Kind::Plugin => include_str!("library_plugins.json"),
-            Kind::Theme | Kind::Package => crate::gallery::BUNDLED,
+            Kind::Theme => crate::gallery::BUNDLED,
         }
     }
 
@@ -134,7 +127,6 @@ impl Kind {
             Kind::Skill => "skill.md",
             Kind::Plugin => ".claude-plugin/plugin.json",
             Kind::Theme => "theme.json",
-            Kind::Package => crate::gallery::RECIPE,
         }
     }
 }
@@ -246,8 +238,6 @@ pub struct Item {
     /// Empty: it allows none.
     pub allowed_tools: Vec<String>,
     pub has: Has,
-    /// What a package of the gallery holds (#1026); `None` for any other kind.
-    pub contains: Option<crate::gallery::Contents>,
 }
 
 impl Item {
@@ -324,7 +314,6 @@ pub(crate) fn item(kind: Kind, v: &Value) -> Option<Item> {
     let bytes = v.get("bytes").and_then(Value::as_u64).filter(|b| *b <= max_bytes)?;
     let manifest = text(v, "manifestSha256").filter(|h| sha256_ok(h))?.to_owned();
     let mut allowed_tools = Vec::new();
-    let mut contains = None;
     let (dir, has) = match kind {
         // A skill is a folder of its repository, installed under its own name.
         Kind::Skill if path_ok(&path) => {
@@ -357,11 +346,6 @@ pub(crate) fn item(kind: Kind, v: &Value) -> Option<Item> {
         }
         // A theme is the gallery's folder of its id; it runs nothing.
         Kind::Theme if path_ok(&path) => (id.clone(), Has::default()),
-        // A package is the gallery's folder of its id too; what it holds is its `contains`.
-        Kind::Package if path_ok(&path) => {
-            contains = Some(crate::gallery::contents(v.get("contains")?)?);
-            (id.clone(), Has::default())
-        }
         _ => return None,
     };
     Some(Item {
@@ -381,7 +365,6 @@ pub(crate) fn item(kind: Kind, v: &Value) -> Option<Item> {
         manifest,
         allowed_tools,
         has,
-        contains,
     })
 }
 
@@ -483,7 +466,6 @@ pub fn parse_manifest(item: &Item, manifest: &str) -> Result<Vec<File>, String> 
             Kind::Skill => "has no SKILL.md",
             Kind::Plugin => "has no plugin.json",
             Kind::Theme => "has no theme.json",
-            Kind::Package => "has no RECIPE.md",
         }));
     }
     Ok(files)
@@ -515,12 +497,6 @@ pub fn undeclared(
     // A theme file is colours: nothing in it runs, and `theme_file::parse` reads it before use.
     if item.kind == Kind::Theme {
         return crate::gallery::theme_undeclared(files);
-    }
-    // A package brings exactly the parts its `contains` names, which its dialog showed (#1026).
-    if item.kind == Kind::Package {
-        // Without its `contains` nothing it brings was shown: all of it is too much.
-        let Some(contains) = item.contains.as_ref() else { return Some("files") };
-        return crate::gallery::package_undeclared(contains, files);
     }
     if item.kind == Kind::Skill {
         let skill = files.iter().find(|f| f.path.eq_ignore_ascii_case(Kind::Skill.needs()));
@@ -911,9 +887,8 @@ impl Installed {
         match self.kind {
             Kind::Skill => data.join(SKILLS_DIR).join("skills").join(&self.dir),
             Kind::Plugin => data.join(PLUGINS_DIR).join(&self.dir),
-            // Only gathered there: the theme's file then goes into the themes folder, a package's
-            // parts into theirs.
-            Kind::Theme | Kind::Package => data.join(crate::gallery::STAGING_DIR).join(&self.dir),
+            // Only gathered there: the theme's file then goes into the themes folder.
+            Kind::Theme => data.join(crate::gallery::STAGING_DIR).join(&self.dir),
         }
     }
 }

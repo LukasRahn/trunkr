@@ -129,21 +129,21 @@ pub struct SftpWindow {
     transfer_scroll: gpui::ScrollHandle,
     overlay: Entity<OverlayHost>,
     focus: FocusHandle,
-    /// Drawn inside the main window where a layout places it (#940): no window of its own.
+    /// Drawn in a pane of the main window (#940): no window of its own.
     embedded: bool,
     _tick: Task<()>,
 }
 
 impl Workspace {
-    /// The SFTP browser (`openSftp`): where the layout places it in this window (#940), else its
-    /// window; with `reference`, the right side connects to it at once.
+    /// The SFTP browser (`openSftp`): the pane that shows it (#940), else its window; with
+    /// `reference`, the right side connects to it at once.
     pub(crate) fn open_sftp_to(
         &mut self,
         reference: Option<(SshRef, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.place_block(&Block::Sftp, window, cx) {
+        if !self.go_to_block_pane(Block::Sftp, window, cx) {
             return self.open_sftp_window(reference, window, cx);
         }
         if let (Some(view), Some((r, label))) = (self.sftp_view(), reference) {
@@ -245,8 +245,8 @@ impl Workspace {
 }
 
 impl SftpWindow {
-    /// The browser in `window`: its own (`embedded` false), or the main window where a layout
-    /// places it (#940), whose overlay, keyboard and close stay the workspace's.
+    /// The browser in `window`: its own (`embedded` false), or the main window where a pane shows
+    /// it (#940), whose overlay, keyboard and close stay the workspace's.
     pub(crate) fn new(
         workspace: WeakEntity<Workspace>,
         reference: Option<(SshRef, String)>,
@@ -412,7 +412,7 @@ impl SftpWindow {
     }
 
     /// Whether it can go with nothing lost: no unsaved file, and no transfer waiting to ask about
-    /// a name taken where it lands (#940: a layout that no longer places it).
+    /// a name taken where it lands (#940: its pane closed).
     pub(crate) fn can_go(&self, cx: &App) -> bool {
         self.unsaved(cx).is_none() && self.landing.is_empty()
     }

@@ -355,12 +355,6 @@ pub enum PaneEvent {
     /// A screenshot pasted into it while it runs ssh (#764): the workspace copies it to the host
     /// of the pane's profile, or refuses.
     PasteImageOnHost(std::sync::Arc<gpui::Image>),
-    /// A right-click that no program took, while the layout puts a mod in place of the
-    /// terminal's menu (#1023): the workspace opens it here, at this point in the window.
-    Menu(Point<Pixels>),
-    /// A web link clicked, while the layout names mods that handle links (#1023): the workspace
-    /// asks them, and opens it as usual when all pass.
-    Link(String),
 }
 
 /// Where a pane's printed paths lead (#848): its workspace's folder on this device, and the folder
@@ -1011,19 +1005,6 @@ impl TerminalView {
         self.terminal.paste(text);
     }
 
-    /// What the layout's terminal menu mod asked of this terminal (#1023): copy the selection,
-    /// paste the clipboard, or type `text`.
-    pub fn mod_act(&mut self, act: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match act {
-            "copy" => {
-                self.copy_selection(window, cx);
-            }
-            "paste" => self.paste(&Paste, window, cx),
-            "type" => self.type_text(text),
-            _ => {}
-        }
-    }
-
     /// The text selected in this pane.
     pub fn selection_text(&self) -> Option<String> {
         self.terminal.selection_text()
@@ -1364,11 +1345,6 @@ impl TerminalView {
             self.link_down = self.link.as_ref().map(|l| l.target.clone());
         }
         let Some(button) = report_button(event.button) else { return };
-        // #1023: a layout's terminal menu takes the right-click a program does not.
-        if button == Button::Right && self.press_local && crate::mods::replaced(cx).terminal_menu {
-            cx.emit(PaneEvent::Menu(event.position));
-            return;
-        }
         // Right-click pastes (Electron's `autoCopyPaste`; Ctrl+Shift+V works regardless).
         let pastes = button == Button::Right && crate::config::setting(cx, "autoCopyPaste", true);
         if press_goes_to_program(!self.press_local, pastes, || self.paste_target()) {
@@ -1647,10 +1623,6 @@ impl TerminalView {
                     return;
                 }
                 match (target, workspace) {
-                    // #1023: the layout's link handlers are asked first.
-                    (Target::Url(url), _) if crate::mods::replaced(cx).links => {
-                        cx.emit(PaneEvent::Link(url))
-                    }
                     (Target::Url(url), _) => open_link(&url, cx),
                     (Target::File { rel, line, col }, Some(workspace)) => {
                         cx.emit(PaneEvent::OpenPath { workspace, rel, line, col })
@@ -3323,61 +3295,6 @@ mod window_tests {
         click(x, 1, plain, (at, at), cx);
         settle(cx);
         assert_eq!(cx.opened_url().as_deref(), Some(x), "one click did not open the link");
-    }
-
-    /// #1023: WHEN a layout names its own terminal menu THEN a right-click in a terminal opens
-    /// that menu, here as the event the workspace opens it on, and pastes nothing; WHEN it names
-    /// link handlers THEN a clicked link goes to them instead of the browser.
-    #[gpui::test]
-    fn a_layouts_menu_and_link_handlers_take_the_right_click_and_the_link(cx: &mut TestAppContext) {
-        let (pane, cx) = pane_window(Mode::Off, cx);
-        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let seen = events.clone();
-        let _watch = cx.update(|_, cx| {
-            cx.subscribe(&pane, move |_, event: &PaneEvent, _| match event {
-                PaneEvent::Menu(_) => seen.borrow_mut().push("menu".to_owned()),
-                PaneEvent::Link(url) => seen.borrow_mut().push(url.clone()),
-                _ => {}
-            })
-        });
-        cx.update(|_, cx| {
-            cx.set_global(crate::mods::Replaced { terminal_menu: true, links: true });
-            cx.write_to_clipboard(ClipboardItem::new_string("pasted".into()));
-        });
-        let at = cx.update(|_, cx| {
-            let p = pane.read(cx);
-            p.placement.get().origin + point(p.cell.width / 2.0, p.cell.height / 2.0)
-        });
-        let link = "https://github.com/x";
-        cx.update(|window, cx| {
-            pane.update(cx, |p, cx| {
-                let right = MouseDownEvent {
-                    button: MouseButton::Right,
-                    position: at,
-                    modifiers: gpui::Modifiers::none(),
-                    click_count: 1,
-                    first_mouse: false,
-                };
-                p.press(&right, window, cx);
-                p.terminal.feed_output(format!("\x1b[H{link}").as_bytes());
-                p.hover_link(at, cx);
-                let down = MouseDownEvent { button: MouseButton::Left, ..right };
-                p.press(&down, window, cx);
-                let up = MouseUpEvent {
-                    button: MouseButton::Left,
-                    position: at,
-                    modifiers: gpui::Modifiers::none(),
-                    click_count: 1,
-                };
-                p.release(&up, window, cx);
-            })
-        });
-        cx.executor().advance_clock(Duration::from_millis(PATH_OPEN_DELAY_MS * 3));
-        cx.run_until_parked();
-        assert_eq!(*events.borrow(), ["menu", link]);
-        assert_eq!(cx.opened_url(), None, "the link went to the browser");
-        let sent = cx.update(|_, cx| pane.read(cx).take_sent());
-        assert!(!sent.contains("pasted"), "the right-click pasted: {sent:?}");
     }
 
     /// #556: a paste asked about first is the user's input again once written: an SSH login's

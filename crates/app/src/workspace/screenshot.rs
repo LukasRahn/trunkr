@@ -242,11 +242,7 @@ pub(crate) fn picker_lines(entry: &Entry, n: usize, cx: &App) -> (String, String
             let detail = if shows_target(&detail, cx) { detail } else { String::new() };
             (target_name(label, n, cx), detail)
         }
-        Target::Action { .. }
-        | Target::Layout { .. }
-        | Target::Duplicate { .. }
-        | Target::BlockPane { .. }
-        | Target::Pane { .. } => (label, detail),
+        Target::Action { .. } | Target::BlockPane { .. } | Target::Pane { .. } => (label, detail),
     }
 }
 

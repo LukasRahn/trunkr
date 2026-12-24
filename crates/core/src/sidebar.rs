@@ -23,22 +23,30 @@ pub fn clamp_panel_width(w: f32) -> f32 {
 /// fit, room is taken in this order: the panel down to its minimum, the sidebar down to its
 /// minimum, the terminal's minimum down to 0, the panel below its minimum, then the sidebar. The
 /// terminal goes before the columns' minimums: below them a column hides the buttons that close it.
-/// The default layout's row, as any row of a layout fits (`window_layout::fit_line`).
 pub fn fit_side_columns(
     row: f32,
     sidebar: Option<f32>,
     panel: Option<f32>,
     divider: f32,
 ) -> (f32, f32) {
-    use crate::window_layout::{Child, fit_line};
-    let column = |w: Option<f32>, min| Child { size: w.or(Some(0.0)), min, shown: w.is_some() };
-    let children = [
-        column(sidebar, SIDEBAR_MIN_WIDTH),
-        Child { size: None, min: MIN_TERMINAL_WIDTH, shown: true },
-        column(panel, PANEL_MIN_WIDTH),
-    ];
-    let fit = fit_line(row, &children, divider);
-    (fit[0], fit[2])
+    if !row.is_finite() {
+        return (0.0, 0.0);
+    }
+    let stored = |w: Option<f32>| w.filter(|w| w.is_finite()).unwrap_or(0.0).max(0.0);
+    let (mut left, mut right) = (stored(sidebar), stored(panel));
+    let dividers = (sidebar.is_some() as u8 + panel.is_some() as u8) as f32 * divider;
+    let mut over = left + right + dividers + MIN_TERMINAL_WIDTH - row;
+    let mut take = |have: f32, floor: f32| {
+        let cut = over.min(have - floor).max(0.0);
+        over -= cut;
+        have - cut
+    };
+    right = take(right, PANEL_MIN_WIDTH);
+    left = take(left, SIDEBAR_MIN_WIDTH);
+    take(MIN_TERMINAL_WIDTH, 0.0);
+    right = take(right, 0.0);
+    left = take(left, 0.0);
+    (left, right)
 }
 
 /// A drag of the sidebar's divider, beside a panel of stored width `panel` (`None`: hidden). It

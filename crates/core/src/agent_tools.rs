@@ -551,195 +551,29 @@ pub fn tools() -> Value {
     list.as_array_mut().into_iter().for_each(|tools| tools.extend(place_tools()));
     list.as_array_mut().into_iter().for_each(|tools| tools.extend(helper_tools()));
     list.as_array_mut().into_iter().for_each(|tools| tools.push(set_theme_tool()));
-    list.as_array_mut().into_iter().for_each(|tools| tools.extend(layout_tools()));
-    list.as_array_mut().into_iter().for_each(|tools| tools.extend(look_tools()));
+    list.as_array_mut().into_iter().for_each(|tools| tools.push(window_picture_tool()));
     list
 }
 
-/// `check_mod` (in a build with mods) and `window_picture` (#1025): what an agent building the
-/// look checks its work with. A check is done at once; a picture asks the user on a card, as it
-/// shows all of the window.
-fn look_tools() -> Vec<Value> {
-    let mut tools = Vec::new();
-    if Flags::this_build().mods {
-        tools.push(json!({
-            "name": CHECK_MOD,
-            "description": "Load a mod of Manifold's mods folder once, apart from the one that \
-                runs (get_context names the folder; AGENTS.md there says how to write one), and \
-                hear OK or the exact error with its file and line. The running mod is not \
-                touched, and nothing the mod asks for is done. It starts with no agents, no tab \
-                and the store as it is. A mod that waits for the user's yes or is switched off \
-                is not started. Call it after every change, before you call a mod done. Done at once, \
-                nothing is asked.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "mod": {"type": "string", "description": "The mod's id: its folder's name in the mods folder"}
-                },
-                "required": ["mod"],
-                "additionalProperties": false
-            }
-        }));
-    }
-    tools.push(json!({
+/// `window_picture` (#1025): what an agent changing the look checks its work with. It asks the
+/// user on a card, as it shows all of the window.
+fn window_picture_tool() -> Value {
+    json!({
         "name": WINDOW_PICTURE,
         "description": "A PNG picture of Manifold's window as it is now, at its size in \
-            pixels: look at it once a change to a theme, a layout or a mod is done. It shows \
+            pixels: look at it once a change to a theme is done. It shows \
             all of the window, the user's other panes too, so Manifold asks the user first; \
             this waits for their answer (up to about a minute) and says what came of it. The \
             answer names the file and carries the picture. A build of Manifold that cannot draw \
             one says so at once.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
-    }));
-    tools
-}
-
-/// `check_mod`'s mod (#1025): a mod's id, never a path.
-pub fn mod_arg(args: &Value) -> Result<String, String> {
-    let Some(id) = args.get("mod").and_then(Value::as_str) else {
-        return Err("`mod` is missing.".into());
-    };
-    let id = id.trim();
-    let ok = !id.is_empty()
-        && id.len() <= 40
-        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if !ok {
-        return Err("Not a mod's id: its folder's name, a-z, 0-9 and -, at most 40.".into());
-    }
-    Ok(id.to_owned())
-}
-
-/// `preview_layout` and `set_layout` (#940): a layout file of the layouts folder checked against
-/// the user's window, and switched to on a card; `duplicate` (#1024): a copy of a layout or a mod
-/// that is the user's.
-fn layout_tools() -> [Value; 3] {
-    let id = "The layout file's id (its file name without .json), as get_context lists it";
-    [
-        json!({
-            "name": PREVIEW_LAYOUT,
-            "description": "Check a layout file of Manifold's layouts folder (get_context names \
-                the folder; AGENTS.md there says how to write one): its problems as PROBLEMS.txt \
-                says them, then what the user's window would show at a fresh start: each block's \
-                box, what steps aside, the header's items and a small sketch. Done at once, \
-                nothing is asked.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "layout": {"type": "string", "description": format!("{id}; left out: the one in use, empty: the default layout")},
-                    "width": {"type": "number", "description": "The window's width in pixels; left out: the user's window's"},
-                    "height": {"type": "number", "description": "The window's height in pixels; left out: the user's window's"}
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": SET_LAYOUT,
-            "description": "Switch Manifold's window to a layout file of the layouts folder, or \
-                with an empty layout back to the default layout. With workspace true it becomes \
-                the layout of this tab's saved workspace instead (empty: the layout in use). \
-                Manifold asks the user first; this waits for their answer and says what came of \
-                it. A layout file with problems is not switched to: the answer says what is wrong.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "layout": {"type": "string", "description": format!("{id}; empty for the default layout")},
-                    "workspace": {"type": "boolean", "description": "For this tab's saved workspace only; left out: false"}
-                },
-                "required": ["layout"],
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": DUPLICATE,
-            "description": "Copy a layout file or a mod into a new one of the user's own, to                 change that instead: Manifold's own (ids starting with manifold-) are read-only                 and written again at every start. The copy is named \"<name> copy\" and its                 `from` names the original; a layout's copy gets copies of Manifold's mods it                 names, and names those. Done at once, nothing is asked; the answer is the copy's                 id. It switches to nothing: set_layout does that.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "layout": {"type": "string", "description": format!("{id}; empty: the default layout")},
-                    "mod": {"type": "string", "description": "A mod's id, its folder's name"}
-                },
-                "additionalProperties": false
-            }
-        }),
-    ]
-}
-
-/// What `duplicate` copies (#1024).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Duplicate {
-    /// A layout file's id, `""` for the default.
-    Layout(String),
-    /// A mod's id.
-    Mod(String),
-}
-
-/// `duplicate`'s one of `layout` and `mod`.
-pub fn duplicate_arg(args: &Value) -> Result<Duplicate, String> {
-    let text = |key: &str| args.get(key).filter(|v| !v.is_null());
-    match (text("layout"), text("mod")) {
-        (Some(_), Some(_)) | (None, None) => Err("Give one of `layout` and `mod`.".into()),
-        (Some(v), None) => match v.as_str() {
-            Some(id) if file_id_ok(id) => Ok(Duplicate::Layout(id.to_owned())),
-            _ => Err("Not a layout file's id.".into()),
-        },
-        (None, Some(v)) => match v.as_str() {
-            Some(id) if file_id_ok(id) && !id.is_empty() => Ok(Duplicate::Mod(id.to_owned())),
-            _ => Err("Not a mod's id.".into()),
-        },
-    }
+    })
 }
 
 /// A file's id as a tool names it: one line and no path, so it names a file of its folder only.
 fn file_id_ok(id: &str) -> bool {
     let path = id.contains(['/', '\\']) || id == "..";
     id.chars().count() <= 200 && !id.chars().any(char::is_control) && !path
-}
-
-/// `set_layout`'s layout (#940), `""` for the default, and whether it is for the asking tab's
-/// saved workspace.
-pub fn layout_arg(args: &Value) -> Result<(String, bool), String> {
-    let Some(id) = args.get("layout").and_then(Value::as_str) else {
-        return Err("`layout` is missing.".into());
-    };
-    if !file_id_ok(id) {
-        return Err("Not a layout file's id.".into());
-    }
-    let workspace = match args.get("workspace") {
-        None | Some(Value::Null) => false,
-        Some(v) => v.as_bool().ok_or("`workspace` is not true or false.")?,
-    };
-    Ok((id.to_owned(), workspace))
-}
-
-/// The largest window `preview_layout` draws, a side.
-const PREVIEW_MAX: f64 = 10_000.0;
-
-/// What `preview_layout` asks to draw: a layout file's id and a window size, each optional.
-pub type LayoutPreview = (Option<String>, Option<(f32, f32)>);
-
-/// `preview_layout`'s layout (`None`: the one in use; `""`: the default) and window size
-/// (`None`: the user's window's), each side 1 to [`PREVIEW_MAX`] pixels.
-pub fn preview_args(args: &Value) -> Result<LayoutPreview, String> {
-    let layout = match args.get("layout") {
-        None | Some(Value::Null) => None,
-        Some(v) => match v.as_str() {
-            Some(id) if file_id_ok(id) => Some(id.to_owned()),
-            _ => return Err("Not a layout file's id.".into()),
-        },
-    };
-    let side = |key: &str| match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => match v.as_f64() {
-            Some(n) if (1.0..=PREVIEW_MAX).contains(&n) => Ok(Some(n as f32)),
-            _ => Err(format!("`{key}` is not a size from 1 to {PREVIEW_MAX} pixels.")),
-        },
-    };
-    let size = match (side("width")?, side("height")?) {
-        (Some(w), Some(h)) => Some((w, h)),
-        (None, None) => None,
-        _ => return Err("Give both `width` and `height`, or neither.".into()),
-    };
-    Ok((layout, size))
 }
 
 /// `set_theme` (#815): Manifold's theme switched to a theme file of the themes folder, on a card.
@@ -867,8 +701,7 @@ fn place_tools() -> [Value; 5] {
                 is a terminal, block a part of Manifold's window such as Files), the panes you started with run_in_pane, each with its name, the \
                 user's saved workspaces (name, folder on this computer, whether one is open in a \
                 tab), where Manifold has them, their port forwards (name, kind, port, state), the \
-                themes folder (its themes, the one in use) and the layouts folder (its layouts, \
-                 the one in use, this tab's saved workspace's own), and which tools the user \
+                themes folder (its themes, the one in use), and which tools the user \
                  allowed to run without a card here (tools: without_card, ask, note). \
                  A long list ends with {{\"not_listed\": n}}. No pane of another tab, and no \
                  pane's output. Done at once, nothing is asked.", if about_on() {
@@ -1274,11 +1107,7 @@ pub const CLOSE_TAB: &str = "close_tab";
 pub const SEND_TO_PANE: &str = "send_to_pane";
 pub const WAIT_FOR_PANE: &str = "wait_for_pane";
 pub const SET_THEME: &str = "set_theme";
-pub const PREVIEW_LAYOUT: &str = "preview_layout";
-pub const SET_LAYOUT: &str = "set_layout";
-pub const CHECK_MOD: &str = "check_mod";
 pub const WINDOW_PICTURE: &str = "window_picture";
-pub const DUPLICATE: &str = "duplicate";
 /// The About server's one tool (#1091).
 pub const UPDATE_ABOUT: &str = crate::workspace_about::UPDATE_TOOL;
 
@@ -1287,8 +1116,7 @@ pub fn is_tool(name: &str) -> bool {
     [OPEN_FOLDER, RUN_IN_PANE, READ_OUTPUT, NAME_PANE, OPEN_FILE, CREATE_WORKSPACE].contains(&name)
         || [LIST_SSH_PROFILES, SSH_RUN, SWITCH_FOLDER, GET_CONTEXT, OPEN_WORKSPACE].contains(&name)
         || [CLOSE_PANE, CLOSE_TAB, TEST_SSH, ADD_SSH, SEND_TO_PANE, WAIT_FOR_PANE].contains(&name)
-        || [SET_THEME, PREVIEW_LAYOUT, SET_LAYOUT, DUPLICATE, WINDOW_PICTURE].contains(&name)
-        || name == CHECK_MOD && Flags::this_build().mods
+        || [SET_THEME, WINDOW_PICTURE].contains(&name)
         || name == OPEN_URL && Flags::this_build().browser_pane
         || [START_FORWARD, STOP_FORWARD, ADD_FORWARD].contains(&name)
             && Flags::this_build().port_forwards
@@ -1310,7 +1138,7 @@ pub const ALLOWED: &str = "agentToolsAllowed";
 /// not the agent's (`close_pane` on a pane it did not start, #627; `stop_port_forward` on a
 /// forward it did not switch on, #667); [`ALLOW_ALONE`] and what of
 /// [`SSH_ON_SEAL`] logs in but for their own sealed Allow.
-pub const ALLOWABLE: [&str; 10] = [
+pub const ALLOWABLE: [&str; 9] = [
     OPEN_FOLDER,
     RUN_IN_PANE,
     OPEN_FILE,
@@ -1320,7 +1148,6 @@ pub const ALLOWABLE: [&str; 10] = [
     CLOSE_PANE,
     STOP_FORWARD,
     SET_THEME,
-    SET_LAYOUT,
 ];
 
 /// The tools of [`ALLOWABLE`] whose call that logs in over SSH (`run_in_pane` with `ssh`, a saved
@@ -1442,19 +1269,10 @@ pub fn instructions() -> String {
     }
     text.push_str(
         " To make or change a Manifold theme, call get_context for the themes folder and read \
-        AGENTS.md there; set_theme switches to it. To arrange Manifold's window another way, \
-        read AGENTS.md in its layouts folder (get_context names it): preview_layout checks a \
-        layout against the user's window and set_layout switches to it. window_picture shows \
+        AGENTS.md there; set_theme switches to it. window_picture shows \
         you Manifold's window as it is now, once the user agreed on a card: look at it when a \
         change of the look is done.",
     );
-    if Flags::this_build().mods {
-        text.push_str(
-            " To make or change a mod (a tab of the user's own in Manifold's right panel), call \
-            get_context for the mods folder and read AGENTS.md there; check_mod loads it once and \
-            says OK or the exact error.",
-        );
-    }
     text
 }
 
@@ -2833,52 +2651,6 @@ mod tests {
         const { assert!(WAIT_SECS < 50) };
     }
 
-    /// #940: set_layout can go without a card in Settings (never on its own sealed Allow: the way
-    /// back always works), preview_layout needs none, and both take a file's id, never a path.
-    #[test]
-    fn duplicate_takes_one_of_a_layout_and_a_mod() {
-        assert!(is_tool(DUPLICATE) && !ALLOWABLE.contains(&DUPLICATE));
-        let l = duplicate_arg(&json!({"layout": "manifold-ide"}));
-        assert_eq!(l, Ok(Duplicate::Layout("manifold-ide".into())));
-        assert_eq!(duplicate_arg(&json!({"layout": ""})), Ok(Duplicate::Layout(String::new())));
-        assert_eq!(duplicate_arg(&json!({"mod": "clock"})), Ok(Duplicate::Mod("clock".into())));
-        assert!(duplicate_arg(&json!({"mod": ""})).is_err());
-        assert!(duplicate_arg(&json!({"mod": "../x"})).is_err());
-        assert!(duplicate_arg(&json!({"layout": "a", "mod": "b"})).is_err());
-        assert!(duplicate_arg(&json!({})).is_err());
-    }
-
-    #[test]
-    fn set_layout_is_allowable_and_preview_layout_needs_no_card() {
-        assert!(is_tool(SET_LAYOUT) && ALLOWABLE.contains(&SET_LAYOUT));
-        assert!(!ALLOW_ALONE.contains(&SET_LAYOUT), "the way back always works");
-        assert!(is_tool(PREVIEW_LAYOUT) && !ALLOWABLE.contains(&PREVIEW_LAYOUT));
-        assert!(instructions().contains(SET_LAYOUT) && instructions().contains(PREVIEW_LAYOUT));
-        assert_eq!(layout_arg(&json!({"layout": "focus"})), Ok(("focus".into(), false)));
-        assert_eq!(
-            layout_arg(&json!({"layout": "", "workspace": true})),
-            Ok((String::new(), true))
-        );
-        assert!(layout_arg(&json!({"layout": "../x"})).is_err());
-        assert!(layout_arg(&json!({"layout": "a\nb"})).is_err());
-        assert!(layout_arg(&json!({"layout": "a", "workspace": "yes"})).is_err());
-        assert!(layout_arg(&json!({})).is_err());
-        assert_eq!(preview_args(&json!({})), Ok((None, None)));
-        let sized = json!({"layout": "focus", "width": 800, "height": 600});
-        assert_eq!(preview_args(&sized), Ok((Some("focus".into()), Some((800.0, 600.0)))));
-        assert!(preview_args(&json!({"width": 800})).is_err(), "one side only");
-        assert!(preview_args(&json!({"width": 0, "height": 600})).is_err());
-        assert!(preview_args(&json!({"width": 1e9, "height": 600})).is_err());
-        assert!(preview_args(&json!({"layout": "a/b"})).is_err());
-    }
-
-    /// #941: where mods are made is named, in a build that has them.
-    #[test]
-    fn instructions_name_the_mods_guide() {
-        let named = instructions().contains("get_context for the mods folder and read AGENTS.md");
-        assert_eq!(named, Flags::this_build().mods);
-    }
-
     /// #815: set_theme is listed, can go without a card in Settings, and takes a theme file's id
     /// as it is (spaces too), or nothing for the built-in theme, but never a path.
     #[test]
@@ -2963,12 +2735,7 @@ mod tests {
         assert_eq!(forward_name_arg(&json!({"name": " db "})), Ok("db".into()));
         assert!(forward_name_arg(&json!({"name": "a\nb"})).is_err());
         assert!(forward_name_arg(&json!({})).is_err());
-        all.extend([SEND_TO_PANE, WAIT_FOR_PANE, SET_THEME, PREVIEW_LAYOUT, SET_LAYOUT]);
-        all.push(DUPLICATE);
-        if Flags::this_build().mods {
-            all.push(CHECK_MOD);
-        }
-        all.push(WINDOW_PICTURE);
+        all.extend([SEND_TO_PANE, WAIT_FOR_PANE, SET_THEME, WINDOW_PICTURE]);
         assert_eq!(names, all);
         assert!(names.iter().all(|n| is_tool(n)));
         assert_eq!(is_tool(OPEN_URL), browser, "no browser pane, no open_url");
@@ -3969,27 +3736,12 @@ mod look_tests {
         assert_eq!(content.as_array().unwrap().len(), 2);
     }
 
-    #[test]
-    fn check_mod_takes_an_id_never_a_path() {
-        assert_eq!(mod_arg(&json!({"mod": " ci-status "})), Ok("ci-status".into()));
-        for bad in [json!({}), json!({"mod": ""}), json!({"mod": "../x"}), json!({"mod": "A"})] {
-            assert!(mod_arg(&bad).is_err(), "{bad}");
-        }
-        assert!(mod_arg(&json!({"mod": "a".repeat(41)})).is_err());
-        assert_eq!(is_tool(CHECK_MOD), Flags::this_build().mods);
-        assert_eq!(instructions().contains(CHECK_MOD), Flags::this_build().mods);
-        assert!(instructions().contains(WINDOW_PICTURE));
-        // What a check starts with, so an agent reads no error as more than it is.
-        let says = tools().to_string();
-        assert_eq!(says.contains("no agents, no tab"), Flags::this_build().mods);
-    }
-
     /// #1025: a picture shows all of the window, so no
     /// setting but its own sealed Allow answers `window_picture` without a card: not the one for
     /// all tools, nor a `true` an agent could write into the config. The tool says that it asks.
     #[test]
     fn a_picture_goes_without_a_card_only_on_its_own_sealed_allow() {
-        assert!(is_tool(WINDOW_PICTURE));
+        assert!(is_tool(WINDOW_PICTURE) && instructions().contains(WINDOW_PICTURE));
         assert!(ALLOW_ALONE.contains(&WINDOW_PICTURE) && !ALLOWABLE.contains(&WINDOW_PICTURE));
         let all = json!({ALLOW_ALL: true});
         assert!(!allowed(Some(&all), WINDOW_PICTURE), "All tools let it through");

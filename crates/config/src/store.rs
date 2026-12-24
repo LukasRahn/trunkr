@@ -81,16 +81,6 @@ impl ConfigFile {
         self.path.as_deref()
     }
 
-    /// Whether settings this device had are gone: this start moved the damaged file aside, or an
-    /// earlier one did and no save has come since (its backup is there, the file is not).
-    pub fn lost_settings(&self) -> bool {
-        match &self.fallback {
-            Fallback::Corrupt { backup } => backup.is_some(),
-            Fallback::Missing => self.path().is_some_and(|p| sibling(p, ".bak").exists()),
-            Fallback::None | Fallback::Unreadable => false,
-        }
-    }
-
     /// Writes `config` atomically. `Ok(false)`: refused — the file could not be read (or not moved
     /// aside) when it was opened, and writing would replace the user's real settings with these;
     /// or there is no file.

@@ -73,8 +73,8 @@ impl Applied {
     }
 }
 
-/// What the way back says it brought back (#940).
-pub(super) const WAY_BACK_SAID: &str = "Default layout and Graphite";
+/// What the way back says it brought back.
+pub(super) const WAY_BACK_SAID: &str = "Back to Graphite";
 
 /// Whether `e` is the way back's key (#815): `Ctrl+Shift+R`, on a Mac `Shift+Cmd+R`.
 pub(super) fn is_way_back(e: &KeyDownEvent) -> bool {
@@ -202,38 +202,12 @@ impl Workspace {
         }
     }
 
-    /// #1026: the theme in use as the themes folder last read it good, or the config's built-in
-    /// one: what shows after a package's Remove gave back the theme in use before it.
-    pub(super) fn show_theme_in_use(&mut self, cx: &mut Context<Self>) {
-        let file = crate::theme_files::in_use(cx);
-        let files = cx.try_global::<crate::theme_files::ThemeFiles>();
-        let good = file.as_ref().and_then(|f| Some(files?.look.good.get(f)?.palette));
-        match (file, good) {
-            (Some(file), Some(palette)) => self.apply_theme(palette, Some(file), cx),
-            _ => {
-                let theme = config_of(cx).map(crate::theme::from_config);
-                self.apply_theme(Palette::builtin(theme.unwrap_or_default()), None, cx);
-            }
-        }
-    }
-
     /// #815: back to Graphite from any theme. It ends this device's theme file and writes nothing
-    /// else, so Graphite stays until a theme is picked or the config's theme changes. #940: and
-    /// back to the default layout, which ends this device's layout file.
+    /// else, so Graphite stays until a theme is picked or the config's theme changes.
     pub(super) fn way_back(&mut self, cx: &mut Context<Self>) {
         (self.open.trial, self.open.trying) = (None, None);
         crate::theme_files::set_in_use(cx, None);
         self.apply_theme(Palette::builtin(ThemeId::Graphite), None, cx);
-        crate::layout_files::set_in_use(cx, None);
-        self.show_layout(None, cx);
-        // For the rest of the run, until a layout is picked again.
-        (self.layout_want, self.layout_back) = (None, true);
-        // The drawer's Undo would set what the user just left (#1173); its agent hears of it.
-        let talk = &mut self.customise.talk;
-        if !talk.turns.is_empty() {
-            talk.drop_undos();
-            talk.tell("The user went back to the default theme and layout (Ctrl+Shift+R).".into());
-        }
     }
 
     /// #942: the user's Try of the gallery's entry `id`: its theme shows once fetched, unless a
@@ -565,34 +539,6 @@ mod tests {
             assert_eq!(theme_files::in_use(cx), None);
             assert_eq!(crate::config::setting_value(cx, "theme").cloned(), theme);
         });
-    }
-
-    /// #940: the way back shows the default layout and Graphite, whatever was in use, ends the
-    /// layout file on this device, and says what came back.
-    #[gpui::test]
-    fn the_way_back_shows_the_default_layout_and_graphite(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx);
-        let tmp = tempfile::tempdir().unwrap();
-        write_forest(tmp.path(), FOREST);
-        open_with_forest(tmp.path(), cx);
-        let layouts = tmp.path().join(crate::layout_files::FOLDER);
-        std::fs::create_dir_all(&layouts).unwrap();
-        std::fs::write(layouts.join("focus.json"), r#"{"name":"Focus","body":"panes"}"#).unwrap();
-        cx.update(|window, cx| {
-            cx.set_global(crate::layout_files::open(Some(layouts)));
-            let pick = super::super::SetLayout { id: "focus".into() };
-            view.update(cx, |ws, cx| ws.set_layout(&pick, window, cx));
-        });
-        let shown =
-            |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).layout.name.clone());
-        assert_eq!(shown(cx), "Focus");
-        cx.simulate_keystrokes(WAY_BACK);
-        assert_eq!(shown(cx), "Default");
-        cx.update(|_, cx| {
-            assert_eq!(crate::theme::palette(cx), Palette::builtin(ThemeId::Graphite));
-            assert_eq!(crate::layout_files::in_use(cx), None);
-        });
-        assert_eq!(last_toast(cx).as_deref(), Some(WAY_BACK_SAID));
     }
 
     /// #815: the way back reaches past an open dialog.

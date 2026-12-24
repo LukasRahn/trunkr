@@ -2448,40 +2448,6 @@ mod tests {
         assert!(!drawn(cx, "lib-skills-list"), "the skills are not on this part");
     }
 
-    /// #1026: a package's row draws what it holds and has no Try; its card says what arrives
-    /// together; a package whose files do not read here offers Build from recipe.
-    #[gpui::test]
-    fn a_package_row_says_what_it_holds_and_offers_its_recipe(cx: &mut gpui::TestAppContext) {
-        use crate::gallery_package::tests::{RECIPE_MD, christmas, files};
-        let (view, panel, cx) = library(cx);
-        let page = on_part(&panel, Part::Themes, cx);
-        let entry = christmas(&files("{}"));
-        cx.update(|_, cx| {
-            page.update(cx, |page, cx| page.show(Part::Themes, cx));
-            cx.global_mut::<crate::theme_gallery::Shelf>().gallery.entries = vec![entry];
-        });
-        draw(cx);
-        for name in [
-            "lib-entry-theme-christmas",
-            "lib-holds-theme-christmas",
-            "lib-install-theme-christmas",
-        ] {
-            assert!(drawn(cx, name), "{name} is not drawn");
-        }
-        assert!(!drawn(cx, "lib-try-theme-christmas"), "a package has no Try");
-        assert!(!drawn(cx, "lib-recipe-theme-christmas"));
-        click(cx, "lib-install-theme-christmas");
-        assert_eq!(dialogs(&view, cx), 1);
-        assert!(drawn(cx, "lib-package-holds"), "the card says what arrives together");
-        cx.simulate_keystrokes("escape");
-        cx.update(|_, cx| {
-            let shelf = cx.global_mut::<crate::theme_gallery::Shelf>();
-            shelf.recipes.insert("christmas".into(), RECIPE_MD.into());
-        });
-        draw(cx);
-        assert!(drawn(cx, "lib-recipe-theme-christmas"), "Build from recipe is offered");
-    }
-
     /// #942: Install… opens a card with the theme's picture and where its file comes from; its
     /// Install puts the file in themes, in use, and on screen.
     #[gpui::test]

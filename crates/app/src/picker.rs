@@ -3,10 +3,6 @@
 //! `manifold_core::picker`; this is the card, the keys and the mouse. It lies over the window
 //! beside the workspace's content, as Electron's `#launcher` lies over the page, so no workspace
 //! chord acts while it has the keys. A choice closes it and hands the workspace an action to run.
-//!
-//! With Customise (#986, flag `CUSTOMISE`) it is also the line that asks Manifold:
-//! when nothing matches and the text reads as an instruction it turns into it on its own
-//! (`manifold_core::customise::AskSwitch`), Tab switches by hand, Shift+Enter always asks.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,8 +16,6 @@ use gpui::{
 use manifold_config::atomic::write_atomic;
 use manifold_config::repair::Config;
 use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::customise::{AskSwitch, Mode, NOT_INSTALLED};
-use manifold_core::flags::Flags;
 use manifold_core::home::same_path;
 use manifold_core::layout::PaneId;
 use manifold_core::path_links::{effective_path, ws_link_key};
@@ -34,37 +28,27 @@ use manifold_core::ssh::{Destination, SshRef, parse_destination};
 use manifold_core::wizard::ssh_ref_json;
 use manifold_core::{ssh, workspaces};
 use manifold_ui::motion::{self, Curve, Side};
-use manifold_ui::text_input_actions::{Backspace, Newline};
+use manifold_ui::text_input_actions::Backspace;
 use manifold_ui::{
     PickerRow, ScrollArea, TextFieldEvent, TextInput, Tip, chrome, hsla, shadow, ui_font,
 };
 use serde_json::{Value, json};
 
 use crate::config::AppConfig;
-use crate::icons;
 use crate::workspace::screenshot;
 use crate::workspace::{
-    AskManifold, ClosePane, CloseTab, Duplicate, EvenPanes, FindInPane, FlipSplit, NewTab,
-    OpenBlockPane, OpenFolder, OpenHome, OpenOffice, OpenSettings, OpenSsh, OpenWorkspace,
-    ReopenTab, SetLayout, ShowPane, ShowSideTab, SplitAgent, SplitBrowser, SplitDown, SplitRight,
-    SwitchPaneSsh, ToggleMaximize, ToggleSidePanel, ToggleSidebar,
+    ClosePane, CloseTab, EvenPanes, FindInPane, FlipSplit, NewTab, OpenBlockPane, OpenFolder,
+    OpenHome, OpenOffice, OpenSettings, OpenSsh, OpenWorkspace, ReopenTab, ShowPane, ShowSideTab,
+    SplitAgent, SplitBrowser, SplitDown, SplitRight, SwitchPaneSsh, ToggleMaximize,
+    ToggleSidePanel, ToggleSidebar,
 };
 
-actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss, Close, SwitchMode]);
+actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
 
 const CONTEXT: &str = "Picker";
 /// PageUp/PageDown step: about one screenful of the 320 px list.
 const PAGE: isize = 8;
 const PLACEHOLDER: &str = "Search…  (@ SSH, > actions)";
-/// The same where it can ask Manifold too (#986).
-const PLACEHOLDER_ASK: &str = "Search or ask\u{2026}  (@ SSH, > actions)";
-/// The field's placeholder while it asks.
-const ASK_PLACEHOLDER: &str = "Tell Manifold\u{2026}";
-/// The line under the field while it asks: what it is for.
-const ASK_LINE: &str = "Manifold's look, layout, workspaces and SSH";
-/// The ask chip's tooltip: the keys nobody finds alone.
-const ASK_TIP: &str =
-    "Enter asks Manifold. Shift+Enter asks from the search too; Tab switches back.";
 
 /// The field's placeholder: a pane's "All SSH targets…" lists nothing but SSH targets (#610).
 fn placeholder(switch: Option<PaneId>) -> &'static str {
@@ -84,9 +68,8 @@ pub fn bindings(close: Option<&str>) -> Vec<KeyBinding> {
         KeyBinding::new("pageup", PageUp, c),
         KeyBinding::new("pagedown", PageDown, c),
         KeyBinding::new("escape", Dismiss, c),
-        KeyBinding::new("tab", SwitchMode, c),
     ];
-    keys.extend(close.map(|k| KeyBinding::new(k, Close, c)));
+    keys.extend(close.map(|k| KeyBinding::new(k, Dismiss, c)));
     keys
 }
 
@@ -111,13 +94,6 @@ pub struct Picker {
     restore: Option<WeakFocusHandle>,
     /// A pane's "All SSH targets…" (#606): SSH targets only, and a pick switches this pane.
     switch: Option<PaneId>,
-    /// Whether it can ask Manifold (#986), and then whether Claude Code is there to ask.
-    ask: Option<bool>,
-    /// Search or ask, and how it switches.
-    ask_switch: AskSwitch,
-    mode: Mode,
-    /// Counts the switches: each one's motion runs anew.
-    switches: usize,
     /// Each open pane's mark, as its sidebar row shows it (#990).
     marks: HashMap<PaneId, &'static [u8]>,
     _events: Subscription,
@@ -143,18 +119,12 @@ impl Picker {
             Some(file) => entries(&file.0.config, &hosts, &actions, panes, switch.is_some()),
             None => entries(&Config::default(), &hosts, &actions, panes, switch.is_some()),
         };
-        // The layouts among the actions (#940); not in a pane's list of SSH targets.
-        if switch.is_none() {
-            let layouts = crate::workspace::layout_choices(cx);
-            entries.extend(manifold_core::picker::layout_entries(&layouts));
-            // #1024: the layout that shows and each mod, copied as the user's own.
-            let (layout, mods) = crate::workspace::duplicate_choices(cx);
-            entries.extend(manifold_core::picker::duplicate_entries(&layout, &mods));
-        }
         // Every block a pane can show, beside the active pane (#940): only with a tab to open in.
         if switch.is_none() && state.has_tab {
-            let blocks: Vec<(String, String)> =
-                crate::workspace::pane_blocks().iter().map(|b| (b.id(), b.name())).collect();
+            let blocks: Vec<(String, String)> = crate::workspace::pane_blocks()
+                .iter()
+                .map(|b| (b.id().to_owned(), b.name().to_owned()))
+                .collect();
             entries.extend(manifold_core::picker::block_pane_entries(&blocks));
         }
         // Screenshot mode lists no private workspace, as the sidebar and Home (#944), nor its
@@ -180,13 +150,9 @@ impl Picker {
                 _ => true,
             });
         }
-        // Asking needs Customise; a pane's list of SSH targets never asks.
-        let ask = (Flags::this_build().customise && switch.is_none())
-            .then(crate::workspace::customise::claude_here);
         let input = cx.new(|cx| {
             let mut input = TextInput::new(false, query, cx);
-            let shown = if ask.is_some() { PLACEHOLDER_ASK } else { placeholder(switch) };
-            input.set_placeholder(shown.into(), cx);
+            input.set_placeholder(placeholder(switch).into(), cx);
             input
         });
         let restore = window.focused(cx).map(|h| h.downgrade());
@@ -202,10 +168,6 @@ impl Picker {
             scroll: ScrollHandle::new(),
             restore,
             switch,
-            ask,
-            ask_switch: AskSwitch::default(),
-            mode: Mode::Search,
-            switches: 0,
             marks: HashMap::new(),
             _events: events,
         };
@@ -233,11 +195,8 @@ impl Picker {
         match event {
             TextFieldEvent::Changed => {
                 self.navigated = false;
-                let text = self.input.read(cx).text();
-                self.ask_switch.edited(&text);
                 self.refilter(cx);
             }
-            TextFieldEvent::Submit if self.mode == Mode::Ask => self.ask(cx),
             TextFieldEvent::Submit => {
                 if let Some(at) = self.selected {
                     self.choose_at(at, window, cx);
@@ -250,55 +209,6 @@ impl Picker {
         let query = self.input.read(cx).text();
         self.rows = rows(&self.entries, &query, &self.mru);
         self.select(start_selection(&self.rows, &query), cx);
-        self.follow_mode(cx);
-    }
-
-    /// Search or ask, as the text, the hits and the switch say now (#986).
-    fn follow_mode(&mut self, cx: &mut Context<Self>) {
-        let mode = if self.ask.is_some() {
-            let hit = self.rows.iter().any(|r| matches!(r, Row::Entry(_)));
-            self.ask_switch.mode(&self.input.read(cx).text(), hit)
-        } else {
-            Mode::Search
-        };
-        if mode == self.mode {
-            return;
-        }
-        self.mode = mode;
-        self.switches += 1;
-        let shown = match mode {
-            Mode::Ask => ASK_PLACEHOLDER,
-            Mode::Search => PLACEHOLDER_ASK,
-        };
-        self.input.update(cx, |input, cx| input.set_placeholder(shown.into(), cx));
-        cx.notify();
-    }
-
-    /// Tab: search or ask by hand.
-    fn switch_mode(&mut self, _: &SwitchMode, _: &mut Window, cx: &mut Context<Self>) {
-        if self.ask.is_none() {
-            return;
-        }
-        self.ask_switch.tab(self.mode);
-        self.follow_mode(cx);
-    }
-
-    /// Shift+Enter: asks Manifold, whatever the search lists.
-    fn ask_now(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
-        if self.ask.is_some() {
-            cx.stop_propagation();
-            self.ask(cx);
-        }
-    }
-
-    /// The text to the Customise agent. Without Claude Code the line under the field
-    /// says so, and nothing goes.
-    fn ask(&mut self, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).text().trim().to_owned();
-        if text.is_empty() || self.ask != Some(true) {
-            return;
-        }
-        cx.emit(PickerEvent::Closed(Some(Box::new(AskManifold { text }))));
     }
 
     fn select(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
@@ -331,18 +241,8 @@ impl Picker {
         self.step(PAGE, cx);
     }
 
-    /// The chord that opened it: closes it, asking or not.
-    fn close(&mut self, _: &Close, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(PickerEvent::Closed(None));
-    }
-
-    /// Esc: while it asks, back to the search first (#986); then it closes.
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
-        if self.ask_switch.escape(self.mode) {
-            cx.emit(PickerEvent::Closed(None));
-        } else {
-            self.follow_mode(cx);
-        }
+        cx.emit(PickerEvent::Closed(None));
     }
 
     /// Electron's #1093: on an SSH row reached with the arrows, Backspace puts the
@@ -439,18 +339,6 @@ impl Picker {
         Tip::new(("picker-tip", at), tip, row).into_any_element()
     }
 
-    /// Whether Claude Code is there to ask, whatever this machine's `PATH` says (#986).
-    #[cfg(test)]
-    pub(crate) fn assume_claude(&mut self, found: bool) {
-        self.ask = self.ask.map(|_| found);
-    }
-
-    /// Search or ask, now (#986).
-    #[cfg(test)]
-    pub(crate) fn mode(&self) -> Mode {
-        self.mode
-    }
-
     /// Each open pane's mark, which its row in the list shows (#990).
     pub fn set_marks(&mut self, marks: HashMap<PaneId, &'static [u8]>, cx: &mut Context<Self>) {
         self.marks = marks;
@@ -511,7 +399,6 @@ impl Render for Picker {
             .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_folder(cx)))
             .child("+ Add folder…");
-        let asking = self.mode == Mode::Ask;
         let card = div()
             .id("picker")
             .key_context(CONTEXT)
@@ -520,40 +407,14 @@ impl Render for Picker {
             .on_action(cx.listener(Self::page_up))
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::dismiss))
-            .on_action(cx.listener(Self::close))
-            .on_action(cx.listener(Self::switch_mode))
-            .on_action(cx.listener(Self::ask_now))
             .capture_action(cx.listener(Self::backspace))
             // A press anywhere else closes it and goes on to what it hit, as in Electron.
             .on_mouse_down_out(
                 cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(PickerEvent::Closed(None))),
-            );
-        let card = if self.ask.is_none() {
-            card.child(field_box(&self.input, focused, &t))
-                .child(list_box("picker-list", &self.scroll, list))
-                .when(self.switch.is_none(), |card| card.child(add))
-        } else if asking {
-            // The list folds away; the field takes the accent and says what Enter does.
-            let field = ask_field(&self.input, Mode::Ask, &t);
-            let below = ask_line(self.ask == Some(true), &t);
-            let id = ("picker-ask", self.switches);
-            card.child(motion::fade_in(div().flex().flex_col().child(field).child(below), id, cx))
-        } else {
-            let field = ask_field(&self.input, Mode::Search, &t);
-            let rest = div().flex().flex_col().min_h(px(0.0)).child(list_box(
-                "picker-list",
-                &self.scroll,
-                list,
-            ));
-            let rest = rest.child(add);
-            // Back from asking, the list comes in again; at the start it is simply there.
-            let rest = if self.switches == 0 {
-                rest.into_any_element()
-            } else {
-                motion::fade_in(rest, ("picker-search", self.switches), cx).into_any_element()
-            };
-            card.child(field).child(rest)
-        };
+            )
+            .child(field_box(&self.input, focused, &t))
+            .child(list_box("picker-list", &self.scroll, list))
+            .when(self.switch.is_none(), |card| card.child(add));
         place_card(card, "picker-in", window, cx)
     }
 }
@@ -571,55 +432,6 @@ pub(crate) fn field_box(input: &Entity<TextInput>, focused: bool, t: &ChromeThem
         .text_size(px(tokens::UI_FONT_LG))
         .text_color(hsla(t.text))
         .child(input.clone())
-}
-
-/// The field where Ctrl+K can ask too (#986): a magnifier in front while it searches; while it
-/// asks Claude Code's mark, a taller box in the accent and the "↵ Ask" chip, whose tip names
-/// the keys.
-fn ask_field(input: &Entity<TextInput>, mode: Mode, t: &ChromeTheme) -> Div {
-    let asking = mode == Mode::Ask;
-    let (mark, colour) =
-        if asking { (icons::CLAUDE, t.accent) } else { (icons::SEARCH, t.text_faint) };
-    let field = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(8.0))
-        .px(px(12.0))
-        .py(px(if asking { 13.0 } else { 10.0 }))
-        .bg(hsla(t.bg))
-        .border_1()
-        .border_color(hsla(if asking { t.accent } else { t.border_active }))
-        .rounded(manifold_ui::rpx(6.0))
-        .text_size(px(tokens::UI_FONT_LG))
-        .text_color(hsla(t.text))
-        .child(icons::icon(mark, 15.0).text_color(hsla(colour)))
-        .child(div().flex_1().min_w(px(0.0)).child(input.clone()));
-    if !asking {
-        return field;
-    }
-    let chip = div()
-        .flex_none()
-        .px(px(7.0))
-        .py(px(1.0))
-        .rounded(manifold_ui::rpx(5.0))
-        .border_1()
-        .border_color(hsla(t.border))
-        .text_size(px(tokens::UI_FONT_SM))
-        .text_color(hsla(t.text_dim))
-        .child("\u{21b5} Ask");
-    field.child(Tip::new("picker-ask-tip", ASK_TIP, chip))
-}
-
-/// The one line under the field while it asks: what it is for, or that Claude Code is missing.
-fn ask_line(found: bool, t: &ChromeTheme) -> Div {
-    let (text, colour) = if found { (ASK_LINE, t.text_faint) } else { (NOT_INSTALLED, t.danger) };
-    div()
-        .mt(px(8.0))
-        .px(px(4.0))
-        .text_size(px(tokens::UI_FONT_SM))
-        .text_color(hsla(colour))
-        .child(text)
 }
 
 /// The list under the field, at most 320 px, then it scrolls.
@@ -704,10 +516,6 @@ fn entry_action(entry: &Entry, switch: Option<PaneId>) -> Option<Box<dyn Action>
         Target::Workspace { id } => Some(Box::new(OpenWorkspace { id: id.clone() })),
         Target::Action { id, .. } => action_for(id),
         Target::Pane { id, .. } => Some(Box::new(ShowPane { id: *id })),
-        Target::Layout { id } => Some(Box::new(SetLayout { id: id.clone().unwrap_or_default() })),
-        Target::Duplicate { mod_id } => {
-            Some(Box::new(Duplicate { mod_id: mod_id.clone().unwrap_or_default() }))
-        }
         Target::BlockPane { block } => Some(Box::new(OpenBlockPane { block: block.clone() })),
         Target::Ssh { reference, .. } => {
             let (target, name) = (ssh_ref_json(reference), entry.tab_name().to_owned());
@@ -741,7 +549,6 @@ pub(crate) fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "files" => Box::new(ShowSideTab { tab: "files".into() }),
         "home" => Box::new(OpenHome),
         "settings" => Box::new(OpenSettings),
-        "customise" => Box::new(crate::workspace::OpenCustomise),
         "office" => Box::new(OpenOffice),
         "activity" => Box::new(crate::workspace::OpenActivity),
         "sftp" => Box::new(crate::sftp::OpenSftp),

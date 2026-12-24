@@ -10,8 +10,6 @@
 # so no blank inside one argument: "--gallery;--actions workspace::SplitRight,workspace::NewTab".
 # $WAIT: seconds from the start to the picture (default 8; --actions run 400 ms apart).
 # $SHOT_CONFIG: a config to start from (manifold.config.json), else the app's defaults.
-# $SHOT_LAYOUT: a layout file, layouts/shot.json (a config picks it: settings.layoutFile "shot").
-# $SHOT_MODS: non-empty puts the example mods (crates/mods/example-mods) into the data folder.
 # Writes shots/<n>.png, shots/<n>.log (the app's log at info level) and shots/index.txt.
 set -euo pipefail
 
@@ -31,14 +29,6 @@ else
   if [ -n "${SHOT_CONFIG:-}" ]; then
     mkdir -p "$HOME/.config/manifold-native"
     printf '%s' "$SHOT_CONFIG" > "$HOME/.config/manifold-native/manifold.config.json"
-  fi
-  if [ -n "${SHOT_LAYOUT:-}" ]; then
-    mkdir -p "$HOME/.config/manifold-native/layouts"
-    printf '%s' "$SHOT_LAYOUT" > "$HOME/.config/manifold-native/layouts/shot.json"
-  fi
-  if [ -n "${SHOT_MODS:-}" ]; then
-    mkdir -p "$HOME/.config/manifold-native/mods"
-    cp -r "$(dirname "$0")/../crates/mods/example-mods/." "$HOME/.config/manifold-native/mods/"
   fi
 fi
 

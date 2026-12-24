@@ -50,25 +50,6 @@ pub fn ask_conflict(
     open_dialog(window, cx, opts, then);
 }
 
-/// [`ask_discard`] for several files at once (#996): one is named, more are counted.
-pub fn ask_discard_all(
-    names: &[String],
-    window: &mut Window,
-    cx: &mut App,
-    then: impl FnOnce(&mut Window, &mut App) + 'static,
-) {
-    if let [one] = names {
-        return ask_discard(one, window, cx, then);
-    }
-    let body = format!("{} files have changes you haven’t saved.", names.len());
-    let title = "Discard unsaved changes?";
-    confirm(window, cx, title, body, "Discard", "Keep editing", move |yes, window, cx| {
-        if yes {
-            then(window, cx);
-        }
-    });
-}
-
 /// "Discard unsaved changes?" (`confirmDiscard`); `then` runs on Discard.
 pub fn ask_discard(
     name: &str,

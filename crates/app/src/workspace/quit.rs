@@ -196,8 +196,6 @@ impl Workspace {
         if let Some(sftp) = self.sftp_window() {
             let _ = sftp.update(cx, |_, window, _| window.remove_window());
         }
-        // So do the mods' windows (#1023), for the same reason.
-        self.close_mod_windows(cx);
     }
 }
 
@@ -230,6 +228,7 @@ pub(super) mod tests {
     use manifold_core::keep_terminals;
     use manifold_core::layout::{PaneId, Tabs};
     use manifold_core::shell::PaneLaunch;
+    use manifold_core::window_layout::Block;
     use serde_json::json;
 
     use super::{Answer, lost_body};
@@ -275,15 +274,6 @@ pub(super) mod tests {
                 }
             });
         });
-        (view, cx)
-    }
-
-    /// Panes 1 and 2 in one tab, both running, nothing kept (#1023's terminal menu).
-    pub(in crate::workspace) fn two_panes(
-        cx: &mut TestAppContext,
-    ) -> (Entity<Workspace>, &mut VisualTestContext) {
-        let (view, cx) = setup(cx, None, &[]);
-        super::super::areas::tests::draw(cx);
         (view, cx)
     }
 
@@ -612,15 +602,13 @@ pub(super) mod tests {
         });
     }
 
-    /// #940: a file with unsaved changes in the SFTP browser a layout placed in the main window
-    /// is named before anything closes, as its window's is.
-    #[gpui::test]
-    fn a_quit_names_the_placed_sftp_editors_unsaved_file(cx: &mut TestAppContext) {
-        cx.update(manifold_ui::init);
-        let (view, cx) = super::super::onboarding::bare_window(cx);
-        let text = r#"{"body":{"row":["panes",{"block":"sftp","size":500}]}}"#;
-        super::super::areas::tests::use_file(&view, text, cx);
-        let sftp = cx.update(|_, cx| view.read(cx).sftp_view()).expect("the browser is placed");
+    /// The SFTP browser in a pane of the main window, a file there open and changed.
+    fn edited_in_an_sftp_pane(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_block_pane(Block::Sftp, window, cx));
+        });
+        super::super::areas::tests::draw(cx);
+        let sftp = cx.update(|_, cx| view.read(cx).sftp_view()).expect("the pane's browser");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.txt");
         std::fs::write(&path, "one\n").unwrap();
@@ -628,28 +616,28 @@ pub(super) mod tests {
         sftp.update_in(cx, |w, window, cx| w.edit_for_test(path, window, cx));
         cx.run_until_parked();
         sftp.update(cx, |w, cx| w.type_for_test("x", cx));
+    }
+
+    /// #940: a file with unsaved changes in the SFTP browser a pane shows is named before anything
+    /// closes, as its window's is.
+    #[gpui::test]
+    fn a_quit_names_the_sftp_panes_unsaved_file(cx: &mut TestAppContext) {
+        let (view, cx) = super::super::areas::tests::window(cx);
+        edited_in_an_sftp_pane(&view, cx);
         assert!(!quit(&view, cx), "quit without a word");
         cx.update(|_, cx| assert_eq!(view.read(cx).unsaved_docs(cx), ["notes.txt"]));
     }
 
-    /// #940: a layout that no longer places the SFTP browser keeps its view while its editor has
-    /// unsaved changes, so nothing typed there is lost.
+    /// #940: the SFTP browser outlives its pane while its editor has unsaved changes, so nothing
+    /// typed there is lost.
     #[gpui::test]
-    fn a_placed_sftp_editor_with_unsaved_changes_outlives_its_place(cx: &mut TestAppContext) {
-        cx.update(manifold_ui::init);
-        let (view, cx) = super::super::onboarding::bare_window(cx);
-        let text = r#"{"body":{"row":["panes",{"block":"sftp","size":500}]}}"#;
-        super::super::areas::tests::use_file(&view, text, cx);
-        let sftp = cx.update(|_, cx| view.read(cx).sftp_view()).expect("the browser is placed");
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("notes.txt");
-        std::fs::write(&path, "one\n").unwrap();
-        let path = path.to_string_lossy().into_owned();
-        sftp.update_in(cx, |w, window, cx| w.edit_for_test(path, window, cx));
-        cx.run_until_parked();
-        sftp.update(cx, |w, cx| w.type_for_test("x", cx));
-        let other = r#"{"body":{"row":["panes",{"block":"memory","size":300}]}}"#;
-        super::super::areas::tests::use_file(&view, other, cx);
+    fn an_sftp_editor_with_unsaved_changes_outlives_its_pane(cx: &mut TestAppContext) {
+        let (view, cx) = super::super::areas::tests::window(cx);
+        edited_in_an_sftp_pane(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.close_pane(ws.active, window, cx));
+        });
+        super::super::areas::tests::draw(cx);
         assert!(cx.update(|_, cx| view.read(cx).sftp_view().is_some()), "the edit is gone");
         cx.update(|_, cx| assert_eq!(view.read(cx).unsaved_docs(cx), ["notes.txt"]));
     }

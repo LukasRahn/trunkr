@@ -33,8 +33,6 @@ use super::office::Sent;
 
 actions!(workspace, [OpenSmokeChecks]);
 
-/// The list's name for the mods (`manifold.smokeChecks()`, #1072).
-const PART: &str = "smokeChecks";
 /// What the agent hears when its check went on the list, or was there already.
 pub(super) const ADDED: &str = "Added to the user's smoke-test list.";
 pub(super) const ALREADY: &str = "That check is on the user's smoke-test list already.";
@@ -84,10 +82,7 @@ impl SmokeChecks {
     pub(super) fn get(cx: &mut App) -> &mut SmokeChecks {
         if !cx.has_global::<SmokeChecks>() {
             let file = crate::config::data_dir(cx).map(|dir| dir.join(FILE));
-            let loaded = SmokeChecks::read(file, keep_aside);
-            let told = loaded.checks.to_mods();
-            cx.set_global(loaded);
-            crate::mods::set_part(cx, PART, told);
+            cx.set_global(SmokeChecks::read(file, keep_aside));
         }
         cx.global_mut::<SmokeChecks>()
     }
@@ -100,13 +95,11 @@ impl SmokeChecks {
     /// Changes the list with `edit` and saves it; whoever shows it is told.
     fn edit<R>(cx: &mut App, edit: impl FnOnce(&mut Checks) -> R) -> R {
         SmokeChecks::get(cx);
-        let (out, told) = cx.update_global::<SmokeChecks, _>(|s, _| {
+        cx.update_global::<SmokeChecks, _>(|s, _| {
             let out = edit(&mut s.checks);
             s.save();
-            (out, s.checks.to_mods())
-        });
-        crate::mods::set_part(cx, PART, told);
-        out
+            out
+        })
     }
 
     fn save(&self) {
@@ -220,12 +213,11 @@ impl Workspace {
     }
 }
 
-/// The card's content: the checks, newest first. Also a column where a layout places `smoke`
-/// (#940).
+/// The card's content: the checks, newest first. Also in a pane (#940).
 pub(super) struct SmokeList {
     workspace: WeakEntity<Workspace>,
     scroll: ScrollHandle,
-    /// In a layout's column: the list fills it, no cap on its height.
+    /// In a pane: the list fills it, no cap on its height.
     column: bool,
     _list: Subscription,
 }
@@ -330,7 +322,7 @@ impl Render for SmokeList {
                 .into_any_element();
         }
         let rows: Vec<_> = checks.iter().enumerate().map(|(at, c)| self.row(at, c, cx)).collect();
-        // A bordered box of rows, as the Worktrees dialog's, scrolling past 360 px; in a column
+        // A bordered box of rows, as the Worktrees dialog's, scrolling past 360 px; in a pane
         // the rows alone, scrolling past its height.
         let area = ScrollArea::new("smoke-list", &self.scroll);
         if self.column {
@@ -387,34 +379,6 @@ fn ask_note(workspace: WeakEntity<Workspace>, id: u64, window: &mut Window, cx: 
     });
 }
 
-impl Workspace {
-    /// What a mod's click asked of the list (#1072): the same as the list's own buttons. A
-    /// "Doesn't work" asks for its note as the list does.
-    pub(super) fn smoke_act(
-        &mut self,
-        act: &str,
-        args: &serde_json::Value,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !Flags::this_build().smoke_checks {
-            return;
-        }
-        let id = args["id"].as_u64().unwrap_or(0);
-        match act {
-            "smoke.works" => SmokeChecks::edit(cx, |c| c.works(id)),
-            "smoke.reopen" => SmokeChecks::edit(cx, |c| c.reopen(id)),
-            "smoke.remove" => SmokeChecks::edit(cx, |c| c.remove(id)),
-            "smoke.clearDone" => SmokeChecks::edit(cx, |c| c.clear_done() > 0),
-            "smoke.fails" if SmokeChecks::get(cx).checks.get(id).is_some() => {
-                ask_note(cx.entity().downgrade(), id, window, cx);
-                true
-            }
-            _ => false,
-        };
-    }
-}
-
 /// "Clear done (n)" while `done` checks are ticked off or failed.
 fn clear_done(done: usize, cx: &mut Context<SmokeList>) -> Option<Button> {
     (done > 0).then(|| {
@@ -427,7 +391,7 @@ fn clear_done(done: usize, cx: &mut Context<SmokeList>) -> Option<Button> {
 }
 
 impl Workspace {
-    /// The smoke-test list where a layout places `smoke` (#940): one view, made on its first draw.
+    /// The smoke-test list in a pane (#940): one view, made on its first draw.
     pub(super) fn render_smoke_column(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let workspace = cx.entity().downgrade();
         let list = self.smoke_list.get_or_init(|| {
@@ -519,161 +483,27 @@ mod tests {
         cx.update(|_, cx| assert_eq!(SmokeChecks::open_count(cx), 2));
     }
 
-    /// #940: WHEN a layout places the smoke tests in the body THEN the list shows there and its
-    /// Works marks a check.
+    /// #940: the list opened as a pane shows there, and its Works marks a check.
     #[gpui::test]
-    fn the_smoke_list_shows_in_a_column(cx: &mut gpui::TestAppContext) {
+    fn the_smoke_list_shows_in_a_pane(cx: &mut gpui::TestAppContext) {
         if !super::super::smoke_checks_offered() {
             return;
         }
-        use super::super::areas::tests::{at, draw, use_file, window};
+        use super::super::areas::tests::{at, draw, window};
         let (view, cx) = window(cx);
         let added = cx.update(|_, cx| {
             SmokeChecks::edit(cx, |c| c.add("Open Settings", Origin::default(), 1))
         });
         let Ok(Added::New(id)) = added else { panic!("not added: {added:?}") };
-        use_file(&view, r#"{"body":{"row":["panes",{"block":"smoke","size":320}]}}"#, cx);
+        let block = manifold_core::window_layout::Block::Smoke;
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(block, window, cx)));
+        draw(cx);
         let works: &'static str = format!("button:smoke-works-{id}").leak();
         let works = at(works, cx).center();
         cx.simulate_click(works, gpui::Modifiers::none());
         draw(cx);
         let state = cx.update(|_, cx| checks(cx).first().map(|c| c.state));
         assert_eq!(state, Some(State::Works));
-        assert!(cx.debug_bounds("smoke-column").is_some(), "the column went");
-    }
-    /// The shipped `manifold-smoke` read into the mods folder of `data`, as a start writes it.
-    fn smoke_mod(
-        data: &Path,
-        cx: &mut gpui::VisualTestContext,
-    ) -> std::sync::mpsc::Receiver<manifold_mods::runner::Out> {
-        let item = manifold_core::shipped::MODS.iter().find(|m| m.id == MOD).unwrap();
-        let file = |name: &str| item.files.iter().find(|(p, _)| *p == name).unwrap().1;
-        let mods = [(MOD, file("mod.json"), file("main.js"))];
-        cx.update(|_, cx| crate::mods::test_mods(cx, data, &mods))
-    }
-
-    const MOD: &str = "manifold-smoke";
-
-    /// #1072: WHEN no layout names `manifold-smoke` THEN it does not run, has no tab of its own
-    /// and Settings says it is unused; WHEN the layout in use names it THEN it runs, and stops once the layout drops it.
-    #[gpui::test]
-    fn the_smoke_mod_runs_only_where_a_layout_names_it(cx: &mut gpui::TestAppContext) {
-        use super::super::areas::tests::{draw, use_file, window};
-        let tmp = tempfile::tempdir().unwrap();
-        let (view, cx) = window(cx);
-        let _said = smoke_mod(tmp.path(), cx);
-        draw(cx);
-        let runs = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| crate::mods::test_rights(cx, MOD)).is_some()
-        };
-        assert!(!runs(cx), "it runs while no layout names it");
-        assert!(cx.update(|_, cx| crate::mods::tabs(cx)).is_empty(), "it has a tab");
-        let unused = |cx: &mut gpui::VisualTestContext| {
-            let list = cx.update(|_, cx| crate::mods::list(cx));
-            list.iter().find(|m| m.id == MOD).map(|m| m.unused)
-        };
-        assert_eq!(unused(cx), Some(true), "Settings offers a switch that cannot hold");
-        use_file(&view, r#"{"body":{"row":["panes",{"block":"mod:manifold-smoke"}]}}"#, cx);
-        draw(cx);
-        assert!(runs(cx), "the layout names it and it does not run");
-        assert_eq!(unused(cx), Some(false));
-        assert!(cx.update(|_, cx| crate::mods::tabs(cx)).is_empty(), "it has a tab");
-        use_file(&view, r#"{"body":{"row":["panes"]}}"#, cx);
-        draw(cx);
-        assert!(!runs(cx), "it runs on after the layout dropped it");
-    }
-
-    /// #1072: WHEN the layout names `manifold-smoke` THEN it lists the checks, each with Works and
-    /// Doesn't work; WHEN the user clicks its Works THEN the check is marked as working.
-    #[gpui::test]
-    fn the_smoke_mod_lists_the_checks_and_its_works_marks_one(cx: &mut gpui::TestAppContext) {
-        if !super::super::smoke_checks_offered() {
-            return;
-        }
-        use super::super::areas::tests::{draw, use_file, window};
-        use manifold_mods::runner::Out;
-        use manifold_mods::view::Node;
-        let tmp = tempfile::tempdir().unwrap();
-        let (view, cx) = window(cx);
-        let said = smoke_mod(tmp.path(), cx);
-        let added = cx.update(|_, cx| {
-            SmokeChecks::edit(cx, |c| c.add("Open Settings", Origin::default(), 1))
-        });
-        let Ok(Added::New(id)) = added else { panic!("not added: {added:?}") };
-        use_file(&view, r#"{"body":{"row":["panes",{"block":"mod:manifold-smoke"}]}}"#, cx);
-        draw(cx);
-        // The view that lists the check, as the app takes it in.
-        fn find<'a>(node: &'a Node, f: &dyn Fn(&Node) -> bool) -> Option<&'a Node> {
-            if f(node) {
-                return Some(node);
-            }
-            match node {
-                Node::Column(parts) | Node::Row(parts) => parts.iter().find_map(|p| find(p, f)),
-                _ => None,
-            }
-        }
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let shown = loop {
-            let left = end.saturating_duration_since(std::time::Instant::now());
-            let out = said.recv_timeout(left).expect("the mod showed no list within 20 seconds");
-            if let Out::Show(_, node) = &out {
-                let node = node.clone();
-                cx.update(|_, cx| crate::mods::take_out(out, cx));
-                let lists =
-                    |n: &Node| matches!(n, Node::Text { text, .. } if text == "Open Settings");
-                if find(&node, &lists).is_some() {
-                    break node;
-                }
-            }
-        };
-        let label =
-            |l: &'static str| move |n: &Node| matches!(n, Node::Button { label, .. } if label == l);
-        assert!(find(&shown, &label("Doesn't work")).is_some(), "{shown:?}");
-        assert!(find(&shown, &label("Works")).is_some(), "{shown:?}");
-        // Drawn where the layout puts it; its Works is its third text or button.
-        draw(cx);
-        let tab = cx.debug_bounds("mod-tab-manifold-smoke").expect("the mod is not drawn");
-        let works = cx.debug_bounds("button:mod-manifold-smoke-button-3").expect("no Works");
-        assert!(tab.contains(&works.center()), "{tab:?} {works:?}");
-        cx.simulate_click(works.center(), gpui::Modifiers::none());
-        // The action, then the list as it shows the check now: done, with Reopen.
-        let mut reopen = false;
-        while !reopen {
-            let left = end.saturating_duration_since(std::time::Instant::now());
-            let out = said.recv_timeout(left).expect("no Reopen within 20 seconds");
-            if let Out::Show(_, node) = &out {
-                reopen = find(node, &label("Reopen")).is_some();
-            }
-            cx.update(|_, cx| crate::mods::take_out(out, cx));
-            draw(cx);
-        }
-        let state = cx.update(|_, cx| checks(cx).into_iter().find(|c| c.id == id).map(|c| c.state));
-        assert_eq!(state, Some(State::Works));
-    }
-
-    /// #1072: WHEN a mod from a link (or the gallery, or another device) asks to mark a check
-    /// THEN the check stays as it was: Manifold's actions are for the user's own mods and its
-    /// shipped ones.
-    #[gpui::test]
-    fn someone_elses_mod_cannot_mark_a_check(cx: &mut gpui::TestAppContext) {
-        if !super::super::smoke_checks_offered() {
-            return;
-        }
-        use super::super::areas::tests::{draw, window};
-        use manifold_mods::runner::Out;
-        let tmp = tempfile::tempdir().unwrap();
-        let (_view, cx) = window(cx);
-        let mods = [("ci", r#"{ "name": "CI" }"#, "manifold.show('tick');")];
-        let _said = cx.update(|_, cx| crate::mods::test_mods_from(cx, tmp.path(), &mods, "link"));
-        let added = cx.update(|_, cx| {
-            SmokeChecks::edit(cx, |c| c.add("Open Settings", Origin::default(), 1))
-        });
-        let Ok(Added::New(id)) = added else { panic!("not added: {added:?}") };
-        let run = cx.update(|_, cx| crate::mods::test_run(cx, "ci"));
-        let act = Out::Act(format!("ci {run}"), "smoke.works", serde_json::json!({ "id": id }));
-        cx.update(|_, cx| crate::mods::take_out(act, cx));
-        draw(cx);
-        let state = cx.update(|_, cx| checks(cx).into_iter().find(|c| c.id == id).map(|c| c.state));
-        assert_eq!(state, Some(State::Open), "someone else's mod marked the check");
+        assert!(cx.debug_bounds("smoke-column").is_some(), "the list went");
     }
 }

@@ -70,8 +70,6 @@ impl Workspace {
     pub(super) fn log_tool_call(&mut self, request: &ToolRequest, cx: &mut Context<Self>) {
         let asked = match request {
             ToolRequest::GetContext { .. }
-            | ToolRequest::PreviewLayout { .. }
-            | ToolRequest::CheckMod { .. }
             | ToolRequest::ReadOutput { .. }
             | ToolRequest::WaitForPane { .. }
             | ToolRequest::ListSshProfiles { .. }
@@ -79,10 +77,6 @@ impl Workspace {
             ToolRequest::UpdateAbout { .. } => "update the workspace's About".to_owned(),
             ToolRequest::SendToPane { target, .. } => format!("send pane {target} a message"),
             ToolRequest::WindowPicture { .. } => "see a picture of the window".to_owned(),
-            ToolRequest::Duplicate { what, .. } => match what {
-                manifold_core::agent_tools::Duplicate::Layout(id) => format!("copy layout {id}"),
-                manifold_core::agent_tools::Duplicate::Mod(id) => format!("copy mod {id}"),
-            },
             ToolRequest::OpenFolder { path, .. } => format!("open {}", path.display()),
             ToolRequest::SwitchFolder { path, .. } => {
                 format!("move the workspace to {}", path.display())
@@ -105,11 +99,6 @@ impl Workspace {
             ToolRequest::StopForward { name, .. } => format!("stop port forward {name}"),
             ToolRequest::SetTheme { theme, .. } if theme.is_empty() => "set theme built-in".into(),
             ToolRequest::SetTheme { theme, .. } => format!("set theme {theme}"),
-            ToolRequest::SetLayout { layout, workspace, .. } => {
-                let layout = if layout.is_empty() { "default" } else { layout.as_str() };
-                let whose = if *workspace { " for its workspace" } else { "" };
-                format!("set layout {layout}{whose}")
-            }
             ToolRequest::AddForward { ask, .. } => {
                 format!("add port forward {}", ask.forward.name)
             }
@@ -223,10 +212,6 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // A layout's Activity mod in its place (#1064).
-        if let Some(part) = self.render_mod_activity(t, cx) {
-            return part;
-        }
         let rows = self.activity_agents(cx);
         let mut items: Vec<AnyElement> = Vec::new();
         let mut at = 0;
@@ -272,45 +257,6 @@ impl Workspace {
         ScrollArea::new("activity-panel", &self.side.activity_scroll)
             .padding(0.0, 8.0)
             .children(items)
-            .into_any_element()
-    }
-
-    /// Activity as the board (#940, `"form": "board"`): every agent's card in the column of its
-    /// state, in the panel's order; no log.
-    pub(super) fn render_activity_board(
-        &self,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        // A layout's Activity mod in its place (#1064).
-        if let Some(part) = self.render_mod_activity(t, cx) {
-            return part;
-        }
-        let rows = self.activity_agents(cx);
-        let mut at = 0;
-        let mut columns = Vec::new();
-        for (group, of) in sections(&rows) {
-            let id = format!("activity-board-{}", group.id());
-            let mut column = div()
-                .debug_selector(move || id)
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(heading(group, of.len(), t));
-            if of.is_empty() {
-                let selector = format!("activity-empty-{}", group.id());
-                column = column.child(nothing(selector, group.empty(), t));
-            }
-            for row in of {
-                column = column.child(self.agent_card(at, row, t, cx));
-                at += 1;
-            }
-            columns.push(column);
-        }
-        ScrollArea::new("activity-board", &self.side.activity_scroll)
-            .padding(0.0, 8.0)
-            .child(div().flex().items_start().gap(px(8.0)).px(px(4.0)).children(columns))
             .into_any_element()
     }
 
@@ -776,41 +722,6 @@ mod tests {
         assert_eq!(line(cx), "Done \u{b7} 1m4s");
     }
 
-    /// #940: WHEN Activity's form is the board THEN the agents show as cards in
-    /// columns by state.
-    #[gpui::test]
-    fn the_board_shows_the_agents_in_columns_by_state(cx: &mut TestAppContext) {
-        let (view, cx) = setup_tabs(cx, 3, true);
-        set_status(&view, 1, info(Status::Waiting, "Needs input"), cx);
-        set_status(&view, 2, info(Status::Working, "Editing"), cx);
-        set_status(&view, 4, info(Status::Done, "Done"), cx); // the other tab
-        let text = r#"{"body":{"row":["panes",{"block":"activity","form":"board","size":900}]}}"#;
-        crate::workspace::areas::tests::use_file(&view, text, cx);
-        let column_of = |leaf: &str, cx: &mut VisualTestContext| {
-            let card = bounds(format!("activity-agent-{leaf}"), cx)
-                .unwrap_or_else(|| panic!("{leaf} has no card"));
-            Group::ALL
-                .into_iter()
-                .find(|g| {
-                    let column = bounds(format!("activity-board-{}", g.id()), cx);
-                    column.is_some_and(|c| c.left() <= card.left() && card.right() <= c.right())
-                })
-                .map_or("", |g| g.id())
-        };
-        draw(cx);
-        assert_eq!(column_of("pane-1", cx), "needs-you");
-        assert_eq!(column_of("pane-2", cx), "working");
-        assert_eq!(column_of("pane-4", cx), "done");
-        assert!(!drawn("activity-agent-pane-3", cx), "a pane without an agent has a card");
-        // Side by side: four columns in a row.
-        let tops: Vec<_> = Group::ALL
-            .iter()
-            .map(|g| bounds(format!("activity-board-{}", g.id()), cx).expect("a column").top())
-            .collect();
-        assert!(tops.windows(2).all(|w| w[0] == w[1]), "not one row of columns: {tops:?}");
-        assert!(!drawn("activity-clear", cx) && !drawn("activity-no-entries", cx), "the log");
-    }
-
     /// #760: WHEN the panel is open THEN every agent of every tab sits in the section of its
     /// state; a pane without an agent has no card.
     #[gpui::test]
@@ -1002,133 +913,5 @@ mod tests {
             view.read(cx).panes[&1].view.read(cx).focus_handle().is_focused(window)
         });
         assert!(keys, "the keys are not back in the pane");
-    }
-
-    /// What the layout's Activity mod shows now, as one text.
-    fn mod_shows(cx: &mut VisualTestContext) -> String {
-        format!("{:?}", cx.update(|_, cx| crate::mods::slot_view(cx, "activity")))
-    }
-
-    /// The first button the layout's Activity mod shows: the first agent's.
-    fn first_button(cx: &mut VisualTestContext) -> Option<u32> {
-        use manifold_mods::view::Node;
-        fn find(node: &Node) -> Option<u32> {
-            match node {
-                Node::Button { click, .. } => Some(*click),
-                Node::Column(parts) | Node::Row(parts) => parts.iter().find_map(find),
-                _ => None,
-            }
-        }
-        let view = cx.update(|_, cx| crate::mods::slot_view(cx, "activity"));
-        view.and_then(|(_, view)| find(view.as_ref()?))
-    }
-
-    /// The layout naming mod `id` (running `main`) as its Activity, the panel open on it.
-    fn activity_through(
-        view: &Entity<Workspace>,
-        data: &std::path::Path,
-        id: &str,
-        main: &str,
-        cx: &mut VisualTestContext,
-    ) -> std::sync::mpsc::Receiver<manifold_mods::runner::Out> {
-        use crate::workspace::mod_parts::tests::{mods_on, pump};
-        let said = mods_on(data, &[(id, main)], cx);
-        let layout = format!(
-            r#"{{"body": {{"row": ["panes", "activity"]}}, "parts": {{"activity": "mod:{id}"}}}}"#
-        );
-        crate::workspace::areas::tests::use_file(view, &layout, cx);
-        open_panel(view, cx);
-        pump(&said, cx, "the mod running", |cx| cx.update(|_, cx| crate::mods::running(cx, id)));
-        said
-    }
-
-    /// #1064: WHEN the user opens Activity THEN the shipped mod shows every agent under its
-    /// state's section over the log; WHEN an agent's state changes THEN it follows.
-    #[gpui::test]
-    fn the_shipped_activity_mod_lists_the_agents_by_state_and_follows(cx: &mut TestAppContext) {
-        use crate::workspace::mod_parts::tests::{pump, shipped_main_of};
-        let tmp = tempfile::tempdir().unwrap();
-        let (view, cx) = setup(cx, 2);
-        set_status(&view, 1, info(Status::Working, "build"), cx);
-        set_status(&view, 2, info(Status::Waiting, "tests"), cx);
-        let main = shipped_main_of("manifold-activity");
-        let said = activity_through(&view, tmp.path(), "manifold-activity", main, cx);
-        pump(&said, cx, "the agents in their sections", |cx| {
-            let shows = mod_shows(cx);
-            ["Needs you 1", "Working 1", "Done 0", "Nobody needs you"]
-                .iter()
-                .all(|w| shows.contains(w) != (*w == "Nobody needs you"))
-                && shows.contains("Needs your input")
-        });
-        assert!(drawn("activity-mod", cx), "the mod is not in the panel");
-        assert!(!drawn("activity-section-needs-you", cx), "Manifold's own list shows too");
-        set_status(&view, 1, info(Status::Done, "build"), cx);
-        pump(&said, cx, "the agent moved to Done", |cx| {
-            let shows = mod_shows(cx);
-            shows.contains("Done 1") && shows.contains("Working 0")
-        });
-    }
-
-    /// #1064: WHEN the user clicks an agent in the Activity mod THEN its pane shows.
-    #[gpui::test]
-    fn a_click_on_an_agent_in_the_activity_mod_shows_its_pane(cx: &mut TestAppContext) {
-        use crate::workspace::mod_parts::tests::{pump, shipped_main_of};
-        let tmp = tempfile::tempdir().unwrap();
-        let (view, cx) = setup(cx, 2);
-        set_status(&view, 2, info(Status::Waiting, "tests"), cx);
-        let main = shipped_main_of("manifold-activity");
-        let said = activity_through(&view, tmp.path(), "manifold-activity", main, cx);
-        pump(&said, cx, "the agent's button", |cx| first_button(cx).is_some());
-        assert_eq!(cx.update(|_, cx| view.read(cx).active), 1);
-        let click = first_button(cx).unwrap();
-        let at = crate::mods::CopyAt::Slot("activity".into());
-        cx.update(|_, cx| crate::mods::click(cx, "manifold-activity", Some(&at), click));
-        pump(&said, cx, "its pane shown", |cx| cx.update(|_, cx| view.read(cx).active == 2));
-    }
-
-    /// #1136: WHEN a layout names a mod from the gallery, a link or a sync for Activity THEN it
-    /// gets no activity, also once an agent's state changed, and Manifold's own list shows.
-    #[gpui::test]
-    fn a_mod_from_elsewhere_gets_no_activity_and_manifolds_list_shows(cx: &mut TestAppContext) {
-        use crate::workspace::mod_parts::tests::foreign_mod_on;
-        let (view, cx) = setup(cx, 1);
-        for origin in ["gallery", "link", "sync"] {
-            let tmp = tempfile::tempdir().unwrap();
-            let main = "manifold.show(JSON.stringify(manifold.activity()));";
-            let _said = foreign_mod_on(tmp.path(), ("feed", main), origin, cx);
-            let layout = r#"{"body": {"row": ["panes", "activity"]},
-                "parts": {"activity": "mod:feed"}}"#;
-            crate::workspace::areas::tests::use_file(&view, layout, cx);
-            open_panel(&view, cx);
-            for status in [Status::Working, Status::Waiting] {
-                set_status(&view, 1, info(status, "Editing"), cx);
-                assert!(!drawn("activity-mod", cx), "{origin}: it shows in Activity's place");
-                assert!(drawn("activity-agent-pane-1", cx), "{origin}: Manifold's list is gone");
-                let copy = cx.update(|_, cx| crate::mods::slot_view(cx, "activity"));
-                assert!(copy.is_none(), "{origin}: it was told the agents and the log");
-            }
-        }
-    }
-
-    /// #1064: WHEN the user duplicates `manifold-activity` and the layout names the copy THEN
-    /// the copy's changes show in its place.
-    #[gpui::test]
-    fn a_copy_of_the_activity_mod_shows_its_changes(cx: &mut TestAppContext) {
-        use crate::workspace::mod_parts::tests::{pump, shipped_main_of};
-        let tmp = tempfile::tempdir().unwrap();
-        let mods_dir = tmp.path().join("shipped");
-        let mut written = std::collections::BTreeMap::new();
-        let items = manifold_core::shipped::MODS;
-        crate::shipped::install(crate::shipped::Kind::Mods, &mods_dir, items, &mut written);
-        let copy =
-            crate::shipped::duplicate_mod(&mods_dir, "manifold-activity", &mut |_, _| Ok(()))
-                .unwrap();
-        assert_eq!(copy, "activity-copy");
-        let main = std::fs::read_to_string(mods_dir.join(&copy).join("main.js")).unwrap();
-        assert_eq!(main, shipped_main_of("manifold-activity"), "the copy is the shipped code");
-        let changed = main.replace("\"Log\"", "\"History\"");
-        let (view, cx) = setup(cx, 1);
-        let said = activity_through(&view, tmp.path(), &copy, &changed, cx);
-        pump(&said, cx, "the copy's change", |cx| mod_shows(cx).contains("History"));
     }
 }

@@ -200,27 +200,6 @@ pub fn set_hidden(config: &Config, id: &str, hidden: bool) -> Result<Config, Ref
     }))
 }
 
-/// The layout file a saved workspace shows while its tab is active (#940); `None`: the layout
-/// in use.
-pub fn layout_of(w: &Value) -> Option<&str> {
-    w.get("layout").and_then(Value::as_str).filter(|id| !id.is_empty())
-}
-
-/// Sets the layout file `id` shows (#940); `None` deletes the key, so the layout in use shows.
-pub fn set_layout(config: &Config, id: &str, layout: Option<&str>) -> Result<Config, Refused> {
-    if find(config, id).is_none() {
-        return Err(Refused::Missing);
-    }
-    Ok(map_one(config, id, |w| match layout {
-        Some(layout) => {
-            w.insert("layout".into(), layout.into());
-        }
-        None => {
-            w.shift_remove("layout");
-        }
-    }))
-}
-
 /// Marks `id` private or not (#762). Unmarking deletes the key.
 pub fn set_private(config: &Config, id: &str, private: bool) -> Result<Config, Refused> {
     if find(config, id).is_none() {
@@ -892,22 +871,5 @@ mod tests {
         assert!(can_pin(&three, "d", MAX_PINNED));
         let full = pins_then(&["a", "b", "c", "d"], vec![both_ws("x", 0)]);
         assert_eq!(set_pinned(&full, "x", true, MAX_PINNED), Err(Refused::Limit));
-    }
-
-    /// #940: a saved workspace's layout is a key of its entry, after the others; none deletes it.
-    #[test]
-    fn a_workspaces_layout_is_a_key_of_its_entry() {
-        let config: Config = serde_json::from_value(json!({
-            "workspaces": [{"id": "w1", "name": "One", "rootCwd": "/a"}]
-        }))
-        .unwrap();
-        let set = set_layout(&config, "w1", Some("focus")).unwrap();
-        let w = find(&set, "w1").unwrap();
-        assert_eq!(layout_of(w), Some("focus"));
-        let keys: Vec<&String> = w.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["id", "name", "rootCwd", "layout"]);
-        let unset = set_layout(&set, "w1", None).unwrap();
-        assert_eq!(find(&unset, "w1").unwrap(), find(&config, "w1").unwrap());
-        assert!(set_layout(&config, "w9", Some("focus")).is_err());
     }
 }

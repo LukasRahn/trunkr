@@ -426,24 +426,12 @@ mod tests {
         }
     }
 
-    /// #815: the theme file in use is kept as it is, and so is the built-in theme under it; so is
-    /// the layout file in use (#940).
+    /// #815: the theme file in use is kept as it is, and so is the built-in theme under it.
     #[test]
     fn keeps_the_theme_file() {
-        let c = r(json!({"settings": {"theme": "nord", "themeFile": "forest", "layoutFile": "x"}}));
+        let c = r(json!({"settings": {"theme": "nord", "themeFile": "forest"}}));
         assert_eq!(settings(&c)["theme"], "nord");
         assert_eq!(settings(&c)["themeFile"], "forest");
-        assert_eq!(settings(&c)["layoutFile"], "x");
-    }
-
-    /// #941: the yeses to mods and the asking's switch are kept as they are: their seals are read
-    /// where they are used.
-    #[test]
-    fn keeps_the_yeses_to_mods() {
-        let mods = json!({"clock": {"on": "v10a", "grant": "v10b"}});
-        let c = r(json!({"settings": {"mods": mods, "modsAsk": "v10c"}}));
-        assert_eq!(settings(&c)["mods"], mods);
-        assert_eq!(settings(&c)["modsAsk"], "v10c");
     }
 
     /// #944: screenshot mode's switches are kept as they are, as Electron's repair keeps them.

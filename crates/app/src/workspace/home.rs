@@ -636,8 +636,6 @@ impl Workspace {
     /// Home over the sidebar and the panes (Electron's `showStart`): from the chord, the brand,
     /// and whenever the last tab goes.
     pub(super) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The last tab gone: no workspace's layout under Home (#940).
-        self.follow_tab_layout(window, cx);
         let open = self.open_workspaces();
         let tabs = self.tabs.count();
         self.home.update(cx, |home, cx| home.show(open, tabs, window, cx));

@@ -44,8 +44,6 @@ struct CardLook {
     /// The pointer is over another pane's card (#557).
     dimmed: bool,
     border: Rgba,
-    /// Its line's width: the layout's frame (#1022), else the theme's.
-    width: Pixels,
 }
 
 impl CardLook {
@@ -59,12 +57,6 @@ impl Workspace {
     /// line around it in the accent while it is the active pane (#754: never its session
     /// colour, which shows on the header's icon only).
     pub(super) fn render_card(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
-        // The layout's frame sets the corners of the card and of what is in it (#1022).
-        let radius = self.pane_frame(cx).radius;
-        manifold_ui::with_radius(radius, || self.render_card_now(id, cx))
-    }
-
-    fn render_card_now(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
         if self.is_browser(id) {
             return self.render_browser_card(id, cx);
         }
@@ -92,17 +84,14 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .bg(hsla(t.bg))
-            .border(look.width)
+            .border(manifold_ui::line())
             .border_color(hsla(look.border))
             .rounded(manifold_ui::rpx(CARD_RADIUS))
             .child(spot)
-            .children(self.frame_paint(id, cx))
             // Where the tour frames "the pane".
             .when(look.active, |d| d.child(onboarding::probe(&self.onboarding.spots.pane)));
-        let (top, bottom, over) = self.pane_mod_parts(id, &t, cx);
-        Self::card_drops(self.hover_for_header(card, id, cx), id, &t, cx)
+        Self::card_drops(card, id, &t, cx)
             .child(self.render_header(id, look, &t, cx))
-            .children(top)
             .child(
                 div()
                     .debug_selector(move || format!("pane-terminal-{id}"))
@@ -110,10 +99,8 @@ impl Workspace {
                     .min_h(px(0.0))
                     .relative()
                     .child(view.cached(StyleRefinement::default().size_full()))
-                    .children(ended)
-                    .children(over),
+                    .children(ended),
             )
-            .children(bottom)
             .map(|d| self.card_lines(d, look, &t))
             // A question keeps the default font, whatever the theme sets (#997).
             .children(
@@ -180,11 +167,10 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .border(look.width)
+            .border(manifold_ui::line())
             .border_color(hsla(look.border))
             .rounded(manifold_ui::rpx(CARD_RADIUS))
-            .child(spot)
-            .children(self.frame_paint(id, cx));
+            .child(spot);
         let title = div()
             .ml(px(6.0))
             .min_w(px(0.0))
@@ -247,10 +233,9 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .bg(hsla(t.bg))
-            .border(look.width)
+            .border(manifold_ui::line())
             .border_color(hsla(look.border))
-            .rounded(manifold_ui::rpx(CARD_RADIUS))
-            .children(self.frame_paint(id, cx));
+            .rounded(manifold_ui::rpx(CARD_RADIUS));
         let title = div()
             .ml(px(6.0))
             .min_w(px(0.0))
@@ -312,10 +297,8 @@ impl Workspace {
                 &frame,
                 Self::header_buttons(id, look.active, &frame, &t, cx),
             ));
-        let (top, bottom, over) = self.pane_mod_parts(id, &t, cx);
-        Self::card_drops(self.hover_for_header(card, id, cx), id, &t, cx)
+        Self::card_drops(card, id, &t, cx)
             .child(header)
-            .children(top)
             .child(
                 div()
                     .flex_1()
@@ -323,52 +306,10 @@ impl Workspace {
                     .relative()
                     .flex()
                     .flex_col()
-                    .child(self.render_agent_body(id, cx))
-                    .children(over),
+                    .child(self.render_agent_body(id, cx)),
             )
-            .children(bottom)
             .map(|d| self.card_lines(d, look, &t))
             .into_any_element()
-    }
-
-    /// The layout's pane header mod on card `id` (#1022) as the card places it: a bar above the
-    /// body or below it (`always`), or one lying over the body (`hover`), which keeps its size.
-    fn pane_mod_parts(
-        &self,
-        id: PaneId,
-        t: &ChromeTheme,
-        cx: &App,
-    ) -> (Option<Div>, Option<Div>, Option<Div>) {
-        use manifold_core::layout_look::{HeaderAt, HeaderShow};
-        let Some((bar, at, show)) = self.pane_mod_bar(id, t, cx) else { return (None, None, None) };
-        match (show, at) {
-            (HeaderShow::Always, HeaderAt::Top) => (Some(bar), None, None),
-            (HeaderShow::Always, HeaderAt::Bottom) => (None, Some(bar), None),
-            (HeaderShow::Hover, at) => {
-                let over = div().absolute().left_0().right_0().child(bar.w_full());
-                let over = match at {
-                    HeaderAt::Top => over.top_0(),
-                    HeaderAt::Bottom => over.bottom_0(),
-                };
-                (None, None, Some(over))
-            }
-        }
-    }
-
-    /// `card` telling the workspace when the pointer comes onto it or leaves, while the
-    /// layout's pane header shows on hover (#1022).
-    fn hover_for_header(
-        &self,
-        card: Stateful<Div>,
-        id: PaneId,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        use manifold_core::layout_look::HeaderShow;
-        let hover = self.layout.frame.header.as_ref().is_some_and(|h| h.show == HeaderShow::Hover);
-        if !hover {
-            return card;
-        }
-        card.on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover_pane(id, *on, cx)))
     }
 
     /// How card `id` looks this frame.
@@ -383,9 +324,6 @@ impl Workspace {
         let asking = self.asking_pane(id) && !armed;
         // The active pane shows by its frame alone, always in the accent (#754): its session
         // colour stays on its header's icon.
-        // The layout's frame (#1022): its border, its focus border for the active pane.
-        let frame = self.pane_frame(cx);
-        let normal = frame.border;
         let border = if armed {
             t.danger
         } else if swap_target {
@@ -393,19 +331,12 @@ impl Workspace {
         } else if let Some(colour) = blink {
             colour
         } else if asking || active {
-            frame.focus_border.and_then(|b| b.colour).unwrap_or(t.accent)
+            t.accent
         } else {
-            normal.and_then(|b| b.colour).unwrap_or(t.border)
-        };
-        let theirs = normal.map_or_else(manifold_ui::line, |b| px(b.width));
-        let width = match frame.focus_border.filter(|_| active) {
-            Some(focus) => px(focus.width),
-            // Panes without a line still show which one the keys go to.
-            None if active => theirs.max(manifold_ui::line()),
-            None => theirs,
+            t.border
         };
         let dimmed = self.dimmed_by_card(id);
-        CardLook { pane: id, active, armed, hint, blink, asking, dimmed, border, width }
+        CardLook { pane: id, active, armed, hint, blink, asking, dimmed, border }
     }
 
     /// What lands on card `id`: a press, which looks at it and makes it the active pane before its
@@ -782,13 +713,13 @@ impl Workspace {
                     "Open in new window",
                     on(|ws, pane, at, window, cx| ws.tear_off(pane, at, window, cx)),
                 ));
-            } else if let Some(place) = self.block_of(pane) {
+            } else if let Some(block) = self.block_of(pane) {
                 // #940: the Office's and SFTP's; every other block's says why it stays.
                 let row = MenuItem::item(
                     "Open in new window",
                     on(|ws, pane, at, window, cx| ws.tear_off(pane, at, window, cx)),
                 );
-                let stays = super::block_pane::stays(&place.block);
+                let stays = super::block_pane::stays(block);
                 items.push(match stays {
                     Some(why) => row.disabled().tip(why),
                     None => row,
@@ -1217,204 +1148,6 @@ mod tests {
     fn bounds(what: &str, pane: PaneId, cx: &mut VisualTestContext) -> Bounds<Pixels> {
         // gpui's selectors are 'static; a few leaked bytes per lookup.
         cx.debug_bounds(format!("{what}-{pane}").leak()).expect("it is drawn")
-    }
-
-    /// A layout file whose panes' frame is `frame` (JSON), in use.
-    fn frame_layout(view: &Entity<Workspace>, frame: &str, cx: &mut VisualTestContext) {
-        let text = format!(r#"{{"body": {{"block": "panes", "frame": {frame}}}}}"#);
-        super::super::areas::tests::use_file(view, &text, cx);
-        draw(cx);
-    }
-
-    /// The colour and width of pane `id`'s frame this frame.
-    fn frame_of(view: &Entity<Workspace>, id: PaneId, cx: &mut VisualTestContext) -> (Rgba, f32) {
-        cx.update(|_, cx| {
-            let t = *chrome(cx);
-            let look = view.read(cx).card_look(id, &t, cx);
-            (look.border, f32::from(look.width))
-        })
-    }
-
-    const FRAMED: &str = r##"{"gap": 20, "radius": 14, "border": "#334155",
-        "focusBorder": {"width": 3, "colour": "#38bdf8"}}"##;
-
-    /// #1022: a layout that frames its panes with a radius, a gap and a focus border: every
-    /// pane of the tab is such a card, the focused one with the focus border.
-    #[gpui::test]
-    fn a_layouts_frame_makes_every_pane_its_card(cx: &mut TestAppContext) {
-        let (view, cx) = two_panes(cx);
-        frame_layout(&view, FRAMED, cx);
-        let active = cx.update(|_, cx| view.read(cx).active);
-        let other = if active == 1 { 2 } else { 1 };
-        assert_eq!(frame_of(&view, active, cx), (Rgba::hex(0x38bdf8), 3.0));
-        assert_eq!(frame_of(&view, other, cx), (Rgba::hex(0x334155), 1.0));
-        let radius = cx.update(|_, cx| view.read(cx).pane_frame(cx).radius);
-        assert_eq!(radius, Some(14.0));
-        // The room between the two terminals: the gap and each frame's line.
-        let (one, two) = (bounds("pane-terminal", 1, cx), bounds("pane-terminal", 2, cx));
-        let between = f32::from(two.origin.x - (one.origin.x + one.size.width));
-        assert!((between - (20.0 + 3.0 + 1.0)).abs() < 0.5, "{between}");
-    }
-
-    /// #1022: with no line round the panes and no `focusBorder`, the pane the keys go
-    /// to still has the accent's line; a lone pane without a frame has none.
-    #[gpui::test]
-    fn panes_without_a_line_still_show_the_focused_one(cx: &mut TestAppContext) {
-        let (view, cx) = two_panes(cx);
-        let active = cx.update(|_, cx| view.read(cx).active);
-        let other = if active == 1 { 2 } else { 1 };
-        frame_layout(&view, r#"{"border": "none"}"#, cx);
-        let accent = cx.update(|_, cx| chrome(cx).accent);
-        assert_eq!(frame_of(&view, active, cx), (accent, 1.0));
-        assert_eq!(frame_of(&view, other, cx).1, 0.0);
-        // A wider line stays as wide, and `focusBorder` says what it says.
-        frame_layout(&view, r#"{"border": {"width": 3}}"#, cx);
-        assert_eq!(frame_of(&view, active, cx), (accent, 3.0));
-        frame_layout(&view, r#"{"focusBorder": "none"}"#, cx);
-        assert_eq!(frame_of(&view, active, cx).1, 0.0);
-        frame_layout(&view, r#"{"border": "none", "lone": false}"#, cx);
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.maximize_pane(active, window, cx)));
-        assert_eq!(frame_of(&view, active, cx).1, 0.0, "a lone pane is framed");
-    }
-
-    /// #1022: the frame's background lies under an agent pane's card too.
-    #[gpui::test]
-    fn a_frames_background_lies_under_an_agent_pane(cx: &mut TestAppContext) {
-        use super::super::areas::tests::{use_file, window};
-        let (view, cx) = window(cx);
-        assert!(cx.update(|_, cx| view.read(cx).is_agent(1)), "pane 1 is no agent pane");
-        let text = r##"{"body": {"block": "panes", "frame": {"background": "#102030"}}}"##;
-        use_file(&view, text, cx);
-        assert!(cx.debug_bounds("pane-frame-bg-1").is_some(), "not under the agent pane");
-    }
-
-    /// #1022: a header whose mod is missing or off takes no room from the terminal.
-    #[gpui::test]
-    fn a_header_without_its_mod_draws_no_bar(cx: &mut TestAppContext) {
-        let tmp = tempfile::tempdir().unwrap();
-        let (view, cx) = two_panes(cx);
-        frame_layout(&view, "{}", cx);
-        let plain = bounds("pane-terminal", 1, cx);
-        frame_layout(&view, r#"{"header": {"mod": "nope"}}"#, cx);
-        cx.run_until_parked();
-        draw(cx);
-        assert!(cx.debug_bounds("pane-mod-1").is_none(), "an empty bar");
-        assert_eq!(bounds("pane-terminal", 1, cx), plain);
-        let _said = header_mod(&view, tmp.path(), r#""at": "top""#, cx);
-        assert!(cx.debug_bounds("pane-mod-1").is_some(), "its room is kept while it starts");
-        cx.update(|_, cx| crate::mods::switch(cx, "bar", false)).unwrap();
-        cx.run_until_parked();
-        draw(cx);
-        assert!(cx.debug_bounds("pane-mod-1").is_none(), "an empty bar of a mod that is off");
-        assert_eq!(bounds("pane-terminal", 1, cx), plain);
-    }
-
-    /// #1022: two layouts that frame panes differently: switching layouts switches the frames.
-    #[gpui::test]
-    fn switching_layouts_switches_the_frames(cx: &mut TestAppContext) {
-        let (view, cx) = two_panes(cx);
-        let active = cx.update(|_, cx| view.read(cx).active);
-        frame_layout(&view, FRAMED, cx);
-        assert_eq!(frame_of(&view, active, cx), (Rgba::hex(0x38bdf8), 3.0));
-        let gap = |cx: &mut VisualTestContext| {
-            let (one, two) = (bounds("pane-terminal", 1, cx), bounds("pane-terminal", 2, cx));
-            f32::from(two.origin.x - (one.origin.x + one.size.width))
-        };
-        let wide = gap(cx);
-        frame_layout(
-            &view,
-            r##"{"gap": 4, "focusBorder": {"width": 1, "colour": "#ff00ff"}}"##,
-            cx,
-        );
-        assert_eq!(frame_of(&view, active, cx), (Rgba::hex(0xff00ff), 1.0));
-        assert!(gap(cx) < wide, "{} then {wide}", gap(cx));
-    }
-
-    /// The mod `bar` of `main` switched on, and a layout that draws it on each pane as its
-    /// header `at` and `show`; what it says comes in by the receiver.
-    fn header_mod(
-        view: &Entity<Workspace>,
-        data: &std::path::Path,
-        how: &str,
-        cx: &mut VisualTestContext,
-    ) -> std::sync::mpsc::Receiver<manifold_mods::runner::Out> {
-        let main = "const draw = () => manifold.show('on ' + manifold.props().pane?.id);
-            draw();
-            manifold.on('props', draw);";
-        let said = cx.update(|_, cx| crate::mods::test_mod_on(cx, data, "bar", main));
-        frame_layout(view, &format!(r#"{{"header": {{"mod": "bar", {how}}}}}"#), cx);
-        said
-    }
-
-    /// Takes in what the mods say until mod `bar`'s copy on each of `panes` shows something,
-    /// waiting at most 20 seconds.
-    fn copies_shown(
-        said: &std::sync::mpsc::Receiver<manifold_mods::runner::Out>,
-        panes: &[PaneId],
-        cx: &mut VisualTestContext,
-    ) {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let shown = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| panes.iter().all(|&p| crate::mods::copy_view(cx, "bar", p).is_some()))
-        };
-        while !shown(cx) {
-            let left = end.saturating_duration_since(std::time::Instant::now());
-            let out = said.recv_timeout(left).expect("the copies showed nothing within 20 s");
-            cx.update(|_, cx| crate::mods::take_out(out, cx));
-            draw(cx);
-            cx.run_until_parked();
-        }
-        draw(cx);
-    }
-
-    /// #1022: a layout that gives the panes a header mod: each pane shows its own copy, which
-    /// knows its pane.
-    #[gpui::test]
-    fn each_pane_shows_its_own_copy_of_the_header_mod(cx: &mut TestAppContext) {
-        let tmp = tempfile::tempdir().unwrap();
-        let (view, cx) = two_panes(cx);
-        let said = header_mod(&view, tmp.path(), r#""at": "top""#, cx);
-        // The copies start once the frame that named them is drawn.
-        cx.run_until_parked();
-        copies_shown(&said, &[1, 2], cx);
-        let text = |pane: PaneId, cx: &mut VisualTestContext| {
-            let view = cx.update(|_, cx| crate::mods::copy_view(cx, "bar", pane));
-            match view {
-                Some(manifold_mods::view::Node::Text { text, .. }) => text,
-                other => panic!("{other:?}"),
-            }
-        };
-        assert_eq!(text(1, cx), format!("on {}", layout::leaf_id(1)));
-        assert_eq!(text(2, cx), format!("on {}", layout::leaf_id(2)));
-        for pane in [1, 2] {
-            let (bar, card) = (bounds("pane-mod", pane, cx), bounds("pane-terminal", pane, cx));
-            assert!(bar.bottom() <= card.top() + px(0.5), "at the top, over the terminal");
-        }
-        // A layout without it: the copies end.
-        frame_layout(&view, "{}", cx);
-        cx.run_until_parked();
-        assert!(cx.update(|_, cx| crate::mods::copy_view(cx, "bar", 1).is_none()));
-        assert!(cx.debug_bounds("pane-mod-1").is_none());
-    }
-
-    /// #1022: a header that reveals on hover shows over the terminal while the pointer is on the
-    /// pane, and the terminal keeps its size.
-    #[gpui::test]
-    fn a_hover_header_lies_over_the_terminal_while_the_pointer_is_on_it(cx: &mut TestAppContext) {
-        let tmp = tempfile::tempdir().unwrap();
-        let (view, cx) = two_panes(cx);
-        let _said = header_mod(&view, tmp.path(), r#""at": "bottom", "show": "hover""#, cx);
-        cx.run_until_parked();
-        draw(cx);
-        let terminal = bounds("pane-terminal", 1, cx);
-        assert!(cx.debug_bounds("pane-mod-1").is_none(), "not while the pointer is away");
-        cx.simulate_mouse_move(terminal.center(), None, Modifiers::none());
-        draw(cx);
-        let bar = bounds("pane-mod", 1, cx);
-        assert_eq!(bounds("pane-terminal", 1, cx), terminal, "the terminal keeps its size");
-        assert!(terminal.contains(&bar.origin) && bar.bottom() <= terminal.bottom() + px(0.5));
-        assert!((bar.bottom() - terminal.bottom()).abs() < px(0.5), "at its bottom");
-        assert!(cx.debug_bounds("pane-mod-2").is_none(), "only on the pane under the pointer");
     }
 
     /// #754: the active pane shows by its frame alone, in the accent even when it has a session

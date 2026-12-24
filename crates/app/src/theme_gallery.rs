@@ -45,10 +45,7 @@ pub struct Shelf {
     pub failed: bool,
     last_look: Option<Instant>,
     /// An install under way (`None`), or why the last one (or a Try) of an entry failed, by id.
-    pub(crate) busy: HashMap<String, Option<String>>,
-    /// The `RECIPE.md` of a package whose files came but do not read in this version, by id
-    /// (#1026): what its row offers to build from.
-    pub(crate) recipes: HashMap<String, String>,
+    busy: HashMap<String, Option<String>>,
     /// What fetches the list and the themes, and the website the list is from: a test's own.
     pub fetch: Arc<dyn Fetch>,
     pub site: String,
@@ -140,7 +137,6 @@ fn open_with(cx: &mut App, keys: &UpdateKeys) {
         failed: false,
         last_look: None,
         busy: HashMap::new(),
-        recipes: HashMap::new(),
         fetch: Arc::new(HttpFetch::new()),
         site: site(),
     });
@@ -228,14 +224,6 @@ fn save(cx: &mut App, list: &[InstalledTheme]) {
 
 /// What an end mid-install left in the data folder `data`: at the start, before one can run.
 pub fn sweep_staging(data: &Path) {
-    // The gallery's recipes handed to the Customise agent (#1026): someone else's text, which
-    // stays no longer than the run that handed it.
-    let recipes = data.join(manifold_core::customise::FOLDER).join("recipes");
-    if let Err(e) = fs::remove_dir_all(&recipes)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        log::warn!("gallery: {} was not removed: {e}", recipes.display());
-    }
     let staging = data.join(gallery::STAGING_DIR);
     if let Err(e) = fs::remove_dir_all(&staging)
         && e.kind() != std::io::ErrorKind::NotFound
@@ -480,17 +468,7 @@ mod sample {
     }
 
     fn show(cx: &mut App) {
-        let mut items: Vec<_> = ThemeId::ALL.into_iter().map(entry).collect();
-        // A package without a theme of its own (#1026): its row draws what it holds.
-        let mut package = entry(ThemeId::Graphite);
-        package["kind"] = json!("package");
-        package["id"] = json!("sample-package");
-        package["name"] = json!("Christmas");
-        package["description"] = json!("A layout and two mods, as the gallery shows a package.");
-        package["path"] = json!("packages/sample-package");
-        package["contains"] = json!({"layout": true, "mods": ["lights", "snow"]});
-        package.as_object_mut().unwrap().remove("preview");
-        items.insert(0, package);
+        let items: Vec<_> = ThemeId::ALL.into_iter().map(entry).collect();
         let list = json!({"schema": 1, "serial": 0, "updated": "2026-12-07", "items": items});
         let sample = super::gallery::parse_gallery(&list.to_string());
         if let Some(sample) = sample

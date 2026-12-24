@@ -460,9 +460,9 @@ impl Tabs {
         self.set_meta(pane, Map::from_iter([("browser".to_owned(), state)]));
     }
 
-    /// Makes `pane` show `place`'s block (#940, [`crate::window_layout::pane_block`]).
-    pub fn set_block(&mut self, pane: PaneId, place: &crate::window_layout::Place) {
-        self.set_meta(pane, place.leaf_fields());
+    /// Makes `pane` show `block` (#940, [`crate::window_layout::pane_block`]).
+    pub fn set_block(&mut self, pane: PaneId, block: crate::window_layout::Block) {
+        self.set_meta(pane, block.leaf_fields());
     }
 
     /// Stores agent pane `pane`'s state (`leaf.acp`, [`crate::agent_pane::leaf_state`]).
@@ -564,8 +564,7 @@ impl Tabs {
             self.tabs.iter().any(|t| panes(&t.tree).contains(&p))
                 || self.torn_off.iter().any(|&(_, q)| q == p)
         };
-        // An id past the counter's is none it gave: never one the app keeps for its own
-        // (`customise_run::PANE`, Arrange's preview).
+        // An id past the counter's is none it gave.
         const MAX_SAFE: PaneId = (1 << 53) - 1;
         match pane_of(leaf) {
             Some(p) if p <= MAX_SAFE && leaf_id(p) == leaf && !open(p) => {
@@ -1256,10 +1255,10 @@ mod tests {
         // An old id far past the counter moves it on.
         assert_eq!(tabs.id_for_kept("pane-40@1"), 40);
         assert!(tabs.next_pane_id() > 40);
-        // #995: an id past the counter's, as the Customise agent's, is never taken over.
-        let theirs = crate::customise_run::PANE;
+        // An id past the counter's is never taken over.
+        let theirs = PaneId::MAX - 1;
         assert_ne!(tabs.id_for_kept(&format!("pane-{theirs}")), theirs);
-        assert!(tabs.next_pane_id() < theirs, "the counter jumped to the drawer's id");
+        assert!(tabs.next_pane_id() < theirs, "the counter jumped to it");
     }
 
     /// #425: a pane's own zoom is its leaf's `fontSize`; a global zoom clears it in every tab.
@@ -2073,16 +2072,16 @@ mod tests {
         assert!(!tabs.has_closed());
     }
 
-    /// #940: a block pane moved to another tab still shows its block, in its form.
+    /// #940: a block pane moved to another tab still shows its block.
     #[test]
     fn a_block_pane_moves_with_its_block() {
-        use crate::window_layout::{Block, Form, Place, pane_block};
+        use crate::window_layout::{Block, pane_block};
         let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
         tabs.open_tab(3, &none());
-        let board = Place { form: Some(Form::Board), ..Place::of(Block::Activity) };
-        tabs.set_block(1, &board);
+        tabs.set_block(1, Block::Activity);
         assert!(tabs.move_pane(1, 1, 3));
-        assert_eq!(pane_block(tree::find_leaf(tabs.active(), "pane-1").unwrap()), Some(board));
+        let leaf = tree::find_leaf(tabs.active(), "pane-1").unwrap();
+        assert_eq!(pane_block(leaf), Some(Block::Activity));
     }
 
     #[test]

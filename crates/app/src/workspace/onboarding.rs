@@ -315,11 +315,7 @@ impl Workspace {
         // On every entry, so Back and Next leave the panel as the step wants it.
         self.set_settings_open(target == TourTarget::SettingsNav, window, cx);
         if matches!(target, TourTarget::Tabbar | TourTarget::Sidebar | TourTarget::AccountButton) {
-            self.show_tab_list();
-            // A layout file may place the account apart from the tabs (#940).
-            if target == TourTarget::AccountButton {
-                self.show_block(&manifold_core::window_layout::Block::Account, None);
-            }
+            self.sidebar.visible = true;
         }
         window.focus(&focus, cx);
         cx.notify();

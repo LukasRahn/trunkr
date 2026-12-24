@@ -10,17 +10,13 @@ mod config;
 mod editor_dialogs;
 mod files_panel;
 mod gallery;
-mod gallery_package;
 mod global_key;
 mod holders;
 mod icons;
 mod launch;
-mod layout_files;
 mod library_items;
 mod mac_menu;
 mod mcp_library;
-mod mod_history;
-mod mods;
 mod pane;
 mod paste_confirm;
 mod picker;
@@ -30,7 +26,6 @@ mod pulse;
 mod resume;
 mod script;
 mod sftp;
-mod shipped;
 mod sound;
 mod source_text;
 mod ssh_ask;
@@ -265,8 +260,8 @@ fn own_session(options: &Options) -> bool {
 }
 
 /// What a chord's action does and where its key binds; `None` for Bring to front, which the
-/// system holds (`global_key`). A mod's `manifold.act` runs the same (#1053).
-pub(crate) fn key_action(
+/// system holds (`global_key`).
+fn key_action(
     a: manifold_core::keybindings::Action,
 ) -> Option<(Box<dyn gpui::Action>, &'static str)> {
     use manifold_core::keybindings::Action as A;
@@ -286,7 +281,6 @@ pub(crate) fn key_action(
         A::PrevSession => (Box::new(PrevPane), ws),
         A::NextWaiting => (Box::new(NextWaiting), ws),
         A::ScreenshotMode => (Box::new(ToggleScreenshotMode), ws),
-        A::NextLayout => (Box::new(NextLayout), ws),
         A::Copy => (Box::new(Copy), term),
         A::Paste => (Box::new(Paste), term),
         A::BringToFront => return None,
@@ -415,7 +409,6 @@ fn bind_all_keys(cx: &mut App) {
         cx.set_menus(mac_menu::menus());
     }
     global_key::apply(cx);
-    mods::tell_actions(cx);
 }
 
 /// The connection to the local Discord client; the workspace hands it the counts.
@@ -572,14 +565,6 @@ fn main() {
     let themes = theme_files::open(data.map(|dir| dir.join(theme_files::FOLDER)));
     let in_use = theme_files::in_use_of(config.config.get("settings"));
     let (palette, theme_file) = themes.startup_palette(in_use, active_theme);
-    // #1024: Manifold's own layouts and mods as shipped, before either folder is read; only by a
-    // run that may write the folder (one beside the user's app would race it).
-    let writes = instance.is_some() || options.data_dir.is_some();
-    let shipped_lines = data.map(|d| shipped::at_start(d, &mut config, writes)).unwrap_or_default();
-    // #940: the layouts folder too, so the window opens in the layout file in use.
-    let layouts = layout_files::open(data.map(|dir| dir.join(layout_files::FOLDER)));
-    // #941: the mods run in the run that owns the folder only: one beside it would run them twice.
-    let mods_data = data.filter(|_| instance.is_some()).cloned();
     let frame_size = theme::frame_from_config(&config.config);
     let motion = manifold_core::motion::Motion::from_settings(config.config.get("settings"));
     timing::mark("config-loaded");
@@ -662,10 +647,6 @@ fn main() {
         cx.set_global(themes);
         theme::activate(palette, theme_file, cx);
         theme_files::watch(cx);
-        cx.set_global(layouts);
-        cx.set_global(shipped::Notices(shipped_lines));
-        layout_files::watch(cx);
-        mods::start(mods_data.as_deref(), cx);
         theme_gallery::init(cx);
         cx.set_global(theme::ActiveFrame(frame_size));
         manifold_ui::motion::start(cx, motion);

@@ -8,8 +8,7 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, SharedString, WeakEntity, Window, div, prelude::*, px,
 };
 use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::gallery::{Entry, InstalledPackage, InstalledTheme, Preview};
-use manifold_core::library_items::Kind;
+use manifold_core::gallery::{Entry, InstalledTheme, Preview};
 use manifold_core::library_items::github_page;
 use manifold_ui::{
     Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, Size, TextField, chrome, confirm,
@@ -70,40 +69,6 @@ pub(super) fn picture(p: &Preview, width: f32) -> Div {
         .children(ansi)
 }
 
-/// An entry's picture: its colours when the list has them, else a plain frame naming what it
-/// holds (a package without a theme).
-pub(super) fn lead_of(entry: &Entry, width: f32, t: &ChromeTheme) -> Div {
-    if let Some(preview) = &entry.preview {
-        return picture(preview, width);
-    }
-    let what = entry.item.contains.as_ref().map(|c| c.line()).unwrap_or_default();
-    let tag = name("holds", &entry.item.id);
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .w(px(width))
-        .h(px(width * 0.625))
-        .overflow_hidden()
-        .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
-        .border_1()
-        .border_color(hsla(t.border))
-        .bg(hsla(t.bg_elev))
-        .text_size(px(tokens::UI_FONT_XS))
-        .text_color(hsla(t.text_dim))
-        .px(px(6.0))
-        .child(
-            div()
-                .min_w(px(0.0))
-                .debug_selector({
-                    let tag = tag.clone();
-                    move || tag.clone()
-                })
-                .child(manifold_ui::cut_text(SharedString::from(tag), what)),
-        )
-}
-
 /// Who made it and when it last changed, a link to its folder at the list's commit.
 pub(super) fn from_of(entry: &Entry) -> (String, Option<String>) {
     let item = &entry.item;
@@ -134,21 +99,10 @@ fn entry_row(
     installed: bool,
     state: Option<&Option<String>>,
     tried: Tried,
-    recipe: bool,
     workspace: &WeakEntity<Workspace>,
     t: &ChromeTheme,
 ) -> AnyElement {
     let id = entry.item.id.as_str();
-    // Its files came but do not read here: the Customise agent builds it from its recipe.
-    let build = recipe.then(|| {
-        let (wanted, ws) = (id.to_owned(), workspace.clone());
-        let (tag, build) = button("recipe", id, "Build from recipe");
-        let build = build.variant(ButtonVariant::Ghost);
-        tagged(
-            tag,
-            build.on_press(move |_, window, cx| build_from_recipe(&wanted, &ws, window, cx)),
-        )
-    });
     let action = match state {
         Some(None) => dim("Installing\u{2026}", t).into_any_element(),
         _ if installed => {
@@ -182,15 +136,13 @@ fn entry_row(
             let install =
                 install.on_press(move |_, window, cx| ask_install(&asked, &ws, window, cx));
             let both = div().flex().items_center().gap(px(8.0));
-            // A package's theme is tried once it is installed: its layout and mods come with it.
-            let try_it = (entry.item.kind == Kind::Theme).then(|| tagged(try_tag, try_it));
-            both.children(build).children(try_it).child(tagged(tag, install)).into_any_element()
+            both.child(tagged(try_tag, try_it)).child(tagged(tag, install)).into_any_element()
         }
     };
     // Why its last install or Try failed: the website, the file, the disk.
     let note = state.cloned().flatten().map(|why| (why, t.warning));
     let tag = name("entry-picture", id);
-    let picture = lead_of(entry, 96.0, t).debug_selector(move || tag.clone());
+    let picture = picture(&entry.preview, 96.0).debug_selector(move || tag.clone());
     let row = Row {
         selector: name("entry", id),
         name: entry.item.name.clone(),
@@ -256,7 +208,7 @@ fn installed_row(
         from: listed.map(from_of),
         // Why its last update failed, here where it was clicked.
         note: state.cloned().flatten().map(|why| (why, t.warning)),
-        lead: listed.map(|e| lead_of(e, 96.0, t).into_any_element()),
+        lead: listed.map(|e| picture(&e.preview, 96.0).into_any_element()),
         ..Row::default()
     };
     row.draw(ctrl.children(remove), t)
@@ -298,105 +250,6 @@ fn try_entry(entry: &Entry, workspace: WeakEntity<Workspace>, cx: &mut App) {
         };
         if cx.has_global::<Shelf>() {
             cx.global_mut::<Shelf>().note(&id, why);
-        }
-    });
-}
-
-/// A package's Build from recipe (#1026): its kept recipe into the Customise agent's folder, and
-/// the agent asked to build it.
-fn build_from_recipe(
-    id: &str,
-    workspace: &WeakEntity<Workspace>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let asked = crate::config::data_dir(cx)
-        .and_then(|data| crate::gallery_package::stage_recipe(cx, id, &data));
-    let Some(text) = asked else {
-        toast_refused(window, cx, "The recipe could not be kept");
-        return;
-    };
-    let _ = workspace.update(cx, |ws, cx| {
-        ws.end_trial(cx);
-        ws.ask_manifold(&crate::workspace::AskManifold { text }, window, cx);
-    });
-}
-
-/// An installed package: what it holds, and Remove.
-fn package_row(
-    package: &InstalledPackage,
-    listed: Option<&Entry>,
-    state: Option<&Option<String>>,
-    recipe: bool,
-    workspace: &WeakEntity<Workspace>,
-    t: &ChromeTheme,
-) -> AnyElement {
-    let id = package.id.as_str();
-    // Its update came but does not read here: built from the newer recipe instead.
-    let build = (recipe && state != Some(&None)).then(|| {
-        let (wanted, ws) = (id.to_owned(), workspace.clone());
-        let (tag, build) = button("recipe", id, "Build from recipe");
-        let build = build.variant(ButtonVariant::Ghost);
-        tagged(
-            tag,
-            build.on_press(move |_, window, cx| build_from_recipe(&wanted, &ws, window, cx)),
-        )
-    });
-    let newer = listed.filter(|e| e.item.sha != package.sha).map(|entry| {
-        if state == Some(&None) {
-            return tagged(name("updating", id), dim("Updating\u{2026}", t));
-        }
-        let (asked, ws) = (entry.clone(), workspace.clone());
-        let (tag, update) = button("update", id, "Update\u{2026}");
-        tagged(tag, update.on_press(move |_, window, cx| ask_install(&asked, &ws, window, cx)))
-    });
-    let remove = (state != Some(&None)).then(|| {
-        let (gone, title, ws) = (package.id.clone(), package.name.clone(), workspace.clone());
-        let (tag, remove) = button("remove", id, "Remove");
-        let remove = remove.variant(ButtonVariant::Text).on_press(move |_, window, cx| {
-            ask_remove_package(gone.clone(), title.clone(), ws.clone(), window, cx)
-        });
-        tagged(tag, remove)
-    });
-    let line = listed.and_then(|e| e.item.contains.as_ref()).map(|c| c.line());
-    let row = Row {
-        selector: name("installed", id),
-        name: package.name.clone(),
-        dot: Some(t.accent),
-        line: line.unwrap_or_default(),
-        from: listed.map(from_of),
-        note: state.cloned().flatten().map(|why| (why, t.warning)),
-        lead: listed.map(|e| lead_of(e, 96.0, t).into_any_element()),
-        ..Row::default()
-    };
-    let ctrl = div().flex().items_center().gap(px(8.0)).children(build).children(newer);
-    row.draw(ctrl.children(remove), t)
-}
-
-fn ask_remove_package(
-    id: String,
-    title: String,
-    workspace: WeakEntity<Workspace>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let title = format!("Remove {title}?");
-    let body = "What it brought is deleted, unless you changed it.";
-    confirm(window, cx, title, body, "Remove", "Cancel", move |remove, window, cx| {
-        if !remove {
-            return;
-        }
-        let removed = crate::gallery_package::remove(cx, &id);
-        let _ = workspace.update(cx, |ws, cx| {
-            if removed.theme_back {
-                ws.show_theme_in_use(cx);
-            }
-            if removed.layout_back {
-                ws.pick_layout(crate::layout_files::in_use(cx), cx);
-            }
-        });
-        if let Some(said) = removed.said {
-            toast(window, cx, said);
         }
     });
 }
@@ -471,7 +324,6 @@ pub(super) fn part(
 ) -> Div {
     let Some(shelf) = cx.try_global::<Shelf>() else { return div() };
     let installed = gallery::installed(cx);
-    let packages = crate::gallery_package::installed(cx);
     let in_use = crate::theme_files::in_use(cx);
     let mut mine: Vec<AnyElement> = installed
         .iter()
@@ -481,11 +333,6 @@ pub(super) fn part(
             installed_row(theme, shelf.entry(&theme.id), using, state, &workspace, t)
         })
         .collect();
-    mine.extend(packages.iter().map(|package| {
-        let state = shelf.install_of(&package.id);
-        let recipe = shelf.recipes.contains_key(&package.id);
-        package_row(package, shelf.entry(&package.id), state, recipe, &workspace, t)
-    }));
     if mine.is_empty() {
         let row = div().debug_selector(|| "lib-themes-none-installed".into());
         let row = row.px(px(14.0)).py(px(12.0)).child(dim("No themes installed", t));
@@ -520,10 +367,9 @@ pub(super) fn part(
         .take(SHOWN)
         .map(|entry| {
             let id = &entry.item.id;
-            let has = installed.iter().any(|i| i.id == *id) || packages.iter().any(|p| p.id == *id);
+            let has = installed.iter().any(|i| i.id == *id);
             let state = shelf.install_of(id).filter(|_| !has);
-            let recipe = shelf.recipes.contains_key(id);
-            entry_row(entry, has, state, tried_of(id.as_str()), recipe, &workspace, t)
+            entry_row(entry, has, state, tried_of(id.as_str()), &workspace, t)
         })
         .collect();
     let faint = |tag: &'static str, text: String| {
@@ -542,7 +388,7 @@ pub(super) fn part(
     let rows = (!rows.is_empty()).then(|| div().mt(px(14.0)).child(card(rows, t)));
     div()
         .children(trial)
-        .child(eyebrow(&format!("Installed \u{b7} {}", installed.len() + packages.len()), false, t))
+        .child(eyebrow(&format!("Installed \u{b7} {}", installed.len()), false, t))
         .child(card(mine, t))
         .child(eyebrow("Add", false, t))
         .child(search.clone())
@@ -576,13 +422,8 @@ impl Render for InstallTheme {
             .child(div().child(format!("github.com/{}/{}", item.repo, item.path)))
             .child(div().child(format!("commit {}", item.sha)));
         let checked = format!("{}, checked before it is put in place.", size_of(item));
-        let picture = lead_of(&self.entry, 320.0, &t);
+        let picture = picture(&self.entry.preview, 320.0);
         let picture = picture.debug_selector(|| "lib-theme-picture".into());
-        // A package says what arrives together.
-        let holds = item.contains.as_ref().map(|c| {
-            let line = format!("Installs together: {}.", c.line().to_lowercase());
-            dim(line, &t).debug_selector(|| "lib-package-holds".into())
-        });
         div()
             .flex()
             .flex_col()
@@ -590,7 +431,6 @@ impl Render for InstallTheme {
             .mb(px(12.0))
             .child(picture)
             .child(dim(item.description.clone(), &t))
-            .children(holds)
             .child(div().child(field_label("From GitHub, at this commit", &t)).child(source))
             .child(dim(checked, &t))
     }
@@ -620,26 +460,6 @@ fn ask_install(
         }
         // What the card showed, whatever a look brought meanwhile.
         let data = crate::config::data_dir(cx);
-        if shown.item.kind == Kind::Package {
-            crate::gallery_package::install_in(cx, &shown, data, move |shown, cx| {
-                let _ = ws.update(cx, |ws, cx| {
-                    ws.end_trial(cx);
-                    if let Some((palette, file)) = shown.theme {
-                        ws.apply_theme(palette, Some(file), cx);
-                    }
-                    if let Some(layout) = shown.layout {
-                        ws.pick_layout(Some(layout), cx);
-                    }
-                    if shown.theme_back {
-                        ws.show_theme_in_use(cx);
-                    }
-                    if shown.layout_back {
-                        ws.pick_layout(crate::layout_files::in_use(cx), cx);
-                    }
-                });
-            });
-            return;
-        }
         gallery::install_in(cx, &shown, data, move |palette, file, cx| {
             let _ = ws.update(cx, |ws, cx| {
                 ws.end_trial(cx);
