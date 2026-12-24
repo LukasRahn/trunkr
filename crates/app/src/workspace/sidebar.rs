@@ -1786,12 +1786,12 @@ mod row_menu_tests {
         let remove = format!("{about}{mcp}|--|Remove workspace\u{2026} (red)");
         let read = |rows: Vec<String>| rows.join("|");
         let pinned = menu(vec![ws("a".into(), true, false)], cx);
-        assert_eq!(read(pinned), format!("Open|\u{2713} Pin to Home|Hide|Private{remove}"));
+        assert_eq!(read(pinned), format!("Open|\u{2713} Pin to Home|Hide{remove}"));
         let others = (0..workspaces::MAX_PINNED).map(|i| ws(format!("p{i}"), true, false));
         let full = menu(others.chain([ws("a".into(), false, false)]).collect(), cx);
-        assert_eq!(read(full), format!("Open|Pin to Home [Home full] (off)|Hide|Private{remove}"));
+        assert_eq!(read(full), format!("Open|Pin to Home [Home full] (off)|Hide{remove}"));
         let hidden = menu(vec![ws("a".into(), false, true)], cx);
-        assert_eq!(read(hidden), format!("Open|Show|Private{remove}"));
+        assert_eq!(read(hidden), format!("Open|Show{remove}"));
     }
 
     /// #631: a saved workspace's menu, open or closed, has "MCP servers…", which says how many
