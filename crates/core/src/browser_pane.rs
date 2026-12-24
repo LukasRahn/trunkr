@@ -1,42 +1,37 @@
-//! The browser pane: a pane that shows a web page instead of a terminal, the app the agent next
-//! door is building. This is its pure half: which addresses may load, what a leaf stores, and the
-//! responsive preview's math.
+//! The browser pane: a pane that shows a web page instead of a terminal. This is its pure half:
+//! what a typed text means ([`address`]), where a page may go ([`top_move`], [`frame_allowed`],
+//! [`request_allowed`]), what of an address is kept ([`stored_url`]), what a failed load says
+//! ([`error_text`]), and the responsive preview's math.
 //!
-//! It loads loopback, http(s) to `localhost`, `127.0.0.0/8` or `[::1]` on any port, and the
-//! short-video feeds in [`FEED_SITES`] (https only, #296: Shorts, TikTok, Reels beside the agent).
-//! Everything else is refused, whether the user typed it or the page's top frame navigates or is
-//! redirected to it. The edge cases, each pinned in the tests:
+//! Every http(s) site loads. What must hold besides, each pinned in the tests:
+//! - **No page reaches inward.** A host is on this computer, on the local network or public
+//!   ([`Reach`]). A page never loads, frames or asks anything nearer to this computer than itself:
+//!   a public page gets nothing of a dev server, an agent's tool or a router. A visit of the top
+//!   frame goes inward only where the user typed the address or has been in this pane already,
+//!   so a sign-in that began at `localhost:5173` comes back to it.
 //! - The host is judged AFTER the WHATWG URL parser has made it canonical, never on the raw text:
 //!   `http://127.1`, `http://2130706433` and `http://0x7f.0.0.1` all ARE 127.0.0.1, and
-//!   `http://localhost.evil.com` or `http://127.0.0.1@evil.com` are evil.com (the second one's
-//!   "127.0.0.1" is a user name).
-//! - `localhost.` (trailing dot), `*.localhost`, `0.0.0.0` and the IPv4-mapped
-//!   `[::ffff:127.0.0.1]` are REFUSED. Each reaches this machine on some resolvers and not on
-//!   others; three exact spellings plus the 127/8 range are what a dev server prints.
-//! - A user name or password in the URL is refused: nothing local needs one, and an address that
-//!   carries one is exactly the kind whose host a reader misjudges.
-//! - What the page then loads ITSELF (scripts, fonts, an API on another host, an iframe) is not
-//!   restricted: a local front end talking to a remote backend is the common case. The isolation
-//!   (its own profile, no bridge, every permission refused) makes the page harmless, not the
-//!   address. Only a SUBFRAME's scheme is checked, so no frame can hand off to an OS program.
-//! - Loopback and the feeds are two zones the page never crosses on its own: the address bar
-//!   picks one ([`top_frame_url`], [`subframe_allowed`]), so a feed's page or its ads can neither
-//!   send the pane to a local server nor frame one by a loopback name or address. A public name
-//!   that resolves to 127.0.0.1 (`*.nip.io`) is beyond what a host check can see.
-//! - A local HTML file (#691) is a third zone ([`Zone::File`]): typed as a path or a `file:`
+//!   `http://127.0.0.1@evil.com` is evil.com (its "127.0.0.1" is a user name).
+//! - A user name or password in an address is refused: an address that carries one is exactly the
+//!   kind whose host a reader misjudges.
+//! - A local HTML file (#691) is a zone of its own ([`Zone::File`]): typed as a path or a `file:`
 //!   address ([`file_input`]), it is served from its folder by Trunkr on loopback
 //!   ([`crate::page_files`]), and its top frame never leaves that folder's address. No `file:`
 //!   address ever loads in the pane itself, in any zone or frame.
-//! - claude.ai (#691: an artifact beside the agent) is a zone like the feeds ([`Zone::Claude`]):
-//!   https only, [`CLAUDE_HOST`] exactly, and the sign-in pages it sends to; its own kept profile
-//!   ([`Kept`]), so its login stays and mixes with no feed's.
+//!
+//! Known limits: a public name that resolves to a private address passes, since only the name is
+//! judged; on Windows a WebSocket and a host of one label (`http://nas/`) do not go through the
+//! filter for requests. The engine's own checks (mixed content, CORS, its local network rule)
+//! stay on for those.
 
+use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
-use crate::chrome::Rgba;
 use crate::layout::Rect;
 use crate::tree::Node;
 
@@ -60,7 +55,6 @@ pub enum Refusal {
     Empty,
     Invalid,
     Scheme,
-    Host,
     Credentials,
     /// A file that is no `.html` or `.htm` (#691).
     NotHtml,
@@ -80,7 +74,6 @@ impl Refusal {
             Refusal::Empty => "Enter an address",
             Refusal::Invalid => "Not an address",
             Refusal::Scheme => "Only http and https",
-            Refusal::Host => "Only localhost, claude.ai, YouTube, TikTok, Instagram",
             Refusal::Credentials => "No user or password in the address",
             Refusal::NotHtml => "Only .html and .htm files",
             Refusal::NoFile => "File not found",
@@ -90,82 +83,87 @@ impl Refusal {
     }
 }
 
-/// Where a page's top frame stays: the zone the address bar or `open_url` picked. The page never
-/// crosses into another one on its own ([`top_frame_url`], [`subframe_allowed`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where a page's top frame may be: anywhere on the web, or in one local file's folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Zone {
-    /// Loopback: the user's own servers.
-    Local,
-    /// The feeds, and their sign-in pages.
-    Feed,
-    /// claude.ai and its sign-in pages (#691).
-    Claude,
+    #[default]
+    Web,
     /// One local HTML file's folder, as Trunkr serves it on loopback `port` under `token`
     /// ([`crate::page_files`], #691): the top frame stays below `/<token>/`.
     File { port: u16, token: u128 },
 }
 
-/// A profile a page lives in that keeps what it holds (a login): the feeds' one, or claude.ai's
-/// (#691). A local page's is its own, new for each page, which nothing keeps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kept {
-    Feeds,
-    Claude,
-}
-
-impl Kept {
-    /// The kept profile the page of `url` lives in; `None` for a local page (an HTML file's too)
-    /// and for no address yet.
-    pub fn of(url: &str) -> Option<Kept> {
-        if url.is_empty() || is_local_page(url) {
-            return None;
-        }
-        Zone::of(url).kept()
-    }
-}
-
 impl Zone {
-    /// The zone of an address the address bar judged ([`normalize_input`]): loopback, claude.ai
-    /// or a feed.
-    pub fn of(url: &str) -> Zone {
-        if is_local_url(url) {
-            Zone::Local
-        } else if is_claude_url(url) {
-            Zone::Claude
-        } else {
-            Zone::Feed
-        }
-    }
-
-    /// A new page's zone before its first address: that of the profile it was made in.
-    pub fn first(kept: Option<Kept>) -> Zone {
-        match kept {
-            None => Zone::Local,
-            Some(Kept::Feeds) => Zone::Feed,
-            Some(Kept::Claude) => Zone::Claude,
-        }
-    }
-
-    /// The kept profile its pages live in; `None`: one of their own.
-    pub fn kept(self) -> Option<Kept> {
-        match self {
-            Zone::Feed => Some(Kept::Feeds),
-            Zone::Claude => Some(Kept::Claude),
-            Zone::Local | Zone::File { .. } => None,
-        }
-    }
-
     /// Where a file zone's pages are: `http://127.0.0.1:<port>/<token>/`.
     pub fn file_base(self) -> Option<String> {
         match self {
             Zone::File { port, token } => Some(format!("http://127.0.0.1:{port}/{token:032x}/")),
-            _ => None,
+            Zone::Web => None,
         }
     }
 }
 
+/// The profile a page lives in: its cookies, logins and storage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Store {
+    /// The one every page shares, so a login is made once. A local app is in it too, as in any
+    /// browser: it and the provider it signs in with must share it.
+    Shared,
+    /// A project's own, by the project's folder.
+    Project(String),
+    /// A file page's, by the pane's slot: empty at every start, and nothing of it is kept.
+    Private(usize),
+}
+
+impl Store {
+    /// The store the page of `url` lives in, in the pane on `slot`.
+    pub fn of(url: &str, slot: usize) -> Store {
+        if file_page_url(url).is_some() { Store::Private(slot) } else { Store::Shared }
+    }
+
+    /// Whether what a page leaves in it stays for the next start.
+    pub fn is_kept(&self) -> bool {
+        !matches!(self, Store::Private(_))
+    }
+
+    /// The name of its WebView2 profile.
+    pub fn windows_profile(&self) -> String {
+        match self {
+            // The name the feeds' logins were kept under, so nobody is signed out.
+            Store::Shared => "browser-feeds".into(),
+            Store::Project(folder) => project_name(folder),
+            Store::Private(slot) => format!("browser-pane-{slot}"),
+        }
+    }
+
+    /// The file with its WebKit store's id, on macOS; `None` for one that is not persistent.
+    pub fn mac_id_file(&self) -> Option<String> {
+        match self {
+            Store::Shared => Some("feed-store-id".into()),
+            Store::Project(folder) => Some(format!("{}-id", project_name(folder))),
+            Store::Private(_) => None,
+        }
+    }
+
+    /// Its folder below the pages' folder, on Linux; `None` for one that is not persistent.
+    pub fn linux_folder(&self) -> Option<String> {
+        match self {
+            Store::Shared => Some("feeds".into()),
+            Store::Project(folder) => Some(project_name(folder)),
+            Store::Private(_) => None,
+        }
+    }
+}
+
+/// `project-<16 hex>`: the folder itself never becomes a file's or a profile's name.
+fn project_name(folder: &str) -> String {
+    let hash = Sha256::digest(folder.as_bytes());
+    hash[..8].iter().fold("project-".to_owned(), |name, b| format!("{name}{b:02x}"))
+}
+
 /// Whether a host, as the URL parser gives it (lower case, IPv4 as four decimal octets, IPv6
-/// compressed in brackets), names this machine's loopback interface.
+/// compressed in brackets), is one of the spellings a dev server prints: `localhost`,
+/// `127.0.0.0/8`, `[::1]`. [`reach`] knows every other spelling of this computer.
 pub fn is_loopback_host(host: &str) -> bool {
     if host == "localhost" || host == "[::1]" {
         return true;
@@ -176,10 +174,11 @@ pub fn is_loopback_host(host: &str) -> bool {
     octets.len() == 3 && octets.into_iter().all(octet)
 }
 
-/// The sites besides loopback a pane may show, each with its subdomains, over https only.
-pub const FEED_SITES: [&str; 4] = ["youtube.com", "youtu.be", "tiktok.com", "instagram.com"];
+/// The short-video sites: their page stops when the tab's last agent finishes. Each with its
+/// subdomains, over https only.
+const FEED_SITES: [&str; 4] = ["youtube.com", "youtu.be", "tiktok.com", "instagram.com"];
 
-/// The dev servers an empty pane offers (#299): a port and what usually listens on it.
+/// The dev servers the start page looks for (#299): a port and what usually listens on it.
 pub const DEV_PORTS: [(u16, &str); 5] =
     [(3000, "Next.js"), (5173, "Vite"), (4200, "Angular"), (8000, "Django"), (8080, "Webpack")];
 
@@ -188,34 +187,16 @@ pub fn dev_url(port: u16) -> String {
     format!("http://localhost:{port}/")
 }
 
-/// A feed an empty pane offers (#299): its site, what of it it plays, where, and the two brand
-/// colours its card is washed in, top and bottom.
-pub struct Feed {
-    pub site: &'static str,
-    pub name: &'static str,
-    pub url: &'static str,
-    pub tint: (Rgba, Rgba),
+/// What usually listens on `port`; empty for a port not in [`DEV_PORTS`].
+pub fn dev_name(port: u16) -> &'static str {
+    DEV_PORTS.iter().find(|(p, _)| *p == port).map(|(_, name)| *name).unwrap_or_default()
 }
 
-pub const FEEDS: [Feed; 3] = [
-    Feed {
-        site: "YouTube",
-        name: "Shorts",
-        url: "https://www.youtube.com/shorts",
-        tint: (Rgba::hex(0xFF0033), Rgba::hex(0x8C0020)),
-    },
-    Feed {
-        site: "TikTok",
-        name: "For You",
-        url: "https://www.tiktok.com/",
-        tint: (Rgba::hex(0x25F4EE), Rgba::hex(0xFE2C55)),
-    },
-    Feed {
-        site: "Instagram",
-        name: "Reels",
-        url: "https://www.instagram.com/reels/",
-        tint: (Rgba::hex(0xFA7E1E), Rgba::hex(0x962FBF)),
-    },
+/// The feeds the start page offers (#299), as a site's name and its address.
+pub const FEEDS: [(&str, &str); 3] = [
+    ("YouTube", "https://www.youtube.com/shorts"),
+    ("TikTok", "https://www.tiktok.com/"),
+    ("Instagram", "https://www.instagram.com/reels/"),
 ];
 
 /// Whether a host, as the URL parser gives it, is one of [`FEED_SITES`] or a subdomain of one.
@@ -225,20 +206,23 @@ fn is_feed_host(host: &str) -> bool {
         .any(|s| host == *s || host.strip_suffix(s).is_some_and(|sub| sub.ends_with('.')))
 }
 
-/// claude.ai (#691): exactly this host, no subdomain, over https only.
-pub const CLAUDE_HOST: &str = "claude.ai";
-
-/// Whether an address is on claude.ai, over https.
-pub fn is_claude_url(raw: &str) -> bool {
-    Url::parse(raw).is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some(CLAUDE_HOST))
+/// Whether an address is a feed's.
+pub fn is_feed_url(raw: &str) -> bool {
+    Url::parse(raw).is_ok_and(|u| u.host_str().is_some_and(is_feed_host))
 }
+
+/// claude.ai (#691): exactly this host, no subdomain, over https only.
+const CLAUDE_HOST: &str = "claude.ai";
 
 /// Whether an address is one claude.ai artifact's: `/public/artifacts/<id>` (published from a
 /// chat), `/code/artifact/<id>` or `/artifact/<id>` (as Claude Code's Artifact tool names one).
 /// All an agent's `open_url` opens there: never the user's chats, settings or list of artifacts
 /// in the signed-in profile.
 pub fn is_claude_artifact_url(raw: &str) -> bool {
-    let Some(url) = Url::parse(raw).ok().filter(|_| is_claude_url(raw)) else { return false };
+    let Ok(url) = Url::parse(raw) else { return false };
+    if url.scheme() != "https" || url.host_str() != Some(CLAUDE_HOST) {
+        return false;
+    }
     let plain = |id: &str| {
         !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     };
@@ -248,15 +232,14 @@ pub fn is_claude_artifact_url(raw: &str) -> bool {
     }
 }
 
-/// The one rule the address bar and the navigation guard share, so they never disagree.
+/// What every address that loads must be, for the address bar and the guards alike, so they never
+/// disagree: http or https, with a host, without a user name or password.
 fn judge(u: &Url) -> Result<String, Refusal> {
     if u.scheme() != "http" && u.scheme() != "https" {
         return Err(Refusal::Scheme);
     }
-    let host = u.host_str().unwrap_or_default();
-    let https_site = is_feed_host(host) || host == CLAUDE_HOST;
-    if !is_loopback_host(host) && !(https_site && u.scheme() == "https") {
-        return Err(Refusal::Host);
+    if u.host_str().is_none_or(str::is_empty) {
+        return Err(Refusal::Invalid);
     }
     if !u.username().is_empty() || u.password().is_some() {
         return Err(Refusal::Credentials);
@@ -264,20 +247,233 @@ fn judge(u: &Url) -> Result<String, Refusal> {
     Ok(u.as_str().to_owned())
 }
 
-/// Whether an address is on loopback (the toolbar's "Local" tag), not a feed.
+/// Whether an address is on loopback, as [`is_loopback_host`] spells it.
 pub fn is_local_url(raw: &str) -> bool {
     Url::parse(raw).is_ok_and(|u| u.host_str().is_some_and(is_loopback_host))
 }
 
-/// Whether an address is a local page: on loopback, or an HTML file (#691). The rest is a feed's.
+/// Whether an address is a page of this computer: on loopback in any spelling, or an HTML file
+/// (#691).
 pub fn is_local_page(raw: &str) -> bool {
-    is_local_url(raw) || file_page_url(raw).is_some()
+    is_here(raw) || file_page_url(raw).is_some()
 }
 
-/// An ABSOLUTE URL a navigation is about to commit: its canonical form when it may load, else
-/// `None`. Never adds a scheme.
+/// Whether an address is on this computer ([`Reach::Here`]).
+pub fn is_here(raw: &str) -> bool {
+    Url::parse(raw).is_ok_and(|u| reach(&u) == Reach::Here)
+}
+
+/// Where to ask whether something answers for the page at `raw`: both loopbacks for a name, the one
+/// it says for an address. Empty for a page that is not of this computer.
+pub fn here_addresses(raw: &str) -> Vec<SocketAddr> {
+    let Some(u) = Url::parse(raw).ok().filter(|u| reach(u) == Reach::Here) else {
+        return Vec::new();
+    };
+    let Some(port) = u.port_or_known_default() else { return Vec::new() };
+    let hosts: Vec<IpAddr> = match u.host() {
+        Some(Host::Ipv4(ip)) if ip.is_unspecified() => vec![Ipv4Addr::LOCALHOST.into()],
+        Some(Host::Ipv6(ip)) if ip.is_unspecified() => vec![Ipv6Addr::LOCALHOST.into()],
+        Some(Host::Ipv4(ip)) => vec![ip.into()],
+        Some(Host::Ipv6(ip)) => vec![ip.into()],
+        _ => vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
+    };
+    hosts.into_iter().map(|host| SocketAddr::new(host, port)).collect()
+}
+
+/// An ABSOLUTE URL a page may have: its canonical form, else `None`. Never adds a scheme.
 pub fn allowed_url(raw: &str) -> Option<String> {
     judge(&Url::parse(raw).ok()?).ok()
+}
+
+/// How near a host is to this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reach {
+    Public,
+    /// The local network: a private address, or a name only such a network gives out.
+    Network,
+    /// This computer.
+    Here,
+}
+
+/// Endings of names that only a local network gives out.
+const NETWORK_NAMES: [&str; 4] = [".local", ".lan", ".internal", ".home.arpa"];
+
+/// How near the host of `u` is, in every spelling some resolver takes: `localhost.`, any
+/// `*.localhost` (Chromium sends them to 127.0.0.1), `0.0.0.0`, `[::]` and an IPv4 address inside
+/// an IPv6 one. An address without a host is `Public`: nothing is inward of less.
+pub fn reach(u: &Url) -> Reach {
+    match u.host() {
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            if name == "localhost" || name.ends_with(".localhost") {
+                Reach::Here
+            } else if !name.contains('.') || NETWORK_NAMES.iter().any(|end| name.ends_with(end)) {
+                Reach::Network
+            } else {
+                Reach::Public
+            }
+        }
+        Some(Host::Ipv4(ip)) => reach_v4(ip),
+        Some(Host::Ipv6(ip)) => reach_v6(ip),
+        None => Reach::Public,
+    }
+}
+
+fn reach_v4(ip: Ipv4Addr) -> Reach {
+    let [a, b, ..] = ip.octets();
+    if a == 127 || a == 0 {
+        Reach::Here
+    } else if ip.is_private() || ip.is_link_local() || (a == 100 && (64..128).contains(&b)) {
+        Reach::Network
+    } else {
+        Reach::Public
+    }
+}
+
+fn reach_v6(ip: Ipv6Addr) -> Reach {
+    // `[::]` and `[::1]` read as 0.0.0.0 and 0.0.0.1 here.
+    if let Some(v4) = ip.to_ipv4() {
+        return reach_v4(v4);
+    }
+    let s = ip.segments();
+    // The prefix a network without IPv4 translates such addresses with.
+    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        let [a, b] = s[6].to_be_bytes();
+        let [c, d] = s[7].to_be_bytes();
+        return reach_v4(Ipv4Addr::new(a, b, c, d));
+    }
+    if s[0] & 0xfe00 == 0xfc00 || s[0] & 0xffc0 == 0xfe80 { Reach::Network } else { Reach::Public }
+}
+
+fn reach_of(raw: &str) -> Reach {
+    Url::parse(raw).map_or(Reach::Public, |u| reach(&u))
+}
+
+/// An address's origin, `http://localhost:5173`, when it is on this computer or its network: what
+/// a pane remembers of where it has been ([`top_move`]'s `known`). `None` for a public one.
+pub fn near_origin(raw: &str) -> Option<String> {
+    let u = Url::parse(raw).ok().filter(|u| reach(u) != Reach::Public)?;
+    Some(u.origin().ascii_serialization())
+}
+
+/// What becomes of a move of the page's top frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Move {
+    Go,
+    /// Inward of the page it comes from: only with the user's word.
+    Ask,
+    /// Out of a file's folder: a page of its own, as if its address had been typed.
+    Leave,
+    /// Another scheme, which would hand off to a program of this computer.
+    External,
+    Refuse,
+}
+
+/// Schemes that never reach a program: what they name would run, or is a file of this computer.
+/// Nor does a drive letter, which the parser reads as a scheme.
+const NEVER_HANDED_OVER: [&str; 8] =
+    ["file", "javascript", "data", "blob", "vbscript", "ms-msdt", "search-ms", "ms-officecmd"];
+
+/// Whether the page's top frame, now at `from`, may go to `to`. `from` is `None` when the user
+/// typed or picked the address. `known`: the origins on this computer and its network this pane
+/// has shown ([`near_origin`]). In a file's zone only what lies below its folder's address (the
+/// parser has taken out every `..` by then).
+pub fn top_move(zone: Zone, from: Option<&str>, to: &str, known: &HashSet<String>) -> Move {
+    let Ok(u) = Url::parse(to) else { return Move::Refuse };
+    if zone.file_base().is_some_and(|base| u.as_str().starts_with(&base)) {
+        return Move::Go;
+    }
+    if u.scheme() == "about" {
+        let first = zone == Zone::Web && from.is_none() && u.as_str() == "about:blank";
+        return if first { Move::Go } else { Move::Refuse };
+    }
+    match judge(&u) {
+        Err(Refusal::Scheme)
+            if !NEVER_HANDED_OVER.contains(&u.scheme()) && u.scheme().len() > 1 =>
+        {
+            Move::External
+        }
+        Err(_) => Move::Refuse,
+        Ok(_) if zone != Zone::Web => Move::Leave,
+        Ok(_) => {
+            let inward = from.is_some_and(|from| reach(&u) > reach_of(from));
+            let been = || near_origin(to).is_some_and(|origin| known.contains(&origin));
+            if !inward || been() { Move::Go } else { Move::Ask }
+        }
+    }
+}
+
+/// Whether a frame inside the page at `top` may load `to`: any http(s) page that is not inward of
+/// the top page, and `about:blank`/`about:srcdoc`. No other scheme: `mailto:` or `ms-settings:`
+/// would hand off to an OS program. A file's page counts as this computer's.
+pub fn frame_allowed(zone: Zone, top: &str, to: &str) -> bool {
+    if to == "about:blank" || to == "about:srcdoc" {
+        return true;
+    }
+    let Ok(u) = Url::parse(to) else { return false };
+    let web = u.scheme() == "http" || u.scheme() == "https";
+    web && (zone != Zone::Web || reach(&u) <= reach_of(top))
+}
+
+/// Whether the page at `top` may ask `to` for anything (a picture, a script, a fetch): never
+/// inward of itself.
+pub fn request_allowed(top: &str, to: &str) -> bool {
+    reach_of(to) <= reach_of(top)
+}
+
+/// [`request_allowed`] as the rule list both WebKits compile, for every kind of request but a
+/// document, which the guards of the top frame and of frames judge. An address is matched as
+/// WebKit writes it, so canonical. The language knows no `|`, no `{n}` and no `\d`.
+///
+/// It is a little wider than [`reach`] in what it blocks (every IPv6 address that begins as one
+/// with an IPv4 address inside), never in what it lets through.
+pub fn webkit_rules() -> String {
+    const HERE: [&str; 3] = [
+        "([^/:@]*\\.)?localhost",
+        "127\\.[0-9]+\\.[0-9]+\\.[0-9]+",
+        "0\\.[0-9]+\\.[0-9]+\\.[0-9]+",
+    ];
+    const HERE_V6: [&str; 3] =
+        ["\\[::\\]", "\\[::1\\]", "\\[::ffff:7f[0-9a-f][0-9a-f]:[0-9a-f]+\\]"];
+    const INSIDE_V6: [&str; 2] = ["\\[::[0-9a-f:.]*\\]", "\\[64:ff9b::[0-9a-f:.]*\\]"];
+    const NETWORK: [&str; 17] = [
+        "10\\.[0-9]+\\.[0-9]+\\.[0-9]+",
+        "172\\.1[6-9]\\.[0-9]+\\.[0-9]+",
+        "172\\.2[0-9]\\.[0-9]+\\.[0-9]+",
+        "172\\.3[01]\\.[0-9]+\\.[0-9]+",
+        "192\\.168\\.[0-9]+\\.[0-9]+",
+        "169\\.254\\.[0-9]+\\.[0-9]+",
+        "100\\.6[4-9]\\.[0-9]+\\.[0-9]+",
+        "100\\.[7-9][0-9]\\.[0-9]+\\.[0-9]+",
+        "100\\.1[01][0-9]\\.[0-9]+\\.[0-9]+",
+        "100\\.12[0-7]\\.[0-9]+\\.[0-9]+",
+        "\\[f[cd][0-9a-f][0-9a-f]:[0-9a-f:.]*\\]",
+        "\\[fe[89ab][0-9a-f]:[0-9a-f:.]*\\]",
+        "[^/:@]*\\.local",
+        "[^/:@]*\\.lan",
+        "[^/:@]*\\.internal",
+        "[^/:@]*\\.home\\.arpa",
+        // One label.
+        "[^/:@.\\[\\]]+",
+    ];
+    // Any scheme: a socket asks as `ws:`. A user name before the host changes nothing.
+    let asked = |host: &&str| format!("^[a-z]+://([^/]*@)?{host}\\.?(:[0-9]*)?/");
+    let page = |host: &&str| format!("^[a-z]+://{host}\\.?(:[0-9]*)?/");
+    let here: Vec<String> = HERE.iter().chain(&HERE_V6).map(page).collect();
+    let near: Vec<String> = here.iter().cloned().chain(NETWORK.iter().map(page)).collect();
+    let block = |url: String, pages: &[String]| {
+        json!({
+            "trigger": {"url-filter": url, "unless-top-url": pages},
+            "action": {"type": "block"},
+        })
+    };
+    let to_here = HERE.iter().chain(&INSIDE_V6).map(|host| block(asked(host), &here));
+    let to_network = NETWORK.iter().map(|host| block(asked(host), &near));
+    let documents = json!({
+        "trigger": {"url-filter": ".*", "resource-type": ["document"]},
+        "action": {"type": "ignore-previous-rules"},
+    });
+    Value::Array(to_here.chain(to_network).chain([documents]).collect()).to_string()
 }
 
 /// "Has its own scheme": a letter, then letters, digits, `+`, `.` or `-`, a colon, and then NOT a
@@ -291,70 +487,145 @@ fn has_scheme(text: &str) -> bool {
         && !after.starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// What the user typed into the address bar: the URL to load, or why not. A bare
-/// `localhost:5173`, `127.0.0.1:8080/path` or `[::1]:3000` gets `http://`, a feed or claude.ai
-/// (bare or `http://`) `https://`; surrounding whitespace goes.
-pub fn normalize_input(input: &str) -> Result<String, Refusal> {
-    let text = input.trim();
+/// Whether `text` begins with `http://` or `https://`.
+fn names_web_scheme(text: &str) -> bool {
+    ["http://", "https://"]
+        .iter()
+        .any(|s| text.get(..s.len()).is_some_and(|start| start.eq_ignore_ascii_case(s)))
+}
+
+/// What a text typed into the address field means.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Go {
+    /// The address to load.
+    Page(String),
+    /// Words for the search engine.
+    Search(String),
+    /// An HTML file (#691), not looked at on the disk yet.
+    File(PathBuf),
+}
+
+/// What the user typed into the address bar, or why it goes nowhere. An address gets its scheme:
+/// `http://` on this computer, its network and an IP address, else `https://`; a typed `http://`
+/// stays (but for a feed and claude.ai, which are https only). What is no address is a search.
+pub fn address(text: &str) -> Result<Go, Refusal> {
+    let text = text.trim();
     if text.is_empty() {
         return Err(Refusal::Empty);
     }
-    let with_scheme = if has_scheme(text) { text.to_owned() } else { format!("http://{text}") };
-    let mut url = Url::parse(&with_scheme).map_err(|_| Refusal::Invalid)?;
-    let https_site = |h: &str| is_feed_host(h) || h == CLAUDE_HOST;
-    if url.scheme() == "http" && url.host_str().is_some_and(https_site) {
+    if let Some(file) = file_input(text) {
+        return file.map(Go::File);
+    }
+    if names_web_scheme(text) {
+        let mut url = Url::parse(text).map_err(|_| Refusal::Invalid)?;
+        let https_only = |h: &str| is_feed_host(h) || h == CLAUDE_HOST;
+        if url.scheme() == "http" && url.host_str().is_some_and(https_only) {
+            let _ = url.set_scheme("https");
+        }
+        return judge(&url).map(Go::Page);
+    }
+    let search = || Ok(Go::Search(text.to_owned()));
+    if text.contains(char::is_whitespace) {
+        return search();
+    }
+    if has_scheme(text) {
+        return Err(Refusal::Scheme);
+    }
+    if let Some((user, _)) = text.split('/').next().and_then(|start| start.rsplit_once('@')) {
+        // `user:1234@host`: a password never goes to a search engine.
+        return if user.contains(':') { Err(Refusal::Credentials) } else { search() };
+    }
+    let Ok(mut url) = Url::parse(&format!("http://{text}")) else { return search() };
+    let end = text.find(['/', '\\', '?', '#']).unwrap_or(text.len());
+    let (typed, after) = text.split_at(end);
+    // An IPv6 address holds colons of its own.
+    let typed_host = match typed.rfind(']') {
+        Some(end) => &typed[..=end],
+        None => typed.split(':').next().unwrap_or_default(),
+    };
+    let page = match url.host() {
+        // The parser reads `2.5` as 2.0.0.5 and `1/2` as 0.0.0.1/2.
+        Some(Host::Ipv4(ip)) => ip.to_string() == typed_host,
+        Some(Host::Ipv6(_)) => true,
+        Some(Host::Domain(name)) => {
+            let labels: Vec<&str> = name.trim_end_matches('.').split('.').collect();
+            let whole = labels.iter().all(|label| !label.is_empty());
+            let said = typed.contains(':') || after.starts_with('/');
+            whole && (labels.len() > 1 || labels[0] == "localhost" || said)
+        }
+        None => false,
+    };
+    if !page {
+        return search();
+    }
+    // The parser drops a typed `:80`, which says http.
+    let named = matches!(url.host(), Some(Host::Domain(_))) && !typed.ends_with(":80");
+    if named && reach(&url) == Reach::Public {
         let _ = url.set_scheme("https");
     }
-    judge(&url)
+    judge(&url).map(Go::Page)
 }
 
-/// Where a feed's "Sign in" and "Continue with" go (#513): exact hosts, https only. A feed's top
-/// frame may visit them ([`top_frame_url`]); the address bar takes none of them.
-pub const SIGN_IN_HOSTS: [&str; 4] =
-    ["accounts.google.com", "www.facebook.com", "m.facebook.com", "appleid.apple.com"];
-
-fn is_sign_in(u: &Url) -> bool {
-    u.scheme() == "https"
-        && u.host_str().is_some_and(|h| SIGN_IN_HOSTS.contains(&h))
-        && u.username().is_empty()
-        && u.password().is_none()
+/// Whether `text` is an address typed without its scheme, so https was a guess.
+pub fn scheme_guessed(text: &str) -> bool {
+    !names_web_scheme(text.trim())
 }
 
-/// A page of [`SIGN_IN_HOSTS`]: all a feed's popup may load in the pane.
-pub fn sign_in_url(raw: &str) -> bool {
-    Url::parse(raw).is_ok_and(|u| is_sign_in(&u))
+/// The search engine a text that is no address goes to. Nothing is sent before Enter: no
+/// suggestions are asked of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Engine {
+    /// Shows no consent page before the first result.
+    #[default]
+    DuckDuckGo,
+    Google,
+    Bing,
+    Brave,
 }
 
-/// Where the top frame may go in `zone`: [`allowed_url`] in that same zone, from a feed or
-/// claude.ai their [`SIGN_IN_HOSTS`] too, and in a file's zone only what lies below its folder's
-/// address (the parser has taken out every `..` by then).
-pub fn top_frame_url(zone: Zone, raw: &str) -> Option<String> {
-    if let Some(base) = zone.file_base() {
-        return Url::parse(raw).ok().map(String::from).filter(|u| u.starts_with(&base));
+impl Engine {
+    pub const ALL: [Engine; 4] = [Engine::DuckDuckGo, Engine::Google, Engine::Bing, Engine::Brave];
+
+    /// As `settings.browserSearch` holds it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Engine::DuckDuckGo => "duckduckgo",
+            Engine::Google => "google",
+            Engine::Bing => "bing",
+            Engine::Brave => "brave",
+        }
     }
-    if zone.kept().is_some() && sign_in_url(raw) {
-        return Some(raw.to_owned());
+
+    pub fn of(id: &str) -> Option<Engine> {
+        Engine::ALL.into_iter().find(|e| e.id() == id)
     }
-    allowed_url(raw).filter(|u| Zone::of(u) == zone)
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Engine::DuckDuckGo => "DuckDuckGo",
+            Engine::Google => "Google",
+            Engine::Bing => "Bing",
+            Engine::Brave => "Brave",
+        }
+    }
 }
 
-/// A subframe may load any http(s) page (the page's own business) and `about:blank`/`about:srcdoc`,
-/// but no other scheme: `mailto:` or `ms-settings:` would hand off to an OS program. Under a feed
-/// or claude.ai no frame whose host [`names_loopback`]; a file's page frames what a loopback page
-/// may.
-pub fn subframe_allowed(zone: Zone, raw: &str) -> bool {
-    raw == "about:blank"
-        || raw == "about:srcdoc"
-        || Url::parse(raw).is_ok_and(|u| {
-            (u.scheme() == "http" || u.scheme() == "https")
-                && (zone.kept().is_none() || !names_loopback(&u))
-        })
+/// The address of `engine`'s results for `query`.
+pub fn search_url(engine: Engine, query: &str) -> String {
+    let base = match engine {
+        Engine::DuckDuckGo => "https://duckduckgo.com/",
+        Engine::Google => "https://www.google.com/search",
+        Engine::Bing => "https://www.bing.com/search",
+        Engine::Brave => "https://search.brave.com/search",
+    };
+    let query: String = url::form_urlencoded::byte_serialize(query.trim().as_bytes()).collect();
+    format!("{base}?q={query}")
 }
 
 /// What the address bar takes as a local file (#691): an absolute path (`C:\x\a.html`,
 /// `/home/me/a.html`, in quotes as Explorer copies one) or a `file:` address, of an `.html` or
-/// `.htm` file. `None`: the text is an address, for [`normalize_input`]. Nothing is looked at on
-/// the disk here: [`crate::page_files::html_file`] does that.
+/// `.htm` file. `None`: the text is no file. Nothing is looked at on the disk here:
+/// [`crate::page_files::html_file`] does that.
 pub fn file_input(input: &str) -> Option<Result<PathBuf, Refusal>> {
     let text = input.trim();
     let text = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
@@ -413,25 +684,26 @@ pub fn file_page_parts(url: &str) -> Option<(String, String)> {
     Some((name, path.parent()?.display().to_string()))
 }
 
-/// Whether a URL's host is loopback in a spelling some resolver takes: 127/8, `localhost.`,
-/// any `*.localhost` (Chromium sends them to 127.0.0.1), `0.0.0.0`, `[::]` and loopback as IPv4
-/// in IPv6. Wider than [`is_loopback_host`], which judges what the address bar loads.
-fn names_loopback(u: &Url) -> bool {
-    let v4 = |ip: std::net::Ipv4Addr| ip.is_loopback() || ip.is_unspecified();
-    match u.host() {
-        Some(Host::Domain(name)) => {
-            let name = name.trim_end_matches('.');
-            name == "localhost" || name.ends_with(".localhost")
-        }
-        Some(Host::Ipv4(ip)) => v4(ip),
-        Some(Host::Ipv6(ip)) => {
-            ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4().is_some_and(v4)
-        }
-        None => false,
+/// An address as the field shows it while it has no focus: what is before the host (nothing for
+/// https and for this computer, where http is as good), the host with its port, and the rest
+/// without its last `/`. The host stays as the parser gives it (punycode), so look-alike letters
+/// show. A file's is its path, all of it in the middle.
+pub fn shown_address(url: &str) -> (String, String, String) {
+    let whole = |text: String| (String::new(), text, String::new());
+    let Ok(u) = Url::parse(url) else { return whole(url.to_owned()) };
+    if u.scheme() == "file" {
+        return whole(u.to_file_path().map_or(url.to_owned(), |p| p.display().to_string()));
     }
+    let Some(host) = u.host_str() else { return whole(url.to_owned()) };
+    let plain = u.scheme() == "https" || reach(&u) == Reach::Here;
+    let before = if plain { String::new() } else { format!("{}://", u.scheme()) };
+    let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let rest = &u[url::Position::BeforePath..];
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    (before, format!("{host}{port}"), rest.to_owned())
 }
 
-/// The longest a [`host_of`] gets, in characters: the page picks the URL, and a toast shapes it.
+/// The longest a [`host_of`] gets, in characters: the page picks the URL, and a message shows it.
 const HOST_LABEL_MAX: usize = 60;
 
 /// The host of a URL for a one-line message (`data:` for one without a host), or the text itself
@@ -448,6 +720,64 @@ pub fn host_of(url: &str) -> String {
     match label.char_indices().nth(HOST_LABEL_MAX) {
         Some((at, _)) => format!("{}\u{2026}", &label[..at]),
         None => label,
+    }
+}
+
+/// Why a certificate was not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CertificateWhy {
+    Expired,
+    Name,
+    Untrusted,
+    Revoked,
+    Invalid,
+}
+
+/// Why a page did not load, or went away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    Refused,
+    NoHost,
+    Timeout,
+    Offline,
+    Reset,
+    Redirects,
+    Certificate(CertificateWhy),
+    Crashed,
+    Hangs,
+    /// The browser itself, with every page of its store.
+    BrowserEnded,
+    FileGone,
+    /// The engine's own number for anything else.
+    Other(i32),
+}
+
+/// The error page's title and its faint line, which is empty for some. `host`: the address's host,
+/// or a missing file's path.
+pub fn error_text(e: &LoadError, host: &str) -> (&'static str, String) {
+    let host_line = || host.to_owned();
+    match e {
+        LoadError::Refused => ("Nothing answers there", format!("{host} refused the connection")),
+        LoadError::NoHost => ("Address not found", host_line()),
+        LoadError::Timeout => ("No answer in time", host_line()),
+        LoadError::Offline => ("No internet connection", String::new()),
+        LoadError::Reset => ("Connection lost", host_line()),
+        LoadError::Redirects => ("Too many redirects", host_line()),
+        LoadError::Certificate(why) => {
+            let why = match why {
+                CertificateWhy::Expired => "Expired",
+                CertificateWhy::Name => "Issued for another name",
+                CertificateWhy::Untrusted => "Not trusted",
+                CertificateWhy::Revoked => "Revoked",
+                CertificateWhy::Invalid => "Invalid",
+            };
+            ("Certificate problem", format!("{why} \u{b7} {host}"))
+        }
+        LoadError::Crashed => ("The page crashed", String::new()),
+        LoadError::Hangs => ("The page hangs", String::new()),
+        LoadError::BrowserEnded => ("The browser ended", String::new()),
+        LoadError::FileGone => ("File not found", host_line()),
+        LoadError::Other(n) => ("Can't load this page", format!("Error {n}")),
     }
 }
 
@@ -558,19 +888,63 @@ fn cut(r: Rect, hole: Rect) -> Vec<Rect> {
     bands.into_iter().filter(|b| b.w > 0.0 && b.h > 0.0).collect()
 }
 
-/// `url` as a leaf stores it: a local page's origin and path. Its query or fragment can hold a
-/// token (a notebook's `?token=`, an OAuth callback's `?code=` or `#access_token=`) that the config
-/// would keep and Sync carry (#509); the page itself keeps the whole address. A feed's address is
-/// only ever what the user typed or a tile: kept as it is.
+/// Whether a parameter's name says its value is a secret: a sign-in's code, a token, a signature.
+pub fn secret_name(name: &str) -> bool {
+    const WHOLE: [&str; 12] = [
+        "code",
+        "state",
+        "nonce",
+        "key",
+        "sig",
+        "sid",
+        "otp",
+        "ticket",
+        "assertion",
+        "samlresponse",
+        "samlrequest",
+        "relaystate",
+    ];
+    const PART: [&str; 10] = [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "apikey",
+        "session",
+        "signature",
+        "credential",
+        "jwt",
+        "auth",
+    ];
+    let name: String =
+        name.chars().filter(|c| !matches!(c, '-' | '_')).flat_map(char::to_lowercase).collect();
+    WHOLE.contains(&name.as_str())
+        || PART.iter().any(|part| name.contains(part))
+        || name.starts_with("xamz")
+        || name.starts_with("xgoog")
+}
+
+/// The longest fragment an address keeps, in characters: a longer one is no place on a page.
+const FRAGMENT_MAX: usize = 100;
+
+/// `url` as a leaf and the history keep it, both of which outlive the page and one of which syncs:
+/// without what may be a secret (a notebook's `?token=`, a sign-in's `?code=` or `#access_token=`,
+/// #509). A page of this computer keeps neither query nor fragment; any other loses its whole query
+/// when one name in it is a [`secret_name`]. The page itself keeps the whole address. Empty for
+/// what may not load.
 pub fn stored_url(url: &str) -> String {
-    match Url::parse(url) {
-        Ok(mut u) if u.host_str().is_some_and(is_loopback_host) => {
-            u.set_query(None);
-            u.set_fragment(None);
-            u.into()
-        }
-        _ => file_page_url(url).unwrap_or_else(|| url.to_owned()),
+    let Some(mut u) = allowed_url(url).and_then(|u| Url::parse(&u).ok()) else {
+        return file_page_url(url).unwrap_or_default();
+    };
+    let here = reach(&u) == Reach::Here;
+    if here || u.query_pairs().any(|(name, _)| secret_name(&name)) {
+        u.set_query(None);
     }
+    let odd = |f: &str| f.contains('=') || f.chars().count() > FRAGMENT_MAX;
+    if here || u.fragment().is_some_and(odd) {
+        u.set_fragment(None);
+    }
+    u.into()
 }
 
 /// A browser leaf's stored state (`leaf.browser`). `url` is empty until the user enters one.
@@ -619,57 +993,9 @@ pub fn zoom_step(zoom: f64, up: bool) -> f64 {
     tenths.clamp(5.0, 20.0) / 10.0
 }
 
-/// How many recent pages the start page keeps, and how long a title of one gets.
-pub const RECENT_MAX: usize = 5;
-const RECENT_TITLE_MAX: usize = 80;
-
-/// What a local page leaves in the recent list (#515): its address without query and fragment
-/// (a `?token=` or `?code=` is never stored); `None` for a feed and for what may not load.
-pub fn recent_entry(url: &str) -> Option<String> {
-    let mut u = Url::parse(&allowed_url(url)?).ok()?;
-    if !u.host_str().is_some_and(is_loopback_host) {
-        return None;
-    }
-    u.set_query(None);
-    u.set_fragment(None);
-    Some(u.into())
-}
-
-/// `list` with the page at `url` first, once, at most [`RECENT_MAX`]; a feed changes nothing.
-pub fn push_recent(list: &mut Vec<(String, String)>, url: &str, title: &str) {
-    let Some(url) = recent_entry(url) else { return };
-    list.retain(|(u, _)| *u != url);
-    list.insert(0, (url, title.chars().take(RECENT_TITLE_MAX).collect()));
-    list.truncate(RECENT_MAX);
-}
-
-/// The recent list as its file has it: untrusted, so every address is judged again.
-pub fn parse_recent(raw: &Value) -> Vec<(String, String)> {
-    let mut list = Vec::new();
-    for row in raw.as_array().map(Vec::as_slice).unwrap_or_default().iter().rev() {
-        let title = row.get("title").and_then(Value::as_str).unwrap_or_default();
-        if let Some(url) = row.get("url").and_then(Value::as_str) {
-            push_recent(&mut list, url, title);
-        }
-    }
-    list
-}
-
-/// The recent list as its file stores it.
-pub fn recent_json(list: &[(String, String)]) -> Value {
-    let row = |(url, title): &(String, String)| {
-        Value::Object(Map::from_iter([
-            ("url".to_owned(), url.clone().into()),
-            ("title".to_owned(), title.clone().into()),
-        ]))
-    };
-    Value::Array(list.iter().map(row).collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn zoom_moves_in_tenths_between_half_and_double() {
@@ -686,160 +1012,168 @@ mod tests {
     }
 
     #[test]
-    fn recent_pages_are_local_and_carry_no_query() {
-        let entry = recent_entry("http://localhost:8888/lab?token=secret#cell");
-        assert_eq!(entry.as_deref(), Some("http://localhost:8888/lab"));
-        assert_eq!(recent_entry("https://www.youtube.com/shorts"), None);
-        assert_eq!(recent_entry("https://accounts.google.com/"), None);
-        assert_eq!(recent_entry("file:///etc/passwd"), None);
-
-        let mut list = Vec::new();
-        for n in 1..=7 {
-            push_recent(&mut list, &format!("http://localhost:{}/?q=1", 3000 + n), "App");
+    fn a_typed_text_is_an_address_a_search_or_refused() {
+        let pages = [
+            ("localhost", "http://localhost/"),
+            ("localhost:5173", "http://localhost:5173/"),
+            ("  127.0.0.1:8080/app?x=1  ", "http://127.0.0.1:8080/app?x=1"),
+            ("[::1]:3000", "http://[::1]:3000/"),
+            ("localhost.:3000", "http://localhost.:3000/"),
+            ("app.localhost:3000/x", "http://app.localhost:3000/x"),
+            ("8.8.8.8", "http://8.8.8.8/"),
+            ("8.8.8.8:80", "http://8.8.8.8/"),
+            ("192.168.1.10:3000", "http://192.168.1.10:3000/"),
+            ("nas/x", "http://nas/x"),
+            ("nas:8080", "http://nas:8080/"),
+            ("nas/", "http://nas/"),
+            ("printer.local", "http://printer.local/"),
+            ("example.com", "https://example.com/"),
+            ("Example.COM/A?b=c#d", "https://example.com/A?b=c#d"),
+            ("example.com:8443", "https://example.com:8443/"),
+            ("example.com:443", "https://example.com/"),
+            ("example.com:80", "http://example.com/"),
+            ("youtube.com/shorts", "https://youtube.com/shorts"),
+            ("http://example.com/x", "http://example.com/x"),
+            ("HTTP://LOCALHOST:3000/A", "http://localhost:3000/A"),
+            ("https://localhost:8443/", "https://localhost:8443/"),
+            ("http://www.youtube.com/shorts", "https://www.youtube.com/shorts"),
+            ("http://127.1", "http://127.0.0.1/"),
+            ("https://example.com/a b", "https://example.com/a%20b"),
+            ("example.com/me@home", "https://example.com/me@home"),
+        ];
+        for (text, url) in pages {
+            assert_eq!(address(text), Ok(Go::Page(url.to_owned())), "{text}");
+            // What the bar loads, the guards let load.
+            assert_eq!(allowed_url(url).as_deref(), Some(url));
         }
-        assert_eq!(list.len(), RECENT_MAX);
-        assert_eq!(list[0].0, "http://localhost:3007/");
-        // A page seen again moves to the front, once, with its new title.
-        push_recent(&mut list, "http://localhost:3005/#top", "Again");
-        assert_eq!(list[0], ("http://localhost:3005/".to_owned(), "Again".to_owned()));
-        assert_eq!(list.iter().filter(|(u, _)| u == "http://localhost:3005/").count(), 1);
-        push_recent(&mut list, "https://www.tiktok.com/", "Feed");
-        assert_eq!(list[0].1, "Again");
-
-        // The file comes back as it was written, and a hand-edited one is judged again.
-        assert_eq!(parse_recent(&recent_json(&list)), list);
-        let edited = json!([
-            {"url": "https://evil.com/", "title": "x"},
-            {"url": "http://localhost:1/?code=1", "title": 7},
-            "junk",
-        ]);
-        assert_eq!(parse_recent(&edited), [("http://localhost:1/".to_owned(), String::new())]);
-        assert!(parse_recent(&json!({"url": "http://localhost:1/"})).is_empty());
-    }
-
-    fn ok(url: &str) -> Result<String, Refusal> {
-        Ok(url.to_owned())
-    }
-
-    #[test]
-    fn the_address_bar_adds_http_to_a_bare_loopback_address() {
-        assert_eq!(normalize_input("localhost:5173"), ok("http://localhost:5173/"));
-        assert_eq!(normalize_input("localhost"), ok("http://localhost/"));
-        let padded = normalize_input("  127.0.0.1:8080/app?x=1  ");
-        assert_eq!(padded, ok("http://127.0.0.1:8080/app?x=1"));
-        assert_eq!(normalize_input("[::1]:3000"), ok("http://[::1]:3000/"));
-        assert_eq!(normalize_input("localhost:5173/path"), ok("http://localhost:5173/path"));
-    }
-
-    #[test]
-    fn an_explicit_scheme_stays_and_case_becomes_canonical() {
-        assert_eq!(normalize_input("https://localhost:8443/"), ok("https://localhost:8443/"));
-        assert_eq!(normalize_input("HTTP://LOCALHOST:3000/A"), ok("http://localhost:3000/A"));
-        assert_eq!(normalize_input("http://[::1]:3000"), ok("http://[::1]:3000/"));
-    }
-
-    #[test]
-    fn the_canonical_host_is_judged() {
-        assert_eq!(normalize_input("http://127.1"), ok("http://127.0.0.1/"));
-        assert_eq!(normalize_input("http://2130706433"), ok("http://127.0.0.1/"));
-        assert_eq!(normalize_input("http://0x7f.0.0.1:9"), ok("http://127.0.0.1:9/"));
-        assert_eq!(normalize_input("127.42.0.9:3000"), ok("http://127.42.0.9:3000/"));
-        assert_eq!(normalize_input("http://[0:0:0:0:0:0:0:1]/"), ok("http://[::1]/"));
-    }
-
-    #[test]
-    fn a_host_that_only_looks_local_is_refused() {
-        for raw in [
-            "http://localhost.evil.com",
-            "localhost.evil.com:5173",
-            // "127.0.0.1" is the USER NAME here; the host is evil.com.
-            "http://127.0.0.1@evil.com",
-            "http://evil.com/#@localhost",
-            r"http://evil.com\@localhost",
-            "example.com",
-            "http://128.0.0.1",
-            "http://192.168.1.10:3000",
-            // The documented edge spellings.
-            "http://localhost.:3000",
-            "http://app.localhost:3000",
-            "http://0.0.0.0:3000",
-            "http://[::ffff:127.0.0.1]:3000",
+        for text in [
+            "2.5",
+            "1/2",
+            "127.1",
+            "010.0.0.1",
+            "nas",
+            "what?",
+            "wait...what",
+            "...",
+            "note: fix this",
+            "example.com/a b",
+            "me@example.com",
+            "localhost:99999",
+            "rust borrow checker",
         ] {
-            assert_eq!(normalize_input(raw), Err(Refusal::Host), "{raw}");
+            assert_eq!(address(text), Ok(Go::Search(text.to_owned())), "{text}");
         }
-    }
-
-    #[test]
-    fn credentials_are_refused_even_on_loopback() {
-        assert_eq!(normalize_input("http://user:pw@localhost:3000"), Err(Refusal::Credentials));
-        assert_eq!(normalize_input("http://user@127.0.0.1"), Err(Refusal::Credentials));
-    }
-
-    #[test]
-    fn every_scheme_but_http_and_https_is_refused() {
-        for raw in [
-            "file:///etc/passwd",
-            "file:C:/Windows",
-            "javascript:alert(1)",
-            "data:text/html,<b>x</b>",
-            "about:blank",
-            "ws://localhost:3000",
-            "chrome://settings",
-            "trunkr-pane:x",
-            "mailto:a@localhost",
+        for (text, why) in [
+            ("", Refusal::Empty),
+            ("   ", Refusal::Empty),
+            ("javascript:alert(1)", Refusal::Scheme),
+            ("data:text/html,x", Refusal::Scheme),
+            ("ws://localhost:3000", Refusal::Scheme),
+            ("mailto:me@example.com", Refusal::Scheme),
+            ("http://user:pw@example.com", Refusal::Credentials),
+            ("http://user@127.0.0.1", Refusal::Credentials),
+            ("root:1234@nas", Refusal::Credentials),
+            ("http://", Refusal::Invalid),
+            ("http://localhost:99999", Refusal::Invalid),
         ] {
-            assert_eq!(normalize_input(raw), Err(Refusal::Scheme), "{raw}");
+            assert_eq!(address(text), Err(why), "{text}");
         }
-        // `word:digits` reads as host:port (what makes `localhost:5173` work): refused all the
-        // same.
-        assert_eq!(normalize_input("trunkr-pane:1"), Err(Refusal::Host));
+        assert!(scheme_guessed("example.com") && !scheme_guessed(" HTTPS://example.com"));
     }
 
     #[test]
-    fn empty_and_unparsable_input_is_refused() {
-        assert_eq!(normalize_input(""), Err(Refusal::Empty));
-        assert_eq!(normalize_input("   "), Err(Refusal::Empty));
-        assert_eq!(normalize_input("http://localhost:99999"), Err(Refusal::Invalid));
-        assert_eq!(normalize_input("http://"), Err(Refusal::Invalid));
+    fn a_search_goes_to_the_chosen_engine() {
+        let url = search_url(Engine::DuckDuckGo, " a&b=c d/\u{e9} ");
+        assert_eq!(url, "https://duckduckgo.com/?q=a%26b%3Dc+d%2F%C3%A9");
+        for engine in Engine::ALL {
+            assert_eq!(Engine::of(engine.id()), Some(engine));
+            let url = search_url(engine, "x y");
+            assert!(url.ends_with("?q=x+y") && allowed_url(&url).is_some(), "{url}");
+        }
+        assert_eq!((Engine::of("other"), Engine::default()), (None, Engine::DuckDuckGo));
+    }
+
+    /// Hosts of every kind, each by how near it is.
+    const HOSTS: [(Reach, &[&str]); 3] = [
+        (
+            Reach::Here,
+            &[
+                "localhost",
+                "localhost.",
+                "a.localhost",
+                "a.b.localhost",
+                "127.0.0.1",
+                "127.1",
+                "0x7f.1",
+                "2130706433",
+                "127.255.255.254",
+                "0.0.0.0",
+                "[::1]",
+                "[::]",
+                "[::ffff:127.0.0.1]",
+                "[::127.0.0.1]",
+                "[64:ff9b::127.0.0.1]",
+            ],
+        ),
+        (
+            Reach::Network,
+            &[
+                "10.0.0.1",
+                "172.16.0.1",
+                "172.31.255.255",
+                "192.168.1.1",
+                "169.254.169.254",
+                "100.64.0.1",
+                "100.127.0.1",
+                "[fc00::1]",
+                "[fd12:3456::1]",
+                "[fe80::1]",
+                "[febf::1]",
+                "[::ffff:10.0.0.1]",
+                "[64:ff9b::192.168.1.1]",
+                "printer.local",
+                "box.lan.",
+                "x.internal",
+                "tv.home.arpa",
+                "nas",
+            ],
+        ),
+        (
+            Reach::Public,
+            &[
+                "example.com",
+                "localhost.evil.com",
+                "notlocalhost.com",
+                "local.evil.com",
+                "8.8.8.8",
+                "11.0.0.1",
+                "126.0.0.1",
+                "128.0.0.1",
+                "172.15.0.1",
+                "172.32.0.1",
+                "192.167.1.1",
+                "169.253.1.1",
+                "100.63.0.1",
+                "100.128.0.1",
+                "[2001:db8::1]",
+                "[fec0::1]",
+                "[fe00::1]",
+            ],
+        ),
+    ];
+
+    fn at(host: &str) -> String {
+        Url::parse(&format!("http://{host}:8080/x")).unwrap().into()
     }
 
     #[test]
-    fn every_refusal_has_a_short_line() {
-        use Refusal::*;
-        for r in
-            [Empty, Invalid, Scheme, Host, Credentials, NotHtml, NoFile, NotLocalFile, WideFolder]
-        {
-            assert!((1..56).contains(&r.text().len()), "{r:?}");
+    fn a_host_is_judged_in_every_spelling() {
+        for (want, hosts) in HOSTS {
+            for host in hosts {
+                assert_eq!(reach_of(&at(host)), want, "{host}");
+            }
         }
-    }
-
-    #[test]
-    fn the_navigation_guard_passes_loopback_and_refuses_the_rest() {
-        for raw in ["http://localhost:5173/a#b", "https://127.0.0.1/", "http://[::1]:8080/x"] {
-            assert_eq!(allowed_url(raw).as_deref(), Some(raw));
-        }
-        // A bare host is no URL a navigation commits.
-        assert_eq!(allowed_url("localhost:5173"), None);
-        for raw in [
-            "http://localhost.evil.com/",
-            "http://127.0.0.1@evil.com/",
-            "https://example.com/",
-            "file:///etc/passwd",
-            "javascript:alert(1)",
-            "data:text/html,x",
-            "about:blank",
-            "http://0.0.0.0/",
-            "http://user@localhost/",
-            "blob:http://localhost/123",
-            "http://localhost./",
-            "http://[::ffff:127.0.0.1]/",
-        ] {
-            assert_eq!(allowed_url(raw), None, "{raw}");
-        }
-    }
-
-    #[test]
-    fn only_the_parsers_canonical_hosts_are_loopback() {
+        assert!(Reach::Public < Reach::Network && Reach::Network < Reach::Here);
         for host in ["localhost", "[::1]", "127.0.0.1", "127.255.255.254"] {
             assert!(is_loopback_host(host), "{host}");
         }
@@ -849,135 +1183,295 @@ mod tests {
     }
 
     #[test]
-    fn a_feed_loads_over_https_with_its_subdomains() {
-        assert_eq!(normalize_input("youtube.com/shorts"), ok("https://youtube.com/shorts"));
-        assert_eq!(normalize_input("www.tiktok.com"), ok("https://www.tiktok.com/"));
-        assert_eq!(normalize_input("youtu.be/Ab1"), ok("https://youtu.be/Ab1"));
-        let reels = normalize_input("http://www.instagram.com/reels/");
-        assert_eq!(reels, ok("https://www.instagram.com/reels/"));
-        let upper = normalize_input("HTTPS://M.YouTube.com/shorts/Ab1");
-        assert_eq!(upper, ok("https://m.youtube.com/shorts/Ab1"));
-        for raw in ["https://www.youtube.com/shorts/x", "https://consent.youtube.com/m?a=1"] {
-            assert_eq!(allowed_url(raw).as_deref(), Some(raw));
+    fn no_page_reaches_inward() {
+        let none = HashSet::new();
+        for (from, tops) in HOSTS {
+            for (to, hosts) in HOSTS {
+                let top = at(tops[0]);
+                for url in hosts.iter().map(|h| at(h)) {
+                    let may = to <= from;
+                    let moved = if may { Move::Go } else { Move::Ask };
+                    assert_eq!(top_move(Zone::Web, Some(&top), &url, &none), moved, "{top} {url}");
+                    assert_eq!(frame_allowed(Zone::Web, &top, &url), may, "{top} {url}");
+                    assert_eq!(request_allowed(&top, &url), may, "{top} {url}");
+                    // The user's own word goes anywhere.
+                    assert_eq!(top_move(Zone::Web, None, &url, &none), Move::Go, "{url}");
+                }
+            }
         }
-        let tiktok = json!({"url": "https://www.tiktok.com/"});
-        assert_eq!(LeafState::parse(&tiktok).unwrap().url, "https://www.tiktok.com/");
-        assert!(!is_local_url("https://www.tiktok.com/"));
-        assert!(is_local_url("http://localhost:5173/") && !is_local_url(""));
+        // A socket is judged by its host too, and a page without a host is nowhere near.
+        assert!(!request_allowed("https://example.com/", "ws://localhost:3000/"));
+        assert_eq!(top_move(Zone::Web, Some("about:blank"), "http://localhost/", &none), Move::Ask);
     }
 
     #[test]
-    fn a_host_that_only_looks_like_a_feed_is_refused() {
-        for raw in [
-            "evilyoutube.com",
-            "youtube.com.evil.com",
-            "https://youtube.com./",
-            "https://youtube.com@evil.com/",
-            "https://evil.com/#.youtube.com",
-            "https://www.youtube.com./",
-            "cdninstagram.com",
-            "https://accounts.google.com/",
-        ] {
-            assert_eq!(normalize_input(raw), Err(Refusal::Host), "{raw}");
+    fn the_top_frame_loads_web_pages_only() {
+        let known = HashSet::new();
+        let from = Some("https://example.com/");
+        for raw in ["mailto:a@b.c", "ms-settings:privacy", "webcal://example.com/a"] {
+            assert_eq!(top_move(Zone::Web, from, raw, &known), Move::External, "{raw}");
+            assert!(!frame_allowed(Zone::Web, "https://example.com/", raw), "{raw}");
         }
-        assert_eq!(normalize_input("https://u@www.youtube.com/"), Err(Refusal::Credentials));
-        // The address bar upgrades http; a page that navigates to it is refused.
-        assert_eq!(allowed_url("http://www.youtube.com/"), None);
-        assert_eq!(allowed_url("https://www.youtube.com.evil.com/"), None);
+        for raw in ["file:///C:/x.html", "javascript:x", "data:text/html,x", "c:/x", "search-ms:q"]
+        {
+            assert_eq!(top_move(Zone::Web, from, raw, &known), Move::Refuse, "{raw}");
+            assert!(!frame_allowed(Zone::Web, "https://example.com/", raw), "{raw}");
+        }
+        for raw in ["https://u:p@example.com/", "no address", "about:blank#blocked", "about:blank"]
+        {
+            assert_eq!(top_move(Zone::Web, from, raw, &known), Move::Refuse, "{raw}");
+        }
+        assert_eq!(top_move(Zone::Web, None, "about:blank", &known), Move::Go);
+        assert!(frame_allowed(Zone::Web, "https://example.com/", "about:blank"));
+        assert!(frame_allowed(Zone::Web, "https://example.com/", "about:srcdoc"));
+        assert_eq!(allowed_url("localhost:5173"), None, "a bare host is no URL a page has");
+        assert_eq!(allowed_url("blob:http://localhost/123"), None);
+    }
+
+    /// A sign-in that began on this computer comes back to it; the same way back without that
+    /// start does not pass.
+    #[test]
+    fn a_sign_in_comes_back_to_where_it_began() {
+        let (app, provider) = ("http://localhost:5173/login", "https://accounts.example.com/auth");
+        let back = "http://localhost:5173/callback?code=1";
+        let mut known = HashSet::new();
+        assert_eq!(top_move(Zone::Web, None, app, &known), Move::Go);
+        known.extend(near_origin(app));
+        assert_eq!(top_move(Zone::Web, Some(app), provider, &known), Move::Go);
+        assert_eq!(near_origin(provider), None);
+        assert_eq!(top_move(Zone::Web, Some(provider), back, &known), Move::Go);
+        // Another server of this computer is another origin.
+        let other = "http://localhost:3000/callback";
+        assert_eq!(top_move(Zone::Web, Some(provider), other, &known), Move::Ask);
+        assert_eq!(top_move(Zone::Web, Some(provider), back, &HashSet::new()), Move::Ask);
     }
 
     #[test]
-    fn a_subframe_may_load_http_and_about_blank_only() {
-        for raw in [
-            "https://www.youtube.com/embed/x",
-            "http://localhost:3000/frame",
-            "about:blank",
-            "about:srcdoc",
-        ] {
-            assert!(subframe_allowed(Zone::Local, raw), "{raw}");
+    fn a_feed_is_known_by_its_host() {
+        for (_, url) in FEEDS {
+            assert_eq!(address(url), Ok(Go::Page(url.to_owned())));
+            assert!(is_feed_url(url), "{url}");
         }
-        for raw in ["mailto:a@b.c", "ms-settings:privacy", "file:///x", "javascript:x", "x y"] {
-            assert!(!subframe_allowed(Zone::Local, raw), "{raw}");
-            assert!(!subframe_allowed(Zone::Feed, raw), "{raw}");
+        assert!(is_feed_url("https://m.youtube.com/shorts/Ab1"));
+        for url in ["https://evilyoutube.com/", "https://youtube.com.evil.com/", "x", ""] {
+            assert!(!is_feed_url(url), "{url}");
         }
-    }
-
-    #[test]
-    fn every_quick_start_tile_loads_as_it_is() {
-        for (port, server) in DEV_PORTS {
+        for (port, name) in DEV_PORTS {
             let url = dev_url(port);
-            assert_eq!(normalize_input(&url), Ok(url.clone()), "{server}");
-            assert!(is_local_url(&url), "{server}");
-        }
-        for feed in FEEDS {
-            assert_eq!(normalize_input(feed.url).as_deref(), Ok(feed.url), "{}", feed.site);
-            assert!(!is_local_url(feed.url), "{}", feed.site);
+            assert_eq!(address(&url), Ok(Go::Page(url.clone())));
+            assert!(is_local_url(&url) && is_here(&url));
+            assert_eq!(dev_name(port), name);
         }
     }
 
     #[test]
-    fn a_feed_reaches_its_sign_in_pages_and_nothing_else_new() {
-        for raw in [
-            "https://accounts.google.com/ServiceLogin?service=youtube",
-            "https://www.facebook.com/login.php",
-            "https://m.facebook.com/dialog/oauth",
-            "https://appleid.apple.com/auth/authorize",
-        ] {
-            assert_eq!(top_frame_url(Zone::Feed, raw).as_deref(), Some(raw));
-            assert!(sign_in_url(raw), "{raw}");
-            // Not from a local page, and never from the address bar.
-            assert_eq!(top_frame_url(Zone::Local, raw), None, "{raw}");
-            assert_eq!(normalize_input(raw), Err(Refusal::Host), "{raw}");
+    fn every_refusal_has_a_short_line() {
+        use Refusal::*;
+        for r in [Empty, Invalid, Scheme, Credentials, NotHtml, NoFile, NotLocalFile, WideFolder] {
+            assert!((1..56).contains(&r.text().len()), "{r:?}");
         }
-        for raw in [
-            "http://accounts.google.com/",
-            "https://google.com/",
-            "https://mail.google.com/",
-            "https://accounts.google.com.evil.com/",
-            "https://evil.com/?accounts.google.com",
-            "https://user@accounts.google.com/",
-            "https://facebook.com.evil.com/",
-            "https://apple.com/",
-        ] {
-            assert_eq!(top_frame_url(Zone::Feed, raw), None, "{raw}");
+    }
+
+    /// Whether `pattern` is found at the start of `text`: only what WebKit's rule language knows,
+    /// and a panic for the rest. All of the patterns begin with `^` but the one for any address.
+    fn matches(pattern: &str, text: &str) -> bool {
+        /// One piece: a set of characters or a group, and whether it may be missing or repeated.
+        enum Atom {
+            Set(bool, Vec<(char, char)>),
+            Group(Vec<Piece>),
         }
-        // A popup loads a sign-in page only: no feed, whatever opened it.
-        for raw in ["https://www.tiktok.com/@a", "https://www.youtube.com/shorts", "about:blank"] {
-            assert!(!sign_in_url(raw), "{raw}");
+        struct Piece(Atom, char);
+
+        fn one(p: &mut std::iter::Peekable<std::str::Chars>) -> char {
+            match p.next().expect("an open class") {
+                '\\' => p.next().unwrap(),
+                c => c,
+            }
+        }
+
+        fn read(p: &mut std::iter::Peekable<std::str::Chars>, inner: bool) -> Vec<Piece> {
+            let mut out = Vec::new();
+            while let Some(c) = p.next() {
+                let atom = match c {
+                    ')' if inner => return out,
+                    '(' => Atom::Group(read(p, true)),
+                    '[' => {
+                        let not = p.next_if_eq(&'^').is_some();
+                        let mut set = Vec::new();
+                        loop {
+                            if p.next_if_eq(&']').is_some() {
+                                break;
+                            }
+                            let from = one(p);
+                            // A `-` that ends the class would be itself; none of ours does.
+                            let to = if p.next_if_eq(&'-').is_some() { one(p) } else { from };
+                            set.push((from, to));
+                        }
+                        Atom::Set(not, set)
+                    }
+                    '\\' => {
+                        let c = p.next().unwrap();
+                        assert!(!c.is_alphanumeric(), "\\{c} is no rule WebKit knows");
+                        Atom::Set(false, vec![(c, c)])
+                    }
+                    '.' => Atom::Set(true, Vec::new()),
+                    '|' | '{' | '}' | '$' | '^' | ')' | '*' | '+' | '?' => panic!("{c}"),
+                    c => Atom::Set(false, vec![(c, c)]),
+                };
+                let times = p.next_if(|c| "*+?".contains(*c)).unwrap_or('1');
+                out.push(Piece(atom, times));
+            }
+            assert!(!inner, "an open group");
+            out
+        }
+
+        /// Every place the pieces can end at, from `at`.
+        fn ends(pieces: &[Piece], text: &[char], at: usize) -> Vec<usize> {
+            let mut places = vec![at];
+            for Piece(atom, times) in pieces {
+                let once = |from: usize| match atom {
+                    Atom::Group(inner) => ends(inner, text, from),
+                    Atom::Set(not, set) => {
+                        let hit = |c: &char| set.iter().any(|(a, b)| (a..=b).contains(&c)) != *not;
+                        if text.get(from).is_some_and(hit) { vec![from + 1] } else { vec![] }
+                    }
+                };
+                let mut next: Vec<usize> =
+                    if "*?".contains(*times) { places.clone() } else { vec![] };
+                let mut fresh = places;
+                loop {
+                    fresh =
+                        fresh.into_iter().flat_map(once).filter(|p| !next.contains(p)).collect();
+                    fresh.sort_unstable();
+                    fresh.dedup();
+                    next.extend(&fresh);
+                    if fresh.is_empty() || !"*+".contains(*times) {
+                        break;
+                    }
+                }
+                places = next;
+            }
+            places
+        }
+
+        let text: Vec<char> = text.chars().collect();
+        let pieces = read(&mut pattern.trim_start_matches('^').chars().peekable(), false);
+        !ends(&pieces, &text, 0).is_empty()
+    }
+
+    /// The list WebKit gets blocks what [`request_allowed`] refuses, and lets a page have its own
+    /// kind and everything public.
+    #[test]
+    fn the_webkit_rules_agree_with_the_guard() {
+        let rules: Vec<Value> = serde_json::from_str(&webkit_rules()).unwrap();
+        let blocked = |top: &str, to: &str| {
+            let text = |v: &Value| v.as_str().unwrap().to_owned();
+            rules.iter().any(|rule| {
+                let trigger = &rule["trigger"];
+                rule["action"]["type"] == "block"
+                    && matches(&text(&trigger["url-filter"]), to)
+                    && !trigger["unless-top-url"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|p| matches(&text(p), top))
+            })
+        };
+        for (from, tops) in HOSTS {
+            for top in tops.iter().map(|h| at(h)) {
+                for (to, hosts) in HOSTS {
+                    for url in hosts.iter().map(|h| at(h)) {
+                        let blocks = blocked(&top, &url);
+                        if !request_allowed(&top, &url) {
+                            assert!(blocks, "{top} gets {url}");
+                        }
+                        // Two addresses of one page in plain spelling: nothing is lost.
+                        if to == Reach::Public
+                            || (to <= from
+                                && !url.contains("[::")
+                                && !top.contains('[')
+                                && !url.contains("ff9b"))
+                        {
+                            assert!(!blocks, "{top} misses {url}");
+                        }
+                    }
+                }
+            }
+        }
+        for url in ["ws://localhost:3000/", "http://user@localhost/", "http://localhost/"] {
+            assert!(blocked("https://example.com/", url), "{url}");
+        }
+        assert!(!blocked("https://example.com/", "https://cdn.example/?u=http://localhost/"));
+        let last = rules.last().unwrap();
+        assert_eq!(last["action"]["type"], "ignore-previous-rules");
+        assert_eq!(last["trigger"]["resource-type"], json!(["document"]));
+        assert!(matches(last["trigger"]["url-filter"].as_str().unwrap(), "http://nas/"));
+    }
+
+    #[test]
+    fn each_store_has_its_place_on_every_system() {
+        let shared = Store::of("https://example.com/", 2);
+        assert_eq!((&shared, Store::of("http://localhost/", 1)), (&Store::Shared, Store::Shared));
+        assert_eq!(shared.windows_profile(), "browser-feeds");
+        assert_eq!(shared.mac_id_file().as_deref(), Some("feed-store-id"));
+        assert_eq!(shared.linux_folder().as_deref(), Some("feeds"));
+        let private = Store::of(mockup().1, 2);
+        assert_eq!(private, Store::Private(2));
+        assert_eq!(private.windows_profile(), "browser-pane-2");
+        assert_eq!((private.mac_id_file(), private.linux_folder()), (None, None));
+        let project = Store::Project("/work/shop".into());
+        let name = project.windows_profile();
+        let hash = name.strip_prefix("project-").unwrap();
+        assert!(hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
+        assert_eq!(project.mac_id_file(), Some(format!("{name}-id")));
+        assert_eq!(project.linux_folder(), Some(name.clone()));
+        assert_ne!(Store::Project("/work/other".into()).windows_profile(), name);
+        assert!(shared.is_kept() && project.is_kept() && !private.is_kept());
+    }
+
+    #[test]
+    fn only_a_page_of_this_computer_is_asked_for() {
+        let asked =
+            |url: &str| here_addresses(url).iter().map(SocketAddr::to_string).collect::<Vec<_>>();
+        assert_eq!(asked("http://localhost:5173/a"), ["127.0.0.1:5173", "[::1]:5173"]);
+        assert_eq!(asked("https://localhost/"), ["127.0.0.1:443", "[::1]:443"]);
+        assert_eq!(asked("http://127.0.0.2:80/"), ["127.0.0.2:80"]);
+        assert_eq!(asked("http://0.0.0.0:3000/"), ["127.0.0.1:3000"]);
+        for other in ["https://example.com/", "http://192.168.0.1/", "http://nas:80/", "x"] {
+            assert!(asked(other).is_empty(), "{other}");
         }
     }
 
     #[test]
-    fn the_page_never_crosses_between_loopback_and_a_feed() {
-        let (local, feed) = ("http://localhost:5173/", "https://www.tiktok.com/@a");
-        assert_eq!(top_frame_url(Zone::Local, local).as_deref(), Some(local));
-        assert_eq!(top_frame_url(Zone::Feed, feed).as_deref(), Some(feed));
-        // A feed's page (its ads) can't send the pane to a dev server, nor a local page to a feed.
-        assert_eq!(top_frame_url(Zone::Feed, local), None);
-        assert_eq!(top_frame_url(Zone::Feed, "http://127.0.0.1:3000/api/reset"), None);
-        assert_eq!(top_frame_url(Zone::Local, feed), None);
-        assert_eq!(top_frame_url(Zone::Local, "https://evil.com/"), None);
-        // Nor frame one by any name or address of this machine; a local page frames what it
-        // likes, as before.
-        for raw in [
-            "http://localhost:3000/frame",
-            "http://app.localhost:5173/",
-            "https://a.b.localhost/",
-            "http://localhost.:3000/",
-            "http://0.0.0.0:8080/",
-            "http://127.1/",
-            "http://[::1]/",
-            "http://[::]/",
-            "http://[::ffff:127.0.0.1]/",
-            "http://[::ffff:0.0.0.0]/",
-        ] {
-            assert!(!subframe_allowed(Zone::Feed, raw), "{raw}");
-            assert!(subframe_allowed(Zone::Local, raw), "{raw}");
-        }
-        assert!(subframe_allowed(Zone::Feed, "https://localhost.evil.com/"));
-        assert!(subframe_allowed(Zone::Feed, "https://notlocalhost/"));
-        assert!(subframe_allowed(Zone::Feed, "https://www.youtube.com/embed/x"));
-        assert!(subframe_allowed(Zone::Local, "https://www.youtube.com/embed/x"));
+    fn an_unfocused_address_shows_its_host_apart() {
+        let shown = |url: &str| {
+            let (a, b, c) = shown_address(url);
+            format!("{a}|{b}|{c}")
+        };
+        assert_eq!(shown("https://example.com/"), "|example.com|");
+        assert_eq!(shown("https://example.com/a/b/?q=1#x"), "|example.com|/a/b/?q=1#x");
+        assert_eq!(shown("http://localhost:5173/settings"), "|localhost:5173|/settings");
+        assert_eq!(shown("http://example.com/a"), "http://|example.com|/a");
+        // A look-alike letter shows as what it is.
+        assert_eq!(shown("https://\u{430}pple.com/"), "|xn--pple-43d.com|");
+        let (path, url, _) = mockup();
+        assert_eq!(shown(url), format!("|{path}|"));
+        assert_eq!(shown(""), "||");
+    }
+
+    #[test]
+    fn every_failed_load_says_what_happened() {
+        let line = |e| error_text(&e, "localhost:5173");
+        assert_eq!(
+            line(LoadError::Refused),
+            ("Nothing answers there", "localhost:5173 refused the connection".to_owned())
+        );
+        assert_eq!(
+            line(LoadError::Certificate(CertificateWhy::Name)),
+            ("Certificate problem", "Issued for another name \u{b7} localhost:5173".to_owned())
+        );
+        assert_eq!(line(LoadError::Offline), ("No internet connection", String::new()));
+        assert_eq!(line(LoadError::Other(9)), ("Can't load this page", "Error 9".to_owned()));
     }
 
     #[test]
@@ -1039,24 +1533,52 @@ mod tests {
     }
 
     #[test]
-    fn a_local_leaf_stores_no_query_or_fragment() {
-        let url = "http://localhost:8888/lab/tree?token=abc&x=1#cell".to_owned();
+    fn a_kept_address_holds_no_secret() {
+        let cut = [
+            ("http://localhost:8888/lab/tree?token=abc&x=1#cell", "http://localhost:8888/lab/tree"),
+            ("http://127.0.0.1:3000/cb?x=1", "http://127.0.0.1:3000/cb"),
+            ("http://a.localhost:5173/#top", "http://a.localhost:5173/"),
+            ("https://example.com/cb?code=1&x=2", "https://example.com/cb"),
+            ("https://example.com/r?Reset-Token=1", "https://example.com/r"),
+            ("https://example.com/r?a=1&access%5Ftoken=2", "https://example.com/r"),
+            ("https://idp.example/sso?SAMLRequest=x&RelayState=y", "https://idp.example/sso"),
+            ("https://s3.example/f?X-Amz-Signature=x&X-Amz-Date=y", "https://s3.example/f"),
+            ("https://example.com/#access_token=t", "https://example.com/"),
+        ];
+        for (url, kept) in cut {
+            assert_eq!(stored_url(url), kept, "{url}");
+        }
+        assert_eq!(stored_url(&format!("https://e.com/#{}", "x".repeat(101))), "https://e.com/");
+        for url in [
+            "https://www.youtube.com/watch?v=abc&t=1",
+            "https://example.com/docs?page=2#install",
+            "http://nas/x?folder=films",
+        ] {
+            assert_eq!(stored_url(url), url);
+        }
+        for never in ["", "data:text/html,x", "about:blank", "https://u:p@example.com/"] {
+            assert_eq!(stored_url(never), "", "{never}");
+        }
+        for name in ["state", "KEY", "client_secret", "id-token", "sessionId", "x-goog-date"] {
+            assert!(secret_name(name), "{name}");
+        }
+        for name in ["q", "v", "page", "keyword", "encode", "sort", "zipcode"] {
+            assert!(!secret_name(name), "{name}");
+        }
+        let url = "https://example.com/cb?code=1".to_owned();
         let state = LeafState { url, device: None, rotated: false };
-        assert_eq!(state.to_json(), json!({"url": "http://localhost:8888/lab/tree"}));
-        assert_eq!(stored_url("http://127.0.0.1:3000/cb?code=xyz"), "http://127.0.0.1:3000/cb");
-        assert_eq!(stored_url("http://[::1]:5173/#access_token=t"), "http://[::1]:5173/");
-        // A feed's address is what the user typed: kept whole.
-        let typed = "https://www.youtube.com/watch?v=abc#t=1";
-        assert_eq!(stored_url(typed), typed);
-        assert_eq!(stored_url(""), "");
+        assert_eq!(state.to_json(), json!({"url": "https://example.com/cb"}));
     }
 
     #[test]
     fn a_leaf_drops_a_url_that_may_not_load_and_unknown_fields() {
         let odd = json!({"url": "file:///etc/passwd", "device": "watch", "rotated": "yes"});
         assert_eq!(LeafState::parse(&odd).unwrap().to_json(), json!({"url": ""}));
-        let remote = json!({"url": "https://evil.com/"});
-        assert_eq!(LeafState::parse(&remote).unwrap().url, "");
+        let site = json!({"url": "https://example.com/a"});
+        assert_eq!(LeafState::parse(&site).unwrap().url, "https://example.com/a");
+        for bad in ["javascript:alert(1)", "https://u:p@example.com/", "example.com"] {
+            assert_eq!(LeafState::parse(&json!({"url": bad})).unwrap().url, "", "{bad}");
+        }
         for not in [json!(null), json!("http://localhost/"), json!([])] {
             assert_eq!(LeafState::parse(&not), None, "{not}");
         }
@@ -1151,17 +1673,17 @@ mod tests {
             assert_eq!(file_input(address), None, "{address}");
         }
     }
-
-    /// #691: a file's page stays below its folder's address on Trunkr's server; no other zone
-    /// goes there, and no zone or frame loads a `file:` address.
+    /// #691: a file's page stays below its folder's address on Trunkr's server; what else it
+    /// links to is a page of its own, and no zone or frame loads a `file:` address.
     #[test]
     fn a_files_page_stays_below_its_folders_address() {
         let zone = Zone::File { port: 41234, token: 0xabc };
         let base = zone.file_base().unwrap();
         assert_eq!(base, "http://127.0.0.1:41234/00000000000000000000000000000abc/");
+        let (from, known) = (format!("{base}a.html"), HashSet::new());
+        let moved = |url: &str| top_move(zone, Some(&from), url, &known);
         for inside in ["a.html", "sub/b.html?x=1#y", "c%20d.html"] {
-            let url = format!("{base}{inside}");
-            assert_eq!(top_frame_url(zone, &url), Some(url.clone()), "{inside}");
+            assert_eq!(moved(&format!("{base}{inside}")), Move::Go, "{inside}");
         }
         let other = |rest: &str| format!("http://{rest}/00000000000000000000000000000abc/a.html");
         let outside = [
@@ -1171,24 +1693,20 @@ mod tests {
             "http://127.0.0.1:41234/00000000000000000000000000000abd/a.html".to_owned(),
             other("127.0.0.1:41235"),
             other("localhost:41234"),
-            other("u@127.0.0.1:41234"),
             "http://localhost:5173/".to_owned(),
-            "https://www.youtube.com/shorts".to_owned(),
-            "https://accounts.google.com/".to_owned(),
-            mockup().1.to_owned(),
+            "https://example.com/".to_owned(),
         ];
         for url in outside {
-            assert_eq!(top_frame_url(zone, &url), None, "{url}");
+            assert_eq!(moved(&url), Move::Leave, "{url}");
         }
-        assert_eq!(top_frame_url(Zone::Feed, &format!("{base}a.html")), None);
-        for zone in [Zone::Local, Zone::Feed, zone] {
-            assert_eq!(top_frame_url(zone, mockup().1), None);
-            assert!(!subframe_allowed(zone, mockup().1));
+        assert_eq!(moved(&other("u@127.0.0.1:41234")), Move::Refuse);
+        assert_eq!(moved("about:blank"), Move::Refuse);
+        assert_eq!(moved(mockup().1), Move::Refuse);
+        for zone in [Zone::Web, zone] {
+            assert!(!frame_allowed(zone, &from, mockup().1));
         }
-        assert!(subframe_allowed(zone, "http://localhost:3000/frame"));
-        assert!(subframe_allowed(zone, "https://fonts.example/x.css"));
-        assert_eq!((zone.kept(), Zone::first(Some(Kept::Feeds))), (None, Zone::Feed));
-        assert_eq!(Zone::first(None), Zone::Local);
+        assert!(frame_allowed(zone, &from, "http://localhost:3000/frame"));
+        assert!(frame_allowed(zone, &from, "https://fonts.example/x.css"));
     }
 
     /// #691: a leaf keeps an HTML file's address, without query and fragment, and nothing else of
@@ -1221,39 +1739,11 @@ mod tests {
         assert!(!is_local_page("https://www.tiktok.com/") && !is_local_page(""));
     }
 
-    /// #691: claude.ai is a zone of its own like the feeds: https, exactly its host, and the
-    /// sign-in pages it sends to; no other zone goes there, and it frames no loopback page.
+    /// An artifact's address is one of the known shapes with one id: nothing else of claude.ai.
     #[test]
-    fn claude_ai_is_a_zone_of_its_own() {
-        let artifact = "https://claude.ai/public/artifacts/0b1c";
-        assert_eq!(normalize_input("claude.ai/public/artifacts/0b1c"), ok(artifact));
-        assert_eq!(normalize_input("http://claude.ai/public/artifacts/0b1c"), ok(artifact));
-        assert_eq!((Zone::of(artifact), Kept::of(artifact)), (Zone::Claude, Some(Kept::Claude)));
-        assert_eq!(top_frame_url(Zone::Claude, artifact).as_deref(), Some(artifact));
-        let google = "https://accounts.google.com/o/oauth2/auth?client_id=x";
-        assert_eq!(top_frame_url(Zone::Claude, google).as_deref(), Some(google));
-        let elsewhere = [
-            "https://www.youtube.com/shorts",
-            "http://localhost:3000/",
-            "https://evil.com/",
-            "https://www.claude.ai/",
-            "https://claude.ai.evil.com/",
-            "http://claude.ai/x",
-        ];
-        for raw in elsewhere {
-            assert_eq!(top_frame_url(Zone::Claude, raw), None, "{raw}");
-        }
-        assert_eq!(top_frame_url(Zone::Feed, artifact), None);
-        assert_eq!(top_frame_url(Zone::Local, artifact), None);
-        assert!(!subframe_allowed(Zone::Claude, "http://localhost:3000/"));
-        assert!(subframe_allowed(Zone::Claude, "https://a.claudeusercontent.com/"));
-        for raw in ["https://www.claude.ai/", "https://api.claude.ai/", "claude.ai.evil.com"] {
-            assert_eq!(normalize_input(raw), Err(Refusal::Host), "{raw}");
-        }
-        assert_eq!(LeafState::parse(&json!({"url": artifact})).unwrap().url, artifact);
-        // An artifact's address is one of the known shapes with one id: nothing else there.
+    fn an_artifacts_address_is_known_by_its_shape() {
         let artifacts = [
-            artifact,
+            "https://claude.ai/public/artifacts/0b1c",
             "https://claude.ai/code/artifact/0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d",
             "https://claude.ai/artifact/aB3_x-9",
             "https://claude.ai/artifact/aB3_x-9/?v=2#top",
@@ -1272,12 +1762,13 @@ mod tests {
             "https://claude.ai/chat/1/artifact/2",
             "https://claude.ai/settings",
             "https://www.claude.ai/artifact/a",
+            "https://claude.ai.evil.com/artifact/a",
             "http://claude.ai/artifact/a",
         ];
         for raw in others {
             assert!(!is_claude_artifact_url(raw), "{raw}");
         }
-        assert_eq!(Kept::of("https://www.tiktok.com/"), Some(Kept::Feeds));
-        assert_eq!((Kept::of("http://localhost:1/"), Kept::of("")), (None, None));
+        let bare = address("http://claude.ai/public/artifacts/0b1c");
+        assert_eq!(bare, Ok(Go::Page(artifacts[0].to_owned())));
     }
 }

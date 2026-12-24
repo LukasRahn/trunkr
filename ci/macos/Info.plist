@@ -16,6 +16,16 @@
   <!-- gpui's floor (its Metal shaders are built for it); the build's MACOSX_DEPLOYMENT_TARGET too. -->
   <key>LSMinimumSystemVersion</key><string>10.15.7</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- The browser pane shows every site, http ones too. The app's own requests stay https. -->
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
+  </dict>
+  <!-- Asked for a page or for a program in a pane: without a text macOS ends the app instead. -->
+  <key>NSCameraUsageDescription</key><string>A page you opened in Trunkr, or a program you run in it, wants to use the camera.</string>
+  <key>NSMicrophoneUsageDescription</key><string>A page you opened in Trunkr, or a program you run in it, wants to use the microphone.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>A page you opened in Trunkr, or a program you run in it, wants to know where you are.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>A page you opened in Trunkr, or a program you run in it, wants to reach a device on your network.</string>
   <!-- macOS's folder prompts: it blames a process in a pane on the app. -->
   <key>NSDocumentsFolderUsageDescription</key><string>Trunkr is a terminal. A program you run in it (your shell, Claude Code, a search over your home folder) wants to read this folder.</string>
   <key>NSDesktopFolderUsageDescription</key><string>Trunkr is a terminal. A program you run in it (your shell, Claude Code, a search over your home folder) wants to read this folder.</string>
