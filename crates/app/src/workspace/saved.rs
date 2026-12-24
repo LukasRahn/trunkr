@@ -1071,6 +1071,35 @@ pub(super) mod tests {
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
     }
 
+    /// A workspace saved with a pane of an agent without a terminal, a kind that is gone, opens:
+    /// the terminal beside it takes its room.
+    #[gpui::test]
+    fn a_workspace_saved_with_a_pane_that_is_gone_opens(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, true);
+        cx.executor().allow_parking();
+        // On a profile that is gone: the pane says so, without a process.
+        let gone = json!({"kind": "profile", "id": "gone"});
+        let tree = json!({"type": "split", "id": "split-1", "direction": "row",
+            "sizes": [0.5, 0.5], "children": [
+                {"type": "leaf", "id": "pane-1", "ssh": gone},
+                {"type": "leaf", "id": "pane-2", "acp": {"agent": "claude"}}]});
+        cx.update(|window, cx| {
+            cx.set_global(crate::theme::ActiveTheme::builtin(
+                manifold_core::palette::ThemeId::default(),
+            ));
+            cx.global_mut::<AppConfig>().0.config["workspaces"][1]["tree"] = tree;
+            view.update(cx, |ws, cx| ws.open_or_focus("b", window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let index = ws.tabs.tab_of_workspace("b").expect("not opened");
+            let panes = manifold_core::layout::panes(&ws.tabs.tab(index).unwrap().tree);
+            assert_eq!(panes.len(), 1, "the pane is still there");
+            assert!(ws.tabs.leaf(panes[0]).unwrap().get("ssh").is_some(), "the wrong pane went");
+        });
+    }
+
     /// A row listed before its workspace went (Home, the picker) says so instead of nothing.
     #[gpui::test]
     fn opening_a_workspace_that_is_gone_says_so(cx: &mut TestAppContext) {

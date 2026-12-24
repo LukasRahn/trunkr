@@ -3067,6 +3067,32 @@ mod close_tests {
         assert!(cx.debug_bounds("pane-row-2").is_none(), "the fold stayed with the tab's place");
     }
 
+    /// Acceptance (#891): a pane brought forward while a dialog is open (an agent's notice
+    /// clicked) leaves the keys in the dialog; that pane gets them once the dialog is answered.
+    #[gpui::test]
+    fn a_pane_brought_forward_under_a_dialog_gets_the_keys_after_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = tearoff::tests::setup(cx);
+        cx.update(|window, cx| {
+            manifold_ui::confirm(window, cx, "Close?", "Body", "Close", "Cancel", |_, _, _| {});
+        });
+        cx.run_until_parked();
+        let keys = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let ws = view.read(cx);
+                let has = |id| ws.panes[&id].view.read(cx).focus_handle().is_focused(window);
+                (ws.active, has(1), has(2))
+            })
+        };
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.activate(2, window, cx)));
+        cx.run_until_parked();
+        assert_eq!(keys(cx), (2, false, false), "the keys left the dialog");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let dialogs = cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count());
+        assert_eq!(dialogs, 0, "the dialog stayed");
+        assert_eq!(keys(cx), (2, false, true), "the pane brought forward has no keys");
+    }
+
     /// #859: under Home, Ctrl+W and Ctrl+Shift+W twice (the picker's Close tab and Close pane
     /// too) close nothing unseen; with the panes in front, Ctrl+W closes the tab as before.
     #[gpui::test]

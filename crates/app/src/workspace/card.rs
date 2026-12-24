@@ -1157,15 +1157,25 @@ mod tests {
         assert_eq!(frame_of(&view, active, cx).1, 0.0, "a lone pane is framed");
     }
 
-    /// #1022: the frame's background lies under a browser pane's card too.
+    /// #1022: the frame's background lies under no browser pane: its page lies under what the
+    /// window paints.
     #[gpui::test]
-    fn a_frames_background_lies_under_a_browser_pane(cx: &mut TestAppContext) {
+    fn a_frames_background_lies_under_no_browser_pane(cx: &mut TestAppContext) {
         use super::super::areas::tests::{use_file, window};
         let (view, cx) = window(cx);
         assert!(cx.update(|_, cx| view.read(cx).is_browser(1)), "pane 1 is no browser pane");
         let text = r##"{"body": {"block": "panes", "frame": {"background": "#102030"}}}"##;
         use_file(&view, text, cx);
-        assert!(cx.debug_bounds("pane-frame-bg-1").is_some(), "not under the browser pane");
+        assert!(cx.debug_bounds("pane-frame-bg-1").is_none(), "over the browser pane's page");
+    }
+
+    /// #1022: the frame's background lies under a terminal's card.
+    #[gpui::test]
+    fn a_frames_background_lies_under_a_terminal(cx: &mut TestAppContext) {
+        let (view, cx) = two_panes(cx);
+        frame_layout(&view, r##"{"background": "#102030"}"##, cx);
+        draw(cx);
+        assert!(cx.debug_bounds("pane-frame-bg-1").is_some(), "not under the terminal");
     }
 
     /// #1022: a header whose mod is missing or off takes no room from the terminal.
