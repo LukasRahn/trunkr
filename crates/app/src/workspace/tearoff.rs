@@ -1707,7 +1707,7 @@ pub(super) mod tests {
         cx.update(|_, cx| cx.set_global(crate::theme::ActiveTheme::builtin(ThemeId::default())));
         let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
         own.update(cx, |_, window, cx| {
-            view.update(cx, |ws, cx| ws.open_worktree(2, &path, false, window, cx))
+            view.update(cx, |ws, cx| ws.open_worktree(2, &path, window, cx))
         })
         .unwrap();
         cx.run_until_parked();

@@ -454,8 +454,8 @@ impl Workspace {
         let label = self.row_label(id, cx);
         // The mark hides while the mouse is on the row, so its name says the state then.
         let says = match state {
-            _ if ended => Some("Ended".to_owned()),
-            state => state.map(|state| self.state_tip(id, state, cx)),
+            Some(state) => Some(self.state_tip(id, state, cx)),
+            None => ended.then(|| "Ended".to_owned()),
         };
         let name = match says {
             Some(says) => Tip::new(("pane-row-name", id), format!("{label} \u{b7} {says}"), label)

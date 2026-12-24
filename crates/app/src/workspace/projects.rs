@@ -424,18 +424,25 @@ impl Workspace {
         self.open_tab_at(launch, place, window, cx);
     }
 
-    /// The tab in front runs in the new worktree `folder` of the repository on `root`, which no
-    /// listing has yet: it belongs to that repository's project at once.
-    pub(super) fn place_new_worktree(&mut self, root: &str, folder: &str, cx: &mut Context<Self>) {
+    /// A terminal in the new worktree `folder` of the repository on `root`. No listing has it yet:
+    /// its tab belongs to that repository's project at once.
+    pub(super) fn open_new_worktree(
+        &mut self,
+        root: &str,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let on_root = |p: &&Project| {
             p.checkouts.iter().any(|checkout| same_path(&checkout.folder, root, WINDOWS))
         };
-        let Some(project) = self.projects.built.iter().find(on_root) else { return };
-        let own = project.folder.clone();
-        self.tabs.set_place(self.tabs.active_index(), Some(Place::here(&own, folder)));
-        self.refresh_projects(cx);
-        self.look_at_project(&own, true, cx);
-        cx.notify();
+        let own = self.projects.built.iter().find(on_root).map(|p| p.folder.clone());
+        let place = own.as_ref().map(|own| Place::here(own, folder));
+        let launch = PaneLaunch { cwd: Some(folder.into()), ..self.launcher.fresh() };
+        self.open_tab_at(launch, place, window, cx);
+        if let Some(own) = own {
+            self.look_at_project(&own, true, cx);
+        }
     }
 
     /// A new tab with one pane, in front. It belongs to `place`, or without one to the checkout its
@@ -452,7 +459,7 @@ impl Workspace {
         self.tabs.set_place(self.tabs.active_index(), place);
         self.refresh_projects(cx);
         self.start_pane(id, launch, window, cx);
-        self.activate(id, window, cx);
+        self.activate_in_main(id, window, cx);
     }
 }
 
@@ -683,6 +690,27 @@ pub(super) mod tests {
         let (view, cx) = setup(cx, vec![tab(1, "API", "/shop", Some("shop"))]);
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
         cx.update(|_, cx| assert_eq!(view.read(cx).tabs.count(), 1));
+    }
+
+    /// A worktree just made belongs to its repository's project before any listing has it, and its
+    /// terminal takes the project's shell.
+    #[gpui::test]
+    fn a_new_worktree_opens_in_its_project(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop, new] = &folders(&root, ["shop", "new"]);
+        repository(&[shop.clone()], true, cx);
+        let mut entries = entries();
+        entries[0]["rootCwd"] = shop.as_str().into();
+        let (view, cx) = window(entries, vec![tab(1, "1", "/elsewhere", None)], cx);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.open_new_worktree(shop, new, window, cx);
+                let place = ws.chosen_place().unwrap();
+                assert_eq!((&place.project, &place.folder), (shop, new));
+                let launch = ws.workspace_launch(ws.active, cx);
+                assert!(launch.shell.is_some() && launch.start_command.is_none());
+            })
+        });
     }
 
     /// Order, folds and names are kept once the user changed one of them, and a start on what was

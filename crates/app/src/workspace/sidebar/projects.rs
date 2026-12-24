@@ -304,7 +304,7 @@ impl Workspace {
             )
             .child(slot)
             .child(name(title).font_weight(FontWeight::SEMIBOLD))
-            .child(self.row_end((at, 0), menu, end, line.panes, t, cx));
+            .child(self.row_end((at, 0), menu, end, &line, t, cx));
         Tip::new(SharedString::from(format!("project-tip-{}", project.id)), tip, row)
             .into_any_element()
     }
@@ -346,7 +346,7 @@ impl Workspace {
             .when(gone, |d| d.text_color(hsla(t.text_faint)))
             .child(slot)
             .child(name(title))
-            .child(self.row_end(spot, menu, end, line.panes, t, cx));
+            .child(self.row_end(spot, menu, end, &line, t, cx));
         Tip::new(SharedString::from(format!("checkout-tip-{key}")), tip, row).into_any_element()
     }
 
@@ -394,7 +394,7 @@ impl Workspace {
             )
     }
 
-    /// What stands at the end of a checkout's row: the state of the `folded` panes in it, and its
+    /// What stands at the end of a checkout's row: the state of the panes folded in it, and its
     /// branch, how far it is from its upstream, or what is up with it. While the mouse is on the row
     /// its buttons are there instead; beside a word that can be clicked, before it.
     fn row_end(
@@ -402,7 +402,7 @@ impl Workspace {
         spot: (usize, usize),
         menu: RowMenu,
         end: End,
-        folded: &[PaneId],
+        line: &Line,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -436,12 +436,16 @@ impl Workspace {
                 let items = this.place_menu(&menu, cx);
                 open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
             }));
-        let buttons = div()
-            .flex()
-            .gap(px(2.0))
-            .child(Tip::new(id("new-tab-tip"), "New tab", plus))
-            .child(Tip::new(id("row-menu-tip"), "More", more));
-        let mark = self.rolled_up(folded, t.bg, t, cx);
+        // Nothing can start in a folder that is not there.
+        let away = matches!(end.trouble, Some(Trouble::Missing | Trouble::Gone));
+        let plus = (!away).then(|| Tip::new(id("new-tab-tip"), "New tab", plus));
+        let buttons = div().flex().gap(px(2.0)).children(plus).child(Tip::new(
+            id("row-menu-tip"),
+            "More",
+            more,
+        ));
+        let fill = line.chosen.then(|| tab_fill(true, t, cx)).flatten();
+        let mark = self.rolled_up(line.panes, fill.unwrap_or(t.bg), t, cx);
         let says = |text: SharedString| {
             div()
                 .min_w(px(0.0))
@@ -486,7 +490,7 @@ impl Workspace {
                 }
             }))
             .child(act.text());
-        let ground = t.hover.with_alpha(1.0).mix(t.bg, t.hover.a);
+        let ground = fill.unwrap_or_else(|| hover_on(Some(t.bg), t));
         let beside = div()
             .absolute()
             .top_0()

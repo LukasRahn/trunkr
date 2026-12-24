@@ -705,9 +705,10 @@ impl Workspace {
                     move |git| git.add_worktree(&root, &branch),
                     move |ws, added, window, cx| match added {
                         Ok(new) => {
-                            ws.open_worktree(pane, &new.path, tab, window, cx);
                             if tab {
-                                ws.place_new_worktree(&from, &new.path, cx);
+                                ws.open_new_worktree(&from, &new.path, window, cx);
+                            } else {
+                                ws.open_worktree(pane, &new.path, window, cx);
                             }
                             toast(window, cx, format!("Worktree ready · {}", new.path));
                         }
@@ -718,29 +719,24 @@ impl Workspace {
         });
     }
 
-    /// The fresh worktree as a pane to the right of `pane`, with its shell as a split takes it, or
-    /// as a new tab. When `pane` closed while git worked, there is nothing to split. A torn-off
-    /// pane has no tab to split either: the worktree opens as a tab of its own.
+    /// The fresh worktree as a pane to the right of `pane`, with its shell as a split takes it. When
+    /// `pane` closed while git worked, there is nothing to split. A torn-off pane has no tab to
+    /// split either: the worktree opens as a tab of its own.
     pub(super) fn open_worktree(
         &mut self,
         pane: PaneId,
         path: &str,
-        tab: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if tab || self.detached.panes.contains_key(&pane) {
-            // A pane asked for keeps its picks, as a split takes them.
-            let picks = self.panes.get(&pane).filter(|_| !tab).map(|src| src.launch.split());
-            let picks = picks.unwrap_or_else(|| self.launcher.fresh());
-            let launch = PaneLaunch { cwd: Some(path.into()), ..picks };
+        let Some(src) = self.panes.get(&pane) else { return };
+        let launch = PaneLaunch { cwd: Some(path.into()), ..src.launch.split() };
+        if self.detached.panes.contains_key(&pane) {
             let id = self.open_pane(launch.clone(), window, cx);
             self.tabs.open_tab(id, &launch);
             self.activate_in_main(id, window, cx);
             return;
         }
-        let Some(src) = self.panes.get(&pane) else { return };
-        let launch = PaneLaunch { cwd: Some(path.into()), ..src.launch.split() };
         self.select_tab_of(pane, window, cx);
         self.restore();
         let id = self.open_pane(launch.clone(), window, cx);
