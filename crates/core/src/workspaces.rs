@@ -4,8 +4,8 @@
 //! last, a dropped one closes the gap. That keeps an entry byte-identical to what Electron would
 //! write, which the sync merge compares.
 //!
-//! `pinned`, `hidden` and `private` are `true` or absent, never `false` (a `false` would read as an
-//! edit to the merge); readers test `== true`, so a malformed value from a peer never counts.
+//! `pinned` and `hidden` are `true` or absent, never `false` (a `false` would read as an edit to
+//! the merge); readers test `== true`, so a malformed value from a peer never counts.
 
 use crate::mcp_library;
 use crate::shell::PaneLaunch;
@@ -81,11 +81,6 @@ pub fn find<'a>(config: &'a Config, id: &str) -> Option<&'a Value> {
 /// Strictly `hidden == true` (#1228).
 pub fn is_hidden(w: &Value) -> bool {
     w["hidden"] == true
-}
-
-/// Strictly `private == true` (#762): screenshot mode leaves it out of the sidebar.
-pub fn is_private(w: &Value) -> bool {
-    w["private"] == true
 }
 
 /// Strictly `pinned == true`, and not hidden: a pin nobody can see is neither shown, counted
@@ -217,20 +212,6 @@ pub fn set_layout(config: &Config, id: &str, layout: Option<&str>) -> Result<Con
         }
         None => {
             w.shift_remove("layout");
-        }
-    }))
-}
-
-/// Marks `id` private or not (#762). Unmarking deletes the key.
-pub fn set_private(config: &Config, id: &str, private: bool) -> Result<Config, Refused> {
-    if find(config, id).is_none() {
-        return Err(Refused::Missing);
-    }
-    Ok(map_one(config, id, |w| {
-        if private {
-            w.insert("private".into(), true.into());
-        } else {
-            w.shift_remove("private");
         }
     }))
 }
@@ -846,21 +827,6 @@ mod tests {
         let listed = cfg(vec![with(pinned_ws("a", 5), "f", json!(1))]);
         let shown = set_hidden(&listed, "a", false).unwrap();
         assert_eq!(text(&shown["workspaces"]), text(&listed["workspaces"]));
-    }
-
-    /// #762: a private mark is a key of its own, kept by a pin and a hide, and gone once unmarked.
-    #[test]
-    fn marking_private_adds_the_key_and_unmarking_restores_the_entry() {
-        let w0 = with(pinned_ws("a", 7), "futureField", json!({"x": 1}));
-        let out = set_private(&cfg(vec![w0.clone(), ws("b", 0)]), "a", true).unwrap();
-        same(&list(&out)[0], &with(w0.clone(), "private", json!(true)));
-        assert!(is_private(&list(&out)[0]) && !is_private(&list(&out)[1]));
-        assert!(is_pinned(&list(&out)[0]), "the pin stays");
-        let back = set_private(&out, "a", false).unwrap();
-        assert_eq!(text(&list(&back)[0]), text(&w0));
-        assert!(is_private(&list(&set_hidden(&out, "a", true).unwrap())[0]), "a hide keeps it");
-        assert!(!is_private(&with(ws("a", 0), "private", json!("yes"))));
-        assert_eq!(set_private(&cfg(vec![ws("a", 0)]), "zzz", true), Err(Refused::Missing));
     }
 
     #[test]

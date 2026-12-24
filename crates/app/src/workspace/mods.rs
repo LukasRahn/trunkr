@@ -232,15 +232,12 @@ impl Workspace {
             held: row.held,
         });
         let agents = agents.collect();
-        // Screenshot mode (#762): no folder or branch for a mod to show.
-        let masked = super::screenshot::on(cx);
         let folder = self.pane_folder(self.active);
         let branch = self.panes.get(&self.active).and_then(|p| p.git.branch());
-        let shown = |s: Option<String>| s.filter(|_| !masked);
         let workspace = json!({
-            "name": self.shown_tab_title(self.tabs.active_index(), cx).to_string(),
-            "folder": shown(folder.as_deref().map(|f| f.to_string_lossy().into_owned())),
-            "branch": shown(branch.map(str::to_owned)),
+            "name": self.tabs.shown_title(self.tabs.active_index()),
+            "folder": folder.as_deref().map(|f| f.to_string_lossy()),
+            "branch": branch,
         });
         // The shipped mods the layout names: only they run (#1027). A part's or the panes'
         // header's mod is named as a block's is (#1057).
@@ -498,12 +495,12 @@ impl Workspace {
                 None if self.tabs.count() == 0 => Vec::new(),
                 None => layout::panes(self.tabs.active()),
             };
-            let tab = self.shown_tab_title(self.tabs.active_index(), cx).to_string();
+            let tab = self.tabs.shown_title(self.tabs.active_index()).to_owned();
             let panes = panes.into_iter().filter(|&id| self.draws_pane_mod(id));
             let props = |id: PaneId| {
                 let leaf = layout::leaf_id(id);
                 let state = rows.iter().find(|r| r.leaf_id == leaf).map(|r| state_word(r.status));
-                let name = self.shown_pane_label(id, cx).to_string();
+                let name = self.pane_label(id).to_string();
                 let active = id == self.active;
                 json!({ "pane": { "id": leaf, "name": name, "tab": tab, "active": active,
                     "state": state } })

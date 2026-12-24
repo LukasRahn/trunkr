@@ -285,7 +285,6 @@ pub(crate) fn key_action(
         A::NextSession => (Box::new(NextPane), ws),
         A::PrevSession => (Box::new(PrevPane), ws),
         A::NextWaiting => (Box::new(NextWaiting), ws),
-        A::ScreenshotMode => (Box::new(ToggleScreenshotMode), ws),
         A::NextLayout => (Box::new(NextLayout), ws),
         A::Copy => (Box::new(Copy), term),
         A::Paste => (Box::new(Paste), term),

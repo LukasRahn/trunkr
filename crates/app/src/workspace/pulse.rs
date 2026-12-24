@@ -650,9 +650,7 @@ impl Workspace {
         let status = RowStatus::of(info);
         let telemetry = cx.try_global::<PulseSettings>().is_some_and(PulseSettings::telemetry);
         let parts = display::status_parts(info, telemetry);
-        // What an agent does names its files and commands: only its state in screenshot mode.
-        let rest =
-            if super::screenshot::on(cx) { String::new() } else { parts[1..].join(" \u{b7} ") };
+        let rest = parts[1..].join(" \u{b7} ");
         let words = if display::loud(info) { colour.readable_on(t.bg) } else { t.text_dim };
         // Waiting on the user: the badge the sidebar and Activity show too (#752).
         let label = match status.badge() {
@@ -692,25 +690,21 @@ impl Workspace {
         out
     }
 
-    /// Every shell pane for the Ctrl+K picker, tab by tab (#276), named as the sidebar names it
-    /// (screenshot mode, #944). A browser pane has no shell and no Pulse, and
-    /// [`show_pane_of`](Self::show_pane_of) goes to none.
+    /// Every shell pane for the Ctrl+K picker, tab by tab (#276), named as the sidebar names it. A
+    /// browser pane has no shell and no Pulse, and [`show_pane_of`](Self::show_pane_of) goes to
+    /// none.
     pub(super) fn open_panes(&self, cx: &App) -> Vec<OpenPane> {
         let mut open = Vec::new();
         for index in 0..self.tabs.count() {
             for id in self.panes_in_tab(index) {
                 let Some(pane) = self.panes.get(&id) else { continue };
                 let pulse = pane.view.read(cx).pulse();
-                let name = self.shown_pane_label(id, cx);
+                let name = self.pane_label(id);
                 open.push(OpenPane {
                     id,
                     name: if name.is_empty() { "Terminal".into() } else { name.to_string() },
-                    tab: self.shown_tab_title(index, cx).to_string(),
-                    // A private workspace's folder shows nowhere in screenshot mode.
-                    folder: self
-                        .shown_place(id, cx)
-                        .filter(|_| !self.tab_left_out(index, cx))
-                        .unwrap_or_default(),
+                    tab: self.tabs.shown_title(index).to_owned(),
+                    folder: self.folder_label(id).unwrap_or_default(),
                     status: display::status_word(pulse).unwrap_or_default(),
                     needs_you: wait::wait_kind_of(pulse).and(display::blink_color(pulse)),
                 });
@@ -726,22 +720,12 @@ impl Workspace {
 
     /// Every pane, tab by tab, as the inbox and the Activity panel read them.
     pub(super) fn with_inbox_panes<R>(&self, cx: &App, read: impl FnOnce(&[InboxPane]) -> R) -> R {
-        // Named as the sidebar names them: screenshot mode (#762), a pane's name (#976).
-        let masked = super::screenshot::on(cx);
-        let titles: Vec<SharedString> =
-            (0..self.tabs.count()).map(|i| self.shown_tab_title(i, cx)).collect();
         let mut leaves = Vec::new();
         for index in 0..self.tabs.count() {
             for id in self.panes_in_tab(index) {
-                let name = self
-                    .tabs
-                    .name_of(id)
-                    .or_else(|| {
-                        self.detached_leaf(id)?.get("name").and_then(serde_json::Value::as_str)
-                    })
-                    .map(
-                        |n| if masked { super::screenshot::pane_name(n, id) } else { n.to_owned() },
-                    );
+                let name = self.tabs.name_of(id).or_else(|| {
+                    self.detached_leaf(id)?.get("name").and_then(serde_json::Value::as_str)
+                });
                 // Borrowed: the title bar asks on every frame.
                 let pulse = self.panes.get(&id).and_then(|p| p.view.read(cx).pulse());
                 leaves.push((layout::leaf_id(id), name, index, pulse));
@@ -751,8 +735,9 @@ impl Workspace {
             .iter()
             .map(|(leaf, name, index, pulse)| InboxPane {
                 leaf_id: leaf,
-                pane_name: name.as_deref(),
-                tab_title: titles.get(*index).map_or(self.tabs.title(*index), |t| &**t),
+                pane_name: *name,
+                // As the sidebar names it (#976).
+                tab_title: self.tabs.shown_title(*index),
                 pulse: *pulse,
             })
             .collect();
@@ -896,7 +881,7 @@ impl Workspace {
                 None => item,
             });
         }
-        let recent = self.shown_log(RECENT, cx);
+        let recent = self.shown_log(RECENT);
         let any_recent = !recent.is_empty();
         if any_recent {
             items.push(MenuItem::Caption("Recent".into()));

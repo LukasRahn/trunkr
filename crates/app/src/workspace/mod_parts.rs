@@ -254,7 +254,7 @@ impl Workspace {
     /// The side panel's Activity as the layout's Activity mod reads it (`manifold.activity()`,
     /// #1064): every agent under its state's section, as the panel lists them (`rows`), and the
     /// newest entries of the log.
-    fn activity(&self, rows: &[AgentRow], cx: &App) -> Value {
+    fn activity(&self, rows: &[AgentRow]) -> Value {
         let sections = sections(rows).map(|(group, of)| {
             let agents = of.iter().map(|row| {
                 json!({ "id": row.leaf_id, "name": row.name, "tab": row.tab, "agent": row.agent,
@@ -265,7 +265,7 @@ impl Workspace {
                 "agents": agents.collect::<Vec<_>>() })
         });
         let today = chrono::Local::now().date_naive();
-        let log = self.shown_log(super::activity_log::LOG_SHOWN, cx).into_iter().map(|e| {
+        let log = self.shown_log(super::activity_log::LOG_SHOWN).into_iter().map(|e| {
             json!({ "time": super::activity_log::clock(e.at, today), "pane": e.leaf_id,
                 "label": e.label, "text": e.text })
         });
@@ -290,7 +290,7 @@ impl Workspace {
             want.push((NOTIFY_SLOT.to_owned(), id.clone(), props));
         }
         if let Some(id) = parts.activity.as_ref().filter(|id| mods::may_replace_part(cx, id)) {
-            let props = json!({ "activity": self.activity(rows, cx) });
+            let props = json!({ "activity": self.activity(rows) });
             want.push((ACTIVITY_SLOT.to_owned(), id.clone(), props));
         }
         want
@@ -463,7 +463,7 @@ impl Workspace {
         let at =
             if window.window_handle() == self.main_window { at } else { point(px(0.), px(0.)) };
         let selection = self.panes.get(&pane).and_then(|p| p.view.read(cx).selection_text());
-        let name = self.shown_pane_label(pane, cx).to_string();
+        let name = self.pane_label(pane).to_string();
         let props = json!({ "terminal": { "id": layout::leaf_id(pane), "name": name,
             "selection": selection.unwrap_or_default() } });
         self.open_overlay(id, props, Shape::Popup(at), Some(pane), 1, cx);

@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, MouseButton, MouseDownEvent,
-    Stateful, div, prelude::*, px,
+    SharedString, Stateful, div, prelude::*, px,
 };
 use manifold_core::chrome::{ChromeTheme, tokens};
 use manifold_core::doc_tabs::{DocKind, DocRow};
@@ -39,10 +39,6 @@ impl Workspace {
         let mut away = Vec::new();
         for index in 0..self.tabs.count() {
             let Some(&first) = self.panes_in_tab(index).first() else { continue };
-            // Nor a private workspace's in screenshot mode (#762).
-            if self.tab_left_out(index, cx) {
-                continue;
-            }
             if self.tabs.is_away(index) {
                 away.push(index);
             } else if all || self.saved_workspace_of(index, cx).is_none() {
@@ -72,7 +68,7 @@ impl Workspace {
                 let pulses: Vec<Option<PulseInfo>> =
                     self.panes_in_tab(index).iter().map(|&id| self.pulse_of(id, cx)).collect();
                 let status = display::row_status(pulses.iter().map(Option::as_ref));
-                let title = self.shown_tab_title(index, cx);
+                let title = SharedString::from(self.tabs.shown_title(index).to_owned());
                 chip_box(("tab-chip", index), width, active, t, cx)
                     .debug_selector(move || format!("tab-chip-{index}"))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -146,7 +142,7 @@ impl Workspace {
                 let first = *first;
                 let shown = self.side.front().is_none() && self.page.is_none();
                 let current = shown && *index == self.tabs.active_index();
-                MenuItem::item(self.shown_tab_title(*index, cx), move |window, cx| {
+                MenuItem::item(self.tabs.shown_title(*index).to_owned(), move |window, cx| {
                     let _ = this.update(cx, |ws, cx| ws.show_tab_of(first, window, cx));
                 })
                 .current(current)
@@ -172,7 +168,7 @@ impl Workspace {
             .filter_map(|&index| {
                 let first = *self.panes_in_tab(index).first()?;
                 let this = this.clone();
-                Some(MenuItem::item(self.shown_tab_title(index, cx), move |window, cx| {
+                Some(MenuItem::item(self.tabs.shown_title(index).to_owned(), move |window, cx| {
                     let _ = this.update(cx, |ws, cx| ws.bring_back_shown(first, window, cx));
                 }))
             })

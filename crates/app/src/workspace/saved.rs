@@ -494,17 +494,19 @@ impl Workspace {
     }
 
     /// Asks, then removes workspace `id` from the config; files on disk stay. A tab still open on it
-    /// runs on as a plain tab. The question names it `name` where a list of its own shows it (Home,
-    /// #961), else as the sidebar names it.
-    pub(super) fn confirm_remove_as(
+    /// runs on as a plain tab. The question names it as the sidebar does.
+    pub(super) fn confirm_remove(
         &mut self,
         id: String,
-        name: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // As the sidebar names it: screenshot mode keeps a folder's name out of it (#834).
-        let name = name.unwrap_or_else(|| self.shown_workspace_name(&id, cx));
+        let name = match self.tabs.tab_of_workspace(&id) {
+            Some(index) => self.tabs.shown_title(index).to_owned(),
+            None => saved_config(cx)
+                .and_then(|c| Some(text(workspaces::find(&c, &id)?, "name").to_owned()))
+                .unwrap_or_default(),
+        };
         let this = cx.entity().downgrade();
         confirm(
             window,
@@ -950,7 +952,7 @@ pub(super) mod tests {
     fn a_tab_of_one_named_pane_is_named_as_its_pane(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, false);
         let shown = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).shown_tab_title(0, cx).to_string())
+            cx.update(|_, cx| view.read(cx).tabs.shown_title(0).to_owned())
         };
         let inbox = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| view.read(cx).with_inbox_panes(cx, |p| p[0].tab_title.to_owned()))
@@ -985,16 +987,6 @@ pub(super) mod tests {
             view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Login flow", "title", None)))
         });
         assert_eq!(shown(cx), "Login flow");
-        // Screenshot mode names a plain tab by its place, never by its pane (#762).
-        let mode = |on, cx: &mut VisualTestContext| {
-            cx.update(|_, cx| cx.set_global(super::super::screenshot::ScreenshotMode(on)))
-        };
-        mode(true, cx);
-        assert_eq!(shown(cx), "Tab 1");
-        // Nor does its rename field show the pane's name.
-        assert_eq!(field(cx).as_deref(), Some("Tab 1"));
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.renaming = None));
-        mode(false, cx);
         // The rename field starts with it; committed as it is, the row keeps following.
         assert_eq!(field(cx).as_deref(), Some("Login flow"));
         commit(cx, "Login flow");
@@ -1038,7 +1030,7 @@ pub(super) mod tests {
                 assert!(ws.tabs.rename_by(1, "Fix login", "agent", None));
             })
         });
-        cx.update(|_, cx| assert_eq!(view.read(cx).shown_tab_title(0, cx), "Tab 1"));
+        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.shown_title(0), "Tab 1"));
     }
 
     /// A saved tree with no leaf opens the workspace's grid, not a blank tab every later open

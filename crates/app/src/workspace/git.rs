@@ -375,11 +375,7 @@ impl Workspace {
         let (text, tip, loud) = match git.status.as_ref()? {
             GitStatus::Untrusted { root } => (
                 "Trust repo?".to_owned(),
-                // The path as screenshot mode shows one (#762, #944).
-                match super::screenshot::shown_path(root, cx) {
-                    Some(root) => format!("Git is off here until you trust this folder: {root}"),
-                    None => "Git is off here until you trust this folder".to_owned(),
-                },
+                format!("Git is off here until you trust this folder: {root}"),
                 true,
             ),
             GitStatus::Repo(s) => {

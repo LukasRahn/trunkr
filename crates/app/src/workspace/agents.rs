@@ -75,15 +75,10 @@ impl Workspace {
         crate::icons::acp_icon(agent)
     }
 
-    /// The name in its header; in screenshot mode which agent it is, not its session's title,
-    /// which can hold anything (#762).
+    /// The name in its header.
     pub(super) fn agent_title(&self, pane: PaneId, cx: &App) -> SharedString {
         let pane = self.agents.panes.get(&pane);
-        let masked = super::screenshot::on(cx);
-        pane.map_or_else(
-            || "Agent pane".into(),
-            |a| if masked { a.view.read(cx).kind() } else { a.view.read(cx).title() },
-        )
+        pane.map_or_else(|| "Agent pane".into(), |a| a.view.read(cx).title())
     }
 
     /// Its status for the header and the sidebar.

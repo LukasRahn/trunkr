@@ -313,7 +313,6 @@ type ManifoldActionName =
   | "next-session"
   | "prev-session"
   | "next-waiting"
-  | "screenshot-mode"
   | "next-layout"
   | "copy"
   | "paste"

@@ -1,7 +1,6 @@
 //! The title bar (Electron's `#tabs`, `styles/05-titlebar.css`): the brand, +, and on Windows the
 //! window's own buttons, drawn here because the window has no frame. The rest of the bar moves
-//! the window. After +, the update pill (#34), and the screenshot mode chip while that is on
-//! (#762); the agent inbox's pill went into Activity (#687).
+//! the window. After +, the update pill (#34); the agent inbox's pill went into Activity (#687).
 //! Electron's offline pill is not here: it counted down to a sign-out this app no longer has
 //! (#547), and offline is the account button's line. At its two ends, over their columns, the
 //! buttons that hide and show the sidebar and the side panel (#437; Electron has none). Under the
@@ -354,23 +353,20 @@ impl Workspace {
                 toggle.into_iter().collect()
             }
             HeaderItem::Block(place) => vec![(place.block.name(), Fold::Show(place.block.id()))],
-            // The update's pill and the screenshot mode chip, while they show.
+            // The update's pill, while it shows.
             HeaderItem::Update => {
                 let pill = crate::updates::status(cx).pill_title().is_some();
                 let pill = pill.then(|| ("Restart & install".to_owned(), Fold::Update));
-                let chip = super::screenshot::on(cx);
-                let chip = chip.then(|| ("Screenshot mode".to_owned(), Fold::Screenshot));
-                pill.into_iter().chain(chip).collect()
+                pill.into_iter().collect()
             }
             HeaderItem::Space => Vec::new(),
         };
         let this = cx.entity().downgrade();
         let row = |(label, act): (String, Fold)| {
-            let (this, on) = (this.clone(), matches!(act, Fold::Screenshot));
+            let this = this.clone();
             manifold_ui::MenuItem::item(label, move |window, cx| {
                 let _ = this.update(cx, |ws, cx| act.run(ws, window, cx));
             })
-            .current(on)
         };
         rows.into_iter().map(row).collect()
     }
@@ -410,9 +406,7 @@ impl Workspace {
             HeaderItem::NewTab => vec![self.new_tab_button(t, bindings, cx)],
             HeaderItem::Update => {
                 let pill = update_pill(t, &self.update_notice.pill, cx);
-                let chip = self.screenshot_chip(t, bindings, cx);
-                let both = pill.into_iter().chain(chip);
-                both.map(IntoElement::into_any_element).collect()
+                pill.map(IntoElement::into_any_element).into_iter().collect()
             }
             HeaderItem::Space => vec![div().flex_1().h_full().into_any_element()],
             // The layouts menu (#940).
@@ -968,7 +962,6 @@ enum Fold {
     Toggle(String),
     Show(String),
     Update,
-    Screenshot,
 }
 
 impl Fold {
@@ -986,23 +979,23 @@ impl Fold {
                 ws.show_block_action(&super::ShowBlock { block: block.clone() }, window, cx)
             }
             Fold::Update => ws.restart_to_update(&RestartToUpdate, window, cx),
-            Fold::Screenshot => ws.toggle_screenshot_mode(&super::ToggleScreenshotMode, window, cx),
         }
     }
 }
 
 /// A header item's natural width in the bar, about (#940): its buttons; the brand's mark, name
-/// and padding; the update pill and the screenshot chip, as they show. `first`: the bar's first.
+/// and padding; the update pill, as it shows. `first`: the bar's first.
 fn item_width(item: &HeaderItem, first: bool, cx: &App) -> f32 {
     match item {
         HeaderItem::Brand => 125.0,
         HeaderItem::NewTab => 34.0,
-        // The pill with its margin, the chip with its text, and the gap between them.
+        // The pill with its margin.
         HeaderItem::Update => {
-            let pill = crate::updates::status(cx).pill_title().is_some();
-            let chip = super::screenshot::on(cx);
-            let (pill, chip) = (if pill { 36.0 } else { 0.0 }, if chip { 150.0 } else { 0.0 });
-            pill + chip + if pill > 0.0 && chip > 0.0 { 2.0 } else { 0.0 }
+            if crate::updates::status(cx).pill_title().is_some() {
+                36.0
+            } else {
+                0.0
+            }
         }
         // With the line and the gap before it.
         HeaderItem::Toggle(_) if !first => 39.0,

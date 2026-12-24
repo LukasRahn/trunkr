@@ -45,7 +45,6 @@ mod prompts;
 mod pulse;
 mod quit;
 mod saved;
-pub(crate) mod screenshot;
 mod settings;
 mod settings_account;
 mod settings_admin;
@@ -152,7 +151,6 @@ actions!(
         ReopenTab,
         FlipSplit,
         NextWaiting,
-        ToggleScreenshotMode,
         PutAwayTab
     ]
 );
@@ -635,8 +633,8 @@ pub(crate) enum Renamed {
 pub(crate) struct Rename {
     pub(crate) what: Renamed,
     pub(crate) field: Entity<InlineEdit>,
-    /// A tab's field that started with a name its row only borrows (its pane's, or screenshot
-    /// mode's "Tab N", #976): committed unchanged, it claims nothing.
+    /// A tab's field that started with a name its row only borrows (its pane's, #976): committed
+    /// unchanged, it claims nothing.
     borrowed: Option<String>,
     _done: Subscription,
 }
@@ -1901,9 +1899,9 @@ impl Workspace {
         let Some(index) = self.tab_index_of_pane(pane) else { return };
         let panes = self.panes_in_tab(index);
         let live = self.running_in_tab(index, cx);
-        // As the sidebar names it: screenshot mode keeps a folder's name out of it (#834).
-        let shown = self.shown_tab_title(index, cx);
-        let Some((title, body)) = close_tab_question(&shown, live) else {
+        // As the sidebar names it.
+        let shown = self.tabs.shown_title(index);
+        let Some((title, body)) = close_tab_question(shown, live) else {
             self.close_tab_at(index, window, cx);
             return;
         };
@@ -2562,9 +2560,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.tab_index_of_pane(pane) else { return };
-        // As its row shows it (#976): a tab of one named pane by that name, screenshot mode's
-        // "Tab N" while that hides the title.
-        let value = self.shown_tab_title(index, cx).to_string();
+        // As its row shows it (#976): a tab of one named pane by that name.
+        let value = self.tabs.shown_title(index).to_owned();
         let borrowed = (value != self.tabs.title(index)).then(|| value.clone());
         self.begin_inline_edit(Renamed::Tab(pane), &value, borrowed, window, cx);
     }
@@ -2747,7 +2744,6 @@ impl Workspace {
             .on_action(cx.listener(Self::port_forwards_menu))
             .on_action(cx.listener(Self::flip_split))
             .on_action(cx.listener(Self::next_waiting))
-            .on_action(cx.listener(Self::toggle_screenshot_mode))
             .on_action(cx.listener(Self::set_layout))
             .on_action(cx.listener(Self::duplicate))
             .on_action(cx.listener(Self::next_layout))

@@ -256,11 +256,6 @@ impl AgentPane {
         self.agent
     }
 
-    /// Which agent it is, without its session's title: what screenshot mode shows (#762).
-    pub fn kind(&self) -> SharedString {
-        self.agent.map_or("Agent pane", label_of).into()
-    }
-
     /// The name in its header.
     pub fn title(&self) -> SharedString {
         let label = self.agent.map_or("Agent pane", label_of);

@@ -1750,10 +1750,10 @@ impl Workspace {
 
     /// Who a card in the stack is from: its pane ("From …"), and that pane's tab ("in …") while
     /// another one is on screen (#557).
-    fn ask_from(&self, ask: &AgentAsk, cx: &App) -> (String, Option<String>) {
+    fn ask_from(&self, ask: &AgentAsk) -> (String, Option<String>) {
         let tab = self.tabs.tab_of(ask.pane).filter(|&tab| tab != self.tabs.active_index());
         // As the sidebar names it (#976).
-        let tab = tab.map(|tab| visible_name(&self.shown_tab_title(tab, cx)));
+        let tab = tab.map(|tab| visible_name(self.tabs.shown_title(tab)));
         let tab = tab.filter(|tab| !tab.is_empty() && *tab != ask.from);
         (format!("From {}", ask.from), tab.map(|tab| format!("in {tab}")))
     }
@@ -2910,7 +2910,7 @@ impl Workspace {
         };
         let live = self.running_in_tab(index, cx);
         // As the sidebar names it (#976).
-        let title = self.shown_tab_title(index, cx).to_string();
+        let title = self.tabs.shown_title(index).to_owned();
         let workspace = self.workspace_name(index, cx).is_some();
         self.put_card(pane, Card::CloseTab { key, title, workspace, live }, Some(reply), cx);
     }
@@ -4151,7 +4151,7 @@ impl Workspace {
         }
         let mut cards: Vec<Stateful<Div>> = stacked
             .into_iter()
-            .map(|ask| self.ask_card(ask, Some(self.ask_from(ask, cx)), cx))
+            .map(|ask| self.ask_card(ask, Some(self.ask_from(ask)), cx))
             .collect();
         cards.extend(mods);
         // The scroll area cuts off what lies outside it: room for the cards' shadows, which takes
@@ -5445,12 +5445,12 @@ pub(super) mod tests {
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
         let from = cx.update(|_, cx| {
             let ws = view.read(cx);
-            (ws.shown_tab_title(0, cx).to_string(), ws.ask_from(&ws.asks[0], cx))
+            (ws.tabs.shown_title(0).to_owned(), ws.ask_from(&ws.asks[0]))
         });
         assert_eq!(from, ("Fix login".into(), ("From Fix login".into(), None)));
         // A title the user typed: the card says it.
         change(&view, cx, |ws, _, _| assert!(ws.tabs.rename_tab(0, "Backend")));
-        let from = cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0], cx));
+        let from = cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0]));
         assert_eq!(from, ("From Fix login".into(), Some("in Backend".into())));
     }
 
@@ -5467,7 +5467,7 @@ pub(super) mod tests {
         let from = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 let ws = view.read(cx);
-                ws.ask_from(&ws.asks[0], cx)
+                ws.ask_from(&ws.asks[0])
             })
         };
         let name = cx.update(|_, cx| view.read(cx).asks[0].from.clone());

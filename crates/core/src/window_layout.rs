@@ -187,7 +187,7 @@ pub enum HeaderItem {
     Brand,
     /// The + of a new tab.
     NewTab,
-    /// The update pill and the screenshot mode chip.
+    /// The update pill.
     Update,
     /// The free stretch that moves the window, where the cat walks.
     Space,
@@ -1401,7 +1401,7 @@ pub fn guide_with(gallery: bool) -> String {
         ## The header\n\n\
         - `brand`: Manifold's name, which opens Home.\n\
         - `newTab`: the + of a new tab.\n\
-        - `update`: the update's pill, and the screenshot mode chip.\n\
+        - `update`: the update's pill.\n\
         - `space`: the free stretch that moves the window. A header without one gets one at its \
         end.\n\
         - `layouts`: the menu of layouts.\n\

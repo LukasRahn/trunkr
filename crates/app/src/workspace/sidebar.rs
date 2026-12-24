@@ -353,7 +353,7 @@ impl Workspace {
         // A card points at a pane of this tab, which lists no rows of its own (#688).
         let pointed = self.pointed_pane();
         let lit = !listing && pointed.is_some_and(|p| panes.contains(&p));
-        let title = self.shown_tab_title(index, cx);
+        let title = SharedString::from(self.tabs.shown_title(index).to_owned());
         let hover = t.hover;
         let own = panes.to_vec();
         // Clicks name the tab by a pane in it (see `select_tab_of`).
@@ -551,7 +551,7 @@ impl Workspace {
                 .when(!detached, |d| d.group_hover("nav-pane", |s| s.invisible()))
                 .child(age)
         });
-        let label = self.shown_pane_label(id, cx);
+        let label = self.pane_label(id);
         // A torn-off row's hover hides nothing, so its name's tooltip says the time too, always:
         // the row cannot tell when its time went to the hidden line (#838).
         let name = match age_text.filter(|_| detached) {
@@ -729,9 +729,8 @@ impl Workspace {
                         .child(name(doc.info.title.clone().into()))
                         .child(swap("nav-row", 22.0, div(), close)),
                 );
-        // Its path, as screenshot mode shows one (#762, #944).
-        let tip = super::screenshot::shown_path(&doc.info.tip, cx).unwrap_or(doc.info.title);
-        Tip::new(("doc-tip", key), tip, row).into_any_element()
+        // Its path.
+        Tip::new(("doc-tip", key), doc.info.tip, row).into_any_element()
     }
 
     /// A tab row's title: the inline field while it is being renamed, else the name, which a
@@ -788,16 +787,13 @@ impl Workspace {
     }
 
     /// The saved workspaces the sidebar lists, most recently opened first: whether there is any,
-    /// then the open ones, the closed ones and the hidden closed ones. Screenshot mode lists no
-    /// private one, open or closed (#762); a put-away one is in Put away, under Tabs (#763).
+    /// then the open ones, the closed ones and the hidden closed ones. A put-away one is in Put
+    /// away, under Tabs (#763).
     pub(super) fn listed_workspaces(&self, cx: &App) -> (bool, Vec<Value>, Vec<Value>, Vec<Value>) {
         let mut saved = cx
             .try_global::<AppConfig>()
             .map(|c| workspaces::recent(&c.0.config))
             .unwrap_or_default();
-        if super::screenshot::on(cx) {
-            saved.retain(|w| !workspaces::is_private(w));
-        }
         let id_of = |w: &Value| w["id"].as_str().unwrap_or_default().to_owned();
         let none = saved.is_empty();
         saved.retain(|w| {
@@ -863,8 +859,8 @@ impl Workspace {
             rows.push(heading.into_any_element());
         }
         if !headed || !self.sidebar.closed_folded {
-            for (n, w) in closed.iter().enumerate() {
-                rows.push(self.closed_row(w, n + 1, false, t, cx));
+            for w in &closed {
+                rows.push(self.closed_row(w, false, t, cx));
             }
         }
         if !hidden.is_empty() {
@@ -876,27 +872,25 @@ impl Workspace {
             let heading = group_heading("Hidden", hidden.len(), !open, t).on_click(toggle);
             rows.push(heading.into_any_element());
             if open {
-                for (n, w) in hidden.iter().enumerate() {
-                    rows.push(self.closed_row(w, closed.len() + n + 1, true, t, cx));
+                for w in &hidden {
+                    rows.push(self.closed_row(w, true, t, cx));
                 }
             }
         }
         rows
     }
 
-    /// A closed workspace's row (`closedRow`), the `n`th closed one: dim, its name and how many
-    /// panes it saves, or the re-link tag when its folder is missing on this device. A click opens
-    /// it.
+    /// A closed workspace's row (`closedRow`): dim, its name and how many panes it saves, or the
+    /// re-link tag when its folder is missing on this device. A click opens it.
     fn closed_row(
         &self,
         w: &Value,
-        n: usize,
         hidden: bool,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = w["id"].as_str().unwrap_or_default().to_owned();
-        let title: SharedString = super::screenshot::closed_name(w, n, cx).into();
+        let title: SharedString = w["name"].as_str().unwrap_or_default().to_owned().into();
         let key = ws_link_key(&id);
         let tail = if self.saved.missing.contains(&key) {
             relink_tag(t, false)
@@ -978,19 +972,7 @@ impl Workspace {
     }
 
     /// Workspace `id`'s menu for Home (#582): the sidebar's, open or closed as it is now.
-    #[cfg(test)]
     pub(super) fn workspace_menu_items(&self, id: &str, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        self.workspace_menu_items_as(id, None, cx)
-    }
-
-    /// [`Self::workspace_menu_items`], its remove question naming the workspace `name` where Home
-    /// shows it so (#961), else as the sidebar names it.
-    pub(super) fn workspace_menu_items_as(
-        &self,
-        id: &str,
-        name: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> Vec<MenuItem> {
         let pane =
             self.tabs.tab_of_workspace(id).and_then(|i| self.panes_in_tab(i).first().copied());
         let menu = match pane {
@@ -1001,7 +983,7 @@ impl Workspace {
                 RowMenu::Closed(id.to_owned(), found.is_some_and(workspaces::is_hidden))
             }
         };
-        self.row_menu_items_as(&menu, true, name, cx)
+        self.row_menu_items(&menu, true, cx)
     }
 
     /// The row menus of `sidebar-menus.ts`: a plain tab's, an open workspace's, a closed one's and
@@ -1009,17 +991,6 @@ impl Workspace {
     /// active tab, not on this row. From Home (`home`), the rows that act on an open workspace's
     /// tab switch to it first.
     fn row_menu_items(&self, menu: &RowMenu, home: bool, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        self.row_menu_items_as(menu, home, None, cx)
-    }
-
-    /// [`Self::row_menu_items`], Remove workspace… asking by `name` where given (#961).
-    fn row_menu_items_as(
-        &self,
-        menu: &RowMenu,
-        home: bool,
-        name: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> Vec<MenuItem> {
         let this = cx.weak_entity();
         let item = |label: &'static str, f: Act| {
             let this = this.clone();
@@ -1092,7 +1063,6 @@ impl Workspace {
                         }),
                     ),
                     menu_row(pin_row(&config, &id), &id, cx),
-                    super::screenshot::private_row(&config, &id, cx),
                 ];
                 items.extend(self.workspace_layout_row(&config, &id, cx));
                 items.extend(self.about_row(&id, cx));
@@ -1109,7 +1079,7 @@ impl Workspace {
                     item(
                         "Remove workspace\u{2026}",
                         Box::new(move |ws, window, cx| {
-                            ws.confirm_remove_as(remove.clone(), name.clone(), window, cx)
+                            ws.confirm_remove(remove.clone(), window, cx)
                         }),
                     )
                     .danger(),
@@ -1128,7 +1098,6 @@ impl Workspace {
                 }
                 let hide = if hidden { MenuRow::Show } else { MenuRow::Hide };
                 items.push(menu_row(hide, &id, cx));
-                items.push(super::screenshot::private_row(&config, &id, cx));
                 items.extend(self.workspace_layout_row(&config, &id, cx));
                 items.extend(self.about_row(&id, cx));
                 items.extend(self.mcp_servers_row(&id, cx));
@@ -1139,7 +1108,7 @@ impl Workspace {
                     item(
                         "Remove workspace\u{2026}",
                         Box::new(move |ws, window, cx| {
-                            ws.confirm_remove_as(remove.clone(), name.clone(), window, cx)
+                            ws.confirm_remove(remove.clone(), window, cx)
                         }),
                     )
                     .danger(),
@@ -1444,11 +1413,7 @@ fn twisty(index: usize, folded: bool, t: &ChromeTheme) -> Stateful<Div> {
 /// sidebar and of Home's actions. A click opens its menu (`openAccountMenu`, #579): the account,
 /// its sync, Settings and help, the same at both feet.
 pub(super) fn account_button(home: bool, t: &ChromeTheme, cx: &App) -> Tip {
-    let mut m = crate::account::button_model(cx);
-    // Screenshot mode names no one while it hides user names (#762, #944).
-    if super::screenshot::hides(cx, super::screenshot::Kind::Users) && m.initial.is_some() {
-        (m.name, m.initial) = ("Account".into(), Some("A".into()));
-    }
+    let m = crate::account::button_model(cx);
     let line = || div().overflow_hidden().whitespace_nowrap().text_ellipsis();
     // With Premium, the ring around it (#695).
     let ring = m.premium.as_ref().map(|_| if home { "home-account-ring" } else { "account-ring" });
@@ -1510,10 +1475,7 @@ pub(super) fn account_dropdown(at: Point<Pixels>, window: &mut Window, cx: &mut 
 /// The account as the header shows it (#940): the avatar alone, its menu hanging below it; not
 /// `own`, the header item's `open` decides (`ShowBlock`).
 pub(super) fn header_account_button(own: bool, t: &ChromeTheme, cx: &App) -> AnyElement {
-    let mut m = crate::account::button_model(cx);
-    if super::screenshot::hides(cx, super::screenshot::Kind::Users) && m.initial.is_some() {
-        (m.name, m.initial) = ("Account".into(), Some("A".into()));
-    }
+    let m = crate::account::button_model(cx);
     let ring = m.premium.as_ref().map(|_| "header-account-ring");
     let avatar = crate::account::avatar(m.initial.clone(), ring, 22.0, tokens::UI_FONT_XS, t);
     let id = "tool-account";
@@ -1594,11 +1556,8 @@ fn account_menu_items(cx: &App) -> Vec<MenuItem> {
         return items;
     }
     let name = crate::account::button_model(cx).name;
-    // Screenshot mode names no one while it hides user names (#762, #944).
-    let masked = super::screenshot::hides(cx, super::screenshot::Kind::Users);
-    let head = if masked { "Account".to_owned() } else { name.clone() };
-    let mut items = vec![MenuItem::Head(head.into())];
-    let email = state.email.clone().filter(|e| !masked && !e.is_empty() && *e != name);
+    let mut items = vec![MenuItem::Head(name.clone().into())];
+    let email = state.email.clone().filter(|e| !e.is_empty() && *e != name);
     if let Some(email) = email {
         items.push(MenuItem::Note(email.into()));
     }
@@ -1703,23 +1662,6 @@ mod account_menu_tests {
             _ => None,
         });
         assert_eq!(head.as_deref(), Some("ann@b.de"), "the head says who is signed in");
-    }
-
-    /// #762: in screenshot mode its head says Account, and no email follows.
-    #[gpui::test]
-    fn in_screenshot_mode_the_account_menu_names_no_one(cx: &mut gpui::TestAppContext) {
-        cx.update(crate::account::testing::signed_in_without_server);
-        cx.update(|cx| cx.set_global(super::super::screenshot::ScreenshotMode(true)));
-        let items = cx.update(|cx| account_menu_items(cx));
-        let said: Vec<String> = items
-            .iter()
-            .filter_map(|i| match i {
-                MenuItem::Head(text) | MenuItem::Note(text) => Some(text.to_string()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(said.first().map(String::as_str), Some("Account"));
-        assert!(said.iter().all(|t| !t.contains("ann")), "{said:?}");
     }
 }
 

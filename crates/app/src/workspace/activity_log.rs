@@ -44,11 +44,11 @@ impl Workspace {
         let leaf_id = layout::leaf_id(id);
         let name = self.pane_label(id).to_string();
         // Its tab as the sidebar names it (#976).
-        let tab = self.tab_index_of_pane(id).map(|i| self.shown_tab_title(i, cx));
+        let tab = self.tab_index_of_pane(id).map(|i| self.tabs.shown_title(i));
         let pane = InboxPane {
             leaf_id: &leaf_id,
             pane_name: Some(name.as_str()).filter(|n| !n.is_empty()),
-            tab_title: tab.as_deref().unwrap_or_default(),
+            tab_title: tab.unwrap_or_default(),
             pulse: None,
         };
         let label = label(&pane);
@@ -132,51 +132,19 @@ impl Workspace {
         let telemetry = cx.try_global::<PulseSettings>().is_some_and(PulseSettings::telemetry);
         let mut rows = self.with_inbox_panes(cx, |panes| agent_rows(panes, telemetry));
         let now = manifold_ui::mono_ms();
-        let masked = super::screenshot::on(cx);
         for row in &mut rows {
             let id = layout::pane_of(&row.leaf_id);
             let held = id.and_then(|id| self.state_held(id, now));
             row.held = held.unwrap_or_default();
             row.age = held.map(age).unwrap_or_default();
-            // Screenshot mode (#762): the state only, as the header shows it.
-            if masked {
-                let head =
-                    row.state.strip_suffix(&row.detail).and_then(|s| s.strip_suffix(" \u{b7} "));
-                row.state = head.unwrap_or(&row.state).to_owned();
-                row.detail.clear();
-            }
         }
         rows
     }
 
-    /// The newest `count` entries of the log as Activity shows them. In screenshot mode (#762) an
-    /// entry names its pane as the sidebar names it now, and what an agent asked of the tools
-    /// (files, commands, hosts) is one line for all.
-    pub(super) fn shown_log(&self, count: usize, cx: &App) -> Vec<Entry> {
+    /// The newest `count` entries of the log as Activity shows them.
+    pub(super) fn shown_log(&self, count: usize) -> Vec<Entry> {
         let mut log = self.activity_log.newest_first();
         log.truncate(count);
-        if !super::screenshot::on(cx) {
-            return log;
-        }
-        for entry in &mut log {
-            let open = layout::pane_of(&entry.leaf_id).filter(|id| self.panes.contains_key(id));
-            entry.label = match open {
-                Some(id) => {
-                    let name = self.shown_pane_label(id, cx);
-                    let tab = self.tab_index_of_pane(id).map(|i| self.shown_tab_title(i, cx));
-                    label(&InboxPane {
-                        leaf_id: &entry.leaf_id,
-                        pane_name: Some(&*name),
-                        tab_title: tab.as_deref().unwrap_or_default(),
-                        pulse: None,
-                    })
-                }
-                None => PANE_CLOSED.to_owned(),
-            };
-            if entry.color.is_none() {
-                entry.text = "Asked Manifold's tools".to_owned();
-            }
-        }
         log
     }
 
@@ -240,7 +208,7 @@ impl Workspace {
                 at += 1;
             }
         }
-        let log = self.shown_log(LOG_SHOWN, cx);
+        let log = self.shown_log(LOG_SHOWN);
         let clear = (!log.is_empty()).then(|| {
             let clear = Button::new("activity-clear", "Clear")
                 .variant(ButtonVariant::Text)
@@ -744,7 +712,7 @@ mod tests {
             })
         });
         set_status(&view, 1, info(Status::Working, "Thinking"), cx);
-        let row = cx.update(|_, cx| view.read(cx).shown_tab_title(0, cx).to_string());
+        let row = cx.update(|_, cx| view.read(cx).tabs.shown_title(0).to_owned());
         assert_eq!(row, "Fix login");
         // Named once: the tab is named as its pane.
         assert_eq!(logged(&view, cx), [("Fix login".to_owned(), "Working".to_owned())]);
@@ -930,7 +898,7 @@ mod tests {
         let (newest, oldest) =
             (cx.debug_bounds("activity-entry-0"), cx.debug_bounds("activity-entry-99"));
         assert!(newest.expect("drawn").top() < oldest.expect("drawn").top());
-        let shown = cx.update(|_, cx| view.read(cx).shown_log(1, cx)[0].text.clone());
+        let shown = cx.update(|_, cx| view.read(cx).shown_log(1)[0].text.clone());
         assert_eq!(shown, "entry 149", "the first is not the newest");
     }
 

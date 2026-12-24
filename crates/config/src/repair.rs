@@ -446,16 +446,6 @@ mod tests {
         assert_eq!(settings(&c)["modsAsk"], "v10c");
     }
 
-    /// #944: screenshot mode's switches are kept as they are, as Electron's repair keeps them.
-    #[test]
-    fn keeps_the_screenshot_switches() {
-        let keys = ["screenshotHideHosts", "screenshotHideUserNames", "screenshotHideFolders"];
-        for key in keys {
-            assert_eq!(settings(&r(json!({"settings": {key: false}})))[key], false, "{key}");
-            assert!(!settings(&r(json!({}))).contains_key(key), "{key} grew");
-        }
-    }
-
     #[test]
     fn repairs_scrollback_to_one_of_the_choices() {
         assert_eq!(settings(&r(json!({})))["scrollback"], 10000);

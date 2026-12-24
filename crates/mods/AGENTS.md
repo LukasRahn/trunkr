@@ -69,7 +69,7 @@ folder by a relative path (`./lib/format.js`), nothing else: no npm, no URLs. A 
   is handled: `new-tab`, `close-tab`, `reopen-tab`, `split-row`, `split-col`, `close-pane`,
   `maximize`, `even`, `flip-split`, `find`, `sidebar`, `side-panel`, `memory`, `files`,
   `settings`, `home`, `activity`, `launcher`, `prompts`, `next-session`, `prev-session`,
-  `next-waiting`, `screenshot-mode`, `next-layout`, `copy`, `paste`, `focus-left`,
+  `next-waiting`, `next-layout`, `copy`, `paste`, `focus-left`,
   `focus-right`, `focus-up`, `focus-down`, `swap-left`, `swap-right`, `swap-up`, `swap-down`,
   and where this build has them `browser-pane`, `agent-pane`, `customise`, `sftp`, `office`,
   `port-forwards`, `smoke-tests`. An unknown name throws. What asks the user before it acts
