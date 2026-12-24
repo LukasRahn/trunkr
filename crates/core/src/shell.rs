@@ -359,8 +359,9 @@ pub struct Pulse {
 /// The environment a pane's shell gets on top of the app's own: `Some` sets a variable, `None`
 /// removes it. The pane variables this pane does not set are removed: the app itself may have been
 /// started from a Trunkr pane, and that pane's id and queue folder must not reach a pane here (the
-/// hook would take that pane's queued prompts). `queue_dir` gives the pane's prompt-queue folder,
-/// asked only while Pulse is on.
+/// hook would take that pane's queued prompts). So are the former app's ([`names::FORMER_VARS`]):
+/// with them its hook and ours would take the pane for one of its own. `queue_dir` gives the pane's
+/// prompt-queue folder, asked only while Pulse is on.
 pub fn pane_env(
     pane_id: &str,
     pulse: Pulse,
@@ -368,7 +369,9 @@ pub fn pane_env(
 ) -> Vec<(String, Option<String>)> {
     let on = |set: bool| set.then(|| "1".to_owned());
     let queue = if pulse.enabled { queue_dir(pane_id) } else { None };
-    vec![
+    let mut env: Vec<(String, Option<String>)> =
+        names::FORMER_VARS.map(|key| (key.to_owned(), None)).into();
+    env.extend([
         // Programs like Claude Code pick their colours and drawing from these.
         ("TERM".into(), Some("xterm-256color".into())),
         ("COLORTERM".into(), Some("truecolor".into())),
@@ -385,22 +388,23 @@ pub fn pane_env(
         (names::PANE_ID_VAR.into(), Some(pane_id.into())),
         // Pulse's usage readout, only while Pulse is on.
         (names::USAGE_VAR.into(), on(pulse.enabled && pulse.usage)),
-        // Only ever removed: a pane of an earlier app sets it, and nothing here reads the paths the
-        // hook would then report.
+        // Only ever removed: nothing here reads the paths the hook would then report.
         (names::FILE_MENTIONS_VAR.into(), None),
         (names::QUEUE_DIR_VAR.into(), queue.map(|dir| dir.to_string_lossy().into_owned())),
-    ]
+    ]);
+    env
 }
 
-/// Whether an inherited `CLAUDE_CONFIG_DIR` must be dropped: when it lies inside Trunkr's own
-/// `claude-profiles` folder (the folder itself included), it is one pane's Claude account, handed
-/// down because the app was started from that pane — every pane here would log in as it. A folder
-/// of the user's own, anywhere else, stays. `dir` is taken as absolute (the caller makes it so);
-/// `..` counts.
-pub fn scrub_claude_dir(dir: Option<&str>, profiles_root: &Path) -> bool {
+/// Whether an inherited `CLAUDE_CONFIG_DIR` must be dropped: when it lies inside one of
+/// `profiles_roots`, Trunkr's own `claude-profiles` folder and the former app's (the folders
+/// themselves included), it is one pane's Claude account, handed down because the app was started
+/// from that pane — every pane here would log in as it. A folder of the user's own, anywhere else,
+/// stays. `dir` is taken as absolute (the caller makes it so); `..` counts.
+pub fn scrub_claude_dir(dir: Option<&str>, profiles_roots: &[PathBuf]) -> bool {
     let Some(dir) = dir.map(str::trim).filter(|d| !d.is_empty()) else { return false };
+    let dir = lexical(Path::new(dir));
     // Component-wise: a sibling like `claude-profiles-backup` is not inside.
-    lexical(Path::new(dir)).starts_with(lexical(profiles_root))
+    profiles_roots.iter().any(|root| dir.starts_with(lexical(root)))
 }
 
 /// `path` with `.` and `..` worked out on the text, as Node's `path.resolve` does.
@@ -853,6 +857,20 @@ mod tests {
         }
     }
 
+    /// Whatever the app was started from: no variable of the former app reaches a pane, so its hook
+    /// stays silent there, and ours reads its own.
+    #[test]
+    fn a_pane_gets_no_variable_of_the_former_app() {
+        let env = pane_env("pane-1", Pulse { enabled: true, usage: true }, |_| Some("/q".into()));
+        let former = env.iter().filter(|(key, _)| key.starts_with(names::FORMER_PANE_VAR));
+        let mut removed: Vec<&str> = Vec::new();
+        for (key, value) in former {
+            assert_eq!(*value, None, "{key}");
+            removed.push(key);
+        }
+        assert_eq!(removed, names::FORMER_VARS);
+    }
+
     #[test]
     fn pulse_variables_follow_pulse_and_its_sub_settings() {
         let queue = |id: &str| Some(PathBuf::from(format!("/q/{id}")));
@@ -875,13 +893,14 @@ mod tests {
 
     #[test]
     fn only_a_claude_dir_inside_the_profiles_is_dropped() {
-        let root = Path::new("/h/.trunkr/claude-profiles");
+        let roots = ["/h/.trunkr/claude-profiles", "/h/.former/claude-profiles"].map(PathBuf::from);
         for inside in [
             "/h/.trunkr/claude-profiles/acc-1",
             "/h/.trunkr/claude-profiles",
             " /h/.trunkr/claude-profiles/a/./b ",
+            "/h/.former/claude-profiles/acc-1",
         ] {
-            assert!(scrub_claude_dir(Some(inside), root), "{inside:?}");
+            assert!(scrub_claude_dir(Some(inside), &roots), "{inside:?}");
         }
         for outside in [
             "/h/.trunkr/claude-profiles-backup/x",
@@ -890,9 +909,9 @@ mod tests {
             "",
             "  ",
         ] {
-            assert!(!scrub_claude_dir(Some(outside), root), "{outside:?}");
+            assert!(!scrub_claude_dir(Some(outside), &roots), "{outside:?}");
         }
-        assert!(!scrub_claude_dir(None, root));
+        assert!(!scrub_claude_dir(None, &roots));
     }
 
     #[test]

@@ -7,7 +7,7 @@ const SRC = readFileSync(new URL('./opencode-plugin.js', import.meta.url), 'utf8
 // As a data URL: an ES module whatever package.json says, as Bun loads it in OpenCode.
 const mod = await import('data:text/javascript,' + encodeURIComponent(SRC))
 
-const PANE = { MANIFOLD_PANE_ID: 'pane-3' }
+const PANE = { TRUNKR_PANE_ID: 'pane-3' }
 
 // A terminal that keeps what is written to it.
 function tty(isTTY = true) {
@@ -17,8 +17,8 @@ function tty(isTTY = true) {
 
 function lines(out) {
   return out.writes.map((w) => {
-    assert.match(w, /^\x1b\]777;manifold;.*\x07$/)
-    return JSON.parse(w.slice('\x1b]777;manifold;'.length, -1))
+    assert.match(w, /^\x1b\]777;trunkr;.*\x07$/)
+    return JSON.parse(w.slice('\x1b]777;trunkr;'.length, -1))
   })
 }
 
@@ -28,8 +28,8 @@ function proc() {
   return { on: (name, fn) => { handlers[name] = fn }, exit: () => handlers.exit && handlers.exit() }
 }
 
-function plugin(env = PANE, out = tty(), p = proc()) {
-  return { hooks: mod.TrunkrPulse.pulseHooks(env, out, p), out, proc: p }
+function plugin(env = PANE, out = tty(), p = proc(), formerBeside = false) {
+  return { hooks: mod.TrunkrPulse.pulseHooks(env, out, p, formerBeside), out, proc: p }
 }
 
 const status = (sessionID, type) =>
@@ -42,11 +42,28 @@ test('OpenCode loads one plugin from the file: nothing else is exported', () => 
 })
 
 test('only a TTY in a Trunkr pane gets a line', async () => {
-  for (const [env, out] of [[{}, tty()], [PANE, tty(false)], [{ MANIFOLD_PANE_ID: '' }, tty()]]) {
+  for (const [env, out] of [[{}, tty()], [PANE, tty(false)], [{ TRUNKR_PANE_ID: '' }, tty()]]) {
     const { hooks } = plugin(env, out)
     await hooks.event(status('s', 'busy'))
     assert.deepEqual(out.writes, [], JSON.stringify(env))
   }
+})
+
+test('a pane from under the former name gets its line, unless the former plugin runs beside', async () => {
+  const former = { MANIFOLD_PANE_ID: 'pane-9' }
+  // Both sets of variables: the former app was started from one of our panes.
+  for (const env of [former, { ...PANE, ...former }]) {
+    const alone = plugin(env)
+    await alone.hooks.event(status('s', 'busy'))
+    assert.ok(alone.out.writes.length > 0)
+    for (const w of alone.out.writes) assert.match(w, /^\x1b\]777;manifold;.*\x07$/)
+    const beside = plugin(env, tty(), proc(), true)
+    await beside.hooks.event(status('s', 'busy'))
+    assert.deepEqual(beside.out.writes, [])
+  }
+  const ours = plugin(PANE, tty(), proc(), true)
+  await ours.hooks.event(status('s', 'busy'))
+  assert.deepEqual(lines(ours.out).map((l) => l.k), ['ready', 'thinking'])
 })
 
 test('a turn: ready, working with the tool, approval, done', async () => {

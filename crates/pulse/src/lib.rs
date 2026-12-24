@@ -44,6 +44,9 @@ use trunkr_core::theme_file::STATE_DEFAULTS;
 
 /// What follows `777;` in a line of ours; a stray OSC 777 of another program lacks it.
 pub const PULSE_PREFIX: &str = names::PULSE_OSC;
+/// The same in a line from under the app's former name: a pane that has run since, or our hook in
+/// one ([`parse_pulse_osc`] takes both).
+pub const FORMER_PULSE_PREFIX: &str = names::FORMER_PULSE_OSC;
 
 /// The hook's fine-grained state keys (kept in sync with `pulse/hook.cjs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,7 +230,9 @@ const MAX_CWD: usize = 4096;
 /// of control, bidi and zero-width characters and capped; `dur`, `sid` and `cwd` are
 /// shape-checked and dropped when they do not fit.
 pub fn parse_pulse_osc(data: &str) -> Option<PulseInfo> {
-    let p = parse(data.strip_prefix(PULSE_PREFIX)?).ok()?;
+    let line =
+        data.strip_prefix(PULSE_PREFIX).or_else(|| data.strip_prefix(FORMER_PULSE_PREFIX))?;
+    let p = parse(line).ok()?;
     let name = p.get("k")?.as_str()?;
     let key = Key::from_name(name)?;
     let label = clamp_field(&p["label"], MAX_LABEL);
@@ -422,8 +427,9 @@ pub(crate) fn clamp_pct(v: &Value) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        APPROVAL_COLOR, Agent, Channel, Key, MAX_CWD, PULSE_PREFIX, PulseInfo, SessionFolder,
-        Status, clamp_model, is_session_id, notify_channel, parse_pulse_osc, status_after_key,
+        APPROVAL_COLOR, Agent, Channel, FORMER_PULSE_PREFIX, Key, MAX_CWD, PULSE_PREFIX, PulseInfo,
+        SessionFolder, Status, clamp_model, is_session_id, notify_channel, parse_pulse_osc,
+        status_after_key,
     };
     use serde_json::{Value, json};
 
@@ -542,6 +548,14 @@ mod tests {
         assert!(info.needs_approval);
         // Only a real `true` counts.
         assert!(!parsed(json!({"k": "input", "needsApproval": "true"})).needs_approval);
+    }
+
+    /// A pane from under the app's former name says the same words after another name.
+    #[test]
+    fn a_line_from_under_the_former_name_is_read_alike() {
+        let state = json!({"k": "input", "needsApproval": true});
+        let former = format!("{FORMER_PULSE_PREFIX}{state}");
+        assert_eq!(parse_pulse_osc(&former), Some(parsed(state)));
     }
 
     #[test]

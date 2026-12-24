@@ -270,6 +270,16 @@ pub(crate) fn read_json(path: &Path) -> Option<Value> {
     parse(&fs::read_to_string(path).ok()?).ok()
 }
 
+/// The last reading of the account in `profile`: the hook keeps it in its folder there, and so does
+/// the former app's hook, in its own; the newer of the two.
+fn last_usage(profile: &Path) -> Option<Usage> {
+    [names::PULSE_DIR, names::FORMER_PULSE_DIR]
+        .into_iter()
+        .filter_map(|dir| read_json(&profile.join(dir).join("usage-cache.json")))
+        .filter_map(|cache| parse_usage_cache(&cache))
+        .max_by(|a, b| a.at.total_cmp(&b.at))
+}
+
 /// One card per account, in their order: an API-key account as such, a login account from its
 /// profile's `.claude.json`, `.credentials.json` and the hook's usage cache. Signed in means an
 /// email is recorded or a login is stored (the minutes after a login, before the email). An
@@ -284,14 +294,13 @@ pub fn account_statuses(accounts: &[Value], trunkr_home: &Path) -> Vec<AccountSt
                 let json = |p: PathBuf| read_json(&p).unwrap_or(Value::Null);
                 let config = json(root.join(".claude.json"));
                 let (oauth, plan) = credentials_summary(&json(root.join(".credentials.json")));
-                let usage_file = root.join(names::PULSE_DIR).join("usage-cache.json");
                 let email = email_from(&config);
                 Some(AccountStatus::Login {
                     id,
                     signed_in: email.is_some() || oauth,
                     email,
                     plan,
-                    usage: parse_usage_cache(&json(usage_file)),
+                    usage: last_usage(&root),
                 })
             }
             _ => None,
@@ -525,6 +534,26 @@ mod tests {
         assert_eq!(parse_usage_cache(&json!({"at": 5, "lim": []})), None);
         let many: Vec<Value> = (0..20).map(|i| json!({"k": format!("k{i}"), "u": i})).collect();
         assert_eq!(parse_usage_cache(&json!({"at": 1, "lim": many})).unwrap().limits.len(), 12);
+    }
+
+    /// The app under its former name has a hook of its own with a cache of its own, about the same
+    /// account: the card shows the newer reading, whichever hook made it.
+    #[test]
+    fn a_card_shows_the_newer_of_both_hooks_readings() {
+        let profile = tempfile::tempdir().unwrap();
+        let reading = |dir: &str, at: u64, week: u64| {
+            fs::create_dir_all(profile.path().join(dir)).unwrap();
+            let cache = json!({"at": at, "wk": week}).to_string();
+            fs::write(profile.path().join(dir).join("usage-cache.json"), cache).unwrap();
+        };
+        let week = || last_usage(profile.path()).map(|usage| usage.limits[0].pct);
+        assert_eq!(week(), None);
+        reading(names::FORMER_PULSE_DIR, 5, 40);
+        assert_eq!(week(), Some(40));
+        reading(names::PULSE_DIR, 9, 41);
+        assert_eq!(week(), Some(41));
+        reading(names::FORMER_PULSE_DIR, 12, 42);
+        assert_eq!(week(), Some(42));
     }
 
     #[test]

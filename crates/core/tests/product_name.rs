@@ -21,11 +21,11 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("README.md", &["~-releases"]),
     ("ci/installer/electron-builder.yml", &["~-releases"]),
     ("crates/update/src/feed.rs", &["~-releases"]),
-    // Scripts that run in the agents, out of reach of a Rust constant; a test holds them to
-    // `names.rs` (`trunkr_pulse`).
-    ("crates/pulse/hook.cjs", &["777;~;", "777 ; ~ ;", "~-pulse", "~_"]),
-    ("crates/pulse/hook.test.mjs", &["777;~;", "~-pulse", "~_"]),
-    ("crates/pulse/opencode-plugin.js", &["777;~;", "777 ; ~ ;", "~_"]),
+    // Scripts that run in the agents, out of reach of a Rust constant, and answer for a pane from
+    // under the former name; a test holds them to `names.rs` (`trunkr_pulse`).
+    ("crates/pulse/hook.cjs", &["777;~;", "~-pulse", "~_", "called ~"]),
+    ("crates/pulse/hook.test.mjs", &["~-pulse", "~_", "|~)_", "'~'"]),
+    ("crates/pulse/opencode-plugin.js", &["777;~;", "~-pulse", "~_", "called ~"]),
     ("crates/pulse/opencode-plugin.test.mjs", &["777;~;", "~_"]),
     // Signed data: another word breaks the signature.
     ("crates/app/testdata/gallery-lists.json", &["~-gallery"]),
