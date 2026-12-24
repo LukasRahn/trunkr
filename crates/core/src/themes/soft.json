@@ -1,0 +1,21 @@
+{
+  "name": "Soft (dark)",
+  "base": "graphite",
+  "terminal": {
+    "red": "#dc8c95",
+    "green": "#a6bd91",
+    "yellow": "#d8be87",
+    "blue": "#96b2d7",
+    "magenta": "#b5a2ce",
+    "cyan": "#8cbdc3",
+    "brightRed": "#e6a3aa",
+    "brightGreen": "#b8cca5",
+    "brightYellow": "#e3cc9c",
+    "brightBlue": "#aac2e0",
+    "brightMagenta": "#c4b4d9",
+    "brightCyan": "#a2cbd0"
+  },
+  "chrome": {
+    "added": "#a6bd91"
+  }
+}

@@ -1,0 +1,2 @@
+# The original prototype code was written to this; `cargo fmt` keeps it that way.
+use_small_heuristics = "Max"

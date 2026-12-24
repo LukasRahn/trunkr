@@ -1,0 +1,136 @@
+//! Branch and worktree names, checked before they reach `git` (Electron's
+//! `src/shared/git-status.ts` at 1d9af70f, plus the worktree folder rule from its
+//! `src/main/ipc-handlers.ts`). Lanes generate branch names here; the git badge and its menu will
+//! take the same checks.
+
+use crate::js::js_space;
+use std::path::{Path, PathBuf};
+
+/// Why `name` cannot be a branch, or `None` when it can. A leading `-` would make git read the
+/// branch as an option (argv injection). The rest approximates git's own ref rules (no space or
+/// control character, none of `~^:?*[]\`, no `..` or `@{`, no leading, trailing or doubled `/`, no
+/// trailing `.` or `.lock`), so a bad name fails before git is spawned; whoever spawns git checks
+/// again at the sink. The name is judged trimmed, as JavaScript's `trim` would.
+pub fn validate_branch_name(name: &str) -> Option<&'static str> {
+    let n = name.trim_matches(js_space);
+    if n.is_empty() {
+        return Some("Enter a branch name");
+    }
+    if n.starts_with('-') {
+        return Some(r#"Branch name cannot start with "-""#);
+    }
+    if n.starts_with('/') || n.ends_with('/') || n.contains("//") {
+        return Some(r#"Invalid "/" placement"#);
+    }
+    if n.ends_with('.') || n.ends_with(".lock") {
+        return Some(r#"Branch name cannot end with "." or ".lock""#);
+    }
+    if n.contains("..") || n.contains("@{") {
+        return Some("Branch name has an invalid sequence");
+    }
+    let bad = |c: char| matches!(c, ' ' | '~' | '^' | ':' | '?' | '*' | '[' | ']' | '\\');
+    if n.chars().any(|c| bad(c) || c.is_ascii_control()) {
+        return Some("Branch name has an invalid character");
+    }
+    None
+}
+
+/// A folder name for `branch`: every run of path separators and ref-illegal characters (`/\`,
+/// space, tab, `~^:?*[]`) becomes one `-`, dashes at either end go, and nothing left is `work`.
+pub fn worktree_slug(branch: &str) -> String {
+    let mut out = String::with_capacity(branch.len());
+    let mut in_run = false;
+    for c in branch.chars() {
+        if matches!(c, '/' | '\\' | ' ' | '\t' | '~' | '^' | ':' | '?' | '*' | '[' | ']') {
+            if !in_run {
+                out.push('-');
+            }
+            in_run = true;
+        } else {
+            out.push(c);
+            in_run = false;
+        }
+    }
+    match out.trim_matches('-') {
+        "" => "work".to_owned(),
+        slug => slug.to_owned(),
+    }
+}
+
+/// Where the worktree for `branch` of the repo at `root` goes: `<parent>/<repo>.worktrees/<slug>`.
+/// Outside the repo, so it shows in neither its status nor the Files watcher, yet right beside it.
+///
+/// Rebuilt from its components, as Node's `join` does: git prints the top level with `/` on
+/// Windows, and a path compared as text against one Electron wrote must not mix `/` and `\`.
+pub fn worktree_path(root: &Path, branch: &str) -> PathBuf {
+    let mut dir = root.file_name().unwrap_or_default().to_os_string();
+    dir.push(".worktrees");
+    root.with_file_name(dir).join(worktree_slug(branch)).components().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_a_normal_slash_namespaced_branch() {
+        assert_eq!(validate_branch_name("mani/adalbert"), None);
+        // Judged trimmed, like JavaScript's trim (which takes U+FEFF too).
+        assert_eq!(validate_branch_name(" mani/adalbert\u{feff}"), None);
+    }
+
+    #[test]
+    fn rejects_empty_leading_dash_spaces_dots_and_other_ref_illegal_input() {
+        for bad in ["", "  ", "-oops", "has space", "a..b", "foo~1", "ends/", "x.lock"] {
+            assert!(validate_branch_name(bad).is_some(), "{bad:?}");
+        }
+        for bad in ["/lead", "a//b", "dot.", "a@{0}", "a:b", "a?b", "a*b", "a[b]", r"a\b"] {
+            assert!(validate_branch_name(bad).is_some(), "{bad:?}");
+        }
+        for bad in ["tab\there", "nul\u{0}", "del\u{7f}", "esc\u{1b}"] {
+            assert!(validate_branch_name(bad).is_some(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn says_what_is_wrong() {
+        assert_eq!(validate_branch_name(" "), Some("Enter a branch name"));
+        assert_eq!(validate_branch_name("-x"), Some(r#"Branch name cannot start with "-""#));
+        assert_eq!(validate_branch_name("x/"), Some(r#"Invalid "/" placement"#));
+        let dot = Some(r#"Branch name cannot end with "." or ".lock""#);
+        assert_eq!(validate_branch_name("x."), dot);
+        assert_eq!(validate_branch_name("a@{b"), Some("Branch name has an invalid sequence"));
+        assert_eq!(validate_branch_name("a^b"), Some("Branch name has an invalid character"));
+    }
+
+    #[test]
+    fn slug_collapses_path_separators_and_unsafe_chars_to_dashes() {
+        assert_eq!(worktree_slug("mani/adalbert"), "mani-adalbert");
+        assert_eq!(worktree_slug("feature/a b"), "feature-a-b");
+        assert_eq!(worktree_slug(r"a/\ b"), "a-b");
+        assert_eq!(worktree_slug("-x-"), "x");
+        assert_eq!(worktree_slug("//"), "work");
+        assert_eq!(worktree_slug(""), "work");
+    }
+
+    #[test]
+    fn a_worktree_sits_beside_its_repo() {
+        let path = worktree_path(Path::new("/home/u/repo"), "mani/fix-auth");
+        assert_eq!(path, Path::new("/home/u/repo.worktrees/mani-fix-auth"));
+        let path = worktree_path(Path::new("/home/u/repo/"), "x");
+        assert_eq!(path, Path::new("/home/u/repo.worktrees/x"));
+        // A `.` segment goes, as in Node's `join`. Compared as text, since `Path` equality skips a
+        // `.` too; the separator is the platform's (Windows writes `\` for the rebuilt path).
+        let path = worktree_path(Path::new("/home/u/./repo"), "x");
+        let want = ["", "home", "u", "repo.worktrees", "x"].join(std::path::MAIN_SEPARATOR_STR);
+        assert_eq!(path.to_str(), Some(want.as_str()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_worktree_path_has_one_kind_of_separator_on_windows() {
+        // `git rev-parse --show-toplevel` answers with forward slashes there.
+        let path = worktree_path(Path::new("C:/Users/x/repo"), "mani/fix");
+        assert_eq!(path.to_str(), Some(r"C:\Users\x\repo.worktrees\mani-fix"));
+    }
+}

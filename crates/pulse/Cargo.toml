@@ -1,0 +1,32 @@
+[package]
+name = "manifold_pulse"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# `format::parse`, JSON.parse's reading: the hook cuts a long command with `slice()`, which can
+# leave half an emoji, and serde_json alone would drop that whole line.
+manifold_config = { path = "../config" }
+# `js_space` and `collate` (localeCompare's order), for the memory notes.
+manifold_core = { path = "../core" }
+manifold_git = { path = "../git" }
+serde_json = "1"
+# The user's time zone for a transcript line's day (`chrono::Local`); gpui builds it already.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# A note's id folds accents the way Electron's does: NFD, then every `\p{Diacritic}` dropped. Both
+# already built for idna, with the same features.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
+
+[target.'cfg(unix)'.dependencies]
+# `O_NOFOLLOW` for a note's save.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# A memory folder's file index, its identity (#280).
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"

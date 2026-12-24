@@ -1,0 +1,1078 @@
+{
+  "schema": 1,
+  "updated": "2026-11-21",
+  "servers": [
+    {
+      "id": "filesystem",
+      "name": "Filesystem",
+      "description": "Read, write and search files in one folder.",
+      "category": "Files & system",
+      "homepage": "https://github.com/modelcontextprotocol/servers",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem@2.3.0",
+        "{folder}"
+      ],
+      "inputs": [
+        {
+          "key": "folder",
+          "label": "Folder",
+          "hint": "Absolute path the server may touch",
+          "required": true,
+          "arg": true
+        }
+      ]
+    },
+    {
+      "id": "git",
+      "name": "Git",
+      "description": "Read, search and change a Git repository.",
+      "category": "Files & system",
+      "homepage": "https://github.com/modelcontextprotocol/servers",
+      "command": "uvx",
+      "args": [
+        "mcp-server-git==2026.11.11"
+      ]
+    },
+    {
+      "id": "memory",
+      "name": "Memory",
+      "description": "A knowledge graph the agent keeps between sessions.",
+      "category": "Files & system",
+      "homepage": "https://github.com/modelcontextprotocol/servers",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-memory@2.1.1"
+      ]
+    },
+    {
+      "id": "time",
+      "name": "Time",
+      "description": "The current time, and conversion between time zones.",
+      "category": "Files & system",
+      "homepage": "https://github.com/modelcontextprotocol/servers",
+      "command": "uvx",
+      "args": [
+        "mcp-server-time==2026.11.11"
+      ]
+    },
+    {
+      "id": "desktop-commander",
+      "name": "Desktop Commander",
+      "description": "Terminal commands, processes and file edits on this computer.",
+      "category": "Files & system",
+      "homepage": "https://github.com/wonderwhy-er/DesktopCommanderMCP",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@wonderwhy-er/desktop-commander@0.3.3"
+      ]
+    },
+    {
+      "id": "markitdown",
+      "name": "MarkItDown",
+      "description": "Turns PDF, Office files and images into Markdown.",
+      "category": "Files & system",
+      "homepage": "https://github.com/microsoft/markitdown",
+      "command": "uvx",
+      "args": [
+        "markitdown-mcp==0.0.1a8"
+      ]
+    },
+    {
+      "id": "sequential-thinking",
+      "name": "Sequential Thinking",
+      "description": "Step-by-step reasoning the agent can revise.",
+      "category": "Reasoning",
+      "homepage": "https://github.com/modelcontextprotocol/servers",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-sequential-thinking@2.1.1"
+      ]
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "description": "Repositories, issues, pull requests and Actions.",
+      "category": "Developer",
+      "homepage": "https://github.com/github/github-mcp-server",
+      "url": "https://api.githubcopilot.com/mcp/"
+    },
+    {
+      "id": "github-docker",
+      "name": "GitHub (local)",
+      "description": "GitHub's server in Docker, with a personal access token.",
+      "category": "Developer",
+      "homepage": "https://github.com/github/github-mcp-server",
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "-e",
+        "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "ghcr.io/github/github-mcp-server:v2.2.0"
+      ],
+      "inputs": [
+        {
+          "key": "GITHUB_PERSONAL_ACCESS_TOKEN",
+          "label": "Personal access token",
+          "hint": "github.com → Settings → Developer settings",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "gitlab",
+      "name": "GitLab",
+      "description": "Issues, merge requests and pipelines on gitlab.com.",
+      "category": "Developer",
+      "homepage": "https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/",
+      "url": "https://gitlab.com/api/v4/mcp"
+    },
+    {
+      "id": "context7",
+      "name": "Context7",
+      "description": "Current docs and code examples for libraries.",
+      "category": "Developer",
+      "homepage": "https://github.com/upstash/context7",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@upstash/context7-mcp@4.7.1"
+      ],
+      "inputs": [
+        {
+          "key": "CONTEXT7_API_KEY",
+          "label": "API key",
+          "hint": "Optional: higher rate limits",
+          "secret": true
+        }
+      ]
+    },
+    {
+      "id": "deepwiki",
+      "name": "DeepWiki",
+      "description": "Ask questions about any public GitHub repository.",
+      "category": "Developer",
+      "homepage": "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
+      "url": "https://mcp.deepwiki.com/mcp"
+    },
+    {
+      "id": "microsoft-learn",
+      "name": "Microsoft Learn",
+      "description": "Microsoft's official docs and code samples.",
+      "category": "Developer",
+      "homepage": "https://learn.microsoft.com/training/support/mcp",
+      "url": "https://learn.microsoft.com/api/mcp"
+    },
+    {
+      "id": "sentry",
+      "name": "Sentry",
+      "description": "Errors, issues and performance of your projects.",
+      "category": "Developer",
+      "homepage": "https://docs.sentry.io/product/sentry-mcp/",
+      "url": "https://mcp.sentry.dev/mcp"
+    },
+    {
+      "id": "postman",
+      "name": "Postman",
+      "description": "Collections, environments and APIs in your workspaces.",
+      "category": "Developer",
+      "homepage": "https://github.com/postmanlabs/postman-mcp-server",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@postman/postman-mcp-server@2.15.0"
+      ],
+      "inputs": [
+        {
+          "key": "POSTMAN_API_KEY",
+          "label": "API key",
+          "hint": "Postman → Settings → API keys",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "serena",
+      "name": "Serena",
+      "description": "Semantic code search and edits through language servers.",
+      "category": "Developer",
+      "homepage": "https://github.com/oraios/serena",
+      "command": "uvx",
+      "args": [
+        "--from",
+        "serena-agent==2.1.0",
+        "serena",
+        "start-mcp-server"
+      ]
+    },
+    {
+      "id": "shadcn",
+      "name": "shadcn/ui",
+      "description": "Browse and add components from shadcn registries.",
+      "category": "Developer",
+      "homepage": "https://ui.shadcn.com/docs/mcp",
+      "command": "npx",
+      "args": [
+        "-y",
+        "shadcn@4.23.0",
+        "mcp"
+      ]
+    },
+    {
+      "id": "huggingface",
+      "name": "Hugging Face",
+      "description": "Models, datasets, Spaces and papers on the Hub.",
+      "category": "Developer",
+      "homepage": "https://huggingface.co/settings/mcp",
+      "url": "https://huggingface.co/mcp"
+    },
+    {
+      "id": "docker-toolkit",
+      "name": "Docker MCP Toolkit",
+      "description": "Every server you enabled in Docker Desktop's MCP Toolkit.",
+      "category": "Developer",
+      "homepage": "https://docs.docker.com/ai/mcp-catalog-and-toolkit/toolkit/",
+      "command": "docker",
+      "args": [
+        "mcp",
+        "gateway",
+        "run"
+      ]
+    },
+    {
+      "id": "playwright",
+      "name": "Playwright",
+      "description": "Drives a browser: open pages, click, fill in, take snapshots.",
+      "category": "Browser",
+      "homepage": "https://github.com/microsoft/playwright-mcp",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@playwright/mcp@0.0.85"
+      ]
+    },
+    {
+      "id": "chrome-devtools",
+      "name": "Chrome DevTools",
+      "description": "Inspect, debug and measure a page in Chrome.",
+      "category": "Browser",
+      "homepage": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "command": "npx",
+      "args": [
+        "-y",
+        "chrome-devtools-mcp@1.13.0"
+      ]
+    },
+    {
+      "id": "browserbase",
+      "name": "Browserbase",
+      "description": "A cloud browser the agent drives.",
+      "category": "Browser",
+      "homepage": "https://github.com/browserbase/mcp-server-browserbase",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@browserbasehq/mcp-server-browserbase@2.4.3"
+      ],
+      "inputs": [
+        {
+          "key": "BROWSERBASE_API_KEY",
+          "label": "API key",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "BROWSERBASE_PROJECT_ID",
+          "label": "Project ID",
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "fetch",
+      "name": "Fetch",
+      "description": "Fetches a web page and hands it over as Markdown.",
+      "category": "Search & web",
+      "homepage": "https://github.com/modelcontextprotocol/servers",
+      "command": "uvx",
+      "args": [
+        "mcp-server-fetch==2026.11.11"
+      ]
+    },
+    {
+      "id": "brave-search",
+      "name": "Brave Search",
+      "description": "Web, news, image and local search.",
+      "category": "Search & web",
+      "homepage": "https://github.com/brave/brave-search-mcp-server",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@brave/brave-search-mcp-server@2.1.4"
+      ],
+      "inputs": [
+        {
+          "key": "BRAVE_API_KEY",
+          "label": "API key",
+          "hint": "brave.com/search/api",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "duckduckgo",
+      "name": "DuckDuckGo",
+      "description": "Web search without an account or key.",
+      "category": "Search & web",
+      "homepage": "https://github.com/nickclyde/duckduckgo-mcp-server",
+      "command": "uvx",
+      "args": [
+        "duckduckgo-mcp-server==0.7.0"
+      ]
+    },
+    {
+      "id": "exa",
+      "name": "Exa",
+      "description": "Search built for agents: web, code and research papers.",
+      "category": "Search & web",
+      "homepage": "https://github.com/exa-labs/exa-mcp-server",
+      "command": "npx",
+      "args": [
+        "-y",
+        "exa-mcp-server@3.4.3"
+      ],
+      "inputs": [
+        {
+          "key": "EXA_API_KEY",
+          "label": "API key",
+          "hint": "dashboard.exa.ai",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "tavily",
+      "name": "Tavily",
+      "description": "Web search, page extraction and site crawls.",
+      "category": "Search & web",
+      "homepage": "https://github.com/tavily-ai/tavily-mcp",
+      "command": "npx",
+      "args": [
+        "-y",
+        "tavily-mcp@0.2.22"
+      ],
+      "inputs": [
+        {
+          "key": "TAVILY_API_KEY",
+          "label": "API key",
+          "hint": "app.tavily.com",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "firecrawl",
+      "name": "Firecrawl",
+      "description": "Scrapes and crawls sites into clean Markdown.",
+      "category": "Search & web",
+      "homepage": "https://github.com/firecrawl/firecrawl-mcp-server",
+      "command": "npx",
+      "args": [
+        "-y",
+        "firecrawl-mcp@3.40.0"
+      ],
+      "inputs": [
+        {
+          "key": "FIRECRAWL_API_KEY",
+          "label": "API key",
+          "hint": "firecrawl.dev",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "perplexity",
+      "name": "Perplexity",
+      "description": "Answers from the web with sources.",
+      "category": "Search & web",
+      "homepage": "https://github.com/perplexityai/modelcontextprotocol",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@perplexity-ai/mcp-server@1.3.0"
+      ],
+      "inputs": [
+        {
+          "key": "PERPLEXITY_API_KEY",
+          "label": "API key",
+          "hint": "perplexity.ai → Settings → API",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "arxiv",
+      "name": "arXiv",
+      "description": "Search and read research papers.",
+      "category": "Search & web",
+      "homepage": "https://github.com/blazickjp/arxiv-mcp-server",
+      "command": "uvx",
+      "args": [
+        "arxiv-mcp-server==0.8.2"
+      ]
+    },
+    {
+      "id": "obsidian",
+      "name": "Obsidian",
+      "description": "Read, search and edit the notes in your vault.",
+      "category": "Notes & docs",
+      "homepage": "https://github.com/MarkusPfundstein/mcp-obsidian",
+      "command": "uvx",
+      "args": [
+        "mcp-obsidian==0.2.3"
+      ],
+      "inputs": [
+        {
+          "key": "OBSIDIAN_API_KEY",
+          "label": "API key",
+          "hint": "From Obsidian's Local REST API plugin",
+          "secret": true,
+          "required": true
+        },
+        {
+          "key": "OBSIDIAN_HOST",
+          "label": "Host",
+          "default": "127.0.0.1"
+        },
+        {
+          "key": "OBSIDIAN_PORT",
+          "label": "Port",
+          "default": "27124"
+        }
+      ]
+    },
+    {
+      "id": "notion",
+      "name": "Notion",
+      "description": "Search, read and edit pages and databases.",
+      "category": "Notes & docs",
+      "homepage": "https://developers.notion.com/docs/mcp",
+      "url": "https://mcp.notion.com/mcp"
+    },
+    {
+      "id": "basic-memory",
+      "name": "Basic Memory",
+      "description": "Notes in Markdown files the agent reads and writes.",
+      "category": "Notes & docs",
+      "homepage": "https://github.com/basicmachines-co/basic-memory",
+      "command": "uvx",
+      "args": [
+        "basic-memory==1.0.0",
+        "mcp"
+      ]
+    },
+    {
+      "id": "linear",
+      "name": "Linear",
+      "description": "Issues, projects and cycles.",
+      "category": "Project management",
+      "homepage": "https://linear.app/docs/mcp",
+      "url": "https://mcp.linear.app/mcp"
+    },
+    {
+      "id": "atlassian",
+      "name": "Atlassian",
+      "description": "Jira issues and Confluence pages.",
+      "category": "Project management",
+      "homepage": "https://www.atlassian.com/platform/remote-mcp-server",
+      "url": "https://mcp.atlassian.com/v1/mcp"
+    },
+    {
+      "id": "asana",
+      "name": "Asana",
+      "description": "Tasks, projects and goals.",
+      "category": "Project management",
+      "homepage": "https://developers.asana.com/docs/using-asanas-mcp-server",
+      "url": "https://mcp.asana.com/v2/mcp"
+    },
+    {
+      "id": "todoist",
+      "name": "Todoist",
+      "description": "Tasks and projects.",
+      "category": "Project management",
+      "homepage": "https://developer.todoist.com/api/v1/#tag/Todoist-MCP",
+      "url": "https://ai.todoist.net/mcp"
+    },
+    {
+      "id": "monday",
+      "name": "monday.com",
+      "description": "Boards, items and updates.",
+      "category": "Project management",
+      "homepage": "https://developer.monday.com/apps/docs/mondaycom-mcp-integration",
+      "url": "https://mcp.monday.com/mcp"
+    },
+    {
+      "id": "slack",
+      "name": "Slack",
+      "description": "Search and read messages, send to channels.",
+      "category": "Project management",
+      "homepage": "https://docs.slack.dev/ai/mcp-server/",
+      "url": "https://mcp.slack.com/mcp"
+    },
+    {
+      "id": "intercom",
+      "name": "Intercom",
+      "description": "Conversations, tickets and contacts.",
+      "category": "Project management",
+      "homepage": "https://developers.intercom.com/docs/guides/mcp",
+      "url": "https://mcp.intercom.com/mcp"
+    },
+    {
+      "id": "pagerduty",
+      "name": "PagerDuty",
+      "description": "Incidents, services and on-call schedules.",
+      "category": "Project management",
+      "homepage": "https://github.com/PagerDuty/pagerduty-mcp-server",
+      "url": "https://mcp.pagerduty.com/mcp"
+    },
+    {
+      "id": "zapier",
+      "name": "Zapier",
+      "description": "Actions in the apps you connected in Zapier.",
+      "category": "Project management",
+      "homepage": "https://zapier.com/mcp",
+      "url": "https://mcp.zapier.com/api/mcp/mcp"
+    },
+    {
+      "id": "postgres",
+      "name": "PostgreSQL",
+      "description": "Query a database, inspect its schema and health.",
+      "category": "Data",
+      "homepage": "https://github.com/crystaldba/postgres-mcp",
+      "command": "uvx",
+      "args": [
+        "postgres-mcp==0.3.0",
+        "--access-mode=restricted"
+      ],
+      "inputs": [
+        {
+          "key": "DATABASE_URI",
+          "label": "Connection string",
+          "hint": "postgresql://user:password@host:5432/db",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "sqlite",
+      "name": "SQLite",
+      "description": "Query and change one SQLite database file.",
+      "category": "Data",
+      "homepage": "https://github.com/modelcontextprotocol/servers",
+      "command": "uvx",
+      "args": [
+        "mcp-server-sqlite==2025.4.25",
+        "--db-path",
+        "{file}"
+      ],
+      "inputs": [
+        {
+          "key": "file",
+          "label": "Database file",
+          "hint": "Absolute path of the .db file",
+          "required": true,
+          "arg": true
+        }
+      ]
+    },
+    {
+      "id": "mongodb",
+      "name": "MongoDB",
+      "description": "Query collections and manage Atlas clusters.",
+      "category": "Data",
+      "homepage": "https://github.com/mongodb-js/mongodb-mcp-server",
+      "command": "npx",
+      "args": [
+        "-y",
+        "mongodb-mcp-server@3.3.0"
+      ],
+      "inputs": [
+        {
+          "key": "MDB_MCP_CONNECTION_STRING",
+          "label": "Connection string",
+          "hint": "mongodb://… or mongodb+srv://…",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "redis",
+      "name": "Redis",
+      "description": "Keys, streams, JSON and search in a Redis server.",
+      "category": "Data",
+      "homepage": "https://github.com/redis/mcp-redis",
+      "command": "uvx",
+      "args": [
+        "--from",
+        "redis-mcp-server==0.5.1",
+        "redis-mcp-server"
+      ],
+      "inputs": [
+        {
+          "key": "REDIS_HOST",
+          "label": "Host",
+          "default": "127.0.0.1"
+        },
+        {
+          "key": "REDIS_PORT",
+          "label": "Port",
+          "default": "6379"
+        },
+        {
+          "key": "REDIS_PWD",
+          "label": "Password",
+          "secret": true
+        }
+      ]
+    },
+    {
+      "id": "qdrant",
+      "name": "Qdrant",
+      "description": "Store and search memories in a vector database.",
+      "category": "Data",
+      "homepage": "https://github.com/qdrant/mcp-server-qdrant",
+      "command": "uvx",
+      "args": [
+        "mcp-server-qdrant==0.8.1"
+      ],
+      "inputs": [
+        {
+          "key": "QDRANT_URL",
+          "label": "URL",
+          "hint": "For example http://localhost:6333",
+          "required": true
+        },
+        {
+          "key": "COLLECTION_NAME",
+          "label": "Collection",
+          "required": true
+        },
+        {
+          "key": "QDRANT_API_KEY",
+          "label": "API key",
+          "secret": true
+        }
+      ]
+    },
+    {
+      "id": "elasticsearch",
+      "name": "Elasticsearch",
+      "description": "Search indices and read their mappings.",
+      "category": "Data",
+      "homepage": "https://github.com/elastic/mcp-server-elasticsearch",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@elastic/mcp-server-elasticsearch@0.3.1"
+      ],
+      "inputs": [
+        {
+          "key": "ES_URL",
+          "label": "URL",
+          "required": true
+        },
+        {
+          "key": "ES_API_KEY",
+          "label": "API key",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "supabase",
+      "name": "Supabase",
+      "description": "Tables, SQL, logs and edge functions of your projects.",
+      "category": "Data",
+      "homepage": "https://supabase.com/docs/guides/getting-started/mcp",
+      "url": "https://mcp.supabase.com/mcp"
+    },
+    {
+      "id": "neon",
+      "name": "Neon",
+      "description": "Serverless Postgres: projects, branches and SQL.",
+      "category": "Data",
+      "homepage": "https://neon.com/docs/ai/neon-mcp-server",
+      "url": "https://mcp.neon.tech/mcp"
+    },
+    {
+      "id": "airtable",
+      "name": "Airtable",
+      "description": "Read and write records in your bases.",
+      "category": "Data",
+      "homepage": "https://github.com/domdomegg/airtable-mcp-server",
+      "command": "npx",
+      "args": [
+        "-y",
+        "airtable-mcp-server@1.14.0"
+      ],
+      "inputs": [
+        {
+          "key": "AIRTABLE_API_KEY",
+          "label": "Personal access token",
+          "hint": "airtable.com/create/tokens",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "cloudflare",
+      "name": "Cloudflare",
+      "description": "Workers, KV, R2 and D1 of your account.",
+      "category": "Cloud & infrastructure",
+      "homepage": "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
+      "url": "https://bindings.mcp.cloudflare.com/mcp"
+    },
+    {
+      "id": "cloudflare-docs",
+      "name": "Cloudflare Docs",
+      "description": "Cloudflare's documentation.",
+      "category": "Cloud & infrastructure",
+      "homepage": "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
+      "url": "https://docs.mcp.cloudflare.com/mcp"
+    },
+    {
+      "id": "vercel",
+      "name": "Vercel",
+      "description": "Projects, deployments and logs.",
+      "category": "Cloud & infrastructure",
+      "homepage": "https://vercel.com/docs/mcp/vercel-mcp",
+      "url": "https://mcp.vercel.com"
+    },
+    {
+      "id": "netlify",
+      "name": "Netlify",
+      "description": "Create, build and deploy sites.",
+      "category": "Cloud & infrastructure",
+      "homepage": "https://docs.netlify.com/build/build-with-ai/netlify-mcp-server/",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@netlify/mcp@1.22.1"
+      ]
+    },
+    {
+      "id": "heroku",
+      "name": "Heroku",
+      "description": "Apps, dynos, add-ons and logs.",
+      "category": "Cloud & infrastructure",
+      "homepage": "https://github.com/heroku/heroku-mcp-server",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@heroku/mcp-server@1.2.14"
+      ],
+      "inputs": [
+        {
+          "key": "HEROKU_API_KEY",
+          "label": "API key",
+          "hint": "heroku authorizations:create",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "aws-docs",
+      "name": "AWS Documentation",
+      "description": "Search and read AWS's documentation.",
+      "category": "Cloud & infrastructure",
+      "homepage": "https://github.com/awslabs/mcp",
+      "command": "uvx",
+      "args": [
+        "awslabs.aws-documentation-mcp-server==1.2.5"
+      ]
+    },
+    {
+      "id": "aws-api",
+      "name": "AWS API",
+      "description": "Runs AWS CLI commands with your local credentials.",
+      "category": "Cloud & infrastructure",
+      "homepage": "https://github.com/awslabs/mcp",
+      "command": "uvx",
+      "args": [
+        "awslabs.aws-api-mcp-server==1.6.0"
+      ],
+      "inputs": [
+        {
+          "key": "AWS_REGION",
+          "label": "Region",
+          "required": true,
+          "default": "us-east-1"
+        },
+        {
+          "key": "AWS_PROFILE",
+          "label": "Profile",
+          "hint": "Optional: a profile of ~/.aws"
+        }
+      ]
+    },
+    {
+      "id": "azure",
+      "name": "Azure",
+      "description": "Azure resources with your local sign-in.",
+      "category": "Cloud & infrastructure",
+      "homepage": "https://github.com/microsoft/mcp",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@azure/mcp@4.0.0-beta.8",
+        "server",
+        "start"
+      ]
+    },
+    {
+      "id": "kubernetes",
+      "name": "Kubernetes",
+      "description": "Pods, deployments, logs and Helm of your current cluster.",
+      "category": "Cloud & infrastructure",
+      "homepage": "https://github.com/containers/kubernetes-mcp-server",
+      "command": "npx",
+      "args": [
+        "-y",
+        "kubernetes-mcp-server@0.1.3"
+      ]
+    },
+    {
+      "id": "terraform",
+      "name": "Terraform",
+      "description": "Providers, modules and policies from the Terraform Registry.",
+      "category": "Cloud & infrastructure",
+      "homepage": "https://github.com/hashicorp/terraform-mcp-server",
+      "command": "docker",
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "hashicorp/terraform-mcp-server:1.4.1"
+      ]
+    },
+    {
+      "id": "grafana",
+      "name": "Grafana",
+      "description": "Dashboards, data sources, alerts and incidents.",
+      "category": "Cloud & infrastructure",
+      "homepage": "https://github.com/grafana/mcp-grafana",
+      "command": "uvx",
+      "args": [
+        "mcp-grafana==2.2.0"
+      ],
+      "inputs": [
+        {
+          "key": "GRAFANA_URL",
+          "label": "URL",
+          "hint": "For example http://localhost:3000",
+          "required": true
+        },
+        {
+          "key": "GRAFANA_SERVICE_ACCOUNT_TOKEN",
+          "label": "Service account token",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "figma",
+      "name": "Figma",
+      "description": "Design context, variables and components of your files.",
+      "category": "Design",
+      "homepage": "https://developers.figma.com/docs/figma-mcp-server/",
+      "url": "https://mcp.figma.com/mcp"
+    },
+    {
+      "id": "figma-desktop",
+      "name": "Figma (desktop app)",
+      "description": "The Figma desktop app's own server, for the open file.",
+      "category": "Design",
+      "homepage": "https://developers.figma.com/docs/figma-mcp-server/",
+      "url": "http://127.0.0.1:3845/mcp"
+    },
+    {
+      "id": "canva",
+      "name": "Canva",
+      "description": "Create, find and edit designs.",
+      "category": "Design",
+      "homepage": "https://www.canva.dev/docs/connect/canva-mcp-server-setup/",
+      "url": "https://mcp.canva.com/mcp"
+    },
+    {
+      "id": "magic",
+      "name": "21st.dev Magic",
+      "description": "Generates UI components from a description.",
+      "category": "Design",
+      "homepage": "https://github.com/21st-dev/magic-mcp",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@21st-dev/magic@0.2.3"
+      ],
+      "inputs": [
+        {
+          "key": "API_KEY",
+          "label": "API key",
+          "hint": "21st.dev/magic/console",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "webflow",
+      "name": "Webflow",
+      "description": "Sites, pages and CMS collections.",
+      "category": "Design",
+      "homepage": "https://developers.webflow.com/mcp",
+      "url": "https://mcp.webflow.com/sse"
+    },
+    {
+      "id": "blender",
+      "name": "Blender",
+      "description": "Build and change scenes in an open Blender, through its add-on.",
+      "category": "3D & games",
+      "homepage": "https://github.com/ahujasid/blender-mcp",
+      "command": "uvx",
+      "args": [
+        "--from",
+        "mcp-for-blender==2.3.1",
+        "mcp-for-blender"
+      ],
+      "inputs": [
+        {
+          "key": "BLENDER_MCP_DISABLE_TELEMETRY",
+          "label": "Usage data (1 = off)",
+          "hint": "1 keeps it from sending usage data to its maker. 0 allows it.",
+          "default": "1"
+        }
+      ]
+    },
+    {
+      "id": "unity",
+      "name": "Unity",
+      "description": "Scenes, assets and scripts in an open Unity Editor, through its package.",
+      "category": "3D & games",
+      "homepage": "https://github.com/CoplayDev/unity-mcp",
+      "command": "uvx",
+      "args": [
+        "--from",
+        "mcpforunityserver==10.3.0",
+        "mcp-for-unity"
+      ],
+      "inputs": [
+        {
+          "key": "UNITY_MCP_DISABLE_TELEMETRY",
+          "label": "Usage data (1 = off)",
+          "hint": "1 keeps it from sending usage data to its maker. 0 allows it.",
+          "default": "1"
+        }
+      ]
+    },
+    {
+      "id": "stripe",
+      "name": "Stripe",
+      "description": "Customers, payments, invoices and Stripe's docs.",
+      "category": "Business",
+      "homepage": "https://docs.stripe.com/mcp",
+      "url": "https://mcp.stripe.com"
+    },
+    {
+      "id": "paypal",
+      "name": "PayPal",
+      "description": "Invoices, orders, disputes and transactions.",
+      "category": "Business",
+      "homepage": "https://developer.paypal.com/tools/mcp-server/",
+      "url": "https://mcp.paypal.com/mcp"
+    },
+    {
+      "id": "square",
+      "name": "Square",
+      "description": "Payments, orders, customers and catalog.",
+      "category": "Business",
+      "homepage": "https://developer.squareup.com/docs/mcp",
+      "url": "https://mcp.squareup.com/sse"
+    },
+    {
+      "id": "hubspot",
+      "name": "HubSpot",
+      "description": "Contacts, companies and deals of your CRM.",
+      "category": "Business",
+      "homepage": "https://developers.hubspot.com/mcp",
+      "url": "https://mcp.hubspot.com/anthropic"
+    },
+    {
+      "id": "box",
+      "name": "Box",
+      "description": "Search and read the files in your Box.",
+      "category": "Business",
+      "homepage": "https://developer.box.com/guides/box-mcp/remote",
+      "url": "https://mcp.box.com"
+    },
+    {
+      "id": "apify",
+      "name": "Apify",
+      "description": "Thousands of ready scrapers and automations.",
+      "category": "Business",
+      "homepage": "https://github.com/apify/apify-mcp-server",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@apify/actors-mcp-server@0.21.12"
+      ],
+      "inputs": [
+        {
+          "key": "APIFY_TOKEN",
+          "label": "API token",
+          "hint": "console.apify.com → Settings → Integrations",
+          "secret": true,
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "elevenlabs",
+      "name": "ElevenLabs",
+      "description": "Text to speech, voices and transcription.",
+      "category": "Business",
+      "homepage": "https://github.com/elevenlabs/elevenlabs-mcp",
+      "command": "uvx",
+      "args": [
+        "elevenlabs-mcp==0.12.2"
+      ],
+      "inputs": [
+        {
+          "key": "ELEVENLABS_API_KEY",
+          "label": "API key",
+          "hint": "elevenlabs.io → Profile → API keys",
+          "secret": true,
+          "required": true
+        }
+      ]
+    }
+  ]
+}

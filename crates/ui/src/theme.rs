@@ -1,0 +1,189 @@
+//! The chrome theme as a gpui global, and the conversions from `manifold_core::chrome`.
+
+use gpui::{App, BoxShadow, Div, FocusHandle, Global, Hsla, Window, div, point, prelude::*, px};
+use manifold_core::chrome::{ChromeTheme, Rgba, tokens::Shadow};
+
+/// The active chrome theme. Set by `manifold_ui::init`; the theme switch (#8) replaces it.
+pub struct Chrome(pub ChromeTheme);
+
+impl Global for Chrome {}
+
+/// The active chrome theme, Graphite if none was set.
+pub fn chrome(cx: &App) -> &ChromeTheme {
+    cx.try_global::<Chrome>().map_or(&ChromeTheme::GRAPHITE, |c| &c.0)
+}
+
+pub fn hsla(c: Rgba) -> Hsla {
+    let ch = |v: u8| f32::from(v) / 255.0;
+    gpui::Rgba { r: ch(c.r), g: ch(c.g), b: ch(c.b), a: c.a }.into()
+}
+
+/// The focus ring as CSS draws `box-shadow: 0 0 0 3px` — outside the element only. A gpui
+/// shadow would also fill a transparent element's inside, so the ring is a frame around it.
+/// `radius` and `border` are the element's own; the ring starts where its border ends.
+pub fn focus_ring(radius: f32, border: f32, t: &ChromeTheme) -> Div {
+    let width = manifold_core::chrome::tokens::RING_WIDTH;
+    let out = px(-(border + width));
+    div()
+        .absolute()
+        .top(out)
+        .left(out)
+        .right(out)
+        .bottom(out)
+        // Around the corner: its radius grows by the ring's width, unless it is square.
+        .rounded(if crate::style::rpx(radius) > px(0.0) {
+            crate::style::rpx(radius) + px(width)
+        } else {
+            px(0.0)
+        })
+        .border_3()
+        .border_color(hsla(t.ring()))
+}
+
+/// CSS `:focus-visible`: focused, and the last input came from the keyboard.
+pub fn focus_visible(handle: &FocusHandle, window: &Window) -> bool {
+    handle.is_focused(window) && window.last_input_was_keyboard()
+}
+
+/// `--shadow-modal` / `--shadow-popover`.
+pub fn shadow(s: Shadow) -> BoxShadow {
+    BoxShadow {
+        color: hsla(Rgba::hexa(0, s.alpha)),
+        offset: point(px(0.0), px(s.y)),
+        blur_radius: px(s.blur),
+        spread_radius: px(0.0),
+        inset: false,
+    }
+}
+
+/// What Electron's `system-ui` resolves to on each platform. gpui takes no generic family on
+/// Linux: `sans-serif` failed every text layout's font lookup, then walked gpui's own fallbacks
+/// (a monospace one first). So it is the first desktop font this system has, in the order of
+/// gpui's fallbacks: Ubuntu, GNOME 47, older GNOME, KDE, then what nearly every distro ships.
+/// macOS takes gpui's own name for the system font, which `all_font_names` does not list.
+const UI_STACK: &[&str] = if cfg!(windows) {
+    &["Segoe UI"]
+} else if cfg!(target_os = "macos") {
+    &[".SystemUIFont"]
+} else {
+    &["Ubuntu", "Adwaita Sans", "Cantarell", "Noto Sans", "DejaVu Sans", "Liberation Sans"]
+};
+
+/// Electron's `ui-monospace, "Cascadia Code", Consolas, Menlo, monospace`, in the order each
+/// platform resolves it, ending in what Linux's `monospace` usually is.
+const MONO_STACK: &[&str] = if cfg!(target_os = "macos") {
+    &["SF Mono", "Menlo", "Cascadia Code", "Monaco"]
+} else {
+    &["Cascadia Code", "Consolas", "Menlo", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono"]
+};
+
+/// The terminal's font. Cascadia Mono: Cascadia Code, the Electron app's font, without the
+/// ligatures xterm.js never draws either; Windows 10 does not ship it, so Consolas after it.
+const TERM_STACK: &[&str] = if cfg!(windows) {
+    &["Cascadia Mono", "Consolas"]
+} else if cfg!(target_os = "macos") {
+    &["Menlo", "SF Mono", "Monaco"]
+} else {
+    &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono"]
+};
+
+static UI: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+static MONO: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+static TERM: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+/// Every family this computer has, as gpui listed them at the start.
+static INSTALLED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// The first family of `stack` this system has. gpui takes one family, and one it does not find
+/// fails its lookup on every layout before it falls back to a font of its own choosing.
+fn pick(stack: &'static [&'static str], installed: &[String]) -> &'static str {
+    stack.iter().copied().find(|f| installed.iter().any(|i| i == f)).unwrap_or(stack[0])
+}
+
+/// Looks the fonts up, once (`manifold_ui::init`, or a theme's font before it, #997).
+pub fn init_fonts(cx: &App) {
+    if INSTALLED.get().is_some() {
+        return;
+    }
+    let installed = cx.text_system().all_font_names();
+    UI.get_or_init(|| pick(UI_STACK, &installed));
+    MONO.get_or_init(|| pick(MONO_STACK, &installed));
+    TERM.get_or_init(|| pick(TERM_STACK, &installed));
+    INSTALLED.get_or_init(|| installed);
+}
+
+/// Whether this computer has the font family `name` (#997), in any case; `None` before the
+/// fonts were looked up.
+pub fn has_font(name: &str) -> Option<bool> {
+    INSTALLED.get().map(|_| installed_font(name).is_some())
+}
+
+/// The family `name` as this computer spells it (#997): gpui finds a family by its exact name
+/// on Linux, so a theme's `tahoma` is drawn as `Tahoma`. `None` when it has none.
+pub fn installed_font(name: &str) -> Option<&'static str> {
+    let all: &'static Vec<String> = INSTALLED.get()?;
+    all.iter().find(|f| f.eq_ignore_ascii_case(name)).map(String::as_str)
+}
+
+/// The font of the chrome: labels, buttons, dialogs; a theme's own when it set one (#997).
+pub fn ui_font() -> &'static str {
+    if let Some(own) = crate::style::font_override() {
+        return own;
+    }
+    UI.get().copied().unwrap_or(UI_STACK[0])
+}
+
+/// The monospace font of text areas, code and key caps.
+pub fn mono_font() -> &'static str {
+    MONO.get().copied().unwrap_or(MONO_STACK[0])
+}
+
+/// The font a terminal pane draws its cells in.
+pub fn term_font() -> &'static str {
+    TERM.get().copied().unwrap_or(TERM_STACK[0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MONO_STACK, TERM_STACK, UI_STACK, hsla, pick};
+    use manifold_core::chrome::Rgba;
+
+    #[test]
+    fn each_font_is_the_first_one_of_its_stack_installed() {
+        let have = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        for stack in [UI_STACK, MONO_STACK, TERM_STACK] {
+            let last = stack[stack.len() - 1];
+            assert_eq!(pick(stack, &have(&["Arial", last])), last);
+            if let Some(second) = stack.get(1) {
+                assert_eq!(pick(stack, &have(&[last, second])), *second);
+            }
+            // None of them: the first, which gpui then replaces with its own fallback.
+            assert_eq!(pick(stack, &have(&["Arial"])), stack[0]);
+        }
+    }
+
+    #[test]
+    fn no_stack_names_a_generic_family() {
+        // gpui looks a family up by its name only: these resolve to nothing.
+        for stack in [UI_STACK, MONO_STACK, TERM_STACK] {
+            for f in stack {
+                assert!(!["sans-serif", "serif", "monospace", "system-ui"].contains(f), "{f}");
+            }
+        }
+    }
+
+    fn back(c: gpui::Hsla) -> (u8, u8, u8, f32) {
+        let r = c.to_rgb();
+        let ch = |v: f32| (v * 255.0).round() as u8;
+        (ch(r.r), ch(r.g), ch(r.b), r.a)
+    }
+
+    #[test]
+    fn colours_survive_the_trip_through_gpui() {
+        for c in
+            [Rgba::hex(0x5fa3a3), Rgba::hex(0x1a1a1a), Rgba::hex(0xe6e6e6), Rgba::hex(0xc96e6e)]
+        {
+            assert_eq!(back(hsla(c)), (c.r, c.g, c.b, 1.0), "{c:?}");
+        }
+        assert_eq!(back(hsla(Rgba::hexa(0xffffff, 0.06))).3, 0.06);
+    }
+}

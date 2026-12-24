@@ -1,0 +1,185 @@
+{
+  "passphrase": "correct horse battery staple",
+  "recoveryKey": "7XKAQ-NYXRM-WM2H8-KX9YX",
+  "plaintext": "{\"schema\":4,\"updatedAt\":1760000000000,\"settings\":{\"theme\":\"dark\",\"fontSize\":14},\"workspaces\":[{\"id\":\"w1\",\"name\":\"Grüße 🚀\",\"rootCwd\":\"C:\\\\dev\\\\proj\"}]}",
+  "envelope": {
+    "schema": 1,
+    "saltPass": "1V71ntGPEj9UV0ANIEao7Q==",
+    "saltRecovery": "Olcm4USI6f2Ts3KXYkqihg==",
+    "wrapPass": {
+      "nonce": "l3Lqhre+NeFEVgqQ",
+      "ct": "Nm2E3MnGjuFuN6nApvdiAWZ+Qim9YsdHuyNhkTXzsbU=",
+      "tag": "C03nK8OgAZvSBU15ymsQMA=="
+    },
+    "wrapRecovery": {
+      "nonce": "+WlnrtPsrQaflEXF",
+      "ct": "0i0bGMFUS+iUULuLtr7HchuQeWSHthbGLlqyCNCmYZQ=",
+      "tag": "qVGEyN/x+FJB9CdPfkbIIA=="
+    },
+    "payload": {
+      "nonce": "5G6pqmLEwE6m5IyQ",
+      "ct": "GT2z0bgWfxgBtC2vIeOY3b5NBurBO8nVcVgSRW/8ybM8H3Qy8R3SSNDXMrZX0FE8SqaKdUkBFiKhwHKxbWW0O6AiJgoQYmsmnRtqorTxHeVMVcsWW/V2jINyTFm0m6la5ub5t6UIKz09JpcJGTak+Ab3SJjV8krNoG/HxvHIYNeQuftJWLVTDCJve+hA66yyWbOzG40DUAagC90=",
+      "tag": "pEO2cbNWydYmgGODTkvGpw=="
+    }
+  },
+  "recovery": [
+    {
+      "bytes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "key": "00000-00000-00000-00000"
+    },
+    {
+      "bytes": [
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255
+      ],
+      "key": "ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ"
+    },
+    {
+      "bytes": [
+        8,
+        134,
+        66,
+        152,
+        232,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "key": "12345-67800-00000-00000"
+    },
+    {
+      "bytes": [
+        11,
+        48,
+        85,
+        122,
+        159,
+        196,
+        233,
+        14,
+        51,
+        88,
+        125,
+        162,
+        199
+      ],
+      "key": "1CR5A-YMZRK-MGWCT-RFPHC"
+    },
+    {
+      "bytes": [
+        200,
+        35,
+        52,
+        251,
+        120,
+        171,
+        148,
+        51,
+        136,
+        147,
+        84,
+        203,
+        248
+      ],
+      "key": "S0HK9-YVRNE-A3724-KAK5Z"
+    },
+    {
+      "bytes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        16
+      ],
+      "key": "00000-00000-00000-00001"
+    }
+  ],
+  "normalize": [
+    {
+      "input": "0123a-bcdef-ghjkm-npqrs",
+      "key": "0123A-BCDEF-GHJKM-NPQRS"
+    },
+    {
+      "input": "0123ABCDEFGHJKMNPQRS",
+      "key": "0123A-BCDEF-GHJKM-NPQRS"
+    },
+    {
+      "input": "0123A BCDEF\tGHJKM\nNPQRS",
+      "key": "0123A-BCDEF-GHJKM-NPQRS"
+    },
+    {
+      "input": "  7XKAQ-NYXRM-WM2H8-KX9YX  ",
+      "key": "7XKAQ-NYXRM-WM2H8-KX9YX"
+    },
+    {
+      "input": "01234-56789-01234-5678O",
+      "key": "01234-56789-01234-56780"
+    },
+    {
+      "input": "oil-OIL",
+      "key": "01101-1"
+    },
+    {
+      "input": "nope",
+      "key": "N0PE"
+    },
+    {
+      "input": "",
+      "key": ""
+    },
+    {
+      "input": "UUUUU",
+      "key": "UUUUU"
+    },
+    {
+      "input": "0123A BCDEF​GHJKM-NPQRS",
+      "key": "0123A-BCDEF-GHJKM-NPQRS"
+    },
+    {
+      "input": "ABCDEFGHJKMN",
+      "key": "ABCDE-FGHJK-MN"
+    },
+    {
+      "input": "abc_def.ghi/jkm",
+      "key": "ABCDE-FGH1J-KM"
+    }
+  ]
+}

@@ -1,0 +1,310 @@
+//! Handoff (#290): a pane's agent writes a brief, and a new pane beside it, under
+//! any account, is told to read it. The rules are `manifold_pulse::handoff`'s. The request goes the
+//! way the office's replies go, typed at a prompt and queued while the agent works; the follow-up
+//! the way a lane's task goes, typed once the new agent is ready, never on a command line. The old
+//! pane is never touched after the request, and no brief is ever deleted.
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use gpui::{App, AsyncWindowContext, Context, WeakEntity, Window, WindowHandle};
+use manifold_core::layout::{self, Dir, PaneId};
+use manifold_core::shell::PaneLaunch;
+use manifold_pulse::handoff::{
+    HANDOFFS_DIR, TICK_MS, Turn, Wait, brief_request_line, brief_written, follow_up_line, look,
+    next_turn, pane_name,
+};
+use manifold_pulse::queue;
+use manifold_pulse::send::{Route, agent_line};
+use manifold_ui::{MenuItem, mono_ms, toast, toast_refused};
+use uuid::Uuid;
+
+use super::Workspace;
+use super::office::{Sent, send_line};
+
+/// What the new pane runs: the plain agent, for this start only.
+const AGENT_COMMAND: &str = "claude";
+const GONE: &str = "the pane is gone";
+const NOT_IN_TAB: &str = "the pane is not in a tab";
+
+fn failed(reason: &str) -> String {
+    format!("Handoff failed: {reason}")
+}
+
+/// What the new pane's leaf keeps, and what it starts with: beside `source` in its folder (or in
+/// `cwd`, when that is a folder) and shell, under `account`. The agent command stays out of the
+/// leaf, so a restored pane is a shell.
+fn successor(
+    source: &PaneLaunch,
+    account: Option<String>,
+    cwd: Option<std::path::PathBuf>,
+) -> (PaneLaunch, PaneLaunch) {
+    let mut leaf = PaneLaunch { account, ..source.split() };
+    if let Some(dir) = cwd.filter(|d| d.is_dir()) {
+        leaf.cwd = Some(dir);
+    }
+    let start = PaneLaunch { start_command: Some(AGENT_COMMAND.into()), ..leaf.clone() };
+    (leaf, start)
+}
+
+impl Workspace {
+    /// "Hand off \u{25b8}" in the pane menu: for a live local Claude agent in a tab, a submenu of
+    /// the accounts to hand off to, the pane's own among them (that one is only a fresh context).
+    /// Out in its own window a pane has nothing to open beside it.
+    pub(super) fn handoff_item(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<MenuItem> {
+        if !crate::pulse::enabled(cx) {
+            return None;
+        }
+        self.tabs.tab_of(pane)?;
+        self.office_route(pane, cx)?;
+        Some(MenuItem::submenu("Hand off", self.handoff_choices(pane, cx)?))
+    }
+
+    /// Hand off's list: System and every account, ✓ on the one the pane runs.
+    pub(super) fn handoff_choices(
+        &self,
+        pane: PaneId,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<MenuItem>> {
+        // A removed account's pane runs as System, and Claude account ▸ ticks that (#608).
+        let current = self.running_account(self.panes.get(&pane)?).map(str::to_owned);
+        let this = cx.entity().downgrade();
+        let choices = std::iter::once((None, "System".to_owned()))
+            .chain(self.launcher.accounts().into_iter().map(|(id, name)| (Some(id), name)));
+        let items = choices
+            .map(|(id, name)| {
+                let is = id == current;
+                let (label, this) = (name.clone(), this.clone());
+                let pick = move |window: &mut Window, cx: &mut App| {
+                    let (id, name) = (id.clone(), name.clone());
+                    let _ = this.update(cx, |ws, cx| ws.start_handoff(pane, id, name, window, cx));
+                };
+                let item = MenuItem::item(label, pick).current(is);
+                if is { item.tip("The same account, with a fresh context") } else { item }
+            })
+            .collect();
+        Some(items)
+    }
+
+    /// One handoff per pane until its new pane is open: a second one would ask for a second brief.
+    fn start_handoff(
+        &mut self,
+        pane: PaneId,
+        account: Option<String>,
+        who: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.handoffs.insert(pane) {
+            return toast_refused(window, cx, "Handoff already running");
+        }
+        let dir = crate::config::data_dir(cx).map(|d| d.join(HANDOFFS_DIR));
+        let dir = dir.filter(|dir| fs::create_dir_all(dir).is_ok());
+        let main = self.main_window.downcast::<Workspace>();
+        let Some((dir, main)) = dir.zip(main) else {
+            self.handoffs.remove(&pane);
+            return toast_refused(window, cx, failed("no folder for the brief"));
+        };
+        // Eight digits: the path is read in the agent's input, and a data folder keeps few briefs.
+        let id = Uuid::new_v4().simple().to_string();
+        let path = dir.join(format!("{}.md", &id[..8]));
+        toast(window, cx, "Writing brief\u{2026}");
+        cx.spawn_in(window, async move |this, cx| {
+            let written = await_brief(this.clone(), main, pane, &path, cx).await;
+            let _ = this.update_in(cx, |ws, window, cx| {
+                ws.handoffs.remove(&pane);
+                match written {
+                    Ok(()) => {
+                        let follow = follow_up_line(&path);
+                        // Long after the click, once the brief is written: on its own (#394).
+                        if let Err(why) =
+                            ws.open_successor(pane, account, None, &who, &follow, window, cx)
+                        {
+                            ws.notice("Handoff", failed(why), cx);
+                        }
+                    }
+                    Err(NoBrief::AtOnce(why)) => toast_refused(window, cx, failed(why)),
+                    // The agent took its time over the brief: this comes on its own (#394).
+                    Err(NoBrief::Later(why)) => ws.notice("Handoff", failed(why), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The new pane beside `pane`, wherever that is now, in `cwd` (the agent's own folder, when it
+    /// is known and there) or else `pane`'s, and `follow` for its agent once it is ready. It takes
+    /// neither the tab on screen nor the keyboard: a handoff can end long after the click. Why it
+    /// did not open, for the caller to say: a notice after the brief's wait, the card's own toast.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_successor(
+        &mut self,
+        pane: PaneId,
+        account: Option<String>,
+        cwd: Option<std::path::PathBuf>,
+        who: &str,
+        follow: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<PaneId, &'static str> {
+        let Some(line) = agent_line(follow) else { return Err("the brief cannot be typed") };
+        let source = self.panes.get(&pane).filter(|_| self.tabs.tab_of(pane).is_some());
+        let Some(source) = source else { return Err(NOT_IN_TAB) };
+        let (leaf, start) = successor(&source.launch, account, cwd);
+        let name = pane_name(&self.pane_label(pane));
+        let id = self.tabs.next_pane_id();
+        if !self.tabs.split_beside(pane, Dir::Row, id, &leaf) {
+            // It is in a tab (above): a pane beside it would be too small to use (#1187).
+            return Err("there is no room beside it");
+        }
+        // Manifold's name for it, which its own session's title may replace (#553).
+        self.tabs.rename_by(id, &name, "title", None);
+        // Asked for here (#500).
+        self.confirm_commands([AGENT_COMMAND], cx);
+        self.start_pane(id, start, window, cx);
+        // The agent was this start's: a later switch of account or shell restarts a plain shell.
+        if let Some(new) = self.panes.get_mut(&id) {
+            new.launch.start_command = None;
+        }
+        self.unmaximize_tab_of(pane);
+        toast(window, cx, format!("Opening {who}\u{2026}"));
+        self.arm_brief(id, name, line, format!("Handed off to {who}"), window, cx);
+        cx.notify();
+        Ok(id)
+    }
+
+    /// No pane of `pane`'s tab stays maximized: that would hide the pane that just opened there.
+    pub(super) fn unmaximize_tab_of(&mut self, pane: PaneId) {
+        let Some(tab) = self.tabs.tab_of(pane).and_then(|i| self.tabs.tab(i)) else { return };
+        let panes = layout::panes(&tab.tree);
+        self.maximized.retain(|p| !panes.contains(p));
+    }
+
+    /// A given-up request takes its queue entry back: the agent would still get it at its next
+    /// Stop, and spend a turn on a brief nobody reads. One already delivered is simply gone.
+    pub(super) fn withdraw(&mut self, pane: PaneId, entry: &str, cx: &mut Context<Self>) {
+        if let Some(root) = self.launcher.queue_root() {
+            let _ = queue::remove(&root, &layout::leaf_id(pane), entry);
+            self.refresh_queue(pane, cx);
+        }
+    }
+}
+
+/// Why no brief came: at once, right after the click, or after the wait for it.
+enum NoBrief {
+    AtOnce(&'static str),
+    Later(&'static str),
+}
+
+/// Asks `pane`'s agent for the brief and waits for it, one look a tick. `Err` says why not.
+async fn await_brief(
+    this: WeakEntity<Workspace>,
+    main: WindowHandle<Workspace>,
+    pane: PaneId,
+    path: &Path,
+    cx: &mut AsyncWindowContext,
+) -> Result<(), NoBrief> {
+    let line = agent_line(&brief_request_line(path)).ok_or(NoBrief::AtOnce(GONE))?;
+    let queued = match send_line(main, pane, &line, false, cx).await {
+        Sent::Typed => None,
+        Sent::Queued(entry) => Some(entry),
+        Sent::NoAgent => return Err(NoBrief::AtOnce("no agent")),
+        Sent::NoPrompt => return Err(NoBrief::AtOnce("Claude's prompt is not on screen")),
+        Sent::NotQueued => return Err(NoBrief::AtOnce("the queue refused it")),
+        Sent::NotSubmitted => {
+            return Err(NoBrief::AtOnce("the agent moved on, the line is in its input"));
+        }
+    };
+    let since = mono_ms();
+    let mut turn = Turn::default();
+    let mut before = false;
+    loop {
+        cx.background_executor().timer(Duration::from_millis(TICK_MS)).await;
+        let at_prompt = this.update(cx, |ws, cx| {
+            ws.panes.contains_key(&pane).then(|| ws.office_route(pane, cx) == Some(Route::Type))
+        });
+        let Ok(Some(at_prompt)) = at_prompt else { return Err(NoBrief::Later(GONE)) };
+        let now = mono_ms();
+        turn = next_turn(turn, at_prompt, now);
+        let written = brief_written(path);
+        // A queued request's turn cannot be told from the ones before it.
+        let back_for = turn.back_at.filter(|_| queued.is_none()).map(|at| now.saturating_sub(at));
+        match look(now.saturating_sub(since), written, at_prompt, before, back_for) {
+            Wait::Go => return Ok(()),
+            Wait::Wait => before = written && at_prompt,
+            Wait::Timeout => {
+                if let Some(entry) = &queued {
+                    let _ = this.update(cx, |ws, cx| ws.withdraw(pane, entry, cx));
+                }
+                return Err(NoBrief::Later("the brief was not written in time"));
+            }
+            Wait::Stopped => return Err(NoBrief::Later("the agent stopped without a brief")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use gpui::TestAppContext;
+    use manifold_core::layout::Tabs;
+    use std::path::PathBuf;
+
+    /// A pane maximized in the tab would hide the new one, whichever pane of the tab it is, and
+    /// another tab's stays as it is.
+    #[gpui::test]
+    fn the_new_panes_tab_comes_out_of_maximized(cx: &mut TestAppContext) {
+        let file = manifold_config::store::ConfigFile::detached(
+            manifold_config::repair::Platform::current(),
+        );
+        let launcher = crate::launch::Launcher::new(&file.config, None, None);
+        cx.update(|cx| {
+            manifold_ui::init(cx);
+            cx.set_global(AppConfig(file));
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let plain = |id| (id, PaneLaunch::default());
+            let mut tabs = Tabs::new(&[plain(1), plain(2)], 1);
+            tabs.open_tab(3, &PaneLaunch::default());
+            Workspace::new(tabs, vec![], launcher, false, window, cx)
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.maximized.extend([2, 3]);
+                ws.unmaximize_tab_of(1);
+                assert!(!ws.maximized.contains(&2));
+                assert!(ws.maximized.contains(&3));
+            })
+        });
+    }
+
+    #[test]
+    fn the_new_pane_keeps_folder_and_shell_and_runs_the_agent_once() {
+        let source = PaneLaunch {
+            shell: Some("pwsh".into()),
+            cwd: Some(PathBuf::from("/repo")),
+            account: Some("old".into()),
+            start_command: Some("npm run dev".into()),
+            ..PaneLaunch::default()
+        };
+        let (leaf, start) = successor(&source, Some("new".into()), None);
+        assert_eq!(leaf.account.as_deref(), Some("new"));
+        assert_eq!(leaf.cwd, source.cwd);
+        assert_eq!(leaf.shell, source.shell);
+        assert_eq!(leaf.start_command, None, "a restored pane must not start an agent");
+        assert_eq!(start, PaneLaunch { start_command: Some("claude".into()), ..leaf.clone() });
+        let (system, _) = successor(&source, None, None);
+        assert_eq!(system.account, None, "System is a pick, not the old pane's account");
+        // #443: where the asking agent works, a worktree perhaps; not a folder that is gone.
+        let here = tempfile::tempdir().unwrap();
+        let (leaf, start) = successor(&source, None, Some(here.path().to_path_buf()));
+        assert_eq!(
+            (leaf.cwd.as_deref(), start.cwd.as_deref()),
+            (Some(here.path()), Some(here.path()))
+        );
+        let (leaf, _) = successor(&source, None, Some(here.path().join("gone")));
+        assert_eq!(leaf.cwd, source.cwd);
+    }
+}

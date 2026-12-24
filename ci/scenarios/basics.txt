@@ -1,0 +1,28 @@
+# The scripted run's own check (#1005): each kind of step against the app's real window.
+# Its config (basics.json) has a workspace whose name the sidebar cuts.
+
+wait "Tab 1" 30s
+
+# Typing reaches the terminal, whose painted rows are found: the shell's answer, which the typed
+# line does not hold.
+keys e, c, h, o, space, $, (, (, 1, 1, 1, 1, *, 1, 1, 1, ), ), enter
+wait "123321" 10s
+
+# A chord does what it does from a keyboard: Ctrl+Shift+H opens Home.
+keys ctrl-shift-h
+wait "Search workspaces and folders" 5s
+picture home
+click "Resume"
+gone "Search workspaces and folders" 5s
+
+# A click opens a menu, Escape closes it.
+click "Local"
+wait "Switching restarts the terminal." 5s
+keys escape
+gone "Switching restarts the terminal." 5s
+
+# A cut name shows whole only in its tooltip, on hover as for a real mouse.
+gone "A workspace whose name is far too long for the sidebar" 10s
+hover "A workspace whose name is far too long for the sidebar"
+wait "A workspace whose name is far too long for the sidebar" 5s
+picture tooltip

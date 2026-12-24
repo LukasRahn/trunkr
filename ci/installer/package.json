@@ -1,0 +1,17 @@
+{
+  "name": "manifold",
+  "productName": "Manifold",
+  "version": "0.0.0",
+  "description": "A local-first terminal workspace for running many shell and AI-agent sessions side by side.",
+  "author": "Manifold",
+  "license": "AGPL-3.0-only",
+  "homepage": "https://manifold.rahnlab.de",
+  "private": true,
+  "devDependencies": {
+    "electron-builder": "26.15.3"
+  },
+  "overrides": {
+    "tar": "^8.1.2",
+    "minimatch@>=7": "^11.0.8"
+  }
+}

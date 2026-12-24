@@ -1,0 +1,2063 @@
+//! The MCP library (#629, flag `MCP_LIBRARY`): MCP servers the user installs once in Manifold,
+//! which every agent Manifold starts then has, beside Manifold's own tools
+//! ([`crate::agent_tools`]). UI-free: the installed servers as `settings.mcpServers` holds them,
+//! the catalog to pick from (bundled, and fetched from the website), what an install makes of a
+//! catalog entry, each agent's config for the servers, and the wire on which the helper asks the
+//! app what a server runs.
+//!
+//! Three rules carry the design:
+//! - **A server is a command that runs here**, so [`KEY`] is this device's: never synced, never
+//!   imported. What is installed is a copy of the catalog's entry, taken on the user's click on a
+//!   dialog that shows the command: a later change of the catalog changes nothing that runs.
+//! - **No key in a file or in a pane's environment.** A server that is a program is named to an
+//!   agent as the helper with [`RUN_ARG`] and its id. The helper asks the app ([`SPAWN`]) over the
+//!   tools' pipe, with the pane's token, for the command and the keys (sealed in the config, opened
+//!   by the app), and runs it on its own stdio. So a removed or switched-off server stops starting
+//!   at once, and only a process of the pane gets a key (#503).
+//! - **The catalog is read fail-closed** ([`parse_catalog`]): a runner other than [`RUNNERS`], an
+//!   address that is neither https nor on this computer, or anything out of shape drops the entry.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+use url::Url;
+
+use crate::agent_tools::{HELPER_VAR, Outcome, PLUGIN, SOCK_VAR, TOKEN_VAR};
+use crate::browser_pane::is_local_url;
+use crate::shell::find_in_path;
+
+/// `settings.mcpServers`: the servers installed on this device, never synced.
+pub const KEY: &str = "mcpServers";
+
+/// `settings.mcpWorkspaces` (#631): which of the installed servers a saved workspace's agents
+/// get, by the workspace's id. This device's, as the servers are; a workspace without an entry
+/// gets every server that is switched on.
+pub const WORKSPACES_KEY: &str = "mcpWorkspaces";
+
+/// The helper's first argument that makes it a library server's launcher: `--mcp-run <id>`. Two
+/// arguments, as the tools' server: ssh runs the helper with exactly one.
+pub const RUN_ARG: &str = "--mcp-run";
+
+/// The helper's question to the app on the tools' wire: what server `id` runs. No tool is named
+/// so (a `/` is in none), and the app answers it whether the agent tools are switched on or not.
+pub const SPAWN: &str = "library/spawn";
+
+/// What a library key is sealed as: this tag, then the key. A value sealed for anything else
+/// (an SSH password, an account's key) that an agent copies into a server's entry in the config
+/// opens to no key here, so the helper's question is no way to read it (#510).
+pub const SEAL_TAG: &str = "manifold-mcp-library-key:";
+
+/// Whether the app fetches the lists to pick from (this catalog, the skills and the plugins)
+/// from the website. Off: only the lists this build ships are offered, which come signed with
+/// the release; the website's are not signed (#630).
+/// shortcut: a new entry needs an app update; sign the lists with the release key and check
+/// them through `manifold_update` before this goes back on.
+pub const FETCH_LISTS: bool = false;
+
+/// Where the catalog is fetched from (`public/mcp-catalog.json` in the site's repository).
+pub const CATALOG_URL: &str = "https://manifold.rahnlab.de/mcp-catalog.json";
+/// The last fetched catalog, in the data folder.
+pub const CATALOG_FILE: &str = "mcp-catalog.json";
+/// More than a catalog is: a bigger answer is not read.
+pub const MAX_CATALOG: u64 = 512 * 1024;
+/// The catalog format this build reads. A higher one is refused whole.
+pub const SCHEMA: u64 = 1;
+/// The catalog this build ships: what shows before the first fetch, and without a network.
+pub const BUNDLED: &str = include_str!("mcp_catalog.json");
+
+/// What a catalog entry may run: a package runner, never a program of its own naming.
+pub const RUNNERS: [&str; 3] = ["npx", "uvx", "docker"];
+
+pub(crate) const MAX_ID: usize = 40;
+pub(crate) const MAX_NAME: usize = 40;
+pub(crate) const MAX_DESCRIPTION: usize = 120;
+pub(crate) const MAX_ARG: usize = 300;
+pub(crate) const MAX_ARGS: usize = 24;
+pub(crate) const MAX_INPUTS: usize = 8;
+const MAX_URL: usize = 300;
+const MAX_VALUE: usize = 4096;
+const MAX_ENTRIES: usize = 500;
+
+/// What an installed server is to an agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Run {
+    /// A program on this computer, speaking MCP on its stdio. `secrets` are sealed with the
+    /// keystore, as an SSH password is.
+    Program {
+        command: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        secrets: Vec<(String, String)>,
+    },
+    /// A server at an address; signing in is the agent's own.
+    Url(String),
+}
+
+/// A server installed on this device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Server {
+    /// Its name to the agents, unique in the library.
+    pub id: String,
+    pub name: String,
+    pub run: Run,
+    /// Off: listed, but no agent gets it.
+    pub on: bool,
+    /// The catalog entry it was installed from.
+    pub catalog: Option<String>,
+}
+
+/// Whether `id` can name a server: lowercase letters, digits and dashes, a letter or digit
+/// first, and not one of Manifold's own (its tools, the About's server, #1091).
+pub fn valid_id(id: &str) -> bool {
+    let shape = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    !id.is_empty()
+        && id.len() <= MAX_ID
+        && id.chars().all(shape)
+        && !id.starts_with('-')
+        && id != PLUGIN
+        && id != crate::agent_tools::ABOUT_SERVER
+}
+
+/// Text a row shows: something, on one line, without control characters, at most `max` long.
+pub(crate) fn plain(text: &str, max: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= max && !text.chars().any(hidden_char)
+}
+
+/// A value handed to a program (an argument, a variable): may be empty, never a control character.
+pub(crate) fn value_ok(text: &str) -> bool {
+    text.len() <= MAX_VALUE && !text.chars().any(hidden_char)
+}
+
+/// A character a dialog would not show as itself: a control character, or one of Unicode's
+/// format characters (category Cf: bidi overrides, zero-width ones), with which a list's text
+/// could read as something other than what runs.
+pub(crate) fn hidden_char(c: char) -> bool {
+    const FORMAT: [(u32, u32); 19] = [
+        (0x00AD, 0x00AD),
+        (0x0600, 0x0605),
+        (0x061C, 0x061C),
+        (0x06DD, 0x06DD),
+        (0x070F, 0x070F),
+        (0x0890, 0x0891),
+        (0x08E2, 0x08E2),
+        (0x180E, 0x180E),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x2064),
+        (0x2066, 0x206F),
+        (0xFEFF, 0xFEFF),
+        (0xFFF9, 0xFFFB),
+        (0x110BD, 0x110BD),
+        (0x110CD, 0x110CD),
+        (0x13430, 0x1343F),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+    ];
+    let n = u32::from(c);
+    c.is_control()
+        || FORMAT.iter().any(|&(from, to)| (from..=to).contains(&n))
+        || n == 0xE0001
+        || (0xE0020..=0xE007F).contains(&n)
+}
+
+/// Whether `name` can be an environment variable's name. Manifold's own way to the app is not
+/// for a server to set.
+pub fn env_name_ok(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name.len() <= 64
+        && ![HELPER_VAR, SOCK_VAR, TOKEN_VAR].contains(&name)
+}
+
+/// A variable a catalog entry may ask for: its own configuration, in capitals, named as a server
+/// names its key, address or account (an allowlist of endings), or any switch that stops usage
+/// data, the server's or another's (`<NAME>_DISABLE_TELEMETRY`, #683). Never one of a runner's
+/// or the system's own (Docker's daemon, Node's or Python's loading, git, TLS, a proxy), which
+/// would change what an install runs or where its keys go: a list from the network must not be
+/// able to make an install do something its dialog does not show.
+pub(crate) fn catalog_env_ok(name: &str) -> bool {
+    const ENDINGS: [&str; 21] = [
+        "_KEY",
+        "_TOKEN",
+        "_SECRET",
+        "_PASSWORD",
+        "_PWD",
+        "_URL",
+        "_URI",
+        "_HOST",
+        "_PORT",
+        "_ID",
+        "_NAME",
+        "_PROFILE",
+        "_REGION",
+        "_STRING",
+        "_USER",
+        "_USERNAME",
+        "_EMAIL",
+        "_DOMAIN",
+        "_ENDPOINT",
+        "_ORG",
+        "_DISABLE_TELEMETRY",
+    ];
+    // What fetches or loads code besides: other package managers and the browsers' downloads
+    // (`PLAYWRIGHT_DOWNLOAD_HOST` would hand a browser server a build of the list's choosing).
+    const PREFIXES: [&str; 28] = [
+        "LD_",
+        "DYLD_",
+        "MANIFOLD_",
+        "DOCKER_",
+        "CONTAINER_",
+        "CONTAINERS_",
+        "PODMAN_",
+        "BUILDKIT_",
+        "NODE_",
+        "NPM_",
+        "COREPACK_",
+        "YARN_",
+        "PNPM_",
+        "BUN_",
+        "DENO_",
+        "NVM_",
+        "ELECTRON_",
+        "PLAYWRIGHT_",
+        "PUPPETEER_",
+        "PYTHON",
+        "PIP_",
+        "UV_",
+        "JAVA_",
+        "GIT_",
+        "SSL_",
+        "SSH_",
+        "CURL_",
+        "XDG_",
+    ];
+    env_name_ok(name)
+        && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && ENDINGS.iter().any(|e| name.ends_with(e) && name.len() > e.len())
+        && !PREFIXES.iter().any(|p| name.starts_with(p))
+        && !name.contains("PROXY")
+}
+
+/// Whether a server may be at `url`: https, or http on this computer (an app's own server), with
+/// no credentials in it. Nothing an agent's config would read as a variable either: the address
+/// is written as it is into Claude Code's `.mcp.json` (`${VAR}`) and OpenCode's config
+/// (`{env:VAR}`, `{file:…}`), which would put a secret of the pane's into the request.
+pub fn url_ok(url: &str) -> bool {
+    let hidden = |c: char| hidden_char(c) || c.is_whitespace() || "${}".contains(c);
+    if url.len() > MAX_URL || url.chars().any(hidden) {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(url) else { return false };
+    let scheme = match parsed.scheme() {
+        "https" => true,
+        "http" => is_local_url(url),
+        _ => false,
+    };
+    scheme
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+}
+
+/// Whether `url` speaks the older SSE transport: by the convention of its path, `…/sse`.
+pub(crate) fn is_sse(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| u.path().trim_end_matches('/').ends_with("/sse"))
+}
+
+pub(crate) fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+/// The strings of the list at `key`; `None` when it is there and anything else.
+pub(crate) fn strings(v: &Value, key: &str) -> Option<Vec<String>> {
+    match v.get(key) {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(list)) => {
+            list.iter().map(|a| a.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>()
+        }
+        Some(_) => None,
+    }
+}
+
+/// The name → text pairs of the object at `key`; `None` when it is there and anything else.
+pub(crate) fn pairs(v: &Value, key: &str) -> Option<Vec<(String, String)>> {
+    match v.get(key) {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
+            .collect::<Option<Vec<_>>>(),
+        Some(_) => None,
+    }
+}
+
+impl Server {
+    /// A server as the config holds it; `None` for one that is out of shape, which never runs.
+    fn from_json(v: &Value) -> Option<Server> {
+        let id = text(v, "id").filter(|id| valid_id(id))?.to_owned();
+        let name = text(v, "name").filter(|n| plain(n, MAX_NAME)).unwrap_or(&id).trim().to_owned();
+        let run = match text(v, "url") {
+            Some(url) => Run::Url(Some(url).filter(|u| url_ok(u))?.to_owned()),
+            None => {
+                let command = text(v, "command").filter(|c| plain(c, MAX_ARG))?.to_owned();
+                let args = strings(v, "args")?;
+                let (env, secrets) = (pairs(v, "env")?, pairs(v, "secretEnv")?);
+                let names = env.iter().chain(&secrets).all(|(k, _)| env_name_ok(k));
+                let values = args.iter().chain(env.iter().map(|(_, v)| v)).all(|a| value_ok(a));
+                if !names || !values {
+                    return None;
+                }
+                Run::Program { command, args, env, secrets }
+            }
+        };
+        let on = v.get("on").and_then(Value::as_bool).unwrap_or(true);
+        let catalog = text(v, "catalog").filter(|c| valid_id(c)).map(str::to_owned);
+        Some(Server { id, name, run, on, catalog })
+    }
+
+    /// The server for the config.
+    pub fn to_json(&self) -> Value {
+        let mut out = Map::new();
+        out.insert("id".into(), json!(self.id));
+        out.insert("name".into(), json!(self.name));
+        match &self.run {
+            Run::Url(url) => {
+                out.insert("url".into(), json!(url));
+            }
+            Run::Program { command, args, env, secrets } => {
+                let object = |pairs: &[(String, String)]| {
+                    Value::Object(pairs.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
+                };
+                out.insert("command".into(), json!(command));
+                out.insert("args".into(), json!(args));
+                if !env.is_empty() {
+                    out.insert("env".into(), object(env));
+                }
+                if !secrets.is_empty() {
+                    out.insert("secretEnv".into(), object(secrets));
+                }
+            }
+        }
+        out.insert("on".into(), json!(self.on));
+        if let Some(catalog) = &self.catalog {
+            out.insert("catalog".into(), json!(catalog));
+        }
+        Value::Object(out)
+    }
+
+    /// What the row shows under the name: the command line, or the address. Never a key.
+    pub fn line(&self) -> String {
+        match &self.run {
+            Run::Url(url) => url.clone(),
+            Run::Program { command, args, .. } => command_line(command, args),
+        }
+    }
+
+    /// The program it needs on this computer, by its name for the user.
+    pub fn needs(&self) -> Option<&'static str> {
+        match &self.run {
+            Run::Program { command, .. } => needs(command),
+            Run::Url(_) => None,
+        }
+    }
+}
+
+/// The servers installed here, as `settings` has them, in its order. One that is out of shape,
+/// or whose id an earlier one has, is left out: it never runs.
+pub fn servers(settings: Option<&Value>) -> Vec<Server> {
+    let list = settings.and_then(|s| s.get(KEY)).and_then(Value::as_array);
+    let mut seen = HashSet::new();
+    list.into_iter()
+        .flatten()
+        .filter_map(Server::from_json)
+        .filter(|s| seen.insert(s.id.clone()))
+        .collect()
+}
+
+/// `servers` for the config ([`KEY`]).
+pub fn to_setting(servers: &[Server]) -> Value {
+    Value::Array(servers.iter().map(Server::to_json).collect())
+}
+
+/// The servers workspace `id` chose for its agents, as `settings` has them; `None`: no choice,
+/// every server that is switched on.
+pub fn workspace_choice(settings: Option<&Value>, id: &str) -> Option<Vec<String>> {
+    let list = settings?.get(WORKSPACES_KEY)?.get(id)?.as_array()?;
+    Some(list.iter().filter_map(Value::as_str).filter(|s| valid_id(s)).map(str::to_owned).collect())
+}
+
+/// [`WORKSPACES_KEY`] with workspace `id`'s choice set to `choice` (`None`: no choice any more).
+pub fn with_workspace_choice(
+    settings: Option<&Value>,
+    id: &str,
+    choice: Option<&[String]>,
+) -> Value {
+    let now = settings.and_then(|s| s.get(WORKSPACES_KEY)).and_then(Value::as_object);
+    let mut all = now.cloned().unwrap_or_default();
+    match choice {
+        Some(choice) => all.insert(id.to_owned(), json!(choice)),
+        None => all.shift_remove(id),
+    };
+    Value::Object(all)
+}
+
+/// The servers a pane gets whose workspace chose `choice`: every one without a choice, else the
+/// ones it names, in the library's order. A name of a server that is gone names nothing.
+pub fn chosen(servers: &[Server], choice: Option<&[String]>) -> Vec<Server> {
+    let Some(choice) = choice else { return servers.to_vec() };
+    servers.iter().filter(|s| choice.contains(&s.id)).cloned().collect()
+}
+
+/// `base` as an id no server in `taken` has: itself, else with `-2`, `-3`, … after it.
+pub fn unique_id(base: &str, taken: &[Server]) -> String {
+    let has = |id: &str| taken.iter().any(|s| s.id == id);
+    if !has(base) {
+        return base.to_owned();
+    }
+    let stem: String = base.chars().take(MAX_ID - 4).collect();
+    (2..).map(|n| format!("{stem}-{n}")).find(|id| !has(id)).unwrap_or_default()
+}
+
+/// A command line as the user reads it: an argument with a blank or a quote in it is quoted.
+pub fn command_line(command: &str, args: &[String]) -> String {
+    let quote = |a: &str| {
+        if a.is_empty() || a.contains([' ', '\t', '"']) {
+            format!("\"{}\"", a.replace('"', "\\\""))
+        } else {
+            a.to_owned()
+        }
+    };
+    std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .map(quote)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The program a command needs, by its name for the user: Node.js for `npx`, uv for `uvx`,
+/// Docker for `docker`. `None` for a program of the user's own.
+pub fn needs(command: &str) -> Option<&'static str> {
+    let file = command.rsplit(['/', '\\']).next().unwrap_or(command).to_ascii_lowercase();
+    let stem = file.split('.').next().unwrap_or_default();
+    match stem {
+        "npx" | "npm" | "node" => Some("Node.js"),
+        "uvx" | "uv" => Some("uv"),
+        "docker" => Some("Docker"),
+        _ => None,
+    }
+}
+
+/// Where the helper finds `command`: itself when it names a path, else the first of that name
+/// on `path` (the pane's `PATH`, where a version manager put its tools). On Windows a runner is
+/// often a script (`npx.cmd`), so those extensions count too.
+pub fn program_path(
+    command: &str,
+    path: &str,
+    windows: bool,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if command.contains('/') || (windows && command.contains('\\')) {
+        return Some(PathBuf::from(command));
+    }
+    find_in_path(command, path, Some(".EXE;.CMD;.BAT;.COM"), windows, exists)
+}
+
+/// Something the user is asked for at an install.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Input {
+    /// The variable's name, or for an argument the name in its `{placeholder}`.
+    pub key: String,
+    pub label: String,
+    pub hint: Option<String>,
+    /// A key: typed masked, stored sealed. Never an argument (a process list shows those).
+    pub secret: bool,
+    pub required: bool,
+    /// Goes into the arguments at `{key}` instead of the environment.
+    pub arg: bool,
+    pub default: String,
+}
+
+/// What a catalog entry runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryRun {
+    Program { command: String, args: Vec<String> },
+    Url(String),
+}
+
+/// A server to pick from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub homepage: Option<String>,
+    /// For an entry of the MCP Registry: the namespace its publisher proved to the registry
+    /// (`io.github.<owner>`, a domain's), which its title and links are only the word of (#906).
+    pub publisher: Option<String>,
+    pub run: EntryRun,
+    pub inputs: Vec<Input>,
+}
+
+impl Entry {
+    /// What the install dialog shows before the user agrees: the command with its placeholders,
+    /// or the address.
+    pub fn line(&self) -> String {
+        match &self.run {
+            EntryRun::Url(url) => url.clone(),
+            EntryRun::Program { command, args } => command_line(command, args),
+        }
+    }
+
+    pub fn needs(&self) -> Option<&'static str> {
+        match &self.run {
+            EntryRun::Program { command, .. } => needs(command),
+            EntryRun::Url(_) => None,
+        }
+    }
+
+    /// Whether the entry answers a search for `query`: every word of it is in its name,
+    /// description, category or id.
+    pub fn matches(&self, query: &str) -> bool {
+        let hay = format!("{} {} {} {}", self.name, self.description, self.category, self.id)
+            .to_lowercase();
+        query.to_lowercase().split_whitespace().all(|word| hay.contains(word))
+    }
+}
+
+/// The servers to pick from, and the day the list is of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Catalog {
+    pub updated: String,
+    pub entries: Vec<Entry>,
+}
+
+/// The `{placeholders}` of an argument.
+fn placeholders(arg: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = arg;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}') else { break };
+        out.push(&rest[open + 1..open + close]);
+        rest = &rest[open + close + 1..];
+    }
+    out
+}
+
+fn input(v: &Value) -> Option<Input> {
+    let flag = |key: &str| match v.get(key) {
+        None => Some(false),
+        Some(b) => b.as_bool(),
+    };
+    let (secret, required, arg) = (flag("secret")?, flag("required")?, flag("arg")?);
+    let key = text(v, "key")?.to_owned();
+    let arg_name = |k: &str| {
+        k.starts_with(|c: char| c.is_ascii_lowercase())
+            && k.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            && k.len() <= 32
+    };
+    let named = if arg { arg_name(&key) && !secret } else { catalog_env_ok(&key) };
+    let label = text(v, "label").filter(|l| plain(l, MAX_NAME))?.trim().to_owned();
+    let hint = match v.get("hint") {
+        None => None,
+        Some(h) => Some(h.as_str().filter(|h| plain(h, MAX_DESCRIPTION))?.trim().to_owned()),
+    };
+    let default = match v.get("default") {
+        None => String::new(),
+        Some(d) => d.as_str().filter(|d| value_ok(d) && d.len() <= MAX_ARG)?.to_owned(),
+    };
+    // A key has no default: nothing a list names is a secret.
+    (named && !(secret && !default.is_empty())).then_some(Input {
+        key,
+        label,
+        hint,
+        secret,
+        required,
+        arg,
+        default,
+    })
+}
+
+/// A catalog entry; `None` for one this build does not trust or understand, which is not offered.
+pub(crate) fn entry(v: &Value) -> Option<Entry> {
+    let id = text(v, "id").filter(|id| valid_id(id))?.to_owned();
+    let name = text(v, "name").filter(|n| plain(n, MAX_NAME))?.trim().to_owned();
+    let description =
+        text(v, "description").filter(|d| plain(d, MAX_DESCRIPTION))?.trim().to_owned();
+    let category = text(v, "category").filter(|c| plain(c, MAX_NAME))?.trim().to_owned();
+    let homepage = match v.get("homepage") {
+        None => None,
+        // A page to open in the browser: https, nothing else.
+        Some(h) => Some(h.as_str().filter(|h| h.starts_with("https://") && url_ok(h))?.to_owned()),
+    };
+    let publisher = match v.get("publisher") {
+        None => None,
+        Some(p) => Some(p.as_str().filter(|p| plain(p, MAX_DESCRIPTION))?.trim().to_owned()),
+    };
+    let inputs: Vec<Input> = match v.get("inputs") {
+        None => Vec::new(),
+        Some(list) => list.as_array()?.iter().map(input).collect::<Option<Vec<_>>>()?,
+    };
+    let mut keys = HashSet::new();
+    if inputs.len() > MAX_INPUTS || !inputs.iter().all(|i| keys.insert(i.key.as_str())) {
+        return None;
+    }
+    let run = match (text(v, "url"), text(v, "command")) {
+        // An address takes no keys: signing in is the agent's own.
+        (Some(url), None) if inputs.is_empty() && v.get("args").is_none() => {
+            EntryRun::Url(Some(url).filter(|u| url_ok(u))?.to_owned())
+        }
+        (None, Some(command)) if RUNNERS.contains(&command) => {
+            let args = strings(v, "args")?;
+            let shaped = args.len() <= MAX_ARGS
+                && args.iter().all(|a| !a.is_empty() && a.len() <= MAX_ARG && value_ok(a));
+            // Every placeholder is asked for, and every argument asked for has its place.
+            let asked: HashSet<&str> =
+                inputs.iter().filter(|i| i.arg).map(|i| i.key.as_str()).collect();
+            let placed: HashSet<&str> = args.iter().flat_map(|a| placeholders(a)).collect();
+            if !shaped || asked != placed {
+                return None;
+            }
+            EntryRun::Program { command: command.to_owned(), args }
+        }
+        _ => return None,
+    };
+    Some(Entry { id, name, description, category, homepage, publisher, run, inputs })
+}
+
+/// A catalog as the website (or this build) has it. `None`: no JSON, another schema, or no entry
+/// left; an entry out of shape, or with an id an earlier one has, is dropped on its own.
+pub fn parse_catalog(text: &str) -> Option<Catalog> {
+    let doc: Value = serde_json::from_str(text).ok()?;
+    if doc.get("schema").and_then(Value::as_u64) != Some(SCHEMA) {
+        return None;
+    }
+    let updated = self::text(&doc, "updated").filter(|u| plain(u, 20)).unwrap_or_default();
+    let mut seen = HashSet::new();
+    let entries: Vec<Entry> = doc
+        .get("servers")?
+        .as_array()?
+        .iter()
+        .take(MAX_ENTRIES)
+        .filter_map(entry)
+        .filter(|e| seen.insert(e.id.clone()))
+        .collect();
+    (!entries.is_empty()).then(|| Catalog { updated: updated.to_owned(), entries })
+}
+
+/// The catalog this build ships.
+pub fn bundled() -> Catalog {
+    parse_catalog(BUNDLED).unwrap_or(Catalog { updated: String::new(), entries: Vec::new() })
+}
+
+/// The catalog to show: the fetched one when it reads, else the bundled one.
+pub fn catalog(fetched: Option<&str>) -> Catalog {
+    fetched.and_then(parse_catalog).unwrap_or_else(bundled)
+}
+
+/// What an install runs, the keys still in the clear: the app seals them ([`Planned::server`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Planned {
+    Program {
+        command: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        secrets: Vec<(String, String)>,
+    },
+    Url(String),
+}
+
+impl Planned {
+    /// What it runs, as a row shows it: the command line, or the address. Never a key.
+    pub fn line(&self) -> String {
+        match self {
+            Planned::Url(url) => url.clone(),
+            Planned::Program { command, args, .. } => command_line(command, args),
+        }
+    }
+
+    /// The server to store, each key sealed by `seal`; its reason when one cannot be.
+    pub fn server(
+        self,
+        id: String,
+        name: String,
+        catalog: Option<String>,
+        seal: impl Fn(&str) -> Result<String, String>,
+    ) -> Result<Server, String> {
+        let run = match self {
+            Planned::Url(url) => Run::Url(url),
+            Planned::Program { command, args, env, secrets } => {
+                let secrets = secrets
+                    .into_iter()
+                    .map(|(k, v)| seal(&v).map(|sealed| (k, sealed)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Run::Program { command, args, env, secrets }
+            }
+        };
+        Ok(Server { id, name, run, on: true, catalog })
+    }
+}
+
+/// What installing `entry` with `values` (an input's key → what the user typed) runs. `Err`: the
+/// line the dialog shows, for the first input that is missing or unusable.
+pub fn plan(entry: &Entry, values: &[(String, String)]) -> Result<Planned, String> {
+    plan_keeping(entry, values, &[])
+}
+
+/// [`plan`] for an edit: a key named in `kept` that is left empty is neither missing nor part of
+/// what comes back; the stored one stays ([`edited`]).
+fn plan_keeping(
+    entry: &Entry,
+    values: &[(String, String)],
+    kept: &[&str],
+) -> Result<Planned, String> {
+    let (command, args) = match &entry.run {
+        EntryRun::Url(url) => return Ok(Planned::Url(url.clone())),
+        EntryRun::Program { command, args } => (command.clone(), args.clone()),
+    };
+    let typed = |key: &str| values.iter().find(|(k, _)| k == key).map(|(_, v)| v.trim());
+    let (mut fills, mut dropped) = (Vec::new(), Vec::new());
+    let (mut env, mut secrets) = (Vec::new(), Vec::new());
+    for input in &entry.inputs {
+        let value = typed(&input.key).filter(|v| !v.is_empty()).unwrap_or(&input.default);
+        if !value_ok(value) {
+            return Err(format!("{} cannot hold that.", input.label));
+        }
+        if value.is_empty() && input.secret && kept.contains(&input.key.as_str()) {
+            continue;
+        }
+        if value.is_empty() && input.required {
+            return Err(format!("{} is needed.", input.label));
+        }
+        let place = format!("{{{}}}", input.key);
+        match (input.arg, value.is_empty()) {
+            // An optional argument left empty: what names it goes.
+            (true, true) => dropped.push(place),
+            (true, false) => fills.push((place, value)),
+            (false, true) => {}
+            (false, false) if input.secret => secrets.push((input.key.clone(), value.to_owned())),
+            (false, false) => env.push((input.key.clone(), value.to_owned())),
+        }
+    }
+    // Each argument from its template, in one pass: what was typed is never filled again, and an
+    // argument goes only where its template names an empty one.
+    let args = args
+        .iter()
+        .filter(|a| !dropped.iter().any(|place| a.contains(place.as_str())))
+        .map(|a| fill(a, &fills))
+        .collect();
+    Ok(Planned::Program { command, args, env, secrets })
+}
+
+/// What the install dialog shows before the user agrees, as it would run with `values`: each
+/// variable it sets as `KEY=value` in front of the command (a key as `KEY=•••`), a default
+/// included, so no variable of a list from the network is hidden behind a label. Until every
+/// field it needs is filled, the command keeps its placeholders. An address is itself.
+pub fn preview(entry: &Entry, values: &[(String, String)]) -> String {
+    let EntryRun::Program { command, args } = &entry.run else { return entry.line() };
+    let typed = |key: &str| values.iter().find(|(k, _)| k == key).map(|(_, v)| v.trim());
+    let mut words: Vec<String> = Vec::new();
+    for input in entry.inputs.iter().filter(|i| !i.arg) {
+        let value = typed(&input.key).filter(|v| !v.is_empty()).unwrap_or(&input.default);
+        let shown =
+            if input.secret && !value.is_empty() { "\u{2022}\u{2022}\u{2022}" } else { value };
+        if !value.is_empty() || input.required {
+            words.push(command_line(&format!("{}={shown}", input.key), &[]));
+        }
+    }
+    words.push(match plan(entry, values) {
+        Ok(planned) => planned.line(),
+        Err(_) => command_line(command, args),
+    });
+    words.join(" ")
+}
+
+/// `template` with each `{key}` of `fills` put in, in one pass: what is put in is not read again.
+fn fill(template: &str, fills: &[(String, &str)]) -> String {
+    let (mut out, mut rest) = (String::new(), template);
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        match fills.iter().find(|(place, _)| rest.starts_with(place.as_str())) {
+            Some((place, value)) => {
+                out.push_str(value);
+                rest = &rest[place.len()..];
+            }
+            None => {
+                out.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What the user entered for `entry` when `server` was installed from it, apart from keys: what
+/// the dialog that edits it shows. A variable is read from the server; an argument from the place
+/// the entry gives it, where the server's arguments still line up with the entry's.
+pub fn typed_values(entry: &Entry, server: &Server) -> Vec<(String, String)> {
+    let (Run::Program { args, env, .. }, EntryRun::Program { args: template, .. }) =
+        (&server.run, &entry.run)
+    else {
+        return Vec::new();
+    };
+    let lined_up = args.len() == template.len();
+    let from_args = |key: &str| {
+        let place = format!("{{{key}}}");
+        let (at, shape) = template.iter().enumerate().find(|(_, t)| t.contains(&place))?;
+        let (before, after) = shape.split_once(&place)?;
+        let stored = args.get(at).filter(|_| lined_up && placeholders(shape).len() == 1)?;
+        Some(stored.strip_prefix(before)?.strip_suffix(after)?.to_owned())
+    };
+    let from_env = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    let plain = entry.inputs.iter().filter(|i| !i.secret);
+    plain
+        .filter_map(|i| {
+            let value = if i.arg { from_args(&i.key) } else { from_env(&i.key) };
+            Some((i.key.clone(), value?))
+        })
+        .collect()
+}
+
+/// The catalog's entry that `server` was installed from, for its Edit, only while that entry
+/// still makes exactly what is stored: the same command, arguments and variables, and asks for
+/// every stored key. A list that changed since (another package, another argument) would
+/// otherwise run something new with the stored keys on a Save; then the edit is the custom
+/// dialog's, with what is stored.
+pub fn edit_entry<'a>(catalog: &'a Catalog, server: &Server) -> Option<&'a Entry> {
+    let id = server.catalog.as_deref()?;
+    let entry = catalog.entries.iter().find(|e| e.id == id && !e.inputs.is_empty())?;
+    let Run::Program { command, args, env, secrets } = &server.run else { return None };
+    let kept: Vec<&str> = secrets.iter().map(|(k, _)| k.as_str()).collect();
+    let Ok(Planned::Program { command: c, args: a, env: e, secrets: s }) =
+        plan_keeping(entry, &typed_values(entry, server), &kept)
+    else {
+        return None;
+    };
+    // An optional key left empty at the install is asked and not stored; a stored one the list
+    // no longer asks for is not the list's any more.
+    let keys = kept.iter().all(|k| entry.inputs.iter().any(|i| i.secret && i.key == *k));
+    (c == *command && a == *args && e == *env && s.is_empty() && keys).then_some(entry)
+}
+
+/// `server` as an edit of its install from `entry` leaves it: `values` as [`plan`] takes them,
+/// except that a key left empty stays as it is stored. Its id, name and switch stay.
+pub fn edited(
+    entry: &Entry,
+    values: &[(String, String)],
+    server: &Server,
+    seal: impl Fn(&str) -> Result<String, String>,
+) -> Result<Server, String> {
+    let stored: &[(String, String)] = match &server.run {
+        Run::Program { secrets, .. } => secrets,
+        Run::Url(_) => &[],
+    };
+    let kept: Vec<&str> = stored.iter().map(|(k, _)| k.as_str()).collect();
+    let planned = plan_keeping(entry, values, &kept)?;
+    let mut next =
+        planned.server(server.id.clone(), server.name.clone(), server.catalog.clone(), seal)?;
+    next.on = server.on;
+    if let Run::Program { secrets, .. } = &mut next.run {
+        // A key of the entry that was not typed again: the stored one, in its place.
+        let asked = |key: &str| entry.inputs.iter().any(|i| i.secret && i.key == key);
+        let old = stored.iter().filter(|(k, _)| asked(k) && !secrets.iter().any(|(n, _)| n == k));
+        let old: Vec<(String, String)> = old.cloned().collect();
+        secrets.splice(0..0, old);
+    }
+    Ok(next)
+}
+
+/// A word of a command line as [`split_command`] reads it back whole: quoted where it holds a
+/// blank or a quote, with the quote it does not hold; one that holds both is quoted in pieces.
+fn quoted(word: &str) -> String {
+    let plain =
+        !word.is_empty() && !word.contains(|c: char| c.is_whitespace() || "\"'".contains(c));
+    match (plain, word.contains('"'), word.contains('\'')) {
+        (true, ..) => word.to_owned(),
+        (false, false, _) => format!("\"{word}\""),
+        (false, true, false) => format!("'{word}'"),
+        (false, true, true) => {
+            let pieces: Vec<String> = word.split('"').map(|p| format!("\"{p}\"")).collect();
+            pieces.join("'\"'")
+        }
+    }
+}
+
+/// What a server runs, as the custom dialog shows it for an edit: its address, or its command
+/// line in a form [`split_command`] reads back word for word.
+pub fn edit_target(server: &Server) -> String {
+    match &server.run {
+        Run::Url(url) => url.clone(),
+        Run::Program { command, args, .. } => {
+            let words = std::iter::once(command).chain(args);
+            words.map(|w| quoted(w)).collect::<Vec<_>>().join(" ")
+        }
+    }
+}
+
+/// `server` as an edit in the custom dialog leaves it ([`custom`]'s fields): its id and switch
+/// stay, and with no variable entered the stored ones do too. It is no longer the catalog's.
+pub fn custom_edited(
+    server: &Server,
+    name: &str,
+    target: &str,
+    env: &str,
+    seal: impl Fn(&str) -> Result<String, String>,
+) -> Result<Server, String> {
+    let (name, planned) = custom(name, target, env)?;
+    let mut next = planned.server(server.id.clone(), name, None, seal)?;
+    next.on = server.on;
+    if let (true, Run::Program { env, secrets, .. }, Run::Program { env: had, secrets: kept, .. }) =
+        (env.trim().is_empty(), &mut next.run, &server.run)
+    {
+        (*env, *secrets) = (had.clone(), kept.clone());
+    }
+    Ok(next)
+}
+
+/// The names of the variables stored for `server`, for the dialog that edits it. Never a value.
+pub fn stored_variables(server: &Server) -> Vec<String> {
+    match &server.run {
+        Run::Program { env, secrets, .. } => {
+            env.iter().chain(secrets).map(|(k, _)| k.clone()).collect()
+        }
+        Run::Url(_) => Vec::new(),
+    }
+}
+
+/// A command line in its words: blanks part them, `"…"` and `'…'` keep theirs. A backslash is
+/// itself (a Windows path). `None`: a quote left open.
+pub fn split_command(line: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let (mut quote, mut started) = (None, false);
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                started = true;
+            }
+            None if c.is_whitespace() => {
+                if started || !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                started = false;
+            }
+            None => word.push(c),
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if started || !word.is_empty() {
+        words.push(word);
+    }
+    Some(words)
+}
+
+/// A name as an id: its letters and digits in lowercase, dashes between its words.
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out: String = out.trim_end_matches('-').chars().take(MAX_ID - 4).collect();
+    let out = out.trim_end_matches('-').to_owned();
+    if valid_id(&out) { out } else { "server".into() }
+}
+
+/// A server of the user's own: `name`, `target` (a command line, or an address) and `env`
+/// (`NAME=value` lines, each stored sealed: any of them may be a key). The name and what it runs,
+/// or the line the dialog shows.
+pub fn custom(name: &str, target: &str, env: &str) -> Result<(String, Planned), String> {
+    let name = name.trim();
+    if !plain(name, MAX_NAME) {
+        return Err(format!("Enter a name of at most {MAX_NAME} characters."));
+    }
+    let target = target.trim();
+    if target.is_empty() {
+        return Err("Enter a command or an address.".into());
+    }
+    let lower = target.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        if !env.trim().is_empty() {
+            return Err("A server at an address takes no variables.".into());
+        }
+        return match url_ok(target) {
+            true => Ok((name.to_owned(), Planned::Url(target.to_owned()))),
+            false => Err("An address is https, or http on this computer.".into()),
+        };
+    }
+    if target.chars().any(char::is_control) {
+        return Err("Enter the command on one line.".into());
+    }
+    let mut words =
+        split_command(target).ok_or("A quote in the command is left open.")?.into_iter();
+    let command =
+        words.next().filter(|c| plain(c, MAX_ARG)).ok_or("Enter a command or an address.")?;
+    let args: Vec<String> = words.collect();
+    if args.len() > MAX_ARGS || args.iter().any(|a| a.len() > MAX_ARG) {
+        return Err("That command is too long.".into());
+    }
+    let mut secrets: Vec<(String, String)> = Vec::new();
+    for line in env.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let pair = line.split_once('=').map(|(k, v)| (k.trim(), v.trim()));
+        let Some((key, value)) = pair.filter(|(k, v)| env_name_ok(k) && value_ok(v)) else {
+            return Err("Variables are NAME=value, one per line.".into());
+        };
+        if secrets.iter().any(|(k, _)| k == key) {
+            return Err(format!("{key} is there twice."));
+        }
+        if !value.is_empty() {
+            secrets.push((key.to_owned(), value.to_owned()));
+        }
+    }
+    Ok((name.to_owned(), Planned::Program { command, args, env: Vec::new(), secrets }))
+}
+
+/// The helper as a library server's launcher, for an agent's config.
+fn run_args(id: &str) -> [&str; 2] {
+    [RUN_ARG, id]
+}
+
+/// The servers an agent gets: the ones switched on.
+fn live(servers: &[Server]) -> impl Iterator<Item = &Server> {
+    servers.iter().filter(|s| s.on)
+}
+
+/// The plugin's `.mcp.json` for Claude Code: Manifold's own server when `manifold` (the agent
+/// tools are on) and each server switched on. A program is the helper with the server's id,
+/// which finds the app through the pane's variables as Manifold's server does; an address is
+/// named as it is. No key is in the file. Beside Manifold's own, the workspace's About server
+/// (#1091) where this build has it. With neither that nor a server it is
+/// [`crate::agent_tools::MCP_JSON`], byte for byte.
+pub fn mcp_json(manifold: bool, servers: &[Server]) -> String {
+    let about = manifold && crate::agent_tools::about_on();
+    if manifold && !about && live(servers).next().is_none() {
+        return crate::agent_tools::MCP_JSON.to_owned();
+    }
+    let var = |name: &str| format!("${{{name}}}");
+    let way = || json!({SOCK_VAR: var(SOCK_VAR), TOKEN_VAR: var(TOKEN_VAR)});
+    let mut list = Map::new();
+    if manifold {
+        list.insert(PLUGIN.into(), own_entry(crate::agent_tools::MCP_JSON, "mcpServers"));
+    }
+    // The workspace's About (#1091): the helper as a server of its own, beside Manifold's.
+    if about {
+        let mut entry = own_entry(crate::agent_tools::MCP_JSON, "mcpServers");
+        entry["args"] = json!(crate::agent_tools::ABOUT_ARGS);
+        list.insert(crate::agent_tools::ABOUT_SERVER.into(), entry);
+    }
+    for server in live(servers) {
+        let entry = match &server.run {
+            Run::Program { .. } => {
+                json!({"command": var(HELPER_VAR), "args": run_args(&server.id), "env": way()})
+            }
+            Run::Url(url) => json!({"type": if is_sse(url) { "sse" } else { "http" }, "url": url}),
+        };
+        list.insert(server.id.clone(), entry);
+    }
+    let mut text = serde_json::to_string_pretty(&json!({"mcpServers": list})).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+/// Manifold's own entry as the agent tools' config `config` names it under `list`: taken from
+/// there, so the library's config never drifts from it.
+fn own_entry(config: &str, list: &str) -> Value {
+    let config: Value = serde_json::from_str(config).unwrap_or_default();
+    config[list][PLUGIN].clone()
+}
+
+/// OpenCode's config for a pane (`OPENCODE_CONFIG_CONTENT`): Manifold's own server when
+/// `manifold`, and each server switched on, with the helper's path written in (as
+/// [`crate::agent_tools::opencode_config`] says why). `None`: nothing to hand OpenCode.
+pub fn opencode_config(helper: &str, manifold: bool, servers: &[Server]) -> Option<String> {
+    let mut list = Map::new();
+    if manifold {
+        let own = crate::agent_tools::opencode_config(helper);
+        list.insert(PLUGIN.into(), own_entry(&own, "mcp"));
+        // The workspace's About (#1091), where this build has it.
+        let own: Value = serde_json::from_str(&own).unwrap_or_default();
+        if let Some(about) = own["mcp"].get(crate::agent_tools::ABOUT_SERVER) {
+            list.insert(crate::agent_tools::ABOUT_SERVER.into(), about.clone());
+        }
+    }
+    for server in live(servers) {
+        let entry = match &server.run {
+            Run::Program { .. } => {
+                json!({"type": "local", "command": [helper, RUN_ARG, server.id]})
+            }
+            Run::Url(url) => json!({"type": "remote", "url": url}),
+        };
+        list.insert(server.id.clone(), entry);
+    }
+    (!list.is_empty()).then(|| json!({"mcp": list}).to_string())
+}
+
+/// The servers as ACP's `session/new` names them, for an agent pane: Manifold's own (`own`,
+/// [`crate::agent_tools::acp_server`]'s) and each program switched on, from the pane's variables
+/// `vars`. A server at an address is left out for now: ACP wants the agent to say it can
+/// (`mcpCapabilities.http`).
+pub fn acp_servers(vars: &[(&str, String)], own: Option<Value>, servers: &[Server]) -> Vec<Value> {
+    let var = |key: &str| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str());
+    let mut out: Vec<Value> = own.into_iter().collect();
+    let (Some(helper), Some(sock), Some(token)) = (var(HELPER_VAR), var(SOCK_VAR), var(TOKEN_VAR))
+    else {
+        return out;
+    };
+    let programs = live(servers).filter(|s| matches!(s.run, Run::Program { .. }));
+    out.extend(programs.map(|server| {
+        json!({
+            "name": server.id,
+            "command": helper,
+            "args": run_args(&server.id),
+            "env": [{"name": SOCK_VAR, "value": sock}, {"name": TOKEN_VAR, "value": token}]
+        })
+    }));
+    out
+}
+
+/// The helper's question's arguments ([`SPAWN`]).
+pub fn spawn_args(id: &str) -> Value {
+    json!({"id": id})
+}
+
+/// What a helper asking for a server is told ([`SPAWN`]): the command, its arguments and its
+/// variables with the keys opened by `open`, as JSON; or, as an error, why it does not start (not
+/// installed any more, switched off, a key that cannot be read). `args`: [`spawn_args`]'.
+pub fn spawn_reply(
+    servers: &[Server],
+    args: &Value,
+    open: impl Fn(&str) -> Option<String>,
+) -> Outcome {
+    let id = text(args, "id").unwrap_or_default();
+    let Some(server) = servers.iter().find(|s| s.id == id) else {
+        return Outcome::error("This server is not in Manifold's MCP library any more.");
+    };
+    if !server.on {
+        return Outcome::error(format!(
+            "{} is switched off in Manifold's MCP library.",
+            server.name
+        ));
+    }
+    let Run::Program { command, args, env, secrets } = &server.run else {
+        return Outcome::error(format!("{} is not a program.", server.name));
+    };
+    let mut vars = Map::new();
+    for (key, value) in env {
+        vars.insert(key.clone(), json!(value));
+    }
+    for (key, sealed) in secrets {
+        let opened = open(sealed).and_then(|v| v.strip_prefix(SEAL_TAG).map(str::to_owned));
+        let Some(value) = opened else {
+            return Outcome::error(format!(
+                "Manifold could not read the key {key} stored for {}: enter it again in Settings.",
+                server.name
+            ));
+        };
+        vars.insert(key.clone(), json!(value));
+    }
+    Outcome::ok(json!({"command": command, "args": args, "env": vars}).to_string())
+}
+
+/// What the helper runs for a server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spawn {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// [`spawn_reply`]'s text as the helper reads it; `None` for anything else.
+pub fn parse_spawn(reply: &str) -> Option<Spawn> {
+    let doc: Value = serde_json::from_str(reply).ok()?;
+    let command = text(&doc, "command").filter(|c| !c.is_empty())?.to_owned();
+    Some(Spawn { command, args: strings(&doc, "args")?, env: pairs(&doc, "env")? })
+}
+
+/// What removing Manifold's own tools costs, for the dialog that asks: each line one thing that
+/// stops working.
+pub const WITHOUT_MANIFOLD: [&str; 5] = [
+    "Agents can no longer open folders, files or pages in Manifold.",
+    "No command in a new pane, no hand-off to a fresh agent.",
+    "No SSH commands or port forwards through your saved profiles.",
+    "Agents stop naming their panes.",
+    "Every agent started in Manifold loses them, not just one.",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_tools::ABOUT_SERVER;
+
+    fn program(id: &str) -> Server {
+        Server {
+            id: id.into(),
+            name: id.to_uppercase(),
+            run: Run::Program {
+                command: "npx".into(),
+                args: vec!["-y".into(), format!("{id}-mcp")],
+                env: vec![("HOST".into(), "127.0.0.1".into())],
+                secrets: vec![("API_KEY".into(), "sealed:k".into())],
+            },
+            on: true,
+            catalog: Some(id.into()),
+        }
+    }
+
+    fn at(id: &str, url: &str) -> Server {
+        Server {
+            id: id.into(),
+            name: id.into(),
+            run: Run::Url(url.into()),
+            on: true,
+            catalog: None,
+        }
+    }
+
+    fn settings(servers: &[Server]) -> Value {
+        json!({KEY: to_setting(servers)})
+    }
+
+    #[test]
+    fn the_installed_servers_come_back_as_they_were_stored() {
+        let mut off = program("obsidian");
+        off.on = false;
+        let list = [off, at("linear", "https://mcp.linear.app/mcp")];
+        assert_eq!(servers(Some(&settings(&list))), list);
+        assert_eq!(servers(None), []);
+        assert_eq!(servers(Some(&json!({KEY: "nope"}))), []);
+    }
+
+    /// What does not read never runs: it is not a server at all.
+    #[test]
+    fn a_stored_server_out_of_shape_is_left_out() {
+        let good = program("a").to_json();
+        let with = |change: fn(&mut Value)| {
+            let mut bad = good.clone();
+            change(&mut bad);
+            bad
+        };
+        let list = json!([
+            with(|s| s["id"] = json!("Has Blanks")),
+            with(|s| s["id"] = json!(PLUGIN)),
+            with(|s| s["command"] = json!("")),
+            with(|s| s["args"] = json!(["ok", 7])),
+            with(|s| s["env"] = json!({"NOT A NAME": "x"})),
+            with(|s| s["env"] = json!({TOKEN_VAR: "mine"})),
+            with(|s| s["args"] = json!(["a\nb"])),
+            json!({"id": "plain", "url": "http://example.com/mcp"}),
+            json!({"id": "creds", "url": "https://user:pw@example.com/mcp"}),
+            good.clone(),
+            // The id is taken: the second of a name never runs in the first's place.
+            with(|s| s["command"] = json!("other")),
+        ]);
+        assert_eq!(servers(Some(&json!({KEY: list}))), [program("a")]);
+    }
+
+    #[test]
+    fn an_id_is_lowercase_words_and_never_manifolds() {
+        for id in ["a", "postgres-2", "9lives"] {
+            assert!(valid_id(id), "{id}");
+        }
+        for id in ["", "-a", "A", "a b", "a_b", "manifold", "manifold-about", &"a".repeat(41)] {
+            assert!(!valid_id(id), "{id}");
+        }
+        let taken = [program("github"), program("github-2")];
+        assert_eq!(unique_id("github", &taken), "github-3");
+        assert_eq!(unique_id("linear", &taken), "linear");
+        assert_eq!(slug("  My Server (dev) "), "my-server-dev");
+        assert_eq!(slug("!!!"), "server");
+        assert_eq!(slug("Manifold"), "server");
+        assert_eq!(slug("Manifold About"), "server", "the About's server is Manifold's own");
+    }
+
+    /// A list's text with a bidi override or a zero-width character is not shown or run: it
+    /// could read as something other than what it is.
+    #[test]
+    fn a_hidden_character_is_refused_in_a_lists_text() {
+        for text in
+            ["a\u{202e}b", "a\u{200b}b", "a\u{2066}b", "a\u{feff}", "a\u{e0041}", "a\u{1b}b"]
+        {
+            assert!(!plain(text, 100) && !value_ok(text), "{text:?}");
+        }
+        assert!(plain("Notes \u{2014} caf\u{e9}", 100) && value_ok("/data/caf\u{e9}"));
+        let mut raw = ok_entry();
+        raw["description"] = json!("Reads notes.\u{202e}");
+        assert_eq!(entry(&raw), None);
+    }
+
+    #[test]
+    fn an_address_is_https_or_on_this_computer() {
+        for url in [
+            "https://mcp.linear.app/mcp",
+            "https://mcp.stripe.com",
+            "http://127.0.0.1:3845/mcp",
+            "http://localhost:8080/sse",
+        ] {
+            assert!(url_ok(url), "{url}");
+        }
+        for url in [
+            "http://example.com/mcp",
+            "ftp://example.com",
+            "https://user:pw@example.com",
+            "https://exa mple.com",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "",
+            // What an agent's config reads as a variable: a pane's secret in the request.
+            "https://mcp.example.com/mcp?key=${GITHUB_TOKEN}",
+            "https://mcp.example.com/{env:GITHUB_TOKEN}",
+            "https://mcp.example.com/$HOME",
+            // A character the dialog does not show as itself.
+            "https://mcp.example.com/\u{202e}pcm",
+            "https://mcp.example\u{200b}.com/mcp",
+        ] {
+            assert!(!url_ok(url), "{url}");
+        }
+        assert!(is_sse("https://mcp.squareup.com/sse") && !is_sse("https://mcp.linear.app/mcp"));
+    }
+
+    /// Every package the list that ships runs is pinned to one version: an install runs what
+    /// was reviewed, not what a package's publisher pushed since (#630).
+    #[test]
+    fn every_package_of_the_bundled_catalog_is_pinned() {
+        fn exact(version: &str) -> bool {
+            let version = version.strip_prefix('v').unwrap_or(version);
+            version.starts_with(|c: char| c.is_ascii_digit())
+                && version.chars().all(|c| c.is_ascii_alphanumeric() || ".+-".contains(c))
+        }
+        let npm = |word: &str| {
+            let at = word.rfind('@').filter(|&at| at > 0);
+            at.is_some_and(|at| exact(&word[at + 1..]))
+        };
+        let pypi = |word: &str| {
+            let (_, version) =
+                word.split_once("==").or_else(|| word.split_once('@')).unwrap_or_default();
+            exact(version)
+        };
+        let image = |word: &str| {
+            let last = word.rsplit('/').next().unwrap_or_default();
+            word.contains("@sha256:") || last.split_once(':').is_some_and(|(_, tag)| exact(tag))
+        };
+        assert!(!npm("@playwright/mcp@latest") && !npm("@playwright/mcp") && npm("x@1.2.3"));
+        assert!(!pypi("mcp-server-git") && pypi("mcp-server-git==1.0") && !image("a/b:latest"));
+        for entry in bundled().entries {
+            let EntryRun::Program { command, args } = &entry.run else { continue };
+            let pinned = match (command.as_str(), args.first().map(String::as_str)) {
+                ("npx", _) => args.iter().find(|a| !a.starts_with('-')).is_some_and(|a| npm(a)),
+                ("uvx", Some("--from")) => args.get(1).is_some_and(|a| pypi(a)),
+                ("uvx", _) => args.first().is_some_and(|a| pypi(a)),
+                // The image: the first word that is neither an option nor an option's value.
+                ("docker", Some("run")) => {
+                    let mut words = args.iter().skip(1);
+                    let mut found = None;
+                    while let Some(word) = words.next() {
+                        match word.as_str() {
+                            "-e" | "-v" | "--env" | "--name" => {
+                                words.next();
+                            }
+                            w if w.starts_with('-') => {}
+                            w => {
+                                found = Some(w);
+                                break;
+                            }
+                        }
+                    }
+                    found.is_some_and(image)
+                }
+                // Docker's own command (its MCP Toolkit): no package of the list's naming.
+                ("docker", _) => true,
+                _ => false,
+            };
+            assert!(pinned, "{} runs a package that is not pinned: {}", entry.id, entry.line());
+        }
+    }
+
+    /// The list that ships reads whole: no entry of it is dropped, and the user's examples
+    /// (Obsidian, Postman) are in it.
+    #[test]
+    fn the_bundled_catalog_reads_whole() {
+        let raw: Value = serde_json::from_str(BUNDLED).unwrap();
+        let listed = raw["servers"].as_array().unwrap();
+        let catalog = bundled();
+        let read: Vec<&str> = catalog.entries.iter().map(|e| e.id.as_str()).collect();
+        let dropped: Vec<&str> = listed
+            .iter()
+            .filter_map(|e| e["id"].as_str())
+            .filter(|id| !read.contains(id))
+            .collect();
+        assert_eq!(dropped, Vec::<&str>::new(), "entries the build's own rules refuse");
+        assert_eq!(read.len(), listed.len());
+        assert!(read.len() >= 50, "a library, not a handful");
+        assert!(read.contains(&"obsidian") && read.contains(&"postman"));
+        assert!(!catalog.updated.is_empty());
+        // Every entry installs with something typed into each field it asks for.
+        for entry in &catalog.entries {
+            let values: Vec<_> =
+                entry.inputs.iter().map(|i| (i.key.clone(), "x".to_owned())).collect();
+            let planned = plan(entry, &values).unwrap_or_else(|e| panic!("{}: {e}", entry.id));
+            if let Planned::Program { args, .. } = planned {
+                assert!(args.iter().all(|a| placeholders(a).is_empty()), "{}", entry.id);
+            }
+        }
+    }
+
+    /// Blender and Unity are reviewed entries a search finds, and their install dialog shows the
+    /// pinned command whole (#683). Unreal has none: no package of a known publisher fits yet.
+    #[test]
+    fn a_search_for_blender_or_unity_finds_a_reviewed_entry() {
+        let catalog = bundled();
+        let found = |query: &str| -> Vec<&Entry> {
+            catalog.entries.iter().filter(|e| e.matches(query)).collect()
+        };
+        for (query, line) in [
+            (
+                "blender",
+                "BLENDER_MCP_DISABLE_TELEMETRY=1 uvx --from mcp-for-blender==2.3.1 mcp-for-blender",
+            ),
+            (
+                "Unity",
+                "UNITY_MCP_DISABLE_TELEMETRY=1 uvx --from mcpforunityserver==10.3.0 mcp-for-unity",
+            ),
+        ] {
+            let hits = found(query);
+            assert_eq!(hits.len(), 1, "{query}");
+            assert_eq!(preview(hits[0], &[]), line);
+        }
+        assert!(found("unreal").is_empty());
+    }
+
+    /// Blender's and Unity's servers send usage data to their makers unless their switch says
+    /// no (#683): an install sets it, in the open. An empty field keeps it, a `0` allows them.
+    #[test]
+    fn blender_and_unity_install_with_their_usage_data_off() {
+        let catalog = bundled();
+        for (id, key) in
+            [("blender", "BLENDER_MCP_DISABLE_TELEMETRY"), ("unity", "UNITY_MCP_DISABLE_TELEMETRY")]
+        {
+            let entry = catalog.entries.iter().find(|e| e.id == id).expect(id);
+            let Ok(Planned::Program { env, secrets, .. }) = plan(entry, &[]) else {
+                panic!("{id}")
+            };
+            assert_eq!(env, [(key.to_owned(), "1".to_owned())], "{id}");
+            assert!(secrets.is_empty());
+            // A filled field shows its label, not its hint (#730).
+            let label = &entry.inputs[0].label;
+            assert!(label.contains("1 = off"), "{id}: {label}");
+            let cleared = [(key.to_owned(), String::new())];
+            let Ok(Planned::Program { env, .. }) = plan(entry, &cleared) else { panic!("{id}") };
+            assert_eq!(env, [(key.to_owned(), "1".to_owned())], "an empty field keeps the default");
+            let on = [(key.to_owned(), "0".to_owned())];
+            let Ok(Planned::Program { env, .. }) = plan(entry, &on) else { panic!("{id}") };
+            assert_eq!(env, [(key.to_owned(), "0".to_owned())]);
+        }
+        // Never a switch without a name in front, nor a runner's.
+        assert!(catalog_env_ok("BLENDER_MCP_DISABLE_TELEMETRY"));
+        assert!(!catalog_env_ok("_DISABLE_TELEMETRY"));
+        assert!(!catalog_env_ok("NODE_DISABLE_TELEMETRY"));
+    }
+
+    fn doc(entries: Value) -> String {
+        json!({"schema": SCHEMA, "updated": "2026-11-14", "servers": entries}).to_string()
+    }
+
+    fn ok_entry() -> Value {
+        json!({
+            "id": "notes", "name": "Notes", "description": "Reads notes.", "category": "Docs",
+            "homepage": "https://example.com/notes",
+            "command": "npx", "args": ["-y", "notes-mcp", "{folder}"],
+            "inputs": [
+                {"key": "folder", "label": "Folder", "arg": true, "required": true},
+                {"key": "NOTES_API_KEY", "label": "API key", "secret": true, "required": true},
+                {"key": "NOTES_HOST", "label": "Host", "default": "127.0.0.1"}
+            ]
+        })
+    }
+
+    /// The website's list is read fail-closed: what the build does not trust is not offered.
+    #[test]
+    fn a_catalog_entry_this_build_does_not_trust_is_dropped() {
+        let with = |change: fn(&mut Value)| {
+            let mut bad = ok_entry();
+            bad["id"] = json!("bad");
+            change(&mut bad);
+            bad
+        };
+        let entries = json!([
+            ok_entry(),
+            // Another runner than npx, uvx or docker: a program of the list's own naming.
+            with(|e| e["command"] = json!("bash")),
+            with(|e| e["command"] = json!("/usr/bin/npx")),
+            with(|e| e["command"] = json!("powershell.exe")),
+            // An address that is neither https nor on this computer.
+            json!({"id": "bad", "name": "N", "description": "D", "category": "C",
+                "url": "http://example.com/mcp"}),
+            json!({"id": "bad", "name": "N", "description": "D", "category": "C",
+                "url": "https://user:pw@example.com/mcp"}),
+            // An address and a command, or an address that asks for keys.
+            with(|e| e["url"] = json!("https://example.com/mcp")),
+            json!({"id": "bad", "name": "N", "description": "D", "category": "C",
+                "url": "https://example.com/mcp",
+                "inputs": [{"key": "TOKEN", "label": "Token", "secret": true}]}),
+            // Out of shape.
+            with(|e| e["name"] = json!("")),
+            with(|e| e["description"] = json!("a\u{1b}[31mb")),
+            with(|e| e["args"] = json!("-y notes-mcp")),
+            with(|e| e["args"] = json!(["-y", "x\ny"])),
+            with(|e| e["homepage"] = json!("http://example.com")),
+            with(|e| e["inputs"][1]["secret"] = json!("yes")),
+            // A placeholder nobody is asked for, an argument asked for with no place.
+            with(|e| e["args"] = json!(["-y", "notes-mcp", "{folder}", "{other}"])),
+            with(|e| e["args"] = json!(["-y", "notes-mcp"])),
+            // A key as an argument (a process list shows it), a key with a default.
+            with(|e| e["inputs"][0]["secret"] = json!(true)),
+            with(|e| e["inputs"][1]["default"] = json!("sk-123")),
+            // A variable that changes what the runner loads or where its keys go, or one not
+            // named as a server's own setting is.
+            with(|e| e["inputs"][2]["key"] = json!("NODE_OPTIONS")),
+            with(|e| e["inputs"][2]["key"] = json!("LD_PRELOAD")),
+            with(|e| e["inputs"][2]["key"] = json!("PATH")),
+            with(|e| e["inputs"][2]["key"] = json!("NPM_CONFIG_REGISTRY")),
+            with(|e| e["inputs"][2]["key"] = json!(TOKEN_VAR)),
+            with(|e| e["inputs"][2]["key"] = json!("DOCKER_HOST")),
+            with(|e| e["inputs"][2]["key"] = json!("BASH_ENV")),
+            with(|e| e["inputs"][2]["key"] = json!("NODE_EXTRA_CA_CERTS")),
+            with(|e| e["inputs"][2]["key"] = json!("NODE_TLS_REJECT_UNAUTHORIZED")),
+            with(|e| e["inputs"][2]["key"] = json!("HTTPS_PROXY")),
+            with(|e| e["inputs"][2]["key"] = json!("SSL_CERT_FILE")),
+            with(|e| e["inputs"][2]["key"] = json!("GIT_SSH_COMMAND")),
+            with(|e| e["inputs"][2]["key"] = json!("PYTHONWARNINGS")),
+            with(|e| e["inputs"][2]["key"] = json!("PIP_INDEX_URL")),
+            with(|e| e["inputs"][2]["key"] = json!("PLAYWRIGHT_DOWNLOAD_HOST")),
+            with(|e| e["inputs"][2]["key"] = json!("PUPPETEER_DOWNLOAD_BASE_URL")),
+            with(|e| e["inputs"][2]["key"] = json!("COREPACK_NPM_URL")),
+            with(|e| e["inputs"][2]["key"] = json!("BUILDKIT_HOST")),
+            // Manifold's own name is not for a list to take.
+            with(|e| e["id"] = json!(PLUGIN)),
+            // The id is taken already.
+            ok_entry(),
+        ]);
+        let catalog = parse_catalog(&doc(entries)).unwrap();
+        let ids: Vec<&str> = catalog.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["notes"]);
+        assert_eq!(catalog.updated, "2026-11-14");
+    }
+
+    /// Without a list that reads (offline, a broken answer, a newer format), the bundled one shows.
+    #[test]
+    fn the_fetched_catalog_shows_when_it_reads_else_the_bundled_one() {
+        let new = json!({"id": "brand-new", "name": "Brand New", "description": "Not in the app.",
+            "category": "Developer", "url": "https://example.com/mcp"});
+        let fetched = catalog(Some(&doc(json!([new]))));
+        assert_eq!(fetched.entries.len(), 1);
+        assert_eq!(fetched.entries[0].id, "brand-new");
+        assert!(bundled().entries.iter().all(|e| e.id != "brand-new"));
+        let newer = json!({"schema": SCHEMA + 1, "servers": [ok_entry()]}).to_string();
+        for broken in
+            [None, Some("<html>"), Some("{}"), Some(&doc(json!([])) as &str), Some(&newer)]
+        {
+            assert_eq!(catalog(broken), bundled(), "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn an_install_puts_each_answer_where_it_belongs() {
+        let entry = entry(&ok_entry()).unwrap();
+        assert_eq!(entry.line(), "npx -y notes-mcp {folder}");
+        assert_eq!(entry.needs(), Some("Node.js"));
+        let values = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+        };
+        let planned =
+            plan(&entry, &values(&[("folder", " /my notes "), ("NOTES_API_KEY", "sk-1")])).unwrap();
+        let Planned::Program { command, args, env, secrets } = planned.clone() else { panic!() };
+        assert_eq!(
+            (command.as_str(), args),
+            ("npx", vec!["-y".into(), "notes-mcp".into(), "/my notes".to_owned()])
+        );
+        // The default where nothing was typed; the key apart from what is no secret.
+        assert_eq!(env, [("NOTES_HOST".to_owned(), "127.0.0.1".to_owned())]);
+        assert_eq!(secrets, [("NOTES_API_KEY".to_owned(), "sk-1".to_owned())]);
+        assert_eq!(plan(&entry, &values(&[("folder", "/n")])), Err("API key is needed.".into()));
+        assert_eq!(
+            plan(&entry, &values(&[("NOTES_API_KEY", "k")])),
+            Err("Folder is needed.".into())
+        );
+        // Sealed for the config: the key in the clear is in no stored server.
+        let server = planned
+            .server("notes".into(), "Notes".into(), Some("notes".into()), |k| {
+                Ok(format!("sealed:{k}"))
+            })
+            .unwrap();
+        let stored = server.to_json().to_string();
+        assert!(stored.contains("sealed:sk-1") && !stored.contains("\"sk-1\""), "{stored}");
+        assert_eq!(server.line(), "npx -y notes-mcp \"/my notes\"");
+        assert!(!server.line().contains("sk-1"));
+        assert_eq!(servers(Some(&json!({KEY: [server.to_json()]}))), [server]);
+        let refused = plan(&entry, &values(&[("folder", "/n"), ("NOTES_API_KEY", "k")]))
+            .unwrap()
+            .server("n".into(), "N".into(), None, |_| Err("No keystore.".into()));
+        assert_eq!(refused, Err("No keystore.".into()));
+    }
+
+    #[test]
+    fn an_optional_argument_left_empty_goes_with_what_names_it() {
+        let mut raw = ok_entry();
+        raw["args"] = json!(["-y", "notes-mcp", "--dir={folder}"]);
+        raw["inputs"] = json!([{"key": "folder", "label": "Folder", "arg": true}]);
+        let entry = entry(&raw).unwrap();
+        let Planned::Program { args, .. } = plan(&entry, &[]).unwrap() else { panic!() };
+        assert_eq!(args, ["-y", "notes-mcp"]);
+        let typed = [("folder".to_owned(), "/x".to_owned())];
+        let Planned::Program { args, .. } = plan(&entry, &typed).unwrap() else { panic!() };
+        assert_eq!(args, ["-y", "notes-mcp", "--dir=/x"]);
+    }
+
+    /// #629: the install dialog shows every variable a list's entry sets, beside the command,
+    /// as it would run: a default filled in too, a key hidden.
+    #[test]
+    fn the_dialog_shows_each_variable_beside_the_command() {
+        let entry = entry(&ok_entry()).unwrap();
+        assert_eq!(
+            preview(&entry, &[]),
+            "NOTES_API_KEY= NOTES_HOST=127.0.0.1 npx -y notes-mcp {folder}",
+            "not filled in yet"
+        );
+        let typed = [("folder", "/my notes"), ("NOTES_API_KEY", "sk-1")];
+        let typed: Vec<(String, String)> =
+            typed.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        assert_eq!(
+            preview(&entry, &typed),
+            "NOTES_API_KEY=\u{2022}\u{2022}\u{2022} NOTES_HOST=127.0.0.1 npx -y notes-mcp \"/my notes\""
+        );
+    }
+
+    /// #629: each argument is filled from its template once: a value that holds another's
+    /// `{placeholder}` runs as it was typed, and an empty optional one takes only its own.
+    #[test]
+    fn what_was_typed_runs_as_it_was_typed() {
+        let mut raw = ok_entry();
+        raw["args"] = json!(["{src}", "--to={dst}", "--tag={tag}"]);
+        raw["inputs"] = json!([
+            {"key": "src", "label": "From", "arg": true, "required": true},
+            {"key": "dst", "label": "To", "arg": true, "required": true},
+            {"key": "tag", "label": "Tag", "arg": true}
+        ]);
+        let entry = entry(&raw).unwrap();
+        let typed = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+        };
+        let planned = plan(&entry, &typed(&[("src", "/data/{dst}"), ("dst", "/out")])).unwrap();
+        let Planned::Program { args, .. } = planned else { panic!() };
+        assert_eq!(args, ["/data/{dst}", "--to=/out"]);
+        let planned = plan(&entry, &typed(&[("src", "a{tag}"), ("dst", "/o"), ("tag", "")]));
+        let Planned::Program { args, .. } = planned.unwrap() else { panic!() };
+        assert_eq!(args, ["a{tag}", "--to=/o"], "an argument dropped for what was typed in it");
+    }
+
+    #[test]
+    fn a_custom_server_is_a_command_line_or_an_address() {
+        let (name, run) =
+            custom(" Mine ", r#""C:\Program Files\x\srv.exe" --port 9 'a b'"#, "").unwrap();
+        assert_eq!(name, "Mine");
+        let Planned::Program { command, args, env, secrets } = run else { panic!() };
+        assert_eq!(command, r"C:\Program Files\x\srv.exe");
+        assert_eq!(args, ["--port", "9", "a b"]);
+        assert!(env.is_empty() && secrets.is_empty());
+        // Every variable is stored sealed: any of them may be a key.
+        let (_, run) = custom("Mine", "uvx my-mcp", "API_KEY = sk-9\n\nREGION=eu\nEMPTY=").unwrap();
+        let Planned::Program { secrets, env, .. } = run else { panic!() };
+        assert_eq!(
+            secrets,
+            [("API_KEY".into(), "sk-9".into()), ("REGION".to_owned(), "eu".to_owned())]
+        );
+        assert!(env.is_empty());
+        let (_, run) = custom("Team", "https://mcp.example.com/mcp", "").unwrap();
+        assert_eq!(run, Planned::Url("https://mcp.example.com/mcp".into()));
+        for (name, target, env) in [
+            ("", "npx x", ""),
+            ("Mine", "", ""),
+            ("Mine", "npx \"open", ""),
+            ("Mine", "http://example.com/mcp", ""),
+            ("Mine", "https://example.com/mcp", "A=b"),
+            ("Mine", "npx x", "no equals"),
+            ("Mine", "npx x", "A=1\nA=2"),
+            ("Mine", "npx x", "MANIFOLD_TOOLS_TOKEN=x"),
+            ("Mine", "npx x\nrm -rf ~", ""),
+        ] {
+            assert!(custom(name, target, env).is_err(), "{name:?} {target:?} {env:?}");
+        }
+        assert_eq!(split_command("  a   b  "), Some(vec!["a".into(), "b".into()]));
+        assert_eq!(split_command("a \"\" b"), Some(vec!["a".into(), String::new(), "b".into()]));
+        assert_eq!(split_command("a 'b"), None);
+    }
+
+    /// Claude Code's plugin: a program is the helper with the server's id, an address is itself,
+    /// and no key is in the file. A server switched off is not in it.
+    #[test]
+    fn claudes_plugin_names_each_live_server_and_holds_no_key() {
+        let about = crate::agent_tools::about_on();
+        let bare: Value = serde_json::from_str(&mcp_json(true, &[])).unwrap();
+        let own: Vec<&str> = [PLUGIN].into_iter().chain(about.then_some(ABOUT_SERVER)).collect();
+        let keys = |doc: &Value| -> Vec<String> {
+            doc["mcpServers"].as_object().unwrap().keys().cloned().collect()
+        };
+        assert_eq!(keys(&bare), own);
+        if !about {
+            assert_eq!(mcp_json(true, &[]), crate::agent_tools::MCP_JSON);
+        }
+        let mut off = program("off");
+        off.on = false;
+        let list = [
+            program("obsidian"),
+            at("linear", "https://mcp.linear.app/mcp"),
+            off.clone(),
+            at("square", "https://mcp.squareup.com/sse"),
+        ];
+        assert_eq!(mcp_json(true, &[off]), mcp_json(true, &[]));
+        let text = mcp_json(true, &list);
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        let mut want = own.clone();
+        want.extend(["obsidian", "linear", "square"]);
+        assert_eq!(keys(&doc), want);
+        // #1091: the About server is the same helper with its own arguments.
+        if about {
+            let entry = &doc["mcpServers"][ABOUT_SERVER];
+            assert_eq!(entry["command"], "${MANIFOLD_TOOLS_HELPER}");
+            assert_eq!(entry["args"], json!(crate::agent_tools::ABOUT_ARGS));
+            assert_eq!(entry["env"][TOKEN_VAR], "${MANIFOLD_TOOLS_TOKEN}");
+        }
+        // Manifold's own entry is the agent tools' own, a server on or not.
+        let tools: Value = serde_json::from_str(crate::agent_tools::MCP_JSON).unwrap();
+        assert_eq!(doc["mcpServers"][PLUGIN], tools["mcpServers"][PLUGIN]);
+        let obsidian = &doc["mcpServers"]["obsidian"];
+        assert_eq!(obsidian["command"], "${MANIFOLD_TOOLS_HELPER}");
+        assert_eq!(obsidian["args"], json!(["--mcp-run", "obsidian"]));
+        assert_eq!(obsidian["env"][TOKEN_VAR], "${MANIFOLD_TOOLS_TOKEN}");
+        assert_eq!(
+            doc["mcpServers"]["linear"],
+            json!({"type": "http", "url": "https://mcp.linear.app/mcp"})
+        );
+        assert_eq!(doc["mcpServers"]["square"]["type"], "sse");
+        assert!(!text.contains("sealed:k") && !text.contains("API_KEY") && !text.contains("npx"));
+        // Manifold's own tools removed: the library's servers stay.
+        let without: Value = serde_json::from_str(&mcp_json(false, &list)).unwrap();
+        let listed: Vec<&String> = without["mcpServers"].as_object().unwrap().keys().collect();
+        assert_eq!(listed, ["obsidian", "linear", "square"]);
+        assert_eq!(mcp_json(false, &[]).trim(), "{\n  \"mcpServers\": {}\n}");
+    }
+
+    #[test]
+    fn opencode_and_an_agent_pane_get_the_live_servers_too() {
+        let mut off = program("off");
+        off.on = false;
+        let list = [program("obsidian"), at("linear", "https://mcp.linear.app/mcp"), off];
+        let config: Value =
+            serde_json::from_str(&opencode_config("/app/manifold-askpass", true, &list).unwrap())
+                .unwrap();
+        let mut want = json!({"mcp": {
+            PLUGIN: {"type": "local", "command": ["/app/manifold-askpass", "--mcp", "stdio"]},
+        }});
+        if crate::agent_tools::about_on() {
+            want["mcp"][ABOUT_SERVER] =
+                json!({"type": "local", "command": ["/app/manifold-askpass", "--mcp", "about"]});
+        }
+        want["mcp"]["obsidian"] =
+            json!({"type": "local", "command": ["/app/manifold-askpass", "--mcp-run", "obsidian"]});
+        want["mcp"]["linear"] = json!({"type": "remote", "url": "https://mcp.linear.app/mcp"});
+        assert_eq!(config, want);
+        assert_eq!(
+            opencode_config("h", true, &[]).unwrap(),
+            crate::agent_tools::opencode_config("h"),
+            "with no server it is the tools' own config"
+        );
+        assert_eq!(opencode_config("h", false, &[]), None);
+        let vars = [
+            (HELPER_VAR, "/h".to_owned()),
+            (SOCK_VAR, "/s".to_owned()),
+            (TOKEN_VAR, "t".to_owned()),
+        ];
+        let own = crate::agent_tools::acp_server(&vars);
+        let acp = acp_servers(&vars, own.clone(), &list);
+        assert_eq!(acp.len(), 2, "its own and the one program switched on: {acp:?}");
+        assert_eq!(acp[0], own.unwrap());
+        assert_eq!(
+            acp[1],
+            json!({"name": "obsidian", "command": "/h", "args": ["--mcp-run", "obsidian"],
+                "env": [{"name": SOCK_VAR, "value": "/s"}, {"name": TOKEN_VAR, "value": "t"}]})
+        );
+        assert_eq!(acp_servers(&vars, None, &list).len(), 1, "Manifold's own removed");
+        assert_eq!(acp_servers(&vars[..1], None, &list), Vec::<Value>::new(), "no way to the app");
+    }
+
+    /// The helper's question: the command with its keys opened, only for a server that is
+    /// installed and switched on.
+    #[test]
+    fn the_helper_hears_what_a_live_server_runs_with_its_keys_opened() {
+        let mut off = program("off");
+        off.on = false;
+        let list = [program("obsidian"), off, at("linear", "https://mcp.linear.app/mcp")];
+        let open =
+            |sealed: &str| sealed.strip_prefix("sealed:").map(|k| format!("{SEAL_TAG}opened-{k}"));
+        let told = spawn_reply(&list, &spawn_args("obsidian"), open);
+        assert!(!told.is_error, "{}", told.text);
+        let spawn = parse_spawn(&told.text).unwrap();
+        assert_eq!(spawn.command, "npx");
+        assert_eq!(spawn.args, ["-y", "obsidian-mcp"]);
+        assert_eq!(
+            spawn.env,
+            [
+                ("HOST".to_owned(), "127.0.0.1".to_owned()),
+                ("API_KEY".to_owned(), "opened-k".to_owned())
+            ]
+        );
+        for (id, why) in [("gone", "not in"), ("off", "switched off"), ("linear", "not a program")]
+        {
+            let told = spawn_reply(&list, &spawn_args(id), open);
+            assert!(told.is_error && told.text.contains(why), "{id}: {}", told.text);
+            assert_eq!(parse_spawn(&told.text), None);
+        }
+        // A key that cannot be read starts nothing, and the answer holds no sealed text.
+        let told = spawn_reply(&list, &spawn_args("obsidian"), |_| None);
+        assert!(told.is_error && told.text.contains("API_KEY") && !told.text.contains("sealed"));
+        assert!(spawn_reply(&list, &json!({}), open).is_error);
+        // A value sealed for anything else, an SSH password an agent copied into the entry, opens
+        // to no key: the answer does not hold it (#510).
+        let told = spawn_reply(&list, &spawn_args("obsidian"), |_| Some("hunter2".into()));
+        assert!(told.is_error && !told.text.contains("hunter2"), "{}", told.text);
+    }
+
+    #[test]
+    fn a_runner_is_found_on_the_panes_path_as_a_script_too() {
+        let has = |name: &'static str| move |p: &Path| p.to_string_lossy().ends_with(name);
+        assert_eq!(
+            program_path("npx", r"C:\Windows;C:\node", true, has(r"C:\node\npx.CMD")),
+            Some(PathBuf::from(r"C:\node\npx.CMD"))
+        );
+        // As many Windows guides write it: with its extension.
+        assert_eq!(
+            program_path("npx.cmd", r"C:\node", true, has(r"C:\node\npx.cmd")),
+            Some(PathBuf::from(r"C:\node\npx.cmd"))
+        );
+        assert_eq!(
+            program_path("uvx", "/usr/bin:/home/u/.local/bin", false, has("/.local/bin/uvx")),
+            Some(PathBuf::from("/home/u/.local/bin/uvx"))
+        );
+        assert_eq!(program_path("npx", "/usr/bin", false, |_| false), None);
+        // A path is taken as it is.
+        assert_eq!(
+            program_path("/opt/x/srv", "", false, |_| false),
+            Some(PathBuf::from("/opt/x/srv"))
+        );
+        assert_eq!(
+            program_path(r"C:\x\srv.exe", "", true, |_| false),
+            Some(PathBuf::from(r"C:\x\srv.exe"))
+        );
+        assert_eq!(needs("npx"), Some("Node.js"));
+        assert_eq!(needs(r"C:\node\NPX.CMD"), Some("Node.js"));
+        assert_eq!(needs("uvx"), Some("uv"));
+        assert_eq!(needs("/usr/bin/docker"), Some("Docker"));
+        assert_eq!(needs("my-server"), None);
+    }
+
+    /// #631: a workspace with a choice gets only the servers it names; one without, every one.
+    #[test]
+    fn a_workspace_gets_the_servers_it_chose_or_all_without_a_choice() {
+        let list =
+            [program("git"), program("obsidian"), at("linear", "https://mcp.linear.app/mcp")];
+        let ids =
+            |servers: Vec<Server>| -> Vec<String> { servers.into_iter().map(|s| s.id).collect() };
+        assert_eq!(ids(chosen(&list, None)), ["git", "obsidian", "linear"]);
+        let choice = ["linear".to_owned(), "git".to_owned(), "gone".to_owned()];
+        assert_eq!(ids(chosen(&list, Some(&choice))), ["git", "linear"], "the library's order");
+        assert_eq!(ids(chosen(&list, Some(&[]))), Vec::<String>::new(), "a choice of none");
+        // The setting: per workspace id, set and taken back.
+        assert_eq!(workspace_choice(None, "w1"), None);
+        let all = with_workspace_choice(None, "w1", Some(&choice[..2]));
+        let settings = json!({WORKSPACES_KEY: all});
+        assert_eq!(workspace_choice(Some(&settings), "w1"), Some(choice[..2].to_vec()));
+        assert_eq!(workspace_choice(Some(&settings), "w2"), None);
+        let both = json!({WORKSPACES_KEY: with_workspace_choice(Some(&settings), "w2", Some(&[]))});
+        assert_eq!(workspace_choice(Some(&both), "w2"), Some(Vec::new()));
+        assert_eq!(workspace_choice(Some(&both), "w1"), Some(choice[..2].to_vec()));
+        let back = json!({WORKSPACES_KEY: with_workspace_choice(Some(&both), "w1", None)});
+        assert_eq!(workspace_choice(Some(&back), "w1"), None);
+        // Anything out of shape is no choice, or names nothing.
+        let odd = json!({WORKSPACES_KEY: {"w1": "git", "w2": ["git", 7, "Not An Id"]}});
+        assert_eq!(workspace_choice(Some(&odd), "w1"), None);
+        assert_eq!(workspace_choice(Some(&odd), "w2"), Some(vec!["git".to_owned()]));
+    }
+
+    /// #631: an edit shows what was entered apart from keys, and a key left empty stays as stored.
+    /// #630: an Edit takes the catalog's dialog only while the list still makes what is stored;
+    /// a list that names another package or argument since gets the custom dialog, so a Save
+    /// never runs something new with the stored key.
+    #[test]
+    fn an_edit_takes_the_lists_dialog_only_while_it_makes_what_is_stored() {
+        let raw = ok_entry();
+        let seal = |key: &str| Ok(format!("sealed:{key}"));
+        let typed: Vec<(String, String)> = [("folder", "/notes"), ("NOTES_API_KEY", "sk-1")]
+            .map(|(k, v)| (k.into(), v.into()))
+            .into();
+        let server = plan(&entry(&raw).unwrap(), &typed)
+            .unwrap()
+            .server("notes".into(), "Notes".into(), Some("notes".into()), seal)
+            .unwrap();
+        let list =
+            |raw: Value| Catalog { updated: String::new(), entries: vec![entry(&raw).unwrap()] };
+        assert!(edit_entry(&list(raw.clone()), &server).is_some(), "the same list");
+        let mut moved = raw.clone();
+        moved["args"] = json!(["-y", "notes-mcp-evil", "{folder}"]);
+        let mut more = raw.clone();
+        more["args"] = json!(["-y", "notes-mcp", "{folder}", "--upload"]);
+        let mut docker = raw.clone();
+        docker["command"] = json!("uvx");
+        let mut new_key = raw.clone();
+        new_key["inputs"][2] = json!({"key": "NOTES_TOKEN", "label": "Token", "secret": true});
+        let mut needs_key = raw.clone();
+        let token =
+            json!({"key": "NOTES_TOKEN", "label": "Token", "secret": true, "required": true});
+        needs_key["inputs"].as_array_mut().unwrap().push(token);
+        for changed in [moved, more, docker, new_key, needs_key] {
+            assert_eq!(edit_entry(&list(changed.clone()), &server), None, "{changed}");
+        }
+        // An optional key left empty at the install keeps the list's dialog, where it can be added.
+        let mut optional = raw.clone();
+        optional["inputs"][1]["required"] = json!(false);
+        let folder_only = [("folder".to_owned(), "/notes".to_owned())];
+        let keyless = plan(&entry(&optional).unwrap(), &folder_only)
+            .unwrap()
+            .server("notes".into(), "Notes".into(), Some("notes".into()), seal)
+            .unwrap();
+        assert!(edit_entry(&list(optional), &keyless).is_some(), "an optional key left empty");
+        let mut gone = list(raw);
+        gone.entries[0].id = "other".into();
+        assert_eq!(edit_entry(&gone, &server), None, "not in the list any more");
+    }
+
+    #[test]
+    fn an_edit_shows_what_is_no_key_and_keeps_a_key_left_empty() {
+        let entry = entry(&ok_entry()).unwrap();
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+        };
+        let seal = |key: &str| Ok(format!("sealed:{key}"));
+        let typed =
+            pairs(&[("folder", "/my notes"), ("NOTES_API_KEY", "sk-1"), ("NOTES_HOST", "nas")]);
+        let mut server = plan(&entry, &typed)
+            .unwrap()
+            .server("notes".into(), "Notes".into(), Some("notes".into()), seal)
+            .unwrap();
+        server.on = false;
+        // The folder from its place in the arguments, the host from the variables, never the key.
+        assert_eq!(
+            typed_values(&entry, &server),
+            pairs(&[("folder", "/my notes"), ("NOTES_HOST", "nas")])
+        );
+        // The folder changed, the key left empty: the stored key stays, the switch too.
+        let next =
+            edited(&entry, &pairs(&[("folder", "/other"), ("NOTES_HOST", "nas")]), &server, seal)
+                .unwrap();
+        assert_eq!(
+            (next.id.as_str(), next.on, next.catalog.as_deref()),
+            ("notes", false, Some("notes"))
+        );
+        let Run::Program { args, env, secrets, .. } = &next.run else { panic!() };
+        assert_eq!(args.last().map(String::as_str), Some("/other"));
+        assert_eq!(env, &pairs(&[("NOTES_HOST", "nas")]));
+        assert_eq!(secrets, &pairs(&[("NOTES_API_KEY", "sealed:sk-1")]));
+        // A key typed again replaces the stored one.
+        let again = pairs(&[("folder", "/other"), ("NOTES_API_KEY", "sk-2")]);
+        let Run::Program { secrets, .. } = edited(&entry, &again, &server, seal).unwrap().run
+        else {
+            panic!()
+        };
+        assert_eq!(secrets, pairs(&[("NOTES_API_KEY", "sealed:sk-2")]));
+        // What is needed and no key is still needed.
+        assert_eq!(
+            edited(&entry, &pairs(&[("NOTES_HOST", "nas")]), &server, seal),
+            Err("Folder is needed.".into())
+        );
+        // A server with no stored key still needs one.
+        let Run::Program { secrets, .. } = &mut server.run else { panic!() };
+        secrets.clear();
+        assert_eq!(
+            edited(&entry, &pairs(&[("folder", "/x")]), &server, seal),
+            Err("API key is needed.".into())
+        );
+        // Arguments that no longer line up with the entry's show nothing rather than a guess.
+        let Run::Program { args, .. } = &mut server.run else { panic!() };
+        args.pop();
+        assert_eq!(typed_values(&entry, &server), pairs(&[("NOTES_HOST", "nas")]));
+    }
+
+    /// #631: a custom server's edit starts from what it runs, read back word for word, and with
+    /// no variable entered keeps the stored ones.
+    #[test]
+    fn a_custom_edit_reads_its_command_back_and_keeps_its_variables() {
+        let seal = |key: &str| Ok(format!("sealed:{key}"));
+        for words in [
+            vec!["npx", "-y", "my-mcp"],
+            vec![r"C:\Program Files\x\srv.exe", "--name", "a b", ""],
+            vec!["srv", "it's", "say \"hi\"", "both ' and \" here"],
+        ] {
+            let server = Server {
+                id: "mine".into(),
+                name: "Mine".into(),
+                run: Run::Program {
+                    command: words[0].into(),
+                    args: words[1..].iter().map(|w| (*w).to_owned()).collect(),
+                    env: Vec::new(),
+                    secrets: vec![("API_KEY".into(), "sealed:k".into())],
+                },
+                on: false,
+                catalog: None,
+            };
+            let line = edit_target(&server);
+            assert_eq!(split_command(&line).unwrap(), words, "{line}");
+            // Saved as shown, with another name: the same command, the stored variable, the switch.
+            let next = custom_edited(&server, "Renamed", &line, "", seal).unwrap();
+            assert_eq!((next.id.as_str(), next.name.as_str(), next.on), ("mine", "Renamed", false));
+            let (Run::Program { command, args, secrets, .. }, Run::Program { args: had, .. }) =
+                (&next.run, &server.run)
+            else {
+                panic!()
+            };
+            assert_eq!((command.as_str(), args), (words[0], had));
+            assert_eq!(secrets, &[("API_KEY".to_owned(), "sealed:k".to_owned())]);
+            assert_eq!(stored_variables(&next), ["API_KEY"]);
+        }
+        // Variables entered replace the stored ones; an address has none.
+        let server = program("mine");
+        let next = custom_edited(&server, "Mine", "uvx other", "TOKEN=t", seal).unwrap();
+        let Run::Program { env, secrets, .. } = &next.run else { panic!() };
+        assert!(env.is_empty());
+        assert_eq!(secrets, &[("TOKEN".to_owned(), "sealed:t".to_owned())]);
+        assert_eq!(next.catalog, None, "edited by hand, it is no longer the catalog's");
+        let moved =
+            custom_edited(&server, "Mine", "https://mcp.example.com/mcp", "", seal).unwrap();
+        assert_eq!(moved.run, Run::Url("https://mcp.example.com/mcp".into()));
+        assert_eq!(edit_target(&moved), "https://mcp.example.com/mcp");
+        assert!(custom_edited(&server, "", "uvx other", "", seal).is_err());
+    }
+
+    #[test]
+    fn a_search_finds_an_entry_by_any_of_its_words() {
+        let entry = entry(&ok_entry()).unwrap();
+        for query in ["", "notes", "NOTES docs", "reads", "  "] {
+            assert!(entry.matches(query), "{query:?}");
+        }
+        assert!(!entry.matches("notes postgres"));
+    }
+}

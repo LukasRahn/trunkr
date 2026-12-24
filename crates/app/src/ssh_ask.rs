@@ -1,0 +1,130 @@
+//! ssh's questions as a window's dialogs, for the ssh that runs without a terminal (SFTP, port
+//! forwards): the askpass broker's asking lease calls a [`Prompter`], which hands the question to
+//! the window that reads its channel, one dialog at a time.
+
+use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
+
+use gpui::{
+    App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
+    Window, div, px,
+};
+use manifold_askpass::Prompter;
+use manifold_core::askpass::{question_body, question_title, relay_echo};
+use manifold_ui::{
+    Choice, ChoiceKind, DialogOptions, TextField, TextFieldOptions, open_dialog, toast,
+};
+
+/// One of ssh's questions, waiting for the user.
+pub struct SshQuestion {
+    /// The connection that asks (a profile's name, a port forward's): the dialog's title says it.
+    pub label: String,
+    pub prompt: String,
+    pub hint: String,
+    pub answer: Sender<Option<String>>,
+}
+
+/// What answers the questions of connection `label`'s ssh for the window that reads `tx`: each one
+/// is `wrap`ped into that window's question type and waited for, a notice (`hint` "none") only
+/// shown.
+pub fn prompter_for<Q: Send + 'static>(
+    tx: Sender<Q>,
+    wrap: fn(SshQuestion) -> Q,
+    label: String,
+) -> Prompter {
+    Arc::new(move |prompt: &str, hint: &str| {
+        let (answer, rx) = mpsc::channel();
+        let label = label.clone();
+        let question = SshQuestion { label, prompt: prompt.into(), hint: hint.into(), answer };
+        tx.send(wrap(question)).ok()?;
+        // A notification is shown and not waited for.
+        if hint == "none" {
+            return None;
+        }
+        rx.recv().ok().flatten()
+    })
+}
+
+/// The answer's field, the dialog's gap over its buttons as under a body (#675).
+struct Answer(Entity<TextField>);
+
+impl Render for Answer {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().pb(px(18.0)).child(self.0.clone())
+    }
+}
+
+/// The field for a typed answer to `prompt`, masked unless ssh echoes it. #815: it keeps the
+/// base theme's colours, so no theme file hides what the user types.
+pub(crate) fn answer_field(prompt: &str, cx: &mut App) -> Entity<TextField> {
+    let base = crate::theme::asking_chrome(cx);
+    cx.new(|cx| {
+        let opts = TextFieldOptions { masked: !relay_echo(prompt), ..TextFieldOptions::default() };
+        let mut field = TextField::new(opts, cx);
+        field.set_chrome(base, cx);
+        field
+    })
+}
+
+/// Shows `q` in `window`: a notice as a toast (`false`: nothing to wait for), a question as a
+/// dialog whose answer goes back to ssh, after which `done` runs (`true`). A notice here answers
+/// the user's own connect ("Confirm user presence for key …"): a toast in that window, not a
+/// lasting card in the main one (#394).
+pub fn ask(
+    q: SshQuestion,
+    window: &mut Window,
+    cx: &mut App,
+    done: impl FnOnce(&mut App) + 'static,
+) -> bool {
+    let SshQuestion { label, prompt, hint, answer } = q;
+    if hint == "none" {
+        toast(window, cx, prompt);
+        return false;
+    }
+    let yes_no = hint == "confirm" || prompt.to_lowercase().contains("(yes/no");
+    let title = question_title(&label, &prompt, yes_no);
+    if yes_no {
+        let mut opts = DialogOptions::new(
+            title,
+            vec![
+                Choice::new("Cancel", ChoiceKind::Normal, false),
+                Choice::new("Continue", ChoiceKind::Primary, true),
+            ],
+        );
+        opts.body = Some(question_body(&prompt).into());
+        opts.dismiss = 0;
+        opts.focus = 0;
+        opts.width = 520.0;
+        // #815: ssh's question keeps the base theme's colours under a theme file.
+        opts.chrome = Some(crate::theme::asking_chrome(cx));
+        // #926: it may come while the window is behind another app: Continue takes no click
+        // that brings the window forward.
+        opts.guarded = true;
+        open_dialog(window, cx, opts, move |yes, _, cx| {
+            let _ = answer.send(yes.then(|| "yes".to_string()));
+            done(cx);
+        });
+        return true;
+    }
+    let base = crate::theme::asking_chrome(cx);
+    let field = answer_field(&prompt, cx);
+    let mut opts = DialogOptions::new(
+        title,
+        vec![
+            Choice::new("Cancel", ChoiceKind::Normal, false),
+            Choice::new("OK", ChoiceKind::Primary, true),
+        ],
+    );
+    opts.body = Some(question_body(&prompt).into());
+    opts.content = Some(cx.new(|_| Answer(field.clone())).into());
+    opts.focus_view = Some(field.focus_handle(cx));
+    opts.chrome = Some(base);
+    opts.dismiss = 0;
+    opts.focus = 1;
+    open_dialog(window, cx, opts, move |ok, _, cx| {
+        let typed = ok.then(|| field.read(cx).text(cx).to_string());
+        let _ = answer.send(typed);
+        done(cx);
+    });
+    true
+}

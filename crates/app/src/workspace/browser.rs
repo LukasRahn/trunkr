@@ -1,0 +1,619 @@
+//! Browser panes in the workspace (Electron's `browser-leaves.ts` and its part of
+//! `layout-view.ts`, #1226): a leaf that carries `browser` shows a local web page or a feed
+//! ([`BrowserPane`]) instead of a terminal. It never gets a shell, in any build; where this build
+//! cannot show the page, the pane says so in its place.
+//!
+//! A pane is made the first time its leaf is drawn and goes with its leaf, however that leaves (a
+//! close, its tab closing). The limit is counted here, across every tab: a fifth "Browser pane"
+//! is refused before the split; a restored layout with more shows "Too many browser panes" in the
+//! extra ones.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui::{
+    App, Bounds, Context, Div, Entity, FocusHandle, Pixels, SharedString, Subscription, Window,
+    WindowBackgroundAppearance, actions, div, prelude::*, px,
+};
+use manifold_core::browser_pane::{MAX_BROWSER_PANES, is_browser_leaf};
+use manifold_core::flags::Flags;
+use manifold_core::layout::{self, Dir, PaneId};
+use manifold_core::shell::PaneLaunch;
+use serde_json::json;
+
+use super::{Boot, Workspace};
+use crate::browser_pane::{BrowserEvent, BrowserPane, Holes};
+
+// The picker's "Browser pane" and the pane menu's: one beside the active pane.
+actions!(workspace, [SplitBrowser]);
+
+/// The window's browser panes, and the holes their pages leave in its ground.
+#[derive(Default)]
+pub(super) struct Browsers {
+    panes: HashMap<PaneId, Browser>,
+    pub(super) holes: Holes,
+    /// The window lets show what it does not paint: a page is up.
+    pub(super) see_through: bool,
+    /// The window's ground as last asked of the system (#1022: a layout's `windowBlur` too).
+    pub(super) appearance: Option<WindowBackgroundAppearance>,
+    /// The whole address an agent's `open_url` gave a pane not made yet: its leaf keeps only
+    /// origin and path ([`manifold_core::browser_pane::stored_url`]).
+    pub(super) first_url: HashMap<PaneId, String>,
+}
+
+struct Browser {
+    view: Entity<BrowserPane>,
+    /// Its page's profile slot, 1 to 4; `None` for a fifth.
+    slot: Option<usize>,
+    _events: Subscription,
+}
+
+impl Workspace {
+    /// Whether `pane` is a browser pane.
+    pub(super) fn is_browser(&self, pane: PaneId) -> bool {
+        self.tabs.leaf(pane).is_some_and(is_browser_leaf)
+    }
+
+    /// What takes the keys when browser pane `pane` becomes the active one: its own pick, else
+    /// the workspace (a pane without a page takes none).
+    pub(super) fn browser_focus(&self, pane: PaneId, cx: &App) -> FocusHandle {
+        let pane = self.browsers.panes.get(&pane);
+        let target = pane.and_then(|b| b.view.read(cx).focus_target(cx));
+        target.unwrap_or_else(|| self.focus.clone())
+    }
+
+    /// The name in its header: the one the user gave it, else the page's title, which can be its
+    /// address, else the one the sidebar has for it (#1188). "Browser" in screenshot mode (#762).
+    pub(super) fn browser_title(&self, pane: PaneId, cx: &App) -> SharedString {
+        if super::screenshot::on(cx) {
+            return "Browser".into();
+        }
+        let page = self.browsers.panes.get(&pane).filter(|_| !self.tabs.user_named(pane));
+        page.and_then(|b| b.view.read(cx).title()).unwrap_or_else(|| self.pane_label(pane))
+    }
+
+    /// What its card shows under the header.
+    pub(super) fn render_browser_body(&self, pane: PaneId) -> Div {
+        let view = self.browsers.panes.get(&pane).map(|b| b.view.clone());
+        div().flex_1().min_h(px(0.0)).relative().children(view)
+    }
+
+    /// Before the panes are drawn: a pane for each browser leaf drawn now, told whether anything
+    /// of the app lies over it; every other page hides, and the pane of a leaf that left goes.
+    pub(super) fn prepare_browsers(
+        &mut self,
+        drawn: &[PaneId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.browsers.holes.borrow_mut().clear();
+        let tabs = &self.tabs;
+        self.browsers.panes.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
+        for &id in drawn {
+            if self.is_browser(id) && !self.browsers.panes.contains_key(&id) {
+                self.make_browser(id, window, cx);
+            }
+        }
+        let covered = self.browsers_covered(cx);
+        // The update card under the title bar (#685) covers only the pages it reaches, as it can
+        // stay up for long.
+        let update_card = self.update_notice_at(cx);
+        let follow = crate::config::setting(cx, crate::browser_pane::FOLLOW_AGENT, true);
+        for (id, b) in &self.browsers.panes {
+            let shown = drawn.contains(id);
+            let working = self.agent_working_beside(*id, cx);
+            b.view.update(cx, |pane, _| {
+                let page = pane.page_at.get();
+                pane.covered = covered
+                    || self.notices_over(page)
+                    || update_card.is_some_and(|card| reaches(card, page));
+                pane.set_hidden(!shown);
+                if follow {
+                    pane.set_agent_working(working);
+                } else {
+                    pane.forget_agents();
+                }
+            });
+        }
+        let see_through = self.browsers.panes.values().any(|b| b.view.read(cx).has_page());
+        self.browsers.see_through = see_through;
+        let blur = self.layout.look.window_blur;
+        let appearance = super::look::appearance(see_through, blur);
+        // Opaque is where a window starts: asked only once something else was.
+        let was = self.browsers.appearance.unwrap_or(WindowBackgroundAppearance::Opaque);
+        if appearance != was {
+            self.browsers.appearance = Some(appearance);
+            window.set_background_appearance(appearance);
+        }
+    }
+
+    /// Whether an agent in `pane`'s tab is at work, in a terminal or an agent pane (#513).
+    fn agent_working_beside(&self, pane: PaneId, cx: &App) -> bool {
+        let Some(tab) = self.tab_index_of_pane(pane) else { return false };
+        self.panes_in_tab(tab).into_iter().any(|id| {
+            let pulse = self.panes.get(&id).and_then(|p| p.view.read(cx).pulse());
+            pulse.is_some_and(|info| info.status == manifold_pulse::Status::Working)
+                || self.acp_status(id, cx) == Some(manifold_acp::Status::Working)
+        })
+    }
+
+    /// The click on a stopped feed's card.
+    #[cfg(test)]
+    pub(super) fn play_browser_on(&self, pane: PaneId, cx: &mut App) {
+        self.browsers.panes[&pane].view.update(cx, |p, _| p.set_paused(false));
+    }
+
+    /// Whether browser pane `pane` stopped its feed.
+    #[cfg(test)]
+    pub(super) fn browser_paused(&self, pane: PaneId, cx: &App) -> bool {
+        self.browsers.panes[&pane].view.read(cx).feed_paused()
+    }
+
+    /// Whether something of the app lies over the panes: their pages would take its clicks.
+    fn browsers_covered(&self, cx: &App) -> bool {
+        let overlay = self.overlay.read(cx);
+        overlay.menu_open()
+            || overlay.dialog_count() > 0
+            || self.open.picker.is_some()
+            || self.open.prompts.is_some()
+            || self.open.settings.is_some()
+            || self.side.front().is_some()
+            || self.onboarding.focus().is_some()
+            || self.boot != Boot::Gone
+            // A header in flight lands on the cards, not in a page.
+            || self.drags.header.is_some()
+            // An agent's or a mod's question at the top right: its buttons, not a page, take the
+            // click.
+            || !self.asks.is_empty()
+            || !self.mod_asks.is_empty()
+    }
+
+    /// Whether the notice cards (where Settings puts them, #688) lie over a page at `page`: they
+    /// take the clicks it would get. Only the pages they reach, as they can stay up for long
+    /// (#394). Both spots are the last frame's: a stack not drawn yet covers every page, and one
+    /// that comes to reach a page, or no longer does, asks for one more frame to tell it
+    /// (`render_notices`).
+    pub(super) fn notices_over(&self, page: Bounds<Pixels>) -> bool {
+        !self.notices.visible().is_empty() && reaches(self.notices_at.get(), page)
+    }
+
+    /// Each page's spot and whether a card covered it (`over`) as this frame began, for the
+    /// card's own paint: a page it reaches now, or no longer, is told so in the next frame.
+    pub(super) fn pages_under(
+        &self,
+        over: impl Fn(Bounds<Pixels>) -> bool,
+        cx: &App,
+    ) -> Vec<(Rc<Cell<Bounds<Pixels>>>, bool)> {
+        let under = |b: &Browser| {
+            let page = b.view.read(cx).page_at.clone();
+            let over = over(page.get());
+            (page, over)
+        };
+        self.browsers.panes.values().map(under).collect()
+    }
+
+    fn make_browser(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let mut raw =
+            self.tabs.leaf(id).and_then(|l| l.get("browser")).cloned().unwrap_or_default();
+        if let Some(url) = self.browsers.first_url.remove(&id)
+            && let Some(state) = raw.as_object_mut()
+        {
+            state.insert("url".into(), url.into());
+        }
+        let taken: Vec<Option<usize>> = self.browsers.panes.values().map(|b| b.slot).collect();
+        let slot = (1..=MAX_BROWSER_PANES).find(|s| !taken.contains(&Some(*s)));
+        let holes = self.browsers.holes.clone();
+        let view = cx.new(|cx| BrowserPane::new(&raw, slot, holes, window, cx));
+        let events =
+            cx.subscribe_in(&view, window, move |this, _, event, window, cx| match event {
+                BrowserEvent::Save(state) => {
+                    this.tabs.set_browser(id, state.clone());
+                    cx.notify();
+                }
+                BrowserEvent::Activate => this.activate(id, window, cx),
+            });
+        // A new pane opens with its address bar taking the keys.
+        if id == self.active
+            && let Some(target) = view.read(cx).focus_target(cx)
+        {
+            window.focus(&target, cx);
+        }
+        self.browsers.panes.insert(id, Browser { view, slot, _events: events });
+    }
+
+    /// A page that has the keyboard gives it back (a click on the app never reaches it, so it
+    /// would keep it): on any click on the app, and whenever another pane becomes the active one.
+    pub(super) fn browser_keys_back(&self, except: Option<PaneId>, cx: &App) {
+        for (id, b) in &self.browsers.panes {
+            if Some(*id) != except {
+                b.view.read(cx).release_keys();
+            }
+        }
+    }
+
+    /// "Browser pane": a browser pane beside the active pane, asking for nothing; its address bar
+    /// has the keys. Refused without the flag, without a pane, and past the limit.
+    pub(super) fn split_browser(
+        &mut self,
+        _: &SplitBrowser,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !Flags::this_build().browser_pane || layout::panes(self.tabs.active()).is_empty() {
+            return;
+        }
+        let open = self.tabs.iter().flat_map(layout::panes).filter(|p| self.is_browser(*p)).count();
+        if open >= MAX_BROWSER_PANES {
+            manifold_ui::toast_refused(
+                window,
+                cx,
+                format!("At most {MAX_BROWSER_PANES} browser panes"),
+            );
+            return;
+        }
+        self.restore();
+        let id = self.tabs.next_pane_id();
+        if !self.tabs.split(self.active, Dir::Row, id, &PaneLaunch::default()) {
+            return manifold_ui::toast_refused(window, cx, super::NO_ROOM);
+        }
+        self.tabs.set_browser(id, json!({"url": ""}));
+        self.activate(id, window, cx);
+    }
+
+    /// Browser pane `pane`'s view.
+    #[cfg(test)]
+    pub(super) fn browser_view(&self, pane: PaneId) -> Entity<BrowserPane> {
+        self.browsers.panes[&pane].view.clone()
+    }
+
+    /// Browser pane `pane`'s view, once it was drawn.
+    pub(super) fn browser_view_of(&self, pane: PaneId) -> Option<Entity<BrowserPane>> {
+        self.browsers.panes.get(&pane).map(|b| b.view.clone())
+    }
+}
+
+/// Whether a notice stack at `stack` reaches a page at `page`. One not drawn yet reaches every
+/// page, and a page not drawn yet is reached.
+pub(super) fn reaches(stack: Bounds<Pixels>, page: Bounds<Pixels>) -> bool {
+    stack.is_empty() || page.is_empty() || stack.intersects(&page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use gpui::{TestAppContext, VisualTestContext};
+    use manifold_core::browser_pane::Device;
+    use manifold_core::layout::Tabs;
+    use manifold_core::session::Tab;
+    use manifold_pulse::display::{Notice, NoticeKind};
+
+    fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+        setup_tabs(cx, 1)
+    }
+
+    /// `count` tabs, each holding one browser pane (`pane-1`, `pane-2`, ...); the first shown.
+    fn setup_tabs(
+        cx: &mut TestAppContext,
+        count: usize,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let file = manifold_config::store::ConfigFile::detached(
+            manifold_config::repair::Platform::current(),
+        );
+        let launcher = crate::launch::Launcher::new(&file.config, None, None);
+        cx.update(|cx| {
+            manifold_ui::init(cx);
+            cx.set_global(AppConfig(file));
+        });
+        let url = "http://localhost:5173/";
+        let tabs = (1..=count)
+            .map(|n| {
+                let id = layout::leaf_id(n as PaneId);
+                let tree = json!({"type": "leaf", "id": id, "browser": {"url": url}});
+                Tab { title: "Web".into(), tree, workspace_id: None, open_root: None }
+            })
+            .collect();
+        let tabs = Tabs::from_session(tabs, 0, 1).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Workspace::new(tabs, vec![], launcher, false, window, cx)
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn a_browser_leaf_never_gets_a_shell_and_keeps_its_state(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let browser = json!({"url": "http://localhost:5173/"});
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.panes.is_empty());
+            // No shell will print, so nothing holds the boot screen up.
+            assert!(ws.boot != Boot::Showing);
+            assert!(ws.is_browser(1));
+            assert_eq!(ws.active, 1);
+            assert_eq!(ws.session_state().0["tabs"][0]["tree"]["browser"], browser);
+        });
+        // Closed and brought back (Alt+T), it starts as a browser pane again: still no shell.
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.close_tab_at(0, window, cx);
+                ws.reopen_tab(&super::super::ReopenTab, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.panes.is_empty());
+            assert_eq!(ws.tabs.count(), 1);
+            let reopened = layout::panes(ws.tabs.active());
+            assert_eq!(reopened, [ws.active]);
+            assert!(ws.is_browser(ws.active));
+            assert_eq!(ws.session_state().0["tabs"][0]["tree"]["browser"], browser);
+        });
+    }
+
+    /// #310: where a local page goes is the leaf's new address; a feed's next video is not.
+    #[gpui::test]
+    fn only_a_local_page_moves_the_leafs_address(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let pane = cx.update(|_, cx| view.read(cx).browsers.panes[&1].view.clone());
+        let stored = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let tree = &view.read(cx).session_state().0["tabs"][0]["tree"];
+                tree["browser"]["url"].as_str().unwrap().to_owned()
+            })
+        };
+        let local = "http://localhost:5173/next";
+        pane.update(cx, |pane, cx| pane.page_went(local.into(), cx));
+        cx.run_until_parked();
+        assert_eq!(stored(cx), local);
+        let video = "https://www.youtube.com/shorts/abc";
+        pane.update(cx, |pane, cx| pane.page_went(video.into(), cx));
+        cx.run_until_parked();
+        assert_eq!(stored(cx), local);
+        // #509: a query or fragment (a token) stays with the page, out of the config.
+        let token = "http://localhost:8888/lab?token=abc#cell";
+        pane.update(cx, |pane, cx| pane.page_went(token.into(), cx));
+        cx.run_until_parked();
+        assert_eq!(stored(cx), "http://localhost:8888/lab");
+        assert_eq!(cx.update(|_, cx| pane.read(cx).url().to_owned()), token);
+    }
+
+    /// #513: a local page is what the agent built, so the agents finishing never stops it.
+    #[gpui::test]
+    fn a_local_page_is_never_stopped(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let pane = cx.update(|_, cx| view.read(cx).browsers.panes[&1].view.clone());
+        pane.update(cx, |pane, _| {
+            pane.set_agent_working(true);
+            pane.set_agent_working(false);
+        });
+        cx.update(|_, cx| assert!(!view.read(cx).browser_paused(1, cx)));
+    }
+
+    /// #1188: a page without a title has the sidebar's name in the header; a page's title gives
+    /// way only to a name the user typed.
+    #[gpui::test]
+    fn a_browser_panes_header_falls_back_to_the_sidebars_name(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let title = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).browser_title(1, cx).to_string())
+        };
+        let rename = |name: &str, by: &str, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, name, by, None)));
+            });
+        };
+        rename("Vega", "agent", cx);
+        assert_eq!(title(cx), "Vega");
+        let pane = cx.update(|_, cx| view.read(cx).browsers.panes[&1].view.clone());
+        pane.update(cx, |pane, _| pane.set_title_for_test("Port forwards"));
+        assert_eq!(title(cx), "Port forwards");
+        rename("Docs", "user", cx);
+        assert_eq!(title(cx), "Docs");
+    }
+
+    #[gpui::test]
+    fn browser_panes_open_beside_the_active_one_up_to_four(cx: &mut TestAppContext) {
+        // Off Windows no way in opens one (#487).
+        if !Flags::this_build().browser_pane {
+            return;
+        }
+        let (view, cx) = setup(cx);
+        for _ in 0..4 {
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| ws.split_browser(&SplitBrowser, window, cx))
+            });
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let panes = layout::panes(ws.tabs.active());
+            // The fourth split was refused: four is the limit.
+            assert_eq!(panes.len(), 4);
+            assert!(panes.iter().all(|p| ws.is_browser(*p)));
+            assert_eq!(ws.active, panes[3]);
+            assert_eq!(ws.tabs.leaf(ws.active).unwrap()["browser"], json!({"url": ""}));
+            // Each has its pane (no page in a test: no data folder), none a shell.
+            assert_eq!(ws.browsers.panes.len(), 4);
+            assert!(ws.panes.is_empty());
+            assert!(!ws.browsers.see_through);
+        });
+        // A new preview size is the leaf's.
+        let last = cx.update(|_, cx| view.read(cx).active);
+        cx.update(|_, cx| {
+            let pane = view.read(cx).browsers.panes[&last].view.clone();
+            pane.update(cx, |p, cx| p.set_preview(Device::Phone, true, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let leaf = view.read(cx).tabs.leaf(last).unwrap().clone();
+            assert_eq!(leaf["browser"], json!({"url": "", "device": "phone", "rotated": true}));
+        });
+        // A closed pane's view goes with its leaf.
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(last, window, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).browsers.panes.len(), 3));
+    }
+
+    /// #394: a notice can stay up for long, so it covers only the page it reaches: the page at
+    /// the right (#688: the notices' top right) shows its still picture under the stack, the one
+    /// beside it plays on. Only
+    /// the frames the app asks for itself are drawn: one that finds the stack reaching another
+    /// page than the frame began with asks for the next.
+    #[gpui::test]
+    fn a_notice_covers_only_the_page_under_it(cx: &mut TestAppContext) {
+        let file = manifold_config::store::ConfigFile::detached(
+            manifold_config::repair::Platform::current(),
+        );
+        let launcher = crate::launch::Launcher::new(&file.config, None, None);
+        cx.update(|cx| {
+            manifold_ui::init(cx);
+            cx.set_global(AppConfig(file));
+        });
+        let url = "http://localhost:5173/";
+        let leaf = |id: &str| json!({"type": "leaf", "id": id, "browser": {"url": url}});
+        let tree = json!({"type": "split", "id": "split-1", "direction": "row",
+            "sizes": [0.5, 0.5], "children": [leaf("pane-1"), leaf("pane-2")]});
+        let tab = Tab { title: "Web".into(), tree, workspace_id: None, open_root: None };
+        let tabs = Tabs::from_session(vec![tab], 0, 1).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut ws = Workspace::new(tabs, vec![], launcher, false, window, cx);
+            ws.boot = Boot::Gone;
+            ws
+        });
+        // The frames the app asks for (the cards' way in too), at most a second of them.
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..50 {
+                cx.run_until_parked();
+                if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            cx.run_until_parked();
+        };
+        let change = |cx: &mut VisualTestContext, f: &dyn Fn(&mut Workspace)| {
+            cx.update(|_, cx| {
+                view.update(cx, |ws, cx| {
+                    f(ws);
+                    cx.notify();
+                })
+            });
+            settle(cx);
+        };
+        settle(cx);
+        assert_eq!((told(&view, 1, cx), told(&view, 2, cx)), ((false, false), (false, false)));
+        change(cx, &|ws| ws.notices.message("Settings", "Not saved", true));
+        assert_eq!(told(&view, 1, cx), (false, false), "the page beside the stack froze");
+        assert_eq!(told(&view, 2, cx), (true, false), "the page under the stack takes its clicks");
+        // They trade places: the frame that moves them began with the old places.
+        change(cx, &|ws| assert!(ws.tabs.swap(1, 2)));
+        assert_eq!(told(&view, 1, cx), (true, false), "the page now under the stack");
+        assert_eq!(told(&view, 2, cx), (false, false), "the page now beside it");
+        // Closed: both play on.
+        change(cx, &|ws| ws.notices = Default::default());
+        assert_eq!((told(&view, 1, cx), told(&view, 2, cx)), ((false, false), (false, false)));
+    }
+
+    /// What the workspace told pane `id` as it drew last: (covered, hidden).
+    fn told(view: &Entity<Workspace>, id: PaneId, cx: &mut VisualTestContext) -> (bool, bool) {
+        cx.update(|_, cx| {
+            let pane = view.read(cx).browsers.panes[&id].view.read(cx);
+            (pane.covered, pane.hidden)
+        })
+    }
+
+    #[gpui::test]
+    fn the_page_hides_under_each_overlay_and_with_its_tab(cx: &mut TestAppContext) {
+        let (view, cx) = setup_tabs(cx, 2);
+        // The boot screen's fade is over.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.boot = Boot::Gone;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(told(&view, 1, cx), (false, false));
+        // A pane without a page (no data folder here) takes no keys: the workspace keeps them.
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.browser_focus(1, cx) == ws.focus);
+        });
+        // Its tab goes out of view, and comes back.
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.next_tab(&super::super::NextTab, window, cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(told(&view, 1, cx), (false, true));
+        assert_eq!(told(&view, 2, cx), (false, false));
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.prev_tab(&super::super::PrevTab, window, cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(told(&view, 1, cx), (false, false));
+        assert_eq!(told(&view, 2, cx), (false, true));
+
+        // A menu.
+        cx.update(|window, cx| {
+            let items = vec![manifold_ui::MenuItem::item("Item", |_, _| {})];
+            let at = gpui::point(px(10.0), px(10.0));
+            manifold_ui::open_menu(window, cx, manifold_ui::MenuFamily::Floating, at, items);
+        });
+        cx.run_until_parked();
+        assert_eq!(told(&view, 1, cx), (true, false));
+        cx.update(|window, cx| {
+            let host = manifold_ui::OverlayHost::for_window(window, cx).unwrap();
+            host.update(cx, |h, cx| h.close_menu(cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(told(&view, 1, cx), (false, false));
+
+        // A notice card.
+        let notice = Notice { kind: NoticeKind::Done, body: "Done".into(), color: 0 };
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.notices.show("pane-2", "Web", notice, manifold_ui::mono_ms());
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(told(&view, 1, cx), (true, false));
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.notices.take("pane-2", NoticeKind::Done);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(told(&view, 1, cx), (false, false));
+
+        // The boot screen.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.boot = Boot::Showing;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(told(&view, 1, cx), (true, false));
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.boot = Boot::Gone;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(told(&view, 1, cx), (false, false));
+
+        // A dialog.
+        cx.update(|window, cx| {
+            manifold_ui::confirm(window, cx, "Close?", "Body", "Close", "Cancel", |_, _, _| {});
+        });
+        cx.run_until_parked();
+        assert_eq!(told(&view, 1, cx), (true, false));
+    }
+}

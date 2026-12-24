@@ -1,0 +1,235 @@
+//! The keystore password on Linux, where Electron keeps it. On KDE that is KWallet
+//! ([`crate::kwallet`]); everywhere else Chromium's libsecret item (`key_storage_libsecret.cc`) in
+//! the Secret Service (GNOME Keyring, or anything else speaking `org.freedesktop.secrets`), found
+//! by its `application` attribute in any collection, as libsecret's lookup does, and created in
+//! the default collection with Chromium's label and schema. Which one is Chromium's choice for the
+//! desktop ([`store`]), so both apps always use the same password.
+
+use crate::kwallet::{self, Daemon};
+use crate::{SecretsError, Zeroizing};
+use futures_lite::future::block_on;
+use oo7::dbus::{Collection, Item, Service};
+
+const SCHEMA: &str = "chrome_libsecret_os_crypt_password_v2";
+/// Chromium's `KeyStorageLinux::kKey`, the same for every app.
+const LABEL: &str = "Chromium Safe Storage";
+
+/// The password stored for `app`, `None` when there is none. Unlocks its collection (opens the
+/// wallet) if needed, which may show the keystore's own prompt.
+pub(crate) fn read(app: &str) -> Result<Option<Zeroizing<String>>, SecretsError> {
+    match current()? {
+        Store::SecretService => read_secret_service(app),
+        Store::KWallet(daemon) => kwallet::read(daemon, app),
+    }
+}
+
+/// The password stored for `app`, or `fresh` stored as a new one when there is none. Never
+/// replaces one that is there.
+pub(crate) fn read_or_create(
+    app: &str,
+    fresh: Zeroizing<String>,
+) -> Result<Zeroizing<String>, SecretsError> {
+    match current()? {
+        Store::SecretService => read_or_create_secret_service(app, fresh),
+        Store::KWallet(daemon) => kwallet::read_or_create(daemon, app, fresh),
+    }
+}
+
+fn current() -> Result<Store, SecretsError> {
+    store(&|name| std::env::var(name).ok()).ok_or(SecretsError::NoKeystore)
+}
+
+fn read_secret_service(app: &str) -> Result<Option<Zeroizing<String>>, SecretsError> {
+    let service = connect()?;
+    block_on(async {
+        match find(&service, app).await? {
+            Some(item) => secret_of(&item).await.map(Some),
+            None => Ok(None),
+        }
+    })
+}
+
+fn read_or_create_secret_service(
+    app: &str,
+    fresh: Zeroizing<String>,
+) -> Result<Zeroizing<String>, SecretsError> {
+    let service = connect()?;
+    block_on(async {
+        if let Some(item) = find(&service, app).await? {
+            return secret_of(&item).await;
+        }
+        let collection = service.default_collection().await.map_err(unavailable)?;
+        unlock(&collection).await?;
+        let attributes = [("xdg:schema", SCHEMA), ("application", app)];
+        let mine = collection
+            .create_item(LABEL, &attributes, fresh.as_str(), false, None)
+            .await
+            .map_err(unavailable)?;
+        // Another first start (this app's or Electron's) may have created one at the same moment.
+        // Every later lookup takes the first item found, so that one is the password: take it and
+        // drop ours, or values sealed now would not open after the next start.
+        match find(&service, app).await.ok().flatten() {
+            Some(first) if first.path().as_str() != mine.path().as_str() => {
+                let theirs = secret_of(&first).await?;
+                let _ = mine.delete(None).await;
+                Ok(theirs)
+            }
+            _ => Ok(fresh),
+        }
+    })
+}
+
+fn connect() -> Result<Service, SecretsError> {
+    block_on(Service::new()).map_err(unavailable)
+}
+
+/// The first item for `app` in any collection. A collection that cannot be searched makes the
+/// whole answer unknown (no keystore), never "none": `read_or_create` would then store a second
+/// password beside the one that collection may hold.
+async fn find(service: &Service, app: &str) -> Result<Option<Item>, SecretsError> {
+    for collection in service.collections().await.map_err(unavailable)? {
+        let items = collection.search_items(&[("application", app)]).await.map_err(unavailable)?;
+        if let Some(item) = items.into_iter().next() {
+            return Ok(Some(item));
+        }
+    }
+    Ok(None)
+}
+
+async fn secret_of(item: &Item) -> Result<Zeroizing<String>, SecretsError> {
+    if item.is_locked().await.map_err(unreadable)? {
+        item.unlock(None).await.map_err(unreadable)?;
+    }
+    let secret = item.secret().await.map_err(unreadable)?;
+    let text = std::str::from_utf8(secret.as_bytes()).map_err(|_| SecretsError::KeyUnreadable)?;
+    if text.is_empty() {
+        return Err(SecretsError::KeyUnreadable);
+    }
+    Ok(Zeroizing::new(text.to_owned()))
+}
+
+async fn unlock(collection: &Collection) -> Result<(), SecretsError> {
+    if collection.is_locked().await.map_err(unavailable)? {
+        collection.unlock(None).await.map_err(unavailable)?;
+    }
+    Ok(())
+}
+
+fn unavailable(e: oo7::dbus::Error) -> SecretsError {
+    log::debug!("secret service: {e}");
+    SecretsError::NoKeystore
+}
+
+fn unreadable(e: oo7::dbus::Error) -> SecretsError {
+    log::debug!("secret service item: {e}");
+    SecretsError::KeyUnreadable
+}
+
+/// Where Electron keeps the password on this desktop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Store {
+    SecretService,
+    KWallet(Daemon),
+}
+
+/// Chromium's choice (`SelectBackend` over `GetDesktopEnvironment`): KWallet on KDE 4, 5 and 6,
+/// nothing on KDE 3 (`None`: Electron has no keystore there, so storing a password would make one
+/// Electron never sees). Every other desktop gets the Secret Service: Chromium's own list, and
+/// also where Chromium has none (sway, no desktop), where the native app still uses a Secret
+/// Service that answers.
+///
+/// `XDG_CURRENT_DESKTOP` first (a `:` list, the first desktop it knows decides; KDE's version is
+/// `KDE_SESSION_VERSION`), then `DESKTOP_SESSION`, then the old variables.
+pub(crate) fn store(var: &dyn Fn(&str) -> Option<String>) -> Option<Store> {
+    const OTHERS: [&str; 9] =
+        ["Unity", "Deepin", "GNOME", "X-Cinnamon", "Pantheon", "XFCE", "UKUI", "LXQt", "COSMIC"];
+    let kde4 = Some(Store::KWallet(Daemon::Kwalletd));
+    // KDE 3 did not speak D-Bus, so Chromium has no KWallet there.
+    let kde3 = None;
+    let has_version = var("KDE_SESSION_VERSION").is_some();
+    if let Some(current) = var("XDG_CURRENT_DESKTOP") {
+        for desktop in current.split(':').map(str::trim) {
+            if desktop == "KDE" {
+                return match var("KDE_SESSION_VERSION").as_deref() {
+                    Some("5") => Some(Store::KWallet(Daemon::Kwalletd5)),
+                    Some("6") => Some(Store::KWallet(Daemon::Kwalletd6)),
+                    _ => kde4,
+                };
+            }
+            if OTHERS.contains(&desktop) {
+                return Some(Store::SecretService);
+            }
+        }
+    }
+    if let Some(session) = var("DESKTOP_SESSION") {
+        match session.as_str() {
+            "kde4" | "kde-plasma" => return kde4,
+            "kde" => return if has_version { kde4 } else { kde3 },
+            "deepin" | "gnome" | "mate" | "xubuntu" | "ukui" => return Some(Store::SecretService),
+            s if s.contains("xfce") => return Some(Store::SecretService),
+            _ => {}
+        }
+    }
+    if var("GNOME_DESKTOP_SESSION_ID").is_none() && var("KDE_FULL_SESSION").is_some() {
+        return if has_version { kde4 } else { kde3 };
+    }
+    Some(Store::SecretService)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Daemon, Store, store};
+
+    fn on(vars: &[(&str, &str)]) -> Option<Store> {
+        store(&|name| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned()))
+    }
+
+    #[test]
+    fn kwallet_only_on_kde() {
+        let wallet = |daemon| Some(Store::KWallet(daemon));
+        let kde = [
+            (
+                &[("XDG_CURRENT_DESKTOP", "KDE"), ("KDE_SESSION_VERSION", "5")][..],
+                Daemon::Kwalletd5,
+            ),
+            (&[("XDG_CURRENT_DESKTOP", "KDE"), ("KDE_SESSION_VERSION", "6")], Daemon::Kwalletd6),
+            (
+                &[("XDG_CURRENT_DESKTOP", "ubuntu:KDE"), ("KDE_SESSION_VERSION", "6")],
+                Daemon::Kwalletd6,
+            ),
+            (
+                &[("XDG_CURRENT_DESKTOP", "KDE:GNOME"), ("KDE_SESSION_VERSION", "5")],
+                Daemon::Kwalletd5,
+            ),
+            // Chromium's KDE 4: no version, or one it does not know.
+            (&[("XDG_CURRENT_DESKTOP", "KDE")], Daemon::Kwalletd),
+            (&[("XDG_CURRENT_DESKTOP", "KDE"), ("KDE_SESSION_VERSION", "7")], Daemon::Kwalletd),
+            (&[("DESKTOP_SESSION", "kde-plasma"), ("KDE_SESSION_VERSION", "6")], Daemon::Kwalletd),
+            (&[("DESKTOP_SESSION", "kde4")], Daemon::Kwalletd),
+            (&[("DESKTOP_SESSION", "kde"), ("KDE_SESSION_VERSION", "4")], Daemon::Kwalletd),
+            (&[("KDE_FULL_SESSION", "true"), ("KDE_SESSION_VERSION", "4")], Daemon::Kwalletd),
+        ];
+        for (vars, daemon) in kde {
+            assert_eq!(on(vars), wallet(daemon), "{vars:?}");
+        }
+        // KDE 3: Electron has no keystore there, so neither does the native app.
+        assert_eq!(on(&[("DESKTOP_SESSION", "kde")]), None);
+        assert_eq!(on(&[("KDE_FULL_SESSION", "true")]), None);
+        // Electron 43 measured: GNOME and XFCE take libsecret; sway and nothing take none, where
+        // the native app still uses a Secret Service that answers.
+        for vars in [
+            &[("XDG_CURRENT_DESKTOP", "GNOME")][..],
+            &[("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")],
+            &[("XDG_CURRENT_DESKTOP", "GNOME:KDE")],
+            &[("XDG_CURRENT_DESKTOP", "XFCE")],
+            &[("XDG_CURRENT_DESKTOP", "sway")],
+            &[("XDG_CURRENT_DESKTOP", "X-Cinnamon"), ("DESKTOP_SESSION", "kde")],
+            &[("DESKTOP_SESSION", "xfce4"), ("KDE_FULL_SESSION", "true")],
+            &[("GNOME_DESKTOP_SESSION_ID", "x"), ("KDE_FULL_SESSION", "true")],
+            &[("KDE_SESSION_VERSION", "6")],
+            &[],
+        ] {
+            assert_eq!(on(vars), Some(Store::SecretService), "{vars:?}");
+        }
+    }
+}

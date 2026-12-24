@@ -1,0 +1,11 @@
+# Device B: a round, then "Theme files" off under "Sync on this device".
+action settings::OpenSyncSettings
+wait "Sync now" 30s
+gone "Syncing…" 30s
+click "Sync now"
+pause 500ms
+gone "Syncing…" 30s
+wait "Synced" 10s
+click "Theme files"
+pause 1s
+picture b-themes-off

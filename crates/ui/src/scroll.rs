@@ -1,0 +1,266 @@
+//! A vertical scroll area with Electron's scrollbar (`27-scrollbars.css`): a 10 px gutter beside
+//! the content while it overflows, a thumb 6 px wide inside it (2 px transparent all round),
+//! `--scroll`, `--scroll-hover` under the pointer. Drag the thumb, click the gutter to page.
+
+use gpui::{
+    AnyElement, App, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    ScrollHandle, Window, canvas, div, point, prelude::*, px,
+};
+use manifold_core::chrome::ChromeTheme;
+
+use crate::{chrome, hsla};
+
+/// The gutter's width; it takes room beside the content while the content overflows.
+pub const GUTTER: f32 = 10.0;
+/// The transparent border around the visible thumb.
+const INSET: f32 = 2.0;
+const MIN_THUMB: f32 = 20.0;
+
+/// The thumb's top and length in a track as tall as the `viewport`, for `content` scrolled by
+/// `offset`.
+pub fn thumb_metrics(viewport: f32, content: f32, offset: f32) -> (f32, f32) {
+    if content <= viewport || viewport <= 0.0 {
+        return (0.0, viewport.max(0.0));
+    }
+    let length = (viewport * viewport / content).clamp(MIN_THUMB.min(viewport), viewport);
+    let max_offset = content - viewport;
+    let top = offset.clamp(0.0, max_offset) / max_offset * (viewport - length);
+    (top, length)
+}
+
+/// The scroll offset that puts the thumb's top at `top`.
+pub fn offset_for_thumb(top: f32, viewport: f32, content: f32) -> f32 {
+    let (_, length) = thumb_metrics(viewport, content, 0.0);
+    let track = viewport - length;
+    if track <= 0.0 {
+        return 0.0;
+    }
+    top.clamp(0.0, track) / track * (content - viewport)
+}
+
+/// A click in the gutter below (`down`) or above the thumb: one viewport further.
+pub fn page(offset: f32, viewport: f32, content: f32, down: bool) -> f32 {
+    let max = (content - viewport).max(0.0);
+    (if down { offset + viewport } else { offset - viewport }).clamp(0.0, max)
+}
+
+/// A dragged thumb: where the pointer and the thumb's top were when the drag began.
+#[derive(Clone, Copy)]
+struct Drag {
+    pointer_y: Pixels,
+    thumb_top: f32,
+}
+
+/// Content that scrolls vertically, with the scrollbar beside it while it overflows. The caller
+/// keeps the `ScrollHandle` (to scroll to an entry, for example).
+#[derive(IntoElement)]
+pub struct ScrollArea {
+    id: ElementId,
+    handle: ScrollHandle,
+    children: Vec<AnyElement>,
+    fit: bool,
+    stable: bool,
+    pad: (f32, f32),
+    chrome: Option<ChromeTheme>,
+}
+
+impl ScrollArea {
+    /// Fills its parent.
+    pub fn new(id: impl Into<ElementId>, handle: &ScrollHandle) -> Self {
+        ScrollArea {
+            id: id.into(),
+            handle: handle.clone(),
+            children: Vec::new(),
+            fit: false,
+            stable: false,
+            pad: (0.0, 0.0),
+            chrome: None,
+        }
+    }
+
+    /// Draws its bar in `t` instead of the window's theme: a card that asks for a yes keeps the
+    /// base theme's colours under a theme file (#815).
+    pub fn chrome(mut self, t: ChromeTheme) -> Self {
+        self.chrome = Some(t);
+        self
+    }
+
+    /// Keeps the gutter's room while nothing overflows too (`scrollbar-gutter: stable`): the rows
+    /// keep their width when the bar comes and goes.
+    pub fn stable_gutter(mut self) -> Self {
+        self.stable = true;
+        self
+    }
+
+    /// Room between the content and the gutter, and after the last child (that room is a child
+    /// of its own, after the caller's, so their indices for `ScrollHandle::scroll_to_item` stay).
+    pub fn padding(mut self, right: f32, bottom: f32) -> Self {
+        self.pad = (right, bottom);
+        self
+    }
+
+    /// As tall as its content, but shrinking (and scrolling) inside a parent with a maximum
+    /// height, like a menu.
+    pub fn fit(mut self) -> Self {
+        self.fit = true;
+        self
+    }
+}
+
+impl ParentElement for ScrollArea {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for ScrollArea {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = self.chrome.unwrap_or(*chrome(cx));
+        let handle = self.handle.clone();
+        // Sizes from the last frame; the first frame has none and shows no bar yet.
+        let viewport = handle.bounds().size.height.as_f32();
+        let max = handle.max_offset().y.as_f32().max(0.0);
+        let offset = (-handle.offset().y.as_f32()).clamp(0.0, max);
+        let content = viewport + max;
+        let overflows = max > 0.5;
+        let (top, length) = thumb_metrics(viewport, content, offset);
+        let drag = window.use_keyed_state(
+            ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "drag".into()),
+            cx,
+            |_, _| None::<Drag>,
+        );
+        let dragging = *drag.read(cx);
+        // What changes the bar draws again the view it is in, never the whole window: a window
+        // refresh would make every cached terminal pane render again (#201).
+        let view = window.current_view();
+
+        let gutter_handle = handle.clone();
+        let thumb_drag = drag.clone();
+        let gutter = div()
+            .id("gutter")
+            .relative()
+            .flex_none()
+            .w(px(GUTTER))
+            .h_full()
+            .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
+                let local = (e.position.y - gutter_handle.bounds().origin.y).as_f32();
+                let to = page(offset, viewport, content, local > top + length);
+                gutter_handle.set_offset(point(px(0.0), px(-to)));
+                cx.notify(view);
+            })
+            .child(
+                div()
+                    .id("thumb")
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(top))
+                    .w(px(GUTTER))
+                    .h(px(length))
+                    .group("thumb")
+                    .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        // Draw again, so the frame installs the drag's move and up handlers. gpui
+                        // also redraws on a press over an element with an id; don't rely on it.
+                        thumb_drag.update(cx, |d, cx| {
+                            *d = Some(Drag { pointer_y: e.position.y, thumb_top: top });
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(INSET))
+                            .bottom(px(INSET))
+                            .left(px(INSET))
+                            .right(px(INSET))
+                            .rounded(crate::rpx(5.0 - INSET))
+                            .bg(hsla(if dragging.is_some() { t.scroll_hover } else { t.scroll }))
+                            .group_hover("thumb", |s| s.bg(hsla(t.scroll_hover))),
+                    ),
+            );
+
+        let watch = handle.clone();
+        let drag_end = drag.clone();
+        div()
+            .id(self.id)
+            .flex()
+            .when(!self.fit, |d| d.size_full())
+            .when(self.fit, |d| d.w_full().min_h(px(0.0)).flex_shrink(1.0))
+            .child(
+                div()
+                    .id("content")
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .when(!self.fit, |d| d.h_full())
+                    .overflow_y_scroll()
+                    .track_scroll(&self.handle)
+                    .pr(px(self.pad.0))
+                    .children(self.children)
+                    .when(self.pad.1 > 0.0, |d| d.child(div().h(px(self.pad.1)))),
+            )
+            .when(overflows, |d| d.child(gutter))
+            .when(!overflows && self.stable, |d| d.child(div().flex_none().w(px(GUTTER))))
+            .child(
+                // After layout: if the content started or stopped overflowing, or was scrolled
+                // (wheel, scroll_to_bottom), draw again so the bar follows. While the thumb is
+                // dragged, follow the pointer anywhere.
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let now_overflows = watch.max_offset().y.as_f32() > 0.5;
+                        let now_offset = -watch.offset().y.as_f32();
+                        if now_overflows != overflows || (now_offset - offset).abs() > 0.5 {
+                            // A notify while drawing is dropped; ask for the next frame.
+                            window.on_next_frame(move |_, cx| cx.notify(view));
+                        }
+                        let Some(d) = dragging else { return };
+                        let moving = watch.clone();
+                        window.on_mouse_event(move |e: &MouseMoveEvent, _, _, cx| {
+                            let new_top = d.thumb_top + (e.position.y - d.pointer_y).as_f32();
+                            let to = offset_for_thumb(new_top, viewport, content);
+                            moving.set_offset(point(px(0.0), px(-to)));
+                            cx.notify(view);
+                        });
+                        let ending = drag_end.clone();
+                        window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                            ending.update(cx, |d, _| *d = None);
+                            cx.notify(view);
+                        });
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{offset_for_thumb, page, thumb_metrics};
+
+    #[test]
+    fn the_thumb_shows_the_visible_part() {
+        assert_eq!(thumb_metrics(100.0, 400.0, 0.0), (0.0, 25.0));
+        assert_eq!(thumb_metrics(100.0, 400.0, 300.0), (75.0, 25.0));
+        assert_eq!(thumb_metrics(100.0, 400.0, 150.0), (37.5, 25.0));
+        // Nothing to scroll: the thumb fills the track (and the caller hides the bar).
+        assert_eq!(thumb_metrics(100.0, 80.0, 0.0), (0.0, 100.0));
+        // Very long content: never shorter than 20 px, still reaching the bottom.
+        assert_eq!(thumb_metrics(100.0, 100_000.0, 0.0), (0.0, 20.0));
+        assert_eq!(thumb_metrics(100.0, 100_000.0, 99_900.0), (80.0, 20.0));
+    }
+
+    #[test]
+    fn dragging_the_thumb_maps_back_to_an_offset() {
+        assert_eq!(offset_for_thumb(37.5, 100.0, 400.0), 150.0);
+        assert_eq!(offset_for_thumb(-10.0, 100.0, 400.0), 0.0);
+        assert_eq!(offset_for_thumb(500.0, 100.0, 400.0), 300.0);
+    }
+
+    #[test]
+    fn a_click_in_the_gutter_pages() {
+        assert_eq!(page(0.0, 100.0, 400.0, true), 100.0);
+        assert_eq!(page(250.0, 100.0, 400.0, true), 300.0);
+        assert_eq!(page(50.0, 100.0, 400.0, false), 0.0);
+    }
+}

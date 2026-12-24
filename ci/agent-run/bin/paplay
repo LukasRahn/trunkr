@@ -1,0 +1,5 @@
+#!/bin/sh
+# The app's sound player for ci/agent-run/run.sh (#1008): keeps what it was asked to play as
+# $AGENT_RUN_OUT/played/<ms>-<file name>, which check.mjs reads. Plays nothing.
+mkdir -p "$AGENT_RUN_OUT/played"
+cp "$1" "$AGENT_RUN_OUT/played/$(date +%s%3N)-$(basename "$1")"

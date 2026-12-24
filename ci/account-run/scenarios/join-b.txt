@@ -1,0 +1,18 @@
+# Device B: signs in to the same account, unlocks sync with the passphrase, trusts this device.
+action account::SignIn
+wait "Forgot password?" 20s
+type "sync@example.test"
+keys tab
+type "sync-pass-1234"
+keys enter
+gone "Forgot password?" 20s
+action settings::OpenSyncSettings
+wait "Unlock" 20s
+click "Unlock"
+wait "Unlock sync"
+type "a long sync passphrase 42"
+keys enter
+wait "Synced" 30s
+click "Trust this device"
+pause 1s
+picture b-joined

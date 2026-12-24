@@ -1,0 +1,148 @@
+; Custom NSIS include (electron-builder.yml `nsis.include`). electron-builder inserts customInit
+; into the installer's .onInit (after initMultiUser), customInstall at the end of the install
+; section (after files, registry and shortcuts, right before the app is started), the
+; customUnInstallCheck* hooks into handleUninstallResult, and customUnInstall into the uninstall
+; section, before the files are removed.
+
+; #1043 - a banner while an UPDATE installs silently.
+;
+; Every Windows update runs this installer with `--updated /S` (updater-factory.ts passes
+; isSilent=true), and a silent NSIS install has NO window at all: measured 68s from the old app
+; quitting to the new one starting, with no window and no taskbar entry. Meanwhile the installer
+; moves the old $INSTDIR aside and unpacks the new one, so Manifold.exe briefly does not exist.
+; Manifold looks crashed, the user clicks the pinned taskbar shortcut, and Windows answers "the item
+; has been changed or moved" and offers to DELETE the pin. The banner says what is going on.
+;
+; Why not isSilent=false instead: this is the assisted installer (oneClick: false). With --updated it
+; skips the directory page but still asks "install for whom?" and shows the finish page,
+; and --force-run (the relaunch after "Restart & install" / the startup gate) only acts on a SILENT
+; install. Every update would need clicks and would no longer reopen the app.
+;
+; Only ${Silent} AND ${isUpdated}: a fresh or interactive install is untouched (it has its own UI,
+; and a scripted `/S` deployment wants none). Not in the UAC inner instance: a silent update of a
+; per-machine install re-launches this installer elevated, and the outer process - which waits for
+; the inner one, and so keeps its banner up - already shows one.
+;
+; HWND_TOPMOST: without it the banner can open BEHIND other windows, as it did in a probe launched
+; without foreground rights - and the ordinary-quit install may well run without them, since the
+; user has moved on by then. Topmost makes it visible either way. SWP_NOACTIVATE only keeps OUR
+; SetWindowPos from activating it: the banner dialog activates itself when it is created if the
+; installer holds foreground rights. That is harmless - then the focus was on the Manifold window
+; that just closed.
+!define UPDATE_BANNER_TEXT "Updating Manifold..."
+
+!macro customInit
+  ${If} ${Silent}
+  ${AndIf} ${isUpdated}
+  ${AndIfNot} ${UAC_IsInnerInstance}
+    Banner::show "${UPDATE_BANNER_TEXT}"
+    ; getWindow pushes the HWND; Exch/Pop borrow $0 for it without clobbering the caller's $0.
+    Banner::getWindow
+    Exch $0
+    ; HWND_TOPMOST (-1); 0x13 = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+    System::Call 'user32::SetWindowPos(p r0, p -1, i 0, i 0, i 0, i 0, i 0x13)'
+    Pop $0
+  ${EndIf}
+!macroend
+
+; The banner is taken down in two places, and otherwise dies with the installer process (it runs
+; on its own thread; measured: gone on exit, exit code 0, $PLUGINSDIR cleaned up):
+;  - customInstall: files, registry and shortcuts are in place, Manifold.exe exists again and the
+;    pin works, so the banner's job is done. It must not still sit on top when the template starts
+;    the new Manifold right after (the template HideWindow's its own window there for the same
+;    reason: "otherwise app window will be in background").
+;  - right before the one error box a silent update can still show (the uninstall check below).
+; Found BY TITLE instead of Banner::destroy, because on a per-machine update both points run in the
+; elevated INNER instance while the banner belongs to the OUTER one, and Banner::destroy only
+; reaches the calling process's own banner. FindWindow + SW_HIDE works across processes (measured
+; between two processes at the same integrity level; an elevated caller is not blocked by UIPI
+; either, but that case is not measured). With no banner anywhere (a fresh or interactive install,
+; which reaches customInstall too) FindWindow returns 0 and ShowWindow on 0 is a no-op (measured:
+; exit code 0, twice in a row). $R9 is a scratch register: electron-builder's own flag tests
+; (${isUpdated} and the rest) overwrite it all the time.
+!macro hideUpdateBanner
+  FindWindow $R9 "#32770" "${UPDATE_BANNER_TEXT}"
+  ShowWindow $R9 ${SW_HIDE}
+!macroend
+
+!macro customInstall
+  !insertmacro hideUpdateBanner
+!macroend
+
+; The one box a silent update can still show. handleUninstallResult (app-builder-lib's
+; templates/nsis/include/installUtil.nsh) raises `MessageBox MB_OK "$(uninstallFailed): $R0"` with
+; NO /SD when the old version's uninstaller keeps failing (e.g. un.atomicRMDir cannot move a busy
+; file), so it appears even under /S - NOT topmost, i.e. underneath our topmost banner - and the
+; installer then waits on it forever, with "Updating Manifold..." on screen for good. The only hook
+; is customUnInstallCheck / customUnInstallCheckCurrentUser, and defining one REPLACES the default
+; check (the template inserts it and then Returns). So this macro is that default check VERBATIM
+; plus one hideUpdateBanner before the box. nsis-update-banner.test.ts compares it with the
+; installed template, so an electron-builder change to the default goes red instead of being
+; silently shadowed here.
+!macro updateBannerUninstallCheck
+  IfErrors 0 +3
+  DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+  Return
+
+  ${if} $R0 != 0
+    !insertmacro hideUpdateBanner
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+    DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
+    SetErrorLevel 2
+    Quit
+  ${endif}
+!macroend
+
+!macro customUnInstallCheck
+  !insertmacro updateBannerUninstallCheck
+!macroend
+
+!macro customUnInstallCheckCurrentUser
+  !insertmacro updateBannerUninstallCheck
+!macroend
+
+; #363 - "delete my data" at the uninstall.
+;
+; electron-builder's own switch (`deleteAppDataOnUninstall`, `--delete-app-data`) is not used: its
+; template deletes $APPDATA\<name> with name `manifold`, which is ELECTRON's folder, and never
+; touches `manifold-native` (app-builder-lib 26.15.3, templates/nsis/uninstaller.nsh). Instead the
+; app itself deletes, as `Manifold.exe --delete-user-data` (manifold_pulse::uninstall, where
+; `cargo test` reaches it): the native data folder, the updater's folder, ~/.manifold and the Pulse
+; hook, the hook's registration first, and never Electron's folder. customUnInstall runs before the
+; template removes the files, so the exe is still there.
+;
+; Deleted only when the user asked:
+;  - never at an update: every update runs the OLD uninstaller with `--updated /S /KEEP_APP_DATA`
+;    (installUtil.nsh, uninstallOldVersion), and an interactive install over an older one does too;
+;  - never at a silent uninstall (/S, as the updates and the CI's install and update checks run
+;    it): the question's /SD answer is No;
+;  - otherwise a Yes/No question, No by default; or `--delete-user-data` on the command line, the
+;    explicit yes a scripted (silent) uninstall can give. `--updated` wins over it.
+; Per-machine install: the elevated uninstaller deletes the data of the account it runs as.
+!define DELETE_DATA_PROMPT "Also delete your Manifold data on this PC, including Claude logins and transcripts?"
+!define DELETE_DATA_FAILED "Some Manifold data could not be deleted."
+
+!macro customUnInstall
+  StrCpy $R2 "0"
+  ${IfNot} ${isUpdated}
+    ClearErrors
+    ${GetParameters} $R0
+    ${GetOptions} $R0 "--delete-user-data" $R1
+    ${IfNot} ${Errors}
+      StrCpy $R2 "1"
+    ${Else}
+      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "${DELETE_DATA_PROMPT}" /SD IDNO IDNO +2
+      StrCpy $R2 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "1"
+    DetailPrint "Deleting the user's Manifold data"
+    ClearErrors
+    ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --delete-user-data' $R0
+    ${If} ${Errors}
+    ${OrIf} $R0 != 0
+      DetailPrint "Not all user data deleted: $R0"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "${DELETE_DATA_FAILED}" /SD IDOK
+    ${EndIf}
+  ${EndIf}
+!macroend

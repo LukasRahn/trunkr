@@ -1,0 +1,264 @@
+--- gpui-pre/src/text_system/line.rs
++++ gpui-pre/src/text_system/line.rs
+@@ -142,6 +142,11 @@
+             &mut Window,
+         ),
+     ) -> Result<()> {
++        // Manifold: a scripted run finds the line here (`Window::painted_text`).
++        if window.records_painted_text() {
++            let bounds = text_bounds(origin, &self.layout, line_height, align, align_width, &[]);
++            window.note_painted_text(&self.text, bounds, line_height);
++        }
+         paint_line(
+             origin,
+             &self.layout,
+@@ -470,6 +475,18 @@
+             Some(bounds) => Some(bounds.size.width),
+             None => self.layout.wrap_width,
+         };
++        // Manifold: a scripted run finds the line here (`Window::painted_text`).
++        if window.records_painted_text() {
++            let painted = text_bounds(
++                origin,
++                &self.layout.unwrapped_layout,
++                line_height,
++                align,
++                align_width,
++                &self.wrap_boundaries,
++            );
++            window.note_painted_text(&self.text, painted, line_height);
++        }
+ 
+         paint_line(
+             origin,
+@@ -983,6 +1000,40 @@
+     bounds
+ }
+ 
++/// Manifold: where a line's glyphs are, the union of its rows as aligned (unlike
++/// `line_paint_bounds`, which starts from the unwrapped line's whole width at `origin`).
++fn text_bounds(
++    origin: Point<Pixels>,
++    layout: &LineLayout,
++    line_height: Pixels,
++    align: TextAlign,
++    align_width: Option<Pixels>,
++    wrap_boundaries: &[WrapBoundary],
++) -> Bounds<Pixels> {
++    let align_width = align_width.unwrap_or(layout.width);
++    let row_ends = wrap_boundaries
++        .iter()
++        .map(|boundary| layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].position.x)
++        .chain([layout.width]);
++    let mut row_start = Pixels::ZERO;
++    let mut bounds: Option<Bounds<Pixels>> = None;
++    for (row, row_end) in row_ends.enumerate() {
++        let width = row_end - row_start;
++        let offset = match align {
++            TextAlign::Left => Pixels::ZERO,
++            TextAlign::Center => (align_width - width) / 2.,
++            TextAlign::Right => align_width - width,
++        };
++        let this = Bounds::new(
++            point(origin.x + offset, origin.y + line_height * row as f32),
++            size(width, line_height),
++        );
++        bounds = Some(bounds.map_or(this, |b| b.union(&this)));
++        row_start = row_end;
++    }
++    bounds.unwrap_or_else(|| Bounds::new(origin, size(Pixels::ZERO, line_height)))
++}
++
+ fn aligned_origin_x(
+     origin: Point<Pixels>,
+     align_width: Pixels,
+--- gpui-pre/src/window.rs
++++ gpui-pre/src/window.rs
+@@ -1048,6 +1048,8 @@
+     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
+     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
+     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
++    /// Manifold: the lines of text painted in this frame, while the window records them.
++    pub(crate) painted_text: Vec<PaintedText>,
+     #[cfg(any(test, feature = "test-support"))]
+     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
+     #[cfg(any(test, feature = "test-support"))]
+@@ -1072,6 +1074,7 @@
+ #[derive(Clone, Default)]
+ pub(crate) struct PaintIndex {
+     scene_index: usize,
++    painted_text_index: usize,
+     #[cfg(any(test, feature = "test-support"))]
+     debug_bounds_index: usize,
+     mouse_listeners_index: usize,
+@@ -1104,6 +1107,7 @@
+             input_handlers: Vec::new(),
+             tooltip_requests: Vec::new(),
+             cursor_styles: Vec::new(),
++            painted_text: Vec::new(),
+ 
+             #[cfg(any(test, feature = "test-support"))]
+             debug_bounds: FxHashMap::default(),
+@@ -1128,6 +1132,7 @@
+         self.input_handlers.clear();
+         self.tooltip_requests.clear();
+         self.cursor_styles.clear();
++        self.painted_text.clear();
+         self.hitboxes.clear();
+         self.window_control_hitboxes.clear();
+         self.deferred_draws.clear();
+@@ -1303,6 +1308,21 @@
+     #[cfg(feature = "profiler")]
+     debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
+     pub(crate) a11y: A11y,
++    /// Manifold: whether painted lines of text are kept ([`Window::record_painted_text`]).
++    recording_text: bool,
++}
++
++/// Manifold: a line of text as painted, for a scripted run that clicks on a text or waits for one.
++#[derive(Clone, Debug)]
++pub struct PaintedText {
++    /// The text the line was shaped from.
++    pub text: SharedString,
++    /// Where the line was painted, in the window's pixels: the whole line, wrapped rows too.
++    pub bounds: Bounds<Pixels>,
++    /// The part of it inside the content mask it was painted in: what can show.
++    pub visible: Bounds<Pixels>,
++    /// The height of one row: `bounds` higher than that is a wrapped line.
++    pub line_height: Pixels,
+ }
+ 
+ #[derive(Clone, Debug, Default)]
+@@ -2205,6 +2225,7 @@
+                 accessibility_force_disabled,
+                 initial_window_title,
+             ),
++            recording_text: false,
+         })
+     }
+ 
+@@ -4047,6 +4068,7 @@
+     pub(crate) fn paint_index(&self) -> PaintIndex {
+         PaintIndex {
+             scene_index: self.next_frame.scene.len(),
++            painted_text_index: self.next_frame.painted_text.len(),
+             #[cfg(any(test, feature = "test-support"))]
+             debug_bounds_index: self.next_frame.debug_bounds_records.len(),
+             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
+@@ -4059,6 +4081,11 @@
+     }
+ 
+     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
++        // Manifold: a cached element's text is still on screen, where it was.
++        self.next_frame.painted_text.extend_from_slice(
++            &self.rendered_frame.painted_text
++                [range.start.painted_text_index..range.end.painted_text_index],
++        );
+         // Cached elements still exist in the frame even when their paint methods don't run.
+         #[cfg(any(test, feature = "test-support"))]
+         for (selector, bounds) in &self.rendered_frame.debug_bounds_records
+@@ -7007,6 +7034,42 @@
+         self.a11y.is_active()
+     }
+ 
++    /// Manifold: keep every line of text painted from the next frame on (or stop), for
++    /// [`Window::painted_text`]. Off by default: it costs a little per line.
++    pub fn record_painted_text(&mut self, on: bool) {
++        self.recording_text = on;
++        self.refresh();
++    }
++
++    /// Manifold: the lines of text the last frame painted, in paint order, while
++    /// [`Window::record_painted_text`] is on.
++    pub fn painted_text(&self) -> &[PaintedText] {
++        &self.rendered_frame.painted_text
++    }
++
++    /// Manifold: whether painted lines of text are kept, so a line works out its bounds only then.
++    pub(crate) fn records_painted_text(&self) -> bool {
++        self.recording_text
++    }
++
++    /// Manifold: a line of text is painted at `bounds`, `line_height` a row.
++    pub(crate) fn note_painted_text(
++        &mut self,
++        text: &SharedString,
++        bounds: Bounds<Pixels>,
++        line_height: Pixels,
++    ) {
++        if !self.recording_text || text.is_empty() {
++            return;
++        }
++        let visible = bounds.intersect(&self.content_mask().bounds);
++        if visible.size.width <= Pixels::ZERO || visible.size.height <= Pixels::ZERO {
++            return;
++        }
++        let text = text.clone();
++        self.next_frame.painted_text.push(PaintedText { text, bounds, visible, line_height });
++    }
++
+     /// Debug representation of the last frame's accessibility information.
+     pub fn debug_a11y_tree_json(&self) -> Option<String> {
+         self.a11y.debug_tree_json()
+--- gpui-pre/src/app/test_context.rs
++++ gpui-pre/src/app/test_context.rs
+@@ -1008,6 +1008,13 @@
+         self.simulate_window_visibility_change(self.window, visibility);
+     }
+ 
++    /// Manifold: an accessibility client connects to the window (see
++    /// [`TestWindow::simulate_a11y_activation`]); the tree is built from the next frame on.
++    pub fn simulate_a11y_activation(&mut self) {
++        self.cx.test_window(self.window).simulate_a11y_activation();
++        self.background_executor.run_until_parked();
++    }
++
+     /// Simulates the window moving to a display with a different scale factor.
+     pub fn simulate_scale_factor_change(&self, scale_factor: f32) {
+         self.simulate_window_scale_factor_change(self.window, scale_factor)
+--- gpui-pre/src/platform/test/window.rs
++++ gpui-pre/src/platform/test/window.rs
+@@ -58,6 +58,8 @@
+     appearance: WindowAppearance,
+     external_drag_files: Vec<(PathBuf, bool)>,
+     start_external_drag_result: bool,
++    // Manifold: what the window gave its accessibility adapter, for a test to activate it.
++    a11y_callbacks: Option<crate::A11yCallbacks>,
+ }
+ 
+ #[derive(Clone)]
+@@ -133,6 +135,7 @@
+             appearance: WindowAppearance::Light,
+             external_drag_files: Vec::new(),
+             start_external_drag_result: false,
++            a11y_callbacks: None,
+         })))
+     }
+     pub fn simulate_scheduled_frame(&self) -> bool {
+@@ -300,12 +303,26 @@
+         self.0.lock().external_drag_files.clone()
+     }
+ 
++    /// Manifold: an accessibility client connects, as a screen reader or a dictation app
++    /// would; from the next frame on the window builds its accessibility tree.
++    pub fn simulate_a11y_activation(&self) {
++        let lock = self.0.lock();
++        if let Some(callbacks) = lock.a11y_callbacks.as_ref() {
++            (callbacks.activation)();
++        }
++    }
++
+     pub fn set_start_external_drag_result(&self, result: bool) {
+         self.0.lock().start_external_drag_result = result;
+     }
+ }
+ 
+ impl PlatformWindow for TestWindow {
++    // Manifold: kept for `simulate_a11y_activation`.
++    fn a11y_init(&self, callbacks: crate::A11yCallbacks) {
++        self.0.lock().a11y_callbacks = Some(callbacks);
++    }
++
+     fn visual_viewport_bounds(&self) -> Bounds<Pixels> {
+         let state = self.0.lock();
+         state

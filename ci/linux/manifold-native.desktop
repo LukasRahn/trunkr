@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Manifold Native
+Comment=Native terminal workspace
+Exec=manifold-native
+TryExec=manifold-native
+Icon=manifold-native
+Terminal=false
+StartupWMClass=manifold-native
+Categories=System;TerminalEmulator;
+Keywords=terminal;ssh;workspace;

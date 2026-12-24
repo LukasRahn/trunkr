@@ -1,0 +1,1729 @@
+//! The agent tools' app side (#401, flag `AGENT_TOOLS`): the Claude Code plugin in the data
+//! folder, the listener every pane's server calls, and what a call becomes: a request the main
+//! window answers (`workspace/agent_asks.rs`) with a card the user clicks. A call that needs the
+//! window's word waits for it: a pane's name, set at once, and a file, checked before its card. The
+//! rules are `manifold_core::agent_tools`'; the pipe and the server are `manifold_askpass::tools`'.
+
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use async_channel::{Receiver, Sender};
+use manifold_askpass::service::{app_helper, installed_helper};
+use manifold_askpass::tools::{Handler, ToolServer};
+use manifold_config::atomic::write_atomic;
+use manifold_core::agent_tools::{
+    ADD_FORWARD, ADD_SMOKE_CHECK, ADD_SSH, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk,
+    GET_CONTEXT, HAND_OFF, LIST_SSH_PROFILES, NAME_PANE, OPEN_FILE, OPEN_FOLDER, OPEN_URL,
+    OPEN_WORKSPACE, Outcome, PLUGIN_DIR, PLUGIN_FILES, PaneAsk, READ_OUTPUT, RUN_IN_PANE,
+    SEND_TO_PANE, SSH_RUN, START_FORWARD, STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk,
+    TEST_SSH, TOOLS_ON, UNREACHABLE, WAIT_FOR_PANE, add_forward_args, add_ssh_args, close_pane_arg,
+    close_tab_arg, create_workspace_args, forward_name_arg, hand_off_brief, is_tool,
+    open_file_args, open_folder_path, open_url_arg, pane_name_arg, read_output_lines, replace_arg,
+    run_in_pane_args, run_on_server_args, send_to_pane_args, ssh_run_args, ssh_test_args,
+    wait_for_pane_args, with_earlier, workspace_name_arg,
+};
+use manifold_core::flags::Flags;
+use manifold_core::layout::PaneId;
+use manifold_core::mcp_library::{self, SPAWN, Server};
+use manifold_core::smoke_checks::{Runs, check_arg, runs_arg};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+/// Opens a secret the config holds sealed: a library server's key (#629).
+pub type Open = Arc<dyn Fn(&str) -> Option<Zeroizing<String>> + Send + Sync>;
+
+/// The MCP library as the listener's thread reads it (#629): the servers installed here, as the
+/// settings have them now, and which of them each pane's workspace chose (#631; a pane without
+/// an entry: all of them).
+#[derive(Clone, Default)]
+struct Library {
+    servers: Arc<Mutex<Vec<Server>>>,
+    choices: Arc<Mutex<HashMap<PaneId, Vec<String>>>>,
+}
+
+impl Library {
+    fn lock(&self) -> MutexGuard<'_, Vec<Server>> {
+        self.servers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn choices(&self) -> MutexGuard<'_, HashMap<PaneId, Vec<String>>> {
+        self.choices.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The servers pane `pane` gets: the ones its workspace chose.
+    fn of(&self, pane: PaneId) -> Vec<Server> {
+        let choice = self.choices().get(&pane).cloned();
+        mcp_library::chosen(&self.lock(), choice.as_deref())
+    }
+}
+
+/// The panes whose question the user has not answered yet, and each pane's call that stopped
+/// waiting for its card (#639).
+#[derive(Clone, Default)]
+struct Asking {
+    panes: Arc<Mutex<HashSet<PaneId>>>,
+    unheard: Arc<Mutex<Unheards>>,
+}
+
+impl Asking {
+    fn lock(&self) -> MutexGuard<'_, HashSet<PaneId>> {
+        self.panes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unheard(&self) -> MutexGuard<'_, Unheards> {
+        self.unheard.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What pane `pane`'s call that stopped waiting left for this `call`: the click's answer once
+    /// it came (this call's own when it repeats that one), or the wait itself when `call` repeats
+    /// it while its card is still up. Either is taken; a card dropped unanswered leaves nothing.
+    fn take_unheard(&self, pane: PaneId, call: &str) -> Left {
+        let mut unheard = self.unheard();
+        let Some(waiting) = unheard.waiting.get(&pane) else { return Left::Nothing };
+        let same = waiting.call == call;
+        match waiting.answer.try_recv() {
+            Ok(answer) => {
+                unheard.waiting.remove(&pane);
+                if same { Left::Own(answer) } else { Left::Answer(answer) }
+            }
+            Err(mpsc::TryRecvError::Empty) if same => {
+                unheard.waiting.remove(&pane).map_or(Left::Nothing, Left::Same)
+            }
+            Err(mpsc::TryRecvError::Empty) => Left::Nothing,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                unheard.waiting.remove(&pane);
+                Left::Nothing
+            }
+        }
+    }
+}
+
+/// The calls that stopped waiting for their card, one per pane (#639), and which session of the
+/// pane each pane is in: a call that began in an earlier one leaves nothing for the next.
+#[derive(Default)]
+struct Unheards {
+    waiting: HashMap<PaneId, Unheard>,
+    sessions: HashMap<PaneId, u64>,
+}
+
+impl Unheards {
+    fn session(&self, pane: PaneId) -> u64 {
+        self.sessions.get(&pane).copied().unwrap_or_default()
+    }
+
+    /// Pane `pane` starts again or goes: what its old session's card answers is no call's.
+    fn new_session(&mut self, pane: PaneId) {
+        *self.sessions.entry(pane).or_default() += 1;
+        self.waiting.remove(&pane);
+    }
+
+    /// `waiting`, for the pane's next call, unless the pane's session that made it is over.
+    fn keep(&mut self, pane: PaneId, session: u64, waiting: Unheard) {
+        if self.session(pane) == session {
+            self.waiting.insert(pane, waiting);
+        }
+    }
+}
+
+/// A call that stopped waiting for its card's click (#639): which call it was (its tool and
+/// arguments), and where the click's answer arrives.
+struct Unheard {
+    call: String,
+    answer: mpsc::Receiver<Outcome>,
+}
+
+/// What a pane's earlier call left for its next one.
+enum Left {
+    Nothing,
+    /// The user answered its card since: this call says so, once.
+    Answer(Outcome),
+    /// The same, and this call repeats it: the answer is this call's own, and no second card.
+    Own(Outcome),
+    /// This call repeats it and its card is still up: it waits for that card.
+    Same(Unheard),
+}
+
+/// The window's outcome for a call that waits for it.
+pub type Reply = SyncSender<Outcome>;
+
+/// What an agent asked for, on its way to the main window.
+pub enum ToolRequest {
+    /// Offer to open `path` in a new tab.
+    OpenFolder { pane: PaneId, path: PathBuf, reply: Reply },
+    /// Offer to move the saved workspace of `pane`'s tab to `path` (#554).
+    SwitchFolder { pane: PaneId, path: PathBuf, reply: Reply },
+    /// Where `pane`'s agent is, of its own tab, at once (#554).
+    GetContext { pane: PaneId, reply: Reply },
+    /// Offer to run `command` in `cwd`, in a new pane beside `pane`.
+    RunInPane { pane: PaneId, command: String, cwd: PathBuf, reply: Reply },
+    /// Offer to start the pane named `target`, which `pane` started, again in its place with
+    /// `command` in `cwd` (#639).
+    ReplacePane { pane: PaneId, target: String, command: String, cwd: PathBuf, reply: Reply },
+    /// Offer to run `command` in a new SSH pane beside `pane`, on the SSH profile named
+    /// `profile`, once it is found (#556).
+    RunOnServer { pane: PaneId, command: String, profile: String, reply: Reply },
+    /// Offer to open `url` in a browser pane beside `pane`.
+    OpenUrl { pane: PaneId, url: String, reply: Reply },
+    /// Name pane `pane` `name`, at once.
+    NamePane { pane: PaneId, name: String, reply: Reply },
+    /// Offer to show `path` in the Files panel at `line`, once it is found in the workspace folder.
+    OpenFile { pane: PaneId, path: PathBuf, line: Option<u32>, reply: Reply },
+    /// The last `lines` of each pane `pane` started, at once.
+    ReadOutput { pane: PaneId, lines: usize, reply: Reply },
+    /// Offer to switch on the port forward named `name`, once it is found; the call stops waiting
+    /// at `until`, so the answer says what the forward is by then (#639).
+    PortForward { pane: PaneId, name: String, until: Instant, reply: Reply },
+    /// Offer to switch off the port forward named `name`, once it is found (#667).
+    StopForward { pane: PaneId, name: String, reply: Reply },
+    /// Offer to add the port forward `ask` describes and, if it asks for that, to switch it on
+    /// (#690); `until` as for [`ToolRequest::PortForward`].
+    AddForward { pane: PaneId, ask: ForwardAsk, until: Instant, reply: Reply },
+    /// Offer to start an agent beside `pane` that continues from `brief`, once it is written.
+    HandOff { pane: PaneId, brief: String, reply: Reply },
+    /// Offer to create workspace `name` on `folder` with `panes`, once their profiles are found.
+    CreateWorkspace {
+        pane: PaneId,
+        name: String,
+        folder: PathBuf,
+        panes: Vec<PaneAsk>,
+        reply: Reply,
+    },
+    /// Offer to open the saved workspace named `name`, once it is found (#616).
+    OpenWorkspace { pane: PaneId, name: String, reply: Reply },
+    /// Offer to close the pane named `name` in `pane`'s tab, once it is found (#627).
+    ClosePane { pane: PaneId, name: String, reply: Reply },
+    /// Offer to close the open tab named `name`, or `pane`'s own (`None`), once it is found
+    /// (#627).
+    CloseTab { pane: PaneId, name: Option<String>, reply: Reply },
+    /// The user's SSH profiles, at once (#402).
+    ListSshProfiles { pane: PaneId, reply: Reply },
+    /// Run `command` on the SSH profile named `profile`, asking first unless the user allowed it
+    /// for this pane; the call stops waiting at `until`, so the run gets what is left.
+    SshRun { pane: PaneId, profile: String, command: String, until: Instant, reply: Reply },
+    /// Log in to the SSH profile named `profile` and out again (#706), asking first unless the
+    /// user allowed `ssh_run` there for this pane. `until` goes along with `ssh_run`'s card path;
+    /// a test runs its whole [`manifold_core::agent_tools::SSH_TEST_SECS`] whenever it starts.
+    SshTest { pane: PaneId, profile: String, until: Instant, reply: Reply },
+    /// Offer to add the SSH profile `ask` describes (#706).
+    AddSsh { pane: PaneId, ask: SshProfileAsk, reply: Reply },
+    /// Put `check` on the user's smoke-test list, at once (#400).
+    AddSmokeCheck { pane: PaneId, check: String, runs: Runs, reply: Reply },
+    /// Type `text` into the agent of the pane named `target` and send it (#761): at once into a
+    /// pane `pane` started, else once a card agreed; the call stops waiting at `until`.
+    SendToPane { pane: PaneId, target: String, text: String, until: Instant, reply: Reply },
+    /// Answer once the pane named `target`, which `pane` started, is done, needs the user or has
+    /// ended, or at `until` (#761).
+    WaitForPane { pane: PaneId, target: String, until: Instant, reply: Reply },
+    /// Offer to switch the theme to the theme file `theme`, or with `""` back to the built-in
+    /// theme (#815).
+    SetTheme { pane: PaneId, theme: String, reply: Reply },
+    /// What the layout file `layout` (`None`: the one in use; `""`: the default) draws in a
+    /// window of `size` (`None`: the main window's), at once (#940).
+    PreviewLayout { pane: PaneId, layout: Option<String>, size: Option<(f32, f32)>, reply: Reply },
+    /// Offer to switch to the layout file `layout` (`""`: the default), or with `workspace` to
+    /// make it the asking tab's saved workspace's own (`""`: the layout in use) (#940).
+    SetLayout { pane: PaneId, layout: String, workspace: bool, reply: Reply },
+    /// Load mod `id` of the mods folder once, apart from the running one, at once (#1025).
+    CheckMod { pane: PaneId, id: String, reply: Reply },
+    /// Offer the agent a PNG of the window (#1025): on a card, as it shows all of it.
+    WindowPicture { pane: PaneId, reply: Reply },
+    /// A copy of a layout file or a mod that is the user's, at once (#1024).
+    Duplicate { pane: PaneId, what: manifold_core::agent_tools::Duplicate, reply: Reply },
+    /// What the About server tells `pane`'s agent at its start (#1091), at once: no tool, the
+    /// server's question.
+    AboutStart { pane: PaneId, reply: Reply },
+    /// Rewrite the About of `pane`'s tab's saved workspace with `text`, read as `version`: at
+    /// once, or on a card when it drops most of the old one (#1091).
+    UpdateAbout { pane: PaneId, text: String, version: String, reply: Reply },
+}
+
+impl ToolRequest {
+    pub fn pane(&self) -> PaneId {
+        match self {
+            ToolRequest::OpenFolder { pane, .. }
+            | ToolRequest::SwitchFolder { pane, .. }
+            | ToolRequest::GetContext { pane, .. }
+            | ToolRequest::RunInPane { pane, .. }
+            | ToolRequest::ReplacePane { pane, .. }
+            | ToolRequest::RunOnServer { pane, .. }
+            | ToolRequest::OpenUrl { pane, .. }
+            | ToolRequest::NamePane { pane, .. }
+            | ToolRequest::OpenFile { pane, .. }
+            | ToolRequest::ReadOutput { pane, .. }
+            | ToolRequest::PortForward { pane, .. }
+            | ToolRequest::StopForward { pane, .. }
+            | ToolRequest::AddForward { pane, .. }
+            | ToolRequest::HandOff { pane, .. }
+            | ToolRequest::CreateWorkspace { pane, .. }
+            | ToolRequest::OpenWorkspace { pane, .. }
+            | ToolRequest::ClosePane { pane, .. }
+            | ToolRequest::CloseTab { pane, .. }
+            | ToolRequest::ListSshProfiles { pane, .. }
+            | ToolRequest::SshRun { pane, .. }
+            | ToolRequest::SshTest { pane, .. }
+            | ToolRequest::AddSsh { pane, .. }
+            | ToolRequest::AddSmokeCheck { pane, .. }
+            | ToolRequest::SendToPane { pane, .. }
+            | ToolRequest::WaitForPane { pane, .. }
+            | ToolRequest::SetTheme { pane, .. }
+            | ToolRequest::PreviewLayout { pane, .. }
+            | ToolRequest::SetLayout { pane, .. }
+            | ToolRequest::CheckMod { pane, .. }
+            | ToolRequest::WindowPicture { pane, .. }
+            | ToolRequest::Duplicate { pane, .. }
+            | ToolRequest::AboutStart { pane, .. }
+            | ToolRequest::UpdateAbout { pane, .. } => *pane,
+        }
+    }
+
+    /// Where what came of it goes: the call waits there.
+    pub fn reply(&self) -> &Reply {
+        match self {
+            ToolRequest::OpenFolder { reply, .. }
+            | ToolRequest::SwitchFolder { reply, .. }
+            | ToolRequest::GetContext { reply, .. }
+            | ToolRequest::RunInPane { reply, .. }
+            | ToolRequest::ReplacePane { reply, .. }
+            | ToolRequest::RunOnServer { reply, .. }
+            | ToolRequest::OpenUrl { reply, .. }
+            | ToolRequest::NamePane { reply, .. }
+            | ToolRequest::OpenFile { reply, .. }
+            | ToolRequest::ReadOutput { reply, .. }
+            | ToolRequest::PortForward { reply, .. }
+            | ToolRequest::StopForward { reply, .. }
+            | ToolRequest::AddForward { reply, .. }
+            | ToolRequest::HandOff { reply, .. }
+            | ToolRequest::CreateWorkspace { reply, .. }
+            | ToolRequest::OpenWorkspace { reply, .. }
+            | ToolRequest::ClosePane { reply, .. }
+            | ToolRequest::CloseTab { reply, .. }
+            | ToolRequest::ListSshProfiles { reply, .. }
+            | ToolRequest::SshRun { reply, .. }
+            | ToolRequest::SshTest { reply, .. }
+            | ToolRequest::AddSsh { reply, .. }
+            | ToolRequest::AddSmokeCheck { reply, .. }
+            | ToolRequest::SendToPane { reply, .. }
+            | ToolRequest::WaitForPane { reply, .. }
+            | ToolRequest::SetTheme { reply, .. }
+            | ToolRequest::PreviewLayout { reply, .. }
+            | ToolRequest::SetLayout { reply, .. }
+            | ToolRequest::CheckMod { reply, .. }
+            | ToolRequest::WindowPicture { reply, .. }
+            | ToolRequest::Duplicate { reply, .. }
+            | ToolRequest::AboutStart { reply, .. }
+            | ToolRequest::UpdateAbout { reply, .. } => reply,
+        }
+    }
+}
+
+/// How long a call waits for the window to do what needs no card: it is busy only when it hangs.
+const DONE_WAIT: Duration = Duration::from_secs(10);
+/// How long a call with a card waits for the user's click (#471): under the minute many agents
+/// give a tool call, and the helper's own wait.
+const ANSWER_WAIT: Duration = Duration::from_secs(50);
+/// What an `ssh_run` or `start_port_forward` leaves of its call's wait (#402, #639): the pipes'
+/// grace after ssh ended, and time for the answer to be heard.
+const RUN_MARGIN: Duration = Duration::from_secs(3);
+/// What an agent hears when the user has not clicked in time.
+pub const NO_ANSWER_YET: &str = "No answer yet: the question is still up in Manifold. If the user \
+    agrees later, it happens then. The same call again waits for their answer; any other call of \
+    Manifold's tools from here says it once they answered.";
+/// The same for `ssh_run` (#402): a later Allow lets the agent run commands there, but runs none.
+pub const SSH_NO_ANSWER: &str = "No answer yet: the question is still up in Manifold. The same \
+    ssh_run again waits for their answer; once they allowed it, call ssh_run again to run it.";
+/// What a call hears while the user has the agent tools switched off (#472).
+pub const SWITCHED_OFF: &str = "The user has switched Manifold's agent tools off.";
+
+/// The tools for the panes of one app: started at the first pane that gets them.
+pub struct AgentTools {
+    plugin: PathBuf,
+    sock_dir: PathBuf,
+    tx: Sender<ToolRequest>,
+    rx: Option<Receiver<ToolRequest>>,
+    asking: Asking,
+    server: OnceCell<Option<ToolServer>>,
+    /// The user's switch in Settings (#472): off, every call is refused.
+    on: Arc<AtomicBool>,
+    /// The MCP library's servers (#629, flag `MCP_LIBRARY`), and what opens their keys.
+    library: Library,
+    open: Open,
+    /// The plugin folders of workspaces that chose their servers (#631): each choice, and the
+    /// folder a pane of such a workspace is given in place of [`AgentTools::plugin`].
+    sets: Mutex<Vec<(Vec<String>, PathBuf)>>,
+    /// The listener's name, the same for each run on the data folder (#765,
+    /// `net::listen_named`): a shell that ran on in its holder calls the next run there. `None`:
+    /// a fresh address per run.
+    name: Option<String>,
+}
+
+impl AgentTools {
+    /// `plugin`: the plugin's folder (absolute: Claude Code skips a relative one); `sock_dir`:
+    /// where the listener's socket goes off Windows.
+    /// `open`: what opens a library server's stored key.
+    pub fn new(plugin: PathBuf, sock_dir: PathBuf, open: Open) -> AgentTools {
+        let (tx, rx) = async_channel::unbounded();
+        let asking = Asking::default();
+        let on = Arc::new(AtomicBool::new(true));
+        let (server, library) = (OnceCell::new(), Library::default());
+        let sets = Mutex::default();
+        let name = None;
+        AgentTools {
+            plugin,
+            sock_dir,
+            tx,
+            rx: Some(rx),
+            asking,
+            server,
+            on,
+            library,
+            open,
+            sets,
+            name,
+        }
+    }
+
+    /// The listener is to be at `name` (#765), in `folder` where one is given (#1164: its socket's
+    /// path is too long in its own): set before the first pane gets its tools.
+    pub fn listen_at(&mut self, name: String, folder: Option<PathBuf>) {
+        self.name = Some(name);
+        if let Some(folder) = folder {
+            self.sock_dir = folder;
+        }
+    }
+
+    /// Where its listener's socket goes off Windows.
+    pub fn sock_dir(&self) -> &Path {
+        &self.sock_dir
+    }
+
+    /// Pane `id`'s shell ran on through a restart in its holder (#765): the token its agents hold,
+    /// for `address`, answers again, for the process it was bound to (`root`), with its
+    /// workspace's `choice` as at its start. `false` when it cannot (another address this run,
+    /// that process gone).
+    pub fn restore(
+        &self,
+        id: PaneId,
+        choice: Option<&[String]>,
+        address: &str,
+        token: &str,
+        root: (u32, u64),
+    ) -> bool {
+        let Some(server) = self.server.get_or_init(|| self.start()).as_ref() else {
+            return false;
+        };
+        // The choice first, as `pane_env` sets it: the token never answers without it.
+        match choice {
+            Some(choice) => self.library.choices().insert(id, choice.to_vec()),
+            None => self.library.choices().remove(&id),
+        };
+        if !server.restore(id, address, token, root) {
+            self.library.choices().remove(&id);
+            return false;
+        }
+        self.asking.unheard().new_session(id);
+        // Its plugin folder, which this run's start swept: named by the choice, so the same.
+        // shortcut: a workspace whose servers were edited since the pane started gets the folder
+        // of its choice now, and the one the pane names stays gone; keep restored panes' folders
+        // if a `claude` started there later is seen without Manifold's plugin.
+        let _ = self.plugin_for(choice);
+        true
+    }
+
+    /// The user answered pane `id`'s question (or it went unasked): its agent may ask again.
+    pub fn answered(&self, id: PaneId) {
+        self.asking.lock().remove(&id);
+    }
+
+    /// The user's switch (#472): off, the panes started from now get no tools and every call is
+    /// refused.
+    pub fn set_on(&self, on: bool) {
+        let was = self.on.swap(on, Ordering::Relaxed);
+        // The plugin names Manifold's own server only while it is on (#629).
+        if was != on && matches!(self.server.get(), Some(Some(_))) {
+            self.write_plugin();
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::Relaxed)
+    }
+
+    /// The MCP library's servers as the settings have them now (#629): the agents started from
+    /// here on get these, and a helper asking for another one starts nothing. The plugin's file
+    /// follows, once the plugin is in place.
+    pub fn set_library(&self, servers: Vec<Server>) {
+        let changed = {
+            let mut library = self.library.lock();
+            let changed = *library != servers;
+            *library = servers;
+            changed
+        };
+        if changed && matches!(self.server.get(), Some(Some(_))) {
+            self.write_plugin();
+        }
+    }
+
+    /// The library's servers a pane gets whose workspace chose `choice` (#631; `None`: no
+    /// choice, all of them).
+    pub fn library_for(&self, choice: Option<&[String]>) -> Vec<Server> {
+        mcp_library::chosen(&self.library.lock(), choice)
+    }
+
+    /// Whether a pane starting now gets anything, its workspace having chosen `choice`:
+    /// Manifold's own tools, or a server of the library.
+    pub fn serves_for(&self, choice: Option<&[String]>) -> bool {
+        self.is_on() || self.library_for(choice).iter().any(|s| s.on)
+    }
+
+    /// The plugin's `.mcp.json` for a pane whose workspace chose `choice`.
+    fn mcp_json(&self, choice: Option<&[String]>) -> String {
+        // Without the library the file is what it always was, the switch on or off.
+        let own = self.is_on() || !Flags::this_build().mcp_library;
+        mcp_library::mcp_json(own, &self.library_for(choice))
+    }
+
+    fn sets(&self) -> MutexGuard<'_, Vec<(Vec<String>, PathBuf)>> {
+        self.sets.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where the choices' plugin folders are: beside the plugin's own. Each is named as the
+    /// plugin is, so a Manifold started from a pane drops it as it drops the plugin
+    /// (`manifold_core::agent_tools::plugin_dirs`).
+    fn sets_root(&self) -> PathBuf {
+        self.plugin.with_file_name(format!("{PLUGIN_DIR}-sets"))
+    }
+
+    /// The plugin folder for a pane whose workspace chose `choice` (#631): the plugin's own
+    /// without a choice, else one that names only the chosen servers, made at the first pane of
+    /// that choice. `None`: it could not be written, and the pane gets no plugin.
+    pub fn plugin_for(&self, choice: Option<&[String]>) -> Option<PathBuf> {
+        let Some(choice) = choice else { return Some(self.plugin.clone()) };
+        let mut key = choice.to_vec();
+        key.sort();
+        key.dedup();
+        let known = self.sets().iter().find(|(k, _)| *k == key).map(|(_, dir)| dir.clone());
+        if known.is_some() {
+            return known;
+        }
+        let mcp_json = self.mcp_json(Some(&key));
+        let mut sets = self.sets();
+        // Named by the choice: a pane that ran on through a restart (#765) still names its own.
+        let hash = Sha256::digest(key.join("\n").as_bytes());
+        let name: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+        let dir = self.sets_root().join(name).join(PLUGIN_DIR);
+        install_plugin(&dir, &mcp_json)
+            .inspect_err(|e| log::warn!("agent tools: a workspace's plugin was not written: {e}"))
+            .ok()?;
+        sets.push((key, dir.clone()));
+        Some(dir)
+    }
+
+    /// The plugin's files as the switch and the library are now, each workspace's choice of them
+    /// too; `false` when the plugin's own could not be written.
+    fn write_plugin(&self) -> bool {
+        let known: Vec<(Vec<String>, PathBuf)> = self.sets().clone();
+        for (choice, dir) in known {
+            if let Err(e) = install_plugin(&dir, &self.mcp_json(Some(&choice))) {
+                log::warn!("agent tools: a workspace's plugin was not written: {e}");
+            }
+        }
+        install_plugin(&self.plugin, &self.mcp_json(None))
+            .inspect_err(|e| log::warn!("agent tools: the plugin was not put in place: {e}"))
+            .is_ok()
+    }
+
+    /// The requests, for the main window to answer; once.
+    pub fn take_requests(&mut self) -> Option<Receiver<ToolRequest>> {
+        self.rx.take()
+    }
+
+    /// Pane `id`'s variables with a fresh token; `None`: this pane gets no tools (no helper beside
+    /// the app, a plugin folder that cannot be written, no listener). A new session: what the old
+    /// one's card answers is not its to hear (#639).
+    /// `choice`: the servers its workspace chose (#631; `None`: all), the only ones its helper
+    /// is told how to start.
+    pub fn pane_env(
+        &self,
+        id: PaneId,
+        choice: Option<&[String]>,
+    ) -> Option<[(&'static str, String); 3]> {
+        self.asking.unheard().new_session(id);
+        match choice {
+            Some(choice) => self.library.choices().insert(id, choice.to_vec()),
+            None => self.library.choices().remove(&id),
+        };
+        self.server.get_or_init(|| self.start()).as_ref()?.pane_env(id)
+    }
+
+    /// Pane `id` is gone: its token answers nothing any more.
+    /// Its question stays open: only the answer frees it, so a restarted pane with the same id
+    /// cannot put up a second dialog beside the first. That answer reaches no call (#639).
+    pub fn drop_pane(&self, id: PaneId) {
+        self.asking.unheard().new_session(id);
+        self.library.choices().remove(&id);
+        if let Some(Some(server)) = self.server.get() {
+            server.drop_pane(id);
+        }
+    }
+
+    /// Pane `id`'s process (its shell, or its agent) is `pid`: only it and what it starts may
+    /// call as the pane (#503).
+    pub fn bind(&self, id: PaneId, pid: u32) {
+        if let Some(Some(server)) = self.server.get() {
+            server.bind(id, pid);
+        }
+    }
+
+    fn start(&self) -> Option<ToolServer> {
+        // Not the holders' copy of the helper, which may still be on its way: a kept pane's tools
+        // come back here at the start (#844). Each new pane's variables ask for it.
+        if app_helper().is_none() {
+            // `cargo build -p manifold` alone does not build it (it is manifold_askpass's).
+            log::warn!("no manifold-askpass beside the app: the panes get no agent tools");
+            return None;
+        }
+        // What an earlier run left of its workspaces' choices: no pane of this run names one.
+        let _ = fs::remove_dir_all(self.sets_root());
+        if !self.write_plugin() {
+            return None;
+        }
+        let library = (self.library.clone(), self.open.clone());
+        let handler =
+            handler(self.tx.clone(), self.asking.clone(), self.on.clone(), library, ANSWER_WAIT);
+        let name = self.name.as_deref();
+        let server = ToolServer::start_at(&self.sock_dir, name, installed_helper, handler);
+        if server.is_none() {
+            log::warn!("agent tools: no listener, the panes get no tools");
+        }
+        // #765: the folder's own name was taken or too long: kept panes' tools stay quiet.
+        if let (Some(name), Some(server)) = (&self.name, &server)
+            && !server.address().contains(&name[..8])
+        {
+            log::warn!("agent tools: not at this folder's address; kept panes get none");
+        }
+        server
+    }
+}
+
+#[cfg(test)]
+impl AgentTools {
+    /// The library's servers ([`AgentTools::set_library`]).
+    pub fn library(&self) -> Vec<Server> {
+        self.library_for(None)
+    }
+
+    /// [`AgentTools::serves_for`] a pane outside a workspace with a choice.
+    pub fn serves(&self) -> bool {
+        self.serves_for(None)
+    }
+
+    /// As the listener marks a pane once its request is on its way to the window.
+    pub fn mark_asking(&self, id: PaneId) {
+        self.asking.lock().insert(id);
+    }
+
+    pub fn is_asking(&self, id: PaneId) -> bool {
+        self.asking.lock().contains(&id)
+    }
+}
+
+/// Codex's `config.toml`: in `CODEX_HOME` when that is set, else in `~/.codex` (#445).
+pub fn codex_config_path() -> Option<PathBuf> {
+    let home = std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    Some(home.or_else(|| dirs::home_dir().map(|h| h.join(".codex")))?.join("config.toml"))
+}
+
+/// Whether Codex's config names this app's helper as Manifold's server already; no file counts as
+/// not.
+pub fn codex_has_tools() -> bool {
+    let helper = app_helper();
+    let helper = helper.as_deref().and_then(Path::to_str);
+    let text = codex_config_path().and_then(|path| fs::read_to_string(path).ok());
+    text.zip(helper)
+        .is_some_and(|(text, helper)| manifold_core::agent_tools::codex_config_has(&text, helper))
+}
+
+/// Whether Codex's config has the MCP library's `servers` as a click on the button would leave
+/// them (#631). No file counts as up to date when there is nothing to write into one.
+pub fn codex_has_library(servers: &[Server]) -> bool {
+    let helper = app_helper();
+    let Some(helper) = helper.as_deref().and_then(Path::to_str) else { return true };
+    let text = codex_config_path().and_then(|path| fs::read_to_string(path).ok());
+    manifold_core::mcp_import::codex_has_library(&text.unwrap_or_default(), helper, servers)
+}
+
+/// What a click wrote into Codex's config.
+pub struct CodexWritten {
+    /// Whether the file changed; `false`: it was as it should be.
+    pub changed: bool,
+    /// The file, as the user knows its path.
+    pub file: PathBuf,
+    /// Library servers Codex has another server named as, which were left alone (#631).
+    pub taken: Vec<String>,
+}
+
+/// Manifold's server added to Codex's config (#445), and with `library` the MCP library's
+/// servers as they are now (#631: the programs switched on added, the ones that left removed),
+/// the user's own text kept. Only on the user's click: the file is Codex's. A link (dotfiles)
+/// stays a link: its target is written. One that leads nowhere is not touched.
+pub fn add_tools_to_codex(library: Option<&[Server]>) -> Result<CodexWritten, String> {
+    let helper = app_helper().ok_or("Manifold's helper is not beside the app.")?;
+    let helper = helper.to_str().ok_or("The helper's path is not plain text.")?.to_owned();
+    let file = codex_config_path().ok_or("No home folder to find Codex's config in.")?;
+    write_codex(&file, &helper, library)
+}
+
+/// [`add_tools_to_codex`] for the config at `path`, with `helper` as the server's program.
+fn write_codex(
+    path: &Path,
+    helper: &str,
+    library: Option<&[Server]>,
+) -> Result<CodexWritten, String> {
+    if fs::symlink_metadata(path).is_ok() && !path.exists() {
+        return Err(format!("{} is a link to nothing: Manifold left it alone.", path.display()));
+    }
+    // A link's target is written; the message names the path as the user knows it.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // The toast gets a short sentence; the OS error goes to the log.
+    let failed = |what: &str, e: io::Error| {
+        log::warn!("Codex's config {}: {what}: {e}", target.display());
+        format!("Could not {what} Codex's config")
+    };
+    let now = match fs::read_to_string(&target) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(failed("read", e)),
+    };
+    let with_tools = manifold_core::agent_tools::codex_config(&now, helper)?;
+    let (next, taken) = match library {
+        None => (with_tools, Vec::new()),
+        Some(servers) => {
+            let text = with_tools.as_deref().unwrap_or(&now);
+            let change = manifold_core::mcp_import::codex_library(text, helper, servers)?;
+            (change.text.or(with_tools), change.taken)
+        }
+    };
+    let file = path.to_path_buf();
+    let Some(next) = next else { return Ok(CodexWritten { changed: false, file, taken }) };
+    if let Some(dir) = target.parent() {
+        fs::create_dir_all(dir).map_err(|e| failed("make a folder for", e))?;
+    }
+    write_atomic(&target, next.as_bytes()).map_err(|e| failed("write", e))?;
+    Ok(CodexWritten { changed: true, file, taken })
+}
+
+/// The plugin's files in `dir`, each written only when it differs: its manifest, and `mcp_json`
+/// as its servers (Manifold's own, and the library's, #629).
+fn install_plugin(dir: &Path, mcp_json: &str) -> io::Result<()> {
+    for (name, content) in [PLUGIN_FILES[0], (PLUGIN_FILES[1].0, mcp_json)] {
+        let file = dir.join(name);
+        if fs::read(&file).is_ok_and(|b| b == content.as_bytes()) {
+            continue;
+        }
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        write_atomic(&file, content.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// What a call does: [`window_handler`], after what the pane's call that stopped waiting for its
+/// card left (#639). Its answer, once the user clicked, goes before this call's, once; the same
+/// call again, while that card is up, waits for it instead of being refused.
+fn handler(
+    tx: Sender<ToolRequest>,
+    asking: Asking,
+    on: Arc<AtomicBool>,
+    (library, open): (Library, Open),
+    answer: Duration,
+) -> Handler {
+    let window = window_handler(tx, asking.clone(), answer);
+    Box::new(move |pane, tool, args| {
+        // A helper asking what a library server runs (#629): no tool, so the tools' switch does
+        // not decide it. Answered here, off the UI thread: the key is opened for this one answer.
+        if tool == SPAWN {
+            if !Flags::this_build().mcp_library {
+                return Outcome::error(format!("Unknown tool: {tool}"));
+            }
+            // Only what this pane's workspace chose: another server is not its to start.
+            let servers = library.of(pane);
+            return mcp_library::spawn_reply(&servers, args, |sealed| {
+                open(sealed).map(|key| key.as_str().to_owned())
+            });
+        }
+        // The Customise drawer's agent (#995) has its few tools whatever the switch says: the
+        // workspace answers it nothing else, and its token is the app's own start's.
+        let on_here = on.load(Ordering::Relaxed) || pane == manifold_core::customise_run::PANE;
+        // Manifold's own server asking at its start whether to offer the tools at all (#629).
+        if tool == TOOLS_ON {
+            return Outcome::ok(if on_here { "on" } else { "off" });
+        }
+        // Off, every call is refused (#472): a repeat of one whose card is up too.
+        if !on_here {
+            return Outcome::error(SWITCHED_OFF);
+        }
+        // The About server's question at its start (#1091) is no call of the agent's: an answer
+        // a card left for the pane's next call is not its to take.
+        if tool == manifold_core::workspace_about::START {
+            return window(pane, tool, args);
+        }
+        let session = asking.unheard().session(pane);
+        match asking.take_unheard(pane, &call_of(tool, args)) {
+            Left::Nothing => window(pane, tool, args),
+            Left::Answer(earlier) => with_earlier(&earlier, window(pane, tool, args)),
+            Left::Own(outcome) => outcome,
+            Left::Same(waiting) => match waiting.answer.recv_timeout(answer) {
+                Ok(outcome) => outcome,
+                Err(RecvTimeoutError::Timeout) => {
+                    asking.unheard().keep(pane, session, waiting);
+                    no_answer_yet(tool)
+                }
+                // Dropped unanswered: its pane went or started again.
+                Err(RecvTimeoutError::Disconnected) => Outcome::error(UNREACHABLE),
+            },
+        }
+    })
+}
+
+/// Which call it is: a repeat has the same tool and arguments, in any order.
+fn call_of(tool: &str, args: &serde_json::Value) -> String {
+    let sorted: std::collections::BTreeMap<_, _> = args.as_object().into_iter().flatten().collect();
+    format!("{tool} {}", serde_json::json!(sorted))
+}
+
+/// What a call with a card hears when the user has not clicked in time.
+fn no_answer_yet(tool: &str) -> Outcome {
+    Outcome::ok(if tool == SSH_RUN { SSH_NO_ANSWER } else { NO_ANSWER_YET })
+}
+
+/// What a call does, on the listener's thread: the arguments are checked here, off the UI
+/// thread, and the user is asked in the main window. The call waits for the window: at most
+/// `answer` for a card's click (#471), [`DONE_WAIT`] for the rest.
+fn window_handler(tx: Sender<ToolRequest>, asking: Asking, answer: Duration) -> Handler {
+    Box::new(move |pane, tool, args| {
+        // What this call leaves for the next one is its session's alone.
+        let session = asking.unheard().session(pane);
+        let (reply, outcome) = mpsc::sync_channel(1);
+        // Every call waits for the window. A card (`asks`) takes the pane's one open question and
+        // waits for the user's answer; the rest are done at once.
+        let card = |request: Result<ToolRequest, String>| (request, true);
+        let now = |request: Result<ToolRequest, String>| (request, false);
+        let (request, asks) = match tool {
+            // The About server's question at its start (#1091): no tool, answered at once.
+            manifold_core::workspace_about::START if Flags::this_build().workspace_about => {
+                now(Ok(ToolRequest::AboutStart { pane, reply }))
+            }
+            // A tool this build does not offer, though the pipe can name any: `open_url` without
+            // the browser pane.
+            _ if !is_tool(tool) => return Outcome::error(format!("Unknown tool: {tool}")),
+            // Saved at once, but one that drops most of the About waits for a card.
+            manifold_core::agent_tools::UPDATE_ABOUT => card(
+                manifold_core::agent_tools::about_args(args)
+                    .map(|(text, version)| ToolRequest::UpdateAbout { pane, text, version, reply }),
+            ),
+            NAME_PANE => {
+                now(pane_name_arg(args).map(|name| ToolRequest::NamePane { pane, name, reply }))
+            }
+            READ_OUTPUT => now(read_output_lines(args).map(|lines| ToolRequest::ReadOutput {
+                pane,
+                lines,
+                reply,
+            })),
+            OPEN_FOLDER => {
+                card(open_folder_path(args, Path::is_dir).map(|path| ToolRequest::OpenFolder {
+                    pane,
+                    path,
+                    reply,
+                }))
+            }
+            RUN_IN_PANE => card(match (run_on_server_args(args), replace_arg(args)) {
+                (Some(_), Some(_)) => {
+                    Err("`replace` is for a pane on this computer: leave out `ssh`.".into())
+                }
+                (Some(on), None) => on.map(|(command, profile)| ToolRequest::RunOnServer {
+                    pane,
+                    command,
+                    profile,
+                    reply,
+                }),
+                (None, Some(target)) => target.and_then(|target| {
+                    run_in_pane_args(args, Path::is_dir).map(|(command, cwd)| {
+                        ToolRequest::ReplacePane { pane, target, command, cwd, reply }
+                    })
+                }),
+                (None, None) => run_in_pane_args(args, Path::is_dir)
+                    .map(|(command, cwd)| ToolRequest::RunInPane { pane, command, cwd, reply }),
+            }),
+            OPEN_URL => {
+                let url = open_url_arg(args, &crate::browser_pane::wide_folders());
+                card(url.map(|url| ToolRequest::OpenUrl { pane, url, reply }))
+            }
+            OPEN_FILE => card(
+                open_file_args(args, Path::is_file).map(|(path, line)| ToolRequest::OpenFile {
+                    pane,
+                    path,
+                    line,
+                    reply,
+                }),
+            ),
+            START_FORWARD => {
+                let until = Instant::now() + answer.saturating_sub(RUN_MARGIN);
+                card(forward_name_arg(args).map(|name| ToolRequest::PortForward {
+                    pane,
+                    name,
+                    until,
+                    reply,
+                }))
+            }
+            STOP_FORWARD => card(forward_name_arg(args).map(|name| ToolRequest::StopForward {
+                pane,
+                name,
+                reply,
+            })),
+            ADD_FORWARD => {
+                let until = Instant::now() + answer.saturating_sub(RUN_MARGIN);
+                card(add_forward_args(args).map(|ask| ToolRequest::AddForward {
+                    pane,
+                    ask,
+                    until,
+                    reply,
+                }))
+            }
+            HAND_OFF => {
+                card(hand_off_brief(args).map(|brief| ToolRequest::HandOff { pane, brief, reply }))
+            }
+            CREATE_WORKSPACE => {
+                card(create_workspace_args(args, Path::is_dir).map(|(name, folder, panes)| {
+                    ToolRequest::CreateWorkspace { pane, name, folder, panes, reply }
+                }))
+            }
+            OPEN_WORKSPACE => {
+                card(workspace_name_arg(args).map(|name| ToolRequest::OpenWorkspace {
+                    pane,
+                    name,
+                    reply,
+                }))
+            }
+            CLOSE_PANE => {
+                card(close_pane_arg(args).map(|name| ToolRequest::ClosePane { pane, name, reply }))
+            }
+            CLOSE_TAB => {
+                card(close_tab_arg(args).map(|name| ToolRequest::CloseTab { pane, name, reply }))
+            }
+            manifold_core::agent_tools::SET_THEME => {
+                let theme = manifold_core::agent_tools::theme_arg(args);
+                card(theme.map(|theme| ToolRequest::SetTheme { pane, theme, reply }))
+            }
+            manifold_core::agent_tools::PREVIEW_LAYOUT => {
+                now(manifold_core::agent_tools::preview_args(args)
+                    .map(|(layout, size)| ToolRequest::PreviewLayout { pane, layout, size, reply }))
+            }
+            manifold_core::agent_tools::SET_LAYOUT => {
+                card(manifold_core::agent_tools::layout_arg(args).map(|(layout, workspace)| {
+                    ToolRequest::SetLayout { pane, layout, workspace, reply }
+                }))
+            }
+            manifold_core::agent_tools::CHECK_MOD => now(manifold_core::agent_tools::mod_arg(args)
+                .map(|id| ToolRequest::CheckMod { pane, id, reply })),
+            manifold_core::agent_tools::WINDOW_PICTURE => {
+                card(Ok(ToolRequest::WindowPicture { pane, reply }))
+            }
+            manifold_core::agent_tools::DUPLICATE => {
+                now(manifold_core::agent_tools::duplicate_arg(args)
+                    .map(|what| ToolRequest::Duplicate { pane, what, reply }))
+            }
+            LIST_SSH_PROFILES => now(Ok(ToolRequest::ListSshProfiles { pane, reply })),
+            ADD_SMOKE_CHECK => {
+                let runs = runs_arg(args);
+                now(check_arg(args).and_then(|check| {
+                    Ok(ToolRequest::AddSmokeCheck { pane, check, runs: runs?, reply })
+                }))
+            }
+            GET_CONTEXT => now(Ok(ToolRequest::GetContext { pane, reply })),
+            SWITCH_FOLDER => {
+                card(open_folder_path(args, Path::is_dir).map(|path| ToolRequest::SwitchFolder {
+                    pane,
+                    path,
+                    reply,
+                }))
+            }
+            // A card unless the user allowed it already: either way it waits as long as a card.
+            SSH_RUN => {
+                let until = Instant::now() + answer.saturating_sub(RUN_MARGIN);
+                card(ssh_run_args(args).map(|(profile, command)| ToolRequest::SshRun {
+                    pane,
+                    profile,
+                    command,
+                    until,
+                    reply,
+                }))
+            }
+            TEST_SSH => {
+                let until = Instant::now() + answer.saturating_sub(RUN_MARGIN);
+                card(ssh_test_args(args).map(|profile| ToolRequest::SshTest {
+                    pane,
+                    profile,
+                    until,
+                    reply,
+                }))
+            }
+            ADD_SSH => card(add_ssh_args(args).map(|ask| ToolRequest::AddSsh { pane, ask, reply })),
+            // A card only for a pane it did not start, but either way as long as a card: a send
+            // waits while the user types there, a wait for the helper.
+            SEND_TO_PANE => {
+                let until = Instant::now() + answer.saturating_sub(RUN_MARGIN);
+                card(send_to_pane_args(args).map(|(target, text)| ToolRequest::SendToPane {
+                    pane,
+                    target,
+                    text,
+                    until,
+                    reply,
+                }))
+            }
+            WAIT_FOR_PANE => card(wait_for_pane_args(args).map(|(target, secs)| {
+                let most = answer.saturating_sub(RUN_MARGIN);
+                let until = Instant::now() + Duration::from_secs(secs).min(most);
+                ToolRequest::WaitForPane { pane, target, until, reply }
+            })),
+            _ => return Outcome::error(format!("Unknown tool: {tool}")),
+        };
+        let request = match request {
+            Ok(request) => request,
+            Err(e) => return Outcome::error(e),
+        };
+        if asks && !asking.lock().insert(pane) {
+            return Outcome::error(STILL_ASKING);
+        }
+        let wait = if asks { answer } else { DONE_WAIT };
+        let heard = match tx.try_send(request) {
+            Ok(()) => outcome.recv_timeout(wait),
+            Err(_) => Err(RecvTimeoutError::Disconnected),
+        };
+        heard.unwrap_or_else(|e| match e {
+            // The card stays up (or is still on its way): the slot with it, until the click, and
+            // what the click says for the pane's next call (#639): the channel itself, so a click
+            // just after the timeout is kept too.
+            RecvTimeoutError::Timeout if asks => {
+                let waiting = Unheard { call: call_of(tool, args), answer: outcome };
+                asking.unheard().keep(pane, session, waiting);
+                no_answer_yet(tool)
+            }
+            RecvTimeoutError::Timeout => Outcome::error("Manifold did not answer in time."),
+            // Dropped unanswered: no card came of it, the pane may ask again.
+            RecvTimeoutError::Disconnected => {
+                if asks {
+                    asking.lock().remove(&pane);
+                }
+                Outcome::error(UNREACHABLE)
+            }
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_plugin_goes_in_place_once_and_back_when_changed() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path().join("manifold-agent-tools");
+        install_plugin(&dir, PLUGIN_FILES[1].1).unwrap();
+        for (name, content) in PLUGIN_FILES {
+            assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), content);
+        }
+        fs::write(dir.join(".mcp.json"), "{}").unwrap();
+        install_plugin(&dir, PLUGIN_FILES[1].1).unwrap();
+        assert_eq!(fs::read_to_string(dir.join(".mcp.json")).unwrap(), PLUGIN_FILES[1].1);
+    }
+
+    /// What opens a key sealed as `sealed:<key>`, as the keystore would.
+    fn opener() -> Open {
+        Arc::new(|sealed| {
+            let key = sealed.strip_prefix("sealed:")?;
+            Some(Zeroizing::new(format!("{}{key}", mcp_library::SEAL_TAG)))
+        })
+    }
+
+    /// The tools' handler with an empty library.
+    fn handler(
+        tx: Sender<ToolRequest>,
+        asking: Asking,
+        on: Arc<AtomicBool>,
+        answer: Duration,
+    ) -> Handler {
+        super::handler(tx, asking, on, (Library::default(), opener()), answer)
+    }
+
+    fn library_server(id: &str, on: bool) -> Server {
+        Server {
+            id: id.into(),
+            name: id.into(),
+            run: mcp_library::Run::Program {
+                command: "npx".into(),
+                args: vec!["-y".into(), format!("{id}-mcp")],
+                env: Vec::new(),
+                secrets: vec![("API_KEY".into(), "sealed:sk-1".into())],
+            },
+            on,
+            catalog: None,
+        }
+    }
+
+    /// #629: a helper asking for a library server hears its command with the key opened, with
+    /// Manifold's own tools switched off too; one that is off or gone starts nothing; and the
+    /// window is never asked.
+    #[test]
+    fn a_helper_hears_what_a_library_server_runs_whatever_the_tools_switch_says() {
+        let (tx, rx) = async_channel::unbounded();
+        let library = Library::default();
+        *library.lock() = vec![library_server("obsidian", true), library_server("off", false)];
+        let switch = on();
+        let handler = super::handler(
+            tx,
+            Asking::default(),
+            switch.clone(),
+            (library.clone(), opener()),
+            ANSWER_WAIT,
+        );
+        for tools_on in [true, false] {
+            switch.store(tools_on, Ordering::Relaxed);
+            // Manifold's own server hears whether to offer its tools (Codex's included).
+            let said = handler(1, TOOLS_ON, &json!({}));
+            assert_eq!(said, Outcome::ok(if tools_on { "on" } else { "off" }));
+            let told = handler(1, SPAWN, &mcp_library::spawn_args("obsidian"));
+            let spawn = mcp_library::parse_spawn(&told.text).expect("a command");
+            assert_eq!((spawn.command.as_str(), spawn.args.len()), ("npx", 2));
+            assert_eq!(spawn.env, [("API_KEY".to_owned(), "sk-1".to_owned())]);
+        }
+        assert!(handler(1, SPAWN, &mcp_library::spawn_args("off")).is_error);
+        assert!(handler(1, SPAWN, &mcp_library::spawn_args("gone")).is_error);
+        // A pane whose workspace chose other servers is not told how to start this one (#630).
+        library.choices().insert(2, vec!["time".to_owned()]);
+        assert!(handler(2, SPAWN, &mcp_library::spawn_args("obsidian")).is_error);
+        library.choices().insert(2, vec!["obsidian".to_owned()]);
+        assert!(!handler(2, SPAWN, &mcp_library::spawn_args("obsidian")).is_error);
+        // Removed in Settings: the very next start gets nothing.
+        library.lock().clear();
+        assert!(handler(1, SPAWN, &mcp_library::spawn_args("obsidian")).is_error);
+        assert!(rx.try_recv().is_err(), "the window was asked");
+    }
+
+    /// The servers a plugin names, but the About's (#1091), which goes with Manifold's own.
+    fn about_with_own(servers: Vec<String>) -> Vec<String> {
+        let has = |name: &str| servers.iter().any(|s| s == name);
+        let about = manifold_core::agent_tools::ABOUT_SERVER;
+        let own = manifold_core::agent_tools::about_on() && has("manifold");
+        assert_eq!(has(about), own, "the About's server goes with Manifold's own: {servers:?}");
+        servers.into_iter().filter(|s| s != about).collect()
+    }
+
+    /// #629: the plugin's file names the library's live servers and Manifold's own only while it
+    /// is on, holds no key, and a pane is served while either is there.
+    #[test]
+    fn the_plugin_follows_the_library_and_the_tools_switch() {
+        let data = tempfile::tempdir().unwrap();
+        let plugin = data.path().join("plugin");
+        let tools = AgentTools::new(plugin.clone(), data.path().join("socks"), opener());
+        let listed = || -> Vec<String> {
+            let text = fs::read_to_string(plugin.join(".mcp.json")).unwrap();
+            assert!(!text.contains("sk-1") && !text.contains("API_KEY"), "a key in the file");
+            let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+            about_with_own(doc["mcpServers"].as_object().unwrap().keys().cloned().collect())
+        };
+        assert!(tools.write_plugin());
+        assert_eq!(listed(), ["manifold"]);
+        tools.set_library(vec![library_server("obsidian", true), library_server("off", false)]);
+        assert!(tools.write_plugin());
+        assert_eq!(listed(), ["manifold", "obsidian"]);
+        assert_eq!(tools.library().len(), 2);
+        tools.set_on(false);
+        assert!(tools.write_plugin() && tools.serves());
+        assert_eq!(listed(), ["obsidian"], "Manifold's own tools removed, the library stays");
+        tools.set_library(vec![library_server("off", false)]);
+        assert!(!tools.serves(), "nothing to hand a pane");
+        tools.set_on(true);
+        assert!(tools.serves());
+    }
+
+    /// The window on a thread: each request answered `said`, and its pane noted.
+    fn window(rx: Receiver<ToolRequest>, said: &'static str) -> std::thread::JoinHandle<Vec<u64>> {
+        std::thread::spawn(move || {
+            let mut panes = Vec::new();
+            while let Ok(request) = rx.recv_blocking() {
+                panes.push(request.pane());
+                let _ = request.reply().send(Outcome::ok(said));
+            }
+            panes
+        })
+    }
+
+    fn on() -> Arc<AtomicBool> {
+        Arc::new(AtomicBool::new(true))
+    }
+
+    /// #471: the call waits for the user's answer and hears it.
+    #[test]
+    fn open_folder_waits_for_the_answer_and_refuses_anything_else() {
+        let (tx, rx) = async_channel::unbounded();
+        let asking = Asking::default();
+        let switch = on();
+        let handler = handler(tx, asking.clone(), switch.clone(), ANSWER_WAIT);
+        let window = window(rx, "The user agreed: the folder is open in a new tab.");
+        let here = tempfile::tempdir().unwrap();
+        let path = here.path().to_path_buf();
+        let heard = handler(4, OPEN_FOLDER, &json!({"path": path}));
+        assert_eq!(heard, Outcome::ok("The user agreed: the folder is open in a new tab."));
+        asking.lock().remove(&4);
+        let missing = path.join("nope");
+        assert!(handler(4, OPEN_FOLDER, &json!({"path": missing})).is_error);
+        assert!(handler(4, "rm_rf", &json!({})).is_error);
+        // #472: switched off in Settings, every call is refused.
+        switch.store(false, Ordering::Relaxed);
+        assert_eq!(handler(4, OPEN_FOLDER, &json!({"path": path})), Outcome::error(SWITCHED_OFF));
+        switch.store(true, Ordering::Relaxed);
+        drop(handler);
+        assert_eq!(window.join().unwrap(), [4], "nothing else reached the window");
+        // No window at all: the call hears so, and asks nothing.
+        let (tx, rx) = async_channel::unbounded();
+        drop(rx);
+        let gone = self::handler(tx, asking.clone(), on(), ANSWER_WAIT);
+        assert_eq!(gone(4, OPEN_FOLDER, &json!({"path": path})), Outcome::error(UNREACHABLE));
+        assert!(asking.lock().is_empty(), "a request that never got there asks nothing");
+    }
+
+    #[test]
+    fn run_in_pane_waits_for_the_answer_and_shares_the_one_open_question() {
+        let (tx, rx) = async_channel::unbounded();
+        let asking = Asking::default();
+        let handler = handler(tx, asking.clone(), on(), ANSWER_WAIT);
+        let window = window(rx, "ran");
+        let here = tempfile::tempdir().unwrap();
+        let args = json!({"command": "npm run dev", "cwd": here.path()});
+        assert_eq!(handler(3, RUN_IN_PANE, &args), Outcome::ok("ran"));
+        // Until the click frees it (the window's part), the pane's question is taken.
+        let folder = json!({"path": here.path()});
+        assert_eq!(handler(3, OPEN_FOLDER, &folder), Outcome::error(STILL_ASKING));
+        let two_lines = json!({"command": "ls\nrm -rf ~", "cwd": here.path()});
+        assert!(handler(4, RUN_IN_PANE, &two_lines).is_error);
+        drop(handler);
+        assert_eq!(window.join().unwrap(), [3], "a refused command asks nothing");
+    }
+
+    /// `name_pane` asks nothing and passes an open question; `open_file` waits for the window too,
+    /// and frees its pane's question when no card came of it.
+    #[test]
+    fn what_needs_no_card_waits_for_the_window_and_passes_an_open_question() {
+        let (tx, rx) = async_channel::unbounded();
+        let asking = Asking::default();
+        asking.lock().insert(5);
+        let handler = handler(tx, asking.clone(), on(), ANSWER_WAIT);
+        let window = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Ok(request) = rx.recv_blocking() {
+                match request {
+                    ToolRequest::NamePane { pane, name, reply } => {
+                        seen.push(format!("{pane} {name}"));
+                        reply.send(Outcome::ok("named")).unwrap();
+                    }
+                    // Dropped unanswered: the call hears so at once, not after the wait.
+                    ToolRequest::OpenFile { pane, line, .. } => {
+                        seen.push(format!("{pane} {line:?}"))
+                    }
+                    _ => panic!("a card"),
+                }
+            }
+            seen
+        });
+        assert_eq!(handler(5, NAME_PANE, &json!({"name": " fixing login "})), Outcome::ok("named"));
+        assert!(handler(5, NAME_PANE, &json!({"name": "a\nb"})).is_error);
+        let here = tempfile::NamedTempFile::new().unwrap();
+        let file = json!({"path": here.path(), "line": 7});
+        assert_eq!(handler(5, OPEN_FILE, &file), Outcome::error(STILL_ASKING));
+        asking.lock().remove(&5);
+        let dropped = handler(5, OPEN_FILE, &file);
+        assert_eq!(dropped, Outcome::error(UNREACHABLE));
+        assert!(!asking.lock().contains(&5), "no card came of it");
+        asking.lock().insert(5);
+        let folder = json!({"path": here.path().parent().unwrap(), "line": 7});
+        let refused = handler(5, OPEN_FILE, &folder);
+        assert!(refused.is_error && refused.text.starts_with("No file"), "{refused:?}");
+        drop(handler);
+        assert_eq!(window.join().unwrap(), ["5 fixing login", "5 Some(7)"]);
+        assert!(asking.lock().contains(&5), "the open question is still open");
+    }
+
+    /// #402: the profiles are read at once, past an open question; a run takes the pane's one
+    /// question (its card, or the window frees it) and leaves itself most of the call's wait.
+    #[test]
+    fn list_ssh_profiles_goes_at_once_and_ssh_run_as_a_card() {
+        let (tx, rx) = async_channel::unbounded();
+        let asking = Asking::default();
+        let handler = handler(tx, asking.clone(), on(), ANSWER_WAIT);
+        let window = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Ok(request) = rx.recv_blocking() {
+                match request {
+                    ToolRequest::ListSshProfiles { reply, .. } => {
+                        seen.push("list".to_owned());
+                        reply.send(Outcome::ok("[]")).unwrap();
+                    }
+                    ToolRequest::SshRun { profile, command, until, reply, .. } => {
+                        let left = until.saturating_duration_since(Instant::now());
+                        seen.push(format!("{profile}: {command} {}", left.as_secs() >= 40));
+                        reply.send(Outcome::ok("ran")).unwrap();
+                    }
+                    _ => panic!("another tool"),
+                }
+            }
+            seen
+        });
+        asking.lock().insert(2);
+        let listed = handler(2, LIST_SSH_PROFILES, &json!({}));
+        assert_eq!(listed, Outcome::ok("[]"), "an open question does not hold it up");
+        let id = json!({"profile": "box", "command": "id"});
+        assert_eq!(handler(2, SSH_RUN, &id), Outcome::error(STILL_ASKING));
+        asking.lock().remove(&2);
+        let run = json!({"profile": " box ", "command": "uptime"});
+        assert_eq!(handler(2, SSH_RUN, &run), Outcome::ok("ran"));
+        assert!(asking.lock().contains(&2), "the window frees it");
+        assert!(handler(3, SSH_RUN, &json!({"profile": "box"})).is_error, "no command");
+        drop(handler);
+        assert_eq!(window.join().unwrap(), ["list", "box: uptime true"]);
+    }
+
+    /// #400: a smoke check goes to the window at once, past an open question, as one line; a
+    /// build without the list knows no such tool.
+    #[test]
+    fn add_smoke_check_goes_at_once_and_only_where_the_list_is() {
+        let (tx, rx) = async_channel::unbounded();
+        let asking = Asking::default();
+        let handler = handler(tx, asking.clone(), on(), ANSWER_WAIT);
+        let window = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Ok(request) = rx.recv_blocking() {
+                match request {
+                    ToolRequest::AddSmokeCheck { pane, check, runs, reply } => {
+                        seen.push(format!("{pane} {check} {}", runs.id()));
+                        reply.send(Outcome::ok("added")).unwrap();
+                    }
+                    _ => panic!("another tool"),
+                }
+            }
+            seen
+        });
+        asking.lock().insert(4);
+        let check = json!({"check": " Open Settings:\n the row fits "});
+        let added = handler(4, ADD_SMOKE_CHECK, &check);
+        let smoke = manifold_core::flags::Flags::this_build().smoke_checks;
+        if smoke {
+            assert_eq!(added, Outcome::ok("added"), "an open question does not hold it up");
+            assert!(handler(4, ADD_SMOKE_CHECK, &json!({"check": " "})).is_error);
+            assert!(handler(4, ADD_SMOKE_CHECK, &json!({})).is_error);
+            // #1011: where it runs goes with it; a place no one knows is refused.
+            let pc = json!({"check": "Measure", "where": "pc"});
+            assert_eq!(handler(4, ADD_SMOKE_CHECK, &pc), Outcome::ok("added"));
+            assert!(handler(4, ADD_SMOKE_CHECK, &json!({"check": "x", "where": "?"})).is_error);
+        } else {
+            assert_eq!(added, Outcome::error(format!("Unknown tool: {ADD_SMOKE_CHECK}")));
+        }
+        drop(handler);
+        let want: &[&str] =
+            if smoke { &["4 Open Settings: the row fits user", "4 Measure pc"] } else { &[] };
+        assert_eq!(window.join().unwrap(), want);
+    }
+
+    /// #616: `open_workspace` is a card, which holds the pane's one question; no name asks nothing.
+    #[test]
+    fn open_workspace_is_a_card_and_a_missing_name_asks_nothing() {
+        let (tx, rx) = async_channel::unbounded();
+        let asking = Asking::default();
+        let handler = handler(tx, asking.clone(), on(), ANSWER_WAIT);
+        let window = window(rx, "opened");
+        assert!(handler(5, OPEN_WORKSPACE, &json!({"name": " "})).is_error);
+        assert_eq!(handler(5, OPEN_WORKSPACE, &json!({"name": "api"})), Outcome::ok("opened"));
+        assert!(asking.lock().contains(&5), "a card: the click frees it");
+        drop(handler);
+        assert_eq!(window.join().unwrap(), [5], "the missing name never reached the window");
+    }
+
+    /// #627: closing is a card, which holds the pane's one question: a pane by its name, a tab by
+    /// a name or, with none, the asking pane's own. A blank name asks nothing.
+    #[test]
+    fn close_pane_and_close_tab_are_cards() {
+        let (tx, rx) = async_channel::unbounded();
+        let asking = Asking::default();
+        let handler = handler(tx, asking.clone(), on(), ANSWER_WAIT);
+        let window = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Ok(request) = rx.recv_blocking() {
+                match request {
+                    ToolRequest::ClosePane { pane, name, reply } => {
+                        seen.push(format!("{pane} pane {name}"));
+                        reply.send(Outcome::ok("closed")).unwrap();
+                    }
+                    ToolRequest::CloseTab { pane, name, reply } => {
+                        seen.push(format!("{pane} tab {name:?}"));
+                        reply.send(Outcome::ok("closed")).unwrap();
+                    }
+                    _ => panic!("another tool"),
+                }
+            }
+            seen
+        });
+        assert!(handler(5, CLOSE_PANE, &json!({})).is_error, "no name, no pane");
+        assert!(handler(5, CLOSE_TAB, &json!({"name": " "})).is_error, "blank is not its own tab");
+        assert_eq!(handler(5, CLOSE_PANE, &json!({"pane": " build "})), Outcome::ok("closed"));
+        assert!(asking.lock().contains(&5), "a card: the click frees it");
+        assert_eq!(handler(5, CLOSE_TAB, &json!({})), Outcome::error(STILL_ASKING));
+        assert_eq!(handler(6, CLOSE_TAB, &json!({})), Outcome::ok("closed"));
+        assert_eq!(handler(7, CLOSE_TAB, &json!({"name": "Api"})), Outcome::ok("closed"));
+        drop(handler);
+        let want = ["5 pane build", "6 tab None", "7 tab Some(\"Api\")"];
+        assert_eq!(window.join().unwrap(), want);
+    }
+
+    /// An `ssh_run` unanswered in time is the agent's to call again: a later Allow runs nothing.
+    #[test]
+    fn an_ssh_run_unanswered_in_time_is_called_again() {
+        let (tx, _window) = async_channel::unbounded();
+        let handler = handler(tx, Asking::default(), on(), Duration::from_millis(20));
+        let run = json!({"profile": "box", "command": "uptime"});
+        assert_eq!(handler(7, SSH_RUN, &run), Outcome::ok(SSH_NO_ANSWER));
+    }
+
+    /// No click in time: the agent hears so, and the pane's question stays taken until the click.
+    #[test]
+    fn a_card_unanswered_in_time_keeps_its_question() {
+        let (tx, rx) = async_channel::unbounded();
+        let asking = Asking::default();
+        let handler = handler(tx, asking.clone(), on(), Duration::from_millis(20));
+        let here = tempfile::tempdir().unwrap();
+        let heard = handler(6, OPEN_FOLDER, &json!({"path": here.path()}));
+        assert_eq!(heard, Outcome::ok(NO_ANSWER_YET));
+        assert!(asking.lock().contains(&6), "the card is still up");
+        assert!(rx.try_recv().is_ok(), "it reached the window");
+    }
+
+    /// #1091: the About server's start, after a card the user answered too late, hears only what
+    /// the window says of the About: the late answer waits for the agent's own next call.
+    #[test]
+    fn the_about_start_leaves_a_late_answer_to_the_agents_next_call() {
+        if !Flags::this_build().workspace_about {
+            return;
+        }
+        let (tx, rx) = async_channel::unbounded();
+        let asking = Asking::default();
+        let handler = handler(tx, asking.clone(), on(), Duration::from_millis(20));
+        let here = tempfile::tempdir().unwrap();
+        let heard = handler(6, OPEN_FOLDER, &json!({"path": here.path()}));
+        assert_eq!(heard, Outcome::ok(NO_ANSWER_YET));
+        let card = rx.recv_blocking().unwrap();
+        card.reply().send(Outcome::ok("The user agreed: it is open.")).unwrap();
+        asking.lock().remove(&6);
+        let window = window(rx, "the About");
+        let start = handler(6, manifold_core::workspace_about::START, &json!({}));
+        assert_eq!(start, Outcome::ok("the About"));
+        let next = handler(6, NAME_PANE, &json!({"name": "x"}));
+        assert!(next.text.contains("The user agreed: it is open."), "{next:?}");
+        drop(handler);
+        assert_eq!(window.join().unwrap(), [6, 6]);
+    }
+
+    /// #631: a workspace that chose its servers gets a plugin folder of its own, naming only
+    /// those, which follows the library as the plugin's own does; a workspace without a choice
+    /// gets the plugin's own folder with every server.
+    #[test]
+    fn a_workspaces_choice_gets_a_plugin_folder_of_its_own() {
+        let data = tempfile::tempdir().unwrap();
+        let plugin = data.path().join(PLUGIN_DIR);
+        let tools = AgentTools::new(plugin.clone(), data.path().join("socks"), opener());
+        tools.set_library(vec![
+            library_server("git", true),
+            library_server("obsidian", true),
+            library_server("off", false),
+        ]);
+        assert!(tools.write_plugin());
+        let listed = |dir: &Path| -> Vec<String> {
+            let text = fs::read_to_string(dir.join(".mcp.json")).unwrap();
+            let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+            about_with_own(doc["mcpServers"].as_object().unwrap().keys().cloned().collect())
+        };
+        let choice =
+            |ids: &[&str]| -> Vec<String> { ids.iter().map(|i| (*i).to_owned()).collect() };
+        assert_eq!(tools.plugin_for(None), Some(plugin.clone()));
+        assert_eq!(listed(&plugin), ["manifold", "git", "obsidian"]);
+        let git = tools.plugin_for(Some(&choice(&["git", "off", "gone"]))).unwrap();
+        assert_ne!(git, plugin);
+        assert_eq!(
+            git.file_name().unwrap(),
+            PLUGIN_DIR,
+            "named as the plugin, so a child drops it"
+        );
+        assert_eq!(
+            listed(&git),
+            ["manifold", "git"],
+            "its own tools, and the one chosen that is on"
+        );
+        assert!(git.join(".claude-plugin/plugin.json").is_file());
+        // The same choice, in whatever order: the same folder.
+        assert_eq!(
+            tools.plugin_for(Some(&choice(&["gone", "off", "git", "git"]))),
+            Some(git.clone())
+        );
+        let none = tools.plugin_for(Some(&[])).unwrap();
+        assert_ne!(none, git);
+        assert_eq!(listed(&none), ["manifold"]);
+        assert_eq!(tools.library_for(Some(&choice(&["obsidian"]))).len(), 1);
+        // The library changes, the tools go: every folder follows.
+        tools.set_library(vec![library_server("git", false), library_server("off", true)]);
+        tools.set_on(false);
+        assert!(tools.write_plugin());
+        assert_eq!(listed(&plugin), ["off"]);
+        assert_eq!(listed(&git), ["off"]);
+        assert_eq!(listed(&none), Vec::<String>::new());
+        // A pane is served only where something is left for it.
+        assert!(tools.serves_for(None) && tools.serves_for(Some(&choice(&["off"]))));
+        assert!(!tools.serves_for(Some(&choice(&["git"]))) && !tools.serves_for(Some(&[])));
+        // The next run (#765): each choice gets the same folder, which a pane whose shell ran on
+        // through the restart still names, whatever order the choices come in now.
+        let next = AgentTools::new(plugin.clone(), data.path().join("socks"), opener());
+        assert_eq!(next.plugin_for(Some(&[])), Some(none));
+        assert_eq!(next.plugin_for(Some(&choice(&["off", "gone", "git"]))), Some(git));
+    }
+
+    /// #631: a click writes Manifold's own entry and the library's programs into Codex's config,
+    /// a second click changes nothing, and a server that left goes with the next one. Without
+    /// the library the file gets Manifold's own entry alone, as before.
+    #[test]
+    fn a_click_writes_the_library_into_codexs_config() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(".codex").join("config.toml");
+        let helper = "/app/manifold-askpass";
+        let library = vec![library_server("git", true), library_server("off", false)];
+        let written = write_codex(&file, helper, Some(&library)).unwrap();
+        assert!(written.changed && written.taken.is_empty());
+        assert_eq!(written.file, file);
+        let text = fs::read_to_string(&file).unwrap();
+        for entry in ["[mcp_servers.manifold]", "[mcp_servers.git]", "\"--mcp-run\", \"git\""] {
+            assert!(text.contains(entry), "{entry} is missing: {text}");
+        }
+        assert!(!text.contains("mcp_servers.off") && !text.contains("sk-1"), "{text}");
+        assert!(!write_codex(&file, helper, Some(&library)).unwrap().changed, "written twice");
+        // Git removed from the library: its entry goes, Manifold's own stays.
+        assert!(write_codex(&file, helper, Some(&[])).unwrap().changed);
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[mcp_servers.manifold]") && !text.contains("mcp_servers.git"));
+        // Without the library: Manifold's own entry alone.
+        let plain = home.path().join("plain.toml");
+        assert!(write_codex(&plain, helper, None).unwrap().changed);
+        let text = fs::read_to_string(&plain).unwrap();
+        assert!(text.contains("[mcp_servers.manifold]") && !text.contains("--mcp-run"), "{text}");
+    }
+
+    #[test]
+    fn a_pane_asks_one_thing_at_a_time() {
+        let data = tempfile::tempdir().unwrap();
+        let mut tools =
+            AgentTools::new(data.path().join("plugin"), data.path().join("socks"), opener());
+        let handler =
+            handler(tools.tx.clone(), tools.asking.clone(), tools.on.clone(), ANSWER_WAIT);
+        let _window = window(tools.take_requests().unwrap(), "asked");
+        let path = json!({"path": data.path()});
+        assert_eq!(handler(1, OPEN_FOLDER, &path), Outcome::ok("asked"));
+        assert_eq!(handler(1, OPEN_FOLDER, &path), Outcome::error(STILL_ASKING));
+        assert_eq!(handler(2, OPEN_FOLDER, &path), Outcome::ok("asked"), "another pane may ask");
+        tools.answered(1);
+        assert_eq!(handler(1, OPEN_FOLDER, &path), Outcome::ok("asked"));
+        // A restart drops the pane's token, not its open question.
+        tools.drop_pane(2);
+        assert_eq!(handler(2, OPEN_FOLDER, &path), Outcome::error(STILL_ASKING));
+    }
+
+    /// A window that holds every card's reply, as a card that is up until the user clicks, and
+    /// answers `read_output` at once with "done".
+    fn holding_window(rx: Receiver<ToolRequest>) -> Arc<Mutex<Vec<Reply>>> {
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let cards = held.clone();
+        std::thread::spawn(move || {
+            while let Ok(request) = rx.recv_blocking() {
+                match request {
+                    ToolRequest::ReadOutput { reply, .. } => {
+                        let _ = reply.send(Outcome::ok("done"));
+                    }
+                    card => cards.lock().unwrap().push(card.reply().clone()),
+                }
+            }
+        });
+        held
+    }
+
+    /// The reply of the oldest card the window holds, once it is there (at most 5 s).
+    fn first_card(cards: &Mutex<Vec<Reply>>) -> Reply {
+        for _ in 0..500 {
+            let mut held = cards.lock().unwrap();
+            if !held.is_empty() {
+                return held.remove(0);
+            }
+            drop(held);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no card reached the window");
+    }
+
+    const AGREED: &str = "The user agreed: the folder is open in a new tab.";
+
+    /// #639: a click after the call stopped waiting reaches the pane's next call of any tool,
+    /// once; another pane hears nothing of it.
+    #[test]
+    fn a_late_answer_reaches_the_next_call_once() {
+        let (tx, rx) = async_channel::unbounded();
+        let asking = Asking::default();
+        let handler = handler(tx, asking.clone(), on(), Duration::from_millis(50));
+        let cards = holding_window(rx);
+        let here = tempfile::tempdir().unwrap();
+        let read = json!({});
+        assert_eq!(
+            handler(6, OPEN_FOLDER, &json!({"path": here.path()})),
+            Outcome::ok(NO_ANSWER_YET)
+        );
+        assert_eq!(handler(6, READ_OUTPUT, &read), Outcome::ok("done"), "nothing clicked yet");
+        // The click: the card's answer, and the pane's question free again.
+        first_card(&cards).send(Outcome::ok(AGREED)).unwrap();
+        asking.lock().remove(&6);
+        assert_eq!(handler(7, READ_OUTPUT, &read), Outcome::ok("done"), "another pane's");
+        let earlier = manifold_core::agent_tools::EARLIER;
+        let heard = handler(6, READ_OUTPUT, &read);
+        assert_eq!(heard, Outcome::ok(format!("{earlier}{AGREED}\n\ndone")));
+        assert_eq!(handler(6, READ_OUTPUT, &read), Outcome::ok("done"), "said once");
+    }
+
+    /// #1025: `check_mod`'s call reaches the window with the mod's id and takes no card's place; a
+    /// path reaches no window.
+    #[test]
+    fn check_mod_reaches_the_window_with_the_mods_id() {
+        use manifold_core::agent_tools::CHECK_MOD;
+        let (tx, rx) = async_channel::unbounded();
+        let asking = Asking::default();
+        let free = asking.clone();
+        std::thread::spawn(move || {
+            while let Ok(request) = rx.recv_blocking() {
+                let said = match &request {
+                    ToolRequest::CheckMod { pane, id, .. } => format!("{pane} {id}"),
+                    _ => "another tool".to_owned(),
+                };
+                let asks = free.lock().contains(&request.pane());
+                let _ = request.reply().send(Outcome::ok(format!("{said} {asks}")));
+            }
+        });
+        let handler = handler(tx, asking, on(), Duration::from_secs(20));
+        assert_eq!(handler(6, CHECK_MOD, &json!({"mod": "clock"})), Outcome::ok("6 clock false"));
+        assert!(handler(6, CHECK_MOD, &json!({"mod": "../clock"})).is_error);
+        assert!(handler(6, CHECK_MOD, &json!({})).is_error);
+    }
+
+    /// #639: the same call again while its card is up waits for that card instead of being
+    /// refused, and after the click hears the answer without a second card; another call that
+    /// needs a card is refused as before, and so is every call while the tools are off.
+    #[test]
+    fn a_repeated_call_waits_for_its_card() {
+        let data = tempfile::tempdir().unwrap();
+        let mut tools =
+            AgentTools::new(data.path().join("plugin"), data.path().join("socks"), opener());
+        let (tx, asking, on) = (tools.tx.clone(), tools.asking.clone(), tools.on.clone());
+        let handler = handler(tx.clone(), asking.clone(), on.clone(), Duration::from_millis(300));
+        // The same listener with all the time a call has: for a repeat that waits for the click.
+        let patient = super::handler(tx, asking, on, (Library::default(), opener()), ANSWER_WAIT);
+        let cards = holding_window(tools.take_requests().unwrap());
+        let here = tempfile::tempdir().unwrap();
+        let open = json!({"path": here.path()});
+        assert_eq!(handler(6, OPEN_FOLDER, &open), Outcome::ok(NO_ANSWER_YET));
+        let other = json!({"path": data.path()});
+        assert_eq!(handler(6, OPEN_FOLDER, &other), Outcome::error(STILL_ASKING));
+        // Unanswered again: it says so, and the next repeat waits once more.
+        assert_eq!(handler(6, OPEN_FOLDER, &open), Outcome::ok(NO_ANSWER_YET));
+        let card = first_card(&cards);
+        tools.set_on(false);
+        assert_eq!(handler(6, OPEN_FOLDER, &open), Outcome::error(SWITCHED_OFF));
+        tools.set_on(true);
+        let click = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            card.send(Outcome::ok(AGREED)).unwrap();
+        });
+        assert_eq!(patient(6, OPEN_FOLDER, &open), Outcome::ok(AGREED), "it waited for the card");
+        click.join().unwrap();
+        assert!(cards.lock().unwrap().is_empty(), "no second card");
+        tools.answered(6);
+        let read = json!({});
+        assert_eq!(handler(6, READ_OUTPUT, &read), Outcome::ok("done"), "heard already");
+        // Clicked before the repeat: the repeat is answered, with no second card (it would wait
+        // for that one and hear "No answer yet").
+        assert_eq!(handler(6, OPEN_FOLDER, &open), Outcome::ok(NO_ANSWER_YET));
+        first_card(&cards).send(Outcome::ok(AGREED)).unwrap();
+        tools.answered(6);
+        assert_eq!(handler(6, OPEN_FOLDER, &open), Outcome::ok(AGREED));
+        assert_eq!(handler(6, READ_OUTPUT, &read), Outcome::ok("done"), "said once");
+        // The same arguments in another order are the same call.
+        let (ab, ba) = (json!({"a": 1, "b": [2]}), json!({"b": [2], "a": 1}));
+        assert_ne!(ab.to_string(), ba.to_string(), "kept in their order");
+        assert_eq!(call_of(OPEN_URL, &ab), call_of(OPEN_URL, &ba));
+    }
+
+    /// #639: a pane that starts again hears nothing of its old session's card, whether it
+    /// started again while the call still waited or after it gave up.
+    #[test]
+    fn a_new_session_hears_nothing_of_the_old_card() {
+        let data = tempfile::tempdir().unwrap();
+        let mut tools =
+            AgentTools::new(data.path().join("plugin"), data.path().join("socks"), opener());
+        let wait = Duration::from_millis(300);
+        let handler = handler(tools.tx.clone(), tools.asking.clone(), tools.on.clone(), wait);
+        let cards = holding_window(tools.take_requests().unwrap());
+        let open = json!({"path": data.path()});
+        let read = json!({});
+        std::thread::scope(|s| {
+            let call = s.spawn(|| handler(6, OPEN_FOLDER, &open));
+            let card = first_card(&cards);
+            tools.drop_pane(6);
+            assert_eq!(call.join().unwrap(), Outcome::ok(NO_ANSWER_YET));
+            assert!(card.send(Outcome::ok(AGREED)).is_err(), "kept for the new session");
+        });
+        tools.answered(6);
+        assert_eq!(handler(6, READ_OUTPUT, &read), Outcome::ok("done"));
+        assert_eq!(handler(6, OPEN_FOLDER, &open), Outcome::ok(NO_ANSWER_YET));
+        let card = first_card(&cards);
+        tools.drop_pane(6);
+        assert!(card.send(Outcome::ok(AGREED)).is_err(), "nobody waits for the old card");
+        assert_eq!(handler(6, READ_OUTPUT, &read), Outcome::ok("done"));
+    }
+
+    /// #639: `run_in_pane` with `replace` asks to start that pane again; with `ssh` too it is
+    /// refused before anything is asked.
+    #[test]
+    fn run_in_pane_with_replace_names_the_pane() {
+        let (tx, rx) = async_channel::unbounded();
+        let handler = handler(tx, Asking::default(), on(), ANSWER_WAIT);
+        let window = std::thread::spawn(move || match rx.recv_blocking() {
+            Ok(ToolRequest::ReplacePane { target, command, reply, .. }) => {
+                reply.send(Outcome::ok(format!("{target}: {command}"))).unwrap();
+            }
+            _ => panic!("another request"),
+        });
+        let both = json!({"command": "npm run dev", "replace": "dev", "ssh": "box"});
+        assert!(handler(3, RUN_IN_PANE, &both).is_error);
+        let here = tempfile::tempdir().unwrap();
+        let args = json!({"command": "npm run dev", "cwd": here.path(), "replace": " dev "});
+        assert_eq!(handler(3, RUN_IN_PANE, &args), Outcome::ok("dev: npm run dev"));
+        drop(handler);
+        window.join().unwrap();
+    }
+}

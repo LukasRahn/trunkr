@@ -1,0 +1,126 @@
+//! The app's building blocks in the Electron app's look: buttons, checkboxes, text fields,
+//! selects, dialogs, tooltips, menus, scroll areas and the toast. Colours and sizes come from
+//! `manifold_core::chrome`; the logic behind them lives in `manifold_core` too.
+
+mod button;
+mod checkbox;
+mod dialog;
+mod drag;
+mod hover;
+mod inline_edit;
+mod leftover;
+mod list;
+mod mark;
+mod menu;
+pub mod motion;
+mod overlay;
+mod popup;
+mod scroll;
+mod segmented;
+mod select;
+mod style;
+mod switch;
+mod text_field;
+mod text_input;
+mod theme;
+mod tooltip;
+
+use gpui::{App, InteractiveElement, KeyBinding, actions};
+use manifold_core::chrome::ChromeTheme;
+
+actions!(ui, [FocusNext, FocusPrev]);
+
+/// The key context in which Tab and Shift+Tab move the focus like in a browser form. Only views
+/// that ask for it get it: a terminal pane keeps its Tab.
+pub const TABBING: &str = "UiTabbing";
+
+/// Makes Tab and Shift+Tab walk the focusable elements inside `el`.
+pub fn tabbing<E: InteractiveElement>(el: E) -> E {
+    el.key_context(TABBING)
+        .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+        .on_action(|_: &FocusPrev, window, cx| window.focus_prev(cx))
+}
+
+pub use button::{Button, ButtonVariant, IconButton, IconKind, Pressed};
+pub use checkbox::Checkbox;
+pub use dialog::{
+    CanDismiss, CardHandle, CardOptions, CheckText, Choice, DialogOptions, DialogView, GUARD,
+    PromptContent, PromptOptions, Validate, confirm, open_card, open_dialog, open_dialog_handle,
+    prompt,
+};
+pub use drag::{AtPointer, drag_chip};
+pub use hover::{Grow, HoverFade, HoverLook, Hovering, Turn, between, grow, hovering, turn};
+pub use inline_edit::{InlineEdit, InlineEditEvent};
+pub use leftover::{Leftover, leftover};
+pub use list::{ListRow, PickerRow};
+pub use manifold_core::dialog::ChoiceKind;
+pub use manifold_core::placement::Align;
+pub use mark::{MarkShape, badge, badge_colours, mark, mark_turned};
+pub use menu::{
+    MenuFamily, MenuItem, OnPick, SubmenuHandle, menu_anchor, open_dropdown, open_dropdown_above,
+    open_menu,
+};
+pub use overlay::{
+    AppToastSink, OverlayHost, ToastSink, mono_ms, toast, toast_refused, toast_result, window_root,
+};
+pub use popup::{Place, Popup};
+pub use scroll::{GUTTER, ScrollArea, offset_for_thumb, page, thumb_metrics};
+pub use segmented::{Segmented, segmented};
+pub use select::{Select, SelectEvent, step, typeahead_char};
+pub use switch::Switch;
+/// The select's actions, for dispatching them from outside (tests, the gallery).
+pub mod select_actions {
+    pub use crate::select::{Cancel, Choose, Down, Open, Up};
+}
+/// A text field's actions, for a view that takes one before its field does (the picker's
+/// Backspace, Home's arrows and paste).
+pub mod text_input_actions {
+    pub use crate::text_input::{
+        Backspace, Copy, Cut, Down, Left, Newline, Paste, Redo, Right, SelectAll, Undo, Up,
+    };
+}
+pub use style::{
+    PlainFont, fill_layer, in_plain_font, inner_rpx, line, plain_font, rpx, set_style, with_radius,
+};
+pub use text_field::{AreaLook, FieldLook, TextArea, TextField, TextFieldOptions};
+pub use text_input::{TextFieldEvent, TextInput, submit_on_enter};
+pub use theme::{
+    Chrome, chrome, focus_ring, focus_visible, has_font, hsla, init_fonts, installed_font,
+    mono_font, shadow, term_font, ui_font,
+};
+pub use tooltip::{InfoTip, LinkText, Tip, cut_text, info_tip, link_text};
+
+/// Electron's two control tiers: regular (34 px, dialogs and the wizard) and compact (30 px,
+/// the settings).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Size {
+    #[default]
+    Regular,
+    Compact,
+}
+
+/// A state drawn without the mouse or keyboard, for the gallery's screenshots.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ForcedState {
+    #[default]
+    None,
+    Hover,
+    Focus,
+}
+
+/// Call once at startup, before the first window opens.
+pub fn init(cx: &mut App) {
+    if cx.try_global::<Chrome>().is_none() {
+        cx.set_global(Chrome(ChromeTheme::GRAPHITE));
+    }
+    theme::init_fonts(cx);
+    cx.bind_keys(button::bindings());
+    cx.bind_keys(text_input::bindings());
+    cx.bind_keys(select::bindings());
+    cx.bind_keys(dialog::bindings());
+    cx.bind_keys([
+        KeyBinding::new("tab", FocusNext, Some(TABBING)),
+        KeyBinding::new("shift-tab", FocusPrev, Some(TABBING)),
+    ]);
+    OverlayHost::intercept_escape(cx);
+}

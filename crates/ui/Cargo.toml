@@ -1,0 +1,23 @@
+[package]
+name = "manifold_ui"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+manifold_core = { path = "../core" }
+# The same pinned snapshot as the app (see crates/app/Cargo.toml).
+gpui = { package = "gpui-pre", version = "=0.3.9" }
+unicode-segmentation = "1"
+log = "0.4"
+
+# The OS's "reduce motion" (Animation effects) for `motion`. Already locked (manifold_config).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+# The same snapshot with gpui's test platform: a window without a screen, for the overlay tests.
+gpui = { package = "gpui-pre", version = "=0.3.9", features = ["test-support"] }
+# Reads the accessibility tree a window test gets (#1201).
+serde_json = "1"

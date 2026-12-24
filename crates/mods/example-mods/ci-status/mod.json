@@ -1,0 +1,8 @@
+{
+  "name": "CI status",
+  "main": "main.js",
+  "needs": {
+    "network": ["github.com"],
+    "commands": ["gh run list"]
+  }
+}

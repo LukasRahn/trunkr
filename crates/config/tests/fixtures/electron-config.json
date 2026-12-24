@@ -1,0 +1,238 @@
+{
+  "version": 1,
+  "settings": {
+    "shell": "pwsh",
+    "theme": "nord",
+    "fontSize": 14,
+    "zoomScope": "pane",
+    "paneModifier": "ctrl-shift",
+    "frameSize": "compact",
+    "renderer": "webgl",
+    "autoCopyPaste": false,
+    "warnMultilinePaste": true,
+    "chordHints": false,
+    "scrollback": 25000,
+    "pulse": {
+      "enabled": true,
+      "notifications": false,
+      "inAppNotifications": true,
+      "telemetry": true,
+      "usage": false,
+      "mentions": true
+    },
+    "knowledge": {
+      "enabled": true
+    },
+    "keybindings": {
+      "sidebar": "Ctrl+Shift+B",
+      "find": null
+    },
+    "fullscreenWheel": "page",
+    "discordPresence": false,
+    "discordShowWorkspace": true,
+    "discordShowTokens": false,
+    "resumeAgentSessions": true,
+    "defaultClaudeAccountId": "acc-1",
+    "startCommand": "echo bereit"
+  },
+  "favorites": [
+    {
+      "label": "Projekte",
+      "path": "D:\\Projekte"
+    },
+    {
+      "label": "Altes Laufwerk",
+      "path": "E:\\Alt",
+      "unavailable": true
+    }
+  ],
+  "recents": [
+    "D:\\Projekte\\eins",
+    "C:\\Temp"
+  ],
+  "workspaces": [
+    {
+      "id": "ws-1",
+      "name": "Eins — Prüfung",
+      "rootCwd": "D:\\Projekte\\eins",
+      "grid": {
+        "rows": 1,
+        "cols": 3
+      },
+      "tree": {
+        "type": "split",
+        "id": "s1",
+        "direction": "row",
+        "children": [
+          {
+            "type": "leaf",
+            "id": "p1",
+            "cwd": "D:\\Projekte\\eins",
+            "name": "Editor",
+            "color": "#6a9fd4",
+            "fontSize": 15
+          },
+          {
+            "type": "split",
+            "id": "s2",
+            "direction": "column",
+            "children": [
+              {
+                "type": "leaf",
+                "id": "p2",
+                "accountId": "acc-1",
+                "startCommand": "claude",
+                "agentSession": "sess-1"
+              },
+              {
+                "type": "leaf",
+                "id": "p3",
+                "ssh": {
+                  "kind": "profile",
+                  "id": "ssh-1"
+                },
+                "sshSession": "manifold-p3"
+              }
+            ],
+            "sizes": [
+              0.30000000000000004,
+              0.7
+            ]
+          },
+          {
+            "type": "leaf",
+            "id": "p4",
+            "shell": "cmd",
+            "browser": {
+              "url": "http://localhost:5173"
+            }
+          }
+        ],
+        "sizes": [
+          0.3333333333333333,
+          0.3333333333333333,
+          0.33333333333333337
+        ]
+      },
+      "startCommand": "git status",
+      "shell": "pwsh",
+      "lastOpenedAt": 1760900000000,
+      "pinned": true
+    },
+    {
+      "id": "ws-2",
+      "name": "Zwei",
+      "rootCwd": "D:\\Projekte\\zwei",
+      "grid": {
+        "rows": 2,
+        "cols": 2
+      },
+      "lastOpenedAt": 1760800000000,
+      "hidden": true,
+      "futureField": "unbekannt"
+    }
+  ],
+  "lastLayout": {
+    "tabs": [
+      {
+        "title": "Eins",
+        "workspaceId": "ws-1",
+        "openRoot": "D:\\Projekte\\eins",
+        "tree": {
+          "type": "split",
+          "id": "s9",
+          "direction": "row",
+          "children": [
+            {
+              "type": "leaf",
+              "id": "p9",
+              "cwd": "D:\\Projekte\\eins"
+            },
+            {
+              "type": "leaf",
+              "id": "p10"
+            }
+          ],
+          "sizes": [
+            0.5,
+            0.5
+          ]
+        }
+      },
+      {
+        "title": "Shell",
+        "tree": {
+          "type": "leaf",
+          "id": "p11"
+        }
+      }
+    ],
+    "activeTab": 1
+  },
+  "ui": {
+    "sidebarVisible": false,
+    "sidebarWidth": 260,
+    "knowledgePanelVisible": true,
+    "knowledgePanelWidth": 320,
+    "sidePanelTab": "files",
+    "tourDone": true,
+    "lastSeenVersion": "0.9.0",
+    "welcomeSeen": true
+  },
+  "claudeAccounts": [
+    {
+      "id": "acc-1",
+      "name": "Privat",
+      "kind": "api-key",
+      "apiKeyEnc": "ZHVtbXktYXBpLWtleQ=="
+    },
+    {
+      "id": "acc-2",
+      "name": "Login",
+      "kind": "login"
+    }
+  ],
+  "sshProfiles": [
+    {
+      "id": "ssh-1",
+      "name": "Server",
+      "host": "10.0.0.5",
+      "user": "dev",
+      "port": 2222,
+      "identityFile": "C:\\Keys\\id_ed25519",
+      "passwordEnc": "ZHVtbXktcGFzc3dvcmQ=",
+      "keepAlive": true,
+      "initCommand": "tmux a",
+      "extraOptions": [
+        "-o",
+        "ServerAliveInterval=60"
+      ]
+    },
+    {
+      "id": "ssh-2",
+      "name": "Pi",
+      "host": "pi.local"
+    }
+  ],
+  "pathLinks": {
+    "links": {
+      "workspace:ws-1": "D:\\Projekte\\eins"
+    },
+    "acks": [
+      "favorite:E:\\Alt"
+    ]
+  },
+  "sshGroups": [
+    {
+      "id": "grp-1",
+      "name": "Alle",
+      "memberIds": [
+        "ssh-1",
+        "ssh-2"
+      ]
+    }
+  ],
+  "futureTopLevel": {
+    "kept": true
+  }
+}

@@ -1,0 +1,144 @@
+// Manifold Pulse for OpenCode (#283): the status of an OpenCode session in its Manifold pane.
+//
+// Manifold puts this file in a folder of its own and points `OPENCODE_CONFIG_DIR` at that folder,
+// only in the environment of its panes, so OpenCode loads it there and nowhere else. Nothing of
+// the user's OpenCode config is touched. It writes the same private line as the Claude Code hook,
+// `ESC ] 777 ; manifold ; <json> BEL`, straight onto OpenCode's own terminal (in the TUI that is
+// the pane's pty), with `agent: "opencode"`. Only when that terminal is a TTY and the pane set
+// `MANIFOLD_PANE_ID`: piped (`opencode run | …`), the line would end up in the output.
+//
+// OpenCode loads every exported function of a plugin file as a plugin: export nothing else.
+
+const LABELS = {
+  shell: 'Shell', editing: 'Editing', reading: 'Reading', subagent: 'Subagent',
+  web: 'Searching', planning: 'Planning', skill: 'Skill', thinking: 'Thinking', tool: 'Working',
+  done: 'Done', input: 'Needs input', ready: 'Ready', idle: 'Idle'
+}
+
+// OpenCode's tool -> the hook's state key
+function keyForTool(tool) {
+  switch (tool) {
+    case 'bash': return 'shell'
+    case 'edit': case 'write': case 'patch': case 'multiedit': case 'apply_patch': return 'editing'
+    case 'read': case 'glob': case 'grep': case 'list': return 'reading'
+    case 'task': return 'subagent'
+    case 'webfetch': case 'websearch': case 'codesearch': return 'web'
+    case 'todowrite': case 'todoread': return 'planning'
+    case 'skill': return 'skill'
+    default: return 'tool'
+  }
+}
+
+function basename(p) {
+  if (typeof p !== 'string' || !p) return ''
+  return p.split(/[\\/]/).pop() || ''
+}
+
+function truncate(s, n) {
+  s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim()
+  return s.length > n ? s.slice(0, n - 1) + '…' : s
+}
+
+// A short detail for the tool, as the Claude Code hook gives one.
+function detailFor(tool, args) {
+  if (!args || typeof args !== 'object') return ''
+  switch (tool) {
+    case 'bash': return truncate(args.command, 160)
+    case 'edit': case 'write': case 'read': case 'multiedit': return basename(args.filePath)
+    case 'task': return truncate(args.description || args.subagent_type, 80)
+    case 'websearch': case 'codesearch': return truncate(args.query, 80)
+    case 'webfetch': try { return new URL(args.url).host } catch { return '' }
+    default: return ''
+  }
+}
+
+// The hooks for one OpenCode process, writing to `out` (its stdout) with `env` (its environment);
+// `proc` (the process) says when it exits.
+function pulseHooks(env, out, proc) {
+  const live = !!(env && env.MANIFOLD_PANE_ID && out && out.isTTY)
+  // Sessions a subagent runs in: their status is not the pane's (their idle is not the turn's end).
+  const children = new Set()
+  // Sessions whose turn runs: the end of one is reported once, though OpenCode says it twice
+  // (`session.status` idle and `session.idle`).
+  const busy = new Set()
+  const aborted = new Set()
+  let last = ''
+
+  function send(k, extra) {
+    if (!live) return
+    const state = Object.assign({ k, label: LABELS[k] || k, agent: 'opencode' }, extra || {})
+    const line = JSON.stringify(state)
+    if (line === last) return
+    last = line
+    try { out.write('\x1b]777;manifold;' + line + '\x07') } catch { /* a closed terminal */ }
+  }
+
+  function onEvent(event) {
+    if (!event || typeof event !== 'object') return
+    const p = event.properties || {}
+    const sid = typeof p.sessionID === 'string' ? p.sessionID : ''
+    switch (event.type) {
+      case 'session.created': case 'session.updated': {
+        const info = p.info || {}
+        if (info.parentID && typeof info.id === 'string') children.add(info.id)
+        return
+      }
+      case 'session.error':
+        if (sid && p.error && p.error.name === 'MessageAbortedError') aborted.add(sid)
+        return
+      // A subagent's question blocks the pane's turn as well: it is the pane's.
+      case 'permission.asked': case 'permission.updated':
+        return step(sid, 'input', { needsApproval: true })
+      case 'permission.replied': return step(sid, 'thinking')
+    }
+    if (children.has(sid)) return
+    switch (event.type) {
+      case 'session.status': {
+        const type = p.status && p.status.type
+        if (type === 'busy') working(sid, 'thinking')
+        else if (type === 'retry') working(sid, 'thinking', { label: 'Retrying' })
+        else if (type === 'idle') turnEnded(sid)
+        return
+      }
+      case 'session.idle': return turnEnded(sid)
+    }
+  }
+
+  function working(sid, k, extra) {
+    busy.add(sid)
+    send(k, extra)
+  }
+
+  // A step of the pane's turn; a subagent's leaves the turn's end to its parent session.
+  function step(sid, k, extra) {
+    if (children.has(sid)) send(k, extra)
+    else working(sid, k, extra)
+  }
+
+  // Idle after the user stopped the turn is back at the prompt, not a finished turn.
+  function turnEnded(sid) {
+    if (!busy.delete(sid)) return
+    if (aborted.delete(sid)) send('ready')
+    else send('done')
+  }
+
+  send('ready')
+  // OpenCode ended: the pane is free for the next agent (Codex is read off the title only in a
+  // pane no other agent holds). Best effort: a killed OpenCode says nothing.
+  if (proc && typeof proc.on === 'function') proc.on('exit', () => send('idle'))
+  return {
+    event: async ({ event }) => onEvent(event),
+    'tool.execute.before': async (input, output) => {
+      const tool = input && typeof input.tool === 'string' ? input.tool : ''
+      const sid = input && typeof input.sessionID === 'string' ? input.sessionID : ''
+      const detail = detailFor(tool, output && output.args)
+      // A subagent's tools show too: the pane's turn runs while they do.
+      step(sid, keyForTool(tool), detail ? { detail } : undefined)
+    }
+  }
+}
+
+export const ManifoldPulse = async () => pulseHooks(process.env, process.stdout, process)
+
+// For the tests: a property, not an export (see above).
+ManifoldPulse.pulseHooks = pulseHooks

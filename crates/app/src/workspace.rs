@@ -1,0 +1,3156 @@
+//! The window's content, laid out like Electron's: the title bar, the sidebar with
+//! the tabs and their panes, and the active tab's panes as cards on the darker ground, laid out
+//! from `manifold_core::layout`. Owns the panes and decides which one is active.
+
+mod about;
+mod accounts;
+mod activity;
+mod activity_log;
+mod agent;
+mod agent_asks;
+mod agent_folder;
+mod agents;
+mod apply;
+mod areas;
+mod arrange;
+mod block_pane;
+mod boot;
+mod browser;
+mod card;
+mod cat;
+mod chord_hud;
+mod context;
+pub(crate) mod customise;
+mod dropdown;
+mod editor;
+mod floats;
+mod git;
+mod handoff;
+mod helpers;
+mod home;
+mod host_paste;
+mod lane_compare;
+mod lanes;
+mod layouts;
+mod look;
+mod memory;
+mod mod_canvas;
+mod mod_motion;
+mod mod_parts;
+mod mods;
+mod office;
+pub(crate) mod onboarding;
+mod parts;
+mod prompts;
+mod pulse;
+mod queue_form;
+mod quit;
+mod saved;
+pub(crate) mod screenshot;
+mod settings;
+mod settings_account;
+mod settings_admin;
+mod settings_sync;
+pub(crate) mod side_panel;
+mod sidebar;
+mod smoke;
+mod ssh_exit;
+mod ssh_menu;
+mod start;
+mod tearoff;
+mod titlebar;
+mod worktrees;
+
+pub(crate) use git::service as git_service;
+pub(crate) use memory::bindings as memory_bindings;
+pub use settings::{OpenSettings, bindings as settings_bindings};
+pub use side_panel::{ShowSideTab, ToggleSidePanel};
+
+pub use activity_log::OpenActivity;
+pub use agents::SplitAgent;
+pub use block_pane::OpenBlockPane;
+pub(crate) use block_pane::pane_blocks;
+pub use browser::SplitBrowser;
+pub use customise::{AskManifold, OpenCustomise};
+pub use dropdown::ShowBlock;
+pub(crate) use layouts::choices as layout_choices;
+pub use layouts::{Duplicate, LayoutsMenu, NextLayout, SetLayout, duplicate_choices};
+pub use office::OpenOffice;
+pub use prompts::{OpenPrompts, UsePrompt};
+pub(crate) use pulse::notice;
+pub(crate) use saved::pick_relink;
+pub use smoke::OpenSmokeChecks;
+use smoke::SmokeChecks;
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    Action, AnyElement, AnyView, AnyWindowHandle, Bounds, Context, Div, DragMoveEvent, ElementId,
+    Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, StyleRefinement, Subscription, Task,
+    Window, actions, canvas, div, prelude::*, px, relative,
+};
+use manifold_config::repair::Config;
+use manifold_config::store::Saver;
+use manifold_core::chrome::{ChromeTheme, tokens};
+use manifold_core::dialog::{close_tab_question, quit_question};
+use manifold_core::flags::Flags;
+use manifold_core::frame_size::FrameSize;
+use manifold_core::keep_terminals::KeepTerminals;
+use manifold_core::layout::{self, Dir, PaneId, Rect, Tabs, Toward, drag_pair, neighbor};
+use manifold_core::layout_look::THEME_IS_PICKED;
+use manifold_core::palette::ThemeId;
+use manifold_core::pane_drop::DropZone;
+use manifold_core::picker::{ActionState, Flag};
+use manifold_core::session;
+use manifold_core::shell::PaneLaunch;
+use manifold_core::sidebar::{PanelDrag, SidebarDrag};
+use manifold_core::timers::{EscPair, EscPress};
+use manifold_core::tree::{self, Node};
+use manifold_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
+use manifold_discord::View;
+use manifold_pulse::Status;
+use manifold_pulse::agent_session::with_agent_sessions;
+use manifold_pulse::display::NoticeStack;
+use manifold_ui::motion;
+use manifold_ui::{InlineEdit, InlineEditEvent, OverlayHost, chrome, hsla, ui_font};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::config::AppConfig;
+use crate::launch::Launcher;
+use crate::pane::{Find, PaneEvent, Shell, TerminalView};
+use crate::picker::{Picker, PickerEvent};
+
+actions!(
+    workspace,
+    [
+        NewTab,
+        CloseTab,
+        NextTab,
+        PrevTab,
+        SplitRight,
+        SplitDown,
+        ClosePane,
+        FocusLeft,
+        FocusRight,
+        FocusUp,
+        FocusDown,
+        NextPane,
+        PrevPane,
+        ToggleMaximize,
+        EvenPanes,
+        SwapLeft,
+        SwapRight,
+        SwapUp,
+        SwapDown,
+        ToggleSidebar,
+        ReopenTab,
+        FlipSplit,
+        NextWaiting,
+        ToggleScreenshotMode,
+        PutAwayTab
+    ]
+);
+
+/// Switches every pane to the theme with this id (Electron's, e.g. `"light"`), without saving
+/// it: Electron's `initTheme`. Saving belongs to the picker in Settings (#23), as Electron's
+/// `setTheme` does it there; `--actions` runs on the user's real config and must not change it.
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct SetTheme {
+    pub id: String,
+}
+
+/// Switches the pane frame to `compact`, `normal` or `large` (`settings.frameSize`) without
+/// saving it, as SetTheme: the picker in Settings (#23) will save it.
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct SetFrameSize {
+    pub size: String,
+}
+
+// Home (#14), the workspaces with their wizard (#15) and the Ctrl+K picker (#16) reach each other
+// through these actions, so none calls into another's module. Each handler comes with its issue;
+// until then the action does nothing.
+actions!(workspace, [OpenHome, NewWorkspace]);
+
+/// Opens the Ctrl+K picker (#16), its field filled with `query` (Home's SSH action passes `@`).
+#[derive(Clone, Default, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct OpenPicker {
+    #[serde(default)]
+    pub query: String,
+}
+
+/// Opens the saved workspace `id` in a tab of its own, or selects its tab while it is open (#15).
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct OpenWorkspace {
+    pub id: String,
+}
+
+/// Goes to the open pane `id`, in its tab or its own window (the Ctrl+K picker, #276).
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct ShowPane {
+    pub id: PaneId,
+}
+
+/// Adds a pane to an open workspace, selecting it first even when another tab is active.
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, gpui::Action)]
+#[action(namespace = workspace)]
+pub struct NewWorkspacePane {
+    pub id: String,
+}
+
+/// The wizard on the saved workspace `id`: its name, folder, start command and shell (#15).
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct EditWorkspace {
+    pub id: String,
+}
+
+/// A new tab with a shell in `path`, which joins the recent folders (#14): Home's folders and
+/// the picker's.
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct OpenFolder {
+    pub path: String,
+}
+
+// The picker's "Find": the active pane's find bar, as Ctrl+F there opens it.
+actions!(workspace, [FindInPane]);
+
+/// A new tab with one SSH pane on `target` (a leaf's `ssh`, Electron's `openSshTab`), titled
+/// `name`: the picker's SSH rows.
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct OpenSsh {
+    pub target: serde_json::Value,
+    pub name: String,
+}
+
+/// Pane `pane` restarts on `target` (a leaf's `ssh`) named `name`, after the question its
+/// target list asks: a pick in that list's "All SSH targets…" (#606).
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct SwitchPaneSsh {
+    pub pane: PaneId,
+    pub target: serde_json::Value,
+    pub name: String,
+}
+
+/// The gap between the cards and around them (`--pane-gutter`). A gap between two cards, and the
+/// one beside the sidebar, is that divider's grip.
+const GUTTER: f32 = manifold_core::window_layout::GAP;
+/// A card's corner (`--radius-md`).
+const CARD_RADIUS: f32 = tokens::RADIUS_MD;
+/// How long a first close press waits for the second (Electron's `CLOSE_ARM_MS`).
+const CLOSE_ARM: Duration = Duration::from_millis(3000);
+/// How often the session is saved if it changed (`setInterval(persist, 5000)`).
+const AUTOSAVE_EVERY: Duration = Duration::from_secs(5);
+/// The toast when the autosave could not write the config: it tries again every tick.
+const SAVE_FAILED: &str = "Settings could not be saved. Retrying";
+const SIGNED_OUT: &str = "Signed out. Settings Sync is paused.";
+/// How long the zoom keys rest before the global font size is saved (#201).
+const FONT_SAVE_DELAY: Duration = Duration::from_millis(500);
+/// The boot screen goes at the latest after this, output or not (`BOOT_WATCHDOG_MS`).
+const BOOT_WATCHDOG: Duration = Duration::from_secs(15);
+/// The boot screen's fade (`#boot`'s transition, plus the frame Electron waits to remove it), in ms
+/// at normal speed (`manifold_ui::motion`).
+const BOOT_FADE_MS: u64 = 250;
+
+struct Pane {
+    view: Entity<TerminalView>,
+    /// Its own picks, which a split passes on.
+    launch: PaneLaunch,
+    /// The folder its shell started in, which the header names.
+    cwd: PathBuf,
+    /// What its git badge shows.
+    git: git::PaneGit,
+    /// What it announced of its agent's status, and how long that waits on the user.
+    pulse: pulse::PanePulse,
+    /// Why it runs without its Claude account, which its header says.
+    account_error: Option<String>,
+    /// Its agent's model and queued prompts, which its header shows.
+    agent: agent::PaneAgent,
+    /// An SSH pane's target, which its header names in place of the folder.
+    ssh_label: Option<String>,
+    /// Where its saved SSH profile connected as it started (`ssh::connection_of`): an image is
+    /// pasted to that host only while the profile still connects so (#764).
+    ssh_connection: Option<serde_json::Value>,
+    /// Why this pane did not start, or this SSH pane connect ([`Shell::start_pane`]).
+    refusal: Option<String>,
+    /// When its shell (its connection) started.
+    started: std::time::Instant,
+    /// The command it started without, not confirmed here (#500), until its card is answered.
+    held: Option<String>,
+    _events: Subscription,
+}
+
+enum Drag {
+    /// The divider after child `index` of split `split`: the two sizes beside it and the pointer
+    /// as the drag started, and the room the split's children share (its length less dividers).
+    /// `children` are the split's child ids then: a drag over a split that changed since (a pane
+    /// closed, another split) ends instead of writing old sizes into it.
+    Split {
+        split: String,
+        index: usize,
+        dir: Dir,
+        from: f32,
+        sizes: (f64, f64),
+        room: f32,
+        children: Vec<String>,
+    },
+    /// The sidebar's divider.
+    Sidebar(SidebarDrag),
+    /// The right panel's divider.
+    Panel(PanelDrag),
+    /// The divider beside the node `key` of the layout file `layout` (#940): the pointer along
+    /// its line as the drag started, and what the node's length does from there.
+    Node {
+        layout: String,
+        key: String,
+        dir: Dir,
+        from: f32,
+        grip: manifold_core::window_layout::Divider,
+    },
+}
+
+/// The boot screen: up until the first shell prints, then fading out, then gone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Boot {
+    Showing,
+    Fading,
+    Gone,
+}
+
+pub struct Workspace {
+    tabs: Tabs,
+    panes: HashMap<PaneId, Pane>,
+    active: PaneId,
+    activated: Activated,
+    launcher: Launcher,
+    focus: FocusHandle,
+    /// The drags in flight, and the bounds they start from.
+    drags: Drags,
+    /// Panes living in their own OS window.
+    detached: tearoff::Detached,
+    /// The window that owns this workspace, used when a detached pane comes home.
+    main_window: AnyWindowHandle,
+    /// The welcome card, the tour, and where the tour's targets were drawn.
+    onboarding: onboarding::Onboarding,
+    /// Panes shown alone over their tab (Alt+Enter); at most one per tab, so a tab comes back
+    /// the way it was left.
+    maximized: HashSet<PaneId>,
+    /// The right panel (Ctrl+J), its tabs, and the documents they opened.
+    side: side_panel::SidePanel,
+    /// The sidebar with the tabs and the workspaces.
+    sidebar: sidebar::SidebarState,
+    /// How the window is arranged (#940): the default, or the layout file in use as last read good.
+    layout: Rc<manifold_core::window_layout::Layout>,
+    /// The layout file shown (`layouts/<id>.json`); `None`: the default.
+    layout_id: Option<String>,
+    /// The tab whose layout the window took last (#940): a switch to another takes its own.
+    layout_tab: Option<layout::TabKey>,
+    /// The layout file the window wants (#940): the tab's workspace's, the one in use, or the
+    /// user's pick since the last switch of tabs. It may not show (gone, broken), and then it
+    /// shows once it reads good.
+    layout_want: Option<String>,
+    /// The way back was taken (#940): no workspace's own layout until a layout is picked again.
+    layout_back: bool,
+    /// The saved workspaces whose layout file this device lacks, told so once this run.
+    layout_told: HashSet<String>,
+    /// Each layout file's nodes as the user left them this run, by layout and node key (#940).
+    nodes: HashMap<String, HashMap<String, areas::NodeRun>>,
+    /// Arrange (#940), while it is on: the layout file shown is rearranged by hand. Never on
+    /// while the default shows.
+    arrange: Option<arrange::Arranging>,
+    /// The smoke-test list where a layout places it, made on its first draw (#940).
+    smoke_list: std::cell::OnceCell<Entity<smoke::SmokeList>>,
+    /// The prompt library's column where a layout places it (#940).
+    prompt_column: prompts::PromptColumn,
+    /// Where the port forwards' column is scrolled to (#940).
+    forwards_scroll: gpui::ScrollHandle,
+    /// The Office and the SFTP browser in this window, made the first time a layout places them
+    /// (#940); their own windows are `open`'s.
+    office_view: Option<Entity<office::Office>>,
+    sftp_view: Option<Entity<crate::sftp::SftpWindow>>,
+    /// A header button's block dropped down over the panes (#940), and the last one a press
+    /// outside closed, with where: that press on its button is no new drop.
+    dropped: Option<dropdown::Dropped>,
+    dropped_shut: Option<(manifold_core::window_layout::Block, gpui::Point<Pixels>)>,
+    /// The Files tab, which a pane's clicked path opens in (#848).
+    files: Option<Entity<crate::files_panel::FilesPanel>>,
+    /// The Memory tab, whose unsaved note a quit names.
+    memory: Option<Entity<memory::MemoryPanel>>,
+    /// What floats over the window: toast, tooltips, menus, dialogs.
+    overlay: Entity<OverlayHost>,
+    /// The global font size (`settings.fontSize`): every pane's that has no size of its own.
+    font_size: f32,
+    /// A zoom's font size waiting to be saved ([`FONT_SAVE_DELAY`]).
+    font_save: Option<Task<()>>,
+    /// The settings as the window last took them over from the config.
+    applied: apply::Applied,
+    /// The chord HUD.
+    hud: chord_hud::HudState,
+    close_arm: CloseArm,
+    boot: Boot,
+    /// Home's page, built once and shown again: what it holds lives across shows.
+    home: Entity<home::Home>,
+    /// The pane whose name is being typed in its header, and the field. While it is up, no
+    /// workspace chord acts (Electron's chords stand down in a field).
+    renaming: Option<Rename>,
+    /// The pages, windows and dialogs that are open.
+    open: Open,
+    autosave: Autosave,
+    quit: Quit,
+    /// Whether the account was signed in at the last state seen; `None` before the first, which
+    /// never says "signed out".
+    signed_in: Option<bool>,
+    /// The open workspaces' saved layouts, and which synced folders this device lacks.
+    saved: saved::Saved,
+    /// A page drawn where the panes go, instead of them: Home (#14), the workspace wizard (#15).
+    page: Option<AnyView>,
+    /// The in-app cards about panes that want the user, where Settings puts them (#688).
+    notices: NoticeStack,
+    /// The mods' dialogs, popups and windows, and the parts a layout puts a mod in place of
+    /// (#1023).
+    mod_parts: mod_parts::ModParts,
+    /// The floating blocks as the user left them this run (#1023), by layout and float key.
+    floats: HashMap<(String, String), floats::FloatRun>,
+    /// The views `check_mod` waits to have measured in the next frame (#1170).
+    mod_sizes: Vec<mods::SizeWanted>,
+    /// Where they were drawn last: they lie over a card at a pane there (#557).
+    notices_at: Rc<Cell<Bounds<Pixels>>>,
+    /// The agents' open questions (#401, #410), one card each.
+    asks: Vec<agent_asks::AgentAsk>,
+    /// The mods' cards (#941), in the same stack.
+    mod_asks: Vec<mods::ModAsk>,
+    /// The pane whose card the pointer is over (#557): the other panes dim meanwhile.
+    ask_hover: Option<PaneId>,
+    /// The pane the pointer is on, while the layout's pane header shows on hover (#1022).
+    header_hover: Option<PaneId>,
+    /// Where their stack is scrolled, when the cards are taller than the window.
+    asks_scroll: gpui::ScrollHandle,
+    /// Where their stack at the top right was drawn last: the notices there go under it (#688).
+    asks_at: Rc<Cell<Bounds<Pixels>>>,
+    /// The leaf of the pane whose notice the pointer is over (#688), as `ask_hover`.
+    notice_hover: Option<String>,
+    /// The card under the update pill (#685).
+    update_notice: titlebar::UpdateNotice,
+    /// Whether this run looked once at offering Codex Manifold's tools (#445).
+    codex_offered: bool,
+    /// The panes agents started (#439), by the new pane's id.
+    started: HashMap<PaneId, agent_asks::Started>,
+    /// When the user last typed into each pane (ms since the epoch): a message an agent sends
+    /// there waits while they may be at it (#761).
+    typed_at: HashMap<PaneId, u64>,
+    /// The SSH servers each pane's agent may run commands on (#402): profile id to what it
+    /// connected with when the user allowed it. Gone with the pane's session.
+    ssh_allowed: HashMap<PaneId, HashMap<String, Value>>,
+    /// The panes whose user said No to an agent's new name (#553): not asked again until the
+    /// pane closes or starts again.
+    keeps_name: HashSet<PaneId>,
+    /// A Once clicked too late for its call (#555): the profile id, its connection then and the
+    /// command, which the pane's next call of it runs, until it expires. Gone with the pane's
+    /// session.
+    ssh_once: HashMap<PaneId, (String, Value, String, std::time::Instant)>,
+    /// The panes whose agent has an `ssh_run` under way: one at a time each (#402).
+    ssh_running: std::sync::Arc<std::sync::Mutex<HashSet<PaneId>>>,
+    /// The blink while a frame blinks and things may move, else `None`.
+    blink: Option<pulse::Blink>,
+    /// How often a pane came to need the user: each rings Activity's bell once (#687).
+    bell_rings: usize,
+    /// When the last sound went out and for what (#758): one for a storm of statuses.
+    last_sound: Option<(u64, manifold_pulse::display::NoticeKind)>,
+    /// The minute the rows' times were drawn for (#753): the sweep draws them again in the next.
+    age_minute: u64,
+    /// The pane the jump key went to last (#753): a torn-off one takes the keys in its own
+    /// window and leaves `active` as it was, so the next press goes on from here.
+    jumped: Option<PaneId>,
+    /// The title-bar cat (#748): her view while she is wanted, and her room.
+    cat: cat::CatHome,
+    /// Lane tasks waiting for their Claude to come up.
+    briefs: Vec<lanes::Brief>,
+    /// The Customise drawer and its agent (#995).
+    customise: customise::Drawer,
+    /// The worktrees of the lanes marked Keep in "Compare lanes…".
+    /// shortcut: gone with the app, save them if a mark should outlast a restart.
+    kept_lanes: std::collections::HashSet<String>,
+    /// The panes whose handoff (#290) waits for its brief.
+    handoffs: HashSet<PaneId>,
+    /// Esc twice leaves a maximized pane.
+    esc: EscPair,
+    /// SSH panes' reconnect ladders and exit overlays.
+    ssh_panes: HashMap<PaneId, ssh_exit::SshPaneState>,
+    /// Panes that printed while another had the keys ([`activity`]).
+    activity: activity::Activity,
+    /// What the agents did, for the Activity panel ([`activity_log`]).
+    activity_log: manifold_pulse::activity_log::Log,
+    /// The browser panes and the holes their pages leave in the ground ([`browser`]).
+    browsers: browser::Browsers,
+    /// Which pane draws each block a pane shows ([`block_pane`]).
+    block_panes: block_pane::BlockPanes,
+    /// The agent panes and their agents ([`agents`]).
+    agents: agents::Agents,
+    /// The cards and the title bar as cached views ([`parts`]).
+    parts: parts::Parts,
+    /// The panes whose program starts on a thread now ([`start`]).
+    starts: start::Starts,
+}
+
+/// When each pane was last active, so a tab comes back with the pane it was left on.
+#[derive(Default)]
+struct Activated {
+    ticks: HashMap<PaneId, u64>,
+    clock: u64,
+}
+
+impl Activated {
+    /// `pane` is the active one now.
+    fn touch(&mut self, pane: PaneId) {
+        self.clock += 1;
+        self.ticks.insert(pane, self.clock);
+    }
+
+    /// When `pane` was last active: later is more; 0 for never.
+    fn when(&self, pane: PaneId) -> u64 {
+        self.ticks.get(&pane).copied().unwrap_or(0)
+    }
+
+    fn forget(&mut self, pane: PaneId) {
+        self.ticks.remove(&pane);
+    }
+}
+
+/// Where a pane's card was drawn last, and when that last changed.
+#[derive(Default)]
+struct CardSpot {
+    bounds: Cell<Bounds<Pixels>>,
+    /// A card of its agent drawn in it moved then too (#557).
+    moved: Cell<Option<std::time::Instant>>,
+}
+
+/// What a split says that would make a pane too small to use (#1187).
+pub(super) const NO_ROOM: &str = "No room for another pane here";
+
+/// The pointer drags in flight, and where the cards and splits were drawn for them.
+#[derive(Default)]
+struct Drags {
+    /// A divider being dragged: between two panes, beside the sidebar or the right panel.
+    divider: Option<Drag>,
+    /// A floating block pressed or dragged (#1023).
+    float: Option<floats::FloatDrag>,
+    /// The pane-header drag now in flight, until GPUI reports that no drag remains.
+    header: Option<tearoff::HeaderDrag>,
+    /// While a pane header is dragged: the pane it would land on and what it would do there, as
+    /// the preview shows it (`dropHint`).
+    drop_hint: Option<(PaneId, DropZone)>,
+    /// Shift was held at some point of the current header drag: no pane takes it any more
+    /// (Electron's `dragShift` latch; Chromium reports no modifier at the drop either).
+    shift: bool,
+    /// Each split's bounds as of the last frame, keyed by its id, for divider drags.
+    split_bounds: HashMap<String, Rc<Cell<Bounds<Pixels>>>>,
+    /// Where each card was drawn last: the initial size of a torn-off window, and whether its
+    /// agent's card has room in it (#557).
+    pane_bounds: HashMap<PaneId, Rc<CardSpot>>,
+}
+
+/// What is open over the panes, beside them or in a window of its own, while it is.
+#[derive(Default)]
+struct Open {
+    /// The settings panel (Ctrl+,).
+    settings: Option<(Entity<settings::SettingsPanel>, Subscription)>,
+    /// The Settings page left last, where the panel opens next (#577). For this run only.
+    settings_page: Option<settings::Cat>,
+    /// The Ctrl+K picker.
+    picker: Option<(Entity<Picker>, Subscription)>,
+    /// The prompt list (#355), for one pane.
+    prompts: Option<(Entity<crate::prompt_list::PromptList>, Subscription)>,
+    /// The workspace wizard.
+    wizard: Option<saved::OpenWizard>,
+    /// The agent office's window (#32).
+    office: Option<gpui::WindowHandle<office::Office>>,
+    /// A gallery theme on screen for a look, from the library's page (#942).
+    trial: Option<apply::Trial>,
+    /// The gallery entry whose Try was clicked last and is still fetching (#942).
+    trying: Option<String>,
+    /// The SFTP window (#21).
+    sftp: Option<gpui::WindowHandle<crate::sftp::SftpWindow>>,
+    /// Settings' Port forwards editor (#393) while the panel is closed: what was typed there is
+    /// there when it opens again, unless the forward was changed elsewhere meanwhile.
+    forwards: Option<Entity<settings::forwards::ForwardsEditor>>,
+}
+
+/// The session autosave ([`Workspace::start_autosave`]).
+#[derive(Default)]
+struct Autosave {
+    /// Writes the config file; `None` without a config behind the app (the gallery, tests).
+    saver: Option<Saver>,
+    /// The last session and sidebar state written, so an unchanged one is not written again.
+    persisted: Option<String>,
+    /// A failed save was shown: once per run of failures, not every tick.
+    warned: bool,
+    /// The last write when the app quits.
+    quit_hook: Option<Subscription>,
+}
+
+/// Quitting the app from this window.
+#[derive(Default)]
+struct Quit {
+    /// "Quit Manifold?" is up, or "Keep terminals running?".
+    asking: bool,
+    /// The question up is "Keep terminals running?" (#765).
+    keep_asked: bool,
+    /// A quit it confirmed is under way.
+    under_way: bool,
+    /// The unsaved documents the question up names. The SFTP window stays usable under it: a file
+    /// changed there meanwhile is asked about before the quit goes ahead (#856).
+    named: Vec<String>,
+}
+
+/// The pane a first close press armed, and which press that was, so an old timer cannot disarm
+/// a newer one.
+#[derive(Default)]
+struct CloseArm {
+    pane: Option<PaneId>,
+    epoch: u64,
+}
+
+/// What an inline name field is over: a pane's name, or a tab's title (named by a pane in it, as
+/// clicks name a tab).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Renamed {
+    Pane(PaneId),
+    Tab(PaneId),
+}
+
+/// An inline name field that is up.
+pub(crate) struct Rename {
+    pub(crate) what: Renamed,
+    pub(crate) field: Entity<InlineEdit>,
+    /// A tab's field that started with a name its row only borrows (its pane's, or screenshot
+    /// mode's "Tab N", #976): committed unchanged, it claims nothing.
+    borrowed: Option<String>,
+    _done: Subscription,
+}
+
+/// One autosave: the config to write, its ticket, and the state it holds (see
+/// [`Autosave::persisted`]).
+struct SaveJob {
+    saver: Saver,
+    ticket: u64,
+    config: Config,
+    key: String,
+}
+
+/// A pane header being dragged, and the chip that follows the pointer (as a tab row's).
+#[derive(Clone)]
+pub(crate) struct PaneDrag {
+    pub(crate) pane: PaneId,
+    label: SharedString,
+}
+
+impl Render for PaneDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        drag_label(self.label.clone(), cx)
+    }
+}
+
+/// The chip that follows the pointer while a pane's header, or a head in Arrange, is dragged.
+fn drag_label(label: SharedString, cx: &gpui::App) -> Div {
+    let t = *chrome(cx);
+    div()
+        .flex()
+        .items_center()
+        .h(px(26.0))
+        .px(px(8.0))
+        .rounded(manifold_ui::rpx(7.0))
+        .bg(hsla(t.bg_active))
+        .border_1()
+        .border_color(hsla(t.border))
+        .font_family(ui_font())
+        .text_size(px(tokens::UI_FONT_SM))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hsla(t.text))
+        .child(label)
+}
+
+// A context menu over the panes, for checking that a menu takes no keys from the terminal
+// (`--actions workspace::OpenTestMenu --keys …`), and a dialog, for checking that no workspace
+// key acts behind it (`--actions workspace::OpenTestDialog --keys ctrl-t`). Debug builds only.
+#[cfg(debug_assertions)]
+actions!(
+    workspace,
+    [
+        OpenTestMenu,
+        OpenTestDialog,
+        OpenInbox,
+        OpenLaneDialog,
+        OpenLaneCompare,
+        OpenWorktrees,
+        TearOffActive,
+        AddForwardCardTest,
+        AddSshCardTest
+    ]
+);
+
+/// A status for the active pane as if its agent's hook had sent it (`{"k":"editing"}`, the hook's
+/// keys; `"approval"` stands for a permission prompt), Pulse on or off: for screenshots of what a
+/// status shows (`--actions 'workspace::SimulatePulse={"k":"done"}'`). Debug builds only.
+#[cfg(debug_assertions)]
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct SimulatePulse {
+    pub k: String,
+}
+
+impl Workspace {
+    pub(crate) fn sftp_window(&self) -> Option<gpui::WindowHandle<crate::sftp::SftpWindow>> {
+        self.open.sftp
+    }
+
+    pub(crate) fn set_sftp_window(
+        &mut self,
+        handle: Option<gpui::WindowHandle<crate::sftp::SftpWindow>>,
+    ) {
+        self.open.sftp = handle;
+    }
+
+    /// How the SFTP window opens `reference` (#21): ssh with an asking askpass lease.
+    pub(crate) fn sftp_start(
+        &self,
+        reference: &manifold_core::ssh::SshRef,
+        profiles: &[Value],
+        prompter: manifold_askpass::Prompter,
+    ) -> Result<crate::launch::SftpStart, String> {
+        self.launcher.sftp_start(reference, profiles, prompter)
+    }
+
+    /// How a port forward's ssh starts (#387): as SFTP's, with an asking askpass lease.
+    pub(crate) fn forward_start(
+        &self,
+        f: &manifold_core::port_forward::PortForward,
+        profiles: &[Value],
+        prompter: manifold_askpass::Prompter,
+    ) -> Result<crate::launch::SftpStart, String> {
+        self.launcher.forward_start(f, profiles, prompter)
+    }
+
+    /// How the SSH profile dialog's Test starts its ssh (#706): as an agent's `ssh_run`.
+    pub(crate) fn ssh_run_start(
+        &self,
+        p: &Value,
+        command: &str,
+        prompter: manifold_askpass::Prompter,
+    ) -> Result<crate::launch::SftpStart, String> {
+        self.launcher.ssh_run_start(p, command, prompter)
+    }
+}
+
+impl Workspace {
+    #[cfg(debug_assertions)]
+    fn open_test_menu(&mut self, _: &OpenTestMenu, window: &mut Window, cx: &mut Context<Self>) {
+        use manifold_ui::{MenuFamily, MenuItem, open_menu};
+        let size = window.viewport_size();
+        let at = gpui::point(size.width / 2.0, size.height / 2.0);
+        let items = vec![
+            MenuItem::item("Copy", |_, _| {}),
+            MenuItem::item("Paste", |_, _| {}),
+            MenuItem::Separator,
+            MenuItem::item("Close pane", |_, _| {}).danger(),
+        ];
+        open_menu(window, cx, MenuFamily::Context, at, items);
+    }
+
+    #[cfg(debug_assertions)]
+    fn open_test_dialog(
+        &mut self,
+        _: &OpenTestDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let body = "This pane has a running session that will be terminated.";
+        manifold_ui::confirm(window, cx, "Close pane?", body, "Close pane", "Cancel", |_, _, _| {});
+    }
+
+    /// A window showing `tabs` (a fresh grid, or the session restored), each of its panes with
+    /// the shell started for it in `shells`. `shells` must not be empty, and every pane of `tabs`
+    /// must have one. `autosave`: the session goes into the config; off for a measurement or a
+    /// scripted test, whose panes are not the user's session.
+    pub fn new(
+        tabs: Tabs,
+        shells: Vec<(PaneId, PaneLaunch, Shell)>,
+        launcher: Launcher,
+        autosave: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let saver = cx.try_global::<AppConfig>().filter(|_| autosave).map(|c| c.0.saver());
+        // #765: from now on closing or restarting a pane ends its holder.
+        if let Some(holders) = launcher.holders() {
+            holders.end_with_panes();
+        }
+        let (layout_id, layout) = layouts::at_start(cx);
+        let mut this = Self {
+            tabs,
+            panes: HashMap::new(),
+            active: 0,
+            activated: Activated::default(),
+            launcher,
+            focus: cx.focus_handle(),
+            drags: Drags::default(),
+            detached: tearoff::Detached::default(),
+            main_window: window.window_handle(),
+            onboarding: onboarding::Onboarding::new(),
+            maximized: HashSet::new(),
+            side: side_panel::SidePanel::load(cx),
+            sidebar: sidebar::SidebarState::load(cx),
+            layout: Rc::new(layout),
+            layout_id,
+            layout_tab: None,
+            layout_want: crate::layout_files::in_use(cx),
+            layout_back: false,
+            layout_told: HashSet::new(),
+            nodes: HashMap::new(),
+            arrange: None,
+            smoke_list: std::cell::OnceCell::new(),
+            prompt_column: prompts::PromptColumn::default(),
+            forwards_scroll: gpui::ScrollHandle::new(),
+            office_view: None,
+            sftp_view: None,
+            dropped: None,
+            dropped_shut: None,
+            files: None,
+            memory: None,
+            overlay: {
+                let overlay = OverlayHost::install(window, cx);
+                let bar = crate::window_chrome::TITLE_BAR_HEIGHT;
+                overlay.update(cx, |host, _| host.set_title_bar(bar));
+                overlay
+            },
+            font_size: crate::config::setting_value(cx, "fontSize")
+                .and_then(|v| v.as_f64())
+                .map_or(DEFAULT_FONT_SIZE, clamp_to_range) as f32,
+            font_save: None,
+            applied: apply::Applied::of(cx),
+            hud: Default::default(),
+            close_arm: CloseArm::default(),
+            boot: Boot::Showing,
+            home: {
+                let workspace = cx.weak_entity();
+                cx.new(|cx| home::Home::new(workspace, window, cx))
+            },
+            renaming: None,
+            open: Open::default(),
+            autosave: Autosave { saver, ..Default::default() },
+            quit: Quit::default(),
+            signed_in: None,
+            saved: saved::Saved::default(),
+            page: None,
+            notices: NoticeStack::default(),
+            mod_parts: Default::default(),
+            floats: HashMap::new(),
+            mod_sizes: Vec::new(),
+            notices_at: Rc::default(),
+            asks: Vec::new(),
+            mod_asks: Vec::new(),
+            ask_hover: None,
+            header_hover: None,
+            asks_scroll: gpui::ScrollHandle::new(),
+            asks_at: Rc::default(),
+            notice_hover: None,
+            update_notice: titlebar::UpdateNotice::default(),
+            codex_offered: false,
+            started: HashMap::new(),
+            typed_at: HashMap::new(),
+            ssh_allowed: HashMap::new(),
+            keeps_name: HashSet::new(),
+            ssh_once: HashMap::new(),
+            ssh_running: Default::default(),
+            blink: None,
+            bell_rings: 0,
+            last_sound: None,
+            age_minute: 0,
+            jumped: None,
+            cat: Default::default(),
+            briefs: Vec::new(),
+            customise: Default::default(),
+            kept_lanes: Default::default(),
+            handoffs: HashSet::new(),
+            esc: EscPair::default(),
+            ssh_panes: HashMap::new(),
+            activity: activity::Activity::default(),
+            activity_log: Default::default(),
+            browsers: browser::Browsers::default(),
+            block_panes: block_pane::BlockPanes::default(),
+            agents: agents::Agents::default(),
+            parts: parts::Parts::default(),
+            starts: start::Starts::default(),
+        };
+        for (id, launch, shell) in shells {
+            this.new_pane(id, shell, launch, window, cx);
+        }
+        // No shell will print (only browser panes, or every shell failed): the boot screen goes
+        // now, not after the watchdog.
+        if this.panes.is_empty() {
+            this.end_boot(cx);
+        }
+        let root = this.focus.clone();
+        this.overlay.update(cx, |h, _| h.set_root_focus(root));
+        crate::timing::mark("panes-spawned");
+        // The active tab's first pane, as Electron's restore starts every tab.
+        if let Some(&first) = layout::panes(this.tabs.active()).first() {
+            this.activate(first, window, cx);
+        }
+        Self::start_git_poll(cx);
+        Self::start_wait_sweep(window, cx);
+        this.start_report_poll(cx);
+        this.observe_workspace_layouts(cx);
+        // Whatever changed in the workspace, every chrome part draws it ([`parts`]).
+        cx.observe_self(|this, cx| this.notify_parts(cx)).detach();
+        this.mount_side_tabs(window, cx);
+        this.refresh_missing(cx);
+        Self::observe_app(window, cx);
+        Self::watch_keys(window, cx);
+        this.serve_agent_tools(window, cx);
+        cx.default_global::<agent_asks::SshLog>();
+        // The title bar counts the open smoke checks from the start (#400).
+        if Flags::this_build().smoke_checks {
+            SmokeChecks::get(cx);
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BOOT_WATCHDOG).await;
+            let _ = this.update(cx, |this, cx| this.end_boot(cx));
+        })
+        .detach();
+        if this.autosave.saver.is_some() {
+            this.note_loaded_state(cx);
+            this.start_autosave(cx);
+            this.onboard(window, cx);
+            if let Some(warning) = crate::config::load_warning(cx) {
+                this.notice("Settings", warning, cx);
+            }
+        }
+        let ws = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            ws.update(cx, |ws, cx| ws.should_close(window, cx)).unwrap_or(true)
+        });
+        // #765: holders no tab shows, once the window is up.
+        if this.launcher.holders().is_some() {
+            cx.defer_in(window, |ws, window, cx| ws.ask_lost(window, cx));
+        }
+        this
+    }
+
+    /// The right panel's own tabs: Memory and Files.
+    fn mount_side_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = cx.weak_entity();
+        let memory = cx.new(|cx| memory::MemoryPanel::new(workspace, cx));
+        self.memory = Some(memory.clone());
+        self.mount_side_tab(side_panel::SideTab::Memory, memory, window, cx);
+        let files = cx.new(|cx| crate::files_panel::FilesPanel::new(window, cx));
+        self.files = Some(files.clone());
+        self.mount_side_tab(side_panel::SideTab::Files, files, window, cx);
+    }
+
+    /// What the window follows while it runs: the config, the account, sync, the updates, and
+    /// its own focus.
+    fn observe_app(window: &mut Window, cx: &mut Context<Self>) {
+        // Every save (a pin on Home, a re-link, a sync) can change what the sidebar lists.
+        cx.observe_global::<AppConfig>(|this, cx| {
+            this.refresh_missing(cx);
+            cx.notify();
+        })
+        .detach();
+        // A command confirmed anywhere (Settings, a dialog, a card): the panes started from here
+        // on type it (#500).
+        cx.observe_global::<crate::config::Confirmed>(|this, cx| {
+            this.launcher.set_confirmed(crate::config::confirmed_here(cx));
+        })
+        .detach();
+        // The account button follows a sign-in, a sign-out and the clock.
+        cx.observe_global_in::<crate::account::Account>(window, Self::account_changed).detach();
+        // A dialog that closes may be what "You're Premium now" waited for (#695).
+        if let Some(overlay) = OverlayHost::for_window(window, cx) {
+            cx.observe_in(&overlay, window, |this, _, window, cx| this.welcome_premium(window, cx))
+                .detach();
+        }
+        // Its line also says how sync stands.
+        cx.observe_global::<crate::sync::SettingsSync>(|_, cx| cx.notify()).detach();
+        // The title bar's update pill, and its card (#685).
+        cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify()).detach();
+        // The title bar's tool badges count what runs (#579), the forwards column draws each
+        // one's state (#940). Only when that changes: its tick touches the global four times a
+        // second.
+        let mut forwards_on = None;
+        let mut forwards_drawn = Vec::new();
+        cx.observe_global::<crate::port_forward::PortForwards>(move |this, cx| {
+            let on = cx.global::<crate::port_forward::PortForwards>().on_count();
+            let drawn = this.forwards_drawn(cx);
+            let changed = forwards_on.replace(on) != Some(on) || drawn != forwards_drawn;
+            forwards_drawn = drawn;
+            if changed {
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe_global::<smoke::SmokeChecks>(|_, cx| cx.notify()).detach();
+        Self::watch_sftp(cx);
+        // A window that gets the focus refreshes the session (a laptop that woke up) and syncs.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.window_activated(cx);
+                crate::account::window_focused(cx);
+                crate::sync::window_focused(cx);
+                crate::updates::window_focused(cx);
+                // The OS's reduced motion may have changed meanwhile; a blink that stood still
+                // starts again.
+                manifold_ui::motion::refresh_os(cx);
+                this.keep_blinking(window, cx);
+                this.active_back_from_tearoff(cx);
+            }
+        })
+        .detach();
+        // What Settings (or a sync) changes reaches the window while it runs.
+        cx.observe_global_in::<AppConfig>(window, Self::settings_changed).detach();
+        // #815: the theme file in use follows the themes folder, and says at the start what is
+        // wrong with it.
+        cx.observe_global_in::<crate::theme_files::ThemeFiles>(window, Self::follow_theme_files)
+            .detach();
+        cx.defer_in(window, Self::follow_theme_files);
+        // #940: the layout file in use follows the layouts folder.
+        cx.observe_global_in::<crate::layout_files::LayoutFiles>(window, Self::follow_layout_files)
+            .detach();
+        cx.defer_in(window, Self::layout_at_start);
+        // #941: a mod's tab follows what it shows, and its failure shows once.
+        cx.observe_global_in::<crate::mods::Mods>(window, Self::mods_changed).detach();
+        cx.defer_in(window, Self::mods_changed);
+    }
+
+    /// The chord HUD sees every key press of this window before anything acts on it.
+    fn watch_keys(window: &mut Window, cx: &mut Context<Self>) {
+        let main = window.window_handle();
+        let weak = cx.weak_entity();
+        cx.intercept_keystrokes(move |e, window, cx| {
+            if window.window_handle() == main {
+                let _ = weak.update(cx, |this, cx| {
+                    this.cat_key(cx);
+                    this.hud_keystroke(&e.keystroke, window, cx)
+                });
+            }
+        })
+        .detach();
+        // A modifier let go in another window never comes up here.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.hud_reset(cx);
+            }
+        })
+        .detach();
+    }
+
+    /// The documents with unsaved changes a quit would lose: the file in Files, the note being
+    /// edited in Memory and the file in the SFTP window's editor, which goes with the app (#856).
+    fn unsaved_docs(&self, cx: &gpui::App) -> Vec<String> {
+        let file = self.files.as_ref().map(|files| files.read(cx).unsaved(cx)).unwrap_or_default();
+        let note = self.memory.as_ref().and_then(|memory| memory.read(cx).unsaved(cx));
+        let sftp = self.sftp_window().and_then(|w| w.read(cx).ok()?.unsaved(cx));
+        let placed = self.sftp_view.as_ref().and_then(|v| v.read(cx).unsaved(cx));
+        file.into_iter().chain(note).chain(sftp).chain(placed).collect()
+    }
+
+    /// The window's × or Alt+F4 (Electron's `close` handler): with running sessions or an unsaved
+    /// document ([`Self::unsaved_docs`]) "Quit Manifold?" first, the window staying until the
+    /// answer; then, or with neither, the session is saved and the window goes.
+    pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.close_as(None, window, cx)
+    }
+
+    /// [`Self::should_close`], with `choice` in place of `settings.keepTerminals` for this quit
+    /// (#765: macOS's "Quit and End Terminals" ends them whatever the setting).
+    pub(crate) fn close_as(
+        &mut self,
+        choice: Option<KeepTerminals>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut live: Vec<PaneId> =
+            self.panes.keys().copied().filter(|&p| self.is_live(p)).collect();
+        live.extend(self.running_agents(cx));
+        let unsaved = self.unsaved_docs(cx);
+        let (kept, running) = self.quit_counts(&live, cx);
+        let keep = choice.unwrap_or_else(|| KeepTerminals::of(crate::config::settings(cx)));
+        if kept > 0 && keep == KeepTerminals::Ask && !self.quit.under_way {
+            window.activate_window();
+            if !self.quit.asking {
+                self.quit.asking = true;
+                self.ask_keep(kept, running - kept, &unsaved, window, cx);
+                self.quit.named = unsaved;
+            }
+            return false;
+        }
+        // Ending them (the setting, macOS's menu) ends every holder, those no tab shows too
+        // (#809).
+        let end = keep == KeepTerminals::Never;
+        let ending = if end { running } else { running - kept };
+        let Some(body) = quit_question(ending, &unsaved).filter(|_| !self.quit.under_way) else {
+            self.quit_now(end, cx);
+            return true;
+        };
+        // From the taskbar the window may be minimized: the question has to be seen.
+        window.activate_window();
+        if self.quit.asking {
+            return false;
+        }
+        self.quit.asking = true;
+        self.quit.named = unsaved;
+        let this = cx.entity().downgrade();
+        let answer = move |quit: bool, window: &mut Window, cx: &mut gpui::App| {
+            let _ = this.update(cx, |ws, cx| {
+                ws.quit.asking = false;
+                if quit {
+                    ws.go_ahead(end, window, cx);
+                }
+            });
+        };
+        manifold_ui::confirm(window, cx, "Quit Manifold?", body, "Quit", "Cancel", answer);
+        false
+    }
+
+    /// What a quit counts of the `live` panes (#765): the terminals in their holders, which run
+    /// on as the user says once or for good, and all that runs. The terminals no tab shows (the
+    /// start's "Later") are kept or end with the others (#809), so they count among both (#837).
+    pub(crate) fn quit_counts(&self, live: &[PaneId], cx: &gpui::App) -> (usize, usize) {
+        let on_holder = |p: &PaneId| self.panes.get(p).is_some_and(|p| p.view.read(cx).on_holder());
+        let leaves: Vec<String> =
+            self.panes.keys().map(|id| manifold_core::layout::leaf_id(*id)).collect();
+        let untabbed = self.launcher.holders().map_or(0, |h| h.running_except(&leaves));
+        let kept = live.iter().filter(|p| on_holder(p)).count() + untabbed;
+        (kept, live.len() + untabbed)
+    }
+
+    /// The session as `key` is on disk: the notice that it could not be saved is over.
+    fn session_saved(&mut self, key: String, cx: &mut Context<Self>) {
+        self.autosave.persisted = Some(key);
+        self.autosave.warned = false;
+        self.drop_notice("Settings", SAVE_FAILED, cx);
+    }
+
+    /// A save failed. The config is the user's settings too: a save that keeps failing is said,
+    /// once, until one goes through.
+    fn session_not_saved(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.autosave.warned, true) {
+            self.notice("Settings", SAVE_FAILED, cx);
+        }
+    }
+
+    /// The session autosave (Electron's `persist` in `main.ts`): every 5 s the tabs and the
+    /// sidebar go into the config, written only when they changed and off the UI thread; once
+    /// more, synchronously, when the window closes or the app quits.
+    fn start_autosave(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AUTOSAVE_EVERY).await;
+                let Ok(job) = this.update(cx, |this, cx| this.persist(cx)) else { break };
+                let Some(SaveJob { saver, ticket, config, key }) = job else { continue };
+                let saved = cx.background_spawn(async move { saver.save(ticket, &config) });
+                match saved.await {
+                    // Only a written state counts as saved: a failed write is tried again.
+                    Ok(_) => {
+                        let _ = this.update(cx, |this, cx| this.session_saved(key, cx));
+                    }
+                    Err(e) => {
+                        log::error!("the session could not be saved: {e}");
+                        let _ = this.update(cx, |this, cx| this.session_not_saved(cx));
+                    }
+                }
+            }
+        })
+        .detach();
+        let quit = cx.on_app_quit(|this, cx| {
+            this.flush(cx);
+            async {}
+        });
+        self.autosave.quit_hook = Some(quit);
+    }
+
+    /// Writes the session now, on this thread: the app is about to end.
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        self.finish_starts();
+        // The Customise agent (#995) is no session's: it ends now.
+        self.end_customise(cx);
+        // #765: the panes' programs run on in their holders, whatever ends the panes now.
+        if let Some(holders) = self.launcher.holders() {
+            holders.keep();
+        }
+        // What agents still have queued in their helpers goes too: after a restart nothing knows
+        // whose it was, and the hook would hand it to the restored pane's next Claude (#778).
+        // shortcut: a crash or a kill keeps it; mark each agent entry and sweep at start if seen.
+        let helpers: Vec<_> = self.started.keys().copied().collect();
+        for pane in helpers {
+            self.drop_started(pane);
+        }
+        self.redock_all_for_save(cx);
+        // A close can arrive in the same update as the final edit, before its observer runs.
+        self.commit_layouts(cx);
+        if self.font_save.is_some() {
+            self.save_font_size(cx);
+        }
+        let Some(job) = self.persist(cx) else { return };
+        match job.saver.save(job.ticket, &job.config) {
+            Ok(_) => self.autosave.persisted = Some(job.key),
+            Err(e) => log::error!("the session could not be saved: {e}"),
+        }
+    }
+
+    /// Puts the tabs (`lastLayout`) and the sidebar (`ui`) into the app's config, and hands back
+    /// what to write, or `None` when nothing changed since the last time. Without a tab (the last
+    /// one closing) the saved session stays, for the next start.
+    fn persist(&mut self, cx: &mut Context<Self>) -> Option<SaveJob> {
+        if self.onboarding.welcoming() {
+            return None;
+        }
+        let saver = self.autosave.saver.clone()?;
+        let (snap, ui) = self.session_state();
+        let key = format!("{snap}{ui}");
+        // After a failed save (this one's or any other change's, `config::update`), the config
+        // in memory is not on disk: written again, changed or not.
+        if self.autosave.persisted.as_deref() == Some(key.as_str()) && !saver.failed() {
+            return None;
+        }
+        let config = &mut cx.global_mut::<AppConfig>().0.config;
+        // Refuses a snapshot without a tab: the saved session stays, for the next start.
+        session::save(config, snap);
+        // Only the fields this window owns; the rest of `ui` stays as it was read.
+        let mut merged = config.get("ui").and_then(Value::as_object).cloned().unwrap_or_default();
+        for (key, value) in ui.as_object().into_iter().flatten() {
+            merged.insert(key.clone(), value.clone());
+        }
+        config.insert("ui".into(), Value::Object(merged));
+        let ticket = saver.ticket();
+        Some(SaveJob { saver, ticket, config: config.clone(), key })
+    }
+
+    /// What the autosave writes: the `lastLayout` snapshot and this window's part of `ui`. Each
+    /// local pane's leaf carries the session it remembers: this snapshot is the only tree that
+    /// may. A pane out in a window of its own is in it, back in
+    /// its tab, as the quit saves it.
+    fn session_state(&self) -> (Value, Value) {
+        let all = self.tabs_for_save();
+        let tabs = all.session_tabs();
+        let remembered = |leaf: &str| {
+            let pane = self.panes.get(&layout::pane_of(leaf)?)?;
+            pane.agent.remembered.clone()
+        };
+        let with: Vec<session::Tab> = tabs
+            .iter()
+            .map(|t| session::Tab { tree: with_agent_sessions(&t.tree, &remembered), ..t.clone() })
+            .collect();
+        let snap = session::snapshot(&with, all.active_index());
+        // Whole pixels, as Electron's drag (integer pointer positions) leaves them.
+        let width = f64::from(self.sidebar.width).round();
+        let mut ui = json!({"sidebarVisible": self.sidebar.setting(), "sidebarWidth": width});
+        for (key, value) in self.side.ui() {
+            ui[key] = value;
+        }
+        (snap, ui)
+    }
+
+    /// Takes the state as already saved when the config holds exactly it, so a start that
+    /// changes nothing writes nothing.
+    fn note_loaded_state(&mut self, cx: &gpui::App) {
+        let (snap, ui) = self.session_state();
+        let Some(config) = cx.try_global::<AppConfig>().map(|c| &c.0.config) else { return };
+        let saved_ui = config.get("ui");
+        let ui_saved = ui.as_object().into_iter().flatten().all(|(k, v)| {
+            saved_ui
+                .and_then(|u| u.get(k))
+                .is_some_and(|s| s.as_f64().map_or(s == v, |n| Some(n) == v.as_f64()))
+        });
+        if config.get("lastLayout") == Some(&snap) && ui_saved {
+            self.autosave.persisted = Some(format!("{snap}{ui}"));
+        }
+    }
+
+    fn new_pane(
+        &mut self,
+        id: PaneId,
+        shell: Shell,
+        launch: PaneLaunch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
+        // A zoom of its own is its leaf's `fontSize` (Electron's, synced with the workspace).
+        let leaf = self.tabs.leaf(id).or_else(|| self.detached_leaf(id));
+        let own = leaf.and_then(|l| l.get("fontSize")?.as_f64()).map(|s| clamp_to_range(s) as f32);
+        let font_size = own.unwrap_or(self.font_size);
+        let cwd = shell.cwd.clone();
+        let account_error = shell.account_error.clone();
+        let ssh_label = shell.ssh_label.clone();
+        let refusal = shell.refusal.clone();
+        let resumed = shell.resumed.clone();
+        let held = shell.held.clone();
+        // The view's output and blink loops run in the window it is made in. A pane started
+        // again in its own window lives on when that window closes (it docks back): its view is
+        // the main window's, as a pane torn off is.
+        let view = if window.window_handle() == self.main_window {
+            cx.new(|cx| TerminalView::new(shell, font_size, window, cx))
+        } else {
+            let made = self.main_window.update(cx, |_, main, cx| {
+                cx.new(|cx| TerminalView::new(shell, font_size, main, cx))
+            });
+            let Ok(view) = made else {
+                log::error!("pane {id}: the main window is gone");
+                return id;
+            };
+            view
+        };
+        // Read when a printed path could be linked: the tab, its workspace and its folder change
+        // while the pane lives.
+        let this = cx.weak_entity();
+        let source: crate::pane::PathSource =
+            Rc::new(move |cx: &gpui::App| this.upgrade()?.read(cx).path_context(id, cx));
+        view.update(cx, |view, _| {
+            view.set_path_source(source);
+            view.font_override = own;
+        });
+        let events = Self::pane_events(id, &view, window, cx);
+        let (git, pulse) = (git::PaneGit::default(), pulse::PanePulse::default());
+        let started = std::time::Instant::now();
+        let ssh = launch.ssh.as_ref();
+        let profiles = ssh.map(|_| crate::config::ssh_profiles(cx)).unwrap_or_default();
+        let ssh_connection = host_paste::profile_connection(ssh, &profiles);
+        let pane = Pane {
+            view,
+            launch,
+            cwd,
+            git,
+            pulse,
+            account_error,
+            agent: agent::PaneAgent::resuming(resumed),
+            ssh_label,
+            ssh_connection,
+            refusal,
+            started,
+            held: held.clone(),
+            _events: events,
+        };
+        self.panes.insert(id, pane);
+        // A restart (an account or target switch) keeps what the pane had queued.
+        self.refresh_queue(id, cx);
+        if held.is_some() {
+            self.hold_command(cx);
+        }
+        id
+    }
+
+    fn pane_events(
+        id: PaneId,
+        view: &Entity<TerminalView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(view, window, move |this, _, event, window, cx| match event {
+            PaneEvent::Focused if this.detached.panes.contains_key(&id) => {
+                this.active = id;
+                this.pulse_seen(id, cx);
+                cx.notify();
+            }
+            PaneEvent::Focused => {
+                this.pulse_seen(id, cx);
+                this.activate(id, window, cx)
+            }
+            PaneEvent::Looked => this.pulse_seen(id, cx),
+            PaneEvent::Typed => {
+                this.typed_in_started(id, cx);
+                this.pulse_seen(id, cx)
+            }
+            PaneEvent::Prompted => this.prompted_in_started(id, cx),
+            // The pane stays and says it ended (`ssh_exit`): an SSH pane why, with Reconnect; a
+            // shell's with Restart.
+            PaneEvent::Exited if this.panes.get(&id).is_some_and(|p| p.launch.ssh.is_some()) => {
+                this.ssh_exited(id, cx)
+            }
+            PaneEvent::Exited => this.shell_exited(id, cx),
+            PaneEvent::Zoom(intent) => this.zoom(*intent, id, window, cx),
+            PaneEvent::FirstOutput => this.end_boot(cx),
+            PaneEvent::Output => this.pane_output(id, cx),
+            PaneEvent::Status(info) => this.on_pane_status(id, info, window, cx),
+            PaneEvent::Cwd(dir) => this.pane_reported_cwd(id, dir, cx),
+            PaneEvent::OpenPath { workspace, rel, line, col } => {
+                this.open_path(id, workspace, rel.clone(), *line, *col, window, cx)
+            }
+            PaneEvent::PasteImageOnHost(image) => {
+                this.paste_image_on_host(id, image.clone(), window, cx)
+            }
+            PaneEvent::Menu(at) => this.open_terminal_menu(id, *at, window, cx),
+            PaneEvent::Link(url) => this.ask_links(url.clone(), cx),
+        })
+    }
+
+    fn bind_pane_events(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.panes.get(&id).map(|pane| pane.view.clone()) else { return };
+        let events = Self::pane_events(id, &view, window, cx);
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane._events = events;
+        }
+    }
+
+    /// Ctrl +/-/0 in pane `id`, as Electron's `AppShell.zoom`: with `settings.zoomScope`
+    /// "pane" only that pane changes (reset: back to the global size), and its leaf keeps the
+    /// size; else every pane takes the new global size, losing sizes of their own, and the config
+    /// keeps it.
+    fn zoom(
+        &mut self,
+        intent: ZoomIntent,
+        id: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let step = |size: f32, intent| match intent {
+            ZoomIntent::In => clamp_font_size(f64::from(size), 1.0) as f32,
+            ZoomIntent::Out => clamp_font_size(f64::from(size), -1.0) as f32,
+            ZoomIntent::Reset => DEFAULT_FONT_SIZE as f32,
+        };
+        let per_pane =
+            crate::config::setting_value(cx, "zoomScope").and_then(|v| v.as_str()) == Some("pane");
+        if per_pane {
+            let Some(pane) = self.panes.get(&id) else { return };
+            let global = self.font_size;
+            let own = pane.view.update(cx, |view, cx| {
+                let (size, own) = match intent {
+                    ZoomIntent::Reset => (global, None),
+                    _ => {
+                        let next = step(view.font_size(), intent);
+                        (next, Some(next))
+                    }
+                };
+                view.font_override = own;
+                view.set_font_size(size, window, cx);
+                own
+            });
+            self.edit_leaf(id, |tabs| tabs.set_font_size(id, own));
+            self.save_font_size_soon(cx);
+            return;
+        }
+        let next = step(self.font_size, intent);
+        if next == self.font_size && intent != ZoomIntent::Reset {
+            return; // at the end of the range
+        }
+        let changed = next != self.font_size;
+        self.set_global_font(next, window, cx);
+        if changed {
+            self.save_font_size_soon(cx);
+        }
+    }
+
+    /// Every pane at the global size `size` without a size of its own, their leaves too, in every
+    /// tab and window (Electron's `applyGlobalFontSize`): a leaf's `fontSize` left behind would
+    /// come back at the next start, and on the other devices with the workspace.
+    pub(super) fn set_global_font(
+        &mut self,
+        size: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.font_size = size;
+        for pane in self.panes.values() {
+            pane.view.update(cx, |view, cx| {
+                view.font_override = None;
+                view.set_font_size(size, window, cx);
+            });
+        }
+        self.tabs.clear_font_sizes();
+        for detached in self.detached.panes.values_mut() {
+            detached.leaf = tree::clear_all_font_sizes(&detached.leaf);
+        }
+        cx.notify();
+    }
+
+    /// What a zoom changed goes into the config once the keys rest: the global size, and a pane's
+    /// own in its workspace's layout, whose save waits meanwhile (`observe_workspace_layouts`). A
+    /// held Ctrl+= steps at the key repeat's rate, and every save is a write to disk on this
+    /// thread (#201). A close saves one still waiting (`flush`).
+    fn save_font_size_soon(&mut self, cx: &mut Context<Self>) {
+        self.font_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FONT_SAVE_DELAY).await;
+            let _ = this.update(cx, |this, cx| this.save_font_size(cx));
+        }));
+    }
+
+    fn save_font_size(&mut self, cx: &mut Context<Self>) {
+        self.font_save = None;
+        let saved = crate::config::setting_value(cx, "fontSize").and_then(Value::as_f64);
+        if saved != Some(f64::from(self.font_size)) {
+            crate::config::set_setting(cx, "fontSize", serde_json::json!(self.font_size));
+        }
+        self.commit_layouts(cx);
+    }
+
+    /// The first shell printed (or the watchdog ran out): the boot screen fades out.
+    fn end_boot(&mut self, cx: &mut Context<Self>) {
+        if self.boot != Boot::Showing {
+            return;
+        }
+        self.boot = Boot::Fading;
+        cx.notify();
+        // At once while nothing moves.
+        let fade = manifold_ui::motion::duration(cx, BOOT_FADE_MS);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(fade).await;
+            let _ = this.update(cx, |this, cx| {
+                this.boot = Boot::Gone;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Makes `id` the active pane and gives it the keyboard.
+    fn activate(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.panes.get(&id).map(|pane| pane.view.clone());
+        if view.is_none() && !self.no_shell(id) {
+            return;
+        }
+        // Wherever the activation came from (a notice, the picker, the sidebar), a page that
+        // holds the keyboard gives it to this pane.
+        self.browser_keys_back(Some(id), cx);
+        // A pane taking the keys brings the panes back over any page, as Electron's `select`
+        // closes Home, and in front of an open document, which stays open.
+        self.page = None;
+        self.side.send_back();
+        // An armed close belongs to the pane it was armed on.
+        if self.close_arm.pane.is_some_and(|armed| armed != id) {
+            self.close_arm.pane = None;
+        }
+        let previous = std::mem::replace(&mut self.active, id);
+        // Another tab: its saved workspace's layout, or the one in use (#940).
+        self.follow_tab_layout(window, cx);
+        self.activity.seen(id);
+        // Made the active pane in a window the user is in: looked at. The pane that is active
+        // already when its agent finishes takes a click or a key for that.
+        if previous != id && window.is_window_active() {
+            self.pulse_seen(id, cx);
+        }
+        self.activated.touch(id);
+        // The welcome card and the tour keep the keys: a pane activated under them (a notification,
+        // a pane that ended) gets them when they go.
+        let handle = match (self.onboarding.focus(), &view) {
+            (Some(overlay), _) => overlay.clone(),
+            (None, Some(view)) => view.read(cx).focus_handle().clone(),
+            (None, None) if self.is_agent(id) => self.agent_focus(id, cx),
+            (None, None) => self.browser_focus(id, cx),
+        };
+        // An open dialog keeps them too (a notification's click under it, #891): the pane gets
+        // them once it is answered.
+        if !self.overlay.update(cx, |o, cx| o.focus_after_dialogs(&handle, cx)) {
+            window.focus(&handle, cx);
+        }
+        // Panes are cached views: the two whose cursor changes must be told to draw again.
+        if let Some(view) = view {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(previous) = self.panes.get(&previous).filter(|_| previous != id) {
+            // A find is the searched pane's: leaving the pane ends it (Electron #918).
+            previous.view.update(cx, |view, cx| {
+                view.drop_find(cx);
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    /// Activates the pane of the active tab that was active last.
+    fn activate_in_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.count() == 0 {
+            return;
+        }
+        self.tab_seen();
+        if let Some(id) = self.last_active(self.tabs.active()) {
+            self.activate(id, window, cx);
+        }
+    }
+
+    /// The pane of `tab` that was active last.
+    /// Of panes never active, the first (as a restored tab starts on its first pane).
+    fn last_active(&self, tab: &Node) -> Option<PaneId> {
+        let panes = layout::panes(tab).into_iter().rev();
+        panes.max_by_key(|&id| self.activated.when(id))
+    }
+
+    fn close_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.detached.panes.get(&id).map(|detached| detached.tab) {
+            // Asked from inside its own window, which no handle update reaches while it runs.
+            if window.window_handle() == self.window_of(id) {
+                window.remove_window();
+            }
+            self.abandon_detached(id, cx);
+            let none_left = !self.tabs.remove_empty_tab(tab);
+            // From the main window (a chord, Ctrl+K) at once: no handle update reaches it now.
+            if window.window_handle() == self.main_window {
+                self.after_detached_close(none_left, window, cx);
+                cx.notify();
+                return;
+            }
+            // `window` is the pane's own, which is closing: Home or the next pane is the main
+            // window's, once this update is over.
+            let workspace = cx.weak_entity();
+            let _ = self.main_window.update(cx, move |_, window, cx| {
+                window.defer(cx, move |window, cx| {
+                    let _ = workspace
+                        .update(cx, |ws, cx| ws.after_detached_close(none_left, window, cx));
+                });
+            });
+            cx.notify();
+            return;
+        }
+        self.forget_pane(id);
+        if self.close_arm.pane == Some(id) {
+            self.close_arm.pane = None;
+        }
+        // The last tab went: Home, as in Electron (the window's × quits).
+        if !self.tabs.close_pane(id) {
+            self.show_home(window, cx);
+            return;
+        }
+        if id == self.active || !layout::contains(self.tabs.active(), self.active) {
+            self.activate_in_tab(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Electron's two-press close (Alt+W, a pane's ×): the first press arms `id` (a danger frame
+    /// and "Press again to close"), a second press on it within [`CLOSE_ARM`] closes it.
+    fn close_press(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_arm.pane == Some(id) {
+            self.close_pane(id, window, cx);
+            return;
+        }
+        self.close_arm.pane = Some(id);
+        self.close_arm.epoch += 1;
+        let epoch = self.close_arm.epoch;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CLOSE_ARM).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.close_arm.epoch == epoch && this.close_arm.pane.take().is_some() {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A pane with a fresh shell, not yet placed in a tab.
+    fn open_pane(
+        &mut self,
+        launch: PaneLaunch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
+        let id = self.tabs.next_pane_id();
+        self.start_pane(id, launch, window, cx);
+        id
+    }
+
+    /// Commands the user asked for here ([`crate::config::confirm_commands`]), for the panes this
+    /// very update starts too: the launcher takes them now, not when the observer of
+    /// [`crate::config::Confirmed`] runs.
+    pub(super) fn confirm_commands<'a>(
+        &mut self,
+        commands: impl IntoIterator<Item = &'a str>,
+        cx: &mut Context<Self>,
+    ) {
+        crate::config::confirm_commands(cx, commands);
+        self.launcher.set_confirmed(crate::config::confirmed_here(cx));
+    }
+
+    /// Starts the shell of pane `id` (or its ssh) on a thread of its own ([`start`]): the pane is
+    /// there at once and its program comes when it runs. One that does not start or connect says
+    /// why in its place; one that cannot even do that (no pty) closes (logged). A browser pane
+    /// needs no shell, in any build.
+    fn start_pane(
+        &mut self,
+        id: PaneId,
+        mut launch: PaneLaunch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.no_shell(id) {
+            return;
+        }
+        self.forget_started(id);
+        if let Some(session) = crate::launch::give_ssh_session(&mut launch) {
+            self.edit_leaf(id, |tabs| tabs.set_ssh_session(id, &session));
+        }
+        let theme = crate::theme::palette(cx);
+        let workspace = self.workspace_launch(id, cx);
+        let profiles = crate::config::ssh_profiles(cx);
+        let launched = self.launcher.launch_pane(id, &launch, &workspace, &profiles);
+        let label = self.launcher.ssh_label(&launch, &profiles);
+        let pending = Shell::pending(&launched, label.clone(), theme);
+        self.new_pane(id, pending, launch, window, cx);
+        // This pane only: a launch of 8 must not start 8 rounds over every pane.
+        self.refresh_panes(Some(id), cx).detach();
+        self.start_shell(id, launched, label, theme, window, cx);
+    }
+
+    /// The picker's SSH row: a tab of its own with one pane on that target, in the home folder.
+    fn open_ssh(&mut self, action: &OpenSsh, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.tabs.active_index();
+        let mut cell = serde_json::Map::new();
+        cell.insert("ssh".into(), action.target.clone());
+        if let Some(home) = dirs::home_dir() {
+            cell.insert("cwd".into(), home.to_string_lossy().into_owned().into());
+        }
+        let Some(ids) = self.tabs.open_grid_tab(&action.name, 1, 1, &[Some(cell)]) else { return };
+        self.start_tab(ids, None, before, window, cx);
+    }
+
+    /// The picker dispatches on the workspace, which the pane's Ctrl+F binding never reaches, so
+    /// it is handed to the pane here. Not while a page or a document covers the panes (Electron's
+    /// `actionView`): the bar would open in a pane nobody sees.
+    fn find_in_pane(&mut self, _: &FindInPane, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panes_in_front() {
+            return;
+        }
+        if let Some(pane) = self.active_docked().and_then(|id| self.panes.get(&id)) {
+            pane.view.update(cx, |view, cx| view.open_find(&Find, window, cx));
+        }
+    }
+
+    fn set_theme(&mut self, action: &SetTheme, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(theme) = ThemeId::from_id(&action.id) else {
+            log::error!("workspace::SetTheme: there is no theme {:?}", action.id);
+            return;
+        };
+        self.apply_theme(manifold_core::theme_file::Palette::builtin(theme), None, cx);
+    }
+
+    fn set_frame_size(&mut self, action: &SetFrameSize, _: &mut Window, cx: &mut Context<Self>) {
+        let size = FrameSize::parse(Some(&action.size));
+        if size.as_str() != action.size {
+            log::error!("workspace::SetFrameSize: there is no frame size {:?}", action.size);
+            return;
+        }
+        self.apply_frame(size, cx);
+        cx.notify();
+    }
+
+    fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        let launch = self.launcher.fresh();
+        let id = self.open_pane(launch.clone(), window, cx);
+        self.tabs.open_tab(id, &launch);
+        self.activate(id, window, cx);
+    }
+
+    /// Alt+T: the tab closed last comes back with its layout, names and folders, each pane with a
+    /// fresh shell (Electron's `reopenClosedTab`).
+    fn reopen_tab(&mut self, _: &ReopenTab, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.tabs.active_index();
+        let Some(ids) = self.tabs.reopen() else { return };
+        // Its workspace is open again by now: that tab is selected instead.
+        if ids.is_empty() {
+            self.activate_in_tab(window, cx);
+            cx.notify();
+            return;
+        }
+        // The reopened tab came last, so tab `before` kept its index.
+        self.start_tab(ids, None, before, window, cx);
+    }
+
+    /// Ctrl+W, the picker's "Close tab". Not under Home or the wizard (#859): the tab would close
+    /// unseen.
+    fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panes_in_front() {
+            return;
+        }
+        if let Some(&pane) = self.panes_in_tab(self.tabs.active_index()).first() {
+            self.close_tab_of(pane, window, cx);
+        }
+    }
+
+    /// Everything kept for a pane that left its tab. Dropping its view drops its terminal, which
+    /// kills the shell.
+    pub(super) fn forget_pane(&mut self, id: PaneId) {
+        self.panes.remove(&id);
+        self.drags.pane_bounds.remove(&id);
+        self.drop_queue(id);
+        self.forget_ask(id);
+        self.launcher.ssh_ended(id);
+        self.ssh_panes.remove(&id);
+        self.end_rename_of(id);
+        self.activated.forget(id);
+        self.maximized.remove(&id);
+        self.pane_seen(id);
+    }
+
+    /// A sign-in or -out from anywhere (a submit, the heartbeat, the clock): the account button
+    /// follows, a sign-out is said once (it blocks nothing), and an account without a username
+    /// is asked for one.
+    fn account_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let signed_in = crate::account::state(cx).status != manifold_account::AuthStatus::LoggedOut;
+        // The user's own Log out is answered by a toast; one by the server comes on its own. Any
+        // signed-out state takes the mark: a Log out after the server's would leave it for later.
+        // A deletion's sign-out is said by the deletion's own toast, which this one would replace.
+        use crate::account::ByHand;
+        let by_hand = if signed_in { ByHand::No } else { crate::account::take_logout_by_hand(cx) };
+        if self.signed_in == Some(true) && !signed_in {
+            match by_hand {
+                ByHand::LogOut => manifold_ui::toast(window, cx, SIGNED_OUT),
+                ByHand::Delete => {}
+                ByHand::No => self.notice("Account", SIGNED_OUT, cx),
+            }
+        }
+        self.signed_in = Some(signed_in);
+        if signed_in {
+            self.drop_notice("Account", SIGNED_OUT, cx);
+            self.signed_in_under_welcome(window, cx);
+            crate::account_dialogs::ensure_username(window, cx);
+            self.welcome_premium(window, cx);
+        } else {
+            crate::account_dialogs::drop_username_prompt(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// "You're Premium now" (#695), once nothing else holds the window: it waits for the sign-in
+    /// card, the welcome card, the tour and any other dialog ("What's new", the username prompt)
+    /// to close. Not in a scripted run, which does not own the session.
+    fn welcome_premium(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.onboarding.covers() || self.overlay.read(cx).dialog_count() > 0;
+        if self.autosave.saver.is_some() && !held {
+            crate::account_dialogs::welcome_premium(window, cx);
+        }
+    }
+
+    fn close_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.tabs.tab_key(index) {
+            for pane in self.detached_in_tab(key) {
+                self.abandon_detached(pane, cx);
+            }
+        }
+        for id in self.tabs.close_tab(index) {
+            self.forget_pane(id);
+        }
+        // Closed from Home's menu (#582): Home stays, with its search (#891). The last tab:
+        // Home comes up.
+        let on_home = self.page.as_ref().is_some_and(|p| p.entity_id() == self.home.entity_id());
+        if on_home {
+            self.refresh_home(cx);
+            return;
+        }
+        if self.tabs.count() == 0 {
+            self.show_home(window, cx);
+            return;
+        }
+        self.activate_in_tab(window, cx);
+    }
+
+    /// Selects the tab holding `pane`. Clicks name a tab by a pane in it, never by its index: the
+    /// index can shift before the click arrives (a background tab whose shell exited is gone).
+    fn select_tab_of(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_detached(pane, cx) {
+            return;
+        }
+        if let Some(index) = self.tab_index_of_pane(pane) {
+            self.tabs.select(index);
+            self.activate_in_tab(window, cx);
+        }
+    }
+
+    /// A tab's row in the sidebar: select it and show all of it, so a pane a pane row put
+    /// full-frame gives the frame back.
+    fn show_tab_of(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_tab_of(pane, window, cx);
+        self.restore();
+        cx.notify();
+    }
+
+    /// Whether `pane`'s shell runs: a pane that ended waits under its overlay without one, and one
+    /// that never started has none from the start, before its end arrives (#726).
+    /// The leaves of the panes whose program ended (#837): their holders run on while the pane
+    /// shows its last screen, but nothing of theirs ends with them.
+    pub(crate) fn ended_leaves(&self) -> Vec<String> {
+        let ended = self.panes.keys().filter(|&&p| !self.is_live(p));
+        ended.map(|id| manifold_core::layout::leaf_id(*id)).collect()
+    }
+
+    fn is_live(&self, pane: PaneId) -> bool {
+        let ended = self.ssh_panes.get(&pane).is_some_and(|s| s.ended.is_some());
+        self.panes.get(&pane).is_some_and(|p| p.refusal.is_none()) && !ended
+    }
+
+    /// What closing tab `index` ends: its running shells and its agents mid-session (#859).
+    fn running_in_tab(&self, index: usize, cx: &gpui::App) -> usize {
+        let panes = self.panes_in_tab(index);
+        panes.iter().filter(|&&p| self.is_live(p) || self.agent_running(p, cx)).count()
+    }
+
+    /// The user closes the tab holding `pane` (Ctrl+W, a row's × or menu): with running
+    /// sessions "Close “title”?" first (`requestCloseTab`). Named by a pane in it, as clicks
+    /// name a tab: its index can shift while the question is up.
+    fn close_tab_of(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tab_index_of_pane(pane) else { return };
+        let panes = self.panes_in_tab(index);
+        let live = self.running_in_tab(index, cx);
+        // As the sidebar names it: screenshot mode keeps a folder's name out of it (#834).
+        let shown = self.shown_tab_title(index, cx);
+        let Some((title, body)) = close_tab_question(&shown, live) else {
+            self.close_tab_at(index, window, cx);
+            return;
+        };
+        let this = cx.entity().downgrade();
+        let answer = move |close: bool, window: &mut Window, cx: &mut gpui::App| {
+            if !close {
+                return;
+            }
+            // By any pane it still holds: the one that named it may have ended meanwhile.
+            let _ = this.update(cx, |ws, cx| {
+                if let Some(index) = panes.iter().find_map(|&p| ws.tab_index_of_pane(p)) {
+                    ws.close_tab_at(index, window, cx);
+                }
+            });
+        };
+        manifold_ui::confirm(window, cx, title, body, "Close tab", "Cancel", answer);
+    }
+
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.tabs.move_tab(from, to);
+        cx.notify();
+    }
+
+    /// `id`, wherever it is, made active and shown full-frame; on the pane that already fills
+    /// the frame, the layout comes back (Alt+Enter on it).
+    fn maximize_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_detached(id, cx) {
+            return;
+        }
+        self.select_tab_of(id, window, cx);
+        self.activate(id, window, cx);
+        let was = self.maximized_in_tab();
+        self.restore();
+        if was != Some(id) && layout::panes(self.tabs.active()).len() > 1 {
+            self.maximized.insert(id);
+        }
+        cx.notify();
+    }
+
+    fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.next();
+        self.activate_in_tab(window, cx);
+    }
+
+    fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.prev();
+        self.activate_in_tab(window, cx);
+    }
+
+    fn split(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore();
+        if layout::panes(self.tabs.active()).is_empty() {
+            let launch = self.launcher.fresh();
+            let id = self.tabs.next_pane_id();
+            if self.tabs.fill_active(id, &launch) {
+                self.start_pane(id, launch, window, cx);
+                self.activate(id, window, cx);
+            }
+            return;
+        }
+        // A browser pane has no launch to take over: a fresh one, with the default account.
+        let mut launch = self
+            .panes
+            .get(&self.active)
+            .map_or_else(|| self.launcher.fresh(), |pane| pane.launch.split());
+        if let Some(root) = self.moved_root(self.active, launch.cwd.as_deref(), cx) {
+            launch.cwd = Some(root.into());
+        }
+        let before = layout::panes(self.tabs.active()).len();
+        // In the tab first: a pane of a workspace starts with the workspace's command and shell.
+        let id = self.tabs.next_pane_id();
+        if !self.tabs.split(self.active, dir, id, &launch) {
+            // Its pane would be too small to use (#1187).
+            return manifold_ui::toast_refused(window, cx, NO_ROOM);
+        }
+        self.start_pane(id, launch, window, cx);
+        self.activate(id, window, cx);
+        // A plain tab that grows from one pane to two by a split is offered as a workspace
+        // (Electron's `handleStructureChange`), but not by the tour's demo split.
+        if before == 1 && !self.onboarding.touring() {
+            self.prompt_save_tab(id, window, cx);
+        }
+    }
+
+    fn split_right(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.split(Dir::Row, window, cx);
+    }
+
+    fn split_down(&mut self, _: &SplitDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.split(Dir::Column, window, cx);
+    }
+
+    /// Ctrl+Shift+W, twice. Not under Home or the wizard (#859), as [`Self::close_tab`].
+    fn close_active(&mut self, _: &ClosePane, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panes_in_front() {
+            return;
+        }
+        if let Some(id) = self.active_docked() {
+            self.close_press(id, window, cx);
+        }
+    }
+
+    fn move_focus(&mut self, toward: Toward, window: &mut Window, cx: &mut Context<Self>) {
+        // The panes it moves between are hidden while one is maximized: they come back first.
+        self.restore();
+        let rects = layout::rects(self.tabs.active(), Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 });
+        if let Some(id) = neighbor(&rects, self.active, toward) {
+            self.activate(id, window, cx);
+        }
+    }
+
+    fn focus_left(&mut self, _: &FocusLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_focus(Toward::Left, window, cx);
+    }
+
+    fn focus_right(&mut self, _: &FocusRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_focus(Toward::Right, window, cx);
+    }
+
+    fn focus_up(&mut self, _: &FocusUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_focus(Toward::Up, window, cx);
+    }
+
+    fn focus_down(&mut self, _: &FocusDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_focus(Toward::Down, window, cx);
+    }
+
+    fn cycle_pane(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore();
+        let panes = layout::panes(self.tabs.active());
+        let Some(at) = panes.iter().position(|id| *id == self.active) else {
+            return;
+        };
+        let next = (at as isize + step).rem_euclid(panes.len() as isize) as usize;
+        self.activate(panes[next], window, cx);
+    }
+
+    fn next_pane(&mut self, _: &NextPane, window: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_pane(1, window, cx);
+    }
+
+    fn prev_pane(&mut self, _: &PrevPane, window: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_pane(-1, window, cx);
+    }
+
+    /// The active tab's maximized pane, if one is.
+    fn maximized_in_tab(&self) -> Option<PaneId> {
+        if self.tabs.count() == 0 {
+            return None;
+        }
+        layout::panes(self.tabs.active()).into_iter().find(|id| self.maximized.contains(id))
+    }
+
+    /// Shows the active tab's panes again if one was maximized; true if one was.
+    fn restore(&mut self) -> bool {
+        self.esc.disarm();
+        self.maximized_in_tab().is_some_and(|id| self.maximized.remove(&id))
+    }
+
+    fn toggle_maximize(&mut self, _: &ToggleMaximize, _: &mut Window, cx: &mut Context<Self>) {
+        // Under Home (#891), as under a document: the tab it would change is not seen.
+        if !self.panes_in_front() {
+            return;
+        }
+        if !self.restore()
+            && let Some(id) = self.active_docked()
+            && layout::panes(self.tabs.active()).len() > 1
+        {
+            self.maximized.insert(id);
+        }
+        cx.notify();
+    }
+
+    fn even_panes(&mut self, _: &EvenPanes, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.panes_in_front() {
+            return;
+        }
+        self.restore();
+        self.tabs.even();
+        cx.notify();
+    }
+
+    /// A bare Esc while a pane is maximized (`requestExitMaximizeViaEsc`): the first goes on to
+    /// the terminal and arms, a second within 500 ms shows the whole layout again and stops here.
+    fn escape_maximized(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let m = &e.keystroke.modifiers;
+        let bare = !(m.control || m.alt || m.shift || m.platform || m.function);
+        // A mod's dialog or popup goes first (#1023).
+        if e.keystroke.key == "escape" && bare && self.close_top_overlay(cx) {
+            cx.stop_propagation();
+            return;
+        }
+        // A block dropped down from the header goes first (#940).
+        if e.keystroke.key == "escape" && bare && self.close_dropped(cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if e.keystroke.key != "escape" || !bare || self.maximized_in_tab().is_none() {
+            return;
+        }
+        // A page over the panes (Home) takes its own Escapes: they neither count nor restore.
+        if self.page.is_some() {
+            self.esc.disarm();
+            return;
+        }
+        // Under a document it would land on a pane the user cannot see.
+        if self.side.front().is_some() {
+            return;
+        }
+        if self.esc.press(manifold_ui::mono_ms()) == EscPress::Exit {
+            self.restore();
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    /// Turns the split the active pane sits in: Electron's "Flip split" in the pane header menu,
+    /// which comes with that menu (#10). No default chord, as in Electron.
+    fn flip_split(&mut self, _: &FlipSplit, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.panes_in_front() {
+            return;
+        }
+        self.restore();
+        if self.tabs.flip(self.active) {
+            cx.notify();
+        }
+    }
+
+    /// Swaps the active pane with its neighbour toward `toward`; the active pane stays active,
+    /// in its new place.
+    fn swap(&mut self, toward: Toward, cx: &mut Context<Self>) {
+        if !self.panes_in_front() {
+            return;
+        }
+        self.restore();
+        let rects = layout::rects(self.tabs.active(), Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 });
+        if let Some(other) = neighbor(&rects, self.active, toward) {
+            self.tabs.swap(self.active, other);
+        }
+        cx.notify();
+    }
+
+    fn swap_left(&mut self, _: &SwapLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.swap(Toward::Left, cx);
+    }
+
+    fn swap_right(&mut self, _: &SwapRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.swap(Toward::Right, cx);
+    }
+
+    fn swap_up(&mut self, _: &SwapUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.swap(Toward::Up, cx);
+    }
+
+    fn swap_down(&mut self, _: &SwapDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.swap(Toward::Down, cx);
+    }
+
+    /// The node `left` of the layout: the sidebar in the default.
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout_id.is_some() {
+            return self.toggle_node("left", window, cx);
+        }
+        self.sidebar.visible = !self.sidebar.visible;
+        cx.notify();
+    }
+
+    /// Ctrl+K: the picker over the window, its field filled with `query`. While it is open, the
+    /// same way in closes it (Electron's `toggle`).
+    pub(super) fn open_picker(
+        &mut self,
+        action: &OpenPicker,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_picker(&action.query, None, window, cx);
+    }
+
+    /// The picker as `open_picker` opens it; `switch`: for that pane's "All SSH targets…" (#606).
+    fn toggle_picker(
+        &mut self,
+        query: &str,
+        switch: Option<PaneId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open.picker.take().is_some() {
+            cx.notify();
+            return;
+        }
+        // One card over the window at a time; the keyboard goes back where the prompt list took
+        // it from, so the picker gives it back there too.
+        if let Some((list, _)) = self.open.prompts.take()
+            && let Some(back) = list.read(cx).focus_before()
+        {
+            window.focus(&back, cx);
+        }
+        // The pane actions need a tab in front; behind Home or the wizard there is none.
+        let has_tab = self.panes_in_front() && self.tabs.count() > 0;
+        let leaf = layout::leaf_id(self.active);
+        let state = ActionState {
+            flags: picker_flags(),
+            has_tab,
+            can_flip: has_tab && tree::can_flip_split(self.tabs.active(), &leaf),
+            has_closed_tab: self.tabs.has_closed(),
+        };
+        let panes = self.open_panes(cx);
+        let picker = cx.new(|cx| Picker::new(query, &state, &panes, switch, window, cx));
+        let marks = panes
+            .iter()
+            .map(|p| (p.id, self.pane_mark(p.id, self.pulse_of(p.id, cx).as_ref(), cx)))
+            .collect();
+        picker.update(cx, |picker, cx| picker.set_marks(marks, cx));
+        let events = cx.subscribe_in(&picker, window, Self::picker_closed);
+        self.open.picker = Some((picker, events));
+        cx.notify();
+    }
+
+    /// A pane row of the picker. The list is from when it opened: the pane may have closed since.
+    fn show_pane(&mut self, action: &ShowPane, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panes.contains_key(&action.id) {
+            self.show_pane_of(&layout::leaf_id(action.id), window, cx);
+        } else {
+            manifold_ui::toast_refused(window, cx, "Pane closed");
+        }
+    }
+
+    /// The picker is done: the focus goes back where it was (unless a click outside put it
+    /// somewhere else), and a choice runs as if its chord had been pressed.
+    pub(super) fn picker_closed(
+        &mut self,
+        picker: &Entity<Picker>,
+        event: &PickerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let PickerEvent::Closed(run) = event;
+        let run = run.as_ref().map(|a| a.boxed_clone());
+        let (picker, root) = (picker.clone(), self.focus.clone());
+        let back = move |window: &Window, cx: &gpui::App| {
+            let picker = picker.read(cx);
+            picker.has_focus(window, cx).then(|| picker.focus_before().unwrap_or(root))
+        };
+        self.open.picker = None;
+        self.card_closed(back, run, window, cx);
+    }
+
+    /// A card over the window is done (the picker, the prompt list): `back` says where the
+    /// keyboard goes while the card still has it, and `run` runs as if its chord had been pressed.
+    pub(super) fn card_closed(
+        &mut self,
+        back: impl FnOnce(&Window, &gpui::App) -> Option<FocusHandle> + 'static,
+        run: Option<Box<dyn Action>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.focus.clone();
+        let finish = move |window: &mut Window, cx: &mut gpui::App| {
+            if let Some(back) = back(window, cx) {
+                window.focus(&back, cx);
+            }
+            if let Some(action) = run {
+                // On the workspace's own element, where its actions listen; after this update.
+                window.defer(cx, move |window, cx| root.dispatch_action(&*action, window, cx));
+            }
+        };
+        cx.notify();
+        // The card is the main window's, but `window` is the one that drew the workspace last:
+        // with a pane torn off that can be the pane's, where neither of these would land.
+        if window.window_handle() == self.main_window {
+            finish(window, cx);
+        } else {
+            let _ = self.main_window.update(cx, |_, window, cx| finish(window, cx));
+        }
+    }
+
+    /// The layout's own look as the theme leaves it (#1022): the look every node's goes over.
+    /// Its background is the window's, drawn under everything ([`Self::root_background`]).
+    fn root_look(&self, cx: &gpui::App) -> manifold_core::layout_look::Look {
+        let style = crate::theme::style(cx);
+        let look = self.layout.look.clone();
+        let look = manifold_core::layout_look::with_theme(look, style, THEME_IS_PICKED, false);
+        manifold_core::layout_look::Look { background: None, ..look }
+    }
+
+    /// The layout's own background, under the title bar and the body (#1022); `None` without
+    /// one, or where the theme's `ground` or picture lies, which it gives way to.
+    fn root_background(&self, cx: &gpui::App) -> Option<manifold_core::layout_look::Paint> {
+        let themed =
+            crate::theme::style(cx).ground.is_some() || crate::theme::background(cx).is_some();
+        if themed && THEME_IS_PICKED {
+            return None;
+        }
+        self.layout.look.background.clone()
+    }
+
+    /// The row the sidebar and the panes share: the window less the gutter on both sides.
+    fn row_width(window: &Window) -> f32 {
+        f32::from(window.viewport_size().width) - 2.0 * GUTTER
+    }
+
+    fn drag_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drags.float.is_some() {
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.drop_float(window, cx);
+            } else {
+                self.drag_float(event, cx);
+            }
+            return;
+        }
+        let Some(drag) = &self.drags.divider else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.end_divider_drag(window, cx);
+        }
+        match drag {
+            Drag::Split { split, index, dir, from, sizes, room, children } => {
+                if child_ids(layout::find_split(self.tabs.active(), split)) != *children {
+                    self.drags.divider = None;
+                    cx.notify();
+                    return;
+                }
+                let at = f32::from(match dir {
+                    Dir::Row => event.position.x,
+                    Dir::Column => event.position.y,
+                });
+                if *room <= 0.0 {
+                    return;
+                }
+                let delta = f64::from((at - from) / room);
+                if let Some((a, b)) = drag_pair(sizes.0, sizes.1, delta) {
+                    let (split, index) = (split.clone(), *index);
+                    self.tabs.set_sizes(&split, index, a, b);
+                    cx.notify();
+                }
+            }
+            Drag::Sidebar(drag) => {
+                let (x, panel) = (event.position.x.into(), self.side.shown_width());
+                self.sidebar.width = drag.width_at(x, Self::row_width(window), panel, GUTTER);
+                cx.notify();
+            }
+            Drag::Panel(drag) => {
+                let drag = *drag;
+                self.drag_panel(drag, event.position.x.into(), window);
+                cx.notify();
+            }
+            Drag::Node { layout, key, dir, from, grip } => {
+                let at = f32::from(match dir {
+                    Dir::Row => event.position.x,
+                    Dir::Column => event.position.y,
+                });
+                let (layout, key, size) = (layout.clone(), key.clone(), grip.size_at(at - from));
+                // A layout that changed under the drag has no such node any more.
+                if !self.drag_node(&layout, &key, size) {
+                    self.drags.divider = None;
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn drag_end(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drop_float(window, cx) {
+            return;
+        }
+        self.end_divider_drag(window, cx);
+    }
+
+    /// A divider is let go: a layout file's node keeps its new size in the file (#940).
+    fn end_divider_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drags.divider.take() else { return };
+        cx.notify();
+        if let Drag::Node { layout, key, .. } = drag {
+            self.write_node_size(&layout, &key, window, cx);
+        }
+    }
+    /// What a pane is called: its name (every pane gets one when it opens).
+    fn pane_label(&self, id: PaneId) -> SharedString {
+        self.tabs
+            .name_of(id)
+            .or_else(|| {
+                self.detached_leaf(id)?
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|n| !n.is_empty())
+            })
+            .unwrap_or_default()
+            .to_owned()
+            .into()
+    }
+
+    /// A divider's slim accent pill (`.divider::after`): faint under the pointer, strong while held.
+    fn divider_pill(dir: Dir, held: bool, t: &ChromeTheme) -> Div {
+        let pill = div().absolute().rounded(manifold_ui::rpx(2.0)).bg(hsla(t.accent));
+        let pill = if held {
+            pill.opacity(0.95)
+        } else {
+            pill.opacity(0.0).group_hover("divider", |s| s.opacity(0.55))
+        };
+        // In the middle of the gap, however wide a layout makes it (#1022).
+        match dir {
+            Dir::Row => {
+                pill.top(px(14.0)).bottom(px(14.0)).left(relative(0.5)).ml(px(-2.0)).w(px(4.0))
+            }
+            Dir::Column => {
+                pill.left(px(14.0)).right(px(14.0)).top(relative(0.5)).mt(px(-2.0)).h(px(4.0))
+            }
+        }
+    }
+
+    fn render_node(&mut self, node: &Node, cx: &mut Context<Self>) -> AnyElement {
+        if tree::is_leaf(node) {
+            return match layout::pane_of(tree::id_of(node)) {
+                // A page leaves its hole in the ground at every frame: its card is never cached.
+                // An agent pane's card is not cached either: its view is drawn as it streams.
+                Some(id) if self.no_shell(id) => self.render_card(id, cx),
+                Some(id) => {
+                    let style = StyleRefinement::default().size_full();
+                    self.cached_part(parts::Part::Card(id), style, cx)
+                }
+                None => div().into_any_element(),
+            };
+        }
+        let t = *chrome(cx);
+        let bounds =
+            self.drags.split_bounds.entry(tree::id_of(node).to_owned()).or_default().clone();
+        let mut container = match layout::axis(node) {
+            Dir::Row => div().flex_row(),
+            Dir::Column => div().flex_col(),
+        }
+        .relative()
+        .flex()
+        .size_full()
+        .child({
+            let bounds = bounds.clone();
+            canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+        });
+        for (i, (child, share)) in tree::children(node).iter().zip(layout::shares(node)).enumerate()
+        {
+            if i > 0 {
+                container = container.child(self.render_divider(node, i - 1, &bounds, &t, cx));
+            }
+            // `flex: <size>` as Electron sets it: grow by the share, from a basis of nothing.
+            container = container.child(
+                div()
+                    .flex_grow(share as f32)
+                    .flex_shrink_1()
+                    .flex_basis(px(0.0))
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .child(self.render_node(child, cx)),
+            );
+        }
+        container.into_any_element()
+    }
+
+    /// The gap after child `index` of `split`, its grip: dragging it moves only the two panes
+    /// beside it (`pane-divider-drag.ts`).
+    fn render_divider(
+        &self,
+        split: &Node,
+        index: usize,
+        bounds: &Rc<Cell<Bounds<Pixels>>>,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = tree::id_of(split).to_owned();
+        let dir = layout::axis(split);
+        let held = matches!(&self.drags.divider,
+            Some(Drag::Split { split: s, index: i, .. }) if *s == id && *i == index);
+        let shares = layout::shares(split);
+        let pair = (shares[index], shares[index + 1]);
+        let children = child_ids(Some(split));
+        // The layout's gap between panes (#1022), else today's.
+        let gap = self.pane_gap();
+        let gutters = gap * (children.len() - 1) as f32;
+        let gutter = div()
+            .id(ElementId::Name(format!("divider-{id}-{index}").into()))
+            .group("divider")
+            .relative()
+            .flex_shrink_0()
+            .child(Self::divider_pill(dir, held, t))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener({
+                    let bounds = bounds.clone();
+                    move |this, event: &MouseDownEvent, _, cx| {
+                        let b = bounds.get();
+                        let (from, length) = match dir {
+                            Dir::Row => (event.position.x, b.size.width),
+                            Dir::Column => (event.position.y, b.size.height),
+                        };
+                        this.drags.divider = Some(Drag::Split {
+                            split: id.clone(),
+                            index,
+                            dir,
+                            from: from.into(),
+                            sizes: pair,
+                            room: f32::from(length) - gutters,
+                            children: children.clone(),
+                        });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            );
+        match dir {
+            Dir::Row => gutter.w(px(gap)).h_full().cursor_col_resize(),
+            Dir::Column => gutter.h(px(gap)).w_full().cursor_row_resize(),
+        }
+        .into_any_element()
+    }
+
+    /// Drops a name field that hangs on `pane`, which is going: a field that leaves without a
+    /// blur would keep every chord off for good.
+    /// A tab's rename moves to another pane of its tab, if it has one.
+    fn end_rename_of(&mut self, pane: PaneId) {
+        let Some(what) = self.renaming.as_ref().map(|rename| rename.what) else {
+            return;
+        };
+        match what {
+            Renamed::Pane(p) if p == pane => self.renaming = None,
+            Renamed::Tab(p) if p == pane => {
+                let other = self
+                    .tab_index_of_pane(pane)
+                    .and_then(|index| self.panes_in_tab(index).into_iter().find(|&q| q != pane));
+                match other {
+                    Some(q) => {
+                        if let Some(rename) = self.renaming.as_mut() {
+                            rename.what = Renamed::Tab(q);
+                        }
+                    }
+                    None => self.renaming = None,
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The inline name field over `pane`'s name (`beginRename`): Enter or leaving it saves what
+    /// is typed, trimmed and cut to 100; a blank name changes nothing. Esc drops the edit.
+    fn begin_rename(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.tabs.name_of(pane).unwrap_or_default().to_owned();
+        self.begin_inline_edit(Renamed::Pane(pane), &value, None, window, cx);
+    }
+
+    /// The inline field over the title of the tab holding `pane` (a sidebar row's double-click,
+    /// `renameTab`): saved trimmed; a blank title changes nothing.
+    pub(super) fn begin_rename_tab(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tab_index_of_pane(pane) else { return };
+        // As its row shows it (#976): a tab of one named pane by that name, screenshot mode's
+        // "Tab N" while that hides the title.
+        let value = self.shown_tab_title(index, cx).to_string();
+        let borrowed = (value != self.tabs.title(index)).then(|| value.clone());
+        self.begin_inline_edit(Renamed::Tab(pane), &value, borrowed, window, cx);
+    }
+
+    fn begin_inline_edit(
+        &mut self,
+        what: Renamed,
+        value: &str,
+        borrowed: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let present = match what {
+            Renamed::Pane(pane) => self.tabs.leaf(pane).is_some(),
+            Renamed::Tab(pane) => self.tab_index_of_pane(pane).is_some(),
+        };
+        if self.renaming.is_some() || !present {
+            return;
+        }
+        let field = cx.new(|cx| InlineEdit::new(value, window, cx));
+        let done = cx.subscribe_in(&field, window, move |this, field, event, window, cx| {
+            // What the field is over now: a tab's rename moves to another of its panes when the
+            // one it named closes (`end_rename_of`).
+            let what = this.renaming.as_ref().map_or(what, |r| r.what);
+            let borrowed = this.renaming.as_ref().and_then(|r| r.borrowed.as_deref());
+            let unchanged = match event {
+                InlineEditEvent::Commit(typed) => {
+                    borrowed.is_some_and(|b| b.trim() == typed.trim())
+                }
+                _ => false,
+            };
+            if let InlineEditEvent::Commit(typed) = event {
+                match what {
+                    Renamed::Pane(pane) => {
+                        this.tabs.rename(pane, typed);
+                        if manifold_core::names::pane_name_cut(typed) {
+                            manifold_ui::toast(window, cx, manifold_core::names::NAME_CUT);
+                        }
+                    }
+                    // Left as its row borrowed it: the row goes on following its pane (#976).
+                    Renamed::Tab(_) if unchanged => {}
+                    Renamed::Tab(pane) => {
+                        this.rename_workspace_tab(pane, typed, window, cx);
+                    }
+                }
+            }
+            this.renaming = None;
+            // After Enter or Esc the keyboard goes back to a pane (the renamed one, or the active
+            // one for a tab). A click elsewhere already gave it to what was clicked, which keeps it.
+            let kept = field.read(cx).focus_handle(cx).is_focused(window);
+            if kept || window.focused(cx).is_none() {
+                let back = if let Renamed::Pane(pane) = what { pane } else { this.active };
+                this.activate(back, window, cx);
+            } else {
+                cx.notify();
+            }
+        });
+        self.renaming = Some(Rename { what, field, borrowed, _done: done });
+        cx.notify();
+    }
+
+    /// A header let go on the row of tab `to` (named by a pane in it): the pane moves there,
+    /// beside the pane that tab had active, and that tab comes to the front (`moveSession`).
+    pub(super) fn move_pane_to_tab_of(
+        &mut self,
+        pane: PaneId,
+        tab_pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.take_header_drop(pane);
+        let Some(to) = self.tabs.tab_of(tab_pane) else { return };
+        let Some(beside) = self.tabs.iter().nth(to).and_then(|tab| self.last_active(tab)) else {
+            return;
+        };
+        if self.tabs.move_pane(pane, to, beside) {
+            // It leaves full-frame behind (`detachPane`), and the tab it joins shows all its
+            // panes (`attachPane`).
+            self.maximized.remove(&pane);
+            self.restore();
+            self.activate(pane, window, cx);
+        }
+        cx.notify();
+    }
+}
+
+/// The flagged picker actions this build has. SFTP has no build flag: the title bar offers it in
+/// every build.
+pub(crate) fn picker_flags() -> Vec<Flag> {
+    let on = Flags::this_build();
+    let mut flags = vec![Flag::AgentOffice, Flag::Sftp];
+    flags.extend(on.browser_pane.then_some(Flag::BrowserPane));
+    flags.extend(on.acp_pane.then_some(Flag::AgentPane));
+    flags.extend(on.port_forwards.then_some(Flag::PortForwards));
+    flags.extend(smoke_checks_offered().then_some(Flag::SmokeChecks));
+    flags.extend(on.customise.then_some(Flag::Customise));
+    flags
+}
+
+/// Whether this build offers the smoke-test list: where the agents can add to it, the agent
+/// tools are on too. The title bar's icon and Ctrl+K go by it.
+pub(crate) fn smoke_checks_offered() -> bool {
+    let on = Flags::this_build();
+    on.smoke_checks && on.agent_tools
+}
+
+/// The ids of a split's children; none for no split.
+fn child_ids(split: Option<&Node>) -> Vec<String> {
+    split.map_or_else(Vec::new, |s| {
+        tree::children(s).iter().map(|c| tree::id_of(c).to_owned()).collect()
+    })
+}
+
+impl Workspace {
+    /// The workspace's chords, which stand down while a name is being typed.
+    fn with_actions(&self, d: Div, cx: &mut Context<Self>) -> Div {
+        d.on_action(cx.listener(Self::new_tab))
+            .on_action(|_: &crate::account_card::SignIn, window, cx| {
+                crate::account_card::open(manifold_account::copy::Mode::Login, window, cx)
+            })
+            .on_action(|_: &crate::account_card::Register, window, cx| {
+                crate::account_card::open(manifold_account::copy::Mode::Register, window, cx)
+            })
+            .on_action(cx.listener(Self::open_home))
+            .on_action(cx.listener(Self::open_folder))
+            .on_action(cx.listener(Self::open_ssh))
+            .on_action(cx.listener(Self::switch_pane_ssh))
+            .on_action(cx.listener(Self::find_in_pane))
+            .on_action(cx.listener(Self::split_browser))
+            .on_action(cx.listener(Self::split_agent))
+            .on_action(cx.listener(Self::set_theme))
+            .on_action(cx.listener(Self::set_frame_size))
+            .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::open_account_settings))
+            .on_action(cx.listener(Self::open_sync_settings))
+            .on_action(cx.listener(Self::open_admin_settings))
+            .on_action(cx.listener(Self::open_mcp_library))
+            .on_action(cx.listener(Self::workspace_mcp_servers))
+            .on_action(cx.listener(Self::restart_to_update))
+            .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::put_away_tab))
+            .on_action(cx.listener(Self::prev_tab))
+            .on_action(cx.listener(Self::open_workspace_action))
+            .on_action(cx.listener(Self::show_pane))
+            .on_action(cx.listener(Self::use_prompt))
+            .on_action(cx.listener(Self::open_prompts))
+            .on_action(cx.listener(Self::new_workspace_pane))
+            .on_action(cx.listener(Self::new_workspace))
+            .on_action(cx.listener(Self::edit_workspace))
+            .on_action(cx.listener(Self::split_right))
+            .on_action(cx.listener(Self::split_down))
+            .on_action(cx.listener(Self::close_active))
+            .on_action(cx.listener(Self::focus_left))
+            .on_action(cx.listener(Self::focus_right))
+            .on_action(cx.listener(Self::focus_up))
+            .on_action(cx.listener(Self::focus_down))
+            .on_action(cx.listener(Self::next_pane))
+            .on_action(cx.listener(Self::prev_pane))
+            .on_action(cx.listener(Self::toggle_maximize))
+            .on_action(cx.listener(Self::even_panes))
+            .on_action(cx.listener(Self::start_tour_action))
+            .on_action(cx.listener(Self::show_whats_new_action))
+            .on_action(cx.listener(Self::swap_left))
+            .on_action(cx.listener(Self::swap_right))
+            .on_action(cx.listener(Self::swap_up))
+            .on_action(cx.listener(Self::swap_down))
+            .on_action(cx.listener(Self::toggle_side_panel))
+            .on_action(cx.listener(Self::show_side_tab))
+            .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::open_picker))
+            .on_action(cx.listener(Self::reopen_tab))
+            .on_action(cx.listener(Self::open_office))
+            .on_action(cx.listener(Self::open_activity))
+            .on_action(cx.listener(Self::open_smoke_checks))
+            .on_action(cx.listener(Self::open_customise))
+            .on_action(cx.listener(Self::ask_manifold))
+            .on_action(cx.listener(Self::open_sftp))
+            .on_action(cx.listener(Self::open_port_forwards))
+            .on_action(cx.listener(Self::port_forwards_menu))
+            .on_action(cx.listener(Self::flip_split))
+            .on_action(cx.listener(Self::next_waiting))
+            .on_action(cx.listener(Self::toggle_screenshot_mode))
+            .on_action(cx.listener(Self::set_layout))
+            .on_action(cx.listener(Self::duplicate))
+            .on_action(cx.listener(Self::next_layout))
+            .on_action(cx.listener(Self::show_block_action))
+            .on_action(cx.listener(Self::open_block_pane_action))
+            .on_action(cx.listener(Self::layouts_menu))
+            .on_action(cx.listener(Self::toggle_arrange))
+            .when(cfg!(debug_assertions), |d| {
+                #[cfg(debug_assertions)]
+                let d = d
+                    .on_action(cx.listener(Self::open_test_menu))
+                    .on_action(cx.listener(Self::open_test_dialog))
+                    .on_action(cx.listener(Self::open_git_menu_here))
+                    .on_action(cx.listener(Self::trust_repo_here))
+                    .on_action(cx.listener(Self::open_header_menu_here))
+                    .on_action(cx.listener(Self::simulate_pulse))
+                    .on_action(cx.listener(Self::open_inbox_here))
+                    .on_action(cx.listener(Self::open_lane_dialog_here))
+                    .on_action(cx.listener(Self::open_lane_compare_here))
+                    .on_action(cx.listener(Self::open_worktrees_here))
+                    .on_action(cx.listener(Self::tear_off_active))
+                    .on_action(cx.listener(Self::open_sftp_test))
+                    .on_action(cx.listener(Self::open_port_forwards_test))
+                    .on_action(cx.listener(Self::add_forward_card_test))
+                    .on_action(cx.listener(Self::add_ssh_card_test))
+                    .on_action(cx.listener(Self::onboard_action));
+                d
+            })
+    }
+}
+
+/// A cover in the ground colour over the panes that fades away, so they seem to fade in. The
+/// panes themselves are not faded: their views are cached, and a cached view is drawn again as it
+/// was painted, at the opacity of that frame. It takes no mouse.
+fn fade_cover(id: impl Into<ElementId>, t: &ChromeTheme, cx: &gpui::App) -> impl IntoElement {
+    gpui::AnimationExt::with_animation(
+        div().absolute().top_0().left_0().size_full().bg(hsla(t.ground)),
+        id,
+        motion::animation(cx, tokens::FADE_MS, motion::Curve::EASE_OUT),
+        |cover, d| cover.opacity(1.0 - d),
+    )
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_detached_origins(cx);
+        self.feed_mods(cx);
+        let width = f32::from(window.viewport_size().width);
+        self.sidebar.fit_window(width);
+        self.side.fit_window(width);
+        self.fit_nodes(width);
+        self.make_block_views(window, cx);
+        self.keep_typed_file_drawn(window, cx);
+        let t = *chrome(cx);
+        // A header drag that ended anywhere but on a pane leaves no preview behind.
+        if !cx.has_active_drag() {
+            self.drags.drop_hint = None;
+            self.drags.shift = false;
+            self.finish_header_drag(window, cx);
+            self.forget_arrange_hint();
+        }
+        // Discord shows the counts and the active tab's workspace, and every change of them comes
+        // through here.
+        if cx.has_global::<crate::Discord>() {
+            let panes = self.tabs.iter().map(|tab| tree::all_leaf_ids(tab).len()).sum::<usize>()
+                + self.detached.panes.len();
+            let working = self
+                .panes
+                .values()
+                .filter(|p| p.view.read(cx).pulse().is_some_and(|i| i.status == Status::Working))
+                .count();
+            let workspace = self.workspace_name(self.tabs.active_index(), cx);
+            let view = View { tabs: self.tabs.count(), panes, working, workspace };
+            cx.global_mut::<crate::Discord>().0.push(view);
+        }
+        self.place_asks(window, cx);
+        self.sync_mod_parts(cx);
+        // A maximized pane is drawn as if it were the tab's only one.
+        let tab = match self.maximized_in_tab() {
+            Some(id) => tree::create_leaf(&layout::leaf_id(id), None),
+            None => self.tabs.active().clone(),
+        };
+        // The browser panes drawn now, before their cards are.
+        let drawn = if self.page.is_none() { layout::panes(&tab) } else { Vec::new() };
+        self.prepare_browsers(&drawn, window, cx);
+        self.prepare_agents(&drawn, window, cx);
+        self.prepare_block_panes(&drawn);
+        self.retain_parts();
+        // Only the splits drawn now keep their bounds; an id is never used twice.
+        let drawn: HashSet<&str> = tree::all_node_ids(&tab).into_iter().collect();
+        self.drags.split_bounds.retain(|id, _| drawn.contains(id.as_str()));
+        // A tab that comes into view fades in, by its own key: a split or a closed pane in it is no
+        // new view.
+        let view_key = self.shown_tab().map_or(0, |k| k.number() as usize);
+        let body = match self.page.clone() {
+            // A page covers the sidebar too, under the title bar, as Electron's `#start` does,
+            // and fades in (`#start`).
+            Some(page) => {
+                let id = ("page", page.entity_id().as_u64() as usize);
+                motion::fade_in(div().flex_1().min_h(px(0.0)).child(page), id, cx)
+                    .into_any_element()
+            }
+            None => {
+                let panes = self.render_node(&tab, cx);
+                let view = div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .child(panes)
+                    .children(self.render_all_out(&tab, &t, cx))
+                    .child(self.track_panes_area(cx))
+                    .children(self.render_doc_cover(&t, cx))
+                    // The tab fades in when it comes into view (`.view`), a pane maximized on its
+                    // own (`.leaf.maximized`).
+                    .child(fade_cover(("view-in", view_key), &t, cx))
+                    .children(
+                        self.maximized_in_tab()
+                            .map(|id| fade_cover(("maximized-in", id as usize), &t, cx)),
+                    );
+                // The sidebar, the panel and the rest where the layout puts them (#940).
+                self.render_body(view, window, cx)
+            }
+        };
+        let dropped = self.render_dropped(&t, window, cx);
+        self.tell_side_tabs(window, cx);
+        let content = div()
+            .key_context("Workspace")
+            .track_focus(&self.focus)
+            .when(self.renaming.is_none(), |d| self.with_actions(d, cx))
+            .map(|d| self.guard_docs(d, cx))
+            .capture_key_down(cx.listener(Self::escape_maximized))
+            // Keep the tear-off position current even while the pointer is between panes or over
+            // the sidebar. Pane-level drag handlers additionally decide whether a drop is taken.
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<PaneDrag>, _, _| {
+                this.move_header_drag(event.event.position, event.event.modifiers.shift);
+            }))
+            .on_mouse_move(cx.listener(Self::drag_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::drag_end))
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.browser_keys_back(None, cx);
+            }))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            // Where a page shows, the ground leaves a hole: the page lies under the window's
+            // drawing (`browser_pane`).
+            .map(|d| {
+                let holes = self.browsers.holes.clone();
+                if self.browsers.see_through {
+                    d.child(crate::browser_pane::ground(holes, hsla(t.ground)))
+                } else {
+                    // A theme's fill and image lie on the ground, under the title bar and panes
+                    // (#997); not where a page leaves its holes. A layout's own background
+                    // (#1022) where the theme has neither; with `windowBlur` no opaque ground
+                    // under it, so the desktop shows through its translucent colours.
+                    let layer = crate::theme::ground_layer(window.viewport_size(), cx);
+                    let own = self.root_background(cx).map(|paint| {
+                        look::paint_layer(&paint, 0.0).debug_selector(|| "look-bg-root".into())
+                    });
+                    let blur = self.layout.look.window_blur;
+                    d.when(!blur, |d| d.bg(hsla(t.ground))).children(layer).children(own)
+                }
+            })
+            .text_color(hsla(t.text))
+            .font_family(ui_font())
+            .line_height(relative(tokens::LINE_HEIGHT))
+            .child(self.title_bar(cx))
+            .children(self.render_answer_line(&t, cx))
+            .children(self.render_arrange_bar(&t, cx))
+            // Beside the open Customise drawer, not under it (#1172).
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .pr(px(self.drawer_room()))
+                    .child(body),
+            )
+            .children(dropped)
+            // Over the title bar and the panes, under the menus, dialogs and cards.
+            .children(self.render_cat(cx))
+            // A mod's dialogs and popups (#1023): over the window, under every native card.
+            .children(self.render_mod_overlays(&t, window, cx))
+            // A float being dragged takes the pointer until it is let go (#1023).
+            .children(self.render_float_cover(cx))
+            .children(self.render_mod_sizes(&t))
+            // Under Settings and the dialogs' dim (#1182): a notice that stays covers none of
+            // their controls.
+            .map(|d| match self.render_mod_notices(&t, window, cx) {
+                // A layout's notification mod in their place (#1023).
+                Some(notices) => d.child(notices),
+                None => d.children(self.render_notices(&t, window, cx)),
+            });
+        // The overlay beside the content, not in it: no workspace key acts behind a dialog.
+        // The Customise drawer (#995) over Settings too: the user sees what it changes.
+        let content = self.with_settings(content).children(self.render_drawer(&t, cx));
+        let root = manifold_ui::window_root(content, &self.overlay)
+            .capture_key_down(cx.listener(Self::way_back_key));
+        self.with_hud(root, cx)
+            // A question keeps the default font, whatever the theme sets (#997).
+            .children(
+                manifold_ui::in_plain_font(|| self.render_agent_asks(&t, window, cx))
+                    .map(manifold_ui::plain_font),
+            )
+            .children(self.render_update_notice(&t, window, cx))
+            .children(self.open.picker.as_ref().map(|(picker, _)| picker.clone()))
+            .children(self.open.prompts.as_ref().map(|(list, _)| list.clone()))
+            .children(self.render_onboarding(&t, window, cx))
+            .children(self.render_hud(cx))
+            .when(self.boot != Boot::Gone, |d| {
+                d.child(boot::screen(&t, self.boot == Boot::Fading, cx))
+            })
+            // Last, so they lie over everything, as the native ones lie over Electron's page.
+            .children(crate::window_chrome::window_buttons(window, &t))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod autosave_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_change_whose_save_failed_is_written_by_the_next_tick(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = onboarding::bare_window(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("data");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join(manifold_config::paths::CONFIG_FILE);
+        let file = manifold_config::store::ConfigFile::open(
+            &path,
+            manifold_config::repair::Platform::current(),
+        );
+        let saver = file.saver();
+        cx.update(|_, cx| cx.set_global(AppConfig(file)));
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.autosave.saver = Some(saver.clone())));
+        let tick = |cx: &mut gpui::VisualTestContext| {
+            let job = cx.update(|_, cx| view.update(cx, |ws, cx| ws.persist(cx)))?;
+            let saved = job.saver.save(job.ticket, &job.config);
+            if saved.is_ok() {
+                cx.update(|_, cx| view.update(cx, |ws, _| ws.autosave.persisted = Some(job.key)));
+            }
+            Some(saved.is_ok())
+        };
+        assert_eq!(tick(cx), Some(true));
+        assert_eq!(tick(cx), None, "nothing changed: nothing written");
+        // The folder goes (a scanner holding it, say): a setting's own save fails.
+        std::fs::remove_dir_all(&folder).unwrap();
+        cx.update(|_, cx| {
+            crate::config::update(cx, |c| {
+                let mut c = c.clone();
+                c.insert("recents".into(), serde_json::json!(["/kept"]));
+                c
+            })
+        });
+        assert!(saver.failed());
+        // The session itself did not change, yet the next tick writes, and goes on until it can.
+        assert_eq!(tick(cx), Some(false));
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(tick(cx), Some(true));
+        assert!(!saver.failed());
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("/kept"), "{written}");
+        assert_eq!(tick(cx), None);
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+    use manifold_core::session::Tab;
+    use serde_json::json;
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Agent panes (no shell): a tab of one pane, and one of two side by side, the left a
+    /// third wide. `both`: the one-pane tab first, else only the other.
+    fn window_of(
+        cx: &mut gpui::TestAppContext,
+        both: bool,
+    ) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
+        let file = manifold_config::store::ConfigFile::detached(
+            manifold_config::repair::Platform::current(),
+        );
+        let launcher = crate::launch::Launcher::new(&file.config, None, None);
+        cx.update(|cx| {
+            manifold_ui::init(cx);
+            cx.set_global(AppConfig(file));
+        });
+        let tab = |tree| Tab { title: "Agents".into(), tree, workspace_id: None, open_root: None };
+        let split = json!({"type": "split", "id": "split-1", "direction": "row",
+            "sizes": [0.3, 0.7], "children": [
+                {"type": "leaf", "id": "pane-2", "acp": {}},
+                {"type": "leaf", "id": "pane-3", "acp": {}}]});
+        let mut tabs = vec![tab(split)];
+        if both {
+            tabs.insert(0, tab(json!({"type": "leaf", "id": "pane-1", "acp": {}})));
+        }
+        let tabs = Tabs::from_session(tabs, 0, 1).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut ws = Workspace::new(tabs, vec![], launcher, false, window, cx);
+            // The boot screen's fade waits on a timer the test clock never runs: gone at once.
+            ws.boot = Boot::Gone;
+            ws
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    /// Acceptance (#891): under Home, swap, even panes, flip and maximize leave the tab behind
+    /// it as it is; with its panes in front, they act as before.
+    #[gpui::test]
+    fn under_home_the_layout_chords_change_nothing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = window_of(cx, false);
+        let tree = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).session_state().0["tabs"][0]["tree"].clone())
+        };
+        let before = tree(cx);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
+        draw(cx);
+        cx.dispatch_action(EvenPanes);
+        cx.dispatch_action(SwapLeft);
+        cx.dispatch_action(SwapRight);
+        cx.dispatch_action(FlipSplit);
+        cx.dispatch_action(ToggleMaximize);
+        cx.run_until_parked();
+        assert_eq!(tree(cx), before, "a chord changed the tab under Home");
+        cx.update(|_, cx| assert!(view.read(cx).maximized.is_empty(), "maximized under Home"));
+        // Home gone, and the keys back on the workspace, as a pane taking them does.
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.page = None;
+                window.focus(&ws.focus, cx);
+            })
+        });
+        draw(cx);
+        cx.dispatch_action(EvenPanes);
+        cx.run_until_parked();
+        assert_ne!(tree(cx), before, "EvenPanes did not reach the tab");
+    }
+
+    /// Acceptance (#891): a tab's folded pane list stays folded when a tab before it closes.
+    #[gpui::test]
+    fn a_fold_stays_with_its_tab_when_another_closes(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = window_of(cx, true);
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.visible = true));
+        draw(cx);
+        assert!(cx.debug_bounds("pane-row-2").is_some(), "the second tab lists no panes");
+        let twisty = cx.debug_bounds("twisty-1").expect("the second tab's twisty is drawn");
+        cx.simulate_click(twisty.center(), gpui::Modifiers::none());
+        draw(cx);
+        assert!(cx.debug_bounds("pane-row-2").is_none(), "the click folded nothing");
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_tab_at(0, window, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("twisty-0").is_some(), "the folded tab did not move up");
+        assert!(cx.debug_bounds("pane-row-2").is_none(), "the fold stayed with the tab's place");
+    }
+
+    /// #859: under Home, Ctrl+W and Ctrl+Shift+W twice (the picker's Close tab and Close pane
+    /// too) close nothing unseen; with the panes in front, Ctrl+W closes the tab as before.
+    #[gpui::test]
+    fn under_home_the_close_chords_close_nothing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = onboarding::bare_window(cx);
+        let tabs = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).tabs.count());
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+        };
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
+        draw(cx);
+        cx.dispatch_action(CloseTab);
+        cx.run_until_parked();
+        assert_eq!(tabs(cx), 1, "Ctrl+W closed the tab under Home");
+        cx.dispatch_action(ClosePane);
+        cx.dispatch_action(ClosePane);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(layout::panes(ws.tabs.active()), [1], "a pane closed under Home");
+            assert!(ws.close_arm.pane.is_none(), "a close was armed under Home");
+        });
+        // Home gone, and the keys back on the workspace, as a pane taking them does.
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.page = None;
+                window.focus(&ws.focus, cx);
+            })
+        });
+        draw(cx);
+        cx.dispatch_action(CloseTab);
+        cx.run_until_parked();
+        assert_eq!(tabs(cx), 0, "Ctrl+W did not reach the tab");
+    }
+}

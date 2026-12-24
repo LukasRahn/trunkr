@@ -1,0 +1,873 @@
+//! The SFTP browser (#21; Electron's `src/renderer/sftp/` at 1d9af70f) in a window of its own:
+//! two sides ([`column::Column`]), each this device or a host, the transfers under them, the
+//! editor over them, and the questions (ssh's, and a taken name's) as this window's dialogs.
+//!
+//! A host is the system `ssh` (`manifold_sftp`): every question ssh asks comes through the
+//! askpass broker's asking lease to the window's prompter, one dialog at a time. The transfers
+//! live app-wide ([`SftpEngine`]): closing the window does not stop them, and a question one of
+//! them asks with no window to ask in is a Cancel.
+
+pub(crate) mod column;
+mod editor;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+use gpui::{
+    App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, Global, Render,
+    StyleRefinement, Task, WeakEntity, Window, WindowBounds, WindowOptions, actions, div, point,
+    prelude::*, px, size,
+};
+use manifold_askpass::Prompter;
+use manifold_core::chrome::{ChromeTheme, tokens};
+use manifold_core::sftp::{format_rate, format_size};
+use manifold_core::ssh::SshRef;
+use manifold_core::window_layout::Block;
+use manifold_sftp::engine::{Ask, ConflictAction, Endpoint, Engine, Snapshot, State};
+use manifold_ui::{
+    Checkbox, Choice, ChoiceKind, DialogOptions, OverlayHost, Tip, chrome, hsla, open_dialog,
+    toast_refused, ui_font,
+};
+
+pub use column::{Column, Place, bindings as column_bindings};
+pub use editor::bindings as editor_bindings;
+
+use crate::window_chrome;
+use crate::workspace::Workspace;
+
+actions!(workspace, [OpenSftp]);
+
+/// For screenshots and check runs: the SFTP window with the left side at `local` and the right
+/// on OpenSSH's own `sftp-server` of this device as its "host", at `remote` (the real protocol,
+/// without ssh). Debug builds only.
+#[cfg(debug_assertions)]
+#[derive(Clone, PartialEq, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+#[action(namespace = workspace)]
+pub struct OpenSftpTest {
+    pub local: Option<String>,
+    pub remote: Option<String>,
+    /// Names on the left copied to the right once both are shown, as many times as listed.
+    #[serde(default)]
+    pub copy: Vec<String>,
+    /// The right side connects to this SSH profile instead (over the real ssh).
+    pub profile: Option<String>,
+}
+
+/// The window's title.
+const TITLE: &str = "SFTP browser \u{2014} Manifold";
+/// The window's smallest size, which it also opens at on a small screen.
+const MIN_SIZE: (f32, f32) = (720.0, 420.0);
+/// How often the window looks for questions and transfer progress.
+const TICK: Duration = Duration::from_millis(120);
+
+/// The transfers, app-wide: they go on when the window closes.
+#[derive(Default)]
+pub struct SftpEngine(pub Engine);
+
+impl Global for SftpEngine {}
+
+/// Rows being dragged to the other side.
+#[derive(Clone)]
+pub struct DraggedFiles {
+    pub side: usize,
+    pub paths: Arc<[String]>,
+    pub label: String,
+}
+
+impl Render for DraggedFiles {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        div()
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded(manifold_ui::rpx(6.0))
+            .bg(hsla(t.bg_active))
+            .border_1()
+            .border_color(hsla(t.border))
+            .font_family(ui_font())
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text))
+            .child(self.label.clone())
+    }
+}
+
+/// What answers the questions of connection `label`'s ssh: this window's dialogs.
+fn prompter_for(tx: Sender<Question>, label: String) -> Prompter {
+    crate::ssh_ask::prompter_for(tx, Question::Ssh, label)
+}
+
+/// A question that waits for the user.
+pub(crate) enum Question {
+    Ssh(crate::ssh_ask::SshQuestion),
+    Conflict {
+        name: String,
+        dest: String,
+        is_dir: bool,
+        answer: Sender<(ConflictAction, bool)>,
+        /// Its transfer was cancelled meanwhile: nobody waits for the answer.
+        cancelled: Arc<AtomicBool>,
+    },
+}
+
+pub struct SftpWindow {
+    columns: [Entity<Column>; 2],
+    engine: Engine,
+    snaps: Vec<Snapshot>,
+    seen: u64,
+    /// Where each transfer lands (location, folder): that folder is read again when it is done.
+    landing: HashMap<u64, (String, String)>,
+    editor: Option<Entity<editor::Editor>>,
+    /// The close was confirmed: unsaved edits go with the window.
+    closing: bool,
+    ask_tx: Sender<Question>,
+    ask_rx: Receiver<Question>,
+    /// A question's dialog is up: the next waits.
+    asking: bool,
+    transfer_scroll: gpui::ScrollHandle,
+    overlay: Entity<OverlayHost>,
+    focus: FocusHandle,
+    /// Drawn inside the main window where a layout places it (#940): no window of its own.
+    embedded: bool,
+    _tick: Task<()>,
+}
+
+impl Workspace {
+    /// The SFTP browser (`openSftp`): where the layout places it in this window (#940), else its
+    /// window; with `reference`, the right side connects to it at once.
+    pub(crate) fn open_sftp_to(
+        &mut self,
+        reference: Option<(SshRef, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.place_block(&Block::Sftp, window, cx) {
+            return self.open_sftp_window(reference, window, cx);
+        }
+        if let (Some(view), Some((r, label))) = (self.sftp_view(), reference) {
+            let column = view.read(cx).columns[1].clone();
+            cx.defer(move |cx| column.update(cx, |c, cx| c.connect(r, label, cx)));
+        }
+    }
+
+    /// The SFTP window, opened or brought forward; with `reference`, connected to it.
+    pub(crate) fn open_sftp_window(
+        &mut self,
+        reference: Option<(SshRef, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(handle) = self.sftp_window()
+            && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+        {
+            // After this update: the column asks the workspace how to open the host.
+            if let Some((r, label)) = reference {
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |w, _, cx| {
+                        w.columns[1].update(cx, |c, cx| c.connect(r, label, cx));
+                    });
+                });
+            }
+            return;
+        }
+        let origin = window.bounds().origin + point(px(40.0), px(40.0));
+        let mut bounds = Bounds { origin, size: size(px(1040.0), px(660.0)) };
+        if let Some(area) = window.display(cx).map(|d| d.visible_bounds()) {
+            let room = (f32::from(area.size.width), f32::from(area.size.height));
+            let (w, h) = manifold_core::tearoff::sftp_window_size(room, MIN_SIZE);
+            bounds.size = size(px(w), px(h));
+            let far = area.origin + point(area.size.width, area.size.height);
+            bounds.origin.x = bounds.origin.x.min(far.x - bounds.size.width).max(area.origin.x);
+            bounds.origin.y = bounds.origin.y.min(far.y - bounds.size.height).max(area.origin.y);
+        }
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(window_chrome::titlebar(TITLE)),
+            window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
+            app_id: crate::linux_app_id(),
+            ..WindowOptions::default()
+        };
+        let workspace = cx.entity().downgrade();
+        let opened = cx.open_window(options, |window, cx| {
+            cx.new(|cx| SftpWindow::new(workspace, reference, false, window, cx))
+        });
+        match opened {
+            Ok(handle) => self.set_sftp_window(Some(handle)),
+            Err(e) => {
+                log::error!("the SFTP window did not open: {e:#}");
+                toast_refused(window, cx, "Could not open the SFTP browser window");
+            }
+        }
+    }
+
+    pub(crate) fn open_sftp(&mut self, _: &OpenSftp, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_sftp_to(None, window, cx);
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn open_sftp_test(
+        &mut self,
+        a: &OpenSftpTest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_sftp_to(None, window, cx);
+        let Some(handle) = self.sftp_window() else { return };
+        let (local, remote, copy) = (a.local.clone(), a.remote.clone(), a.copy.clone());
+        let profile = a.profile.clone();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |w, _, cx| {
+                w.columns[0].update(cx, |c, cx| c.show_local(local, cx));
+                w.columns[1].update(cx, |c, cx| match profile {
+                    Some(id) => c.connect(SshRef::Profile { id }, "profile".into(), cx),
+                    None => c.show_test_server(remote, cx),
+                });
+            });
+        });
+        for (i, name) in copy.into_iter().enumerate() {
+            cx.spawn(async move |_, cx| {
+                let wait = Duration::from_millis(1500 + 1500 * i as u64);
+                cx.background_executor().timer(wait).await;
+                let _ = handle.update(cx, |w, window, cx| {
+                    let left = w.columns[0].read(cx);
+                    let Some(src) = left.place.as_ref().map(|p| p.fs.join(&left.path, &name))
+                    else {
+                        return;
+                    };
+                    w.copy_across(0, vec![src], None, window, cx);
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+impl SftpWindow {
+    /// The browser in `window`: its own (`embedded` false), or the main window where a layout
+    /// places it (#940), whose overlay, keyboard and close stay the workspace's.
+    pub(crate) fn new(
+        workspace: WeakEntity<Workspace>,
+        reference: Option<(SshRef, String)>,
+        embedded: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        let overlay = match OverlayHost::for_window(window, cx).filter(|_| embedded) {
+            Some(overlay) => overlay,
+            None => {
+                let overlay = OverlayHost::install(window, cx);
+                overlay.update(cx, |h, _| h.set_root_focus(focus.clone()));
+                overlay
+            }
+        };
+        let me = cx.weak_entity();
+        let (ask_tx, ask_rx) = mpsc::channel();
+        let columns = [0, 1].map(|side| {
+            let (me, workspace, ask_tx) = (me.clone(), workspace.clone(), ask_tx.clone());
+            cx.new(|cx| Column::new(side, me, ask_tx, workspace, cx))
+        });
+        // The left side starts on this device; the right on the host asked for, or the hosts.
+        columns[0].update(cx, |c, cx| c.show_local(None, cx));
+        if !embedded {
+            window.focus(&columns[0].read(cx).focus_handle(cx), cx);
+        }
+        let engine = cx.default_global::<SftpEngine>().0.clone();
+        let tick = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if this.update_in(cx, |w, window, cx| w.tick(window, cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        let w = SftpWindow {
+            columns,
+            engine,
+            snaps: Vec::new(),
+            seen: u64::MAX,
+            landing: HashMap::new(),
+            editor: None,
+            closing: false,
+            ask_tx,
+            ask_rx,
+            asking: false,
+            transfer_scroll: gpui::ScrollHandle::new(),
+            overlay,
+            focus,
+            embedded,
+            _tick: tick,
+        };
+        // Unsaved edits are not lost with the window: Electron's `close()` asks the editor first.
+        // Embedded, the main window's quit names them (`Workspace::unsaved_docs`).
+        if !embedded {
+            let me = cx.weak_entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                me.update(cx, |w, cx| w.should_close(window, cx)).unwrap_or(true)
+            });
+        }
+        if let Some((r, label)) = reference {
+            // Once this window is built.
+            let column = w.columns[1].clone();
+            window.defer(cx, move |_, cx| column.update(cx, |c, cx| c.connect(r, label, cx)));
+        }
+        w
+    }
+
+    /// What asks about a taken name for a transfer started here.
+    fn asker(&self) -> Ask {
+        let tx = self.ask_tx.clone();
+        Arc::new(move |q: manifold_sftp::engine::Question| {
+            let (answer, rx) = mpsc::channel();
+            let cancelled = q.cancelled.clone();
+            let question = Question::Conflict {
+                name: q.name,
+                dest: q.dest,
+                is_dir: q.is_dir,
+                answer,
+                cancelled: cancelled.clone(),
+            };
+            if tx.send(question).is_err() {
+                return (ConflictAction::Cancel, false);
+            }
+            // The transfer may be cancelled while its question is up: then it stops waiting (the
+            // dialog's answer, when it comes, goes nowhere).
+            loop {
+                match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(answer) => return answer,
+                    Err(mpsc::RecvTimeoutError::Timeout) if !cancelled.load(Ordering::Relaxed) => {}
+                    Err(_) => return (ConflictAction::Cancel, false),
+                }
+            }
+        })
+    }
+
+    /// The other side's name, if it can take a copy.
+    pub fn other_label(&self, side: usize, cx: &App) -> Option<String> {
+        let other = self.columns[1 - side].read(cx);
+        other.can_receive().then(|| other.place.as_ref().map(|p| p.label.clone())).flatten()
+    }
+
+    /// Copies `sources` of side `from` into `dir` (the other side's folder without one).
+    pub fn copy_across(
+        &mut self,
+        from: usize,
+        sources: Vec<String>,
+        dir: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let to = 1 - from;
+        let Some(source) = self.columns[from].read(cx).place.clone() else { return };
+        let target = self.columns[to].read(cx);
+        let (Some(dest), true) = (target.place.clone(), target.can_receive()) else {
+            toast_refused(window, cx, "Open a folder on the other side first");
+            return;
+        };
+        let dir = dir.unwrap_or_else(|| target.path.clone());
+        self.start(source, sources, dest, dir, cx);
+    }
+
+    /// Uploads files dropped from the system onto side `to`, folder `dir`.
+    pub fn copy_from_disk(
+        &mut self,
+        sources: Vec<String>,
+        to: usize,
+        dir: String,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dest) = self.columns[to].read(cx).place.clone() else { return };
+        let local = Place {
+            fs: Arc::new(manifold_sftp::LocalFs::default()),
+            id: "local".into(),
+            label: "Local".into(),
+            session: None,
+        };
+        self.start(local, sources, dest, dir, cx);
+    }
+
+    fn start(
+        &mut self,
+        from: Place,
+        sources: Vec<String>,
+        to: Place,
+        dir: String,
+        cx: &mut Context<Self>,
+    ) {
+        let endpoint =
+            |p: &Place| Endpoint { fs: p.fs.clone(), label: p.label.clone(), id: p.id.clone() };
+        let (from_end, to_end) = (endpoint(&from), endpoint(&to));
+        let id = self.engine.start(from_end, sources, to_end, dir.clone(), self.asker());
+        self.landing.insert(id, (to.id.clone(), dir));
+        cx.notify();
+    }
+
+    /// The open file's name while it has unsaved changes: what quitting the app would lose.
+    pub(crate) fn unsaved(&self, cx: &App) -> Option<String> {
+        let editor = self.editor.as_ref()?.read(cx);
+        editor.is_dirty().then(|| editor.name())
+    }
+
+    /// Whether it can go with nothing lost: no unsaved file, and no transfer waiting to ask about
+    /// a name taken where it lands (#940: a layout that no longer places it).
+    pub(crate) fn can_go(&self, cx: &App) -> bool {
+        self.unsaved(cx).is_none() && self.landing.is_empty()
+    }
+
+    /// Opens `path` of this device in the editor.
+    #[cfg(test)]
+    pub(crate) fn edit_for_test(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fs = Arc::new(manifold_sftp::LocalFs::default());
+        let place = Place { fs, id: "local".into(), label: "Local".into(), session: None };
+        self.open_editor(place, path, window, cx);
+    }
+
+    /// Types `text` into the open editor, as a key press would.
+    #[cfg(test)]
+    pub(crate) fn type_for_test(&self, text: &str, cx: &mut App) {
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |e, cx| e.type_text(text, cx));
+        }
+    }
+
+    /// The window's ×: with unsaved edits "Discard unsaved changes?" first, the window staying
+    /// until the answer.
+    pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let dirty = self.editor.as_ref().is_some_and(|e| e.read(cx).is_dirty());
+        if !dirty || self.closing {
+            return true;
+        }
+        let this = cx.weak_entity();
+        let body = "The open file has changes you haven\u{2019}t saved.";
+        manifold_ui::confirm(
+            window,
+            cx,
+            "Discard unsaved changes?",
+            body,
+            "Discard",
+            "Keep editing",
+            {
+                move |discard, window, cx| {
+                    if discard {
+                        let _ = this.update(cx, |w, _| w.closing = true);
+                        window.remove_window();
+                    }
+                }
+            },
+        );
+        false
+    }
+
+    pub fn open_editor(
+        &mut self,
+        place: Place,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = cx.new(|cx| editor::Editor::new(place, path, window, cx));
+        cx.subscribe_in(&editor, window, |this, _, event: &editor::Closed, window, cx| {
+            this.editor = None;
+            let (id, dir) = (event.location.clone(), event.dir.clone());
+            for c in &this.columns {
+                c.update(cx, |c, cx| c.refresh_if_showing(&id, &dir, cx));
+            }
+            window.focus(&this.columns[0].read(cx).focus_handle(cx), cx);
+            cx.notify();
+        })
+        .detach();
+        window.focus(&editor.read(cx).focus_handle(cx), cx);
+        self.editor = Some(editor);
+        cx.notify();
+    }
+
+    // ---- the tick -----------------------------------------------------------------------------
+
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.asking
+            && let Ok(q) = self.ask_rx.try_recv()
+        {
+            self.ask(q, window, cx);
+        }
+        let changes = self.engine.changes();
+        let running = self.snaps.iter().any(|s| s.state == State::Running);
+        if changes == self.seen && !running {
+            return;
+        }
+        self.seen = changes;
+        let snaps = self.engine.snapshot();
+        // A finished transfer's folder is read again, once: also one that finished between two
+        // looks, never seen running.
+        for s in snaps.iter().filter(|s| s.state.finished()) {
+            if let Some((id, dir)) = self.landing.remove(&s.id) {
+                for c in &self.columns {
+                    c.update(cx, |c, cx| c.refresh_if_showing(&id, &dir, cx));
+                }
+            }
+        }
+        self.snaps = snaps;
+        cx.notify();
+    }
+
+    // ---- questions ----------------------------------------------------------------------------
+
+    fn ask(&mut self, q: Question, window: &mut Window, cx: &mut Context<Self>) {
+        match q {
+            Question::Ssh(q) => {
+                let this = cx.weak_entity();
+                let done = move |cx: &mut App| {
+                    let _ = this.update(cx, |w, cx| {
+                        w.asking = false;
+                        cx.notify();
+                    });
+                };
+                self.asking = crate::ssh_ask::ask(q, window, cx, done);
+            }
+            // Asked no more.
+            Question::Conflict { cancelled, .. } if cancelled.load(Ordering::Relaxed) => {}
+            Question::Conflict { name, dest, is_dir, answer, .. } => {
+                self.ask_conflict(name, dest, is_dir, answer, window, cx)
+            }
+        }
+    }
+
+    fn ask_conflict(
+        &mut self,
+        name: String,
+        dest: String,
+        is_dir: bool,
+        answer: Sender<(ConflictAction, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.asking = true;
+        let all = cx.new(|_| ApplyToAll(false));
+        // Esc and Enter skip: the one answer that loses nothing and lets the rest run on.
+        // Replace, the destructive one, sits away from the primary corner.
+        let mut opts = DialogOptions::new(
+            format!("“{}” already exists", manifold_core::sftp::visible_name(&name)),
+            vec![
+                Choice::new("Cancel transfer", ChoiceKind::Normal, ConflictAction::Cancel),
+                Choice::new("Replace", ChoiceKind::Danger, ConflictAction::Replace),
+                Choice::new("Keep both", ChoiceKind::Normal, ConflictAction::KeepBoth),
+                Choice::new("Skip", ChoiceKind::Primary, ConflictAction::Skip),
+            ],
+        );
+        let what = if is_dir { "A folder" } else { "A file" };
+        let folder = dest.rsplit_once(['/', '\\']).map_or(dest.as_str(), |(dir, _)| dir);
+        let folder = manifold_core::sftp::visible_name(folder);
+        opts.body = Some(format!("{what} with this name is already in {folder}.").into());
+        opts.content = Some(all.clone().into());
+        opts.dismiss = 3;
+        opts.focus = 3;
+        opts.width = 520.0;
+        // #926: it comes mid-transfer, also behind another app; Replace overwrites.
+        opts.guarded = true;
+        let this = cx.weak_entity();
+        open_dialog(window, cx, opts, move |action, _, cx| {
+            let for_all = all.read(cx).0 && !matches!(action, ConflictAction::Cancel);
+            let _ = answer.send((action, for_all));
+            let _ = this.update(cx, |w, cx| {
+                w.asking = false;
+                cx.notify();
+            });
+        });
+    }
+
+    // ---- drawing ------------------------------------------------------------------------------
+
+    fn render_transfers(
+        &self,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if self.snaps.is_empty() {
+            return None;
+        }
+        let any_done = self.snaps.iter().any(|s| s.state.finished());
+        let rows: Vec<gpui::AnyElement> =
+            self.snaps.iter().map(|s| self.render_transfer(s, t, cx)).collect();
+        let clear = div()
+            .id("sftp-clear")
+            .px(px(8.0))
+            .rounded(manifold_ui::rpx(4.0))
+            .cursor_pointer()
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_dim))
+            .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
+            .child("Clear finished")
+            .on_click(cx.listener(|w, _: &ClickEvent, _, cx| {
+                w.engine.clear_finished();
+                w.snaps.retain(|s| !s.state.finished());
+                cx.notify();
+            }));
+        let head = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(10.0))
+            .py(px(4.0))
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_faint))
+            .child("Transfers")
+            .when(any_done, |d| d.child(clear));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .max_h(px(180.0))
+                .mx(px(8.0))
+                .mb(px(8.0))
+                .rounded(manifold_ui::rpx(8.0))
+                .border_1()
+                .border_color(hsla(t.border))
+                .bg(hsla(t.bg))
+                .overflow_hidden()
+                .child(head)
+                .child(
+                    manifold_ui::ScrollArea::new("sftp-transfer-rows", &self.transfer_scroll)
+                        .fit()
+                        .children(rows),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_transfer(
+        &self,
+        s: &Snapshot,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let fraction = match s.bytes_total {
+            Some(total) if total > 0 => (s.bytes_done as f32 / total as f32).clamp(0.0, 1.0),
+            Some(_) if s.state == State::Done => 1.0,
+            _ => 0.0,
+        };
+        let files = match s.files_total {
+            Some(total) => format!("{} of {total} files", s.files_done),
+            None => format!("Preparing\u{2026} {} found", s.files_found),
+        };
+        let status = match s.state {
+            State::Queued => "Waiting".to_string(),
+            State::Running => {
+                let bytes = s.bytes_total.map(|b| {
+                    format!(
+                        " \u{b7} {} of {}",
+                        format_size(s.bytes_done as f64),
+                        format_size(b as f64)
+                    )
+                });
+                let rate = (s.bytes_per_sec > 0.0)
+                    .then(|| format!(" \u{b7} {}", format_rate(s.bytes_per_sec)));
+                format!("{files}{}{}", bytes.unwrap_or_default(), rate.unwrap_or_default())
+            }
+            State::Done if s.skipped + s.failed == 0 => "Done".into(),
+            State::Done => format!("Done \u{b7} {} skipped \u{b7} {} failed", s.skipped, s.failed),
+            State::Failed => failed_status(s.error.as_deref()),
+            State::Cancelled => "Cancelled".into(),
+        };
+        let colour = match s.state {
+            State::Failed => t.danger,
+            State::Done => t.text_dim,
+            _ => t.accent,
+        };
+        let bar = div()
+            .w(px(140.0))
+            .flex_none()
+            .h(px(4.0))
+            .rounded(manifold_ui::rpx(2.0))
+            .bg(hsla(t.hover))
+            .child(
+                div()
+                    .h_full()
+                    .rounded(manifold_ui::rpx(2.0))
+                    .w(gpui::relative(fraction))
+                    .bg(hsla(colour)),
+            );
+        let id = s.id;
+        let cancel = (!s.state.finished()).then(|| {
+            div()
+                .id(("sftp-cancel-transfer", id as usize))
+                .px(px(5.0))
+                .rounded(manifold_ui::rpx(4.0))
+                .cursor_pointer()
+                .text_color(hsla(t.text_dim))
+                .hover(|st| st.bg(hsla(t.hover)).text_color(hsla(t.text)))
+                .child("\u{2715}")
+                .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+                    w.engine.cancel(id);
+                    cx.notify();
+                }))
+        });
+        let what = format!(
+            "{}  {} \u{2192} {}",
+            manifold_core::sftp::visible_name(&s.label),
+            s.from_label,
+            s.to_label
+        );
+        let status_colour = if s.state == State::Failed { t.danger } else { t.text_dim };
+        let line = div()
+            .id(("sftp-transfer", id as usize))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(10.0))
+            .py(px(4.0))
+            .text_size(px(tokens::UI_FONT_SM))
+            .child(
+                manifold_ui::cut_text(("sftp-transfer-what", id as usize), what)
+                    .w(px(260.0))
+                    .flex_none()
+                    .text_color(hsla(t.text)),
+            )
+            .child(bar)
+            .child(
+                manifold_ui::cut_text(("sftp-transfer-status", id as usize), status)
+                    .flex_1()
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .text_color(hsla(status_colour)),
+            )
+            .children(cancel);
+        match s.notes.is_empty() {
+            true => line.into_any_element(),
+            false => {
+                Tip::new(("sftp-notes", id as usize), notes_tip(&s.notes), line).into_any_element()
+            }
+        }
+    }
+}
+
+/// A failed transfer's status. Its error may name what the server sent (#921), shown as the file
+/// list shows it.
+fn failed_status(error: Option<&str>) -> String {
+    format!("Failed: {}", manifold_core::sftp::visible_name(error.unwrap_or_default()))
+}
+
+/// A transfer's notes, one a line, each shown as [`failed_status`] shows an error.
+fn notes_tip(notes: &[String]) -> String {
+    let notes: Vec<String> = notes.iter().map(|n| manifold_core::sftp::visible_name(n)).collect();
+    notes.join("\n")
+}
+
+/// The conflict dialog's "Apply to all" box.
+struct ApplyToAll(bool);
+
+impl Render for ApplyToAll {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let checked = self.0;
+        let this = cx.weak_entity();
+        div().mb(px(14.0)).child(
+            Checkbox::new("sftp-apply-all", checked)
+                .dense()
+                .title("Do the same for every other conflict in this transfer")
+                .on_toggle(move |on, _, cx| {
+                    let _ = this.update(cx, |a, cx| {
+                        a.0 = *on;
+                        cx.notify();
+                    });
+                }),
+        )
+    }
+}
+
+impl Render for SftpWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let transfers = self.render_transfers(&t, cx);
+        // The window's title bar (`body.sftp-window .settings-header`): it moves the window.
+        let header = window_chrome::drag_bar(&t, window_chrome::TITLE_BAR_HEIGHT + 1.0, 14.0)
+            .gap(px(10.0))
+            .border_b_1()
+            .border_color(hsla(t.border_soft()))
+            .text_size(px(tokens::UI_FONT_LG))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(crate::icons::mark(crate::icons::Mark::Title, &t))
+            .child("SFTP browser");
+        // `.sf-panes`: the two sides flush in the window, split by the right side's line. Cached:
+        // a transfer's tick draws the transfer rows again, not every row of both sides (#416).
+        let side = |column: &Entity<Column>| {
+            let cached = column.clone().cached(StyleRefinement::default().size_full());
+            div().flex_1().min_w(px(0.0)).child(cached)
+        };
+        let columns = div()
+            .flex()
+            .flex_1()
+            .min_h(px(0.0))
+            .bg(hsla(t.bg))
+            .child(side(&self.columns[0]))
+            .child(side(&self.columns[1]));
+        // `.sf-body`: everything under the title bar. The editor lies over all of it (`.sf-editor`,
+        // inset 0), never over the title bar and the window's buttons in it.
+        let body = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(columns)
+            .children(transfers)
+            .children(self.editor.clone().map(|e| {
+                div()
+                    .id("sftp-editor-layer")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .child(e)
+            }));
+        let content = div()
+            .track_focus(&self.focus)
+            .key_context("Sftp")
+            // Embedded, the main window's root catches Esc for its menus (#940).
+            .when(!self.embedded, |d| d.capture_key_down(OverlayHost::capture_escape))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(hsla(t.ground))
+            .font_family(ui_font())
+            .text_color(hsla(t.text));
+        // Embedded, the card is the browser's: no title bar of a window.
+        if self.embedded {
+            let content = content.debug_selector(|| "sftp-view".to_owned()).child(body);
+            return content.into_any_element();
+        }
+        manifold_ui::window_root(content.child(header).child(body), &self.overlay)
+            .children(window_chrome::window_buttons(window, &t))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #921: WHEN an SFTP transfer fails or notes something about a server name that holds
+    /// control or bidi characters, THEN its row and its tooltip show those characters as visible
+    /// marks, as the file list does.
+    #[test]
+    fn a_transfers_error_and_notes_show_a_servers_controls() {
+        let name = "a\u{202e}gpj.exe\nx";
+        // The RLO spelled out as a backslash and its code, the newline as its picture.
+        let shown =
+            format!("a{}u{{202E}}gpj.exe{}x", char::from(92), char::from_u32(0x240a).unwrap());
+        let error = format!("Could not create the folder {name}");
+        assert_eq!(
+            failed_status(Some(&error)),
+            format!("Failed: Could not create the folder {shown}")
+        );
+        let notes = [format!("kept as {name}"), "broken links (2)".to_owned()];
+        assert_eq!(notes_tip(&notes), format!("kept as {shown}\nbroken links (2)"));
+    }
+}

@@ -1,0 +1,1875 @@
+//! One side of the SFTP window (Electron's `sftp-pane.ts`): this device or a host. The host list
+//! until one is picked, "Connecting…", then the folder as a table: sortable, multi-select,
+//! double-click into folders, a file opens in the editor. Its menu: Open/Edit, Copy to the other
+//! side, Rename, Permissions, Copy path, Delete; the empty area's: New folder, New file, Refresh,
+//! hidden files. Drag rows onto the other side (or a folder row there) to copy, or files from the
+//! system onto a side to upload.
+//!
+//! Every disk or server operation runs off the UI thread; what the server sends is shown through
+//! `visible_name` only.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+
+use chrono::TimeZone;
+use gpui::{
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, ExternalPaths, FocusHandle,
+    Focusable, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollHandle,
+    SharedString, Stateful, Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
+};
+use manifold_core::chrome::{ChromeTheme, tokens};
+use manifold_core::sftp::{
+    Entry, HostSection, Kind, LinkTo, Selection, SortKey, can_chmod, click_select, format_size,
+    host_sections, is_dir_like, is_hidden, kind_label, mode_string, move_focus, parse_octal_mode,
+    prune_selection, select_all, sort_entries, visible_name,
+};
+use manifold_core::ssh::SshRef;
+use manifold_sftp::fs::{MAX_LIST_ENTRIES, is_inside, name_allowed, remove_tree};
+use manifold_sftp::{Fs, Listing, LocalFs, RemoteFs, Session};
+use manifold_ui::{
+    MenuFamily, MenuItem, PromptOptions, ScrollArea, TextFieldEvent, TextInput, Tip, chrome,
+    confirm, hsla, open_menu, prompt, toast_refused,
+};
+
+use super::{DraggedFiles, SftpWindow};
+use crate::icons::{self, icon};
+use crate::workspace::Workspace;
+
+actions!(
+    sftp,
+    [
+        OpenRow,
+        Parent,
+        Refresh,
+        DeleteRows,
+        RenameRow,
+        SelectAllRows,
+        NextRow,
+        PrevRow,
+        NextRange,
+        PrevRange
+    ]
+);
+
+const CONTEXT: &str = "SftpColumn";
+/// The least a row's name keeps of a table narrower than its columns.
+const NAME_MIN: f32 = 96.0;
+
+/// The table's keys (Electron's `onKey`): bound with the app's own.
+pub fn bindings() -> Vec<KeyBinding> {
+    let c = Some(CONTEXT);
+    vec![
+        KeyBinding::new("enter", OpenRow, c),
+        KeyBinding::new("backspace", Parent, c),
+        KeyBinding::new("f5", Refresh, c),
+        KeyBinding::new("delete", DeleteRows, c),
+        KeyBinding::new("f2", RenameRow, c),
+        KeyBinding::new("secondary-a", SelectAllRows, c),
+        KeyBinding::new("down", NextRow, c),
+        KeyBinding::new("up", PrevRow, c),
+        KeyBinding::new("shift-down", NextRange, c),
+        KeyBinding::new("shift-up", PrevRange, c),
+    ]
+}
+
+/// What a menu entry does to the side it was opened on.
+type RowAction = Box<dyn Fn(&mut Column, &mut Window, &mut Context<Column>)>;
+
+/// What a side shows: this device, or an open connection.
+#[derive(Clone)]
+pub struct Place {
+    pub fs: Arc<dyn Fs>,
+    /// The same id is the same file system.
+    pub id: String,
+    pub label: String,
+    /// The connection, for a host.
+    pub session: Option<Session>,
+}
+
+impl Place {
+    fn local() -> Place {
+        Place {
+            fs: Arc::new(LocalFs::default()),
+            id: "local".into(),
+            label: "Local".into(),
+            session: None,
+        }
+    }
+}
+
+enum View {
+    Hosts,
+    Connecting { label: String },
+    Failed { label: String, message: String, reference: SshRef },
+    List,
+}
+
+pub struct Column {
+    side: usize,
+    /// Asks the window for something; never while this column is being updated (the window then
+    /// reads the columns): see [`Column::to_window`].
+    win: WeakEntity<SftpWindow>,
+    /// Where ssh's questions for this side's connections go: the window's dialogs.
+    ask_tx: Sender<super::Question>,
+    workspace: WeakEntity<Workspace>,
+    pub(super) place: Option<Place>,
+    view: View,
+    pub(super) path: String,
+    listing: Option<Listing>,
+    /// The rows as shown: filtered and sorted.
+    rows: Vec<Entry>,
+    sort: SortKey,
+    desc: bool,
+    hidden: bool,
+    filter: Entity<TextInput>,
+    path_field: Entity<TextInput>,
+    search: Entity<TextInput>,
+    sel: Selection,
+    back: Vec<String>,
+    /// Bumped with every listing asked for: an older one's answer is dropped.
+    load_seq: u64,
+    _load: Option<Task<()>>,
+    _connect: Option<Task<()>>,
+    /// Stops the connection being made (its ssh is killed).
+    stop: Option<Arc<AtomicBool>>,
+    /// What this side is connected to, for Reconnect once the connection is gone.
+    connected: Option<SshRef>,
+    /// The hosts of `~/.ssh/config`, read when the host list shows.
+    config_hosts: Vec<String>,
+    /// Stops the deletes started at this side's place, all of them; `None` while none runs, and
+    /// once the side shows another place (those deletes then run to their end).
+    deleting: Option<Arc<AtomicBool>>,
+    error: Option<String>,
+    scroll: ScrollHandle,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+    #[cfg(test)]
+    draws: usize,
+}
+
+fn field(placeholder: &str, cx: &mut Context<Column>) -> Entity<TextInput> {
+    let placeholder: SharedString = placeholder.to_owned().into();
+    cx.new(|cx| {
+        let mut input = TextInput::new(false, "", cx);
+        input.set_placeholder(placeholder, cx);
+        input
+    })
+}
+
+/// The hosts of the user's `~/.ssh/config` (never the workspace's: a view must not read the
+/// workspace while drawing, it may be the one being updated).
+fn read_config_hosts() -> Vec<String> {
+    dirs::home_dir().map(|home| crate::launch::config_hosts(&home)).unwrap_or_default()
+}
+
+/// A file's time as the table shows it: local, to the minute.
+fn time_text(ms: Option<f64>) -> String {
+    let Some(ms) = ms.filter(|m| m.is_finite()) else { return String::new() };
+    match chrono::Local.timestamp_millis_opt(ms as i64).single() {
+        Some(t) => t.format("%Y-%m-%d %H:%M").to_string(),
+        None => String::new(),
+    }
+}
+
+/// A list's empty state (`.fp-empty`).
+fn empty_note(text: &str, t: &ChromeTheme) -> AnyElement {
+    div()
+        .p(px(12.0))
+        .text_size(px(tokens::UI_FONT_SM))
+        .line_height(gpui::relative(1.4))
+        .text_color(hsla(t.text_faint))
+        .child(text.to_owned())
+        .into_any_element()
+}
+
+impl Column {
+    pub fn new(
+        side: usize,
+        win: WeakEntity<SftpWindow>,
+        ask_tx: Sender<super::Question>,
+        workspace: WeakEntity<Workspace>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let filter = field("Filter", cx);
+        let path_field = field("Path", cx);
+        let search = field("Search hosts", cx);
+        let subs = vec![
+            cx.subscribe(&filter, |this, _, e: &TextFieldEvent, cx| {
+                if *e == TextFieldEvent::Changed {
+                    this.reshape(cx);
+                }
+            }),
+            cx.subscribe(&path_field, |this, field, e: &TextFieldEvent, cx| {
+                if *e == TextFieldEvent::Submit {
+                    let typed = field.read(cx).text().trim().to_string();
+                    this.navigate(typed, true, cx);
+                }
+            }),
+            cx.subscribe(&search, |_, _, e: &TextFieldEvent, cx| {
+                if *e == TextFieldEvent::Changed {
+                    cx.notify();
+                }
+            }),
+        ];
+        Column {
+            side,
+            win,
+            ask_tx,
+            workspace,
+            place: None,
+            view: View::Hosts,
+            path: String::new(),
+            listing: None,
+            rows: Vec::new(),
+            sort: SortKey::Name,
+            desc: false,
+            hidden: false,
+            filter,
+            path_field,
+            search,
+            sel: Selection::default(),
+            back: Vec::new(),
+            load_seq: 0,
+            _load: None,
+            _connect: None,
+            stop: None,
+            connected: None,
+            config_hosts: read_config_hosts(),
+            deleting: None,
+            error: None,
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
+            _subs: subs,
+            #[cfg(test)]
+            draws: 0,
+        }
+    }
+
+    // ---- what it shows ------------------------------------------------------------------------
+
+    /// This device, at its home folder (or `path`).
+    pub fn show_local(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        self.drop_connection();
+        let place = Place::local();
+        let start = path.or_else(|| place.fs.home().ok()).unwrap_or_default();
+        self.place = Some(place);
+        self.view = View::List;
+        self.back.clear();
+        self.navigate(start, false, cx);
+    }
+
+    /// This device's OpenSSH `sftp-server` as a "host" (debug builds: check runs).
+    #[cfg(debug_assertions)]
+    pub fn show_test_server(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        self.drop_connection();
+        let server = std::path::Path::new(r"C:\Windows\System32\OpenSSH\sftp-server.exe");
+        match manifold_sftp::connect::start(server, &[], &[]) {
+            Ok(session) => {
+                let home = session.realpath(".").unwrap_or_else(|_| "/".into());
+                let fs = RemoteFs::with_home(session.clone(), &home);
+                let label = "test-server".to_string();
+                self.place = Some(Place {
+                    fs: Arc::new(fs),
+                    id: "ssh:test".into(),
+                    label,
+                    session: Some(session),
+                });
+                self.view = View::List;
+                self.navigate(path.unwrap_or(home), false, cx);
+            }
+            Err(e) => {
+                let reference = SshRef::ConfigHost { host: String::new() };
+                self.view =
+                    View::Failed { label: "test-server".into(), message: e.message, reference };
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn show_hosts(&mut self, cx: &mut Context<Self>) {
+        self.drop_connection();
+        self.place = None;
+        self.listing = None;
+        self.rows.clear();
+        self.view = View::Hosts;
+        self.config_hosts = read_config_hosts();
+        cx.notify();
+    }
+
+    /// Lets go of this side's connection. Not ended here: a transfer on it holds it and goes on,
+    /// as when the window closes; the session ends with its last handle.
+    fn drop_connection(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self._connect = None;
+        // A listing still on its way belongs to the old connection.
+        self.load_seq += 1;
+        self._load = None;
+        self.connected = None;
+        // Its deletes are not this place's: their Stop would say otherwise.
+        self.deleting = None;
+    }
+
+    /// Opens `reference` here: ssh asks its questions through the window's dialogs.
+    pub fn connect(&mut self, reference: SshRef, label: String, cx: &mut Context<Self>) {
+        self.drop_connection();
+        self.place = None;
+        let Some(workspace) = self.workspace.upgrade() else { return };
+        let profiles = crate::config::ssh_profiles(cx);
+        let stop = Arc::new(AtomicBool::new(false));
+        // Cancel on one of ssh's questions ends the connect: OpenSSH reads it as an empty
+        // password and asks again, a failed login on the host each time.
+        let prompter: manifold_askpass::Prompter = {
+            let (inner, stop) =
+                (super::prompter_for(self.ask_tx.clone(), label.clone()), stop.clone());
+            Arc::new(move |prompt: &str, hint: &str| {
+                let answer = inner(prompt, hint);
+                if answer.is_none() && hint != "none" {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                answer
+            })
+        };
+        let start = workspace.read(cx).sftp_start(&reference, &profiles, prompter);
+        let start = match start {
+            Ok(start) => start,
+            Err(message) => {
+                self.view = View::Failed { label, message, reference };
+                cx.notify();
+                return;
+            }
+        };
+        let label = start.label.clone();
+        self.view = View::Connecting { label: label.clone() };
+        cx.notify();
+        self.stop = Some(stop.clone());
+        // The askpass lease and the home folder too, off this thread: the lease may wait for the
+        // `ssh -V` verdict, the home folder says whether the host runs Windows.
+        let mut start = start;
+        let opened = cx.background_executor().spawn(async move {
+            // Held until the connection is made or failed, also when the connect was given up.
+            let lease = start.lease();
+            let session = manifold_sftp::connect::start_until(
+                &start.program,
+                &start.args,
+                &start.env,
+                Some(stop),
+                |pid| {
+                    if let Some(lease) = &lease {
+                        lease.bind(pid);
+                    }
+                },
+            )?;
+            let home = session.realpath(".").unwrap_or_else(|_| "/".into());
+            Ok::<_, manifold_sftp::Error>((session, home))
+        });
+        self._connect = Some(cx.spawn(async move |this, cx| {
+            let opened = opened.await;
+            let _ = this.update(cx, |this, cx| {
+                this.stop = None;
+                // Cancelled meanwhile: what opened goes again.
+                if !matches!(this.view, View::Connecting { .. }) {
+                    if let Ok((session, _)) = opened {
+                        session.disconnect();
+                    }
+                    return;
+                }
+                match opened {
+                    Ok((session, home)) => {
+                        let fs = RemoteFs::with_home(session.clone(), &home);
+                        this.connected = Some(reference.clone());
+                        this.place = Some(Place {
+                            fs: Arc::new(fs),
+                            // The reference, not the label: two hosts may share a name.
+                            id: format!("ssh:{reference:?}"),
+                            label: label.clone(),
+                            session: Some(session),
+                        });
+                        this.view = View::List;
+                        this.back.clear();
+                        this.navigate(home, false, cx);
+                    }
+                    Err(e) => {
+                        this.view =
+                            View::Failed { label: label.clone(), message: e.message, reference };
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+    }
+
+    /// The folder `path`; `remember`: the one left is where Back goes.
+    pub fn navigate(&mut self, path: String, remember: bool, cx: &mut Context<Self>) {
+        let Some(place) = self.place.clone() else { return };
+        self.load_seq += 1;
+        let seq = self.load_seq;
+        let fs = place.fs.clone();
+        let target = path.clone();
+        let task =
+            cx.background_executor().spawn(async move { fs.list(&target, MAX_LIST_ENTRIES) });
+        let left = self.path.clone();
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let listed = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.load_seq != seq {
+                    return;
+                }
+                match listed {
+                    Ok(listing) => {
+                        if remember && !left.is_empty() && left != listing.path {
+                            this.back.push(left);
+                        }
+                        let same = this.path == listing.path;
+                        this.path = listing.path.clone();
+                        this.listing = Some(listing);
+                        this.error = None;
+                        if !same {
+                            this.sel = Selection::default();
+                            this.scroll.set_offset(Point::default());
+                            this.filter.update(cx, |f, cx| f.set_text("", cx));
+                        }
+                        this.reshape(cx);
+                        this.show_path(cx);
+                    }
+                    Err(e) => {
+                        if e.kind == manifold_sftp::ErrorKind::Disconnected {
+                            this.lost(e.message, cx);
+                        } else {
+                            // It may name what the server sent (#921).
+                            this.error = Some(visible_name(&e.message));
+                            this.show_path(cx);
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        }));
+    }
+
+    /// The connection is gone: the side says so, and offers to connect again.
+    fn lost(&mut self, message: String, cx: &mut Context<Self>) {
+        let label = self.place.as_ref().map(|p| p.label.clone()).unwrap_or_default();
+        let reference = self.connected.clone();
+        self.drop_connection();
+        self.place = None;
+        self.listing = None;
+        self.rows.clear();
+        let reference = reference.unwrap_or(SshRef::ConfigHost { host: String::new() });
+        self.view = View::Failed { label, message, reference };
+        cx.notify();
+    }
+
+    fn show_path(&mut self, cx: &mut Context<Self>) {
+        let shown = match &self.place {
+            Some(place) => {
+                manifold_core::sftp::display_path(place.fs.style(), &self.path).to_string()
+            }
+            None => String::new(),
+        };
+        self.path_field.update(cx, |f, cx| f.set_text(&shown, cx));
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.place.is_some() {
+            self.navigate(self.path.clone(), false, cx);
+        }
+    }
+
+    /// Refreshes if this side shows folder `dir` of location `id`.
+    pub fn refresh_if_showing(&mut self, id: &str, dir: &str, cx: &mut Context<Self>) {
+        let showing =
+            self.place.as_ref().is_some_and(|p| p.id == id && p.fs.normalize(dir) == self.path);
+        if showing {
+            self.refresh(cx);
+        }
+    }
+
+    /// The rows from the listing: hidden ones out unless asked for, the filter, the sort.
+    fn reshape(&mut self, cx: &mut Context<Self>) {
+        let filter = self.filter.read(cx).text().trim().to_lowercase();
+        let entries: Vec<Entry> = self
+            .listing
+            .iter()
+            .flat_map(|l| l.entries.iter())
+            .filter(|e| self.hidden || !is_hidden(&e.name))
+            .filter(|e| filter.is_empty() || e.name.to_lowercase().contains(&filter))
+            .cloned()
+            .collect();
+        self.rows = sort_entries(&entries, self.sort, self.desc);
+        self.sel = prune_selection(&self.order(), &self.sel);
+        cx.notify();
+    }
+
+    fn order(&self) -> Vec<String> {
+        self.rows.iter().map(|e| e.name.clone()).collect()
+    }
+
+    pub fn can_receive(&self) -> bool {
+        matches!(self.view, View::List) && self.place.is_some() && !self.at_drive_list()
+    }
+
+    fn at_drive_list(&self) -> bool {
+        self.place.as_ref().is_some_and(|p| p.fs.windows() && !p.fs.remote())
+            && self.path.is_empty()
+    }
+
+    fn join(&self, name: &str) -> Option<String> {
+        Some(self.place.as_ref()?.fs.join(&self.path, name))
+    }
+
+    fn selected_paths(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter(|e| self.sel.selected.contains(&e.name))
+            .filter_map(|e| self.join(&e.name))
+            .collect()
+    }
+
+    /// Runs `f` on the window once this column's update is over: the window reads the columns,
+    /// and reading one that is being updated panics. (`Window::defer`: `Context::defer_in` would
+    /// run it inside this column's update again.)
+    fn to_window(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut SftpWindow, &mut Window, &mut Context<SftpWindow>) + 'static,
+    ) {
+        let win = self.win.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = win.update(cx, |w, cx| f(w, window, cx));
+        });
+    }
+
+    // ---- acting on rows -----------------------------------------------------------------------
+
+    fn open_entry(&mut self, e: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.join(&e.name) else { return };
+        if is_dir_like(e) {
+            self.navigate(path, true, cx);
+        } else if e.kind == Kind::File || e.link_to == Some(LinkTo::File) {
+            self.edit(path, window, cx);
+        }
+    }
+
+    fn edit(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.place.clone() else { return };
+        self.to_window(window, cx, move |w, window, cx| w.open_editor(place, path, window, cx));
+    }
+
+    fn go_up(&mut self, cx: &mut Context<Self>) {
+        let Some(place) = &self.place else { return };
+        let up = place.fs.parent(&self.path);
+        if up != self.path {
+            self.navigate(up, true, cx);
+        }
+    }
+
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(prev) = self.back.pop() {
+            self.navigate(prev, false, cx);
+        }
+    }
+
+    /// Runs `op` on this side's file system off the UI thread; a failure is a toast, and the
+    /// folder is read again either way.
+    fn run(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        op: impl FnOnce(&dyn Fs) -> manifold_sftp::Result<()> + Send + 'static,
+    ) {
+        let Some(place) = self.place.clone() else { return };
+        let task = cx.background_executor().spawn(async move { op(place.fs.as_ref()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let done = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Err(e) = done {
+                    toast_refused(window, cx, visible_name(&e.message));
+                }
+                // The last delete is over: an op lets go of its Stop when it returns.
+                if this.deleting.as_ref().is_some_and(|stop| Arc::strong_count(stop) == 1) {
+                    this.deleting = None;
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn new_item(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_receive() {
+            return;
+        }
+        let this = cx.weak_entity();
+        let rule = {
+            let place = self.place.clone();
+            move |name: &str| -> Result<(), SharedString> {
+                let ok = place.as_ref().is_some_and(|p| name_allowed(p.fs.as_ref(), name));
+                if ok { Ok(()) } else { Err("Not a name this side can hold".into()) }
+            }
+        };
+        let opts = PromptOptions {
+            title: if folder { "New folder" } else { "New file" }.into(),
+            initial: SharedString::default(),
+            placeholder: "Name".into(),
+            ok_label: "Create".into(),
+            cancel_label: "Cancel".into(),
+            validate: Some(std::rc::Rc::new(rule)),
+        };
+        prompt(window, cx, opts, move |name, window, cx| {
+            let Some(name) = name else { return };
+            let _ =
+                this.update(cx, |this, cx| {
+                    let Some(path) = this.join(&name) else { return };
+                    this.run(window, cx, move |fs| {
+                        if folder { fs.mkdir(&path) } else { fs.create_file(&path) }
+                    });
+                });
+        });
+    }
+
+    fn rename(&mut self, e: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.join(&e.name) else { return };
+        let this = cx.weak_entity();
+        let (place, old) = (self.place.clone(), e.name.clone());
+        let rule = move |name: &str| -> Result<(), SharedString> {
+            if name == old {
+                return Err("Enter a different name".into());
+            }
+            let ok = place.as_ref().is_some_and(|p| name_allowed(p.fs.as_ref(), name));
+            if ok { Ok(()) } else { Err("Not a name this side can hold".into()) }
+        };
+        let opts = PromptOptions {
+            title: "Rename".into(),
+            initial: e.name.clone().into(),
+            placeholder: SharedString::default(),
+            ok_label: "Rename".into(),
+            cancel_label: "Cancel".into(),
+            validate: Some(std::rc::Rc::new(rule)),
+        };
+        prompt(window, cx, opts, move |name, window, cx| {
+            let Some(name) = name else { return };
+            let _ = this.update(cx, |this, cx| {
+                let Some(to) = this.join(&name) else { return };
+                this.run(window, cx, move |fs| fs.rename(&from, &to));
+            });
+        });
+    }
+
+    fn chmod(&mut self, e: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), Some(mode)) = (self.join(&e.name), e.mode.filter(|_| can_chmod(e))) else {
+            return;
+        };
+        let this = cx.weak_entity();
+        let rule = |s: &str| -> Result<(), SharedString> {
+            match parse_octal_mode(s) {
+                Some(_) => Ok(()),
+                None => Err("Octal, like 644 or 0755".into()),
+            }
+        };
+        let opts = PromptOptions {
+            title: format!("Permissions of {}", visible_name(&e.name)).into(),
+            initial: format!("{:o}", mode & 0o7777).into(),
+            placeholder: SharedString::default(),
+            ok_label: "Set".into(),
+            cancel_label: "Cancel".into(),
+            validate: Some(std::rc::Rc::new(rule)),
+        };
+        prompt(window, cx, opts, move |text, window, cx| {
+            let Some(mode) = text.as_deref().and_then(parse_octal_mode) else { return };
+            let _ =
+                this.update(cx, |this, cx| this.run(window, cx, move |fs| fs.chmod(&path, mode)));
+        });
+    }
+
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let what = match paths.len() {
+            1 => format!(
+                "“{}”",
+                visible_name(
+                    &self.place.as_ref().map(|p| p.fs.basename(&paths[0])).unwrap_or_default()
+                )
+            ),
+            n => format!("{n} items"),
+        };
+        let this = cx.weak_entity();
+        let title = format!("Delete {what}?");
+        let body = "Folders go with everything in them. This can’t be undone.";
+        confirm(window, cx, title, body, "Delete", "Cancel", move |yes, window, cx| {
+            if yes {
+                let _ = this.update(cx, |this, cx| this.remove(paths, window, cx));
+            }
+        });
+    }
+
+    /// Deletes `paths` (folders with everything in them) until the foot's Stop.
+    fn remove(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.place.is_none() {
+            return;
+        }
+        // One Stop for every delete running here; one already stopped is not joined.
+        if self.deleting.as_ref().is_none_or(|stop| stop.load(Ordering::Relaxed)) {
+            self.deleting = Some(Arc::default());
+        }
+        let stop = self.deleting.clone().unwrap_or_default();
+        cx.notify();
+        self.run(window, cx, move |fs| {
+            let stopped = || stop.load(Ordering::Relaxed);
+            paths.iter().try_for_each(|p| remove_tree(fs, p, &stopped))
+        });
+    }
+
+    fn stop_deletes(&mut self, cx: &mut Context<Self>) {
+        if let Some(stop) = &self.deleting {
+            stop.store(true, Ordering::Relaxed);
+        }
+        cx.notify();
+    }
+
+    fn copy_paths(&self, paths: Vec<String>, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n")));
+    }
+
+    /// Copies the selection to the other side's folder.
+    fn copy_to_other(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sources = self.selected_paths();
+        if sources.is_empty() {
+            return;
+        }
+        let side = self.side;
+        self.to_window(window, cx, move |w, window, cx| {
+            w.copy_across(side, sources, None, window, cx)
+        });
+    }
+
+    // ---- menus --------------------------------------------------------------------------------
+
+    fn row_menu(
+        &mut self,
+        e: Entry,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sel.selected.contains(&e.name) {
+            self.sel = click_select(&self.order(), &self.sel, &e.name, false, false);
+            cx.notify();
+        }
+        let many = self.sel.selected.len() > 1;
+        let this = cx.weak_entity();
+        let act = |f: RowAction| {
+            let this = this.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |c, cx| f(c, window, cx));
+            }
+        };
+        let other = self.win.upgrade().map(|w| w.read(cx).other_label(self.side, cx));
+        let mut items = Vec::new();
+        if !many && is_dir_like(&e) {
+            let e2 = e.clone();
+            items.push(MenuItem::item(
+                "Open",
+                act(Box::new(move |c, w, cx| c.open_entry(&e2, w, cx))),
+            ));
+        } else if !many && (e.kind == Kind::File || e.link_to == Some(LinkTo::File)) {
+            let e2 = e.clone();
+            items.push(MenuItem::item(
+                "Edit",
+                act(Box::new(move |c, w, cx| c.open_entry(&e2, w, cx))),
+            ));
+        }
+        if let Some(other) = other.flatten() {
+            let label = format!("Copy to {other}");
+            items.push(MenuItem::item(label, act(Box::new(|c, w, cx| c.copy_to_other(w, cx)))));
+        }
+        if !many {
+            items.push(MenuItem::Separator);
+            let e2 = e.clone();
+            items.push(MenuItem::item(
+                "Rename…",
+                act(Box::new(move |c, w, cx| c.rename(&e2, w, cx))),
+            ));
+            if can_chmod(&e) {
+                let e3 = e.clone();
+                items.push(MenuItem::item(
+                    "Permissions…",
+                    act(Box::new(move |c, w, cx| c.chmod(&e3, w, cx))),
+                ));
+            }
+        }
+        let label = if many { "Copy paths" } else { "Copy path" };
+        items.push(MenuItem::item(
+            label,
+            act(Box::new(|c, _, cx| c.copy_paths(c.selected_paths(), cx))),
+        ));
+        items.push(MenuItem::Separator);
+        // It asks first.
+        let label = if many {
+            format!("Delete {} items\u{2026}", self.sel.selected.len())
+        } else {
+            "Delete\u{2026}".into()
+        };
+        items.push(MenuItem::item(label, act(Box::new(|c, w, cx| c.delete(w, cx)))).danger());
+        open_menu(window, cx, MenuFamily::Context, at, items);
+    }
+
+    fn background_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.view, View::List) {
+            return;
+        }
+        self.sel = Selection::default();
+        cx.notify();
+        let this = cx.weak_entity();
+        let act = |f: RowAction| {
+            let this = this.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |c, cx| f(c, window, cx));
+            }
+        };
+        let receive = self.can_receive();
+        let mut folder =
+            MenuItem::item("New folder…", act(Box::new(|c, w, cx| c.new_item(true, w, cx))));
+        let mut file =
+            MenuItem::item("New file…", act(Box::new(|c, w, cx| c.new_item(false, w, cx))));
+        if !receive {
+            folder = folder.disabled();
+            file = file.disabled();
+        }
+        // New file first, as in the Files panel; Show hidden files a ✓ switch (#583).
+        let items = vec![
+            file,
+            folder,
+            MenuItem::Separator,
+            MenuItem::item("Refresh", act(Box::new(|c, _, cx| c.refresh(cx)))),
+            MenuItem::item("Show hidden files", act(Box::new(|c, _, cx| c.toggle_hidden(cx))))
+                .current(self.hidden),
+            MenuItem::item(
+                "Copy folder path",
+                act(Box::new(|c, _, cx| c.copy_paths(vec![c.path.clone()], cx))),
+            ),
+        ];
+        open_menu(window, cx, MenuFamily::Context, at, items);
+    }
+
+    fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
+        self.hidden = !self.hidden;
+        self.reshape(cx);
+    }
+
+    fn source_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let local = {
+            let this = this.clone();
+            move |_: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |c, cx| c.show_local(None, cx));
+            }
+        };
+        let hosts = {
+            let this = this.clone();
+            move |_: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |c, cx| c.show_hosts(cx));
+            }
+        };
+        let mut items =
+            vec![MenuItem::item("Local files", local), MenuItem::item("Choose a host…", hosts)];
+        if self.place.as_ref().is_some_and(|p| p.session.is_some()) {
+            let disconnect = move |_: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |c, cx| c.show_hosts(cx));
+            };
+            items.push(MenuItem::Separator);
+            items.push(MenuItem::item("Disconnect", disconnect));
+        }
+        manifold_ui::open_dropdown(window, cx, MenuFamily::Floating, at, items);
+    }
+
+    // ---- keys and clicks ----------------------------------------------------------------------
+
+    fn click_row(
+        &mut self,
+        e: &Entry,
+        ev: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        if ev.click_count() >= 2 {
+            self.open_entry(e, window, cx);
+            return;
+        }
+        let m = ev.modifiers();
+        self.sel = click_select(&self.order(), &self.sel, &e.name, m.secondary(), m.shift);
+        cx.notify();
+    }
+
+    fn step(&mut self, delta: isize, range: bool, cx: &mut Context<Self>) {
+        self.sel = move_focus(&self.order(), &self.sel, delta, range);
+        if let Some(i) =
+            self.sel.focus.as_ref().and_then(|f| self.rows.iter().position(|e| &e.name == f))
+        {
+            self.scroll.scroll_to_item(i);
+        }
+        cx.notify();
+    }
+
+    fn focused_entry(&self) -> Option<Entry> {
+        let focus = self.sel.focus.as_ref()?;
+        self.rows.iter().find(|e| &e.name == focus).cloned()
+    }
+
+    fn sort_by(&mut self, key: SortKey, cx: &mut Context<Self>) {
+        if self.sort == key {
+            self.desc = !self.desc;
+        } else {
+            self.sort = key;
+            self.desc = false;
+        }
+        self.reshape(cx);
+    }
+
+    // ---- drops --------------------------------------------------------------------------------
+
+    /// Rows from the other side let go here: copied into `dir` (this folder, or a folder row).
+    fn drop_rows(
+        &mut self,
+        d: &DraggedFiles,
+        dir: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_receive() {
+            return;
+        }
+        if d.side == self.side {
+            // Onto a folder row of this side: moved there, as in Electron.
+            if let Some(dir) = dir {
+                self.move_into(d.paths.to_vec(), dir, window, cx);
+            }
+            return;
+        }
+        let side = d.side;
+        let paths = d.paths.to_vec();
+        self.to_window(window, cx, move |w, window, cx| {
+            w.copy_across(side, paths, dir, window, cx)
+        });
+    }
+
+    /// Rows of this side dropped on folder `dir`: renamed into it, a taken name refused (the
+    /// file system's rename never replaces), the folder itself and its own parents left out.
+    fn move_into(
+        &mut self,
+        paths: Vec<String>,
+        dir: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run(window, cx, move |fs| {
+            for path in &paths {
+                let to = fs.join(&dir, &fs.basename(path));
+                if is_inside(fs, &dir, path, true) || fs.normalize(&to) == fs.normalize(path) {
+                    continue;
+                }
+                fs.rename(path, &to)?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Files from the system: uploaded into `dir` (this folder, or a folder row).
+    fn drop_external(
+        &mut self,
+        paths: &ExternalPaths,
+        dir: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_receive() {
+            return;
+        }
+        let sources: Vec<String> =
+            paths.paths().iter().map(|p: &PathBuf| p.to_string_lossy().into_owned()).collect();
+        let to = self.side;
+        let path = dir.unwrap_or_else(|| self.path.clone());
+        self.to_window(window, cx, move |w, window, cx| {
+            w.copy_from_disk(sources, to, path, window, cx)
+        });
+    }
+
+    // ---- drawing ------------------------------------------------------------------------------
+
+    fn render_top(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let label = match (&self.place, &self.view) {
+            (Some(p), _) => p.label.clone(),
+            (None, View::Connecting { label }) => label.clone(),
+            _ => "Choose a host".into(),
+        };
+        // A long host name ends in "…" (`.sf-source`).
+        let chip = div()
+            .id(("sftp-source", self.side))
+            .relative()
+            .child(manifold_ui::menu_anchor(manifold_ui::Align::Left))
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded(manifold_ui::rpx(5.0))
+            .cursor_pointer()
+            .text_size(px(tokens::UI_FONT_SM))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(hsla(t.text))
+            .hover(|s| s.bg(hsla(t.hover)))
+            .child(format!("{label} \u{25be}"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    this.source_menu(e.position, window, cx)
+                }),
+            );
+        // The tip leads with the name, which a narrow column cuts.
+        let tip = format!("{label}\nChoose what this side shows");
+        let tip = Tip::new(("sftp-source-tip", self.side), tip, chip);
+        div().flex().flex_none().items_center().px(px(6.0)).py(px(4.0)).child(tip.min_w(px(0.0)))
+    }
+
+    fn render_nav(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let button = |id: &'static str, glyph: &'static str, tip: &'static str| {
+            let b = div()
+                .id((id, self.side))
+                .flex_none()
+                .px(px(5.0))
+                .rounded(manifold_ui::rpx(4.0))
+                .cursor_pointer()
+                .text_size(px(14.0))
+                .text_color(hsla(t.text_dim))
+                .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
+                .child(glyph);
+            (b, tip)
+        };
+        let (back, back_tip) = button("sftp-back", "\u{2190}", "Back");
+        let (up, up_tip) = button("sftp-up", "\u{2191}", "Up one folder (Backspace)");
+        let (refresh, refresh_tip) = button("sftp-refresh", "\u{27f3}", "Refresh (F5)");
+        let (new, new_tip) = button("sftp-new", "+", "New folder");
+        let (hidden, hidden_tip) = button("sftp-hidden", ".*", "Show hidden files");
+        let back = back.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_back(cx)));
+        let up = up.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_up(cx)));
+        let refresh = refresh.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx)));
+        let new = new.on_click(
+            cx.listener(|this, _: &ClickEvent, window, cx| this.new_item(true, window, cx)),
+        );
+        let hidden = hidden
+            .when(self.hidden, |d| d.text_color(hsla(t.accent)))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_hidden(cx)));
+        let boxed = |child: Entity<TextInput>, w: Option<f32>| {
+            div()
+                .when_some(w, |d, w| d.w(px(w)).flex_none())
+                .when(w.is_none(), |d| d.flex_1().min_w(px(0.0)))
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(manifold_ui::rpx(4.0))
+                .bg(hsla(t.bg_elev))
+                .border_1()
+                .border_color(hsla(t.border))
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text))
+                .child(child)
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.0))
+            .px(px(6.0))
+            .pb(px(6.0))
+            .child(Tip::new(("sftp-back-tip", self.side), back_tip, back))
+            .child(Tip::new(("sftp-up-tip", self.side), up_tip, up))
+            .child(Tip::new(("sftp-refresh-tip", self.side), refresh_tip, refresh))
+            .child(boxed(self.path_field.clone(), None))
+            .child(Tip::new(("sftp-new-tip", self.side), new_tip, new))
+            .child(Tip::new(("sftp-hidden-tip", self.side), hidden_tip, hidden))
+            .child(boxed(self.filter.clone(), Some(110.0)))
+    }
+
+    fn header_cell(
+        &self,
+        label: &'static str,
+        key: Option<SortKey>,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let arrow = match key {
+            Some(k) if k == self.sort => {
+                if self.desc {
+                    " \u{25be}"
+                } else {
+                    " \u{25b4}"
+                }
+            }
+            _ => "",
+        };
+        let cell = div()
+            .id(SharedString::from(format!("sftp-h-{label}-{}", self.side)))
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_dim))
+            .whitespace_nowrap()
+            .child(format!("{label}{arrow}"));
+        match key {
+            Some(k) => cell
+                .cursor_pointer()
+                .hover(|s| s.text_color(hsla(t.text)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.sort_by(k, cx))),
+            None => cell,
+        }
+    }
+
+    /// `active`: this side has the keyboard, which its selection shows (`.sf-view:focus-within`).
+    fn render_table(&self, active: bool, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+        let header = div()
+            .flex()
+            .flex_none()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .py(px(4.0))
+            .border_b_1()
+            .border_color(hsla(t.border_soft()))
+            .child(
+                self.header_cell("Name", Some(SortKey::Name), t, cx).flex_1().min_w(px(NAME_MIN)),
+            )
+            .child(
+                self.header_cell("Modified", Some(SortKey::Mtime), t, cx).w(px(118.0)).flex_none(),
+            )
+            .child(self.header_cell("Size", Some(SortKey::Size), t, cx).w(px(70.0)).flex_none())
+            .child(self.header_cell("Kind", Some(SortKey::Kind), t, cx).w(px(80.0)).flex_none())
+            .child(self.header_cell("Permissions", None, t, cx).w(px(82.0)).flex_none());
+        let picked: Arc<[String]> = self.selected_paths().into();
+        let rows: Vec<AnyElement> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(ix, e)| self.render_row(ix, e, &picked, active, t, cx))
+            .collect();
+        let side = self.side;
+        let body =
+            div()
+                .id(("sftp-body", side))
+                .flex_1()
+                .min_h(px(0.0))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                        this.background_menu(e.position, window, cx)
+                    }),
+                )
+                .drag_over::<DraggedFiles>(move |s, d, _, cx| {
+                    if d.side != side { s.bg(hsla(chrome(cx).hover)) } else { s }
+                })
+                .on_drop(cx.listener(|this, d: &DraggedFiles, window, cx| {
+                    this.drop_rows(d, None, window, cx)
+                }))
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                    this.drop_external(paths, None, window, cx)
+                }))
+                .child(
+                    ScrollArea::new(("sftp-rows", side), &self.scroll)
+                        .children(rows)
+                        .children(self.empty_note(t)),
+                );
+        // Narrower than its columns (a layout's place, #940): cut at its edge, the name kept.
+        let table = div().flex().flex_col().flex_1().min_h(px(0.0)).overflow_hidden();
+        table.child(header).child(body).into_any_element()
+    }
+
+    /// Why the table has no rows: an empty folder, or the filter and hidden files hide them all.
+    fn empty_note(&self, t: &ChromeTheme) -> Option<AnyElement> {
+        let listing = self.listing.as_ref().filter(|_| self.rows.is_empty())?;
+        let text = if listing.entries.is_empty() {
+            "This folder is empty."
+        } else {
+            "Nothing matches (hidden files are off, or the filter hides everything)."
+        };
+        Some(empty_note(text, t))
+    }
+
+    fn render_row(
+        &self,
+        ix: usize,
+        e: &Entry,
+        picked: &Arc<[String]>,
+        active: bool,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected = self.sel.selected.contains(&e.name);
+        let focused = self.sel.focus.as_ref() == Some(&e.name);
+        let dir = is_dir_like(e);
+        let name = visible_name(&e.name);
+        let glyph = match (e.kind, e.link_to) {
+            (Kind::Dir, _) | (Kind::Link, Some(LinkTo::Dir)) => icons::FOLDER,
+            (Kind::Link, _) => icons::LINK,
+            _ => icons::FILE,
+        };
+        let size = if dir { String::new() } else { format_size(e.size as f64) };
+        let (click, menu, drop_entry) = (e.clone(), e.clone(), e.clone());
+        let disk_entry = e.clone();
+        let drag = DraggedFiles {
+            side: self.side,
+            paths: if selected { picked.clone() } else { self.join(&e.name).into_iter().collect() },
+            label: if selected && self.sel.selected.len() > 1 {
+                format!("{} items", self.sel.selected.len())
+            } else {
+                name.clone()
+            },
+        };
+        let side = self.side;
+        div()
+            .id(("sftp-row", side * 1_000_000 + ix))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .py(px(3.0))
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(if e.link_to == Some(LinkTo::Broken) { t.text_faint } else { t.text }))
+            // The side with the keyboard tints its selection with the accent: the one place that
+            // says where Delete, F2 and the arrows go.
+            .when(selected, |d| {
+                d.bg(hsla(if active { t.accent.mix(t.bg_active, 0.22) } else { t.bg_active }))
+            })
+            .when(!selected, |d| d.hover(|s| s.bg(hsla(t.hover))))
+            // An inset bar, not a border: the focused row's content stays where it was.
+            .when(focused, |d| {
+                d.shadow(vec![gpui::BoxShadow {
+                    color: hsla(t.accent),
+                    offset: gpui::point(px(2.0), px(0.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(0.0),
+                    inset: true,
+                }])
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(NAME_MIN))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(icon(glyph, 14.0).text_color(hsla(t.text_dim)))
+                    .child(manifold_ui::cut_text(("sftp-row-name", side * 1_000_000 + ix), name)),
+            )
+            .child(
+                div()
+                    .w(px(118.0))
+                    .flex_none()
+                    .text_color(hsla(t.text_dim))
+                    .child(time_text(e.mtime_ms)),
+            )
+            .child(div().w(px(70.0)).flex_none().text_color(hsla(t.text_dim)).child(size))
+            .child(
+                div()
+                    .w(px(80.0))
+                    .flex_none()
+                    .text_color(hsla(t.text_dim))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(kind_label(e)),
+            )
+            .child(
+                div()
+                    .w(px(82.0))
+                    .flex_none()
+                    .text_color(hsla(t.text_dim))
+                    .font_family(manifold_ui::term_font())
+                    .child(mode_string(e.mode, e.kind)),
+            )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                this.click_row(&click, ev, window, cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.row_menu(menu.clone(), ev.position, window, cx);
+                }),
+            )
+            .on_drag(drag, |d, grab, _, cx| manifold_ui::drag_chip(d.clone(), grab, cx))
+            .when(dir, |d| {
+                d.drag_over::<DraggedFiles>(|s, _, _, cx| s.bg(hsla(chrome(cx).bg_active)))
+                    .on_drop(cx.listener(move |this, d: &DraggedFiles, window, cx| {
+                        cx.stop_propagation();
+                        let dir = this.join(&drop_entry.name);
+                        this.drop_rows(d, dir, window, cx);
+                    }))
+                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                        cx.stop_propagation();
+                        let dir = this.join(&disk_entry.name);
+                        this.drop_external(paths, dir, window, cx);
+                    }))
+            })
+            .into_any_element()
+    }
+
+    fn render_hosts(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.search.read(cx).text().to_string();
+        let profiles = crate::config::list(cx, "sshProfiles");
+        let groups = crate::config::list(cx, "sshGroups");
+        let sections: Vec<HostSection> =
+            host_sections(&profiles, &groups, &self.config_hosts, &query);
+        let empty = if profiles.is_empty() && self.config_hosts.is_empty() {
+            Some("No SSH hosts yet. Add a profile in Settings → SSH, or a Host in ~/.ssh/config.")
+        } else if sections.is_empty() && !query.trim().is_empty() {
+            Some("No host matches.")
+        } else {
+            None
+        };
+        let mut list: Vec<AnyElement> = Vec::new();
+        list.push(self.host_row("local", "Local files", "This device", t, cx, |c, _, cx| {
+            c.show_local(None, cx)
+        }));
+        for section in sections {
+            list.push(
+                div()
+                    .px(px(10.0))
+                    .pt(px(10.0))
+                    .pb(px(2.0))
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .text_color(hsla(t.text_faint))
+                    .child(section.title.clone())
+                    .into_any_element(),
+            );
+            for item in section.items {
+                let (reference, label) = (item.reference.clone(), item.name.clone());
+                let key = format!("h-{}", item.key);
+                list.push(self.host_row(&key, &item.name, &item.detail, t, cx, move |c, _, cx| {
+                    c.connect(reference.clone(), label.clone(), cx)
+                }));
+            }
+        }
+        list.extend(empty.map(|text| empty_note(text, t)));
+        let search = div()
+            .mx(px(10.0))
+            .my(px(6.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(manifold_ui::rpx(5.0))
+            .bg(hsla(t.bg_elev))
+            .border_1()
+            .border_color(hsla(t.border))
+            .text_size(px(tokens::UI_FONT_SM))
+            .child(self.search.clone());
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(search)
+            .child(ScrollArea::new(("sftp-hosts", self.side), &self.scroll).children(list))
+            .into_any_element()
+    }
+
+    fn host_row(
+        &self,
+        key: &str,
+        name: &str,
+        detail: &str,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Column, &mut Window, &mut Context<Column>) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(SharedString::from(format!("sftp-{key}-{}", self.side)))
+            .flex()
+            .items_baseline()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .py(px(4.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(hsla(t.hover)))
+            .child(
+                div()
+                    .text_size(px(tokens::UI_FONT_SM))
+                    .text_color(hsla(t.text))
+                    .child(name.to_string()),
+            )
+            .child(
+                div()
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .text_color(hsla(t.text_faint))
+                    .child(detail.to_string()),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on(this, window, cx)))
+            .into_any_element()
+    }
+
+    fn render_message(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+        let (line, failed) = match &self.view {
+            View::Connecting { label } => (format!("Connecting to {label}\u{2026}"), None),
+            View::Failed { label, message, reference } => {
+                (format!("{label}: {message}"), Some(reference.clone()))
+            }
+            _ => (String::new(), None),
+        };
+        // A failed connection's reason in the danger colour (`.sf-error`).
+        let line = div()
+            .when(failed.is_some(), |d| {
+                d.max_w(px(440.0)).line_height(gpui::relative(1.5)).text_color(hsla(t.danger))
+            })
+            .child(line);
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id((id, self.side))
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(manifold_ui::rpx(5.0))
+                .border_1()
+                .border_color(hsla(t.border))
+                .cursor_pointer()
+                .text_size(px(tokens::UI_FONT_SM))
+                .hover(|s| s.bg(hsla(t.hover)))
+                .child(label)
+        };
+        let mut actions = div().flex().gap(px(8.0)).mt(px(10.0));
+        match failed {
+            Some(reference) if !matches!(&reference, SshRef::ConfigHost { host } if host.is_empty()) =>
+            {
+                let label = match &self.view {
+                    View::Failed { label, .. } => label.clone(),
+                    _ => String::new(),
+                };
+                actions = actions.child(button("sftp-retry", "Reconnect").on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.connect(reference.clone(), label.clone(), cx)
+                    },
+                )));
+                actions = actions.child(
+                    button("sftp-other", "Choose another host")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_hosts(cx))),
+                );
+            }
+            Some(_) => {
+                actions = actions.child(
+                    button("sftp-other", "Choose a host")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_hosts(cx))),
+                );
+            }
+            None => {
+                actions = actions.child(
+                    button("sftp-cancel", "Cancel")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_hosts(cx))),
+                );
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .p(px(16.0))
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text_dim))
+            .child(line)
+            .child(actions)
+            .into_any_element()
+    }
+
+    fn render_foot(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let deleting = self.deleting.is_some();
+        let text = match (&self.view, &self.listing, &self.error) {
+            _ if deleting => "Deleting\u{2026}".to_string(),
+            (View::List, _, Some(error)) => error.clone(),
+            (View::List, Some(l), None) => {
+                let n = self.rows.len();
+                let mut parts = vec![match self.sel.selected.len() {
+                    0 => format!("{n} items"),
+                    s => format!("{s} of {n} selected"),
+                }];
+                if l.truncated {
+                    parts.push(format!("first {MAX_LIST_ENTRIES} shown"));
+                }
+                if l.invalid > 0 {
+                    parts.push(format!("{} unusable names left out", l.invalid));
+                }
+                parts.join(" \u{b7} ")
+            }
+            _ => String::new(),
+        };
+        let stop = deleting.then(|| {
+            let button = div()
+                .id(("sftp-stop-delete", self.side))
+                .debug_selector(|| "sftp-stop-delete".into())
+                .flex_none()
+                .px(px(5.0))
+                .rounded(manifold_ui::rpx(4.0))
+                .cursor_pointer()
+                .text_color(hsla(t.text_dim))
+                .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
+                .child("Stop")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_deletes(cx)));
+            Tip::new(
+                ("sftp-stop-tip", self.side),
+                "Stops the deletes on this side; what is gone stays gone",
+                button,
+            )
+        });
+        let danger = self.error.is_some() && !deleting;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .py(px(4.0))
+            .border_t_1()
+            .border_color(hsla(t.border_soft()))
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(if danger { t.danger } else { t.text_faint }))
+            .child(manifold_ui::cut_text(("sftp-foot", self.side), text).flex_1())
+            .children(stop)
+    }
+}
+
+impl Focusable for Column {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Drop for Column {
+    /// The window closed during a connect: that ssh goes. An open session is not ended here, so
+    /// its transfers go on.
+    fn drop(&mut self) {
+        if let Some(stop) = &self.stop {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Render for Column {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.draws += 1;
+        }
+        let t = *chrome(cx);
+        let active = self.focus.contains_focused(window, cx);
+        let body = match self.view {
+            View::Hosts => self.render_hosts(&t, cx),
+            View::Connecting { .. } | View::Failed { .. } => self.render_message(&t, cx),
+            View::List => self.render_table(active, &t, cx),
+        };
+        div()
+            .track_focus(&self.focus)
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|this, _: &OpenRow, window, cx| {
+                if let Some(e) = this.focused_entry() {
+                    this.open_entry(&e, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Parent, _, cx| this.go_up(cx)))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
+            .on_action(cx.listener(|this, _: &DeleteRows, window, cx| this.delete(window, cx)))
+            .on_action(cx.listener(|this, _: &RenameRow, window, cx| {
+                if let Some(e) = this.focused_entry() {
+                    this.rename(&e, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| {
+                this.sel = select_all(&this.order());
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &NextRow, _, cx| this.step(1, false, cx)))
+            .on_action(cx.listener(|this, _: &PrevRow, _, cx| this.step(-1, false, cx)))
+            .on_action(cx.listener(|this, _: &NextRange, _, cx| this.step(1, true, cx)))
+            .on_action(cx.listener(|this, _: &PrevRange, _, cx| this.step(-1, true, cx)))
+            .flex()
+            .flex_col()
+            .size_full()
+            // One card for both sides (the window's), split by a line (`.sf-pane + .sf-pane`).
+            .when(self.side == 1, |d| d.border_l_1().border_color(hsla(t.border)))
+            .child(self.render_top(&t, cx))
+            .when(matches!(self.view, View::List), |d| d.child(self.render_nav(&t, cx)))
+            .child(body)
+            .when(matches!(self.view, View::List), |d| d.child(self.render_foot(&t, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use std::time::{Duration, Instant};
+
+    /// The window with both sides on this device, each in a folder of its own; the left one
+    /// holds `a.txt` and the folder `src`.
+    fn two_sides(
+        cx: &mut TestAppContext,
+    ) -> (Entity<SftpWindow>, &mut VisualTestContext, [tempfile::TempDir; 2]) {
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        std::fs::write(dirs[0].path().join("a.txt"), "one\n").unwrap();
+        std::fs::create_dir(dirs[0].path().join("src")).unwrap();
+        std::fs::write(dirs[0].path().join("src").join("b.txt"), "two\n").unwrap();
+        cx.update(|cx| {
+            manifold_ui::init(cx);
+            let platform = manifold_config::repair::Platform::current();
+            let file = manifold_config::store::ConfigFile::detached(platform);
+            cx.set_global(crate::config::AppConfig(file));
+        });
+        let (win, cx) = cx.add_window_view(|window, cx| {
+            SftpWindow::new(WeakEntity::new_invalid(), None, false, window, cx)
+        });
+        for (side, dir) in dirs.iter().enumerate() {
+            let path = dir.path().to_string_lossy().into_owned();
+            cx.update(|_, cx| {
+                let column = win.read(cx).columns[side].clone();
+                column.update(cx, |c, cx| c.show_local(Some(path), cx));
+            });
+        }
+        cx.run_until_parked();
+        (win, cx, dirs)
+    }
+
+    fn column(win: &Entity<SftpWindow>, side: usize, cx: &mut VisualTestContext) -> Entity<Column> {
+        cx.update(|_, cx| win.read(cx).columns[side].clone())
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn draws(win: &Entity<SftpWindow>, cx: &mut VisualTestContext) -> [usize; 2] {
+        cx.update(|_, cx| [0, 1].map(|side| win.read(cx).columns[side].read(cx).draws))
+    }
+
+    #[gpui::test]
+    fn a_tick_of_the_window_draws_neither_side_again(cx: &mut TestAppContext) {
+        let (win, cx, _dirs) = two_sides(cx);
+        cx.update(|window, _| window.refresh());
+        // A few frames first: a scroll area asks for one more once it has measured itself.
+        for _ in 0..3 {
+            draw(cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        draw(cx);
+        let before = draws(&win, cx);
+        assert!(before.iter().all(|&n| n > 0), "{before:?}");
+        // What the tick does while a transfer runs, every 120 ms.
+        for _ in 0..3 {
+            cx.update(|_, cx| win.update(cx, |_, cx| cx.notify()));
+            draw(cx);
+        }
+        assert_eq!(draws(&win, cx), before, "a tick drew the sides again");
+        // A side that changed is drawn again, alone.
+        let left = column(&win, 0, cx);
+        cx.update(|_, cx| left.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+        let after = draws(&win, cx);
+        assert!(after[0] > before[0] && after[1] == before[1], "{before:?} -> {after:?}");
+    }
+
+    fn select(column: &Entity<Column>, name: &str, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            column.update(cx, |c, _| c.sel = select_all(&[name.to_string()]));
+        });
+    }
+
+    /// The copy runs on the engine's threads: waits for it to land.
+    fn landed(path: &std::path::Path) -> bool {
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            if path.exists() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[gpui::test]
+    fn copy_to_the_other_side_runs_after_the_columns_own_update(cx: &mut TestAppContext) {
+        let (win, cx, dirs) = two_sides(cx);
+        let left = column(&win, 0, cx);
+        select(&left, "a.txt", cx);
+        // The menu's "Copy to …" runs inside the column's update; the window then reads it.
+        cx.update(|window, cx| left.update(cx, |c, cx| c.copy_to_other(window, cx)));
+        cx.run_until_parked();
+        assert!(landed(&dirs[1].path().join("a.txt")), "the copy never started");
+    }
+
+    #[gpui::test]
+    fn rows_dropped_on_the_other_side_are_copied(cx: &mut TestAppContext) {
+        let (win, cx, dirs) = two_sides(cx);
+        let right = column(&win, 1, cx);
+        let source = dirs[0].path().join("a.txt").to_string_lossy().into_owned();
+        let dragged = DraggedFiles { side: 0, paths: vec![source].into(), label: "a.txt".into() };
+        // The drop lands in the target column's update; the window then reads that column.
+        cx.update(|window, cx| right.update(cx, |c, cx| c.drop_rows(&dragged, None, window, cx)));
+        cx.run_until_parked();
+        assert!(landed(&dirs[1].path().join("a.txt")), "the copy never started");
+    }
+
+    #[gpui::test]
+    fn rows_dropped_on_a_folder_of_their_own_side_move_into_it(cx: &mut TestAppContext) {
+        let (win, cx, dirs) = two_sides(cx);
+        let left = column(&win, 0, cx);
+        let at = |name: &str| dirs[0].path().join(name).to_string_lossy().into_owned();
+        // The folder itself is in the drag too: it stays where it is.
+        let paths = vec![at("a.txt"), at("src")];
+        let dragged = DraggedFiles { side: 0, paths: paths.into(), label: "2 items".into() };
+        cx.update(|window, cx| {
+            left.update(cx, |c, cx| c.drop_rows(&dragged, Some(at("src")), window, cx))
+        });
+        cx.run_until_parked();
+        assert!(dirs[0].path().join("src").join("a.txt").exists(), "not moved");
+        assert!(!dirs[0].path().join("a.txt").exists(), "copied, not moved");
+        assert!(dirs[0].path().join("src").join("b.txt").exists());
+        // Dropped on its own side's background: nothing happens.
+        let back = at("src") + std::path::MAIN_SEPARATOR_STR + "a.txt";
+        let dragged = DraggedFiles { side: 0, paths: vec![back].into(), label: "a.txt".into() };
+        cx.update(|window, cx| left.update(cx, |c, cx| c.drop_rows(&dragged, None, window, cx)));
+        cx.run_until_parked();
+        assert!(dirs[0].path().join("src").join("a.txt").exists());
+        assert!(!dirs[0].path().join("a.txt").exists());
+    }
+
+    /// A file opened from a side lies under the title bar (#219), its head with Save and ✕
+    /// included: on Windows the window's minimize, maximize and close sit over the bar's right end
+    /// and take every click there.
+    #[gpui::test]
+    fn an_open_file_leaves_the_title_bar_and_its_buttons_free(cx: &mut TestAppContext) {
+        use crate::window_chrome::{TITLE_BAR_HEIGHT, WINDOW_BUTTON_WIDTH};
+        let (win, cx, dirs) = two_sides(cx);
+        let left = column(&win, 0, cx);
+        let path = dirs[0].path().join("a.txt").to_string_lossy().into_owned();
+        cx.update(|window, cx| left.update(cx, |c, cx| c.edit(path, window, cx)));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| win.read(cx).editor.is_some()), "the file did not open");
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let head = cx.debug_bounds("sftp-editor-head").expect("the editor is drawn");
+        let width = cx.update(|window, _| window.viewport_size().width);
+        let buttons = gpui::Bounds::new(
+            gpui::point(width - px(3.0 * WINDOW_BUTTON_WIDTH), px(0.0)),
+            gpui::size(px(3.0 * WINDOW_BUTTON_WIDTH), px(TITLE_BAR_HEIGHT)),
+        );
+        assert!(!head.intersects(&buttons), "the head lies under the window's buttons");
+        assert!(head.top() >= px(TITLE_BAR_HEIGHT + 1.0), "the head lies in the title bar");
+    }
+
+    #[gpui::test]
+    fn stop_ends_a_delete_and_its_button_goes(cx: &mut TestAppContext) {
+        let (win, cx, dirs) = two_sides(cx);
+        let left = column(&win, 0, cx);
+        let src = dirs[0].path().join("src");
+        let paths = vec![src.to_string_lossy().into_owned()];
+        // Stopped before the delete's thread gets its turn: nothing goes.
+        cx.update(|window, cx| {
+            left.update(cx, |c, cx| {
+                c.remove(paths, window, cx);
+                assert!(c.deleting.is_some(), "no Stop while it deletes");
+            })
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("sftp-stop-delete").is_some(), "the foot shows no Stop");
+        cx.update(|_, cx| left.update(cx, |c, cx| c.stop_deletes(cx)));
+        cx.run_until_parked();
+        assert!(src.join("b.txt").exists(), "deleted after the Stop");
+        cx.update(|_, cx| assert!(left.read(cx).deleting.is_none(), "the Stop stayed"));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("sftp-stop-delete").is_none(), "the foot still shows Stop");
+        // Unstopped, it deletes. The side moving on to another place drops the Stop, not the
+        // delete: that Stop would be another place's.
+        let paths = vec![src.to_string_lossy().into_owned()];
+        let elsewhere = dirs[1].path().to_string_lossy().into_owned();
+        cx.update(|window, cx| {
+            left.update(cx, |c, cx| {
+                c.remove(paths, window, cx);
+                c.show_local(Some(elsewhere), cx);
+                assert!(c.deleting.is_none(), "another place shows this one's Stop");
+            })
+        });
+        cx.run_until_parked();
+        assert!(!src.exists(), "not deleted");
+    }
+
+    #[gpui::test]
+    fn another_folder_starts_unfiltered(cx: &mut TestAppContext) {
+        let (win, cx, dirs) = two_sides(cx);
+        let left = column(&win, 0, cx);
+        cx.update(|_, cx| {
+            left.update(cx, |c, cx| c.filter.update(cx, |f, cx| f.set_text("src", cx)))
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(left.read(cx).order(), ["src"]));
+        let inner = dirs[0].path().join("src").to_string_lossy().into_owned();
+        cx.update(|_, cx| left.update(cx, |c, cx| c.navigate(inner, true, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let c = left.read(cx);
+            assert_eq!(c.filter.read(cx).text(), "", "the filter stayed");
+            assert_eq!(c.order(), ["b.txt"]);
+        });
+    }
+
+    fn last_toast(cx: &mut VisualTestContext) -> String {
+        let said = cx.update(|window, cx| {
+            manifold_ui::OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).last_toast())
+        });
+        said.expect("a toast").to_string()
+    }
+
+    /// The name in `text` with its controls as marks: nothing reordered, no line broken.
+    fn shows_marks(text: &str) {
+        assert!(!text.contains('\u{202e}') && !text.contains('\n'), "{text:?}");
+        assert!(text.contains("u{202E}"), "the name is not in it: {text:?}");
+    }
+
+    /// #921: a folder that does not list, an action that fails and a save that fails show the
+    /// names in their errors as the file list shows names.
+    #[gpui::test]
+    fn errors_show_the_controls_of_a_name_as_marks(cx: &mut TestAppContext) {
+        let (win, cx, dirs) = two_sides(cx);
+        let left = column(&win, 0, cx);
+        // Not there (and no name on Windows): each try fails with the path in its error.
+        let odd = dirs[0].path().join("x\u{202e}y\nz").to_string_lossy().into_owned();
+        cx.update(|_, cx| left.update(cx, |c, cx| c.navigate(odd.clone(), false, cx)));
+        cx.run_until_parked();
+        shows_marks(&cx.update(|_, cx| left.read(cx).error.clone()).expect("it listed after all"));
+
+        let action = move |fs: &dyn Fs| fs.list(&odd, 1).map(drop);
+        cx.update(|window, cx| left.update(cx, |c, cx| c.run(window, cx, action)));
+        cx.run_until_parked();
+        shows_marks(&last_toast(cx));
+
+        // A file whose folder goes while it is open: the save fails with its path.
+        let folder = dirs[0].path().join("f\u{202e}d");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "one\n").unwrap();
+        let path = folder.join("a.txt").to_string_lossy().into_owned();
+        cx.update(|window, cx| left.update(cx, |c, cx| c.edit(path, window, cx)));
+        cx.run_until_parked();
+        let editor = cx.update(|_, cx| win.read(cx).editor.clone()).expect("the file opened");
+        std::fs::remove_dir_all(&folder).unwrap();
+        let overwrite = Some(manifold_core::file_stamp::SaveExpect::Overwrite);
+        cx.update(|window, cx| editor.update(cx, |e, cx| e.save(overwrite, window, cx)));
+        cx.run_until_parked();
+        let said = last_toast(cx);
+        assert!(said.contains("a.txt"), "the save's own toast, not the action's: {said:?}");
+        shows_marks(&said);
+    }
+}

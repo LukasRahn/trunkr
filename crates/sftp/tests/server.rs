@@ -1,0 +1,148 @@
+//! Against OpenSSH's own `sftp-server`, spoken to over its pipes as ssh would carry them: the
+//! protocol, the remote side and the local side on the same operations. Windows ships the server
+//! with its OpenSSH; elsewhere the test passes with a note when none is installed.
+
+use std::path::{Path, PathBuf};
+
+use manifold_core::sftp::Kind;
+use manifold_sftp::connect::start;
+use manifold_sftp::{ErrorKind, Fs, LocalFs, RemoteFs};
+
+fn server() -> Option<PathBuf> {
+    let candidates = [
+        r"C:\Windows\System32\OpenSSH\sftp-server.exe",
+        "/usr/lib/openssh/sftp-server",
+        "/usr/libexec/openssh/sftp-server",
+        "/usr/lib/ssh/sftp-server",
+        "/usr/libexec/sftp-server",
+    ];
+    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+/// `dir` as the server names it: `/C:/x/y` on Windows.
+fn remote_path(dir: &Path) -> String {
+    let p = dir.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) { format!("/{p}") } else { p }
+}
+
+fn remote() -> Option<RemoteFs> {
+    let Some(path) = server() else {
+        eprintln!("no sftp-server on this machine: skipped");
+        return None;
+    };
+    Some(RemoteFs::new(start(&path, &[], &[]).expect("the server speaks SFTP")))
+}
+
+/// #764: a pasted image lands on the host through SFTP as `paste::upload` writes it, twice into
+/// the same folders, never over a name that is taken, owner-only on a POSIX host.
+#[test]
+fn a_pasted_image_lands_on_the_host_through_sftp() {
+    use manifold_sftp::paste::{host_path, upload};
+    let Some(server) = server() else {
+        eprintln!("no sftp-server on this machine: skipped");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let home = remote_path(tmp.path());
+    let fs = RemoteFs::with_home(start(&server, &[], &[]).expect("the server speaks SFTP"), &home);
+    let (one, two) = ("paste-0123456789abcdef.png", "paste-fedcba9876543210.png");
+    assert_eq!(upload(&fs, &home, one, b"png one").unwrap(), host_path(&fs, &home, one));
+    assert_eq!(upload(&fs, &home, two, b"png two").unwrap(), host_path(&fs, &home, two));
+    // SFTP v3 has no status for a taken name: some failure, and the image there stays.
+    assert!(upload(&fs, &home, one, b"over").is_err());
+    let dir = tmp.path().join(".manifold").join("pasted-images");
+    assert_eq!(std::fs::read(dir.join(one)).unwrap(), b"png one");
+    assert_eq!(std::fs::read(dir.join(two)).unwrap(), b"png two");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&dir.join(one))), (0o700, 0o600));
+    }
+}
+
+/// The same operations on both sides, from `root` (in each side's own spelling).
+fn exercise(fs: &dyn Fs, root: &str) {
+    let a = fs.join(root, "a");
+    fs.mkdir(&a).unwrap();
+    assert_eq!(fs.mkdir(&a).unwrap_err().kind, ErrorKind::Exists);
+    let f = fs.join(&a, "f.txt");
+    let st = fs.write_file_stat(&f, b"hello").unwrap();
+    assert_eq!((st.kind, st.size), (Kind::File, 5));
+    assert_eq!(fs.create_file(&f).unwrap_err().kind, ErrorKind::Exists);
+    // A part file opens only where nothing is: the file there keeps its bytes.
+    assert!(fs.create_new(&f, None).is_err());
+    let mut read = fs.open_read(&f).unwrap();
+    assert_eq!(read.next_chunk().unwrap().as_deref(), Some(&b"hello"[..]));
+    drop(read);
+    let g = fs.join(&a, "g.txt");
+    fs.create_file(&g).unwrap();
+    // A plain rename never goes over a name that is taken; the replacing one does.
+    assert_eq!(fs.rename(&g, &f).unwrap_err().kind, ErrorKind::Exists);
+    fs.write_file_stat(&g, b"replaced").unwrap();
+    fs.rename_replacing(&g, &f).unwrap();
+    assert!(fs.lstat(&g).unwrap().is_none());
+    let mut read = fs.open_read(&f).unwrap();
+    assert_eq!(read.next_chunk().unwrap().as_deref(), Some(&b"replaced"[..]));
+    assert_eq!(read.next_chunk().unwrap(), None);
+    drop(read);
+    // A replacing rename never goes over a folder.
+    let sub = fs.join(&a, "sub");
+    fs.mkdir(&sub).unwrap();
+    let h = fs.join(&a, "h.txt");
+    fs.create_file(&h).unwrap();
+    assert_eq!(fs.rename_replacing(&h, &sub).unwrap_err().kind, ErrorKind::Exists);
+    let listing = fs.list(&a, 100).unwrap();
+    let mut names: Vec<_> = listing.entries.iter().map(|e| (e.name.as_str(), e.kind)).collect();
+    names.sort_by_key(|(name, _)| *name);
+    assert_eq!(names, [("f.txt", Kind::File), ("h.txt", Kind::File), ("sub", Kind::Dir)]);
+    assert_eq!(listing.invalid, 0);
+    assert!(!listing.truncated);
+    let capped = fs.list(&a, 2).unwrap();
+    assert!(capped.truncated && capped.entries.len() == 2);
+    assert_eq!(fs.rmdir(&a).unwrap_err().kind, ErrorKind::NotEmpty);
+    for name in ["f.txt", "h.txt"] {
+        fs.unlink(&fs.join(&a, name)).unwrap();
+    }
+    fs.rmdir(&sub).unwrap();
+    fs.rmdir(&a).unwrap();
+    assert!(fs.lstat(&a).unwrap().is_none());
+    assert_eq!(fs.list(&a, 10).unwrap_err().kind, ErrorKind::NotFound);
+}
+
+#[test]
+fn both_sides_do_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    exercise(&LocalFs::default(), &dir.path().to_string_lossy());
+    let Some(fs) = remote() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    exercise(&fs, &remote_path(dir.path()));
+}
+
+#[test]
+fn a_large_file_crosses_in_order_and_a_large_folder_lists_whole() {
+    let Some(fs) = remote() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let root = remote_path(dir.path());
+    // Pipelined both ways: 33 chunks in flight out of order would scramble it.
+    let data: Vec<u8> =
+        (0..1_048_583u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let big = fs.join(&root, "big.bin");
+    let mut w = fs.create(&big, None).unwrap();
+    w.write(&data[..100]).unwrap();
+    w.write(&data[100..]).unwrap();
+    assert_eq!(w.finish(None).unwrap().size, data.len() as u64);
+    assert_eq!(std::fs::read(dir.path().join("big.bin")).unwrap(), data);
+    let mut r = fs.open_read(&big).unwrap();
+    let mut back = Vec::new();
+    while let Some(chunk) = r.next_chunk().unwrap() {
+        back.extend(chunk);
+    }
+    assert!(back == data, "the bytes came back changed");
+    for i in 0..300 {
+        std::fs::write(dir.path().join(format!("n{i:03}")), b"").unwrap();
+    }
+    let listing = fs.list(&root, 10_000).unwrap();
+    assert_eq!(listing.entries.len(), 301);
+    assert!(fs.home().unwrap().starts_with('/'));
+}

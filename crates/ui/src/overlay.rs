@@ -1,0 +1,698 @@
+//! The layer over a window's content that holds what floats: the toast, a tooltip, a menu, the
+//! open list of a select, dialogs. One per window; the window's root view creates it and draws it
+//! as its last child, so anything in the window can show something through it.
+//!
+//! The layer must be a sibling of the element that carries the window's key context, not inside
+//! it: a dialog's keys then never reach the window's bindings (Ctrl+W behind a dialog), see
+//! [`window_root`].
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnimationExt, App, Bounds, Context, DispatchPhase, ElementId, Entity, EntityId, FocusHandle,
+    Global, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
+    Subscription, WeakEntity, Window, WindowId, canvas, deferred, div, prelude::*, px, relative,
+};
+use manifold_core::chrome::{ChromeTheme, tokens};
+use manifold_core::placement::Align;
+use manifold_core::timers::ToastClock;
+
+use crate::dialog::DialogView;
+use crate::menu::{self, MenuFamily, MenuItem, MenuState};
+use crate::motion::{self, Curve, Side};
+use crate::popup::{Place, Popup};
+use crate::{chrome, hsla, shadow, ui_font};
+
+/// Drawing order of what floats; a higher one is drawn over a lower one. gpui puts the mouse
+/// targets of a popup nested in a dialog (a select's list) over everything of the dialog's round,
+/// whatever its priority, so a popup that can open inside a dialog must also be drawn over the
+/// dialogs, or it takes the clicks where the dialog is seen.
+const TOAST: usize = 1;
+/// The first dialog; the n-th one opened is drawn at `DIALOGS + n`.
+const DIALOGS: usize = 10;
+/// Menus, a select's open list and (one higher) tooltips: over every dialog.
+pub(crate) const ABOVE_DIALOGS: usize = usize::MAX / 2;
+
+/// The window's root element: `content` carries the window's key context and its actions, the
+/// overlay layer goes next to it. While a dialog has the focus, the content is not on the focus
+/// path, so none of its bindings fire behind the dialog. Esc closes an open menu first.
+/// Everything in the window inherits the chrome's font: gpui's own default is a family Linux
+/// does not have, which fails its lookup on every layout.
+pub fn window_root(content: impl IntoElement, overlay: &Entity<OverlayHost>) -> gpui::Div {
+    div()
+        .relative()
+        .size_full()
+        .font_family(ui_font())
+        .capture_key_down(OverlayHost::capture_escape)
+        .child(content)
+        .child(overlay.clone())
+}
+
+/// Milliseconds on one monotonic clock for the whole app, for the timers in
+/// `manifold_core::timers`. It starts near 0 with the app: never save it. A saved time is
+/// `manifold_core::clock::epoch_now_ms`.
+pub fn mono_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Which window has which overlay layer.
+#[derive(Default)]
+struct Hosts(HashMap<WindowId, WeakEntity<OverlayHost>>);
+
+impl Global for Hosts {}
+
+struct ToastState {
+    text: SharedString,
+    /// It says something was refused or failed: a dot in front, so it does not look like a
+    /// success (#394).
+    refused: bool,
+    clock: ToastClock,
+    /// Counts messages, so each one fades in anew.
+    seq: usize,
+}
+
+/// A tooltip being shown: whose it is, what it says, where its element is.
+pub(crate) struct TipShown {
+    pub owner: ElementId,
+    pub text: SharedString,
+    pub anchor: Bounds<Pixels>,
+    /// The frame its element last reported it visible in. An element that is no longer drawn
+    /// reports nothing, so its tooltip goes with it.
+    pub frame: u64,
+    /// The view its element is drawn in.
+    pub view: EntityId,
+    /// What it draws in instead of the window's chrome (#815).
+    pub chrome: Option<ChromeTheme>,
+}
+
+/// Where a window's toasts go instead of its own toast (#1023): the text, and whether it says
+/// something was refused. It answers whether it took the toast; when not, the window shows it.
+pub type ToastSink = std::rc::Rc<dyn Fn(SharedString, bool, &mut App) -> bool>;
+
+/// Where the toasts of a window without a sink of its own go (#1023:
+/// every window's toasts reach the notification mod, the Office's, SFTP's and a
+/// torn-off pane's too). The main window sets it with its own.
+#[derive(Clone)]
+pub struct AppToastSink(pub ToastSink);
+
+impl gpui::Global for AppToastSink {}
+
+#[derive(Default)]
+pub struct OverlayHost {
+    toast: Option<ToastState>,
+    /// While set, every toast of this window goes there instead (a layout's notification mod).
+    toast_sink: Option<ToastSink>,
+    tip: Option<TipShown>,
+    menu: Option<MenuState>,
+    menu_seq: usize,
+    /// The menu button the window's last press landed on (`menu::menu_anchor`), the edge its
+    /// menu lines up with, and where the press was. It counts for that press only: the menu it
+    /// opens uses it up (`anchor_at`), and any other press forgets it (`pressed`).
+    anchor: Option<(Bounds<Pixels>, Align, Point<Pixels>)>,
+    /// The button the open menu hangs off (`open_dropdown`), if it does.
+    menu_button: Option<Bounds<Pixels>>,
+    /// A left press on the button whose menu was open, and where (#714): the menu it asks for
+    /// opens not, so a second click closes the menu. That press's alone, as `anchor` is.
+    shut: Option<Point<Pixels>>,
+    /// How tall the window's own title bar is (`set_title_bar`), 0 without one.
+    title_bar: f32,
+    /// Open dialogs, oldest first; the last one is on top and has the keys.
+    /// Each with its id, so closing one never reads a dialog that is busy closing itself.
+    dialogs: Vec<(u64, Entity<DialogView>)>,
+    dialog_seq: u64,
+    /// Where the focus goes when a dialog closes and its opener is gone.
+    root_focus: Option<FocusHandle>,
+    /// Counts the frames this layer was drawn in.
+    frame: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl OverlayHost {
+    /// Creates the window's layer. Call once from the root view's constructor and render the
+    /// returned entity as the root's last child.
+    pub fn install(window: &mut Window, cx: &mut App) -> Entity<OverlayHost> {
+        let host = cx.new(|cx| {
+            // Electron closes a menu when the window loses the focus or changes size.
+            let subscriptions = vec![
+                cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                    if !window.is_window_active() {
+                        this.close_menu(cx);
+                    }
+                }),
+                cx.observe_window_bounds(window, |this: &mut Self, _, cx| this.close_menu(cx)),
+            ];
+            OverlayHost { _subscriptions: subscriptions, ..OverlayHost::default() }
+        });
+        let id = window.window_handle().window_id();
+        let hosts = &mut cx.default_global::<Hosts>().0;
+        // A closed window's layer is gone: its entry goes with the next window.
+        hosts.retain(|_, h| h.upgrade().is_some());
+        hosts.insert(id, host.downgrade());
+        host
+    }
+
+    pub fn for_window(window: &Window, cx: &App) -> Option<Entity<OverlayHost>> {
+        let id = window.window_handle().window_id();
+        cx.try_global::<Hosts>()?.0.get(&id)?.upgrade()
+    }
+
+    /// The window draws its own title bar, `height` px high: a menu button in it hangs its menu
+    /// below the bar, not over its lower edge (#674, #675).
+    pub fn set_title_bar(&mut self, height: f32) {
+        self.title_bar = height;
+    }
+
+    /// A left press at `at` landed on this menu button.
+    pub(crate) fn press_anchor(&mut self, button: Bounds<Pixels>, align: Align, at: Point<Pixels>) {
+        let bar = px(self.title_bar);
+        let button = if button.bottom() <= bar {
+            Bounds::new(gpui::point(button.left(), px(0.0)), gpui::size(button.size.width, bar))
+        } else {
+            button
+        };
+        self.anchor = Some((button, align, at));
+        // Before the press closes the menu: a press's capture listeners run back to front, and
+        // the menu lies over the button.
+        let open = self.menu.is_some() && self.menu_button.is_some_and(|b| b.contains(&at));
+        self.shut = open.then_some(at);
+    }
+
+    /// A press in the window: a noted button is forgotten, unless this is the press that noted
+    /// it (a left one at the same point; the button's own listener may run before this one or
+    /// after it). So a right-click on a button whose menu was open before, or a list asked for
+    /// by a key later, finds none.
+    fn pressed(&mut self, e: &MouseDownEvent) {
+        let noted_here = self.anchor.is_some_and(|(.., at)| at == e.position);
+        if e.button != MouseButton::Left || !noted_here {
+            self.anchor = None;
+        }
+        if e.button != MouseButton::Left || self.shut != Some(e.position) {
+            self.shut = None;
+        }
+    }
+
+    /// The menu button just pressed, if `at` lies in it, as `anchor_at`; `Err` when that press
+    /// was on the button whose menu it closed (#714): then no menu opens.
+    pub(crate) fn dropdown_at(
+        &mut self,
+        at: Point<Pixels>,
+    ) -> Result<Option<(Bounds<Pixels>, Align)>, ()> {
+        let anchor = self.anchor_at(at);
+        if anchor.is_some() && self.shut.take().is_some() { Err(()) } else { Ok(anchor) }
+    }
+
+    /// The open menu hangs off `button` (`open_dropdown`): a press on it closes the menu.
+    pub(crate) fn hang_off(&mut self, button: Bounds<Pixels>) {
+        if self.menu.is_some() {
+            self.menu_button = Some(button);
+        }
+    }
+
+    /// The menu button just pressed, if `at` lies in it: a menu opened at that point hangs off
+    /// it. Used up by the asking: the same list asked for again opens where it is asked for.
+    pub(crate) fn anchor_at(&mut self, at: Point<Pixels>) -> Option<(Bounds<Pixels>, Align)> {
+        let (button, align, _) = self.anchor.take()?;
+        button.contains(&at).then_some((button, align))
+    }
+
+    pub(crate) fn open_menu(
+        &mut self,
+        family: MenuFamily,
+        place: Place,
+        items: Vec<MenuItem>,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu_seq += 1;
+        self.menu = Some(MenuState::new(family, place, items, self.menu_seq));
+        self.menu_button = None;
+        cx.notify();
+    }
+
+    /// The pointer is over `row` of the open menu: its submenu opens, or the open one follows
+    /// after a pause (`manifold_core::submenu`).
+    pub(crate) fn menu_over_row(
+        &mut self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = &mut self.menu else { return };
+        let opens = menu.items.get(row).is_some_and(MenuItem::opens_submenu);
+        let before = (menu.hover.open(), menu.hover.due());
+        menu.hover.over_row(row, opens, mono_ms());
+        if menu.hover.due() != before.1 {
+            menu.timer = menu.hover.due().map(|due| {
+                let wait = Duration::from_millis(due.saturating_sub(mono_ms()));
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    this.update_in(cx, |h, window, cx| h.menu_tick(window, cx)).ok();
+                })
+            });
+        }
+        if menu.hover.open() != before.0 {
+            self.submenu_opened(window, cx);
+        }
+    }
+
+    /// The pointer reached the open submenu.
+    pub(crate) fn menu_over_submenu(&mut self) {
+        if let Some(menu) = &mut self.menu {
+            menu.hover.over_submenu();
+            menu.timer = None;
+        }
+    }
+
+    /// Opens the submenu of `row` now (a click on the row; the gallery and tests too).
+    pub fn open_submenu(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = &mut self.menu else { return };
+        if !menu.items.get(row).is_some_and(MenuItem::opens_submenu) {
+            return;
+        }
+        menu.hover.click(row);
+        menu.timer = None;
+        self.submenu_opened(window, cx);
+    }
+
+    fn menu_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.menu
+            && menu.hover.fire()
+        {
+            self.submenu_opened(window, cx);
+        }
+    }
+
+    /// Draws the change, and runs a lazy submenu's loader the first time it opens. The loader
+    /// runs after this update: it may answer at once, which updates this layer again.
+    fn submenu_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = &self.menu else { return };
+        if let Some((load, handle)) = menu.hover.open().and_then(|row| menu.take_loader(row)) {
+            cx.spawn_in(window, async move |_, cx| {
+                cx.update(|window, cx| load(handle, window, cx)).ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// The root view's focus: where the focus falls back to when a dialog closes and the element
+    /// that had the focus before it is gone.
+    pub fn set_root_focus(&mut self, handle: FocusHandle) {
+        self.root_focus = Some(handle);
+    }
+
+    pub fn root_focus(&self) -> Option<FocusHandle> {
+        self.root_focus.clone()
+    }
+
+    /// Where the keys go once every open dialog is gone: something brought forward under them
+    /// (a notification's pane) gets them then, not now. False with no dialog open.
+    pub fn focus_after_dialogs(&mut self, handle: &FocusHandle, cx: &mut Context<Self>) -> bool {
+        let Some((_, bottom)) = self.dialogs.first() else { return false };
+        bottom.update(cx, |dialog, _| dialog.restore = Some(handle.downgrade()));
+        true
+    }
+
+    pub(crate) fn next_dialog_id(&mut self) -> u64 {
+        self.dialog_seq += 1;
+        self.dialog_seq
+    }
+
+    pub(crate) fn push_dialog(
+        &mut self,
+        id: u64,
+        dialog: Entity<DialogView>,
+        cx: &mut Context<Self>,
+    ) {
+        // A new dialog closes an open menu, as it covers it.
+        self.menu = None;
+        self.dialogs.push((id, dialog));
+        cx.notify();
+    }
+
+    /// Whether it was the top one.
+    pub(crate) fn remove_dialog(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        let top = self.dialogs.last().is_some_and(|(i, _)| *i == id);
+        self.dialogs.retain(|(i, _)| *i != id);
+        cx.notify();
+        top
+    }
+
+    pub fn dialog_count(&self) -> usize {
+        self.dialogs.len()
+    }
+
+    /// The top dialog's title: what a question asks, for a check of its words.
+    pub fn top_dialog_title(&self, cx: &App) -> Option<SharedString> {
+        self.dialogs.last().map(|(_, dialog)| dialog.read(cx).title.clone())
+    }
+
+    /// The top dialog's text under its title, for a check of its words.
+    pub fn top_dialog_body(&self, cx: &App) -> Option<SharedString> {
+        self.dialogs.last().and_then(|(_, dialog)| dialog.read(cx).body.clone())
+    }
+
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu_button = None;
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// Every toast of this window to `sink` instead of its own toast (#1023); `None`: its own.
+    pub fn set_toast_sink(&mut self, sink: Option<ToastSink>) {
+        self.toast_sink = sink;
+    }
+
+    /// Whether the toast is up (not while it fades out).
+    pub fn toast_showing(&self) -> bool {
+        self.toast.as_ref().is_some_and(|t| t.clock.visible(mono_ms()))
+    }
+
+    /// What the last toast said, up or gone.
+    pub fn last_toast(&self) -> Option<SharedString> {
+        self.toast.as_ref().map(|t| t.text.clone())
+    }
+
+    /// Whose tooltip shows, if one does.
+    pub fn tip_owner(&self) -> Option<&ElementId> {
+        self.tip.as_ref().map(|t| &t.owner)
+    }
+
+    /// What the shown tooltip says, if one shows.
+    pub fn tip_text(&self) -> Option<&SharedString> {
+        self.tip.as_ref().map(|t| &t.text)
+    }
+
+    /// The chrome the shown tooltip draws in, when its element gave one (#815).
+    pub fn tip_chrome(&self) -> Option<ChromeTheme> {
+        self.tip.as_ref().and_then(|t| t.chrome)
+    }
+
+    /// The chrome the top dialog draws in, when its options gave one (#815).
+    pub fn dialog_chrome(&self, cx: &App) -> Option<ChromeTheme> {
+        self.dialogs.last().and_then(|(_, d)| d.read(cx).chrome)
+    }
+
+    /// For the window's root element, before anything else sees a key: while a menu is open,
+    /// Esc closes it and goes no further. Every other key passes untouched.
+    pub fn capture_escape(e: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+        if Self::escape_closes_menu(&e.keystroke, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The same before any key binding sees Esc (#1177): gpui runs a binding's action before the
+    /// key listeners, so a view's own Esc (Settings' Close) would act under its open menu.
+    pub(crate) fn intercept_escape(cx: &mut App) {
+        cx.intercept_keystrokes(|e, window, cx| {
+            if Self::escape_closes_menu(&e.keystroke, window, cx) {
+                cx.stop_propagation();
+            }
+        })
+        .detach();
+    }
+
+    /// Esc without modifiers closes the window's open menu: whether it did.
+    fn escape_closes_menu(k: &Keystroke, window: &Window, cx: &mut App) -> bool {
+        if k.key != "escape" || k.modifiers.modified() {
+            return false;
+        }
+        let host = OverlayHost::for_window(window, cx).filter(|h| h.read(cx).menu_open());
+        let Some(host) = host else { return false };
+        host.update(cx, |h, cx| h.close_menu(cx));
+        true
+    }
+
+    fn show_toast(&mut self, text: SharedString, refused: bool, cx: &mut Context<Self>) {
+        let seq = self.toast.as_ref().map_or(0, |t| t.seq + 1);
+        let mut clock = self.toast.take().map(|t| t.clock).unwrap_or_default();
+        clock.show(mono_ms(), &text);
+        self.toast = Some(ToastState { text, refused, clock, seq });
+        self.repaint_at_deadline(cx);
+        cx.notify();
+    }
+
+    fn hover_toast(&mut self, inside: bool, cx: &mut Context<Self>) {
+        if let Some(t) = &mut self.toast {
+            t.clock.hover(inside, mono_ms());
+            self.repaint_at_deadline(cx);
+            cx.notify();
+        }
+    }
+
+    /// Draw again when the toast hides and when its fade-out ends.
+    fn repaint_at_deadline(&self, cx: &mut Context<Self>) {
+        let Some(deadline) = self.toast.as_ref().and_then(|t| t.clock.deadline()) else { return };
+        let wait = deadline.saturating_sub(mono_ms());
+        let fade = motion::ms(cx, tokens::FADE_MS);
+        cx.spawn(async move |this, cx| {
+            for delay in [wait, fade + 10] {
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// An element with a tooltip reports each frame whether its tooltip shows. Returns whether
+    /// that changed what the layer shows; the caller, still drawing, then asks for a new frame.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn report_tip(
+        &mut self,
+        owner: &ElementId,
+        visible: bool,
+        text: &SharedString,
+        anchor: Bounds<Pixels>,
+        view: EntityId,
+        chrome: Option<ChromeTheme>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mine = self.tip.as_ref().is_some_and(|t| &t.owner == owner);
+        // Of tips inside each other the innermost wins: it reports first in a frame (a name cut
+        // with "…" inside a card with a tooltip of its own).
+        let taken = self.tip.as_ref().is_some_and(|t| t.frame == self.frame && !mine);
+        if visible && taken {
+            return false;
+        }
+        let changed = if visible {
+            let changed = !mine || self.tip.as_ref().is_some_and(|t| t.anchor != anchor);
+            let frame = self.frame;
+            let owner = owner.clone();
+            self.tip = Some(TipShown { owner, text: text.clone(), anchor, frame, view, chrome });
+            changed
+        } else if mine {
+            self.tip = None;
+            true
+        } else {
+            false
+        };
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    fn render_toast(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let t = *chrome(cx);
+        let toast = self.toast.as_ref()?;
+        let now = mono_ms();
+        let visible = toast.clock.visible(now);
+        let fade = motion::ms(cx, tokens::FADE_MS);
+        let fading = !visible && toast.clock.deadline().is_some_and(|d| now < d + fade);
+        if !visible && !fading {
+            return None;
+        }
+        let fade = motion::animation(cx, tokens::FADE_MS, Curve::EASE);
+        let id = SharedString::from(format!(
+            "toast-{}-{}",
+            toast.seq,
+            if visible { "in" } else { "out" }
+        ));
+        let dot = toast.refused.then(|| {
+            div()
+                .flex_none()
+                .size(px(7.0))
+                .rounded_full()
+                .bg(hsla(t.warning))
+                .debug_selector(|| "toast-dot".into())
+        });
+        let card = div()
+            .id("toast")
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .max_w(relative(0.5))
+            .px(px(14.0))
+            .py(px(6.0))
+            .bg(hsla(t.bg_elev))
+            .border_1()
+            .border_color(hsla(t.border))
+            .rounded(crate::rpx(tokens::RADIUS_SM))
+            .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
+            .font_family(ui_font())
+            .text_size(px(tokens::UI_FONT_SM))
+            .line_height(gpui::relative(tokens::LINE_HEIGHT))
+            .text_color(hsla(t.text_dim))
+            // No `occlude`: clicks, right-clicks and the wheel go through to the terminal, as
+            // Electron's `pointer-events: none`. Hovering keeps it (the approved change).
+            .on_hover(cx.listener(|this, inside: &bool, _, cx| this.hover_toast(*inside, cx)))
+            .children(dot)
+            // Shrinks below its text's width, so a long one wraps beside the dot.
+            .child(div().min_w(px(0.0)).child(toast.text.clone()))
+            .with_animation(id, fade, move |el, delta| {
+                // In: rise 8 px while fading in; out: the reverse.
+                let shown = if visible { delta } else { 1.0 - delta };
+                el.opacity(shown).top(px(Side::Below.offset(8.0, shown)))
+            });
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(22.0))
+                .flex()
+                .justify_center()
+                .child(card),
+        )
+    }
+
+    fn render_tip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let tip = self.tip.as_ref()?;
+        let t = tip.chrome.unwrap_or(*chrome(cx));
+        let id = SharedString::from(format!("tip-{:?}", tip.owner));
+        // Painted after every element that can own a tooltip, so this frame's report is in.
+        let frame = self.frame;
+        let owner = tip.owner.clone();
+        let fade = motion::animation(cx, tokens::FADE_MS, Curve::EASE_OUT);
+        let host = cx.weak_entity();
+        let reported = move |window: &mut Window, cx: &mut App| {
+            host.update(cx, |h, cx| {
+                let Some((last, view, mine)) =
+                    h.tip.as_ref().map(|t| (t.frame, t.view, t.owner == owner))
+                else {
+                    return false;
+                };
+                if last + 1 < frame {
+                    h.tip = None;
+                    return false;
+                }
+                // No report this frame: its element is gone, or its view is cached and reused its
+                // drawing without running it (#416). Shown once more while that view draws again.
+                if last < frame {
+                    let host = cx.entity_id();
+                    window.on_next_frame(move |_, cx| {
+                        cx.notify(host);
+                        cx.notify(view);
+                    });
+                }
+                // Another element's report this frame is its own tooltip, drawn next frame.
+                mine
+            })
+            .unwrap_or(false)
+        };
+        Some(
+            Popup::new(Place::Beside(tip.anchor, 6.0)).paint_if(reported).child(
+                div()
+                    .max_w(px(280.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .bg(hsla(t.bg_elev))
+                    .border_1()
+                    .border_color(hsla(t.border))
+                    .rounded(crate::rpx(6.0))
+                    .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
+                    .font_family(ui_font())
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .line_height(gpui::relative(tokens::LINE_HEIGHT))
+                    .text_color(hsla(t.text))
+                    .child(tip.text.clone())
+                    .with_animation(id, fade, |el, delta| el.opacity(delta)),
+            ),
+        )
+    }
+}
+
+/// Shows `text` in the window's toast: bottom centre, gone its reading time after the last
+/// message, but not while the pointer rests on it. For what answers the user's own action; what
+/// comes on its own is a notice that stays (the app's `Workspace::notice`, #394).
+pub fn toast(window: &Window, cx: &mut App, text: impl Into<SharedString>) {
+    show(window, cx, text.into(), false);
+}
+
+/// [`toast`] for a refusal or a failure: with a dot in front, so it does not look like a success.
+pub fn toast_refused(window: &Window, cx: &mut App, text: impl Into<SharedString>) {
+    show(window, cx, text.into(), true);
+}
+
+/// [`toast`] for `Ok`, [`toast_refused`] for `Err`.
+pub fn toast_result(
+    window: &Window,
+    cx: &mut App,
+    said: Result<impl Into<SharedString>, impl Into<SharedString>>,
+) {
+    match said {
+        Ok(text) => toast(window, cx, text),
+        Err(text) => toast_refused(window, cx, text),
+    }
+}
+
+fn show(window: &Window, cx: &mut App, text: SharedString, refused: bool) {
+    if let Some(host) = OverlayHost::for_window(window, cx) {
+        let app = cx.try_global::<AppToastSink>().map(|s| s.0.clone());
+        if let Some(sink) = host.read(cx).toast_sink.clone().or(app)
+            && sink(text.clone(), refused, cx)
+        {
+            return;
+        }
+        host.update(cx, |h, cx| h.show_toast(text, refused, cx));
+    }
+}
+
+impl Render for OverlayHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frame += 1;
+        let menu = self.menu.as_ref().map(|m| menu::render(m, window, cx));
+        // Every press in the window, whatever it lands on: it ends the last one's menu button.
+        let presses = canvas(
+            |_, _, _| (),
+            |_, _, window, _| {
+                window.on_mouse_event(|e: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && let Some(host) = OverlayHost::for_window(window, cx)
+                    {
+                        host.update(cx, |h, _| h.pressed(e));
+                    }
+                });
+            },
+        );
+        // Over everything else in the window; elements without listeners take no clicks.
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(presses)
+            .children(self.render_toast(cx).map(|t| deferred(t).with_priority(TOAST)))
+            .children(self.dialogs.iter().enumerate().map(|(i, (_, d))| {
+                // A question's dialog keeps the default font, whatever the theme sets (#997).
+                let dialog = d.clone().into_any_element();
+                let shown = if d.read(cx).asks() {
+                    crate::plain_font(dialog).into_any_element()
+                } else {
+                    dialog
+                };
+                deferred(shown).with_priority(DIALOGS + i)
+            }))
+            .children(menu.map(|m| deferred(m).with_priority(ABOVE_DIALOGS)))
+            .children(self.render_tip(cx).map(|t| deferred(t).with_priority(ABOVE_DIALOGS + 1)))
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "manifold_acp"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# `find_in_path`, the shell's own PATH search: an agent is looked up the way a shell is.
+manifold_core = { path = "../core" }
+serde_json = "1"
+# The agent's lines to the UI thread, which awaits them (the app uses the same crate).
+async-channel = "2"
+
+[target.'cfg(unix)'.dependencies]
+# The end of the agent's process group.
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

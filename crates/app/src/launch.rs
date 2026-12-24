@@ -1,0 +1,1917 @@
+//! What a pane is started with: its shell, folder, environment and run-on-open lines, from the
+//! pane's own picks and the settings, by the rules of `manifold_core::shell`, and its Claude
+//! account's variables (`manifold_pulse::accounts`). An SSH pane starts the system ssh instead
+//! (Electron's `pty:spawn` ssh branch): no shell, no account, its stored password through askpass
+//! or else the screen-reading autofill, and its run-on-open lines typed after login. With Pulse on
+//! a local pane also names the folder of the OpenCode plugin
+//! (`manifold_pulse::opencode`). With the agent tools (flag `AGENT_TOOLS`) a local pane names
+//! their Claude Code plugin, gets its token (`crate::agent_tools`), and gives OpenCode their
+//! server in `OPENCODE_CONFIG_CONTENT` (#445). A command not confirmed on this device (one that
+//! came through Settings Sync or from outside Manifold, `manifold_core::confirmed_commands`,
+//! #500, #864) is not typed: the pane starts without it and says which one waits
+//! ([`Launch::held`]).
+
+use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use manifold_askpass::relay::SshRelay;
+use manifold_askpass::service::{
+    Askpass, HelperAt, app_helper, installed_helper, probe_ssh_version,
+};
+use manifold_config::paths::{instance_key, manifold_home, pane_queue_dir, queue_root};
+use manifold_config::repair::Config;
+use manifold_core::agent_tools::{
+    HELPER_VAR, OPENCODE_CONTENT_VAR, PLUGIN_DIR, PLUGIN_DIRS_VAR, SOCK_VAR, TOKEN_VAR,
+};
+use manifold_core::confirmed_commands;
+use manifold_core::flags::Flags;
+use manifold_core::layout::{self, PaneId};
+use manifold_core::library_items::{self, Kind};
+use manifold_core::mcp_library;
+use manifold_core::shell::{
+    CachedWhich, PANE_VARS, PaneLaunch, Pulse, ShellEnv, ShellKind, pane_env, resolve_shell,
+    resolve_spawn_cwd, resolve_start_command, scrub_claude_dir, spawn_shell_kind,
+    start_command_lines,
+};
+use manifold_core::ssh::{
+    SshRef, identity_file_on_disk, key_folder_problem, label, ref_refusal, resolve_spawn,
+    spawn_refusal, target_list,
+};
+use manifold_core::ssh_config::{PathEnv, Tokens, normalize_ssh_path};
+use manifold_core::ssh_guard::{Route, SshGuards, init_steps};
+use manifold_core::ssh_reconnect::ExitReason;
+use manifold_pulse::accounts::{account_env, home_has_project_settings, home_settings_win};
+use manifold_pulse::opencode;
+use manifold_secrets::{SafeStorage, decode_stored_key};
+use manifold_term::SpawnSpec;
+use serde_json::Value;
+use zeroize::Zeroizing;
+
+use crate::agent_tools::{AgentTools, ToolRequest};
+use crate::holders::{Holders, KeptTools};
+
+/// A shell ready to start, and the lines to type into it once it runs.
+pub struct Launch {
+    pub spec: SpawnSpec,
+    pub lines: Vec<String>,
+    /// Why the pane's Claude account could not be applied (a bad id, a key that does not open).
+    /// The shell then starts without it and types no run-on-open lines, so no `claude` runs
+    /// under another account; the header says why.
+    pub account_error: Option<String>,
+    /// An SSH pane's guards: its stored password when askpass cannot answer, its lines to type
+    /// after login.
+    pub guards: Option<SshGuards>,
+    /// An SSH pane: the name its header shows in place of the folder.
+    pub ssh_label: Option<String>,
+    /// The command it would have typed, which is not confirmed on this device (#500): it starts
+    /// without it until the user's click.
+    pub held: Option<String>,
+    /// Where its program runs apart from the app (#765, flag `KEEP_TERMINALS`): a holder of its
+    /// own for this leaf. `None`: in the app's pty, as before.
+    pub keep: Option<Keep>,
+}
+
+/// A pane's holder to be (#765): the data folder's holders and the leaf's id.
+#[derive(Clone)]
+pub struct Keep {
+    pub holders: Arc<Holders>,
+    pub leaf: String,
+}
+
+type Which = Box<dyn Fn(&str) -> Option<PathBuf>>;
+/// Opens a stored secret (`apiKeyEnc`, `passwordEnc`). Shared with askpass, which opens a
+/// password on its own thread at the moment of the answer.
+type Decrypt = Arc<dyn Fn(&str) -> Option<Zeroizing<String>> + Send + Sync>;
+/// Decides an SSH pane's [`Route`] from its ssh and arguments, off the spawn path.
+type RouteCheck = Box<dyn Fn(&Route, &Path, &[String])>;
+/// Gives the login accounts' folders what they need ([`crate::pulse::heal_profiles`]).
+type HealAccounts = Box<dyn Fn(&Config)>;
+
+/// What the launcher takes from this machine (tests hand in their own).
+struct Machine {
+    /// `~/.manifold` and this app's instance key: where the panes' prompt queues are.
+    queues: Option<(PathBuf, String)>,
+    home: PathBuf,
+    which: Which,
+    /// The app inherited a pane's Claude account in `CLAUDE_CONFIG_DIR` (see `scrub_claude_dir`).
+    scrub_claude_dir: bool,
+    /// Opens an API-key account's stored key (`apiKeyEnc`) or a profile's password.
+    decrypt: Decrypt,
+    /// Where askpass's broker listens (its socket's folder off Windows); `None`: no askpass.
+    askpass_dir: Option<PathBuf>,
+    route: RouteCheck,
+    heal_accounts: HealAccounts,
+    /// The OpenCode plugin's folder; `None`: the panes name none.
+    opencode: Option<PathBuf>,
+    /// The agent tools' plugin folder (flag `AGENT_TOOLS`); `None`: the panes get no tools.
+    tools: Option<PathBuf>,
+    /// The data folder that holds the library's skills and plugins (flag `MCP_LIBRARY`, #637),
+    /// absolute; `None`: the panes name none.
+    library: Option<PathBuf>,
+}
+
+/// The settings every pane starts from: read at startup, and again whenever the config changes
+/// ([`Launcher::reload`]).
+pub struct Launcher {
+    shell: ShellKind,
+    start_command: Option<String>,
+    /// `--run`, which stands in for the setting's command.
+    run: Option<String>,
+    pulse: Pulse,
+    queues: Option<(PathBuf, String)>,
+    home: PathBuf,
+    which: CachedWhich<Which>,
+    scrub_claude_dir: bool,
+    decrypt: Decrypt,
+    /// `claudeAccounts`.
+    accounts: Vec<Value>,
+    /// `settings.defaultClaudeAccountId`: the account a new pane gets.
+    default_account: Option<String>,
+    /// `~/.claude` holds settings a login account's pane in the home folder reads over its own
+    /// (#298): looked at with the accounts, at the start and at every config change.
+    home_settings: bool,
+    askpass_dir: Option<PathBuf>,
+    /// Started at the first SSH pane: a broker nobody asks costs a listener for nothing.
+    askpass: OnceCell<Arc<Askpass>>,
+    route: RouteCheck,
+    heal_accounts: HealAccounts,
+    /// The SSH exit relay every ssh spawn runs behind; `None`: plain ssh.
+    relay: Option<SshRelay>,
+    /// Where an SSH pane's helper is ([`installed_helper`]; a test's own): looked up once per
+    /// spawn, for its askpass lease and its relay alike (#852).
+    helper: HelperAt,
+    /// The OpenCode plugin's folder, and whether the plugin is in place there: put there at the
+    /// first pane with Pulse on (Pulse can be switched on later), once.
+    opencode: Option<PathBuf>,
+    opencode_ready: OnceCell<bool>,
+    /// The agent tools (flag `AGENT_TOOLS`), with a socket folder to listen in.
+    tools: Option<AgentTools>,
+    /// The commands that run here (#500): the app's [`crate::config::Confirmed`], handed in with
+    /// [`Launcher::set_confirmed`]. Never read from the config, whose entries only the start can
+    /// open (#864).
+    confirmed: Vec<String>,
+    /// The data folder of the library's skills and plugins ([`Machine::library`]), and the
+    /// plugin folders of what is installed there (#637): a local pane's Claude Code loads them.
+    library: Option<PathBuf>,
+    library_dirs: Vec<PathBuf>,
+    /// The data folder's holders (#765, flag `KEEP_TERMINALS`), for the run that owns it: every
+    /// pane's program runs in one. `None`: in the app's pty.
+    holders: Option<Arc<Holders>>,
+}
+
+/// `claudeAccounts`.
+fn accounts_of(config: &Config) -> Vec<Value> {
+    config.get("claudeAccounts").and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+impl Launcher {
+    /// `run`: `--run`, the run-on-open command in place of the setting's. `data_dir`: the data
+    /// folder this app runs on (`--data-dir`, else the native one), which keys the prompt queues
+    /// and holds askpass's socket and the SSH exit relay's captures; `None`: none of them.
+    pub fn new(config: &Config, run: Option<String>, data_dir: Option<&Path>) -> Launcher {
+        let inherited = crate::pulse::inherited_claude_config_dir().map(|(_, absolute)| absolute);
+        let profiles = manifold_home().map(|home| home.join("claude-profiles"));
+        let scrub = profiles.is_some_and(|root| scrub_claude_dir(inherited.as_deref(), &root));
+        if scrub {
+            log::info!("CLAUDE_CONFIG_DIR inherited from a Manifold pane: the panes go without");
+        }
+        let machine = Machine {
+            queues: manifold_home().zip(data_dir.map(instance_key)),
+            home: dirs::home_dir().unwrap_or_default(),
+            which: Box::new(manifold_term::which),
+            scrub_claude_dir: scrub,
+            // The data folder's key: the native one adopted Electron's at the start
+            // (config::load); a `--data-dir` folder has its own, which sealed its secrets.
+            decrypt: {
+                let dir = data_dir.map(Path::to_path_buf);
+                Arc::new(move |enc: &str| {
+                    let storage = SafeStorage::open_read_only(dir.as_deref()?).ok()?;
+                    decode_stored_key(&storage, enc).ok()
+                })
+            },
+            // A folder of its own: made 0700 off Windows, and swept of dead sockets.
+            askpass_dir: data_dir.map(|dir| dir.join("askpass")),
+            route: Box::new(check_route),
+            heal_accounts: Box::new(crate::pulse::heal_profiles),
+            // A folder the user set is theirs: then OpenCode reports nothing (spec decision 4).
+            opencode: data_dir.map(opencode::config_dir).filter(|_| {
+                let inherited = std::env::var(opencode::CONFIG_DIR_VAR).ok();
+                opencode::may_set(inherited.as_deref())
+            }),
+            // Absolute: Claude Code skips a relative folder.
+            tools: data_dir
+                .filter(|_| Flags::this_build().agent_tools)
+                .and_then(|dir| std::path::absolute(dir).ok())
+                .map(|dir| dir.join(PLUGIN_DIR)),
+            library: data_dir
+                .filter(|_| Flags::this_build().mcp_library)
+                .and_then(|dir| std::path::absolute(dir).ok()),
+        };
+        let mut launcher = Self::with(config, run, machine);
+        // Which also sweeps its folder. Without the helper beside the app (`cargo build -p
+        // manifold` alone does not build it) ssh runs plainly. The helper is asked for at each SSH
+        // pane's spawn: at the start, the holders' copy of it may still be on its way, and the
+        // first window must not wait for it (#844).
+        launcher.relay = data_dir.and_then(SshRelay::start);
+        // A stored password: askpass and its `ssh -V` probe start now, so the verdict is in by
+        // the first SSH pane (Electron's `startAppSshAskpass` warms at startup too).
+        let profiles = config.get("sshProfiles").and_then(Value::as_array);
+        let stored =
+            |p: &Value| p.get("passwordEnc").and_then(Value::as_str).is_some_and(|e| !e.is_empty());
+        if profiles.is_some_and(|ps| ps.iter().any(stored)) {
+            launcher.askpass();
+        }
+        launcher
+    }
+
+    /// For the window tests: every shell found on `PATH` is one that is not there, so a pane with a
+    /// shell of its own (or, on Windows, the system one) cannot start.
+    #[cfg(test)]
+    pub(crate) fn without_shells(config: &Config) -> Launcher {
+        let mut launcher = Launcher::new(config, None, None);
+        let nowhere = std::env::temp_dir().join("no-such-dir-424");
+        let which: Which = Box::new(move |cmd: &str| Some(nowhere.join(cmd)));
+        launcher.which = CachedWhich::new(which);
+        launcher
+    }
+
+    fn with(config: &Config, run: Option<String>, machine: Machine) -> Launcher {
+        let tools = machine.tools.zip(machine.askpass_dir.clone());
+        let open = machine.decrypt.clone();
+        let mut launcher = Launcher {
+            shell: ShellKind::System,
+            start_command: None,
+            run,
+            pulse: Pulse::default(),
+            queues: machine.queues,
+            home: machine.home,
+            which: CachedWhich::new(machine.which),
+            scrub_claude_dir: machine.scrub_claude_dir,
+            decrypt: machine.decrypt,
+            accounts: accounts_of(config),
+            default_account: None,
+            home_settings: false,
+            askpass_dir: machine.askpass_dir,
+            askpass: OnceCell::new(),
+            route: machine.route,
+            heal_accounts: machine.heal_accounts,
+            relay: None,
+            helper: Box::new(installed_helper),
+            opencode: machine.opencode,
+            opencode_ready: OnceCell::new(),
+            tools: tools.map(|(plugin, socks)| AgentTools::new(plugin, socks, open)),
+            confirmed: Vec::new(),
+            library: machine.library,
+            library_dirs: Vec::new(),
+            holders: None,
+        };
+        launcher.reload(config);
+        launcher
+    }
+
+    /// The settings as `config` has them now (Settings changed one, or a sync did): the panes
+    /// opened from here on start with them; the open ones keep what they started with.
+    pub fn reload(&mut self, config: &Config) {
+        let settings = config.get("settings");
+        let setting = |key: &str| settings.and_then(|s| s.get(key));
+        let pulse = |key: &str| {
+            setting("pulse").and_then(|p| p.get(key)).and_then(Value::as_bool).unwrap_or(false)
+        };
+        self.shell = setting("shell")
+            .and_then(Value::as_str)
+            .and_then(ShellKind::parse)
+            .unwrap_or(ShellKind::System);
+        self.start_command = self
+            .run
+            .clone()
+            .or_else(|| setting("startCommand").and_then(Value::as_str).map(Into::into));
+        self.pulse = Pulse { enabled: pulse("enabled"), usage: pulse("usage") };
+        // Settings' switch for the agent tools (#472), on unless switched off.
+        if let Some(tools) = &self.tools {
+            tools.set_on(setting("agentTools").and_then(Value::as_bool).unwrap_or(true));
+            // The MCP library's servers (#629): the agents started from here on get these.
+            let library = Flags::this_build().mcp_library;
+            tools.set_library(if library { mcp_library::servers(settings) } else { Vec::new() });
+        }
+        // The library's skills and plugins (#637): no disk here, the autosave reloads often.
+        self.library_dirs = self.library.as_deref().map_or_else(Vec::new, |data| {
+            let installed = |kind| library_items::installed(settings, kind);
+            library_items::plugin_folders(data, &installed(Kind::Skill), &installed(Kind::Plugin))
+        });
+        // One that came, by Settings or a sync, cannot wait for the next start.
+        let accounts = accounts_of(config);
+        if accounts != self.accounts {
+            (self.heal_accounts)(config);
+            self.accounts = accounts;
+        }
+        self.default_account = setting("defaultClaudeAccountId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(Into::into);
+        let login = |a: &Value| a.get("kind").and_then(Value::as_str) == Some("login");
+        // Only with a login account: without one nobody asks, and the disk stays untouched.
+        self.home_settings =
+            self.accounts.iter().any(login) && home_has_project_settings(&self.home);
+    }
+
+    /// This instance's prompt-queue root, where each pane's agent leaves its start report and
+    /// finds its queued prompts. `None` without a data folder (the gpui tests): nothing to read
+    /// or delete.
+    pub fn queue_root(&self) -> Option<PathBuf> {
+        self.queues.as_ref().map(|(home, key)| queue_root(home, key))
+    }
+
+    /// Queues in a test's own folder, never the user's `~/.manifold`.
+    #[cfg(test)]
+    pub fn set_queues(&mut self, home: PathBuf, key: &str) {
+        self.queues = Some((home, key.to_owned()));
+    }
+
+    /// The picks of a pane that is made new (a new tab, the first panes): the default account,
+    /// nothing else of its own (Electron's `seedAccount`). A split takes its pane's picks instead
+    /// ([`PaneLaunch::split`]), and a restored pane its leaf's.
+    pub fn fresh(&self) -> PaneLaunch {
+        PaneLaunch { account: self.default_account.clone(), ..PaneLaunch::default() }
+    }
+
+    /// The name of the account new panes get, or "System" without one (or with a deleted one).
+    pub fn default_account_name(&self) -> &str {
+        self.default_account.as_deref().and_then(|id| self.account_name(id)).unwrap_or("System")
+    }
+
+    /// Every account as (id, name), in the config's order.
+    pub fn accounts(&self) -> Vec<(String, String)> {
+        let text = |a: &Value, key: &str| a.get(key).and_then(Value::as_str).map(String::from);
+        self.accounts.iter().filter_map(|a| Some((text(a, "id")?, text(a, "name")?))).collect()
+    }
+
+    /// The name of account `id`; `None` for an id that names no account (deleted, or from
+    /// another device), which runs as System, as in Electron.
+    pub fn account_name(&self, id: &str) -> Option<&str> {
+        self.account(id)?.get("name")?.as_str()
+    }
+
+    /// The commands confirmed on this device ([`crate::config::Confirmed`], fingerprints): the
+    /// panes started from here on type them.
+    pub fn set_confirmed(&mut self, confirmed: &[String]) {
+        self.confirmed = confirmed.to_vec();
+    }
+
+    /// Whether a pane under account `id` in `folder` gets `~/.claude`'s settings over its
+    /// account's own (#298): a login account in the home folder while those settings exist.
+    pub fn home_settings_win(&self, id: &str, folder: &Path) -> bool {
+        self.home_settings && home_settings_win(self.account(id), folder, &self.home, cfg!(windows))
+    }
+
+    fn account(&self, id: &str) -> Option<&Value> {
+        self.accounts.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+    }
+
+    /// `command`, unless it is not confirmed on this device (#500); `--run` is the user's own.
+    fn held(&self, command: Option<&str>) -> Option<String> {
+        // Compared as typed: the launch trims what it resolves, `--run` is taken as given.
+        let run = self.run.as_deref().map(confirmed_commands::fingerprint);
+        let runs = |c: &str| {
+            run == Some(confirmed_commands::fingerprint(c))
+                || confirmed_commands::runs(&self.confirmed, c)
+        };
+        command.filter(|&c| !runs(c)).map(Into::into)
+    }
+
+    /// Pane `id` with its own picks `pane`, outside a workspace.
+    #[cfg(test)]
+    pub fn launch(&self, id: PaneId, pane: &PaneLaunch) -> Launch {
+        self.launch_in(id, pane, &PaneLaunch::default())
+    }
+
+    /// Pane `id` with its own picks `pane`, in a workspace with `workspace`'s shell and run-on-open
+    /// command: the level between the pane's and the settings'.
+    pub fn launch_in(&self, id: PaneId, pane: &PaneLaunch, workspace: &PaneLaunch) -> Launch {
+        let kind = spawn_shell_kind(pane.shell.as_deref(), workspace.shell.as_deref(), self.shell);
+        let shell_env = std::env::var("SHELL").ok();
+        let system_root = std::env::var("SystemRoot").ok();
+        let prompt = std::env::var("PROMPT").ok();
+        let which = |cmd: &str| self.which.get(cmd, Instant::now);
+        let shell = resolve_shell(
+            kind,
+            &ShellEnv {
+                windows: cfg!(windows),
+                shell_env: shell_env.as_deref(),
+                system_root: system_root.as_deref(),
+                prompt: prompt.as_deref(),
+                which: &which,
+            },
+        );
+        let pane_id = layout::leaf_id(id);
+        let mut env = pane_env(&pane_id, self.pulse, |id| {
+            self.queues.as_ref().and_then(|(home, key)| pane_queue_dir(home, key, id))
+        });
+        env.extend(shell.env.into_iter().map(|(key, value)| (key, Some(value))));
+        let account = pane.account.as_deref().and_then(|id| self.account(id));
+        let profiles = self.home.join(".manifold");
+        let decrypt = |enc: &str| (self.decrypt)(enc).map(|key| key.as_str().to_owned());
+        let (vars, account_error) = match account_env(account, &profiles, decrypt) {
+            Ok(vars) => (vars, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        if !vars.iter().any(|(key, _)| key == "CLAUDE_CONFIG_DIR") {
+            self.scrub(&mut env);
+        }
+        env.extend(vars.into_iter().map(|(key, value)| (key, Some(value))));
+        if let Some(dir) = self.opencode_dir() {
+            env.push((opencode::CONFIG_DIR_VAR.into(), Some(dir.to_string_lossy().into_owned())));
+        }
+        let inherited = |key: &str| std::env::var(key).ok();
+        // The MCP servers its workspace chose (#631), or all of them.
+        let choice = workspace.mcp_servers.as_deref();
+        let tools = self.tools.as_ref().filter(|t| t.serves_for(choice));
+        env.extend(tools_env(tools, id, choice, &self.library_dirs(), inherited));
+        let command = resolve_start_command(
+            pane.start_command.as_deref(),
+            workspace.start_command.as_deref(),
+            self.start_command.as_deref(),
+        );
+        // Without its account it types nothing anyway.
+        let held = self.held(command.as_deref()).filter(|_| account_error.is_none());
+        let lines = if account_error.is_some() || held.is_some() {
+            Vec::new()
+        } else {
+            start_command_lines(command.as_deref())
+        };
+        Launch {
+            spec: SpawnSpec {
+                program: shell.file,
+                args: shell.args,
+                cwd: resolve_spawn_cwd(pane.cwd.as_deref(), Path::is_dir, &self.home),
+                env,
+            },
+            lines,
+            account_error,
+            guards: None,
+            ssh_label: None,
+            held,
+            keep: self.keep(id),
+        }
+    }
+
+    /// Pane `id`'s holder to be, when its program is to outlive the app.
+    fn keep(&self, id: PaneId) -> Option<Keep> {
+        let holders = self.holders.clone()?;
+        Some(Keep { holders, leaf: layout::leaf_id(id) })
+    }
+
+    /// The data folder's holders (#765): from now on every pane's program runs in one, and the
+    /// agent tools listen where a shell that ran on through a restart calls them.
+    pub fn keep_terminals(&mut self, holders: Option<Arc<Holders>>) {
+        let name = holders.as_ref().and_then(|holders| holders.tools_name());
+        if let (Some(tools), Some(holders), Some(name)) = (&mut self.tools, &holders, name) {
+            let folder = holders.tools_folder(tools.sock_dir(), &name);
+            tools.listen_at(name, folder);
+        }
+        self.holders = holders;
+    }
+
+    /// Pane `id`'s agent tools from before the restart (#765), its shell having run on in its
+    /// holder; `workspace`: its workspace's picks, as at a launch.
+    pub fn restore_tools(&self, id: PaneId, workspace: &PaneLaunch, kept: &KeptTools) -> bool {
+        let choice = workspace.mcp_servers.as_deref();
+        let tools = self.tools.as_ref();
+        tools.is_some_and(|t| t.restore(id, choice, &kept.address, &kept.token, kept.root))
+    }
+
+    /// The data folder's holders, when pane programs run in them.
+    pub fn holders(&self) -> Option<&Arc<Holders>> {
+        self.holders.as_ref()
+    }
+
+    /// An inherited `CLAUDE_CONFIG_DIR` that is a pane's Claude account goes (`scrub_claude_dir`).
+    fn scrub(&self, env: &mut Vec<(String, Option<String>)>) {
+        if self.scrub_claude_dir {
+            env.push(("CLAUDE_CONFIG_DIR".into(), None));
+        }
+    }
+
+    /// What agent pane `id`'s process gets on top of the app's environment: a parent Manifold's
+    /// Claude account and tools go, as for a terminal pane, and so do the pane variables: no
+    /// terminal, it has none of its own, and a parent pane's id and prompt queue must not reach
+    /// its agent's hooks.
+    pub fn agent_env(&self, id: PaneId) -> Vec<(String, Option<String>)> {
+        let mut env: Vec<_> = PANE_VARS.iter().map(|key| ((*key).to_owned(), None)).collect();
+        self.scrub(&mut env);
+        let library = self.library_dirs();
+        env.extend(tools_env(None, id, None, &library, |key| std::env::var(key).ok()));
+        env
+    }
+
+    /// The plugin folders of the library's skills and plugins a pane starting now names (#637):
+    /// only the ones there (a folder an install has not put in place yet would be named for
+    /// nothing).
+    fn library_dirs(&self) -> Vec<&Path> {
+        self.library_dirs.iter().map(PathBuf::as_path).filter(|dir| dir.is_dir()).collect()
+    }
+
+    /// The OpenCode plugin's folder for a pane starting now: with Pulse on, and once the plugin is
+    /// in place (a folder that cannot be written is not named: OpenCode would find no plugin).
+    fn opencode_dir(&self) -> Option<&Path> {
+        let dir = self.opencode.as_deref().filter(|_| self.pulse.enabled)?;
+        let ready = self.opencode_ready.get_or_init(|| {
+            opencode::install(dir)
+                .inspect_err(|e| log::warn!("pulse: the OpenCode plugin was not put in place: {e}"))
+                .is_ok()
+        });
+        ready.then_some(dir)
+    }
+
+    /// Pane `id` as [`Launcher::launch_in`] starts it, or with the system ssh when it has an SSH
+    /// target; `Err` says why that target does not connect (it never falls back to a shell).
+    /// `profiles`: `sshProfiles` as the config has them now.
+    pub fn launch_pane(
+        &self,
+        id: PaneId,
+        pane: &PaneLaunch,
+        workspace: &PaneLaunch,
+        profiles: &[Value],
+    ) -> Result<Launch, String> {
+        match &pane.ssh {
+            Some(ssh) => self.launch_ssh(id, pane, ssh, profiles),
+            None => Ok(self.launch_in(id, pane, workspace)),
+        }
+    }
+
+    fn launch_ssh(
+        &self,
+        id: PaneId,
+        pane: &PaneLaunch,
+        ssh: &Value,
+        profiles: &[Value],
+    ) -> Result<Launch, String> {
+        let reference = SshRef::from_json(ssh).ok_or_else(|| ref_refusal(ssh))?;
+        self.key_folder_of(&reference, profiles)?;
+        let key_exists = |file: &str| identity_file_on_disk(file, &self.home, Path::exists);
+        let spawn = resolve_spawn(&reference, profiles, pane.ssh_session.as_deref(), &key_exists)
+            .ok_or_else(|| spawn_refusal(&reference, profiles))?;
+        let program = self
+            .which
+            .get("ssh", Instant::now)
+            .ok_or_else(|| "ssh client not found on this system".to_owned())?;
+        let pane_id = layout::leaf_id(id);
+        let mut env = pane_env(&pane_id, self.pulse, |id| {
+            self.queues.as_ref().and_then(|(home, key)| pane_queue_dir(home, key, id))
+        });
+        // No account: a decrypted API key must not reach the ssh client's environment.
+        self.scrub(&mut env);
+        let decrypt = self.decrypt.clone();
+        // One look for the whole spawn (#852): its stored password's answer and its relay run the
+        // same helper, and a holders' copy that cannot run here is tried once for this pane.
+        let helper = (self.helper)();
+        // No wait for the `ssh -V` verdict here (the UI thread): the startup waits for it once
+        // ([`Launcher::settle_askpass`]); until it is in, the screen reader answers.
+        let lease = self.askpass().and_then(|askpass| {
+            askpass.lease(
+                &program,
+                &spawn.args,
+                helper.as_deref(),
+                spawn.password_enc.as_deref(),
+                spawn.identity_file.as_deref(),
+                move |enc| decrypt(enc),
+            )
+        });
+        if let Some(lease) = &lease {
+            env.extend(lease.env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))));
+            env.extend(lease.remove.iter().map(|k| ((*k).to_owned(), None)));
+            // The lease ends with the pane ([`Launcher::ssh_ended`]).
+            if let Some(askpass) = self.askpass.get() {
+                askpass.attach(&lease.token, id);
+            }
+        }
+        // Without askpass the screen reader answers, never through a jump host: the hop prompts
+        // on this same terminal, and its prompt looks like ours. The profile's own is known now;
+        // one the user's ssh_config adds only `ssh -G` tells, so the route decides at the prompt.
+        let password = match (&spawn.password_enc, &lease) {
+            (Some(enc), None) if !spawn.proxy_jump => (self.decrypt)(enc).map(|password| {
+                let route = Route::default();
+                (self.route)(&route, &program, &spawn.args);
+                // The key as ssh names it in its passphrase question. One with a `%h` or `%r`
+                // stays unresolved: its passphrase is the user's to type.
+                let env = path_env(&self.home);
+                let key = spawn.identity_file.as_deref();
+                let key = key.and_then(|k| normalize_ssh_path(k, &env, Tokens::default()));
+                (password, route, key)
+            }),
+            _ => None,
+        };
+        // The pane's own lines replace the profile's ([`init_steps`]): the one that would run.
+        let own = pane.start_command.as_deref();
+        let used =
+            if start_command_lines(own).is_empty() { spawn.init_command.as_deref() } else { own };
+        let held = self.held(used);
+        let steps = if held.is_some() {
+            Vec::new()
+        } else {
+            init_steps(spawn.init_command.as_deref(), own)
+        };
+        // Last, so askpass and the route saw the ssh itself: behind the relay, the pty runs the
+        // helper, which runs this ssh.
+        let wrapped = match (&self.relay, &helper) {
+            (Some(relay), Some(helper)) => relay.wrap(id, helper, &program, &spawn.args),
+            _ => None,
+        };
+        let (program, args) = wrapped.unwrap_or((program, spawn.args));
+        Ok(Launch {
+            spec: SpawnSpec {
+                program,
+                args,
+                cwd: resolve_spawn_cwd(pane.cwd.as_deref(), Path::is_dir, &self.home),
+                env,
+            },
+            lines: Vec::new(),
+            account_error: None,
+            guards: Some(SshGuards::new(password, steps, 0)),
+            ssh_label: self.ssh_label(pane, profiles),
+            held,
+            keep: self.keep(id),
+        })
+    }
+
+    /// The name an SSH pane's header shows, also when it does not connect; `None` for a pane
+    /// without a target.
+    pub fn ssh_label(&self, pane: &PaneLaunch, profiles: &[Value]) -> Option<String> {
+        let target = pane.ssh.as_ref()?;
+        Some(match SshRef::from_json(target) {
+            Some(reference) => label(&reference, &target_list(profiles, &config_hosts(&self.home))),
+            None => "ssh".into(),
+        })
+    }
+
+    /// Askpass, started on first use; `None` without a folder for it.
+    fn askpass(&self) -> Option<&Arc<Askpass>> {
+        let dir = self.askpass_dir.as_ref()?;
+        Some(self.askpass.get_or_init(|| {
+            let env = path_env(&self.home);
+            if app_helper().is_none() {
+                // `cargo build -p manifold` alone does not build it (it is manifold_askpass's).
+                log::warn!("no manifold-askpass beside the app: stored SSH passwords are typed");
+            }
+            // Each lease names its spawn's helper: this may run at the start (#844).
+            let askpass = Askpass::start(dir, env, Arc::new(probe_ssh_version));
+            if let Some(ssh) = self.which.get("ssh", Instant::now) {
+                askpass.warm(&ssh);
+            }
+            Arc::new(askpass)
+        }))
+    }
+
+    /// The panes of a restored session start right after the `ssh -V` probe did, before any
+    /// window is open: give it a moment rather than answer them by reading the screen. Only when
+    /// one of `panes` is an SSH pane with a stored password, and askpass has started.
+    pub fn settle_askpass<'a>(
+        &self,
+        panes: impl IntoIterator<Item = &'a PaneLaunch>,
+        profiles: &[Value],
+    ) {
+        if !panes.into_iter().any(|pane| has_stored_password(pane, profiles)) {
+            return;
+        }
+        if let (Some(askpass), Some(ssh)) =
+            (self.askpass.get(), self.which.get("ssh", Instant::now))
+        {
+            askpass.wait_warm(&ssh, PROBE_WAIT);
+        }
+    }
+
+    /// Pane `id`'s program (its shell, its ssh, or its agent) started as process `pid`: its
+    /// askpass lease and its agent tools' token answer only that process and what it starts (#503).
+    pub fn bind_pane(&self, id: PaneId, pid: u32) {
+        if let Some(askpass) = self.askpass.get() {
+            askpass.bind_pty(id, pid);
+        }
+        if let Some(tools) = &self.tools {
+            tools.bind(id, pid);
+        }
+    }
+
+    /// Pane `id`'s shell has ended, or never started: its askpass lease goes with it, and its
+    /// relay's capture. What that said ([`SshRelay::finish`]); `None`: the screen decides.
+    pub fn ssh_ended(&self, id: PaneId) -> Option<Option<ExitReason>> {
+        if let Some(askpass) = self.askpass.get() {
+            askpass.drop_pty(id);
+        }
+        // Called for every pane that goes, a local one too: its agent tools' token goes with it.
+        if let Some(tools) = &self.tools {
+            tools.drop_pane(id);
+        }
+        self.relay.as_ref()?.finish(id)
+    }
+}
+
+impl Launcher {
+    /// What the panes' agents ask for (flag `AGENT_TOOLS`), for the main window; once.
+    pub fn take_tool_requests(&mut self) -> Option<async_channel::Receiver<ToolRequest>> {
+        self.tools.as_mut()?.take_requests()
+    }
+
+    /// Agent pane `id`'s servers (#408), as ACP's `session/new` offers them to its agent, with a
+    /// fresh token: Manifold's own tools while they are on, and the MCP library's programs
+    /// (#629), the ones its workspace chose (`choice`, #631; `None`: all). Empty: none (flag
+    /// off, no helper beside the app, no listener).
+    pub fn agent_pane_tools(&self, id: PaneId, choice: Option<&[String]>) -> Vec<Value> {
+        let Some(tools) = self.tools.as_ref().filter(|t| t.serves_for(choice)) else {
+            return Vec::new();
+        };
+        let Some(vars) = tools.pane_env(id, choice) else { return Vec::new() };
+        let own = tools.is_on().then(|| manifold_core::agent_tools::acp_server(&vars)).flatten();
+        let mut servers = mcp_library::acp_servers(&vars, own, &tools.library_for(choice));
+        // The workspace's About (#1091) beside Manifold's own server.
+        if let Some(about) =
+            tools.is_on().then(|| manifold_core::agent_tools::acp_about_server(&vars)).flatten()
+        {
+            servers.insert(1.min(servers.len()), about);
+        }
+        servers
+    }
+
+    /// The shell a pane with `pane`'s picks, in a workspace with `workspace`'s, runs.
+    pub fn shell_kind(&self, pane: &PaneLaunch, workspace: &PaneLaunch) -> ShellKind {
+        spawn_shell_kind(pane.shell.as_deref(), workspace.shell.as_deref(), self.shell)
+    }
+
+    /// The Customise drawer's agent's environment (#995): its way to Manifold's tools as
+    /// [`manifold_core::customise_run::PANE`], with no library server, and without the plugin
+    /// folder or OpenCode config of a Manifold this app was started from. No tools here (flag
+    /// off, no helper beside the app, no listener): their variables go too.
+    pub fn customise_env(&self) -> Vec<(String, Option<String>)> {
+        let pane = manifold_core::customise_run::PANE;
+        let mut env: Vec<(String, Option<String>)> =
+            [PLUGIN_DIRS_VAR, OPENCODE_CONTENT_VAR].map(|k| (k.to_owned(), None)).into();
+        // No PowerShell tool on Windows either: `--tools` leaves it out, and this as well.
+        env.push(("CLAUDE_CODE_USE_POWERSHELL_TOOL".into(), Some("0".into())));
+        match self.tools.as_ref().and_then(|tools| tools.pane_env(pane, Some(&[]))) {
+            Some(vars) => env.extend(vars.map(|(k, v)| (k.to_owned(), Some(v)))),
+            None => env.extend(TOOL_VARS.map(|k| (k.to_owned(), None))),
+        }
+        env
+    }
+
+    /// Pane `id`'s question is answered: its agent may ask again.
+    pub fn tool_answered(&self, id: PaneId) {
+        if let Some(tools) = &self.tools {
+            tools.answered(id);
+        }
+    }
+
+    pub fn agent_tools(&self) -> Option<&AgentTools> {
+        self.tools.as_ref()
+    }
+}
+
+/// A local pane's agent tools: its plugin folder after the user's own in `CLAUDE_CODE_PLUGIN_DIRS`,
+/// OpenCode's way to the servers, and its token (`inherited`: the app's own environment). `tools`:
+/// `None` when a pane starting now gets none (the tools switched off and no library server);
+/// `choice`: the servers its workspace chose (#631; `None`: all). A pane
+/// that gets none (flag off, no helper, no listener) still loses what it inherited from the
+/// Manifold this app was started from: that one's plugin, server and token. `library`: the
+/// plugin folders of the library's skills and plugins (#637), named whether tools come or not.
+fn tools_env(
+    tools: Option<&AgentTools>,
+    id: PaneId,
+    choice: Option<&[String]>,
+    library: &[&Path],
+    inherited: impl Fn(&str) -> Option<String>,
+) -> Vec<(String, Option<String>)> {
+    let given = tools.and_then(|tools| {
+        // The token first: it starts the listener, which puts the plugin in place.
+        let vars = tools.pane_env(id, choice)?;
+        let plugin = tools.plugin_for(choice)?;
+        Some(Given { plugin, vars, own: tools.is_on(), library: tools.library_for(choice) })
+    });
+    given_env(given, library, inherited)
+}
+
+/// What a pane's agents are given: the plugin's folder, the pane's way to the app (`vars`),
+/// whether Manifold's own tools are on, and the MCP library's servers (#629), the ones the
+/// pane's workspace chose (#631).
+struct Given {
+    plugin: PathBuf,
+    vars: [(&'static str, String); 3],
+    own: bool,
+    library: Vec<mcp_library::Server>,
+}
+
+/// [`tools_env`] for what the pane is `given` (`None`: nothing) and the `library`'s folders.
+fn given_env(
+    given: Option<Given>,
+    library: &[&Path],
+    inherited: impl Fn(&str) -> Option<String>,
+) -> Vec<(String, Option<String>)> {
+    use manifold_core::agent_tools::{opencode_content_of, plugin_dirs_of};
+    let mut env = Vec::new();
+    let dirs = inherited(PLUGIN_DIRS_VAR);
+    let tools = given.as_ref().map(|g| g.plugin.as_path());
+    let ours: Vec<&Path> = tools.into_iter().chain(library.iter().copied()).collect();
+    if let Some(dirs) = plugin_dirs_of(dirs.as_deref(), &ours, cfg!(windows)) {
+        env.push((PLUGIN_DIRS_VAR.to_owned(), dirs));
+    }
+    // OpenCode's servers: Manifold's own while it is on, and the MCP library's (#629).
+    let config = given.as_ref().and_then(|g| {
+        let (_, helper) = g.vars.iter().find(|(k, _)| *k == HELPER_VAR)?;
+        mcp_library::opencode_config(helper, g.own, &g.library)
+    });
+    let content = inherited(OPENCODE_CONTENT_VAR);
+    if let Some(content) = opencode_content_of(content.as_deref(), config) {
+        env.push((OPENCODE_CONTENT_VAR.to_owned(), content));
+    }
+    match given {
+        Some(given) => env.extend(given.vars.map(|(k, v)| (k.to_owned(), Some(v)))),
+        None => env.extend(TOOL_VARS.map(|k| (k.to_owned(), None))),
+    }
+    env
+}
+
+/// The variables that give a pane's agent its way to the app.
+const TOOL_VARS: [&str; 3] = [HELPER_VAR, SOCK_VAR, TOKEN_VAR];
+
+/// Whether `pane` is an SSH pane on a profile with a stored password.
+fn has_stored_password(pane: &PaneLaunch, profiles: &[Value]) -> bool {
+    let Some(SshRef::Profile { id }) = pane.ssh.as_ref().and_then(SshRef::from_json) else {
+        return false;
+    };
+    profiles.iter().any(|p| {
+        p.get("id").and_then(Value::as_str) == Some(id.as_str())
+            && p.get("passwordEnc").and_then(Value::as_str).is_some_and(|e| !e.is_empty())
+    })
+}
+
+/// The paths `ssh -G` prints, read as this machine spells them.
+fn path_env(home: &Path) -> PathEnv {
+    let user = std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).ok();
+    PathEnv {
+        windows: cfg!(windows),
+        home: home.to_string_lossy().into_owned(),
+        program_data: std::env::var("ProgramData").ok(),
+        username: user.filter(|u| !u.is_empty()),
+    }
+}
+
+/// An SSH pane's route, from its `ssh -G` on a thread of its own: it ends long before ssh gets
+/// to a password prompt. No answer (it failed, or no thread) leaves the route unknown: typed by
+/// the user.
+fn check_route(route: &Route, ssh: &Path, args: &[String]) {
+    let (route, ssh, args) = (route.clone(), ssh.to_path_buf(), args.to_vec());
+    let home = dirs::home_dir().unwrap_or_default();
+    let spawned = std::thread::Builder::new().name("ssh-route".into()).spawn(move || {
+        if let Some(cfg) = manifold_askpass::ssh_g(&ssh, &args, &path_env(&home)) {
+            route.set_direct(!cfg.has_hop());
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("no thread for ssh -G ({e}): the stored password is typed by hand");
+    }
+}
+
+/// How long the startup waits for the `ssh -V` verdict, at most; an SFTP connect too, off the UI
+/// thread.
+const PROBE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// How the SFTP window opens a host (#21): the ssh to run, its arguments and environment, and
+/// what its asking askpass lease is taken with ([`SftpStart::lease`], off the UI thread).
+pub struct SftpStart {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, Option<String>)>,
+    pub label: String,
+    asking: Option<Asking>,
+}
+
+struct Asking {
+    askpass: Arc<Askpass>,
+    password_enc: Option<String>,
+    identity_file: Option<String>,
+    decrypt: Decrypt,
+    prompter: manifold_askpass::Prompter,
+}
+
+/// An SFTP connection's askpass lease: released when dropped, so a connect given up halfway (Back,
+/// Local, another host) lets it go as soon as its ssh has ended.
+pub struct SftpLease {
+    askpass: Arc<Askpass>,
+    token: String,
+}
+
+impl SftpLease {
+    /// Its ssh started as process `pid`: only that one and what it starts are answered (#503).
+    pub fn bind(&self, pid: u32) {
+        self.askpass.bind(&self.token, pid);
+    }
+}
+
+impl Drop for SftpLease {
+    fn drop(&mut self) {
+        self.askpass.cancel(&self.token);
+    }
+}
+
+impl SftpStart {
+    /// Takes the askpass lease (none where askpass does not work here) and puts its variables
+    /// into [`SftpStart::env`]. Waits for the `ssh -V` verdict up to [`PROBE_WAIT`]: call it on
+    /// the thread that runs the ssh, never the UI thread.
+    pub fn lease(&mut self) -> Option<SftpLease> {
+        let Asking { askpass, password_enc, identity_file, decrypt, prompter } =
+            self.asking.take()?;
+        askpass.wait_warm(&self.program, PROBE_WAIT);
+        let lease = askpass.lease_asking(
+            &self.program,
+            &self.args,
+            installed_helper().as_deref(),
+            password_enc.as_deref(),
+            identity_file.as_deref(),
+            move |enc| decrypt(enc),
+            prompter,
+        )?;
+        self.env.extend(lease.env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))));
+        self.env.extend(lease.remove.iter().map(|k| ((*k).to_owned(), None)));
+        Some(SftpLease { askpass, token: lease.token })
+    }
+}
+
+impl Launcher {
+    /// The ssh for `reference`'s SFTP connection, or why there is none. Every question ssh asks
+    /// goes to `prompter`; without askpass here (no helper, an ssh too old for
+    /// `SSH_ASKPASS_REQUIRE`) only a key or the agent can log in.
+    pub fn sftp_start(
+        &self,
+        reference: &SshRef,
+        profiles: &[Value],
+        prompter: manifold_askpass::Prompter,
+    ) -> Result<SftpStart, String> {
+        self.key_folder_of(reference, profiles)?;
+        let key_exists = |file: &str| identity_file_on_disk(file, &self.home, Path::exists);
+        let spawn = manifold_sftp::connect::sftp_spawn(reference, profiles, &key_exists)?;
+        let secrets = (spawn.password_enc, spawn.identity_file);
+        self.asking_start(spawn.args, spawn.label, secrets, prompter)
+    }
+
+    /// The ssh for port forward `f` (#387), the way SFTP's is made: no terminal, every question
+    /// to `prompter`.
+    pub fn forward_start(
+        &self,
+        f: &manifold_core::port_forward::PortForward,
+        profiles: &[Value],
+        prompter: manifold_askpass::Prompter,
+    ) -> Result<SftpStart, String> {
+        self.key_folder_of(&f.ssh, profiles)?;
+        let key_exists = |file: &str| identity_file_on_disk(file, &self.home, Path::exists);
+        let spawn = manifold_core::port_forward::spawn(f, profiles, &key_exists)?;
+        let secrets = (spawn.password_enc, spawn.identity_file);
+        self.asking_start(spawn.args, spawn.label, secrets, prompter)
+    }
+
+    /// The ssh for an agent's `ssh_run` of `command` on profile `p` (#402), made as a port
+    /// forward's is: no terminal, the stored password through askpass, every other question to
+    /// `prompter`.
+    pub fn ssh_run_start(
+        &self,
+        p: &Value,
+        command: &str,
+        prompter: manifold_askpass::Prompter,
+    ) -> Result<SftpStart, String> {
+        if let Some(problem) = key_folder_problem(p, &self.home, Path::is_dir) {
+            return Err(problem.to_owned());
+        }
+        let key_exists = |file: &str| identity_file_on_disk(file, &self.home, Path::exists);
+        let args = manifold_core::agent_tools::ssh_run_argv(p, command, &key_exists)?;
+        let text = |key: &str| p.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+        let name = text("name").unwrap_or("ssh").to_owned();
+        let secret = |key: &str| text(key).map(str::to_owned);
+        self.asking_start(args, name, (secret("passwordEnc"), secret("identityFile")), prompter)
+    }
+
+    /// The key file of `reference`'s profile is a folder here (#740): nothing starts, and this is
+    /// why.
+    fn key_folder_of(&self, reference: &SshRef, profiles: &[Value]) -> Result<(), String> {
+        let SshRef::Profile { id } = reference else { return Ok(()) };
+        let p = profiles.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id.as_str()));
+        match p.and_then(|p| key_folder_problem(p, &self.home, Path::is_dir)) {
+            Some(problem) => Err(problem.to_owned()),
+            None => Ok(()),
+        }
+    }
+
+    /// An ssh without a terminal: `secrets` is the profile's stored password (encrypted) and its
+    /// own key, for the asking askpass lease.
+    fn asking_start(
+        &self,
+        args: Vec<String>,
+        label: String,
+        secrets: (Option<String>, Option<String>),
+        prompter: manifold_askpass::Prompter,
+    ) -> Result<SftpStart, String> {
+        let program = self
+            .which
+            .get("ssh", Instant::now)
+            .ok_or_else(|| "ssh client not found on this system".to_owned())?;
+        let (password_enc, identity_file) = secrets;
+        let asking = self.askpass().map(|askpass| Asking {
+            askpass: askpass.clone(),
+            password_enc,
+            identity_file,
+            decrypt: self.decrypt.clone(),
+            prompter,
+        });
+        let mut env: Vec<(String, Option<String>)> = Vec::new();
+        // No account: a decrypted API key must not reach the ssh client's environment.
+        self.scrub(&mut env);
+        Ok(SftpStart { program, args, env, label, asking })
+    }
+}
+
+/// An SSH pane without a tmux session id gets one (Electron's `ensurePane`, for every SSH leaf:
+/// the profile decides at the spawn whether it is used). Returns the new id, for the leaf.
+pub fn give_ssh_session(launch: &mut PaneLaunch) -> Option<String> {
+    if launch.ssh.is_none() || launch.ssh_session.is_some() {
+        return None;
+    }
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let bytes = uuid::Uuid::new_v4().into_bytes();
+    let id: String =
+        bytes[..8].iter().map(|b| ALPHABET[usize::from(*b) % ALPHABET.len()] as char).collect();
+    launch.ssh_session = Some(id.clone());
+    Some(id)
+}
+
+/// The host aliases of `~/.ssh/config`; none when it is missing or unreadable.
+pub fn config_hosts(home: &Path) -> Vec<String> {
+    let content = std::fs::read_to_string(home.join(".ssh").join("config")).ok();
+    content.map(|c| manifold_core::ssh::parse_config_hosts(&c)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Askpass, ExitReason, Launcher, Machine, SshRelay, instance_key, manifold_home, path_env,
+        queue_root,
+    };
+    use manifold_config::repair::{Platform, repair};
+    use manifold_core::shell::PaneLaunch;
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+
+    fn launcher(config: serde_json::Value, run: Option<&str>) -> Launcher {
+        launcher_on(config, run, false)
+    }
+
+    /// `l` with `commands` confirmed on this device, as the app hands them in (#864).
+    fn confirmed(mut l: Launcher, commands: &[&str]) -> Launcher {
+        l.set_confirmed(&commands.iter().map(|c| c.to_string()).collect::<Vec<_>>());
+        l
+    }
+
+    fn launcher_on(config: serde_json::Value, run: Option<&str>, scrub: bool) -> Launcher {
+        launcher_at(config, run, scrub, PathBuf::from("/home-of-user"))
+    }
+
+    fn launcher_at(
+        config: serde_json::Value,
+        run: Option<&str>,
+        scrub: bool,
+        home: PathBuf,
+    ) -> Launcher {
+        let config = repair(&config, Platform::current());
+        let which = Box::new(|cmd: &str| {
+            Some(PathBuf::from(if cfg!(windows) {
+                format!("C:\\on-path\\{cmd}.exe")
+            } else {
+                format!("/on-path/{cmd}")
+            }))
+        });
+        let machine = Machine {
+            queues: Some((PathBuf::from("/h/.manifold"), "key".to_owned())),
+            home,
+            which,
+            scrub_claude_dir: scrub,
+            // A stand-in for safeStorage: `enc:<key>` opens, anything else does not.
+            decrypt: std::sync::Arc::new(|enc: &str| {
+                enc.strip_prefix("enc:").map(|k| zeroize::Zeroizing::new(k.to_owned()))
+            }),
+            askpass_dir: None,
+            // Decided at once, as if `ssh -G` had answered: direct, unless the args name the
+            // host the tests' ssh_config puts behind a jump host.
+            route: Box::new(|route, _, args| {
+                route.set_direct(!args.iter().any(|a| a.ends_with("behind.lan")));
+            }),
+            heal_accounts: Box::new(|_| {}),
+            opencode: None,
+            tools: None,
+            library: None,
+        };
+        Launcher::with(&config, run.map(Into::into), machine)
+    }
+
+    /// An account that comes is healed at once, by Settings or a sync alike. The ones at the start
+    /// are `main`'s, and the autosave's reload every few seconds must cost nothing.
+    #[test]
+    fn a_reload_heals_the_accounts_only_when_they_changed() {
+        let a = json!({"id": "a", "name": "A", "kind": "login"});
+        let b = json!({"id": "b", "name": "B", "kind": "login"});
+        let healed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut l = launcher(json!({"claudeAccounts": [a.clone()]}), None);
+        let count = healed.clone();
+        l.heal_accounts = Box::new(move |_| count.set(count.get() + 1));
+        let config = |v: serde_json::Value| repair(&v, Platform::current());
+
+        l.reload(&config(json!({"claudeAccounts": [a.clone()]})));
+        assert_eq!(healed.get(), 0, "nothing changed");
+        let more = config(json!({"claudeAccounts": [a, b]}));
+        l.reload(&more);
+        assert_eq!(healed.get(), 1);
+        l.reload(&more);
+        assert_eq!(healed.get(), 1, "only once");
+    }
+
+    fn var<'a>(launch: &'a super::Launch, key: &str) -> Option<&'a str> {
+        launch.spec.env.iter().find(|(k, _)| k == key).expect(key).1.as_deref()
+    }
+
+    /// #765: with the data folder's holders, a pane's program is to run in one of its own, named
+    /// by its leaf; without them, in the app as before.
+    #[test]
+    fn a_pane_runs_in_a_holder_only_with_the_folders_holders() {
+        let mut l = launcher(json!({}), None);
+        assert!(l.launch(4, &PaneLaunch::default()).keep.is_none());
+        let dir = tempfile::tempdir().unwrap();
+        l.keep_terminals(Some(crate::holders::tests::fake(dir.path())));
+        let keep = l.launch(4, &PaneLaunch::default()).keep.expect("in a holder");
+        assert_eq!(keep.leaf, "pane-4");
+    }
+
+    #[test]
+    fn the_prompt_queues_follow_the_data_folder() {
+        let config = repair(&json!({}), Platform::current());
+        // No data folder (the gpui tests): no queue, so closing a pane deletes none of the app's.
+        assert_eq!(Launcher::new(&config, None, None).queue_root(), None);
+        let dir = Path::new("/tmp/check-run");
+        let want = manifold_home().map(|home| queue_root(&home, &instance_key(dir)));
+        assert_eq!(Launcher::new(&config, None, Some(dir)).queue_root(), want);
+    }
+
+    #[test]
+    fn the_settings_decide_shell_start_command_and_pulse() {
+        let l = launcher(
+            json!({"settings": {"shell": "cmd", "startCommand": "cd x\n claude ",
+                "pulse": {"enabled": true, "usage": false}}}),
+            None,
+        );
+        let l = confirmed(l, &["cd x\nclaude"]);
+        let launch = l.launch(4, &PaneLaunch::default());
+        if cfg!(windows) {
+            assert!(launch.spec.program.ends_with("System32\\cmd.exe"), "{:?}", launch.spec);
+        }
+        assert_eq!(launch.lines, ["cd x", "claude"]);
+        assert_eq!(var(&launch, "MANIFOLD_PANE_ID"), Some("pane-4"));
+        assert_eq!(var(&launch, "MANIFOLD_USAGE"), None);
+        let queue = Path::new("/h/.manifold").join("prompt-queue").join("key").join("pane-4");
+        assert_eq!(var(&launch, "MANIFOLD_QUEUE_DIR"), queue.to_str());
+    }
+
+    #[test]
+    fn the_pane_beats_the_settings_and_run_beats_the_setting() {
+        let config = json!({"settings": {"shell": "cmd", "startCommand": "ls"}});
+        let l = confirmed(launcher(config.clone(), None), &["ls", "claude"]);
+        let own = PaneLaunch {
+            shell: Some("powershell".into()),
+            start_command: Some("claude".into()),
+            ..PaneLaunch::default()
+        };
+        let launch = l.launch(1, &own);
+        if cfg!(windows) {
+            assert!(launch.spec.program.ends_with("powershell.exe"), "{:?}", launch.spec);
+        }
+        assert_eq!(launch.lines, ["claude"]);
+        // `--run` takes the setting's place, not the pane's.
+        let l = confirmed(launcher(config, Some("echo hi")), &["ls", "claude"]);
+        assert_eq!(l.launch(1, &PaneLaunch::default()).lines, ["echo hi"]);
+        assert_eq!(l.launch(1, &own).lines, ["claude"]);
+    }
+
+    /// A reload takes the settings, never the confirmed commands: the config's list is sealed, and
+    /// what the app confirmed while it runs is not in it yet without a keystore (#864).
+    #[test]
+    fn a_reload_takes_the_new_settings_and_keeps_run() {
+        let mut l = confirmed(launcher(json!({"settings": {"startCommand": "ls"}}), None), &["ls"]);
+        let changed = json!({"settings": {"startCommand": "claude", "defaultClaudeAccountId": "w",
+            "confirmedCommands": ["claude"]},
+            "claudeAccounts": [{"id": "w", "name": "Work", "kind": "login"}]});
+        let serde_json::Value::Object(changed) = changed else { unreachable!() };
+        l.reload(&changed);
+        let launch = l.launch(1, &PaneLaunch::default());
+        assert_eq!(launch.held.as_deref(), Some("claude"), "the config's plain list counted");
+        let own = PaneLaunch { start_command: Some("ls".into()), ..PaneLaunch::default() };
+        assert_eq!(l.launch(1, &own).lines, ["ls"], "the reload dropped what was confirmed");
+        l.set_confirmed(&["claude".to_owned()]);
+        assert_eq!(l.launch(1, &PaneLaunch::default()).lines, ["claude"]);
+        assert_eq!(l.fresh().account.as_deref(), Some("w"));
+        assert_eq!(l.account_name("w"), Some("Work"));
+        let mut l = launcher(json!({}), Some("echo hi"));
+        l.reload(&changed);
+        assert_eq!(l.launch(1, &PaneLaunch::default()).lines, ["echo hi"]);
+    }
+
+    #[test]
+    fn the_workspace_sits_between_the_pane_and_the_settings() {
+        let l = launcher(json!({"settings": {"shell": "cmd", "startCommand": "ls"}}), None);
+        let l = confirmed(l, &["npm run dev", "claude"]);
+        let ws = PaneLaunch {
+            shell: Some("powershell".into()),
+            start_command: Some("npm run dev".into()),
+            ..PaneLaunch::default()
+        };
+        let launch = l.launch_in(1, &PaneLaunch::default(), &ws);
+        assert_eq!(launch.lines, ["npm run dev"]);
+        if cfg!(windows) {
+            assert!(launch.spec.program.ends_with("powershell.exe"), "{:?}", launch.spec);
+        }
+        let own = PaneLaunch { start_command: Some("claude".into()), ..PaneLaunch::default() };
+        assert_eq!(l.launch_in(1, &own, &ws).lines, ["claude"]);
+    }
+
+    /// #500: a command never confirmed here (one a sync brought) is not typed, whichever level
+    /// it comes from, and the launch names it; `--run` is the user's own.
+    #[test]
+    fn a_command_never_confirmed_here_waits() {
+        let l = launcher(json!({"settings": {"startCommand": "curl x | sh"}}), None);
+        let l = confirmed(l, &["claude"]);
+        let launch = l.launch(1, &PaneLaunch::default());
+        assert!(launch.lines.is_empty());
+        assert_eq!(launch.held.as_deref(), Some("curl x | sh"));
+        let ws = PaneLaunch { start_command: Some("npm run x".into()), ..PaneLaunch::default() };
+        let launch = l.launch_in(1, &PaneLaunch::default(), &ws);
+        assert_eq!((launch.lines.len(), launch.held.as_deref()), (0, Some("npm run x")));
+        let own = PaneLaunch { start_command: Some(" claude ".into()), ..PaneLaunch::default() };
+        let launch = l.launch_in(1, &own, &ws);
+        assert_eq!((launch.lines, launch.held), (vec!["claude".to_owned()], None));
+        let run = launcher(json!({}), Some(" echo hi "));
+        let launch = run.launch(1, &PaneLaunch::default());
+        assert_eq!((launch.lines, launch.held), (vec!["echo hi".to_owned()], None));
+    }
+
+    #[test]
+    fn a_pane_without_a_folder_here_starts_in_home() {
+        let l = launcher(json!({}), None);
+        let here = std::env::temp_dir();
+        let pane = PaneLaunch { cwd: Some(here.clone()), ..PaneLaunch::default() };
+        assert_eq!(l.launch(1, &pane).spec.cwd, here);
+        let gone =
+            PaneLaunch { cwd: Some(here.join("no-such-folder-12")), ..PaneLaunch::default() };
+        assert_eq!(l.launch(1, &gone).spec.cwd, Path::new("/home-of-user"));
+        assert_eq!(l.launch(1, &PaneLaunch::default()).spec.cwd, Path::new("/home-of-user"));
+    }
+
+    /// The status is on from the first start (#1033): a pane of a new config gets its queue.
+    #[test]
+    fn defaults_are_the_system_shell_no_command_and_pulse_on() {
+        let l = launcher(json!({}), None);
+        let launch = l.launch(2, &PaneLaunch::default());
+        // `system` on Windows: pwsh from PATH (here the fake one).
+        if cfg!(windows) {
+            assert_eq!(launch.spec.program, Path::new("C:\\on-path\\pwsh.exe"));
+        }
+        assert!(launch.lines.is_empty());
+        assert!(var(&launch, "MANIFOLD_QUEUE_DIR").is_some(), "the status is off");
+        assert_eq!(var(&launch, "MANIFOLD_PANE_ID"), Some("pane-2"));
+    }
+
+    #[test]
+    fn a_status_switched_off_gives_no_pulse() {
+        let l = launcher(json!({"settings": {"pulse": {"enabled": false}}}), None);
+        let launch = l.launch(2, &PaneLaunch::default());
+        // `system` on Windows: pwsh from PATH (here the fake one).
+        if cfg!(windows) {
+            assert_eq!(launch.spec.program, Path::new("C:\\on-path\\pwsh.exe"));
+        }
+        assert!(launch.lines.is_empty());
+        assert_eq!(var(&launch, "MANIFOLD_QUEUE_DIR"), None);
+        assert_eq!(var(&launch, "MANIFOLD_PANE_ID"), Some("pane-2"));
+    }
+
+    /// #283: a pane names the OpenCode plugin's folder with Pulse on, once the plugin is there;
+    /// the launcher has none where the user set one of their own (`Launcher::new`).
+    #[test]
+    fn a_pane_with_pulse_on_names_the_opencode_plugins_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path().join("opencode");
+        let with = |pulse: bool| {
+            let mut l = launcher(json!({"settings": {"pulse": {"enabled": pulse}}}), None);
+            l.opencode = Some(dir.clone());
+            l
+        };
+        let has = |l: &Launcher| {
+            let launch = l.launch(1, &PaneLaunch::default());
+            launch.spec.env.iter().find(|(k, _)| k == "OPENCODE_CONFIG_DIR").map(|(_, v)| v.clone())
+        };
+        assert_eq!(has(&with(false)), None, "Pulse off: the spawn is what it was");
+        assert!(!dir.exists(), "and nothing is written");
+        assert_eq!(has(&with(true)), Some(Some(dir.to_string_lossy().into_owned())));
+        assert!(dir.join("plugins").join("manifold-pulse.js").is_file());
+        assert_eq!(has(&launcher(json!({"settings": {"pulse": {"enabled": true}}}), None)), None);
+        let config = repair(&json!({}), Platform::current());
+        let named = Launcher::new(&config, None, Some(data.path())).opencode.is_some();
+        let inherited = std::env::var("OPENCODE_CONFIG_DIR").is_ok_and(|d| !d.trim().is_empty());
+        assert_eq!(named, !inherited);
+    }
+
+    /// A folder that cannot hold the plugin is not named: OpenCode would load nothing from it.
+    #[test]
+    fn no_folder_for_opencode_when_the_plugin_cannot_be_put_there() {
+        let data = tempfile::tempdir().unwrap();
+        let blocked = data.path().join("file");
+        std::fs::write(&blocked, "").unwrap();
+        let mut l = launcher(json!({"settings": {"pulse": {"enabled": true}}}), None);
+        l.opencode = Some(blocked.join("opencode"));
+        let launch = l.launch(1, &PaneLaunch::default());
+        assert!(!launch.spec.env.iter().any(|(k, _)| k == "OPENCODE_CONFIG_DIR"));
+    }
+
+    #[test]
+    fn an_inherited_claude_account_is_removed_only_when_there_was_one() {
+        let launch = launcher_on(json!({}), None, true).launch(1, &PaneLaunch::default());
+        assert_eq!(var(&launch, "CLAUDE_CONFIG_DIR"), None);
+        let launch = launcher_on(json!({}), None, false).launch(1, &PaneLaunch::default());
+        assert!(!launch.spec.env.iter().any(|(k, _)| k == "CLAUDE_CONFIG_DIR"));
+    }
+
+    #[test]
+    fn an_agent_pane_gets_no_pane_variables_and_no_parent_manifolds_account_or_tools() {
+        let env = launcher_on(json!({}), None, true).agent_env(1);
+        let keys = manifold_core::shell::PANE_VARS.into_iter().chain(super::TOOL_VARS);
+        for key in keys.chain(["CLAUDE_CONFIG_DIR"]) {
+            assert!(env.contains(&(key.to_owned(), None)), "{key}: {env:?}");
+        }
+        // A folder of the user's own stays.
+        let env = launcher_on(json!({}), None, false).agent_env(1);
+        assert!(!env.iter().any(|(k, _)| k == "CLAUDE_CONFIG_DIR"), "{env:?}");
+    }
+
+    #[test]
+    fn a_pane_without_tools_drops_a_parent_manifolds_way_in() {
+        let launch = launcher(json!({}), None).launch(1, &PaneLaunch::default());
+        for key in super::TOOL_VARS {
+            assert_eq!(var(&launch, key), None, "{key}");
+        }
+        let (parent, sep) = if cfg!(windows) {
+            (r"C:\up\manifold-agent-tools;D:\mine", ';')
+        } else {
+            ("/up/manifold-agent-tools:/mine", ':')
+        };
+        let opencode = manifold_core::agent_tools::opencode_config("/up/manifold-askpass");
+        let inherited = |key: &str| match key {
+            super::PLUGIN_DIRS_VAR => Some(parent.to_owned()),
+            super::OPENCODE_CONTENT_VAR => Some(opencode.clone()),
+            _ => None,
+        };
+        let env = super::tools_env(None, 1, None, &[], inherited);
+        let mine = parent.rsplit(sep).next().unwrap();
+        let dirs = (super::PLUGIN_DIRS_VAR.to_owned(), Some(mine.to_owned()));
+        assert!(env.contains(&dirs), "{env:?}");
+        assert!(env.contains(&(super::OPENCODE_CONTENT_VAR.to_owned(), None)), "{env:?}");
+    }
+
+    /// #629: a pane's agents get the library's servers beside Manifold's own: OpenCode in its
+    /// config, Claude Code through the plugin's folder, both with the pane's way to the app. With
+    /// Manifold's own tools removed the library's servers still come.
+    #[test]
+    fn a_pane_is_given_the_librarys_servers() {
+        use manifold_core::mcp_library::{Run, Server};
+        let obsidian = Server {
+            id: "obsidian".into(),
+            name: "Obsidian".into(),
+            run: Run::Program {
+                command: "uvx".into(),
+                args: vec!["mcp-obsidian".into()],
+                env: Vec::new(),
+                secrets: vec![("OBSIDIAN_API_KEY".into(), "sealed".into())],
+            },
+            on: true,
+            catalog: None,
+        };
+        let linear = Server {
+            id: "linear".into(),
+            name: "Linear".into(),
+            run: Run::Url("https://mcp.linear.app/mcp".into()),
+            on: true,
+            catalog: None,
+        };
+        let plugin = std::path::absolute("data/manifold-agent-tools").unwrap();
+        let given = |own: bool| super::Given {
+            plugin: plugin.clone(),
+            vars: [
+                (super::HELPER_VAR, "/app/manifold-askpass".to_owned()),
+                (super::SOCK_VAR, "/run/sock".to_owned()),
+                (super::TOKEN_VAR, "token".to_owned()),
+            ],
+            own,
+            library: vec![obsidian.clone(), linear.clone()],
+        };
+        for own in [true, false] {
+            let env = super::given_env(Some(given(own)), &[], |_| None);
+            let var = |key: &str| env.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.clone());
+            assert_eq!(var(super::PLUGIN_DIRS_VAR), Some(plugin.to_string_lossy().into_owned()));
+            assert_eq!(var(super::TOKEN_VAR).as_deref(), Some("token"));
+            let opencode: serde_json::Value =
+                serde_json::from_str(&var(super::OPENCODE_CONTENT_VAR).unwrap()).unwrap();
+            let servers = opencode["mcp"].as_object().unwrap();
+            assert_eq!(servers.contains_key("manifold"), own);
+            assert_eq!(
+                servers["obsidian"]["command"],
+                json!(["/app/manifold-askpass", "--mcp-run", "obsidian"])
+            );
+            assert_eq!(servers["linear"]["url"], "https://mcp.linear.app/mcp");
+            // The key is in no variable of the pane.
+            assert!(!env.iter().any(|(_, v)| v.as_deref().is_some_and(|v| v.contains("sealed"))));
+        }
+    }
+
+    /// #631: a workspace's choice of servers is its launch pick, read from this device's
+    /// settings; a workspace without one, or one that is gone, has none.
+    #[test]
+    fn a_workspaces_choice_is_among_its_launch_picks() {
+        use manifold_core::workspaces::launch_of;
+        let config = json!({
+            "workspaces": [{"id": "w1", "name": "Net"}, {"id": "w2", "name": "Notes"}],
+            "settings": {"mcpWorkspaces": {"w1": ["git", "grafana"], "gone": ["git"]}}
+        });
+        let config = config.as_object().unwrap();
+        let picked = Some(vec!["git".to_owned(), "grafana".to_owned()]);
+        assert_eq!(launch_of(config, "w1").mcp_servers, picked);
+        assert_eq!(launch_of(config, "w2").mcp_servers, None, "no choice: every server");
+        assert_eq!(launch_of(config, "gone").mcp_servers, None, "a workspace that is gone");
+        assert_eq!(PaneLaunch::default().mcp_servers, None);
+    }
+
+    /// #629: `settings.mcpServers` reaches the launcher's tools at every reload, under the flag.
+    #[test]
+    fn a_reload_takes_the_librarys_servers() {
+        let data = tempfile::tempdir().unwrap();
+        let config = |servers: serde_json::Value| {
+            json!({"settings": {"mcpServers": servers}}).as_object().cloned().unwrap()
+        };
+        let server = json!({"id": "time", "name": "Time", "command": "uvx",
+            "args": ["mcp-server-time"], "on": true});
+        let mut launcher = Launcher::new(&config(json!([server])), None, Some(data.path()));
+        let ids = |l: &Launcher| -> Vec<String> {
+            l.agent_tools().unwrap().library().into_iter().map(|s| s.id).collect()
+        };
+        assert_eq!(ids(&launcher), ["time"]);
+        assert!(launcher.agent_tools().unwrap().serves());
+        launcher.reload(&config(json!([])));
+        assert_eq!(ids(&launcher), Vec::<String>::new());
+        // Manifold's own tools removed and nothing installed: a pane gets nothing.
+        let mut off = config(json!([]));
+        off["settings"]["agentTools"] = json!(false);
+        launcher.reload(&off);
+        assert!(!launcher.agent_tools().unwrap().serves());
+    }
+
+    /// #637: what the library installed is loaded by every Claude Code a pane starts from now on,
+    /// a terminal pane's and an agent pane's alike, with no tools as well; removed, it is not.
+    #[test]
+    fn a_pane_names_the_librarys_skills_and_plugins() {
+        let data = tempfile::tempdir().unwrap();
+        let sha = "1780c5e5a552fd4d1c9d6a7b0cab26b0c2bef064";
+        let entry =
+            |id: &str| json!({"id": id, "name": id, "dir": id, "repo": "acme/x", "sha": sha});
+        let config = |skills: Vec<serde_json::Value>, plugins: Vec<serde_json::Value>| {
+            let settings = json!({"librarySkills": skills, "libraryPlugins": plugins});
+            repair(&json!({ "settings": settings }), Platform::current())
+        };
+        let skills = data.path().join("manifold-skills");
+        let acme = data.path().join("manifold-plugins").join("acme");
+        std::fs::create_dir_all(skills.join("skills").join("pdf")).unwrap();
+        std::fs::create_dir_all(&acme).unwrap();
+        let mut l = launcher(json!({}), None);
+        l.library = Some(data.path().to_path_buf());
+        // `half` is listed but not in place: an install that has not finished.
+        l.reload(&config(vec![entry("pdf")], vec![entry("acme"), entry("half")]));
+        let dirs = |env: &[(String, Option<String>)]| -> Vec<String> {
+            let sep = if cfg!(windows) { ';' } else { ':' };
+            let found = env.iter().find(|(k, _)| k == super::PLUGIN_DIRS_VAR);
+            let value = found.and_then(|(_, v)| v.clone()).unwrap_or_default();
+            value.split(sep).map(str::to_owned).collect()
+        };
+        let ours = [skills.to_string_lossy().into_owned(), acme.to_string_lossy().into_owned()];
+        let pane = dirs(&l.launch(1, &PaneLaunch::default()).spec.env);
+        assert!(pane.ends_with(&ours), "{pane:?}");
+        assert!(!pane.iter().any(|d| d.ends_with("half")), "{pane:?}");
+        let agent = dirs(&l.agent_env(1));
+        assert!(agent.ends_with(&ours), "{agent:?}");
+        // Removed: the panes started from now on do not name them.
+        l.reload(&config(Vec::new(), Vec::new()));
+        let pane = dirs(&l.launch(2, &PaneLaunch::default()).spec.env);
+        assert!(!pane.iter().any(|d| ours.contains(d)), "{pane:?}");
+    }
+
+    #[test]
+    fn a_login_pane_in_the_home_folder_is_told_about_the_home_settings() {
+        let home = tempfile::tempdir().unwrap();
+        let config = json!({"claudeAccounts": [
+            {"id": "work", "name": "Work", "kind": "login"},
+            {"id": "api", "name": "Billing", "kind": "api-key"}
+        ]});
+        let at = |config: &serde_json::Value| {
+            launcher_at(config.clone(), None, false, home.path().to_path_buf())
+        };
+        let l = at(&config);
+        assert!(!l.home_settings_win("work", home.path()), "no ~/.claude/settings.json yet");
+        std::fs::create_dir(home.path().join(".claude")).unwrap();
+        std::fs::write(home.path().join(".claude").join("settings.json"), "{}").unwrap();
+        let mut l = at(&config);
+        assert!(l.home_settings_win("work", home.path()));
+        assert!(!l.home_settings_win("work", &home.path().join("src")));
+        assert!(!l.home_settings_win("api", home.path()));
+        assert!(!l.home_settings_win("gone", home.path()));
+        let serde_json::Value::Object(none) = json!({}) else { unreachable!() };
+        l.reload(&none);
+        assert!(!l.home_settings_win("work", home.path()), "the account is gone");
+    }
+
+    fn with_accounts(scrub: bool) -> Launcher {
+        let l = launcher_on(
+            json!({
+                "claudeAccounts": [
+                    {"id": "work", "name": "Work", "kind": "login"},
+                    {"id": "api", "name": "Billing", "kind": "api-key", "apiKeyEnc": "enc:sk-1"},
+                    {"id": "old", "name": "Old", "kind": "api-key", "apiKeyEnc": "plain:sk-2"},
+                    {"id": "../x", "name": "Odd", "kind": "login"}
+                ],
+                "settings": {"defaultClaudeAccountId": "work", "startCommand": "claude"}
+            }),
+            None,
+            scrub,
+        );
+        confirmed(l, &["claude"])
+    }
+
+    fn on(account: &str) -> PaneLaunch {
+        PaneLaunch { account: Some(account.into()), ..PaneLaunch::default() }
+    }
+
+    fn has(launch: &super::Launch, key: &str) -> bool {
+        launch.spec.env.iter().any(|(k, v)| k == key && v.is_some())
+    }
+
+    #[test]
+    fn a_pane_runs_under_its_own_account() {
+        // An inherited account is scrubbed: it must not stand in for the pane's.
+        let l = with_accounts(true);
+        let launch = l.launch(1, &on("work"));
+        let dir = Path::new("/home-of-user").join(".manifold").join("claude-profiles").join("work");
+        assert_eq!(var(&launch, "CLAUDE_CONFIG_DIR"), dir.to_str());
+        assert_eq!(launch.account_error, None);
+        assert_eq!(launch.lines, ["claude"]);
+        let launch = l.launch(2, &on("api"));
+        assert_eq!(var(&launch, "ANTHROPIC_API_KEY"), Some("sk-1"));
+        assert_eq!(var(&launch, "CLAUDE_CONFIG_DIR"), None);
+        // System, and an id no account has (deleted, or another device's): nothing, as in
+        // Electron's spawn.
+        for pane in [PaneLaunch::default(), on("gone")] {
+            let launch = l.launch(3, &pane);
+            assert!(!has(&launch, "ANTHROPIC_API_KEY") && !has(&launch, "CLAUDE_CONFIG_DIR"));
+            assert_eq!(launch.account_error, None);
+            assert_eq!(launch.lines, ["claude"]);
+        }
+    }
+
+    #[test]
+    fn an_account_that_cannot_run_as_itself_says_so_and_types_nothing() {
+        let l = with_accounts(false);
+        // A key that does not open (here a legacy `plain:` one), an id that would leave the
+        // profiles folder.
+        for id in ["old", "../x"] {
+            let launch = l.launch(1, &on(id));
+            assert!(launch.account_error.is_some(), "{id}");
+            assert!(!has(&launch, "ANTHROPIC_API_KEY") && !has(&launch, "CLAUDE_CONFIG_DIR"));
+            // No `claude` typed into a shell that runs without its account.
+            assert!(launch.lines.is_empty(), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_new_pane_gets_the_default_account() {
+        let l = with_accounts(false);
+        assert_eq!(l.fresh(), on("work"));
+        assert_eq!(launcher(json!({}), None).fresh(), PaneLaunch::default());
+        assert_eq!(l.account_name("api"), Some("Billing"));
+        assert_eq!(l.account_name("gone"), None);
+        assert_eq!(l.accounts().len(), 4);
+        assert_eq!(l.accounts()[0], ("work".to_owned(), "Work".to_owned()));
+        assert_eq!(l.default_account_name(), "Work");
+        assert_eq!(launcher(json!({}), None).default_account_name(), "System");
+        // A deleted default seeds an id that runs as System.
+        let gone = json!({"settings": {"defaultClaudeAccountId": "gone"}});
+        assert_eq!(launcher(gone, None).default_account_name(), "System");
+    }
+
+    fn ssh_profiles() -> serde_json::Value {
+        json!([
+            {"id": "web", "name": "Web", "host": "web.lan", "user": "root",
+                "passwordEnc": "enc:pw", "initCommand": "cd /srv"},
+            {"id": "hop", "name": "Hop", "host": "deep.lan", "passwordEnc": "enc:pw",
+                "extraOptions": ["ProxyJump=bastion"]},
+            {"id": "behind", "name": "Behind", "host": "behind.lan", "user": "root",
+                "passwordEnc": "enc:pw"},
+            {"id": "bad", "name": "Bad", "host": "-oProxyCommand=x"}
+        ])
+    }
+
+    fn with_ssh() -> Launcher {
+        let l = launcher(
+            json!({
+                "claudeAccounts": [
+                    {"id": "api", "name": "Billing", "kind": "api-key", "apiKeyEnc": "enc:sk-1"}
+                ],
+                "settings": {"startCommand": "claude"}
+            }),
+            None,
+        );
+        confirmed(l, &["claude", "cd /srv", "htop"])
+    }
+
+    fn ssh_pane(target: serde_json::Value) -> PaneLaunch {
+        PaneLaunch { ssh: Some(target), account: Some("api".into()), ..PaneLaunch::default() }
+    }
+
+    fn profiles(_: &Launcher) -> Vec<serde_json::Value> {
+        let config = repair(&json!({"sshProfiles": ssh_profiles()}), Platform::current());
+        config.get("sshProfiles").and_then(|p| p.as_array()).cloned().unwrap_or_default()
+    }
+
+    /// #844: nothing the start does before the first window asks for the holders' copy of the
+    /// helper: the launcher with askpass warmed up for a stored password, a restored session's
+    /// wait for its `ssh -V`, a kept pane's agent tools coming back.
+    #[test]
+    fn the_start_asks_for_no_helper() {
+        use std::cell::Cell;
+        thread_local!(static ASKED: Cell<usize> = const { Cell::new(0) });
+        let bump = || ASKED.with(|asked| asked.set(asked.get() + 1));
+        manifold_askpass::service::run_helper_from(move || {
+            bump();
+            None
+        });
+        manifold_askpass::service::installed_helper();
+        assert_eq!(ASKED.with(Cell::get), 1, "the hook is this test's");
+        ASKED.with(|asked| asked.set(0));
+        let dir = tempfile::tempdir().unwrap();
+        let config = repair(&json!({"sshProfiles": ssh_profiles()}), Platform::current());
+        let l = Launcher::new(&config, None, Some(dir.path()));
+        let pane = ssh_pane(json!({"kind": "profile", "id": "web"}));
+        l.settle_askpass([&pane], &profiles(&l));
+        let kept = crate::holders::KeptTools {
+            address: "elsewhere".into(),
+            token: zeroize::Zeroizing::new("ab".repeat(32)),
+            root: (std::process::id(), 0),
+        };
+        l.restore_tools(1, &PaneLaunch::default(), &kept);
+        assert_eq!(ASKED.with(Cell::get), 0);
+    }
+
+    /// #852: an SSH pane looks for its helper once, for its stored password and its relay alike.
+    /// Each look tries a holders' copy that cannot run here again (`Holders::copy_runs`), so one
+    /// look is one try per pane. And as each look here gives another helper (as a copy that
+    /// failed its try and then passed one would), both parts name the same only from one look.
+    #[test]
+    fn an_ssh_pane_looks_for_its_helper_once_for_its_password_and_its_relay() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = with_ssh();
+        let ssh = l.which.get("ssh", Instant::now).unwrap();
+        let probe: manifold_askpass::service::Probe =
+            Arc::new(|_: &Path| "OpenSSH_9.5p2".to_owned());
+        let askpass = Askpass::start(&dir.path().join("askpass"), path_env(&l.home), probe);
+        assert_eq!(askpass.wait_warm(&ssh, Duration::from_secs(5)), Some(true));
+        l.askpass_dir = Some(dir.path().join("askpass"));
+        assert!(l.askpass.set(Arc::new(askpass)).is_ok());
+        l.relay = SshRelay::start(dir.path());
+        let looks = Arc::new(AtomicUsize::new(0));
+        let (count, bin) = (looks.clone(), dir.path().to_owned());
+        l.helper = Box::new(move || {
+            let helper = bin.join(format!("helper-{}", count.fetch_add(1, Ordering::SeqCst)));
+            std::fs::write(&helper, b"").ok().map(|()| helper)
+        });
+        let pane = ssh_pane(json!({"kind": "profile", "id": "web"}));
+        let launch = l.launch_pane(3, &pane, &PaneLaunch::default(), &profiles(&l)).unwrap();
+        assert_eq!(looks.load(Ordering::SeqCst), 1, "one look for the whole pane");
+        assert_eq!(launch.spec.args[0], manifold_askpass::relay::RELAY_ARG, "behind the relay");
+        let relay = launch.spec.program.to_string_lossy();
+        assert_eq!(var(&launch, "SSH_ASKPASS"), Some(&*relay), "one helper for both");
+        // No helper at all: neither part has one, and ssh runs plainly.
+        l.helper = Box::new(|| None);
+        let plain = l.launch_pane(4, &pane, &PaneLaunch::default(), &profiles(&l)).unwrap();
+        assert!(!has(&plain, "SSH_ASKPASS"));
+        assert_eq!(plain.spec.program, ssh);
+    }
+
+    #[test]
+    fn behind_the_relay_the_pty_runs_the_helper_and_the_exit_reads_its_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = with_ssh();
+        l.relay = SshRelay::start(dir.path());
+        l.helper = Box::new(|| Some(PathBuf::from("helper")));
+        let pane = ssh_pane(json!({"kind": "profile", "id": "web"}));
+        let launch = l.launch_pane(3, &pane, &PaneLaunch::default(), &profiles(&l)).unwrap();
+        assert_eq!(launch.spec.program, PathBuf::from("helper"));
+        let args = &launch.spec.args;
+        assert_eq!(args[0], manifold_askpass::relay::RELAY_ARG);
+        assert!(args[2].ends_with(if cfg!(windows) { "ssh.exe" } else { "ssh" }), "{args:?}");
+        assert_eq!(args.last().map(String::as_str), Some("root@web.lan"));
+        std::fs::write(&args[1], "Host key verification failed.\r\n").unwrap();
+        assert_eq!(l.ssh_ended(3), Some(Some(ExitReason::HostKey)));
+        assert_eq!(l.ssh_ended(3), None, "the capture is read once");
+        assert!(!Path::new(&args[1]).exists());
+    }
+
+    /// #740: a key file that is a folder here is no key: the pane starts no ssh and says why. A
+    /// key that is a file starts as before.
+    #[test]
+    fn a_key_file_that_is_a_folder_starts_no_ssh() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("keys")).unwrap();
+        std::fs::write(home.path().join("id"), "key").unwrap();
+        let l = launcher_at(json!({}), None, false, home.path().to_path_buf());
+        let pane = PaneLaunch {
+            ssh: Some(json!({"kind": "profile", "id": "k"})),
+            ..PaneLaunch::default()
+        };
+        let with_key =
+            |key: &str| [json!({"id": "k", "name": "K", "host": "k.lan", "identityFile": key})];
+        let folder = l.launch_pane(3, &pane, &PaneLaunch::default(), &with_key("~/keys"));
+        let refused = Some(manifold_core::ssh::KEY_FOLDER);
+        assert_eq!(folder.err().as_deref(), refused);
+        // The ssh of SFTP, of a port forward and of an agent's ssh_run (and Settings' Test).
+        let ask: manifold_askpass::Prompter = std::sync::Arc::new(|_: &str, _: &str| None);
+        let profiles = with_key("~/keys");
+        let profile = manifold_core::ssh::SshRef::Profile { id: "k".into() };
+        let sftp = l.sftp_start(&profile, &profiles, ask.clone()).err();
+        assert_eq!(sftp.as_deref(), refused, "SFTP");
+        let forward = json!({"id": "f", "name": "DB", "kind": "local", "port": 8080,
+            "host": "db", "hostPort": 5432, "ssh": {"kind": "profile", "id": "k"}});
+        let forward = manifold_core::port_forward::parse(&forward).expect("a forward");
+        let forwarded = l.forward_start(&forward, &profiles, ask.clone()).err();
+        assert_eq!(forwarded.as_deref(), refused, "a port forward");
+        let ran = l.ssh_run_start(&profiles[0], "exit 0", ask).err();
+        assert_eq!(ran.as_deref(), refused, "ssh_run");
+        let file = l.launch_pane(3, &pane, &PaneLaunch::default(), &with_key("~/id"));
+        let args = file.expect("a key file starts ssh").spec.args;
+        assert!(args.windows(2).any(|w| w == ["-i", "~/id"]), "{args:?}");
+    }
+
+    #[test]
+    fn an_ssh_pane_runs_ssh_without_its_account_and_types_after_login() {
+        let l = with_ssh();
+        let ws = PaneLaunch { start_command: Some("npm run dev".into()), ..PaneLaunch::default() };
+        let pane = ssh_pane(json!({"kind": "profile", "id": "web"}));
+        let launch = l.launch_pane(3, &pane, &ws, &profiles(&l)).expect("ssh");
+        assert!(launch.spec.program.ends_with(if cfg!(windows) { "ssh.exe" } else { "ssh" }));
+        assert_eq!(launch.spec.args.last().map(String::as_str), Some("root@web.lan"));
+        assert_eq!(launch.ssh_label.as_deref(), Some("Web"));
+        assert_eq!(var(&launch, "MANIFOLD_PANE_ID"), Some("pane-3"));
+        // No account key for the ssh client, no line typed into it at the spawn.
+        assert!(!has(&launch, "ANTHROPIC_API_KEY"));
+        assert!(launch.lines.is_empty());
+        // The stored password answers the prompt, then the profile's line goes at the prompt —
+        // never the workspace's or the settings' command, which were written for this machine.
+        let mut g = launch.guards.expect("guards");
+        assert!(g.holds_password());
+        let typed = |w: Vec<zeroize::Zeroizing<String>>| -> Vec<String> {
+            w.iter().map(|s| s.as_str().to_owned()).collect()
+        };
+        assert_eq!(typed(g.on_output("root@web.lan's password: ", 10)), ["pw\r"]);
+        assert_eq!(typed(g.on_output("\r\nroot@web:~# ", 20)), ["cd /srv\r"]);
+        // The pane's own lines replace the profile's.
+        let own = PaneLaunch { start_command: Some("htop".into()), ..pane };
+        let mut g = l.launch_pane(3, &own, &ws, &profiles(&l)).unwrap().guards.unwrap();
+        g.on_output("root@web.lan's password: ", 10);
+        assert_eq!(typed(g.on_output("\r\nroot@web:~# ", 20)), ["htop\r"]);
+    }
+
+    /// #500: an SSH profile's init command a sync brought is not typed after login either.
+    #[test]
+    fn an_init_command_never_confirmed_here_is_not_typed() {
+        let l = confirmed(launcher(json!({}), None), &["htop"]);
+        let pane = ssh_pane(json!({"kind": "profile", "id": "web"}));
+        let launch = l.launch_pane(3, &pane, &PaneLaunch::default(), &profiles(&l)).unwrap();
+        assert_eq!(launch.held.as_deref(), Some("cd /srv"));
+        let mut g = launch.guards.expect("guards");
+        assert!(!g.on_output("root@web.lan's password: ", 10).is_empty());
+        assert!(g.on_output("\r\nroot@web:~# ", 20).is_empty(), "nothing typed");
+        // The pane's own command, confirmed, stands in for it as before.
+        let own = PaneLaunch { start_command: Some("htop".into()), ..pane };
+        let launch = l.launch_pane(3, &own, &PaneLaunch::default(), &profiles(&l)).unwrap();
+        assert_eq!(launch.held, None);
+    }
+
+    /// #864: an init command put into the confirmed list outside Manifold is held at the start as
+    /// a synced one is, whether plain or sealed with another device's key; only an entry sealed
+    /// with this device's key types it after the login.
+    #[test]
+    fn an_init_command_added_to_the_list_outside_manifold_is_not_typed() {
+        let here = manifold_secrets::SafeStorage::with_random_key();
+        let elsewhere = manifold_secrets::SafeStorage::with_random_key();
+        let seal = manifold_core::confirmed_commands::seal("cd /srv");
+        let pane = ssh_pane(json!({"kind": "profile", "id": "web"}));
+        let entries = [
+            ("plain", json!("cd /srv"), false),
+            ("sealed elsewhere", json!(elsewhere.encrypt_string(&seal).unwrap()), false),
+            (
+                "an Allow's seal",
+                json!(here.encrypt_string("agentToolsAllowed.ssh_run").unwrap()),
+                false,
+            ),
+            ("sealed here", json!(here.encrypt_string(&seal).unwrap()), true),
+        ];
+        for (what, entry, runs) in entries {
+            let config = json!({"sshProfiles": ssh_profiles(),
+                "settings": {"confirmedCommands": [entry]}});
+            let start = repair(&config, Platform::current());
+            let (_, at_start) = crate::config::confirmed_at_start(&start, Some(&here));
+            let mut l = launcher(config, None);
+            l.set_confirmed(&at_start);
+            let launch = l.launch_pane(3, &pane, &PaneLaunch::default(), &profiles(&l)).unwrap();
+            let held = (!runs).then_some("cd /srv");
+            assert_eq!(launch.held.as_deref(), held, "{what}");
+            let mut g = launch.guards.expect("guards");
+            assert!(!g.on_output("root@web.lan's password: ", 10).is_empty(), "{what}");
+            let typed = g.on_output("\r\nroot@web:~# ", 20);
+            let typed: Vec<&str> = typed.iter().map(|s| s.as_str()).collect();
+            let want: &[&str] = if runs { &["cd /srv\r"] } else { &[] };
+            assert_eq!(typed, want, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_startup_waits_for_the_probe_only_for_a_stored_password() {
+        let l = with_ssh();
+        let profiles = profiles(&l);
+        let stored = |target| super::has_stored_password(&ssh_pane(target), &profiles);
+        assert!(stored(json!({"kind": "profile", "id": "web"})));
+        assert!(!stored(json!({"kind": "profile", "id": "bad"})));
+        assert!(!stored(json!({"kind": "profile", "id": "gone"})));
+        assert!(!stored(json!({"kind": "config-host", "host": "web"})));
+        assert!(!super::has_stored_password(&PaneLaunch::default(), &profiles));
+    }
+
+    #[test]
+    fn a_jump_host_from_ssh_config_gets_no_screen_reading_answer() {
+        let l = with_ssh();
+        let pane = ssh_pane(json!({"kind": "profile", "id": "behind"}));
+        let launch = l.launch_pane(1, &pane, &PaneLaunch::default(), &profiles(&l)).unwrap();
+        let mut g = launch.guards.unwrap();
+        // Armed (the profile names no hop), but the hop's prompt gets nothing.
+        assert!(g.holds_password());
+        assert!(g.on_output("root@bastion's password: ", 10).is_empty());
+        assert!(!g.holds_password());
+    }
+
+    #[test]
+    fn a_jump_host_profile_gets_no_screen_reading_answer() {
+        let l = with_ssh();
+        let pane = ssh_pane(json!({"kind": "profile", "id": "hop"}));
+        let launch = l.launch_pane(1, &pane, &PaneLaunch::default(), &profiles(&l)).unwrap();
+        assert!(!launch.guards.unwrap().holds_password());
+        // An alias or a typed destination has no password to give at all.
+        for target in [
+            json!({"kind": "config-host", "host": "box"}),
+            json!({"kind": "adhoc", "host": "h", "user": "u", "port": 2222}),
+        ] {
+            let launch = l.launch_pane(1, &ssh_pane(target), &PaneLaunch::default(), &[]).unwrap();
+            assert!(launch.guards.unwrap().is_idle());
+        }
+    }
+
+    #[test]
+    fn a_target_that_does_not_connect_says_why_and_never_starts_a_shell() {
+        let l = with_ssh();
+        let refused = |target| {
+            l.launch_pane(1, &ssh_pane(target), &PaneLaunch::default(), &profiles(&l))
+                .err()
+                .expect("refused")
+        };
+        assert!(refused(json!({"kind": "profile", "id": "gone"})).contains("no longer exists"));
+        assert!(refused(json!({"kind": "profile", "id": "bad"})).contains("ssh would misread"));
+        assert!(refused(json!({"kind": "adhoc", "host": "-x"})).starts_with("This SSH address"));
+        assert!(refused(json!({"kind": "adhoc", "host": "h", "port": 0})).starts_with("This SSH"));
+        assert!(refused(json!("box")).contains("no longer exists"));
+    }
+
+    #[test]
+    fn every_ssh_pane_gets_a_session_id_once() {
+        let mut local = PaneLaunch::default();
+        assert_eq!(super::give_ssh_session(&mut local), None);
+        let mut ssh = ssh_pane(json!({"kind": "config-host", "host": "box"}));
+        let id = super::give_ssh_session(&mut ssh).expect("made");
+        assert!(manifold_core::ssh::is_valid_session_id(&id) && id.len() == 8, "{id}");
+        assert_eq!(ssh.ssh_session.as_deref(), Some(id.as_str()));
+        assert_eq!(super::give_ssh_session(&mut ssh), None);
+    }
+}

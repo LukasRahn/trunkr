@@ -1,0 +1,66 @@
+# vendor
+
+## gpui-pre (0.3.9, with Manifold's patch)
+
+`gpui-pre/` is the crate `gpui-pre` 0.3.9 from crates.io as it is (Apache-2.0, `LICENSE-APACHE`),
+plus the change in `gpui-pre.patch`. The workspace's `Cargo.toml` puts it in place of the
+registry's copy (`[patch.crates-io]`), so every crate that names `gpui-pre = "=0.3.9"` builds it.
+
+What the patch adds (#1005): a window can keep every line of text it painted, with where it shows,
+for the scripted run (`--script`, `crates/app/src/script.rs`) that clicks on a text or waits for
+one.
+
+- `Window::record_painted_text(true)` switches it on (off by default: a normal run keeps nothing);
+  `Window::painted_text()` gives the last drawn frame's lines as `PaintedText` (the text, its
+  bounds, and the part of them its content mask lets show).
+- `ShapedLine::paint` and `WrappedLine::paint` note each line before painting it; a frame that
+  reuses a view's paint (`reuse_paint`) copies that view's lines too.
+- A window test can switch on the accessibility tree (#1201): the test window keeps what gpui
+  gives its accessibility adapter, and `VisualTestContext::simulate_a11y_activation` connects a
+  client as a screen reader or a dictation app would; `Window::debug_a11y_tree_json` then shows
+  the tree.
+- Each change in the code is marked with a `Manifold:` comment.
+
+A path crate has no source, so two checks see it differently: `ci/notices/check.sh` lets
+`vendor/*` through as the crates.io crate it copies (the notices name `gpui-pre 0.3.9`), and
+cargo-audit, which matches advisories by a crate's source, no longer looks at it. An advisory for
+gpui-pre is then for a bump to carry over.
+
+### A gpui bump
+
+1. Copy the new version from the cargo registry into `vendor/gpui-pre/`, without
+   `.cargo_vcs_info.json` and `.cargo-ok`.
+2. `cd vendor && patch -p0 < gpui-pre.patch`, and carry over by hand what no longer applies.
+3. Write the patch again: the registry's copy in a throwaway folder as `gpui-pre`, from there
+   `diff -ruN gpui-pre <repo>/vendor/gpui-pre`, every file header shortened to `gpui-pre/<path>`
+   as now.
+4. Update this file's version, and `cargo build`: `Cargo.lock` loses gpui-pre's checksum, as a
+   path crate has none.
+
+## portable-pty (0.9.0, with Manifold's patch)
+
+`portable-pty/` is the crate `portable-pty` 0.9.0 from crates.io as it is (MIT, `LICENSE.md`; its
+files are wezterm's `pty/` at f8921727a11b, the commit its `.cargo_vcs_info.json` names, and the
+published `Cargo.toml`), plus the change in `portable-pty.patch`, put in place of the registry's copy
+the same way (`[patch.crates-io]`).
+
+What the patch changes (#1152): which `conpty.dll` a pseudoconsole comes from. The crate loaded one
+by its bare name, so through the DLL search path: the program's folder, but also the current folder
+and every folder on `PATH`. Now it loads none unless the program names one.
+
+- `portable_pty::win::use_conpty_dll(Some(path))`, before the first pseudoconsole, names the DLL by
+  its absolute path; `None`, or no call, keeps Windows' own (kernel32's). The first call counts.
+- The named DLL is loaded with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`,
+  so what it loads in turn comes from its own folder or System32 alone.
+- A pseudoconsole of the named DLL gets `PSEUDOCONSOLE_GLYPH_WIDTH_WCSWIDTH`: it counts columns per
+  character, as alacritty does, not per grapheme.
+- `manifold_term::conpty` names the bundled one only once its bytes are the pinned ones.
+- Each change in the code is marked with a `Manifold:` comment.
+
+### A portable-pty bump
+
+1. Copy the new version from the cargo registry into `vendor/portable-pty/`, without
+   `.cargo_vcs_info.json` and `.cargo-ok`.
+2. `cd vendor && patch -p0 < portable-pty.patch`, and carry over by hand what no longer applies.
+3. Write the patch again as for gpui (`portable-pty/<path>` in the file headers), update this
+   file's version, and `cargo build`.

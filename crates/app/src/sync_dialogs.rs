@@ -1,0 +1,983 @@
+//! Settings Sync's flows and their dialogs (Electron's `settings-sync.ts` and
+//! `settings-sync-dialogs.ts` at 1d9af70f): set up, unlock, the reset for a user who lost both
+//! secrets, sync now, disable and trust, and the question about another account's entries (#285).
+//! One flow at a time; each says how it ended in a toast, a failed setup or reset through one
+//! table (`manifold_sync::copy::setup_error_text`).
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, SharedString, Window, div,
+    prelude::*, px,
+};
+use manifold_account::AuthStatus;
+use manifold_account::copy::address_unconfirmed;
+use manifold_core::chrome::tokens;
+use manifold_core::dialog::ChoiceKind;
+use manifold_core::onboarding::COMMUNITY_DISCORD_URL;
+use manifold_sync::copy::{
+    FOREIGN_NOT_REMOVED, FOREIGN_TIP, Flow, MemoryAction, MovedQuestion, REPLACE_BODY,
+    foreign_label, moved_question, passphrase_problem, setup_error_text,
+};
+use manifold_sync::manager::{Moved, Note, Secret, SetupError, SyncManager};
+use manifold_sync::report;
+use manifold_ui::{
+    Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Choice, DialogOptions, Size,
+    TextField, TextFieldOptions, Tip, chrome, confirm, hsla, open_card, open_dialog, toast,
+    toast_refused,
+};
+use zeroize::Zeroizing;
+
+use crate::account;
+use crate::account_dialogs::{body_text, copy_for_a_minute, error_line};
+use crate::sync::{self, SettingsSync};
+
+fn masked(placeholder: &str, cx: &mut App) -> Entity<TextField> {
+    cx.new(|cx| {
+        TextField::new(
+            TextFieldOptions {
+                placeholder: placeholder.to_owned().into(),
+                masked: true,
+                ..Default::default()
+            },
+            cx,
+        )
+    })
+}
+
+fn signed_in(cx: &App) -> bool {
+    account::state(cx).status == AuthStatus::LoggedIn
+}
+
+/// Takes the flow lock: the flow's token, which it carries to its end, or `None` when another
+/// flow runs (or there is no sync). The lock goes with the token, so a flow whose dialog is
+/// dropped unanswered (its window closed) is over too.
+fn begin(cx: &mut App) -> Option<Rc<()>> {
+    if cx.try_global::<SettingsSync>()?.busy() {
+        return None;
+    }
+    let flow = Rc::new(());
+    cx.update_global::<SettingsSync, _>(|s, _| s.flow = Rc::downgrade(&flow));
+    Some(flow)
+}
+
+fn doing(cx: &mut App, what: Option<&'static str>) {
+    cx.update_global::<SettingsSync, _>(|s, _| s.doing = what);
+}
+
+fn end(flow: Rc<()>, cx: &mut App) {
+    drop(flow);
+    doing(cx, None);
+    // A state that called for one while the flow ran.
+    ask_foreign(cx);
+    ask_moved(cx);
+}
+
+/// Runs `f` in `first`, or in another window when that one closed while the flow ran: what a
+/// flow ends with (a new recovery key above all) must still reach the user. With no window left
+/// the app is quitting, and `f` is dropped.
+fn in_a_window(first: AnyWindowHandle, cx: &mut App, f: impl FnOnce(&mut Window, &mut App)) {
+    let mut f = Some(f);
+    for window in std::iter::once(first).chain(cx.windows()) {
+        let _ = window.update(cx, |_, window, cx| {
+            if let Some(f) = f.take() {
+                f(window, cx);
+            }
+        });
+        if f.is_none() {
+            return;
+        }
+    }
+}
+
+// The passphrase.
+
+struct PassphraseContent {
+    pass: Entity<TextField>,
+    confirm: Entity<TextField>,
+    error: Option<SharedString>,
+}
+
+impl Render for PassphraseContent {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        div()
+            .flex()
+            .flex_col()
+            .child(div().mb(px(8.0)).child(self.pass.clone()))
+            .child(div().mb(px(8.0)).child(self.confirm.clone()))
+            .child(error_line(self.error.clone(), &t))
+    }
+}
+
+/// Chooses and confirms a new passphrase. `on_pass` gets it, or nothing on Cancel.
+fn passphrase_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    on_pass: impl FnOnce(Option<Zeroizing<String>>, &mut Window, &mut App) + 'static,
+) {
+    let pass = masked("Passphrase", cx);
+    let again = masked("Confirm passphrase", cx);
+    let content =
+        cx.new(|_| PassphraseContent { pass: pass.clone(), confirm: again.clone(), error: None });
+    let check = (content.clone(), pass.clone(), again.clone());
+    let mut ok = Choice::new("Continue", ChoiceKind::Primary, true);
+    ok.validate = Some(Rc::new(move |window, cx| {
+        let (p, c) = (check.1.read(cx).text(cx), check.2.read(cx).text(cx));
+        let Some(problem) = passphrase_problem(&p, &c) else { return true };
+        // A mismatch is the confirmation's to fix; anything else the passphrase's.
+        let field =
+            if !p.is_empty() && problem.starts_with("Passphrases") { &check.2 } else { &check.1 };
+        window.focus(&field.focus_handle(cx), cx);
+        check.0.update(cx, |c, cx| {
+            c.error = Some(problem.into());
+            cx.notify();
+        });
+        false
+    }));
+    let mut opts = DialogOptions::new(
+        "Set up settings sync",
+        vec![Choice::new("Cancel", ChoiceKind::Normal, false), ok],
+    );
+    opts.body = Some(
+        "Choose a passphrase (not your account password) to encrypt your synced settings. It \
+         never leaves this device. If you forget it, only your recovery key can unlock sync."
+            .into(),
+    );
+    opts.content = Some(content.into());
+    opts.focus = 1;
+    opts.focus_view = Some(pass.focus_handle(cx));
+    opts.close_button = true;
+    open_dialog(window, cx, opts, move |ok, window, cx| {
+        let typed = ok.then(|| Zeroizing::new(pass.read(cx).text(cx).to_string()));
+        on_pass(typed, window, cx);
+    });
+}
+
+// The recovery key, shown once.
+
+pub struct RecoveryKey {
+    key: SharedString,
+    saved: bool,
+    copied: bool,
+    handle: Option<CardHandle>,
+    focus: FocusHandle,
+    /// Said when Done closes the card.
+    done_toast: &'static str,
+}
+
+impl Render for RecoveryKey {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let done = Button::new("recovery-done", "Done")
+            .variant(ButtonVariant::Primary)
+            .size(Size::Regular)
+            .disabled(!self.saved)
+            .on_press(cx.listener(|this, _, window, cx| {
+                if this.saved
+                    && let Some(handle) = this.handle.take()
+                {
+                    handle.close(window, cx);
+                    toast(window, cx, this.done_toast);
+                }
+            }));
+        div()
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .child(body_text(
+                "This is the only way to unlock sync if you forget your passphrase. Store it \
+                 somewhere safe. It will not be shown again.",
+                &t,
+            ))
+            .child(
+                div()
+                    .mb(px(12.0))
+                    .py(px(8.0))
+                    .flex()
+                    .justify_center()
+                    .bg(hsla(t.bg))
+                    .border_1()
+                    .border_color(hsla(t.border))
+                    .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+                    .font_family(manifold_ui::mono_font())
+                    .text_size(px(tokens::UI_FONT_MD))
+                    .text_color(hsla(t.text))
+                    .child(self.key.clone()),
+            )
+            .child(div().mb(px(12.0)).child(
+                Button::new("recovery-copy", "Copy").size(Size::Compact).on_press(cx.listener(
+                    |this, _, window, cx| {
+                        copy_for_a_minute(this.key.to_string(), cx);
+                        toast(window, cx, "Recovery key copied");
+                        this.copied = true;
+                        cx.notify();
+                    },
+                )),
+            ))
+            .when(self.copied, |d| {
+                d.child(
+                    div()
+                        .mb(px(12.0))
+                        .text_size(px(tokens::UI_FONT_SM))
+                        .text_color(hsla(t.text_dim))
+                        .child("Copied. The clipboard clears automatically in 60 seconds."),
+                )
+            })
+            .child(
+                div().mb(px(16.0)).child(
+                    Checkbox::new("recovery-saved", self.saved)
+                        .dense()
+                        .title("I have saved my recovery key")
+                        .on_toggle(cx.listener(|this, on: &bool, _, cx| {
+                            this.saved = *on;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(div().flex().justify_end().child(done))
+    }
+}
+
+/// The new vault's recovery key: no Esc, no ✕, and Done only after "I have saved my recovery key".
+fn recovery_key(key: &str, done_toast: &'static str, window: &mut Window, cx: &mut App) {
+    let view = cx.new(|cx| RecoveryKey {
+        key: key.to_owned().into(),
+        saved: false,
+        copied: false,
+        handle: None,
+        focus: cx.focus_handle(),
+        done_toast,
+    });
+    let focus = view.read(cx).focus.clone();
+    let handle = open_card(
+        window,
+        cx,
+        CardOptions {
+            title: "Save your recovery key".into(),
+            content: view.clone().into(),
+            focus,
+            width: 380.0,
+            close_button: false,
+            can_dismiss: Some(Rc::new(|_| false)),
+        },
+        |_, _| {},
+    );
+    view.update(cx, |v, _| v.handle = handle);
+}
+
+// Unlock.
+
+struct UnlockContent {
+    kind: Secret,
+    pass: Entity<TextField>,
+    recovery: Entity<TextField>,
+    error: Option<SharedString>,
+}
+
+impl UnlockContent {
+    fn field(&self) -> &Entity<TextField> {
+        match self.kind {
+            Secret::Passphrase => &self.pass,
+            Secret::Recovery => &self.recovery,
+        }
+    }
+
+    /// A passphrase as typed (a space may be meant); a pasted recovery key trimmed.
+    fn secret(&self, cx: &App) -> Zeroizing<String> {
+        let text = self.field().read(cx).text(cx);
+        Zeroizing::new(match self.kind {
+            Secret::Passphrase => text.to_string(),
+            Secret::Recovery => text.trim().to_owned(),
+        })
+    }
+}
+
+impl Render for UnlockContent {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let this = cx.weak_entity();
+        let pass = self.kind == Secret::Passphrase;
+        let options = [("Passphrase", pass), ("Recovery key", !pass)];
+        let kinds = manifold_ui::segmented("unlock-kind", &options, &t, move |i, window, cx| {
+            let kind = if i == 0 { Secret::Passphrase } else { Secret::Recovery };
+            let _ = this.update(cx, |this, cx| {
+                this.kind = kind;
+                this.error = None;
+                this.field().update(cx, |f, cx| f.set_text("", cx));
+                window.focus(&this.field().focus_handle(cx), cx);
+                cx.notify();
+            });
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(div().flex().mb(px(10.0)).child(kinds))
+            .child(div().mb(px(8.0)).child(self.field().clone()))
+            .child(error_line(self.error.clone(), &t))
+    }
+}
+
+/// The passphrase, or the recovery key for a user who forgot it. `on_secret` gets it and its
+/// kind, or nothing on Cancel.
+fn unlock_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    on_secret: impl FnOnce(Option<(Zeroizing<String>, Secret)>, &mut Window, &mut App) + 'static,
+) {
+    let pass = masked("Passphrase", cx);
+    let recovery = cx.new(|cx| {
+        TextField::new(
+            TextFieldOptions {
+                placeholder: "XXXXX-XXXXX-XXXXX-XXXXX".into(),
+                ..Default::default()
+            },
+            cx,
+        )
+    });
+    let content = cx.new(|_| UnlockContent {
+        kind: Secret::Passphrase,
+        pass: pass.clone(),
+        recovery,
+        error: None,
+    });
+    let check = content.clone();
+    let mut ok = Choice::new("Unlock", ChoiceKind::Primary, true);
+    ok.validate = Some(Rc::new(move |window, cx| {
+        let c = check.read(cx);
+        if !c.secret(cx).is_empty() {
+            return true;
+        }
+        let what = if c.kind == Secret::Passphrase { "passphrase" } else { "recovery key" };
+        window.focus(&c.field().focus_handle(cx), cx);
+        check.update(cx, |c, cx| {
+            c.error = Some(format!("Enter your {what}.").into());
+            cx.notify();
+        });
+        false
+    }));
+    let mut opts = DialogOptions::new(
+        "Unlock sync",
+        vec![Choice::new("Cancel", ChoiceKind::Normal, false), ok],
+    );
+    opts.body = Some(
+        "Enter your passphrase, or switch to your recovery key if you have forgotten it.".into(),
+    );
+    opts.content = Some(content.clone().into());
+    opts.focus = 1;
+    opts.focus_view = Some(pass.focus_handle(cx));
+    opts.close_button = true;
+    open_dialog(window, cx, opts, move |ok, window, cx| {
+        let secret = ok.then(|| {
+            let c = content.read(cx);
+            (c.secret(cx), c.kind)
+        });
+        on_secret(secret, window, cx);
+    });
+}
+
+// The flows.
+
+/// Set up: a passphrase, the vault, the first upload, then the recovery key, shown once.
+pub fn setup(window: &mut Window, cx: &mut App) {
+    // Settings Sync is Premium (#636): without it, it says so and offers a code.
+    if account::state(cx).premium.is_some_and(|p| !p.unlocks("sync")) {
+        return crate::account_dialogs::premium_needed(window, cx);
+    }
+    if !signed_in(cx) {
+        return toast_refused(window, cx, "Sign in to set up sync");
+    }
+    // It keeps the settings on the server, so it wants a confirmed address first (#635).
+    if address_unconfirmed(&account::state(cx)) {
+        return crate::account_dialogs::confirm_address_first(window, cx);
+    }
+    let Some(flow) = begin(cx) else { return };
+    passphrase_dialog(window, cx, move |pass, window, cx| {
+        let Some(pass) = pass else { return end(flow, cx) };
+        doing(cx, Some("Setting up\u{2026}"));
+        let task = sync::run(cx, move |m| m.setup(&pass));
+        let window = window.window_handle();
+        cx.spawn(async move |cx| {
+            let r = task.await;
+            cx.update(|cx| {
+                end(flow, cx);
+                in_a_window(window, cx, |window, cx| match r {
+                    Some(Ok(key)) => recovery_key(&key, "Sync on", window, cx),
+                    Some(Err(SetupError::EmailUnconfirmed)) => {
+                        crate::account_dialogs::confirm_address_first(window, cx)
+                    }
+                    Some(Err(e)) => toast_refused(window, cx, setup_error_text(Flow::Setup, e)),
+                    None => toast_refused(window, cx, "Could not set up sync"),
+                });
+            });
+        })
+        .detach();
+    });
+}
+
+/// Unlock: the local vault, or on a fresh device the account's, then a round.
+pub fn unlock(window: &mut Window, cx: &mut App) {
+    let Some(flow) = begin(cx) else { return };
+    unlock_dialog(window, cx, move |secret, window, cx| {
+        let Some((secret, kind)) = secret else { return end(flow, cx) };
+        doing(cx, Some("Unlocking\u{2026}"));
+        // Signed out (or only on the ticket), the server cannot be asked: a plain no.
+        let task = signed_in(cx).then(|| sync::run(cx, move |m| m.unlock(&secret, kind)));
+        let asked = task.is_some();
+        let window = window.window_handle();
+        cx.spawn(async move |cx| {
+            let ok = match task {
+                Some(task) => task.await.unwrap_or(false),
+                None => false,
+            };
+            cx.update(|cx| {
+                end(flow, cx);
+                if ok {
+                    in_a_window(window, cx, |window, cx| toast(window, cx, "Sync unlocked"));
+                    sync::run(cx, |m| m.sync_now()).detach();
+                } else {
+                    // A wrong secret while off leaves the state off: this is what brings the
+                    // reset link up on a fresh device. Any other state has a reason of its own
+                    // (offline, a newer vault), and the secret may well be right, as it may when
+                    // nobody could be asked. Should that state land after this, it takes the
+                    // flag back.
+                    cx.update_global::<SettingsSync, _>(|s, _| {
+                        s.unlock_failed = asked && s.state.status == report::Status::Off;
+                    });
+                    in_a_window(window, cx, |window, cx| {
+                        toast_refused(
+                            window,
+                            cx,
+                            "Could not unlock. Check your passphrase or recovery key",
+                        )
+                    });
+                }
+            });
+        })
+        .detach();
+    });
+}
+
+/// The reset, for a user who lost the passphrase AND the recovery key: confirmed, the account
+/// password proven, a new passphrase, then this device's settings become the account's vault.
+pub fn reset(window: &mut Window, cx: &mut App) {
+    if !signed_in(cx) {
+        return toast_refused(window, cx, "Sign in to reset sync");
+    }
+    let Some(flow) = begin(cx) else { return };
+    let body = "Your current synced settings are discarded and replaced by the settings on THIS \
+                device. This cannot be undone, and it affects every device on your account. Each \
+                one has to be unlocked again with the new passphrase. Only do this if both your \
+                passphrase and your recovery key are lost.";
+    let title = "Reset settings sync?";
+    confirm(window, cx, title, body, "Reset sync", "Cancel", move |ok, window, cx| {
+        if !ok {
+            return end(flow, cx);
+        }
+        // An account without a password (#544) proves itself at its provider; one with a password
+        // gives it, as a provider sign-in proves no password (#652).
+        if let Some(provider) = account::state(cx).reproof_provider().map(str::to_owned) {
+            return passphrase_dialog(window, cx, move |pass, window, cx| {
+                let Some(pass) = pass else { return end(flow, cx) };
+                crate::account_dialogs::confirm_with_provider(
+                    &provider,
+                    window,
+                    cx,
+                    move |ok, window, cx| {
+                        if ok {
+                            run_reset(flow, Zeroizing::new(String::new()), pass, false, window, cx);
+                        } else {
+                            end(flow, cx);
+                        }
+                    },
+                );
+            });
+        }
+        let body = "Enter your Manifold account password to confirm this reset. This is your \
+                    sign-in password, not your sync passphrase.";
+        let title = "Confirm your account password";
+        crate::account_dialogs::password_dialog(title, body, window, cx, move |pw, window, cx| {
+            let Some(pw) = pw else { return end(flow, cx) };
+            passphrase_dialog(window, cx, move |pass, window, cx| {
+                let Some(pass) = pass else { return end(flow, cx) };
+                run_reset(flow, pw, pass, true, window, cx);
+            });
+        });
+    });
+}
+
+/// `again`: with two-factor on, the password was right but a code must follow; the reset then
+/// runs once more with the same password, which the proof that just landed answers.
+fn run_reset(
+    flow: Rc<()>,
+    pw: Zeroizing<String>,
+    pass: Zeroizing<String>,
+    again: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    doing(cx, Some("Resetting\u{2026}"));
+    let (p, q) = (pw.clone(), pass.clone());
+    let task = sync::run(cx, move |m| m.reset_vault(&p, &q));
+    let window = window.window_handle();
+    cx.spawn(async move |cx| {
+        let r = task.await;
+        cx.update(|cx| {
+            if again && matches!(r, Some(Err(SetupError::TotpRequired))) {
+                // The two-factor step: the flow goes on, with nothing running while it asks.
+                doing(cx, None);
+                return in_a_window(window, cx, move |window, cx| {
+                    crate::account_dialogs::finish_totp_sign_in(
+                        window,
+                        cx,
+                        move |ok, window, cx| {
+                            if ok {
+                                run_reset(flow, pw, pass, false, window, cx);
+                            } else {
+                                end(flow, cx);
+                            }
+                        },
+                    )
+                });
+            }
+            end(flow, cx);
+            in_a_window(window, cx, move |window, cx| match r {
+                Some(Ok(key)) => {
+                    recovery_key(&key, "Sync reset. This device is now the source", window, cx)
+                }
+                Some(Err(SetupError::EmailUnconfirmed)) => {
+                    crate::account_dialogs::confirm_address_first(window, cx)
+                }
+                Some(Err(e)) => toast_refused(window, cx, setup_error_text(Flow::Reset, e)),
+                None => toast_refused(window, cx, "Could not reset sync"),
+            });
+        });
+    })
+    .detach();
+}
+
+/// Sync now, which is also the retry after a round that did not land.
+pub fn sync_now(_: &mut Window, cx: &mut App) {
+    if !signed_in(cx) {
+        return;
+    }
+    let Some(flow) = begin(cx) else { return };
+    doing(cx, Some("Syncing\u{2026}"));
+    let task = sync::run(cx, |m| m.try_again());
+    cx.spawn(async move |cx| {
+        task.await;
+        cx.update(|cx| end(flow, cx));
+    })
+    .detach();
+}
+
+/// Disable: this device stops syncing; the account's vault and the other devices stay.
+pub fn disable(window: &mut Window, cx: &mut App) {
+    let Some(flow) = begin(cx) else { return };
+    // Giving up a store costs the merge base, so say what the next unlock's union does (#257).
+    let unreadable = sync::state(cx).is_some_and(|s| s.note == Some(Note::StoreUnreadable));
+    let body = if unreadable {
+        "This device's sync data is deleted for good. At the next unlock, entries your other \
+         devices removed since can come back."
+    } else {
+        "This device stops syncing and its local vault key is removed. Your synced settings stay \
+         in your account and on your other devices. Re-enable by unlocking again."
+    };
+    confirm(window, cx, "Disable sync on this device?", body, "Disable sync", "Cancel", {
+        move |ok, window, cx| {
+            if !ok {
+                return end(flow, cx);
+            }
+            let task = sync::run(cx, |m| m.disable());
+            let window = window.window_handle();
+            cx.spawn(async move |cx| {
+                task.await;
+                cx.update(|cx| {
+                    end(flow, cx);
+                    in_a_window(window, cx, |window, cx| toast(window, cx, "Sync disabled"));
+                });
+            })
+            .detach();
+        }
+    });
+}
+
+/// The trust switch. Trust is one-way: only Disable takes it back, and the switch says so.
+pub fn set_trusted(on: bool, window: &mut Window, cx: &mut App) {
+    if !on {
+        return toast_refused(window, cx, "To stop auto-unlocking, turn off sync with Disable");
+    }
+    let Some(flow) = begin(cx) else { return };
+    // Without a keystore `trust_device` stores nothing and still answers Ok.
+    let task =
+        sync::run(cx, |m| m.trust_device().map(|()| m.state().trusted).map_err(|e| e.to_string()));
+    let window = window.window_handle();
+    cx.spawn(async move |cx| {
+        let r = task.await;
+        cx.update(|cx| {
+            end(flow, cx);
+            in_a_window(window, cx, |window, cx| match r {
+                Some(Ok(true)) => toast(window, cx, "This device will unlock sync automatically"),
+                Some(Ok(false)) => toast_refused(window, cx, "No keystore on this device"),
+                Some(Err(e)) => {
+                    log::error!("sync: trusting this device failed: {e}");
+                    toast_refused(window, cx, "Could not trust this device");
+                }
+                None => {}
+            });
+        });
+    })
+    .detach();
+}
+
+// Another account's entries.
+
+/// Asks about another account's entries once for each account signed in, when no flow runs:
+/// until the user answers, they stay out of this account's vault. Settings offers the question
+/// again.
+pub fn ask_foreign(cx: &mut App) {
+    let email = account::state(cx).email;
+    let due = cx
+        .try_global::<SettingsSync>()
+        .is_some_and(|s| s.foreign_asked != email && !s.state.foreign.is_empty() && !s.busy());
+    if !due || !signed_in(cx) {
+        return;
+    }
+    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+        return;
+    };
+    let _ = window.update(cx, |_, window, cx| review_foreign(window, cx));
+}
+
+struct ForeignBody(usize);
+
+impl Render for ForeignBody {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        Tip::new("sync-foreign-tip", FOREIGN_TIP, body_text(foreign_label(self.0), &t))
+    }
+}
+
+/// Keep, Remove, or Later: what another account's sync brought in. The answer goes to the account
+/// signed in now and covers the entries shown now, nothing that changes meanwhile.
+pub fn review_foreign(window: &mut Window, cx: &mut App) {
+    let shown = sync::state(cx).map(|s| s.foreign.clone()).unwrap_or_default();
+    let Some(owner) = account::state(cx).email.clone().filter(|_| !shown.is_empty()) else {
+        return;
+    };
+    let n = shown.len();
+    let Some(flow) = begin(cx) else { return };
+    cx.update_global::<SettingsSync, _>(|s, _| s.foreign_asked = Some(owner.clone()));
+    let mut opts = DialogOptions::new(
+        "Entries from another account",
+        vec![
+            Choice::new("Later", ChoiceKind::Normal, None),
+            Choice::new("Remove", ChoiceKind::Danger, Some(false)),
+            Choice::new("Keep", ChoiceKind::Primary, Some(true)),
+        ],
+    );
+    opts.content = Some(cx.new(|_| ForeignBody(n)).into());
+    // Enter is Later: Keep sends them to this account's vault, so it takes a click.
+    opts.close_button = true;
+    // #926: it comes after any round, also behind another app.
+    opts.guarded = true;
+    open_dialog(window, cx, opts, move |keep, window, cx| {
+        let Some(keep) = keep else { return end(flow, cx) };
+        doing(cx, Some("Syncing\u{2026}"));
+        let task = sync::run(cx, move |m| m.settle_foreign(&owner, &shown, keep));
+        let window = window.window_handle();
+        cx.spawn(async move |cx| {
+            let done = task.await;
+            cx.update(|cx| {
+                end(flow, cx);
+                if done == Some(false) {
+                    in_a_window(window, cx, |window, cx| {
+                        toast_refused(window, cx, FOREIGN_NOT_REMOVED)
+                    });
+                }
+            });
+        })
+        .detach();
+    });
+}
+
+// Claude memory (#280).
+
+/// Asks once about the buckets whose memory is in another folder now (the workspace switched
+/// folders, a re-link): until the user says Sync, no notes of the two folders mix. Asked when no
+/// flow runs; "Not now" leaves the question on the Sync page.
+pub fn ask_moved(cx: &mut App) {
+    let Some(sync) = cx.try_global::<SettingsSync>().filter(|s| s.memory && !s.busy()) else {
+        return;
+    };
+    let moved = sync.state.memory.as_ref().map(|m| m.moved.as_slice()).unwrap_or_default();
+    let Some(question) = moved_question(moved, &sync.moved_asked) else { return };
+    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+        return;
+    };
+    let _ = window.update(cx, |_, window, cx| {
+        // Asked: this run knows it at once, the notes' base for the next start.
+        let asked = question.buckets.clone();
+        cx.update_global::<SettingsSync, _>(|s, _| s.moved_asked.extend(asked.iter().cloned()));
+        sync::run(cx, move |m| m.memory_asked(&asked)).detach();
+        confirm_moved(question, "Not now", window, cx);
+    });
+}
+
+/// The moved-folder question: Sync joins the buckets' notes in their new folders with the synced
+/// ones, which deletes nothing. Enter and Esc are `later`: the join reaches every device.
+fn confirm_moved(question: MovedQuestion, later: &'static str, window: &mut Window, cx: &mut App) {
+    let MovedQuestion { title, body, buckets } = question;
+    let choices = vec![
+        Choice::new(later, ChoiceKind::Normal, false),
+        Choice::new("Sync", ChoiceKind::Primary, true),
+    ];
+    let mut opts = DialogOptions::new(title, choices);
+    opts.body = Some(body.into());
+    // #926: it comes after a round, also behind another app.
+    opts.guarded = true;
+    open_dialog(window, cx, opts, move |sync, _, cx| {
+        if sync {
+            memory_round(cx, move |m| {
+                for (key, profile) in &buckets {
+                    m.memory_sync_moved(key, profile);
+                }
+            });
+        }
+    });
+}
+
+/// A memory answer's round as a flow: one at a time, "Syncing…" as the status line.
+fn memory_round(cx: &mut App, call: impl FnOnce(&SyncManager) + Send + 'static) {
+    let Some(flow) = begin(cx) else { return };
+    doing(cx, Some("Syncing\u{2026}"));
+    let task = sync::run(cx, call);
+    cx.spawn(async move |cx| {
+        task.await;
+        cx.update(|cx| end(flow, cx));
+    })
+    .detach();
+}
+
+/// A click on one of the questions under the Sync page's "Claude memory" line
+/// (`copy::memory_asks`).
+pub fn memory_answer(action: MemoryAction, window: &mut Window, cx: &mut App) {
+    match action {
+        MemoryAction::SettleHeld { held, delete } => memory_round(cx, move |m| {
+            m.memory_settle_held(&held.bucket.key, &held.bucket.profile, &held.notes, delete)
+        }),
+        // The user's own click: it confirms whether the question came up before or not.
+        MemoryAction::SyncMoved(moved) => {
+            if let Some(question) = moved_question(&[Moved { asked: false, ..moved }], &[]) {
+                confirm_moved(question, "Cancel", window, cx);
+            }
+        }
+        // The switch's own change starts the round.
+        MemoryAction::SyncHere(key) => sync::set_memory_switch(cx, &key, true),
+        MemoryAction::StopHere(key) => sync::set_memory_switch(cx, &key, false),
+        // The folder picked is this device's place for it (`memory:<path>` in `pathLinks`).
+        MemoryAction::Relink(key) => {
+            let Some(path) = key.strip_prefix("folder:") else { return };
+            crate::workspace::pick_relink(format!("memory:{path}"), cx, |cx| {
+                memory_round(cx, |m| m.sync_now())
+            });
+        }
+        MemoryAction::UseMine => memory_round(cx, |m| m.memory_use_mine()),
+        MemoryAction::Replace => {
+            let title = "Replace the server's notes?";
+            confirm(window, cx, title, REPLACE_BODY, "Replace", "Cancel", |ok, _, cx| {
+                if ok {
+                    memory_round(cx, |m| m.memory_replace());
+                }
+            });
+        }
+    }
+}
+
+/// The report as plain text: codes and counts, never a path or a secret, safe to paste anywhere.
+fn details(cx: &App) -> Option<String> {
+    let s = sync::state(cx)?;
+    Some(report::format(s.status, s.areas.as_ref(), s.note.map(|n| n.as_str())))
+}
+
+pub fn copy_details(window: &mut Window, cx: &mut App) {
+    if let Some(text) = details(cx) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        toast(window, cx, "Sync details copied");
+    }
+}
+
+/// A report in the community: the details go onto the clipboard first, so it carries the state
+/// that produced it.
+pub fn report_bug(window: &mut Window, cx: &mut App) {
+    copy_details(window, cx);
+    cx.open_url(COMMUNITY_DISCORD_URL);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account::testing::Root;
+    use crate::sync::tests::signed_in_with_sync;
+    use gpui::{Keystroke, TestAppContext, VisualTestContext};
+    use manifold_sync::report::Status;
+    use manifold_ui::OverlayHost;
+
+    fn dialogs(cx: &mut VisualTestContext) -> usize {
+        cx.update(|window, cx| {
+            OverlayHost::for_window(window, cx).map_or(0, |h| h.read(cx).dialog_count())
+        })
+    }
+
+    fn sync<T>(cx: &mut VisualTestContext, read: impl Fn(&SettingsSync) -> T) -> T {
+        cx.update(|_, cx| read(cx.global::<SettingsSync>()))
+    }
+
+    #[gpui::test]
+    fn setup_checks_the_passphrase_then_shows_the_key_until_it_is_saved(cx: &mut TestAppContext) {
+        let (vault, _dir, cx) = signed_in_with_sync(cx);
+        cx.update(setup);
+        assert_eq!(dialogs(cx), 1);
+        // A second Set up while one runs opens nothing.
+        cx.update(setup);
+        assert_eq!(dialogs(cx), 1);
+        cx.simulate_input("short");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(dialogs(cx), 1, "too short is refused in place");
+        cx.simulate_input(" but now long enough");
+        cx.simulate_keystrokes("enter");
+        // Not confirmed: the confirmation has the focus now.
+        assert_eq!(dialogs(cx), 1);
+        cx.simulate_input("short but now long enough");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(vault.lock().unwrap().blob.is_some(), "the vault went up");
+        assert_eq!(sync(cx, |s| s.state.status), Status::Synced);
+        assert!(!sync(cx, |s| s.busy()));
+        // The recovery key: nothing but Done after "saved" takes it away.
+        assert_eq!(dialogs(cx), 1);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(dialogs(cx), 1);
+    }
+
+    #[gpui::test]
+    fn a_flow_whose_window_closed_ends_and_shows_the_key_in_another(cx: &mut TestAppContext) {
+        let (vault, _dir, cx) = signed_in_with_sync(cx);
+        let other = cx.add_window(|window, cx| Root(OverlayHost::install(window, cx)));
+        cx.update(|window, _| window.activate_window());
+        cx.update(setup);
+        cx.simulate_input("a long passphrase");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("a long passphrase");
+        // The flow runs on Enter; its answer lands only once the window is gone.
+        let first = cx.update(|window, _| window.window_handle());
+        cx.dispatch_keystroke(first, Keystroke::parse("enter").unwrap());
+        assert!(vault.lock().unwrap().blob.is_some(), "the vault went up");
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(!cx.cx.update(|cx| cx.global::<SettingsSync>().busy()), "the flow never ended");
+        let shown = other.update(&mut cx.cx, |root, _, cx| root.0.read(cx).dialog_count());
+        assert_eq!(shown.unwrap(), 1, "the recovery key went with the window");
+    }
+
+    #[gpui::test]
+    fn a_flow_whose_window_closed_on_its_dialog_ends(cx: &mut TestAppContext) {
+        let (vault, _dir, cx) = signed_in_with_sync(cx);
+        // Another window, so the app does not quit with the first.
+        let _other = cx.add_window(|window, cx| Root(OverlayHost::install(window, cx)));
+        cx.update(setup);
+        assert!(sync(cx, |s| s.busy()));
+        // The passphrase dialog goes with its window, unanswered.
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(!cx.cx.update(|cx| cx.global::<SettingsSync>().busy()), "the flow outlived it");
+        assert!(vault.lock().unwrap().blob.is_none());
+    }
+
+    #[gpui::test]
+    fn a_failed_unlock_on_a_fresh_device_offers_the_reset(cx: &mut TestAppContext) {
+        let (_, _dir, cx) = signed_in_with_sync(cx);
+        cx.update(unlock);
+        assert_eq!(dialogs(cx), 1);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(dialogs(cx), 1, "an empty secret is refused in place");
+        cx.simulate_input("some passphrase");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(dialogs(cx), 0);
+        assert!(sync(cx, |s| s.unlock_failed && !s.busy()));
+        let shown = sync(cx, |s| manifold_sync::copy::section(&s.state, false, s.unlock_failed));
+        assert!(shown.reset);
+    }
+
+    #[gpui::test]
+    fn an_unlock_that_failed_offline_gets_unlock_back_and_offers_no_reset(cx: &mut TestAppContext) {
+        let (vault, _dir, cx) = signed_in_with_sync(cx);
+        vault.lock().unwrap().down = true;
+        cx.update(unlock);
+        cx.simulate_input("some passphrase");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(sync(cx, |s| s.state.status), Status::Offline);
+        assert!(!sync(cx, |s| s.unlock_failed), "the secret may well be right");
+        vault.lock().unwrap().down = false;
+        cx.update(sync_now);
+        cx.run_until_parked();
+        assert!(!sync(cx, |s| s.busy()));
+        let shown = sync(cx, |s| manifold_sync::copy::section(&s.state, false, s.unlock_failed));
+        assert!(shown.unlock && !shown.reset);
+    }
+
+    #[gpui::test]
+    fn an_unlock_no_server_could_answer_offers_no_reset(cx: &mut TestAppContext) {
+        let (_, _dir, cx) = signed_in_with_sync(cx);
+        cx.update(crate::account::logout);
+        cx.run_until_parked();
+        cx.update(unlock);
+        cx.simulate_input("some passphrase");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!sync(cx, |s| s.unlock_failed || s.busy()));
+    }
+
+    /// #652: signed in through a provider, an account that has a password confirms the reset with
+    /// it, not in the browser: the provider sign-in proved no password.
+    #[gpui::test]
+    fn a_reset_asks_a_provider_session_of_a_password_account_for_the_password(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, _dir, cx) = signed_in_with_sync(cx);
+        cx.update(|_, cx| {
+            cx.update_global::<account::Account, _>(|a, _| {
+                a.state.provider = Some("google".into());
+                a.state.has_password = Some(true);
+            })
+        });
+        cx.update(reset);
+        cx.simulate_keystrokes("tab enter");
+        // The account password, then the new passphrase and its confirmation.
+        for typed in ["the-account-password", "a long passphrase", "a long passphrase"] {
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("enter");
+        }
+        cx.run_until_parked();
+        // The reset ran (the fake server has no reset route); the browser path would still be at
+        // the passphrase, the password typed into it.
+        assert_eq!(dialogs(cx), 0);
+        assert!(!sync(cx, |s| s.busy()));
+        let said = cx.update(|window, cx| {
+            OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).last_toast())
+        });
+        let ran = setup_error_text(Flow::Reset, SetupError::Network);
+        assert_eq!(said.as_deref(), Some(ran.as_str()));
+    }
+
+    #[gpui::test]
+    fn a_cancelled_flow_frees_the_lock(cx: &mut TestAppContext) {
+        let (_, _dir, cx) = signed_in_with_sync(cx);
+        cx.update(setup);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(dialogs(cx), 0);
+        assert!(!sync(cx, |s| s.busy()));
+    }
+}

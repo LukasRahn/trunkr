@@ -1,0 +1,643 @@
+//! Dialogs as in Electron's `confirm-dialog.ts`: a dimmed backdrop, a card with title, text,
+//! optional content and buttons on the right. Esc, a click on the backdrop and the ✕ dismiss; Enter
+//! takes the focused button or the default one; Tab stays inside; only the top dialog acts; the
+//! focus goes back where it was. The safety rule (no destructive dismissal or default) is
+//! `manifold_core::dialog::check_safe_defaults`.
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnimationExt, AnyView, App, Context, Entity, FocusHandle, Focusable, KeyBinding, MouseButton,
+    ScrollHandle, SharedString, WeakEntity, WeakFocusHandle, Window, actions, div, prelude::*, px,
+    relative,
+};
+use manifold_core::chrome::{ChromeTheme, tokens};
+use manifold_core::dialog::{ChoiceKind, ChoiceSpec, check_safe_defaults, enter_target};
+
+use crate::motion::{self, Curve, Side};
+use crate::overlay::OverlayHost;
+use crate::{
+    Button, ButtonVariant, IconButton, IconKind, ScrollArea, Size, TextField, TextFieldOptions,
+    chrome, hsla, shadow, ui_font,
+};
+
+actions!(dialog, [Dismiss, Confirm, NextStop, PrevStop]);
+
+/// The key context of a dialog's card.
+pub const CONTEXT: &str = "UiDialog";
+
+pub(crate) fn bindings() -> Vec<KeyBinding> {
+    let c = Some(CONTEXT);
+    vec![
+        KeyBinding::new("escape", Dismiss, c),
+        KeyBinding::new("enter", Confirm, c),
+        KeyBinding::new("tab", NextStop, c),
+        KeyBinding::new("shift-tab", PrevStop, c),
+    ]
+}
+
+/// A check run before a choice closes the dialog; `false` keeps it open.
+pub type Validate = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+
+pub struct Choice<T> {
+    pub label: SharedString,
+    pub kind: ChoiceKind,
+    pub value: T,
+    pub validate: Option<Validate>,
+}
+
+impl<T> Choice<T> {
+    pub fn new(label: impl Into<SharedString>, kind: ChoiceKind, value: T) -> Self {
+        Choice { label: label.into(), kind, value, validate: None }
+    }
+}
+
+pub struct DialogOptions<T> {
+    pub title: SharedString,
+    pub body: Option<SharedString>,
+    pub content: Option<AnyView>,
+    /// Under the content and outside its scroll, so it stays in view (a form's error line).
+    pub footer: Option<AnyView>,
+    pub choices: Vec<Choice<T>>,
+    /// What Esc, the backdrop and the ✕ choose.
+    pub dismiss: usize,
+    /// What Enter chooses, and the button focused on opening unless `focus_view` is set.
+    pub focus: usize,
+    /// What gets the focus on opening instead of a button (a form's first field).
+    pub focus_view: Option<FocusHandle>,
+    pub close_button: bool,
+    /// The card's content width, as Electron's CSS gives it (380 px); padding and border come on
+    /// top.
+    pub width: f32,
+    /// Its colours instead of the window's: a question that asks for a yes keeps the base theme's
+    /// under a theme file (#815).
+    pub chrome: Option<ChromeTheme>,
+    /// A question that comes unbidden (ssh's yes/no, an agent's, #926): no choice counts while
+    /// the window is not in front, nor within [`GUARD`] of the dialog or the window coming up,
+    /// as the click that brings the window forward reaches the button under it; nor does a click
+    /// on the backdrop then. Esc and the ✕ still close it.
+    pub guarded: bool,
+}
+
+/// How long a guarded dialog takes no choice after it, or its window, came up.
+pub const GUARD: Duration = Duration::from_millis(500);
+
+impl<T> DialogOptions<T> {
+    pub fn new(title: impl Into<SharedString>, choices: Vec<Choice<T>>) -> Self {
+        DialogOptions {
+            title: title.into(),
+            body: None,
+            content: None,
+            footer: None,
+            choices,
+            dismiss: 0,
+            focus: 0,
+            focus_view: None,
+            close_button: false,
+            width: 380.0,
+            chrome: None,
+            guarded: false,
+        }
+    }
+}
+
+type OnClose = Box<dyn FnOnce(usize, &mut Window, &mut App)>;
+/// Asked before Esc, the backdrop or the ✕ close a card; `false` keeps it open.
+pub type CanDismiss = Rc<dyn Fn(&App) -> bool>;
+
+struct ChoiceView {
+    label: SharedString,
+    kind: ChoiceKind,
+    validate: Option<Validate>,
+    focus: FocusHandle,
+}
+
+/// One open dialog, drawn by the window's overlay layer.
+pub struct DialogView {
+    pub(crate) id: u64,
+    pub(crate) title: SharedString,
+    pub(crate) body: Option<SharedString>,
+    content: Option<AnyView>,
+    footer: Option<AnyView>,
+    choices: Vec<ChoiceView>,
+    dismiss: usize,
+    focus: usize,
+    /// The card itself: not a stop, but what tells whether the focus is inside.
+    card_focus: FocusHandle,
+    /// The content's scroll, once the card reaches its maximum height.
+    scroll: ScrollHandle,
+    close: Option<FocusHandle>,
+    width: f32,
+    pub(crate) chrome: Option<ChromeTheme>,
+    on_close: Option<OnClose>,
+    can_dismiss: Option<CanDismiss>,
+    /// Where the focus was before the dialog opened.
+    pub(crate) restore: Option<WeakFocusHandle>,
+    /// A guarded dialog's ([`DialogOptions::guarded`]): when it or its window last came up.
+    guard: Option<Instant>,
+}
+
+impl DialogView {
+    /// A question: a dialog with its own chrome (ssh's yes/no) or a guarded one. It keeps the
+    /// default font, whatever the theme sets (#997).
+    pub(crate) fn asks(&self) -> bool {
+        self.chrome.is_some() || self.guard.is_some()
+    }
+}
+
+impl DialogView {
+    /// Electron's `trapTab`: Tab walks every control in the card in its order (the content's,
+    /// the buttons left to right, the ✕) and comes round from the last to the first; it never
+    /// reaches the window behind.
+    fn move_focus(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if backwards {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        if self.card_focus.contains_focused(window, cx) {
+            return;
+        }
+        if backwards {
+            let last = self.close.clone().or_else(|| self.choices.last().map(|c| c.focus.clone()));
+            if let Some(last) = last {
+                window.focus(&last, cx);
+            }
+        } else {
+            // From the card itself, the next stop is its first control.
+            window.focus(&self.card_focus, cx);
+            window.focus_next(cx);
+        }
+    }
+
+    /// Closes with choice `index`. A dismissal skips validation (there must be a way out).
+    fn choose(
+        &mut self,
+        index: usize,
+        dismissing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A card's own controls do its work: Enter on it chooses nothing.
+        if !dismissing && self.choices.is_empty() {
+            return;
+        }
+        if !dismissing && self.held(window) {
+            return;
+        }
+        if dismissing && self.can_dismiss.as_ref().is_some_and(|can| !can(cx)) {
+            return;
+        }
+        if !dismissing
+            && let Some(validate) = self.choices.get(index).and_then(|c| c.validate.clone())
+            && !validate(window, cx)
+        {
+            return;
+        }
+        let Some(on_close) = self.on_close.take() else { return };
+        self.take_down(window, cx);
+        on_close(index, window, cx);
+    }
+
+    /// A guarded dialog's press that is too soon, or the click that brings the window forward,
+    /// which reaches what lies under it (#926).
+    fn held(&self, window: &Window) -> bool {
+        self.guard.is_some_and(|since| !window.is_window_active() || since.elapsed() < GUARD)
+    }
+
+    /// Removes the dialog and gives the focus back.
+    fn take_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.id;
+        let mut top = true;
+        if let Some(host) = OverlayHost::for_window(window, cx) {
+            top = host.update(cx, |h, cx| h.remove_dialog(id, cx));
+        }
+        // Closed under another dialog (a card its work closed): that one keeps the focus.
+        if !top && !self.card_focus.contains_focused(window, cx) {
+            return;
+        }
+        // Back to where the focus was, or to the window's root if that element is gone.
+        match self.restore.as_ref().and_then(|w| w.upgrade()) {
+            Some(handle) => window.focus(&handle, cx),
+            None => {
+                if let Some(root) =
+                    OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).root_focus())
+                {
+                    window.focus(&root, cx);
+                }
+            }
+        }
+    }
+
+    fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose(self.dismiss, true, window, cx);
+    }
+
+    /// Enter where nothing focused takes it itself: a focused button (a choice, the ✕, one in
+    /// the content) presses itself through its own binding and never gets here.
+    fn on_confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.choices.iter().position(|c| c.focus.is_focused(window));
+        self.choose(enter_target(focused, self.focus), false, window, cx);
+    }
+
+    /// A single-line field passes its Enter on (when it is not composing): the default button.
+    fn on_field_enter(
+        &mut self,
+        _: &crate::text_input::Enter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose(self.focus, false, window, cx);
+    }
+
+    fn on_next(&mut self, _: &NextStop, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_focus(false, window, cx);
+    }
+
+    fn on_prev(&mut self, _: &PrevStop, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_focus(true, window, cx);
+    }
+}
+
+impl Render for DialogView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.chrome.unwrap_or(*chrome(cx));
+        let view = window.viewport_size();
+        // Electron's card is content-box: `width` plus 2 × 20 px padding and 2 × 1 px border.
+        // Never wider than the window less 40 px (Electron's max-width, there on the content).
+        let width = px(self.width + 2.0 * 20.0 + 2.0).min(view.width - px(40.0));
+        // Never taller than the window less 2 × 40 px (Electron's `.ssh-card`): the title, the
+        // text and the buttons keep their height, and only the content scrolls.
+        let max_height = (view.height - px(80.0)).max(px(0.0));
+        let buttons = self.choices.iter().enumerate().map(|(i, c)| {
+            let variant = match c.kind {
+                ChoiceKind::Normal => ButtonVariant::Standard,
+                ChoiceKind::Primary => ButtonVariant::Primary,
+                ChoiceKind::Danger => ButtonVariant::Danger,
+            };
+            Button::new(("dialog-choice", i), c.label.clone())
+                .chrome(t)
+                .variant(variant)
+                .size(Size::Regular)
+                .focus_handle(&c.focus)
+                .on_press(cx.listener(move |this, _, window, cx| this.choose(i, false, window, cx)))
+        });
+        let card = div()
+            .id(("dialog-card", self.id as usize))
+            .key_context(CONTEXT)
+            .track_focus(&self.card_focus)
+            .on_action(cx.listener(Self::on_dismiss))
+            .on_action(cx.listener(Self::on_confirm))
+            .on_action(cx.listener(Self::on_field_enter))
+            .on_action(cx.listener(Self::on_next))
+            .on_action(cx.listener(Self::on_prev))
+            .relative()
+            .flex()
+            .flex_col()
+            .w(width)
+            .max_h(max_height)
+            .p(px(20.0))
+            .bg(hsla(t.bg_elev))
+            .border(crate::line())
+            .border_color(hsla(t.border_active))
+            .rounded(crate::rpx(tokens::RADIUS_LG))
+            .shadow(vec![shadow(tokens::SHADOW_MODAL)])
+            .font_family(ui_font())
+            .line_height(gpui::relative(tokens::LINE_HEIGHT))
+            .text_color(hsla(t.text))
+            // A click on the card is not a click on the backdrop.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex_none()
+                    .mb(px(8.0))
+                    .when(self.close.is_some(), |d| d.pr(px(24.0)))
+                    .min_w(px(0.0))
+                    .text_size(px(tokens::UI_FONT_LG))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    // One line, cut with "…" and whole on hover (#1184): a long name in it.
+                    .child(crate::cut_text("dialog-title", self.title.clone())),
+            )
+            .children(self.body.clone().map(|body| {
+                div()
+                    .flex_none()
+                    .mb(px(18.0))
+                    .text_size(px(tokens::UI_FONT_MD))
+                    .line_height(relative(1.5))
+                    .text_color(hsla(t.text_dim))
+                    .child(body)
+            }))
+            .children(self.content.clone().map(|content| {
+                ScrollArea::new(("dialog-content", self.id as usize), &self.scroll)
+                    .chrome(t)
+                    .fit()
+                    .child(content)
+            }))
+            .children(self.footer.clone().map(|footer| div().flex_none().child(footer)))
+            .child(
+                div().flex().flex_none().flex_wrap().justify_end().gap(px(10.0)).children(buttons),
+            )
+            .children(self.close.clone().map(|handle| {
+                div().absolute().top(px(10.0)).right(px(10.0)).child(
+                    IconButton::new("dialog-close", IconKind::Close, "✕")
+                        .chrome(t)
+                        .focus_handle(&handle)
+                        .on_press(cx.listener(|this, _, window, cx| {
+                            this.choose(this.dismiss, true, window, cx)
+                        })),
+                )
+            }))
+            // Electron's `settings-in`: fades in while it drops 8 px into place.
+            .with_animation(
+                ("dialog-in", self.id as usize),
+                motion::animation(cx, tokens::DIALOG_IN_MS, Curve::EASE_OUT),
+                |el, delta| el.opacity(delta).top(px(Side::Above.offset(8.0, delta))),
+            );
+        div()
+            .id(("dialog-backdrop", self.id as usize))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(manifold_core::chrome::BACKDROP))
+            // Nothing under the backdrop gets the mouse: no click, right-click (the terminal
+            // pastes on it), wheel or hover, and of stacked dialogs only the top one.
+            .occlude()
+            // Not the click that brings the window forward onto a guarded one: it would lose the
+            // question unseen (Esc and the ✕ still close it).
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.held(window) {
+                        this.choose(this.dismiss, true, window, cx)
+                    }
+                }),
+            )
+            .child(card)
+            .with_animation(
+                ("dialog-backdrop-in", self.id as usize),
+                motion::animation(cx, tokens::FADE_MS, Curve::EASE_OUT),
+                |el, delta| el.opacity(delta),
+            )
+    }
+}
+
+/// Opens a dialog; `on_close` gets the chosen value. A dialog whose dismissal or default is the
+/// destructive choice is a bug: it panics in a debug build and does not open in a release one.
+pub fn open_dialog<T: Clone + 'static>(
+    window: &mut Window,
+    cx: &mut App,
+    opts: DialogOptions<T>,
+    on_close: impl FnOnce(T, &mut Window, &mut App) + 'static,
+) {
+    open_dialog_handle(window, cx, opts, on_close);
+}
+
+/// [`open_dialog`], with a handle for its content to close it quietly by a button of its own (a
+/// form's "Open in pane", #706); `None` where it did not open.
+pub fn open_dialog_handle<T: Clone + 'static>(
+    window: &mut Window,
+    cx: &mut App,
+    opts: DialogOptions<T>,
+    on_close: impl FnOnce(T, &mut Window, &mut App) + 'static,
+) -> Option<CardHandle> {
+    let specs: Vec<ChoiceSpec> = opts
+        .choices
+        .iter()
+        .map(|c| ChoiceSpec { kind: c.kind, validates: c.validate.is_some() })
+        .collect();
+    if let Err(e) = check_safe_defaults(&specs, opts.dismiss, opts.focus) {
+        if cfg!(debug_assertions) {
+            panic!("dialog \"{}\": {e}", opts.title);
+        }
+        log::error!("dialog \"{}\" not opened: {e}", opts.title);
+        return None;
+    }
+    let host = OverlayHost::for_window(window, cx)?;
+    let values: Vec<T> = opts.choices.iter().map(|c| c.value.clone()).collect();
+    let restore = window.focused(cx).map(|h| h.downgrade());
+    let guarded = opts.guarded;
+    let id = host.update(cx, |h, _| h.next_dialog_id());
+    let view = cx.new(|cx| DialogView {
+        id,
+        title: opts.title,
+        body: opts.body,
+        content: opts.content,
+        footer: opts.footer,
+        choices: opts
+            .choices
+            .into_iter()
+            .map(|c| ChoiceView {
+                label: c.label,
+                kind: c.kind,
+                validate: c.validate,
+                focus: cx.focus_handle().tab_stop(true),
+            })
+            .collect(),
+        dismiss: opts.dismiss,
+        focus: opts.focus,
+        card_focus: cx.focus_handle(),
+        scroll: ScrollHandle::new(),
+        close: opts.close_button.then(|| cx.focus_handle().tab_stop(true)),
+        width: opts.width,
+        chrome: opts.chrome,
+        on_close: Some(Box::new(move |i, window, cx| on_close(values[i].clone(), window, cx))),
+        can_dismiss: None,
+        restore,
+        guard: guarded.then(Instant::now),
+    });
+    if guarded {
+        // The window came forward: the dialog waits as one that just came up.
+        view.update(cx, |_, cx| {
+            cx.observe_window_activation(window, |this, window, _| {
+                if window.is_window_active() {
+                    this.guard = Some(Instant::now());
+                }
+            })
+            .detach();
+        });
+    }
+    let first = opts.focus_view.unwrap_or_else(|| view.read(cx).choices[opts.focus].focus.clone());
+    let handle = CardHandle(view.downgrade());
+    host.update(cx, |h, cx| h.push_dialog(id, view, cx));
+    window.focus(&first, cx);
+    Some(handle)
+}
+
+/// What a card shows: its content brings its own controls and keeps the card open across work
+/// (a sign-in form whose button says "Signing in…").
+pub struct CardOptions {
+    pub title: SharedString,
+    pub content: AnyView,
+    /// What gets the focus on opening (the form's first field).
+    pub focus: FocusHandle,
+    pub width: f32,
+    pub can_dismiss: Option<CanDismiss>,
+    /// The ✕; without it, and with `can_dismiss` saying no, only the content closes the card.
+    pub close_button: bool,
+}
+
+/// An open card, for its content to close it when its work is done.
+#[derive(Clone)]
+pub struct CardHandle(WeakEntity<DialogView>);
+
+impl CardHandle {
+    /// Closes the card without telling `on_dismiss`.
+    pub fn close(&self, window: &mut Window, cx: &mut App) {
+        let Some(view) = self.0.upgrade() else { return };
+        view.update(cx, |d, cx| {
+            if d.on_close.take().is_some() {
+                d.take_down(window, cx);
+            }
+        });
+    }
+
+    pub fn is_open(&self, cx: &App) -> bool {
+        self.0.upgrade().is_some_and(|v| v.read(cx).on_close.is_some())
+    }
+}
+
+/// A dialog without buttons of its own: Esc, the backdrop and the ✕ (when it has one) close it
+/// (unless `can_dismiss` says no) and call `on_dismiss`; [`CardHandle::close`] closes it quietly.
+pub fn open_card(
+    window: &mut Window,
+    cx: &mut App,
+    opts: CardOptions,
+    on_dismiss: impl FnOnce(&mut Window, &mut App) + 'static,
+) -> Option<CardHandle> {
+    let host = OverlayHost::for_window(window, cx)?;
+    let restore = window.focused(cx).map(|h| h.downgrade());
+    let id = host.update(cx, |h, _| h.next_dialog_id());
+    let view = cx.new(|cx| DialogView {
+        id,
+        title: opts.title,
+        body: None,
+        content: Some(opts.content),
+        footer: None,
+        choices: Vec::new(),
+        dismiss: 0,
+        focus: 0,
+        card_focus: cx.focus_handle(),
+        scroll: ScrollHandle::new(),
+        close: opts.close_button.then(|| cx.focus_handle().tab_stop(true)),
+        width: opts.width,
+        chrome: None,
+        on_close: Some(Box::new(move |_, window, cx| on_dismiss(window, cx))),
+        can_dismiss: opts.can_dismiss,
+        restore,
+        guard: None,
+    });
+    let handle = CardHandle(view.downgrade());
+    host.update(cx, |h, cx| h.push_dialog(id, view, cx));
+    window.focus(&opts.focus, cx);
+    Some(handle)
+}
+
+/// Electron's `confirmDialog`: `[cancel][confirm]`, the confirm button destructive, Cancel focused.
+pub fn confirm(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    confirm_label: impl Into<SharedString>,
+    cancel_label: impl Into<SharedString>,
+    on_close: impl FnOnce(bool, &mut Window, &mut App) + 'static,
+) {
+    let mut opts = DialogOptions::new(
+        title,
+        vec![
+            Choice::new(cancel_label, ChoiceKind::Normal, false),
+            Choice::new(confirm_label, ChoiceKind::Danger, true),
+        ],
+    );
+    opts.body = Some(body.into());
+    open_dialog(window, cx, opts, on_close);
+}
+
+/// The field and the error line of a prompt.
+pub struct PromptContent {
+    field: Entity<TextField>,
+    error: Option<SharedString>,
+}
+
+impl Render for PromptContent {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        div().flex().flex_col().child(div().mb(px(8.0)).child(self.field.clone())).child(
+            // `.prompt-error`: one line tall even when empty, so the card does not jump.
+            div()
+                .mb(px(12.0))
+                .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.danger))
+                .children(self.error.clone()),
+        )
+    }
+}
+
+/// Checks a prompt's text: `Err` carries the message shown under the field.
+pub type CheckText = Rc<dyn Fn(&str) -> Result<(), SharedString>>;
+
+/// What a prompt asks.
+pub struct PromptOptions {
+    pub title: SharedString,
+    pub initial: SharedString,
+    /// The faint example in the empty field.
+    pub placeholder: SharedString,
+    pub ok_label: SharedString,
+    pub cancel_label: SharedString,
+    pub validate: Option<CheckText>,
+}
+
+/// Electron's `promptDialog`: a field (focused, its text selected) and `[cancel][ok]`. `validate`
+/// and `on_close` get the text trimmed; a failing check shows its message under the field (the
+/// field itself stays as it is) and selects the text again.
+pub fn prompt(
+    window: &mut Window,
+    cx: &mut App,
+    opts: PromptOptions,
+    on_close: impl FnOnce(Option<String>, &mut Window, &mut App) + 'static,
+) {
+    let PromptOptions { title, initial, placeholder, ok_label, cancel_label, validate } = opts;
+    let field = cx.new(|cx| {
+        let opts = TextFieldOptions { initial, placeholder, ..TextFieldOptions::default() };
+        TextField::new(opts, cx)
+    });
+    field.update(cx, |f, cx| f.select_all(cx));
+    let content = cx.new(|_| PromptContent { field: field.clone(), error: None });
+    let check_content = content.clone();
+    let check_field = field.clone();
+    let mut ok = Choice::new(ok_label, ChoiceKind::Primary, true);
+    if let Some(validate) = validate {
+        ok.validate = Some(Rc::new(move |window: &mut Window, cx: &mut App| {
+            let text = check_field.read(cx).text(cx);
+            match validate(text.trim()) {
+                Ok(()) => true,
+                Err(message) => {
+                    check_content.update(cx, |c, cx| {
+                        c.error = Some(message);
+                        cx.notify();
+                    });
+                    check_field.update(cx, |f, cx| f.select_all(cx));
+                    window.focus(&check_field.focus_handle(cx), cx);
+                    false
+                }
+            }
+        }));
+    }
+    let mut opts =
+        DialogOptions::new(title, vec![Choice::new(cancel_label, ChoiceKind::Normal, false), ok]);
+    opts.content = Some(content.into());
+    opts.close_button = true;
+    opts.focus = 1;
+    opts.focus_view = Some(field.focus_handle(cx));
+    let read = field.clone();
+    open_dialog(window, cx, opts, move |accepted, window, cx| {
+        let text = accepted.then(|| read.read(cx).text(cx).trim().to_owned());
+        on_close(text, window, cx);
+    });
+}

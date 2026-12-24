@@ -1,0 +1,1429 @@
+//! The overlay layer in a real gpui window (gpui's test platform: no screen, real layout, hit
+//! testing and key dispatch): what lies under a dialog, menu or open list gets no mouse, a
+//! dialog's keys stay out of the window's bindings, a focused button keeps its Enter, a tooltip
+//! goes with its element, a hovered swatch moves nothing in its menu.
+
+use std::cell::{Cell, RefCell};
+use std::io::Write;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyView, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding, Modifiers,
+    MouseButton, Pixels, Point, SharedString, TestAppContext, VisualTestContext, Window, actions,
+    div, point, prelude::*, px,
+};
+use manifold_core::chrome::Rgba;
+use manifold_core::motion::{Mode, Motion, Speed};
+use manifold_ui::{
+    Align, Button, CardOptions, Choice, ChoiceKind, DialogOptions, GUARD, MenuFamily, MenuItem,
+    OverlayHost, Select, Size, SubmenuHandle, TextInput, confirm, info_tip, menu_anchor, motion,
+    open_card, open_dialog, open_dropdown, open_dropdown_above, open_menu, window_root,
+};
+
+actions!(test_root, [CloseSomething]);
+
+/// A window like the app's: content with its own key context and a binding, a button in the
+/// top-left corner, a counter for right-clicks anywhere on the content.
+struct Root {
+    overlay: Entity<OverlayHost>,
+    focus: FocusHandle,
+    pressed: Rc<Cell<u32>>,
+    right_clicks: Rc<Cell<u32>>,
+    left_downs: Rc<Cell<u32>>,
+    closed: Rc<Cell<u32>>,
+    selects: Vec<Entity<Select>>,
+}
+
+impl Root {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let overlay = OverlayHost::install(window, cx);
+        overlay.update(cx, |h, _| h.set_root_focus(focus.clone()));
+        Root {
+            overlay,
+            focus,
+            pressed: Rc::default(),
+            right_clicks: Rc::default(),
+            left_downs: Rc::default(),
+            closed: Rc::default(),
+            selects: Vec::new(),
+        }
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pressed = self.pressed.clone();
+        let right = self.right_clicks.clone();
+        let left = self.left_downs.clone();
+        let content =
+            div()
+                .key_context("TestRoot")
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &CloseSomething, _, _| {
+                    this.closed.set(this.closed.get() + 1)
+                }))
+                .size_full()
+                .flex()
+                .flex_col()
+                .on_mouse_down(MouseButton::Right, move |_, _, _| right.set(right.get() + 1))
+                .on_mouse_down(MouseButton::Left, move |_, _, _| left.set(left.get() + 1))
+                .child(
+                    div().flex().child(
+                        Button::new("under", "Under")
+                            .on_press(move |_, _, _| pressed.set(pressed.get() + 1)),
+                    ),
+                )
+                .children(self.selects.iter().map(|s| div().w(px(200.0)).child(s.clone())));
+        window_root(content, &self.overlay)
+    }
+}
+
+fn setup(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        manifold_ui::init(cx);
+        cx.bind_keys([KeyBinding::new("ctrl-w", CloseSomething, Some("TestRoot"))]);
+    });
+    let (root, vcx) = cx.add_window_view(Root::new);
+    // In front, as the user's window is (an inactive window closes an open list).
+    vcx.update(|window, _| window.activate_window());
+    vcx.update(|window, cx| window.focus(&root.read(cx).focus.clone(), cx));
+    frame(vcx);
+    (root, vcx)
+}
+
+/// Draws a frame, as the platform does when the window asks for one.
+fn frame(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+}
+
+fn dialogs(root: &Entity<Root>, cx: &mut VisualTestContext) -> usize {
+    cx.update(|_, cx| root.read(cx).overlay.read(cx).dialog_count())
+}
+
+/// The button "Under" sits in the window's top-left corner; a dialog's card is centred.
+const UNDER: Point<Pixels> = Point { x: px(6.0), y: px(6.0) };
+
+fn click(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_click(at, Modifiers::none());
+    frame(cx);
+}
+
+fn right_click(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    frame(cx);
+}
+
+fn open_confirm(cx: &mut VisualTestContext, answer: Rc<RefCell<Vec<bool>>>) {
+    cx.update(|window, cx| {
+        confirm(window, cx, "Title", "Body", "Delete", "Cancel", move |yes, _, _| {
+            answer.borrow_mut().push(yes)
+        })
+    });
+    frame(cx);
+}
+
+/// #926: a guarded dialog takes no choice while the window is behind another app, nor right as
+/// the window comes forward (the click that brings it there reaches the button under it). A click
+/// after that answers it as before, and Esc closes one at once: a way out is never held back.
+#[gpui::test]
+fn a_guarded_dialog_takes_no_click_that_brings_the_window_forward(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let answer = Rc::new(RefCell::new(Vec::new()));
+    let open = |cx: &mut VisualTestContext, answer: Rc<RefCell<Vec<bool>>>| {
+        cx.update(|window, cx| {
+            let choices = vec![
+                Choice::new("Cancel", ChoiceKind::Normal, false),
+                Choice::new("Continue", ChoiceKind::Primary, true),
+            ];
+            let mut opts = DialogOptions::new("Continue connecting?", choices);
+            opts.guarded = true;
+            open_dialog(window, cx, opts, move |yes, _, _| answer.borrow_mut().push(yes));
+        });
+        frame(cx);
+    };
+    cx.deactivate_window();
+    open(cx, answer.clone());
+    // Up long enough, its fade-in done: only the window holds it back.
+    std::thread::sleep(GUARD);
+    frame(cx);
+    let yes = cx.debug_bounds("button:dialog-choice-1").expect("Continue is drawn").center();
+    click(cx, yes);
+    assert!(answer.borrow().is_empty(), "answered behind another app");
+    // Nor does a click beside it close it then: the question would be lost unseen.
+    click(cx, UNDER);
+    assert_eq!(dialogs(&root, cx), 1, "the backdrop closed it behind another app");
+    assert!(answer.borrow().is_empty());
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    click(cx, yes);
+    assert!(answer.borrow().is_empty(), "answered by the click that brought the window forward");
+    std::thread::sleep(GUARD);
+    click(cx, yes);
+    assert_eq!(*answer.borrow(), vec![true]);
+    assert_eq!(dialogs(&root, cx), 0);
+    open(cx, answer.clone());
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    assert_eq!(*answer.borrow(), vec![true, false], "Esc was held back");
+}
+
+#[gpui::test]
+fn a_click_beside_a_dialog_closes_it_and_presses_nothing_under_it(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let pressed = root.read_with(cx, |r, _| r.pressed.clone());
+    // The button is where the test thinks it is.
+    click(cx, UNDER);
+    assert_eq!(pressed.get(), 1);
+
+    let answer = Rc::new(RefCell::new(Vec::new()));
+    open_confirm(cx, answer.clone());
+    assert_eq!(dialogs(&root, cx), 1);
+    click(cx, UNDER);
+    assert_eq!(dialogs(&root, cx), 0, "the backdrop dismisses");
+    assert_eq!(*answer.borrow(), vec![false]);
+    assert_eq!(pressed.get(), 1, "the button under the backdrop was pressed");
+}
+
+#[gpui::test]
+fn a_right_click_on_a_dialog_reaches_nothing_under_it(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let right = root.read_with(cx, |r, _| r.right_clicks.clone());
+    right_click(cx, UNDER);
+    assert_eq!(right.get(), 1);
+
+    open_confirm(cx, Rc::default());
+    let centre = cx.update(|window, _| {
+        let size = window.viewport_size();
+        point(size.width / 2.0, size.height / 2.0)
+    });
+    // On the backdrop and on the card: the terminal under it would paste.
+    right_click(cx, UNDER);
+    right_click(cx, centre);
+    assert_eq!(right.get(), 1);
+    assert_eq!(dialogs(&root, cx), 1, "a right-click does not dismiss");
+}
+
+#[gpui::test]
+fn one_click_beside_stacked_dialogs_closes_only_the_top_one(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    open_confirm(cx, answers.clone());
+    open_confirm(cx, answers.clone());
+    assert_eq!(dialogs(&root, cx), 2);
+    click(cx, UNDER);
+    assert_eq!(dialogs(&root, cx), 1);
+    click(cx, UNDER);
+    assert_eq!(dialogs(&root, cx), 0);
+    assert_eq!(*answers.borrow(), vec![false, false]);
+}
+
+#[gpui::test]
+fn a_menu_takes_the_mouse_over_its_box(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let (right, left) = root.read_with(cx, |r, _| (r.right_clicks.clone(), r.left_downs.clone()));
+    let chosen = Rc::new(Cell::new(0));
+    let c = chosen.clone();
+    let at = point(px(300.0), px(200.0));
+    cx.update(|window, cx| {
+        let items = vec![
+            MenuItem::Head("Head".into()),
+            MenuItem::item("Item", move |_, _| c.set(c.get() + 1)),
+        ];
+        open_menu(window, cx, MenuFamily::Context, at, items);
+    });
+    frame(cx);
+    // On the menu's head line: not an entry, but the box.
+    let on_head = point(at.x + px(20.0), at.y + px(8.0));
+    right_click(cx, on_head);
+    click(cx, on_head);
+    assert_eq!(right.get(), 0, "a right-click on a menu pasted into what lies under it");
+    assert_eq!(left.get(), 0);
+    assert_eq!(chosen.get(), 0);
+    assert!(cx.update(|_, cx| root.read(cx).overlay.read(cx).menu_open()));
+}
+
+/// Ends the whole test binary, saying `what` on stderr, if the test still runs after 20 s: gpui's
+/// test platform draws a window again inside the same call for as long as each frame dirties it,
+/// so frames that undo each other (a hover that flips) never return, and would hold the CI
+/// runner. It stands down when dropped, at the test's end or its panic.
+struct Watchdog(Arc<AtomicBool>);
+
+impl Watchdog {
+    fn start(what: &'static str) -> Watchdog {
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < until {
+                if flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            // Straight to stderr: the test's own output is captured until it ends.
+            let _ = writeln!(std::io::stderr(), "{what}");
+            std::process::exit(101);
+        });
+        Watchdog(done)
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A colour swatch grows under the pointer and moves nothing else (#219): not the other swatches,
+/// not the menu, opened where it was clicked or pushed in from the window's right edge as the ⋯
+/// menu of a torn-off pane is. A grown swatch once made the menu 35 px narrower: one opened where
+/// clicked lost its right end, one pushed in jumped away from the pointer and back every frame.
+#[gpui::test]
+fn a_hovered_swatch_moves_nothing_else_in_its_menu(cx: &mut TestAppContext) {
+    let _watchdog = Watchdog::start("a hovered swatch kept its menu drawing without end (#219)");
+    let (_, cx) = setup(cx);
+    // Nothing moves: the swatch is fully grown in the frame after the pointer comes.
+    cx.update(|_, cx| motion::set(cx, Motion { mode: Mode::Off, speed: Speed::Normal }));
+    const SWATCHES: [&str; 8] = [
+        "menu-swatch-0",
+        "menu-swatch-1",
+        "menu-swatch-2",
+        "menu-swatch-3",
+        "menu-swatch-4",
+        "menu-swatch-5",
+        "menu-swatch-6",
+        "menu-swatch-none",
+    ];
+    const HOVERED: usize = 2;
+    let look = |cx: &mut VisualTestContext| {
+        let menu = cx.debug_bounds("menu").expect("the menu is drawn");
+        (menu, SWATCHES.map(|s| cx.debug_bounds(s).expect("the swatch is drawn")))
+    };
+    for scale in [1.0, 2.0] {
+        cx.simulate_scale_factor_change(scale);
+        frame(cx);
+        let view = cx.update(|window, _| window.viewport_size());
+        let places = [
+            ("where clicked", point(px(40.0), px(60.0))),
+            ("pushed in", point(view.width - px(60.0), px(20.0))),
+        ];
+        for (place, at) in places {
+            cx.update(|window, cx| {
+                let items = vec![
+                    MenuItem::swatches(vec![Rgba::hex(0x5fa3a3); 7], |_, _, _| {}),
+                    MenuItem::Separator,
+                    MenuItem::item("Rename", |_, _| {}),
+                ];
+                open_menu(window, cx, MenuFamily::Floating, at, items);
+            });
+            frame(cx);
+            let (menu, before) = look(cx);
+            assert_eq!(menu.left() < at.x, place == "pushed in", "the menu is not {place}");
+            cx.simulate_mouse_move(before[HOVERED].center(), None, Modifiers::none());
+            frame(cx);
+            let (menu_now, now) = look(cx);
+            assert!(now[HOVERED].size.width > before[HOVERED].size.width, "no swatch grew");
+            assert_eq!(menu_now, menu, "the menu moved or changed size ({scale}x, {place})");
+            for n in (0..SWATCHES.len()).filter(|&n| n != HOVERED) {
+                assert_eq!(now[n], before[n], "swatch {n} moved ({scale}x, {place})");
+            }
+            // Off the menu, so the next one opens with nothing grown.
+            cx.simulate_mouse_move(point(px(1.0), view.height - px(1.0)), None, Modifiers::none());
+        }
+    }
+}
+
+#[gpui::test]
+fn choosing_from_an_open_list_does_not_open_the_select_under_it(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let options: Vec<SharedString> =
+        ["Alpha", "Beta", "Gamma", "Delta"].into_iter().map(Into::into).collect();
+    let (upper, lower) = cx.update(|_, cx| {
+        let upper = cx.new(|cx| Select::new(Size::Regular, options.clone(), 0, cx));
+        let lower = cx.new(|cx| Select::new(Size::Regular, options.clone(), 0, cx));
+        root.update(cx, |r, _| r.selects = vec![upper.clone(), lower.clone()]);
+        (upper, lower)
+    });
+    frame(cx);
+    // The button row is 34 px; the upper select starts below it, the lower one right after.
+    let upper_box = point(px(20.0), px(34.0 + 17.0));
+    click(cx, upper_box);
+    assert!(cx.update(|_, cx| upper.read(cx).is_open()));
+    // The list opens below the upper box, over the lower one.
+    let over_lower = point(px(20.0), px(34.0 + 34.0 + 10.0));
+    click(cx, over_lower);
+    assert!(!cx.update(|_, cx| upper.read(cx).is_open()), "the click chose an entry");
+    assert!(
+        !cx.update(|_, cx| lower.read(cx).is_open()),
+        "the click went through the list and opened the select under it"
+    );
+}
+
+#[gpui::test]
+fn the_window_keys_do_not_act_behind_a_dialog(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let closed = root.read_with(cx, |r, _| r.closed.clone());
+    cx.simulate_keystrokes("ctrl-w");
+    assert_eq!(closed.get(), 1);
+
+    open_confirm(cx, Rc::default());
+    cx.simulate_keystrokes("ctrl-w");
+    assert_eq!(closed.get(), 1, "Ctrl+W reached the window behind the dialog");
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    assert_eq!(dialogs(&root, cx), 0);
+    // The focus is back, and with it the window's keys.
+    cx.simulate_keystrokes("ctrl-w");
+    assert_eq!(closed.get(), 2);
+}
+
+/// A card its work closes while a dialog is open over it (a sign-in card under its two-factor
+/// step) leaves that dialog the focus, and with it Esc.
+#[gpui::test]
+fn a_card_closed_under_a_dialog_leaves_it_the_keys(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let card = cx.update(|window, cx| {
+        let content = cx.new(|cx| Content { focus: cx.focus_handle(), pressed: Rc::default() });
+        let focus = content.read(cx).focus.clone();
+        let opts = CardOptions {
+            title: "Card".into(),
+            content: AnyView::from(content),
+            focus,
+            width: 380.0,
+            can_dismiss: None,
+            close_button: false,
+        };
+        open_card(window, cx, opts, |_, _| {}).unwrap()
+    });
+    frame(cx);
+    let answer = Rc::new(RefCell::new(Vec::new()));
+    open_confirm(cx, answer.clone());
+    cx.update(|window, cx| card.close(window, cx));
+    frame(cx);
+    assert_eq!(dialogs(&root, cx), 1);
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    assert_eq!(*answer.borrow(), vec![false], "Esc did not reach the dialog on top");
+    assert_eq!(dialogs(&root, cx), 0);
+}
+
+/// A dialog's content: a button of its own.
+struct Content {
+    focus: FocusHandle,
+    pressed: Rc<Cell<u32>>,
+}
+
+impl Render for Content {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let pressed = self.pressed.clone();
+        div().mb(px(10.0)).child(
+            Button::new("inner", "Inner")
+                .focus_handle(&self.focus)
+                .on_press(move |_, _, _| pressed.set(pressed.get() + 1)),
+        )
+    }
+}
+
+fn open_with_content(
+    cx: &mut VisualTestContext,
+    answer: Rc<RefCell<Vec<u8>>>,
+    close_button: bool,
+) -> Entity<Content> {
+    let content = cx.update(|window, cx| {
+        let content = cx.new(|cx| Content { focus: cx.focus_handle(), pressed: Rc::default() });
+        let mut opts = DialogOptions::new(
+            "Title",
+            vec![
+                Choice::new("Cancel", ChoiceKind::Normal, 0u8),
+                Choice::new("Save", ChoiceKind::Primary, 1u8),
+            ],
+        );
+        opts.content = Some(AnyView::from(content.clone()));
+        opts.focus = 1;
+        opts.close_button = close_button;
+        opts.focus_view = Some(content.read(cx).focus.clone());
+        open_dialog(window, cx, opts, move |v, _, _| answer.borrow_mut().push(v));
+        content
+    });
+    frame(cx);
+    content
+}
+
+#[gpui::test]
+fn enter_on_a_button_in_a_dialog_presses_that_button(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let answer = Rc::new(RefCell::new(Vec::new()));
+    let content = open_with_content(cx, answer.clone(), false);
+    let pressed = content.read_with(cx, |c, _| c.pressed.clone());
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    assert_eq!(pressed.get(), 1, "Enter did not press the focused button");
+    assert_eq!(dialogs(&root, cx), 1, "Enter on a content button answered the dialog");
+    assert!(answer.borrow().is_empty());
+    cx.simulate_keystrokes("space");
+    assert_eq!(pressed.get(), 2);
+}
+
+#[gpui::test]
+fn enter_on_a_choice_takes_that_choice_and_on_the_close_button_dismisses(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let answer = Rc::new(RefCell::new(Vec::new()));
+    // Stops: Inner, Cancel, Save, ✕. Tab to Cancel, Enter: Cancel (not the default Save).
+    open_with_content(cx, answer.clone(), true);
+    cx.simulate_keystrokes("tab enter");
+    frame(cx);
+    assert_eq!(*answer.borrow(), vec![0]);
+    // Tab three times to the ✕, Enter: the dismissal (Cancel), not the default.
+    open_with_content(cx, answer.clone(), true);
+    cx.simulate_keystrokes("tab tab tab enter");
+    frame(cx);
+    assert_eq!(*answer.borrow(), vec![0, 0]);
+    assert_eq!(dialogs(&root, cx), 0);
+}
+
+/// A dialog's content: an ⓘ.
+struct TipContent {
+    focus: FocusHandle,
+}
+
+impl Render for TipContent {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().flex().child("Label").child(info_tip("tip", "Explained").focus_handle(&self.focus))
+    }
+}
+
+#[gpui::test]
+fn a_tooltip_goes_with_its_dialog(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    cx.update(|window, cx| {
+        let content = cx.new(|cx| TipContent { focus: cx.focus_handle().tab_stop(true) });
+        let mut opts = DialogOptions::new(
+            "Title",
+            vec![
+                Choice::new("Cancel", ChoiceKind::Normal, 0u8),
+                Choice::new("Save", ChoiceKind::Primary, 1u8),
+            ],
+        );
+        opts.focus_view = Some(content.read(cx).focus.clone());
+        opts.content = Some(AnyView::from(content));
+        open_dialog(window, cx, opts, |_, _, _| {});
+    });
+    frame(cx);
+    // Away and back by keyboard: the ⓘ has the keyboard focus, its tooltip shows at once.
+    cx.simulate_keystrokes("tab shift-tab");
+    frame(cx);
+    frame(cx);
+    let owner = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| root.read(cx).overlay.read(cx).tip_owner().cloned())
+    };
+    assert!(owner(cx).is_some(), "the tooltip did not show");
+    // Esc closes the dialog before the ⓘ hears it.
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    frame(cx);
+    assert_eq!(dialogs(&root, cx), 0);
+    assert_eq!(owner(cx), None, "the tooltip outlived its dialog");
+}
+
+#[gpui::test]
+fn a_prompt_checks_and_hands_back_the_trimmed_text(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let checked = Rc::new(RefCell::new(Vec::<String>::new()));
+    let results = Rc::new(RefCell::new(Vec::<Option<String>>::new()));
+    let open = |cx: &mut VisualTestContext, initial: &str| {
+        let (checked, results) = (checked.clone(), results.clone());
+        let initial = SharedString::from(initial.to_owned());
+        cx.update(|window, cx| {
+            let validate: manifold_ui::CheckText = Rc::new(move |text: &str| {
+                checked.borrow_mut().push(text.to_owned());
+                if text.is_empty() { Err("A name is required".into()) } else { Ok(()) }
+            });
+            let opts = manifold_ui::PromptOptions {
+                title: "Name".into(),
+                initial,
+                placeholder: SharedString::default(),
+                ok_label: "OK".into(),
+                cancel_label: "Cancel".into(),
+                validate: Some(validate),
+            };
+            manifold_ui::prompt(window, cx, opts, move |text, _, _| {
+                results.borrow_mut().push(text)
+            });
+        });
+        frame(cx);
+    };
+    // Electron's promptDialog: `validate(input.value.trim())`, resolves `input.value.trim()`.
+    open(cx, "  hi  ");
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    assert_eq!(*checked.borrow(), vec!["hi".to_owned()]);
+    assert_eq!(*results.borrow(), vec![Some("hi".to_owned())]);
+    // Only spaces: nothing, so the check refuses and the prompt stays.
+    open(cx, "   ");
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    assert_eq!(checked.borrow().last().map(String::as_str), Some(""));
+    assert_eq!(dialogs(&root, cx), 1);
+    assert_eq!(results.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn an_open_list_closes_when_the_window_resizes_or_loses_the_focus(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let options: Vec<SharedString> = ["Alpha", "Beta"].into_iter().map(Into::into).collect();
+    let select = cx.update(|_, cx| {
+        let select = cx.new(|cx| Select::new(Size::Regular, options, 0, cx));
+        root.update(cx, |r, _| r.selects = vec![select.clone()]);
+        select
+    });
+    frame(cx);
+    let open = |cx: &mut VisualTestContext| cx.update(|_, cx| select.read(cx).is_open());
+    let box_at = point(px(20.0), px(34.0 + 17.0));
+    click(cx, box_at);
+    assert!(open(cx));
+    cx.simulate_resize(gpui::size(px(700.0), px(500.0)));
+    frame(cx);
+    assert!(!open(cx), "the list stayed open where the select was before the resize");
+
+    click(cx, box_at);
+    assert!(open(cx));
+    cx.deactivate_window();
+    frame(cx);
+    assert!(!open(cx), "the list stayed open in an inactive window");
+}
+
+/// A dialog's content: a button that disables itself when pressed ("Import" while busy).
+struct Busy {
+    focus: FocusHandle,
+    busy: Rc<Cell<bool>>,
+}
+
+impl Render for Busy {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.busy.clone();
+        let this = cx.entity();
+        div().mb(px(10.0)).child(
+            Button::new("busy", "Import")
+                .focus_handle(&self.focus)
+                .disabled(self.busy.get())
+                .on_press(move |_, _, cx| {
+                    busy.set(true);
+                    this.update(cx, |_, cx| cx.notify());
+                }),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_button_that_disables_itself_keeps_the_dialogs_keys(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let busy = Rc::new(Cell::new(false));
+    cx.update(|window, cx| {
+        let content =
+            cx.new(|cx| Busy { focus: cx.focus_handle().tab_stop(true), busy: busy.clone() });
+        let mut opts = DialogOptions::new(
+            "Title",
+            vec![
+                Choice::new("Cancel", ChoiceKind::Normal, 0u8),
+                Choice::new("Save", ChoiceKind::Primary, 1u8),
+            ],
+        );
+        opts.focus_view = Some(content.read(cx).focus.clone());
+        opts.content = Some(AnyView::from(content));
+        open_dialog(window, cx, opts, |_, _, _| {});
+    });
+    frame(cx);
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    assert!(busy.get());
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    assert_eq!(dialogs(&root, cx), 0, "Esc did nothing once the focused button was disabled");
+}
+
+#[gpui::test]
+fn the_toast_lets_the_mouse_through_as_in_electron(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let right = root.read_with(cx, |r, _| r.right_clicks.clone());
+    cx.update(|window, cx| manifold_ui::toast(window, cx, "Copied"));
+    frame(cx);
+    // Bottom centre, 22 px above the edge: inside the toast's card (`pointer-events: none`).
+    let on_toast = cx.update(|window, _| {
+        let size = window.viewport_size();
+        point(size.width / 2.0, size.height - px(22.0 + 10.0))
+    });
+    right_click(cx, on_toast);
+    assert_eq!(right.get(), 1, "the toast ate a right-click meant for the terminal");
+}
+
+#[gpui::test]
+fn a_refusal_toast_carries_a_dot_and_a_success_none(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    cx.update(|window, cx| manifold_ui::toast_refused(window, cx, "Not sent"));
+    frame(cx);
+    assert!(cx.debug_bounds("toast-dot").is_some(), "a refusal looks like a success");
+    cx.update(|window, cx| manifold_ui::toast(window, cx, "Copied"));
+    frame(cx);
+    assert!(cx.debug_bounds("toast-dot").is_none(), "a success carries the refusal's dot");
+}
+
+#[gpui::test]
+fn a_list_opens_in_a_window_that_is_not_in_front(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let options: Vec<SharedString> = ["Alpha", "Beta"].into_iter().map(Into::into).collect();
+    let select = cx.update(|_, cx| {
+        let select = cx.new(|cx| Select::new(Size::Regular, options, 0, cx));
+        root.update(cx, |r, _| r.selects = vec![select.clone()]);
+        select
+    });
+    frame(cx);
+    cx.deactivate_window();
+    frame(cx);
+    cx.update(|window, cx| window.focus(&select.focus_handle(cx), cx));
+    cx.simulate_keystrokes("space");
+    frame(cx);
+    assert!(cx.update(|_, cx| select.read(cx).is_open()), "a scripted run behind another window");
+}
+
+/// A dialog's content: two buttons of its own.
+struct TwoButtons {
+    focus: [FocusHandle; 2],
+}
+
+impl Render for TwoButtons {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .mb(px(10.0))
+            .child(Button::new("one", "One").focus_handle(&self.focus[0]))
+            .child(Button::new("two", "Two").focus_handle(&self.focus[1]))
+    }
+}
+
+#[gpui::test]
+fn tab_in_a_dialog_walks_every_control_and_stays_inside(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let content = cx.update(|window, cx| {
+        let content = cx.new(|cx| TwoButtons {
+            focus: [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)],
+        });
+        let mut opts = DialogOptions::new(
+            "Title",
+            vec![
+                Choice::new("Cancel", ChoiceKind::Normal, 0u8),
+                Choice::new("Save", ChoiceKind::Primary, 1u8),
+            ],
+        );
+        opts.focus_view = Some(content.read(cx).focus[0].clone());
+        opts.content = Some(AnyView::from(content.clone()));
+        opts.close_button = true;
+        open_dialog(window, cx, opts, |_, _, _| {});
+        content
+    });
+    frame(cx);
+    let on = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let c = content.read(cx);
+            (0..2).find(|&i| c.focus[i].is_focused(window))
+        })
+    };
+    assert_eq!(on(cx), Some(0));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(on(cx), Some(1), "Tab did not reach the second control of the content");
+    // Cancel, Save, ✕, then round to the first control again; never the window behind.
+    cx.simulate_keystrokes("tab tab tab tab");
+    assert_eq!(on(cx), Some(0), "Tab left the dialog or did not come round");
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(on(cx), None);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(on(cx), Some(0), "Shift+Tab from the first control did not go to the last");
+    assert_eq!(dialogs(&root, cx), 1);
+    let under_focused = cx.update(|window, cx| root.read(cx).focus.is_focused(window));
+    assert!(!under_focused);
+}
+
+/// A dialog's content: one select.
+struct SelectContent {
+    select: Entity<Select>,
+}
+
+impl Render for SelectContent {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(200.0)).child(self.select.clone())
+    }
+}
+
+#[gpui::test]
+fn esc_on_a_select_closes_its_list_and_then_the_dialog(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let answer = Rc::new(RefCell::new(Vec::new()));
+    let select = cx.update(|window, cx| {
+        let select = cx.new(|cx| Select::new(Size::Regular, vec!["a".into(), "b".into()], 0, cx));
+        let content = cx.new(|_| SelectContent { select: select.clone() });
+        let mut opts = DialogOptions::new(
+            "Title",
+            vec![
+                Choice::new("Cancel", ChoiceKind::Normal, 0u8),
+                Choice::new("Save", ChoiceKind::Primary, 1u8),
+            ],
+        );
+        opts.content = Some(AnyView::from(content));
+        opts.focus_view = Some(select.focus_handle(cx));
+        let answer = answer.clone();
+        open_dialog(window, cx, opts, move |v, _, _| answer.borrow_mut().push(v));
+        select
+    });
+    frame(cx);
+    cx.simulate_keystrokes("space");
+    frame(cx);
+    assert!(cx.update(|_, cx| select.read(cx).is_open()), "Space did not open the list");
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    assert!(!cx.update(|_, cx| select.read(cx).is_open()));
+    assert_eq!(dialogs(&root, cx), 1, "the first Esc closed the dialog along with the list");
+    cx.simulate_keystrokes("escape");
+    frame(cx);
+    assert_eq!(dialogs(&root, cx), 0, "Esc on the closed select did not dismiss the dialog");
+    assert_eq!(*answer.borrow(), vec![0]);
+}
+
+actions!(test_ime, [AroundField]);
+
+/// A field in something that takes its keys, as a picker or a dialog takes them.
+struct Around {
+    input: Entity<TextInput>,
+    took: Rc<Cell<u32>>,
+}
+
+impl Render for Around {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let took = self.took.clone();
+        div()
+            .key_context("TestAround")
+            .on_action(cx.listener(move |_, _: &AroundField, _, _| took.set(took.get() + 1)))
+            .size_full()
+            .child(self.input.clone())
+    }
+}
+
+/// While the IME composes, its keys (Esc drops the candidate, the others pick one) go nowhere
+/// else; once it is done they reach what is around the field again (#261).
+#[gpui::test]
+fn an_ime_keeps_its_keys_from_what_is_around_the_field(cx: &mut TestAppContext) {
+    const KEYS: [&str; 5] = ["escape", "up", "down", "pageup", "pagedown"];
+    cx.update(|cx| {
+        manifold_ui::init(cx);
+        let around = Some("TestAround");
+        cx.bind_keys(KEYS.map(|key| KeyBinding::new(key, AroundField, around)));
+    });
+    let took = Rc::new(Cell::new(0));
+    let counted = took.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| Around {
+        input: cx.new(|cx| TextInput::new(false, "", cx)),
+        took: counted,
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.update(|window, cx| {
+        let focus = view.read(cx).input.focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    frame(cx);
+    let input = cx.update(|_, cx| view.read(cx).input.clone());
+    input.update_in(cx, |input, window, cx| {
+        input.replace_and_mark_text_in_range(None, "\u{304b}", None, window, cx)
+    });
+    for key in KEYS {
+        cx.simulate_keystrokes(key);
+    }
+    assert_eq!(took.get(), 0, "a key the IME holds went past the field");
+    assert!(input.read_with(cx, |input, _| input.is_composing()), "the composition went");
+    input.update_in(cx, |input, window, cx| input.unmark_text(window, cx));
+    for key in KEYS {
+        cx.simulate_keystrokes(key);
+    }
+    assert_eq!(took.get(), KEYS.len() as u32);
+}
+
+/// Fields side by side.
+struct Fields(Vec<Entity<TextInput>>);
+
+impl Render for Fields {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().children(self.0.iter().cloned())
+    }
+}
+
+/// `count` fields in a window, the first one focused and composing.
+fn composing(
+    count: usize,
+    multiline: bool,
+    cx: &mut TestAppContext,
+) -> (Vec<Entity<TextInput>>, &mut VisualTestContext) {
+    cx.update(manifold_ui::init);
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let field = |cx: &mut Context<Fields>| cx.new(|cx| TextInput::new(multiline, "", cx));
+        Fields((0..count).map(|_| field(cx)).collect())
+    });
+    let fields = root.read_with(cx, |root, _| root.0.clone());
+    cx.update(|window, _| window.activate_window());
+    cx.update(|window, cx| window.focus(&fields[0].focus_handle(cx), cx));
+    frame(cx);
+    fields[0].update_in(cx, |input, window, cx| {
+        input.replace_and_mark_text_in_range(None, "\u{304b}", None, window, cx)
+    });
+    frame(cx);
+    (fields, cx)
+}
+
+/// An Enter that takes a candidate breaks no line in a text area (#261).
+#[gpui::test]
+fn enter_in_a_text_area_leaves_a_composition_alone(cx: &mut TestAppContext) {
+    let (fields, cx) = composing(1, true, cx);
+    cx.simulate_keystrokes("enter");
+    fields[0].read_with(cx, |input, _| assert_eq!(input.text().as_ref(), "\u{304b}"));
+    fields[0].update_in(cx, |input, window, cx| input.unmark_text(window, cx));
+    cx.simulate_keystrokes("enter");
+    fields[0].read_with(cx, |input, _| assert_eq!(input.text().as_ref(), "\u{304b}\n"));
+}
+
+/// Moving on from a field mid-composition leaves text there, not a mark that would hold its keys
+/// with no IME behind it (#261).
+#[gpui::test]
+fn a_composition_left_behind_turns_into_text(cx: &mut TestAppContext) {
+    let (fields, cx) = composing(2, false, cx);
+    assert!(fields[0].read_with(cx, |input, _| input.is_composing()), "lost while focused");
+    cx.update(|window, cx| window.focus(&fields[1].focus_handle(cx), cx));
+    frame(cx);
+    fields[0].read_with(cx, |input, _| {
+        assert!(!input.is_composing());
+        assert_eq!(input.text().as_ref(), "\u{304b}");
+    });
+}
+
+/// A password reaches no IME: the field hands it none of its text.
+#[gpui::test]
+fn a_masked_field_hands_the_ime_no_text(cx: &mut TestAppContext) {
+    let (fields, cx) = composing(1, false, cx);
+    let text = |cx: &mut VisualTestContext| {
+        fields[0]
+            .update_in(cx, |input, window, cx| input.text_for_range(0..1, &mut None, window, cx))
+    };
+    assert_eq!(text(cx).as_deref(), Some("\u{304b}"), "control");
+    fields[0].update_in(cx, |input, _, cx| input.set_masked(true, cx));
+    assert_eq!(text(cx), None);
+}
+
+// ---- the menu grammar (#575) ---------------------------------------------------------------
+
+fn open_at(cx: &mut VisualTestContext, at: Point<Pixels>, items: Vec<MenuItem>) {
+    cx.update(|window, cx| open_menu(window, cx, MenuFamily::Floating, at, items));
+    frame(cx);
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Bounds<Pixels> {
+    cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"))
+}
+
+#[gpui::test]
+fn the_gutter_is_reserved_only_when_a_row_is_checkable(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    let at = point(px(300.0), px(100.0));
+    open_at(cx, at, vec![MenuItem::item("Plain", |_, _| {}), MenuItem::item("Other", |_, _| {})]);
+    let menu = bounds(cx, "menu");
+    let plain = bounds(cx, "menu-label-0");
+    assert!(plain.left() - menu.left() < px(20.0), "a gutter without a checkable row");
+    open_at(
+        cx,
+        at,
+        vec![MenuItem::item("Plain", |_, _| {}), MenuItem::item("Opus", |_, _| {}).current(true)],
+    );
+    let menu = bounds(cx, "menu");
+    let plain = bounds(cx, "menu-label-0");
+    let opus = bounds(cx, "menu-label-1");
+    assert_eq!(plain.left(), opus.left(), "the labels don't line up");
+    assert!(plain.left() - menu.left() >= px(28.0), "no gutter");
+    assert!(cx.debug_bounds("menu-check-1").is_some(), "no ✓ on the current row");
+    assert!(cx.debug_bounds("menu-check-0").is_none(), "a ✓ on a row that isn't current");
+}
+
+#[gpui::test]
+fn the_right_column_stays_whole_and_the_label_gives_way(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    let items = vec![
+        MenuItem::item("A label long enough to be cut at the menu's widest point", |_, _| {})
+            .right("Ctrl+Shift+Enter"),
+    ];
+    open_at(cx, point(px(300.0), px(100.0)), items);
+    let menu = bounds(cx, "menu");
+    let right = bounds(cx, "menu-right-0");
+    let label = bounds(cx, "menu-label-0");
+    assert!(right.right() <= menu.right(), "the right column spills out of the menu");
+    assert!(label.right() <= right.left(), "the label runs into the right column");
+    assert!(menu.size.width <= px(260.0), "the menu grew past its widest");
+}
+
+fn sub_items(picked: Rc<Cell<u32>>) -> Vec<MenuItem> {
+    vec![
+        MenuItem::item("Plain", |_, _| {}),
+        MenuItem::submenu(
+            "More",
+            vec![MenuItem::item("Deep", move |_, _| picked.set(picked.get() + 1))],
+        )
+        .right("value"),
+        MenuItem::item("Last", |_, _| {}),
+    ]
+}
+
+#[gpui::test]
+fn hovering_a_submenu_row_opens_it_beside_the_menu(cx: &mut TestAppContext) {
+    let _watchdog = Watchdog::start("hovering a submenu row kept drawing");
+    let (_, cx) = setup(cx);
+    open_at(cx, point(px(200.0), px(100.0)), sub_items(Rc::default()));
+    assert!(cx.debug_bounds("submenu").is_none(), "a submenu before any hover");
+    let row = bounds(cx, "menu-row-1");
+    cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+    frame(cx);
+    let menu = bounds(cx, "menu");
+    let sub = bounds(cx, "submenu");
+    assert!(sub.left() >= menu.right() - px(4.0), "the submenu is not beside the menu");
+    assert!((sub.top() - row.top()).abs() < px(8.0), "the submenu is not level with its row");
+}
+
+#[gpui::test]
+fn a_pick_in_a_submenu_runs_it_and_closes_both(cx: &mut TestAppContext) {
+    let _watchdog = Watchdog::start("a pick in a submenu kept drawing");
+    let (root, cx) = setup(cx);
+    let picked = Rc::new(Cell::new(0));
+    open_at(cx, point(px(200.0), px(100.0)), sub_items(picked.clone()));
+    let row = bounds(cx, "menu-row-1");
+    click(cx, row.center());
+    assert!(cx.update(|_, cx| root.read(cx).overlay.read(cx).menu_open()), "the row closed it");
+    // A press on the submenu's own padding, where no row is, is not "outside the menu".
+    let sub = bounds(cx, "submenu");
+    click(cx, sub.origin + point(px(2.0), px(2.0)));
+    let open = cx.update(|_, cx| root.read(cx).overlay.read(cx).menu_open());
+    assert!(open, "a press inside the submenu closed the menu");
+    let deep = bounds(cx, "submenu-row-0");
+    click(cx, deep.center());
+    assert_eq!(picked.get(), 1, "the pick in the submenu did not run");
+    assert!(!cx.update(|_, cx| root.read(cx).overlay.read(cx).menu_open()));
+    assert!(cx.debug_bounds("submenu").is_none());
+}
+
+#[gpui::test]
+fn a_submenu_at_the_right_edge_opens_to_the_left(cx: &mut TestAppContext) {
+    let _watchdog = Watchdog::start("a submenu at the right edge kept drawing");
+    let (_, cx) = setup(cx);
+    let view = cx.update(|window, _| window.viewport_size());
+    open_at(cx, point(view.width - px(150.0), px(100.0)), sub_items(Rc::default()));
+    let row = bounds(cx, "menu-row-1");
+    click(cx, row.center());
+    let menu = bounds(cx, "menu");
+    let sub = bounds(cx, "submenu");
+    assert!(sub.right() <= menu.left() + px(4.0), "the submenu did not flip left");
+    assert!(sub.left() >= px(8.0), "the submenu left the window");
+}
+
+#[gpui::test]
+fn a_lazy_submenu_shows_loading_then_its_rows(cx: &mut TestAppContext) {
+    let _watchdog = Watchdog::start("a lazy submenu kept drawing");
+    let (_, cx) = setup(cx);
+    let handle: Rc<RefCell<Option<SubmenuHandle>>> = Rc::default();
+    let runs = Rc::new(Cell::new(0));
+    let (h, r) = (handle.clone(), runs.clone());
+    let items = vec![MenuItem::submenu_lazy("Branches", move |sub, _, _| {
+        r.set(r.get() + 1);
+        *h.borrow_mut() = Some(sub);
+    })];
+    open_at(cx, point(px(200.0), px(100.0)), items);
+    let row = bounds(cx, "menu-row-0");
+    click(cx, row.center());
+    assert!(cx.debug_bounds("submenu-loading").is_some(), "no Loading… while it loads");
+    // Open again while it still loads: the loader runs once.
+    click(cx, row.center());
+    assert_eq!(runs.get(), 1, "the loader ran again while it loaded");
+    let sub = handle.borrow().clone().expect("the loader did not run on open");
+    cx.update(|window, cx| {
+        sub.ready(vec![MenuItem::item("main", |_, _| {}).current(true)], window, cx)
+    });
+    frame(cx);
+    assert!(cx.debug_bounds("submenu-loading").is_none());
+    assert!(cx.debug_bounds("submenu-row-0").is_some(), "its rows did not come");
+}
+
+#[gpui::test]
+fn a_late_load_after_the_menu_closed_does_nothing(cx: &mut TestAppContext) {
+    let (root, cx) = setup(cx);
+    let handle: Rc<RefCell<Option<SubmenuHandle>>> = Rc::default();
+    let h = handle.clone();
+    let items =
+        vec![MenuItem::submenu_lazy("Branches", move |sub, _, _| *h.borrow_mut() = Some(sub))];
+    open_at(cx, point(px(200.0), px(100.0)), items);
+    let row = bounds(cx, "menu-row-0");
+    click(cx, row.center());
+    cx.update(|_, cx| root.read(cx).overlay.clone().update(cx, |h, cx| h.close_menu(cx)));
+    frame(cx);
+    let sub = handle.borrow().clone().expect("the loader did not run");
+    cx.update(|window, cx| sub.failed("git failed", window, cx));
+    frame(cx);
+    assert!(!cx.update(|_, cx| root.read(cx).overlay.read(cx).menu_open()));
+    assert!(cx.debug_bounds("submenu").is_none());
+}
+
+/// Hovers the centre of what `selector` names.
+fn hover(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = bounds(cx, selector).center();
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    frame(cx);
+}
+
+/// Lets the submenu's pause run out on the test clock.
+fn wait_out_the_pause(cx: &mut VisualTestContext) {
+    let pause = Duration::from_millis(manifold_core::submenu::SWITCH_MS + 50);
+    cx.executor().advance_clock(pause);
+    frame(cx);
+}
+
+#[gpui::test]
+fn resting_on_another_row_closes_the_submenu_after_the_pause(cx: &mut TestAppContext) {
+    let _watchdog = Watchdog::start("resting on another row kept drawing");
+    let (_, cx) = setup(cx);
+    open_at(cx, point(px(200.0), px(100.0)), sub_items(Rc::default()));
+    hover(cx, "menu-row-1");
+    hover(cx, "menu-row-2");
+    assert!(cx.debug_bounds("submenu").is_some(), "the submenu closed without the pause");
+    wait_out_the_pause(cx);
+    assert!(cx.debug_bounds("submenu").is_none(), "the submenu stayed after the pause");
+}
+
+#[gpui::test]
+fn crossing_a_row_into_the_submenu_keeps_it_open(cx: &mut TestAppContext) {
+    let _watchdog = Watchdog::start("crossing into a submenu kept drawing");
+    let (_, cx) = setup(cx);
+    open_at(cx, point(px(200.0), px(100.0)), sub_items(Rc::default()));
+    hover(cx, "menu-row-1");
+    hover(cx, "menu-row-2");
+    hover(cx, "submenu");
+    wait_out_the_pause(cx);
+    assert!(cx.debug_bounds("submenu").is_some(), "crossing a row on the way closed it");
+}
+
+/// #583: a row's × removes what it stands for and closes the menu; a click on an inert row with
+/// one does nothing.
+#[gpui::test]
+fn a_rows_cross_removes_and_the_inert_row_does_nothing(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    let removed = Rc::new(Cell::new(0));
+    let gone = removed.clone();
+    let row = MenuItem::item("run the tests", |_, _| {}).inert();
+    open_at(
+        cx,
+        point(px(300.0), px(100.0)),
+        vec![row.removable(move |_, _| gone.set(gone.get() + 1))],
+    );
+    let row = bounds(cx, "menu-row-0");
+    click(cx, row.origin + point(px(12.0), row.size.height / 2.0));
+    assert_eq!(removed.get(), 0, "a click on the prompt removed it");
+    let cross = bounds(cx, "menu-remove-0");
+    click(cx, cross.center());
+    assert_eq!(removed.get(), 1, "the \u{d7} did not remove it");
+    assert!(cx.debug_bounds("menu-row-0").is_none(), "the menu stayed open");
+}
+
+// ---- menus that hang off their button (#674) -----------------------------------------------
+
+/// A list of choices with what each does, the labels of three widths.
+fn kinds() -> Vec<MenuItem> {
+    vec![
+        MenuItem::item("Local", |_, _| {}).about("A port here reaches a host behind the server"),
+        MenuItem::item("Remote", |_, _| {}).about("A port on the server reaches this PC"),
+        MenuItem::item("SOCKS", |_, _| {}).about("Browse as the server"),
+    ]
+}
+
+/// A window of buttons that open a menu at a left press, as the app's chips do: "left" near the
+/// top-left corner, "right" at the right edge and "low" at the bottom edge hang it off
+/// themselves, "up" opens it upward. A right-click on any opens the same list through the same
+/// opener, as a right-click on a pane's header does. "idle" is marked as a menu's button but
+/// opens none by itself (a title bar tool, whose action opens the menu after the press). "ring"
+/// has a border its anchor reaches over; "bar" lies in the 40 px a title bar would take.
+struct Buttons {
+    overlay: Entity<OverlayHost>,
+}
+
+impl Render for Buttons {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let button = |id: &'static str, align: Align, up: bool| {
+            let ring = id == "ring";
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .absolute()
+                .w(px(60.0))
+                .h(px(24.0))
+                .when(ring, |d| d.border_1().border_color(gpui::black()))
+                .child(menu_anchor(align).when(ring, |a| a.inset(px(-1.0))))
+                .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+                    if up {
+                        open_dropdown_above(window, cx, MenuFamily::Floating, e.position, kinds());
+                    } else {
+                        open_dropdown(window, cx, MenuFamily::Wide, e.position, kinds());
+                    }
+                })
+                .on_mouse_down(MouseButton::Right, |e, window, cx| {
+                    open_dropdown(window, cx, MenuFamily::Context, e.position, kinds());
+                })
+        };
+        let idle = div()
+            .debug_selector(|| "idle".into())
+            .absolute()
+            .left(px(300.0))
+            .top(px(30.0))
+            .w(px(60.0))
+            .h(px(24.0))
+            .child(menu_anchor(Align::Left));
+        let content = div()
+            .size_full()
+            .child(button("left", Align::Left, false).left(px(40.0)).top(px(30.0)))
+            .child(button("right", Align::Right, false).right(px(20.0)).top(px(30.0)))
+            .child(button("low", Align::Left, false).left(px(40.0)).bottom(px(12.0)))
+            .child(button("up", Align::Left, true).left(px(300.0)).top(px(300.0)))
+            .child(button("ring", Align::Left, false).left(px(140.0)).top(px(30.0)))
+            .child(button("bar", Align::Left, false).left(px(220.0)).top(px(8.0)))
+            .child(idle);
+        window_root(content, &self.overlay)
+    }
+}
+
+fn buttons(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    cx.update(manifold_ui::init);
+    let (_, vcx) =
+        cx.add_window_view(|window, cx| Buttons { overlay: OverlayHost::install(window, cx) });
+    vcx.update(|window, _| window.activate_window());
+    frame(vcx);
+    vcx
+}
+
+/// Within the half pixel a menu's place is rounded by.
+fn near(a: Pixels, b: Pixels) -> bool {
+    (a - b).abs() <= px(0.5)
+}
+
+/// The menu a left click in the middle of button `id` opens, and the button.
+fn menu_of(cx: &mut VisualTestContext, id: &'static str) -> [gpui::Bounds<Pixels>; 2] {
+    let button = bounds(cx, id);
+    click(cx, button.center());
+    [bounds(cx, "menu"), button]
+}
+
+/// #674: a menu opened by a click on a button hangs 4 px below it, left edges in line; it used
+/// to open with its corner at the click, in the middle of the button.
+#[gpui::test]
+fn a_menu_opened_by_a_button_hangs_below_it(cx: &mut TestAppContext) {
+    let cx = buttons(cx);
+    let [menu, button] = menu_of(cx, "left");
+    assert!(near(menu.left(), button.left()), "not on the button's left edge: {menu:?}");
+    assert!(near(menu.top(), button.bottom() + px(4.0)), "not just below it: {menu:?}");
+}
+
+/// #674: at the right end of a card or of the window the menu's right edge is the button's, so
+/// it grows into the card instead of out of it.
+#[gpui::test]
+fn a_menu_at_the_right_end_lines_up_on_the_right(cx: &mut TestAppContext) {
+    let cx = buttons(cx);
+    let [menu, button] = menu_of(cx, "right");
+    assert!(near(menu.right(), button.right()), "not on the button's right edge: {menu:?}");
+    assert!(near(menu.top(), button.bottom() + px(4.0)), "not just below it: {menu:?}");
+}
+
+/// #675: off a chip with a border the menu lines up with the chip's outer edge, 4 px below it,
+/// and a press on the border itself is a press on the chip.
+#[gpui::test]
+fn a_menu_off_a_bordered_chip_lines_up_with_its_outer_edge(cx: &mut TestAppContext) {
+    let cx = buttons(cx);
+    let [menu, ring] = menu_of(cx, "ring");
+    assert!(near(menu.left(), ring.left()), "not on the chip's outer edge: {menu:?}");
+    assert!(near(menu.top(), ring.bottom() + px(4.0)), "not 4 px below it: {menu:?}");
+    shut(cx);
+    click(cx, point(ring.left() + px(0.5), ring.center().y));
+    let menu = bounds(cx, "menu");
+    assert!(near(menu.left(), ring.left()), "a press on the border opened it elsewhere: {menu:?}");
+}
+
+/// #674, #675: in a window with its own title bar, a menu button in the bar hangs its menu below
+/// the bar, not over its lower edge; one below the bar keeps its own edge.
+#[gpui::test]
+fn a_menu_off_a_title_bar_button_hangs_below_the_bar(cx: &mut TestAppContext) {
+    let cx = buttons(cx);
+    cx.update(|window, cx| {
+        let host = OverlayHost::for_window(window, cx).expect("an overlay");
+        host.update(cx, |h, _| h.set_title_bar(40.0));
+    });
+    let [menu, button] = menu_of(cx, "bar");
+    assert!(near(menu.left(), button.left()), "not on the button's left edge: {menu:?}");
+    assert!(near(menu.top(), px(44.0)), "not 4 px below the bar: {menu:?}");
+    shut(cx);
+    let [menu, button] = menu_of(cx, "left");
+    assert!(near(menu.top(), button.bottom() + px(4.0)), "moved off its button: {menu:?}");
+}
+
+/// #674: with no room below its button the menu opens above it, the same edge in line.
+#[gpui::test]
+fn a_menu_without_room_below_opens_above_its_button(cx: &mut TestAppContext) {
+    let cx = buttons(cx);
+    let [menu, button] = menu_of(cx, "low");
+    assert!(near(menu.left(), button.left()), "not on the button's left edge: {menu:?}");
+    assert!(near(menu.bottom(), button.top() - px(4.0)), "not just above it: {menu:?}");
+}
+
+/// #674: a menu that opens upward (a chip at the foot of a pane) sits over its chip, not over
+/// the click.
+#[gpui::test]
+fn a_menu_opened_upward_sits_over_its_button(cx: &mut TestAppContext) {
+    let cx = buttons(cx);
+    let [menu, button] = menu_of(cx, "up");
+    assert!(near(menu.left(), button.left()), "not on the button's left edge: {menu:?}");
+    assert!(near(menu.bottom(), button.top() - px(4.0)), "not just above it: {menu:?}");
+}
+
+/// Closes the open menu, as Esc does.
+fn shut(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        let host = OverlayHost::for_window(window, cx).expect("an overlay");
+        host.update(cx, |h, cx| h.close_menu(cx));
+    });
+    frame(cx);
+}
+
+/// #714: a second click on a button whose menu is open closes the menu, and it stays closed; a
+/// third opens it again. Also for a menu that opens upward, and one an action opens after the
+/// press.
+#[gpui::test]
+fn a_second_click_on_a_button_closes_its_menu(cx: &mut TestAppContext) {
+    let cx = buttons(cx);
+    let open = |cx: &mut VisualTestContext| cx.debug_bounds("menu").is_some();
+    for id in ["left", "up", "ring"] {
+        let button = bounds(cx, id);
+        click(cx, button.center());
+        assert!(open(cx), "{id}: the first click opened no menu");
+        click(cx, button.center());
+        frame(cx);
+        assert!(!open(cx), "{id}: the second click opened it again");
+        click(cx, button.center());
+        assert!(open(cx), "{id}: the third click opened none");
+        shut(cx);
+    }
+    // A title bar tool: its action asks for the menu after the press.
+    let at = bounds(cx, "idle").center();
+    let pressed = |cx: &mut VisualTestContext| {
+        click(cx, at);
+        cx.update(|window, cx| open_dropdown(window, cx, MenuFamily::Floating, at, kinds()));
+        frame(cx);
+        cx.debug_bounds("menu").is_some()
+    };
+    assert!(pressed(cx), "the action's menu did not open");
+    assert!(!pressed(cx), "the action's menu opened again");
+    assert!(pressed(cx), "the third press opened none");
+}
+
+/// #714: while one button's menu is open, a click on another opens that one's menu, hung off it.
+#[gpui::test]
+fn a_click_on_another_button_opens_its_menu(cx: &mut TestAppContext) {
+    let cx = buttons(cx);
+    let [_, left] = menu_of(cx, "left");
+    let [menu, ring] = menu_of(cx, "ring");
+    assert!(near(menu.left(), ring.left()), "not off the other button: {menu:?} {left:?}");
+    // And back: the first one's menu opens too.
+    let [menu, left] = menu_of(cx, "left");
+    assert!(near(menu.left(), left.left()), "not off the first button: {menu:?}");
+}
+
+/// The menu `open_dropdown` opens at `at` with no press of its own (a key, an action).
+fn asked_at(cx: &mut VisualTestContext, at: Point<Pixels>) -> gpui::Bounds<Pixels> {
+    cx.update(|window, cx| open_dropdown(window, cx, MenuFamily::Floating, at, kinds()));
+    frame(cx);
+    let menu = bounds(cx, "menu");
+    shut(cx);
+    menu
+}
+
+/// #674: a right-click opens its menu at the pointer, also on a button whose own menu hung off
+/// it a moment ago and through the same opener; and that button's list asked for by a key opens
+/// where it is asked for.
+#[gpui::test]
+fn a_right_click_menu_stays_at_the_pointer(cx: &mut TestAppContext) {
+    let cx = buttons(cx);
+    // Its own menu first, then Esc: the button was noted for that press.
+    let [_, button] = menu_of(cx, "left");
+    shut(cx);
+    let at = button.origin + point(px(45.0), px(15.0));
+    right_click(cx, at);
+    assert_eq!(bounds(cx, "menu").origin, at, "the right-click's menu left the pointer");
+    shut(cx);
+    assert_eq!(asked_at(cx, at).origin, at, "a key's menu hung off the button");
+}
+
+/// #674: a button is a menu's button for the press on it only. The menu that press opens hangs
+/// off it, also when an action opens it after the press; the next one asked for does not, nor
+/// one after a press elsewhere or a right press on the button.
+#[gpui::test]
+fn a_noted_button_counts_for_its_own_press_only(cx: &mut TestAppContext) {
+    let cx = buttons(cx);
+    let idle = bounds(cx, "idle");
+    let at = idle.center();
+    click(cx, at);
+    let menu = asked_at(cx, at);
+    assert!(near(menu.left(), idle.left()), "not on the button's left edge: {menu:?}");
+    assert!(near(menu.top(), idle.bottom() + px(4.0)), "not just below it: {menu:?}");
+    assert_eq!(asked_at(cx, at).origin, at, "the press counted twice");
+    click(cx, at);
+    click(cx, point(px(500.0), px(500.0)));
+    assert_eq!(asked_at(cx, at).origin, at, "noted past a press elsewhere");
+    click(cx, at);
+    right_click(cx, at);
+    assert_eq!(asked_at(cx, at).origin, at, "noted past a right press on it");
+}
+
+/// #674: a press on a menu's row that lies over a button is no press on that button: what the
+/// row opens is not hung off the button under it.
+#[gpui::test]
+fn a_press_on_a_menu_over_a_button_is_not_one_on_the_button(cx: &mut TestAppContext) {
+    let cx = buttons(cx);
+    let button = bounds(cx, "left");
+    let again = MenuItem::item("Again", |window, cx| {
+        let at = window.mouse_position();
+        open_dropdown(window, cx, MenuFamily::Floating, at, kinds());
+    });
+    let over = button.origin - point(px(10.0), px(10.0));
+    cx.update(|window, cx| open_menu(window, cx, MenuFamily::Context, over, vec![again]));
+    frame(cx);
+    let row = bounds(cx, "menu-row-0");
+    let at = point(button.center().x, row.center().y.round());
+    assert!(button.contains(&at) && row.contains(&at), "the row does not lie over the button");
+    click(cx, at);
+    assert_eq!(bounds(cx, "menu").origin, at, "hung off the button under the menu");
+}
+
+/// #674: the sentences of a list of choices start at the same x, whatever the labels' widths;
+/// `meta` stays right after its label.
+#[gpui::test]
+fn the_sentences_of_a_list_start_in_one_column(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    let at = point(px(300.0), px(100.0));
+    cx.update(|window, cx| open_menu(window, cx, MenuFamily::Wide, at, kinds()));
+    frame(cx);
+    let starts = ["menu-about-0", "menu-about-1", "menu-about-2"].map(|s| bounds(cx, s).left());
+    assert!(starts[0] == starts[1] && starts[1] == starts[2], "ragged: {starts:?}");
+    assert!(starts[0] - bounds(cx, "menu-label-0").left() >= px(12.0), "over its label");
+    open_at(cx, at, vec![MenuItem::item("Local", |_, _| {}).meta("work")]);
+    assert!(cx.debug_bounds("menu-about-0").is_none(), "a column for a plain meta");
+}

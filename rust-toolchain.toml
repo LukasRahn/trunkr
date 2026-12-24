@@ -1,0 +1,6 @@
+# The Rust release CI and every build use, bumped on purpose: a new release brings new clippy
+# lints, and CI runs clippy with -D warnings, so a floating stable could turn main red overnight.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

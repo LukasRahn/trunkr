@@ -1,0 +1,45 @@
+[package]
+name = "manifold_askpass"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The helper ssh runs for every prompt. A real .exe on Windows: cmd.exe cuts an argument at its
+# first newline, and the host-key question is several lines. Also the SSH exit relay's console
+# program (`--ssh-relay`, src/relay.rs).
+[[bin]]
+name = "manifold-askpass"
+path = "src/bin/manifold-askpass.rs"
+
+[dependencies]
+# The decisions (`should_answer`, `parse_request`, `relay_reply`): the broker only carries them out.
+manifold_core = { path = "../core" }
+serde_json = "1"
+# The lease token. Already built for the OS random source of aes-gcm.
+getrandom = "0.2"
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Wdk_System_SystemInformation",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+# The end-to-end test runs the real ssh in a real pty, as a pane does.
+portable-pty = "0.9"
+tempfile = "3"

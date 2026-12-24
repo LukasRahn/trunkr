@@ -1,0 +1,300 @@
+//! Every Windows shell a pane can pick starts in a real pty, in the folder asked for, with the
+//! pane's environment — built by the app's own rules (`manifold_core::shell`), not by hand.
+#![cfg(windows)]
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use manifold_core::palette::ThemeId;
+use manifold_core::shell::{Pulse, ShellEnv, ShellKind, ShellSpec, pane_env, resolve_shell};
+use manifold_term::{SpawnSpec, Terminal, WindowSize, which};
+
+/// What a pane would run for `kind`: the app's own resolution against this machine.
+fn shell(kind: ShellKind) -> ShellSpec {
+    let root = std::env::var("SystemRoot").ok();
+    let env = ShellEnv {
+        windows: true,
+        shell_env: None,
+        system_root: root.as_deref(),
+        prompt: None,
+        which: &which,
+    };
+    resolve_shell(kind, &env)
+}
+
+#[test]
+fn which_finds_programs_on_path_by_their_extension() {
+    let found = which("where").expect("where.exe is on every Windows PATH");
+    let name = found.file_name().unwrap().to_string_lossy().to_lowercase();
+    assert!(found.is_absolute() && name == "where.exe", "{found:?}");
+    assert_eq!(which("no-such-program-12"), None);
+}
+
+struct Pane {
+    terminal: Terminal,
+    _woken: async_channel::Receiver<()>,
+}
+
+fn start(shell: ShellSpec, cwd: &Path, pulse: Pulse) -> Pane {
+    start_with(shell, cwd, pulse, |_| {})
+}
+
+/// `edit` changes the pane's environment, for the counter-checks.
+fn start_with(
+    shell: ShellSpec,
+    cwd: &Path,
+    pulse: Pulse,
+    edit: impl FnOnce(&mut Vec<(String, Option<String>)>),
+) -> Pane {
+    let mut env = pane_env("pane-7", pulse, |id| Some(PathBuf::from(format!("Q:\\queue\\{id}"))));
+    edit(&mut env);
+    env.extend(shell.env.into_iter().map(|(key, value)| (key, Some(value))));
+    let spec = SpawnSpec { program: shell.file, args: shell.args, cwd: cwd.to_path_buf(), env };
+    let (wake, woken) = async_channel::bounded(1);
+    let size = WindowSize { num_cols: 160, num_lines: 40, cell_width: 8, cell_height: 17 };
+    Pane {
+        terminal: Terminal::spawn(size, &spec, *ThemeId::Graphite.terminal(), wake, None)
+            .expect("spawn"),
+        _woken: woken,
+    }
+}
+
+impl Pane {
+    fn type_line(&self, line: &str) {
+        self.terminal.input(format!("{line}\r").as_bytes());
+    }
+
+    /// The visible screen as text.
+    fn screen(&self) -> String {
+        let frame = self.terminal.frame();
+        let mut out = String::new();
+        for row in frame.rows {
+            let mut line = String::new();
+            for segment in row.segments {
+                while line.chars().count() < segment.col {
+                    line.push(' ');
+                }
+                line.push_str(&segment.text);
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Waits until the screen shows `text`; the screen if it does.
+    fn wait_for(&self, text: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let screen = self.screen();
+            if screen.contains(text) {
+                return screen;
+            }
+            assert!(Instant::now() < deadline, "no {text:?} on the screen:\n{screen}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// A folder with a `zzprobe.bat` in it: a bare `zzprobe` in cmd must not run it.
+fn folder_with_probe() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("zzprobe.bat"), "@echo PROBE-RAN-%~n0\r\n").unwrap();
+    dir
+}
+
+fn short(dir: &Path) -> String {
+    // The shells show the long form of the temp folder (no `RUNNER~1`).
+    std::fs::canonicalize(dir).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned()
+}
+
+#[test]
+fn cmd_starts_in_the_folder_with_the_pane_variables_and_never_runs_from_it() {
+    let dir = folder_with_probe();
+    let spec = shell(ShellKind::Cmd);
+    assert!(spec.file.ends_with("System32\\cmd.exe"), "{spec:?}");
+    let pane = start(spec, dir.path(), Pulse::default());
+    // Expanded, so the screen shows it only once cmd has run the line, not as typed.
+    pane.type_line(
+        "echo [%MANIFOLD_PANE_ID%][%MANIFOLD%][%NoDefaultCurrentDirectoryInExePath%][%CD%]",
+    );
+    pane.wait_for(&format!("[pane-7][1][1][{}]", short(dir.path())));
+    pane.type_line("zzprobe");
+    pane.type_line("echo [d%MANIFOLD%ne]");
+    let screen = pane.wait_for("[d1ne]");
+    assert!(!screen.contains("PROBE-RAN-zzprobe"), "cmd ran a program from the folder:\n{screen}");
+
+    // The counter-check: without the variable (removed: the test may run in a Manifold pane,
+    // which has it too), the very same line does run the probe.
+    let open = start_with(shell(ShellKind::Cmd), dir.path(), Pulse::default(), |env| {
+        for (key, value) in env.iter_mut() {
+            if key == "NoDefaultCurrentDirectoryInExePath" {
+                *value = None;
+            }
+        }
+    });
+    open.type_line("zzprobe");
+    open.wait_for("PROBE-RAN-zzprobe");
+}
+
+#[test]
+fn powershell_starts_in_the_folder_with_the_pane_variables() {
+    let dir = folder_with_probe();
+    let spec = shell(ShellKind::Powershell);
+    assert!(spec.file.ends_with("System32\\WindowsPowerShell\\v1.0\\powershell.exe"), "{spec:?}");
+    let pulse = Pulse { enabled: true, usage: true };
+    let pane = start(spec, dir.path(), pulse);
+    pane.type_line(
+        "echo \"[$env:MANIFOLD_PANE_ID][$env:TERM][$env:MANIFOLD_USAGE][f$env:MANIFOLD_FILE_MENTIONS][$env:MANIFOLD_QUEUE_DIR][$((Get-Location).Path)]\"",
+    );
+    pane.wait_for(&format!(
+        "[pane-7][xterm-256color][1][f][Q:\\queue\\pane-7][{}]",
+        short(dir.path())
+    ));
+}
+
+/// The app may itself run in a Manifold pane (the user's terminal is Manifold): that pane's
+/// variables must not reach a pane here.
+#[test]
+fn a_pane_never_inherits_another_panes_variables() {
+    // SAFETY: Windows guards its environment block itself; the race `set_var` warns of is Unix's.
+    unsafe {
+        std::env::set_var("MANIFOLD_QUEUE_DIR", "C:\\electron\\queue\\pane-3");
+        std::env::set_var("MANIFOLD_FILE_MENTIONS", "1");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let pane = start(shell(ShellKind::Powershell), dir.path(), Pulse::default());
+    pane.type_line(
+        "echo \"[q$env:MANIFOLD_QUEUE_DIR][m$env:MANIFOLD_FILE_MENTIONS][$env:MANIFOLD_PANE_ID]\"",
+    );
+    pane.wait_for("[q][m][pane-7]");
+}
+
+#[test]
+fn pwsh_starts_when_installed() {
+    let spec = shell(ShellKind::Pwsh);
+    // Not `ends_with`: that compares bytes, and the name comes as PATH has it (`pwsh.EXE`).
+    let name = spec.file.file_name().unwrap().to_string_lossy().to_lowercase();
+    if name != "pwsh.exe" {
+        eprintln!("no pwsh on PATH: {spec:?}");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let pane = start(spec, dir.path(), Pulse::default());
+    pane.type_line("echo \"[$env:MANIFOLD_PANE_ID][$($PSVersionTable.PSVersion.Major -ge 7)]\"");
+    pane.wait_for("[pane-7][True]");
+}
+
+/// Boots the default WSL distribution, so not part of every run:
+/// `cargo test -p manifold_term --test shells -- --ignored`.
+#[test]
+#[ignore]
+fn wsl_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let pane = start(shell(ShellKind::Wsl), dir.path(), Pulse::default());
+    pane.type_line("echo \"[w$((6*7))]\"");
+    pane.wait_for("[w42]");
+}
+
+/// The folder the pane's terminal last took from an OSC 7, once it is `want` (#1036).
+fn wait_for_report(pane: &Pane, want: &Path) {
+    let want = std::fs::canonicalize(want).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let got = pane.terminal.reported_cwd();
+        if got.as_ref().and_then(|g| std::fs::canonicalize(g).ok()).as_ref() == Some(&want) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "reported {got:?}, not {want:?}:\n{}", pane.screen());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A folder with `sub` and `other` in it.
+fn two_folders() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    std::fs::create_dir(dir.path().join("other dir")).unwrap();
+    dir
+}
+
+#[test]
+fn cmd_reports_its_folder_after_cd_with_its_own_prompt_kept() {
+    let dir = two_folders();
+    let pane = start(shell(ShellKind::Cmd), dir.path(), Pulse::default());
+    wait_for_report(&pane, dir.path());
+    pane.type_line("cd sub");
+    wait_for_report(&pane, &dir.path().join("sub"));
+    // cmd's default prompt, as without the report.
+    pane.wait_for(&format!("{}>", short(&dir.path().join("sub"))));
+    pane.type_line("cd \"..\\other dir\"");
+    wait_for_report(&pane, &dir.path().join("other dir"));
+
+    // A prompt of the user's own stays theirs.
+    let root = std::env::var("SystemRoot").ok();
+    let env = ShellEnv {
+        windows: true,
+        shell_env: None,
+        system_root: root.as_deref(),
+        prompt: Some("[mine]$G"),
+        which: &which,
+    };
+    let own = start(resolve_shell(ShellKind::Cmd, &env), dir.path(), Pulse::default());
+    own.wait_for("[mine]>");
+    own.type_line("cd sub");
+    wait_for_report(&own, &dir.path().join("sub"));
+}
+
+fn powershell_reports_its_folder(kind: ShellKind) {
+    let dir = two_folders();
+    let pane = start(shell(kind), dir.path(), Pulse::default());
+    wait_for_report(&pane, dir.path());
+    pane.type_line("cd sub");
+    wait_for_report(&pane, &dir.path().join("sub"));
+    // PowerShell's own prompt, as without the report.
+    pane.wait_for(&format!("PS {}>", short(&dir.path().join("sub"))));
+    pane.type_line("Set-Location '..\\other dir'");
+    wait_for_report(&pane, &dir.path().join("other dir"));
+    // Off the disk the last folder stays.
+    pane.type_line("cd Env:");
+    pane.wait_for("PS Env:\\>");
+    assert_eq!(
+        pane.terminal.reported_cwd().map(|d| std::fs::canonicalize(d).unwrap()),
+        Some(std::fs::canonicalize(dir.path().join("other dir")).unwrap())
+    );
+}
+
+#[test]
+fn powershell_reports_its_folder_after_cd() {
+    powershell_reports_its_folder(ShellKind::Powershell);
+}
+
+/// A profile's prompt that shows whether the last command failed still does, behind the report.
+#[test]
+fn a_profiles_prompt_still_sees_the_last_commands_failure() {
+    let dir = two_folders();
+    let mut spec = shell(ShellKind::Powershell);
+    let profile = "function global:prompt { \"[ok=$?]> \" }\n";
+    spec.args[2] = manifold_core::shell::powershell_encoded(&format!(
+        "{profile}{}",
+        manifold_core::shell::POWERSHELL_REPORT
+    ));
+    let pane = start(spec, dir.path(), Pulse::default());
+    pane.wait_for("[ok=True]>");
+    wait_for_report(&pane, dir.path());
+    pane.type_line("Get-Item no-such-thing-here");
+    pane.wait_for("[ok=False]>");
+    pane.type_line("cd sub");
+    wait_for_report(&pane, &dir.path().join("sub"));
+    pane.wait_for("[ok=True]>");
+}
+
+#[test]
+fn pwsh_reports_its_folder_after_cd_when_installed() {
+    let name = shell(ShellKind::Pwsh).file.file_name().unwrap().to_string_lossy().to_lowercase();
+    if name != "pwsh.exe" {
+        eprintln!("no pwsh on PATH");
+        return;
+    }
+    powershell_reports_its_folder(ShellKind::Pwsh);
+}

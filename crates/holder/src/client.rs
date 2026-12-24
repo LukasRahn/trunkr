@@ -1,0 +1,261 @@
+//! An app's side of a holder: attach to it and run a `manifold_term::Terminal` on what it sends.
+//! The first paint and the output are the terminal's reader, its keys and sizes go back as
+//! frames, and its child is the holder's program: `wait` is the exit code the holder tells, and
+//! `kill` ends the program and the holder (a pane closed or started again). Everything an app
+//! sends goes through a thread of its own, so a holder that does not read never blocks the app.
+
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use manifold_term::{Before, Remote, WindowSize};
+use portable_pty::{Child, ChildKiller, ExitStatus};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use zeroize::Zeroizing;
+
+use crate::transport::{self, Conn, Reader};
+use crate::wire::{self, HolderHello, MAX_FRAME, State};
+
+/// How long a holder has to answer an attach.
+const ATTACH_WAIT: Duration = Duration::from_secs(5);
+
+/// A holder an app is attached to: its hello and state, and the end a terminal starts on
+/// (`manifold_term::Terminal::remote`, sized as `state` says, then to the pane).
+pub struct Attached {
+    pub hello: HolderHello,
+    pub state: State,
+    pub remote: Remote,
+}
+
+/// `wire::AppHello`, with the token borrowed: no copy of it is left behind.
+#[derive(Serialize)]
+struct Hello<'a> {
+    version: u32,
+    token: &'a str,
+}
+
+/// Attaches to the holder at `address` whose process is `holder`, with its spec's `token`.
+pub fn attach(address: &str, holder: u32, token: &str) -> io::Result<Attached> {
+    let Conn { mut reader, mut writer, closer } = transport::connect(address, holder)?;
+    // A holder that does not answer in time is left: the attach fails instead of waiting.
+    let (_answered, wait) = mpsc::channel::<()>();
+    let closing = closer.clone();
+    thread::Builder::new().name("holder-attach".into()).spawn(move || {
+        if wait.recv_timeout(ATTACH_WAIT) == Err(mpsc::RecvTimeoutError::Timeout) {
+            closing.close();
+        }
+    })?;
+    let hello = Hello { version: wire::VERSION, token };
+    let hello = Zeroizing::new(serde_json::to_vec(&hello).map_err(io::Error::other)?);
+    writer.write_all(&Zeroizing::new(wire::frame(wire::HELLO, &hello)))?;
+    let theirs: HolderHello = expect(&mut reader, wire::HELLO)?;
+    let state: State = expect(&mut reader, wire::STATE)?;
+    let (out, queued) = mpsc::channel::<Vec<u8>>();
+    thread::Builder::new().name("holder-send".into()).spawn(move || {
+        for frame in queued {
+            if writer.write_all(&frame).is_err() {
+                break;
+            }
+            // The last frame: the holder ends, and this connection with it even if it hangs.
+            if frame[0] == wire::KILL {
+                closer.close();
+                break;
+            }
+        }
+    })?;
+    let ended = Arc::new(Ended::default());
+    let sizes = out.clone();
+    let remote = Remote {
+        reader: Box::new(Frames {
+            reader,
+            pending: Vec::new(),
+            at: 0,
+            ended: ended.clone(),
+            out: out.clone(),
+        }),
+        writer: Box::new(Input(out.clone())),
+        resize: Box::new(move |size: WindowSize| {
+            let _ = sizes.send(wire::frame(wire::RESIZE, &wire::resize_payload(size)));
+        }),
+        child: Box::new(Program { pid: theirs.pid, ended, killer: Killer(out) }),
+        before: Before { cwd: state.cwd.as_ref().map(Into::into), since: state.since },
+    };
+    Ok(Attached { hello: theirs, state, remote })
+}
+
+/// The next frame, which must be of `kind`, as JSON.
+fn expect<T: DeserializeOwned>(reader: &mut Reader, kind: u8) -> io::Result<T> {
+    let (got, payload) = wire::read_frame(reader, MAX_FRAME)?;
+    if got != kind {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a holder's answer"));
+    }
+    serde_json::from_slice(&payload).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Queues a frame for the sending thread; an error once it is gone.
+fn send(out: &mpsc::Sender<Vec<u8>>, kind: u8, payload: &[u8]) -> io::Result<()> {
+    out.send(wire::frame(kind, payload)).map_err(|_| lost())
+}
+
+/// How the program ended, once known: its code, or `None` when the holder went without saying.
+#[derive(Default)]
+struct Ended {
+    end: Mutex<Option<Option<u32>>>,
+    told: Condvar,
+}
+
+impl Ended {
+    /// The first end counts.
+    fn set(&self, code: Option<u32>) {
+        let mut end = lock(&self.end);
+        if end.is_none() {
+            *end = Some(code);
+            self.told.notify_all();
+        }
+    }
+
+    fn wait(&self) -> Option<u32> {
+        let mut end = lock(&self.end);
+        loop {
+            if let Some(code) = *end {
+                return code;
+            }
+            end = self.told.wait(end).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+fn lost() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, "the holder went")
+}
+
+/// The paint's and the output's bytes, in order; the end of them at the exit code, or when the
+/// holder goes.
+struct Frames {
+    reader: Reader,
+    pending: Vec<u8>,
+    at: usize,
+    ended: Arc<Ended>,
+    /// The sending thread's queue: the holder hears that its exit code arrived.
+    out: mpsc::Sender<Vec<u8>>,
+}
+
+impl Read for Frames {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.at == self.pending.len() {
+            match wire::read_frame(&mut self.reader, MAX_FRAME) {
+                Ok((wire::PAINT | wire::OUTPUT, bytes)) => (self.pending, self.at) = (bytes, 0),
+                Ok((wire::EXIT, code)) => {
+                    let code = <[u8; 4]>::try_from(code.as_slice()).ok().map(u32::from_le_bytes);
+                    self.ended.set(code);
+                    let _ = send(&self.out, wire::SEEN, &[]);
+                    return Ok(0);
+                }
+                // `LIVE`, and what a newer holder sends.
+                Ok(_) => {}
+                Err(_) => {
+                    self.ended.set(None);
+                    return Ok(0);
+                }
+            }
+        }
+        let n = buf.len().min(self.pending.len() - self.at);
+        buf[..n].copy_from_slice(&self.pending[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        self.ended.set(None);
+    }
+}
+
+/// Keys and pastes for the program.
+struct Input(mpsc::Sender<Vec<u8>>);
+
+impl Write for Input {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = bytes.len().min(MAX_FRAME);
+        send(&self.0, wire::INPUT, &bytes[..n])?;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Ends the program and the holder, then this connection.
+#[derive(Clone)]
+struct Killer(mpsc::Sender<Vec<u8>>);
+
+impl fmt::Debug for Killer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Killer")
+    }
+}
+
+impl ChildKiller for Killer {
+    fn kill(&mut self) -> io::Result<()> {
+        send(&self.0, wire::KILL, &[])
+    }
+
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+        Box::new(self.clone())
+    }
+}
+
+/// The holder's program, as the terminal's child.
+struct Program {
+    pid: u32,
+    ended: Arc<Ended>,
+    killer: Killer,
+}
+
+impl fmt::Debug for Program {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Program").field("pid", &self.pid).finish()
+    }
+}
+
+impl ChildKiller for Program {
+    fn kill(&mut self) -> io::Result<()> {
+        self.killer.kill()
+    }
+
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+        Box::new(self.killer.clone())
+    }
+}
+
+impl Child for Program {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match *lock(&self.ended.end) {
+            None => Ok(None),
+            Some(Some(code)) => Ok(Some(ExitStatus::with_exit_code(code))),
+            Some(None) => Err(lost()),
+        }
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.ended.wait().map(ExitStatus::with_exit_code).ok_or_else(lost)
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        (self.pid != 0).then_some(self.pid)
+    }
+
+    #[cfg(windows)]
+    fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+        None
+    }
+}

@@ -1,0 +1,204 @@
+//! One running app per data folder (Electron's `app.requestSingleInstanceLock()`): every instance
+//! saves the whole config it holds, so a second one would undo the first one's changes at its next
+//! save. The first start locks [`LOCK_FILE`] for its life and listens on a loopback port; a later
+//! start finds the lock taken, hands over to that port (the running app comes forward) and ends.
+
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// Locked by the folder's running instance. Windows locks a file's bytes against reading too, so
+/// the address is in a file of its own.
+pub const LOCK_FILE: &str = "instance.lock";
+/// `<port> <token>`: where the running instance listens, and the word it answers to.
+pub const ADDRESS_FILE: &str = "instance.addr";
+
+/// How long a later start may take to connect, and to write its token.
+const DEADLINE: Duration = Duration::from_secs(2);
+/// How long the running instance waits for a connection's token: [`hand_over`] writes it right
+/// after it connects, and connections are served one at a time, so one that says nothing holds
+/// up the next start.
+const TOKEN_WAIT: Duration = Duration::from_millis(500);
+/// How long a later start keeps trying while the running instance has no address out yet: it
+/// writes it just after it takes the lock.
+const ADDRESS_WAIT: Duration = Duration::from_secs(1);
+/// The longest line read: a token is 32 hex digits.
+const MAX_LINE: usize = 64;
+
+/// The folder's running instance: this process, as long as it holds this.
+pub struct Instance {
+    _lock: File,
+    listener: TcpListener,
+    token: String,
+}
+
+/// Takes `dir`'s instance lock; `Ok(None)` while another process holds it. `wait`: waits for the
+/// lock instead, for a start that a quitting instance made (it holds the lock until it ends).
+pub fn claim(dir: &Path, wait: bool) -> io::Result<Option<Instance>> {
+    fs::create_dir_all(dir)?;
+    let path = dir.join(LOCK_FILE);
+    let mut open = OpenOptions::new();
+    open.create(true).truncate(false).write(true);
+    // Owner-only: anyone who can open it can lock it, and a start that finds it locked ends.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    let lock = open.open(path)?;
+    if wait {
+        lock.lock()?;
+    } else {
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let token = new_token()?;
+    let address = format!("{} {token}\n", listener.local_addr()?.port());
+    crate::atomic::write_atomic(&dir.join(ADDRESS_FILE), address.as_bytes())?;
+    Ok(Some(Instance { _lock: lock, listener, token }))
+}
+
+/// Asks `dir`'s running instance to come forward. A start just after the instance took the lock
+/// finds no address yet, or the last run's: it tries again for [`ADDRESS_WAIT`].
+pub fn hand_over(dir: &Path) -> io::Result<()> {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound, TimedOut};
+    let give_up = Instant::now() + ADDRESS_WAIT;
+    loop {
+        let started = Instant::now();
+        match send_token(dir) {
+            // A closed port can take Windows the whole connect timeout instead of a refusal.
+            Err(e) if matches!(e.kind(), NotFound | ConnectionRefused | TimedOut) => {
+                if started >= give_up {
+                    return Err(e);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// One try of [`hand_over`].
+fn send_token(dir: &Path) -> io::Result<()> {
+    let address = fs::read_to_string(dir.join(ADDRESS_FILE))?;
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "no address");
+    let (port, token) = address.trim().split_once(' ').ok_or_else(bad)?;
+    let port: u16 = port.parse().map_err(|_| bad())?;
+    let to = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&to, DEADLINE)?;
+    stream.set_write_timeout(Some(DEADLINE))?;
+    stream.write_all(format!("{token}\n").as_bytes())
+}
+
+impl Instance {
+    /// Answers the later starts, for good: `come_forward` for each one that brings this
+    /// instance's token. On a thread of its own; the lock stays held while this runs.
+    pub fn serve(self, come_forward: impl Fn()) {
+        for stream in self.listener.incoming() {
+            let Ok(stream) = stream else {
+                // A lasting accept error (out of handles) must not spin.
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            };
+            if self.is_handover(stream) {
+                come_forward();
+            }
+        }
+    }
+
+    /// The connection's first line is this instance's token, complete within [`TOKEN_WAIT`] (an
+    /// absolute deadline, so a byte-drip does not extend it). Any local process can connect.
+    fn is_handover(&self, mut stream: TcpStream) -> bool {
+        let deadline = Instant::now() + TOKEN_WAIT;
+        let mut line = Vec::new();
+        let mut chunk = [0u8; MAX_LINE];
+        while line.len() <= MAX_LINE {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+                return false;
+            }
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return false,
+                Ok(n) => line.extend_from_slice(&chunk[..n]),
+            }
+            if let Some(end) = line.iter().position(|&b| b == b'\n') {
+                return line[..end] == *self.token.as_bytes();
+            }
+        }
+        false
+    }
+}
+
+/// 16 bytes from the OS random source, as hex.
+fn new_token() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{claim, hand_over};
+    use std::io::Write;
+    use std::net::{Ipv4Addr, TcpStream};
+    use std::time::Duration;
+
+    /// A second start on the same folder finds it taken; another folder, or the same one once
+    /// the first instance is gone, is free.
+    #[test]
+    fn one_instance_per_folder() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let first = claim(a.path(), false).unwrap().expect("a free folder");
+        assert!(claim(a.path(), false).unwrap().is_none(), "the folder's lock is held");
+        assert!(claim(b.path(), false).unwrap().is_some(), "another folder is free");
+        drop(first);
+        assert!(claim(a.path(), false).unwrap().is_some(), "free again once the first is gone");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_file_is_the_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let _held = claim(dir.path(), false).unwrap().unwrap();
+        let meta = std::fs::metadata(dir.path().join(super::LOCK_FILE)).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    }
+
+    /// A handover brings the running instance's token; a connection without it is no handover.
+    #[test]
+    fn a_handover_needs_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let instance = claim(dir.path(), false).unwrap().unwrap();
+        // The connection waits in the listen queue, so no thread is needed.
+        hand_over(dir.path()).unwrap();
+        let (stream, _) = instance.listener.accept().unwrap();
+        assert!(instance.is_handover(stream));
+        let port = instance.listener.local_addr().unwrap().port();
+        let mut other = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        other.write_all(b"0123456789abcdef0123456789abcdef\n").unwrap();
+        let (stream, _) = instance.listener.accept().unwrap();
+        assert!(!instance.is_handover(stream), "a wrong token");
+        drop(other);
+        let other = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        drop(other);
+        let (stream, _) = instance.listener.accept().unwrap();
+        assert!(!instance.is_handover(stream), "a connection that says nothing");
+    }
+
+    /// A start just before the running instance wrote its address hands over once it is there.
+    #[test]
+    fn a_handover_waits_for_the_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let early = std::thread::spawn(move || hand_over(&path));
+        std::thread::sleep(Duration::from_millis(200));
+        let instance = claim(dir.path(), false).unwrap().unwrap();
+        early.join().unwrap().expect("handed over once the address was there");
+        let (stream, _) = instance.listener.accept().unwrap();
+        assert!(instance.is_handover(stream));
+    }
+}

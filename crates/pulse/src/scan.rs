@@ -1,0 +1,340 @@
+//! Finds the OSCs a pane reads itself in its raw pty output: the Pulse lines (OSC 777), a
+//! program's own status (OSC 7501, [`crate::program`]), and the clipboard writes (OSC 52) and
+//! folder reports (OSC 7) the terminal answers with Electron's rules rather than alacritty's.
+//! Framed as xterm's parser frames an OSC: `ESC ]`, then everything up to BEL or the next ESC
+//! (`ESC \` is the usual end). CAN and SUB abort it; other C0 controls inside
+//! it are dropped. Works across reads, since a line can arrive in two. Any other OSC is skipped as
+//! soon as its first bytes rule out every wanted one, so it is never collected. An OSC of any
+//! number that runs past [`OSC_MAX`] (a title past [`TITLE_MAX`]) is aborted, and
+//! [`OscScanner::aborted`] says where, so the terminal's own parser (which keeps every byte of an
+//! OSC) gets a CAN there too.
+
+const ESC: u8 = 0x1b;
+const BEL: u8 = 0x07;
+/// Ends an OSC without its end: what the terminal's parser gets where one ran past its cap.
+pub const CAN: u8 = 0x18;
+const SUB: u8 = 0x1a;
+
+/// The OSCs collected, each with the most bytes it may have (its prefix included); a longer one is
+/// skipped, not collected. A Pulse line is no line of ours past 64 KiB (the hook's stay under
+/// 16 KiB), which keeps a flood of forged ones small; OSC 52 and 7 get xterm.js's `PAYLOAD_LIMIT`,
+/// OSC 7501 its spec's limit (without `ESC ]` and its end).
+const WANTED: [(&[u8], usize); 4] = [
+    (b"777;", 64 * 1024),
+    (b"7501;", crate::program::REPORT_MAX - 4),
+    (b"52;", OSC_MAX),
+    (b"7;", OSC_MAX),
+];
+
+/// The most bytes any OSC may have (its number included, the controls dropped inside it not):
+/// xterm.js's `PAYLOAD_LIMIT`. One that never ends, from a program or a server streaming text
+/// after `ESC ] 0 ;`, would otherwise grow alacritty's parser until the app dies.
+pub const OSC_MAX: usize = 10_000_000;
+
+/// The most bytes a title may have (OSC 0 and 2, and every OSC whose number starts so): alacritty
+/// copies the title each time a program pushes it (`CSI 22 t`, 4096 deep), so 4096 pushes of one
+/// at [`OSC_MAX`] would ask for 41 GB and end the app. At this cap they take 16 MiB.
+pub const TITLE_MAX: usize = 4 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Osc {
+    pub number: u16,
+    /// Everything after `<number>;`, invalid UTF-8 replaced. Untrusted, like all output.
+    pub payload: String,
+}
+
+/// One per pane, fed every chunk the pty delivers.
+#[derive(Default)]
+pub struct OscScanner {
+    state: State,
+    buf: Vec<u8>,
+    /// The bytes of the OSC under way, collected or not.
+    len: usize,
+    aborted: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum State {
+    #[default]
+    Ground,
+    Esc,
+    Osc,
+    /// An OSC that is none of [`WANTED`] or past its cap, ignored up to its end (or [`OSC_MAX`]).
+    Skip,
+}
+
+impl OscScanner {
+    /// Every OSC 777, 7501, 52 and 7 that ends in `bytes`, in order. A Pulse line's payload (what
+    /// follows `777;`) is for [`crate::parse_pulse_osc`].
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<Osc> {
+        let mut out = Vec::new();
+        self.aborted.clear();
+        for (i, &b) in bytes.iter().enumerate() {
+            self.state = match (self.state, b) {
+                (State::Osc, BEL | ESC) => {
+                    out.extend(self.take());
+                    if b == ESC { State::Esc } else { State::Ground }
+                }
+                (State::Skip, BEL) => State::Ground,
+                (State::Skip, ESC) => State::Esc,
+                (State::Osc | State::Skip, CAN | SUB) => State::Ground,
+                (State::Osc | State::Skip, 0..=0x1f) => self.state,
+                // As if a CAN came before this byte, which is plain output then.
+                (State::Osc | State::Skip, _) if self.len == self.max() => {
+                    self.aborted.push(i);
+                    State::Ground
+                }
+                (State::Osc, _) => {
+                    self.len += 1;
+                    self.buf.push(b);
+                    if self.may_be_wanted() { State::Osc } else { State::Skip }
+                }
+                (State::Skip, _) => {
+                    self.len += 1;
+                    State::Skip
+                }
+                (_, ESC) => State::Esc,
+                (State::Esc, b']') => {
+                    self.buf.clear();
+                    self.len = 0;
+                    State::Osc
+                }
+                // vte stays in its escape state on these, so a `]` after them still opens an OSC.
+                (State::Esc, 0x00..=0x17 | 0x19 | 0x1c..=0x1f | 0x7f..=0xff) => State::Esc,
+                _ => State::Ground,
+            };
+        }
+        out
+    }
+
+    /// Where the last [`Self::feed`] aborted an OSC past its cap, in order: offsets into its
+    /// bytes, before which the terminal's parser gets a [`CAN`].
+    pub fn aborted(&self) -> &[usize] {
+        &self.aborted
+    }
+
+    /// The most bytes the OSC under way may have. Its first byte is in `buf` as long as it lasts:
+    /// a `0` or `2` rules out every one of [`WANTED`] at once.
+    fn max(&self) -> usize {
+        if matches!(self.buf.first(), Some(b'0' | b'2')) { TITLE_MAX } else { OSC_MAX }
+    }
+
+    /// Whether the bytes collected so far can still be one of [`WANTED`], within its cap.
+    fn may_be_wanted(&self) -> bool {
+        let buf = self.buf.as_slice();
+        WANTED.iter().any(|&(prefix, max)| {
+            if buf.len() <= prefix.len() {
+                prefix.starts_with(buf)
+            } else {
+                buf.starts_with(prefix) && buf.len() <= max
+            }
+        })
+    }
+
+    /// The collected OSC, if it is one of [`WANTED`].
+    fn take(&self) -> Option<Osc> {
+        let (prefix, _) = WANTED.iter().find(|(prefix, _)| self.buf.starts_with(prefix))?;
+        let number = std::str::from_utf8(&prefix[..prefix.len() - 1]).ok()?.parse().ok()?;
+        let payload = String::from_utf8_lossy(&self.buf[prefix.len()..]).into_owned();
+        Some(Osc { number, payload })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OSC_MAX, Osc, OscScanner, TITLE_MAX, WANTED};
+    use crate::{Key, parse_pulse_osc};
+
+    /// What the hook's `buildSequence` writes.
+    const LINE: &[u8] = b"\x1b]777;manifold;{\"k\":\"shell\",\"label\":\"Shell\"}\x07";
+    const PAYLOAD: &str = "manifold;{\"k\":\"shell\",\"label\":\"Shell\"}";
+    const DONE: &str = "manifold;{\"k\":\"done\"}";
+
+    fn osc(number: u16, payload: &str) -> Osc {
+        Osc { number, payload: payload.into() }
+    }
+
+    fn scan(chunks: &[&[u8]]) -> Vec<Osc> {
+        let mut s = OscScanner::default();
+        chunks.iter().flat_map(|c| s.feed(c)).collect()
+    }
+
+    /// The Pulse lines' payloads in `chunks`.
+    fn lines(chunks: &[&[u8]]) -> Vec<String> {
+        scan(chunks).into_iter().filter(|o| o.number == 777).map(|o| o.payload).collect()
+    }
+
+    #[test]
+    fn finds_a_line_between_output() {
+        let parts: [&[u8]; 3] = [b"$ claude\r\n", LINE, b"\x1b[32mok\x1b[0m"];
+        assert_eq!(lines(&[parts.concat().as_slice()]), [PAYLOAD]);
+        assert_eq!(parse_pulse_osc(PAYLOAD).unwrap().key, Some(Key::Shell));
+    }
+
+    #[test]
+    fn a_line_split_anywhere_is_still_found_once() {
+        for at in 0..=LINE.len() {
+            let (a, b) = LINE.split_at(at);
+            assert_eq!(lines(&[a, b]), [PAYLOAD], "split at {at}");
+        }
+        let bytes: Vec<&[u8]> = LINE.chunks(1).collect();
+        assert_eq!(lines(&bytes), [PAYLOAD]);
+    }
+
+    #[test]
+    fn st_ends_a_line_as_well_as_bel() {
+        assert_eq!(lines(&[b"\x1b]777;manifold;{}\x1b\\after"]), ["manifold;{}"]);
+        // Any ESC ends it in xterm; what follows is a new sequence.
+        assert_eq!(lines(&[b"\x1b]777;a\x1b]777;b\x07"]), ["a", "b"]);
+    }
+
+    #[test]
+    fn several_lines_in_one_read_come_out_in_order() {
+        let two: [&[u8]; 2] = [LINE, b"\x1b]777;manifold;{\"k\":\"done\"}\x07"];
+        assert_eq!(lines(&[two.concat().as_slice()]), [PAYLOAD, DONE]);
+    }
+
+    #[test]
+    fn finds_osc_52_and_7_ended_by_bel_or_st() {
+        let out = scan(&[b"ab\x1b]52;c;aGk=\x07cd\x1b]7;file:///C:/x\x1b\\ef"]);
+        assert_eq!(out, [osc(52, "c;aGk="), osc(7, "file:///C:/x")]);
+        assert_eq!(scan(&[b"\x1b]5", b"2;c;", b"aGk=\x07"]), [osc(52, "c;aGk=")]);
+    }
+
+    /// #759: a program's status, split anywhere; one past the spec's limit is skipped.
+    #[test]
+    fn finds_osc_7501_and_skips_one_past_its_limit() {
+        let out = scan(&[b"\x1b]75", b"01;state=blocked:kind=permission\x1b\\x\x1b]7501;?\x07"]);
+        assert_eq!(out, [osc(7501, "state=blocked:kind=permission"), osc(7501, "?")]);
+        let room = crate::program::REPORT_MAX - "\x1b]7501;\x1b\\".len();
+        let report =
+            |n: usize| [b"\x1b]7501;".to_vec(), vec![b'a'; n], b"\x1b\\".to_vec()].concat();
+        assert_eq!(scan(&[report(room).as_slice()]).len(), 1);
+        assert!(scan(&[report(room + 1).as_slice()]).is_empty());
+    }
+
+    #[test]
+    fn ignores_other_oscs_and_look_alikes() {
+        let other: [&[u8]; 7] = [
+            b"\x1b]0;title 777;x\x07",
+            b"\x1b]7777;manifold;{}\x07",
+            b"\x1b]1777;manifold;{}\x07",
+            b"\x1b]70;x\x07",
+            b"\x1b]8;;https://example.com\x07",
+            b"]777;manifold;{}\x07",
+            b"\x1b[777;manifold;{}\x07",
+        ];
+        for bytes in other {
+            assert!(scan(&[bytes]).is_empty(), "{}", String::from_utf8_lossy(bytes));
+        }
+    }
+
+    #[test]
+    fn an_osc_of_another_number_is_never_collected() {
+        let mut s = OscScanner::default();
+        s.feed(b"\x1b]0;");
+        assert!(s.buf.len() <= 2, "ruled out at its second byte");
+        let title = vec![b'x'; 100_000];
+        assert!(s.feed(&title).is_empty());
+        assert!(s.buf.len() <= 2, "the title is not collected");
+        assert_eq!(s.feed(b"\x07\x1b]7;file:///x\x07"), [osc(7, "file:///x")]);
+    }
+
+    #[test]
+    fn can_and_sub_abort_and_other_controls_are_dropped() {
+        assert!(scan(&[b"\x1b]777;manifold;{}\x18\x07"]).is_empty());
+        assert!(scan(&[b"\x1b]52;c;aGk=\x1a\x07"]).is_empty());
+        assert_eq!(lines(&[b"\x1b]777;man\r\nifold;{}\x07"]), ["manifold;{}"]);
+        assert_eq!(scan(&[b"\x1b]52;c;a\nG\rk=\x07"]), [osc(52, "c;aGk=")]);
+    }
+
+    #[test]
+    fn an_unterminated_line_waits_for_its_end() {
+        let mut s = OscScanner::default();
+        assert!(s.feed(b"\x1b]777;manifold;{\"k\":").is_empty());
+        assert!(s.feed(b"\"done\"}").is_empty());
+        assert_eq!(s.feed(b"\x07"), [osc(777, DONE)]);
+    }
+
+    #[test]
+    fn an_overlong_osc_is_skipped_and_the_next_one_still_counts() {
+        // A Pulse line past its 64 KiB; an OSC 52 of the same size is still taken.
+        let (_, max) = WANTED[0];
+        let mut s = OscScanner::default();
+        let mut long = b"\x1b]777;manifold;".to_vec();
+        long.resize(max + 10, b'x');
+        assert!(s.feed(&long).is_empty());
+        assert!(s.feed(b"\x07").is_empty());
+        assert_eq!(s.feed(LINE), [osc(777, PAYLOAD)]);
+        let mut copy = b"\x1b]52;c;".to_vec();
+        copy.resize(max + 10, b'A');
+        copy.push(0x07);
+        assert_eq!(s.feed(&copy).len(), 1);
+    }
+
+    #[test]
+    fn an_osc_that_never_ends_is_aborted_at_the_cap() {
+        let mut s = OscScanner::default();
+        // `8;;` and the link fill it to the byte; the controls inside do not count.
+        assert!(s.feed(b"\x1b]8;;\r\n").is_empty());
+        let link = vec![b'x'; 64 * 1024];
+        let mut left = OSC_MAX - 3;
+        while left > 0 {
+            let n = left.min(link.len());
+            s.feed(&link[..n]);
+            assert!(s.aborted().is_empty());
+            left -= n;
+        }
+        assert!(s.feed(b"ab\x07").is_empty());
+        assert_eq!(s.aborted(), [0], "before the byte past the cap");
+        // Plain output since: the BEL ended nothing, the next OSC is found.
+        assert_eq!(s.feed(b"\x1b]7;file:///x\x07"), [osc(7, "file:///x")]);
+        assert!(s.aborted().is_empty(), "cleared by the next feed");
+    }
+
+    #[test]
+    fn a_title_is_aborted_at_its_own_cap() {
+        for number in *b"02" {
+            let mut s = OscScanner::default();
+            // The number and the title fill it to the byte, also across reads.
+            let mut title = vec![0x1b, b']', number, b';'];
+            title.resize(2 + TITLE_MAX, b'x');
+            s.feed(&title);
+            assert!(s.aborted().is_empty());
+            s.feed(b"\x07");
+            assert!(s.aborted().is_empty(), "a title of the most bytes stays whole");
+            // 100 KB of title: cut before the byte past the cap, the rest is plain output.
+            title.resize(100_000, b'x');
+            s.feed(&title);
+            assert_eq!(s.aborted(), [2 + TITLE_MAX]);
+        }
+    }
+
+    #[test]
+    fn a_control_between_esc_and_the_bracket_still_opens_an_osc() {
+        // As vte frames it: a C0, DEL or high byte keeps the escape open, CAN ends it.
+        for between in [b'\r', 0x7f, 0xff] {
+            let mut s = OscScanner::default();
+            assert_eq!(s.feed(&[0x1b, between, b']', b'7', b';', b'x', 0x07]), [osc(7, "x")]);
+        }
+        assert!(scan(&[b"\x1b\x18]7;x\x07"]).is_empty());
+    }
+
+    #[test]
+    fn an_osc_of_the_most_bytes_is_still_taken() {
+        let mut copy = b"\x1b]52;c;".to_vec();
+        copy.resize(OSC_MAX + 2, b'A');
+        copy.push(0x07);
+        let mut s = OscScanner::default();
+        assert_eq!(s.feed(&copy).len(), 1);
+        assert!(s.aborted().is_empty());
+        assert!(WANTED.iter().all(|&(_, max)| max <= OSC_MAX));
+    }
+
+    #[test]
+    fn invalid_utf8_is_replaced_not_refused() {
+        let out = lines(&[b"\x1b]777;manifold;{\"k\":\"shell\",\"detail\":\"a\xffb\"}\x07"]);
+        let info = parse_pulse_osc(&out[0]).unwrap();
+        assert_eq!(info.detail, Some(format!("a{}b", char::REPLACEMENT_CHARACTER)));
+    }
+}

@@ -1,0 +1,21 @@
+//! A terminal without a UI: a shell in a pty, alacritty's parser and grid, and the [`Frame`] a
+//! pane draws. Nothing here knows about gpui, so `cargo test` covers it with plain bytes.
+
+pub mod answer;
+pub mod conpty;
+pub mod foreground;
+pub mod frame;
+mod guard;
+pub mod link;
+mod marks;
+pub mod mouse;
+pub mod osc;
+pub mod paint;
+mod pty;
+pub mod search;
+
+pub use frame::{Cursor, CursorShape, Frame, Row, Run, Segment, Span, Style};
+pub use pty::{Before, Remote, SpawnSpec, Tap, Terminal, which};
+
+/// A pane's size in cells and the size of one cell in pixels.
+pub use alacritty_terminal::event::WindowSize;

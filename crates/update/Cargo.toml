@@ -1,0 +1,30 @@
+[package]
+name = "manifold_update"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = "0.22"
+# The feed's lines, read with the patterns Electron reads them with.
+regex = "1"
+# Ed25519 and SHA-512: the ring the account's ticket and ureq's TLS already use.
+ring = "0.17"
+serde_json = "1"
+# The feed and the installer over HTTPS, with the system's certificates and proxy (as the account).
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
+
+# `DuplicateHandle`: the verified installer's lock handed on to the installer (`staged`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+# `access(2)` for the macOS install's writable check (`mac::io`).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+# Only to check that this crate's copy of JavaScript's whitespace is theirs (`js_trim`).
+manifold_core = { path = "../core" }
+manifold_secrets = { path = "../secrets" }

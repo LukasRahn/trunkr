@@ -1,0 +1,1170 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod account;
+mod account_card;
+mod account_dialogs;
+mod agent_pane;
+mod agent_tools;
+mod browser_pane;
+mod config;
+mod editor_dialogs;
+mod files_panel;
+mod gallery;
+mod gallery_package;
+mod global_key;
+mod holders;
+mod icons;
+mod launch;
+mod layout_files;
+mod library_items;
+mod mac_menu;
+mod mcp_library;
+mod mod_history;
+mod mods;
+mod pane;
+mod paste_confirm;
+mod picker;
+mod port_forward;
+mod prompt_list;
+mod pulse;
+mod resume;
+mod script;
+mod sftp;
+mod shipped;
+mod sound;
+mod source_text;
+mod ssh_ask;
+mod ssh_exec;
+mod sync;
+mod sync_dialogs;
+mod theme;
+mod theme_files;
+mod theme_gallery;
+mod theme_history;
+mod theme_sync;
+mod timing;
+mod updates;
+mod window_chrome;
+mod window_picture;
+mod wizard;
+mod workspace;
+
+/// The windows' app id on Linux (Wayland `app_id`, X11 `WM_CLASS`): the name of the package's
+/// desktop entry, so the dock shows its launcher's icon and groups every window under it. Not
+/// set elsewhere: macOS ignores it, and Windows keeps its own identity for notifications.
+pub(crate) fn linux_app_id() -> Option<String> {
+    cfg!(target_os = "linux").then(|| "manifold-native".into())
+}
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui::{
+    AnyWindowHandle, App, Bounds, KeyBinding, KeyUpEvent, Keystroke, Modifiers,
+    ModifiersChangedEvent, PlatformInput, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    prelude::*, px, size,
+};
+use manifold_config::instance;
+use manifold_config::log::{BOOT_PAINT_DEADLINE_MS, BootPhase, log_panics};
+use manifold_config::paths::native_dir;
+use manifold_config::repair::{Config, Platform};
+use manifold_core::agent_pane::needs_no_shell;
+use manifold_core::flags::Flags;
+use manifold_core::keybindings::{
+    PaneModifier, ResolvedBindings, default_pane_modifier, resolve_bindings,
+};
+use manifold_core::layout::{self, PaneId, Tabs};
+use manifold_core::pasted_images;
+use manifold_core::session;
+use manifold_core::shell::{PaneLaunch, ShellKind};
+use manifold_core::theme_file::Palette;
+use manifold_core::workspaces;
+use manifold_discord::{
+    discord_paths, presence_enabled, resolve_client_id, service, show_tokens, show_workspace,
+};
+use workspace::Workspace;
+
+/// Command-line options, for the measurements in Manifold#1370.
+#[derive(Default)]
+struct Options {
+    /// `--panes N`: open the first tab with N panes in an even grid.
+    panes: usize,
+    /// `--panes` was given: a fresh grid, not the saved session.
+    panes_given: bool,
+    /// `--run "<command>"`: the run-on-open command of every pane, in place of the setting's.
+    run: Option<String>,
+    /// `--shell <kind>`: the panes opened at start pick this shell (`cmd`, `wsl`, ...) as their
+    /// own, as a pane picked in Electron's menu: a split passes it on, a new tab takes the setting.
+    shell: Option<ShellKind>,
+    /// `--timing <file>`: append startup timings to this file.
+    timing: Option<PathBuf>,
+    /// `--actions "workspace::SplitRight,workspace::NewTab"`: dispatched one after the other,
+    /// 400 ms apart, as if their keys had been pressed. Checks splits, tabs and focus in the real
+    /// window without sending keystrokes to the desktop (they would reach whatever is in front).
+    /// An action with data takes it as JSON after `=`; commas inside it do not split the list:
+    /// `workspace::SetTheme={"id":"light"}` (from Windows PowerShell 5.1, which drops bare
+    /// quotes from a native command's arguments: `'workspace::SetTheme={\"id\":\"light\"}'`).
+    actions: Vec<String>,
+    /// `--data-dir <folder>`: the config from (and saved to) this folder instead of the user's
+    /// (Electron's `--user-data-dir`): for checks that change settings.
+    data_dir: Option<PathBuf>,
+    /// `--gallery`: a window with every UI building block instead of the terminals.
+    gallery: bool,
+    /// `--keys "a,b,tab,ctrl-c"`: typed into OUR window after `--actions`, 150 ms apart, through
+    /// gpui's own key dispatch (`Window::dispatch_keystroke`). Nothing goes through the OS, so no
+    /// other window can receive them. `mods:alt` (`mods:ctrl+shift`, `mods:` for none) changes
+    /// the held modifiers alone, as pressing or letting go of them does; `wait:500` pauses.
+    keys: Vec<String>,
+    /// `--script <file>` (#1005, `script`): one scenario of plain steps (`manifold_core::scenario`)
+    /// on the first window, then the app ends with its result. In place of `--actions`/`--keys`.
+    script: Option<PathBuf>,
+    /// `--script-out <folder>`: where a script's lines and pictures go (default `script-out`).
+    script_out: Option<PathBuf>,
+    /// `--window-size 600x400`: the first window's size instead of Electron's 1280x800.
+    window_size: Option<(f32, f32)>,
+    /// `--update-now` (debug builds): the update test's one look and install, no window
+    /// (`updates::update_now`).
+    #[cfg(debug_assertions)]
+    update_now: bool,
+    /// `--own-session` (debug builds): a run with `--run` or `--script` that is still the user's
+    /// own, as a plain start is: it claims the data folder, keeps its terminals in holders and
+    /// saves its session. The update test's run of N (#1009), whose terminal must outlive the
+    /// update.
+    #[cfg(debug_assertions)]
+    own_session: bool,
+    /// `--delete-user-data`: deletes this user's Manifold data and ends, no window
+    /// (`delete_user_data`): what Windows' uninstaller runs once the user said yes (#363).
+    delete_user_data: bool,
+    /// `--relaunched`: started by a quitting instance (an update's restart), so it waits for that
+    /// one to end instead of handing over to it.
+    relaunched: bool,
+}
+
+/// `"a,b"` → `["a", "b"]`; a comma inside an action's JSON data (`{…}`, `[…]`, a string) does
+/// not split.
+fn list(arg: Option<String>) -> Vec<String> {
+    let Some(arg) = arg else { return Vec::new() };
+    let mut items = Vec::new();
+    let mut item = String::new();
+    let (mut depth, mut in_string, mut escaped) = (0, false, false);
+    for c in arg.chars() {
+        if in_string {
+            in_string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+        } else {
+            match c {
+                '"' => in_string = true,
+                '{' | '[' => depth += 1,
+                '}' | ']' => depth -= 1,
+                ',' if depth <= 0 => {
+                    items.push(std::mem::take(&mut item).trim().to_owned());
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        item.push(c);
+    }
+    items.push(item.trim().to_owned());
+    items
+}
+
+fn options() -> Options {
+    parse_options(std::env::args().skip(1).collect()).unwrap_or_else(|why| {
+        eprintln!("{why}");
+        std::process::exit(2);
+    })
+}
+
+/// The command line, or why the start must end.
+fn parse_options(all: Vec<String>) -> Result<Options, &'static str> {
+    // A run that names a data folder never falls back to the real one (#392): PowerShell drops an
+    // unset `$d`, and a flag that lost its value that way swallows `--data-dir` itself.
+    let wants_dir = all.iter().any(|a| a.starts_with("--data-dir"));
+    let mut options = Options { panes: 1, ..Options::default() };
+    let mut args = all.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--panes" => {
+                options.panes_given = true;
+                options.panes = args.next().and_then(|n| n.parse().ok()).unwrap_or(1).clamp(1, 64)
+            }
+            "--run" => options.run = args.next(),
+            "--shell" => {
+                let kind = args.next();
+                options.shell = kind.as_deref().and_then(ShellKind::parse);
+                if options.shell.is_none() {
+                    log::warn!("--shell: unknown shell {kind:?}");
+                }
+            }
+            "--timing" => options.timing = args.next().map(PathBuf::from),
+            "--data-dir" => {
+                let folder = args.next().filter(|a| !a.trim().is_empty() && !a.starts_with("--"));
+                options.data_dir = folder.map(PathBuf::from);
+            }
+            "--actions" => options.actions = list(args.next()),
+            "--keys" => options.keys = list(args.next()),
+            "--script" | "--script-out" => {
+                let value = args.next().filter(|a| !a.trim().is_empty() && !a.starts_with("--"));
+                let Some(value) = value.map(PathBuf::from) else {
+                    return Err("--script and --script-out need a file or folder");
+                };
+                match arg.as_str() {
+                    "--script" => options.script = Some(value),
+                    _ => options.script_out = Some(value),
+                }
+            }
+            "--gallery" => options.gallery = true,
+            "--relaunched" => options.relaunched = true,
+            "--delete-user-data" => options.delete_user_data = true,
+            #[cfg(debug_assertions)]
+            "--update-now" => options.update_now = true,
+            #[cfg(debug_assertions)]
+            "--own-session" => options.own_session = true,
+            "--window-size" => {
+                options.window_size = args.next().and_then(|v| {
+                    let (w, h) = v.split_once('x')?;
+                    Some((w.parse().ok()?, h.parse().ok()?))
+                })
+            }
+            _ => {}
+        }
+    }
+    if wants_dir && options.data_dir.is_none() {
+        return Err("--data-dir needs a folder");
+    }
+    Ok(options)
+}
+
+/// Debug builds on Linux and macOS: `MANIFOLD_TEST_HOME` is this run's `HOME`, so its data
+/// folder, its updater's folder, `~/Applications` and the Keychain's search list are the test's.
+/// The macOS update run (#1009) needs it: the app the update's swap starts again through `open`
+/// gets the bundle's `LSEnvironment`, never a `HOME` of the test's.
+fn test_home() {
+    #[cfg(all(debug_assertions, unix))]
+    if let Some(home) = std::env::var_os("MANIFOLD_TEST_HOME").filter(|h| !h.is_empty()) {
+        // SAFETY: the first thing `main` does, while this process has no other thread.
+        unsafe { std::env::set_var("HOME", home) };
+    }
+}
+
+/// Whether this run is the user's session: a measurement or a scripted test runs on panes of its
+/// own, unless a debug build's `--own-session` says otherwise.
+fn own_session(options: &Options) -> bool {
+    #[cfg(debug_assertions)]
+    if options.own_session {
+        return true;
+    }
+    !(options.panes_given
+        || options.shell.is_some()
+        || options.run.is_some()
+        || !options.actions.is_empty()
+        || !options.keys.is_empty()
+        || options.script.is_some()
+        || options.timing.is_some())
+}
+
+/// What a chord's action does and where its key binds; `None` for Bring to front, which the
+/// system holds (`global_key`). A mod's `manifold.act` runs the same (#1053).
+pub(crate) fn key_action(
+    a: manifold_core::keybindings::Action,
+) -> Option<(Box<dyn gpui::Action>, &'static str)> {
+    use manifold_core::keybindings::Action as A;
+    use pane::{Copy, Find, Paste};
+    use workspace::*;
+    let (ws, term) = ("Workspace", "Terminal");
+    Some(match a {
+        A::NewTab => (Box::new(NewTab), ws),
+        A::CloseTab => (Box::new(CloseTab), ws),
+        A::Home => (Box::new(OpenHome), ws),
+        A::Launcher => (Box::new(OpenPicker::default()), ws),
+        A::Prompts => (Box::new(OpenPrompts), ws),
+        A::Sidebar => (Box::new(ToggleSidebar), ws),
+        A::Settings => (Box::new(OpenSettings), ws),
+        A::Find => (Box::new(Find), term),
+        A::NextSession => (Box::new(NextPane), ws),
+        A::PrevSession => (Box::new(PrevPane), ws),
+        A::NextWaiting => (Box::new(NextWaiting), ws),
+        A::ScreenshotMode => (Box::new(ToggleScreenshotMode), ws),
+        A::NextLayout => (Box::new(NextLayout), ws),
+        A::Copy => (Box::new(Copy), term),
+        A::Paste => (Box::new(Paste), term),
+        A::BringToFront => return None,
+        A::SplitRow => (Box::new(SplitRight), ws),
+        A::SplitCol => (Box::new(SplitDown), ws),
+        A::ClosePane => (Box::new(ClosePane), ws),
+        A::FocusLeft => (Box::new(FocusLeft), ws),
+        A::FocusRight => (Box::new(FocusRight), ws),
+        A::FocusUp => (Box::new(FocusUp), ws),
+        A::FocusDown => (Box::new(FocusDown), ws),
+        A::SwapLeft => (Box::new(SwapLeft), ws),
+        A::SwapRight => (Box::new(SwapRight), ws),
+        A::SwapUp => (Box::new(SwapUp), ws),
+        A::SwapDown => (Box::new(SwapDown), ws),
+        A::Maximize => (Box::new(ToggleMaximize), ws),
+        A::Even => (Box::new(EvenPanes), ws),
+        A::ReopenTab => (Box::new(ReopenTab), ws),
+        A::FlipSplit => (Box::new(FlipSplit), ws),
+        A::SidePanel => (Box::new(ToggleSidePanel), ws),
+    })
+}
+
+/// The chords as the user has them: `settings.keybindings` over the defaults for
+/// `settings.paneModifier` (Electron's `resolveBindings`), plus Ctrl+PageDown/PageUp between tabs,
+/// which no setting moves. `secondary` is Cmd on macOS and Ctrl elsewhere.
+fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
+    use manifold_core::keybindings::Action as A;
+    use pane::{Copy, Paste};
+    use workspace::{NextTab, PrevTab};
+    let ws = Some("Workspace");
+    let term = Some("Terminal");
+    let mac = cfg!(target_os = "macos");
+    let bindings = resolved_bindings(config);
+    let mut keys = vec![
+        KeyBinding::new("ctrl-pagedown", NextTab, ws),
+        KeyBinding::new("ctrl-pageup", PrevTab, ws),
+        // Paste into Home's search: Ctrl+V, and the terminal's Ctrl+Shift+V.
+        KeyBinding::new("secondary-v", manifold_ui::text_input_actions::Paste, Some("Home")),
+        KeyBinding::new("ctrl-shift-v", manifold_ui::text_input_actions::Paste, Some("Home")),
+    ];
+    if mac {
+        // The Edit menu's copy and paste on macOS, which no chord setting moves (#869).
+        keys.push(KeyBinding::new("cmd-c", Copy, term));
+        keys.push(KeyBinding::new("cmd-v", Paste, term));
+    } else {
+        // Ctrl+Insert copies and Shift+Insert pastes, as in a text field; on Linux too, with the
+        // clipboard (not the primary selection xterm's Shift+Insert pastes).
+        keys.push(KeyBinding::new("ctrl-insert", Copy, term));
+        keys.push(KeyBinding::new("shift-insert", Paste, term));
+        // Ctrl+V pastes too, as dictation apps send it (#1204), unless the user gave it an action:
+        // gpui would prefer this deeper Terminal binding over a Workspace one.
+        if bindings.action("Ctrl+V").is_none() {
+            keys.push(KeyBinding::new("ctrl-v", Paste, term));
+        }
+    }
+    for def in &manifold_core::keybindings::ACTIONS {
+        let Some(k) = stroke_of(&bindings, def.action) else { continue };
+        let Some((action, context)) = key_action(def.action) else { continue };
+        let context = gpui::KeyBindingContextPredicate::parse(context).ok().map(Into::into);
+        match KeyBinding::load(&k, action, context, false, None, &gpui::DummyKeyboardMapper) {
+            Ok(binding) => keys.push(binding),
+            Err(e) => log::error!("{}: {k}: {e}", def.id),
+        }
+        let k = k.as_str();
+        if def.action == A::Find {
+            // The same chord finds in the open file while the Files editor has the keys.
+            keys.push(KeyBinding::new(k, files_panel::doc::FindInFile, Some("FileDoc")));
+        }
+        if def.action == A::Paste {
+            // In the find bar the chord pastes into its field, not into the shell under it.
+            let field = Some("Terminal > UiTextField");
+            keys.push(KeyBinding::new(k, manifold_ui::text_input_actions::Paste, field));
+        }
+    }
+    keys
+}
+
+/// The chords in force: `settings.keybindings` over the defaults for `settings.paneModifier`
+/// (Electron's `resolveBindings`).
+pub(crate) fn resolved_bindings(config: Option<&Config>) -> ResolvedBindings {
+    let mac = cfg!(target_os = "macos");
+    let settings = config.and_then(|c| c.get("settings"));
+    let pane = settings.and_then(|s| s.get("paneModifier")).and_then(|v| v.as_str());
+    let pane = pane.and_then(PaneModifier::from_config);
+    let pane = pane.unwrap_or(default_pane_modifier(mac));
+    let global_keys = crate::global_key::SUPPORTED;
+    resolve_bindings(mac, global_keys, pane, settings.and_then(|s| s.get("keybindings")))
+}
+
+/// The keystroke of `action`'s chord, if it has one. gpui on Windows folds Shift into a digit's or
+/// punctuation key's character (see `keystroke_of`).
+fn stroke_of(
+    bindings: &ResolvedBindings,
+    action: manifold_core::keybindings::Action,
+) -> Option<String> {
+    let chord = bindings.chord(action)?;
+    manifold_core::keybindings::keystroke_of(chord, cfg!(windows))
+}
+
+/// Every key binding of the app, from scratch: the UI kit's, the views', and the chords. Again
+/// whenever Settings changes a chord or the pane modifier.
+fn bind_all_keys(cx: &mut App) {
+    use manifold_core::keybindings::Action;
+    cx.clear_key_bindings();
+    manifold_ui::init(cx);
+    let config = cx.try_global::<config::AppConfig>().map(|c| &c.0.config);
+    let chords = key_bindings(config);
+    // The picker and Settings close on the chord that opens them, wherever it was moved.
+    let resolved = resolved_bindings(config);
+    let picker = picker::bindings(stroke_of(&resolved, Action::Launcher).as_deref());
+    let prompts = prompt_list::bindings(stroke_of(&resolved, Action::Prompts).as_deref());
+    let settings = workspace::settings_bindings(stroke_of(&resolved, Action::Settings).as_deref());
+    cx.bind_keys(chords);
+    cx.bind_keys(picker);
+    cx.bind_keys(prompts);
+    cx.bind_keys(wizard::bindings());
+    cx.bind_keys(files_panel::bindings());
+    cx.bind_keys(sftp::column_bindings());
+    cx.bind_keys(sftp::editor_bindings());
+    cx.bind_keys(workspace::memory_bindings());
+    cx.bind_keys(settings);
+    cx.bind_keys(workspace::onboarding::bindings());
+    if cfg!(target_os = "macos") {
+        cx.bind_keys(mac_menu::keys());
+        // After every binding: the menu reads its shortcuts from the keymap.
+        cx.set_menus(mac_menu::menus());
+    }
+    global_key::apply(cx);
+    mods::tell_actions(cx);
+}
+
+/// The connection to the local Discord client; the workspace hands it the counts.
+struct Discord(service::Handle);
+
+impl gpui::Global for Discord {}
+
+/// When the app started, for Discord's elapsed time: presence switched on later still counts
+/// from the launch. Set first thing in `main`.
+static STARTED: std::sync::OnceLock<SystemTime> = std::sync::OnceLock::new();
+
+/// Discord Rich Presence, unless `settings.discordPresence` is off: a thread of its own shows the
+/// counts in the user's Discord ([`manifold_discord`]).
+fn start_discord(config: &Config) -> Option<Discord> {
+    if !presence_enabled(config) {
+        return None;
+    }
+    let env = |key: &str| std::env::var(key).ok();
+    let started = STARTED.get_or_init(SystemTime::now);
+    let since_epoch = started.duration_since(UNIX_EPOCH).unwrap_or_default();
+    // A release build is the shipped one: it always shows itself as Manifold, to the real Discord.
+    let packaged = !cfg!(debug_assertions);
+    let setup = service::Setup {
+        client_id: resolve_client_id(packaged, env),
+        paths: discord_paths(packaged, Platform::current(), env),
+        started_at: since_epoch.as_millis() as u64,
+        pid: std::process::id(),
+        show_workspace: show_workspace(config),
+        show_tokens: show_tokens(config),
+    };
+    // What the transcripts held at the last read, for the next (#863).
+    let files = std::sync::Mutex::new(manifold_pulse::usage::Transcripts::default());
+    let read = move |abort: &std::sync::atomic::AtomicBool| read_tokens(abort, &files);
+    Some(Discord(service::spawn(setup, std::sync::Arc::new(read))?))
+}
+
+/// `--delete-user-data` (#363): this user's data folder, the updater's folder, the Manifold home
+/// and the Pulse hook, never Electron's folder (`manifold_pulse::uninstall`). `--data-dir` does not
+/// move it. Exit code 0 when all of it is gone, 1 when something stayed, 2 when nothing was
+/// deleted (the app runs, or a place is not ours). On Windows a release build has no console:
+/// the uninstaller reads the exit code.
+fn delete_user_data() -> i32 {
+    use manifold_pulse::uninstall::{Refused, Targets};
+    let targets = Targets {
+        data_dir: native_dir(),
+        updater_dir: updates::updater_dir(),
+        manifold_home: manifold_config::paths::manifold_home(),
+        claude_dir: pulse::claude_dir(),
+        electron_dir: manifold_config::paths::electron_dir(),
+        // Kept terminals end first: on Windows their copies in the data folder are in use.
+        before: Some(holders::end_for_uninstall),
+    };
+    match manifold_pulse::uninstall::delete_user_data(&targets) {
+        Ok(report) => {
+            for path in &report.deleted {
+                println!("deleted {}", path.display());
+            }
+            for (path, why) in &report.failed {
+                eprintln!("not deleted {}: {why}", path.display());
+            }
+            i32::from(!report.failed.is_empty())
+        }
+        Err(Refused::Running) => {
+            eprintln!("Manifold is running: quit it first. Nothing was deleted.");
+            2
+        }
+        Err(Refused::NotOurs(path)) => {
+            eprintln!("{} is not Manifold's. Nothing was deleted.", path.display());
+            2
+        }
+    }
+}
+
+/// The 30-day token total for "Show tokens", on the reader's own thread: Claude Code's folder and
+/// every account folder, the folders as they are at each read; a transcript as `files` holds it
+/// while it is unchanged.
+fn read_tokens(
+    abort: &std::sync::atomic::AtomicBool,
+    files: &std::sync::Mutex<manifold_pulse::usage::Transcripts>,
+) -> Option<f64> {
+    let profiles = manifold_config::paths::manifold_home()?.join("claude-profiles");
+    let roots = manifold_pulse::usage::usage_roots(pulse::claude_dir()?, &profiles);
+    let mut files = files.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    manifold_pulse::usage::month_tokens_now(&roots, abort, &mut files)
+}
+
+fn main() {
+    STARTED.get_or_init(SystemTime::now);
+    test_home();
+    // Before the options: a bad one is logged.
+    env_logger::init();
+    let options = options();
+    if options.delete_user_data {
+        std::process::exit(delete_user_data());
+    }
+    // A script that does not read ends the start before anything opens.
+    let script = options.script.as_deref().map(|file| {
+        let out = options.script_out.clone().unwrap_or_else(|| PathBuf::from("script-out"));
+        script::load(file, &out)
+    });
+    #[cfg(debug_assertions)]
+    if options.update_now {
+        std::process::exit(updates::update_now(options.data_dir.clone().or_else(native_dir)));
+    }
+    // A measurement or a scripted test runs on panes of its own, and they are not the user's
+    // session: it neither comes back for them nor is saved over by them.
+    let own_session = own_session(&options);
+    let data_dir = options.data_dir.clone().or_else(native_dir);
+    // Owner-only before anything lands in it; a `--data-dir` keeps the rights it has.
+    if options.data_dir.is_none()
+        && let Some(dir) = &data_dir
+        && let Err(e) = manifold_config::paths::create_private_dir(dir)
+    {
+        log::warn!("{}: {e}", dir.display());
+    }
+    // One app per data folder; a scripted run and the gallery save no session and run beside it.
+    let claims = own_session && !options.gallery;
+    let instance = data_dir.as_deref().filter(|_| claims);
+    let instance = instance.and_then(|dir| claim_instance(dir, &options));
+    timing::start(options.timing.clone());
+    // The data folder's own logs, never sent anywhere: every panic, one timing line per boot.
+    if let Some(dir) = &data_dir {
+        log_panics(dir.join("crash.log"));
+        timing::boot_log(dir.join("boot.log"));
+        // Pasted images older than a week, on a thread of their own.
+        let images = dir.join(pasted_images::PASTED_IMAGES_DIR);
+        std::thread::spawn(move || pasted_images::prune_pasted_images(&images, SystemTime::now()));
+    }
+    let mut config = match &options.data_dir {
+        Some(dir) => config::load_isolated(dir),
+        None => config::load(),
+    };
+    // #500, #864: the commands this device confirmed, each entry opened with its key; one that
+    // does not open (written outside Manifold, left from before the seal) goes, and its command
+    // asks again. The keystore only for a list: off Windows, opening it asks the OS. Saved only
+    // by the run that owns the folder: a scripted run or the gallery beside the app would write
+    // over the app's own saves.
+    let listed = !manifold_core::confirmed_commands::entries(&config.config).is_empty();
+    let keystore = data_dir.as_deref().filter(|_| listed);
+    let keystore = keystore.and_then(|dir| manifold_secrets::SafeStorage::open_read_only(dir).ok());
+    let (pruned, confirmed) = config::confirmed_at_start(&config.config, keystore.as_ref());
+    if let Some(next) = pruned {
+        if (instance.is_some() || options.data_dir.is_some())
+            && let Err(e) = config.save(&next)
+        {
+            log::error!("the confirmed start commands were not saved: {e}");
+        }
+        config.config = next;
+    }
+    let active_theme = theme::from_config(&config.config);
+    // #815: the themes folder before the panes start, so they open in the theme file in use. The
+    // gallery shows the built-in look and leaves the folder alone.
+    let data = data_dir.as_ref().filter(|_| !options.gallery);
+    let themes = theme_files::open(data.map(|dir| dir.join(theme_files::FOLDER)));
+    let in_use = theme_files::in_use_of(config.config.get("settings"));
+    let (palette, theme_file) = themes.startup_palette(in_use, active_theme);
+    // #1024: Manifold's own layouts and mods as shipped, before either folder is read; only by a
+    // run that may write the folder (one beside the user's app would race it).
+    let writes = instance.is_some() || options.data_dir.is_some();
+    let shipped_lines = data.map(|d| shipped::at_start(d, &mut config, writes)).unwrap_or_default();
+    // #940: the layouts folder too, so the window opens in the layout file in use.
+    let layouts = layout_files::open(data.map(|dir| dir.join(layout_files::FOLDER)));
+    // #941: the mods run in the run that owns the folder only: one beside it would run them twice.
+    let mods_data = data.filter(|_| instance.is_some()).cloned();
+    let frame_size = theme::frame_from_config(&config.config);
+    let motion = manifold_core::motion::Motion::from_settings(config.config.get("settings"));
+    timing::mark("config-loaded");
+    let discord = start_discord(&config.config);
+    let pulse_settings = pulse::PulseSettings::from_config(&config.config);
+    pulse::heal_profiles(&config.config);
+    // #765: only the run that owns the folder starts and attaches holders; a scripted run beside
+    // it would take the panes of the user's app. Opened before the launcher: its panes' ssh and
+    // agent tools run the holders' copy of the helper (#806), which a spawn waits for (#844).
+    let kept = data_dir
+        .as_deref()
+        .filter(|_| Flags::this_build().keep_terminals && instance.is_some())
+        .map(holders::Holders::open);
+    let mut launcher = launch::Launcher::new(&config.config, options.run, data_dir.as_deref());
+    launcher.set_confirmed(&confirmed);
+    if let Some(holders) = kept {
+        launcher.keep_terminals(holders);
+    }
+    let kept_holders = launcher.holders().cloned();
+    let own = PaneLaunch {
+        shell: options.shell.map(|kind| kind.as_str().to_owned()),
+        ..launcher.fresh()
+    };
+    // The gallery shows no terminal, so it starts no shell.
+    let start = (!options.gallery).then(|| {
+        let saved = own_session.then(|| session::restore(&config.config)).flatten();
+        // As this device connects with them: its own SSH key files (#569).
+        let settings = config.config.get("settings");
+        let profiles = config.config.get("sshProfiles").and_then(|p| p.as_array());
+        let profiles: Vec<_> = profiles
+            .into_iter()
+            .flatten()
+            .map(|p| manifold_core::ssh::with_device_key(p, settings))
+            .collect();
+        let resumes =
+            saved.as_ref().and_then(|s| resume::Resumes::plan(&config.config, s.sessions.clone()));
+        let start = (&launcher, profiles.as_slice(), resumes.as_ref(), &config.config);
+        start_panes(saved, options.panes as PaneId, &own, start, palette)
+    });
+    if start.as_ref().is_some_and(|(tabs, _)| tabs.iter().all(|t| layout::panes(t).is_empty())) {
+        // Nothing to show: no shell started and no browser pane is left, and a window of none
+        // is no use.
+        std::process::exit(1);
+    }
+    timing::mark("shells-started");
+    // A later start on this folder: it hands over, and the window comes forward.
+    let (wake, woken) = async_channel::bounded::<()>(1);
+    // Bring to front only for the run that owns the folder: one beside it would take its key.
+    let owns_folder = instance.is_some();
+    if let Some(instance) = instance {
+        std::thread::spawn(move || {
+            instance.serve(|| {
+                let _ = wake.try_send(());
+            })
+        });
+    }
+    let app = gpui_platform::application();
+    timing::mark("platform-ready");
+    // Whether the browser pane can show a page here (#487), refined by the window gpui opens.
+    browser_pane::note_page_support(None);
+    app.run(move |cx: &mut App| {
+        timing::mark("app-ready");
+        timing::boot(BootPhase::Ready);
+        cx.set_global(config::AppConfig(config));
+        cx.set_global(config::Confirmed(confirmed));
+        cx.set_global(pulse_settings);
+        cx.set_global(holders::AppHolders(kept_holders));
+        // The account reads its store beside the config; the gallery has none.
+        if !options.gallery {
+            account::start(cx);
+            updates::start(options.data_dir, cx);
+        }
+        // Before any window or notification: Windows shows a notification under this identity.
+        cx.set_app_identity("com.manifold.native", "Manifold");
+        if let Some(discord) = discord {
+            cx.set_global(discord);
+        }
+        // Before the UI kit's init, which sets Graphite only when no chrome is set yet.
+        // The folder first: the file's style comes from it (#997).
+        cx.set_global(themes);
+        theme::activate(palette, theme_file, cx);
+        theme_files::watch(cx);
+        cx.set_global(layouts);
+        cx.set_global(shipped::Notices(shipped_lines));
+        layout_files::watch(cx);
+        mods::start(mods_data.as_deref(), cx);
+        theme_gallery::init(cx);
+        cx.set_global(theme::ActiveFrame(frame_size));
+        manifold_ui::motion::start(cx, motion);
+        if owns_folder {
+            global_key::init(cx);
+            // What a removal could not take away (#908), before an install can start.
+            library_items::sweep_at_start(cx);
+            // What an install of a gallery theme left when the app ended mid-way (#942).
+            if let Some(data) = config::data_dir(cx) {
+                theme_gallery::sweep_staging(&data);
+            }
+        }
+        bind_all_keys(cx);
+        mac_menu::init(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let (w, h) = options.window_size.unwrap_or((1280.0, 800.0));
+        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+        // The main window has no frame: its title bar is ours (`workspace::titlebar`), as in
+        // Electron. The gallery keeps the system's, having none of its own.
+        let window = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                appears_transparent: !options.gallery,
+                ..window_chrome::titlebar("Manifold")
+            }),
+            // Electron's `MAIN_WINDOW_MIN`: everything fits down to there, and Windows Snap
+            // halves of a 1280-wide screen still do.
+            window_min_size: Some(size(px(640.0), px(480.0))),
+            app_id: linux_app_id(),
+            ..Default::default()
+        };
+        let handle: AnyWindowHandle = if options.gallery {
+            cx.open_window(window, |window, cx| cx.new(|cx| gallery::Gallery::new(window, cx)))
+                .expect("could not open a window")
+                .into()
+        } else {
+            let (tabs, shells) = start.expect("not the gallery, so the panes were started");
+            let workspace = cx
+                .open_window(window, |window, cx| {
+                    browser_pane::note_page_support(Some(window));
+                    cx.new(|cx| Workspace::new(tabs, shells, launcher, own_session, window, cx))
+                })
+                .expect("could not open a window");
+            if manifold_core::flags::Flags::this_build().port_forwards {
+                port_forward::PortForwards::install(workspace, cx);
+            }
+            // A click on an agent's notification brings its pane forward.
+            cx.on_system_notification_response(move |response, cx| {
+                let _ = workspace.update(cx, |ws, window, cx| {
+                    ws.show_pane_of(&response.tag, window, cx);
+                });
+            });
+            cx.spawn(async move |cx| {
+                while woken.recv().await.is_ok() {
+                    cx.update(|cx| {
+                        cx.activate(true);
+                        let _ = workspace.update(cx, |_, window, _| window.activate_window());
+                    });
+                }
+            })
+            .detach();
+            workspace.into()
+        };
+        timing::mark("window-open");
+        timing::boot(BootPhase::Window);
+        let _ = handle.update(cx, |_, window, _| {
+            window.on_next_frame(|_, _| timing::boot(BootPhase::Paint));
+        });
+        cx.spawn(async |cx| {
+            cx.background_executor().timer(Duration::from_millis(BOOT_PAINT_DEADLINE_MS)).await;
+            timing::boot_flush(&format!("no first frame within {BOOT_PAINT_DEADLINE_MS}ms"));
+        })
+        .detach();
+        cx.activate(true);
+        match script {
+            Some(script) => script::run(handle, script, cx),
+            None => run_script(handle, options.actions, options.keys, cx),
+        }
+        timing::boot(BootPhase::Setup);
+    });
+}
+
+/// The data folder's one instance (Electron's single-instance lock): every instance saves the
+/// whole config it holds, so a second one would undo the first one's changes (#166). A second
+/// start brings the running app forward and ends here. Without a lock to be had (a read-only
+/// folder), the app runs as before.
+fn claim_instance(dir: &Path, options: &Options) -> Option<instance::Instance> {
+    match instance::claim(dir, options.relaunched) {
+        Ok(Some(own)) => Some(own),
+        Ok(None) => match instance::hand_over(dir) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                log::error!("another Manifold runs on {}, no answer: {e}", dir.display());
+                std::process::exit(1)
+            }
+        },
+        Err(e) => {
+            log::warn!("no instance lock in {}: {e}", dir.display());
+            None
+        }
+    }
+}
+
+/// How the start's shells are made: the launcher, `sshProfiles`, what the restore resumes
+/// (`resume`), and the config, whose workspaces give their panes a shell
+/// and a run-on-open command.
+type Start<'a> =
+    (&'a launch::Launcher, &'a [serde_json::Value], Option<&'a resume::Resumes>, &'a Config);
+
+/// The tabs to open and a shell for each of their panes: the saved session, or else one tab of
+/// `count` panes with the picks `own`. A pane whose shell does not start says why in its place.
+fn start_panes(
+    saved: Option<session::Restored>,
+    count: PaneId,
+    own: &PaneLaunch,
+    start: Start<'_>,
+    theme: Palette,
+) -> (Tabs, Vec<(PaneId, PaneLaunch, pane::Shell)>) {
+    let seed = name_seed();
+    if let Some(restored) = saved.and_then(|s| Tabs::from_session(s.tabs, s.active, seed)) {
+        let started = start_shells(restored, start, theme);
+        // A pane left is a shell that started or a browser pane, which needs none.
+        if started.0.iter().any(|tab| !layout::panes(tab).is_empty()) {
+            return started;
+        }
+        // Not one pane of the session could even say why it did not start (no pty): a fresh
+        // pane, or the app would never start again.
+        log::error!("no pane of the saved session could start; opening a new one");
+    }
+    let picks: Vec<(PaneId, PaneLaunch)> = (1..=count).map(|id| (id, own.clone())).collect();
+    // Fresh panes resume nothing.
+    start_shells(Tabs::new(&picks, seed), (start.0, start.1, None, start.3), theme)
+}
+
+/// A shell for every pane of `tabs`, in its leaf's folder with its shell and command, else its
+/// workspace's (an SSH leaf's ssh); one that does not start says why in its place, and only a
+/// pane without even that (no pty) is left out (logged). A browser or agent pane gets none.
+fn start_shells(
+    mut tabs: Tabs,
+    (launcher, profiles, resumes, config): Start<'_>,
+    theme: Palette,
+) -> (Tabs, Vec<(PaneId, PaneLaunch, pane::Shell)>) {
+    let no_shell = |id: &PaneId| tabs.leaf(*id).is_some_and(needs_no_shell);
+    let ids: Vec<PaneId> = tabs.iter().flat_map(layout::panes).filter(|id| !no_shell(id)).collect();
+    let leaves: Vec<PaneLaunch> =
+        ids.iter().filter_map(|id| tabs.leaf(*id).map(PaneLaunch::of_leaf)).collect();
+    launcher.settle_askpass(&leaves, profiles);
+    let mut ready = Vec::new();
+    let mut shells = Vec::new();
+    for id in ids {
+        let mut launch = tabs.leaf(id).map(PaneLaunch::of_leaf).unwrap_or_default();
+        if let Some(session) = launch::give_ssh_session(&mut launch) {
+            tabs.set_ssh_session(id, &session);
+        }
+        let workspace = tabs.tab_of(id).and_then(|i| tabs.tab(i)?.workspace_id.as_deref());
+        let workspace = workspace.map(|ws| workspaces::launch_of(config, ws)).unwrap_or_default();
+        // #765: a pane whose program ran on in its holder shows it again, started and resumed
+        // nothing; it still runs its Claude session, and its agents' tools answer again.
+        // shortcut: an SSH pane's askpass lease was spent at its login; the attaches go one after
+        // another, a silent holder taking up to 5 s, before the window: attach in the spawns'
+        // threads if a start is seen to wait.
+        if let Some(mut kept) = launcher.holders().and_then(|h| h.attach(&layout::leaf_id(id))) {
+            let label = launcher.ssh_label(&launch, profiles);
+            let tools = kept.tools.take();
+            match pane::Shell::kept(kept, label, theme.terminal) {
+                Ok(shell) => {
+                    if let Some(tools) = &tools
+                        && !launcher.restore_tools(id, &workspace, tools)
+                    {
+                        log::warn!("pane {id}: its agent tools from before do not answer again");
+                    }
+                    let session = resumes.and_then(|resumes| resumes.session(id));
+                    shells.push((id, launch, shell.resumed(session)));
+                    continue;
+                }
+                Err(e) => log::error!("pane {id}: its holder runs, but no terminal on it: {e:#}"),
+            }
+        }
+        let mut launched = launcher.launch_pane(id, &launch, &workspace, profiles);
+        let resumed = match (&mut launched, resumes) {
+            (Ok(started), Some(resumes)) => resumes.apply(id, &launch, started),
+            _ => None,
+        };
+        let label = launcher.ssh_label(&launch, profiles);
+        ready.push((id, launch, launched, label, resumed));
+    }
+    // The spawns (a pty, a process and the pane's threads each) run side by side: a restored
+    // session of 16 panes would otherwise pay for each in turn before the window opens.
+    let started: Vec<_> = std::thread::scope(|scope| {
+        let spawning: Vec<_> = ready
+            .into_iter()
+            .map(|(id, launch, launched, label, resumed)| {
+                let spawn = scope.spawn(move || pane::Shell::start_pane(launched, label, theme));
+                (id, launch, resumed, spawn)
+            })
+            .collect();
+        spawning
+            .into_iter()
+            .map(|(id, launch, resumed, spawn)| {
+                let started = spawn.join().unwrap_or_else(|_| Err("its start panicked".into()));
+                (id, launch, resumed, started)
+            })
+            .collect()
+    });
+    for (id, launch, resumed, started) in started {
+        match started {
+            Ok(shell) => {
+                if let Some(pid) = shell.pid() {
+                    launcher.bind_pane(id, pid);
+                }
+                shells.push((id, launch, shell.resumed(resumed)));
+            }
+            Err(e) => {
+                log::error!("pane {id} did not start: {e}");
+                launcher.ssh_ended(id);
+                tabs.close_pane(id);
+            }
+        }
+    }
+    (tabs, shells)
+}
+
+/// A seed for the pane names of this run: the clock, so each start draws its own.
+fn name_seed() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// `--actions`, then `--keys`, into `handle`'s window.
+fn run_script(handle: AnyWindowHandle, actions: Vec<String>, keys: Vec<String>, cx: &mut App) {
+    if actions.is_empty() && keys.is_empty() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        for entry in actions {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let _ = handle.update(cx, |_, window, cx| {
+                let action =
+                    parse_action(&entry).map_err(|e| e.to_string()).and_then(|(name, data)| {
+                        cx.build_action(name, data).map_err(|e| e.to_string())
+                    });
+                match action {
+                    Ok(action) => window.dispatch_action(action, cx),
+                    Err(e) => log::error!("--actions: {entry}: {e}"),
+                }
+            });
+        }
+        timing::mark("actions-done");
+        if keys.is_empty() {
+            return;
+        }
+        // Give a `--run` command time to start before the keys arrive.
+        cx.background_executor().timer(Duration::from_millis(1000)).await;
+        for key in keys {
+            let wait = handle.update(cx, |_, window, cx| press_key(&key, window, cx));
+            match wait {
+                Ok(Ok(ms)) => cx.background_executor().timer(Duration::from_millis(ms)).await,
+                Ok(Err(e)) => log::error!("--keys: {e}"),
+                Err(_) => return,
+            }
+        }
+        timing::mark("keys-done");
+    })
+    .detach();
+}
+
+/// One `--keys` entry into `window`: a keystroke pressed and let go (`ctrl-shift-a`), the held
+/// modifiers alone (`mods:ctrl+shift`, `mods:` for none) or a pause (`wait:500`). The time to
+/// wait after it, in ms, or why the entry is no key.
+fn press_key(key: &str, window: &mut Window, cx: &mut App) -> Result<u64, String> {
+    if let Some(ms) = key.strip_prefix("wait:") {
+        return ms.trim().parse().map_err(|_| format!("{key}: not a time in ms"));
+    }
+    if let Some(held) = key.strip_prefix("mods:") {
+        let modifiers = Modifiers {
+            control: held.contains("ctrl"),
+            alt: held.contains("alt"),
+            shift: held.contains("shift"),
+            platform: held.contains("cmd"),
+            function: false,
+        };
+        let event = ModifiersChangedEvent { modifiers, capslock: Default::default() };
+        window.dispatch_event(PlatformInput::ModifiersChanged(event), cx);
+        return Ok(150);
+    }
+    let keystroke = Keystroke::parse(key).map_err(|e| format!("{key}: {e}"))?;
+    window.dispatch_keystroke(keystroke.clone(), cx);
+    // And let go of it, as a keyboard does: a second press is no auto-repeat.
+    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    Ok(150)
+}
+
+/// One `--actions` entry: the action's name, and its data if it has any (`name=<json>`).
+fn parse_action(entry: &str) -> serde_json::Result<(&str, Option<serde_json::Value>)> {
+    match entry.split_once('=') {
+        Some((name, data)) => Ok((name.trim(), Some(serde_json::from_str(data)?))),
+        None => Ok((entry, None)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{list, own_session, parse_action, parse_options};
+    use std::path::PathBuf;
+
+    /// #1009: the update test's run of N types its command and runs its script, and is still the
+    /// session whose terminals the update keeps.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_scripted_run_is_the_users_session_only_when_it_says_so() {
+        let own = |args: &[&str]| {
+            own_session(&parse_options(args.iter().map(|a| a.to_string()).collect()).unwrap())
+        };
+        assert!(own(&[]));
+        assert!(!own(&["--run", "ping -t 127.0.0.1", "--script", "a.txt"]));
+        assert!(!own(&["--panes", "2"]));
+        assert!(own(&["--own-session", "--run", "ping -t 127.0.0.1", "--script", "a.txt"]));
+    }
+
+    #[test]
+    fn a_script_without_its_file_ends_the_start() {
+        let script = |args: &[&str]| {
+            parse_options(args.iter().map(|a| a.to_string()).collect()).map(|o| o.script)
+        };
+        let refused = Err("--script and --script-out need a file or folder");
+        assert_eq!(script(&["--script"]), refused);
+        assert_eq!(script(&["--script", "--panes", "2"]), refused);
+        assert_eq!(script(&["--script", "a.txt", "--script-out"]), refused);
+        assert_eq!(script(&["--script", "a.txt"]), Ok(Some(PathBuf::from("a.txt"))));
+    }
+
+    #[test]
+    fn a_data_dir_without_a_folder_ends_the_start() {
+        let dir = |args: &[&str]| {
+            parse_options(args.iter().map(|a| a.to_string()).collect()).map(|o| o.data_dir)
+        };
+        let refused = Err("--data-dir needs a folder");
+        assert_eq!(dir(&["--data-dir"]), refused);
+        assert_eq!(dir(&["--data-dir", ""]), refused);
+        assert_eq!(dir(&["--data-dir", "  "]), refused);
+        assert_eq!(dir(&["--data-dir", "--panes", "2"]), refused);
+        assert_eq!(dir(&[r"--data-dir=C:\tmp\smoke"]), refused);
+        // `--panes $n` with `$n` unset swallows `--data-dir`; its folder must not be lost quietly.
+        assert_eq!(dir(&["--panes", "--data-dir", r"C:\tmp\smoke"]), refused);
+        assert_eq!(
+            dir(&["--panes", "2", "--data-dir", r"C:\tmp\smoke"]),
+            Ok(Some(PathBuf::from(r"C:\tmp\smoke")))
+        );
+        assert_eq!(dir(&["--panes", "2"]), Ok(None));
+    }
+
+    /// Tab 1 (panes 1 and 2) on the workspace "w", whose panes run `shell` and `echo ws`, and a
+    /// plain tab with pane 3, started as a restore starts them. `confirmed`: `echo ws` was
+    /// confirmed on this device (#500).
+    fn restore(
+        shell: &str,
+        confirmed: bool,
+        launcher: impl FnOnce(&super::Config) -> super::launch::Launcher,
+    ) -> (super::Tabs, Vec<(super::PaneId, super::PaneLaunch, super::pane::Shell)>) {
+        use super::{PaneLaunch, Tabs};
+        let mut config =
+            manifold_config::store::ConfigFile::detached(super::Platform::current()).config;
+        let w = json!({"id": "w", "name": "W", "rootCwd": "/", "shell": shell,
+            "startCommand": "echo ws"});
+        config.insert("workspaces".into(), json!([w]));
+        let mut launcher = launcher(&config);
+        let here = if confirmed { vec!["echo ws".to_owned()] } else { Vec::new() };
+        launcher.set_confirmed(&here);
+        let mut tabs = Tabs::new(&[(1, PaneLaunch::default()), (2, PaneLaunch::default())], 1);
+        tabs.set_workspace(0, Some(("w".into(), "/".into())));
+        tabs.open_tab(3, &PaneLaunch::default());
+        let theme =
+            manifold_core::theme_file::Palette::builtin(manifold_core::palette::ThemeId::default());
+        super::start_shells(tabs, (&launcher, &[], None, &config), theme)
+    }
+
+    /// #424: after a restart a workspace's panes start with its shell and run-on-open command,
+    /// as they do from Home, not with the settings' ones.
+    #[test]
+    fn a_restored_workspace_pane_starts_with_the_workspaces_command() {
+        // One that is there wherever the tests run ($SHELL may be unset).
+        let shell = if cfg!(windows) { "cmd" } else { "sh" };
+        let (_, shells) = restore(shell, true, |c| super::launch::Launcher::new(c, None, None));
+        let lines = |id| shells.iter().find(|(p, _, _)| *p == id).expect("started").2.lines();
+        assert_eq!(lines(1), ["echo ws"]);
+        assert_eq!(lines(2), ["echo ws"]);
+        assert!(lines(3).is_empty(), "a plain tab has no workspace");
+    }
+
+    /// #500: a restored pane whose workspace command came through a sync and was never
+    /// confirmed here starts without it, and says which one waits.
+    #[test]
+    fn a_restored_pane_starts_without_a_command_never_confirmed_here() {
+        let shell = if cfg!(windows) { "cmd" } else { "sh" };
+        let (_, shells) = restore(shell, false, |c| super::launch::Launcher::new(c, None, None));
+        let shell = |id| &shells.iter().find(|(p, _, _)| *p == id).expect("started").2;
+        assert!(shell(1).lines().is_empty());
+        assert_eq!(shell(1).held.as_deref(), Some("echo ws"));
+        assert_eq!(shell(3).held, None, "a plain tab has no command");
+    }
+
+    /// #424: a restored pane whose shell this machine lacks keeps its leaf (name, colour,
+    /// command), so neither the session nor the synced workspace loses it.
+    #[test]
+    fn a_restored_pane_whose_shell_cannot_start_keeps_its_place() {
+        let (tabs, shells) = restore("sh", true, super::launch::Launcher::without_shells);
+        assert_eq!(super::layout::panes(tabs.iter().next().unwrap()), [1, 2]);
+        let refused =
+            |id| shells.iter().find(|(p, _, _)| *p == id).expect("kept").2.refusal.clone();
+        assert!(refused(1).is_some_and(|why| why.starts_with("Could not start the shell")));
+        assert!(refused(2).is_some());
+    }
+
+    /// Ctrl+Insert copies and Shift+Insert pastes in a pane off macOS, as in a text field,
+    /// instead of reaching the shell as `ESC[2;5~` / `ESC[2;2~`.
+    #[test]
+    fn the_insert_chords_copy_and_paste_in_a_terminal() {
+        let keys = super::key_bindings(None);
+        let action = terminal_action(&keys);
+        let off_mac = |name| (!cfg!(target_os = "macos")).then_some(name);
+        assert_eq!(action("ctrl-insert"), off_mac("terminal::Copy"));
+        assert_eq!(action("shift-insert"), off_mac("terminal::Paste"));
+    }
+
+    /// What a pane runs for `stroke`: the last Terminal binding that matches, as gpui picks it.
+    fn terminal_action(keys: &[gpui::KeyBinding]) -> impl Fn(&str) -> Option<&'static str> + '_ {
+        move |stroke| {
+            let typed = [gpui::Keystroke::parse(stroke).unwrap()];
+            let terminal = |b: &&gpui::KeyBinding| {
+                b.predicate().is_some_and(|p| p.to_string() == "Terminal")
+                    && b.match_keystrokes(&typed) == Some(false)
+            };
+            keys.iter().rev().find(terminal).map(|b| b.action().name())
+        }
+    }
+
+    /// Ctrl+V pastes in a pane off macOS, as dictation apps send it, and Ctrl+Shift+V still does
+    /// (#1204).
+    #[test]
+    fn ctrl_v_pastes_in_a_terminal_beside_ctrl_shift_v() {
+        let keys = super::key_bindings(None);
+        let action = terminal_action(&keys);
+        let off_mac = |name| (!cfg!(target_os = "macos")).then_some(name);
+        assert_eq!(action("ctrl-v"), off_mac("terminal::Paste"));
+        assert_eq!(action("ctrl-shift-v"), off_mac("terminal::Paste"));
+    }
+
+    /// An action the user put on Ctrl+V keeps it: the pane does not take it for the paste (#1204).
+    #[test]
+    fn ctrl_v_stays_with_an_action_the_user_gave_it() {
+        let config: manifold_config::repair::Config =
+            serde_json::from_value(json!({"settings": {"keybindings": {"new-tab": "Ctrl+V"}}}))
+                .unwrap();
+        let keys = super::key_bindings(Some(&config));
+        assert_eq!(terminal_action(&keys)("ctrl-v"), None);
+        let typed = [gpui::Keystroke::parse("ctrl-v").unwrap()];
+        let ctrl_v = keys.iter().filter(|b| b.match_keystrokes(&typed) == Some(false));
+        assert!(ctrl_v.map(|b| b.action().name()).any(|n| n == "workspace::NewTab"));
+    }
+
+    #[test]
+    fn the_app_id_names_the_linux_desktop_entry() {
+        // The package installs `ci/linux/<app id>.desktop`; its `StartupWMClass` is the X11 match.
+        let entry = include_str!("../../../ci/linux/manifold-native.desktop");
+        assert!(entry.contains("\nStartupWMClass=manifold-native\n"));
+        let expected = cfg!(target_os = "linux").then(|| "manifold-native".to_string());
+        assert_eq!(super::linux_app_id(), expected);
+    }
+    use serde_json::json;
+
+    #[test]
+    fn a_list_splits_at_commas_outside_json_data() {
+        let l = |s: &str| list(Some(s.to_owned()));
+        assert_eq!(l("a, b,c"), ["a", "b", "c"]);
+        assert_eq!(
+            l(r#"x::A={"kind":"down","col":3},x::B,x::C={"v":[1,2]}"#),
+            [r#"x::A={"kind":"down","col":3}"#, "x::B", r#"x::C={"v":[1,2]}"#]
+        );
+        // A comma or brace inside a string, and an escaped quote, are data too.
+        assert_eq!(l(r#"x::A={"t":"a,}\"b"},y"#), [r#"x::A={"t":"a,}\"b"}"#, "y"]);
+        assert_eq!(list(None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn actions_with_and_without_data() {
+        assert_eq!(parse_action("workspace::NewTab").unwrap(), ("workspace::NewTab", None));
+        assert_eq!(
+            parse_action(r#"workspace::SetTheme={"id":"light"}"#).unwrap(),
+            ("workspace::SetTheme", Some(json!({"id": "light"})))
+        );
+        assert!(parse_action("workspace::SetTheme={id:light}").is_err());
+        assert_eq!(
+            parse_action(r#"workspace::SetTheme = {"id": "nord"}"#).unwrap().0,
+            "workspace::SetTheme"
+        );
+    }
+}

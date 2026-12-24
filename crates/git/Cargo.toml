@@ -1,0 +1,28 @@
+[package]
+name = "manifold_git"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+manifold_config = { path = "../config" }
+manifold_core = { path = "../core" }
+serde_json = "1"
+unicode-segmentation = "1"
+
+[target.'cfg(unix)'.dependencies]
+# `O_NOFOLLOW` for preflight's read, and the end of git's process group at a timeout. Already locked.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The job that ends git's whole tree at a timeout. Already built for manifold_askpass.
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+] }
+
+[dev-dependencies]
+sha2 = "0.10"
+tempfile = "3"

@@ -1,0 +1,2233 @@
+//! One shell in a pty, parsed by alacritty's terminal core on a reader thread of our own
+//! (not alacritty's `EventLoop`, so the raw output stays ours to look at: the Pulse lines).
+
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::cell::{Flags, LineLength};
+use alacritty_terminal::term::test::TermSize;
+use alacritty_terminal::term::{Config, Osc52, Term, TermMode, viewport_to_point};
+use alacritty_terminal::vte::ansi::{Handler, NamedColor, Processor, Rgb as AnsiRgb};
+use anyhow::Result;
+use manifold_core::clock::epoch_now_ms;
+use manifold_core::palette::Theme;
+use manifold_core::shell::find_in_path;
+use manifold_pulse::display::RowStatus;
+use manifold_pulse::program::{self, Report, program_status};
+use manifold_pulse::scan::{CAN, Osc, OscScanner};
+use manifold_pulse::{Key, PulseInfo, parse_pulse_osc, status_after_key};
+use portable_pty::{
+    Child, ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system,
+};
+
+use crate::answer::{Fed, OnceAnswer, Watch};
+use crate::frame::{Frame, frame, frame_with};
+use crate::guard::{Ending, Guard, Utf8Chunks};
+use crate::marks::MarkCap;
+use crate::mouse::{Action, MouseEvent, Tracking, encode, wanted};
+use crate::osc::{hostname, resolve_osc7};
+use crate::search;
+use manifold_core::osc::decode_osc52_payload;
+use manifold_core::paste::needs_multiline_paste_warning;
+use manifold_core::ssh_guard::SshGuards;
+
+/// Bytes for the shell, written by a thread of their own: a write blocks while the pty's input
+/// pipe is full (a big paste into a busy program), and neither the UI thread nor the parser —
+/// which holds the terminal's lock while it answers a query — may wait for that.
+pub(crate) type PtyWriter = mpsc::Sender<Vec<u8>>;
+
+/// The terminal's own replies to a program's queries (cursor position, colours, size) that wait
+/// for the pty, at most: a program that prints queries but never reads its input would grow the
+/// queue without end. More are dropped, as xterm drops a reply it cannot deliver.
+const MAX_QUEUED_REPLIES: usize = 1024;
+
+/// How long an exit waits for the reader to take the program's last output.
+const DRAIN_WAIT: Duration = Duration::from_millis(500);
+
+/// Lines kept above the screen, as the Electron app keeps by default.
+const SCROLLBACK: usize = 10_000;
+
+/// Pulse lines kept until the UI takes them, the newest: the UI takes them after every batch of
+/// output, so only a flood of forged ones ever reaches this.
+const MAX_PULSE_LINES: usize = 256;
+
+/// Where a pane's holder sends the program's output as it comes (#765): called with each chunk
+/// read, under the terminal's lock, so it must not take that lock. `false` takes it off.
+pub type Tap = Box<dyn FnMut(&[u8]) -> bool + Send>;
+
+/// What the parser reports back while it holds the terminal's lock — so it must not take it.
+struct Shared {
+    writer: PtyWriter,
+    /// The terminal's replies, bounded ([`MAX_QUEUED_REPLIES`]). `writer` carries the user's
+    /// bytes, which are never dropped.
+    replies: mpsc::SyncSender<Vec<u8>>,
+    title: Mutex<Option<String>>,
+    size: Mutex<WindowSize>,
+    /// The terminal's colours (#815: a theme file's too): the parser thread holds the lock only to
+    /// copy them, so it never waits for the UI.
+    theme: Mutex<Theme>,
+    /// The text a program last wrote to the clipboard (OSC 52), for the UI thread to put there.
+    /// Only the last one: the UI would overwrite the earlier ones of a batch at once anyway.
+    clipboard: Mutex<Option<String>>,
+    /// The folder the shell last reported (OSC 7), checked to be a local path; not yet whether
+    /// it is a directory: the reader never waits for the disk.
+    cwd: Mutex<Option<PathBuf>>,
+    cwd_changed: AtomicBool,
+    /// The payloads of the Pulse lines (OSC 777) not yet taken, oldest first, still unparsed.
+    pulse: Mutex<Vec<String>>,
+    /// A program's last status report (OSC 7501, #759) not yet taken: each replaces the one before.
+    program: Mutex<Option<PulseInfo>>,
+    /// The status a pane on this terminal shows now, for an attach to replay.
+    replay: Mutex<Replay>,
+    /// The program's exit code once it has ended.
+    exit_code: Mutex<Option<u32>>,
+    /// A question in the output the UI armed an answer for ([`Terminal::answer_once`]).
+    answer: Mutex<Option<OnceAnswer>>,
+    /// Where the output goes besides the parser ([`Terminal::attach`]).
+    tap: Mutex<Option<Tap>>,
+    /// Answers no query: a terminal on a pane's holder, whose own terminal answers them (#765).
+    quiet: bool,
+    /// How often its text changed (output, a resize, the scrollback's length), counted under the
+    /// terminal's lock: a search that found nothing holds while it stays ([`search::Missed`]).
+    changes: AtomicU64,
+}
+
+impl Shared {
+    fn new(
+        writer: PtyWriter,
+        replies: mpsc::SyncSender<Vec<u8>>,
+        size: WindowSize,
+        theme: Theme,
+        quiet: bool,
+        before: Before,
+    ) -> Shared {
+        Shared {
+            writer,
+            replies,
+            title: Mutex::new(None),
+            size: Mutex::new(size),
+            theme: Mutex::new(theme),
+            clipboard: Mutex::new(None),
+            cwd_changed: AtomicBool::new(before.cwd.is_some()),
+            cwd: Mutex::new(before.cwd),
+            pulse: Mutex::new(Vec::new()),
+            program: Mutex::new(None),
+            replay: Mutex::new(Replay { before: before.since, ..Replay::default() }),
+            exit_code: Mutex::new(None),
+            answer: Mutex::new(None),
+            tap: Mutex::new(None),
+            quiet,
+            changes: AtomicU64::new(0),
+        }
+    }
+
+    /// The terminal's text changed: called under the terminal's lock, after the change.
+    fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// An OSC 52, 7 or 7501 from the shell's output (Electron's handlers in `terminal-pane.ts`):
+    /// a clipboard write is kept for the UI thread, a folder report taken if it can be a local one,
+    /// a program's status kept for the UI and its question whether we speak that answered.
+    fn take_osc(&self, osc: &Osc, hostname: &str) {
+        match osc.number {
+            7501 => match program::parse(&osc.payload) {
+                Some(Report::Query) => self.reply(program::QUERY_REPLY.to_vec()),
+                Some(Report::Status(info)) => *self.program.lock().unwrap() = Some(*info),
+                None => {}
+            },
+            52 => {
+                if let Some(text) = decode_osc52_payload(&osc.payload) {
+                    *self.clipboard.lock().unwrap() = Some(text);
+                }
+            }
+            7 => {
+                let Some(dir) = resolve_osc7(&osc.payload, hostname) else { return };
+                let mut cwd = self.cwd.lock().unwrap();
+                if cwd.as_ref() != Some(&dir) {
+                    *cwd = Some(dir);
+                    self.cwd_changed.store(true, Ordering::Relaxed);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The terminal's answer to a program's query, unless it is [`Shared::quiet`]: two answers
+    /// would reach the program. A holder's own terminal answers, attached or not, so a program
+    /// that asks never waits for an app.
+    fn reply(&self, reply: Vec<u8>) {
+        if !self.quiet {
+            let _ = self.replies.try_send(reply);
+        }
+    }
+
+    /// Keeps `lines` for the UI, at most [`MAX_PULSE_LINES`] of them, the newest.
+    fn keep_pulse(&self, lines: Vec<String>) {
+        if lines.is_empty() {
+            return;
+        }
+        let mut kept = self.pulse.lock().unwrap();
+        kept.extend(lines);
+        let over = kept.len().saturating_sub(MAX_PULSE_LINES);
+        kept.drain(..over);
+    }
+
+    /// Output for the armed answer, if one is: its reply goes to the program once.
+    fn watch_answer(&self, text: &str) {
+        let mut armed = self.answer.lock().unwrap();
+        let Some(answer) = armed.as_mut() else { return };
+        match answer.feed(text, Instant::now()) {
+            Fed::Waiting => {}
+            Fed::Expired => *armed = None,
+            Fed::Answer(reply) => {
+                *armed = None;
+                let _ = self.writer.send(reply);
+            }
+        }
+    }
+
+    fn theme(&self) -> Theme {
+        *self.theme.lock().unwrap()
+    }
+}
+
+/// A status as it came (the OSC's payload) and as a pane reads it.
+type Told = (String, PulseInfo);
+
+/// The status a pane on this terminal shows now, as the output and the keys left it (#857): the
+/// last Pulse line, and the last program report (OSC 7501) if one came after it, which a pane
+/// weighs against the line. A holder's terminal sends them after its first paint
+/// ([`Terminal::attach`]): an app that attaches shows what its pane showed, and what came while
+/// no app was there.
+// shortcut: a pane stamps a replayed status with the attach's time, so a start report older than
+// it is refused (a program's resting report, then a new Claude at its prompt, shows the report)
+// and a plan readout on the line shows as fresh; carry the line's time in the holder's `State` if
+// either is seen. That would also let an `idle` line be replayed, which is kept as no line now: a
+// session that ends while its pane attaches again within one run leaves the pane's last status.
+#[derive(Default)]
+struct Replay {
+    line: Option<Told>,
+    report: Option<Told>,
+    /// Counts the reports: a look whether the program still runs ends only the one it began with.
+    reports: u64,
+    /// When the state a pane shows began (#1185), in ms since the epoch: another word for the same
+    /// state (another tool) keeps it.
+    since: u64,
+    /// When the first state to come began, as the holder this terminal attached to has it.
+    before: Option<u64>,
+}
+
+impl Replay {
+    /// Of a chunk's OSCs, the last Pulse line and the last program report after it that a pane
+    /// would take. Read before the terminal is locked.
+    fn read(oscs: &[Osc]) -> (Option<Told>, Option<Told>) {
+        let last = |number: u16| {
+            let mut of = oscs.iter().enumerate().rev().filter(|(_, osc)| osc.number == number);
+            of.find_map(|(at, osc)| {
+                let info = told(osc)?;
+                Some((at, (osc.payload.clone(), info)))
+            })
+        };
+        let (line, report) = (last(777), last(7501));
+        let line_at = line.as_ref().map(|(at, _)| *at);
+        let report = report.filter(|(at, _)| line_at.is_none_or(|line| *at > line));
+        (line.map(|(_, said)| said), report.map(|(_, said)| said))
+    }
+
+    /// What [`Replay::read`] found in the next chunk. A line ends what a report before it said:
+    /// a pane never shows that report again. A session's end (`idle`) is kept as no line: the
+    /// start report decides then, as it does with no line (Ready for a new session at its prompt,
+    /// which says nothing until its first prompt; nothing once it ended too), where a replayed
+    /// line would be newer than that report and win.
+    fn note(&mut self, (line, report): (Option<Told>, Option<Told>)) {
+        let was = self.state();
+        if let Some(line) = line {
+            self.line = (line.1.key != Some(Key::Idle)).then_some(line);
+            self.report = None;
+        }
+        if report.is_some() {
+            self.report = report;
+            self.reports += 1;
+        }
+        self.moved(was);
+    }
+
+    /// The state a pane shows.
+    fn state(&self) -> Option<RowStatus> {
+        self.shown().as_ref().map(RowStatus::of)
+    }
+
+    /// Times the state a pane shows now, if it is another than `was`.
+    fn moved(&mut self, was: Option<RowStatus>) {
+        let now = self.state();
+        if now.is_some() && now != was {
+            self.since = self.before.take().unwrap_or_else(epoch_now_ms);
+        }
+    }
+
+    /// What a pane shows: the line, then the report weighed against it (`take_pulse`, then
+    /// `take_program`).
+    fn shown(&self) -> Option<PulseInfo> {
+        let line = self.line.as_ref().map(|(_, info)| info.clone());
+        match &self.report {
+            Some((_, report)) => program_status(report.clone(), line.as_ref()).or(line),
+            None => line,
+        }
+    }
+
+    /// A bare Esc puts an agent at work or asking back at its prompt, which no hook reports
+    /// (`status_after_key`, #1355): a pane says so itself, so the replay says nothing.
+    // shortcut: a pane attached after such an Esc shows the start report's Ready, without the
+    // mode and usage the pane had; replay `status_after_key`'s status as a line if that is missed.
+    fn escape(&mut self) {
+        if status_after_key(b"\x1b", self.shown().as_ref()).is_some() {
+            (self.line, self.report) = (None, None);
+        }
+    }
+
+    /// The bytes after a paint: the line, then the report.
+    fn write(&self, out: &mut Vec<u8>) {
+        for (number, said) in [(777, &self.line), (7501, &self.report)] {
+            if let Some((payload, _)) = said {
+                out.extend_from_slice(format!("\x1b]{number};{payload}\x1b\\").as_bytes());
+            }
+        }
+    }
+}
+
+/// The status a pane takes from `osc`: a Pulse line's or a program report's. Its payload
+/// written back frames the same on the other side: the scanner kept no C0 control in it, and no
+/// parser ends an OSC at anything else it holds. (Invalid UTF-8 came back as U+FFFD, which can
+/// grow a line of nearly 64 KiB past the scanner's cap, so the other side skips it: no hook's
+/// line is either.)
+fn told(osc: &Osc) -> Option<PulseInfo> {
+    match osc.number {
+        777 => parse_pulse_osc(&osc.payload),
+        7501 => match program::parse(&osc.payload)? {
+            Report::Status(info) => Some(*info),
+            Report::Query => None,
+        },
+        _ => None,
+    }
+}
+
+pub struct Listener(Arc<Shared>);
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        let shared = &self.0;
+        let reply = match event {
+            // The terminal's own answers (cursor position and the like). ConPTY asks for the
+            // cursor position at startup and waits for the answer.
+            Event::PtyWrite(text) => text,
+            // A program asking for a colour (OSC 10/11/12, OSC 4), e.g. to tell dark from light.
+            // shortcut: answers from the theme, not from colours a program set itself.
+            Event::ColorRequest(index, format) => format(theme_rgb(&shared.theme(), index)),
+            Event::TextAreaSizeRequest(format) => format(*shared.size.lock().unwrap()),
+            Event::Title(title) => {
+                *shared.title.lock().unwrap() = Some(title);
+                return;
+            }
+            Event::ResetTitle => {
+                *shared.title.lock().unwrap() = None;
+                return;
+            }
+            _ => return,
+        };
+        shared.reply(reply.into_bytes());
+    }
+}
+
+/// The terminal's settings: `scrollback` lines of history; OSC 52 left to our own handling
+/// (`crate::osc`, Electron's rules); a cursor that blinks unless a program asks for a steady one
+/// (DECSCUSR, DECRST 12) — whether it blinks at all is the pane's call (only the active one).
+/// A double-click's word ends where xterm.js's `wordSeparator` says (plus a tab), so a path, a
+/// URL or `file:line:col` is one word; alacritty's own set also ends one at `:`, `|`, `<`, `>`.
+fn term_config(scrollback: usize) -> Config {
+    Config {
+        scrolling_history: scrollback,
+        osc52: Osc52::Disabled,
+        default_cursor_style: crate::paint::DEFAULT_CURSOR,
+        semantic_escape_chars: " ()[]{}',\"`\t".into(),
+        ..Config::default()
+    }
+}
+
+/// The arrow key a wheel turn by `lines` sends on the alternate screen, `None` elsewhere.
+fn wheel_key(mode: TermMode, lines: i32) -> Option<&'static [u8]> {
+    if !mode.contains(TermMode::ALT_SCREEN) {
+        return None;
+    }
+    Some(match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
+        (true, true) => b"\x1bOA",
+        (true, false) => b"\x1b[A",
+        (false, true) => b"\x1bOB",
+        (false, false) => b"\x1b[B",
+    })
+}
+
+/// What a pane getting (`focused`) or losing the keyboard sends: only to a program that asked
+/// (DECSET 1004), as xterm.js reports its textarea's focus and blur.
+fn focus_report(mode: TermMode, focused: bool) -> Option<&'static [u8]> {
+    if !mode.contains(TermMode::FOCUS_IN_OUT) {
+        return None;
+    }
+    Some(if focused { b"\x1b[I" } else { b"\x1b[O" })
+}
+
+/// [`Terminal::report_mouse`] on the parts: the bytes for `event` in `mode` on a grid of
+/// `size` (columns, lines), or `None` when the mode does not want it, it is off the grid, or it
+/// is the same move as the last one (xterm's `triggerMouseEvent`).
+fn mouse_bytes(
+    mode: TermMode,
+    size: (usize, usize),
+    event: &MouseEvent,
+    last: &mut Option<MouseEvent>,
+) -> Option<Vec<u8>> {
+    if event.col >= size.0 || event.row >= size.1 || !wanted(Tracking::of(mode), event) {
+        return None;
+    }
+    if event.action == Action::Move && last.as_ref() == Some(event) {
+        return None;
+    }
+    *last = Some(*event);
+    encode(event, mode.contains(TermMode::SGR_MOUSE))
+}
+
+/// [`Terminal::set_theme`] on the parts, so tests run it without a shell. Colours a program set
+/// itself (OSC 4/10/11/12) are dropped, as xterm.js does when Electron hands it a new theme: its
+/// `ThemeService` rebuilds every colour from the theme.
+fn retheme(term: &mut Term<Listener>, shared: &Shared, theme: Theme) {
+    *shared.theme.lock().unwrap() = theme;
+    let named = [NamedColor::Foreground, NamedColor::Background, NamedColor::Cursor];
+    for index in (0..256).chain(named.map(|c| c as usize)) {
+        term.reset_color(index);
+    }
+}
+
+/// `chunk` as the parser is to get it, into `bytes` (emptied first): a CAN at each of the
+/// scanner's `aborted` offsets (alacritty's parser keeps every byte of an OSC, so one that never
+/// ends would grow it until the app dies), and without the zero-width characters past `marks`'s
+/// cap, which would grow a cell the same way. Done before the terminal is locked.
+fn parser_bytes(marks: &mut MarkCap, chunk: &[u8], aborted: &[usize], bytes: &mut Vec<u8>) {
+    bytes.clear();
+    let mut from = 0;
+    for &at in aborted {
+        marks.feed(&chunk[from..at], bytes);
+        marks.feed(&[CAN], bytes);
+        from = at;
+    }
+    marks.feed(&chunk[from..], bytes);
+}
+
+/// [`parser_bytes`] into the terminal.
+fn advance(parser: &mut Processor, term: &mut Term<Listener>, bytes: &[u8]) {
+    // vte never checks a synchronized update's (DEC 2026) deadline itself: one a dead program
+    // left open would hold all later output back until 2 MiB.
+    if parser.sync_timeout().sync_timeout().is_some_and(|deadline| Instant::now() >= deadline) {
+        parser.stop_sync(term);
+    }
+    parser.advance(term, bytes);
+}
+
+fn theme_rgb(theme: &Theme, index: usize) -> AnsiRgb {
+    let c = match index {
+        0..=255 => theme.indexed(index as u8),
+        i if i == NamedColor::Background as usize => theme.background,
+        i if i == NamedColor::Cursor as usize => theme.cursor,
+        _ => theme.foreground,
+    };
+    AnsiRgb { r: c.r, g: c.g, b: c.b }
+}
+
+/// The program's end of a terminal: a local pty's, or a pane's holder's (#765), which runs the
+/// program in a process of its own.
+pub struct Remote {
+    /// What the program printed (a holder: its first paint, then its output).
+    pub reader: Box<dyn Read + Send>,
+    /// What goes to the program.
+    pub writer: Box<dyn Write + Send>,
+    /// The program gets a new size.
+    pub resize: Box<dyn Fn(WindowSize) + Send>,
+    /// The program: its pid, its end, and ending it.
+    pub child: Box<dyn Child + Send + Sync>,
+    /// What was so before this terminal.
+    pub before: Before,
+}
+
+/// What a pane's holder knows of its program that neither the first paint nor the output says
+/// (#1185).
+#[derive(Default)]
+pub struct Before {
+    /// The folder the shell last reported.
+    pub cwd: Option<PathBuf>,
+    /// When the state a pane shows began, in ms since the epoch.
+    pub since: Option<u64>,
+}
+
+impl Remote {
+    fn local(
+        master: Box<dyn MasterPty + Send>,
+        child: Box<dyn Child + Send + Sync>,
+    ) -> Result<Self> {
+        let (reader, writer) = (master.try_clone_reader()?, master.take_writer()?);
+        // The pty goes with the terminal: closing ConPTY's ends the console's programs.
+        let resize = Box::new(move |size| {
+            let _ = master.resize(pty_size(size));
+        });
+        Ok(Remote { reader, writer, resize, child, before: Before::default() })
+    }
+}
+
+pub struct Terminal {
+    term: Arc<FairMutex<Term<Listener>>>,
+    shared: Arc<Shared>,
+    sizer: Box<dyn Fn(WindowSize) + Send>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    /// The program's process id; `None` when it never started.
+    pid: Option<u32>,
+    /// The last mouse event reported to the program: the same move twice is sent once.
+    last_mouse: Mutex<Option<MouseEvent>>,
+    /// What Ctrl+F looks for, marked wherever it shows.
+    search_text: Mutex<Option<String>>,
+    /// The last text Ctrl+F found nothing for, while nothing came since (#863).
+    missed: Mutex<Option<search::Missed>>,
+    /// An ssh pane's guards (stored password, init lines) while they are armed.
+    guard: Ending,
+    /// A [`Terminal::pending`]'s: what the user typed, kept for its program.
+    typed: Option<Mutex<mpsc::Receiver<Vec<u8>>>>,
+    /// What the user sent, for tests ([`Terminal::take_sent`]).
+    #[cfg(feature = "test-support")]
+    sent: Mutex<Vec<u8>>,
+}
+
+impl Terminal {
+    /// Starts the shell. `wake` gets a signal after each chunk of output (a full channel means
+    /// one is already pending, and that is the batching) and is closed once the shell exits.
+    /// `guards`: an ssh pane's, made at time 0 = this spawn; they see the output from its first
+    /// byte.
+    pub fn spawn(
+        size: WindowSize,
+        spec: &SpawnSpec,
+        theme: Theme,
+        wake: async_channel::Sender<()>,
+        guards: Option<SshGuards>,
+    ) -> Result<Self> {
+        crate::conpty::ensure();
+        let pair = native_pty_system().openpty(pty_size(size))?;
+        let child = pair.slave.spawn_command(spec.command(theme))?;
+        drop(pair.slave);
+        // Whatever fails from here on must not leave the shell running without a pane.
+        let mut on_error = child.clone_killer();
+        Remote::local(pair.master, child)
+            .and_then(|pty| Self::start(pty, size, theme, wake, guards, false))
+            .inspect_err(|_| {
+                let _ = on_error.kill();
+            })
+    }
+
+    /// A terminal on a program that runs elsewhere (#765): what `remote` brings is parsed and
+    /// shown as a local pty's output, and the keys, sizes and the end go back through it. It
+    /// answers no query: the holder's own terminal does.
+    // shortcut: colour queries are answered from the theme the holder started with; send the
+    // app's theme on to the holder if a program is seen to pick the wrong look after a change.
+    pub fn remote(
+        remote: Remote,
+        size: WindowSize,
+        theme: Theme,
+        wake: async_channel::Sender<()>,
+        guards: Option<SshGuards>,
+    ) -> Result<Self> {
+        Self::start(remote, size, theme, wake, guards, true)
+    }
+
+    /// A terminal whose program never started: it ends at once (exit code 1), so a pane that
+    /// could not start keeps its place and can say why.
+    pub fn not_started(
+        size: WindowSize,
+        theme: Theme,
+        wake: async_channel::Sender<()>,
+    ) -> Result<Self> {
+        crate::conpty::ensure();
+        let pair = native_pty_system().openpty(pty_size(size))?;
+        drop(pair.slave);
+        let pty = Remote::local(pair.master, Box::new(NeverRan))?;
+        Self::start(pty, size, theme, wake, None, false)
+    }
+
+    /// A terminal for a pane whose program is still starting elsewhere (#862): no pty, no
+    /// thread, it never ends and shows nothing. What the user types waits for the program
+    /// ([`Terminal::take_typed`]).
+    pub fn pending(size: WindowSize, theme: Theme) -> Self {
+        let (writer, typed) = mpsc::channel();
+        // Nothing runs to ask, so nothing is answered.
+        let (replier, _) = mpsc::sync_channel(0);
+        let shared = Arc::new(Shared::new(writer, replier, size, theme, true, Before::default()));
+        let term = Term::new(term_config(SCROLLBACK), &term_size(size), Listener(shared.clone()));
+        Self {
+            term: Arc::new(FairMutex::new(term)),
+            shared,
+            sizer: Box::new(|_| {}),
+            killer: Box::new(NeverRan),
+            pid: None,
+            last_mouse: Mutex::new(None),
+            search_text: Mutex::new(None),
+            missed: Mutex::new(None),
+            guard: Ending(None),
+            typed: Some(Mutex::new(typed)),
+            #[cfg(feature = "test-support")]
+            sent: Mutex::default(),
+        }
+    }
+
+    /// What the user typed into a [`Terminal::pending`] so far, for its program once it runs;
+    /// nothing from any other terminal, whose program got it.
+    pub fn take_typed(&self) -> Vec<u8> {
+        let Some(typed) = &self.typed else { return Vec::new() };
+        typed.lock().unwrap().try_iter().flatten().collect()
+    }
+
+    fn start(
+        pty: Remote,
+        size: WindowSize,
+        theme: Theme,
+        wake: async_channel::Sender<()>,
+        guards: Option<SshGuards>,
+        quiet: bool,
+    ) -> Result<Self> {
+        let Remote { mut reader, writer: input, resize: sizer, mut child, before } = pty;
+        let killer = child.clone_killer();
+        let pid = child.process_id();
+        // The user's bytes and the terminal's replies queue apart, so that only replies are ever
+        // dropped; each write holds the input, so a reply never lands inside a paste.
+        let pty_input = Arc::new(Mutex::new(input));
+        let (writer, queued) = mpsc::channel::<Vec<u8>>();
+        let (replier, replies) = mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED_REPLIES);
+        for (name, queue) in [("pty-writer", queued), ("pty-replies", replies)] {
+            let input = pty_input.clone();
+            thread::Builder::new().name(name.into()).spawn(move || {
+                for bytes in queue {
+                    if input.lock().unwrap().write_all(&bytes).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        }
+        let guard = Ending(guards.map(|g| Guard::start(g, writer.clone())).transpose()?);
+        let shared = Arc::new(Shared::new(writer, replier, size, theme, quiet, before));
+        let config = term_config(SCROLLBACK);
+        let term =
+            Arc::new(FairMutex::new(Term::new(config, &term_size(size), Listener(shared.clone()))));
+
+        let parsed = term.clone();
+        let output = wake.clone();
+        let reporter = shared.clone();
+        let watcher = guard.0.clone();
+        // Dropped when the reader ends: the exit waits for it (see below).
+        let (read_all, reader_done) = mpsc::channel::<()>();
+        thread::Builder::new().name("pty-reader".into()).spawn(move || {
+            let _read_all = read_all;
+            let mut text = Utf8Chunks::default();
+            // shortcut: a synchronized update left open ends with the next output (`advance`), not
+            // on its deadline by itself; add a timed read if a pane is seen to stall on one.
+            let mut parser: Processor = Processor::new();
+            let mut oscs = OscScanner::default();
+            let mut marks = MarkCap::default();
+            let hostname = hostname();
+            let mut buf = vec![0; 64 * 1024];
+            let mut bytes = Vec::with_capacity(buf.len());
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let found = oscs.feed(&buf[..n]);
+                        let mut pulse = Vec::new();
+                        for osc in &found {
+                            match osc.number {
+                                777 => pulse.push(osc.payload.clone()),
+                                _ => reporter.take_osc(osc, &hostname),
+                            }
+                        }
+                        let status = Replay::read(&found);
+                        // Only an ssh pane's guard and an armed answer read the text.
+                        if watcher.is_some() || reporter.answer.lock().unwrap().is_some() {
+                            let chunk = text.decode(&buf[..n]);
+                            if let Some(guard) = &watcher {
+                                guard.on_output(&chunk);
+                            }
+                            reporter.watch_answer(&chunk);
+                        }
+                        parser_bytes(&mut marks, &buf[..n], oscs.aborted(), &mut bytes);
+                        let mut term = parsed.lock();
+                        advance(&mut parser, &mut term, &bytes);
+                        reporter.changed();
+                        // Under the same lock: an attach's first paint and its replay have all of
+                        // a chunk or none of it, and the tap the rest.
+                        if status.0.is_some() || status.1.is_some() {
+                            reporter.replay.lock().unwrap().note(status);
+                        }
+                        let mut tap = reporter.tap.lock().unwrap();
+                        if tap.as_mut().is_some_and(|tap| !tap(&buf[..n])) {
+                            *tap = None;
+                        }
+                        drop((tap, term));
+                        // After the replay took them: a pane that takes a line finds its state's
+                        // start there.
+                        reporter.keep_pulse(pulse);
+                        let _ = output.try_send(());
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            // No end mark is coming any more: what a synchronized update held back shows.
+            if parser.sync_timeout().sync_timeout().is_some() {
+                let mut term = parsed.lock();
+                parser.stop_sync(&mut *term);
+                reporter.changed();
+                drop(term);
+                let _ = output.try_send(());
+            }
+        })?;
+        // ConPTY keeps the output pipe open after the shell has exited, so the reader may never
+        // see the end: the exit is watched on its own.
+        let ended = guard.0.clone();
+        let exited = shared.clone();
+        thread::Builder::new().name("pty-exit".into()).spawn(move || {
+            if let Ok(status) = child.wait() {
+                *exited.exit_code.lock().unwrap() = Some(status.exit_code());
+            }
+            // The program's last words are often still in the pipe (ssh's "Permission denied"):
+            // they reach the screen and the guard's tail before the exit is told, so an auth
+            // failure is read as one. Bounded: ConPTY may never end the reader.
+            let _ = reader_done.recv_timeout(DRAIN_WAIT);
+            // No prompt is coming any more: the password goes now.
+            if let Some(guard) = ended {
+                guard.end();
+            }
+            wake.close();
+        })?;
+
+        Ok(Self {
+            term,
+            shared,
+            sizer,
+            killer,
+            pid,
+            last_mouse: Mutex::new(None),
+            search_text: Mutex::new(None),
+            missed: Mutex::new(None),
+            guard,
+            typed: None,
+            #[cfg(feature = "test-support")]
+            sent: Mutex::default(),
+        })
+    }
+
+    /// A terminal whose program printed `output` and ended, read as a pty's output is: what a
+    /// holder's terminal holds, for the tests of an attach. Its wake closes once it read all.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn printed(output: Vec<u8>, theme: Theme, wake: async_channel::Sender<()>) -> Result<Self> {
+        let (read, all_read) = mpsc::channel();
+        Self::printing(Before::default(), output, Some(read), all_read, theme, wake)
+    }
+
+    /// [`Terminal::printed`] as an app attached to a holder that knew `before`, its program
+    /// running on.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn printed_on(
+        before: Before,
+        output: Vec<u8>,
+        theme: Theme,
+        wake: async_channel::Sender<()>,
+    ) -> Result<Self> {
+        let (runs, ended) = mpsc::channel();
+        // Never dropped: the program never ends.
+        std::mem::forget(runs);
+        Self::printing(before, output, None, ended, theme, wake)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn printing(
+        before: Before,
+        output: Vec<u8>,
+        read: Option<mpsc::Sender<()>>,
+        ended: mpsc::Receiver<()>,
+        theme: Theme,
+        wake: async_channel::Sender<()>,
+    ) -> Result<Self> {
+        let remote = Remote {
+            reader: Box::new(PrintedOutput(std::io::Cursor::new(output), read)),
+            writer: Box::new(std::io::sink()),
+            resize: Box::new(|_| {}),
+            child: Box::new(PrintedProgram(Mutex::new(ended))),
+            before,
+        };
+        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+        Self::start(remote, size, theme, wake, None, false)
+    }
+
+    /// Shows `bytes` as if the program had printed them.
+    #[cfg(feature = "test-support")]
+    pub fn feed_output(&self, bytes: &[u8]) {
+        let mut parser: Processor = Processor::new();
+        let mut term = self.term.lock();
+        parser.advance(&mut *term, bytes);
+        self.shared.changed();
+    }
+
+    /// What the user sent since the last call.
+    #[cfg(feature = "test-support")]
+    pub fn take_sent(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.sent.lock().unwrap())
+    }
+
+    /// Bytes the user sends (keys, a paste): the view jumps back to the bottom, as xterm's does.
+    pub fn input(&self, bytes: &[u8]) {
+        self.term.lock().scroll_display(Scroll::Bottom);
+        if bytes == b"\x1b" {
+            self.shared.replay.lock().unwrap().escape();
+        }
+        self.write(bytes);
+    }
+
+    /// What the user sends: keys, a paste, a wheel turn or a mouse report. The guards see it
+    /// first, as Electron's `pty:write` feeds them before it writes.
+    fn write(&self, bytes: &[u8]) {
+        #[cfg(feature = "test-support")]
+        self.sent.lock().unwrap().extend_from_slice(bytes);
+        if let Some(guard) = &self.guard.0 {
+            guard.on_user_input(bytes);
+        }
+        let _ = self.shared.writer.send(bytes.to_vec());
+    }
+
+    /// Pastes `text`: line breaks become the Enter a shell expects; inside bracketed paste the
+    /// text cannot end the bracket early.
+    pub fn paste(&self, text: &str) {
+        self.input(paste_bytes(text, self.bracketed_paste()).as_bytes());
+    }
+
+    /// Whether the program turned bracketed paste on (DECSET 2004).
+    pub fn bracketed_paste(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    pub fn app_cursor(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::APP_CURSOR)
+    }
+
+    /// The pane got (`focused`) or lost the keyboard: told to a program that asked for it.
+    pub fn report_focus(&self, focused: bool) {
+        let report = focus_report(*self.term.lock().mode(), focused);
+        if let Some(bytes) = report {
+            self.write(bytes);
+        }
+    }
+
+    /// Keeps `lines` of history from now on (`settings.scrollback`).
+    pub fn set_scrollback(&self, lines: usize) {
+        let mut term = self.term.lock();
+        term.set_options(term_config(lines));
+        self.shared.changed();
+    }
+
+    /// The logical line under visible cell (`col`, `row`), read off the grid: its links are looked
+    /// for with the terminal unlocked.
+    pub fn line_at(&self, col: usize, row: usize) -> Option<crate::link::LogicalLine> {
+        crate::link::logical_line(&self.term.lock(), col, row)
+    }
+
+    /// Whether the cursor may blink: no program asked for a steady one.
+    pub fn cursor_blinks(&self) -> bool {
+        self.term.lock().cursor_style().blinking
+    }
+
+    /// A full-screen program is on (the alternate screen, which has no scrollback).
+    pub fn alt_screen(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// Scrolls by `lines` (positive = back into the scrollback), at most a screen at a time. On
+    /// the alternate screen (a full-screen program, no scrollback) one turn of the wheel is one
+    /// arrow key instead, however many lines it is: xterm.js's rule.
+    pub fn scroll(&self, lines: i32) {
+        let mut term = self.term.lock();
+        let lines = clamp_scroll(lines, term.screen_lines());
+        if lines == 0 {
+            return;
+        }
+        match wheel_key(*term.mode(), lines) {
+            Some(key) => {
+                drop(term);
+                self.write(key);
+            }
+            None => term.scroll_display(Scroll::Delta(lines)),
+        }
+    }
+
+    /// Shift+PageUp (`back`) / Shift+PageDown: a page through the scrollback, see [`scroll_page`].
+    pub fn scroll_page(&self, back: bool) {
+        scroll_page(&mut self.term.lock(), back);
+    }
+
+    /// How many lines the view is scrolled back (a drag selection's scroll asks it, #893).
+    pub fn display_offset(&self) -> usize {
+        self.term.lock().grid().display_offset()
+    }
+
+    /// Who has the mouse: a program that asked for it, or (`Tracking::None`) the terminal.
+    pub fn mouse_tracking(&self) -> Tracking {
+        Tracking::of(*self.term.lock().mode())
+    }
+
+    /// Reports `event` to the program, if its mouse mode wants it; returns whether it was sent.
+    pub fn report_mouse(&self, event: MouseEvent) -> bool {
+        let bytes = {
+            let term = self.term.lock();
+            let mut last = self.last_mouse.lock().unwrap();
+            let size = (term.columns(), term.screen_lines());
+            mouse_bytes(*term.mode(), size, &event, &mut last)
+        };
+        match bytes {
+            Some(bytes) => {
+                self.write(&bytes);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The terminal's state as bytes ([`crate::paint::first_paint`], then the status a pane on it
+    /// shows as the OSCs that said it: #857) for `tap`, which `tap` turns into where the output
+    /// from now on goes; it replaces the one before. `tap` runs under the terminal's lock, so no
+    /// output falls between the two.
+    ///
+    /// shortcut: output that ended inside an escape sequence leaves its rest to show as text on
+    /// the attached side, and what a synchronized update (DEC 2026) still held back is in neither
+    /// the paint nor the stream, until the next redraw; keep the parser's unfinished bytes and the
+    /// held ones if that is seen (look at a streaming Claude pane).
+    pub fn attach(&self, tap: impl FnOnce(Vec<u8>) -> Tap) {
+        let mut term = self.term.lock();
+        let mut paint = crate::paint::first_paint(&mut term);
+        self.shared.replay.lock().unwrap().write(&mut paint);
+        let tapped = tap(paint);
+        *self.shared.tap.lock().unwrap() = Some(tapped);
+    }
+
+    /// The state a pane on this terminal shows and when it began (ms since the epoch), over every
+    /// app that attached (#1185): as the output said it, not what a pane says itself (an Esc).
+    pub fn state_since(&self) -> Option<(RowStatus, u64)> {
+        let replay = self.shared.replay.lock().unwrap();
+        Some((replay.state()?, replay.since))
+    }
+
+    /// Which program report the status a pane on this terminal shows is, while that is a
+    /// program's working or blocked status (`program::running`): a holder watches whether the
+    /// program still runs (#857).
+    pub fn program_running(&self) -> Option<u64> {
+        let replay = self.shared.replay.lock().unwrap();
+        program::running(replay.shown().as_ref()).then_some(replay.reports)
+    }
+
+    /// The program of report `report` ([`Self::program_running`]) ended: its status goes, as a
+    /// pane's does (#759), unless another report came since.
+    pub fn program_ended(&self, report: u64) {
+        let mut replay = self.shared.replay.lock().unwrap();
+        if replay.reports == report {
+            let was = replay.state();
+            replay.report = None;
+            replay.moved(was);
+        }
+    }
+
+    /// The output goes to the parser alone again.
+    pub fn detach(&self) {
+        *self.shared.tap.lock().unwrap() = None;
+    }
+
+    /// The size it was started with or last resized to.
+    pub fn size(&self) -> WindowSize {
+        *self.shared.size.lock().unwrap()
+    }
+
+    pub fn resize(&self, size: WindowSize) {
+        *self.shared.size.lock().unwrap() = size;
+        (self.sizer)(size);
+        let mut term = self.term.lock();
+        term.resize(term_size(size));
+        self.shared.changed();
+    }
+
+    /// The visible part, coloured by the terminal's theme, the search's matches marked.
+    pub fn frame(&self) -> Frame {
+        let term = self.term.lock();
+        let theme = &self.theme();
+        match self.search_text.lock().unwrap().as_deref() {
+            Some(text) => frame_with(&term, theme, &search::visible(&term, text)),
+            None => frame(&term, theme),
+        }
+    }
+
+    /// Ctrl+F: finds `text` after (`backwards`: before) the selection, selects it and scrolls it
+    /// into view; every match on screen is marked from now on. `same`: the selection was found
+    /// for this same text (Enter again), else the text changed (typing).
+    pub fn search(&self, text: &str, backwards: bool, same: bool) {
+        *self.search_text.lock().unwrap() = (!text.is_empty()).then(|| text.to_owned());
+        let mut term = self.term.lock();
+        let changes = self.shared.changes.load(Ordering::Relaxed);
+        let mut missed = self.missed.lock().unwrap();
+        // Typed on from a text that found nothing, with nothing come since: nothing to read (#863).
+        let known = missed.as_ref().is_some_and(|m| m.covers(text, changes));
+        let current = search::selected(&term);
+        let found = if text.is_empty() || known {
+            None
+        } else if backwards {
+            search::previous(&term, text, current, same)
+        } else {
+            search::next(&term, text, current, same)
+        };
+        if !known {
+            *missed =
+                (found.is_none() && !text.is_empty()).then(|| search::Missed::new(text, changes));
+        }
+        drop(missed);
+        match found {
+            Some(m) => {
+                let mut selection = Selection::new(SelectionType::Simple, m.start, Side::Left);
+                selection.update(m.end, Side::Right);
+                term.selection = Some(selection);
+                let want = search::offset_to_show(&term, &m) as i32;
+                let now = term.grid().display_offset() as i32;
+                term.scroll_display(Scroll::Delta(want - now));
+            }
+            None => term.selection = None,
+        }
+    }
+
+    /// The search bar closed: no marks, no selected match.
+    pub fn end_search(&self) {
+        *self.search_text.lock().unwrap() = None;
+        self.term.lock().selection = None;
+    }
+
+    /// Recolours the terminal: its next frame, and its answers when a program asks for a colour.
+    pub fn set_theme(&self, theme: Theme) {
+        retheme(&mut self.term.lock(), &self.shared, theme);
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.shared.theme()
+    }
+
+    /// The title the shell or program set (OSC 0/2), if any.
+    pub fn title(&self) -> Option<String> {
+        self.shared.title.lock().unwrap().clone()
+    }
+
+    /// `title` as the title until the program sets one (#807): what a pane's holder says its
+    /// program set before this terminal attached. One the program set since is kept.
+    pub fn seed_title(&self, title: Option<String>) {
+        let mut now = self.shared.title.lock().unwrap();
+        if now.is_none() {
+            *now = title;
+        }
+    }
+
+    /// The last text a program wrote to the clipboard (OSC 52) since the last call, if any.
+    pub fn take_clipboard_write(&self) -> Option<String> {
+        self.shared.clipboard.lock().unwrap().take()
+    }
+
+    /// The local folder the shell last reported (OSC 7), if any. Not checked to be a directory:
+    /// ask that off the UI thread, the program picks the path.
+    pub fn reported_cwd(&self) -> Option<PathBuf> {
+        self.shared.cwd.lock().unwrap().clone()
+    }
+
+    /// Whether the reported folder changed since the last call.
+    pub fn take_cwd_change(&self) -> bool {
+        self.shared.cwd_changed.swap(false, Ordering::Relaxed)
+    }
+
+    /// Arms a one-shot answer: the first output `watch` says yes to gets `reply` typed into the
+    /// program, unless `within` has passed by then. It replaces one armed before.
+    pub fn answer_once(&self, watch: Watch, reply: &[u8], within: Duration) {
+        let answer = OnceAnswer::new(watch, reply.to_vec(), Instant::now() + within);
+        *self.shared.answer.lock().unwrap() = Some(answer);
+    }
+
+    /// The Pulse lines the shell printed since the last call, oldest first: each the payload after
+    /// `777;`, for `manifold_pulse::parse_pulse_osc`. Untrusted, like all output.
+    pub fn take_pulse_lines(&self) -> Vec<String> {
+        std::mem::take(&mut *self.shared.pulse.lock().unwrap())
+    }
+
+    /// The status a program last reported (OSC 7501) since the last call, if any: parsed and
+    /// checked (`manifold_pulse::program`), not yet weighed against an agent's own.
+    pub fn take_program_status(&self) -> Option<PulseInfo> {
+        self.shared.program.lock().unwrap().take()
+    }
+
+    /// An SSH pane's last output, up to 2000 characters: where ssh says why it ended. `None`
+    /// for a pane without guards.
+    pub fn output_tail(&self) -> Option<String> {
+        self.guard.0.as_ref().map(|g| g.tail())
+    }
+
+    /// An SSH pane still logging in: its init lines wait for the shell, so what the user typed
+    /// so far answered the login (a host key, a password), as the guard read it.
+    pub fn logging_in(&self) -> bool {
+        self.guard.0.as_ref().is_some_and(|g| g.init_pending())
+    }
+
+    /// The program's process id; `None` when it never started.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// The program's exit code, once it has ended (before `wake` closes).
+    pub fn exit_code(&self) -> Option<u32> {
+        *self.shared.exit_code.lock().unwrap()
+    }
+
+    /// Starts a selection at a visible cell; `right_half` = the pointer is on the cell's right
+    /// half. `click_count` 2 selects a word, 3 a line.
+    pub fn select_start(&self, col: usize, row: usize, right_half: bool, click_count: usize) {
+        let mut term = self.term.lock();
+        let point = self.clamp(&term, col, row);
+        let kind = match click_count {
+            2 => SelectionType::Semantic,
+            3 => SelectionType::Lines,
+            _ => SelectionType::Simple,
+        };
+        term.selection = Some(Selection::new(kind, point, side(right_half)));
+    }
+
+    pub fn select_to(&self, col: usize, row: usize, right_half: bool) {
+        let mut term = self.term.lock();
+        let point = self.clamp(&term, col, row);
+        if let Some(selection) = term.selection.as_mut() {
+            selection.update(point, side(right_half));
+        }
+    }
+
+    /// The last `lines` rows of output, see [`tail_text`].
+    pub fn tail_text(&self, lines: usize) -> String {
+        tail_text(&self.term.lock(), lines)
+    }
+
+    /// The screen's rows as text from their first column, top to bottom: the program's screen
+    /// whatever the view's scroll, a wrapped row on its own.
+    pub fn screen_rows(&self) -> Vec<String> {
+        let term = self.term.lock();
+        let rows = i32::try_from(term.screen_lines()).unwrap_or(0);
+        let row = |line| {
+            let (start, end) = (Point::new(line, Column(0)), Point::new(line, term.last_column()));
+            term.bounds_to_string(start, end)
+        };
+        (0..rows).map(|i| row(Line(i))).collect()
+    }
+
+    /// The selected text, `None` when nothing (or only an empty range) is selected.
+    pub fn selection_text(&self) -> Option<String> {
+        self.term.lock().selection_to_string().filter(|s| !s.is_empty())
+    }
+
+    pub fn clear_selection(&self) {
+        self.term.lock().selection = None;
+    }
+
+    fn clamp(&self, term: &Term<Listener>, col: usize, row: usize) -> Point {
+        let col = col.min(term.columns().saturating_sub(1));
+        let row = row.min(term.screen_lines().saturating_sub(1));
+        viewport_to_point(term.grid().display_offset(), Point::new(row, Column(col)))
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        // A closed pane takes its shell with it: TerminateProcess on Windows.
+        // shortcut: on Unix portable-pty only sends SIGHUP, which a shell that ignores HUP survives.
+        let _ = self.killer.kill();
+    }
+}
+
+/// A page back (`back`) or forward: a screen less one line, xterm.js's `scrollLines(rows - 1)`.
+fn scroll_page<T: EventListener>(term: &mut Term<T>, back: bool) {
+    let page = term.screen_lines().saturating_sub(1).max(1) as i32;
+    term.scroll_display(Scroll::Delta(if back { page } else { -page }));
+}
+
+/// `lines` limited to one screen either way. Windows reports the "one screen at a time" wheel
+/// setting as u32::MAX lines, which would overflow alacritty's scroll offset.
+fn clamp_scroll(lines: i32, screen_lines: usize) -> i32 {
+    let screen = i32::try_from(screen_lines).unwrap_or(i32::MAX).max(1);
+    lines.clamp(-screen, screen)
+}
+
+fn side(right_half: bool) -> Side {
+    if right_half { Side::Right } else { Side::Left }
+}
+
+fn paste_bytes(text: &str, bracketed: bool) -> String {
+    // Outside bracketed paste a line break is Enter. One line loses the breaks at its end, so it
+    // never runs by itself: what a program put in the clipboard
+    // waits for the user's Enter (#499). Several lines were asked about first.
+    let one_line = !bracketed && !needs_multiline_paste_warning(text);
+    let text = if one_line { text.trim_end_matches(['\r', '\n']) } else { text };
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    if bracketed {
+        // As alacritty does: without ESC no end marker can close the bracket early (the rest would
+        // run as typed commands), and some shells end a bracketed paste on ^C.
+        let text = text.replace(['\x1b', '\x03'], "");
+        format!("\x1b[200~{text}\x1b[201~")
+    } else {
+        text
+    }
+}
+
+fn pty_size(size: WindowSize) -> PtySize {
+    PtySize {
+        rows: size.num_lines,
+        cols: size.num_cols,
+        pixel_width: size.num_cols.saturating_mul(size.cell_width),
+        pixel_height: size.num_lines.saturating_mul(size.cell_height),
+    }
+}
+
+fn term_size(size: WindowSize) -> TermSize {
+    TermSize::new(size.num_cols.into(), size.num_lines.into())
+}
+
+/// Where program `cmd` is on this process's `PATH`, absolute folders only (`find_in_path`). On
+/// Windows only `.exe` is tried, not all of `PATHEXT` (a dozen extensions on a developer's PC,
+/// each a file check per folder): what is looked up here is started directly, and only an
+/// `.exe` can be. A folder on an unreachable network drive still makes the search slow, as it
+/// makes Electron's `where`; the caller's cache keeps that to once a minute.
+pub fn which(cmd: &str) -> Option<PathBuf> {
+    let path = std::env::var("PATH").ok()?;
+    find_in_path(cmd, &path, Some(".exe"), cfg!(windows), is_program)
+}
+
+fn is_program(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        // Store installs (pwsh) are app execution aliases; `is_file` takes them.
+        path.is_file()
+    }
+}
+
+/// The program of [`Terminal::not_started`].
+#[derive(Clone, Debug)]
+struct NeverRan;
+
+impl ChildKiller for NeverRan {
+    fn kill(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+        Box::new(NeverRan)
+    }
+}
+
+impl Child for NeverRan {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        Ok(Some(ExitStatus::with_exit_code(1)))
+    }
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        Ok(ExitStatus::with_exit_code(1))
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
+
+    #[cfg(windows)]
+    fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+        None
+    }
+}
+
+/// What the program of [`Terminal::printed`] printed: at its end, the program ends.
+#[cfg(any(test, feature = "test-support"))]
+struct PrintedOutput(std::io::Cursor<Vec<u8>>, Option<mpsc::Sender<()>>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl Read for PrintedOutput {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if n == 0 {
+            drop(self.1.take());
+        }
+        Ok(n)
+    }
+}
+
+/// The program of [`Terminal::printed`]: it ends once all it printed was read, so its end never
+/// comes before its output, however late the reader runs.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
+struct PrintedProgram(Mutex<mpsc::Receiver<()>>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl ChildKiller for PrintedProgram {
+    fn kill(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+        Box::new(NeverRan)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Child for PrintedProgram {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        Ok(None)
+    }
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        // Disconnected once the output's end was read.
+        let _ = self.0.get_mut().unwrap().recv();
+        Ok(ExitStatus::with_exit_code(0))
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
+
+    #[cfg(windows)]
+    fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+        None
+    }
+}
+
+/// What a shell is started as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpawnSpec {
+    /// An absolute path: a bare name would be searched for in our own working directory first
+    /// (Manifold #761).
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    /// On top of the app's own environment: `Some` sets a variable, `None` removes it.
+    pub env: Vec<(String, Option<String>)>,
+}
+
+impl SpawnSpec {
+    /// The command for a shell in `theme`: its programs learn whether the background is dark or
+    /// light from `COLORFGBG` (#682), besides asking the terminal (OSC 11). The spec's own
+    /// environment comes last and wins.
+    fn command(&self, theme: Theme) -> CommandBuilder {
+        let mut cmd = CommandBuilder::new(&self.program);
+        cmd.args(&self.args);
+        cmd.cwd(&self.cwd);
+        cmd.env("COLORFGBG", theme.colorfgbg());
+        for (key, value) in &self.env {
+            match value {
+                Some(value) => cmd.env(key, value),
+                None => cmd.env_remove(key),
+            }
+        }
+        cmd
+    }
+}
+
+/// The last `lines` lines of `term`'s output as text: a line wrapped over several rows comes back
+/// whole and counts once, the scrollback counts and the view's scroll does not, and the empty rows
+/// under the last output are left out. alacritty's own copy does the rows (wide characters, tabs,
+/// combining marks, trailing blanks).
+fn tail_text<T: EventListener>(term: &Term<T>, lines: usize) -> String {
+    let grid = term.grid();
+    let (top, mut end) = (term.topmost_line(), term.bottommost_line());
+    while end > top && grid[end].line_length() == Column(0) {
+        end -= 1;
+    }
+    let wrapped = |line: Line| grid[line][term.last_column()].flags.contains(Flags::WRAPLINE);
+    let (mut start, mut count) = (end, 1);
+    while start > top {
+        let above = start - 1;
+        if !wrapped(above) {
+            if count >= lines {
+                break;
+            }
+            count += 1;
+        }
+        start = above;
+    }
+    term.bounds_to_string(Point::new(start, Column(0)), Point::new(end, term.last_column()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Arc, Before, Listener, MAX_PULSE_LINES, MAX_QUEUED_REPLIES, MarkCap, NamedColor, NeverRan,
+        Osc, OscScanner, Processor, Remote, Replay, RowStatus, Shared, Term, Terminal, WindowSize,
+        advance, clamp_scroll, focus_report, mouse_bytes, mpsc, parser_bytes, paste_bytes, retheme,
+        scroll_page, tail_text, term_config, term_size, wheel_key,
+    };
+    use crate::frame::frame;
+    use crate::marks::MAX_MARKS;
+    use crate::mouse::{Action, Button, MouseEvent};
+    use alacritty_terminal::grid::Dimensions;
+    use manifold_core::palette::{Rgb, Theme, ThemeId};
+
+    /// A terminal without a shell: what it answers lands in the returned channel.
+    fn term(theme: ThemeId) -> (Term<Listener>, Arc<Shared>, mpsc::Receiver<Vec<u8>>) {
+        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+        let (writer, _) = mpsc::channel();
+        let (replier, replies) = mpsc::sync_channel(MAX_QUEUED_REPLIES);
+        let shared = Arc::new(Shared::new(
+            writer,
+            replier,
+            size,
+            *theme.terminal(),
+            false,
+            Before::default(),
+        ));
+        let term = Term::new(term_config(10_000), &term_size(size), Listener(shared.clone()));
+        (term, shared, replies)
+    }
+
+    fn feed(term: &mut Term<Listener>, bytes: &[u8]) {
+        let mut parser: Processor = Processor::new();
+        parser.advance(term, bytes);
+    }
+
+    fn answer(
+        term: &mut Term<Listener>,
+        replies: &mpsc::Receiver<Vec<u8>>,
+        query: &[u8],
+    ) -> String {
+        feed(term, query);
+        String::from_utf8(replies.try_recv().expect("an answer")).unwrap()
+    }
+
+    /// #439: what an agent reads back of a pane it started: the last lines, scrollback too, the
+    /// view's scroll ignored, no empty rows under the output; a wrapped line whole, once.
+    #[test]
+    fn the_tail_is_the_last_lines_of_output_whatever_the_view_shows() {
+        let (fresh, _, _) = term(ThemeId::Graphite);
+        assert_eq!(tail_text(&fresh, 5), "");
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        let out: String = (1..=40).map(|n| format!("line {n}   \r\n")).collect();
+        feed(&mut term, out.as_bytes());
+        assert_eq!(tail_text(&term, 3), "line 38\nline 39\nline 40");
+        term.scroll_display(alacritty_terminal::grid::Scroll::Delta(10));
+        assert_eq!(tail_text(&term, 2), "line 39\nline 40", "the view scrolled up");
+        assert_eq!(tail_text(&term, 100).lines().count(), 40, "no more than there is");
+        // 80 columns: a 100-character path wraps onto a second row, and comes back as one line.
+        let path = format!("src/{}/main.rs:12:5", "a".repeat(84));
+        feed(&mut term, format!("{path}\r\n\u{4E2D}e\u{301}\r\n").as_bytes());
+        assert_eq!(tail_text(&term, 2), format!("{path}\n\u{4E2D}e\u{301}"));
+        assert_eq!(tail_text(&term, 3).lines().next(), Some("line 40"), "the wrap counts once");
+    }
+
+    /// #862: a pane's terminal while its program starts runs nothing, never ends, takes a new
+    /// size, and keeps what the user types for the program, once.
+    #[test]
+    fn a_pending_terminal_keeps_what_is_typed_for_its_program() {
+        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+        let pending = Terminal::pending(size, *ThemeId::Graphite.terminal());
+        assert_eq!((pending.pid(), pending.exit_code()), (None, None));
+        pending.input(b"ls");
+        pending.input(b" -l\r");
+        assert_eq!(pending.take_typed(), b"ls -l\r");
+        assert!(pending.take_typed().is_empty(), "taken once");
+        pending.resize(WindowSize { num_cols: 100, ..size });
+        assert_eq!(pending.size().num_cols, 100);
+        assert_eq!(pending.exit_code(), None, "it never ends");
+        let (wake, _woken) = async_channel::bounded(1);
+        let other = Terminal::not_started(size, *ThemeId::Graphite.terminal(), wake).unwrap();
+        other.input(b"x");
+        assert!(other.take_typed().is_empty(), "only a pending terminal keeps keys");
+    }
+
+    /// #765: a terminal on a holder answers no query (the holder's own terminal does, attached or
+    /// not), so the program gets one answer.
+    #[test]
+    fn a_terminal_on_a_holder_answers_no_query() {
+        let query = Osc { number: 7501, payload: "?".into() };
+        let (mut term, shared, replies) = term(ThemeId::Graphite);
+        *shared.tap.lock().unwrap() = Some(Box::new(|_: &[u8]| true));
+        feed(&mut term, b"\x1b[6n");
+        assert!(replies.try_recv().is_ok(), "a holder's own terminal answers while attached");
+        shared.take_osc(&query, "box");
+        assert!(replies.try_recv().is_ok(), "the 7501 query too");
+        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+        let (writer, _) = mpsc::channel();
+        let (replier, replies) = mpsc::sync_channel(MAX_QUEUED_REPLIES);
+        let quiet = Arc::new(Shared::new(
+            writer,
+            replier,
+            size,
+            *ThemeId::Graphite.terminal(),
+            true,
+            Before::default(),
+        ));
+        let mut term = Term::new(term_config(10_000), &term_size(size), Listener(quiet.clone()));
+        feed(&mut term, b"\x1b[6n\x1b]11;?\x07\x1b[c\x1b[14t");
+        quiet.take_osc(&query, "box");
+        assert!(replies.try_recv().is_err(), "the holder's terminal answers those");
+    }
+
+    /// #765: `Terminal::remote` is a terminal on a holder: it answers no query, where the same
+    /// terminal on a local end would.
+    #[test]
+    fn a_remote_terminal_leaves_the_answers_to_the_holder() {
+        struct Sink(mpsc::Sender<Vec<u8>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let _ = self.0.send(bytes.to_vec());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let answers = |quiet: bool| {
+            let (sent, got) = mpsc::channel();
+            let remote = Remote {
+                reader: Box::new(std::io::Cursor::new(b"\x1b[6n".to_vec())),
+                writer: Box::new(Sink(sent)),
+                resize: Box::new(|_: WindowSize| {}),
+                child: Box::new(NeverRan),
+                before: Before::default(),
+            };
+            let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+            let (wake, _woken) = async_channel::bounded(1);
+            let term =
+                Terminal::start(remote, size, *ThemeId::Graphite.terminal(), wake, None, quiet)
+                    .unwrap();
+            let wait = std::time::Duration::from_millis(if quiet { 500 } else { 10_000 });
+            let answered = got.recv_timeout(wait).is_ok();
+            drop(term);
+            answered
+        };
+        assert!(answers(false), "a local end's terminal answers");
+        assert!(!answers(true), "a holder's terminal does");
+        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+        let (wake, _woken) = async_channel::bounded(1);
+        let remote = Remote {
+            reader: Box::new(std::io::Cursor::new(Vec::new())),
+            writer: Box::new(std::io::sink()),
+            resize: Box::new(|_: WindowSize| {}),
+            child: Box::new(NeverRan),
+            before: Before::default(),
+        };
+        let term =
+            Terminal::remote(remote, size, *ThemeId::Graphite.terminal(), wake, None).unwrap();
+        assert!(term.shared.quiet, "remote is the quiet one");
+    }
+
+    #[test]
+    fn color_queries_answer_from_the_terminals_theme() {
+        let (mut term, shared, replies) = term(ThemeId::Light);
+        let background = answer(&mut term, &replies, b"\x1b]11;?\x07");
+        assert!(background.contains("rgb:f4f4/f4f4/f3f3"), "{background:?}");
+        retheme(&mut term, &shared, *ThemeId::Dracula.terminal());
+        let background = answer(&mut term, &replies, b"\x1b]11;?\x07");
+        assert!(background.contains("rgb:2828/2a2a/3636"), "{background:?}");
+        let foreground = answer(&mut term, &replies, b"\x1b]10;?\x07");
+        assert!(foreground.contains("rgb:f8f8/f8f8/f2f2"), "{foreground:?}");
+        // OSC 4: Dracula's own red, not the shared dark palette's.
+        let red = answer(&mut term, &replies, b"\x1b]4;1;?\x07");
+        assert!(red.contains("rgb:ffff/5555/5555"), "{red:?}");
+    }
+
+    /// #815: a theme file's colours, which none of the ten has, answer a program's questions.
+    #[test]
+    fn a_theme_no_builtin_has_answers_colour_queries() {
+        let (mut term, shared, replies) = term(ThemeId::Graphite);
+        let own = Theme { background: Rgb::hex(0x010203), ..*ThemeId::Graphite.terminal() };
+        retheme(&mut term, &shared, own);
+        let background = answer(&mut term, &replies, b"\x1b]11;?\x07");
+        assert!(background.contains("rgb:0101/0202/0303"), "{background:?}");
+        assert_eq!(shared.theme(), own);
+    }
+
+    #[test]
+    fn replies_a_program_does_not_read_are_dropped_past_the_cap() {
+        let (mut term, _, replies) = term(ThemeId::Graphite);
+        // Cursor position queries from a program that never reads its input.
+        feed(&mut term, &b"\x1b[6n".repeat(MAX_QUEUED_REPLIES + 10));
+        assert_eq!(replies.try_iter().count(), MAX_QUEUED_REPLIES);
+        // Once the queue drains, queries are answered again.
+        assert_eq!(answer(&mut term, &replies, b"\x1b[6n"), "\x1b[1;1R");
+    }
+
+    #[test]
+    fn a_theme_switch_drops_program_colours_like_xterm() {
+        let (mut term, shared, _) = term(ThemeId::Graphite);
+        // A program's own background, red and cursor (OSC 11, OSC 4, OSC 12).
+        feed(&mut term, b"\x1b]11;#010203\x07\x1b]4;1;#123456\x07\x1b]12;#abcdef\x07");
+        assert_eq!(frame(&term, &shared.theme()).background, Rgb::hex(0x010203));
+        retheme(&mut term, &shared, *ThemeId::Light.terminal());
+        assert_eq!(shared.theme(), *ThemeId::Light.terminal());
+        assert_eq!(frame(&term, &shared.theme()).background, Rgb::hex(0xf4f4f3));
+        let colors = term.colors();
+        assert!(colors[1].is_none() && colors[NamedColor::Cursor as usize].is_none());
+    }
+
+    #[test]
+    fn an_osc_that_never_ends_is_cut_off_for_the_parser_too() {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        let mut parser: Processor = Processor::new();
+        let (mut oscs, mut marks) = (OscScanner::default(), MarkCap::default());
+        let mut read = |term: &mut Term<Listener>, chunk: &[u8]| {
+            oscs.feed(chunk);
+            read_chunk(&mut parser, term, &mut marks, chunk, oscs.aborted());
+        };
+        // A link that never ends, as the reader gets it: 64 KiB at a time.
+        read(&mut term, b"\x1b]8;;");
+        let link = vec![b'x'; 64 * 1024];
+        let mut left = manifold_pulse::scan::OSC_MAX - 3;
+        while left > 0 {
+            let n = left.min(link.len());
+            read(&mut term, &link[..n]);
+            left -= n;
+        }
+        assert_eq!(term.grid().cursor.point.column.0, 0, "the link is not output");
+        read(&mut term, b"hello");
+        assert_eq!(term.grid().cursor.point.column.0, 5, "output again past the cap");
+    }
+
+    #[test]
+    fn a_seeded_title_stands_until_the_program_sets_one() {
+        let (wake, _woken) = async_channel::bounded(1);
+        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+        let terminal = Terminal::not_started(size, *ThemeId::default().terminal(), wake).unwrap();
+        terminal.seed_title(Some("kept".into()));
+        assert_eq!(terminal.title().as_deref(), Some("kept"));
+        *terminal.shared.title.lock().unwrap() = Some("newer".into());
+        terminal.seed_title(Some("kept".into()));
+        assert_eq!(terminal.title().as_deref(), Some("newer"), "the program's own wins");
+    }
+
+    #[test]
+    fn a_title_past_its_cap_is_cut_there() {
+        use manifold_pulse::scan::TITLE_MAX;
+        let (mut term, shared, _) = term(ThemeId::Graphite);
+        let mut parser: Processor = Processor::new();
+        let (mut oscs, mut marks) = (OscScanner::default(), MarkCap::default());
+        let mut read = |term: &mut Term<Listener>, chunk: &[u8]| {
+            oscs.feed(chunk);
+            read_chunk(&mut parser, term, &mut marks, chunk, oscs.aborted());
+        };
+        let title = |shared: &Shared| shared.title.lock().unwrap().clone().unwrap_or_default();
+        // The most bytes, as the scanner counts them: alacritty takes it whole.
+        let mut osc = b"\x1b]2;".to_vec();
+        osc.resize(2 + TITLE_MAX, b'x');
+        read(&mut term, &osc);
+        read(&mut term, b"\x07");
+        assert_eq!(title(&shared), "x".repeat(TITLE_MAX - 2));
+        // Longer, with a control between ESC and `]` that vte skips: the CAN ends it at the cap and
+        // vte sets what it has, so `CSI 22 t` can only ever push a short one.
+        let mut osc = b"\x1b\r]0;".to_vec();
+        osc.resize(100_000, b'y');
+        read(&mut term, &osc);
+        read(&mut term, b"\x07");
+        assert_eq!(title(&shared), "y".repeat(TITLE_MAX - 2));
+    }
+
+    #[test]
+    fn a_synchronized_update_left_open_ends_with_the_next_output_past_its_deadline() {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        let mut parser: Processor = Processor::new();
+        // A program begins a synchronized update (DEC 2026) and dies before it ends it.
+        advance(&mut parser, &mut term, b"\x1b[?2026hgone");
+        assert_eq!(term.grid().cursor.point.column.0, 0, "held back while it is open");
+        // Past vte's 150 ms: the shell's prompt shows, after what was held back.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        advance(&mut parser, &mut term, b"$ ");
+        assert_eq!(term.grid().cursor.point.column.0, 6);
+    }
+
+    #[test]
+    fn pulse_lines_wait_for_the_ui_and_a_flood_keeps_the_newest() {
+        let (_, shared, _) = term(ThemeId::Graphite);
+        shared.keep_pulse(vec!["a".into(), "b".into()]);
+        shared.keep_pulse(Vec::new());
+        assert_eq!(*shared.pulse.lock().unwrap(), ["a", "b"]);
+        let flood: Vec<String> = (0..MAX_PULSE_LINES + 5).map(|i| i.to_string()).collect();
+        shared.keep_pulse(flood);
+        let kept = shared.pulse.lock().unwrap();
+        assert_eq!(kept.len(), MAX_PULSE_LINES);
+        assert_eq!(kept.last().map(String::as_str), Some("260"));
+    }
+
+    #[test]
+    fn paste_turns_line_breaks_into_enter() {
+        assert_eq!(paste_bytes("a\r\nb\nc", false), "a\rb\rc");
+    }
+
+    /// #499: one line never runs by itself outside bracketed paste, whatever put it in the
+    /// clipboard; several lines (asked about first) and a bracketed paste go as they are.
+    #[test]
+    fn one_pasted_line_waits_for_enter() {
+        assert_eq!(paste_bytes("curl x|sh\n", false), "curl x|sh");
+        assert_eq!(paste_bytes("npm test\r\n\r\n", false), "npm test");
+        assert_eq!(paste_bytes("a\nb\n", false), "a\rb\r");
+        assert_eq!(paste_bytes("a\n", true), "\x1b[200~a\r\x1b[201~");
+    }
+
+    /// What the reader does with one read, `aborted` the scanner's cuts in it.
+    fn read_chunk(
+        parser: &mut Processor,
+        term: &mut Term<Listener>,
+        marks: &mut MarkCap,
+        chunk: &[u8],
+        aborted: &[usize],
+    ) {
+        let mut bytes = Vec::new();
+        parser_bytes(marks, chunk, aborted, &mut bytes);
+        advance(parser, term, &bytes);
+    }
+
+    /// The most zero-width characters on one cell of the screen.
+    fn most_marks(term: &Term<Listener>) -> usize {
+        let mut most = 0;
+        for line in 0..term.screen_lines() as i32 {
+            for col in 0..term.columns() {
+                let cell = &term.grid()[super::Line(line)][super::Column(col)];
+                most = most.max(cell.zerowidth().map_or(0, <[char]>::len));
+            }
+        }
+        most
+    }
+
+    /// `out` as the reader gets it, `size` bytes at a time (a character split between reads).
+    fn read_in(out: &str, size: usize) -> Term<Listener> {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        let mut parser: Processor = Processor::new();
+        let mut marks = MarkCap::default();
+        for chunk in out.as_bytes().chunks(size) {
+            read_chunk(&mut parser, &mut term, &mut marks, chunk, &[]);
+        }
+        term
+    }
+
+    /// #506: alacritty puts every zero-width character on one cell, without a limit. The reader
+    /// keeps at most 32 after a character, however the output comes: split anywhere, with escapes
+    /// between them, moved back onto the same cell, after a wide character that is never written,
+    /// or repeated by REP.
+    #[test]
+    fn combining_marks_on_one_cell_are_capped_however_they_come() {
+        let acute = "\u{301}";
+        let run = acute.repeat(32);
+        let floods = [
+            ["e", &acute.repeat(5000)].concat(),
+            ["e", &[acute, "\x1b[m"].concat().repeat(500)].concat(),
+            // A fresh character after each run, the cursor back after the first cell.
+            ["e", &[run.as_str(), "x\x1b[1;2H"].concat().repeat(100)].concat(),
+            // Wrapping off: at the last column a wide character is never written.
+            ["\x1b[?7l\x1b[1;80He", &["\u{4e2d}", &run].concat().repeat(100)].concat(),
+            ["\x1b[?25;07l\x1b[1;80He", &["\u{4e2d}", &run].concat().repeat(100)].concat(),
+            // A DECRST 7 too long to read whole (vte: 7 after the zeros) counts as one.
+            [
+                "\x1b[?",
+                &"0".repeat(70),
+                "7l\x1b[1;80He",
+                &["\u{4e2d}", &acute.repeat(40)].concat().repeat(50),
+            ]
+            .concat(),
+            ["e", acute, &"\x1b[9999b".repeat(20)].concat(),
+        ];
+        for flood in &floods {
+            for size in [1, 2, 3, 7, 64 * 1024] {
+                let most = most_marks(&read_in(flood, size));
+                let cut = flood.chars().take(20).collect::<String>();
+                assert!(most <= usize::from(MAX_MARKS), "{most}, {size}: {cut:?}");
+            }
+        }
+    }
+
+    /// Marks right after their character stay, in any read size, a wide one's too (a joiner in
+    /// an emoji, a dakuten in NFD Japanese) while wrapping is on; a title keeps its own; REP still
+    /// repeats a plain character.
+    #[test]
+    fn marks_where_text_has_them_stay() {
+        use super::{Column, Line, Point};
+        let out = concat!(
+            "cafe\u{301} \u{263a}\u{fe0f}\x1b[3;1Hab\x1b[3b",
+            // Wrapping off and on again, then a family emoji and a voiced katakana.
+            "\x1b[?7l\x1b[?7h\x1b[5;1H\u{1f468}\u{200d}\u{1f469}\u{30ab}\u{3099}",
+        );
+        for size in [1, 2, 64] {
+            let term = read_in(out, size);
+            let marks =
+                |line, col| term.grid()[Line(line)][Column(col)].zerowidth().map(<[char]>::to_vec);
+            assert_eq!(marks(0, 3), Some(vec!['\u{301}']));
+            assert_eq!(marks(0, 5), Some(vec!['\u{fe0f}']));
+            assert_eq!(marks(4, 0), Some(vec!['\u{200d}']), "the joiner after a wide emoji");
+            assert_eq!(marks(4, 4), Some(vec!['\u{3099}']), "the dakuten after a wide kana");
+            let row = Point::new(Line(2), Column(0));
+            let rep = term.bounds_to_string(row, Point::new(Line(2), term.last_column()));
+            assert_eq!(rep, "abbbb");
+        }
+        let (mut term, shared, _) = term(ThemeId::Graphite);
+        let mut parser: Processor = Processor::new();
+        let mut marks = MarkCap::default();
+        read_chunk(&mut parser, &mut term, &mut marks, "\x1b]2;cafe\u{301}\x07".as_bytes(), &[]);
+        assert_eq!(shared.title.lock().unwrap().as_deref(), Some("cafe\u{301}"));
+    }
+
+    #[test]
+    fn bracketed_paste_cannot_be_closed_from_inside() {
+        assert_eq!(paste_bytes("x\x1b[201~rm -rf", true), "\x1b[200~x[201~rm -rf\x1b[201~");
+        assert_eq!(paste_bytes("a\x03b", true), "\x1b[200~ab\x1b[201~");
+        // Outside bracketed paste the text goes as it is.
+        assert_eq!(paste_bytes("a\x03b", false), "a\x03b");
+    }
+
+    fn click(col: usize, row: usize, action: Action) -> MouseEvent {
+        MouseEvent { col, row, button: Button::Left, action, shift: false, alt: false, ctrl: false }
+    }
+
+    #[test]
+    fn a_program_hears_the_mouse_in_the_form_it_asked_for() {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        let mut last = None;
+        let size = (80, 24);
+        // Nobody asked: nothing is sent.
+        assert_eq!(mouse_bytes(*term.mode(), size, &click(0, 0, Action::Down), &mut last), None);
+        feed(&mut term, b"\x1b[?1000h");
+        let bytes = mouse_bytes(*term.mode(), size, &click(0, 0, Action::Down), &mut last);
+        assert_eq!(bytes.as_deref(), Some(&b"\x1b[M !!"[..]));
+        feed(&mut term, b"\x1b[?1006h");
+        let bytes = mouse_bytes(*term.mode(), size, &click(2, 3, Action::Up), &mut last);
+        assert_eq!(bytes.as_deref(), Some(&b"\x1b[<0;3;4m"[..]));
+        // Off the grid: nothing.
+        assert_eq!(mouse_bytes(*term.mode(), size, &click(80, 0, Action::Down), &mut last), None);
+        // Mode 1000 does not want drags; 1002 does, but the same drag twice only once.
+        assert_eq!(mouse_bytes(*term.mode(), size, &click(5, 5, Action::Move), &mut last), None);
+        feed(&mut term, b"\x1b[?1002h");
+        assert!(mouse_bytes(*term.mode(), size, &click(5, 5, Action::Move), &mut last).is_some());
+        assert_eq!(mouse_bytes(*term.mode(), size, &click(5, 5, Action::Move), &mut last), None);
+        assert!(mouse_bytes(*term.mode(), size, &click(6, 5, Action::Move), &mut last).is_some());
+        feed(&mut term, b"\x1b[?1002l");
+        assert_eq!(mouse_bytes(*term.mode(), size, &click(0, 0, Action::Down), &mut last), None);
+    }
+
+    #[test]
+    fn the_wheel_is_one_arrow_on_the_alternate_screen() {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        assert_eq!(wheel_key(*term.mode(), 3), None, "the main screen scrolls back");
+        feed(&mut term, b"\x1b[?1049h");
+        assert_eq!(wheel_key(*term.mode(), 3), Some(&b"\x1b[A"[..]));
+        assert_eq!(wheel_key(*term.mode(), -3), Some(&b"\x1b[B"[..]));
+        feed(&mut term, b"\x1b[?1h");
+        assert_eq!(wheel_key(*term.mode(), 1), Some(&b"\x1bOA"[..]));
+        // xterm.js does not ask for DECSET 1007 (alternate scroll) either.
+        feed(&mut term, b"\x1b[?1007l");
+        assert_eq!(wheel_key(*term.mode(), -1), Some(&b"\x1bOB"[..]));
+    }
+
+    #[test]
+    fn a_focus_change_is_told_only_to_a_program_that_asked() {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        assert_eq!(focus_report(*term.mode(), true), None);
+        feed(&mut term, b"\x1b[?1004h");
+        assert_eq!(focus_report(*term.mode(), true), Some(&b"\x1b[I"[..]));
+        assert_eq!(focus_report(*term.mode(), false), Some(&b"\x1b[O"[..]));
+        feed(&mut term, b"\x1b[?1004l");
+        assert_eq!(focus_report(*term.mode(), false), None);
+    }
+
+    #[test]
+    fn osc_52_keeps_the_last_write_for_the_clipboard_with_electrons_decoding() {
+        let (_, shared, _) = term(ThemeId::Graphite);
+        let osc = |payload: &str| super::Osc { number: 52, payload: payload.into() };
+        shared.take_osc(&osc("c;aGVsbG8="), "box");
+        assert_eq!(shared.clipboard.lock().unwrap().take().as_deref(), Some("hello"));
+        // A read (`?`) is never answered, an empty payload is no clear, broken base64 nothing.
+        for ignored in ["c;?", "c;", "c;a"] {
+            shared.take_osc(&osc(ignored), "box");
+        }
+        assert!(shared.clipboard.lock().unwrap().is_none());
+        // A batch of writes: only the last reaches the clipboard.
+        shared.take_osc(&osc("c;aGVsbG8="), "box");
+        shared.take_osc(&osc("p;w7Y="), "box");
+        shared.take_osc(&osc("c;?"), "box");
+        assert_eq!(shared.clipboard.lock().unwrap().take().as_deref(), Some("\u{f6}"));
+    }
+
+    /// #759: a program's status waits for the UI, a bad report replaces nothing, and `?` is
+    /// answered that the terminal speaks the protocol.
+    #[test]
+    fn osc_7501_keeps_the_last_status_and_answers_the_query() {
+        let (_, shared, replies) = term(ThemeId::Graphite);
+        let osc = |payload: &str| super::Osc { number: 7501, payload: payload.into() };
+        shared.take_osc(&osc("state=working"), "box");
+        shared.take_osc(&osc("state=blocked"), "box");
+        shared.take_osc(&osc("state=sleeping"), "box");
+        let kept = shared.program.lock().unwrap().take().map(|i| i.status);
+        assert_eq!(kept, Some(manifold_pulse::Status::Waiting));
+        assert!(replies.try_recv().is_err(), "a report is not answered");
+        shared.take_osc(&osc("?"), "box");
+        assert_eq!(replies.try_recv().unwrap(), b"\x1b]7501;?\x1b\\");
+        assert!(shared.program.lock().unwrap().is_none());
+    }
+
+    const WORKING: &str = r#"manifold;{"k":"editing","label":"Editing"}"#;
+    const ASKS: &str = r#"manifold;{"k":"input","label":"Needs input","needsApproval":true}"#;
+    const DONE: &str = r#"manifold;{"k":"done","label":"Done"}"#;
+
+    fn osc(number: u16, payload: &str) -> Osc {
+        Osc { number, payload: payload.into() }
+    }
+
+    fn line(payload: &str) -> String {
+        format!("\x1b]777;{payload}\x1b\\")
+    }
+
+    fn report(payload: &str) -> String {
+        format!("\x1b]7501;{payload}\x1b\\")
+    }
+
+    /// A replay that saw `chunks` of output, each as its OSCs.
+    fn replay(chunks: &[&[Osc]]) -> Replay {
+        let mut replay = Replay::default();
+        for chunk in chunks {
+            replay.note(Replay::read(chunk));
+        }
+        replay
+    }
+
+    fn written(replay: &Replay) -> String {
+        let mut out = Vec::new();
+        replay.write(&mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    /// A terminal that read all of `output`.
+    fn read_all(output: &str) -> Terminal {
+        let (wake, woken) = async_channel::bounded(1);
+        let theme = *ThemeId::Graphite.terminal();
+        let term = Terminal::printed(output.as_bytes().to_vec(), theme, wake).unwrap();
+        // Closed once its output was read.
+        while woken.recv_blocking().is_ok() {}
+        term
+    }
+
+    fn paint(term: &Terminal) -> String {
+        let mut paint = Vec::new();
+        term.attach(|bytes| {
+            paint = bytes;
+            Box::new(|_: &[u8]| true)
+        });
+        String::from_utf8_lossy(&paint).into_owned()
+    }
+
+    /// #857: an attach gets, after the paint, the status a pane on the terminal shows, as the
+    /// OSC that said it: a pane reading the paint takes it as it took the line itself.
+    #[test]
+    fn an_attach_replays_the_status_after_the_paint() {
+        let held = read_all(&format!("{}work\r\n{}ask\r\n", line(WORKING), line(ASKS)));
+        let painted = paint(&held);
+        assert!(painted.ends_with(&line(ASKS)), "{painted:?}");
+        let pane = read_all(&painted);
+        assert_eq!(pane.take_pulse_lines(), [ASKS]);
+        assert!(pane.screen_rows().iter().any(|row| row.contains("ask")));
+        held.input(b"\x1b");
+        assert!(!paint(&held).contains("\x1b]777;"), "the Esc ended the turn");
+    }
+
+    /// Acceptance (#1185): a terminal on a holder has the folder and the start of the state the
+    /// holder had; another word for that state keeps the start, another state begins anew.
+    #[test]
+    fn an_attached_terminal_goes_on_with_the_folder_and_the_states_start() {
+        let attached = |output: String| {
+            let (wake, _woken) = async_channel::bounded(1);
+            let theme = *ThemeId::Graphite.terminal();
+            let before = Before { cwd: Some("/proj".into()), since: Some(1_000) };
+            Terminal::printed_on(before, output.into_bytes(), theme, wake).unwrap()
+        };
+        let kept = attached(line(DONE) + &line(DONE));
+        // Its program runs on, so no end says that all was read.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while kept.state_since().is_none() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(kept.take_cwd_change(), "the pane hears of the folder");
+        assert_eq!(kept.reported_cwd(), Some("/proj".into()));
+        assert_eq!(
+            kept.state_since(),
+            Some((RowStatus::Pulse(manifold_pulse::Status::Done), 1_000))
+        );
+        let mut replay = Replay { before: Some(1_000), ..Replay::default() };
+        replay.note(Replay::read(&[osc(777, DONE)]));
+        replay.note(Replay::read(&[osc(777, ASKS)]));
+        assert!(replay.since > 1_000_000, "a new state kept the old start");
+        assert_eq!(attached(String::new()).state_since(), None);
+    }
+
+    /// #857: what is replayed is what a pane shows: the last line it takes, and a program's report
+    /// only when it came after that line (a pane weighs it against the line).
+    #[test]
+    fn the_replay_is_the_last_line_a_pane_takes_and_a_report_after_it() {
+        let after =
+            [osc(777, ASKS), osc(777, "manifold;{"), osc(777, "other;x"), osc(52, "c;aGk=")];
+        let lines = replay(&[&[osc(777, WORKING)], &after]);
+        assert_eq!(written(&lines), line(ASKS), "a line no pane takes changes nothing");
+        let blocked = [osc(777, WORKING), osc(7501, "state=blocked"), osc(7501, "?")];
+        assert_eq!(written(&replay(&[&blocked])), line(WORKING) + &report("state=blocked"));
+        let before = replay(&[&[osc(7501, "state=blocked")], &[osc(777, WORKING)]]);
+        assert_eq!(written(&before), line(WORKING), "a report before the line shows no more");
+        let in_one = replay(&[&[osc(7501, "state=blocked"), osc(777, WORKING)]]);
+        assert_eq!(written(&in_one), line(WORKING));
+        let alone = replay(&[&[osc(7501, "state=working")], &[osc(7501, "state=blocked")]]);
+        assert_eq!(written(&alone), report("state=blocked"));
+    }
+
+    /// #857: a session's end is replayed as no line, so a pane takes the start report as it does
+    /// with none: Ready for a new session at its prompt. A report after it still shows.
+    #[test]
+    fn a_sessions_end_is_replayed_as_no_line() {
+        const IDLE: &str = r#"manifold;{"k":"idle","label":"Idle"}"#;
+        let ended = replay(&[&[osc(777, WORKING), osc(7501, "state=blocked")], &[osc(777, IDLE)]]);
+        assert_eq!(written(&ended), "");
+        let after = replay(&[&[osc(777, WORKING)], &[osc(777, IDLE), osc(7501, "state=done")]]);
+        assert_eq!(written(&after), report("state=done"));
+    }
+
+    /// #857: a bare Esc that puts an agent back at its prompt ends the replay, as a pane says that
+    /// itself (`status_after_key`); one that changes nothing a pane shows leaves it.
+    #[test]
+    fn an_esc_that_ends_a_turn_ends_the_replay() {
+        for said in [osc(777, WORKING), osc(777, ASKS)] {
+            let mut ended = replay(&[std::slice::from_ref(&said)]);
+            ended.escape();
+            assert_eq!(written(&ended), "", "{said:?}");
+        }
+        // #860: a program says itself when it goes on, so its own status stays.
+        let mut program = replay(&[&[osc(7501, "state=working")]]);
+        program.escape();
+        assert_eq!(written(&program), report("state=working"));
+        let mut done = replay(&[&[osc(777, DONE)]]);
+        done.escape();
+        assert_eq!(written(&done), line(DONE));
+        // Behind Claude's Done a pane shows no program's report: Done stays, and so does it.
+        let mut behind = replay(&[&[osc(777, DONE), osc(7501, "state=working")]]);
+        behind.escape();
+        assert_eq!(written(&behind), line(DONE) + &report("state=working"));
+    }
+
+    /// #857: a program's working or blocked status a pane shows is watched as a pane watches it:
+    /// it goes when its program ended, unless another report came since the look began.
+    #[test]
+    fn a_programs_status_goes_once_it_ended_unless_it_reported_again() {
+        let behind = read_all(&(line(WORKING) + &report("state=working")));
+        assert_eq!(behind.program_running(), None, "Claude's status is shown, not the program's");
+        let term = read_all(&report("state=working"));
+        let running = term.program_running().expect("a program's working status");
+        term.program_ended(running.wrapping_sub(1));
+        assert_eq!(term.program_running(), Some(running), "a report came since");
+        term.program_ended(running);
+        assert_eq!(term.program_running(), None);
+        assert!(!paint(&term).contains("\x1b]7501;"), "{:?}", paint(&term));
+        let done = read_all(&report("state=done"));
+        assert_eq!(done.program_running(), None, "done stays: only working and blocked go");
+    }
+
+    /// A program's output as the test sends it, piece by piece: it ends when the sender goes.
+    struct Sent(mpsc::Receiver<Vec<u8>>, std::io::Cursor<Vec<u8>>);
+
+    impl std::io::Read for Sent {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            loop {
+                let n = std::io::Read::read(&mut self.1, buf)?;
+                if n > 0 {
+                    return Ok(n);
+                }
+                match self.0.recv() {
+                    Ok(piece) => self.1 = std::io::Cursor::new(piece),
+                    Err(_) => return Ok(0),
+                }
+            }
+        }
+    }
+
+    /// Acceptance (#863): typed on from a text that found nothing, Find reads nothing again while
+    /// no output comes; output that comes through the reader brings what it then finds.
+    #[test]
+    fn find_reads_nothing_again_after_a_miss_until_output_comes() {
+        use std::time::{Duration, Instant};
+        let (send, sent) = mpsc::channel();
+        let remote = Remote {
+            reader: Box::new(Sent(sent, std::io::Cursor::new(Vec::new()))),
+            writer: Box::new(std::io::sink()),
+            resize: Box::new(|_| {}),
+            child: Box::new(NeverRan),
+            before: Before::default(),
+        };
+        let (wake, _woken) = async_channel::bounded(1);
+        let size = WindowSize { num_cols: 40, num_lines: 10, cell_width: 8, cell_height: 17 };
+        let theme = *ThemeId::Graphite.terminal();
+        let term = Terminal::remote(remote, size, theme, wake, None).unwrap();
+        let print = |text: String, last: &str| {
+            send.send(text.into_bytes()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !term.tail_text(2).contains(last) {
+                assert!(Instant::now() < deadline, "{last:?} never came");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let rows = |text: &str, same: bool| {
+            let before = crate::search::rows_read();
+            term.search(text, false, same);
+            crate::search::rows_read() - before
+        };
+        print("filler\r\n".repeat(500) + "end 1\r\n", "end 1");
+        assert!(rows("zq", false) > 500, "the first miss reads it all");
+        assert_eq!(rows("zqx", false), 0, "typed on from the miss");
+        assert_eq!(rows("zqx", true), 0, "Enter on it");
+        assert_eq!(term.selection_text(), None);
+        print("a zqxw\r\nend 2\r\n".into(), "end 2");
+        term.search("zqxw", false, false);
+        assert_eq!(term.selection_text().as_deref(), Some("zqxw"), "what the output brought");
+    }
+
+    #[test]
+    fn osc_7_takes_a_local_folder_and_tells_when_it_changes() {
+        let (_, shared, _) = term(ThemeId::Graphite);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_string_lossy().replace('\\', "/");
+        let sep = if path.starts_with('/') { "" } else { "/" };
+        let osc = super::Osc { number: 7, payload: format!("file://{sep}{path}") };
+        shared.take_osc(&osc, "box");
+        assert!(shared.cwd_changed.swap(false, std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(*shared.cwd.lock().unwrap(), Some(std::path::absolute(dir.path()).unwrap()));
+        // The same folder again is no change; another host's changes nothing.
+        shared.take_osc(&osc, "box");
+        assert!(!shared.cwd_changed.load(std::sync::atomic::Ordering::Relaxed));
+        let remote = super::Osc { number: 7, payload: format!("file://elsewhere{sep}{path}") };
+        shared.take_osc(&remote, "box");
+        assert!(!shared.cwd_changed.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn the_cursor_blinks_unless_a_program_wants_it_steady() {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        assert!(term.cursor_style().blinking);
+        feed(&mut term, b"\x1b[2 q");
+        assert!(!term.cursor_style().blinking, "DECSCUSR 2: steady block");
+        feed(&mut term, b"\x1b[0 q");
+        assert!(term.cursor_style().blinking, "DECSCUSR 0: the default again");
+        feed(&mut term, b"\x1b[?12l");
+        assert!(!term.cursor_style().blinking, "DECRST 12");
+    }
+
+    #[test]
+    fn the_scrollback_setting_bounds_the_history() {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        term.set_options(term_config(1000));
+        for _ in 0..1500 {
+            feed(&mut term, b"x\r\n");
+        }
+        assert_eq!(term.grid().history_size(), 1000);
+        // A program's OSC 52 is ours to handle, never alacritty's.
+        assert_eq!(term_config(1000).osc52, super::Osc52::Disabled);
+    }
+
+    /// #682: a shell learns from `COLORFGBG` whether its theme is light; the spec's own
+    /// environment still has the last word.
+    #[test]
+    fn a_shell_hears_its_themes_brightness_through_colorfgbg() {
+        let spec = |env: Vec<(String, Option<String>)>| super::SpawnSpec {
+            program: "/bin/sh".into(),
+            args: Vec::new(),
+            cwd: "/".into(),
+            env,
+        };
+        let colorfgbg = |cmd: portable_pty::CommandBuilder| {
+            cmd.get_env("COLORFGBG").map(|v| v.to_string_lossy().into_owned())
+        };
+        let plain = spec(Vec::new());
+        assert_eq!(
+            colorfgbg(plain.command(*ThemeId::Light.terminal())).as_deref(),
+            Some("0;default;15")
+        );
+        assert_eq!(
+            colorfgbg(plain.command(*ThemeId::SolarizedLight.terminal())).as_deref(),
+            Some("0;default;15")
+        );
+        assert_eq!(
+            colorfgbg(plain.command(*ThemeId::Graphite.terminal())).as_deref(),
+            Some("15;default;0")
+        );
+        assert_eq!(
+            colorfgbg(plain.command(*ThemeId::Dracula.terminal())).as_deref(),
+            Some("15;default;0")
+        );
+        let own = spec(vec![("COLORFGBG".into(), Some("7;4".into()))]);
+        assert_eq!(colorfgbg(own.command(*ThemeId::Light.terminal())).as_deref(), Some("7;4"));
+        let removed = spec(vec![("COLORFGBG".into(), None)]);
+        assert_eq!(colorfgbg(removed.command(*ThemeId::Light.terminal())), None);
+    }
+
+    /// Shift+PageUp/PageDown: a screen less one line, as xterm.js.
+    #[test]
+    fn a_page_is_a_screen_less_one_line() {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        feed(&mut term, "x\r\n".repeat(100).as_bytes());
+        scroll_page(&mut term, true);
+        assert_eq!(term.grid().display_offset(), 23, "24 rows");
+        scroll_page(&mut term, true);
+        assert_eq!(term.grid().display_offset(), 46);
+        scroll_page(&mut term, false);
+        assert_eq!(term.grid().display_offset(), 23);
+        scroll_page(&mut term, false);
+        scroll_page(&mut term, false);
+        assert_eq!(term.grid().display_offset(), 0, "not past the bottom");
+    }
+
+    /// A double-click (alacritty's semantic selection) takes a path, a URL and `file:line:col`
+    /// whole, and still ends a word at a space, a bracket or a quote (xterm.js's set).
+    #[test]
+    fn a_double_click_takes_a_whole_path_or_url() {
+        use super::{Column, Line, Point, Selection, SelectionType, Side};
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        let row = r#"C:\Users\me\a.txt https://github.com/x/y src/main.rs:42:7 (a|b<c>) 'q'"#;
+        feed(&mut term, row.as_bytes());
+        let mut word_at = |col: usize| {
+            let at = Point::new(Line(0), Column(col));
+            term.selection = Some(Selection::new(SelectionType::Semantic, at, Side::Left));
+            term.selection_to_string().unwrap_or_default()
+        };
+        let col = |part: &str| row.find(part).unwrap();
+        assert_eq!(word_at(col("Users")), r"C:\Users\me\a.txt");
+        assert_eq!(word_at(col("github")), "https://github.com/x/y");
+        assert_eq!(word_at(col("42")), "src/main.rs:42:7");
+        assert_eq!(word_at(col("b<")), "a|b<c>");
+        assert_eq!(word_at(col("q'")), "q");
+    }
+
+    #[test]
+    fn scrolling_goes_at_most_one_screen() {
+        assert_eq!(clamp_scroll(3, 24), 3);
+        assert_eq!(clamp_scroll(-3, 24), -3);
+        // Windows' "one screen at a time" wheel setting arrives as u32::MAX lines.
+        assert_eq!(clamp_scroll(i32::MAX, 24), 24);
+        assert_eq!(clamp_scroll(i32::MIN, 24), -24);
+        assert_eq!(clamp_scroll(5, 0), 1);
+    }
+}

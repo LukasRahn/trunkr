@@ -1,0 +1,290 @@
+//! Pulse in the app: its settings from the config, and the self-heal of the hook and the login
+//! accounts' folders. What a window shows of the statuses is `workspace::pulse`.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use manifold_config::paths::manifold_home;
+use manifold_config::repair::Config;
+use manifold_core::shell::scrub_claude_dir;
+use manifold_pulse::accounts::{exclude_home_instructions, profile_dir};
+use manifold_pulse::hooks;
+use serde_json::Value;
+
+/// One change of the hook at a time (the switch and the self-heal rewrite the same files), and
+/// the state the switch's last click that ran put in place: a failed click goes back to it.
+static HOOK: Mutex<Option<bool>> = Mutex::new(None);
+
+/// The Pulse switch's latest click.
+static LATEST: AtomicU64 = AtomicU64::new(0);
+
+/// `settings.pulse`: as the app started with it, then as Settings changes it.
+#[derive(Clone, Default)]
+pub struct PulseSettings(pub Value);
+
+impl gpui::Global for PulseSettings {}
+
+impl PulseSettings {
+    pub fn from_config(config: &Config) -> PulseSettings {
+        let pulse = config.get("settings").and_then(|s| s.get("pulse"));
+        PulseSettings(pulse.cloned().unwrap_or(Value::Null))
+    }
+
+    /// With Pulse off the hook is not installed, so a pane drops every Pulse line: only a program
+    /// forging one could have written it (#468).
+    pub fn enabled(&self) -> bool {
+        self.0["enabled"] == true
+    }
+
+    /// The header shows the mode, the subagents and the turn's duration too.
+    pub fn telemetry(&self) -> bool {
+        self.0["telemetry"] == true
+    }
+}
+
+/// Whether the app runs with Pulse on.
+pub fn enabled(cx: &gpui::App) -> bool {
+    cx.try_global::<PulseSettings>().is_some_and(PulseSettings::enabled)
+}
+
+/// What the login accounts' folders need, at the start and when an account comes (Settings, a
+/// sync; Electron's `pulseInstaller.refresh` and `accountsPrepare`), on a thread of its own:
+/// `~/.claude`'s instructions kept out of them, and under an enabled Pulse the hook copy and its
+/// registration in them and in Claude Code's folder. Best effort; nothing here may hold up or stop
+/// the start.
+pub fn heal_profiles(config: &Config) {
+    let pulse = PulseSettings::from_config(config).enabled();
+    let (Some((main, profiles)), Some(home)) = (claude_dirs(config), dirs::home_dir()) else {
+        return;
+    };
+    let spawned = std::thread::Builder::new().name("account-folders".into()).spawn(move || {
+        let _one = HOOK.lock().unwrap_or_else(|e| e.into_inner());
+        heal(pulse, &main, &profiles, &home);
+        #[cfg(unix)]
+        {
+            tighten(&profiles);
+            if let Some(dir) = manifold_home() {
+                tighten_home(&dir);
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("pulse: the account folders' self-heal did not start: {e}");
+    }
+}
+
+fn heal(pulse: bool, main: &Path, profiles: &[PathBuf], home: &Path) {
+    if pulse && let Err(e) = hooks::refresh(main, profiles) {
+        log::warn!("pulse: the hook was not registered: {e}");
+    }
+    for dir in profiles {
+        if let Err(e) = exclude_home_instructions(dir, main, home) {
+            log::warn!("pulse: ~/.claude's instructions reach an account: {e}");
+        }
+    }
+}
+
+/// A failed click of the Pulse switch, and the state the switch goes back to.
+pub struct Failed {
+    click: u64,
+    pub back_to: bool,
+}
+
+impl Failed {
+    /// Whether no click came since: a newer one answers for itself.
+    pub fn is_latest(&self) -> bool {
+        LATEST.load(Ordering::SeqCst) == self.click
+    }
+}
+
+/// Settings' Pulse switch (Electron's `pulse:set`): the hook goes into Claude Code's folder and
+/// every login account's, or comes out of them and every account folder on disk again
+/// (`hooks::disable`), on a background thread. Only the latest click runs, so a fast on/off
+/// cannot leave the hook registered with Pulse off.
+pub fn set_hook(config: &Config, on: bool, cx: &gpui::App) -> gpui::Task<Result<(), Failed>> {
+    let click = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
+    let (Some((main, profiles)), Some(home)) = (claude_dirs(config), manifold_home()) else {
+        return gpui::Task::ready(Ok(()));
+    };
+    cx.background_executor().spawn(async move {
+        run_click(click, on, || {
+            let done = if on {
+                hooks::enable(&main, &profiles)
+            } else {
+                hooks::disable(&main, &profiles, &home.join("claude-profiles"))
+            };
+            #[cfg(unix)]
+            tighten(&profiles);
+            done
+        })
+    })
+}
+
+/// Runs switch click `click` (to `on`) unless a newer click came meanwhile, one at a time.
+fn run_click(click: u64, on: bool, apply: impl FnOnce() -> io::Result<()>) -> Result<(), Failed> {
+    let mut applied = HOOK.lock().unwrap_or_else(|e| e.into_inner());
+    if LATEST.load(Ordering::SeqCst) != click {
+        return Ok(());
+    }
+    match apply() {
+        Ok(()) => {
+            *applied = Some(on);
+            Ok(())
+        }
+        Err(e) => {
+            log::error!("pulse: the hook could not be changed: {e}");
+            // A skipped click never changed the hook: back to what the last one that ran left.
+            Err(Failed { click, back_to: applied.unwrap_or(!on) })
+        }
+    }
+}
+
+/// The login accounts' folders private to this user again, which the self-heal may just have
+/// created (Electron's `tightenClaudeProfileDirs`, #470): 0700 on the folder, 0600 on its session
+/// file, where Claude Code keeps a token in clear. Best effort; Windows keeps its ACLs.
+#[cfg(unix)]
+fn tighten(profiles: &[PathBuf]) {
+    use std::fs::{Permissions, set_permissions};
+    use std::os::unix::fs::PermissionsExt;
+    for dir in profiles {
+        let _ = set_permissions(dir, Permissions::from_mode(0o700));
+        let _ = set_permissions(dir.join(".credentials.json"), Permissions::from_mode(0o600));
+    }
+}
+
+/// `~/.manifold` (`manifold_home`, the prompt queues' and the accounts' root) the user's alone
+/// again, where an earlier version or the other app made it with the umask's mode (#510). Never
+/// made here: without a queue or an account nothing needs it.
+#[cfg(unix)]
+fn tighten_home(dir: &Path) {
+    if dir.is_dir() {
+        let _ = manifold_config::paths::create_private_dir(dir);
+    }
+}
+
+/// Claude Code's own folder as Electron's `claudeDir` finds it: `CLAUDE_CONFIG_DIR`, unless that
+/// is one of Manifold's account profiles, else `~/.claude`.
+pub fn claude_dir() -> Option<PathBuf> {
+    let home = manifold_home()?;
+    let inherited = inherited_claude_config_dir();
+    let own = inherited.as_ref().map(|(_, absolute)| absolute.as_str());
+    Some(match inherited {
+        Some((dir, _)) if !scrub_claude_dir(own, &home.join("claude-profiles")) => {
+            PathBuf::from(dir)
+        }
+        _ => dirs::home_dir()?.join(".claude"),
+    })
+}
+
+/// The inherited `CLAUDE_CONFIG_DIR` as `(trimmed, absolute)`; `None` when unset or blank.
+pub fn inherited_claude_config_dir() -> Option<(String, String)> {
+    let dir = std::env::var("CLAUDE_CONFIG_DIR").ok()?;
+    let dir = dir.trim();
+    if dir.is_empty() {
+        return None;
+    }
+    let absolute = std::path::absolute(dir).ok()?.to_string_lossy().into_owned();
+    Some((dir.to_owned(), absolute))
+}
+
+/// [`claude_dir`] and the folders of the login accounts (`loginProfileDirs`; an account with a
+/// bad id is left out).
+pub(crate) fn claude_dirs(config: &Config) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let home = manifold_home()?;
+    let main = claude_dir()?;
+    let accounts = config.get("claudeAccounts").and_then(Value::as_array);
+    let profiles = accounts
+        .into_iter()
+        .flatten()
+        .filter(|a| a["kind"] == "login")
+        .filter_map(|a| profile_dir(&home, a["id"].as_str()?))
+        .collect();
+    Some((main, profiles))
+}
+
+/// The Claude profiles whose memory `config` has here: System, in Claude Code's own folder, then
+/// every Claude account. One list for the memory panel and for the notes' sync (#280).
+pub(crate) fn memory_profiles(config: &Config) -> Vec<manifold_pulse::memory::Profile> {
+    let (Some(system), Some(home)) = (claude_dir(), manifold_home()) else { return Vec::new() };
+    let accounts = config.get("claudeAccounts").and_then(Value::as_array);
+    manifold_pulse::memory::memory_profiles(accounts.map_or(&[][..], Vec::as_slice), &system, &home)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LATEST, Ordering, PulseSettings, heal, run_click};
+    use manifold_config::repair::Config;
+    use manifold_pulse::accounts::home_excludes;
+    use manifold_pulse::hooks::{MARKER, read_settings};
+    use serde_json::{Value, json};
+    use std::path::Path;
+
+    fn config(v: Value) -> Config {
+        v.as_object().cloned().unwrap()
+    }
+
+    /// Keeping `~/.claude`'s instructions out is the account's isolation, not a part of Pulse.
+    #[test]
+    fn an_account_folder_is_healed_with_pulse_on_and_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, account) = (dir.path().join("main"), dir.path().join("account"));
+        let home = Path::new("/h");
+        let excludes = || read_settings(&account).unwrap()["claudeMdExcludes"].clone();
+        let hooked = || read_settings(&account).unwrap().get("hooks").is_some();
+
+        heal(false, &main, std::slice::from_ref(&account), home);
+        assert_eq!(excludes(), json!(home_excludes(home, cfg!(windows))));
+        assert!(!hooked(), "Pulse is off");
+        assert!(!main.join(MARKER).exists());
+
+        heal(true, &main, std::slice::from_ref(&account), home);
+        assert!(hooked());
+        assert!(main.join(MARKER).join("hook.cjs").exists());
+        assert_eq!(excludes(), json!(home_excludes(home, cfg!(windows))));
+    }
+
+    /// #510: a `~/.manifold` made wider is narrowed at the start; a missing one is not made.
+    #[cfg(unix)]
+    #[test]
+    fn the_manifold_home_is_narrowed_never_made() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(".manifold");
+        super::tighten_home(&home);
+        assert!(!home.exists());
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::tighten_home(&home);
+        let mode = std::fs::metadata(&home).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn the_settings_read_only_a_real_true() {
+        let on = config(json!({"settings": {"pulse": {"enabled": true, "telemetry": "yes"}}}));
+        let pulse = PulseSettings::from_config(&on);
+        assert!(pulse.enabled());
+        assert!(!pulse.telemetry());
+        assert!(!PulseSettings::from_config(&config(json!({}))).enabled());
+    }
+
+    /// A fast off, on, off: only the last click runs, and when it fails the switch goes back to
+    /// what the last click that ran put in place (#168).
+    #[test]
+    fn only_the_latest_switch_click_runs() {
+        let click = || LATEST.fetch_add(1, Ordering::SeqCst) + 1;
+        let first = click();
+        assert!(run_click(first, false, || Ok(())).is_ok());
+        let (on, off) = (click(), click());
+        assert!(run_click(on, true, || panic!("an older click ran")).is_ok());
+        let broken = || Err(std::io::Error::other("settings.json does not parse"));
+        let failed = run_click(off, false, broken).unwrap_err();
+        // The skipped "on" never changed the hook: back to off, not to on.
+        assert!(!failed.back_to);
+        assert!(failed.is_latest());
+        click();
+        assert!(!failed.is_latest(), "a newer click answers for itself");
+    }
+}

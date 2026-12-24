@@ -1,0 +1,51 @@
+[package]
+name = "manifold_term"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Output fed in without a program, for the tests of the views around a terminal.
+test-support = []
+
+[dependencies]
+manifold_core = { path = "../core" }
+# The Pulse lines' scanner, run on the raw output before alacritty parses it.
+manifold_pulse = { path = "../pulse" }
+alacritty_terminal = "0.26"
+portable-pty = "0.9"
+async-channel = "2"
+anyhow = "1"
+gethostname = "1"
+# The width alacritty gives a character (`Term::input`): the same crate, so a mark is one for both.
+unicode-width = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+# The folder of a pane's foreground process (`foreground`, #1036).
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The bundled pseudoconsole's pinned hashes (`conpty`, #1152), and the line that says which one runs.
+sha2 = "0.10"
+log = "0.4"
+# Whether this is the x64 build on an ARM64 Windows (`conpty`).
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+zeroize = "1"
+# `conpty.json`, which scripts/conpty.mjs reads, against the pins in `conpty`.
+serde_json = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+# The reflow tests' program (a console with VT output) and which conpty.dll a test process loaded.
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+] }

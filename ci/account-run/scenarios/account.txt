@@ -1,0 +1,61 @@
+# The account flows (#1006) on the local API: sign up, sign out, sign in, a new password with the
+# mailed code, delete the account. run.sh writes the code from the mail sink to values/reset-code.
+action account::Register
+wait "Create account" 20s
+type "flowrunner"
+keys tab
+type "flow@example.test"
+keys tab
+type "first-pass-1234"
+keys enter
+wait "Welcome, Flow!" 20s
+picture signed-up
+
+action settings::OpenAccountSettings
+wait "Log out…"
+click "Log out…"
+wait "Sync pauses on this device."
+click "Log out"
+wait "Signed out. Settings Sync is paused." 20s
+picture signed-out
+
+click "Sign in"
+wait "Forgot password?" 20s
+type "flow@example.test"
+keys tab
+type "first-pass-1234"
+keys enter
+wait "Log out…" 20s
+see "flowrunner"
+picture signed-in
+
+click "Log out…"
+wait "Sync pauses on this device."
+click "Log out"
+wait "Signed out. Settings Sync is paused." 20s
+
+click "Sign in"
+wait "Forgot password?" 20s
+click "Forgot password?"
+wait "Send code"
+type "flow@example.test"
+keys enter
+wait "a code is on its way" 20s
+type "{reset-code}"
+keys tab
+type "second-pass-5678"
+keys enter
+wait "Log out…" 20s
+picture password-reset
+
+click "Delete…"
+wait "Delete your account?"
+type "flow@example.test"
+keys enter
+wait "Enter your Manifold account password."
+type "second-pass-5678"
+keys enter
+# The toast "Account deleted" can be replaced by the sign-out's own at once, so the run waits
+# for the signed-out state; check.mjs reads the delete in api.jsonl.
+wait "No account" 20s
+picture deleted

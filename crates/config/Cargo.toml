@@ -1,0 +1,28 @@
+[package]
+name = "manifold_config"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# The rules of what a setting may hold (keybindings), which Electron's config-store reads from
+# `shared/` as well.
+manifold_core = { path = "../core" }
+manifold_secrets = { path = "../secrets" }
+# `preserve_order`: the config is kept as a JSON object in file order, so a round trip writes it
+# back exactly as the Electron app did (JSON.stringify keeps insertion order). `float_roundtrip`:
+# the exact float parser, so a layout size reads back as the very number Electron wrote.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+dirs = "5"
+# The instance token (`instance`).
+getrandom = "0.2"
+serde = "1"
+ryu = "1"
+# The instance key of the prompt-queue folders, derived as Electron does (`manifold-home.ts`).
+sha2 = "0.10"
+
+[dev-dependencies]
+# Only to check that the theme ids the repair accepts are the app's.
+manifold_core = { path = "../core" }
+tempfile = "3"

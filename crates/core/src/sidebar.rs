@@ -1,0 +1,156 @@
+//! The two side columns' widths, as Electron bounds and fits them
+//! (`src/shared/side-column-fit.ts`): the sidebar on the left and the right panel (Memory, Files).
+
+/// The stored widths' bounds: what a drag records and what the config carries.
+pub const SIDEBAR_MIN_WIDTH: f32 = 160.0;
+pub const SIDEBAR_MAX_WIDTH: f32 = 640.0;
+pub const PANEL_MIN_WIDTH: f32 = 220.0;
+pub const PANEL_MAX_WIDTH: f32 = 720.0;
+/// What the terminal area keeps before either column may go under its own minimum.
+pub const MIN_TERMINAL_WIDTH: f32 = 240.0;
+
+pub fn clamp_sidebar_width(w: f32) -> f32 {
+    w.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
+pub fn clamp_panel_width(w: f32) -> f32 {
+    w.clamp(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH)
+}
+
+/// The widths to draw the sidebar and the panel at (`None`: hidden, which takes no room and
+/// draws 0), each with a `divider` beside it, in a row `row` wide. The stored widths stay as they
+/// are, so a window that is small for a while gets them back when it grows. When the row does not
+/// fit, room is taken in this order: the panel down to its minimum, the sidebar down to its
+/// minimum, the terminal's minimum down to 0, the panel below its minimum, then the sidebar. The
+/// terminal goes before the columns' minimums: below them a column hides the buttons that close it.
+/// The default layout's row, as any row of a layout fits (`window_layout::fit_line`).
+pub fn fit_side_columns(
+    row: f32,
+    sidebar: Option<f32>,
+    panel: Option<f32>,
+    divider: f32,
+) -> (f32, f32) {
+    use crate::window_layout::{Child, fit_line};
+    let column = |w: Option<f32>, min| Child { size: w.or(Some(0.0)), min, shown: w.is_some() };
+    let children = [
+        column(sidebar, SIDEBAR_MIN_WIDTH),
+        Child { size: None, min: MIN_TERMINAL_WIDTH, shown: true },
+        column(panel, PANEL_MIN_WIDTH),
+    ];
+    let fit = fit_line(row, &children, divider);
+    (fit[0], fit[2])
+}
+
+/// A drag of the sidebar's divider, beside a panel of stored width `panel` (`None`: hidden). It
+/// starts from the width on screen, as Electron's does (`getBoundingClientRect`), not from the
+/// stored one: a sidebar the window has trimmed moves with the first pixel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarDrag {
+    start_x: f32,
+    start_width: f32,
+}
+
+impl SidebarDrag {
+    /// A press at `x` on the divider of a sidebar stored `width` wide, in a row `row` wide.
+    pub fn begin(x: f32, row: f32, width: f32, panel: Option<f32>, divider: f32) -> Self {
+        let (start_width, _) = fit_side_columns(row, Some(width), panel, divider);
+        SidebarDrag { start_x: x, start_width }
+    }
+
+    /// The width to store with the pointer at `x`. What the user sees is what is kept: a window
+    /// too narrow for the dragged width stops the sidebar, and the stored width with it.
+    pub fn width_at(&self, x: f32, row: f32, panel: Option<f32>, divider: f32) -> f32 {
+        let wanted = clamp_sidebar_width(self.start_width + x - self.start_x);
+        clamp_sidebar_width(fit_side_columns(row, Some(wanted), panel, divider).0)
+    }
+}
+
+/// A drag of the right panel's divider, the sidebar's mirror: the panel grows to the left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelDrag {
+    start_x: f32,
+    start_width: f32,
+}
+
+impl PanelDrag {
+    pub fn begin(x: f32, row: f32, sidebar: Option<f32>, width: f32, divider: f32) -> Self {
+        let (_, start_width) = fit_side_columns(row, sidebar, Some(width), divider);
+        PanelDrag { start_x: x, start_width }
+    }
+
+    pub fn width_at(&self, x: f32, row: f32, sidebar: Option<f32>, divider: f32) -> f32 {
+        let wanted = clamp_panel_width(self.start_width - (x - self.start_x));
+        clamp_panel_width(fit_side_columns(row, sidebar, Some(wanted), divider).1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stored_widths_are_bounded() {
+        assert_eq!(clamp_sidebar_width(100.0), 160.0);
+        assert_eq!(clamp_sidebar_width(220.0), 220.0);
+        assert_eq!(clamp_sidebar_width(900.0), 640.0);
+        assert_eq!(clamp_panel_width(100.0), 220.0);
+        assert_eq!(clamp_panel_width(300.0), 300.0);
+        assert_eq!(clamp_panel_width(900.0), 720.0);
+    }
+
+    #[test]
+    fn a_narrow_row_takes_the_sidebar_first_then_the_terminal() {
+        let fit = |row, width| fit_side_columns(row, Some(width), None, 8.0).0;
+        // Room for all: the stored width.
+        assert_eq!(fit(1264.0, 220.0), 220.0);
+        // 500 + 8 + 240 = 748 in a 700 row: the sidebar gives 48.
+        assert_eq!(fit(700.0, 500.0), 452.0);
+        // Down to its minimum, then the terminal's 240 go, then the sidebar again.
+        assert_eq!(fit(400.0, 500.0), 160.0);
+        assert_eq!(fit(160.0, 500.0), 152.0);
+        assert_eq!(fit(100.0, 500.0), 92.0);
+        // Never below nothing.
+        assert_eq!(fit(0.0, 500.0), 0.0);
+    }
+
+    /// `side-column-fit.test.ts`: the panel gives first, the terminal before either minimum.
+    #[test]
+    fn with_both_columns_the_panel_gives_first() {
+        let fit = |row| fit_side_columns(row, Some(300.0), Some(400.0), 8.0);
+        // 300 + 8 + 400 + 8 + 240 = 956.
+        assert_eq!(fit(2000.0), (300.0, 400.0));
+        assert_eq!(fit(900.0), (300.0, 344.0));
+        // Panel at 220, then the sidebar down to 160.
+        assert_eq!(fit(700.0), (224.0, 220.0));
+        // Both at their minimums, then the terminal's 240.
+        assert_eq!(fit(500.0), (160.0, 220.0));
+        assert_eq!(fit(396.0), (160.0, 220.0));
+        // Then the panel below its minimum, then the sidebar.
+        assert_eq!(fit(300.0), (160.0, 124.0));
+        assert_eq!(fit(100.0), (84.0, 0.0));
+        // A hidden column takes no room and draws nothing.
+        assert_eq!(fit_side_columns(900.0, None, Some(400.0), 8.0), (0.0, 400.0));
+    }
+
+    #[test]
+    fn a_drag_starts_from_the_width_on_screen() {
+        // Stored 500, drawn 452 in a 700 row (above): the first 10 px left take it to 442 at once,
+        // not only after the 48 px the window had already trimmed.
+        let drag = SidebarDrag::begin(300.0, 700.0, 500.0, None, 8.0);
+        assert_eq!(drag.width_at(290.0, 700.0, None, 8.0), 442.0);
+        assert_eq!(drag.width_at(300.0, 700.0, None, 8.0), 452.0);
+        // Wider than the row allows stops at what fits; the bounds still hold.
+        assert_eq!(drag.width_at(400.0, 700.0, None, 8.0), 452.0);
+        assert_eq!(drag.width_at(0.0, 700.0, None, 8.0), 160.0);
+        // Room for all: the stored width is the one on screen.
+        let wide = SidebarDrag::begin(220.0, 1264.0, 220.0, None, 8.0);
+        assert_eq!(wide.width_at(250.0, 1264.0, None, 8.0), 250.0);
+        // The panel grows to the left, and a sidebar drag leaves room for it.
+        let panel = PanelDrag::begin(1000.0, 1264.0, Some(220.0), 300.0, 8.0);
+        assert_eq!(panel.width_at(950.0, 1264.0, Some(220.0), 8.0), 350.0);
+        assert_eq!(panel.width_at(1100.0, 1264.0, Some(220.0), 8.0), 220.0);
+        let beside = SidebarDrag::begin(220.0, 1000.0, 220.0, Some(300.0), 8.0);
+        // 600 wanted: the panel gives 80 (down to its 220) before the sidebar stops at 524.
+        assert_eq!(beside.width_at(600.0, 1000.0, Some(300.0), 8.0), 524.0);
+    }
+}

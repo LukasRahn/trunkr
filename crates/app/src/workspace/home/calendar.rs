@@ -1,0 +1,474 @@
+//! The activity calendar on Home (#677, flag `ACTIVITY_CALENDAR`): a year of what Claude Code did,
+//! one square a day, darker the more its agents worked, and the current and longest streak beside
+//! its title. A click on a day narrows Home's two lists to the workspaces and folders Claude Code
+//! worked in that day (`Home::picked`): the calendar is a way back into the work. What a day holds
+//! and the record that keeps it are `manifold_pulse::usage::days`; this file reads them off the
+//! UI thread and draws them.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use chrono::{Duration, Local, NaiveDate};
+use gpui::{App, ClickEvent, Context, Div, FontWeight, Global, div, prelude::*, px};
+use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
+use manifold_core::clock::epoch_now_ms;
+use manifold_core::flags::Flags;
+use manifold_pulse::usage::days::{self, Day, Record};
+use manifold_pulse::usage::{Transcripts, usage_roots};
+use manifold_ui::{Tip, hsla};
+
+use super::{CLEAR, Home, section_title};
+
+/// The record in the data folder: device-local, never synced.
+const FILE: &str = "activity-days.json";
+const CELL: f32 = 10.0;
+const GAP: f32 = 3.0;
+/// A year and the week it began in.
+const MAX_WEEKS: u32 = 53;
+/// How strong the accent is on a day of each shade, 1 to 4.
+const SHADES: [f32; 4] = [0.3, 0.5, 0.75, 1.0];
+const STREAK_TIP: &str = "Days in a row with Claude Code: now, and the most so far";
+const PICKED_TIP: &str = "Show every workspace and folder again (Esc)";
+const NOTHING: &str = "No Claude Code sessions on this device yet.";
+/// How long Home opens go without a read after one.
+const READ_AGAIN_MS: u64 = 5 * 60_000;
+
+/// The record as last read, app-wide: every window's Home draws it.
+#[derive(Default)]
+pub(super) struct Activity {
+    /// `None` until the record file was looked at.
+    record: Option<Arc<Record>>,
+    reading: bool,
+    /// When the last read began (`manifold_ui::mono_ms`).
+    read_at: Option<u64>,
+    /// Where the record is saved: `None` without a data folder, or while an unreadable one could
+    /// not be kept aside.
+    file: Option<PathBuf>,
+}
+
+impl Global for Activity {}
+
+pub(super) fn on() -> bool {
+    Flags::this_build().activity_calendar
+}
+
+/// The record's day `date`, as last read.
+pub(super) fn day(cx: &App, date: NaiveDate) -> Option<Day> {
+    let record = cx.try_global::<Activity>()?.record.as_ref()?;
+    record.days.get(&date).filter(|d| d.active()).cloned()
+}
+
+/// Reads what Claude Code did since the last read, off the UI thread, unless a read runs or one
+/// began less than `READ_AGAIN_MS` ago (each takes the day's transcripts whole); every Home hears
+/// of the answer. The first call takes the saved record in first, so the calendar
+/// shows at once.
+pub(super) fn refresh(cx: &mut App) {
+    if !on() {
+        return;
+    }
+    if cx.try_global::<Activity>().is_none_or(|a| a.record.is_none()) {
+        let file = crate::config::data_dir(cx).map(|dir| dir.join(FILE));
+        let (record, file) = load(file, keep_aside);
+        let activity = cx.default_global::<Activity>();
+        activity.record = Some(Arc::new(record));
+        activity.file = file;
+    }
+    let activity = cx.global_mut::<Activity>();
+    let now = manifold_ui::mono_ms();
+    if activity.reading || activity.read_at.is_some_and(|at| now.saturating_sub(at) < READ_AGAIN_MS)
+    {
+        return;
+    }
+    (activity.reading, activity.read_at) = (true, Some(now));
+    let (kept, file) = (activity.record.clone().unwrap_or_default(), activity.file.clone());
+    let task = cx.background_executor().spawn(async move { read(&kept, file) });
+    cx.spawn(async move |cx| {
+        let record = task.await;
+        cx.update_global::<Activity, _>(|a, _| {
+            a.reading = false;
+            a.record = record.map(Arc::new).or(a.record.take());
+        });
+    })
+    .detach();
+}
+
+/// The record `file` holds. One that is no record is put aside by `keep_aside` and never saved
+/// over: where it cannot be, nothing is saved in this run (the file comes back `None`). Nor is
+/// one that could not be opened (another program has it): the next start tries again. A byte
+/// that is no text is read as `U+FFFD`: in a folder's name it costs that name only.
+fn load(
+    mut file: Option<PathBuf>,
+    keep_aside: impl Fn(&Path) -> std::io::Result<()>,
+) -> (Record, Option<PathBuf>) {
+    let bytes = match file.as_ref().map(std::fs::read) {
+        None => return (Record::default(), file),
+        Some(Ok(bytes)) => bytes,
+        Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            return (Record::default(), file);
+        }
+        Some(Err(e)) => {
+            log::warn!("{FILE} could not be opened ({e}): not saved in this run");
+            return (Record::default(), None);
+        }
+    };
+    let record = Record::parse(&String::from_utf8_lossy(&bytes)).unwrap_or_else(|e| {
+        log::warn!("{FILE} could not be read ({e}): kept aside, the calendar starts anew");
+        if let Err(e) = file.as_deref().map_or(Ok(()), &keep_aside) {
+            log::error!("{FILE} could not be kept aside ({e}): nothing is saved over it");
+            file = None;
+        }
+        Record::default()
+    });
+    (record, file)
+}
+
+/// Moves an unreadable record aside as `activity-days.json.bak`, never over an earlier one.
+fn keep_aside(file: &Path) -> std::io::Result<()> {
+    std::fs::rename(file, manifold_config::store::backup_path(file, ""))
+}
+
+/// `kept` with what the transcripts say since its last read, saved to `file`. `None` when Claude
+/// Code's folders are not known here. Nothing of the transcripts is kept between reads: after the
+/// first, a read takes about a day of them.
+fn read(kept: &Record, file: Option<PathBuf>) -> Option<Record> {
+    let profiles = manifold_config::paths::manifold_home()?.join("claude-profiles");
+    let roots = usage_roots(crate::pulse::claude_dir()?, &profiles);
+    let now = epoch_now_ms() as f64;
+    let (never, mut files) = (AtomicBool::new(false), Transcripts::default());
+    let fresh = days::read_days(&roots, kept.since(now), &Local, &never, &mut files)?;
+    let mut record = kept.clone();
+    record.merge(fresh, now, Local::now().date_naive());
+    if let Some(file) = file
+        && let Err(e) = manifold_config::atomic::write_atomic(&file, record.to_text().as_bytes())
+    {
+        log::error!("{FILE} not saved: {e}");
+    }
+    Some(record)
+}
+
+/// The colour of a day of shade `shade` (0: Claude Code did not work).
+fn shade_colour(shade: u8, t: &ChromeTheme) -> Rgba {
+    match shade {
+        0 => t.text.mix(CLEAR, 0.07),
+        n => t.accent.mix(CLEAR, SHADES[usize::from(n.min(4)) - 1]),
+    }
+}
+
+impl Home {
+    /// A day is picked, or the picked one again to go back to every row.
+    pub(super) fn pick(&mut self, date: NaiveDate, cx: &mut Context<Self>) {
+        self.picked = (self.picked != Some(date)).then_some(date);
+        self.sel = None;
+        self.navigated = false;
+        self.ws_scroll.set_offset(gpui::Point::default());
+        self.folder_scroll.set_offset(gpui::Point::default());
+        // The day's folders may be gone on this device.
+        self.probe(cx);
+        cx.notify();
+    }
+
+    /// The calendar `width` wide: as many weeks as fit, up to a year, today's last. Nothing before
+    /// the first read on this device has ended.
+    pub(super) fn render_calendar(
+        &self,
+        width: f32,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let record = cx.try_global::<Activity>()?.record.clone()?;
+        if record.read_at <= 0.0 && record.days.is_empty() {
+            return None;
+        }
+        let title = section_title("Activity", None, t);
+        if !record.days.values().any(Day::active) {
+            let note = div()
+                .debug_selector(|| "home-calendar-empty".into())
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text_faint));
+            return Some(div().flex_none().mb(px(22.0)).child(title).child(note.child(NOTHING)));
+        }
+        let today = Local::now().date_naive();
+        let weeks = (((width + GAP) / (CELL + GAP)).floor() as u32).clamp(1, MAX_WEEKS);
+        let first = days::first_monday(today, weeks);
+        let steps = days::shade_steps(record.days.range(first..=today).map(|(_, d)| d));
+        let (now, best) = days::streaks(&record.days, today);
+        let right = match self.picked {
+            Some(date) => self.picked_chip(date, t, cx).into_any_element(),
+            None => Tip::new("home-streak-tip", STREAK_TIP, streak_line(now, best, t))
+                .into_any_element(),
+        };
+        let mut grid = div().flex().gap(px(GAP));
+        for week in 0..weeks {
+            let mut column = div().flex().flex_col().gap(px(GAP));
+            for weekday in 0..7 {
+                let date = first + Duration::days(i64::from(week * 7 + weekday));
+                let cell = (date <= today).then(|| {
+                    let day = record.days.get(&date);
+                    self.cell(date, day, days::shade(day, steps), t, cx)
+                });
+                column =
+                    column.child(cell.unwrap_or_else(|| div().size(px(CELL)).into_any_element()));
+            }
+            grid = grid.child(column);
+        }
+        let mut months = div().relative().h(px(14.0)).mb(px(2.0));
+        for (week, name) in days::month_columns(first, weeks) {
+            months = months.child(
+                div()
+                    .absolute()
+                    .left(px(week as f32 * (CELL + GAP)))
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .text_color(hsla(t.text_faint))
+                    .child(name),
+            );
+        }
+        let title = title.child(div().flex_1()).child(right);
+        // As wide as the grid, so the streak line ends where the weeks do.
+        let block = div().flex_none().w(px(weeks as f32 * (CELL + GAP) - GAP)).mb(px(22.0));
+        Some(block.child(title).child(months).child(grid))
+    }
+
+    /// One day's square: its tooltip says what was done and where, a click narrows the lists to
+    /// it (a day without work has nothing to narrow to).
+    fn cell(
+        &self,
+        date: NaiveDate,
+        day: Option<&Day>,
+        shade: u8,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let picked = self.picked == Some(date);
+        let id = date.format("%Y-%m-%d").to_string();
+        let (hover, ring) = (t.text_dim, t.text);
+        let square = div()
+            .id(gpui::ElementId::Name(format!("home-day-{id}").into()))
+            .debug_selector(move || format!("home-day-{id}"))
+            .size(px(CELL))
+            .rounded(manifold_ui::rpx(2.0))
+            .border_1()
+            .border_color(hsla(if picked { ring } else { CLEAR }))
+            .bg(hsla(shade_colour(shade, t)))
+            .when(shade > 0, |d| {
+                d.cursor_pointer()
+                    .hover(move |s| s.border_color(hsla(if picked { ring } else { hover })))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick(date, cx)))
+            });
+        // Its folders as screenshot mode shows them (#944).
+        let mut day = day.cloned();
+        if let Some(day) = &mut day {
+            day.folders.retain(|f| super::screenshot::shows_folder_name(f, cx));
+        }
+        let tip = days::tooltip(date, day.as_ref());
+        Tip::new(gpui::ElementId::Name(format!("home-day-tip-{date}").into()), tip, square)
+            .into_any_element()
+    }
+
+    /// The picked day, in the title row: a click (or Esc) shows every row again.
+    fn picked_chip(&self, date: NaiveDate, t: &ChromeTheme, cx: &mut Context<Self>) -> Tip {
+        let (text, hover) = (t.text, t.hover);
+        let chip = div()
+            .id("home-day-picked")
+            .debug_selector(|| "home-day-picked".into())
+            .px(px(6.0))
+            // Its border takes no height of the row: the days stay put (#938).
+            .my(px(-1.0))
+            .rounded(manifold_ui::rpx(4.0))
+            .border_1()
+            .border_color(hsla(t.border_active))
+            .hover(move |s| s.bg(hsla(hover)).text_color(hsla(text)))
+            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(hsla(t.text_dim))
+            .child(format!("{} \u{d7}", date.format("%a %-d %b")))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick(date, cx)));
+        Tip::new("home-day-picked-tip", PICKED_TIP, chip)
+    }
+}
+
+/// "Streak 5 · best 12".
+fn streak_line(now: u32, best: u32, t: &ChromeTheme) -> Div {
+    div()
+        .debug_selector(|| "home-streak".into())
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(hsla(t.text_dim))
+        .child(format!("Streak {now} \u{b7} best {best}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, WeakEntity, size};
+    use manifold_config::repair::Platform;
+    use manifold_config::store::ConfigFile;
+    use serde_json::json;
+
+    use super::*;
+    use crate::config::AppConfig;
+
+    /// Home over two saved workspaces and two recent folders, with `record` read.
+    fn home_with(
+        record: Record,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Home>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            manifold_ui::init(cx);
+            cx.bind_keys(crate::key_bindings(None));
+            let mut file = ConfigFile::detached(Platform::current());
+            let workspaces = json!([
+                {"id": "app", "name": "App", "rootCwd": "/code/app", "lastOpenedAt": 2},
+                {"id": "site", "name": "Site", "rootCwd": "/code/site", "lastOpenedAt": 1},
+            ]);
+            file.config.insert("workspaces".into(), workspaces);
+            file.config.insert("recents".into(), json!(["/notes", "/code/site"]));
+            cx.set_global(AppConfig(file));
+            cx.set_global(Activity { record: Some(Arc::new(record)), ..Activity::default() });
+        });
+        let (home, cx) =
+            cx.add_window_view(|window, cx| Home::new(WeakEntity::new_invalid(), window, cx));
+        cx.update(|window, cx| window.focus(&home.read(cx).focus.clone(), cx));
+        cx.simulate_resize(size(px(1280.0), px(900.0)));
+        cx.run_until_parked();
+        (home, cx)
+    }
+
+    fn worked(folders: &[&str]) -> Day {
+        let folders = folders.iter().map(|f| f.to_string()).collect();
+        Day { prompts: 3, agent_ms: 60_000.0, tokens: 10.0, folders }
+    }
+
+    fn keys(home: &Entity<Home>, cx: &mut VisualTestContext) -> (Vec<String>, Vec<String>) {
+        cx.update(|_, cx| (home.read(cx).ws_keys.clone(), home.read(cx).folder_keys.clone()))
+    }
+
+    /// A day's square's selector (`debug_bounds` takes only a `'static` one).
+    fn square(date: NaiveDate) -> &'static str {
+        Box::leak(format!("home-day-{date}").into_boxed_str())
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"));
+        cx.simulate_click(at.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// #677: WHEN the user opens Home THEN they see the last 12 months as a calendar, one square
+    /// per day (fewer weeks when the window is narrow), with the current and longest streak.
+    #[gpui::test]
+    fn home_shows_a_year_of_days_and_the_streaks(cx: &mut TestAppContext) {
+        let today = Local::now().date_naive();
+        let a_year_ago = today - Duration::days(364);
+        let days = BTreeMap::from([(today, worked(&["/code/app"]))]);
+        let (_, cx) = home_with(Record { days, read_at: 1.0 }, cx);
+        for date in [today, a_year_ago] {
+            assert!(cx.debug_bounds(square(date)).is_some(), "{date} is drawn");
+        }
+        assert!(cx.debug_bounds("home-streak").is_some());
+        cx.simulate_resize(size(px(700.0), px(900.0)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(square(today)).is_some());
+        assert!(cx.debug_bounds(square(a_year_ago)).is_none(), "fewer weeks");
+    }
+
+    /// #677: WHEN they click a day THEN Home's Workspaces and Folders lists show only the
+    /// workspaces and folders Claude Code worked in that day; clicking it again or Esc shows
+    /// everything again, and typing a search ends it.
+    #[gpui::test]
+    fn a_click_on_a_day_narrows_homes_lists_to_where_claude_code_worked(cx: &mut TestAppContext) {
+        let day = Local::now().date_naive().pred_opt().unwrap();
+        // A worktree inside a workspace's folder is that workspace's row.
+        let days =
+            BTreeMap::from([(day, worked(&["/code/app/.claude/worktrees/7-x", "/scratch"]))]);
+        let (home, cx) = home_with(Record { days, read_at: 1.0 }, cx);
+        let all = (vec!["app".to_owned(), "site".to_owned()], vec!["/notes".to_owned()]);
+        let that_day = (vec!["app".to_owned()], vec!["/scratch".to_owned()]);
+        assert_eq!(keys(&home, cx), all);
+        let cell = square(day);
+
+        click(cell, cx);
+        assert_eq!(keys(&home, cx), that_day);
+        assert!(cx.debug_bounds("home-day-picked").is_some(), "the day says it is picked");
+        click(cell, cx);
+        assert_eq!(keys(&home, cx), all, "the same day again");
+
+        click(cell, cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(keys(&home, cx), all, "Esc");
+
+        click(cell, cx);
+        click("home-day-picked", cx);
+        assert_eq!(keys(&home, cx), all, "the picked day's chip");
+
+        click(cell, cx);
+        cx.update(|_, cx| {
+            home.read(cx).search.clone().update(cx, |search, cx| search.set_text("n", cx))
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(home.read(cx).picked, None, "a search ends the day"));
+    }
+
+    /// #938: WHEN a day is picked or let go THEN the calendar's days stay where they were. The
+    /// picked day's chip used to make the title row 2 px taller.
+    #[gpui::test]
+    fn picking_a_day_moves_no_day(cx: &mut TestAppContext) {
+        let day = Local::now().date_naive().pred_opt().unwrap();
+        let days = BTreeMap::from([(day, worked(&["/scratch"]))]);
+        let (_, cx) = home_with(Record { days, read_at: 1.0 }, cx);
+        let cell = square(day);
+        let at = |cx: &mut VisualTestContext| cx.debug_bounds(cell).expect("drawn").origin;
+        let before = at(cx);
+        click(cell, cx);
+        assert!(cx.debug_bounds("home-day-picked").is_some(), "the day says it is picked");
+        assert_eq!(at(cx), before, "picked");
+        click(cell, cx);
+        assert!(cx.debug_bounds("home-day-picked").is_none());
+        assert_eq!(at(cx), before, "let go");
+    }
+
+    /// #677: WHEN there are no transcripts THEN the calendar says so in one line; before the
+    /// first read on this device has ended it shows nothing.
+    #[gpui::test]
+    fn no_sessions_say_so_in_one_line(cx: &mut TestAppContext) {
+        let (_, cx) = home_with(Record { days: BTreeMap::new(), read_at: 1.0 }, cx);
+        assert!(cx.debug_bounds("home-calendar-empty").is_some());
+        assert!(cx.debug_bounds("home-streak").is_none());
+        cx.update(|_, cx| cx.set_global(Activity::default()));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("home-calendar-empty").is_none());
+    }
+
+    #[test]
+    fn an_unreadable_record_is_kept_aside_and_never_saved_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        std::fs::write(&file, "not a record").unwrap();
+        let (record, save_to) = load(Some(file.clone()), keep_aside);
+        assert_eq!((record, save_to.as_deref()), (Record::default(), Some(file.as_path())));
+        assert!(!file.exists(), "moved aside");
+        let aside = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(aside, 1, "the old one is kept");
+        std::fs::write(&file, [0xff, b'{']).unwrap();
+        let (_, save_to) = load(Some(file.clone()), keep_aside);
+        assert_eq!(save_to.as_deref(), Some(file.as_path()));
+        assert!(!file.exists(), "what is no text is no record: kept aside too");
+
+        std::fs::write(&file, "still not a record").unwrap();
+        let refused = |_: &Path| Err(std::io::Error::other("locked"));
+        let (_, save_to) = load(Some(file.clone()), refused);
+        assert_eq!(save_to, None, "what could not be kept aside is not saved over");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "still not a record");
+
+        let (record, save_to) = load(Some(dir.path().join("none.json")), keep_aside);
+        assert_eq!((record, save_to.is_some()), (Record::default(), true));
+
+        // A file that does not open (here a folder) may be a good record another program holds.
+        let held = dir.path().join("held");
+        std::fs::create_dir(&held).unwrap();
+        let (record, save_to) = load(Some(held.clone()), keep_aside);
+        assert_eq!((record, save_to), (Record::default(), None));
+        assert!(held.is_dir(), "not kept aside");
+    }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "manifold_sftp"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+manifold_core = { path = "../core" }
+# A part file's name: random, so two transfers never pick the same one.
+getrandom = "0.2"
+serde_json = "1"
+# Names that a host may see as one folder are made one after the other (the engine's group key).
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The rename that refuses a taken name in one step (`MoveFileExW` without REPLACE_EXISTING).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"

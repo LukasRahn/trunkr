@@ -1,0 +1,511 @@
+# cargo-about's config for THIRD-PARTY-NOTICES.txt (#776): the crates the app is built from, on
+# every platform it ships for and with every feature (the Linux packages build the browser pane's
+# WebKit), with build dependencies (their code runs in the build and some of it ends up in the
+# program) and without dev dependencies (only the tests use them). The workspace's own crates are
+# AGPL-3.0-only, in LICENSE: unpublished (`publish = false`), so `private` leaves them out. It
+# leaves out any crate that says so, which only a git dependency could: check.sh refuses those.
+
+# Where a crate offers a choice, the first of these it offers is the one listed: the shortest text.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Zlib",
+    "ISC",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+ignore-build-dependencies = false
+ignore-dev-dependencies = true
+ignore-transitive-dependencies = false
+private = { ignore = true }
+# chrono keeps both of its licences in one file: cargo-about's own cut of it.
+workarounds = ["chrono"]
+
+# shortcut: a crate whose licence file cargo-about does not recognise (an unusual name, several
+# licences in one file) gets the licence's standard text, with "<copyright holders>" for its
+# copyright line, and cargo-about says so only at debug level. The clarifications below give those
+# that ship a file of their own their file back (checksums of the crates' files: a new version with
+# another file makes cargo-about warn, which fails check.sh). Look for "<copyright holders>" in a
+# regenerated file's diff when a crate is added.
+
+# Only for a build dependency of the Linux packages' WebKit bindings.
+[target-lexicon]
+accepted = ["Apache-2.0 WITH LLVM-exception"]
+
+# ring states its licences in two files; without them cargo-about takes every source file's
+# header for a licence of its own (cargo-about's built-in workaround is for ring 0.16's files).
+# Its ISC code names other holders at the top of their files (Google, Intel, Trent Clarke, David
+# Judd, Simon Sapin): one notice of each; its Apache-2.0 files' holders need none in a binary. A cut's
+# checksum (`start` to `end`) is of the cut text, not of the whole file.
+[ring.clarify]
+license = "Apache-2.0 AND ISC"
+
+[[ring.clarify.files]]
+path = "LICENSE-BoringSSL"
+license = "Apache-2.0"
+checksum = "005fc765ddc5115da796cca915baa9557abae13ff35e0a47c47affc56f6c414d"
+
+[[ring.clarify.files]]
+path = "LICENSE-other-bits"
+license = "ISC"
+checksum = "f025ccfb7dfb6bdfedc75ca0f67acc69e6fb4998143d834f7c2f38a29989680f"
+
+[[ring.clarify.files]]
+path = "crypto/poly1305/poly1305.c"
+license = "ISC"
+checksum = "ed6813e62aea0e5af661f769415dc44e1d316c37487634181661d9c2ea974391"
+start = "Copyright (c) 2014, Google Inc."
+end = "PERFORMANCE OF THIS SOFTWARE."
+
+[[ring.clarify.files]]
+path = "crypto/fipsmodule/ec/ecp_nistz.c"
+license = "ISC"
+checksum = "4e622e20d04fd552b8b528b950c08a8125b0c7f934f20a2a1df75f8273a17773"
+start = "Copyright (c) 2014, Intel Corporation."
+end = "PERFORMANCE OF THIS SOFTWARE."
+
+[[ring.clarify.files]]
+path = "src/debug.rs"
+license = "ISC"
+checksum = "14a67430aef942ebaf72deed89a78834d1725f7c99ebf5cbbad2585a44adeec5"
+start = "Copyright 2018 Trent Clarke."
+end = "PERFORMANCE OF THIS SOFTWARE."
+
+[[ring.clarify.files]]
+path = "src/limb.rs"
+license = "ISC"
+checksum = "b146bcea2f89d2e464f3d9cd13f1126e978c6228539bee216627c6366a05ee17"
+start = "Copyright 2016 David Judd."
+end = "PERFORMANCE OF THIS SOFTWARE."
+
+[[ring.clarify.files]]
+path = "src/digest/sha1.rs"
+license = "ISC"
+checksum = "a56eee0a66e50007cf79d5e29f5995a744cd1b9ca21cd04a9b6819ea81e543bc"
+start = "Copyright 2016 Simon Sapin."
+end = "PERFORMANCE OF THIS SOFTWARE."
+
+# Microsoft's windows crates name their licence files license-mit and license-apache-2.0, which
+# cargo-about does not look for. Every version has the same license-mit.
+
+[windows.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-collections.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-collections.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-core.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-core.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-future.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-future.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-implement.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-implement.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-interface.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-interface.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-link.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-link.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-numerics.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-numerics.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-registry.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-registry.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-result.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-result.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-strings.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-strings.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-sys.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-sys.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-targets.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-targets.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-threading.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-threading.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows-version.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows-version.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows_x86_64_gnu.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows_x86_64_gnu.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+[windows_x86_64_msvc.clarify]
+license = "MIT OR Apache-2.0"
+
+[[windows_x86_64_msvc.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+# Licence files cargo-about does not take as such: several licences in one, or an unusual name.
+
+[libm.clarify]
+license = "MIT"
+
+[[libm.clarify.files]]
+path = "LICENSE.txt"
+license = "MIT"
+checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+
+[tauri-winrt-notification.clarify]
+license = "MIT OR Apache-2.0"
+
+[[tauri-winrt-notification.clarify.files]]
+path = "LICENSE_MIT"
+license = "MIT"
+checksum = "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
+
+# gpui's Wayland backend (Linux) compiles in KDE's Plasma protocol files, each under a licence of
+# its own (#853): of the 30, 17 are LGPL-2.1-or-later (accepted for this crate only, the user's
+# pick in #853), 10 MIT-CMU (accepted with it), one BSD-3-Clause and one MIT; fullscreen-shell.xml
+# names none. The licence texts are the crate's own LICENSES, each file's holders a cut of its
+# header. check.sh holds the files' SPDX lines to a sum: a version with other files, licences or
+# holders fails there until these follow.
+[wayland-protocols-plasma]
+accepted = ["LGPL-2.1-or-later", "MIT-CMU"]
+
+[wayland-protocols-plasma.clarify]
+license = "MIT AND LGPL-2.1-or-later AND MIT-CMU AND BSD-3-Clause"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "LICENSE.txt"
+license = "MIT"
+checksum = "1cb6f4dee8c649f175736380495f0af0c753c87f22d50931692968bb24bf2161"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/LICENSES/LGPL-2.1-or-later.txt"
+license = "LGPL-2.1-or-later"
+checksum = "1ccf09bf2f598308df4bed9cd8e9657dc5cd0973d2800318f2e241486e2edf3f"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/LICENSES/MIT-CMU.txt"
+license = "MIT-CMU"
+checksum = "577bcdce29392adc2d1eb2233d999589e2950bd0ea5aa5e6525568794571fead"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/LICENSES/BSD-3-Clause.txt"
+license = "BSD-3-Clause"
+checksum = "e11af671c491efac2f94c1d752bea92f4308ca2450c7d11e582e4b48c40e4de1"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/appmenu.xml"
+license = "LGPL-2.1-or-later"
+checksum = "7aef0f23b8ecd9fc3902edb9b208776512631f0ff1beafa30cec1105b3e8be8f"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/blur.xml"
+license = "LGPL-2.1-or-later"
+checksum = "b0889adc71f7bc2164ecb54c1762f97bbed08dcff0d5ec105612f7001ec4ec9a"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/contrast.xml"
+license = "LGPL-2.1-or-later"
+checksum = "b0889adc71f7bc2164ecb54c1762f97bbed08dcff0d5ec105612f7001ec4ec9a"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/dpms.xml"
+license = "LGPL-2.1-or-later"
+checksum = "9e7e861869120a450e9c6b6a7bc8a0c459c4e7eacfe454959d8626155931abfb"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/fake-input.xml"
+license = "LGPL-2.1-or-later"
+checksum = "9e7e861869120a450e9c6b6a7bc8a0c459c4e7eacfe454959d8626155931abfb"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/idle.xml"
+license = "LGPL-2.1-or-later"
+checksum = "9e7e861869120a450e9c6b6a7bc8a0c459c4e7eacfe454959d8626155931abfb"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/kde-external-brightness-v1.xml"
+license = "MIT-CMU"
+checksum = "24c2ad0f89dd6a60c405c26ed6eae22e67192b63633849586dde8165a064e0f7"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: MIT-CMU"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/kde-lockscreen-overlay-v1.xml"
+license = "LGPL-2.1-or-later"
+checksum = "31bf1851a57f08a69663aa7312310cd66a6203d28280d468fd6b543ee2c9d8fc"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/kde-output-device-v2.xml"
+license = "MIT-CMU"
+checksum = "1f0b2110ff8eb633cddec813a0ce8509b7fb418018d570c2203a5773032250b7"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: MIT-CMU"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/kde-output-management-v2.xml"
+license = "MIT-CMU"
+checksum = "ddd896ab9b4893269f92c2608b74489421a8b7a4a73c78d725987c8b5dc743a0"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: MIT-CMU"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/kde-output-order-v1.xml"
+license = "MIT-CMU"
+checksum = "8ffb4469649b28de75eb3416fd078924c615e1d9d37ad27076c0c570d03e6203"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: MIT-CMU"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/kde-primary-output-v1.xml"
+license = "MIT-CMU"
+checksum = "5927fefe1936edc2d146fbb5ac995ca250d7ca630a45cf32775b5338da9ce99d"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: MIT-CMU"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/kde-screen-edge-v1.xml"
+license = "MIT-CMU"
+checksum = "89fc638e51a3990304143f84b823c113200d1ed3b98b9139afdb34eb2d77ff42"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: MIT-CMU"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/keystate.xml"
+license = "LGPL-2.1-or-later"
+checksum = "317e9edfc7cf06fb6cd572f733e43370638c24972b1fe8f7f0d851a37c184c68"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/org-kde-plasma-virtual-desktop.xml"
+license = "LGPL-2.1-or-later"
+checksum = "121f82c1a17245df43e6d6bca39e0ca86781d440a9bbdf0e0e7a9f8d9dae7440"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/output-management.xml"
+license = "MIT-CMU"
+checksum = "63928fac63164e491ab5442dee9265e172f135abec5f9953751da836a1f405c0"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: MIT-CMU"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/outputdevice.xml"
+license = "MIT-CMU"
+checksum = "63928fac63164e491ab5442dee9265e172f135abec5f9953751da836a1f405c0"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: MIT-CMU"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/plasma-shell.xml"
+license = "LGPL-2.1-or-later"
+checksum = "276e0601a782dc128ca91bb6a7893f35915f10a1cdb7d4360840ba23830c2a7f"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/plasma-window-management.xml"
+license = "LGPL-2.1-or-later"
+checksum = "276e0601a782dc128ca91bb6a7893f35915f10a1cdb7d4360840ba23830c2a7f"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/remote-access.xml"
+license = "LGPL-2.1-or-later"
+checksum = "1097e5df33d3b51987358d38bca6cb00370df23ec072936a444368bb609cf316"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/server-decoration-palette.xml"
+license = "LGPL-2.1-or-later"
+checksum = "7aef0f23b8ecd9fc3902edb9b208776512631f0ff1beafa30cec1105b3e8be8f"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/server-decoration.xml"
+license = "LGPL-2.1-or-later"
+checksum = "9e7e861869120a450e9c6b6a7bc8a0c459c4e7eacfe454959d8626155931abfb"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/shadow.xml"
+license = "LGPL-2.1-or-later"
+checksum = "9e7e861869120a450e9c6b6a7bc8a0c459c4e7eacfe454959d8626155931abfb"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/slide.xml"
+license = "LGPL-2.1-or-later"
+checksum = "b0889adc71f7bc2164ecb54c1762f97bbed08dcff0d5ec105612f7001ec4ec9a"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/surface-extension.xml"
+license = "BSD-3-Clause"
+checksum = "90cae744302689c6e2a02b0a133671cae8434f52e602ad6e8855f2bbb0a64333"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: BSD-3-Clause"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/text-input-unstable-v2.xml"
+license = "MIT-CMU"
+checksum = "21d86b2f7f3078b0ec1abcbc866d38779e073c6e8bfe40c1e1626e7fb286430c"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: MIT-CMU"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/text-input.xml"
+license = "MIT-CMU"
+checksum = "da29dd2e949f46bb2ba581e26254d4dd2097a7de627dd87e930159033f460f96"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: MIT-CMU"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/wayland-eglstream-controller.xml"
+license = "MIT"
+checksum = "b27b787710cf05aaab618539be491ba4fc630893303f2c56d84eb7b4debc2384"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: MIT"
+
+[[wayland-protocols-plasma.clarify.files]]
+path = "plasma-wayland-protocols/src/protocols/zkde-screencast-unstable-v1.xml"
+license = "LGPL-2.1-or-later"
+checksum = "810b856bf75a05423f07f968b390330cdf744977bcbe0d5ff9e958ef20a9fb18"
+start = "SPDX-FileCopyrightText:"
+end = "SPDX-License-Identifier: LGPL-2.1-or-later"
+
+[exr.clarify]
+license = "BSD-3-Clause"
+
+[[exr.clarify.files]]
+path = "LICENSE.md"
+license = "BSD-3-Clause"
+checksum = "97e4d3aa7a9e8ac31979c16ca8bb2b628a9cb72c3362185ad2bf4ad77f43551f"
+
+# Its licence names "the respective contributors, as shown by the AUTHORS file".
+[sha1_smol.clarify]
+license = "BSD-3-Clause"
+
+[[sha1_smol.clarify.files]]
+path = "LICENSE"
+license = "BSD-3-Clause"
+checksum = "282a21b0710441c364025461a447362daf18f5798a7b72ae2f801a2aa536da51"
+
+[[sha1_smol.clarify.files]]
+path = "AUTHORS"
+license = "BSD-3-Clause"
+checksum = "613ce6df827bdbab4f498700a141548396b6ff26488f263654159ada4b04f78e"

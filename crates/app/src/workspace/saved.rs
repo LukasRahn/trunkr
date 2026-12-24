@@ -1,0 +1,1649 @@
+//! Saved workspaces in the window (Electron's `workspace-controller.ts` and `workspace-actions.ts`):
+//! open one in a tab of its own, create one with the wizard, save a tab as one, edit, remove and
+//! re-link one, and keep an open one's saved layout in step with its tab.
+//!
+//! Two rules from there (gotchas #19, #20): a workspace lives in ONE tab, and this device's folder
+//! for it is a re-link override, resolved when it opens and mapped back before a layout is saved,
+//! so no local path reaches the synced config.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui::{App, Context, Entity, PathPromptOptions, Subscription, Window, prelude::*};
+use manifold_core::home::add_recent;
+use manifold_core::layout::{PaneId, Tab, leaf_id};
+use manifold_core::path_links::{
+    commit_tree_cwds, effective_path, is_network_path, missing_keys, remap_tree_cwds,
+    set_path_link, ws_link_key,
+};
+use manifold_core::shell::PaneLaunch;
+use manifold_core::ssh::{SshRef, parse_config_hosts, resolve_group, target_list};
+use manifold_core::tree::{Node, all_leaf_ids, first_leaves, normalize_tree, set_leaf_meta};
+use manifold_core::wizard::ssh_ref_json;
+use manifold_core::workspaces::{self, MAX_PANES, MAX_WORKSPACES};
+use manifold_ui::{CheckText, PromptOptions, confirm, prompt, toast_refused};
+use serde_json::{Map, Value};
+
+use super::{EditWorkspace, NewWorkspace, NewWorkspacePane, OpenWorkspace, Workspace};
+use crate::config::{self, AppConfig};
+use crate::launch::Launcher;
+use crate::wizard::{Pickers, Wizard, WizardEvent, WizardStart};
+use manifold_core::clock::epoch_now_ms;
+use manifold_core::confirmed_commands;
+
+/// How many recent folders the config keeps (`addRecent`).
+const RECENTS_MAX: usize = 20;
+
+/// What the window keeps of the saved workspaces.
+#[derive(Default)]
+pub(super) struct Saved {
+    /// Each open workspace's layout and title as last saved, by workspace id.
+    committed: HashMap<String, (Node, String)>,
+    /// The re-link keys (`workspace:<id>`) of synced folders that are missing on this device.
+    pub(super) missing: HashSet<String>,
+}
+
+/// The wizard while it is up: what it says goes to the workspace.
+pub(super) struct OpenWizard {
+    _events: Subscription,
+}
+
+fn saved_config(cx: &App) -> Option<Map<String, Value>> {
+    cx.try_global::<AppConfig>().map(|c| c.0.config.clone())
+}
+
+fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn names(config: &Map<String, Value>, except: Option<&str>) -> Vec<String> {
+    let list = config.get("workspaces").and_then(Value::as_array).cloned().unwrap_or_default();
+    let others = list.iter().filter(|w| except.is_none_or(|id| text(w, "id") != id));
+    others.map(|w| text(w, "name").to_owned()).collect()
+}
+
+/// A fresh id for a saved workspace, an SSH profile or group: a random UUID.
+pub(super) fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+impl Workspace {
+    pub(super) fn new_workspace_pane(
+        &mut self,
+        action: &NewWorkspacePane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.tab_of_workspace(&action.id) else { return };
+        let Some(pane) = self.tabs.tab(index).and_then(|tab| self.last_active(&tab.tree)) else {
+            return;
+        };
+        self.select_tab_of(pane, window, cx);
+        self.split(manifold_core::layout::Dir::Row, window, cx);
+    }
+
+    /// Validate against the current config at commit time, including workspaces added while
+    /// the inline field was open. A refusal leaves both the tab and its saved name intact.
+    pub(super) fn rename_workspace_tab(
+        &mut self,
+        pane: PaneId,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tab_index_of_pane(pane) else { return };
+        let id = self.tabs.tab(index).and_then(|tab| tab.workspace_id.as_deref());
+        let error = saved_config(cx)
+            .and_then(|config| workspaces::linked_tab_name_error(&config, id, name));
+        if let Some(message) = error {
+            toast_refused(window, cx, message);
+            return;
+        }
+        self.tabs.rename_tab(index, name);
+    }
+
+    pub(super) fn open_workspace_action(
+        &mut self,
+        action: &OpenWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_or_focus(&action.id, window, cx);
+    }
+
+    /// The tab of workspace `id` selected when it is open, else a new tab from its saved layout
+    /// (`openOrFocusWorkspace`), in this device's folder for it.
+    pub(super) fn open_or_focus(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_at_most(id, MAX_PANES, window, cx);
+    }
+
+    /// [`Self::open_or_focus`], with at most `max` panes of a saved tree (#500): a test's cap is
+    /// smaller than 144 shells.
+    fn open_at_most(&mut self, id: &str, max: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.tabs.tab_of_workspace(id) {
+            self.leave_page();
+            self.tabs.select(index);
+            self.activate_in_tab(window, cx);
+            return;
+        }
+        let Some(config) = saved_config(cx) else { return };
+        // A row from before it went (Home, the picker).
+        let Some(w) = workspaces::find(&config, id) else {
+            toast_refused(window, cx, super::home::GONE);
+            return;
+        };
+        let canonical = text(w, "rootCwd");
+        let root = effective_path(&config, canonical, &ws_link_key(id)).to_owned();
+        let tab = Tab {
+            title: text(w, "name").into(),
+            tree: Value::Null,
+            workspace_id: Some(id.into()),
+            open_root: Some(root.clone()),
+        };
+        let before = self.tabs.active_index();
+        // A tree without a leaf would open a blank tab, which every later open selects.
+        let tree = w.get("tree").and_then(normalize_tree).filter(|t| !all_leaf_ids(t).is_empty());
+        // A synced tree of thousands would start a shell for each (#500).
+        let leaves = tree.as_ref().map_or(0, |t| all_leaf_ids(t).len());
+        let tree = match tree {
+            Some(t) if leaves > max => first_leaves(&t, max),
+            t => t,
+        };
+        let opened = match tree {
+            Some(tree) => {
+                self.tabs.open_saved(Tab { tree: remap_tree_cwds(&tree, canonical, &root), ..tab })
+            }
+            // A workspace from before trees: its grid, every pane in its folder.
+            None => {
+                let (rows, cols) = workspaces::saved_grid(w);
+                let mut cell = Map::from_iter([("cwd".to_owned(), Value::from(root.as_str()))]);
+                self.seed_account(&mut cell);
+                self.tabs.open_grid((rows, cols), &vec![Some(cell); rows * cols], tab)
+            }
+        };
+        // SSH panes without a tmux session id get one at their start: new to the saved workspace.
+        let unsessioned: Vec<PaneId> = opened
+            .iter()
+            .copied()
+            .filter(|&p| {
+                self.tabs
+                    .leaf(p)
+                    .is_some_and(|l| l.get("ssh").is_some() && l.get("sshSession").is_none())
+            })
+            .collect();
+        if self.start_tab(opened, Some(root.as_str()), before, window, cx).is_empty() {
+            return;
+        }
+        if leaves > max {
+            toast_refused(window, cx, format!("Opened {max} of {leaves} panes"));
+        }
+        self.remember_layout(id);
+        // Left out of the baseline, so the next commit saves them and a reopen re-attaches.
+        if let Some((tree, _)) = self.saved.committed.get_mut(id) {
+            let unset = Map::from_iter([("sshSession".to_owned(), Value::Null)]);
+            for pane in unsessioned {
+                *tree = set_leaf_meta(tree, &leaf_id(pane), &unset);
+            }
+        }
+        let now = epoch_now_ms();
+        config::update(cx, |c| add_recent(&workspaces::touch(c, id, now), &root, RECENTS_MAX));
+        cx.notify();
+    }
+
+    /// Starts a shell for each pane of the tab just opened (a workspace, Alt+T, an SSH row, lanes),
+    /// in its own folder or else `root`, and shows the first. Each starts on a thread of its own
+    /// ([`Workspace::start_pane`]): the window goes on meanwhile. Without a pane, tab `before` is
+    /// shown again, or Home when no tab is left. The panes.
+    pub(super) fn start_tab(
+        &mut self,
+        ids: Vec<PaneId>,
+        root: Option<&str>,
+        before: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<PaneId> {
+        for &id in &ids {
+            let mut launch = self.tabs.leaf(id).map(PaneLaunch::of_leaf).unwrap_or_default();
+            if let Some(root) = root {
+                launch.cwd.get_or_insert_with(|| PathBuf::from(root));
+            }
+            self.start_pane(id, launch, window, cx);
+        }
+        if ids.is_empty() && self.tabs.count() == 0 {
+            self.show_home(window, cx);
+            return ids;
+        }
+        self.leave_page();
+        match ids.first() {
+            // In the main window, also when a torn-off pane's menu or key asked for the tab.
+            Some(&first) => self.activate_in_main(first, window, cx),
+            None => {
+                self.tabs.select(before);
+                self.activate_in_tab(window, cx);
+            }
+        }
+        ids
+    }
+
+    /// A new grid cell without an account pick of its own gets the default account (Electron's
+    /// `seedAccount`); System (`null`) is a pick and stays. A saved tree's panes keep theirs.
+    fn seed_account(&self, cell: &mut Map<String, Value>) {
+        let default = self.launcher.fresh().account;
+        if let Some(id) = default.filter(|_| !cell.contains_key("accountId")) {
+            cell.insert("accountId".into(), id.into());
+        }
+    }
+
+    /// The shell and run-on-open command of the workspace whose tab holds pane `id` (or, torn
+    /// off, the tab it comes back to): the level between the pane's own picks and the settings.
+    /// Nothing outside a workspace.
+    pub(super) fn workspace_launch(&self, id: PaneId, cx: &App) -> PaneLaunch {
+        let tab = self.tab_index_of_pane(id).and_then(|i| self.tabs.tab(i));
+        let ws_id = tab.and_then(|t| t.workspace_id.as_deref());
+        let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+        let launch = ws_id.zip(config).map(|(ws_id, config)| workspaces::launch_of(config, ws_id));
+        launch.unwrap_or_default()
+    }
+
+    /// The saved workspaces with a tab open.
+    pub(super) fn open_workspaces(&self) -> HashSet<String> {
+        (0..self.tabs.count()).filter_map(|i| self.tabs.tab(i)?.workspace_id.clone()).collect()
+    }
+
+    /// The name of the saved workspace tab `index` shows, if it shows one that still exists.
+    pub(super) fn workspace_name(&self, index: usize, cx: &App) -> Option<String> {
+        let id = self.tabs.tab(index)?.workspace_id.as_deref()?;
+        let config = &cx.try_global::<AppConfig>()?.0.config;
+        Some(text(workspaces::find(config, id)?, "name").to_owned())
+    }
+
+    /// The layout and title an open workspace's tab has now, as the one last saved.
+    fn remember_layout(&mut self, id: &str) {
+        let Some(tab) = self.tabs.tab_of_workspace(id).and_then(|i| self.tabs.tab(i)) else {
+            return;
+        };
+        self.saved.committed.insert(id.into(), (tab.tree.clone(), tab.title.clone()));
+    }
+
+    pub(super) fn observe_workspace_layouts(&mut self, cx: &mut Context<Self>) {
+        // Establish the baseline before any edit, including one made just after restoring.
+        let ids: Vec<String> =
+            self.tabs.session_tabs().iter().filter_map(|t| t.workspace_id.clone()).collect();
+        for id in ids {
+            self.remember_layout(&id);
+        }
+        // GPUI coalesces notifications in one update. Layout/title edits all notify the window;
+        // unrelated notifications compare equal and cause no config write. A held divider moves the
+        // sizes at every mouse move: its layout is saved once, as it is let go (#201). Held zoom
+        // keys change a pane's `fontSize` at every step: saved once they rest (`save_font_size`).
+        cx.observe_self(|this, cx| {
+            let held = matches!(this.drags.divider, Some(super::Drag::Split { .. }));
+            if !held && this.font_save.is_none() {
+                this.commit_layouts(cx);
+            }
+        })
+        .detach();
+    }
+
+    /// Every open workspace whose layout or title changed since it was saved, saved again
+    /// (`commitWorkspaceLayout`): its folders mapped back from where the panes run here onto the
+    /// synced root (#1223). A tab first seen (restored) is taken as saved.
+    pub(super) fn commit_layouts(&mut self, cx: &mut Context<Self>) {
+        let mut changed: Vec<(String, Node, String, Option<String>)> = Vec::new();
+        for i in 0..self.tabs.count() {
+            let Some(tab) = self.tabs.tab(i) else { continue };
+            let Some(id) = tab.workspace_id.clone() else { continue };
+            // Removed meanwhile (on Home, or by a sync): the tab runs on as a plain one.
+            let Some(name) = self.workspace_name(i, cx) else {
+                self.tabs.set_workspace(i, None);
+                self.saved.committed.remove(&id);
+                cx.notify();
+                continue;
+            };
+            // A second tab on the same workspace (hand-edited or old `lastLayout`): only the
+            // first commits, or the two would overwrite the one saved slot in turn and every save
+            // would notify the next one, for ever (#311).
+            if self.tabs.tab_of_workspace(&id) != Some(i) {
+                continue;
+            }
+            // A rename from elsewhere (a sync) goes onto the tab first (Electron's
+            // `applySyncedConfig`): saved below, the old title would undo it on every device. A
+            // title edited here since the last save stays, and goes out as the newer edit.
+            if let Some((_, title)) = self.saved.committed.get_mut(&id)
+                && *title != name
+            {
+                if tab.title == *title {
+                    self.tabs.rename_tab(i, &name);
+                    cx.notify();
+                }
+                *title = name;
+            }
+            let Some(tab) = self.tabs.tab(i) else { continue };
+            // While one of its panes is out in a window of its own, the saved tree stays as it
+            // was while the tab has the same panes (Electron's `layout-view.ts` leaves it too
+            // while they all are): the pane is still the workspace's, at its place when the tab
+            // opens again (#836). A pane closed or added meanwhile saves the tree with the ones
+            // out put back, as the session saves it. A new title is saved.
+            // shortcut: an edit that keeps the same panes (a rename, a divider, a swap) waits for
+            // the pane to come back, and is lost if the tab is closed first; compare the tree
+            // against the saved one minus the panes out if that matters.
+            let out = self.tabs.tab_key(i).is_some_and(|key| !self.detached_in_tab(key).is_empty());
+            let same_panes = |saved: &Node| {
+                let mut now = self.panes_in_tab(i);
+                let mut was = manifold_core::layout::panes(saved);
+                now.sort_unstable();
+                was.sort_unstable();
+                now == was
+            };
+            let tree = match self.saved.committed.get(&id) {
+                Some((saved, _)) if out && same_panes(saved) => saved.clone(),
+                _ if out => match self.tabs_for_save().tab(i) {
+                    Some(tab) => tab.tree.clone(),
+                    None => continue,
+                },
+                _ => tab.tree.clone(),
+            };
+            if manifold_core::layout::panes(&tree).is_empty() {
+                continue;
+            }
+            let now = (tree, tab.title.clone());
+            match self.saved.committed.get(&id) {
+                Some(saved) if *saved == now => {}
+                Some(_) => {
+                    changed.push((id.clone(), now.0.clone(), now.1.clone(), tab.open_root.clone()))
+                }
+                None => {}
+            }
+            self.saved.committed.insert(id, now);
+        }
+        if changed.is_empty() {
+            return;
+        }
+        config::update(cx, |c| {
+            let mut next = c.clone();
+            for (id, tree, title, open_root) in &changed {
+                // Gone meanwhile (removed, or by a sync): nothing to save into.
+                let Some(canonical) = workspaces::find(&next, id)
+                    .and_then(|w| w["rootCwd"].as_str())
+                    .map(String::from)
+                else {
+                    continue;
+                };
+                let tree = commit_tree_cwds(tree, open_root.as_deref(), &canonical);
+                next = workspaces::sync_layout(&next, id, &tree, title);
+            }
+            next
+        });
+    }
+
+    /// The override keys of the synced folders that are missing on this device, probed off the UI
+    /// thread, for the sidebar's re-link tags. A network path counts as there and is never probed:
+    /// on Windows the probe opens an SMB connection, offering the user's NTLM hash to whatever
+    /// server a synced config names (Electron does probe it).
+    pub(super) fn refresh_missing(&mut self, cx: &mut Context<Self>) {
+        let Some(config) = saved_config(cx) else { return };
+        let there = |p: &str| is_network_path(p) || Path::new(p).exists();
+        let task = cx.background_executor().spawn(async move { missing_keys(&config, there) });
+        cx.spawn(async move |this, cx| {
+            let keys = task.await;
+            let _ = this.update(cx, |ws, cx| {
+                let keys: HashSet<String> = keys.into_iter().collect();
+                if ws.saved.missing != keys {
+                    ws.saved.missing = keys;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The sidebar's re-link tag: the folder picked becomes this device's folder for `key`.
+    pub(super) fn relink(&mut self, key: String, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        pick_relink(key, cx, move |cx| {
+            let _ = this.update(cx, |ws, cx| {
+                ws.refresh_missing(cx);
+                cx.notify();
+            });
+        });
+    }
+
+    /// Electron's `promptAndSaveWorkspace`: a name, required and unique, and the tab holding
+    /// `pane` becomes a workspace. Cancel leaves it a plain tab.
+    pub(super) fn prompt_save_tab(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let linked =
+            self.tabs.tab_of(pane).and_then(|i| self.tabs.tab(i)).map(|t| t.workspace_id.is_some());
+        if linked != Some(false) {
+            return;
+        }
+        let existing = saved_config(cx).map(|c| names(&c, None)).unwrap_or_default();
+        let validate: CheckText = Rc::new(move |name: &str| {
+            let existing: Vec<&str> = existing.iter().map(String::as_str).collect();
+            match workspaces::validate_unique_name(name, &existing, "workspace") {
+                Some(message) => Err(message.into()),
+                None => Ok(()),
+            }
+        });
+        let opts = PromptOptions {
+            title: "Name this workspace".into(),
+            initial: "".into(),
+            placeholder: "e.g. Frontend, Agents, Server…".into(),
+            ok_label: "Create workspace".into(),
+            cancel_label: "Cancel".into(),
+            validate: Some(validate),
+        };
+        let this = cx.entity().downgrade();
+        prompt(window, cx, opts, move |name, window, cx| {
+            let Some(name) = name else { return };
+            let _ = this.update(cx, |ws, cx| ws.save_tab_as(pane, &name, window, cx));
+        });
+    }
+
+    /// Electron's `saveTabAsWorkspace`: its tree is the layout, its active pane's folder the root.
+    fn save_tab_as(
+        &mut self,
+        pane: PaneId,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Closed, or saved another way, while the prompt was up.
+        let Some(index) = self.tabs.tab_of(pane) else { return };
+        let Some(tab) = self.tabs.tab(index).filter(|t| t.workspace_id.is_none()).cloned() else {
+            return;
+        };
+        // A workspace of that name may have arrived meanwhile (a sync).
+        let existing = saved_config(cx).map(|c| names(&c, None)).unwrap_or_default();
+        let existing: Vec<&str> = existing.iter().map(String::as_str).collect();
+        if let Some(message) = workspaces::validate_unique_name(name, &existing, "workspace") {
+            toast_refused(window, cx, message);
+            return;
+        }
+        let root = self.active_cwd(&tab.tree);
+        let id = new_id();
+        let w = workspaces::from_tab(&id, name, &root, &tab.tree, epoch_now_ms());
+        self.tabs.set_workspace(index, Some((id.clone(), root.clone())));
+        self.tabs.rename_tab(index, name);
+        let open = self.open_workspaces();
+        config::update(cx, |c| {
+            add_recent(&workspaces::upsert(c, &w, MAX_WORKSPACES, &open), &root, RECENTS_MAX)
+        });
+        self.remember_layout(&id);
+        cx.notify();
+    }
+
+    /// The folder of a tab's pane that was active last (`activeCwd`): its leaf's, else where its
+    /// shell started.
+    fn active_cwd(&self, tree: &Node) -> String {
+        let Some(pane) = self.last_active(tree) else { return String::new() };
+        let leaf = self.tabs.leaf(pane).and_then(|l| l.get("cwd")).and_then(Value::as_str);
+        match leaf.filter(|c| !c.is_empty()) {
+            Some(cwd) => cwd.to_owned(),
+            None => self
+                .panes
+                .get(&pane)
+                .map(|p| p.cwd.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Asks, then removes workspace `id` from the config; files on disk stay. A tab still open on it
+    /// runs on as a plain tab. The question names it `name` where a list of its own shows it (Home,
+    /// #961), else as the sidebar names it.
+    pub(super) fn confirm_remove_as(
+        &mut self,
+        id: String,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // As the sidebar names it: screenshot mode keeps a folder's name out of it (#834).
+        let name = name.unwrap_or_else(|| self.shown_workspace_name(&id, cx));
+        let this = cx.entity().downgrade();
+        confirm(
+            window,
+            cx,
+            format!("Remove \u{201c}{name}\u{201d}?"),
+            "This removes the workspace from your home screen. Files on disk are left untouched.",
+            "Remove workspace",
+            "Cancel",
+            move |ok, _, cx| {
+                if ok {
+                    let _ = this.update(cx, |ws, cx| ws.remove_workspace(&id, cx));
+                }
+            },
+        );
+    }
+
+    fn remove_workspace(&mut self, id: &str, cx: &mut Context<Self>) {
+        config::update(cx, |c| workspaces::remove(c, id));
+        if let Some(index) = self.tabs.tab_of_workspace(id) {
+            self.tabs.set_workspace(index, None);
+        }
+        self.saved.committed.remove(id);
+        cx.notify();
+    }
+
+    pub(super) fn new_workspace(
+        &mut self,
+        _: &NewWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pickers = pickers(&self.launcher, cx);
+        let start = WizardStart { folder: pickers.home.clone(), ..WizardStart::default() };
+        let wizard = cx.new(|cx| Wizard::new(None, start, pickers, window, cx));
+        self.show_wizard(wizard, window, cx);
+    }
+
+    /// The wizard on a saved workspace, its folder where the workspace is on this device.
+    pub(super) fn edit_workspace(
+        &mut self,
+        action: &EditWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(config) = saved_config(cx) else { return };
+        let Some(w) = workspaces::find(&config, &action.id) else { return };
+        let start = WizardStart {
+            name: text(w, "name").into(),
+            folder: effective_path(&config, text(w, "rootCwd"), &ws_link_key(&action.id)).into(),
+            start_command: text(w, "startCommand").into(),
+            shell: Some(text(w, "shell")).filter(|s| !s.is_empty()).map(Into::into),
+        };
+        let pickers = pickers(&self.launcher, cx);
+        let id = action.id.clone();
+        let wizard = cx.new(|cx| Wizard::new(Some(id), start, pickers, window, cx));
+        self.show_wizard(wizard, window, cx);
+    }
+
+    fn show_wizard(&mut self, view: Entity<Wizard>, window: &mut Window, cx: &mut Context<Self>) {
+        let events =
+            cx.subscribe_in(
+                &view,
+                window,
+                |this, _, event: &WizardEvent, window, cx| match event {
+                    WizardEvent::Create(c) => this.create_workspace(c, true, window, cx),
+                    WizardEvent::Save(s) => this.save_workspace(s, window, cx),
+                    WizardEvent::Close => this.close_wizard(window, cx),
+                },
+            );
+        self.page = Some(view.into());
+        self.open.wizard = Some(OpenWizard { _events: events });
+        cx.notify();
+    }
+
+    /// The wizard gone, and Home in its place: Electron's wizard always closes back to Home, which
+    /// shows an edit made in it.
+    fn close_wizard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.wizard.take().is_some() {
+            self.show_home(window, cx);
+        }
+    }
+
+    /// A tab is shown: the page over the panes goes (Home, the wizard), as Electron's `select`
+    /// closes Home.
+    fn leave_page(&mut self) {
+        self.open.wizard = None;
+        self.page = None;
+    }
+
+    /// Electron's `createWorkspace`: a unique name, then the grid opens in a tab of its own; the
+    /// workspace keeps the grid, and the tree too when a pane has picks of its own. `clicked`:
+    /// the user's own yes (the wizard, an agent's card), not a setting's.
+    pub(super) fn create_workspace(
+        &mut self,
+        c: &crate::wizard::Create,
+        clicked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let existing = saved_config(cx).map(|cfg| names(&cfg, None)).unwrap_or_default();
+        if existing.iter().any(|n| n.to_lowercase() == c.name.to_lowercase()) {
+            toast_refused(
+                window,
+                cx,
+                format!("A workspace named \u{201c}{}\u{201d} already exists", c.name),
+            );
+            return;
+        }
+        let id = new_id();
+        // Typed in the wizard, or on an agent's card the user agreed to: they run here (#500).
+        // Not a pane's that only a Mode pick changed (#742). On a setting's yes (#641), which an
+        // agent can write into the config itself, they run for this start only (#933): confirmed,
+        // they would also run unasked as any SSH profile's init command.
+        let own = c.cells.iter().flatten().filter_map(|cell| cell.get("startCommand")?.as_str());
+        let own = own.filter(|own| !c.picked.iter().any(|p| !confirmed_commands::edited(p, own)));
+        let commands: Vec<String> =
+            c.start_command.as_deref().into_iter().chain(own).map(str::to_owned).collect();
+        if clicked {
+            self.confirm_commands(commands.iter().map(String::as_str), cx);
+        }
+        let mut cells = c.cells.clone();
+        let picks = cells.iter().any(Option::is_some);
+        for cell in &mut cells {
+            let cell = cell.get_or_insert_default();
+            cell.insert("cwd".into(), c.folder.as_str().into());
+            self.seed_account(cell);
+        }
+        let tab = Tab {
+            title: c.name.clone(),
+            tree: Value::Null,
+            workspace_id: Some(id.clone()),
+            open_root: Some(c.folder.clone()),
+        };
+        let before = self.tabs.active_index();
+        let opened = self.tabs.open_grid(c.grid, &cells, tab);
+        let tree = picks.then(|| self.tabs.tab_of_workspace(&id).and_then(|i| self.tabs.tab(i)));
+        let tree = tree.flatten().map(|t| t.tree.clone());
+        let w = workspaces::new_workspace(
+            &id,
+            &c.name,
+            &c.folder,
+            c.grid,
+            epoch_now_ms(),
+            c.start_command.as_deref(),
+            c.shell.as_deref(),
+            tree.as_ref(),
+        );
+        // Saved before the shells start: they take the workspace's command and shell from it.
+        let folder = c.folder.clone();
+        let open = self.open_workspaces();
+        config::update(cx, |cfg| {
+            add_recent(&workspaces::upsert(cfg, &w, MAX_WORKSPACES, &open), &folder, RECENTS_MAX)
+        });
+        let start = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.start_tab(opened, Some(folder.as_str()), before, window, cx)
+        };
+        let started = match clicked {
+            true => start(self, window, cx),
+            false => self.start_once(&commands, window, cx, start),
+        };
+        if !started.is_empty() {
+            self.remember_layout(&id);
+        }
+        self.refresh_missing(cx);
+        cx.notify();
+    }
+
+    /// Electron's `editWorkspace`: name, command and shell are the entry's own, synced fields; a
+    /// folder change is this device's re-link, never the synced folder (#1219). An open tab's title
+    /// follows a rename.
+    fn save_workspace(
+        &mut self,
+        s: &crate::wizard::Save,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(config) = saved_config(cx) else { return };
+        if workspaces::find(&config, &s.id).is_none() {
+            self.close_wizard(window, cx);
+            return;
+        }
+        let others = names(&config, Some(&s.id));
+        let others: Vec<&str> = others.iter().map(String::as_str).collect();
+        if let Some(message) = workspaces::validate_unique_name(&s.name, &others, "workspace") {
+            toast_refused(window, cx, message);
+            return;
+        }
+        let key = ws_link_key(&s.id);
+        let shown = workspaces::find(&config, &s.id)
+            .map(|w| effective_path(&config, text(w, "rootCwd"), &key));
+        let moved = shown != Some(s.folder.as_str());
+        // Typed in the wizard, it runs here from now on (#500); the one it showed as it came (a
+        // sync), saved with a rename, does not, nor does it when a sync changed it meanwhile.
+        config::confirm_typed(cx, &s.shown_command, &s.start_command);
+        config::update(cx, |c| {
+            let edited = workspaces::edit(
+                c,
+                &s.id,
+                &s.name,
+                Some(s.start_command.as_str()),
+                s.shell.as_deref(),
+            );
+            let canonical = workspaces::find(c, &s.id).map(|w| text(w, "rootCwd").to_owned());
+            match canonical {
+                Some(canonical) if moved => {
+                    let link = (s.folder != canonical).then_some(s.folder.as_str());
+                    set_path_link(&edited, &key, link)
+                }
+                _ => edited,
+            }
+        });
+        if let Some(index) = self.tabs.tab_of_workspace(&s.id) {
+            self.tabs.rename_tab(index, &s.name);
+        }
+        self.close_wizard(window, cx);
+        self.refresh_missing(cx);
+        // Its open panes still run in the old folder, and Memory, git and every agent there follow
+        // the shell (#821). Asked, never done unasked: a restart ends whatever runs in them. Only
+        // when the folder moved away from where they RUN: moving it back after a Later asks nothing.
+        let Some(index) = self.tabs.tab_of_workspace(&s.id) else { return };
+        let runs_in = self.tabs.tab(index).and_then(|t| t.open_root.clone());
+        let root = self.workspace_root(&s.id, cx);
+        if !workspaces::restart_after_move(moved, runs_in.as_deref(), root.as_deref()) {
+            return;
+        }
+        let body = format!(
+            "\u{201c}{}\u{201d} is open, and its panes are still running in the old folder. \
+             Restarting them ends whatever runs there, scrollback included. Later leaves them \
+             there until you close and reopen the workspace, or restart Manifold.",
+            self.tabs.title(index)
+        );
+        let this = cx.weak_entity();
+        let id = s.id.clone();
+        confirm(
+            window,
+            cx,
+            "Restart panes in the new folder?",
+            body,
+            "Restart panes",
+            "Later",
+            move |restart, window, cx| {
+                if restart {
+                    let _ = this.update(cx, |ws, cx| ws.reroot_open_tab(&id, window, cx));
+                }
+            },
+        );
+    }
+
+    /// This device's folder for workspace `id`: its re-link, else the synced one.
+    pub(super) fn workspace_root(&self, id: &str, cx: &App) -> Option<String> {
+        let config = saved_config(cx)?;
+        let w = workspaces::find(&config, id)?;
+        Some(effective_path(&config, text(w, "rootCwd"), &ws_link_key(id)).to_owned())
+    }
+
+    /// Restarts the open tab of workspace `id` in the workspace's folder now (`rerootOpenTab`):
+    /// its tree (splits, names, colours, accounts) moved from where it ran, with fresh panes. The
+    /// tab stays where it is; only its panes are new.
+    pub(super) fn reroot_open_tab(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.tabs.tab_of_workspace(id) else { return };
+        let Some(root) = self.workspace_root(id, cx) else { return };
+        // A torn-off pane is in no tree: back into it first, or the restart would drop it.
+        if let Some(key) = self.tabs.tab_key(index) {
+            for pane in self.detached_in_tab(key) {
+                if let Some(leaf) = self.detached_leaf(pane).cloned() {
+                    self.tabs.attach_pane(key, None, &leaf);
+                }
+                self.abandon_detached(pane, cx);
+            }
+        }
+        let Some(tab) = self.tabs.tab(index) else { return };
+        let tree = match tab.open_root.as_deref() {
+            Some(from) => remap_tree_cwds(&tab.tree, from, &root),
+            None => tab.tree.clone(),
+        };
+        let before = self.tabs.active_index();
+        let Some((old, new)) = self.tabs.reroot_tab(index, &tree, &root) else { return };
+        for pane in old {
+            self.forget_pane(pane);
+        }
+        self.tabs.select(index);
+        if !self.start_tab(new, Some(root.as_str()), before, window, cx).is_empty() {
+            self.remember_layout(id);
+        }
+        cx.notify();
+    }
+}
+
+/// The folder picker for a synced folder missing on this device (`paths:relink`): the folder
+/// picked becomes this device's override for `key`, then `done` runs. Cancel changes nothing.
+pub(crate) fn pick_relink(key: String, cx: &mut App, done: impl FnOnce(&mut App) + 'static) {
+    let picked = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Re-link".into()),
+    });
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(paths))) = picked.await else { return };
+        let Some(path) = paths.into_iter().next() else { return };
+        let path = path.to_string_lossy().into_owned();
+        cx.update(|cx| {
+            config::update(cx, |c| set_path_link(c, &key, Some(path.as_str())));
+            done(cx);
+        });
+    })
+    .detach();
+}
+
+/// What the wizard offers per pane, read fresh from the config each time it opens: the SSH targets
+/// (profiles, then `~/.ssh/config` aliases), the groups that open at least one pane here, and the
+/// Claude accounts.
+fn pickers(launcher: &Launcher, cx: &App) -> Pickers {
+    let config = saved_config(cx).unwrap_or_default();
+    let list = |key: &str| config.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let profiles = list("sshProfiles");
+    let home = dirs::home_dir().unwrap_or_default();
+    let hosts = std::fs::read_to_string(home.join(".ssh").join("config"))
+        .map(|c| parse_config_hosts(&c))
+        .unwrap_or_default();
+    let targets = target_list(&profiles, &hosts);
+    let groups = list("sshGroups")
+        .iter()
+        .filter_map(|g| {
+            let (members, _) = resolve_group(g, &profiles);
+            let picks: Vec<(Value, String)> = members
+                .iter()
+                .filter_map(|p| {
+                    let id = p.get("id")?.as_str()?;
+                    let t = targets
+                        .iter()
+                        .find(|t| matches!(&t.reference, SshRef::Profile { id: i } if i == id))?;
+                    Some((ssh_ref_json(&t.reference), t.name.clone()))
+                })
+                .collect();
+            (!picks.is_empty()).then(|| (text(g, "name").to_owned(), picks))
+        })
+        .collect();
+    let accounts = launcher.accounts();
+    let default_account = launcher.default_account_name().to_owned();
+    Pickers {
+        targets,
+        groups,
+        accounts,
+        default_account,
+        home: home.to_string_lossy().into_owned(),
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use manifold_core::layout::Tabs;
+    use serde_json::json;
+
+    pub(in crate::workspace) fn setup(
+        cx: &mut TestAppContext,
+        linked: bool,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        setup_with_initial_edit(cx, linked, false)
+    }
+
+    fn setup_with_initial_edit(
+        cx: &mut TestAppContext,
+        linked: bool,
+        edit: bool,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let mut file = manifold_config::store::ConfigFile::detached(
+            manifold_config::repair::Platform::current(),
+        );
+        file.config.insert(
+            "workspaces".into(),
+            json!([
+                {"id":"a", "name":"Alpha", "rootCwd":"/alpha", "grid":{"rows":1,"cols":1}},
+                {"id":"b", "name":"Beta", "rootCwd":"/beta", "grid":{"rows":1,"cols":1}}
+            ]),
+        );
+        let launcher = crate::launch::Launcher::new(&file.config, None, None);
+        cx.update(|cx| {
+            manifold_ui::init(cx);
+            cx.bind_keys(crate::key_bindings(None));
+            cx.set_global(AppConfig(file));
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut tabs = Tabs::new(&[(1, PaneLaunch::default())], 1);
+            tabs.rename_tab(0, "Alpha");
+            if linked {
+                tabs.set_workspace(0, Some(("a".into(), "/alpha".into())));
+            }
+            // Rename and row rendering do not need a running terminal.
+            let mut ws = Workspace::new(tabs, vec![], launcher, false, window, cx);
+            ws.boot = super::super::Boot::Gone;
+            if edit {
+                ws.tabs.rename_tab(0, "First edit");
+                cx.notify();
+            }
+            ws
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    fn rename(view: &Entity<Workspace>, cx: &mut VisualTestContext, name: &str) {
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.begin_rename_tab(1, window, cx)));
+        cx.run_until_parked();
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn linked_inline_rename_refuses_a_collision_and_allows_its_own_case_change(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, true);
+        rename(&view, cx, "  bEtA  ");
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).tabs.title(0), "Alpha");
+            let config = &cx.global::<AppConfig>().0.config;
+            assert_eq!(workspaces::find(config, "a").unwrap()["name"], "Alpha");
+        });
+        rename(&view, cx, "  alpha  ");
+        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.title(0), "alpha"));
+    }
+
+    #[gpui::test]
+    fn plain_inline_rename_can_use_a_saved_workspaces_name(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, false);
+        rename(&view, cx, "Beta");
+        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.title(0), "Beta"));
+    }
+
+    /// #976: a plain tab of one pane is named in the sidebar, the Ctrl+K picker and Activity as
+    /// its pane once that has a name of its own, and its rename field starts with that name,
+    /// which left as it is changes nothing. A typed title stays whatever the pane is named.
+    #[gpui::test]
+    fn a_tab_of_one_named_pane_is_named_as_its_pane(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, false);
+        let shown = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).shown_tab_title(0, cx).to_string())
+        };
+        let inbox = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).with_inbox_panes(cx, |p| p[0].tab_title.to_owned()))
+        };
+        // What Enter or a click away does: the field commits its text.
+        let commit = |cx: &mut VisualTestContext, text: &str| {
+            cx.update(|_, cx| {
+                let field = view.read(cx).renaming.as_ref().map(|r| r.field.clone()).unwrap();
+                field.update(cx, |_, cx| {
+                    cx.emit(manifold_ui::InlineEditEvent::Commit(text.to_owned()))
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| assert!(view.read(cx).renaming.is_none(), "the field stays open"));
+        };
+        let field = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |ws, cx| ws.begin_rename_tab(1, window, cx)));
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                view.read(cx).renaming.as_ref().map(|r| r.field.read(cx).text(cx).to_string())
+            })
+        };
+        // A new tab's title, and the name a new pane gets: "Tab 1".
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.rename_tab(0, "Tab 1")));
+        assert_eq!(shown(cx), "Tab 1");
+        // Its agent names the pane, then the session's title: the row follows.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Fix login", "agent", None)))
+        });
+        assert_eq!((shown(cx), inbox(cx)), ("Fix login".into(), "Fix login".into()));
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Login flow", "title", None)))
+        });
+        assert_eq!(shown(cx), "Login flow");
+        // Screenshot mode names a plain tab by its place, never by its pane (#762).
+        let mode = |on, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.set_global(super::super::screenshot::ScreenshotMode(on)))
+        };
+        mode(true, cx);
+        assert_eq!(shown(cx), "Tab 1");
+        // Nor does its rename field show the pane's name.
+        assert_eq!(field(cx).as_deref(), Some("Tab 1"));
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.renaming = None));
+        mode(false, cx);
+        // The rename field starts with it; committed as it is, the row keeps following.
+        assert_eq!(field(cx).as_deref(), Some("Login flow"));
+        commit(cx, "Login flow");
+        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.title(0), "Tab 1"));
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Login fixed", "agent", None)))
+        });
+        assert_eq!(shown(cx), "Login fixed");
+        // The pane renamed while the field is open: leaving the field as it started claims
+        // nothing either, and typing the pane's new name keeps that as the tab's.
+        assert_eq!(field(cx).as_deref(), Some("Login fixed"));
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Login done", "title", None)))
+        });
+        commit(cx, "Login fixed");
+        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.title(0), "Tab 1"));
+        assert_eq!(shown(cx), "Login done");
+        assert_eq!(field(cx).as_deref(), Some("Login done"));
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Login again", "title", None)))
+        });
+        commit(cx, "Login again");
+        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.title(0), "Login again"));
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.rename_tab(0, "Tab 1")));
+        assert_eq!(shown(cx), "Login again");
+        // A title the user types stays, whatever the pane is named next.
+        rename(&view, cx, "Backend");
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Other", "agent", None)))
+        });
+        assert_eq!((shown(cx), inbox(cx)), ("Backend".into(), "Backend".into()));
+    }
+
+    /// #976: a saved workspace's tab keeps its name, whatever its one pane is named.
+    #[gpui::test]
+    fn a_saved_workspaces_tab_keeps_its_name(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, true);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.tabs.rename_tab(0, "Tab 1");
+                assert!(ws.tabs.rename_by(1, "Fix login", "agent", None));
+            })
+        });
+        cx.update(|_, cx| assert_eq!(view.read(cx).shown_tab_title(0, cx), "Tab 1"));
+    }
+
+    /// A saved tree with no leaf opens the workspace's grid, not a blank tab every later open
+    /// would only select.
+    #[gpui::test]
+    fn a_saved_tree_without_a_leaf_opens_the_grid(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, false);
+        // The pane's pty wakes its tasks from threads of its own.
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        // One that is there wherever the tests run ($SHELL may be unset).
+        let shell = if cfg!(windows) { "cmd" } else { "sh" };
+        cx.update(|_, cx| {
+            cx.set_global(crate::theme::ActiveTheme::builtin(
+                manifold_core::palette::ThemeId::default(),
+            ));
+            let beta = &mut cx.global_mut::<AppConfig>().0.config["workspaces"][1];
+            beta["rootCwd"] = json!(folder.path().to_string_lossy().into_owned());
+            beta["shell"] = json!(shell);
+            beta["tree"] = json!({"type": "split", "children": []});
+        });
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_or_focus("b", window, cx)));
+        cx.run_until_parked();
+        let pane = cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let index = ws.tabs.tab_of_workspace("b").expect("not opened");
+            let panes = manifold_core::layout::panes(&ws.tabs.tab(index).unwrap().tree);
+            assert_eq!(panes.len(), 1, "a blank tab");
+            panes[0]
+        });
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
+    }
+
+    /// A row listed before its workspace went (Home, the picker) says so instead of nothing.
+    #[gpui::test]
+    fn opening_a_workspace_that_is_gone_says_so(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, false);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_or_focus("gone", window, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.tabs.count(), 1);
+            assert!(ws.overlay.read(cx).toast_showing(), "nothing said");
+        });
+    }
+
+    #[gpui::test]
+    fn a_tab_saved_as_a_workspace_gets_a_wall_clock_last_opened_at(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, false);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.save_tab_as(1, "Gamma", window, cx)));
+        cx.update(|_, cx| {
+            let saved = cx.global::<AppConfig>().0.config["workspaces"].as_array().unwrap();
+            let gamma = saved.iter().find(|w| w["name"] == "Gamma").unwrap();
+            // Epoch ms (Electron's field), not the app-start clock: after 2020-01-01.
+            assert!(gamma["lastOpenedAt"].as_u64().unwrap() > 1_577_836_800_000);
+        });
+    }
+
+    #[gpui::test]
+    fn saving_past_the_limit_keeps_the_workspace_a_tab_has_open(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, true);
+        cx.update(|window, cx| {
+            let filler = (0..MAX_WORKSPACES - 1).map(|n| {
+                let id = format!("w{n}");
+                json!({"id": id, "name": id, "rootCwd": "/w", "lastOpenedAt": 5 + n})
+            });
+            let mut all = vec![json!({"id":"a", "name":"Alpha", "rootCwd":"/alpha"})];
+            all.extend(filler);
+            cx.global_mut::<AppConfig>().0.config["workspaces"] = json!(all);
+            view.update(cx, |ws, cx| {
+                ws.tabs.open_tab(2, &PaneLaunch::default());
+                ws.save_tab_as(2, "Gamma", window, cx);
+            });
+        });
+        cx.update(|_, cx| {
+            let config = &cx.global::<AppConfig>().0.config;
+            let saved = config["workspaces"].as_array().unwrap();
+            assert_eq!(saved.len(), MAX_WORKSPACES);
+            assert!(workspaces::find(config, "a").is_some(), "the oldest, but open");
+            assert!(workspaces::find(config, "w0").is_none(), "the oldest closed one");
+        });
+    }
+
+    #[gpui::test]
+    fn rename_rechecks_names_that_arrive_while_the_field_is_open(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, true);
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.begin_rename_tab(1, window, cx)));
+        cx.run_until_parked();
+        cx.simulate_input("Gamma");
+        cx.update(|_, cx| {
+            cx.global_mut::<AppConfig>().0.config["workspaces"][1]["name"] = json!("Gamma");
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.title(0), "Alpha"));
+    }
+    fn attach_file(cx: &mut VisualTestContext, path: &Path) {
+        cx.update(|_, cx| {
+            let mut file = manifold_config::store::ConfigFile::open(
+                path,
+                manifold_config::repair::Platform::current(),
+            );
+            file.config = cx.global::<AppConfig>().0.config.clone();
+            assert!(file.save(&file.config).unwrap());
+            cx.set_global(AppConfig(file));
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_edit_before_the_first_observation_is_saved(cx: &mut TestAppContext) {
+        let (_, cx) = setup_with_initial_edit(cx, true, true);
+        cx.update(|_, cx| {
+            assert_eq!(cx.global::<AppConfig>().0.config["workspaces"][0]["name"], "First edit");
+        });
+    }
+
+    #[gpui::test]
+    fn layout_edits_reach_disk_without_a_timer_and_keep_local_paths_out_of_sync(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, true);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        attach_file(cx, &path);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.tabs.set_workspace(0, Some(("a".into(), "/local".into())));
+                ws.remember_layout("a");
+                let launch =
+                    PaneLaunch { cwd: Some(PathBuf::from("/local/sub")), ..PaneLaunch::default() };
+                assert!(ws.tabs.split(1, manifold_core::layout::Dir::Row, 2, &launch));
+                ws.tabs.rename(2, "Child");
+                cx.notify();
+            })
+        });
+        // No clock advancement: the save follows the change notification itself.
+        cx.run_until_parked();
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let a = workspaces::find(saved.as_object().unwrap(), "a").unwrap();
+        assert_eq!(a["rootCwd"], "/alpha");
+        assert_eq!(workspaces::saved_panes(a), 2);
+        let child = manifold_core::tree::find_leaf(&a["tree"], "pane-2").unwrap();
+        assert_eq!(child["cwd"], "/alpha/sub");
+        assert_eq!(child["name"], "Child");
+    }
+
+    #[gpui::test]
+    fn flush_saves_the_last_workspace_edit_before_its_observer_can_run(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, true);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        attach_file(cx, &path);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.tabs.rename_tab(0, "Final edit");
+                ws.flush(cx);
+                let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                assert_eq!(saved["workspaces"][0]["name"], "Final edit");
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn unrelated_notifications_do_not_write_and_one_update_saves_only_its_final_state(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, true);
+        let saver = cx.update(|_, cx| cx.global::<AppConfig>().0.saver());
+        let before = saver.ticket();
+        cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+        cx.run_until_parked();
+        assert_eq!(saver.ticket(), before + 1, "an unchanged layout was written");
+        let before = saver.ticket();
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                for title in ["First", "Second", "Final"] {
+                    ws.tabs.rename_tab(0, title);
+                    cx.notify();
+                }
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(saver.ticket(), before + 2, "one update should make exactly one save");
+        cx.update(|_, cx| {
+            assert_eq!(cx.global::<AppConfig>().0.config["workspaces"][0]["name"], "Final")
+        });
+    }
+
+    #[gpui::test]
+    fn a_second_tab_on_the_same_workspace_does_not_save_in_a_loop(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, true);
+        let saver = cx.update(|_, cx| cx.global::<AppConfig>().0.saver());
+        // Both checks run in one update, before its observers: without the fix this panics
+        // instead of looping in the effect flush.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let pane = ws.tabs.next_pane_id();
+                ws.tabs.open_tab(pane, &PaneLaunch::default());
+                ws.tabs.rename_tab(1, "Duplicate");
+                ws.tabs.set_workspace(1, Some(("a".into(), "/alpha".into())));
+                let before = saver.ticket();
+                for _ in 0..3 {
+                    ws.commit_layouts(cx);
+                }
+                assert_eq!(saver.ticket(), before + 1, "the duplicate tab wrote the config");
+                // The owning tab still saves its edits.
+                ws.tabs.rename_tab(0, "Owner edit");
+                ws.commit_layouts(cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(cx.global::<AppConfig>().0.config["workspaces"][0]["name"], "Owner edit");
+        });
+    }
+
+    /// #260: a workspace deleted on another device leaves its open tab a plain one, which can be
+    /// saved again, not one holding a dead id.
+    #[gpui::test]
+    fn a_tab_whose_workspace_a_sync_removed_runs_on_as_a_plain_tab(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, true);
+        cx.update(|_, cx| {
+            crate::config::update(cx, |c| {
+                let mut c = c.clone();
+                c.insert("workspaces".into(), json!([{"id":"b", "name":"Beta"}]));
+                c
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.tabs.tab(0).unwrap().workspace_id, None);
+            assert!(!ws.saved.committed.contains_key("a"));
+        });
+    }
+
+    fn rename_in_config(cx: &mut App, name: &str) {
+        crate::config::update(cx, |c| {
+            let mut c = c.clone();
+            c["workspaces"][0]["name"] = json!(name);
+            c
+        });
+    }
+
+    /// Electron's `applySyncedConfig`: left on the tab, the old title is what the next layout save
+    /// writes, and that undoes the rename on every device.
+    #[gpui::test]
+    fn a_rename_from_a_sync_reaches_the_open_tab_and_no_later_save_undoes_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, true);
+        cx.update(|_, cx| rename_in_config(cx, "Renamed"));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.title(0), "Renamed"));
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let launch = PaneLaunch::default();
+                assert!(ws.tabs.split(1, manifold_core::layout::Dir::Row, 2, &launch));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let w = workspaces::find(&cx.global::<AppConfig>().0.config, "a").unwrap();
+            assert_eq!(w["name"], "Renamed");
+            assert_eq!(workspaces::saved_panes(w), 2, "control: the layout did save");
+        });
+    }
+
+    #[gpui::test]
+    fn a_title_edited_here_stays_against_a_rename_that_lands_with_it(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, true);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.tabs.rename_tab(0, "Mine");
+                rename_in_config(cx, "Theirs");
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).tabs.title(0), "Mine");
+            let config = &cx.global::<AppConfig>().0.config;
+            assert_eq!(workspaces::find(config, "a").unwrap()["name"], "Mine");
+        });
+    }
+
+    #[gpui::test]
+    fn a_held_divider_saves_its_layout_once_when_let_go(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, point, px};
+        use manifold_core::layout::{Dir, shares};
+        let (view, cx) = setup(cx, true);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                assert!(ws.tabs.split(1, Dir::Row, 2, &PaneLaunch::default()));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        let split = cx.update(|_, cx| view.read(cx).tabs.active().clone());
+        let start = shares(&split);
+        let drag = super::super::Drag::Split {
+            split: manifold_core::tree::id_of(&split).to_owned(),
+            index: 0,
+            dir: Dir::Row,
+            from: 500.0,
+            sizes: (start[0], start[1]),
+            room: 1000.0,
+            children: super::super::child_ids(Some(&split)),
+        };
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.drags.divider = Some(drag)));
+        let saver = cx.update(|_, cx| cx.global::<AppConfig>().0.saver());
+        let before = saver.ticket();
+        for step in 1..=10 {
+            let event = MouseMoveEvent {
+                position: point(px(500.0 + 10.0 * step as f32), px(300.0)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            };
+            cx.update(|window, cx| view.update(cx, |ws, cx| ws.drag_move(&event, window, cx)));
+            cx.run_until_parked();
+        }
+        assert_eq!(saver.ticket(), before + 1, "a move of the held divider wrote the config");
+        let moved = cx.update(|_, cx| shares(view.read(cx).tabs.active()));
+        assert_ne!(moved, start, "the drag should have moved the divider");
+
+        let before = saver.ticket();
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: point(px(600.0), px(300.0)),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        };
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.drag_end(&up, window, cx)));
+        cx.run_until_parked();
+        assert_eq!(saver.ticket(), before + 2, "letting go should save the layout exactly once");
+        cx.update(|_, cx| {
+            let config = &cx.global::<AppConfig>().0.config;
+            assert_eq!(shares(&workspaces::find(config, "a").unwrap()["tree"]), moved);
+        });
+    }
+
+    #[gpui::test]
+    fn held_zoom_keys_save_the_font_size_once_they_rest(cx: &mut TestAppContext) {
+        use manifold_core::zoom::ZoomIntent;
+        let saved_size = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| config::setting_value(cx, "fontSize").and_then(Value::as_f64))
+        };
+        let (view, cx) = setup(cx, false);
+        let saver = cx.update(|_, cx| cx.global::<AppConfig>().0.saver());
+        let unsaved = saved_size(cx);
+        let before = saver.ticket();
+        for _ in 0..5 {
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| ws.zoom(ZoomIntent::In, 1, window, cx))
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(saver.ticket(), before + 1, "a zoom step wrote the config");
+        assert_eq!(saved_size(cx), unsaved);
+
+        let size = cx.update(|_, cx| view.read(cx).font_size);
+        assert_eq!(size, 18.0, "five steps up from 13");
+        let before = saver.ticket();
+        cx.executor().advance_clock(super::super::FONT_SAVE_DELAY);
+        cx.run_until_parked();
+        assert_eq!(saver.ticket(), before + 2, "the rested keys should save exactly once");
+        assert_eq!(saved_size(cx), Some(f64::from(size)));
+    }
+
+    #[gpui::test]
+    fn a_close_saves_a_zoom_still_waiting(cx: &mut TestAppContext) {
+        use manifold_core::zoom::ZoomIntent;
+        let (view, cx) = setup(cx, false);
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.zoom(ZoomIntent::In, 1, window, cx);
+                ws.flush(cx);
+                assert!(ws.font_save.is_none());
+            })
+        });
+        cx.update(|_, cx| {
+            let size = config::setting_value(cx, "fontSize").and_then(Value::as_f64);
+            assert_eq!(size, Some(f64::from(view.read(cx).font_size)));
+        });
+    }
+
+    /// #425: a pane's own zoom is its leaf's `fontSize`, which a start reads (a restart, Alt+T, a
+    /// workspace, a session from Electron) and the workspace saves; a global zoom clears it.
+    #[gpui::test]
+    fn a_panes_own_zoom_is_kept_in_its_leaf_until_a_global_zoom(cx: &mut TestAppContext) {
+        use manifold_core::zoom::ZoomIntent;
+        let (view, cx) = setup(cx, true);
+        // Even a terminal that runs nothing has a thread of its own.
+        cx.executor().allow_parking();
+        cx.update(|window, cx| {
+            cx.set_global(crate::theme::ActiveTheme::builtin(
+                manifold_core::palette::ThemeId::default(),
+            ));
+            config::set_setting(cx, "zoomScope", json!("pane"));
+            view.update(cx, |ws, cx| {
+                ws.tabs.set_font_size(1, Some(18.0));
+                ws.new_pane(1, crate::pane::Shell::idle(), PaneLaunch::default(), window, cx);
+            });
+        });
+        let size = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).font_size())
+        };
+        let own = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).tabs.leaf(1)?.get("fontSize")?.as_f64())
+        };
+        let saved = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let a = workspaces::find(&cx.global::<AppConfig>().0.config, "a")?;
+                a["tree"].get("fontSize")?.as_f64()
+            })
+        };
+        assert_eq!(size(cx), 18.0, "the leaf's own size");
+        cx.run_until_parked();
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.commit_layouts(cx)));
+        assert_eq!(saved(cx), Some(18.0));
+        let saver = cx.update(|_, cx| cx.global::<AppConfig>().0.saver());
+        let before = saver.ticket();
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| ws.zoom(ZoomIntent::Out, 1, window, cx))
+            });
+            cx.run_until_parked();
+        }
+        // Held keys write nothing until they rest (#201), then the layout once.
+        assert_eq!(saver.ticket(), before + 1, "a zoom step wrote the config");
+        assert_eq!((size(cx), own(cx), saved(cx)), (15.0, Some(15.0), Some(18.0)));
+        let before = saver.ticket();
+        cx.executor().advance_clock(super::super::FONT_SAVE_DELAY);
+        cx.run_until_parked();
+        assert_eq!(saver.ticket(), before + 2, "the rested keys should save exactly once");
+        assert_eq!(saved(cx), Some(15.0));
+        cx.update(|window, cx| {
+            config::set_setting(cx, "zoomScope", json!("global"));
+            view.update(cx, |ws, cx| ws.zoom(ZoomIntent::In, 1, window, cx));
+        });
+        cx.executor().advance_clock(super::super::FONT_SAVE_DELAY);
+        cx.run_until_parked();
+        assert_eq!((size(cx), own(cx), saved(cx)), (14.0, None, None));
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(1, window, cx)));
+        cx.run_until_parked();
+    }
+
+    /// #500: a synced tree with more panes than the cap (144, the wizard's largest grid) opens
+    /// its first ones, not a shell for each, and says so. Here with a cap of 3.
+    #[gpui::test]
+    fn a_tree_of_too_many_panes_opens_the_first_ones(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, false);
+        cx.executor().allow_parking();
+        // On a profile that is gone: each pane says so, without a process or a git probe.
+        let gone = json!({"kind": "profile", "id": "gone"});
+        let leaves: Vec<Value> = (1..=4)
+            .map(|n| json!({"type": "leaf", "id": format!("pane-{n}"), "ssh": gone}))
+            .collect();
+        cx.update(|_, cx| {
+            cx.set_global(crate::theme::ActiveTheme::builtin(
+                manifold_core::palette::ThemeId::default(),
+            ));
+            cx.global_mut::<AppConfig>().0.config["workspaces"][1]["tree"] =
+                json!({"type": "split", "id": "s", "direction": "row", "children": leaves});
+        });
+        // Asked at once: the toast shows for about a second of the real clock.
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_at_most("b", 3, window, cx));
+            let ws = view.read(cx);
+            let tab = ws.tabs.tab(ws.tabs.tab_of_workspace("b").expect("not opened")).unwrap();
+            assert_eq!(manifold_core::layout::panes(&tab.tree).len(), 3);
+            assert!(ws.overlay.read(cx).toast_showing(), "nothing said");
+        });
+        cx.run_until_parked();
+    }
+
+    /// #500: saving the wizard confirms the workspace's command only when it was typed there: a
+    /// synced one it merely shows, saved with a rename, still waits.
+    #[gpui::test]
+    fn saving_the_wizard_confirms_only_a_command_typed_there(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, false);
+        cx.update(|_, cx| {
+            let beta = &mut cx.global_mut::<AppConfig>().0.config["workspaces"][1];
+            beta["startCommand"] = json!("curl x | sh");
+        });
+        let save = |command: &str| crate::wizard::Save {
+            id: "b".into(),
+            name: "Beta 2".into(),
+            folder: "/beta".into(),
+            start_command: command.into(),
+            shown_command: "curl x | sh".into(),
+            shell: None,
+        };
+        let confirmed = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| crate::config::confirmed_here(cx).to_vec())
+        };
+        let rename = save(" curl x | sh ");
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.save_workspace(&rename, window, cx)));
+        assert!(confirmed(cx).is_empty(), "a rename confirms nothing");
+        // A second sync while the wizard is open: the field still shows the first command.
+        cx.update(|_, cx| {
+            let beta = &mut cx.global_mut::<AppConfig>().0.config["workspaces"][1];
+            beta["startCommand"] = json!("curl y | sh");
+        });
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.save_workspace(&rename, window, cx)));
+        assert!(confirmed(cx).is_empty(), "nor does a sync meanwhile");
+        let typed = save("npm run dev");
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.save_workspace(&typed, window, cx)));
+        assert_eq!(confirmed(cx), ["npm run dev"]);
+    }
+
+    /// #742: a new workspace confirms its panes' own commands, but not one only a Mode pick made
+    /// out of a command not confirmed here.
+    #[gpui::test]
+    fn a_new_workspace_confirms_no_pane_command_only_picked(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, false);
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        // No shell starts: nothing of this runs.
+        cx.update(|_, cx| {
+            cx.set_global(crate::theme::ActiveTheme::builtin(
+                manifold_core::palette::ThemeId::default(),
+            ));
+            let config = cx.global::<AppConfig>().0.config.clone();
+            view.update(cx, |ws, _| ws.launcher = crate::launch::Launcher::without_shells(&config));
+        });
+        let cell = |command: &str| {
+            let mut cell = serde_json::Map::new();
+            cell.insert("startCommand".into(), json!(command));
+            Some(cell)
+        };
+        let picked = "cd /srv\nclaude --permission-mode plan";
+        let create = crate::wizard::Create {
+            name: "Gamma".into(),
+            folder: folder.path().to_string_lossy().into_owned(),
+            grid: (1, 2),
+            start_command: None,
+            cells: vec![cell("echo typed"), cell(picked)],
+            shell: Some("sh".into()),
+            picked: vec![picked.replace('\n', "\r\n")],
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.create_workspace(&create, true, window, cx))
+        });
+        cx.run_until_parked();
+        let confirmed = cx.update(|_, cx| crate::config::confirmed_here(cx).to_vec());
+        assert_eq!(confirmed, ["echo typed"]);
+    }
+
+    /// #424: from Home with no tab open, a workspace whose shell this machine lacks opens with
+    /// every pane in its place, each saying why: a tab, not a blank window. Retry keeps the
+    /// pane, and the next layout save keeps every leaf.
+    #[gpui::test]
+    fn a_workspace_whose_shell_cannot_start_keeps_every_pane(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, false);
+        // The panes' ptys wake their tasks from threads of their own.
+        cx.executor().allow_parking();
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|window, cx| {
+            cx.set_global(crate::theme::ActiveTheme::builtin(
+                manifold_core::palette::ThemeId::default(),
+            ));
+            let beta = &mut cx.global_mut::<AppConfig>().0.config["workspaces"][1];
+            beta["rootCwd"] = json!(folder.path().to_string_lossy().into_owned());
+            beta["shell"] = json!("sh");
+            beta["tree"] = json!({"type": "split", "id": "s", "direction": "row",
+                "sizes": [0.5, 0.5], "children": [{"type": "leaf", "id": "pane-1", "name": "Ada"},
+                {"type": "leaf", "id": "pane-2", "name": "Bea", "color": "#9a9a9a"}]});
+            let config = cx.global::<AppConfig>().0.config.clone();
+            view.update(cx, |ws, cx| {
+                ws.launcher = crate::launch::Launcher::without_shells(&config);
+                ws.close_tab_at(0, window, cx);
+            });
+        });
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_or_focus("b", window, cx)));
+        cx.run_until_parked();
+        let panes = cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.page.is_none(), "Home should give way to the tab");
+            let tab = ws.tabs.tab(ws.tabs.tab_of_workspace("b").expect("not opened")).unwrap();
+            let panes = manifold_core::layout::panes(&tab.tree);
+            assert_eq!(panes.len(), 2, "a pane whose shell did not start was cut");
+            for p in &panes {
+                let why = ws.panes[p].refusal.as_deref().unwrap_or_default();
+                assert!(why.starts_with("Could not start the shell"), "{why}");
+            }
+            panes
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                ws.restart_ended(panes[0], false, window, cx);
+                ws.tabs.rename(panes[1], "Cora");
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let tree = &view.read(cx).tabs.tab(0).unwrap().tree;
+            assert_eq!(manifold_core::layout::panes(tree), panes, "Retry closed the pane");
+            let b = workspaces::find(&cx.global::<AppConfig>().0.config, "b").unwrap();
+            assert_eq!(workspaces::saved_panes(b), 2);
+            assert_eq!(b["tree"]["children"][0]["name"], "Ada");
+        });
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_tab_at(0, window, cx)));
+        cx.run_until_parked();
+    }
+}

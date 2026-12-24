@@ -1,0 +1,124 @@
+[package]
+name = "manifold"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Not `manifold.exe`: the installed Electron app is `Manifold.exe`, and Windows does not tell the
+# two apart by case — a process list, a kill or a measurement by name would hit both.
+[[bin]]
+name = "manifold-native"
+path = "src/main.rs"
+
+[dependencies]
+manifold_account = { path = "../account" }
+manifold_acp = { path = "../acp" }
+manifold_askpass = { path = "../askpass" }
+manifold_config = { path = "../config" }
+manifold_core = { path = "../core" }
+manifold_discord = { path = "../discord" }
+manifold_git = { path = "../git" }
+manifold_holder = { path = "../holder" }
+manifold_mods = { path = "../mods" }
+manifold_office = { path = "../office" }
+manifold_pulse = { path = "../pulse" }
+manifold_secrets = { path = "../secrets" }
+manifold_sftp = { path = "../sftp" }
+manifold_sync = { path = "../sync" }
+manifold_term = { path = "../term" }
+manifold_ui = { path = "../ui" }
+manifold_update = { path = "../update" }
+# gpui is pre-1.0: a weekly snapshot of Zed's, pinned exactly and bumped on purpose only.
+# gpui-component (text fields, later) builds on this same snapshot.
+gpui = { package = "gpui-pre", version = "=0.3.9" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", features = ["wayland", "x11"] }
+anyhow = "1"
+async-channel = "2"
+# The account's times in the user's zone ("Synced · 14:02") and the office's time of day; gpui
+# builds it already.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "5"
+env_logger = "0.11"
+# The hash of each file a library install fetches (#637). Already locked (manifold_core's tests).
+sha2 = "0.10"
+# The office's picture as a GPU image: gpui takes one as an `image::Frame`. A pasted clipboard
+# image as PNG (`pane/file_paste.rs`): the formats gpui reads from a clipboard, all of them built
+# for gpui already.
+image = { version = "0.25", default-features = false, features = [
+    "png", "jpeg", "webp", "gif", "bmp", "tiff", "ico", "pnm",
+] }
+log = "0.4"
+# A pane's program on a holder (#765): its end, as `manifold_term::Remote` takes it.
+portable-pty = "0.9"
+# The two-factor enrollment's QR code (pure Rust, no dependencies of its own).
+qrcode = { version = "0.14", default-features = false }
+# For actions with data (`workspace::SetTheme`), as gpui wants them, and `--actions` parsing.
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+# The browser pane's page on Linux (X11 only, #487): WebKitGTK in a GTK window reparented into
+# gpui's X11 window. Off by default while a build machine may lack `libwebkit2gtk-4.1-dev`; CI
+# turns it on where pkg-config finds it. Without it, Linux has no browser pane.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.18", optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+webkit2gtk = { version = "2.0", optional = true, features = ["v2_40"] }
+x11rb = { version = "0.13", optional = true }
+
+[features]
+webkit = ["dep:gtk", "dep:raw-window-handle", "dep:webkit2gtk", "dep:x11rb"]
+# The agents' `window_picture` (#1025): gpui draws a window into a picture only with its
+# `test-support` feature. Off by default: a build without it answers that it has no picture.
+window_picture = ["gpui_platform/test-support"]
+
+# A test checks that a forward's ssh leads a session of its own (`getsid`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The browser pane's page (flag `BROWSER_PANE`): WebView2, the system's Edge runtime, in a child
+# window of the app's. webview2-com links its loader statically and builds on the `windows` gpui
+# builds already; the window's handle comes from gpui's `raw-window-handle`.
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+# A holder's end and whether it ended (#765, `holders`), as the askpass crate reads processes.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }
+webview2-com = "0.39"
+# Also Bring to front's system-wide shortcut (`global_key`, #618): `RegisterHotKey` and its thread's
+# message loop. And the agents' sounds (`sound`, #758): `PlaySoundW`. A scripted run's picture of
+# its window (`script`, #1005): `PrintWindow` and GDI.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Storage_Xps",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# macOS draws text only with gpui's `font-kit`: without it the window comes up with no text at all.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", features = ["font-kit"] }
+# The browser pane's page on macOS: a WKWebView (the system's WebKit) beside gpui's view, through
+# the objc2 bindings gpui's platform builds already; the view comes from `raw-window-handle`.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+objc2-web-kit = { version = "0.3", features = ["block2", "objc2-app-kit"] }
+raw-window-handle = "0.6"
+
+# The Windows exe's icon and version info (build.rs); gpui builds it already for its manifest.
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+manifold_account = { path = "../account", features = ["test-support"] }
+manifold_secrets = { path = "../secrets", features = ["test-support"] }
+manifold_term = { path = "../term", features = ["test-support"] }
+tempfile = "3"
+gpui = { package = "gpui-pre", version = "=0.3.9", features = ["test-support"] }

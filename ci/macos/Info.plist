@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleDisplayName</key><string>Manifold</string>
+  <key>CFBundleExecutable</key><string>manifold-native</string>
+  <key>CFBundleIconFile</key><string>Manifold</string>
+  <key>CFBundleIdentifier</key><string>com.manifold.app</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>Manifold</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+  <!-- gpui's floor (its Metal shaders are built for it); the build's MACOSX_DEPLOYMENT_TARGET too. -->
+  <key>LSMinimumSystemVersion</key><string>10.15.7</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <!-- macOS's folder prompts: it blames a process in a pane on the app (Electron's extendInfo). -->
+  <key>NSDocumentsFolderUsageDescription</key><string>Manifold is a terminal. A program you run in it (your shell, Claude Code, a search over your home folder) wants to read this folder.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Manifold is a terminal. A program you run in it (your shell, Claude Code, a search over your home folder) wants to read this folder.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Manifold is a terminal. A program you run in it (your shell, Claude Code, a search over your home folder) wants to read this folder.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Manifold is a terminal. A program you run in it (your shell, Claude Code, a search over your home folder) wants to read this folder.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>Manifold is a terminal. A program you run in it (your shell, Claude Code, a search over your home folder) wants to read this folder.</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>Manifold is a terminal. A program you run in it (your shell, Claude Code, a search over your home folder) wants to read this folder.</string>
+  <key>NSAppleMusicUsageDescription</key><string>Manifold is a terminal. A program you run in it (your shell, Claude Code, a search over your home folder) wants to read this folder.</string>
+</dict>
+</plist>

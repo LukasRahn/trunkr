@@ -1,0 +1,9 @@
+# One sync round on a device that set sync up before (trusted, so unlocked at the start).
+action settings::OpenSyncSettings
+wait "Sync now" 30s
+gone "Syncing…" 30s
+click "Sync now"
+pause 500ms
+gone "Syncing…" 30s
+wait "Synced" 10s
+picture round

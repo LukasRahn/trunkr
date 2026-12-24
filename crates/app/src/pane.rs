@@ -1,0 +1,3791 @@
+//! One terminal pane: draws a [`Frame`] on a canvas and turns keys, clicks and the wheel into
+//! terminal input. The pane renders as a cached view, so output in one pane redraws that pane only.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Bounds, ClipboardItem, ContentMask, Context, DispatchPhase, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla,
+    InputHandler, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ScrollDelta, ScrollWheelEvent, Size, StrikethroughStyle, Subscription, TextAlign,
+    TextInputConfiguration, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window, actions,
+    canvas, div, fill, font, outline, point, prelude::*, px, rgb, size,
+};
+use manifold_core::chrome::tokens;
+use manifold_core::claude_models::{
+    ConfirmMatcher, MODEL_SWITCH_CONFIRM_ANSWER, MODEL_SWITCH_CONFIRM_WINDOW_MS, composer_row,
+    model_switch_input, model_switch_sequence,
+};
+use manifold_core::clock::epoch_now_ms;
+use manifold_core::drop_path_quote::{PasteTarget, PathPasteRefusal};
+use manifold_core::osc::{OSC52_TOAST_WINDOW_MS, osc7_path_plausible, should_confirm_osc52};
+use manifold_core::palette::{Rgb, Theme};
+use manifold_core::paste::{has_paste_controls, needs_multiline_paste_warning};
+use manifold_core::terminal_paths::{PATH_OPEN_DELAY_MS, path_link_hint, should_open_path_click};
+use manifold_core::theme_file::Palette;
+use manifold_core::timers::CursorBlink;
+use manifold_core::workspace_files::terminal_path_resolver;
+use manifold_core::zoom::{ZoomIntent, zoom_intent};
+use manifold_core::{DRAG_SCROLL_MS, cell_at, drag_scroll_lines, grid_size, input};
+use manifold_pulse::display::RowStatus;
+use manifold_pulse::program::{self, program_status};
+use manifold_pulse::start::{is_new_start, open_for_start, start_info};
+use manifold_pulse::title::title_status;
+use manifold_pulse::{PulseInfo, parse_pulse_osc, status_after_key};
+use manifold_term::link::{Link, LogicalLine, Target};
+use manifold_term::mouse::{Action, Button, MouseEvent as Report, Tracking};
+use manifold_term::{CursorShape, Frame, Style, Terminal, WindowSize};
+use manifold_ui::{FieldLook, Size as UiSize, TextField, TextFieldEvent, TextFieldOptions, Tip};
+
+use crate::holders::{Kept, OnHolder};
+use crate::launch::Launch;
+use crate::paste_confirm::{Answer, confirm_multiline_paste};
+use crate::timing;
+
+pub(crate) mod file_paste;
+pub(crate) use file_paste::clipboard_text;
+
+actions!(terminal, [Copy, Paste, Find]);
+
+/// The find bar over a pane (Electron's `SearchBar` in `#search`): the field and the text it
+/// searched last (xterm's cached term). The match it found is the terminal's selection.
+struct FindBar {
+    field: Entity<TextField>,
+    searched: String,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Debug builds: a mouse event at a cell of the focused pane, through the same handlers as a
+/// real one, to check what a program receives without a hand on the mouse:
+/// `--actions 'terminal::SimulateMouse={\"kind\":\"down\",\"col\":3,\"row\":1}'`.
+/// `kind`: down, up, move (button held), hover (none held), wheel-up, wheel-down; `button`:
+/// left (default), middle, right.
+/// Debug builds: pastes `text` as if it came from the clipboard, without touching the user's
+/// clipboard: `--actions 'terminal::SimulatePaste={\"text\":\"a\\nb\\nc\"}'`.
+#[cfg(debug_assertions)]
+#[derive(Clone, PartialEq, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+#[action(namespace = terminal)]
+pub struct SimulatePaste {
+    pub text: String,
+}
+
+#[cfg(debug_assertions)]
+#[derive(Clone, PartialEq, serde::Deserialize, schemars::JsonSchema, gpui::Action)]
+#[action(namespace = terminal)]
+pub struct SimulateMouse {
+    pub kind: String,
+    pub col: usize,
+    pub row: usize,
+    #[serde(default)]
+    pub button: Option<String>,
+    #[serde(default)]
+    pub shift: bool,
+}
+
+/// The Electron app's `lineHeight`.
+const LINE_HEIGHT: f32 = 1.1;
+/// The card's radius: the pane's corner is the one inside its border.
+const CORNER: f32 = 10.0;
+/// However much output arrives within this time, it is drawn once.
+const BATCH: Duration = Duration::from_millis(4);
+/// How soon a batch gpui found no window for is taken again.
+const NO_WINDOW_RETRY: Duration = Duration::from_millis(50);
+/// How soon after it attached a pane attaches to its holder again at the earliest (#765).
+const REATTACH_GAP: Duration = Duration::from_secs(1);
+
+/// A shell started before its pane exists. The first panes' shells start before gpui sets up
+/// DirectX (~250 ms), so PowerShell's own startup runs alongside it instead of after it.
+pub struct Shell {
+    terminal: Terminal,
+    /// The binary its pty runs; `None` when it runs nothing.
+    program: Option<PathBuf>,
+    /// Its terminal's wake-ups; `None` while it is [`Shell::pending`].
+    woken: Option<async_channel::Receiver<()>>,
+    /// The run-on-open lines, typed once the pane exists.
+    lines: Vec<String>,
+    /// The folder it started in.
+    pub cwd: std::path::PathBuf,
+    /// When it started, in ms since the epoch: an agent's start report must be newer.
+    started: u64,
+    /// Why it runs without its Claude account ([`Launch::account_error`]).
+    pub account_error: Option<String>,
+    /// An SSH pane's target, as its header names it ([`Launch::ssh_label`]).
+    pub ssh_label: Option<String>,
+    /// Why this pane did not start, or this SSH pane connect: it runs nothing
+    /// ([`Shell::start_pane`]).
+    pub refusal: Option<String>,
+    /// The Claude Code session its start resumes (`crate::resume`), which the pane remembers from
+    /// the start: no status reaches it before the user's first prompt.
+    pub resumed: Option<String>,
+    /// The command it started without, not confirmed here ([`Launch::held`]).
+    pub held: Option<String>,
+    /// Its program's holder, when it runs in one (#765): attached to again if the connection is
+    /// lost while the program runs.
+    on_holder: Option<OnHolder>,
+}
+
+impl Shell {
+    /// Its program's process id; `None` when it runs nothing.
+    pub fn pid(&self) -> Option<u32> {
+        self.terminal.pid()
+    }
+
+    /// This shell, resuming `session`.
+    pub fn resumed(self, session: Option<String>) -> Shell {
+        Shell { resumed: session, ..self }
+    }
+
+    /// A shell started as `launch` says, in `palette`: it answers a program's colour questions
+    /// in it from the first byte.
+    pub fn start(launch: Launch, palette: Palette) -> anyhow::Result<Shell> {
+        let (wake, woken) = async_channel::bounded(1);
+        // A guess until a window can measure the font: the pane's first frame resizes it.
+        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+        let started = epoch_now_ms();
+        // #765: in a holder of its own where it can; where none starts, here as before. On the
+        // caller's thread, never the UI's (#862): a holder's start may wait 10 s.
+        // shortcut: a holder answers a program's colour questions in the base theme (its start
+        // names a theme by id, #815); send it the palette if a kept pane looks wrong in a file's.
+        let hold = launch.keep.as_ref().and_then(|keep| {
+            let held = keep.holders.spawn(&keep.leaf, &launch.spec, size, palette.base);
+            held.inspect_err(|e| log::error!("{}: no holder, it runs in the app: {e}", keep.leaf))
+                .ok()
+        });
+        let (terminal, on_holder) = match hold {
+            Some(hold) => {
+                let (terminal, on_holder) = hold.terminal(palette.terminal, wake, launch.guards)?;
+                (terminal, Some(on_holder))
+            }
+            None => {
+                (Terminal::spawn(size, &launch.spec, palette.terminal, wake, launch.guards)?, None)
+            }
+        };
+        Ok(Shell {
+            terminal,
+            program: Some(launch.spec.program),
+            woken: Some(woken),
+            lines: launch.lines,
+            cwd: launch.spec.cwd,
+            account_error: launch.account_error,
+            ssh_label: launch.ssh_label,
+            refusal: None,
+            started,
+            resumed: None,
+            held: launch.held,
+            on_holder,
+        })
+    }
+
+    /// A pane whose program ran on in its holder while the app was closed (#765): its screen as
+    /// the holder paints it. No line is typed and nothing is armed: it ran already.
+    pub fn kept(kept: Kept, ssh_label: Option<String>, theme: Theme) -> anyhow::Result<Shell> {
+        let (wake, woken) = async_channel::bounded(1);
+        let Kept { hold, program, cwd, started, .. } = kept;
+        let (terminal, on_holder) = hold.terminal(theme, wake, None)?;
+        Ok(Shell {
+            terminal,
+            program: Some(program),
+            woken: Some(woken),
+            lines: Vec::new(),
+            cwd,
+            account_error: None,
+            ssh_label,
+            refusal: None,
+            started,
+            resumed: None,
+            held: None,
+            on_holder: Some(on_holder),
+        })
+    }
+
+    /// A pane's shell from what its launch resolved to. A pane that cannot start (a shell this
+    /// machine lacks, an SSH target that does not connect) keeps its place in the layout with a
+    /// terminal that runs nothing and says why (Electron's spawn-error overlay), an SSH pane never
+    /// with a local shell, and is never dropped from the session or the workspace. `Err` only
+    /// when not even that terminal opens.
+    pub fn start_pane(
+        launch: Result<Launch, String>,
+        ssh_label: Option<String>,
+        palette: Palette,
+    ) -> Result<Shell, String> {
+        // A local pane keeps its folder and why it runs without its account: its header says both.
+        let local = launch.as_ref().ok().filter(|_| ssh_label.is_none());
+        let cwd = local.map(|l| l.spec.cwd.clone());
+        let account_error = local.and_then(|l| l.account_error.clone());
+        let reason = match launch.map(|l| Shell::start(l, palette)) {
+            Ok(Ok(shell)) => return Ok(shell),
+            Ok(Err(e)) if ssh_label.is_some() => format!("Could not start ssh: {e:#}"),
+            Ok(Err(e)) => format!("Could not start the shell: {e:#}"),
+            Err(reason) => reason,
+        };
+        let (wake, woken) = async_channel::bounded(1);
+        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+        let terminal =
+            Terminal::not_started(size, palette.terminal, wake).map_err(|e| format!("{e:#}"))?;
+        Ok(Shell {
+            terminal,
+            program: None,
+            woken: Some(woken),
+            lines: Vec::new(),
+            cwd: cwd.unwrap_or_else(|| dirs::home_dir().unwrap_or_default()),
+            account_error,
+            ssh_label,
+            refusal: Some(reason),
+            started: epoch_now_ms(),
+            resumed: None,
+            held: None,
+            on_holder: None,
+        })
+    }
+
+    /// The shell of a pane whose `launch` starts on another thread (#862): a terminal that runs
+    /// nothing yet ([`Terminal::pending`]) and what the pane shows from the start, why it cannot
+    /// start too where the launch says so (#726: it is no running session); the one
+    /// [`Shell::start_pane`] makes takes its place ([`TerminalView::started`]).
+    // shortcut: a shell this machine lacks is known only once its spawn fails, on the start's
+    // thread: until then its pane counts as running (#726). Look for it here if that is felt.
+    pub fn pending(
+        launch: &Result<Launch, String>,
+        ssh_label: Option<String>,
+        palette: Palette,
+    ) -> Shell {
+        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+        let refusal = launch.as_ref().err().cloned();
+        let launch = launch.as_ref().ok();
+        Shell {
+            terminal: Terminal::pending(size, palette.terminal),
+            program: None,
+            woken: None,
+            lines: Vec::new(),
+            cwd: launch
+                .map_or_else(|| dirs::home_dir().unwrap_or_default(), |l| l.spec.cwd.clone()),
+            account_error: launch.and_then(|l| l.account_error.clone()),
+            ssh_label,
+            refusal,
+            started: epoch_now_ms(),
+            resumed: None,
+            held: launch.and_then(|l| l.held.clone()),
+            on_holder: None,
+        }
+    }
+
+    /// The run-on-open lines it types once its pane exists.
+    #[cfg(test)]
+    pub(crate) fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
+    /// A shell whose program shows `text` and runs until the returned sender sees its end (the
+    /// shell dropped), for the window tests: what reaches it is its pane's `take_sent`.
+    #[cfg(test)]
+    pub(crate) fn silent(text: &str) -> (Shell, async_channel::Sender<()>) {
+        let (wake, woken) = async_channel::bounded(1);
+        let palette = Palette::builtin(manifold_core::palette::ThemeId::default());
+        let pending = Shell::pending(&Err(String::new()), None, palette);
+        let shell = Shell { woken: Some(woken), refusal: None, ..pending };
+        shell.terminal.feed_output(text.as_bytes());
+        (shell, wake)
+    }
+
+    /// A shell on `terminal`, whose output `woken` tells, for the window tests.
+    #[cfg(test)]
+    pub(crate) fn attached_for_test(
+        terminal: Terminal,
+        woken: async_channel::Receiver<()>,
+    ) -> Shell {
+        Shell { terminal, woken: Some(woken), ..Shell::idle() }
+    }
+
+    /// A shell that runs nothing, for the window tests: its terminal ends at once.
+    #[cfg(test)]
+    pub(crate) fn idle() -> Shell {
+        let (wake, woken) = async_channel::bounded(1);
+        let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
+        let colours = *manifold_core::palette::ThemeId::default().terminal();
+        let terminal = Terminal::not_started(size, colours, wake).unwrap();
+        Shell {
+            terminal,
+            program: None,
+            woken: Some(woken),
+            lines: Vec::new(),
+            cwd: PathBuf::new(),
+            account_error: None,
+            ssh_label: None,
+            refusal: None,
+            started: 0,
+            resumed: None,
+            held: None,
+            on_holder: None,
+        }
+    }
+}
+
+pub enum PaneEvent {
+    /// Clicked into: the workspace makes it the active pane.
+    Focused,
+    /// A key went into it: the user is at it.
+    Looked,
+    /// Keys, a paste or text reached its program: the user typed there (#860: not the find bar,
+    /// zoom or a page of scrollback, which keep a pane an agent started its own).
+    Typed,
+    /// Their Enter went in at Claude's composer: a prompt of their own, not the answer a dialog in
+    /// its place takes (#778).
+    Prompted,
+    /// Ctrl +, Ctrl -, Ctrl 0 in this pane: the workspace zooms (all panes or this one).
+    Zoom(ZoomIntent),
+    /// Its shell has exited.
+    Exited,
+    /// Its shell printed something for the first time.
+    FirstOutput,
+    /// Its shell printed something: once per batch of output.
+    Output,
+    /// Its agent's status changed to this ([`TerminalView::pulse`]). Carried along: the events of
+    /// one batch of output arrive after it, each with its own status.
+    Status(PulseInfo),
+    /// Its shell reported a new local folder (OSC 7): terminal output, so untrusted.
+    Cwd(std::path::PathBuf),
+    /// A printed file path was clicked (#848): `rel` is a file under workspace `workspace`'s
+    /// folder, checked when it was linked; the Files tab opens it at `line`, `col`.
+    OpenPath { workspace: String, rel: String, line: Option<u32>, col: Option<u32> },
+    /// A screenshot pasted into it while it runs ssh (#764): the workspace copies it to the host
+    /// of the pane's profile, or refuses.
+    PasteImageOnHost(std::sync::Arc<gpui::Image>),
+    /// A right-click that no program took, while the layout puts a mod in place of the
+    /// terminal's menu (#1023): the workspace opens it here, at this point in the window.
+    Menu(Point<Pixels>),
+    /// A web link clicked, while the layout names mods that handle links (#1023): the workspace
+    /// asks them, and opens it as usual when all pass.
+    Link(String),
+}
+
+/// Where a pane's printed paths lead (#848): its workspace's folder on this device, and the folder
+/// its shell started in, which a relative path is read from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathContext {
+    pub workspace: String,
+    pub root: PathBuf,
+    pub base: PathBuf,
+}
+
+/// Asked whenever a path could be linked: the pane's [`PathContext`] now, or `None` where no path
+/// is linked (an SSH pane's paths are on another machine). A plain tab's Files folder is the one
+/// its pane's shell started in (#485).
+pub type PathSource = Rc<dyn Fn(&App) -> Option<PathContext>>;
+
+/// How long an answer about a printed path holds (Electron's `ANSWER_TTL_MS`): output redrawn
+/// under a resting pointer asks again and again, while a file made a moment later still links.
+const PATH_ANSWER_TTL: Duration = Duration::from_secs(2);
+/// Answers remembered at once.
+const PATH_ANSWERS_MAX: usize = 256;
+
+/// The answers about printed paths, for one [`PathContext`]: whether each is a file of it, and
+/// its path from the root.
+/// [`TerminalView::look_cwd`]'s state.
+#[derive(Default)]
+struct CwdLook {
+    /// A look is under way.
+    running: bool,
+    /// Output came during it: one more after it.
+    again: bool,
+    /// The folder the last look told.
+    last: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct PathAnswers {
+    context: Option<PathContext>,
+    answers: HashMap<String, (Instant, Option<String>)>,
+}
+
+impl PathAnswers {
+    /// What is remembered about `raw` for `context`, and whether it is still fresh; `None` when
+    /// the disk was never asked. An old answer still links while the disk is asked again.
+    fn known(&mut self, context: &PathContext, raw: &str) -> Option<(Option<String>, bool)> {
+        if self.context.as_ref() != Some(context) {
+            self.context = Some(context.clone());
+            self.answers.clear();
+        }
+        let (at, rel) = self.answers.get(raw)?;
+        Some((rel.clone(), at.elapsed() < PATH_ANSWER_TTL))
+    }
+
+    /// Keeps what the disk said for `context`; nothing when the pane's folders changed meanwhile.
+    fn learn(&mut self, context: &PathContext, answers: Vec<(String, Option<String>)>) {
+        if self.context.as_ref() != Some(context) {
+            return;
+        }
+        let now = Instant::now();
+        if self.answers.len() + answers.len() > PATH_ANSWERS_MAX {
+            self.answers.retain(|_, (at, _)| now.duration_since(*at) < PATH_ANSWER_TTL);
+            if self.answers.len() + answers.len() > PATH_ANSWERS_MAX {
+                self.answers.clear();
+            }
+        }
+        for (raw, rel) in answers {
+            self.answers.insert(raw, (now, rel));
+        }
+    }
+}
+
+impl EventEmitter<PaneEvent> for TerminalView {}
+
+struct Fonts {
+    regular: Font,
+    bold: Font,
+    italic: Font,
+    bold_italic: Font,
+}
+
+impl Fonts {
+    fn for_style(&self, style: &Style) -> &Font {
+        match (style.bold, style.italic) {
+            (false, false) => &self.regular,
+            (true, false) => &self.bold,
+            (false, true) => &self.italic,
+            (true, true) => &self.bold_italic,
+        }
+    }
+}
+
+/// When the cursor last moved or a key was typed (the blink starts over, shown), and where the
+/// cursor was drawn, to see it move.
+#[derive(Clone, Copy)]
+struct Blink {
+    restarted: std::time::Instant,
+    at: Option<(usize, usize)>,
+}
+
+impl Blink {
+    fn shown(&self) -> bool {
+        CursorBlink::shown(self.restarted.elapsed().as_millis() as u64)
+    }
+}
+
+/// How long a pane's new size must hold before the shell and the history follow it (#201): a
+/// drag of the window's edge or a divider, or a zoom, changes it every few pixels, and each change
+/// rewraps the whole history on the UI thread. Meanwhile the old grid is drawn, cut at the edge.
+const RESIZE_SETTLE: Duration = Duration::from_millis(80);
+
+/// Where the grid sits in the window and how big it is, as of the last frame.
+#[derive(Clone, Copy, Default)]
+struct Placement {
+    origin: Point<Pixels>,
+    /// The terminal's size, in cells.
+    grid: (u16, u16),
+    /// The size the pane has room for while it differs, and whether it held [`RESIZE_SETTLE`].
+    wanted: Option<((u16, u16), bool)>,
+    /// The grid area's width, inside the padding.
+    width: Pixels,
+}
+
+/// What a frame does with the size its pane has room for.
+#[derive(Debug, PartialEq, Eq)]
+enum Settle {
+    /// The shell and the history follow it now.
+    Resize,
+    /// A size not seen yet: it has to hold [`RESIZE_SETTLE`] first (the caller starts the timer,
+    /// which marks it held).
+    Wait,
+    Keep,
+}
+
+/// Updates `p` for a frame with room for `grid`: the first frame sizes the shell at once, a later
+/// one only once that size held.
+fn settle(p: &mut Placement, grid: (u16, u16)) -> Settle {
+    if grid == p.grid {
+        p.wanted = None;
+        Settle::Keep
+    } else if p.grid == (0, 0) || p.wanted == Some((grid, true)) {
+        p.grid = grid;
+        p.wanted = None;
+        Settle::Resize
+    } else if p.wanted.map(|(wanted, _)| wanted) != Some(grid) {
+        p.wanted = Some((grid, false));
+        Settle::Wait
+    } else {
+        Settle::Keep
+    }
+}
+
+pub struct TerminalView {
+    terminal: Rc<Terminal>,
+    /// The binary its pty runs, which a dropped path is quoted for (`file_paste`).
+    program: Option<PathBuf>,
+    focus: FocusHandle,
+    fonts: Rc<Fonts>,
+    font_size: f32,
+    /// A size of this pane's own (per-pane zoom); `None` = it follows the global size.
+    pub font_override: Option<f32>,
+    cell: Size<Pixels>,
+    placement: Rc<Cell<Placement>>,
+    blink: Rc<Cell<Blink>>,
+    selecting: bool,
+    /// While a selection is dragged (#893): where the pointer last was, inside the pane or not,
+    /// and the steps that scroll the view while it is above or below the pane.
+    drag_at: Option<Point<Pixels>>,
+    drag_scroll: Option<gpui::Task<()>>,
+    /// When this pane last showed an OSC 52 confirmation (`mono_ms`).
+    osc52_toast_at: Option<u64>,
+    /// The length of the latest OSC 52 write no toast has named yet, and the timer that names it
+    /// once the rate limit allows.
+    osc52_unconfirmed: Option<usize>,
+    osc52_trailing: Option<gpui::Task<()>>,
+    /// The button whose press went to the program: its drags and its release go there too.
+    reported: Option<Button>,
+    /// The web link under the pointer, and where the pointer is (to look again after output).
+    link: Option<Link>,
+    pointer: Option<Point<Pixels>>,
+    /// The link a left press landed on: a release on the same link opens it.
+    link_down: Option<Target>,
+    /// Where printed paths lead; `None` until the workspace says (no path is linked then).
+    paths: Option<PathSource>,
+    path_answers: PathAnswers,
+    /// The disk being asked about printed paths, off the UI thread: one lookup at a time.
+    path_lookup: Option<gpui::Task<()>>,
+    /// The last line looked at for a link, for which folders, and its link: a resting pointer
+    /// over a busy pane, or a move inside one cell, asks nothing again.
+    last_link: Option<(LogicalLine, Option<PathContext>, Option<Link>)>,
+    /// A link click waiting out a double-click ([`PATH_OPEN_DELAY_MS`]); a press drops it.
+    path_open: Option<gpui::Task<()>>,
+    /// The last press stayed with the terminal: no program took it.
+    press_local: bool,
+    find: Option<FindBar>,
+    /// Wheel movement not yet worth a whole line.
+    scroll_rest: f32,
+    /// The agent's status as the last Pulse line, an Esc, or Codex's title left it.
+    pulse: Option<PulseInfo>,
+    /// The title the program set, as last read for Codex's status.
+    title: Option<String>,
+    /// A look is under way whether a program's working or blocked status still has its program.
+    program_watch: bool,
+    /// The look at the foreground process's folder (#1036): one at a time, again after output.
+    cwd_look: CwdLook,
+    /// Text the user typed that no Enter took yet ([`Self::has_draft`]).
+    draft: Cell<bool>,
+    /// When the shell started and when the last status came, in ms since the epoch (0: none).
+    started: u64,
+    status_at: u64,
+    /// What the IME is composing, drawn at the cursor until it is committed.
+    composing: Option<String>,
+    /// The cursor's cell in the window as of the last frame: where the IME puts its window.
+    caret: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The window it was last drawn in: a torn-off pane's own. gpui hands its tasks the last
+    /// window whose frame read it, for a torn-off pane often the main one (#417).
+    drawn_in: Option<gpui::AnyWindowHandle>,
+    /// Its program runs in a holder of its own (#765): a quit may leave it running.
+    on_holder: bool,
+    _blur: Subscription,
+    _focus: Subscription,
+}
+
+/// The program's name for a gpui button; `None` for the side buttons xterm does not report.
+fn report_button(button: MouseButton) -> Option<Button> {
+    match button {
+        MouseButton::Left => Some(Button::Left),
+        MouseButton::Middle => Some(Button::Middle),
+        MouseButton::Right => Some(Button::Right),
+        _ => None,
+    }
+}
+
+/// #765: the connection to a pane's holder went while its program ran (no exit came): the pane
+/// attaches again, `woken` then the new terminal's. Never twice within [`REATTACH_GAP`]: what
+/// keeps ending it does not make it spin. One that fails while the holder runs on is tried
+/// again (#809): the pane does not show as ended, so an SSH pane starts no second ssh. A close
+/// while it waits ends the holder through the dead terminal, which ends it by its process.
+async fn reattach(
+    view: &gpui::WeakEntity<TerminalView>,
+    woken: &mut async_channel::Receiver<()>,
+    holder: &mut Option<(OnHolder, Instant)>,
+    cx: &mut gpui::AsyncWindowContext,
+) -> bool {
+    let Some((mut on_holder, attached)) = holder.take() else { return false };
+    let theme = view
+        .update(cx, |view, _| view.terminal.exit_code().is_none().then(|| view.terminal.theme()));
+    let Ok(Some(mut theme)) = theme else { return false };
+    let mut wait = REATTACH_GAP.saturating_sub(attached.elapsed());
+    loop {
+        if !wait.is_zero() {
+            cx.background_executor().timer(wait).await;
+            // The user may pick another theme while it waits: each try takes the pane's of now.
+            theme = view.update(cx, |view, _| view.terminal.theme()).unwrap_or(theme);
+        }
+        wait = REATTACH_GAP;
+        let (wake, next) = async_channel::bounded(1);
+        let tried = cx.background_executor().spawn(async move {
+            let again = on_holder.reattach(theme, wake);
+            (on_holder, again)
+        });
+        let (tried, again) = tried.await;
+        on_holder = tried;
+        match again {
+            Ok((terminal, on_holder)) => {
+                if view.update(cx, |view, cx| view.reattached(terminal, cx)).is_err() {
+                    return false;
+                }
+                (*woken, *holder) = (next, Some((on_holder, Instant::now())));
+                return true;
+            }
+            Err(true) if view.upgrade().is_some() => {}
+            // Closed while it tried, before the dead terminal could end the holder again.
+            Err(true) => {
+                on_holder.end();
+                return false;
+            }
+            Err(false) => return false,
+        }
+    }
+}
+
+/// The key that keeps a click in the terminal although a program has the mouse (xterm's
+/// `shouldForceSelection`): Option on macOS, Shift elsewhere.
+fn forces_local(modifiers: &gpui::Modifiers) -> bool {
+    if cfg!(target_os = "macos") { modifiers.alt } else { modifiers.shift }
+}
+
+/// Whether a press goes to the program that has the mouse. Not the right-click paste of an SSH
+/// pane: a remote program cannot read this clipboard (Electron #495 pastes there too), and one
+/// that heard the click would take the paste as keys for its menu (tmux's: X kills the pane).
+fn press_goes_to_program(
+    program_has_mouse: bool,
+    pastes: bool,
+    target: impl FnOnce() -> Result<PasteTarget, PathPasteRefusal>,
+) -> bool {
+    program_has_mouse && !(pastes && target() == Ok(PasteTarget::Remote))
+}
+
+impl TerminalView {
+    /// A pane for `shell` in `font_size` points; its run-on-open lines are typed into it.
+    pub fn new(shell: Shell, font_size: f32, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let regular = font(manifold_ui::term_font());
+        let fonts = Fonts {
+            bold: Font { weight: FontWeight::BOLD, ..regular.clone() },
+            italic: Font { style: FontStyle::Italic, ..regular.clone() },
+            bold_italic: Font {
+                weight: FontWeight::BOLD,
+                style: FontStyle::Italic,
+                ..regular.clone()
+            },
+            regular,
+        };
+        let cell = cell_size(&fonts.regular, font_size, window);
+
+        let Shell { terminal, program, woken, lines, started, on_holder, .. } = shell;
+        let on_a_holder = on_holder.is_some();
+        // `settings.scrollback`; the repair on load keeps it to Electron's choices.
+        let scrollback = crate::config::setting_value(cx, "scrollback").and_then(|v| v.as_u64());
+        terminal.set_scrollback(scrollback.unwrap_or(10_000) as usize);
+        if let Some(woken) = woken {
+            Self::run(&terminal, woken, on_holder, lines, Vec::new(), window, cx);
+        }
+        // The blink: a frame at each turn while this pane blinks, else a look every interval.
+        cx.spawn_in(window, async move |view, cx| {
+            loop {
+                let wait = view.update_in(cx, |view, window, cx| {
+                    if !view.blinks_where_drawn(window, cx) {
+                        return CursorBlink::INTERVAL_MS;
+                    }
+                    cx.notify();
+                    let since = view.blink.get().restarted.elapsed().as_millis() as u64;
+                    CursorBlink::next_toggle_in(since)
+                });
+                // No window for it for a moment (see `run`'s output loop): it looks again.
+                let wait = match wait {
+                    Ok(wait) => wait,
+                    Err(_) if view.upgrade().is_some() => CursorBlink::INTERVAL_MS,
+                    Err(_) => return,
+                };
+                cx.background_executor().timer(Duration::from_millis(wait + 2)).await;
+            }
+        })
+        .detach();
+
+        let focus = cx.focus_handle();
+        // A program that asked hears the keyboard come and go, the window's (de)activation
+        // included (gpui's focus events). A composition is the pane's while it has the keyboard;
+        // the IME goes on elsewhere.
+        let blur = cx.on_blur(&focus, window, |this: &mut Self, _, cx| {
+            this.terminal.report_focus(false);
+            // A drag's release may never come here once the pane lost the keys (a tab switch, the
+            // window in the back): it must not scroll on by itself (#893).
+            this.end_drag();
+            if this.composing.take().is_some() {
+                cx.notify();
+            }
+        });
+        let focused = cx.on_focus(&focus, window, |this: &mut Self, _, cx| {
+            this.terminal.report_focus(true);
+            // An empty find bar goes once the terminal has the keys again, however they came
+            // back: from the field, or by way of a dialog or Home (#892).
+            if this.find.as_ref().is_some_and(|f| f.field.read(cx).text(cx).is_empty()) {
+                this.drop_find(cx);
+            }
+        });
+        Self {
+            terminal: Rc::new(terminal),
+            program,
+            focus,
+            fonts: Rc::new(fonts),
+            font_size,
+            font_override: None,
+            cell,
+            // Grid (0, 0): the first frame always sizes the shell, cell size included.
+            placement: Rc::new(Cell::new(Placement::default())),
+            blink: Rc::new(Cell::new(Blink { restarted: std::time::Instant::now(), at: None })),
+            selecting: false,
+            drag_at: None,
+            drag_scroll: None,
+            osc52_toast_at: None,
+            osc52_unconfirmed: None,
+            osc52_trailing: None,
+            reported: None,
+            link: None,
+            pointer: None,
+            link_down: None,
+            paths: None,
+            path_answers: PathAnswers::default(),
+            path_lookup: None,
+            last_link: None,
+            path_open: None,
+            press_local: true,
+            find: None,
+            scroll_rest: 0.0,
+            pulse: None,
+            title: None,
+            program_watch: false,
+            cwd_look: CwdLook::default(),
+            draft: Cell::new(false),
+            started,
+            status_at: 0,
+            composing: None,
+            caret: Rc::new(Cell::new(None)),
+            drawn_in: None,
+            on_holder: on_a_holder,
+            _blur: blur,
+            _focus: focused,
+        }
+    }
+
+    /// Its program runs (#862): the shell started for this pane while it showed a
+    /// [`Shell::pending`] takes its place, in the pane's theme of now and sized at the next
+    /// frame. What the user typed meanwhile follows the run-on-open lines.
+    pub fn started(&mut self, shell: Shell, window: &mut Window, cx: &mut Context<Self>) {
+        let Shell { terminal, program, woken, lines, started, on_holder, .. } = shell;
+        terminal.set_theme(self.terminal.theme());
+        let typed = self.terminal.take_typed();
+        (self.program, self.started, self.on_holder) = (program, started, on_holder.is_some());
+        if let Some(woken) = woken {
+            Self::run(&terminal, woken, on_holder, lines, typed, window, cx);
+        }
+        self.reattached(terminal, cx);
+    }
+
+    /// Types `lines`, then `typed`, into `terminal`, its program's, and follows its output until
+    /// it ends.
+    fn run(
+        terminal: &Terminal,
+        woken: async_channel::Receiver<()>,
+        on_holder: Option<OnHolder>,
+        lines: Vec<String>,
+        typed: Vec<u8>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // In order, setup first; the shell's line discipline holds them until it reads.
+        for line in lines {
+            terminal.input(format!("{line}\r").as_bytes());
+        }
+        if !typed.is_empty() {
+            terminal.input(&typed);
+        }
+        cx.spawn_in(window, async move |view, cx| {
+            let (mut woken, mut holder) = (woken, on_holder.map(|h| (h, Instant::now())));
+            let mut first = true;
+            let mut retry = false;
+            while retry
+                || woken.recv().await.is_ok()
+                || reattach(&view, &mut woken, &mut holder, cx).await
+            {
+                cx.background_executor().timer(if retry { NO_WINDOW_RETRY } else { BATCH }).await;
+                let updated = view.update_in(cx, |view, window, cx| {
+                    if std::mem::take(&mut first) {
+                        cx.emit(PaneEvent::FirstOutput);
+                    }
+                    cx.emit(PaneEvent::Output);
+                    if let Some(text) = view.terminal.take_clipboard_write() {
+                        view.program_copied(text, window, cx);
+                    }
+                    if view.terminal.take_cwd_change()
+                        && let Some(dir) = view.terminal.reported_cwd()
+                    {
+                        view.check_cwd(dir, cx);
+                    }
+                    view.look_cwd(cx);
+                    // Output can move the text under a resting pointer.
+                    if let Some(at) = view.pointer {
+                        view.hover_link(at, cx);
+                    }
+                    view.take_pulse(cx);
+                    view.take_program(cx);
+                    view.take_title(cx);
+                    cx.notify();
+                });
+                // The window that drew it last closed (a torn-off pane back in its tab): gpui
+                // knows no window for it until a frame draws it again. This batch is taken again
+                // shortly; only a pane that is gone ends the loop (#417).
+                retry = updated.is_err();
+                if retry && view.upgrade().is_none() {
+                    return;
+                }
+            }
+            let _ = view.update(cx, |_, cx| cx.emit(PaneEvent::Exited));
+        })
+        .detach();
+    }
+
+    /// Its terminal on its holder again (#765), from that holder's paint: sized at the next frame.
+    fn reattached(&mut self, terminal: Terminal, cx: &mut Context<Self>) {
+        let scrollback = crate::config::setting_value(cx, "scrollback").and_then(|v| v.as_u64());
+        terminal.set_scrollback(scrollback.unwrap_or(10_000) as usize);
+        self.terminal = Rc::new(terminal);
+        self.placement.set(Placement { grid: (0, 0), wanted: None, ..self.placement.get() });
+        cx.notify();
+    }
+
+    /// Tells the folder the shell reported once it proved to be one: asked off the UI thread, as
+    /// the program picks the path (a disconnected drive or a hung mount blocks the check).
+    fn check_cwd(&self, dir: PathBuf, cx: &mut Context<Self>) {
+        let probe = dir.clone();
+        let is_dir = cx.background_executor().spawn(async move { probe.is_dir() });
+        cx.spawn(async move |view, cx| {
+            if !is_dir.await {
+                return;
+            }
+            let _ = view.update(cx, |view, cx| {
+                // A later report came meanwhile: its own check tells it.
+                if view.terminal.reported_cwd().as_ref() == Some(&dir) {
+                    cx.emit(PaneEvent::Cwd(dir));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// After output, the folder the OS says the pane's foreground process (or its shell) is in,
+    /// for a shell that sends no OSC 7 (#1036): zsh, bash. One look at a time, the next at least
+    /// 500 ms later and only if output came meanwhile, off the UI thread. Not once the shell
+    /// reported a folder itself: its reports are followed. Unix only (`manifold_term::foreground`).
+    fn look_cwd(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(unix) || self.terminal.reported_cwd().is_some() {
+            return;
+        }
+        if self.cwd_look.running {
+            self.cwd_look.again = true;
+            return;
+        }
+        let Some(pid) = self.terminal.pid() else { return };
+        self.cwd_look.running = true;
+        cx.spawn(async move |view, cx| {
+            loop {
+                let dir = cx
+                    .background_spawn(async move {
+                        let dir = manifold_term::foreground::foreground_cwd(pid)?;
+                        let plausible = osc7_path_plausible(&dir.to_string_lossy());
+                        (plausible && dir.is_dir()).then_some(dir)
+                    })
+                    .await;
+                let again = view.update(cx, |view, cx| {
+                    let look = &mut view.cwd_look;
+                    if let Some(dir) = dir
+                        && look.last.as_ref() != Some(&dir)
+                        && view.terminal.reported_cwd().is_none()
+                    {
+                        look.last = Some(dir.clone());
+                        cx.emit(PaneEvent::Cwd(dir));
+                    }
+                    let look = &mut view.cwd_look;
+                    look.running = std::mem::take(&mut look.again);
+                    look.running
+                });
+                if !again.unwrap_or(false) {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Where this pane's printed paths lead, asked whenever one could be linked.
+    pub fn set_path_source(&mut self, source: PathSource) {
+        self.paths = Some(source);
+    }
+
+    /// The program's exit code, once it has ended.
+    pub fn exit_code(&self) -> Option<u32> {
+        self.terminal.exit_code()
+    }
+
+    /// Whether its program runs in a holder of its own (#765).
+    pub fn on_holder(&self) -> bool {
+        self.on_holder
+    }
+
+    /// As if its program ran in a holder, for the window tests of the quit.
+    #[cfg(test)]
+    pub(crate) fn pretend_on_holder(&mut self) {
+        self.on_holder = true;
+    }
+
+    /// The last non-empty line of an SSH pane's output: where ssh prints why it ended (#108).
+    /// Not the screen's: tmux leaves its status line at the bottom.
+    pub fn last_line(&self) -> Option<String> {
+        manifold_core::ssh_guard::last_visible_line(&self.terminal.output_tail()?)
+    }
+
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// The last `lines` rows of its output, scrollback included (#439).
+    pub fn tail_text(&self, lines: usize) -> String {
+        self.terminal.tail_text(lines)
+    }
+
+    /// An SSH pane whose start command waits for the login ([`Terminal::logging_in`]).
+    pub fn logging_in(&self) -> bool {
+        self.terminal.logging_in()
+    }
+
+    /// What the screen shows, a line per row.
+    #[cfg(test)]
+    pub fn screen_text(&self) -> String {
+        let rows = self.terminal.frame().rows;
+        let line = |r: &manifold_term::Row| r.segments.iter().map(|s| s.text.as_str()).collect();
+        rows.iter().map(line).collect::<Vec<String>>().join("\n")
+    }
+
+    /// Types `text` into the shell, as the user's keys would.
+    pub fn type_text(&self, text: &str) {
+        self.note_typed(text.as_bytes());
+        self.terminal.input(text.as_bytes());
+    }
+
+    /// `bytes` typed into the pane, by the user or for them, as far as its prompt's draft goes
+    /// ([`draft_after`]).
+    fn note_typed(&self, bytes: &[u8]) {
+        let after = draft_after(bytes, self.draft.get(), || self.shows_claude_composer());
+        self.draft.set(after);
+    }
+
+    /// Whether the user typed text into this pane that no Enter (or Ctrl+C) has taken since: their
+    /// words may wait in the program's prompt (#761).
+    pub fn has_draft(&self) -> bool {
+        self.draft.get()
+    }
+
+    /// Whether Claude's prompt row shows `text` as it was typed there: its echo, which a shell under
+    /// the frame a dead Claude left would not give in that row (#761).
+    pub fn composer_echoes(&self, text: &str) -> bool {
+        let rows = self.terminal.screen_rows();
+        let head: String = text.chars().take(16).collect();
+        let shown =
+            |row: &String| row.trim_start_matches('\u{276f}').trim_start().starts_with(&head);
+        composer_row(&rows).is_some_and(|at| shown(&rows[at]))
+    }
+
+    /// Whether `text` lands here as one block: bracketed paste, or one line.
+    pub fn takes_whole(&self, text: &str) -> bool {
+        self.terminal.bracketed_paste() || !needs_multiline_paste_warning(text)
+    }
+
+    /// Pastes what [`Self::takes_whole`] said lands as one block, so nothing to ask.
+    pub fn paste_whole(&self, text: &str) {
+        self.note_typed(text.as_bytes());
+        self.terminal.clear_selection();
+        self.terminal.paste(text);
+    }
+
+    /// What the layout's terminal menu mod asked of this terminal (#1023): copy the selection,
+    /// paste the clipboard, or type `text`.
+    pub fn mod_act(&mut self, act: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            "copy" => {
+                self.copy_selection(window, cx);
+            }
+            "paste" => self.paste(&Paste, window, cx),
+            "type" => self.type_text(text),
+            _ => {}
+        }
+    }
+
+    /// The text selected in this pane.
+    pub fn selection_text(&self) -> Option<String> {
+        self.terminal.selection_text()
+    }
+
+    /// Whether the screen shows Claude Code's composer, where a line typed for its agent lands.
+    /// Pulse's word that Claude sits at its prompt is not enough: any program can print it (#510).
+    // shortcut: output that draws a composer too passes; a session confirmed by the pane's own
+    // start report would close that, once a forged composer is seen in the wild.
+    pub fn shows_claude_composer(&self) -> bool {
+        composer_row(&self.terminal.screen_rows()).is_some()
+    }
+
+    /// What was typed into the pane since the last call.
+    #[cfg(test)]
+    pub(crate) fn take_sent(&self) -> String {
+        String::from_utf8(self.terminal.take_sent()).unwrap()
+    }
+
+    /// Switches the running Claude session to model `alias` (`switchModel`): `/model` typed into
+    /// it, the only way there is, and Claude Code's "Switch model?" answered with its focused Yes
+    /// if it asks within the window. Armed before the typing, so its question cannot come first.
+    /// How it goes in is read off the screen (#286): `false` when nothing was typed.
+    pub fn switch_model(&self, alias: &str) -> bool {
+        let input = model_switch_input(&self.terminal.screen_rows());
+        let Some(typed) = model_switch_sequence(alias, input) else {
+            return false;
+        };
+        let mut question = ConfirmMatcher::default();
+        let window = Duration::from_millis(MODEL_SWITCH_CONFIRM_WINDOW_MS);
+        let watch = Box::new(move |text: &str| question.feed(text));
+        self.terminal.answer_once(watch, MODEL_SWITCH_CONFIRM_ANSWER.as_bytes(), window);
+        self.terminal.input(typed.as_bytes());
+        true
+    }
+
+    /// Shows `bytes` as if the program had printed them.
+    #[cfg(test)]
+    pub(crate) fn feed_output(&self, bytes: &[u8]) {
+        self.terminal.feed_output(bytes);
+    }
+
+    /// The status of the agent in this pane, if one reported.
+    pub fn pulse(&self) -> Option<&PulseInfo> {
+        self.pulse.as_ref()
+    }
+
+    /// When that status came, in ms since the epoch (0: none yet).
+    pub fn status_at(&self) -> u64 {
+        self.status_at
+    }
+
+    /// How long `state` has held, in ms, when it is what the terminal's output last said: over an
+    /// attach to a kept terminal too (#1185). 0 for any other: it began now.
+    // shortcut: two states restart at an attach: Codex's, read from its title, which the terminal
+    // does not know as one; and a program's after an agent that exited, whose line comes first.
+    // Have the holder time what a pane shows if one is missed.
+    pub fn held(&self, state: RowStatus) -> u64 {
+        let told = self.terminal.state_since().filter(|&(shown, _)| shown == state);
+        told.map_or(0, |(_, since)| epoch_now_ms().saturating_sub(since))
+    }
+
+    /// The Pulse lines the shell printed since the last batch, each a status in turn. With Pulse
+    /// off they are dropped.
+    fn take_pulse(&mut self, cx: &mut Context<Self>) {
+        let lines = self.terminal.take_pulse_lines();
+        if lines.is_empty() || !crate::pulse::enabled(cx) {
+            return;
+        }
+        for info in lines.iter().map(String::as_str).filter_map(parse_pulse_osc) {
+            self.set_status(info, cx);
+        }
+    }
+
+    /// A program's own status (OSC 7501, `manifold_pulse::program`): after
+    /// the Pulse lines of the same output, so an agent that reports itself wins.
+    fn take_program(&mut self, cx: &mut Context<Self>) {
+        let Some(info) = self.terminal.take_program_status() else { return };
+        if !crate::pulse::enabled(cx) {
+            return;
+        }
+        if let Some(info) = program_status(info, self.pulse.as_ref()) {
+            self.set_status(info, cx);
+            self.watch_program(cx);
+        }
+    }
+
+    /// While a program's working or blocked status holds, a look at once and then every 2 s
+    /// whether the shell runs a program (a child process): once one was seen and none is left, it
+    /// ended and that status goes. Until a child is seen the status stays: the report may be the
+    /// pane's own process's (a script PowerShell runs itself, `exec`, ssh without the relay, WSL's
+    /// Linux side), whose end nothing tells; an SSH pane's ssh is always there. One look per 2 s
+    /// however often the program reports. Limit: once a child was seen, a later report of the
+    /// shell's own (a wrapper script's after its tool ended) goes at the next look.
+    fn watch_program(&mut self, cx: &mut Context<Self>) {
+        if self.program_watch || !program::running(self.pulse.as_ref()) {
+            return;
+        }
+        let Some(pid) = self.terminal.pid() else { return };
+        self.program_watch = true;
+        cx.spawn(async move |view, cx| {
+            let mut seen = false;
+            while let Ok(at) = view.update(cx, |view, _| view.status_at) {
+                let busy =
+                    cx.background_spawn(async move { manifold_askpass::peer::has_children(pid) });
+                let busy = busy.await;
+                let go_on = view.update(cx, |view, cx| {
+                    let running = program::running(view.pulse.as_ref());
+                    // A report that came during the look is weighed at the next one.
+                    let fresh = view.status_at == at;
+                    let ended = seen && !busy && fresh;
+                    if running && ended {
+                        view.set_status(program::cleared(), cx);
+                    }
+                    view.program_watch = running && !ended;
+                    view.program_watch
+                });
+                if !go_on.unwrap_or(false) {
+                    break;
+                }
+                seen |= busy;
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Codex's status from the title the program set, when that changed (`manifold_pulse::title`).
+    /// After the Pulse lines of the same output: an agent that reports itself wins.
+    fn take_title(&mut self, cx: &mut Context<Self>) {
+        if !crate::pulse::enabled(cx) {
+            return;
+        }
+        let title = self.terminal.title();
+        if title == self.title {
+            return;
+        }
+        let info = title_status(title.as_deref(), self.pulse.as_ref());
+        self.title = title;
+        if let Some(info) = info {
+            self.set_status(info, cx);
+        }
+    }
+
+    /// Takes `info` as the agent's status and tells the workspace.
+    pub fn set_status(&mut self, info: PulseInfo, cx: &mut Context<Self>) {
+        self.pulse = Some(info.clone());
+        self.status_at = epoch_now_ms();
+        cx.emit(PaneEvent::Status(info));
+    }
+
+    /// Whether this pane could take its agent's start report: none of its agents has said anything,
+    /// the last one's session ended, or another agent than Claude spoke last.
+    pub fn wants_start_report(&self) -> bool {
+        open_for_start(self.pulse.as_ref())
+    }
+
+    /// The start report the hook left for this pane (written at `at`, ms since the epoch, with
+    /// `state` as the hook wrote it), taken as the status when it is news (`takeAgentStart`).
+    pub fn take_start_report(&mut self, at: u64, state: &str, cx: &mut Context<Self>) {
+        if !crate::pulse::enabled(cx) {
+            return;
+        }
+        let Some(info) = start_info(state) else { return };
+        if is_new_start(at, self.pulse.as_ref(), self.started, self.status_at) {
+            self.set_status(info, cx);
+        }
+    }
+
+    pub fn font_size(&self) -> f32 {
+        self.font_size
+    }
+
+    /// Only the pane with the keyboard blinks (Electron's `setActiveVisual`), in a window in
+    /// front, and only while no program asked for a steady cursor.
+    fn blinks(&self, window: &Window) -> bool {
+        self.has_keyboard(window) && self.terminal.cursor_blinks()
+    }
+
+    /// The pane has the keyboard, in a window in front.
+    fn has_keyboard(&self, window: &Window) -> bool {
+        self.focus.is_focused(window) && window.is_window_active()
+    }
+
+    /// [`Self::blinks`] in the window the pane was drawn in last, which `window` (gpui's pick
+    /// for its tasks) need not be.
+    fn blinks_where_drawn(&self, window: &Window, cx: &mut App) -> bool {
+        self.where_drawn(window, cx, Self::blinks)
+    }
+
+    /// `ask` of the window the pane was drawn in last, else of `window`.
+    fn where_drawn(&self, window: &Window, cx: &mut App, ask: fn(&Self, &Window) -> bool) -> bool {
+        match self.drawn_in.filter(|&w| w != window.window_handle()) {
+            Some(drawn) => drawn.update(cx, |_, window, _| ask(self, window)).unwrap_or(false),
+            None => ask(self, window),
+        }
+    }
+
+    fn restart_blink(&self) {
+        let mut b = self.blink.get();
+        b.restarted = std::time::Instant::now();
+        self.blink.set(b);
+    }
+
+    /// Keeps `lines` of history from now on (`settings.scrollback`, changed in Settings).
+    pub fn set_scrollback(&self, lines: usize) {
+        self.terminal.set_scrollback(lines);
+    }
+
+    /// Draws in `size` points from the next frame on; the grid and the shell follow.
+    pub fn set_font_size(&mut self, size: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if size == self.font_size {
+            return;
+        }
+        self.font_size = size;
+        self.cell = cell_size(&self.fonts.regular, size, window);
+        cx.notify();
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(PaneEvent::Looked);
+        // Keys typed into the find bar are its own.
+        if self.find.as_ref().is_some_and(|f| f.field.focus_handle(cx).contains_focused(window, cx))
+        {
+            return;
+        }
+        self.restart_blink();
+        let keystroke = &event.keystroke;
+        // Zoom is no binding in Electron either: the printed key with the app modifier.
+        let primary = if cfg!(target_os = "macos") {
+            keystroke.modifiers.platform
+        } else {
+            keystroke.modifiers.control
+        };
+        let printed = keystroke.key_char.as_deref().unwrap_or(&keystroke.key);
+        // AltGr comes as Ctrl+Alt on Windows: AltGr+0 types `}`, it does not reset the zoom.
+        let zoom = (!event.prefer_character_input).then(|| {
+            zoom_intent(printed, primary).or_else(|| zoom_intent(&keystroke.key, primary))
+        });
+        if let Some(intent) = zoom.flatten() {
+            cx.emit(PaneEvent::Zoom(intent));
+            cx.stop_propagation();
+            return;
+        }
+        let key = input::Key {
+            name: &keystroke.key,
+            typed: keystroke.key_char.as_deref(),
+            ctrl: keystroke.modifiers.control,
+            alt: keystroke.modifiers.alt,
+            shift: keystroke.modifiers.shift,
+            platform: keystroke.modifiers.platform,
+            layout_char: event.prefer_character_input,
+            mac: cfg!(target_os = "macos"),
+        };
+        // Alt+F4 is the window's (it asks before quitting), not the shell's.
+        if cfg!(windows) && key.alt && !key.ctrl && key.name.eq_ignore_ascii_case("f4") {
+            return;
+        }
+        if let Some(back) = input::scrollback_page(&key, self.terminal.alt_screen()) {
+            self.terminal.scroll_page(back);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // What the layout simply types comes as text instead (`replace_text_in_range`): the
+        // system composes dead keys and runs the IME on that path. A held key repeats here, as
+        // typed: macOS would turn holding it into its accent picker.
+        if !event.is_held && input::types_text(&key, self.terminal.app_cursor()) {
+            return;
+        }
+        if let Some(bytes) = input::encode(&key, self.terminal.app_cursor()) {
+            // The screen says whether it answers a dialog, not Pulse: its word of a permission
+            // prompt comes seconds late and stays until the allowed tool ends (#778).
+            let prompted = bytes == b"\r" && self.shows_claude_composer();
+            self.note_typed(&bytes);
+            self.terminal.input(&bytes);
+            // Only a key that reaches the program makes the pane the user's (#860).
+            cx.emit(PaneEvent::Typed);
+            if prompted {
+                cx.emit(PaneEvent::Prompted);
+            }
+            cx.stop_propagation();
+            // Esc ends a turn without any hook to report it (#1355).
+            if let Some(after) = status_after_key(&bytes, self.pulse.as_ref()) {
+                self.set_status(after, cx);
+            }
+        }
+    }
+
+    /// The cell under `position`, and whether the pointer is on its right half.
+    fn cell_at(&self, position: Point<Pixels>) -> (usize, usize, bool) {
+        let placement = self.placement.get();
+        let at = position - placement.origin;
+        cell_at(
+            f32::from(at.x),
+            f32::from(at.y),
+            f32::from(self.cell.width),
+            f32::from(self.cell.height),
+            placement.grid,
+        )
+    }
+
+    /// Sends a mouse event at `position` to the program; whether its mode wanted it.
+    fn report(
+        &self,
+        position: Point<Pixels>,
+        button: Button,
+        action: Action,
+        modifiers: &gpui::Modifiers,
+    ) -> bool {
+        let (col, row, _) = self.cell_at(position);
+        self.terminal.report_mouse(Report {
+            col,
+            row,
+            button,
+            action,
+            shift: modifiers.shift,
+            alt: modifiers.alt,
+            ctrl: modifiers.control,
+        })
+    }
+
+    /// Whether a click goes to the program rather than the terminal (Electron's
+    /// `clickStaysLocal`, turned round): it asked for the mouse and the click is not forced local.
+    fn program_has_mouse(&self, modifiers: &gpui::Modifiers) -> bool {
+        self.terminal.mouse_tracking() != Tracking::None && !forces_local(modifiers)
+    }
+
+    /// A press of any button: to the program when it has the mouse; else the left button selects
+    /// and the right one pastes.
+    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        cx.emit(PaneEvent::Focused);
+        // The second press of a double-click: the path is being selected, not opened.
+        self.path_open = None;
+        self.press_local = !self.program_has_mouse(&event.modifiers);
+        if event.button == MouseButton::Left {
+            self.link_down = self.link.as_ref().map(|l| l.target.clone());
+        }
+        let Some(button) = report_button(event.button) else { return };
+        // #1023: a layout's terminal menu takes the right-click a program does not.
+        if button == Button::Right && self.press_local && crate::mods::replaced(cx).terminal_menu {
+            cx.emit(PaneEvent::Menu(event.position));
+            return;
+        }
+        // Right-click pastes (Electron's `autoCopyPaste`; Ctrl+Shift+V works regardless).
+        let pastes = button == Button::Right && crate::config::setting(cx, "autoCopyPaste", true);
+        if press_goes_to_program(!self.press_local, pastes, || self.paste_target()) {
+            if self.report(event.position, button, Action::Down, &event.modifiers) {
+                self.reported = Some(button);
+            }
+            return;
+        }
+        match button {
+            Button::Left => {
+                // A drag whose release never came here (let go over another app) ends now.
+                self.end_drag();
+                let (col, row, right_half) = self.cell_at(event.position);
+                self.terminal.select_start(col, row, right_half, event.click_count);
+                self.selecting = true;
+                cx.notify();
+            }
+            Button::Right if pastes => self.paste(&Paste, window, cx),
+            _ => {}
+        }
+    }
+
+    /// Looks for a link under `at` (xterm's linkifier: it works whoever has the mouse).
+    /// Whether that changed what is underlined.
+    fn hover_link(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let link = self.link_under(at, cx);
+        let changed = link != self.link;
+        self.link = link;
+        changed
+    }
+
+    /// The link under `at`: a web link, else a printed path that is a file of the pane's
+    /// workspace. The disk is asked off the UI thread ([`Self::look_up_paths`]: a share that
+    /// hangs must not freeze the window), so a path is no link until its first answer came; an
+    /// answer past [`PATH_ANSWER_TTL`] still links while it is asked again. The same line under
+    /// the pointer, for the same folders, keeps the last link.
+    fn link_under(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> Option<Link> {
+        let (col, row, _) = self.cell_at(at);
+        let line = self.terminal.line_at(col, row)?;
+        let context = self.paths.as_ref().and_then(|source| source(cx));
+        if let Some((last, last_context, link)) = &self.last_link
+            && *last == line
+            && *last_context == context
+        {
+            return link.clone();
+        }
+        let mut unknown = Vec::new();
+        let link = match &context {
+            None => line.link(None),
+            Some(context) => {
+                let answers = &mut self.path_answers;
+                let mut files = |raw: &str| {
+                    let (rel, fresh) = answers.known(context, raw).unwrap_or((None, false));
+                    if !fresh {
+                        unknown.push(raw.to_owned());
+                    }
+                    rel
+                };
+                line.link(Some(&mut files))
+            }
+        };
+        if let Some(context) = &context
+            && !unknown.is_empty()
+        {
+            self.look_up_paths(context.clone(), unknown, cx);
+        }
+        self.last_link = Some((line, context, link.clone()));
+        link
+    }
+
+    /// Asks the disk whether printed paths are files of `context`, on the background executor and
+    /// one lookup at a time; the answer looks under the pointer again, which asks for whatever is
+    /// still unknown then.
+    fn look_up_paths(&mut self, context: PathContext, raws: Vec<String>, cx: &mut Context<Self>) {
+        if self.path_lookup.is_some() {
+            return;
+        }
+        let asked = context.clone();
+        let answers = cx.background_executor().spawn(async move {
+            let home = dirs::home_dir().unwrap_or_default();
+            let mut resolve = terminal_path_resolver(&asked.root, Some(&asked.base), &home);
+            let answer = |raw: String| {
+                let rel = resolve(&raw);
+                (raw, rel)
+            };
+            raws.into_iter().map(answer).collect::<Vec<_>>()
+        });
+        self.path_lookup = Some(cx.spawn(async move |view, cx| {
+            let answers = answers.await;
+            let _ = view.update(cx, |view, cx| {
+                view.path_lookup = None;
+                view.path_answers.learn(&context, answers);
+                // The line under the pointer was linked without these answers.
+                view.last_link = None;
+                if let Some(at) = view.pointer
+                    && view.hover_link(at, cx)
+                {
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn hover(&mut self, inside: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        if !*inside {
+            self.pointer = None;
+            if self.link.take().is_some() {
+                cx.notify();
+            }
+        }
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.pointer = Some(event.position);
+        if event.pressed_button.is_none() && self.hover_link(event.position, cx) {
+            cx.notify();
+        }
+        if self.selecting {
+            self.drag_to(event.position, event.pressed_button, window, cx);
+            return;
+        }
+        let held = event.pressed_button.and_then(report_button);
+        match held {
+            // A drag goes to the program that got the press (DECSET 1002/1003).
+            Some(button) if self.reported == Some(button) => {
+                self.report(event.position, button, Action::Move, &event.modifiers);
+            }
+            Some(_) => {}
+            // A plain move, for a program that asked for every one (DECSET 1003).
+            None => {
+                self.report(event.position, Button::None, Action::Move, &event.modifiers);
+            }
+        }
+    }
+
+    /// The pointer at `at` while a selection is dragged, inside the pane or anywhere in the window
+    /// (#893): the selection follows it, clamped to the grid, and while it is above or below the
+    /// pane the view scrolls every [`DRAG_SCROLL_MS`].
+    fn drag_to(
+        &mut self,
+        at: Point<Pixels>,
+        pressed: Option<MouseButton>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.selecting {
+            return;
+        }
+        if pressed != Some(MouseButton::Left) {
+            // The button came up where this pane never heard of it.
+            self.end_drag();
+            return;
+        }
+        self.drag_at = Some(at);
+        self.select_at_drag();
+        if self.drag_lines() == 0 {
+            self.drag_scroll = None;
+        } else if self.drag_scroll.is_none() {
+            self.drag_scroll = Some(cx.spawn_in(window, async move |view, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(DRAG_SCROLL_MS)).await;
+                    let more = view
+                        .update_in(cx, |view, window, cx| view.drag_step(window, cx))
+                        .unwrap_or(false);
+                    if !more {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    /// One scroll step of a drag past an edge; `false` once there is nothing more to scroll for.
+    /// A window in the back stops it: the release may land in another app, and the view must not
+    /// scroll on by itself (the pane's blur, a frame later, ends the drag).
+    fn drag_step(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let lines = self.drag_lines();
+        if !self.selecting || lines == 0 || !window.is_window_active() {
+            self.drag_scroll = None;
+            return false;
+        }
+        let before = self.terminal.display_offset();
+        self.terminal.scroll(lines);
+        // At the oldest or newest line already: nothing to draw again.
+        if self.terminal.display_offset() != before {
+            self.select_at_drag();
+            cx.notify();
+        }
+        true
+    }
+
+    /// The selection's end at the pointer's cell, the grid's nearest one when it is outside.
+    fn select_at_drag(&self) {
+        if let Some(at) = self.drag_at {
+            let (col, row, right_half) = self.cell_at(at);
+            self.terminal.select_to(col, row, right_half);
+        }
+    }
+
+    /// The lines the pointer's place asks a drag step to scroll: none while it is level with the
+    /// grid's rows (the pane's padding above and below them is the edge already), and none on the
+    /// alternate screen, which has no scrollback (its wheel turns into keys for the program).
+    fn drag_lines(&self) -> i32 {
+        let Some(at) = self.drag_at else { return 0 };
+        if self.terminal.alt_screen() {
+            return 0;
+        }
+        let placement = self.placement.get();
+        let height = f32::from(self.cell.height) * f32::from(placement.grid.1.max(1));
+        let y = f32::from(at.y - placement.origin.y);
+        drag_scroll_lines(y, height, f32::from(self.cell.height))
+    }
+
+    fn end_drag(&mut self) {
+        self.selecting = false;
+        self.drag_at = None;
+        self.drag_scroll = None;
+    }
+
+    /// Also called when the button comes up outside the pane: a drag-selection ends wherever it
+    /// is let go, and the program hears the release of a press it got.
+    fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A link opens on a release over the link the press was on (xterm's linkifier).
+        if event.button == MouseButton::Left
+            && let Some(target) = self.link_down.take()
+            && self.link_under(event.position, cx).is_some_and(|l| l.target == target)
+        {
+            self.click_link(target, event, cx);
+        }
+        let button = report_button(event.button);
+        if button.is_some() && self.reported == button {
+            self.reported = None;
+            if let Some(button) = button {
+                self.report(event.position, button, Action::Up, &event.modifiers);
+            }
+            return;
+        }
+        if event.button != MouseButton::Left || !self.selecting {
+            return;
+        }
+        self.end_drag();
+        // Copy on select, as the Electron app does: with `autoCopyPaste`, and on the alternate
+        // screen only while no program has the mouse (Electron's `shouldCopyOnSelect`).
+        let copies = crate::config::setting(cx, "autoCopyPaste", true)
+            && (!self.terminal.alt_screen() || self.terminal.mouse_tracking() == Tracking::None);
+        if copies {
+            self.copy_selection(window, cx);
+        }
+    }
+
+    /// A click on a link, a web link or a printed path (Electron's `openPathLink`): opens it
+    /// unless the click went to a program, made a selection or is part of a double-click, which
+    /// copies it (#892: web links too). The open waits out [`PATH_OPEN_DELAY_MS`] for that, and
+    /// a press meanwhile drops it.
+    fn click_link(&mut self, target: Target, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        let selected = self.terminal.selection_text().is_some_and(|s| !s.is_empty());
+        let clicks = event.click_count as u32;
+        if !should_open_path_click(0, clicks, self.press_local, selected) {
+            return;
+        }
+        let workspace = match &target {
+            Target::Url(_) => None,
+            Target::File { .. } => {
+                let Some(context) = self.paths.as_ref().and_then(|source| source(cx)) else {
+                    return;
+                };
+                Some(context.workspace)
+            }
+        };
+        self.path_open = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(Duration::from_millis(PATH_OPEN_DELAY_MS)).await;
+            let _ = view.update(cx, |view, cx| {
+                view.path_open = None;
+                if view.terminal.selection_text().is_some_and(|s| !s.is_empty()) {
+                    return;
+                }
+                match (target, workspace) {
+                    // #1023: the layout's link handlers are asked first.
+                    (Target::Url(url), _) if crate::mods::replaced(cx).links => {
+                        cx.emit(PaneEvent::Link(url))
+                    }
+                    (Target::Url(url), _) => open_link(&url, cx),
+                    (Target::File { rel, line, col }, Some(workspace)) => {
+                        cx.emit(PaneEvent::OpenPath { workspace, rel, line, col })
+                    }
+                    (Target::File { .. }, None) => {}
+                }
+            });
+        }));
+    }
+
+    /// The hover hint over a link ([`link_hint_text`]), on its first row.
+    /// `pad`: the pane's padding, where its cells start.
+    fn link_hint(&self, pad: Pixels) -> Option<gpui::AnyElement> {
+        let link = self.link.as_ref()?;
+        let &(row, first, last) = link.spans.first()?;
+        let plain = self.terminal.mouse_tracking() == Tracking::None;
+        let hint = link_hint_text(&link.target, plain);
+        let cell = self.cell;
+        let spot = div().w(cell.width * (last + 1 - first) as f32).h(cell.height);
+        let tip = Tip::new("link-hint", hint, spot);
+        let at = div()
+            .absolute()
+            .left(pad + cell.width * first as f32)
+            .top(pad + cell.height * row as f32)
+            .child(tip);
+        Some(at.into_any_element())
+    }
+
+    /// The colours the pane draws its terminal in.
+    #[cfg(test)]
+    pub fn theme(&self) -> Theme {
+        self.terminal.theme()
+    }
+
+    /// Recolours the pane, and its shell's answers to a program's colour questions.
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.terminal.set_theme(theme);
+        cx.notify();
+    }
+
+    #[cfg(debug_assertions)]
+    fn simulate_mouse(&mut self, a: &SimulateMouse, window: &mut Window, cx: &mut Context<Self>) {
+        let placement = self.placement.get();
+        let position = placement.origin
+            + point(
+                self.cell.width * (a.col as f32 + 0.5),
+                self.cell.height * (a.row as f32 + 0.5),
+            );
+        let button = match a.button.as_deref() {
+            Some("right") => MouseButton::Right,
+            Some("middle") => MouseButton::Middle,
+            _ => MouseButton::Left,
+        };
+        let modifiers = gpui::Modifiers { shift: a.shift, ..Default::default() };
+        match a.kind.as_str() {
+            "down" => {
+                let e = MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                self.press(&e, window, cx);
+            }
+            "up" => {
+                let e = MouseUpEvent { button, position, modifiers, click_count: 1 };
+                self.release(&e, window, cx);
+            }
+            "move" => {
+                let e = MouseMoveEvent { position, pressed_button: Some(button), modifiers };
+                self.mouse_move(&e, window, cx);
+            }
+            "hover" => {
+                let e = MouseMoveEvent { position, pressed_button: None, modifiers };
+                self.mouse_move(&e, window, cx);
+            }
+            wheel => {
+                let y = if wheel == "wheel-up" { 3.0 } else { -3.0 };
+                let e = ScrollWheelEvent {
+                    position,
+                    delta: ScrollDelta::Lines(point(0.0, y)),
+                    modifiers,
+                    touch_phase: gpui::TouchPhase::Moved,
+                };
+                self.scroll(&e, window, cx);
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn simulate_paste(&mut self, a: &SimulatePaste, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_text(a.text.clone(), window, cx);
+    }
+
+    /// A program wrote `text` to the clipboard (OSC 52), the last write of a batch of output (the
+    /// earlier ones would be overwritten at once); the toast shows at the start of a burst and
+    /// then about once per 120 ms (Electron's `shouldConfirmOsc52`). Unlike Electron, the last
+    /// write of a burst is always named too, once the window allows: a toast for an earlier write
+    /// must not stand for what is in the clipboard now. Only the pane with the keyboard, in a
+    /// window in front, may write it (#499): output in a pane the user is not at (`cat` of a
+    /// log, a hostile host) would choose what their next paste runs.
+    fn program_copied(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.where_drawn(window, cx, Self::has_keyboard) {
+            return;
+        }
+        let n = text.encode_utf16().count();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let now = manifold_ui::mono_ms();
+        if should_confirm_osc52(now as f64, self.osc52_toast_at.map(|t| t as f64)) {
+            self.confirm_copy(n, now, window, cx);
+            return;
+        }
+        self.osc52_unconfirmed = Some(n);
+        if self.osc52_trailing.is_some() {
+            return;
+        }
+        let last = self.osc52_toast_at.unwrap_or(now);
+        let wait = (last + OSC52_TOAST_WINDOW_MS as u64).saturating_sub(now);
+        self.osc52_trailing = Some(cx.spawn_in(window, async move |view, cx| {
+            cx.background_executor().timer(Duration::from_millis(wait)).await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.osc52_trailing = None;
+                if let Some(n) = view.osc52_unconfirmed {
+                    view.confirm_copy(n, manifold_ui::mono_ms(), window, cx);
+                }
+            });
+        }));
+    }
+
+    fn confirm_copy(&mut self, n: usize, now: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.osc52_toast_at = Some(now);
+        self.osc52_unconfirmed = None;
+        let text = format!("Copied {n} char{}", if n == 1 { "" } else { "s" });
+        // Where the pane is drawn: a torn-off pane's own window (Manifold#466).
+        let drawn = self.drawn_in.filter(|&w| w != window.window_handle());
+        let shown = drawn.is_some_and(|w| {
+            w.update(cx, |_, window, cx| manifold_ui::toast(window, cx, text.clone())).is_ok()
+        });
+        if !shown {
+            manifold_ui::toast(window, cx, text);
+        }
+    }
+
+    /// Ctrl+F: the find bar, its text selected; a text already there is searched again.
+    pub fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_none() {
+            let field = cx.new(|cx| {
+                let opts = TextFieldOptions {
+                    size: UiSize::Compact,
+                    placeholder: "Find\u{2026}".into(),
+                    ..TextFieldOptions::default()
+                };
+                TextField::new(opts, cx).look(FieldLook::Find)
+            });
+            let typed = cx.subscribe_in(&field, window, |this, field, event, _, cx| {
+                let text = field.read(cx).text(cx).to_string();
+                match event {
+                    // Live, as Electron's `onQuery`; only a real change (Enter also reaches the
+                    // field as a character the single line drops, reported as a change).
+                    TextFieldEvent::Changed => {
+                        if this.find.as_ref().is_some_and(|f| f.searched != text) {
+                            this.find_step(&text, false, cx)
+                        }
+                    }
+                    TextFieldEvent::Submit => this.find_step(&text, false, cx),
+                }
+            });
+            // Left empty, the bar goes when the terminal has the keys again (its focus listener),
+            // or when nothing has them. What else took them (the picker, a dialog) keeps them, and
+            // the bar waits for them to come back (#892).
+            let blurred = cx.on_blur(&field.focus_handle(cx), window, |this, window, cx| {
+                let empty =
+                    this.find.as_ref().is_some_and(|f| f.field.read(cx).text(cx).is_empty());
+                if empty && window.focused(cx).is_none() {
+                    this.close_find(window, cx);
+                }
+            });
+            self.find = Some(FindBar {
+                field,
+                searched: String::new(),
+                _subscriptions: vec![typed, blurred],
+            });
+        }
+        let Some(bar) = &self.find else { return };
+        let field = bar.field.clone();
+        window.focus(&field.focus_handle(cx), cx);
+        field.update(cx, |f, cx| f.select_all(cx));
+        let text = field.read(cx).text(cx).to_string();
+        if !text.is_empty() {
+            self.find_step(&text, false, cx);
+        }
+        cx.notify();
+    }
+
+    /// One search: the next (or previous) match of `text`. The same text as last time goes on
+    /// from its match; a changed text starts at it (xterm's `cachedSearchTerm`).
+    fn find_step(&mut self, text: &str, backwards: bool, cx: &mut Context<Self>) {
+        let Some(bar) = &mut self.find else { return };
+        let same = bar.searched == text;
+        self.terminal.search(text, backwards, same);
+        bar.searched = text.to_owned();
+        cx.notify();
+    }
+
+    /// Enter is the field's (next); Shift+Enter goes back, Esc closes.
+    fn find_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        if k.key == "escape" {
+            cx.stop_propagation();
+            self.close_find(window, cx);
+        } else if k.key == "enter" && k.modifiers.shift {
+            cx.stop_propagation();
+            if let Some(bar) = &self.find {
+                let text = bar.field.read(cx).text(cx).to_string();
+                self.find_step(&text, true, cx);
+            }
+        }
+    }
+
+    /// The bar goes, its marks and found match with it; the keyboard back to the terminal.
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_find(cx);
+        window.focus(&self.focus, cx);
+    }
+
+    /// The bar goes without taking the focus anywhere (another pane is taking it).
+    pub fn drop_find(&mut self, cx: &mut Context<Self>) {
+        if self.find.take().is_some() {
+            self.terminal.end_search();
+            cx.notify();
+        }
+    }
+
+    fn find_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let bar = self.find.as_ref()?;
+        let t = *manifold_ui::chrome(cx);
+        let ui = manifold_ui::hsla;
+        // Never past the pane's left edge (`max-width: calc(100% - 28px)`): the field gives way,
+        // and below 420 px of pane the key hint goes first.
+        let measured = self.placement.get().width;
+        let pane = measured + px(2.0 * crate::theme::frame(cx).pad);
+        let bar_ui = div()
+            .id("find")
+            .debug_selector(|| "find-bar".into())
+            .absolute()
+            .top(px(8.0))
+            .right(px(20.0))
+            .when(measured > px(0.0), |d| d.max_w((pane - px(28.0)).max(px(0.0))))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .bg(ui(t.bg_elev))
+            .border_1()
+            .border_color(ui(t.border))
+            .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+            .shadow(vec![manifold_ui::shadow(tokens::SHADOW_POPOVER)])
+            // Clicks on the bar stay on it, never reach the terminal under it.
+            .occlude()
+            .on_key_down(cx.listener(Self::find_key))
+            .child(div().w(px(220.0)).min_w(px(0.0)).child(bar.field.clone()))
+            .when(measured == px(0.0) || pane >= px(420.0), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .font_family(manifold_ui::ui_font())
+                        .text_size(px(tokens::UI_FONT_XS))
+                        .text_color(ui(t.text_faint))
+                        .child("\u{21b5} next\u{a0}\u{a0}\u{21e7}\u{21b5} prev\u{a0}\u{a0}esc"),
+                )
+            });
+        // It fades in when it opens (`.find-box`).
+        Some(manifold_ui::motion::fade_in(bar_ui, "find-in", cx))
+    }
+
+    fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy_selection(window, cx);
+    }
+
+    /// The selection to the clipboard, with Electron's toast; whether there was one. Not gated
+    /// on `autoCopyPaste`: Ctrl+Shift+C is an explicit copy.
+    fn copy_selection(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.terminal.selection_text() else { return false };
+        // JavaScript's `length`: UTF-16 units.
+        let n = text.encode_utf16().count();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        manifold_ui::toast(window, cx, format!("Copied {n} char{}", if n == 1 { "" } else { "s" }));
+        true
+    }
+
+    /// Ctrl+Shift+V and the right-click: the clipboard's text, or, when it has none, its image
+    /// saved as a file and pasted as that file's path (`file_paste`). Files
+    /// copied in Explorer are no text: they paste nothing, as in Electron.
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        let item = cx.read_from_clipboard();
+        match item.as_ref().and_then(file_paste::clipboard_text) {
+            Some(text) => self.paste_text(text, window, cx),
+            None => self.paste_image(item, window, cx),
+        }
+    }
+
+    /// Every paste goes through here (Electron's one funnel): text that would send several
+    /// lines, or holds a control key while bracketed paste is off, asks first
+    /// (`warnMultilinePaste`); "Always paste" pastes and stops asking for good.
+    pub fn paste_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        // Inside bracketed paste control keys arrive as pasted text (ESC and ^C taken out).
+        let controls = !self.terminal.bracketed_paste() && has_paste_controls(&text);
+        if !(crate::config::setting(cx, "warnMultilinePaste", true)
+            && (controls || needs_multiline_paste_warning(&text)))
+        {
+            // Input from the user as much as a key: a pane an agent started is theirs now
+            // (#439). Only once it is sent: a paste cancelled at the question takes nothing (#892).
+            cx.emit(PaneEvent::Typed);
+            self.note_typed(text.as_bytes());
+            self.terminal.clear_selection();
+            self.terminal.paste(&text);
+            return;
+        }
+        let pane = cx.entity().downgrade();
+        let shown = text.clone();
+        confirm_multiline_paste(window, cx, &shown, controls, move |answer, _, cx| {
+            if answer == Answer::Cancel {
+                return;
+            }
+            if answer == Answer::Always {
+                crate::config::set_setting(cx, "warnMultilinePaste", serde_json::json!(false));
+            }
+            let _ = pane.update(cx, |this, cx| {
+                this.note_typed(text.as_bytes());
+                this.terminal.clear_selection();
+                this.terminal.paste(&text);
+                // Again once written: an SSH login's guard knows only now what it was (#556).
+                cx.emit(PaneEvent::Typed);
+            });
+        });
+    }
+
+    fn scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let lines = match event.delta {
+            // gpui has already applied the system's lines-per-notch setting.
+            ScrollDelta::Lines(delta) => delta.y,
+            ScrollDelta::Pixels(delta) => f32::from(delta.y) / f32::from(self.cell.height),
+        } + self.scroll_rest;
+        // One screen at most: Windows reports its "one screen at a time" wheel setting as about
+        // u32::MAX lines, which the Page keys below would send one per five rows.
+        let screen = f32::from(self.placement.get().grid.1.max(1));
+        let lines = lines.clamp(-screen, screen);
+        // `settings.fullscreenWheel` "page": a full-screen program that did not take the mouse
+        // gets Page Up/Down, one per five rows (Electron's `pageKeysFor`); Shift is left alone.
+        let page = crate::config::setting_value(cx, "fullscreenWheel").and_then(|v| v.as_str());
+        if page == Some("page")
+            && self.terminal.alt_screen()
+            && self.terminal.mouse_tracking() == Tracking::None
+            && !event.modifiers.shift
+        {
+            let keys = (lines / 5.0).trunc();
+            self.scroll_rest = lines - keys * 5.0;
+            let key: &[u8] = if keys > 0.0 { b"\x1b[5~" } else { b"\x1b[6~" };
+            for _ in 0..keys.abs() as usize {
+                self.terminal.input(key);
+            }
+            return;
+        }
+        let whole = lines.trunc();
+        self.scroll_rest = lines - whole;
+        if whole == 0.0 {
+            return;
+        }
+        if self.terminal.mouse_tracking() != Tracking::None {
+            // One report per turn of the wheel, however many lines; Shift turns it into nothing
+            // (xterm's `consumeWheelEvent`).
+            if !event.modifiers.shift {
+                let button = if whole > 0.0 { Button::WheelUp } else { Button::WheelDown };
+                self.report(event.position, button, Action::Down, &event.modifiers);
+            }
+            return;
+        }
+        self.terminal.scroll(whole as i32);
+        cx.notify();
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn_in = Some(window.window_handle());
+        let terminal = self.terminal.clone();
+        let placement = self.placement.clone();
+        let view = cx.entity().downgrade();
+        let fonts = self.fonts.clone();
+        let cell = self.cell;
+        let font_size = px(self.font_size);
+        // A window in the back draws the cursor hollow, as xterm does on blur.
+        let focused = self.focus.is_focused(window) && window.is_window_active();
+        let blinks = self.blinks(window);
+        let blink = self.blink.clone();
+        let blink_paint = self.blink.clone();
+        let theme = self.terminal.theme();
+        let program_has_mouse = self.terminal.mouse_tracking() != Tracking::None;
+        let find_bar = self.find_bar(cx);
+        let link_spans = self.link.as_ref().map(|l| l.spans.clone()).unwrap_or_default();
+        let pad = px(crate::theme::frame(cx).pad);
+        let link_hint = self.link_hint(pad);
+        let (input_focus, input_view) = (self.focus.clone(), cx.weak_entity());
+        // A selection being dragged follows the pointer out of the pane too (#893): gpui tells an
+        // element of moves only while it is hovered.
+        let dragging = self.selecting.then(|| {
+            let view = cx.entity().downgrade();
+            canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            let _ = view.update(cx, |v, cx| {
+                                v.drag_to(e.position, e.pressed_button, window, cx)
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
+        let (caret, composing) = (self.caret.clone(), self.composing.clone());
+        div()
+            .id("terminal")
+            // An editable text field to Windows' accessibility interface, so dictation apps
+            // type into a pane (#1201). The screen's text is not exposed.
+            .role(gpui::Role::MultilineTextInput)
+            .aria_label("Terminal")
+            .aria_value("")
+            .track_focus(&self.focus)
+            .key_context("Terminal")
+            // xterm's cursors: a hand on a link, the arrow while a program has the mouse, else
+            // the text cursor.
+            .map(|d| match (self.link.is_some(), program_has_mouse) {
+                (true, _) => d.cursor_pointer(),
+                (false, true) => d.cursor_default(),
+                (false, false) => d.cursor_text(),
+            })
+            .on_hover(cx.listener(Self::hover))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::open_find))
+            .when(cfg!(debug_assertions), |d| {
+                #[cfg(debug_assertions)]
+                let d = d
+                    .on_action(cx.listener(Self::simulate_mouse))
+                    .on_action(cx.listener(Self::simulate_paste));
+                d
+            })
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::press))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::press))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::release))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::release))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::release))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::release))
+            .on_scroll_wheel(cx.listener(Self::scroll))
+            .children(dragging)
+            .relative()
+            .size_full()
+            // `--frame-pad`: the frame size picks it.
+            .p(pad)
+            .bg(hsla(theme.background))
+            // A square corner would paint over the card's round one.
+            .rounded(manifold_ui::inner_rpx(CORNER))
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        let grid = grid_size(
+                            f32::from(bounds.size.width),
+                            f32::from(bounds.size.height),
+                            f32::from(cell.width),
+                            f32::from(cell.height),
+                        );
+                        let mut p = placement.get();
+                        match settle(&mut p, grid) {
+                            Settle::Resize => terminal.resize(window_size(grid, cell)),
+                            Settle::Wait => {
+                                let (placement, view) = (placement.clone(), view.clone());
+                                cx.spawn(async move |cx| {
+                                    cx.background_executor().timer(RESIZE_SETTLE).await;
+                                    let mut p = placement.get();
+                                    if p.wanted == Some((grid, false)) {
+                                        p.wanted = Some((grid, true));
+                                        placement.set(p);
+                                        let _ = view.update(cx, |_, cx| cx.notify());
+                                    }
+                                })
+                                .detach();
+                            }
+                            Settle::Keep => {}
+                        }
+                        p.origin = bounds.origin;
+                        p.width = bounds.size.width;
+                        placement.set(p);
+                        let settling = p.wanted.is_some();
+                        let frame = terminal.frame();
+                        // A cursor that moved starts its blink over, shown.
+                        let at = frame.cursor.map(|c| (c.col, c.row));
+                        let mut b = blink.get();
+                        if b.at != at {
+                            b = Blink { restarted: std::time::Instant::now(), at };
+                            blink.set(b);
+                        }
+                        (frame, terminal.theme(), settling)
+                    },
+                    move |bounds, (mut frame, theme, settling), window, cx| {
+                        // The cursor's cell, also while hidden, kept for the IME; scrolled out of
+                        // view, the last one stays.
+                        if let Some((col, row)) = frame.caret {
+                            let at = point(cell.width * col as f32, cell.height * row as f32);
+                            caret.set(Some(Bounds::new(bounds.origin + at, cell)));
+                        }
+                        if blinks && !blink_paint.get().shown() {
+                            frame.cursor = None;
+                        }
+                        // The hovered link, underlined in the text colour (xterm's linkifier).
+                        let underline = hsla(theme.foreground);
+                        // While a new size settles, the old grid can be larger than the pane.
+                        let mask = settling.then_some(ContentMask { bounds });
+                        window.with_content_mask(mask, |window| {
+                            let frame = (frame, &theme);
+                            paint(bounds, frame, &fonts, cell, font_size, focused, window, cx)
+                        });
+                        for &(row, first, last) in &link_spans {
+                            let origin = bounds.origin
+                                + point(
+                                    cell.width * first as f32,
+                                    cell.height * (row + 1) as f32 - px(1.0),
+                                );
+                            let width = cell.width * (last + 1 - first) as f32;
+                            window.paint_quad(fill(
+                                Bounds::new(origin, size(width, px(1.0))),
+                                underline,
+                            ));
+                        }
+                        if let (Some(text), Some(at)) = (&composing, caret.get()) {
+                            let font = (&fonts.regular, font_size);
+                            paint_composing(text, at, font, &theme, window, cx);
+                        }
+                        let handler = WeakInput { view: input_view, bounds };
+                        window.handle_input(&input_focus, handler, cx);
+                    },
+                )
+                .size_full(),
+            )
+            .children(link_hint)
+            // Last: gpui draws a later child over an earlier one, so the cells' text and
+            // backgrounds stay under the bar, as xterm's do under Electron's `.find-box`.
+            .children(find_bar)
+    }
+}
+
+/// What the IME composes, over the cursor's cell until it is committed, as xterm's composition
+/// view shows it: on the terminal's background, underlined.
+fn paint_composing(
+    text: &str,
+    at: Bounds<Pixels>,
+    (font, font_size): (&Font, Pixels),
+    theme: &Theme,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color: hsla(theme.foreground),
+        background_color: None,
+        underline: Some(UnderlineStyle { thickness: px(1.0), color: None, wavy: false }),
+        strikethrough: None,
+    };
+    let shaped = window.text_system().shape_line(text.to_owned().into(), font_size, &[run], None);
+    let area = Bounds::new(at.origin, size(shaped.width.max(at.size.width), at.size.height));
+    window.paint_quad(fill(area, hsla(theme.background)));
+    let _ = shaped.paint(at.origin, at.size.height, TextAlign::Left, None, window, cx);
+}
+
+/// The terminal's input handler as the platform keeps it: by a weak handle, gpui's own handler
+/// built for each call. gpui on Windows keeps a torn-off window's last handler after the window's
+/// × closed it (#936): with the view in it, a pane closed later kept its terminal running.
+struct WeakInput {
+    view: WeakEntity<TerminalView>,
+    bounds: Bounds<Pixels>,
+}
+
+impl WeakInput {
+    fn with<R>(&self, f: impl FnOnce(&mut ElementInputHandler<TerminalView>) -> R) -> Option<R> {
+        Some(f(&mut ElementInputHandler::new(self.bounds, self.view.upgrade()?)))
+    }
+}
+
+impl InputHandler for WeakInput {
+    fn selected_text_range(
+        &mut self,
+        ignore_disabled_input: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<UTF16Selection> {
+        self.with(|h| h.selected_text_range(ignore_disabled_input, window, cx)).flatten()
+    }
+
+    fn marked_text_range(&mut self, window: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+        self.with(|h| h.marked_text_range(window, cx)).flatten()
+    }
+
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<String> {
+        self.with(|h| h.text_for_range(range, adjusted, window, cx)).flatten()
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.with(|h| h.replace_text_in_range(range, text, window, cx));
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.with(|h| h.replace_and_mark_text_in_range(range, text, selected, window, cx));
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut App) {
+        self.with(|h| h.unmark_text(window, cx));
+    }
+
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut App) {
+        self.with(|h| h.paste(item, window, cx));
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Bounds<Pixels>> {
+        self.with(|h| h.bounds_for_range(range, window, cx)).flatten()
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<usize> {
+        self.with(|h| h.character_index_for_point(point, window, cx)).flatten()
+    }
+
+    fn set_selected_text_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut App) {
+        self.with(|h| h.set_selected_text_range(range, window, cx));
+    }
+
+    fn element_bounds(&mut self, window: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
+        self.with(|h| h.element_bounds(window, cx)).flatten()
+    }
+
+    fn text_length_utf16(&mut self, window: &mut Window, cx: &mut App) -> Option<usize> {
+        self.with(|h| h.text_length_utf16(window, cx)).flatten()
+    }
+
+    fn accepts_text_input(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        self.with(|h| h.accepts_text_input(window, cx)).unwrap_or(false)
+    }
+
+    fn prefers_ime_for_printable_keys(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        self.with(|h| h.prefers_ime_for_printable_keys(window, cx)).unwrap_or(false)
+    }
+
+    fn text_input_configuration(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> TextInputConfiguration {
+        self.with(|h| h.text_input_configuration(window, cx)).unwrap_or_default()
+    }
+
+    fn text_input_editable_range(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Range<usize>> {
+        self.with(|h| h.text_input_editable_range(window, cx)).flatten()
+    }
+}
+
+/// Text input from the system (typed characters, a dead key's result, the IME): what it commits
+/// goes to the shell as typed; what it is still composing shows at the cursor. The terminal has
+/// no text of its own to offer, so the ranges are the composition's alone.
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let end = self.composing.as_deref().map_or(0, |t| t.encode_utf16().count());
+        Some(UTF16Selection { range: end..end, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.composing.as_ref().map(|t| 0..t.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.composing = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composing = None;
+        if !text.is_empty() {
+            self.restart_blink();
+            self.note_typed(text.as_bytes());
+            self.terminal.input(text.as_bytes());
+            // Again after the write: Windows sends the key's text after its key_down, and only
+            // now does an SSH login's guard know whether it answered the login (#556).
+            cx.emit(PaneEvent::Typed);
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composing = (!text.is_empty()).then(|| text.to_owned());
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        self.caret.get()
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+/// One cell of `font` at `font_size` points: the font's advance by its height at the line height.
+fn cell_size(font: &Font, font_size: f32, window: &Window) -> Size<Pixels> {
+    let text = window.text_system();
+    let font_id = text.resolve_font(font);
+    let size_px = px(font_size);
+    let width = text.em_advance(font_id, size_px).unwrap_or(px(font_size * 0.6));
+    let height =
+        (text.ascent(font_id, size_px) + text.descent(font_id, size_px).abs()) * LINE_HEIGHT;
+    size(width, px(f32::from(height).ceil()))
+}
+
+/// Paints `frame`, which was taken in `theme`.
+#[allow(clippy::too_many_arguments)]
+fn paint(
+    bounds: Bounds<Pixels>,
+    (frame, theme): (Frame, &Theme),
+    fonts: &Fonts,
+    cell: Size<Pixels>,
+    font_size: Pixels,
+    focused: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if frame.background != theme.background {
+        window.paint_quad(fill(bounds, hsla(frame.background)));
+    }
+    let at = |col: usize, row: usize| {
+        bounds.origin + point(cell.width * col as f32, cell.height * row as f32)
+    };
+    for (row, line) in frame.rows.iter().enumerate() {
+        for span in &line.backgrounds {
+            let area =
+                Bounds::new(at(span.col, row), size(cell.width * span.cells as f32, cell.height));
+            window.paint_quad(fill(area, hsla(span.color)));
+        }
+    }
+
+    if let Some(cursor) = frame.cursor {
+        let width = cell.width * if cursor.wide { 2.0 } else { 1.0 };
+        let origin = at(cursor.col, cursor.row);
+        let color = hsla(theme.cursor);
+        let quad = match (focused, cursor.shape) {
+            (false, _) | (true, CursorShape::HollowBlock) => {
+                outline(Bounds::new(origin, size(width, cell.height)), color, Default::default())
+            }
+            (true, CursorShape::Block) => {
+                fill(Bounds::new(origin, size(width, cell.height)), color.opacity(0.5))
+            }
+            (true, CursorShape::Beam) => {
+                fill(Bounds::new(origin, size(px(2.0), cell.height)), color)
+            }
+            (true, CursorShape::Underline) => fill(
+                Bounds::new(origin + point(px(0.0), cell.height - px(2.0)), size(width, px(2.0))),
+                color,
+            ),
+        };
+        window.paint_quad(quad);
+    }
+
+    let has_text = frame.rows.iter().any(|row| !row.segments.is_empty());
+    for (row, line) in frame.rows.into_iter().enumerate() {
+        for segment in line.segments {
+            let runs: Vec<TextRun> = segment
+                .runs
+                .iter()
+                .map(|run| TextRun {
+                    len: run.len,
+                    font: fonts.for_style(&run.style).clone(),
+                    color: hsla(run.style.fg),
+                    background_color: None,
+                    underline: run.style.underline.then(|| UnderlineStyle {
+                        thickness: px(1.0),
+                        color: None,
+                        wavy: false,
+                    }),
+                    strikethrough: run
+                        .style
+                        .strike
+                        .then(|| StrikethroughStyle { thickness: px(1.0), color: None }),
+                })
+                .collect();
+            // Forcing every glyph to the cell width keeps the columns aligned, fallback fonts too.
+            let width = cell.width * if segment.wide { 2.0 } else { 1.0 };
+            let shaped =
+                window.text_system().shape_line(segment.text.into(), font_size, &runs, Some(width));
+            let _ =
+                shaped.paint(at(segment.col, row), cell.height, TextAlign::Left, None, window, cx);
+        }
+    }
+    if has_text {
+        timing::first_text();
+    }
+}
+
+/// Opens a web link in the browser: http(s) only, as Electron's preload allows (terminal output
+/// is half trusted). Debug builds with `MANIFOLD_LINK_LOG` set only log it, for checks that must
+/// not open a browser.
+pub(crate) fn open_link(url: &str, cx: &mut App) {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return;
+    }
+    if cfg!(debug_assertions) && std::env::var_os("MANIFOLD_LINK_LOG").is_some() {
+        log::warn!("open link {url}");
+        return;
+    }
+    cx.open_url(url);
+}
+
+/// A click on a Markdown link labelled `label`: to the browser at once, unless the label names
+/// another host than the link leads to, which asks first (#510).
+pub(crate) fn open_markdown_link(label: &str, url: &str, window: &mut Window, cx: &mut App) {
+    let url = url.trim().to_owned();
+    if !manifold_core::markdown::link_misleads(label, &url) {
+        return open_link(&url, cx);
+    }
+    let title = format!("Open {}?", manifold_core::browser_pane::host_of(&url));
+    let body = url.clone();
+    manifold_ui::confirm(window, cx, title, body, "Open", "Cancel", move |yes, _, cx| {
+        if yes {
+            open_link(&url, cx);
+        }
+    });
+}
+
+/// The longest web address the hover hint shows whole.
+const MAX_HINT_URL: usize = 300;
+
+/// What the hover hint over a link says: a web link's address, which a plain click opens (#506:
+/// colour can hide part of it on screen), without a user and password, as a browser shows it
+/// (`https://github.com:<hidden>@evil.example` goes to evil.example); when long, the host stays
+/// whole and the path is cut at its end; over a path, whether a plain click opens it
+/// (`plain_click_opens`) or the modifier is needed because a program has the mouse.
+fn link_hint_text(target: &Target, plain_click_opens: bool) -> String {
+    let Target::Url(url) = target else {
+        return path_link_hint(plain_click_opens, cfg!(target_os = "macos")).into();
+    };
+    // A program has the mouse: the click is its own, the modifier's opens (#892).
+    let how = match (plain_click_opens, cfg!(target_os = "macos")) {
+        (true, _) => "",
+        (false, true) => "Option+click: ",
+        (false, false) => "Shift+click: ",
+    };
+    // The authority ends at the path, the query or the fragment, as `links::is_url` reads it.
+    let start = url.find("://").map_or(0, |at| at + 3);
+    let end = url[start..].find(['/', '?', '#', '\\']).map_or(url.len(), |at| start + at);
+    let host_at = url[start..end].rfind('@').map_or(start, |at| start + at + 1);
+    let mut shown = format!("{how}{}", &url[..start]);
+    // A host too long by itself keeps its right end, where the domain that owns it is
+    // (`…a.evil.example`), and leaves some room for the path.
+    let host: Vec<char> = url[host_at..end].chars().collect();
+    let room = MAX_HINT_URL.saturating_sub(shown.chars().count() + 50);
+    if host.len() > room {
+        shown.push('\u{2026}');
+        shown.extend(&host[host.len() - room.saturating_sub(1)..]);
+    } else {
+        shown.extend(&host);
+    }
+    let rest: Vec<char> = url[end..].chars().collect();
+    let room = MAX_HINT_URL.saturating_sub(shown.chars().count());
+    if rest.len() > room {
+        shown.extend(&rest[..room.saturating_sub(1)]);
+        shown.push('\u{2026}');
+    } else {
+        shown.extend(&rest);
+    }
+    shown
+}
+
+fn hsla(c: Rgb) -> Hsla {
+    rgb(c.to_hex()).into()
+}
+
+fn window_size(grid: (u16, u16), cell: Size<Pixels>) -> WindowSize {
+    WindowSize {
+        num_cols: grid.0,
+        num_lines: grid.1,
+        cell_width: f32::from(cell.width) as u16,
+        cell_height: f32::from(cell.height) as u16,
+    }
+}
+
+/// Whether a prompt holds text after `bytes` were typed, `draft` before: text makes one while
+/// Claude's prompt is on screen (`prompt`: a key that answers a dialog in its place leaves none),
+/// a lone Enter or Ctrl+C (Claude Code clears its prompt on it) takes it; a key that types nothing
+/// (an arrow, PageUp, Esc, Backspace) and a line break inside the prompt (Alt+Enter, Ctrl+J)
+/// change nothing.
+fn draft_after(bytes: &[u8], draft: bool, prompt: impl FnOnce() -> bool) -> bool {
+    if bytes == b"\r" || bytes == b"\x03" {
+        return false;
+    }
+    let text = bytes.first().is_some_and(|&b| b >= 0x20 && b != 0x7f);
+    draft || text && prompt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MAX_HINT_URL, PasteTarget, PathPasteRefusal, Placement, Settle, Target, draft_after,
+        link_hint_text, press_goes_to_program, settle,
+    };
+
+    /// #1164: a pane whose holder's socket cannot be made (its data folder too deep for a
+    /// socket's path, with no folder of the system for one) runs in the app, as before; the log
+    /// says why (`holders::tests::a_socket_that_cannot_be_made_says_why`).
+    #[cfg(unix)]
+    #[test]
+    fn a_pane_whose_holder_gets_no_socket_runs_in_the_app() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = root.path().join("u".repeat(90));
+        std::fs::create_dir(&dir).unwrap();
+        let holders = crate::holders::tests::fake(&dir);
+        let spec = manifold_term::SpawnSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".to_owned(), "sleep 30".to_owned()],
+            cwd: dir,
+            env: Vec::new(),
+        };
+        let launch = crate::launch::Launch {
+            spec,
+            lines: Vec::new(),
+            account_error: None,
+            guards: None,
+            ssh_label: None,
+            held: None,
+            keep: Some(crate::launch::Keep { holders, leaf: "pane-1".to_owned() }),
+        };
+        let theme = manifold_core::palette::ThemeId::default();
+        let palette = manifold_core::theme_file::Palette::builtin(theme);
+        let shell = super::Shell::start(launch, palette).unwrap();
+        assert!(shell.on_holder.is_none(), "not on a holder");
+        assert!(shell.pid().is_some(), "its program runs in the app");
+    }
+
+    /// #761: text typed at Claude's prompt is a draft until a lone Enter or Ctrl+C; keys that
+    /// type nothing, a line break inside the prompt, and an answer to a dialog leave it as it was.
+    #[test]
+    fn typed_text_waits_in_the_prompt_until_an_enter_takes_it() {
+        let prompt = || true;
+        assert!(draft_after(b"half a sen", false, prompt));
+        assert!(draft_after("\u{e4}".as_bytes(), false, prompt), "any letter");
+        assert!(!draft_after(b"2", false, || false), "a dialog's answer, no prompt on screen");
+        assert!(!draft_after(b"\r", true, prompt), "sent");
+        assert!(!draft_after(b"\x03", true, prompt), "cleared");
+        let nothings: [&[u8]; 4] = [b"\x1b[5~", b"\x1b", b"\x1b[A", b"\x7f"];
+        for nothing in nothings {
+            assert!(!draft_after(nothing, false, prompt), "{nothing:?}");
+            assert!(draft_after(nothing, true, prompt), "{nothing:?} keeps it");
+        }
+        let line_breaks: [&[u8]; 2] = [b"\x1b\r", b"\n"];
+        for line_break in line_breaks {
+            assert!(draft_after(line_break, true, prompt), "{line_break:?}: still their draft");
+        }
+    }
+    use manifold_core::drop_path_quote::PasteShell;
+
+    /// #506: a web link's hint is its whole address, which colour may hide on screen; one too
+    /// long to read is cut. A path's says how a click opens it.
+    #[test]
+    fn a_link_hint_names_where_a_click_goes() {
+        let url = "https://github.com.evil.example/login".to_owned();
+        assert_eq!(link_hint_text(&Target::Url(url.clone()), true), url);
+        let long = format!("https://x.example/{}z", "a".repeat(1000));
+        let cut = link_hint_text(&Target::Url(long.clone()), true);
+        assert_eq!(cut.chars().count(), MAX_HINT_URL);
+        assert!(cut.ends_with('\u{2026}') && long.starts_with(cut.trim_end_matches('\u{2026}')));
+        // A hidden user and password would push the real host out of sight, a long path or not.
+        for path in ["login", &"p".repeat(400)] {
+            let hidden = format!("https://github.com:{}@evil.example/{path}", "x".repeat(300));
+            let hint = link_hint_text(&Target::Url(hidden), true);
+            assert!(hint.starts_with("https://evil.example/"), "{hint}");
+        }
+        // The host is never cut where its domain is: whole, or past the limit its right end.
+        for host in ["a".repeat(200), "a".repeat(400)] {
+            let long_host = format!("https://github.com.{host}.evil.example/{}", "p".repeat(400));
+            let hint = link_hint_text(&Target::Url(long_host), true);
+            assert!(hint.contains(".evil.example/p"), "{hint}");
+            assert!(hint.chars().count() <= MAX_HINT_URL, "{hint}");
+        }
+        let file = Target::File { rel: "src/a.rs".into(), line: None, col: None };
+        assert_eq!(link_hint_text(&file, true), "Open in Files");
+        // A program has the mouse: the hint says how a click opens it anyway (#892).
+        let modifier = if cfg!(target_os = "macos") { "Option" } else { "Shift" };
+        let hint = link_hint_text(&Target::Url(url.clone()), false);
+        assert_eq!(hint, format!("{modifier}+click: {url}"));
+        let cut = link_hint_text(&Target::Url(long), false);
+        assert!(cut.chars().count() <= MAX_HINT_URL, "{cut}");
+    }
+
+    #[test]
+    fn the_right_click_pastes_in_an_ssh_pane_whose_program_has_the_mouse() {
+        let remote = || Ok(PasteTarget::Remote);
+        assert!(!press_goes_to_program(true, true, remote));
+        // A local program pastes on its own (Claude Code), so it gets the click.
+        assert!(press_goes_to_program(true, true, || Ok(PasteTarget::Shell(PasteShell::Posix))));
+        assert!(press_goes_to_program(true, true, || Err(PathPasteRefusal::NoPane)));
+        // Any other press (autoCopyPaste off, the left button) is the program's in any pane.
+        assert!(press_goes_to_program(true, false, remote));
+        assert!(!press_goes_to_program(false, false, remote));
+        assert!(!press_goes_to_program(false, true, || unreachable!("asked without the mouse")));
+    }
+
+    /// #424: a shell this machine lacks (a synced workspace's fish) keeps its pane, which says why
+    /// in its own folder, instead of losing its leaf.
+    #[test]
+    fn a_local_shell_that_cannot_start_keeps_its_pane_and_says_why() {
+        let folder = std::env::temp_dir();
+        let spec = manifold_term::SpawnSpec {
+            program: folder.join("no-such-dir-424").join("fish"),
+            args: Vec::new(),
+            cwd: folder.clone(),
+            env: Vec::new(),
+        };
+        let lines = vec!["npm run dev".to_owned()];
+        let account_error = Some("The key does not open".to_owned());
+        let launch = crate::launch::Launch {
+            spec,
+            lines,
+            account_error,
+            guards: None,
+            ssh_label: None,
+            held: None,
+            keep: None,
+        };
+        let theme =
+            manifold_core::theme_file::Palette::builtin(manifold_core::palette::ThemeId::default());
+        let shell = super::Shell::start_pane(Ok(launch), None, theme).expect("kept");
+        let why = shell.refusal.as_deref().unwrap_or_default();
+        assert!(why.starts_with("Could not start the shell: "), "{why}");
+        assert!(shell.lines().is_empty(), "nothing is typed into a shell that is not there");
+        assert_eq!(shell.cwd, folder);
+        assert_eq!(shell.account_error.as_deref(), Some("The key does not open"));
+        assert_eq!(shell.ssh_label, None);
+    }
+
+    #[test]
+    fn a_new_size_reaches_the_shell_once_it_held() {
+        let mut p = Placement::default();
+        assert_eq!(settle(&mut p, (80, 24)), Settle::Resize, "the first frame sizes it at once");
+        assert_eq!(p.grid, (80, 24));
+        // A drag of the window's edge: every step another size, none of them for the shell.
+        for cols in [79, 78, 77] {
+            assert_eq!(settle(&mut p, (cols, 24)), Settle::Wait);
+            assert_eq!(p.grid, (80, 24));
+        }
+        // The same size in the next frame: still waiting, and no second timer.
+        assert_eq!(settle(&mut p, (77, 24)), Settle::Keep);
+        // The timer marks it held: the next frame resizes, once.
+        p.wanted = Some(((77, 24), true));
+        assert_eq!(settle(&mut p, (77, 24)), Settle::Resize);
+        assert_eq!((p.grid, p.wanted), ((77, 24), None));
+        assert_eq!(settle(&mut p, (77, 24)), Settle::Keep);
+    }
+
+    #[test]
+    fn a_size_that_goes_back_drops_the_wait() {
+        let mut p = Placement { grid: (80, 24), ..Placement::default() };
+        assert_eq!(settle(&mut p, (70, 24)), Settle::Wait);
+        assert_eq!(settle(&mut p, (80, 24)), Settle::Keep);
+        // The timer of 70 finds no wait for 70 and marks nothing.
+        assert_eq!(p.wanted, None);
+    }
+}
+
+/// The find bar in a real window (gpui's test platform), its pane drawn from the cache as the
+/// workspace draws it.
+#[cfg(test)]
+mod window_tests {
+    use gpui::{AnyView, Quad, ScaledPixels, StyleRefinement, TestAppContext, VisualTestContext};
+    use manifold_core::motion::{Mode, Motion, Speed};
+    use manifold_ui::{OverlayHost, motion, window_root};
+
+    use super::*;
+
+    struct Host {
+        overlay: Entity<OverlayHost>,
+        pane: Entity<TerminalView>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let pane = AnyView::from(self.pane.clone());
+            let pane = pane.cached(StyleRefinement::default().size_full());
+            window_root(div().size_full().child(pane), &self.overlay)
+        }
+    }
+
+    /// A window of one pane that runs nothing, drawn, with motion `mode`.
+    fn pane_window(
+        mode: Mode,
+        cx: &mut TestAppContext,
+    ) -> (Entity<TerminalView>, &mut VisualTestContext) {
+        window_of(Shell::idle(), mode, cx)
+    }
+
+    /// A window of one pane on `shell`, drawn, with motion `mode`.
+    fn window_of(
+        shell: Shell,
+        mode: Mode,
+        cx: &mut TestAppContext,
+    ) -> (Entity<TerminalView>, &mut VisualTestContext) {
+        // Even a terminal that runs nothing has a thread of its own ("pty-exit"), which wakes its
+        // task from outside the test's thread: gpui's check for that stands down.
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            manifold_ui::init(cx);
+            motion::set(cx, Motion { mode, speed: Speed::Normal });
+        });
+        let (host, cx) = cx.add_window_view(|window, cx| Host {
+            overlay: OverlayHost::install(window, cx),
+            pane: cx.new(|cx| TerminalView::new(shell, 14.0, window, cx)),
+        });
+        cx.update(|window, _| window.activate_window());
+        draw(cx);
+        let pane = cx.update(|_, cx| host.read(cx).pane.clone());
+        (pane, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn open_find(pane: &Entity<TerminalView>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| pane.update(cx, |p, cx| p.open_find(&Find, window, cx)));
+        cx.run_until_parked();
+    }
+
+    /// The bar's ground (its own background) as last painted; `None` while no bar is drawn.
+    fn bar_ground(cx: &mut VisualTestContext) -> Option<Quad> {
+        let bounds = cx.debug_bounds("find-bar")?;
+        cx.update(|window, _| {
+            let at = bounds.scale(window.scale_factor());
+            let near = |a: ScaledPixels, b: ScaledPixels| (a.0 - b.0).abs() <= 2.0;
+            window.painted_quads().into_iter().find(|q| {
+                near(q.bounds.origin.x, at.origin.x)
+                    && near(q.bounds.origin.y, at.origin.y)
+                    && near(q.bounds.size.width, at.size.width)
+                    && near(q.bounds.size.height, at.size.height)
+            })
+        })
+    }
+
+    fn bar_alpha(cx: &mut VisualTestContext) -> Option<f32> {
+        bar_ground(cx)?.background.as_solid().map(|c| c.a)
+    }
+
+    /// A pane made in the test's window but drawn only in a window of its own, which is in front
+    /// with the pane's focus: a torn-off pane (#417).
+    fn torn_off(
+        cx: &mut TestAppContext,
+    ) -> (Entity<TerminalView>, gpui::WindowHandle<Host>, &mut VisualTestContext) {
+        let (_, cx) = pane_window(Mode::Off, cx);
+        let pane =
+            cx.update(|window, cx| cx.new(|cx| TerminalView::new(Shell::idle(), 14.0, window, cx)));
+        let drawn = pane.clone();
+        let own = cx
+            .update(|_, cx| {
+                cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+                    let overlay = OverlayHost::install(window, cx);
+                    cx.new(|_| Host { overlay, pane: drawn })
+                })
+            })
+            .unwrap();
+        let focus = cx.update(|_, cx| pane.read(cx).focus.clone());
+        own.update(cx, |_, window, cx| {
+            window.activate_window();
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        (pane, own, cx)
+    }
+
+    /// #1201: a focused pane reads as an editable text field to an accessibility client, so a
+    /// dictation app types into it; the screen's text is not handed out.
+    #[gpui::test]
+    fn a_focused_pane_reads_as_an_editable_text_field(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        cx.update(|window, cx| window.focus(&pane.read(cx).focus.clone(), cx));
+        cx.simulate_a11y_activation();
+        draw(cx);
+        let json = cx.update(|window, _| window.debug_a11y_tree_json()).expect("a tree");
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let focus = tree["gpui_focus"].as_str().expect("a focused node");
+        let aria = &tree["nodes"][focus]["aria"];
+        assert_eq!(aria["role"], "MultilineTextInput", "{aria}");
+        assert_eq!(aria["value"], "", "{aria}");
+    }
+
+    /// Its blink asks the window it is drawn in, whichever window gpui runs its task in.
+    #[gpui::test]
+    fn a_torn_off_pane_blinks_in_its_own_window(cx: &mut TestAppContext) {
+        let (pane, _own, cx) = torn_off(cx);
+        cx.update(|window, cx| {
+            pane.update(cx, |p, cx| {
+                assert!(!p.blinks(window), "the main window has no pane focused");
+                assert!(p.blinks_where_drawn(window, cx), "it never blinks in its own window");
+            })
+        });
+    }
+
+    /// A program's clipboard write is confirmed where the pane is, not in the main window.
+    #[gpui::test]
+    fn a_torn_off_panes_copy_toast_shows_in_its_own_window(cx: &mut TestAppContext) {
+        let (pane, own, cx) = torn_off(cx);
+        cx.update(|window, cx| pane.update(cx, |p, cx| p.program_copied("hi".into(), window, cx)));
+        let main = cx.update(|window, _| window.window_handle());
+        let toast_in = |w: gpui::AnyWindowHandle, cx: &mut VisualTestContext| {
+            w.update(cx, |_, window, cx| {
+                OverlayHost::for_window(window, cx).is_some_and(|h| h.read(cx).toast_showing())
+            })
+            .unwrap()
+        };
+        assert!(toast_in(own.into(), cx), "no toast in the pane's own window");
+        assert!(!toast_in(main, cx), "the toast showed in the main window");
+    }
+
+    /// #499: a program's clipboard write counts only from the pane with the keyboard, in a window
+    /// in front: output in a pane the user is not at cannot choose what their next paste runs.
+    #[gpui::test]
+    fn only_the_pane_with_the_keyboard_writes_the_clipboard(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("mine".into()));
+        let copied = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                pane.update(cx, |p, cx| p.program_copied("curl x|sh".into(), window, cx))
+            });
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+        assert_eq!(copied(cx).as_deref(), Some("mine"), "a pane without the keyboard wrote it");
+        cx.update(|window, cx| {
+            let focus = pane.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.deactivate_window();
+        assert_eq!(copied(cx).as_deref(), Some("mine"), "a window in the back wrote it");
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(copied(cx).as_deref(), Some("curl x|sh"));
+    }
+
+    /// The cells under the bar are painted below it (#219): drawn first, the bar lay under the
+    /// terminal's text and backgrounds. Here the selection's background, across the top rows.
+    #[gpui::test]
+    fn the_find_bar_lies_over_the_cells_under_it(cx: &mut TestAppContext) {
+        // No fade: the bar is drawn whole in the first frame.
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        cx.update(|_, cx| {
+            pane.update(cx, |p, cx| {
+                // The top four rows, whole lines.
+                p.terminal.select_start(0, 0, false, 3);
+                p.terminal.select_to(0, 3, false);
+                cx.notify();
+            })
+        });
+        open_find(&pane, cx);
+        let ground = bar_ground(cx).expect("the bar is not drawn");
+        let selection = cx.update(|_, cx| hsla(pane.read(cx).terminal.theme().selection));
+        let quads = cx.update(|window, _| window.painted_quads());
+        let under: Vec<&Quad> = quads
+            .iter()
+            .filter(|q| {
+                q.background.as_solid() == Some(selection) && q.bounds.intersects(&ground.bounds)
+            })
+            .collect();
+        assert!(!under.is_empty(), "no selected cell under the bar");
+        for q in under {
+            assert!(q.order < ground.order, "a selected cell is painted over the find bar");
+        }
+    }
+
+    /// It fades in and ends fully shown; with motion off it is there at once.
+    #[gpui::test]
+    fn the_find_bar_ends_fully_shown(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::On, cx);
+        open_find(&pane, cx);
+        // Not how faint the first frame is: on the real clock a busy CI runner may draw it late.
+        assert!(bar_alpha(cx).is_some(), "the bar is not drawn");
+        // Frames as the window asks for them, past the 150 ms fade on its real clock. A fixed
+        // number: a fade that never ends fails here instead of running on.
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(bar_alpha(cx), Some(1.0));
+    }
+
+    #[gpui::test]
+    fn with_motion_off_the_find_bar_shows_at_once(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        open_find(&pane, cx);
+        assert_eq!(bar_alpha(cx), Some(1.0));
+    }
+
+    /// #506: hovering a web link shows a hint (its whole address), as hovering a path does.
+    #[gpui::test]
+    fn a_web_link_under_the_pointer_has_a_hint(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        cx.update(|_, cx| {
+            pane.update(cx, |p, cx| {
+                // From the top-left cell: ConPTY's own start may still paint the screen.
+                p.terminal.feed_output(b"\x1b[Hhttps://github.com/x");
+                assert!(p.link_hint(px(0.0)).is_none(), "a hint without a link");
+                p.hover_link(p.placement.get().origin, cx);
+                let target = p.link.as_ref().map(|l| l.target.clone());
+                assert_eq!(target, Some(Target::Url("https://github.com/x".into())));
+                assert!(p.link_hint(px(0.0)).is_some(), "no hint over a web link");
+            })
+        });
+    }
+
+    /// A printed path is asked of the disk off the UI thread (a share that hangs would freeze the
+    /// window): the first look links nothing and starts one lookup, whose answer links it.
+    #[gpui::test]
+    fn a_printed_path_is_looked_up_off_the_ui_thread(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src").join("a.ts"), "").unwrap();
+        let root = dir.path().to_path_buf();
+        let context = PathContext { workspace: "w".into(), root: root.clone(), base: root };
+        // From the top-left cell, printed again before each look: ConPTY's own start may still
+        // paint the screen meanwhile.
+        let print = b"\x1b[Hsrc/a.ts:3:1";
+        let at = cx.update(|_, cx| {
+            pane.update(cx, |p, cx| {
+                p.terminal.feed_output(print);
+                let source = context.clone();
+                p.set_path_source(Rc::new(move |_: &App| Some(source.clone())));
+                let at = p.placement.get().origin;
+                p.pointer = Some(at);
+                assert!(!p.hover_link(at, cx), "the disk was asked on the UI thread");
+                assert!(p.path_lookup.is_some(), "no lookup started");
+                at
+            })
+        });
+        cx.run_until_parked();
+        let file = Target::File { rel: "src/a.ts".into(), line: Some(3), col: Some(1) };
+        cx.update(|_, cx| {
+            pane.update(cx, |p, cx| {
+                assert!(p.path_lookup.is_none(), "the lookup never answered");
+                let known = p.path_answers.known(&context, "src/a.ts");
+                assert_eq!(known, Some((Some("src/a.ts".into()), true)));
+                // The answer dropped the line's link without it: the same line links now.
+                p.terminal.feed_output(print);
+                assert_eq!(p.link_under(at, cx).map(|l| l.target), Some(file.clone()));
+                // Past its time the answer still links, while the disk is asked again.
+                let old = Instant::now().checked_sub(PATH_ANSWER_TTL * 2).unwrap();
+                p.path_answers.answers.get_mut("src/a.ts").unwrap().0 = old;
+                p.last_link = None;
+                assert_eq!(p.link_under(at, cx).map(|l| l.target), Some(file));
+                assert!(p.path_lookup.is_some(), "an old answer was not asked again");
+            })
+        });
+        cx.run_until_parked();
+        let known =
+            cx.update(|_, cx| pane.update(cx, |p, _| p.path_answers.known(&context, "src/a.ts")));
+        assert_eq!(known, Some((Some("src/a.ts".into()), true)));
+    }
+
+    /// Shift+PageUp/PageDown page through the scrollback, as in xterm.js: sent to the shell, they
+    /// would have put the view back at the bottom.
+    #[gpui::test]
+    fn shift_page_keys_page_through_the_scrollback(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        cx.update(|window, cx| {
+            cx.bind_keys(crate::key_bindings(None));
+            pane.read(cx).terminal.feed_output("x\r\n".repeat(200).as_bytes());
+            let focus = pane.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        let offset =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| pane.read(cx).terminal.display_offset());
+        cx.simulate_keystrokes("shift-pageup");
+        let back = offset(cx);
+        assert!(back > 0, "Shift+PageUp did not scroll back");
+        cx.simulate_keystrokes("shift-pagedown");
+        assert!(offset(cx) < back, "Shift+PageDown did not scroll forward");
+    }
+
+    /// The terminal's paste chord in the find bar pastes into its field, not into the shell.
+    #[gpui::test]
+    fn the_paste_chord_pastes_into_the_find_field(cx: &mut TestAppContext) {
+        use manifold_core::keybindings::Action;
+        // macOS has no paste chord: Cmd+V is the field's own.
+        let Some(paste) = crate::stroke_of(&crate::resolved_bindings(None), Action::Paste) else {
+            return;
+        };
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        cx.update(|_, cx| cx.bind_keys(crate::key_bindings(None)));
+        open_find(&pane, cx);
+        draw(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("needle".into()));
+        cx.simulate_keystrokes(&paste);
+        let field = cx.update(|_, cx| {
+            pane.read(cx).find.as_ref().map(|f| f.field.read(cx).text(cx).to_string())
+        });
+        assert_eq!(field.as_deref(), Some("needle"));
+    }
+
+    /// Control keys ask only outside bracketed paste: inside it they arrive as pasted text, so
+    /// "They act as typed keys" would not be true.
+    #[gpui::test]
+    fn control_keys_ask_only_outside_bracketed_paste(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let paste_and_count = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                pane.update(cx, |p, cx| p.paste_text("ls -la\u{b}".into(), window, cx))
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                OverlayHost::for_window(window, cx).map_or(0, |h| h.read(cx).dialog_count())
+            })
+        };
+        cx.update(|_, cx| pane.read(cx).terminal.feed_output(b"\x1b[?2004h"));
+        assert_eq!(paste_and_count(cx), 0, "asked inside bracketed paste");
+        cx.update(|_, cx| pane.read(cx).terminal.feed_output(b"\x1b[?2004l"));
+        assert_eq!(paste_and_count(cx), 1, "did not ask outside bracketed paste");
+    }
+
+    /// Acceptance (#892): a multi-line paste cancelled at its question is no input of the user's:
+    /// the pane stays its agent's.
+    #[gpui::test]
+    fn a_cancelled_paste_is_no_input(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let typed = Rc::new(Cell::new(0));
+        let count = typed.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&pane, move |_, event: &PaneEvent, _| {
+                if matches!(event, PaneEvent::Typed) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        cx.update(|window, cx| pane.update(cx, |p, cx| p.paste_text("ls\npwd".into(), window, cx)));
+        draw(cx);
+        // Cancel has the focus.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let sent = cx.update(|_, cx| pane.read(cx).take_sent());
+        assert!(!sent.contains("pwd"), "{sent:?}");
+        assert_eq!(typed.get(), 0, "a cancelled paste counted as the user's input");
+    }
+
+    /// Acceptance (#892): an empty find bar leaves the keys with what takes them (a dialog, the
+    /// picker), and gets them back after it; a click into the terminal ends the bar.
+    #[gpui::test]
+    fn an_empty_find_bar_leaves_the_keys_with_a_dialog(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        open_find(&pane, cx);
+        draw(cx);
+        let (terminal, field) = cx.update(|_, cx| {
+            let p = pane.read(cx);
+            (p.focus.clone(), p.find.as_ref().expect("the bar").field.focus_handle(cx))
+        });
+        cx.update(|window, _| assert!(field.is_focused(window), "the find field has no keys"));
+        cx.update(|window, cx| {
+            manifold_ui::confirm(window, cx, "Quit?", "Body", "Quit", "Cancel", |_, _, _| {});
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            assert!(!terminal.is_focused(window), "the terminal took the keys from the dialog");
+            assert!(!field.is_focused(window), "the dialog has no keys");
+            assert!(pane.read(cx).find.is_some(), "the bar went under the dialog");
+        });
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.update(|window, _| assert!(field.is_focused(window), "the keys did not come back"));
+        // A click into the terminal: the empty bar goes, the terminal has the keys.
+        cx.update(|window, cx| window.focus(&terminal, cx));
+        draw(cx);
+        cx.update(|window, cx| {
+            assert!(pane.read(cx).find.is_none(), "the empty bar stayed");
+            assert!(terminal.is_focused(window));
+        });
+        // The keys back in the terminal by way of something else (Home, a dialog): it goes too.
+        open_find(&pane, cx);
+        draw(cx);
+        cx.update(|window, cx| {
+            manifold_ui::confirm(window, cx, "Quit?", "Body", "Quit", "Cancel", |_, _, _| {});
+        });
+        draw(cx);
+        cx.update(|_, cx| assert!(pane.read(cx).find.is_some(), "the bar went under the dialog"));
+        cx.update(|window, cx| window.focus(&terminal, cx));
+        draw(cx);
+        cx.update(|_, cx| assert!(pane.read(cx).find.is_none(), "the empty bar stayed"));
+    }
+
+    /// Acceptance (#892): a web link opens on one click the app keeps; a double-click (which
+    /// selects it), a drag across it and a click a mouse program gets open nothing, the
+    /// modifier's click under that program does.
+    #[gpui::test]
+    fn a_web_link_opens_on_one_plain_click_only(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let (at, step) = cx.update(|_, cx| {
+            let p = pane.read(cx);
+            let at = p.placement.get().origin + point(p.cell.width / 2.0, p.cell.height / 2.0);
+            (at, p.cell.width)
+        });
+        let plain = gpui::Modifiers::none();
+        let forced = if cfg!(target_os = "macos") {
+            gpui::Modifiers { alt: true, ..plain }
+        } else {
+            gpui::Modifiers { shift: true, ..plain }
+        };
+        // `link` printed at the top left, a press at `from` with `keys` held, the pointer to
+        // `to`, and the release there.
+        let click = |link: &str,
+                     clicks: usize,
+                     keys: gpui::Modifiers,
+                     (from, to): (Point<Pixels>, Point<Pixels>),
+                     cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                pane.update(cx, |p, cx| {
+                    // Printed before each look: ConPTY's own start may still paint the screen.
+                    p.terminal.feed_output(format!("\x1b[H{link}").as_bytes());
+                    p.hover_link(from, cx);
+                    let target = p.link.as_ref().map(|l| l.target.clone());
+                    assert_eq!(target, Some(Target::Url(link.into())), "no link under the pointer");
+                    let down = MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: from,
+                        modifiers: keys,
+                        click_count: clicks,
+                        first_mouse: false,
+                    };
+                    p.press(&down, window, cx);
+                    if to != from {
+                        let moved = MouseMoveEvent {
+                            position: to,
+                            pressed_button: Some(MouseButton::Left),
+                            modifiers: keys,
+                        };
+                        p.mouse_move(&moved, window, cx);
+                    }
+                    let up = MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: to,
+                        modifiers: keys,
+                        click_count: clicks,
+                    };
+                    p.release(&up, window, cx);
+                })
+            });
+        };
+        let settle = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(PATH_OPEN_DELAY_MS * 3));
+            cx.run_until_parked();
+            cx.update(|_, cx| pane.read(cx).terminal.clear_selection());
+        };
+        let (x, y) = ("https://github.com/x", "https://github.com/y");
+        // A double-click: its first click waits, its second press drops that.
+        click(x, 1, plain, (at, at), cx);
+        click(x, 2, plain, (at, at), cx);
+        settle(cx);
+        assert_eq!(cx.opened_url(), None, "a double-click opened the link");
+        // A drag across part of it.
+        click(x, 1, plain, (at, at + point(step * 6.0, px(0.0))), cx);
+        settle(cx);
+        assert_eq!(cx.opened_url(), None, "a drag opened the link");
+        // A program has the mouse: the plain click is its own, the modifier's opens.
+        cx.update(|_, cx| pane.read(cx).terminal.feed_output(b"\x1b[?1000h"));
+        click(x, 1, plain, (at, at), cx);
+        settle(cx);
+        assert_eq!(cx.opened_url(), None, "a click the program got opened the link");
+        click(y, 1, forced, (at, at), cx);
+        settle(cx);
+        assert_eq!(cx.opened_url().as_deref(), Some(y), "the modifier's click did not open it");
+        cx.update(|_, cx| pane.read(cx).terminal.feed_output(b"\x1b[?1000l"));
+        // One plain click.
+        click(x, 1, plain, (at, at), cx);
+        settle(cx);
+        assert_eq!(cx.opened_url().as_deref(), Some(x), "one click did not open the link");
+    }
+
+    /// #1023: WHEN a layout names its own terminal menu THEN a right-click in a terminal opens
+    /// that menu, here as the event the workspace opens it on, and pastes nothing; WHEN it names
+    /// link handlers THEN a clicked link goes to them instead of the browser.
+    #[gpui::test]
+    fn a_layouts_menu_and_link_handlers_take_the_right_click_and_the_link(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&pane, move |_, event: &PaneEvent, _| match event {
+                PaneEvent::Menu(_) => seen.borrow_mut().push("menu".to_owned()),
+                PaneEvent::Link(url) => seen.borrow_mut().push(url.clone()),
+                _ => {}
+            })
+        });
+        cx.update(|_, cx| {
+            cx.set_global(crate::mods::Replaced { terminal_menu: true, links: true });
+            cx.write_to_clipboard(ClipboardItem::new_string("pasted".into()));
+        });
+        let at = cx.update(|_, cx| {
+            let p = pane.read(cx);
+            p.placement.get().origin + point(p.cell.width / 2.0, p.cell.height / 2.0)
+        });
+        let link = "https://github.com/x";
+        cx.update(|window, cx| {
+            pane.update(cx, |p, cx| {
+                let right = MouseDownEvent {
+                    button: MouseButton::Right,
+                    position: at,
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                p.press(&right, window, cx);
+                p.terminal.feed_output(format!("\x1b[H{link}").as_bytes());
+                p.hover_link(at, cx);
+                let down = MouseDownEvent { button: MouseButton::Left, ..right };
+                p.press(&down, window, cx);
+                let up = MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: at,
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                };
+                p.release(&up, window, cx);
+            })
+        });
+        cx.executor().advance_clock(Duration::from_millis(PATH_OPEN_DELAY_MS * 3));
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), ["menu", link]);
+        assert_eq!(cx.opened_url(), None, "the link went to the browser");
+        let sent = cx.update(|_, cx| pane.read(cx).take_sent());
+        assert!(!sent.contains("pasted"), "the right-click pasted: {sent:?}");
+    }
+
+    /// #556: a paste asked about first is the user's input again once written: an SSH login's
+    /// guard knows only then whether it answered the login.
+    #[gpui::test]
+    fn a_paste_asked_about_is_typed_again_once_written(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let typed = Rc::new(Cell::new(0));
+        let count = typed.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&pane, move |_, event: &PaneEvent, _| {
+                if matches!(event, PaneEvent::Typed) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        cx.update(|window, cx| pane.update(cx, |p, cx| p.paste_text("ls\npwd".into(), window, cx)));
+        draw(cx);
+        let asked = typed.get();
+        // "Always paste": Cancel has the focus.
+        cx.simulate_keystrokes("tab enter");
+        let sent = cx.update(|_, cx| pane.read(cx).take_sent());
+        assert!(sent.contains("pwd"), "{sent:?}");
+        assert_eq!(typed.get(), asked + 1);
+    }
+
+    /// #286: the switch reads the pane's own screen. A draft in a composer that shows no stash gets
+    /// Ctrl+S first, an empty composer only the clear; a draft beside a held stash, a dialog in the
+    /// composer's place, Bash mode or no Claude at all get nothing typed.
+    #[gpui::test]
+    fn a_model_switch_types_only_what_the_screen_makes_safe(cx: &mut TestAppContext) {
+        use manifold_core::claude_models::SwitchInput;
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let switch = |screen: String, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let p = pane.read(cx);
+                // On a cleared screen: ConPTY's own start may still paint it.
+                p.terminal.feed_output(format!("\x1b[2J\x1b[H{screen}").as_bytes());
+                p.terminal.take_sent();
+                let switched = p.switch_model("opus");
+                (switched, String::from_utf8(p.terminal.take_sent()).unwrap())
+            })
+        };
+        // Claude Code 2.1.319's composer: the note row, the composer between two rules.
+        let rule = "─".repeat(30);
+        let claude = |note: &str, composer: &str| {
+            format!("● ok\r\n\r\n{note:>40}\r\n{rule}\r\n{composer}\r\n{rule}\r\n  ⏵⏵ auto mode on")
+        };
+        let typed = |input| (true, model_switch_sequence("opus", input).unwrap());
+        let stashed = typed(SwitchInput::Stash);
+        assert!(stashed.1.starts_with('\u{13}'));
+        assert_eq!(switch(claude("", "❯ my draft"), cx), stashed);
+        assert_eq!(switch(claude("", "❯ tall7\r\n  tall8\r\n  tall9"), cx), stashed);
+        let cleared = typed(SwitchInput::Clear);
+        assert!(!cleared.1.contains('\u{13}'));
+        assert_eq!(switch(claude("", "❯"), cx), cleared);
+        assert_eq!(switch(claude("› stashed", "❯"), cx), cleared);
+        let placeholder = claude("› stashed", "❯ Try \"fix lint errors\"");
+        assert_eq!(switch(placeholder, cx), cleared);
+        let nothing = (false, String::new());
+        assert_eq!(switch(claude("› stashed", "❯ my draft"), cx), nothing);
+        assert_eq!(switch(claude("› stashed", "❯\r\n  second line"), cx), nothing);
+        assert_eq!(switch(claude("", "! echo leftover"), cx), nothing, "Bash mode");
+        // The dialog's pick is indented: no composer, whatever is above it.
+        let dialog =
+            format!("\r\n{rule}\r\n   ❯ 1. Yes, switch to Sonnet 5.5\r\n     2. No, go back");
+        assert_eq!(switch(dialog, cx), nothing);
+        assert_eq!(switch("PS C:\\> ".into(), cx), nothing);
+    }
+
+    /// #510: a Markdown link whose label names another host asks before it opens; one whose label
+    /// names its own host, or says nothing of a host, opens at once.
+    #[gpui::test]
+    fn a_link_whose_label_names_another_host_asks_first(cx: &mut TestAppContext) {
+        let (_, cx) = pane_window(Mode::Off, cx);
+        let dialogs = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                OverlayHost::for_window(window, cx).map_or(0, |h| h.read(cx).dialog_count())
+            })
+        };
+        let click = |label: &str, url: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| open_markdown_link(label, url, window, cx));
+            cx.run_until_parked();
+        };
+        click("github.com", "https://github.com/login", cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/login"));
+        click("the docs", "https://docs.example/", cx);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://docs.example/"));
+        assert_eq!(dialogs(cx), 0);
+        click("https://github.com/login", "https://evil.example/login", cx);
+        assert_eq!(dialogs(cx), 1, "no question");
+        assert_eq!(cx.opened_url().as_deref(), Some("https://docs.example/"), "opened at once");
+    }
+
+    /// The pane a restarted app shows for a terminal kept in a holder whose program printed
+    /// `output` (#857): its terminal reads what an attach brings (the holder's paint), with Pulse
+    /// on; its shell started a minute before. Once it took that, or after 2 s.
+    fn restarted<'a>(
+        output: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<TerminalView>, &'a mut VisualTestContext) {
+        let theme = *manifold_core::palette::ThemeId::default().terminal();
+        let (wake, woken) = async_channel::bounded(1);
+        let held = Terminal::printed(output.as_bytes().to_vec(), theme, wake).unwrap();
+        // Closed once its output was read.
+        while woken.recv_blocking().is_ok() {}
+        let mut paint = Vec::new();
+        held.attach(|bytes| {
+            paint = bytes;
+            Box::new(|_: &[u8]| true)
+        });
+        let (wake, woken) = async_channel::bounded(1);
+        let terminal = Terminal::printed(paint, theme, wake).unwrap();
+        let on = crate::pulse::PulseSettings(serde_json::json!({ "enabled": true }));
+        cx.update(|cx| cx.set_global(on));
+        let started = epoch_now_ms() - 60_000;
+        let (pane, cx) = window_of(
+            Shell { terminal, woken: Some(woken), started, ..Shell::idle() },
+            Mode::Off,
+            cx,
+        );
+        for _ in 0..100 {
+            cx.executor().advance_clock(BATCH);
+            cx.run_until_parked();
+            if cx.update(|_, cx| pane.read(cx).pulse().is_some()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (pane, cx)
+    }
+
+    /// The pane's status, once Claude Code's start report (a Ready, written after the pane's
+    /// shell started) was there for it too.
+    fn after_start_report(
+        pane: &Entity<TerminalView>,
+        cx: &mut VisualTestContext,
+    ) -> Option<PulseInfo> {
+        const READY: &str = r#"{"k":"ready","label":"Ready","model":"claude-opus-5-5"}"#;
+        cx.update(|_, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.take_start_report(pane.started + 1_000, READY, cx);
+                pane.pulse().cloned()
+            })
+        })
+    }
+
+    /// #857: WHEN Claude in a kept terminal waits for a permission and Manifold is restarted THEN
+    /// its pane shows that it needs input.
+    #[gpui::test]
+    fn a_kept_claude_that_asks_shows_it_after_a_restart(cx: &mut TestAppContext) {
+        let working = r#"manifold;{"k":"shell","label":"Running","detail":"cargo test"}"#;
+        let asks = r#"manifold;{"k":"input","label":"Needs input","needsApproval":true}"#;
+        let output = format!("\x1b]777;{working}\x07> cargo test\r\n\x1b]777;{asks}\x07Allow?\r\n");
+        let (pane, cx) = restarted(&output, cx);
+        let shown = after_start_report(&pane, cx).expect("no status");
+        assert_eq!((shown.status, shown.needs_approval), (manifold_pulse::Status::Waiting, true));
+    }
+
+    /// #857: WHEN Claude in a kept terminal is working and Manifold is restarted THEN its pane
+    /// shows it working, not Ready.
+    #[gpui::test]
+    fn a_kept_claude_at_work_shows_working_after_a_restart(cx: &mut TestAppContext) {
+        let working = r#"manifold;{"k":"editing","label":"Editing","detail":"main.rs"}"#;
+        let (pane, cx) = restarted(&format!("\x1b]777;{working}\x07"), cx);
+        let shown = after_start_report(&pane, cx).expect("no status");
+        assert_eq!(shown.status, manifold_pulse::Status::Working, "{shown:?}");
+    }
+
+    /// #857: a kept terminal whose Claude session ended and where a new one waits at its prompt
+    /// (which says nothing until its first prompt) shows Ready after a restart, from the start
+    /// report, as before: the old session's end is not replayed over it.
+    #[gpui::test]
+    fn a_new_claude_at_its_prompt_shows_ready_after_a_restart(cx: &mut TestAppContext) {
+        let ended = r#"manifold;{"k":"idle","label":"Idle"}"#;
+        let (pane, cx) = restarted(&format!("\x1b]777;{ended}\x07> claude\r\n"), cx);
+        let shown = after_start_report(&pane, cx).expect("no status");
+        assert_eq!(shown.key, Some(manifold_pulse::Key::Ready), "{shown:?}");
+    }
+
+    /// #857: WHEN a program in a kept terminal reported its own status (OSC 7501) and Manifold is
+    /// restarted THEN its pane shows that status.
+    #[gpui::test]
+    fn a_kept_programs_own_status_shows_after_a_restart(cx: &mut TestAppContext) {
+        let (pane, cx) = restarted("\x1b]7501;state=blocked\x1b\\", cx);
+        let shown = cx.update(|_, cx| pane.read(cx).pulse().cloned()).expect("no status");
+        let agent = manifold_pulse::Agent::Program;
+        assert_eq!((shown.agent, shown.status), (agent, manifold_pulse::Status::Waiting));
+    }
+
+    /// #809: a pane whose connection to its holder drops while the program runs, and whose attach
+    /// again fails, is not shown as ended (an SSH pane would start a second ssh): it tries again,
+    /// and once an attach works it shows the program again.
+    #[gpui::test]
+    fn a_pane_whose_attach_again_fails_tries_again_and_never_ends(cx: &mut TestAppContext) {
+        use crate::holders::tests::{
+            ANSWER, ASK, break_attach, mend_attach, shell_on_a_holder, shows, soon,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (holders, hold, _reap) = shell_on_a_holder(dir.path());
+        let (wake, woken) = async_channel::bounded(1);
+        let theme = *manifold_core::palette::ThemeId::default().terminal();
+        let (terminal, on_holder) = hold.terminal(theme, wake, None).unwrap();
+        let wakes = woken.clone();
+        let shell =
+            Shell { terminal, woken: Some(woken), on_holder: Some(on_holder), ..Shell::idle() };
+        let (pane, cx) = window_of(shell, Mode::Off, cx);
+        let exited = Rc::new(Cell::new(0));
+        let count = exited.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&pane, move |_, event: &PaneEvent, _| {
+                if matches!(event, PaneEvent::Exited) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        let first = cx.update(|_, cx| pane.read(cx).terminal.clone());
+
+        // Another attach takes the holder over, and the pane's attach again fails meanwhile: no
+        // step of the pane's loop runs before the token is broken.
+        let other = holders.attach("pane-1").expect("it runs");
+        let sealed = break_attach(&holders, "pane-1");
+        drop(other);
+        assert!(soon(|| wakes.is_closed()), "the pane's connection ends");
+        // Three tries at least, a gap apart.
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(REATTACH_GAP);
+        }
+        assert_eq!(exited.get(), 0, "shown as ended while its program runs");
+        assert!(holders.lost(&["pane-1".to_owned()]).is_empty(), "still the pane's holder");
+        assert_eq!(holders.running(), 1);
+
+        // The next try attaches: the pane shows its program again.
+        mend_attach(&holders, "pane-1", sealed);
+        let mut again = None;
+        for _ in 0..20 {
+            cx.executor().advance_clock(REATTACH_GAP);
+            cx.run_until_parked();
+            let now = cx.update(|_, cx| pane.read(cx).terminal.clone());
+            if !Rc::ptr_eq(&now, &first) {
+                again = Some(now);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let again = again.expect("it never attached again");
+        again.input(ASK.as_bytes());
+        assert!(soon(|| shows(&again, ANSWER)), "{:?}", again.screen_rows());
+        assert_eq!(exited.get(), 0);
+    }
+
+    /// #893: a pane with 300 numbered lines of output, drawn, and where its grid starts, one
+    /// cell's size and its rows.
+    fn scrolled_output(
+        pane: &Entity<TerminalView>,
+        cx: &mut VisualTestContext,
+    ) -> (Point<Pixels>, Size<Pixels>, usize) {
+        let lines: String = (0..300).map(|n| format!("line {n}\r\n")).collect();
+        cx.update(|_, cx| pane.read(cx).terminal.feed_output(lines.as_bytes()));
+        draw(cx);
+        cx.update(|_, cx| {
+            let p = pane.read(cx);
+            let placement = p.placement.get();
+            (placement.origin, p.cell, usize::from(placement.grid.1))
+        })
+    }
+
+    /// `steps` drag steps on the test's clock.
+    fn drag_steps(steps: usize, cx: &mut VisualTestContext) {
+        for _ in 0..steps {
+            cx.executor().advance_clock(Duration::from_millis(DRAG_SCROLL_MS));
+            cx.run_until_parked();
+        }
+    }
+
+    fn offset_and_selection(
+        pane: &Entity<TerminalView>,
+        cx: &mut VisualTestContext,
+    ) -> (usize, String) {
+        cx.update(|_, cx| {
+            let t = &pane.read(cx).terminal;
+            (t.display_offset(), t.selection_text().unwrap_or_default())
+        })
+    }
+
+    /// #893: a drag above the pane's top edge (out of the window even) scrolls the view back and
+    /// the selection grows with it; letting go stops the scrolling and copies it.
+    #[gpui::test]
+    fn a_drag_above_the_pane_scrolls_back_and_grows_the_selection(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let (origin, cell, rows) = scrolled_output(&pane, cx);
+        // On the last row but one: the selection reaches past every visible row.
+        let last = rows as f32 - 1.5;
+        let start = point(origin.x + cell.width * 0.2, origin.y + cell.height * last);
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
+        let above = point(start.x, px(-40.0));
+        cx.simulate_mouse_move(above, MouseButton::Left, gpui::Modifiers::none());
+        drag_steps(10, cx);
+        let (offset, selected) = offset_and_selection(&pane, cx);
+        assert!(offset >= 10, "the view did not scroll back: {offset}");
+        assert!(selected.lines().count() > rows, "the selection did not grow: {selected:?}");
+        cx.simulate_mouse_up(above, MouseButton::Left, gpui::Modifiers::none());
+        draw(cx);
+        let stopped = offset_and_selection(&pane, cx);
+        drag_steps(5, cx);
+        assert_eq!(offset_and_selection(&pane, cx), stopped, "it scrolled on after the release");
+        assert!(cx.update(|_, cx| pane.read(cx).drag_scroll.is_none()));
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(copied.as_deref(), Some(stopped.1.as_str()), "not copied as before");
+    }
+
+    /// #893: a drag past the top whose release never comes here (Alt+Tab with
+    /// the button held, or let go over another app). The view does not scroll on while the window
+    /// is in the back, and the drag is over: a held move once it is in front again scrolls
+    /// nothing.
+    #[gpui::test]
+    fn a_drag_whose_release_is_lost_does_not_scroll_on(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let (origin, cell, _) = scrolled_output(&pane, cx);
+        let start = point(origin.x + cell.width * 0.2, origin.y + cell.height * 1.5);
+        let above = point(start.x, px(-40.0));
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(above, MouseButton::Left, gpui::Modifiers::none());
+        drag_steps(2, cx);
+        cx.deactivate_window();
+        draw(cx);
+        let behind = offset_and_selection(&pane, cx).0;
+        assert!(behind > 0, "the drag did not scroll at all");
+        drag_steps(10, cx);
+        assert_eq!(offset_and_selection(&pane, cx).0, behind, "it scrolled on in the back");
+        assert!(cx.update(|_, cx| pane.read(cx).drag_scroll.is_none()));
+        assert!(cx.update(|_, cx| !pane.read(cx).selecting), "the drag did not end");
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(above, MouseButton::Left, gpui::Modifiers::none());
+        drag_steps(5, cx);
+        assert_eq!(offset_and_selection(&pane, cx).0, behind, "the ended drag went on");
+        cx.simulate_mouse_up(above, MouseButton::Left, gpui::Modifiers::none());
+        draw(cx);
+    }
+
+    /// #893: a pane that loses the keys mid-drag while its window stays
+    /// in front (a tab switch with the button held, a tab an agent brings up) is not drawn any
+    /// more and never hears the release: the drag ends, and nothing scrolls on unseen.
+    #[gpui::test]
+    fn a_drag_ends_when_the_pane_loses_the_keys(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let (origin, cell, _) = scrolled_output(&pane, cx);
+        let start = point(origin.x + cell.width * 0.2, origin.y + cell.height * 1.5);
+        let above = point(start.x, px(-40.0));
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(above, MouseButton::Left, gpui::Modifiers::none());
+        drag_steps(2, cx);
+        cx.update(|window, cx| window.blur(cx));
+        draw(cx);
+        let left = offset_and_selection(&pane, cx).0;
+        assert!(left > 0, "the drag did not scroll at all");
+        drag_steps(10, cx);
+        assert_eq!(offset_and_selection(&pane, cx).0, left, "it scrolled on without the keys");
+        assert!(cx.update(|_, cx| !pane.read(cx).selecting), "the drag did not end");
+    }
+
+    /// #893: a drag below the bottom edge scrolls towards the newest output, the selection
+    /// growing with it.
+    #[gpui::test]
+    fn a_drag_below_the_pane_scrolls_towards_the_newest_output(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let (origin, cell, rows) = scrolled_output(&pane, cx);
+        cx.update(|_, cx| pane.read(cx).terminal.scroll(rows as i32 * 3));
+        draw(cx);
+        let back = offset_and_selection(&pane, cx).0;
+        assert!(back > 0);
+        let start = point(origin.x + cell.width * 0.2, origin.y + cell.height * 1.5);
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
+        let below = point(start.x, origin.y + cell.height * (rows as f32 + 0.5) + px(30.0));
+        cx.simulate_mouse_move(below, MouseButton::Left, gpui::Modifiers::none());
+        drag_steps(10, cx);
+        let (offset, selected) = offset_and_selection(&pane, cx);
+        assert!(offset < back, "the view did not scroll down: {offset} of {back}");
+        assert!(selected.lines().count() > rows, "the selection did not grow: {selected:?}");
+        cx.simulate_mouse_up(below, MouseButton::Left, gpui::Modifiers::none());
+        draw(cx);
+    }
+
+    /// #893: a drag out of the pane sideways follows the pointer's row and stops at the line's
+    /// end, scrolling nothing.
+    #[gpui::test]
+    fn a_drag_out_sideways_follows_its_row_to_the_lines_end(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_window(Mode::Off, cx);
+        let (origin, cell, rows) = scrolled_output(&pane, cx);
+        let row = rows / 2;
+        let y = origin.y + cell.height * (row as f32 + 0.5);
+        let start = point(origin.x + cell.width * 0.2, y);
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
+        let width = cx.update(|window, _| window.viewport_size().width);
+        cx.simulate_mouse_move(
+            point(width + px(80.0), y),
+            MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        drag_steps(5, cx);
+        let (offset, selected) = offset_and_selection(&pane, cx);
+        assert_eq!(offset, 0, "a sideways drag scrolled");
+        let whole =
+            cx.update(|_, cx| pane.read(cx).terminal.screen_rows()[row].trim_end().to_owned());
+        assert_eq!(selected.trim_end(), whole, "not the whole row");
+        cx.simulate_mouse_up(start, MouseButton::Left, gpui::Modifiers::none());
+        draw(cx);
+    }
+}

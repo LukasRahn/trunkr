@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and chat
+    url: https://discord.gg/cM8n5sAYU3
+    about: Ask on Discord.
+  - name: Security vulnerability
+    url: https://github.com/LukasRahn/trunkr/security/advisories/new
+    about: Report it privately, never in a public issue.

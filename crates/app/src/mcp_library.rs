@@ -1,0 +1,624 @@
+//! The MCP library in the app (#629, flag `MCP_LIBRARY`; its rules are
+//! `manifold_core::mcp_library`'s): the catalog Settings shows, and the installed servers in the
+//! config.
+//!
+//! The catalog is the one this build ships until the first look. A look happens when the user
+//! opens the library's page, once per run, and on their Refresh: the website's list, kept in the
+//! data folder for the next start once it reads. Nothing is fetched before that page is opened,
+//! and a list that does not read changes nothing. The look blocks, so it runs on a thread of its
+//! own.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use gpui::{App, Global};
+use manifold_account::transport::{HttpTransport, Method, Request, Transport};
+use manifold_acp::agents::Launch;
+use manifold_acp::process::{Io, spawn};
+use manifold_config::atomic::write_atomic;
+use manifold_core::agent_tools::{HELPER_VAR, SOCK_VAR, TOKEN_VAR};
+use manifold_core::mcp_import::{self, Found, Import};
+use manifold_core::mcp_library::{
+    self as library, CATALOG_FILE, CATALOG_URL, Catalog, MAX_CATALOG, RUNNERS, Run, Server,
+};
+use manifold_core::mcp_probe::{self as probe, Heard, PROBE_SECS, Verdict};
+use manifold_secrets::{SafeStorage, Zeroizing, decode_stored_key, is_js_whitespace};
+use manifold_update::updater::{Fetch, HttpFetch};
+
+/// Where the list shown came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The one this build ships.
+    Bundled,
+    /// The website's, as an earlier run kept it.
+    Kept,
+    /// The website's, fetched in this run.
+    Fetched,
+}
+
+/// The catalog Settings shows, and what it knows about this computer.
+pub struct McpCatalog {
+    pub catalog: Catalog,
+    pub source: Source,
+    /// A look at the website is under way.
+    pub looking: bool,
+    /// The last look brought no list that reads.
+    pub failed: bool,
+    /// What the catalog's runners need and this computer lacks, by its name for the user
+    /// ("Node.js"): looked for on the app's `PATH`, so a hint, not a verdict.
+    pub missing: Vec<&'static str>,
+}
+
+impl Global for McpCatalog {}
+
+impl McpCatalog {
+    /// The line beside Refresh: where the list is from, and of which day.
+    pub fn line(&self) -> String {
+        if self.looking {
+            return "Looking\u{2026}".into();
+        }
+        let day = Some(self.catalog.updated.as_str()).filter(|d| !d.is_empty());
+        let list = match (self.source, day) {
+            (Source::Bundled, _) => "Built-in list".to_owned(),
+            (_, Some(day)) => format!("List of {day}"),
+            (_, None) => "Latest list".to_owned(),
+        };
+        if self.failed { format!("{list} \u{b7} offline") } else { list }
+    }
+}
+
+/// The catalog's runners this computer lacks ([`McpCatalog::missing`]).
+fn missing() -> Vec<&'static str> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let found = |cmd: &str| library::program_path(cmd, &path, cfg!(windows), Path::is_file);
+    RUNNERS.into_iter().filter(|cmd| found(cmd).is_none()).filter_map(library::needs).collect()
+}
+
+fn kept_file(cx: &App) -> Option<PathBuf> {
+    crate::config::data_dir(cx).map(|dir| dir.join(CATALOG_FILE))
+}
+
+/// Where the list is fetched from. A debug build takes another address (a test list, which may
+/// be `http://` on this computer); what ships asks the website only.
+fn catalog_url() -> String {
+    let test = std::env::var("MANIFOLD_MCP_CATALOG_URL").ok().filter(|u| !u.is_empty());
+    test.filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| CATALOG_URL.into())
+}
+
+/// The list a run starts with: the website's as an earlier run kept it (`kept`, the file's
+/// text), when it still reads, else the one this build ships.
+fn starting(kept: Option<&str>) -> (Catalog, Source) {
+    match kept.and_then(library::parse_catalog) {
+        Some(catalog) => (catalog, Source::Kept),
+        None => (library::bundled(), Source::Bundled),
+    }
+}
+
+/// The library's page opened: the catalog is there from now on (the kept list, else the bundled
+/// one), and the website is looked at once.
+pub fn open(cx: &mut App) {
+    if cx.has_global::<McpCatalog>() {
+        return;
+    }
+    // A list an earlier version fetched is not read either while lists are not fetched.
+    let kept = kept_file(cx).filter(|_| library::FETCH_LISTS);
+    let kept = kept.and_then(|file| std::fs::read_to_string(file).ok());
+    let (catalog, source) = starting(kept.as_deref());
+    cx.set_global(McpCatalog {
+        catalog,
+        source,
+        looking: false,
+        failed: false,
+        // Looked for on the look's thread: a dead share on PATH would hold the window up.
+        missing: Vec::new(),
+    });
+    // A test's window never asks the network.
+    match library::FETCH_LISTS {
+        true if !cfg!(test) => refresh(cx),
+        _ => look_for_runners(cx),
+    }
+}
+
+/// The runners this computer lacks, looked for on a thread of its own: a dead share on PATH
+/// would hold the window up.
+fn look_for_runners(cx: &mut App) {
+    let (tx, rx) = async_channel::bounded(1);
+    let look = move || drop(tx.send_blocking(missing()));
+    if cfg!(test) {
+        // Here: a test's scheduler fails on a thread that wakes it.
+        look();
+    } else if thread::Builder::new().name("mcp-runners".into()).spawn(look).is_err() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        if let Ok(lacking) = rx.recv().await {
+            cx.update_global::<McpCatalog, _>(|state, _| state.missing = lacking);
+        }
+    })
+    .detach();
+}
+
+/// The user's Refresh, and the page's first opening: one look at the website, unless one is
+/// under way.
+pub fn refresh(cx: &mut App) {
+    let url = catalog_url();
+    look(cx, move || HttpFetch::new().text(&url, MAX_CATALOG));
+}
+
+/// One look: `fetch` (on a thread of its own) brings the list's text, or nothing. A list that
+/// reads is shown and kept in the data folder; anything else leaves what is shown.
+pub fn look(cx: &mut App, fetch: impl FnOnce() -> Option<String> + Send + 'static) {
+    if !cx.has_global::<McpCatalog>() || cx.global::<McpCatalog>().looking {
+        return;
+    }
+    cx.global_mut::<McpCatalog>().looking = true;
+    let file = kept_file(cx);
+    let (tx, rx) = async_channel::bounded(1);
+    let spawned = thread::Builder::new().name("mcp-catalog".into()).spawn(move || {
+        let read = fetch().and_then(|text| Some((library::parse_catalog(&text)?, text)));
+        if let Some(((_, text), file)) = read.as_ref().zip(file) {
+            // Kept for the next start; a folder that cannot be written costs only that.
+            if let Err(e) = write_atomic(&file, text.as_bytes()) {
+                log::warn!("mcp library: the list was not kept: {e}");
+            }
+        }
+        let _ = tx.send_blocking((read.map(|(catalog, _)| catalog), missing()));
+    });
+    if spawned.is_err() {
+        cx.global_mut::<McpCatalog>().looking = false;
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let (read, lacking) = rx.recv().await.unwrap_or_default();
+        cx.update_global::<McpCatalog, _>(|state, _| {
+            state.looking = false;
+            state.missing = lacking;
+            state.failed = read.is_none();
+            if let Some(catalog) = read {
+                state.catalog = catalog;
+                state.source = Source::Fetched;
+            }
+        });
+    })
+    .detach();
+}
+
+/// One question to the MCP Registry (#637): `url` is asked on a thread of its own, and the
+/// answer's text comes on the channel, or nothing for no answer. A test's window asks nothing.
+pub fn ask_registry(url: String) -> async_channel::Receiver<Option<String>> {
+    let (tx, rx) = async_channel::bounded(1);
+    if cfg!(test) {
+        return rx;
+    }
+    let asked = move || {
+        let limit = manifold_core::mcp_registry::MAX_ANSWER;
+        let _ = tx.send_blocking(HttpFetch::new().text(&url, limit));
+    };
+    if thread::Builder::new().name("mcp-registry".into()).spawn(asked).is_err() {
+        log::warn!("mcp library: the registry could not be asked");
+    }
+    rx
+}
+
+/// The servers installed on this device.
+pub fn servers(cx: &App) -> Vec<Server> {
+    library::servers(crate::config::settings(cx))
+}
+
+fn save(cx: &mut App, servers: &[Server]) {
+    crate::config::set_setting(cx, library::KEY, library::to_setting(servers));
+}
+
+/// `server` joins the installed ones; one of its id is replaced.
+pub fn add(cx: &mut App, server: Server) {
+    let mut list = servers(cx);
+    list.retain(|s| s.id != server.id);
+    list.push(server);
+    save(cx, &list);
+}
+
+/// `server` in the place of the installed one of its id: an edit keeps its row where it was.
+pub fn replace(cx: &mut App, server: Server) {
+    let mut list = servers(cx);
+    if let Some(at) = list.iter().position(|s| s.id == server.id) {
+        list[at] = server;
+        save(cx, &list);
+    }
+}
+
+/// Server `id` is gone, its stored keys with it.
+pub fn remove(cx: &mut App, id: &str) {
+    let mut list = servers(cx);
+    list.retain(|s| s.id != id);
+    save(cx, &list);
+}
+
+/// Server `id` is switched on or off: off, it stays listed and no agent gets it.
+pub fn switch(cx: &mut App, id: &str, on: bool) {
+    let mut list = servers(cx);
+    for server in list.iter_mut().filter(|s| s.id == id) {
+        server.on = on;
+    }
+    save(cx, &list);
+}
+
+/// A typed key sealed with the keystore of the run's data folder, as an SSH password is: never
+/// stored in the clear.
+pub fn seal(cx: &App, key: &str) -> Result<String, String> {
+    let storage = crate::config::data_dir(cx).and_then(|dir| SafeStorage::open(&dir).ok());
+    let storage = storage.filter(SafeStorage::is_available).ok_or_else(|| {
+        "No OS keystore available, so this key cannot be stored securely".to_owned()
+    })?;
+    let key = key.trim_matches(is_js_whitespace);
+    if key.is_empty() {
+        return Err("Enter the key".into());
+    }
+    // Tagged as the library's own (#510): `spawn_reply` opens no other sealed value.
+    let tagged = Zeroizing::new(format!("{}{key}", library::SEAL_TAG));
+    storage.encrypt_string(&tagged).map_err(|e| e.to_string())
+}
+
+/// Which of the installed servers workspace `id`'s agents get (#631); `None`: every server.
+pub fn workspace_choice(cx: &App, id: &str) -> Option<Vec<String>> {
+    library::workspace_choice(crate::config::settings(cx), id)
+}
+
+/// Workspace `id`'s choice set (`None`: no choice any more): the panes its tab opens from now
+/// on get those servers.
+pub fn set_workspace_choice(cx: &mut App, id: &str, choice: Option<&[String]>) {
+    let all = library::with_workspace_choice(crate::config::settings(cx), id, choice);
+    crate::config::set_setting(cx, library::WORKSPACES_KEY, all);
+}
+
+/// The tests of installed servers (#631): each one's last result, or that it runs.
+#[derive(Default)]
+pub struct McpTests {
+    results: HashMap<String, Option<Verdict>>,
+}
+
+impl Global for McpTests {}
+
+impl McpTests {
+    /// Server `id`'s test: `None` never tested, `Some(None)` running, else what it came to.
+    pub fn of(&self, id: &str) -> Option<&Option<Verdict>> {
+        self.results.get(id)
+    }
+}
+
+/// What opens a key the config holds sealed, as the launcher opens it for a pane.
+fn opener(cx: &App) -> impl Fn(&str) -> Option<String> + Send + 'static {
+    let dir = crate::config::data_dir(cx);
+    move |sealed: &str| {
+        let storage = SafeStorage::open_read_only(dir.as_deref()?).ok()?;
+        decode_stored_key(&storage, sealed).ok().map(|key| key.as_str().to_owned())
+    }
+}
+
+/// The user's Test on `server`: it is started as an agent's helper would start it and asked for
+/// its tools, on a thread of its own, and the row says what came of it. One test of a server at
+/// a time.
+pub fn test(cx: &mut App, server: &Server) {
+    let open = opener(cx);
+    let server = server.clone();
+    test_with(cx, &server.id.clone(), move || match &server.run {
+        Run::Url(url) => test_address(url),
+        Run::Program { .. } => test_program(&server, &open),
+    });
+}
+
+/// [`test`] with `run` as what the test does, on the thread.
+pub fn test_with(cx: &mut App, id: &str, run: impl FnOnce() -> Verdict + Send + 'static) {
+    let tests = cx.default_global::<McpTests>();
+    if tests.results.get(id) == Some(&None) {
+        return;
+    }
+    tests.results.insert(id.to_owned(), None);
+    let (tx, rx) = async_channel::bounded(1);
+    let started = thread::Builder::new().name("mcp-test".into()).spawn(move || {
+        let _ = tx.send_blocking(run());
+    });
+    let failed = || Verdict::Failed("The test could not start".into());
+    let id = id.to_owned();
+    cx.spawn(async move |cx| {
+        let verdict = match started {
+            Ok(_) => rx.recv().await.unwrap_or_else(|_| failed()),
+            Err(_) => failed(),
+        };
+        cx.update_global::<McpTests, _>(|tests, _| tests.results.insert(id, Some(verdict)));
+    })
+    .detach();
+}
+
+/// Whether an address answers one `initialize`: its tools are behind a sign-in that is the
+/// agent's own.
+fn test_address(url: &str) -> Verdict {
+    let body: serde_json::Value = serde_json::from_str(&probe::initialize()).unwrap_or_default();
+    let (url, body) = (url.to_owned(), Some(body));
+    let request = Request { method: Method::Post, url, token: None, body, timeout: None };
+    // A server on this computer answers in plain http, which a release build's own transport
+    // refuses (#908); `url_ok` let only such an address be http.
+    let transport = match manifold_core::browser_pane::is_local_url(&request.url) {
+        true => HttpTransport::local(),
+        false => HttpTransport::new(),
+    };
+    probe::address_verdict(transport.send(&request).status)
+}
+
+/// A program's test: started with its variables and opened keys, asked `initialize` and
+/// `tools/list` on its stdio, and ended with everything it started. Bounded by [`PROBE_SECS`].
+fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdict {
+    // Switched off, it is tested all the same: the row's switch is not what is asked here.
+    let live = Server { on: true, ..server.clone() };
+    let told = library::spawn_reply(&[live], &library::spawn_args(&server.id), open);
+    let Some(run) = library::parse_spawn(&told.text).filter(|_| !told.is_error) else {
+        return Verdict::Failed(probe::one_line(&told.text));
+    };
+    let path = std::env::var("PATH").unwrap_or_default();
+    let Some(program) = library::program_path(&run.command, &path, cfg!(windows), Path::is_file)
+    else {
+        return Verdict::Failed(match library::needs(&run.command) {
+            Some(needs) => format!("{} was not found: it needs {needs}", run.command),
+            None => format!("{} was not found", run.command),
+        });
+    };
+    let mut env: Vec<(String, Option<String>)> =
+        run.env.into_iter().map(|(k, v)| (k, Some(v))).collect();
+    // Never the way into a Manifold this app was started from.
+    env.extend([HELPER_VAR, SOCK_VAR, TOKEN_VAR].map(|key| (key.to_owned(), None)));
+    let cwd = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+    let running = match spawn(&Launch { program, args: run.args }, &cwd, &env) {
+        Ok(running) => running,
+        Err(e) => return Verdict::Failed(format!("Did not start: {e}")),
+    };
+    running.send(probe::initialize());
+    let until = Instant::now() + Duration::from_secs(PROBE_SECS);
+    let mut ready = false;
+    // Its lines as they come, never waiting past the limit. Dropping `running` ends its tree.
+    while Instant::now() < until {
+        let line = match running.events.try_recv() {
+            Ok(Io::Line(line)) => line,
+            Ok(Io::Exited(said)) => return probe::ended(&exit_words(&said), ready),
+            Err(async_channel::TryRecvError::Empty) => {
+                thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            Err(async_channel::TryRecvError::Closed) => return probe::ended("", ready),
+        };
+        match probe::hear(&line) {
+            Heard::Ready if !ready => {
+                ready = true;
+                running.send(probe::INITIALIZED.to_owned());
+                running.send(probe::tools_list());
+            }
+            Heard::Tools { count, more } => return Verdict::Works { tools: count, more },
+            Heard::Refused(why) => return Verdict::Failed(format!("It refused: {why}")),
+            Heard::Ready | Heard::Other => {}
+        }
+    }
+    probe::timed_out(ready)
+}
+
+/// Why a server's process ended, for its row. The process runner words an exit for an agent
+/// pane ("Agent exited with code 1: …"), and npm's last word on a package it could not get is
+/// where its log is: neither says what happened here.
+fn exit_words(said: &str) -> String {
+    let said = said.strip_prefix("Agent ").unwrap_or(said);
+    match said.split_once(": ") {
+        Some((exit, last)) if last.contains("A complete log of this run") => {
+            format!("{exit}: npm could not get or run the package")
+        }
+        _ => said.to_owned(),
+    }
+}
+
+/// Another app's servers, for an import (#631): the app's name, and what its config holds.
+pub struct OtherApp {
+    pub app: &'static str,
+    pub import: Import,
+}
+
+/// Where the other apps keep their servers on this computer.
+fn sources() -> Vec<(&'static str, Option<PathBuf>, bool)> {
+    let home = dirs::home_dir();
+    let at = |rest: &[&str]| home.as_ref().map(|h| rest.iter().fold(h.clone(), |p, r| p.join(r)));
+    let desktop = dirs::config_dir().map(|c| c.join("Claude").join("claude_desktop_config.json"));
+    vec![
+        ("Claude Code", at(&[".claude.json"]), false),
+        ("Claude Desktop", desktop, false),
+        ("Cursor", at(&[".cursor", "mcp.json"]), false),
+        ("Codex", crate::agent_tools::codex_config_path(), true),
+    ]
+}
+
+/// What `text`, a config of `app`, holds for an import (`toml`: Codex's `config.toml`).
+fn read_source(app: &'static str, text: &str, toml: bool) -> OtherApp {
+    let import = if toml { mcp_import::from_codex(text) } else { mcp_import::from_json(text) };
+    OtherApp { app, import }
+}
+
+/// The servers the other apps on this computer have, app by app; an app without a config, or
+/// without a server an import could take or would leave out, is not listed. Their files are only
+/// read.
+pub fn found_elsewhere() -> Vec<OtherApp> {
+    let read = |(app, path, toml): (&'static str, Option<PathBuf>, bool)| {
+        let text = std::fs::read_to_string(path?).ok()?;
+        Some(read_source(app, &text, toml))
+    };
+    let listed = |s: &OtherApp| !s.import.found.is_empty() || s.import.left_out > 0;
+    sources().into_iter().filter_map(read).filter(listed).collect()
+}
+
+/// Installs `found` as custom servers, each variable sealed; how many, or why the first that
+/// could not be was not. All are sealed before any is added: one that cannot be leaves none in,
+/// so the next Import adds none twice (#908).
+pub fn import(cx: &mut App, found: &[Found]) -> Result<usize, String> {
+    let mut list = servers(cx);
+    for one in found {
+        let id = library::unique_id(&library::slug(&one.name), &list);
+        list.push(one.planned.clone().server(id, one.name.clone(), None, |key| seal(cx, key))?);
+    }
+    save(cx, &list);
+    Ok(found.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #629: without a network the list an earlier run kept shows, as long as it reads; else
+    /// the one this build ships.
+    #[test]
+    fn a_run_starts_with_the_kept_list_else_the_bundled_one() {
+        let kept = serde_json::json!({"schema": library::SCHEMA, "updated": "2027-01-02",
+            "servers": [{"id": "kept", "name": "Kept", "description": "From the last look.",
+                "category": "Developer", "url": "https://mcp.example.com/mcp"}]})
+        .to_string();
+        let (catalog, source) = starting(Some(&kept));
+        assert_eq!((catalog.entries[0].id.as_str(), source), ("kept", Source::Kept));
+        for unreadable in [None, Some(""), Some("{\"schema\": 99}")] {
+            let (catalog, source) = starting(unreadable);
+            assert_eq!(source, Source::Bundled);
+            assert_eq!(catalog, library::bundled());
+        }
+    }
+
+    /// Acceptance (#908): an import that cannot store one of its servers installs none of them,
+    /// so the next Import installs none twice.
+    #[gpui::test]
+    fn an_import_that_fails_partway_installs_nothing(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let platform = manifold_config::repair::Platform::current();
+            let config = manifold_config::store::ConfigFile::detached(platform);
+            cx.set_global(crate::config::AppConfig(config));
+            let address = Found {
+                name: "Docs".into(),
+                planned: library::Planned::Url("https://mcp.example.com/mcp".into()),
+            };
+            // No data folder here, so no keystore: its key cannot be sealed.
+            let keyed = Found {
+                name: "Keyed".into(),
+                planned: library::Planned::Program {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "keyed-mcp@1.0.0".into()],
+                    env: Vec::new(),
+                    secrets: vec![("API_KEY".into(), "k".into())],
+                },
+            };
+            assert!(import(cx, &[address.clone(), keyed]).is_err());
+            assert!(servers(cx).is_empty(), "the server before the failed one was installed");
+            assert_eq!(import(cx, &[address]), Ok(1));
+            let ids: Vec<String> = servers(cx).into_iter().map(|s| s.id).collect();
+            assert_eq!(ids, ["docs"]);
+        });
+    }
+
+    /// A server whose program is `sh` running `script`, with one stored key.
+    #[cfg(unix)]
+    fn scripted(script: &str, on: bool) -> Server {
+        Server {
+            id: "fake".into(),
+            name: "Fake".into(),
+            run: Run::Program {
+                command: "sh".into(),
+                args: vec!["-c".into(), script.into()],
+                env: vec![("PLAIN".into(), "plain".into())],
+                secrets: vec![("KEY".into(), "sealed:opened".into())],
+            },
+            on,
+            catalog: None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn open(sealed: &str) -> Option<String> {
+        sealed.strip_prefix("sealed:").map(|key| format!("{}{key}", library::SEAL_TAG))
+    }
+
+    /// #631: a test starts the program with its variables and opened key, asks for its tools and
+    /// says how many; it ends the program, which here would run on for a minute. A server that
+    /// is switched off is tested all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_test_says_that_a_program_works_and_how_many_tools_it_has() {
+        let answers = r#"
+            [ "$KEY-$PLAIN-${MANIFOLD_TOOLS_TOKEN:-none}" = opened-plain-none ] || exit 9
+            read first; echo 'starting up...'
+            echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
+            read second; read third
+            echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"a"},{"name":"b"}]}}'
+            sleep 60
+        "#;
+        let started = Instant::now();
+        for on in [true, false] {
+            let verdict = test_program(&scripted(answers, on), &open);
+            assert_eq!(verdict, Verdict::Works { tools: 2, more: false }, "on: {on}");
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "it waited for the program's end");
+    }
+
+    /// #631: a program that does not start, ends, or refuses says why on its row.
+    #[cfg(unix)]
+    #[test]
+    fn a_test_says_why_a_program_did_not_work() {
+        let line = |script: &str| test_program(&scripted(script, true), &open).line();
+        let ended = line("echo 'Invalid API key' >&2; exit 3");
+        assert!(ended.starts_with("Did not start") && ended.contains("Invalid API key"), "{ended}");
+        let refused = r#"read l; echo '{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"no vault"}}'; sleep 60"#;
+        assert_eq!(line(refused), "It refused: no vault");
+        let later = r#"read l; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; exit 0"#;
+        assert!(line(later).starts_with("Started, then ended"), "{}", line(later));
+        // Its runner is not on this computer: the row names what to install.
+        let mut missing = scripted("", true);
+        if let Run::Program { command, .. } = &mut missing.run {
+            *command = "npx-that-is-not-here".into();
+        }
+        assert_eq!(test_program(&missing, &open).line(), "npx-that-is-not-here was not found");
+        // A key that cannot be opened starts nothing.
+        let sealed = test_program(&scripted("exit 0", true), &|_| None).line();
+        assert!(sealed.contains("could not read the key KEY"), "{sealed}");
+    }
+
+    #[test]
+    fn an_exit_is_worded_for_a_servers_row() {
+        assert_eq!(
+            exit_words("Agent exited with code 3: Invalid API key"),
+            "exited with code 3: Invalid API key"
+        );
+        let npm = "Agent exited with code 1: npm error A complete log of this run can be found in: /x/y.log";
+        assert_eq!(exit_words(npm), "exited with code 1: npm could not get or run the package");
+        assert_eq!(exit_words("Agent ended"), "ended");
+        assert_eq!(exit_words("something else"), "something else");
+    }
+
+    /// #631: an import lists what another app's config holds, by the app's name.
+    #[test]
+    fn another_apps_config_is_read_for_an_import() {
+        let json = r#"{"mcpServers": {"docs": {"command": "npx", "args": ["-y", "docs-mcp"]}}}"#;
+        let claude = read_source("Claude Code", json, false);
+        assert_eq!(claude.app, "Claude Code");
+        assert_eq!(claude.import.found[0].planned.line(), "npx -y docs-mcp");
+        let toml = "[mcp_servers.docs]\ncommand = \"uvx\"\nargs = [\"docs-mcp\"]\n";
+        let codex = read_source("Codex", toml, true);
+        assert_eq!(codex.import.found[0].planned.line(), "uvx docs-mcp");
+        assert!(read_source("Cursor", toml, false).import.found.is_empty(), "TOML is no JSON");
+        let apps: Vec<&str> = sources().iter().map(|(app, ..)| *app).collect();
+        assert_eq!(apps, ["Claude Code", "Claude Desktop", "Cursor", "Codex"]);
+    }
+
+    #[test]
+    fn the_line_says_where_the_list_is_from() {
+        let state = |source, looking, failed| McpCatalog {
+            catalog: Catalog { updated: "2026-11-14".into(), entries: Vec::new() },
+            source,
+            looking,
+            failed,
+            missing: Vec::new(),
+        };
+        assert_eq!(state(Source::Bundled, false, false).line(), "Built-in list");
+        assert_eq!(state(Source::Fetched, false, false).line(), "List of 2026-11-14");
+        assert_eq!(state(Source::Kept, false, true).line(), "List of 2026-11-14 \u{b7} offline");
+        assert_eq!(state(Source::Bundled, true, false).line(), "Looking\u{2026}");
+    }
+}

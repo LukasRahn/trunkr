@@ -1,0 +1,23 @@
+# Device A: signs in to the sync account, sets sync up and trusts this device.
+action account::SignIn
+wait "Forgot password?" 20s
+type "sync@example.test"
+keys tab
+type "sync-pass-1234"
+keys enter
+gone "Forgot password?" 20s
+action settings::OpenSyncSettings
+wait "Set up sync" 20s
+click "Set up sync"
+wait "Set up settings sync"
+type "a long sync passphrase 42"
+keys tab
+type "a long sync passphrase 42"
+keys enter
+wait "I have saved my recovery key" 30s
+click "I have saved my recovery key"
+click "Done"
+wait "Synced" 30s
+click "Trust this device"
+pause 1s
+picture a-setup

@@ -1,0 +1,381 @@
+//! Who is asking (#503): a lease or a tools token is answered only for a process that is the one
+//! it was made for or descends from it ([`manifold_core::askpass::descends`]). This reads the
+//! parents and start times off the OS: a Toolhelp snapshot and `GetProcessTimes` on Windows,
+//! `/proc/<pid>/stat` on Linux, `proc_pidinfo` on macOS; elsewhere nothing, so nobody passes.
+//! The same tells whether a pane's shell still runs a program ([`has_children`], #759); on
+//! Windows that reads one list of every process with its parent and start (#1083).
+
+use manifold_core::askpass::descends;
+
+/// Process `pid` as a token's root: its id and start. `None` when it cannot be read (it is gone).
+pub fn root(pid: u32) -> Option<(u32, u64)> {
+    Some((pid, sys::start(pid)?))
+}
+
+/// Whether process `peer` is `root` or descends from it; no peer or no root: no.
+pub fn made_for(peer: Option<u32>, root: Option<(u32, u64)>) -> bool {
+    let (Some(peer), Some(root)) = (peer, root) else { return false };
+    descends(peer, root, sys::lookup())
+}
+
+/// Whether process `pid` (a pane's shell) has a child running: a program it started. Where that
+/// cannot be read, yes, so a program's status stays rather than going while it runs.
+pub fn has_children(pid: u32) -> bool {
+    sys::has_children(pid)
+}
+
+/// A process as a list of all of them names it: its id, its parent's and its start.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug)]
+struct Listed {
+    pid: u32,
+    parent: u32,
+    start: u64,
+}
+
+/// Whether `pid` has a child in `list`: a process that names it as parent and started no sooner
+/// than it. Windows keeps a dead parent's id on its children, so one that started before `pid`
+/// did names the process that had the id before (#1083). `pid` not in the list: yes.
+#[cfg(any(windows, test))]
+fn has_child(pid: u32, list: &[Listed]) -> bool {
+    let Some(born) = list.iter().find(|p| p.pid == pid).map(|p| p.start) else { return true };
+    list.iter().any(|p| p.parent == pid && p.pid != pid && p.start >= born)
+}
+
+#[cfg(windows)]
+mod sys {
+    use std::collections::HashMap;
+
+    use manifold_core::askpass::Proc;
+    use windows_sys::Wdk::System::SystemInformation::{
+        NtQuerySystemInformation, SystemProcessInformation,
+    };
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, FILETIME, INVALID_HANDLE_VALUE, STATUS_INFO_LENGTH_MISMATCH,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
+
+    /// When process `pid` was created, in 100 ns units.
+    pub fn start(pid: u32) -> Option<u64> {
+        // SAFETY: plain call; a null handle is a failure.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: an open process handle and four valid out-pointers.
+        let ok =
+            unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) };
+        // SAFETY: opened above, closed once.
+        unsafe { CloseHandle(process) };
+        let (high, low) = (u64::from(created.dwHighDateTime), u64::from(created.dwLowDateTime));
+        (ok != 0).then_some((high << 32) | low)
+    }
+
+    /// Each running process's parent, from one snapshot taken now.
+    fn parents() -> HashMap<u32, u32> {
+        let mut parents = HashMap::new();
+        // SAFETY: plain call; INVALID_HANDLE_VALUE is a failure.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return parents;
+        }
+        // SAFETY: an all-zero PROCESSENTRY32W is valid once its size is set.
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        // SAFETY: an open snapshot and a sized entry.
+        let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+        while more {
+            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            // SAFETY: as above.
+            more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+        }
+        // SAFETY: opened above, closed once.
+        unsafe { CloseHandle(snapshot) };
+        parents
+    }
+
+    pub fn lookup() -> impl FnMut(u32) -> Option<Proc> {
+        let parents = parents();
+        move |pid| Some(Proc { parent: *parents.get(&pid)?, start: start(pid)? })
+    }
+
+    /// The list read at once names every child with its start, also one this user may not open
+    /// (another user's, the system's) and one that ended since: an open per child could not tell
+    /// those from the shell's own and counted them (#1083).
+    pub fn has_children(pid: u32) -> bool {
+        processes().is_none_or(|list| super::has_child(pid, &list))
+    }
+
+    /// Every running process with its parent and start (in [`start`]'s units: the same creation
+    /// time), from one list taken now: `NtQuerySystemInformation`'s, which a Toolhelp snapshot is
+    /// made of. `None` when it cannot be read.
+    pub fn processes() -> Option<Vec<super::Listed>> {
+        // Room for a desktop's processes with their threads (it needs some 512 KiB), so one call
+        // is enough; u64s, so each entry is aligned.
+        let mut buffer = vec![0u64; 128 * 1024];
+        // A few rounds: processes start while the list is asked for.
+        for _ in 0..5 {
+            let size = u32::try_from(buffer.len() * 8).ok()?;
+            let mut needed = 0u32;
+            // SAFETY: `buffer` holds `size` writable bytes and `needed` is a valid out-pointer.
+            let status = unsafe {
+                NtQuerySystemInformation(
+                    SystemProcessInformation,
+                    buffer.as_mut_ptr().cast(),
+                    size,
+                    &mut needed,
+                )
+            };
+            if status == STATUS_INFO_LENGTH_MISMATCH {
+                let wanted = (needed as usize).max(buffer.len() * 8) + 64 * 1024;
+                if wanted > MOST {
+                    return None;
+                }
+                buffer = vec![0u64; wanted.div_ceil(8)];
+                continue;
+            }
+            // NT_SUCCESS: a status below zero is an error.
+            if status < 0 {
+                return None;
+            }
+            // What it wrote, or the whole buffer where it says nothing: the last entry ends it.
+            let all = buffer.len() * 8;
+            let filled = if needed == 0 { all } else { (needed as usize).min(all) };
+            return Some(read_list(&buffer, filled));
+        }
+        None
+    }
+
+    /// The process list's size beyond which it is not read (a 64-bit Windows with thousands of
+    /// processes needs a few megabytes).
+    const MOST: usize = 64 * 1024 * 1024;
+
+    /// The entries of `NtQuerySystemInformation`'s process list in the first `filled` bytes of
+    /// `buffer`, each `NextEntryOffset` bytes after the one before, the last with 0.
+    fn read_list(buffer: &[u64], filled: usize) -> Vec<super::Listed> {
+        let base = buffer.as_ptr().cast::<u8>();
+        let size = std::mem::size_of::<SYSTEM_PROCESS_INFORMATION>();
+        let mut list = Vec::new();
+        let mut at = 0usize;
+        while at.checked_add(size).is_some_and(|end| end <= filled) {
+            // SAFETY: the entry's bytes lie within the first `filled` bytes of `buffer`, which
+            // hold the list as the kernel wrote it; read unaligned, so no alignment is assumed.
+            let entry =
+                unsafe { base.add(at).cast::<SYSTEM_PROCESS_INFORMATION>().read_unaligned() };
+            // `Reserved1` is the documented struct's cover for, at bytes 24..32, the process's
+            // `CreateTime` (a LARGE_INTEGER), and `Reserved2` for its parent's id
+            // (`InheritedFromUniqueProcessId`), the one Toolhelp names `th32ParentProcessID`.
+            let mut created = [0u8; 8];
+            created.copy_from_slice(&entry.Reserved1[24..32]);
+            list.push(super::Listed {
+                pid: entry.UniqueProcessId as usize as u32,
+                parent: entry.Reserved2 as usize as u32,
+                start: u64::from_le_bytes(created),
+            });
+            if entry.NextEntryOffset == 0 {
+                break;
+            }
+            at = at.saturating_add(entry.NextEntryOffset as usize);
+        }
+        list
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod sys {
+    use manifold_core::askpass::Proc;
+
+    pub fn start(pid: u32) -> Option<u64> {
+        Some(read(pid)?.start)
+    }
+
+    pub fn lookup() -> impl FnMut(u32) -> Option<Proc> {
+        read
+    }
+
+    fn read(pid: u32) -> Option<Proc> {
+        super::parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+    }
+
+    /// An orphan goes to init (or a subreaper), so a child named here is the shell's own.
+    pub fn has_children(pid: u32) -> bool {
+        let Ok(entries) = std::fs::read_dir("/proc") else { return true };
+        entries.flatten().any(|e| {
+            let child = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok());
+            child.and_then(read).is_some_and(|p| p.parent == pid)
+        })
+    }
+}
+
+/// `/proc/<pid>/stat`: the parent (field 4) and the start in clock ticks since boot (field 22).
+/// The name (field 2) is in parentheses and may hold anything, `)` and spaces too.
+#[cfg(any(target_os = "linux", test))]
+fn parse_stat(stat: &str) -> Option<manifold_core::askpass::Proc> {
+    let mut fields = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
+    let parent = fields.nth(1)?.parse().ok()?;
+    let start = fields.nth(17)?.parse().ok()?;
+    Some(manifold_core::askpass::Proc { parent, start })
+}
+
+#[cfg(target_os = "macos")]
+mod sys {
+    use manifold_core::askpass::Proc;
+
+    pub fn start(pid: u32) -> Option<u64> {
+        Some(read(pid)?.start)
+    }
+
+    pub fn lookup() -> impl FnMut(u32) -> Option<Proc> {
+        read
+    }
+
+    /// The parent and the start in microseconds.
+    fn read(pid: u32) -> Option<Proc> {
+        // SAFETY: an all-zero proc_bsdinfo is valid storage.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let pid = libc::c_int::try_from(pid).ok()?;
+        // SAFETY: `info` holds `size` bytes.
+        let n = unsafe {
+            libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
+        };
+        let start =
+            info.pbi_start_tvsec.checked_mul(1_000_000)?.checked_add(info.pbi_start_tvusec)?;
+        (n == size).then_some(Proc { parent: info.pbi_ppid, start })
+    }
+
+    pub fn has_children(pid: u32) -> bool {
+        let Ok(pid) = libc::pid_t::try_from(pid) else { return true };
+        let mut pids: [libc::pid_t; 16] = [0; 16];
+        let size = std::mem::size_of_val(&pids) as libc::c_int;
+        // SAFETY: `pids` holds `size` bytes.
+        let n = unsafe { libc::proc_listchildpids(pid, pids.as_mut_ptr().cast(), size) };
+        n != 0
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+mod sys {
+    use manifold_core::askpass::Proc;
+
+    pub fn start(_: u32) -> Option<u64> {
+        None
+    }
+
+    pub fn lookup() -> impl FnMut(u32) -> Option<Proc> {
+        |_| None
+    }
+
+    pub fn has_children(_: u32) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manifold_core::askpass::Proc;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn a_stat_line_is_read_past_a_name_with_parentheses_and_spaces() {
+        let stat = "4242 (a) (b c) S 17 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 98765 \
+                    1234 56 18446744073709551615";
+        assert_eq!(parse_stat(stat), Some(Proc { parent: 17, start: 98765 }));
+        assert_eq!(parse_stat("4242 (a) S 17"), None);
+        assert_eq!(parse_stat("no name here"), None);
+    }
+
+    /// A child this test started (it ends by itself after 30 s at the latest).
+    fn sleeper() -> std::process::Child {
+        let mut cmd = Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+        cmd.args(if cfg!(windows) { &["-n", "30", "127.0.0.1"][..] } else { &["30"][..] });
+        // DETACHED_PROCESS: no console host of its own, which would be its child.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0000_0008);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    }
+
+    #[test]
+    fn a_child_descends_from_this_process_and_not_the_other_way_round() {
+        let me = std::process::id();
+        let mut child = sleeper();
+        let theirs = root(child.id());
+        let other_start = theirs.map(|(pid, start)| (pid, start.wrapping_add(1)));
+        let checks = [
+            made_for(Some(me), root(me)),
+            // The child descends from this process...
+            made_for(Some(child.id()), root(me)),
+            // ...this process not from its child.
+            !made_for(Some(me), theirs),
+            // A root whose id now names another process (another start) is no root.
+            !made_for(Some(child.id()), other_start),
+            !made_for(None, root(me)),
+            !made_for(Some(me), None),
+        ];
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(theirs.is_some(), "the child's start is not readable");
+        assert_eq!(checks, [true; 6]);
+    }
+
+    /// #759: a shell with a program running has a child; the program itself has none.
+    #[test]
+    fn a_process_running_a_child_has_one() {
+        let mut child = sleeper();
+        let checks = [has_children(std::process::id()), !has_children(child.id())];
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(checks, [true, true]);
+    }
+
+    /// #1083: a process that names the shell's id as its parent but started before the shell did
+    /// is another's (Windows keeps a dead parent's id on its children); one started after it is
+    /// the shell's.
+    #[test]
+    fn a_process_that_started_before_the_shell_is_not_its_child() {
+        let shell = Listed { pid: 40, parent: 8, start: 1_000 };
+        let older = Listed { pid: 77, parent: 40, start: 500 };
+        let program = Listed { pid: 78, parent: 40, start: 1_200 };
+        assert!(!has_child(40, &[shell, older]));
+        assert!(has_child(40, &[shell, older, program]));
+        // A shell the list does not name (gone, or never read): yes, so its status stays.
+        assert!(has_child(41, &[shell, older]));
+    }
+
+    /// #1083: the list, read without opening a process (so also one this user may not open),
+    /// names this process and its child with the parents and starts that Toolhelp and
+    /// `GetProcessTimes` read, and the system's process.
+    #[cfg(windows)]
+    #[test]
+    fn the_list_names_each_process_with_its_parent_and_start() {
+        let mut child = sleeper();
+        let list = sys::processes();
+        let mut lookup = sys::lookup();
+        let (me, mine) = (std::process::id(), child.id());
+        let (me_read, mine_read) = (lookup(me), lookup(mine));
+        let _ = child.kill();
+        let _ = child.wait();
+        let list = list.expect("the process list");
+        let listed = |pid| list.iter().find(|p| p.pid == pid).copied();
+        let me_listed = listed(me).expect("this process is listed");
+        let mine_listed = listed(mine).expect("its child is listed");
+        assert_eq!(Some((me_listed.parent, me_listed.start)), me_read.map(|p| (p.parent, p.start)));
+        assert_eq!(mine_listed.parent, me);
+        assert_eq!(
+            Some((mine_listed.parent, mine_listed.start)),
+            mine_read.map(|p| (p.parent, p.start))
+        );
+        assert!(mine_listed.start >= me_listed.start);
+        assert!(listed(4).is_some_and(|p| p.parent == 0), "the system's process (id 4)");
+    }
+}

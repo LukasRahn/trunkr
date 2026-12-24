@@ -1,0 +1,26 @@
+[package]
+name = "manifold_account"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Signs tickets like the server, for the tests of crates that build on this one.
+test-support = []
+
+[dependencies]
+base64 = "0.22"
+# The sealed store's atomic write and tmp sweep.
+manifold_config = { path = "../config" }
+# The store is sealed by `safeStorage`, as Electron's; `is_js_whitespace` for the input checks.
+manifold_secrets = { path = "../secrets" }
+# Ed25519 for the ticket. The same ring that ureq's TLS is built on, so no second crypto library.
+ring = "0.17"
+serde_json = "1"
+# HTTPS with the system's certificate store (as Chromium has for Electron) and its proxy.
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
+
+[dev-dependencies]
+manifold_secrets = { path = "../secrets", features = ["test-support"] }
+tempfile = "3"

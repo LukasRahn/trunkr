@@ -1,0 +1,20 @@
+# Windows' own look (#1007): pictures of the real window on GitHub's Windows runner, drawn by
+# DirectX in Segoe UI, through the app's `--script` (ci/windows-look/run.ps1 plays it).
+
+wait "Tab 1" 30s
+picture start
+
+# Home over the panes.
+keys ctrl-shift-h
+wait "Search workspaces and folders" 5s
+picture home
+# Escape only clears Home's search or moves its focus; Resume goes back to the tab.
+click "Resume"
+gone "Search workspaces and folders" 5s
+
+# A menu of the pane's shell chip.
+click "Local"
+wait "Switching restarts the terminal." 5s
+picture menu
+keys escape
+gone "Switching restarts the terminal." 5s

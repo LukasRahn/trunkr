@@ -1,0 +1,941 @@
+//! The open file as a document over the panes (Electron's `.fp-editor` in its document tab,
+//! `dirty-editor.ts`): a head with the unsaved dot, the path, rename, Save and close, and the text
+//! with its syntax colours. Its line breaks are the file's own only on disk: the editor holds `\n`
+//! and a save puts back the terminator the read found (#504). A save names the version it
+//! replaces and is refused when the file changed since (#503); the conflict dialog then asks.
+//! Saves and reloads run off the UI thread.
+
+use std::ops::Range;
+use std::path::PathBuf;
+
+use gpui::{
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
+    FontWeight, HighlightStyle, KeyBinding, SharedString, Stateful, Subscription, Window, actions,
+    div, prelude::*, px, relative,
+};
+use manifold_core::chrome::{ChromeTheme, tokens};
+use manifold_core::file_stamp::{FileStamp, SaveExpect};
+use manifold_core::find_text;
+use manifold_core::syntax::{Kind, Lang, highlight};
+use manifold_core::terminal_paths::text_position;
+use manifold_core::text_edit::utf16_to_byte;
+use manifold_core::text_eol::Eol;
+use manifold_core::workspace_files::{BOM, FileError, FileText, read_file, write_file};
+use manifold_ui::{
+    FieldLook, IconButton, IconKind, Size as UiSize, TextField, TextFieldEvent, TextFieldOptions,
+    TextInput, Tip, chrome, hsla, toast, toast_refused,
+};
+
+use crate::editor_dialogs::{Conflict, ask_conflict};
+use crate::theme::ActiveTheme;
+
+actions!(files, [Save, CloseFile, InsertTab, FindInFile, CloseFind, FindPrev]);
+
+const CONTEXT: &str = "FileDoc";
+/// The find bar's keys, over the document's.
+const FIND_CONTEXT: &str = "FileFind";
+
+/// Above this many bytes the text is drawn without colours (`HL_MAX_CHARS`): colouring a large
+/// file on every keystroke is not worth it.
+const HIGHLIGHT_MAX: usize = 100_000;
+
+/// Ctrl+S saves, Esc closes the file (asking first), Tab types a tab. In the find bar Enter goes
+/// to the next match, Shift+Enter to the one before, and Esc closes the bar, not the file. The
+/// find chord is the user's (`FindInFile` in this context, bound with the terminal's).
+pub fn bindings() -> Vec<KeyBinding> {
+    let c = Some(CONTEXT);
+    let find = Some(FIND_CONTEXT);
+    vec![
+        KeyBinding::new("secondary-s", Save, c),
+        KeyBinding::new("escape", CloseFile, c),
+        KeyBinding::new("tab", InsertTab, c),
+        KeyBinding::new("escape", CloseFind, find),
+        KeyBinding::new("shift-enter", FindPrev, find),
+    ]
+}
+
+/// The find bar over the text (`.fp-find`): the query's matches and the one selected.
+struct FindBar {
+    field: Entity<TextField>,
+    matches: Vec<Range<usize>>,
+    current: Option<usize>,
+    query: String,
+    _typed: Subscription,
+}
+
+/// What the head's buttons and keys ask of the panel.
+pub enum DocOut {
+    /// ✎: change the open file's path.
+    Rename,
+    /// ✕ or Esc: close it, asking first about unsaved changes.
+    Close,
+}
+
+/// The file in the editor.
+struct Open {
+    /// The folder it was opened from and its path in it, `/` between the parts.
+    root: PathBuf,
+    path: String,
+    lang: Lang,
+    /// The terminator a save puts back.
+    eol: Eol,
+    /// The file starts with a byte order mark, which the editor leaves out and a save puts back.
+    bom: bool,
+    /// The version the text came from, which a save asserts.
+    stamp: FileStamp,
+    /// The text as last read or saved, as the editor holds it.
+    saved: SharedString,
+}
+
+/// What a write came to.
+type Written = Result<(), FileError>;
+
+/// What the panel does once the file is saved (a workspace switch that asked Save first).
+type AfterSave = Box<dyn FnOnce(&mut Window, &mut App)>;
+
+pub struct FileDoc {
+    /// The document itself, which takes the keys when it comes in front: not the caret, so keys
+    /// typed blind change nothing.
+    focus: FocusHandle,
+    input: Entity<TextInput>,
+    open: Option<Open>,
+    dirty: bool,
+    /// A write is on its way to the disk.
+    saving: bool,
+    /// Runs once a write has put the text as it is now on disk; a refused save keeps it for the
+    /// conflict dialog's Overwrite, Cancel and Reload drop it.
+    after_save: Option<AfterSave>,
+    /// Bumped with every file shown and every close: a write or read for an earlier one lands
+    /// without touching what is shown now.
+    opened: u64,
+    _input: Subscription,
+    /// The colours follow a theme switched while the file is open.
+    _theme: Subscription,
+    find: Option<FindBar>,
+}
+
+impl EventEmitter<DocOut> for FileDoc {}
+
+impl FileDoc {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(true, "", cx);
+            input.set_tab_width(4, cx);
+            input
+        });
+        let events = cx.subscribe_in(&input, window, |this, _, event, _, cx| {
+            if let TextFieldEvent::Changed = event {
+                this.edited(cx);
+            }
+        });
+        let theme = cx.observe_global::<ActiveTheme>(|this, cx| this.colour(cx));
+        FileDoc {
+            focus: cx.focus_handle(),
+            input,
+            open: None,
+            dirty: false,
+            saving: false,
+            after_save: None,
+            opened: 0,
+            _input: events,
+            _theme: theme,
+            find: None,
+        }
+    }
+
+    pub fn focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    pub fn path(&self) -> Option<&str> {
+        self.open.as_ref().map(|o| o.path.as_str())
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// What the watcher compares: the open file and the version shown, while nothing is unsaved.
+    pub fn clean_file(&self) -> Option<(PathBuf, String, FileStamp)> {
+        let open = self.open.as_ref().filter(|_| !self.dirty)?;
+        Some((open.root.clone(), open.path.clone(), open.stamp))
+    }
+
+    /// Shows `file`, read from `path` under `root`, with the caret at its start.
+    pub fn show(
+        &mut self,
+        root: PathBuf,
+        path: String,
+        file: FileText,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A file that mixes line endings cannot come back byte for byte: say so now rather than
+        // in the next `git diff`.
+        if file.mixed_eol {
+            let label = file.eol.label();
+            toast(window, cx, format!("Mixed line endings. Saving will use {label} throughout"));
+        }
+        let (text, bom) = file.without_bom();
+        self.input.update(cx, |input, cx| {
+            input.set_text(text, cx);
+            input.select(0..0, cx);
+        });
+        // A query of the file shown before does not carry over, nor what was to follow its save.
+        self.find = None;
+        self.after_save = None;
+        let saved = self.input.read(cx).text();
+        let lang = Lang::for_path(&path);
+        let (eol, stamp) = (file.eol, file.stamp);
+        self.open = Some(Open { root, path, lang, eol, bom, stamp, saved });
+        self.opened += 1;
+        self.dirty = false;
+        self.colour(cx);
+    }
+
+    /// Types `text` at the caret, as a key press would.
+    #[cfg(test)]
+    pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.insert_text(text, cx));
+    }
+
+    /// Saves over whatever is on disk, as Overwrite does.
+    #[cfg(test)]
+    pub fn overwrite_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let expect = Some(SaveExpect::Overwrite);
+        self.write(expect, window, cx, |_, done, _, _| done.expect("written"));
+    }
+
+    /// Where the caret is, in bytes.
+    #[cfg(test)]
+    pub fn caret(&self, cx: &gpui::App) -> std::ops::Range<usize> {
+        self.input.read(cx).selection()
+    }
+
+    #[cfg(test)]
+    pub fn text(&self, cx: &gpui::App) -> SharedString {
+        self.input.read(cx).text()
+    }
+
+    /// The caret to `line`, `col` (1-based, clamped to the text), no selection: a selected line
+    /// would be replaced by the next key. The editor shows it; the keyboard stays where it is.
+    pub fn go_to(&mut self, line: u32, col: Option<u32>, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).content();
+        let (unit, _) = text_position(text, line, col.unwrap_or(1));
+        let byte = utf16_to_byte(text, unit);
+        self.input.update(cx, |input, cx| input.select(byte..byte, cx));
+    }
+
+    /// Nothing open any more; unsaved text goes with it (the panel asked first).
+    pub fn reset(&mut self, cx: &mut Context<Self>) {
+        self.open = None;
+        self.find = None;
+        self.after_save = None;
+        self.opened += 1;
+        self.input.update(cx, |input, cx| input.set_text("", cx));
+        self.dirty = false;
+        cx.notify();
+    }
+
+    /// The open file moved to `path` (a rename): the text and its version stay, the colours
+    /// follow the new name.
+    pub fn retarget(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open {
+            open.lang = Lang::for_path(&path);
+            open.path = path;
+        }
+        self.colour(cx);
+    }
+
+    /// A newer version of the open file, read while it had nothing unsaved: shown in place, the
+    /// caret where it was (Electron's `syncOpenFile`). Only over the version `looked` at: a save
+    /// since then wrote a newer one, and a read that raced that write may hold half of it.
+    pub fn follow_disk(
+        &mut self,
+        path: &str,
+        looked: FileStamp,
+        file: FileText,
+        cx: &mut Context<Self>,
+    ) {
+        let same = self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.path == path && o.stamp == looked && o.stamp != file.stamp);
+        if same && !self.dirty {
+            self.take_disk(file, cx);
+        }
+    }
+
+    /// Puts a freshly read version in: text, line endings and version move together, and the
+    /// editor is clean again. The caret and the view stay where the reader is.
+    fn take_disk(&mut self, file: FileText, cx: &mut Context<Self>) {
+        let (text, bom) = file.without_bom();
+        self.input.update(cx, |input, cx| input.set_text_keep_caret(text, cx));
+        let saved = self.input.read(cx).text();
+        if let Some(open) = &mut self.open {
+            open.eol = file.eol;
+            open.bom = bom;
+            open.stamp = file.stamp;
+            open.saved = saved;
+        }
+        self.dirty = false;
+        self.colour(cx);
+    }
+
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).content();
+        self.dirty = self.open.as_ref().is_some_and(|o| o.saved != text);
+        self.colour(cx);
+    }
+
+    /// The syntax colours for the text as it is now, in the active theme.
+    fn colour(&mut self, cx: &mut Context<Self>) {
+        let lang = self.open.as_ref().map_or(Lang::Plain, |o| o.lang);
+        let highlights = highlights(self.input.read(cx).content(), lang, cx);
+        self.input.update(cx, |input, cx| input.set_highlights(highlights, cx));
+        cx.notify();
+    }
+
+    /// Writes the text off the UI thread over the version it came from (or over whatever is
+    /// there, `expect` `Overwrite`), takes the written version as the one shown, then hands the
+    /// outcome to `then`. One write at a time: a second one would assert the version the first
+    /// is replacing, so it is dropped (a waiting `after_save` goes with the first).
+    fn write(
+        &mut self,
+        expect: Option<SaveExpect>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Written, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.saving {
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        let text = self.input.read(cx).text();
+        let (root, path, eol) = (open.root.clone(), open.path.clone(), open.eol);
+        let expect = expect.unwrap_or(SaveExpect::Stamp(open.stamp));
+        let content = if open.bom { format!("{BOM}{text}") } else { text.to_string() };
+        let opened = self.opened;
+        self.saving = true;
+        let written = cx
+            .background_executor()
+            .spawn(async move { write_file(&root, &path, &content, eol, expect) });
+        cx.spawn_in(window, async move |this, cx| {
+            let written = written.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                let same = this.opened == opened;
+                let done = written.map(|stamp| {
+                    // Closed or another file shown meanwhile: the write still happened, but
+                    // what is shown now is not what it wrote.
+                    if same && let Some(open) = &mut this.open {
+                        open.stamp = stamp;
+                        open.saved = text.clone();
+                        this.dirty = this.input.read(cx).content() != text.as_str();
+                    }
+                });
+                cx.notify();
+                match &done {
+                    // The file shown before: a continuation waiting is the file shown now's,
+                    // whose own write this one held up.
+                    _ if !same => {
+                        if this.after_save.is_some() {
+                            this.save_for_after(window, cx);
+                        }
+                    }
+                    // Typed while it wrote: that is saved too before the panel moves on.
+                    Ok(()) if this.after_save.is_some() && this.dirty => {
+                        this.save_for_after(window, cx)
+                    }
+                    Ok(()) => {
+                        if let Some(next) = this.after_save.take() {
+                            window.defer(cx, next);
+                        }
+                    }
+                    // The conflict dialog decides.
+                    Err(FileError::Conflict) => {}
+                    _ => this.after_save = None,
+                }
+                // The file shown before is not this one's to ask about.
+                if same || !matches!(done, Err(FileError::Conflict)) {
+                    then(this, done, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A save refused: a newer version on disk asks what to do, anything else says why.
+    fn refused(&mut self, e: FileError, window: &mut Window, cx: &mut Context<Self>) {
+        match e {
+            FileError::Conflict => self.ask_conflict(window, cx),
+            e => toast_refused(window, cx, e.to_string()),
+        }
+    }
+
+    /// Ctrl+S or Save: a refused save over a newer version asks what to do.
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dirty {
+            return;
+        }
+        self.write(None, window, cx, |this, done, window, cx| match done {
+            Ok(()) => toast(window, cx, "Saved"),
+            Err(e) => this.refused(e, window, cx),
+        });
+    }
+
+    /// Saves before the panel moves on; `then` runs once the text as it is now is on disk, after
+    /// this update (moving on resets this document): after a save already on its way, or the
+    /// conflict dialog's Overwrite. Cancel, Reload or a failed save leave the panel where it is.
+    pub fn save_then(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        self.after_save = Some(Box::new(then));
+        self.save_for_after(window, cx);
+    }
+
+    /// A write for `after_save`, which runs when it lands; a write already on its way runs it.
+    fn save_for_after(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.write(None, window, cx, |this, done, window, cx| {
+            if let Err(e) = done {
+                this.refused(e, window, cx);
+            }
+        });
+    }
+
+    fn ask_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path().unwrap_or_default().to_owned();
+        let this = cx.weak_entity();
+        ask_conflict(&path.clone(), window, cx, move |choice, window, cx| {
+            let _ = this.update(cx, |doc, cx| doc.resolve(choice, &path, window, cx));
+        });
+    }
+
+    fn resolve(
+        &mut self,
+        choice: Conflict,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The file may have been closed or another opened while the dialog was up.
+        if self.path() != Some(path) {
+            return;
+        }
+        match choice {
+            Conflict::Cancel => {
+                self.after_save = None;
+                toast_refused(window, cx, format!("Not saved: “{path}” changed on disk"));
+            }
+            // The one place a save goes over whatever is there, and only by name.
+            Conflict::Overwrite => {
+                let expect = Some(SaveExpect::Overwrite);
+                self.write(expect, window, cx, |_, done, window, cx| match done {
+                    Ok(()) => toast(window, cx, "Saved"),
+                    Err(e) => toast_refused(window, cx, e.to_string()),
+                });
+            }
+            Conflict::Reload => {
+                self.after_save = None;
+                self.reload(window, cx);
+            }
+        }
+    }
+
+    /// The version on disk in place of the text, read off the UI thread.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let (root, path, opened) = (open.root.clone(), open.path.clone(), self.opened);
+        let rel = path.clone();
+        let read = cx.background_executor().spawn(async move { read_file(&root, &rel) });
+        cx.spawn_in(window, async move |this, cx| {
+            let read = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.opened != opened {
+                    return;
+                }
+                match read {
+                    Ok(file) => {
+                        this.take_disk(file, cx);
+                        toast(window, cx, format!("Reloaded “{path}”"));
+                    }
+                    // The text in the editor is the only copy left: it stays.
+                    Err(_) => toast_refused(window, cx, "Couldn’t reload the file"),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn on_save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(window, cx);
+    }
+
+    fn on_close(&mut self, _: &CloseFile, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(DocOut::Close);
+    }
+
+    /// The find chord (`tryOpenFind`): the bar over the open file, its query selected and searched
+    /// again from the caret.
+    fn open_find(&mut self, _: &FindInFile, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.is_none() {
+            return;
+        }
+        if self.find.is_none() {
+            let field = cx.new(|cx| {
+                let opts = TextFieldOptions {
+                    size: UiSize::Compact,
+                    placeholder: "Find in file\u{2026}".into(),
+                    ..TextFieldOptions::default()
+                };
+                // The terminal's find field (`.find-box-input`, shared in Electron).
+                TextField::new(opts, cx).look(FieldLook::Find)
+            });
+            let typed = cx.subscribe(&field, |this, field, event, cx| {
+                let query = field.read(cx).text(cx).to_string();
+                match event {
+                    // Live, as Electron's `onQuery`; only a real change (Enter also reaches the
+                    // field as a character the single line drops, reported as a change).
+                    TextFieldEvent::Changed => {
+                        if this.find.as_ref().is_some_and(|f| f.query != query) {
+                            this.run_find(query, cx);
+                        }
+                    }
+                    TextFieldEvent::Submit => this.step_find(true, cx),
+                }
+            });
+            self.find = Some(FindBar {
+                field,
+                matches: Vec::new(),
+                current: None,
+                query: String::new(),
+                _typed: typed,
+            });
+        }
+        let Some(field) = self.find.as_ref().map(|f| f.field.clone()) else { return };
+        window.focus(&field.focus_handle(cx), cx);
+        field.update(cx, |f, cx| f.select_all(cx));
+        let query = field.read(cx).text(cx).to_string();
+        self.run_find(query, cx);
+    }
+
+    /// A typed query (`runFind`): its matches, from the first at or after the caret.
+    fn run_find(&mut self, query: String, cx: &mut Context<Self>) {
+        let from = self.input.read(cx).selection().start;
+        let matches = find_text::matches(&self.input.read(cx).text(), &query);
+        let Some(bar) = &mut self.find else { return };
+        bar.current = find_text::first_from(&matches, from);
+        bar.matches = matches;
+        bar.query = query;
+        self.show_match(cx);
+    }
+
+    /// Enter / Shift+Enter (`stepFind`): the next or previous match, round the end, in the text
+    /// as it is now.
+    fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text();
+        let Some(bar) = &mut self.find else { return };
+        bar.matches = find_text::matches(&text, &bar.query);
+        bar.current = find_text::step(bar.matches.len(), bar.current, forward);
+        self.show_match(cx);
+    }
+
+    /// The current match selected and in view; the keys stay in the find field.
+    fn show_match(&mut self, cx: &mut Context<Self>) {
+        let Some(bar) = &self.find else { return };
+        if let Some(m) = bar.current.and_then(|i| bar.matches.get(i)).cloned() {
+            self.input.update(cx, |input, cx| input.select_into_view(m, cx));
+        }
+        cx.notify();
+    }
+
+    fn on_find_prev(&mut self, _: &FindPrev, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_find(false, cx);
+    }
+
+    /// Esc in the find field: the bar goes, the caret in the text takes the keys.
+    fn on_close_find(&mut self, _: &CloseFind, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = None;
+        window.focus(&self.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn find_bar(&self, t: &ChromeTheme) -> Option<impl IntoElement + use<>> {
+        let bar = self.find.as_ref()?;
+        let count = find_text::count_label(&bar.query, bar.current, bar.matches.len());
+        Some(
+            div()
+                .id("file-find")
+                .key_context(FIND_CONTEXT)
+                .absolute()
+                .top(px(8.0))
+                .right(px(20.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .bg(hsla(t.bg_elev))
+                .border_1()
+                .border_color(hsla(t.border))
+                .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+                .shadow(vec![manifold_ui::shadow(tokens::SHADOW_POPOVER)])
+                .font_family(manifold_ui::ui_font())
+                // Clicks on the bar stay on it, never reach the text under it.
+                .occlude()
+                .child(div().w(px(200.0)).min_w(px(0.0)).child(bar.field.clone()))
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w(px(30.0))
+                        .whitespace_nowrap()
+                        .text_size(px(tokens::UI_FONT_XS))
+                        .text_color(hsla(t.text_faint))
+                        .child(count),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_size(px(tokens::UI_FONT_XS))
+                        .text_color(hsla(t.text_faint))
+                        .child("\u{21b5} next\u{a0}\u{a0}\u{21e7}\u{21b5} prev\u{a0}\u{a0}esc"),
+                ),
+        )
+    }
+
+    /// Tab types a tab while the caret is in the text, and moves on elsewhere.
+    fn on_tab(&mut self, _: &InsertTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input.read(cx).is_focused(window) {
+            self.input.update(cx, |input, cx| input.insert("\t", cx));
+        } else {
+            cx.propagate();
+        }
+    }
+}
+
+/// `text`'s syntax colours as `lang`, in the active theme: none for a large text. The Files and
+/// the SFTP editor's.
+pub(crate) fn highlights(text: &str, lang: Lang, cx: &App) -> Vec<(Range<usize>, HighlightStyle)> {
+    if text.len() > HIGHLIGHT_MAX {
+        return Vec::new();
+    }
+    let palette = crate::theme::palette(cx);
+    highlight(text, lang)
+        .into_iter()
+        .map(|t| {
+            let style = HighlightStyle {
+                color: Some(hsla(palette.syntax_colour(t.kind))),
+                font_style: (t.kind == Kind::Comment).then_some(FontStyle::Italic),
+                font_weight: (t.kind == Kind::Heading).then_some(FontWeight::SEMIBOLD),
+                ..HighlightStyle::default()
+            };
+            (t.range, style)
+        })
+        .collect()
+}
+
+/// The editor head's Save (`.fp-save`): accent, faded while there is nothing to save.
+pub(crate) fn save_button(id: &'static str, dirty: bool, t: &ChromeTheme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(px(12.0))
+        .py(px(3.0))
+        .rounded(manifold_ui::rpx(6.0))
+        .bg(hsla(t.accent))
+        .border_1()
+        .border_color(hsla(t.accent))
+        .text_color(hsla(t.accent_contrast))
+        .text_size(px(tokens::UI_FONT_XS))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child("Save")
+        .when(!dirty, |d| d.opacity(0.45))
+        .when(dirty, |d| d.cursor_pointer())
+}
+
+impl Render for FileDoc {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let path: SharedString = self.path().unwrap_or_default().to_owned().into();
+        let dirty = self.dirty;
+        let this = cx.weak_entity();
+        let rename = IconButton::new("file-rename", IconKind::Header, "✎").on_press({
+            let this = this.clone();
+            move |_, _, cx| {
+                let _ = this.update(cx, |_, cx| cx.emit(DocOut::Rename));
+            }
+        });
+        let close = IconButton::new("file-close", IconKind::Header, "✕").on_press({
+            let this = this.clone();
+            move |_, _, cx| {
+                let _ = this.update(cx, |_, cx| cx.emit(DocOut::Close));
+            }
+        });
+        let save_click = cx.listener(|this, _: &ClickEvent, window, cx| this.save(window, cx));
+        let save = save_button("file-save", dirty, &t).when(dirty, |d| d.on_click(save_click));
+        let head = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .border_b_1()
+            .border_color(hsla(t.border_soft()))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(7.0))
+                    .rounded_full()
+                    .bg(hsla(t.accent))
+                    .opacity(if dirty { 1.0 } else { 0.0 }),
+            )
+            .child(
+                manifold_ui::cut_text("file-path", path)
+                    .flex_1()
+                    .text_ellipsis_start()
+                    .text_size(px(tokens::UI_FONT_XS))
+                    .text_color(hsla(t.text_dim)),
+            )
+            .child(Tip::new("file-rename-tip", "Change path (rename / move)", rename))
+            .child(Tip::new("file-save-tip", "Save (Ctrl+S)", save))
+            .child(Tip::new("file-close-tip", "Close file", close));
+        let body = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.0))
+            .bg(hsla(t.bg))
+            .child(
+                div()
+                    .size_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .font_family(manifold_ui::mono_font())
+                    .text_size(px(tokens::UI_FONT_SM))
+                    .line_height(relative(1.5))
+                    .text_color(hsla(t.text))
+                    .child(self.input.clone()),
+            )
+            .children(self.find_bar(&t));
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_save))
+            .on_action(cx.listener(Self::on_close))
+            .on_action(cx.listener(Self::on_tab))
+            .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(Self::on_find_prev))
+            .on_action(cx.listener(Self::on_close_find))
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(body)
+    }
+}
+
+#[cfg(test)]
+mod doc_tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use gpui::{TestAppContext, VisualTestContext};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// A document showing `text` as `a.txt`, in a window of its own with the app's keys, its own
+    /// focus taken.
+    fn doc_showing<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<FileDoc>, &'a mut VisualTestContext, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), text).unwrap();
+        cx.update(|cx| {
+            let platform = manifold_config::repair::Platform::current();
+            cx.set_global(AppConfig(manifold_config::store::ConfigFile::detached(platform)));
+            crate::bind_all_keys(cx);
+        });
+        let (doc, cx) = cx.add_window_view(FileDoc::new);
+        let file = read_file(dir.path(), "a.txt").unwrap();
+        cx.update(|window, cx| {
+            window.activate_window();
+            doc.update(cx, |d, cx| {
+                d.show(dir.path().to_owned(), "a.txt".into(), file, window, cx);
+                window.focus(&d.focus(), cx);
+            });
+        });
+        draw(cx);
+        (doc, cx, dir)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn press(cx: &mut VisualTestContext, keys: &str) {
+        cx.simulate_keystrokes(keys);
+        draw(cx);
+    }
+
+    /// The selection in the text, and the count beside the field.
+    fn state(doc: &Entity<FileDoc>, cx: &mut VisualTestContext) -> (Range<usize>, Option<String>) {
+        cx.update(|_, cx| {
+            let d = doc.read(cx);
+            let count = d
+                .find
+                .as_ref()
+                .map(|f| find_text::count_label(&f.query, f.current, f.matches.len()));
+            (d.input.read(cx).selection(), count)
+        })
+    }
+
+    #[gpui::test]
+    fn the_find_chord_searches_the_open_file_and_esc_closes_only_the_bar(cx: &mut TestAppContext) {
+        let (doc, cx, _dir) = doc_showing("one Two two\nTWO", cx);
+        let chord = crate::resolved_bindings(None)
+            .chord(manifold_core::keybindings::Action::Find)
+            .and_then(|c| manifold_core::keybindings::keystroke_of(c, cfg!(windows)))
+            .expect("find has a chord");
+        press(cx, &chord);
+        assert_eq!(state(&doc, cx).1.as_deref(), Some(""), "the bar is not up");
+        cx.simulate_input("two");
+        draw(cx);
+        assert_eq!(state(&doc, cx), (4..7, Some("1/3".into())));
+        press(cx, "enter");
+        assert_eq!(state(&doc, cx), (8..11, Some("2/3".into())));
+        press(cx, "enter");
+        press(cx, "enter");
+        assert_eq!(state(&doc, cx), (4..7, Some("1/3".into())), "it goes round");
+        press(cx, "shift-enter");
+        assert_eq!(state(&doc, cx), (12..15, Some("3/3".into())));
+        // Esc in the field closes the bar; the file stays open.
+        press(cx, "escape");
+        cx.update(|_, cx| {
+            let d = doc.read(cx);
+            assert!(d.find.is_none());
+            assert!(d.is_open(), "Esc in the find field closed the file");
+        });
+    }
+
+    /// `text` typed at the start of the file, then saved over the disk.
+    fn type_at_start_and_save(text: &str, doc: &Entity<FileDoc>, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| doc.update(cx, |d, cx| d.type_text(text, cx)));
+        cx.update(|window, cx| doc.update(cx, |d, cx| d.overwrite_for_test(window, cx)));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn typing_at_the_start_of_a_bom_file_keeps_the_bom_in_front(cx: &mut TestAppContext) {
+        let (doc, cx, dir) = doc_showing("\u{feff}hi\n", cx);
+        cx.update(|_, cx| {
+            let d = doc.read(cx);
+            assert_eq!(d.text(cx).as_str(), "hi\n", "the mark is in the text");
+            assert_eq!(d.caret(cx), 0..0);
+            assert!(!d.is_dirty());
+        });
+        type_at_start_and_save("x", &doc, cx);
+        let bytes = std::fs::read(dir.path().join("a.txt")).unwrap();
+        assert_eq!(bytes, b"\xef\xbb\xbfxhi\n", "the mark moved or went");
+    }
+
+    #[gpui::test]
+    fn a_file_without_a_bom_gets_none(cx: &mut TestAppContext) {
+        let (doc, cx, dir) = doc_showing("hi\n", cx);
+        type_at_start_and_save("x", &doc, cx);
+        assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), b"xhi\n");
+    }
+
+    #[gpui::test]
+    fn a_crlf_file_opens_clean_and_saves_crlf_throughout(cx: &mut TestAppContext) {
+        let (doc, cx, dir) = doc_showing("a\r\nb\r\n", cx);
+        cx.update(|_, cx| {
+            let d = doc.read(cx);
+            assert_eq!(d.text(cx).as_str(), "a\nb\n");
+            assert!(!d.is_dirty(), "a CRLF file opened with unsaved changes");
+        });
+        type_at_start_and_save("x", &doc, cx);
+        assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), b"xa\r\nb\r\n");
+    }
+
+    /// A continuation for `save_then` and whether it ran.
+    fn moved_on() -> (Rc<Cell<bool>>, impl FnOnce(&mut Window, &mut App) + 'static) {
+        let moved = Rc::new(Cell::new(false));
+        let flag = moved.clone();
+        (moved, move |_: &mut Window, _: &mut App| flag.set(true))
+    }
+
+    #[gpui::test]
+    fn a_save_before_moving_on_survives_the_conflict_dialog(cx: &mut TestAppContext) {
+        let (doc, cx, dir) = doc_showing("one\n", cx);
+        let file = dir.path().join("a.txt");
+        // An agent wrote the file meanwhile.
+        std::fs::write(&file, "theirs, longer\n").unwrap();
+        cx.update(|_, cx| doc.update(cx, |d, cx| d.type_text("x", cx)));
+        let (moved, then) = moved_on();
+        cx.update(|window, cx| doc.update(cx, |d, cx| d.save_then(window, cx, then)));
+        cx.run_until_parked();
+        assert!(!moved.get(), "it moved on over a newer version");
+        // Overwrite, in the dialog no test window has.
+        cx.update(|window, cx| {
+            doc.update(cx, |d, cx| d.resolve(Conflict::Overwrite, "a.txt", window, cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "xone\n");
+        assert!(moved.get(), "the switch was lost after Overwrite");
+    }
+
+    #[gpui::test]
+    fn a_save_before_moving_on_waits_for_one_on_its_way(cx: &mut TestAppContext) {
+        let (doc, cx, dir) = doc_showing("one\n", cx);
+        cx.update(|_, cx| doc.update(cx, |d, cx| d.type_text("x", cx)));
+        let (moved, then) = moved_on();
+        cx.update(|window, cx| {
+            doc.update(cx, |d, cx| {
+                // Ctrl+S, still writing when more is typed and the switch asks to save.
+                d.save(window, cx);
+                d.type_text("y", cx);
+                d.save_then(window, cx, then);
+            })
+        });
+        cx.run_until_parked();
+        let on_disk = std::fs::read_to_string(dir.path().join("a.txt")).unwrap();
+        assert_eq!(on_disk, "xyone\n", "what was typed during the save was lost");
+        assert!(moved.get(), "the switch was lost behind the save on its way");
+        cx.update(|_, cx| assert!(!doc.read(cx).is_dirty()));
+    }
+
+    #[gpui::test]
+    fn a_save_of_the_file_shown_before_does_not_drop_the_one_shown_now(cx: &mut TestAppContext) {
+        let (doc, cx, dir) = doc_showing("one\n", cx);
+        std::fs::write(dir.path().join("b.txt"), "bee\n").unwrap();
+        let b = read_file(dir.path(), "b.txt").unwrap();
+        cx.update(|_, cx| doc.update(cx, |d, cx| d.type_text("x", cx)));
+        let (moved, then) = moved_on();
+        cx.update(|window, cx| {
+            doc.update(cx, |d, cx| {
+                // a.txt's Ctrl+S is still writing when b.txt is shown, typed into, and the
+                // switch asks to save it.
+                d.save(window, cx);
+                d.show(dir.path().to_owned(), "b.txt".into(), b, window, cx);
+                d.type_text("y", cx);
+                d.save_then(window, cx, then);
+            })
+        });
+        cx.run_until_parked();
+        let on_disk = std::fs::read_to_string(dir.path().join("b.txt")).unwrap();
+        assert_eq!(on_disk, "ybee\n", "b.txt's save went with a.txt's");
+        assert!(moved.get(), "the switch was lost behind the other file's save");
+    }
+}
