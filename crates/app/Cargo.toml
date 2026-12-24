@@ -20,7 +20,6 @@ manifold_core = { path = "../core" }
 manifold_discord = { path = "../discord" }
 manifold_git = { path = "../git" }
 manifold_holder = { path = "../holder" }
-manifold_mods = { path = "../mods" }
 manifold_office = { path = "../office" }
 manifold_pulse = { path = "../pulse" }
 manifold_secrets = { path = "../secrets" }

@@ -32,17 +32,6 @@ pub fn rpx(r: f32) -> Pixels {
     px(r * RADIUS_SCALE.get())
 }
 
-/// Runs `f` with a card's corners at `radius` pixels (#1022: a layout node's `look`), the others
-/// scaled with it as a theme's `radius` scales them; `None`: as the theme has them. What builds a
-/// part's elements inside `f` takes it; a cached view drawn later keeps the theme's.
-pub fn with_radius<R>(radius: Option<f32>, f: impl FnOnce() -> R) -> R {
-    let Some(radius) = radius else { return f() };
-    let own = RADIUS_SCALE.replace(radius / manifold_core::theme_style::CARD_RADIUS);
-    let out = f();
-    RADIUS_SCALE.set(own);
-    out
-}
-
 /// The radius of a corner just inside a line round a part of radius `r`: the part's own less the
 /// line, so a fill or a header never paints over the line's corner.
 pub fn inner_rpx(r: f32) -> Pixels {

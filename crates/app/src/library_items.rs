@@ -47,7 +47,7 @@ impl Lists {
         match kind {
             Kind::Skill => &self.skills,
             Kind::Plugin => &self.plugins,
-            Kind::Theme | Kind::Package => &NONE,
+            Kind::Theme => &NONE,
         }
     }
 
@@ -174,7 +174,7 @@ fn save(cx: &mut App, kind: Kind, list: &[Installed]) {
 fn runnable(kind: Kind, place: &Path, path: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     // The gallery's files are read, never run as programs.
-    if matches!(kind, Kind::Theme | Kind::Package) {
+    if kind == Kind::Theme {
         return Ok(());
     }
     if bytes.starts_with(b"#!") || path.starts_with("bin/") {
@@ -288,9 +288,7 @@ pub fn fetch_into(fetch: &dyn Fetch, site: &str, item: &Item, target: &Path) -> 
     let gathered = (|| {
         for file in &files {
             // The gallery's picture is the website's: never fetched here.
-            if matches!(item.kind, Kind::Theme | Kind::Package)
-                && file.path == manifold_core::gallery::PREVIEW_PNG
-            {
+            if item.kind == Kind::Theme && file.path == manifold_core::gallery::PREVIEW_PNG {
                 continue;
             }
             let refused = |why: &str| format!("{} {why}: nothing was installed.", file.path);
@@ -421,7 +419,7 @@ pub fn install_in(
                 log::warn!("library: the skills' plugin was not written: {e}");
                 "The skills' folder could not be set up.".to_owned()
             }),
-            Kind::Plugin | Kind::Theme | Kind::Package => Ok(()),
+            Kind::Plugin | Kind::Theme => Ok(()),
         });
         let _ = tx.send_blocking(ready.map(|()| done));
     });

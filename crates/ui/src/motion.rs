@@ -53,7 +53,7 @@ pub fn set_os_reduced(cx: &mut App, os_reduced: bool) {
 /// Reads the OS's wish again (at startup and whenever a window gets the focus): on Windows at
 /// once, elsewhere a process on a background thread. Never under gpui's test scheduler: a test
 /// sets the wish itself ([`set_os_reduced`]), whatever the machine it runs on asks for (#1138: a
-/// CI machine with reduced motion stopped every mod's motion in the tests).
+/// CI machine with reduced motion stopped the motion the tests look for).
 pub fn refresh_os(cx: &mut App) {
     if cx.is_test() {
         return;

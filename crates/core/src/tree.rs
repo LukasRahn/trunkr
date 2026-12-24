@@ -324,7 +324,7 @@ pub fn remint_leaf_ids_where(tree: &Node, next: &mut impl FnMut(&str) -> Option<
 /// The leaf fields [`set_leaf_meta`] patches, in the order it applies them: a field the leaf did
 /// not have yet is appended, so the order is part of the saved JSON. `id`, `type` and `cwd` are
 /// not among them — a patch never renames a leaf, turns it into a split or moves its folder.
-pub const LEAF_META_FIELDS: [&str; 13] = [
+pub const LEAF_META_FIELDS: [&str; 12] = [
     "name",
     "color",
     "fontSize",
@@ -337,7 +337,6 @@ pub const LEAF_META_FIELDS: [&str; 13] = [
     "acp",
     "nameBy",
     "block",
-    "form",
 ];
 
 /// Patches leaf `leaf_id`: a key missing from `patch` stays as it is, `null` removes it, any

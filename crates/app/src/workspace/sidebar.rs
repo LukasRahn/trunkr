@@ -23,13 +23,13 @@ use manifold_core::layout::{self, Dir, PaneId, TabKey};
 use manifold_core::onboarding::COMMUNITY_DISCORD_URL;
 use manifold_core::path_links::ws_link_key;
 use manifold_core::sidebar::{SidebarDrag, clamp_sidebar_width};
-use manifold_core::window_layout::{Block, Node, Place};
+use manifold_core::window_layout::Block;
 use manifold_core::workspaces;
 use manifold_pulse::PulseInfo;
 use manifold_pulse::display::{self, RowStatus};
 use manifold_ui::{
     Align, HoverLook, MenuFamily, MenuItem, Tip, chrome, hovering, hsla, menu_anchor,
-    open_dropdown, open_dropdown_above, open_menu, turn, ui_font,
+    open_dropdown_above, open_menu, turn, ui_font,
 };
 use serde_json::Value;
 
@@ -38,19 +38,17 @@ use super::{CARD_RADIUS, Drag, GUTTER, PaneDrag, Rename, Renamed, Workspace};
 use crate::config::AppConfig;
 use crate::icons::{self, icon};
 
-mod header_tabs;
 mod put_away;
 
 /// Below this window width the sidebar and the right panel step aside on their own: at 220 px
 /// the sidebar left two panes side by side too little room for their names (#532).
 pub(super) const NARROW_WINDOW: f32 = 800.0;
 
-/// A column shown or not (`visible`) in a window `width` wide: on the way under `below` it goes
-/// and its setting waits in `kept`; on the way back the setting returns, whatever the toggle did
-/// meanwhile. The sidebar's and the right panel's under [`NARROW_WINDOW`], a layout file's node's
-/// under its `hideBelow` (#940).
-pub(super) fn step_aside(visible: &mut bool, kept: &mut Option<bool>, width: f32, below: f32) {
-    let narrow = width < below;
+/// The sidebar or the right panel shown or not (`visible`) in a window `width` wide: on the way
+/// under [`NARROW_WINDOW`] it goes and its setting waits in `kept`; on the way back the setting
+/// returns, whatever the toggle did meanwhile.
+pub(super) fn step_aside(visible: &mut bool, kept: &mut Option<bool>, width: f32) {
+    let narrow = width < NARROW_WINDOW;
     if narrow && kept.is_none() {
         *kept = Some(std::mem::replace(visible, false));
     } else if !narrow && let Some(setting) = kept.take() {
@@ -119,7 +117,7 @@ impl SidebarState {
     /// setting is kept aside; on the way back the setting returns, whatever the toggle did
     /// meanwhile.
     pub(super) fn fit_window(&mut self, width: f32) {
-        step_aside(&mut self.visible, &mut self.wide, width, NARROW_WINDOW);
+        step_aside(&mut self.visible, &mut self.wide, width);
     }
 
     /// Shown or not as the config keeps it (`ui.sidebarVisible`), which a narrow window leaves be.
@@ -157,16 +155,11 @@ impl Render for DraggedTab {
 }
 
 impl Workspace {
-    /// Where a layout file's stack `node` keeps its list's scroll; `None` in the default.
-    pub(super) fn stack_scroll(&self, node: &Node) -> Option<(SharedString, &gpui::ScrollHandle)> {
-        let run = self.node_run(node)?;
-        Some((format!("stack-{}", node.key).into(), &run.scroll))
-    }
-
     /// A tab made active out of the list's view is scrolled to (#1187): the frame after the
     /// switch, once its row was drawn, the list moves just enough to show it whole.
-    fn keep_active_tab_in_view(&self, handle: &gpui::ScrollHandle, cx: &mut Context<Self>) {
+    fn keep_active_tab_in_view(&self, cx: &mut Context<Self>) {
         let (active, side) = (self.tabs.active_index(), &self.sidebar);
+        let handle = &side.scroll;
         // A list that changed size (the window shrank) looks again.
         let size = handle.bounds().size;
         if side.in_view.get() == Some(active) && side.in_view_at.get() == size {
@@ -205,89 +198,56 @@ impl Workspace {
         handle.set_offset(offset);
     }
 
-    /// A stack of blocks in one card (#940): the default layout's `left` is today's sidebar, its
-    /// tabs and workspaces in one list that scrolls, the account at its foot. `scroll`: where its
-    /// list keeps its scroll (a layout file's stack its own, [`Workspace::stack_scroll`]); `None`:
-    /// the sidebar's.
-    pub(super) fn render_stack(
-        &self,
-        scroll: Option<(SharedString, &gpui::ScrollHandle)>,
-        places: &[Place],
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// The sidebar: the tabs and the workspaces in one list that scrolls, the account at its foot.
+    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
         let t = *chrome(cx);
-        let mut list_body = div().flex().flex_col().pt(px(4.0)).px(px(6.0)).pb(px(8.0));
-        let tabs: Vec<Vec<PaneId>> =
-            (0..self.tabs.count()).map(|index| self.panes_in_tab(index)).collect();
-        // A tab that shows a saved workspace is that workspace's row, under Workspaces, while the
-        // layout lists the workspaces; else it is under Tabs, so no open tab is out of reach.
-        let all = !self.layout.has(&Block::Workspaces);
-        for place in places {
-            match place.block {
-                Block::Tabs => list_body = self.tab_list(list_body, &tabs, all, &t, cx),
-                Block::Workspaces => {
-                    list_body = list_body.children(self.workspace_rows(&tabs, &t, cx))
-                }
-                _ => {}
-            }
+        let tabs = self.panes_by_tab();
+        let mut rows = self.tab_list(rail_list(), &tabs, &t, cx);
+        // A pane that shows the workspaces lists them instead (#940).
+        if self.block_pane_of(Block::Workspaces).is_none() {
+            rows = rows.children(self.workspace_rows(&tabs, &t, cx));
         }
-        // Only the stack that lists the tabs follows the active one.
-        if places.iter().any(|p| p.block == Block::Tabs) {
-            let handle = scroll.as_ref().map_or(&self.sidebar.scroll, |(_, s)| *s);
-            self.keep_active_tab_in_view(handle, cx);
-        }
-        let list = match scroll {
-            Some((id, scroll)) => manifold_ui::ScrollArea::new(id, scroll),
-            None => manifold_ui::ScrollArea::new("sidebar-list", &self.sidebar.scroll),
-        };
-        let list = list.child(list_body);
-        let account = places.iter().any(|p| p.block == Block::Account).then(|| {
-            div()
-                .relative()
-                .flex_none()
-                .p(px(6.0))
-                .border_t_1()
-                .border_color(hsla(t.border_soft()))
-                .child(super::onboarding::probe(&self.onboarding.spots.account))
-                .child(account_button(false, &t, cx))
-        });
-        div()
+        self.keep_active_tab_in_view(cx);
+        let list = manifold_ui::ScrollArea::new("sidebar-list", &self.sidebar.scroll).child(rows);
+        let account = div()
             .relative()
-            .flex()
-            .flex_col()
-            .min_h(px(0.0))
-            .overflow_hidden()
-            .bg(hsla(t.bg))
-            .border(manifold_ui::line())
-            .border_color(hsla(t.border))
-            .rounded(manifold_ui::rpx(CARD_RADIUS))
-            // A theme's fill (#997) under the list.
-            .children(crate::theme::style(cx).sidebar.as_ref().map(|fill| {
-                // Inside the card's line: its radius less the line.
-                let corners = gpui::Corners::all(manifold_ui::inner_rpx(CARD_RADIUS));
-                manifold_ui::fill_layer(fill, corners).debug_selector(|| "sidebar-fill".into())
-            }))
-            // The tour's sidebar step points at the stack with the tabs.
-            .when(places.iter().any(|p| p.block == Block::Tabs), |d| {
-                d.child(super::onboarding::probe(&self.onboarding.spots.sidebar))
-            })
+            .flex_none()
+            .p(px(6.0))
+            .border_t_1()
+            .border_color(hsla(t.border_soft()))
+            .child(super::onboarding::probe(&self.onboarding.spots.account))
+            .child(account_button(false, &t, cx));
+        rail_card(&t, cx)
+            .child(super::onboarding::probe(&self.onboarding.spots.sidebar))
             .child(div().flex_1().min_h(px(0.0)).child(list))
-            .children(account)
+            .child(account)
     }
 
-    /// The `tabs` block's rows (#940): the plain tabs with their panes, the documents and Put
-    /// away, under Tabs; with `all`, the saved workspaces' open tabs among them.
+    /// The workspaces as a pane shows them (#940), in a list of their own that scrolls.
+    pub(super) fn render_workspaces_pane(&self, cx: &mut Context<Self>) -> Div {
+        let t = *chrome(cx);
+        let rows = rail_list().children(self.workspace_rows(&self.panes_by_tab(), &t, cx));
+        let scroll = &self.block_panes.scroll;
+        let list = manifold_ui::ScrollArea::new("block-workspaces", scroll).child(rows);
+        rail_card(&t, cx).child(div().flex_1().min_h(px(0.0)).child(list))
+    }
+
+    fn panes_by_tab(&self) -> Vec<Vec<PaneId>> {
+        (0..self.tabs.count()).map(|index| self.panes_in_tab(index)).collect()
+    }
+
+    /// The rows under Tabs: the plain tabs with their panes, the documents and Put away. A tab
+    /// that shows a saved workspace is that workspace's row, under Workspaces.
     fn tab_list(
         &self,
         mut list: Div,
         tabs: &[Vec<PaneId>],
-        all: bool,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Div {
         // A put-away tab is in Put away (#763).
         let plain: Vec<usize> = (0..tabs.len())
-            .filter(|&i| (all || self.saved_workspace_of(i, cx).is_none()) && !self.tabs.is_away(i))
+            .filter(|&i| self.saved_workspace_of(i, cx).is_none() && !self.tabs.is_away(i))
             .collect();
         let docs = self.side.doc_rows();
         let away = self.away_rows(tabs, t, cx);
@@ -664,8 +624,8 @@ impl Workspace {
             icons::GLOBE
         } else if self.is_agent(id) {
             self.agent_mark(id, cx)
-        } else if let Some(place) = self.block_of(id) {
-            super::block_pane::block_glyph(&place.block)
+        } else if let Some(block) = self.block_of(id) {
+            super::block_pane::block_glyph(block)
         } else if self.panes.get(&id).is_some_and(|p| p.launch.ssh.is_some()) {
             icons::SERVER
         } else if let Some(own) = icons::agent_icon(info) {
@@ -1086,7 +1046,7 @@ impl Workspace {
                             // From Home: its tab, and the sidebar its field lives in.
                             if home {
                                 ws.open_or_focus(&shown, window, cx);
-                                ws.show_tab_list();
+                                ws.sidebar.visible = true;
                             }
                             ws.begin_rename_tab(pane, window, cx)
                         }),
@@ -1094,7 +1054,6 @@ impl Workspace {
                     menu_row(pin_row(&config, &id), &id, cx),
                     super::screenshot::private_row(&config, &id, cx),
                 ];
-                items.extend(self.workspace_layout_row(&config, &id, cx));
                 items.extend(self.about_row(&id, cx));
                 items.extend(self.mcp_servers_row(&id, cx));
                 // "Sync Claude memory" (#280): this device's switch for its memory notes.
@@ -1129,7 +1088,6 @@ impl Workspace {
                 let hide = if hidden { MenuRow::Show } else { MenuRow::Hide };
                 items.push(menu_row(hide, &id, cx));
                 items.push(super::screenshot::private_row(&config, &id, cx));
-                items.extend(self.workspace_layout_row(&config, &id, cx));
                 items.extend(self.about_row(&id, cx));
                 items.extend(self.mcp_servers_row(&id, cx));
                 // "Sync Claude memory" (#280): this device's switch for its memory notes.
@@ -1440,6 +1398,30 @@ fn twisty(index: usize, folded: bool, t: &ChromeTheme) -> Stateful<Div> {
         .child(chevron)
 }
 
+/// The room the sidebar's rows lie in.
+fn rail_list() -> Div {
+    div().flex().flex_col().pt(px(4.0)).px(px(6.0)).pb(px(8.0))
+}
+
+/// The sidebar's card, a theme's fill (#997) under what goes in it.
+fn rail_card(t: &ChromeTheme, cx: &App) -> Div {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_h(px(0.0))
+        .overflow_hidden()
+        .bg(hsla(t.bg))
+        .border(manifold_ui::line())
+        .border_color(hsla(t.border))
+        .rounded(manifold_ui::rpx(CARD_RADIUS))
+        .children(crate::theme::style(cx).sidebar.as_ref().map(|fill| {
+            // Inside the card's line: its radius less the line.
+            let corners = gpui::Corners::all(manifold_ui::inner_rpx(CARD_RADIUS));
+            manifold_ui::fill_layer(fill, corners).debug_selector(|| "sidebar-fill".into())
+        }))
+}
+
 /// The account button (`.sb-me`): avatar · name · one status line · ▾, at the foot of the
 /// sidebar and of Home's actions. A click opens its menu (`openAccountMenu`, #579): the account,
 /// its sync, Settings and help, the same at both feet.
@@ -1500,46 +1482,6 @@ pub(super) fn account_button(home: bool, t: &ChromeTheme, cx: &App) -> Tip {
     let look = HoverLook::bg(Rgba::hexa(0, 0.0), t.hover).fg(t.text_dim, t.text);
     let button = hovering(id, button, look);
     Tip::new(if home { "home-account-tip" } else { "account-tip" }, tip, button)
-}
-
-/// The account menu hanging below the header's avatar (#940).
-pub(super) fn account_dropdown(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
-    open_dropdown(window, cx, MenuFamily::Context, at, account_menu_items(cx));
-}
-
-/// The account as the header shows it (#940): the avatar alone, its menu hanging below it; not
-/// `own`, the header item's `open` decides (`ShowBlock`).
-pub(super) fn header_account_button(own: bool, t: &ChromeTheme, cx: &App) -> AnyElement {
-    let mut m = crate::account::button_model(cx);
-    if super::screenshot::hides(cx, super::screenshot::Kind::Users) && m.initial.is_some() {
-        (m.name, m.initial) = ("Account".into(), Some("A".into()));
-    }
-    let ring = m.premium.as_ref().map(|_| "header-account-ring");
-    let avatar = crate::account::avatar(m.initial.clone(), ring, 22.0, tokens::UI_FONT_XS, t);
-    let id = "tool-account";
-    let button = div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .occlude()
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(28.0))
-        .rounded(manifold_ui::rpx(7.0))
-        .cursor_pointer()
-        .child(menu_anchor(Align::Right))
-        .on_click(move |e: &ClickEvent, window, cx| {
-            if own {
-                return account_dropdown(e.position(), window, cx);
-            }
-            let block = manifold_core::window_layout::Block::Account.id();
-            window.dispatch_action(Box::new(super::ShowBlock { block }), cx);
-        })
-        .child(avatar);
-    let button = hovering(id, button, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
-    Tip::new("tool-account-tip", m.tip(), button).flex_none().into_any_element()
 }
 
 /// The account menu (#579): a context menu opened UPWARD off the button pressed at `at`, its

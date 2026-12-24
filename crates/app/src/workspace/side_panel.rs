@@ -16,17 +16,16 @@ use std::rc::Rc;
 use gpui::{
     Action, AnyElement, AnyView, App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter,
     FocusHandle, MouseButton, MouseDownEvent, Pixels, Render, ScrollHandle, SharedString,
-    StyleRefinement, Subscription, Window, actions, canvas, div, point, prelude::*, px, size,
+    Subscription, Window, actions, canvas, div, point, prelude::*, px, size,
 };
 use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
 use manifold_core::doc_tabs::{DocInfo, DocKind, DocTabs, Effects};
-use manifold_core::flags::Flags;
 use manifold_core::layout::Dir;
 use manifold_core::path_links::{effective_path, ws_link_key};
 use manifold_core::sidebar::{PanelDrag, clamp_panel_width};
-use manifold_core::window_layout::{Block, Form, Node, Place};
+use manifold_core::window_layout::Block;
 use manifold_core::workspaces;
-use manifold_ui::{HoverLook, Tip, cut_text, hovering, hsla};
+use manifold_ui::{HoverLook, Tip, hovering, hsla};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
@@ -42,47 +41,6 @@ use crate::pane::PathContext;
 
 actions!(workspace, [ToggleSidePanel]);
 
-/// How `ui.sidePanelTab` names a mod's tab: `mod:<id>`.
-const MOD_TAB: &str = "mod:";
-
-/// How many mods' tabs the bar shows beside the panel's own (#1176): with more on, only the one
-/// shown stays there, and every one is in the "more" menu.
-const MOD_TABS_IN_BAR: usize = 2;
-
-/// `mods` (id and name) by name, as the bar and its menu list them (#1176).
-fn mods_by_name(mut mods: Vec<(String, String)>) -> Vec<(String, String)> {
-    mods.sort_by_cached_key(|(id, name)| (name.to_lowercase(), id.clone()));
-    mods
-}
-
-/// Whether `layout` itself shows mod `id`, which then needs no tab (#1198).
-pub(super) fn placed_mod(
-    layout: &manifold_core::window_layout::Layout,
-    id: &str,
-    cx: &App,
-) -> bool {
-    layout.shows_mod(id, crate::mods::may_replace_part(cx, id))
-}
-
-/// The mods of the user's that are on and that `layout` gives no place of their own (#1198), by
-/// name: what the bar and its menu list.
-fn tab_mods(layout: &manifold_core::window_layout::Layout, cx: &App) -> Vec<(String, String)> {
-    let mut mods = crate::mods::tabs(cx);
-    mods.retain(|(id, _)| !placed_mod(layout, id, cx));
-    mods_by_name(mods)
-}
-
-/// Which of `mods` show as tabs in the bar, and whether the "more" button goes beside them.
-fn mod_tabs_in_bar(
-    mods: Vec<(String, String)>,
-    shown: Option<&str>,
-) -> (Vec<(String, String)>, bool) {
-    if mods.len() <= MOD_TABS_IN_BAR {
-        return (mods, false);
-    }
-    (mods.into_iter().filter(|(id, _)| shown == Some(id.as_str())).collect(), true)
-}
-
 /// Opens the right panel on a tab: `"memory"`, `"files"` or `"activity"` (the picker's Memory and
 /// Files, `--actions`).
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
@@ -91,23 +49,16 @@ pub struct ShowSideTab {
     pub tab: String,
 }
 
-/// The right panel's tabs, in the order of its tab bar; then what only a layout file places as a
-/// tab or a card (#940).
+/// The right panel's tabs, in the order of its tab bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SideTab {
     Memory,
     Files,
     Activity,
-    Forwards,
-    Smoke,
-    Prompts,
-    Office,
-    Sftp,
 }
 
 impl SideTab {
-    /// The default panel's, the only ones `ui.sidePanelTab` and `ShowSideTab` name.
-    const ALL: [SideTab; 3] = [SideTab::Memory, SideTab::Files, SideTab::Activity];
+    pub(super) const ALL: [SideTab; 3] = [SideTab::Memory, SideTab::Files, SideTab::Activity];
 
     /// As `ui.sidePanelTab` keeps it.
     fn id(self) -> &'static str {
@@ -116,11 +67,6 @@ impl SideTab {
             SideTab::Files => "files",
             // Electron reads a tab it does not know as Memory (`sidePanelTabAvailable`).
             SideTab::Activity => "activity",
-            SideTab::Forwards => "forwards",
-            SideTab::Smoke => "smoke",
-            SideTab::Prompts => "prompts",
-            SideTab::Office => "office",
-            SideTab::Sftp => "sftp",
         }
     }
 
@@ -133,11 +79,6 @@ impl SideTab {
             SideTab::Memory => "Memory",
             SideTab::Files => "Files",
             SideTab::Activity => "Activity",
-            SideTab::Forwards => "Port forwards",
-            SideTab::Smoke => "Smoke tests",
-            SideTab::Prompts => "Prompts",
-            SideTab::Office => "Office",
-            SideTab::Sftp => "SFTP",
         }
     }
 
@@ -146,37 +87,16 @@ impl SideTab {
         match self {
             SideTab::Memory => Some(DocKind::Note),
             SideTab::Files => Some(DocKind::File),
-            _ => None,
+            SideTab::Activity => None,
         }
     }
 
-    /// The block a layout places this tab as (#940).
+    /// What a pane shows this tab as (#940).
     pub(super) fn block(self) -> Block {
         match self {
             SideTab::Memory => Block::Memory,
             SideTab::Files => Block::Files,
             SideTab::Activity => Block::Activity,
-            SideTab::Forwards => Block::Forwards,
-            SideTab::Smoke => Block::Smoke,
-            SideTab::Prompts => Block::Prompts,
-            SideTab::Office => Block::Office,
-            SideTab::Sftp => Block::Sftp,
-        }
-    }
-
-    /// The tab that draws `block` (#940), where this build offers it: port forwards and smoke
-    /// tests only with their flags.
-    pub(super) fn of_block(block: &Block) -> Option<SideTab> {
-        match block {
-            Block::Memory => Some(SideTab::Memory),
-            Block::Files => Some(SideTab::Files),
-            Block::Activity => Some(SideTab::Activity),
-            Block::Forwards => Flags::this_build().port_forwards.then_some(SideTab::Forwards),
-            Block::Smoke => super::smoke_checks_offered().then_some(SideTab::Smoke),
-            Block::Prompts => Some(SideTab::Prompts),
-            Block::Office => Some(SideTab::Office),
-            Block::Sftp => Some(SideTab::Sftp),
-            _ => None,
         }
     }
 
@@ -216,8 +136,6 @@ pub struct SideContext {
     /// What Files shows: the saved workspace, else in a plain tab its active pane's folder
     /// ([`Workspace::files_id`], #485).
     pub files: Option<String>,
-    /// The layout in use has an editor block (#996): Files opens each file in a tab of its own.
-    pub editor: bool,
 }
 
 /// A side tab's view (Electron's `DocSource` plus the panel itself): it draws the panel's body
@@ -259,17 +177,14 @@ pub(super) struct SidePanel {
     /// ([`fit_side_columns`](manifold_core::sidebar::fit_side_columns)).
     width: f32,
     tab: SideTab,
-    /// A mod's tab (#941) picked over `tab`: drawn after Activity, where Activity is. One that is
-    /// not on (any more) leaves `tab` shown.
-    pub(super) mod_tab: Option<String>,
     docs: DocTabs,
     mounts: Vec<Mount>,
     /// What each tab was last told.
     told: HashMap<SideTab, SideContext>,
     /// Where Activity's list is scrolled to.
     pub(super) activity_scroll: ScrollHandle,
-    /// The tabs the window drew this frame, wherever the layout put them (#940): a tab that is
-    /// not drawn and has no document open stops watching.
+    /// The tabs the window drew this frame, in the panel or in a pane (#940): a tab that is not
+    /// drawn and has no document open stops watching.
     pub(super) drawn: HashSet<SideTab>,
     /// Where the panes were drawn last, in window coordinates.
     panes_at: Rc<Cell<Bounds<Pixels>>>,
@@ -279,23 +194,18 @@ pub(super) struct SidePanel {
 
 impl SidePanel {
     /// As the config left it (`ui.knowledgePanelVisible`, `knowledgePanelWidth`, `sidePanelTab`;
-    /// a tab this build does not know opens on Memory, a mod's (`mod:<id>`) on it over Activity).
+    /// a tab this build does not know opens on Memory).
     pub(super) fn load(cx: &App) -> SidePanel {
         let ui = cx.try_global::<AppConfig>().and_then(|c| c.0.config.get("ui"));
         let get = |key: &str| ui.and_then(|u| u.get(key));
-        let saved = get("sidePanelTab").and_then(Value::as_str);
-        let mod_tab = saved.and_then(|t| t.strip_prefix(MOD_TAB)).map(str::to_owned);
+        let tab = get("sidePanelTab").and_then(Value::as_str).and_then(SideTab::from_id);
         SidePanel {
-            mod_tab: mod_tab.clone(),
             visible: get("knowledgePanelVisible").and_then(Value::as_bool).unwrap_or(false),
             wide: None,
             width: clamp_panel_width(
                 get("knowledgePanelWidth").and_then(Value::as_f64).unwrap_or(300.0) as f32,
             ),
-            tab: match mod_tab {
-                Some(_) => SideTab::Activity,
-                None => saved.and_then(SideTab::from_id).unwrap_or(SideTab::Memory),
-            },
+            tab: tab.unwrap_or(SideTab::Memory),
             docs: DocTabs::default(),
             mounts: Vec::new(),
             told: HashMap::new(),
@@ -316,7 +226,6 @@ impl SidePanel {
     pub(super) fn show(&mut self, tab: SideTab) {
         self.visible = true;
         self.tab = tab;
-        self.mod_tab = None;
     }
 
     /// The panel's stored width while it is shown, for the side columns' fit.
@@ -326,8 +235,7 @@ impl SidePanel {
 
     /// For a window `width` wide, as the sidebar ([`super::sidebar::step_aside`]).
     pub(super) fn fit_window(&mut self, width: f32) {
-        let below = super::sidebar::NARROW_WINDOW;
-        super::sidebar::step_aside(&mut self.visible, &mut self.wide, width, below);
+        super::sidebar::step_aside(&mut self.visible, &mut self.wide, width);
     }
 
     /// What the autosave writes into `ui`: the setting, which a narrow window leaves be.
@@ -337,13 +245,7 @@ impl SidePanel {
             ("knowledgePanelVisible", shown.into()),
             // Whole pixels, as Electron's drag leaves them.
             ("knowledgePanelWidth", f64::from(width).round().into()),
-            (
-                "sidePanelTab",
-                match &self.mod_tab {
-                    Some(id) => format!("{MOD_TAB}{id}").into(),
-                    None => self.tab.id().into(),
-                },
-            ),
+            ("sidePanelTab", self.tab.id().into()),
         ]
     }
 
@@ -391,28 +293,9 @@ impl Workspace {
         let events =
             cx.subscribe_in(&view, window, move |this, _, event: &DocEvent, window, cx| {
                 let doc = match event {
-                    // An editor block holds the file (#996): never over the panes, but the
-                    // keyboard goes to one the user opened.
-                    DocEvent::Open { title, tip, front } if this.editor_kind(kind) => {
-                        let info = DocInfo { title: title.clone(), tip: tip.clone() };
-                        let mut fx = this.side.docs.report(kind, Some(info), false);
-                        fx.focus = front.then_some(kind);
-                        // A node of the editor that is hidden shows (#996).
-                        if *front {
-                            this.show_block(&Block::Editor, None);
-                        }
-                        fx
-                    }
                     DocEvent::Open { title, tip, front } => {
                         let info = DocInfo { title: title.clone(), tip: tip.clone() };
                         this.side.docs.report(kind, Some(info), *front)
-                    }
-                    // Its last file closed: the keyboard goes back to the panes, as from a
-                    // document in front.
-                    DocEvent::Closed if this.editor_kind(kind) => {
-                        let mut fx = this.side.docs.report(kind, None, false);
-                        fx.back = true;
-                        fx
                     }
                     DocEvent::Closed => this.side.docs.report(kind, None, false),
                 };
@@ -444,13 +327,9 @@ impl Workspace {
     pub(super) fn toggle_side_panel(
         &mut self,
         _: &ToggleSidePanel,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The node `right` of a layout file (#940).
-        if self.layout_id.is_some() {
-            return self.toggle_node("right", window, cx);
-        }
         self.side.visible = !self.side.visible;
         cx.notify();
     }
@@ -467,7 +346,7 @@ impl Workspace {
             return;
         };
         // A pane shows it: that pane becomes the active one (#940).
-        if let Some(pane) = self.block_pane_of(&tab.block()) {
+        if let Some(pane) = self.block_pane_of(tab.block()) {
             self.activate(pane, window, cx);
         }
         self.show_tab(tab);
@@ -540,12 +419,7 @@ impl Workspace {
 
     /// A document's row was clicked: in front, with the keyboard.
     pub(super) fn show_doc(&mut self, kind: DocKind, window: &mut Window, cx: &mut Context<Self>) {
-        // In the editor block it already shows (#996): it takes the keyboard there.
-        let fx = if self.editor_kind(kind) {
-            Effects { changed: false, focus: Some(kind), back: false }
-        } else {
-            self.side.docs.show(kind)
-        };
+        let fx = self.side.docs.show(kind);
         self.doc_effects(kind, fx, window, cx);
     }
 
@@ -587,21 +461,15 @@ impl Workspace {
     /// view; the key is still swallowed), and the close-tab chord closes the document, not the
     /// tab under it. Capture listeners: they come before the chords' own.
     pub(super) fn guard_docs(&self, d: Div, cx: &mut Context<Self>) -> Div {
-        // The editor block's file has the keyboard (#996): the same as a document in front.
         fn stand_down<A: Action>(d: Div, cx: &mut Context<Workspace>) -> Div {
-            d.capture_action(cx.listener(|this, _: &A, window, cx| {
-                if this.side.front().is_some() || this.editor_has_keys(window, cx) {
+            d.capture_action(cx.listener(|this, _: &A, _, cx| {
+                if this.side.front().is_some() {
                     cx.stop_propagation();
                 }
             }))
         }
         let d = d.capture_action(cx.listener(|this, _: &CloseTab, window, cx| {
-            // The file typed in first, also under a note in front of the panes.
-            let kind = match this.side.front() {
-                _ if this.editor_has_keys(window, cx) => DocKind::File,
-                Some(kind) => kind,
-                None => return,
-            };
+            let Some(kind) = this.side.front() else { return };
             cx.stop_propagation();
             this.close_doc(kind, window, cx);
         }));
@@ -673,53 +541,25 @@ impl Workspace {
             },
             account: pane.and_then(|p| p.launch.account.clone()),
             files: open.and(self.files_id(at)),
-            editor: self.body_draws(&Block::Editor),
         }
     }
 
-    /// The tab the tabs node `node` of `places` shows (#940): the one picked last, in the default
-    /// the panel's and in a layout file the node's own, while the node has it; else its first.
-    /// `None` while it has none this version draws.
-    pub(super) fn shown_side_tab(&self, node: &Node, places: &[Place]) -> Option<SideTab> {
-        let tabs: Vec<SideTab> =
-            places.iter().filter_map(|p| SideTab::of_block(&p.block)).collect();
-        let picked = match self.node_run(node) {
-            Some(run) => run.tab,
-            None => Some(self.side.tab),
-        };
-        picked.filter(|tab| tabs.contains(tab)).or_else(|| tabs.first().copied())
-    }
-
-    /// A tabs node (the default's right panel): its tab bar over the body of `shown`.
+    /// The right panel: its tab bar with `tabs` (those no pane shows, #940) over the body of the
+    /// one picked last, or of the first while a pane shows that one.
     pub(super) fn render_side_panel(
-        &self,
-        node: &Node,
-        places: &[Place],
-        shown: SideTab,
+        &mut self,
+        tabs: &[SideTab],
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tabs = places.iter().filter_map(|p| SideTab::of_block(&p.block));
-        // #941: each mod that is on, after Activity, where the layout places Activity: there too
-        // while a pane shows Activity (#940), which takes only Activity's own tab out of `places`.
-        // shortcut: a tabs node with Activity alone goes with it, and its mods; keep it for them
-        // once a layout like that is wanted.
-        let activity = self.layout.way_to(&Block::Activity);
-        let has_activity = activity.last().is_some_and(|n| n.key == node.key);
-        let mods = if has_activity { tab_mods(&self.layout, cx) } else { Vec::new() };
-        let shown_mod = self.side.mod_tab.clone().filter(|id| mods.iter().any(|(m, _)| m == id));
-        let bar = tabs.map(|tab| {
-            let key = node.key.clone();
-            let active = tab == shown && shown_mod.is_none();
+        let shown = if tabs.contains(&self.side.tab) { self.side.tab } else { tabs[0] };
+        self.side.drawn.insert(shown);
+        let bar = tabs.iter().map(|&tab| {
+            let active = tab == shown;
             let glyph = match tab {
                 SideTab::Memory => icons::NOTE,
                 SideTab::Files => icons::FILE,
                 SideTab::Activity => icons::ACTIVITY,
-                SideTab::Forwards => icons::NAV_FORWARDS,
-                SideTab::Smoke => icons::CHECKLIST,
-                SideTab::Prompts => icons::PROMPT,
-                SideTab::Office => icons::OFFICE,
-                SideTab::Sftp => icons::TRANSFER,
             };
             let colour = if active { t.accent } else { t.text_dim };
             let glyph = icon(glyph, 18.0).text_color(hsla(colour));
@@ -742,27 +582,23 @@ impl Workspace {
                 .cursor_pointer()
                 .child(tip)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.pick_side_tab(&key, tab);
+                    this.side.show(tab);
                     cx.notify();
                 }));
             // Its fill eases in (`.rp-tab`'s transition).
             hovering(tab_id, el, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover))
         });
-        let mut bar: Vec<_> = bar.map(IntoElement::into_any_element).collect();
-        let (in_bar, more) = mod_tabs_in_bar(mods, shown_mod.as_deref());
-        for (id, name) in in_bar {
-            let active = shown_mod.as_deref() == Some(id.as_str());
-            bar.push(self.mod_tab_button(id, name, active, t, cx));
-        }
-        if more {
-            bar.push(self.mod_more_button(t, cx));
-        }
-        let body = match &shown_mod {
-            Some(id) => Some(super::mods::render_mod_tab(id, t, cx)),
-            None => self.side_body(shown, t, cx),
-        };
-        let page = shown_mod.map_or_else(|| shown.id().to_owned(), |id| format!("{MOD_TAB}{id}"));
-        side_card(t)
+        let bar: Vec<_> = bar.map(IntoElement::into_any_element).collect();
+        let body = self.side_body(shown, t, cx);
+        div()
+            .flex()
+            .flex_col()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .bg(hsla(t.bg))
+            .border_1()
+            .border_color(hsla(t.border))
+            .rounded(manifold_ui::rpx(CARD_RADIUS))
             .child(
                 div()
                     .flex()
@@ -771,123 +607,12 @@ impl Workspace {
                     .border_color(hsla(t.border_soft()))
                     .children(bar),
             )
-            // Each tab's page fades in when it is picked (`.rp-pane`); the Office and SFTP do
-            // not: their cached views would draw again at the faded frame's opacity.
-            .map(|card| {
-                let body = div().flex_1().min_h(px(0.0)).flex().flex_col().children(body);
-                if !page.starts_with(MOD_TAB) && matches!(shown, SideTab::Office | SideTab::Sftp) {
-                    return card.child(body);
-                }
-                let key = SharedString::from(format!("rp-pane-{page}"));
-                card.child(manifold_ui::motion::fade_in(body, key, cx))
-            })
-    }
-
-    /// Mod `id`'s tab in the bar: its name, cut, picked over the panel's own tab.
-    fn mod_tab_button(
-        &self,
-        id: String,
-        name: String,
-        active: bool,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let colour = if active { t.accent } else { t.text_dim };
-        let tab_id = SharedString::from(format!("side-tab-mod-{id}"));
-        let label = cut_text(SharedString::from(format!("side-tip-mod-{id}")), name)
-            .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(colour));
-        let el = div()
-            .id(tab_id.clone())
-            .debug_selector({
-                let id = id.clone();
-                move || format!("side-tab-mod-{id}")
-            })
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .justify_center()
-            .py(px(9.0))
-            .px(px(8.0))
-            .mb(px(-1.0))
-            .border_b_2()
-            .border_color(if active { hsla(t.accent) } else { gpui::transparent_black() })
-            .cursor_pointer()
-            .child(label)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.side.visible = true;
-                this.side.mod_tab = Some(id.clone());
-                cx.notify();
-            }));
-        hovering(tab_id, el, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover)).into_any_element()
-    }
-
-    /// The bar's button for every mod where more are on than show as tabs (#1176): a menu of
-    /// them by name, the shown one ticked.
-    fn mod_more_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
-        let el = div()
-            .id("side-tab-mods-more")
-            .debug_selector(|| "side-tab-mods-more".into())
-            .relative()
-            .child(manifold_ui::menu_anchor(manifold_ui::Align::Right))
-            .flex_none()
-            .flex()
-            .justify_center()
-            .py(px(9.0))
-            .px(px(10.0))
-            .mb(px(-1.0))
-            .border_b_2()
-            .border_color(gpui::transparent_black())
-            .cursor_pointer()
-            .text_color(hsla(t.text_dim))
-            .child("\u{22ef}")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                    let items = this.mod_menu(cx);
-                    manifold_ui::open_dropdown(
-                        window,
-                        cx,
-                        manifold_ui::MenuFamily::Floating,
-                        e.position,
-                        items,
-                    );
-                }),
-            );
-        let el = hovering("side-tab-mods-more", el, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
-        Tip::new("side-tip-mods-more", "All mods with a tab", el).into_any_element()
-    }
-
-    /// The "more" button's menu: every mod [`tab_mods`] lists; a pick shows its tab.
-    pub(super) fn mod_menu(&self, cx: &mut Context<Self>) -> Vec<manifold_ui::MenuItem> {
-        let shown = self.side.mod_tab.clone();
-        let ws = cx.weak_entity();
-        tab_mods(&self.layout, cx)
-            .into_iter()
-            .map(|(id, name)| {
-                let current = shown.as_deref() == Some(id.as_str());
-                let ws = ws.clone();
-                let pick = move |_: &mut Window, cx: &mut App| {
-                    let _ = ws.update(cx, |this, cx| {
-                        this.side.visible = true;
-                        this.side.mod_tab = Some(id.clone());
-                        cx.notify();
-                    });
-                };
-                manifold_ui::MenuItem::item(name, pick).current(current)
-            })
-            .collect()
-    }
-
-    /// A side tab as a card of its own, where a layout places it alone.
-    pub(super) fn render_side_card(
-        &self,
-        tab: SideTab,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let body = self.side_body(tab, t, cx);
-        side_card(t).child(div().flex_1().min_h(px(0.0)).flex().flex_col().children(body))
+            // Each tab's page fades in when it is picked (`.rp-pane`).
+            .child(manifold_ui::motion::fade_in(
+                div().flex_1().min_h(px(0.0)).flex().flex_col().children(body),
+                SharedString::from(format!("rp-pane-{}", shown.id())),
+                cx,
+            ))
     }
 
     /// What `tab` draws under its bar.
@@ -898,24 +623,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         match tab {
-            // Its board where the layout says so (#940).
-            SideTab::Activity => {
-                let place = self.layout.place(&Block::Activity);
-                Some(if place.is_some_and(|p| p.form == Some(Form::Board)) {
-                    self.render_activity_board(t, cx)
-                } else {
-                    self.render_activity_panel(t, cx)
-                })
-            }
-            SideTab::Forwards => Some(self.render_forwards_column(t, cx)),
-            SideTab::Smoke => Some(self.render_smoke_column(cx)),
-            SideTab::Prompts => Some(self.render_prompts_column(t, cx)),
-            // Cached: the office steps four times a second, and the panes and the other cached
-            // parts need not draw again for it.
-            SideTab::Office => {
-                self.office_view.clone().map(|v| v.cached(full()).into_any_element())
-            }
-            SideTab::Sftp => self.sftp_view.clone().map(|v| v.cached(full()).into_any_element()),
+            SideTab::Activity => Some(self.render_activity_panel(t, cx)),
             tab => self.side.mount(tab).map(|m| m.view.clone().into_any_element()),
         }
     }
@@ -979,7 +687,7 @@ impl Workspace {
 
     /// The pane that draws the list of the document in front (Files or Memory as a pane).
     fn doc_list_pane(&self) -> Option<PaneId> {
-        self.block_pane_of(&SideTab::of(self.side.front()?).block())
+        self.block_pane_of(SideTab::of(self.side.front()?).block())
     }
 
     /// Whether the document in front was drawn beside `pane`, the pane of its list.
@@ -1020,42 +728,6 @@ impl Workspace {
     pub(super) fn panes_in_front(&self) -> bool {
         self.page.is_none() && self.side.front().is_none()
     }
-
-    /// The view of `tab`'s document, wherever it is drawn.
-    pub(super) fn side_doc_view(&self, tab: SideTab, cx: &App) -> Option<AnyView> {
-        self.side.mount(tab).map(|m| (m.doc_view)(cx))
-    }
-
-    /// Where `tab`'s document takes the keyboard.
-    pub(super) fn side_doc_focus(&self, tab: SideTab, cx: &App) -> Option<FocusHandle> {
-        self.side.mount(tab).map(|m| (m.doc_focus)(cx))
-    }
-
-    /// The layout changed (#996): with an editor block now, the file in front goes there.
-    pub(super) fn file_to_editor(&mut self) {
-        if self.has_editor() && self.side.front() == Some(DocKind::File) {
-            self.side.send_back();
-        }
-    }
-
-    /// No editor block, and the file has the keyboard though nothing draws it (the layout lost
-    /// its editor while the user typed in it): it comes in front of the panes, where it is
-    /// drawn. A file without the keyboard stays behind; its row opens it (#996).
-    pub(super) fn keep_typed_file_drawn(&mut self, window: &Window, cx: &App) {
-        if self.has_editor() || self.side.front().is_some() {
-            return;
-        }
-        let focus = self.side_doc_focus(SideTab::Files, cx);
-        if focus.is_some_and(|f| f.contains_focused(window, cx)) {
-            let _ = self.side.docs.show(DocKind::File);
-        }
-    }
-
-    /// The keys of the document over the panes, while one is.
-    pub(super) fn front_doc_focus(&self, cx: &App) -> Option<FocusHandle> {
-        let mount = self.side.mount(SideTab::of(self.side.front()?))?;
-        Some((mount.doc_focus)(cx))
-    }
 }
 
 /// The least a document takes beside the pane of its list, each way; with less it covers all.
@@ -1085,24 +757,6 @@ fn beside(area: Bounds<Pixels>, pane: Bounds<Pixels>) -> Option<Bounds<Pixels>> 
         .filter(|&(_, _, rw, rh)| rw >= MIN_ROOM && rh >= MIN_ROOM)
         .max_by(|a, b| (a.2 * a.3).total_cmp(&(b.2 * b.3)))
         .map(|(rx, ry, rw, rh)| Bounds::new(point(px(rx), px(ry)), size(px(rw), px(rh))))
-}
-
-/// A placed view's cache box: all of its card.
-fn full() -> StyleRefinement {
-    StyleRefinement::default().size_full()
-}
-
-/// The card a side tab draws in: the panel's look.
-pub(super) fn side_card(t: &ChromeTheme) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .min_h(px(0.0))
-        .overflow_hidden()
-        .bg(hsla(t.bg))
-        .border_1()
-        .border_color(hsla(t.border))
-        .rounded(manifold_ui::rpx(CARD_RADIUS))
 }
 
 // A side tab whose document is a plain card, for checking the cover, its row and the keys under it
@@ -1179,21 +833,6 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// #1176: a few mods each have a tab; with more, only the shown one stays in the bar beside
-    /// the "more" button; each list goes by name.
-    #[test]
-    fn a_few_mods_have_tabs_and_more_go_into_the_menu() {
-        let of = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
-            pairs.iter().map(|(id, name)| (id.to_string(), name.to_string())).collect()
-        };
-        let two = of(&[("b", "Beta"), ("a", "alpha")]);
-        assert_eq!(mods_by_name(two.clone()), of(&[("a", "alpha"), ("b", "Beta")]));
-        assert_eq!(mod_tabs_in_bar(two.clone(), None), (two, false));
-        let five = mods_by_name(of(&[("e", "E"), ("d", "D"), ("c", "C"), ("b", "B"), ("a", "A")]));
-        assert_eq!(mod_tabs_in_bar(five.clone(), None), (Vec::new(), true));
-        assert_eq!(mod_tabs_in_bar(five, Some("c")), (of(&[("c", "C")]), true));
-    }
 
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(w), px(h)))

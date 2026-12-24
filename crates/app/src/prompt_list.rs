@@ -218,7 +218,7 @@ impl PromptList {
         cx.emit(PromptListEvent::Closed(None));
     }
 
-    /// The prompt `id`, as a click on its row would pick it: a layout's prompts column (#940).
+    /// The prompt `id`, as a click on its row would pick it: the Prompts pane's rows (#940).
     pub fn pick(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(at) = self.shown.iter().position(|p| p.id == id) {
             self.choose_at(at, window, cx);

@@ -12,7 +12,6 @@ mod agent_folder;
 mod agents;
 mod apply;
 mod areas;
-mod arrange;
 mod block_pane;
 mod boot;
 mod browser;
@@ -20,10 +19,6 @@ mod card;
 mod cat;
 mod chord_hud;
 mod context;
-pub(crate) mod customise;
-mod dropdown;
-mod editor;
-mod floats;
 mod git;
 mod handoff;
 mod helpers;
@@ -31,13 +26,7 @@ mod home;
 mod host_paste;
 mod lane_compare;
 mod lanes;
-mod layouts;
-mod look;
 mod memory;
-mod mod_canvas;
-mod mod_motion;
-mod mod_parts;
-mod mods;
 mod office;
 pub(crate) mod onboarding;
 mod parts;
@@ -61,7 +50,6 @@ mod tearoff;
 mod titlebar;
 mod worktrees;
 
-pub(crate) use git::service as git_service;
 pub(crate) use memory::bindings as memory_bindings;
 pub use settings::{OpenSettings, bindings as settings_bindings};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
@@ -71,10 +59,6 @@ pub use agents::SplitAgent;
 pub use block_pane::OpenBlockPane;
 pub(crate) use block_pane::pane_blocks;
 pub use browser::SplitBrowser;
-pub use customise::{AskManifold, OpenCustomise};
-pub use dropdown::ShowBlock;
-pub(crate) use layouts::choices as layout_choices;
-pub use layouts::{Duplicate, LayoutsMenu, NextLayout, SetLayout, duplicate_choices};
 pub use office::OpenOffice;
 pub use prompts::{OpenPrompts, UsePrompt};
 pub(crate) use pulse::notice;
@@ -102,7 +86,6 @@ use manifold_core::flags::Flags;
 use manifold_core::frame_size::FrameSize;
 use manifold_core::keep_terminals::KeepTerminals;
 use manifold_core::layout::{self, Dir, PaneId, Rect, Tabs, Toward, drag_pair, neighbor};
-use manifold_core::layout_look::THEME_IS_PICKED;
 use manifold_core::palette::ThemeId;
 use manifold_core::pane_drop::DropZone;
 use manifold_core::picker::{ActionState, Flag};
@@ -312,15 +295,6 @@ enum Drag {
     Sidebar(SidebarDrag),
     /// The right panel's divider.
     Panel(PanelDrag),
-    /// The divider beside the node `key` of the layout file `layout` (#940): the pointer along
-    /// its line as the drag started, and what the node's length does from there.
-    Node {
-        layout: String,
-        key: String,
-        dir: Dir,
-        from: f32,
-        grip: manifold_core::window_layout::Divider,
-    },
 }
 
 /// The boot screen: up until the first shell prints, then fading out, then gone.
@@ -353,39 +327,16 @@ pub struct Workspace {
     side: side_panel::SidePanel,
     /// The sidebar with the tabs and the workspaces.
     sidebar: sidebar::SidebarState,
-    /// How the window is arranged (#940): the default, or the layout file in use as last read good.
-    layout: Rc<manifold_core::window_layout::Layout>,
-    /// The layout file shown (`layouts/<id>.json`); `None`: the default.
-    layout_id: Option<String>,
-    /// The tab whose layout the window took last (#940): a switch to another takes its own.
-    layout_tab: Option<layout::TabKey>,
-    /// The layout file the window wants (#940): the tab's workspace's, the one in use, or the
-    /// user's pick since the last switch of tabs. It may not show (gone, broken), and then it
-    /// shows once it reads good.
-    layout_want: Option<String>,
-    /// The way back was taken (#940): no workspace's own layout until a layout is picked again.
-    layout_back: bool,
-    /// The saved workspaces whose layout file this device lacks, told so once this run.
-    layout_told: HashSet<String>,
-    /// Each layout file's nodes as the user left them this run, by layout and node key (#940).
-    nodes: HashMap<String, HashMap<String, areas::NodeRun>>,
-    /// Arrange (#940), while it is on: the layout file shown is rearranged by hand. Never on
-    /// while the default shows.
-    arrange: Option<arrange::Arranging>,
-    /// The smoke-test list where a layout places it, made on its first draw (#940).
+    /// The smoke-test list a pane shows, made on its first draw (#940).
     smoke_list: std::cell::OnceCell<Entity<smoke::SmokeList>>,
-    /// The prompt library's column where a layout places it (#940).
+    /// The prompt library's column a pane shows (#940).
     prompt_column: prompts::PromptColumn,
     /// Where the port forwards' column is scrolled to (#940).
     forwards_scroll: gpui::ScrollHandle,
-    /// The Office and the SFTP browser in this window, made the first time a layout places them
+    /// The Office and the SFTP browser in this window, made the first time a pane shows them
     /// (#940); their own windows are `open`'s.
     office_view: Option<Entity<office::Office>>,
     sftp_view: Option<Entity<crate::sftp::SftpWindow>>,
-    /// A header button's block dropped down over the panes (#940), and the last one a press
-    /// outside closed, with where: that press on its button is no new drop.
-    dropped: Option<dropdown::Dropped>,
-    dropped_shut: Option<(manifold_core::window_layout::Block, gpui::Point<Pixels>)>,
     /// The Files tab, which a pane's clicked path opens in (#848).
     files: Option<Entity<crate::files_panel::FilesPanel>>,
     /// The Memory tab, whose unsaved note a quit names.
@@ -420,23 +371,12 @@ pub struct Workspace {
     page: Option<AnyView>,
     /// The in-app cards about panes that want the user, where Settings puts them (#688).
     notices: NoticeStack,
-    /// The mods' dialogs, popups and windows, and the parts a layout puts a mod in place of
-    /// (#1023).
-    mod_parts: mod_parts::ModParts,
-    /// The floating blocks as the user left them this run (#1023), by layout and float key.
-    floats: HashMap<(String, String), floats::FloatRun>,
-    /// The views `check_mod` waits to have measured in the next frame (#1170).
-    mod_sizes: Vec<mods::SizeWanted>,
     /// Where they were drawn last: they lie over a card at a pane there (#557).
     notices_at: Rc<Cell<Bounds<Pixels>>>,
     /// The agents' open questions (#401, #410), one card each.
     asks: Vec<agent_asks::AgentAsk>,
-    /// The mods' cards (#941), in the same stack.
-    mod_asks: Vec<mods::ModAsk>,
     /// The pane whose card the pointer is over (#557): the other panes dim meanwhile.
     ask_hover: Option<PaneId>,
-    /// The pane the pointer is on, while the layout's pane header shows on hover (#1022).
-    header_hover: Option<PaneId>,
     /// Where their stack is scrolled, when the cards are taller than the window.
     asks_scroll: gpui::ScrollHandle,
     /// Where their stack at the top right was drawn last: the notices there go under it (#688).
@@ -479,8 +419,6 @@ pub struct Workspace {
     cat: cat::CatHome,
     /// Lane tasks waiting for their Claude to come up.
     briefs: Vec<lanes::Brief>,
-    /// The Customise drawer and its agent (#995).
-    customise: customise::Drawer,
     /// The worktrees of the lanes marked Keep in "Compare lanes…".
     /// shortcut: gone with the app, save them if a mark should outlast a restart.
     kept_lanes: std::collections::HashSet<String>,
@@ -546,8 +484,6 @@ pub(super) const NO_ROOM: &str = "No room for another pane here";
 struct Drags {
     /// A divider being dragged: between two panes, beside the sidebar or the right panel.
     divider: Option<Drag>,
-    /// A floating block pressed or dragged (#1023).
-    float: Option<floats::FloatDrag>,
     /// The pane-header drag now in flight, until GPUI reports that no drag remains.
     header: Option<tearoff::HeaderDrag>,
     /// While a pane header is dragged: the pane it would land on and what it would do there, as
@@ -664,7 +600,7 @@ impl Render for PaneDrag {
     }
 }
 
-/// The chip that follows the pointer while a pane's header, or a head in Arrange, is dragged.
+/// The chip that follows the pointer while a pane's header is dragged.
 fn drag_label(label: SharedString, cx: &gpui::App) -> Div {
     let t = *chrome(cx);
     div()
@@ -798,7 +734,6 @@ impl Workspace {
         if let Some(holders) = launcher.holders() {
             holders.end_with_panes();
         }
-        let (layout_id, layout) = layouts::at_start(cx);
         let mut this = Self {
             tabs,
             panes: HashMap::new(),
@@ -813,21 +748,11 @@ impl Workspace {
             maximized: HashSet::new(),
             side: side_panel::SidePanel::load(cx),
             sidebar: sidebar::SidebarState::load(cx),
-            layout: Rc::new(layout),
-            layout_id,
-            layout_tab: None,
-            layout_want: crate::layout_files::in_use(cx),
-            layout_back: false,
-            layout_told: HashSet::new(),
-            nodes: HashMap::new(),
-            arrange: None,
             smoke_list: std::cell::OnceCell::new(),
             prompt_column: prompts::PromptColumn::default(),
             forwards_scroll: gpui::ScrollHandle::new(),
             office_view: None,
             sftp_view: None,
-            dropped: None,
-            dropped_shut: None,
             files: None,
             memory: None,
             overlay: {
@@ -856,14 +781,9 @@ impl Workspace {
             saved: saved::Saved::default(),
             page: None,
             notices: NoticeStack::default(),
-            mod_parts: Default::default(),
-            floats: HashMap::new(),
-            mod_sizes: Vec::new(),
             notices_at: Rc::default(),
             asks: Vec::new(),
-            mod_asks: Vec::new(),
             ask_hover: None,
-            header_hover: None,
             asks_scroll: gpui::ScrollHandle::new(),
             asks_at: Rc::default(),
             notice_hover: None,
@@ -882,7 +802,6 @@ impl Workspace {
             jumped: None,
             cat: Default::default(),
             briefs: Vec::new(),
-            customise: Default::default(),
             kept_lanes: Default::default(),
             handoffs: HashSet::new(),
             esc: EscPair::default(),
@@ -1026,13 +945,6 @@ impl Workspace {
         cx.observe_global_in::<crate::theme_files::ThemeFiles>(window, Self::follow_theme_files)
             .detach();
         cx.defer_in(window, Self::follow_theme_files);
-        // #940: the layout file in use follows the layouts folder.
-        cx.observe_global_in::<crate::layout_files::LayoutFiles>(window, Self::follow_layout_files)
-            .detach();
-        cx.defer_in(window, Self::layout_at_start);
-        // #941: a mod's tab follows what it shows, and its failure shows once.
-        cx.observe_global_in::<crate::mods::Mods>(window, Self::mods_changed).detach();
-        cx.defer_in(window, Self::mods_changed);
     }
 
     /// The chord HUD sees every key press of this window before anything acts on it.
@@ -1060,7 +972,7 @@ impl Workspace {
     /// The documents with unsaved changes a quit would lose: the file in Files, the note being
     /// edited in Memory and the file in the SFTP window's editor, which goes with the app (#856).
     fn unsaved_docs(&self, cx: &gpui::App) -> Vec<String> {
-        let file = self.files.as_ref().map(|files| files.read(cx).unsaved(cx)).unwrap_or_default();
+        let file = self.files.as_ref().and_then(|files| files.read(cx).unsaved(cx));
         let note = self.memory.as_ref().and_then(|memory| memory.read(cx).unsaved(cx));
         let sftp = self.sftp_window().and_then(|w| w.read(cx).ok()?.unsaved(cx));
         let placed = self.sftp_view.as_ref().and_then(|v| v.read(cx).unsaved(cx));
@@ -1185,8 +1097,6 @@ impl Workspace {
     /// Writes the session now, on this thread: the app is about to end.
     fn flush(&mut self, cx: &mut Context<Self>) {
         self.finish_starts();
-        // The Customise agent (#995) is no session's: it ends now.
-        self.end_customise(cx);
         // #765: the panes' programs run on in their holders, whatever ends the panes now.
         if let Some(holders) = self.launcher.holders() {
             holders.keep();
@@ -1391,8 +1301,6 @@ impl Workspace {
             PaneEvent::PasteImageOnHost(image) => {
                 this.paste_image_on_host(id, image.clone(), window, cx)
             }
-            PaneEvent::Menu(at) => this.open_terminal_menu(id, *at, window, cx),
-            PaneEvent::Link(url) => this.ask_links(url.clone(), cx),
         })
     }
 
@@ -1532,8 +1440,6 @@ impl Workspace {
             self.close_arm.pane = None;
         }
         let previous = std::mem::replace(&mut self.active, id);
-        // Another tab: its saved workspace's layout, or the one in use (#940).
-        self.follow_tab_layout(window, cx);
         self.activity.seen(id);
         // Made the active pane in a window the user is in: looked at. The pane that is active
         // already when its agent finishes takes a click or a key for that.
@@ -2092,16 +1998,6 @@ impl Workspace {
     fn escape_maximized(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let m = &e.keystroke.modifiers;
         let bare = !(m.control || m.alt || m.shift || m.platform || m.function);
-        // A mod's dialog or popup goes first (#1023).
-        if e.keystroke.key == "escape" && bare && self.close_top_overlay(cx) {
-            cx.stop_propagation();
-            return;
-        }
-        // A block dropped down from the header goes first (#940).
-        if e.keystroke.key == "escape" && bare && self.close_dropped(cx) {
-            cx.stop_propagation();
-            return;
-        }
         if e.keystroke.key != "escape" || !bare || self.maximized_in_tab().is_none() {
             return;
         }
@@ -2163,11 +2059,7 @@ impl Workspace {
         self.swap(Toward::Down, cx);
     }
 
-    /// The node `left` of the layout: the sidebar in the default.
-    fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout_id.is_some() {
-            return self.toggle_node("left", window, cx);
-        }
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.visible = !self.sidebar.visible;
         cx.notify();
     }
@@ -2281,43 +2173,15 @@ impl Workspace {
         }
     }
 
-    /// The layout's own look as the theme leaves it (#1022): the look every node's goes over.
-    /// Its background is the window's, drawn under everything ([`Self::root_background`]).
-    fn root_look(&self, cx: &gpui::App) -> manifold_core::layout_look::Look {
-        let style = crate::theme::style(cx);
-        let look = self.layout.look.clone();
-        let look = manifold_core::layout_look::with_theme(look, style, THEME_IS_PICKED, false);
-        manifold_core::layout_look::Look { background: None, ..look }
-    }
-
-    /// The layout's own background, under the title bar and the body (#1022); `None` without
-    /// one, or where the theme's `ground` or picture lies, which it gives way to.
-    fn root_background(&self, cx: &gpui::App) -> Option<manifold_core::layout_look::Paint> {
-        let themed =
-            crate::theme::style(cx).ground.is_some() || crate::theme::background(cx).is_some();
-        if themed && THEME_IS_PICKED {
-            return None;
-        }
-        self.layout.look.background.clone()
-    }
-
     /// The row the sidebar and the panes share: the window less the gutter on both sides.
     fn row_width(window: &Window) -> f32 {
         f32::from(window.viewport_size().width) - 2.0 * GUTTER
     }
 
     fn drag_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drags.float.is_some() {
-            if event.pressed_button != Some(MouseButton::Left) {
-                self.drop_float(window, cx);
-            } else {
-                self.drag_float(event, cx);
-            }
-            return;
-        }
         let Some(drag) = &self.drags.divider else { return };
         if event.pressed_button != Some(MouseButton::Left) {
-            return self.end_divider_drag(window, cx);
+            return self.end_divider_drag(cx);
         }
         match drag {
             Drag::Split { split, index, dir, from, sizes, room, children } => {
@@ -2350,36 +2214,19 @@ impl Workspace {
                 self.drag_panel(drag, event.position.x.into(), window);
                 cx.notify();
             }
-            Drag::Node { layout, key, dir, from, grip } => {
-                let at = f32::from(match dir {
-                    Dir::Row => event.position.x,
-                    Dir::Column => event.position.y,
-                });
-                let (layout, key, size) = (layout.clone(), key.clone(), grip.size_at(at - from));
-                // A layout that changed under the drag has no such node any more.
-                if !self.drag_node(&layout, &key, size) {
-                    self.drags.divider = None;
-                }
-                cx.notify();
-            }
         }
     }
 
-    fn drag_end(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drop_float(window, cx) {
-            return;
-        }
-        self.end_divider_drag(window, cx);
+    fn drag_end(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.end_divider_drag(cx);
     }
 
-    /// A divider is let go: a layout file's node keeps its new size in the file (#940).
-    fn end_divider_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(drag) = self.drags.divider.take() else { return };
-        cx.notify();
-        if let Drag::Node { layout, key, .. } = drag {
-            self.write_node_size(&layout, &key, window, cx);
+    fn end_divider_drag(&mut self, cx: &mut Context<Self>) {
+        if self.drags.divider.take().is_some() {
+            cx.notify();
         }
     }
+
     /// What a pane is called: its name (every pane gets one when it opens).
     fn pane_label(&self, id: PaneId) -> SharedString {
         self.tabs
@@ -2403,7 +2250,7 @@ impl Workspace {
         } else {
             pill.opacity(0.0).group_hover("divider", |s| s.opacity(0.55))
         };
-        // In the middle of the gap, however wide a layout makes it (#1022).
+        // In the middle of the gap.
         match dir {
             Dir::Row => {
                 pill.top(px(14.0)).bottom(px(14.0)).left(relative(0.5)).ml(px(-2.0)).w(px(4.0))
@@ -2481,9 +2328,7 @@ impl Workspace {
         let shares = layout::shares(split);
         let pair = (shares[index], shares[index + 1]);
         let children = child_ids(Some(split));
-        // The layout's gap between panes (#1022), else today's.
-        let gap = self.pane_gap();
-        let gutters = gap * (children.len() - 1) as f32;
+        let gutters = GUTTER * (children.len() - 1) as f32;
         let gutter = div()
             .id(ElementId::Name(format!("divider-{id}-{index}").into()))
             .group("divider")
@@ -2515,8 +2360,8 @@ impl Workspace {
                 }),
             );
         match dir {
-            Dir::Row => gutter.w(px(gap)).h_full().cursor_col_resize(),
-            Dir::Column => gutter.h(px(gap)).w_full().cursor_row_resize(),
+            Dir::Row => gutter.w(px(GUTTER)).h_full().cursor_col_resize(),
+            Dir::Column => gutter.h(px(GUTTER)).w_full().cursor_row_resize(),
         }
         .into_any_element()
     }
@@ -2661,7 +2506,6 @@ pub(crate) fn picker_flags() -> Vec<Flag> {
     flags.extend(on.acp_pane.then_some(Flag::AgentPane));
     flags.extend(on.port_forwards.then_some(Flag::PortForwards));
     flags.extend(smoke_checks_offered().then_some(Flag::SmokeChecks));
-    flags.extend(on.customise.then_some(Flag::Customise));
     flags
 }
 
@@ -2741,21 +2585,13 @@ impl Workspace {
             .on_action(cx.listener(Self::open_office))
             .on_action(cx.listener(Self::open_activity))
             .on_action(cx.listener(Self::open_smoke_checks))
-            .on_action(cx.listener(Self::open_customise))
-            .on_action(cx.listener(Self::ask_manifold))
             .on_action(cx.listener(Self::open_sftp))
             .on_action(cx.listener(Self::open_port_forwards))
             .on_action(cx.listener(Self::port_forwards_menu))
             .on_action(cx.listener(Self::flip_split))
             .on_action(cx.listener(Self::next_waiting))
             .on_action(cx.listener(Self::toggle_screenshot_mode))
-            .on_action(cx.listener(Self::set_layout))
-            .on_action(cx.listener(Self::duplicate))
-            .on_action(cx.listener(Self::next_layout))
-            .on_action(cx.listener(Self::show_block_action))
             .on_action(cx.listener(Self::open_block_pane_action))
-            .on_action(cx.listener(Self::layouts_menu))
-            .on_action(cx.listener(Self::toggle_arrange))
             .when(cfg!(debug_assertions), |d| {
                 #[cfg(debug_assertions)]
                 let d = d
@@ -2795,20 +2631,16 @@ fn fade_cover(id: impl Into<ElementId>, t: &ChromeTheme, cx: &gpui::App) -> impl
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_detached_origins(cx);
-        self.feed_mods(cx);
         let width = f32::from(window.viewport_size().width);
         self.sidebar.fit_window(width);
         self.side.fit_window(width);
-        self.fit_nodes(width);
         self.make_block_views(window, cx);
-        self.keep_typed_file_drawn(window, cx);
         let t = *chrome(cx);
         // A header drag that ended anywhere but on a pane leaves no preview behind.
         if !cx.has_active_drag() {
             self.drags.drop_hint = None;
             self.drags.shift = false;
             self.finish_header_drag(window, cx);
-            self.forget_arrange_hint();
         }
         // Discord shows the counts and the active tab's workspace, and every change of them comes
         // through here.
@@ -2825,7 +2657,6 @@ impl Render for Workspace {
             cx.global_mut::<crate::Discord>().0.push(view);
         }
         self.place_asks(window, cx);
-        self.sync_mod_parts(cx);
         // A maximized pane is drawn as if it were the tab's only one.
         let tab = match self.maximized_in_tab() {
             Some(id) => tree::create_leaf(&layout::leaf_id(id), None),
@@ -2869,11 +2700,9 @@ impl Render for Workspace {
                         self.maximized_in_tab()
                             .map(|id| fade_cover(("maximized-in", id as usize), &t, cx)),
                     );
-                // The sidebar, the panel and the rest where the layout puts them (#940).
                 self.render_body(view, window, cx)
             }
         };
-        let dropped = self.render_dropped(&t, window, cx);
         self.tell_side_tabs(window, cx);
         let content = div()
             .key_context("Workspace")
@@ -2903,51 +2732,23 @@ impl Render for Workspace {
                     d.child(crate::browser_pane::ground(holes, hsla(t.ground)))
                 } else {
                     // A theme's fill and image lie on the ground, under the title bar and panes
-                    // (#997); not where a page leaves its holes. A layout's own background
-                    // (#1022) where the theme has neither; with `windowBlur` no opaque ground
-                    // under it, so the desktop shows through its translucent colours.
+                    // (#997); not where a page leaves its holes.
                     let layer = crate::theme::ground_layer(window.viewport_size(), cx);
-                    let own = self.root_background(cx).map(|paint| {
-                        look::paint_layer(&paint, 0.0).debug_selector(|| "look-bg-root".into())
-                    });
-                    let blur = self.layout.look.window_blur;
-                    d.when(!blur, |d| d.bg(hsla(t.ground))).children(layer).children(own)
+                    d.bg(hsla(t.ground)).children(layer)
                 }
             })
             .text_color(hsla(t.text))
             .font_family(ui_font())
             .line_height(relative(tokens::LINE_HEIGHT))
             .child(self.title_bar(cx))
-            .children(self.render_answer_line(&t, cx))
-            .children(self.render_arrange_bar(&t, cx))
-            // Beside the open Customise drawer, not under it (#1172).
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .pr(px(self.drawer_room()))
-                    .child(body),
-            )
-            .children(dropped)
+            .child(body)
             // Over the title bar and the panes, under the menus, dialogs and cards.
             .children(self.render_cat(cx))
-            // A mod's dialogs and popups (#1023): over the window, under every native card.
-            .children(self.render_mod_overlays(&t, window, cx))
-            // A float being dragged takes the pointer until it is let go (#1023).
-            .children(self.render_float_cover(cx))
-            .children(self.render_mod_sizes(&t))
             // Under Settings and the dialogs' dim (#1182): a notice that stays covers none of
             // their controls.
-            .map(|d| match self.render_mod_notices(&t, window, cx) {
-                // A layout's notification mod in their place (#1023).
-                Some(notices) => d.child(notices),
-                None => d.children(self.render_notices(&t, window, cx)),
-            });
+            .children(self.render_notices(&t, window, cx));
         // The overlay beside the content, not in it: no workspace key acts behind a dialog.
-        // The Customise drawer (#995) over Settings too: the user sees what it changes.
-        let content = self.with_settings(content).children(self.render_drawer(&t, cx));
+        let content = self.with_settings(content);
         let root = manifold_ui::window_root(content, &self.overlay)
             .capture_key_down(cx.listener(Self::way_back_key));
         self.with_hud(root, cx)

@@ -219,16 +219,6 @@ impl Checks {
         &self.list
     }
 
-    /// The list as `manifold.smokeChecks()` gives it (#1072), newest first: each check's `id`,
-    /// `text`, the line under it (`detail`), `state` (`open`, `works`, `fails`) and `note`.
-    pub fn to_mods(&self) -> Value {
-        let one = |c: &Check| {
-            json!({ "id": c.id, "text": c.text, "detail": c.detail(), "state": c.state.id(),
-                "note": c.note })
-        };
-        Value::Array(self.list.iter().map(one).collect())
-    }
-
     pub fn get(&self, id: u64) -> Option<&Check> {
         self.list.iter().find(|c| c.id == id)
     }

@@ -15,6 +15,7 @@ use manifold_core::flags::Flags;
 use manifold_core::port_forward::{self as pf, Field, Kind, PortForward};
 use manifold_core::ssh::{SshRef, label as server_label, target_list};
 use manifold_core::ssh_form::parse_port;
+use manifold_core::window_layout::Block;
 use manifold_ui::{
     Button, ButtonVariant, MenuFamily, MenuItem, Pressed, ScrollArea, Select, SelectEvent, Size,
     Switch, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, confirm, cut_text, hsla,
@@ -520,7 +521,7 @@ impl ForwardsEditor {
     }
 }
 
-/// A forward's row as Settings' list and a layout's column show it (#940): its name, what it does
+/// A forward's row as Settings' list and a pane show it (#940): its name, what it does
 /// or why it cannot run, its state's dot and its switch.
 fn forward_row(
     i: usize,
@@ -997,78 +998,14 @@ fn port_only(f: &PortForward) -> String {
     }
 }
 
-/// The forwards as `manifold.forwards()` gives them (#1073), in the list's order: each one's
-/// `id`, `name`, `line` (what it forwards, or why it cannot run), `state` (`on`, `connecting`,
-/// `failed`, `off`), `why` (a failure's words) and whether it can be switched (`usable`). Screenshot
-/// mode hides as the title bar's menu does.
-pub(crate) fn forwards_for_mods(cx: &App) -> Value {
-    let profiles = crate::config::list(cx, "sshProfiles");
-    let targets = target_list(&profiles, &[]);
-    let hosts = !screenshot::hides(cx, ScreenshotKind::Hosts);
-    let words = !screenshot::hides_any(cx);
-    let one = |(n, raw): (usize, &Value)| {
-        let id = id_of(raw).unwrap_or_default().to_owned();
-        let status = cx.try_global::<PortForwards>().map_or(Status::Off, |p| p.status(&id));
-        let (name, parsed) = facts(raw, &profiles);
-        let name =
-            if screenshot::shows_target(&name, cx) { name } else { format!("Forward {}", n + 1) };
-        let line = match &parsed {
-            Err(why) => why.clone(),
-            Ok(f) if !hosts => port_only(f),
-            Ok(f) => match server_label(&f.ssh, &targets) {
-                // A server named with a user (`ann@db`) hides as the forward's name does.
-                server if server.is_empty() || !screenshot::shows_target(&server, cx) => {
-                    pf::summary(f)
-                }
-                server => format!("{} \u{b7} {server}", pf::summary(f)),
-            },
-        };
-        let on = matches!(status, Status::On | Status::Connecting { .. });
-        let state = match &status {
-            Status::On => "on",
-            Status::Connecting { .. } => "connecting",
-            Status::Failed(_) => "failed",
-            Status::Off => "off",
-        };
-        let why = matches!(status, Status::Failed(_))
-            .then(|| if words { status_text(&status) } else { "Failed".to_owned() });
-        json!({ "id": id, "name": name, "line": line, "state": state, "why": why,
-            "usable": parsed.is_ok() || on })
-    };
-    Value::Array(forwards(cx).iter().enumerate().map(one).collect())
-}
-
 impl Workspace {
-    /// `manifold.forwards.switch(id, on)` and `.edit()` of a mod's click (#1073): as the list's
-    /// switch, and its "Edit forwards…".
-    pub(crate) fn forwards_act(
-        &mut self,
-        act: &str,
-        args: &Value,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !Flags::this_build().port_forwards {
-            return;
-        }
-        match (act, args["id"].as_str(), args["on"].as_bool()) {
-            ("forwards.switch", Some(id), Some(true)) => PortForwards::switch_on(id, cx),
-            ("forwards.switch", Some(id), Some(false)) => PortForwards::switch_off(id, cx),
-            ("forwards.edit", ..) => self.open_settings_on(Cat::Forwards, window, cx),
-            _ => {}
-        }
-    }
-
-    /// Each forward's state as the forwards column draws it, while it is drawn (#940); else none.
+    /// Each forward's state as the pane with them draws it, while one does (#940); else none.
     pub(crate) fn forwards_drawn(&self, cx: &App) -> Vec<Status> {
-        // A mod reads them too (#1073): each change reaches it as the window draws.
-        let drawn = self.side.drawn.contains(&crate::workspace::side_panel::SideTab::Forwards)
-            || crate::mods::any_running(cx);
-        if drawn { states(cx) } else { Vec::new() }
+        if self.block_pane_of(Block::Forwards).is_some() { states(cx) } else { Vec::new() }
     }
 
-    /// The port forwards where a layout places `forwards` (#940): Settings' rows with their
-    /// switches, and its editor at the foot; with none yet, a way to make one.
+    /// The port forwards in a pane (#940): Settings' rows with their switches, and the way to its
+    /// editor at the foot; with none yet, a way to make one.
     pub(crate) fn render_forwards_column(
         &self,
         t: &ChromeTheme,
@@ -2153,123 +2090,44 @@ mod tests {
         assert_eq!(cx.opened_url().as_deref(), Some("http://localhost:8080"));
     }
 
-    /// #940: WHEN a layout places the port forwards in the body THEN each shows there with its
-    /// switch, which switches it.
+    /// #940: the port forwards opened as a pane show there, each with its switch, which switches
+    /// it.
     #[gpui::test]
     fn the_forwards_column_lists_and_switches(cx: &mut TestAppContext) {
         if !Flags::this_build().port_forwards {
             return;
         }
         let (view, cx) = main_on(two(), cx);
-        let text = r#"{"body":{"row":["panes",{"block":"forwards","size":320}]}}"#;
-        crate::workspace::areas::tests::use_file(&view, text, cx);
+        open_as_pane(&view, cx);
         assert!(cx.debug_bounds("pf-switch-0").is_some(), "the first forward is not listed");
         // A change of state that keeps what runs asks for its own frame (no draw here).
         cx.update(|_, cx| PortForwards::fake_on("a1", cx));
         assert!(cx.debug_bounds("pf-dot-0-on").is_some(), "the forward that is on is not shown");
         let connecting = Status::Connecting { retry_in_s: None };
         cx.update(|_, cx| PortForwards::fake_state("a1", connecting, cx));
-        assert!(cx.debug_bounds("pf-dot-0-connecting").is_some(), "the column shows an old state");
+        assert!(cx.debug_bounds("pf-dot-0-connecting").is_some(), "the pane shows an old state");
         click("pf-switch-1", cx);
         let refused = Status::Failed("Not a usable SSH host".into());
         assert_eq!(status("b2", cx), refused, "the switch did not switch it on");
         assert_eq!(settings_page(&view, cx), None, "the switch opened Settings");
     }
 
-    /// #940: with no port forward yet the column offers to make one, in Settings.
+    fn open_as_pane(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_block_pane(Block::Forwards, window, cx))
+        });
+        draw(cx);
+    }
+
+    /// #940: with no port forward yet the pane offers to make one, in Settings.
     #[gpui::test]
     fn the_forwards_column_without_forwards_offers_one(cx: &mut TestAppContext) {
         if !Flags::this_build().port_forwards {
             return;
         }
         let (view, cx) = main_on(json!([]), cx);
-        let text = r#"{"body":{"row":["panes",{"block":"forwards","size":320}]}}"#;
-        crate::workspace::areas::tests::use_file(&view, text, cx);
+        open_as_pane(&view, cx);
         click("button:forwards-new", cx);
         assert_eq!(settings_page(&view, cx), Some(Cat::Forwards));
-    }
-
-    /// #1073: WHEN a layout names `manifold-forwards` THEN it lists each forward with its state;
-    /// WHEN the user turns one off there THEN it stops.
-    #[gpui::test]
-    fn the_forwards_mod_lists_each_with_its_state_and_switches_it(cx: &mut TestAppContext) {
-        if !Flags::this_build().port_forwards || !crate::mods::enabled() {
-            return;
-        }
-        use manifold_mods::runner::Out;
-        use manifold_mods::view::Node;
-        let (view, cx) = main_on(two(), cx);
-        cx.update(|_, cx| {
-            PortForwards::fake_on("a1", cx);
-            PortForwards::fake_state("b2", Status::Failed("Port in use: bind failed".into()), cx);
-        });
-        let facts = cx.update(|_, cx| forwards_for_mods(cx));
-        assert_eq!(facts[0]["state"], "on");
-        assert_eq!(
-            (&facts[1]["state"], &facts[1]["why"]),
-            (&json!("failed"), &json!("Port in use: bind failed"))
-        );
-        let tmp = tempfile::tempdir().unwrap();
-        let item =
-            manifold_core::shipped::MODS.iter().find(|m| m.id == "manifold-forwards").unwrap();
-        let file = |name: &str| item.files.iter().find(|(p, _)| *p == name).unwrap().1;
-        let mods = [(item.id, file("mod.json"), file("main.js"))];
-        let said = cx.update(|_, cx| crate::mods::test_mods(cx, tmp.path(), &mods));
-        let text = r#"{"body":{"row":["panes",{"block":"mod:manifold-forwards","size":300}]}}"#;
-        let layout = manifold_core::window_layout::parse("test", text).layout.unwrap();
-        cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                ws.layout = std::rc::Rc::new(layout);
-                cx.notify();
-            })
-        });
-        draw(cx);
-        fn find(node: &Node, f: &dyn Fn(&Node) -> bool) -> Option<u32> {
-            match node {
-                Node::Button { click, .. } if f(node) => Some(*click),
-                Node::Column(parts) | Node::Row(parts) => parts.iter().find_map(|p| find(p, f)),
-                _ => None,
-            }
-        }
-        let turn_off = |n: &Node| matches!(n, Node::Button { label, .. } if label == "Turn off");
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let mut click = None;
-        let mut acted = false;
-        while !acted {
-            let left = end.saturating_duration_since(std::time::Instant::now());
-            let out = said.recv_timeout(left).expect("the mod did not list or switch in 20 s");
-            match &out {
-                Out::Show(_, node) if click.is_none() => click = find(node, &turn_off),
-                Out::Act(..) => acted = true,
-                _ => {}
-            }
-            cx.update(|_, cx| crate::mods::take_out(out, cx));
-            draw(cx);
-            if let Some(c) = click.filter(|_| !acted) {
-                cx.update(|_, cx| crate::mods::click(cx, "manifold-forwards", None, c));
-            }
-        }
-        draw(cx);
-        assert_eq!(status("a1", cx), Status::Off, "the mod's Turn off did not stop it");
-        // Now off, its Turn on starts it again (no ssh in the test: it is on at once).
-        cx.update(|_, cx| PortForwards::fake_starts(Status::On, cx));
-        let turn_on = |n: &Node| matches!(n, Node::Button { label, .. } if label == "Turn on");
-        let (mut click, mut acted) = (None, false);
-        while !acted {
-            let left = end.saturating_duration_since(std::time::Instant::now());
-            let out = said.recv_timeout(left).expect("the mod did not switch it on in 20 s");
-            match &out {
-                Out::Show(_, node) if click.is_none() => click = find(node, &turn_on),
-                Out::Act(..) => acted = true,
-                _ => {}
-            }
-            cx.update(|_, cx| crate::mods::take_out(out, cx));
-            draw(cx);
-            if let Some(c) = click.filter(|_| !acted) {
-                cx.update(|_, cx| crate::mods::click(cx, "manifold-forwards", None, c));
-            }
-        }
-        draw(cx);
-        assert_eq!(status("a1", cx), Status::On, "the mod's Turn on did not start it");
     }
 }

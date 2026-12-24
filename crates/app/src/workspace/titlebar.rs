@@ -21,7 +21,6 @@ use manifold_core::dialog::{quit_question, unsaved_line};
 use manifold_core::flags::Flags;
 use manifold_core::header_fit;
 use manifold_core::keybindings::{Action as KeyAction, ResolvedBindings};
-use manifold_core::window_layout::{Block, HeaderItem, Kind, Node, Place};
 use manifold_ui::motion::{self, Curve, Side};
 use manifold_ui::{
     Button, ButtonVariant, HoverLook, IconButton, IconKind, Tip, confirm, hovering, hsla, shadow,
@@ -73,19 +72,33 @@ pub(super) struct UpdateNotice {
     at: Rc<Cell<Bounds<Pixels>>>,
 }
 
-/// `Files & Memory`: the blocks of `node`, as its toggle's tip names them.
-fn blocks_named(node: &Node) -> String {
-    fn walk(node: &Node, out: &mut Vec<String>) {
-        match &node.kind {
-            Kind::Block(p) => out.push(p.block.name()),
-            Kind::Tabs(p) | Kind::Stack(p) => out.extend(p.iter().map(|p| p.block.name())),
-            Kind::Row(c) | Kind::Column(c) => c.iter().for_each(|n| walk(n, out)),
-        }
-    }
-    let mut names = Vec::new();
-    walk(node, &mut names);
-    names.join(" & ")
+/// One of the title bar's items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BarItem {
+    /// The buttons that hide and show the sidebar and the side panel.
+    Sidebar,
+    Panel,
+    Brand,
+    NewTab,
+    /// The update's pill and the screenshot mode chip, while they show.
+    Update,
+    Activity,
+    Office,
+    Sftp,
+    Forwards,
+    Smoke,
 }
+
+/// The items on each side of the free stretch, from the left.
+const LEFT: [BarItem; 4] = [BarItem::Sidebar, BarItem::Brand, BarItem::NewTab, BarItem::Update];
+const RIGHT: [BarItem; 6] = [
+    BarItem::Activity,
+    BarItem::Office,
+    BarItem::Sftp,
+    BarItem::Forwards,
+    BarItem::Smoke,
+    BarItem::Panel,
+];
 
 impl Workspace {
     /// The title bar in its place in the window: a cached part ([`super::parts`]) in the strip
@@ -107,88 +120,38 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        // Arrange (#940): the items as heads to drag.
-        if self.arranging() {
-            return self.render_arrange_header(t, cx);
-        }
         // macOS keeps its traffic lights at the left; Windows gets our buttons at the right.
         let (left, right) = window_chrome::insets(10.0);
         let bindings = crate::resolved_bindings(cx.try_global::<AppConfig>().map(|c| &c.0.config));
-        // The layout's header, left to right (#940); the default's is today's bar.
-        let layout = self.layout.clone();
-        let is_tabs =
-            |item: &HeaderItem| matches!(item, HeaderItem::Block(p) if p.block == Block::Tabs);
-        let chips =
-            if layout.header.iter().any(is_tabs) { self.header_chips(cx) } else { Vec::new() };
-        // Each item's elements and natural width, but the free stretch's and the tabs'.
-        let mut drawn: Vec<(usize, Vec<AnyElement>, f32)> = Vec::new();
-        for (i, item) in layout.header.iter().enumerate() {
-            if *item == HeaderItem::Space || is_tabs(item) {
-                continue;
-            }
-            let elements = self.header_item(item, i == 0, t, &bindings, cx);
-            // What draws nothing here (a block its flag hides) takes no room and never folds.
+        // Each item's elements and natural width. What draws nothing here (a tool its flag hides)
+        // takes no room and never folds.
+        let mut before = Vec::new();
+        for item in LEFT.into_iter().chain(RIGHT) {
+            let elements = self.bar_item(item, t, &bindings, cx);
             if !elements.is_empty() {
-                drawn.push((i, elements, item_width(item, i == 0, cx)));
+                before.push((item, elements, item_width(item, cx)));
             }
         }
-        // Too full: the chips shrink and fold into +n, then the items fold from the right.
-        let widths: Vec<f32> = drawn.iter().map(|(_, _, w)| *w).collect();
-        let mut avail = f32::from(window.viewport_size().width) - left - right;
-        // Ctrl+K's button (#986) keeps at least the icon's room; the pill where the stretch has
-        // room for it.
-        let search = Flags::this_build().customise;
-        if search {
-            // And the drawer's button beside it (#1035).
-            avail -= header_fit::SEARCH_ICON + header_fit::ASK_BUTTON + 2.0 * header_fit::GAP;
+        // Too full: the items fold from the right. Ctrl+K's button (#986) keeps at least the
+        // icon's room; it is the pill where the stretch has room for that.
+        let widths: Vec<f32> = before.iter().map(|(_, _, width)| *width).collect();
+        let avail = f32::from(window.viewport_size().width) - left - right;
+        let avail = avail - header_fit::SEARCH_ICON - header_fit::GAP;
+        let fold = header_fit::fit(&widths, avail);
+        let pill = header_fit::search_pill(header_fit::space(&widths, fold, avail));
+        let folded = before.split_off(before.len() - fold);
+        let folded: Vec<BarItem> = folded.into_iter().map(|(item, _, _)| item).collect();
+        let tools = before.iter().position(|(item, _, _)| RIGHT.contains(item));
+        let after = before.split_off(tools.unwrap_or(before.len()));
+        let elements = |(_, elements, _): (BarItem, Vec<AnyElement>, f32)| elements;
+        let mut items: Vec<AnyElement> = before.into_iter().flat_map(elements).collect();
+        // The cat's room, then the pill in the stretch's middle (the icon at its end).
+        items.push(self.cat_room_element(!folded.is_empty()));
+        items.push(self.search_button(pill, t, &bindings, cx));
+        if pill {
+            items.push(div().flex_1().h_full().into_any_element());
         }
-        let fit = header_fit::fit(&widths, chips.len(), avail);
-        let search =
-            search.then(|| header_fit::search_pill(header_fit::space(&widths, fit, avail)));
-        let shown = drawn.len() - fit.folded;
-        let folded: Vec<HeaderItem> =
-            drawn[shown..].iter().map(|(i, _, _)| layout.header[*i].clone()).collect();
-        let mut by_item: Vec<Option<Vec<AnyElement>>> =
-            std::iter::repeat_with(|| None).take(layout.header.len()).collect();
-        for (i, elements, _) in drawn.into_iter().take(shown) {
-            by_item[i] = Some(elements);
-        }
-        let mut chips = chips.into_iter();
-        let mut room = false;
-        let mut items = Vec::new();
-        for (i, item) in layout.header.iter().enumerate() {
-            if *item == HeaderItem::Space && !room {
-                room = true;
-                // The cat's room, then the pill in the stretch's middle (the icon at its end).
-                items.push(self.cat_room_element(!folded.is_empty()));
-                if let Some(pill) = search {
-                    items.push(self.search_button(pill, t, &bindings, cx));
-                    items.push(self.ask_button(t, cx));
-                    if pill {
-                        items.push(div().flex_1().h_full().into_any_element());
-                    }
-                }
-            } else if *item == HeaderItem::Space {
-                items.push(div().flex_1().h_full().into_any_element());
-            } else if is_tabs(item) {
-                let shown: Vec<_> = chips.by_ref().take(fit.chips).collect();
-                items.extend(shown.iter().map(|c| self.header_chip(c, fit.chip_width, t, cx)));
-                let more: Vec<_> = chips.by_ref().collect();
-                if !more.is_empty() {
-                    items.push(self.more_chip(more, t, cx));
-                }
-            } else if let Some(elements) = by_item[i].take() {
-                items.extend(elements);
-            }
-        }
-        // A header without a free stretch gets one at its end: the window must stay movable.
-        if !room {
-            if let Some(pill) = search {
-                items.push(self.search_button(pill, t, &bindings, cx));
-                items.push(self.ask_button(t, cx));
-            }
-            items.push(self.cat_room_element(!folded.is_empty()));
-        }
+        items.extend(after.into_iter().flat_map(elements));
         if !folded.is_empty() {
             items.push(self.fold_button(folded, t, cx));
         }
@@ -211,8 +174,8 @@ impl Workspace {
             .children(items)
     }
 
-    /// Ctrl+K's button (#986): a pill that reads like a field, "Search or ask…" and the chord, or
-    /// in a narrow bar its icon with the chord in its tip. A click opens Ctrl+K; only its own box
+    /// Ctrl+K's button (#986): a pill that reads like a field, "Search…" and the chord, or in a
+    /// narrow bar its icon with the chord in its tip. A click opens Ctrl+K; only its own box
     /// takes the mouse, the stretch around it still moves the window.
     fn search_button(
         &self,
@@ -222,7 +185,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = "search-pill";
-        let chord = bindings.chord(KeyAction::Launcher).map(str::to_owned);
         let button = div()
             .id(id)
             .debug_selector(move || id.into())
@@ -239,7 +201,7 @@ impl Workspace {
             }))
             .child(icons::icon(icons::SEARCH, 13.0).text_color(hsla(t.text_faint)));
         let button = if pill {
-            let key = chord.clone().map(|chord| {
+            let key = bindings.chord(KeyAction::Launcher).map(|chord| {
                 div()
                     .flex_none()
                     .px(px(5.0))
@@ -247,7 +209,7 @@ impl Workspace {
                     .border_1()
                     .border_color(hsla(t.border))
                     .text_size(px(tokens::UI_FONT_XS))
-                    .child(chord)
+                    .child(chord.to_owned())
             });
             button
                 .w(px(header_fit::SEARCH_PILL))
@@ -257,7 +219,7 @@ impl Workspace {
                 .border_1()
                 .border_color(hsla(t.border))
                 .text_size(px(tokens::UI_FONT_SM))
-                .child(div().flex_1().min_w(px(0.0)).child("Search or ask\u{2026}"))
+                .child(div().flex_1().min_w(px(0.0)).child("Search\u{2026}"))
                 .children(key)
         } else {
             button.justify_center().size(px(header_fit::SEARCH_ICON))
@@ -268,45 +230,14 @@ impl Workspace {
             HoverLook::bg(Rgba::hexa(0, 0.0), t.hover)
         };
         let button = hovering(id, button, look);
-        let tip = match chord {
-            Some(chord) => format!("Search or ask Manifold ({chord})"),
-            None => "Search or ask Manifold".to_owned(),
-        };
+        let tip = bindings.labeled("Search", KeyAction::Launcher);
         Tip::new("search-pill-tip", tip, button).flex_none().into_any_element()
     }
 
-    /// The Customise drawer's button (#1035): Claude's mark, lit while the drawer is open; a
-    /// click opens or closes it.
-    fn ask_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
-        let id = "ask-btn";
-        let open = self.customise.open;
-        let colour = if open { t.accent } else { t.text_dim };
-        let rest = if open { t.bg_active } else { Rgba::hexa(0, 0.0) };
-        let button = div()
-            .id(id)
-            .debug_selector(move || id.into())
-            // A button in the drag area must not move the window.
-            .occlude()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(header_fit::ASK_BUTTON))
-            .rounded(manifold_ui::rpx(7.0))
-            .cursor_pointer()
-            .on_click(
-                cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_drawer(window, cx)),
-            )
-            .child(icons::icon(icons::CLAUDE, 14.0).text_color(hsla(colour)));
-        let button = hovering(id, button, HoverLook::bg(rest, t.hover));
-        let tip = if open { "Close Ask Manifold" } else { "Ask Manifold" };
-        Tip::new("ask-btn-tip", tip, button).flex_none().into_any_element()
-    }
-
-    /// `…`: the header items that do not fit (#940), in a menu, from the left.
+    /// `…`: the items that do not fit (#940), in a menu, from the left.
     fn fold_button(
         &self,
-        folded: Vec<HeaderItem>,
+        folded: Vec<BarItem>,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -321,12 +252,12 @@ impl Workspace {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(manifold_core::header_fit::FOLD))
+            .size(px(header_fit::FOLD))
             .rounded(manifold_ui::rpx(7.0))
             .cursor_pointer()
             .text_color(hsla(t.text_dim))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                let rows = folded.iter().flat_map(|item| this.fold_rows(item, cx)).collect();
+                let rows = folded.iter().flat_map(|item| this.fold_rows(*item, cx)).collect();
                 manifold_ui::open_dropdown(
                     window,
                     cx,
@@ -340,39 +271,55 @@ impl Workspace {
         Tip::new("fold-chip-tip", "More", button).flex_none().into_any_element()
     }
 
-    /// A folded header item's rows in the `…` menu: none for one with nothing to do there.
-    fn fold_rows(&self, item: &HeaderItem, cx: &mut Context<Self>) -> Vec<manifold_ui::MenuItem> {
-        let rows: Vec<(String, Fold)> = match item {
-            HeaderItem::Brand => vec![("Home".to_owned(), Fold::Home)],
-            HeaderItem::NewTab => vec![("New tab".to_owned(), Fold::NewTab)],
-            HeaderItem::Layouts => vec![("Layouts".to_owned(), Fold::Layouts)],
-            HeaderItem::Toggle(id) => {
-                let toggle = self.toggle_state(id).map(|(_, shown, name)| {
-                    let verb = if shown { "Hide" } else { "Show" };
-                    (format!("{verb} {name}"), Fold::Toggle(id.clone()))
-                });
-                toggle.into_iter().collect()
-            }
-            HeaderItem::Block(place) => vec![(place.block.name(), Fold::Show(place.block.id()))],
-            // The update's pill and the screenshot mode chip, while they show.
-            HeaderItem::Update => {
-                let pill = crate::updates::status(cx).pill_title().is_some();
-                let pill = pill.then(|| ("Restart & install".to_owned(), Fold::Update));
-                let chip = super::screenshot::on(cx);
-                let chip = chip.then(|| ("Screenshot mode".to_owned(), Fold::Screenshot));
-                pill.into_iter().chain(chip).collect()
-            }
-            HeaderItem::Space => Vec::new(),
-        };
+    /// A folded item's rows in the `…` menu: each does what the item's click does.
+    fn fold_rows(&self, item: BarItem, cx: &mut Context<Self>) -> Vec<manifold_ui::MenuItem> {
         let this = cx.entity().downgrade();
-        let row = |(label, act): (String, Fold)| {
-            let (this, on) = (this.clone(), matches!(act, Fold::Screenshot));
-            manifold_ui::MenuItem::item(label, move |window, cx| {
-                let _ = this.update(cx, |ws, cx| act.run(ws, window, cx));
+        let row = |label: &str, run: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
+            let this = this.clone();
+            manifold_ui::MenuItem::item(label.to_owned(), move |window, cx| {
+                let _ = this.update(cx, |ws, cx| run(ws, window, cx));
             })
-            .current(on)
         };
-        rows.into_iter().map(row).collect()
+        let one = match item {
+            BarItem::Sidebar => row(&self.toggle_text(item), |ws, window, cx| {
+                ws.toggle_sidebar(&ToggleSidebar, window, cx)
+            }),
+            BarItem::Panel => row(&self.toggle_text(item), |ws, window, cx| {
+                ws.toggle_side_panel(&ToggleSidePanel, window, cx)
+            }),
+            BarItem::Brand => row("Home", |ws, window, cx| ws.show_home(window, cx)),
+            BarItem::NewTab => row("New tab", |ws, window, cx| ws.new_tab(&NewTab, window, cx)),
+            BarItem::Update => {
+                let pill = crate::updates::status(cx).pill_title().is_some().then(|| {
+                    row("Restart & install", |ws, window, cx| {
+                        ws.restart_to_update(&RestartToUpdate, window, cx)
+                    })
+                });
+                let chip = super::screenshot::on(cx).then(|| {
+                    row("Screenshot mode", |ws, window, cx| {
+                        ws.toggle_screenshot_mode(&super::ToggleScreenshotMode, window, cx)
+                    })
+                    .current(true)
+                });
+                return pill.into_iter().chain(chip).collect();
+            }
+            BarItem::Activity => row("Activity", |ws, window, cx| {
+                ws.open_activity_list(window.mouse_position(), window, cx)
+            }),
+            BarItem::Office => {
+                row("Office", |ws, window, cx| ws.open_office(&super::OpenOffice, window, cx))
+            }
+            BarItem::Sftp => {
+                row("SFTP", |ws, window, cx| ws.open_sftp(&crate::sftp::OpenSftp, window, cx))
+            }
+            BarItem::Forwards => row("Port forwards", |ws, window, cx| {
+                ws.port_forwards_menu(&crate::port_forward::PortForwardsMenu, window, cx)
+            }),
+            BarItem::Smoke => row("Smoke tests", |ws, window, cx| {
+                ws.open_smoke_checks(&super::OpenSmokeChecks, window, cx)
+            }),
+        };
+        vec![one]
     }
 
     /// The free middle of the bar: the cat's room (#748), which moves the window.
@@ -380,48 +327,65 @@ impl Workspace {
         // A bar that folds items into `…` has no room for her, whatever a fold freed (#1035).
         self.set_cat_cramped(cramped);
         let room = super::onboarding::probe(self.cat_room());
-        // At least its least, so the window stays movable by its header (#940).
-        let least = px(manifold_core::header_fit::SPACE_MIN);
+        // At least its least, so the window stays movable by its title bar (#940).
+        let least = px(header_fit::SPACE_MIN);
         div().flex_1().min_w(least).h_full().relative().child(room).into_any_element()
     }
 
-    /// What one item of the header draws (#940). `first`: it is the bar's first item.
-    fn header_item(
+    /// What one item of the bar draws: none for a tool its flag hides, or for a column's toggle
+    /// while a page covers the body.
+    fn bar_item(
         &self,
-        item: &HeaderItem,
-        first: bool,
+        item: BarItem,
         t: &ChromeTheme,
         bindings: &ResolvedBindings,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        match item {
-            HeaderItem::Toggle(id) => {
-                let Some(button) = self.toggle_button(id, t, bindings, cx) else {
-                    return Vec::new();
-                };
-                // A thin line between the tools and a toggle after them, while that one shows.
-                let line = (!first && self.page.is_none()).then(|| {
-                    let line = div().flex_none().w(px(1.0)).h(px(16.0)).mx(px(4.0));
-                    line.bg(hsla(t.border)).into_any_element()
-                });
-                line.into_iter().chain([button.into_any_element()]).collect()
+        let flags = Flags::this_build();
+        let tool = match item {
+            BarItem::Sidebar | BarItem::Panel if self.page.is_some() => return Vec::new(),
+            BarItem::Sidebar => return vec![self.toggle_button(item, t, bindings, cx)],
+            BarItem::Panel => {
+                // A thin line between the tools and the panel's toggle.
+                let line = div().flex_none().w(px(1.0)).h(px(16.0)).mx(px(4.0));
+                let line = line.bg(hsla(t.border)).into_any_element();
+                return vec![line, self.toggle_button(item, t, bindings, cx)];
             }
-            HeaderItem::Brand => vec![self.brand(t, bindings, cx)],
-            HeaderItem::NewTab => vec![self.new_tab_button(t, bindings, cx)],
-            HeaderItem::Update => {
+            BarItem::Brand => return vec![self.brand(t, bindings, cx)],
+            BarItem::NewTab => return vec![self.new_tab_button(t, bindings, cx)],
+            BarItem::Update => {
                 let pill = update_pill(t, &self.update_notice.pill, cx);
                 let chip = self.screenshot_chip(t, bindings, cx);
                 let both = pill.into_iter().chain(chip);
-                both.map(IntoElement::into_any_element).collect()
+                return both.map(IntoElement::into_any_element).collect();
             }
-            HeaderItem::Space => vec![div().flex_1().h_full().into_any_element()],
-            // The layouts menu (#940).
-            HeaderItem::Layouts => {
-                let menu = Box::new(super::LayoutsMenu);
-                vec![tool_button("tool-layouts", icons::LAYOUT, "Layouts".into(), 0, menu, t)]
+            BarItem::Activity => return vec![self.activity_button(t, cx)],
+            BarItem::Office => {
+                let action = Box::new(super::OpenOffice);
+                tool_button("tool-office", icons::OFFICE, "Office".into(), 0, action, t)
             }
-            HeaderItem::Block(place) => self.header_block(place, t, cx).into_iter().collect(),
-        }
+            BarItem::Sftp => {
+                let running = sftp_running(cx);
+                let label = manifold_core::sftp::menu_label(running);
+                let action = Box::new(crate::sftp::OpenSftp);
+                tool_button("tool-sftp", icons::TRANSFER, label, running, action, t)
+            }
+            BarItem::Forwards if flags.port_forwards => {
+                let forwards = cx.try_global::<crate::port_forward::PortForwards>();
+                let on = forwards.map_or(0, |p| p.on_count());
+                let label = manifold_core::port_forward::menu_label(on);
+                let action = Box::new(crate::port_forward::PortForwardsMenu);
+                tool_button("tool-forwards", icons::NAV_FORWARDS, label, on, action, t)
+            }
+            BarItem::Smoke if super::smoke_checks_offered() => {
+                let open = super::SmokeChecks::open_count(cx);
+                let label = manifold_core::smoke_checks::menu_label(open);
+                let action = Box::new(super::OpenSmokeChecks);
+                tool_button("tool-smoke", icons::CHECKLIST, label, open, action, t)
+            }
+            BarItem::Forwards | BarItem::Smoke => return Vec::new(),
+        };
+        vec![tool]
     }
 
     /// The brand, which opens Home.
@@ -505,57 +469,38 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// A toggle's glyph, whether its node shows, and what its button and its fold row name.
-    fn toggle_state(&self, node: &str) -> Option<(&'static [u8], bool, String)> {
-        Some(match (&self.layout_id, node) {
-            (None, "left") => (icons::PANEL_LEFT, self.sidebar.visible, "sidebar".to_owned()),
-            (None, "right") => {
-                (icons::PANEL_RIGHT, self.side.shown_width().is_some(), "Memory & Files".to_owned())
-            }
-            (None, _) => return None,
-            (Some(_), _) => {
-                // A node with nothing this version draws has no toggle yet.
-                let found = self.layout.node(node).filter(|n| super::areas::drawable(n))?;
-                let left = self.layout.before_panes(node);
-                let glyph = if left { icons::PANEL_LEFT } else { icons::PANEL_RIGHT };
-                (glyph, self.node_shown(found), blocks_named(found))
-            }
-        })
+    /// `Hide sidebar`: what a click on the toggle of the sidebar or the panel does now.
+    fn toggle_text(&self, item: BarItem) -> String {
+        let (shown, name) = match item {
+            BarItem::Sidebar => (self.sidebar.visible, "sidebar"),
+            _ => (self.side.shown_width().is_some(), "Memory & Files"),
+        };
+        format!("{} {name}", if shown { "Hide" } else { "Show" })
     }
 
-    /// A header toggle's button (#437, #940): a click hides the node `node` of the body, or shows
-    /// it again. The default's `left` and `right` are the sidebar and the panel; a layout file's
-    /// node is marked by its side of the panes and named by its blocks. None while a page covers
-    /// the body, or for a node the layout does not have.
+    /// The toggle of the sidebar or the panel (#437): a click hides that column, or shows it
+    /// again.
     fn toggle_button(
         &self,
-        node: &str,
+        item: BarItem,
         t: &ChromeTheme,
         bindings: &ResolvedBindings,
         cx: &mut Context<Self>,
-    ) -> Option<Tip> {
-        if self.page.is_some() {
-            return None;
-        }
-        let (glyph, shown, name) = self.toggle_state(node)?;
-        let (id, chord): (SharedString, _) = match node {
-            "left" => ("sidebar-btn".into(), Some(KeyAction::Sidebar)),
-            "right" => ("side-panel-btn".into(), Some(KeyAction::SidePanel)),
-            _ => (format!("toggle-{node}").into(), None),
+    ) -> AnyElement {
+        let panel = item == BarItem::Panel;
+        let (id, glyph, chord) = if panel {
+            ("side-panel-btn", icons::PANEL_RIGHT, KeyAction::SidePanel)
+        } else {
+            ("sidebar-btn", icons::PANEL_LEFT, KeyAction::Sidebar)
         };
-        let verb = if shown { "Hide" } else { "Show" };
-        let text = format!("{verb} {name}");
-        let tip = chord.map_or_else(|| text.clone(), |chord| bindings.labeled(&text, chord));
+        let tip = bindings.labeled(&self.toggle_text(item), chord);
         let glyph = icons::icon(glyph, 16.0)
             .text_color(hsla(t.text_dim))
-            .group_hover(id.clone(), |s| s.text_color(hsla(t.text)));
-        let node = node.to_owned();
-        let selector = id.to_string();
-        let panel = node == "right";
+            .group_hover(id, |s| s.text_color(hsla(t.text)));
         let button = div()
-            .id(id.clone())
-            .group(id.clone())
-            .debug_selector(move || selector)
+            .id(id)
+            .group(id)
+            .debug_selector(move || id.into())
             // A button in the drag area must not move the window.
             .occlude()
             .flex()
@@ -565,18 +510,22 @@ impl Workspace {
             .size(px(28.0))
             .rounded(manifold_ui::rpx(7.0))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| match node.as_str() {
-                "left" => this.toggle_sidebar(&ToggleSidebar, window, cx),
-                "right" => this.toggle_side_panel(&ToggleSidePanel, window, cx),
-                other => this.toggle_node(other, window, cx),
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if panel {
+                    this.toggle_side_panel(&ToggleSidePanel, window, cx)
+                } else {
+                    this.toggle_sidebar(&ToggleSidebar, window, cx)
+                }
             }))
             .child(glyph)
             // The tour's Memory & Files step points here.
             .when(panel, |d| {
                 d.relative().child(super::onboarding::probe(&self.onboarding.spots.panel))
             });
-        let button = hovering(id.clone(), button, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
-        Some(Tip::new(SharedString::from(format!("{id}-tip")), tip, button).flex_none())
+        let button = hovering(id, button, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover));
+        Tip::new(SharedString::from(format!("{id}-tip")), tip, button)
+            .flex_none()
+            .into_any_element()
     }
 
     /// The SFTP badge follows the transfers: they run on threads that tell no window, and the
@@ -606,60 +555,6 @@ impl Workspace {
             }
         })
         .detach();
-    }
-
-    /// A block's button in the header (#940): today's tools (Activity, Office, SFTP, port
-    /// forwards, smoke checks), each behind the flag that offers it, the account's avatar, and
-    /// a button for Memory, Files, the prompts and the workspaces. A click opens the block as
-    /// the item's `open` says ([`super::ShowBlock`]); today's tools keep their own click while
-    /// it is theirs. The tabs' header form comes later.
-    fn header_block(
-        &self,
-        place: &Place,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let flags = Flags::this_build();
-        let block = &place.block;
-        let own = place.open.is_none_or(|open| open == block.default_open());
-        let show = || -> Box<dyn Action> { Box::new(super::ShowBlock { block: block.id() }) };
-        let pick = |action: Box<dyn Action>| if own { action } else { show() };
-        let tool: Tool = match block {
-            Block::Activity => return Some(self.activity_button(own, t, cx)),
-            Block::Account => {
-                return Some(super::sidebar::header_account_button(own, t, cx));
-            }
-            Block::Memory => ("tool-memory", icons::NOTE, "Memory".into(), 0, show()),
-            Block::Files => ("tool-files", icons::FILE, "Files".into(), 0, show()),
-            Block::Prompts => ("tool-prompts", icons::PROMPT, "Prompts".into(), 0, show()),
-            Block::Workspaces => ("tool-workspaces", icons::FOLDER, "Workspaces".into(), 0, show()),
-            Block::Office => {
-                let action = pick(Box::new(super::OpenOffice));
-                ("tool-office", icons::OFFICE, "Office".into(), 0, action)
-            }
-            Block::Sftp => {
-                let running = sftp_running(cx);
-                let label = manifold_core::sftp::menu_label(running);
-                let action = pick(Box::new(crate::sftp::OpenSftp));
-                ("tool-sftp", icons::TRANSFER, label, running, action)
-            }
-            Block::Forwards if flags.port_forwards => {
-                let forwards = cx.try_global::<crate::port_forward::PortForwards>();
-                let on = forwards.map_or(0, |p| p.on_count());
-                let label = manifold_core::port_forward::menu_label(on);
-                let action = pick(Box::new(crate::port_forward::PortForwardsMenu));
-                ("tool-forwards", icons::NAV_FORWARDS, label, on, action)
-            }
-            Block::Smoke if super::smoke_checks_offered() => {
-                let open = super::SmokeChecks::open_count(cx);
-                let label = manifold_core::smoke_checks::menu_label(open);
-                let action = pick(Box::new(super::OpenSmokeChecks));
-                ("tool-smoke", icons::CHECKLIST, label, open, action)
-            }
-            _ => return None,
-        };
-        let (id, glyph, tip, count, action) = tool;
-        Some(tool_button(id, glyph, tip, count, action, t))
     }
 
     /// "Restart & install" (Electron's `promptInstallUpdate`): asked first, since it ends every
@@ -936,9 +831,6 @@ fn update_pill(
     Some(Tip::new("update-btn-tip", title, pill))
 }
 
-/// A title bar tool: id, icon, tip, count, what a click dispatches.
-type Tool = (&'static str, &'static [u8], String, usize, Box<dyn Action>);
-
 /// The small count at the top right of title bar tool `id`, in `fill` with its number in `text`.
 pub(super) fn count_badge(id: &'static str, count: usize, fill: Rgba, text: Rgba) -> Div {
     div()
@@ -960,52 +852,21 @@ pub(super) fn count_badge(id: &'static str, count: usize, fill: Rgba, text: Rgba
         .child(count.to_string())
 }
 
-/// What a row of the `…` menu does: its item's click.
-enum Fold {
-    Home,
-    NewTab,
-    Layouts,
-    Toggle(String),
-    Show(String),
-    Update,
-    Screenshot,
-}
-
-impl Fold {
-    fn run(&self, ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-        match self {
-            Fold::Home => ws.show_home(window, cx),
-            Fold::NewTab => ws.new_tab(&NewTab, window, cx),
-            Fold::Layouts => ws.layouts_menu(&super::LayoutsMenu, window, cx),
-            Fold::Toggle(id) => match id.as_str() {
-                "left" => ws.toggle_sidebar(&ToggleSidebar, window, cx),
-                "right" => ws.toggle_side_panel(&ToggleSidePanel, window, cx),
-                other => ws.toggle_node(other, window, cx),
-            },
-            Fold::Show(block) => {
-                ws.show_block_action(&super::ShowBlock { block: block.clone() }, window, cx)
-            }
-            Fold::Update => ws.restart_to_update(&RestartToUpdate, window, cx),
-            Fold::Screenshot => ws.toggle_screenshot_mode(&super::ToggleScreenshotMode, window, cx),
-        }
-    }
-}
-
-/// A header item's natural width in the bar, about (#940): its buttons; the brand's mark, name
-/// and padding; the update pill and the screenshot chip, as they show. `first`: the bar's first.
-fn item_width(item: &HeaderItem, first: bool, cx: &App) -> f32 {
+/// An item's natural width in the bar, about (#940): its buttons; the brand's mark, name and
+/// padding; the update pill and the screenshot chip, as they show.
+fn item_width(item: BarItem, cx: &App) -> f32 {
     match item {
-        HeaderItem::Brand => 125.0,
-        HeaderItem::NewTab => 34.0,
+        BarItem::Brand => 125.0,
+        BarItem::NewTab => 34.0,
         // The pill with its margin, the chip with its text, and the gap between them.
-        HeaderItem::Update => {
+        BarItem::Update => {
             let pill = crate::updates::status(cx).pill_title().is_some();
             let chip = super::screenshot::on(cx);
             let (pill, chip) = (if pill { 36.0 } else { 0.0 }, if chip { 150.0 } else { 0.0 });
             pill + chip + if pill > 0.0 && chip > 0.0 { 2.0 } else { 0.0 }
         }
         // With the line and the gap before it.
-        HeaderItem::Toggle(_) if !first => 39.0,
+        BarItem::Panel => 39.0,
         _ => 28.0,
     }
 }
@@ -1030,9 +891,9 @@ fn tool_button(
         // A button in the drag area must not move the window.
         .occlude()
         .relative()
-        // The tools with a menu hang it below the bar, right edges in line. No other tool is
+        // The tool with a menu hangs it below the bar, right edges in line. No other tool is
         // marked: its press would stay noted for a menu a key opens later.
-        .when(matches!(id, "tool-forwards" | "tool-layouts"), |d| {
+        .when(id == "tool-forwards", |d| {
             d.child(manifold_ui::menu_anchor(manifold_ui::Align::Right))
         })
         .flex()
@@ -1179,28 +1040,25 @@ mod tests {
         assert_eq!(widths, [header_fit::SEARCH_PILL, header_fit::SEARCH_ICON]);
     }
 
-    /// #940: WHEN the header holds more than fits THEN the window can still be
-    /// moved by its header, and what does not fit folds into one menu, from the right.
+    /// #940: WHEN the bar holds more than fits THEN the window can still be moved
+    /// by it, and what does not fit folds into one menu, from the right.
     #[gpui::test]
-    fn a_full_header_folds_from_the_right_into_a_menu(cx: &mut TestAppContext) {
+    fn a_full_bar_folds_from_the_right_into_a_menu(cx: &mut TestAppContext) {
         let (view, cx) = crate::workspace::areas::tests::window(cx);
-        let text = r#"{"header":["brand","newTab","space","activity","office","sftp","memory",
-            "files","layouts"],"body":{"row":["panes"]}}"#;
-        crate::workspace::areas::tests::use_file(&view, text, cx);
         assert!(cx.debug_bounds("fold-chip").is_none(), "folded at 1400");
         let (left, right) = window_chrome::insets(10.0);
         cx.simulate_resize(gpui::size(px(left + right + 300.0), px(600.0)));
         draw(cx);
         assert!(cx.debug_bounds("fold-chip").is_some(), "nothing folded");
-        assert!(cx.debug_bounds("brand").is_some(), "the first item folded");
-        assert!(cx.debug_bounds("tool-layouts").is_none(), "the last item did not fold");
+        assert!(cx.debug_bounds("brand").is_some(), "the first items folded");
+        assert!(cx.debug_bounds("side-panel-btn").is_none(), "the last item did not fold");
         let room = cx.update(|_, cx| view.read(cx).cat_room().get());
         assert!(room.size.width >= px(47.5), "the free stretch is gone: {room:?}");
         // The menu names each folded item as its click.
-        let folded = [HeaderItem::Block(Place::of(Block::Files)), HeaderItem::Layouts];
+        let folded = [BarItem::Sidebar, BarItem::Sftp, BarItem::Panel];
         let labels: Vec<String> = cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
-                let rows = folded.iter().flat_map(|item| ws.fold_rows(item, cx));
+                let rows = folded.iter().flat_map(|item| ws.fold_rows(*item, cx));
                 rows.filter_map(|row| match row {
                     manifold_ui::MenuItem::Item { label, .. } => Some(label.to_string()),
                     _ => None,
@@ -1208,32 +1066,17 @@ mod tests {
                 .collect()
             })
         });
-        assert_eq!(labels, ["Files", "Layouts"]);
+        assert_eq!(labels[1..], ["SFTP", "Show Memory & Files"]);
+        assert!(labels[0].ends_with(" sidebar"), "{labels:?}");
     }
 
-    /// #940: the `…` opens its menu, and a row does what its item does. A folded
-    /// toggle of the default layout names what its button names.
+    /// #940: the `…` opens its menu, and a row does what its item does.
     #[gpui::test]
     fn the_fold_menu_runs_its_rows(cx: &mut TestAppContext) {
-        // The new tab's pty has threads of its own.
-        cx.executor().allow_parking();
         let (view, cx) = crate::workspace::areas::tests::window(cx);
-        let label = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
-            let rows = ws.fold_rows(&HeaderItem::Toggle("left".into()), cx);
-            match rows.first() {
-                Some(manifold_ui::MenuItem::Item { label, .. }) => label.to_string(),
-                _ => String::new(),
-            }
-        };
-        let left = cx.update(|_, cx| view.update(cx, label));
-        assert!(left.ends_with(" sidebar"), "the default's left toggle reads {left:?}");
-        let text = r#"{"header":["brand","space","activity","office","sftp","memory","files",
-            "layouts","newTab"],"body":{"row":["panes"]}}"#;
-        crate::workspace::areas::tests::use_file(&view, text, cx);
         let (left, right) = window_chrome::insets(10.0);
         cx.simulate_resize(gpui::size(px(left + right + 300.0), px(600.0)));
         draw(cx);
-        let tabs = cx.update(|_, cx| view.read(cx).tabs.count());
         let fold = cx.debug_bounds("fold-chip").expect("nothing folded");
         cx.simulate_click(fold.center(), gpui::Modifiers::none());
         draw(cx);
@@ -1241,7 +1084,7 @@ mod tests {
             manifold_ui::OverlayHost::for_window(window, cx).is_some_and(|o| o.read(cx).menu_open())
         });
         assert!(open, "the … opened no menu");
-        // The rows go from the left: New tab, the header's last item, is the last one.
+        // The rows go from the left: the panel's toggle, the bar's last item, is the last one.
         const ROWS: [&str; 8] = [
             "menu-row-0",
             "menu-row-1",
@@ -1252,26 +1095,29 @@ mod tests {
             "menu-row-6",
             "menu-row-7",
         ];
+        let shown = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).side.shown_width().is_some())
+        };
+        let before = shown(cx);
         let last = ROWS.iter().rev().find_map(|id| cx.debug_bounds(id)).expect("no rows");
         cx.simulate_click(last.center(), gpui::Modifiers::none());
         draw(cx);
-        assert_eq!(cx.update(|_, cx| view.read(cx).tabs.count()), tabs + 1, "no new tab");
+        assert_eq!(shown(cx), !before, "the panel did not toggle");
     }
 
-    /// #940: with no layout file the header is today's bar, its buttons in today's order.
+    /// The bar's buttons, in their order.
     #[gpui::test]
-    fn the_default_header_draws_todays_buttons_in_order(cx: &mut TestAppContext) {
+    fn the_title_bar_draws_its_buttons_in_order(cx: &mut TestAppContext) {
         let (_, cx) = setup(cx);
         draw(cx);
-        // #940: and the layouts menu before the panel's button.
         const ORDER: [&str; 8] = [
             "sidebar-btn",
             "brand",
             "new-tab",
+            "search-pill",
             "tool-activity",
             "tool-office",
             "tool-sftp",
-            "tool-layouts",
             "side-panel-btn",
         ];
         let mut last = f32::NEG_INFINITY;
@@ -1280,26 +1126,6 @@ mod tests {
             let x = f32::from(at.origin.x);
             assert!(x > last, "{id} is not right of the one before");
             last = x;
-        }
-    }
-
-    /// #940: a header draws what its layout names, and nothing it leaves out.
-    #[gpui::test]
-    fn a_header_draws_only_its_items(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx);
-        let text = r#"{"header":["brand","space","sftp"],"body":"panes"}"#;
-        let layout = manifold_core::window_layout::parse("x", text).layout.unwrap();
-        cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                ws.layout = Rc::new(layout);
-                cx.notify();
-            })
-        });
-        draw(cx);
-        assert!(cx.debug_bounds("brand").is_some());
-        assert!(cx.debug_bounds("tool-sftp").is_some());
-        for gone in ["tool-office", "sidebar-btn", "side-panel-btn", "new-tab"] {
-            assert!(cx.debug_bounds(gone).is_none(), "{gone} is drawn");
         }
     }
 
@@ -1451,8 +1277,8 @@ mod tests {
             click("side-panel-btn", cx);
         }
         assert_eq!(state(cx), (true, true), "shown while wide");
-        // Under 800, where the panel steps aside, with room for the whole header: narrower, the
-        // button folds into the header's menu first (#940).
+        // Under 800, where the panel steps aside, with room for the whole bar: narrower, the
+        // button folds into the `…` menu first (#940).
         resize(760.0, cx);
         assert_eq!(state(cx), (false, true), "out of the way, the setting kept");
         click("side-panel-btn", cx);

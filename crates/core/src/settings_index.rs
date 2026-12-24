@@ -149,30 +149,10 @@ pub const ROWS: &[Row] = &[
     row(
         "Appearance",
         "Theme",
-        "set-customise",
-        "Customise",
-        None,
-        Some(
-            "Opens Claude Code in a small window. Say how Manifold should look or be arranged, \
-            and it makes the theme, layout or mod. Closing the window ends it; what it made stays.",
-        ),
-    ),
-    row(
-        "Appearance",
-        "Theme",
         "set-framesize",
         "Frame size",
         Some("Title bar height, badge size, and pane padding."),
         None,
-    ),
-    row("Appearance", "Layout", "set-layout", "Layout", None, None),
-    row(
-        "Appearance",
-        "Layout",
-        "set-layout-folder",
-        "Layout files",
-        None,
-        Some("Your own layouts, one JSON file each. AGENTS.md there says how to write one."),
     ),
     row(
         "Appearance",
@@ -480,18 +460,6 @@ pub const ROWS: &[Row] = &[
              shows what it runs and copies it: a later change of the list changes nothing you \
              installed. A search also asks the MCP Registry with what you type. On this device \
              only, never synced.",
-        ),
-    ),
-    // Mods
-    row(
-        "Mods",
-        "",
-        "set-mods-folder",
-        "Folder",
-        Some("In Manifold's data folder."),
-        Some(
-            "Each mod is a folder there: a mod.json and JavaScript. AGENTS.md tells an agent how \
-             to write one, PROBLEMS.txt what went wrong.",
         ),
     ),
     // SSH

@@ -52,69 +52,18 @@ pub fn ssh_profiles(cx: &gpui::App) -> Vec<serde_json::Value> {
 /// Sets `settings.<key>` and saves the config, as Electron's `updateConfig` does. A config that
 /// could not be read at startup is never written over (see `ConfigFile::save`).
 pub fn set_setting(cx: &mut gpui::App, key: &str, value: serde_json::Value) {
-    save_setting(cx, key, value);
-}
-
-/// [`set_setting`], and whether it is saved on disk now: `false` keeps it in this run only.
-pub fn save_setting(cx: &mut gpui::App, key: &str, value: serde_json::Value) -> bool {
     if !cx.has_global::<AppConfig>() {
-        return false;
+        return;
     }
     let file = &mut cx.global_mut::<AppConfig>().0;
     let Some(settings) = file.config.get_mut("settings").and_then(|s| s.as_object_mut()) else {
-        return false;
+        return;
     };
     settings.insert(key.to_owned(), value);
     match file.save(&file.config) {
-        Ok(true) => true,
-        Ok(false) => {
-            log::warn!("settings.{key} not saved: the config is not ours to write");
-            false
-        }
-        Err(e) => {
-            log::error!("settings.{key} not saved: {e}");
-            false
-        }
-    }
-}
-
-/// Settings set at once, for what must not go on without them: they hold only once they are
-/// saved. An error leaves them as they were.
-pub fn set_settings_saved<const N: usize>(
-    cx: &mut gpui::App,
-    values: [(&str, serde_json::Value); N],
-) -> Result<(), String> {
-    let file = cx.try_global::<AppConfig>().map(|c| &c.0).ok_or(NOT_SAVED)?;
-    let next = saved_with(file, values)?;
-    cx.global_mut::<AppConfig>().0.config = next;
-    Ok(())
-}
-
-/// [`set_settings_saved`] in `file`, for the start, before the app has it.
-pub fn save_settings<const N: usize>(
-    file: &mut ConfigFile,
-    values: [(&str, serde_json::Value); N],
-) -> Result<(), String> {
-    file.config = saved_with(file, values)?;
-    Ok(())
-}
-
-const NOT_SAVED: &str = "the settings cannot be saved";
-
-/// `file`'s config with `values` in its settings, once that is saved.
-fn saved_with<const N: usize>(
-    file: &ConfigFile,
-    values: [(&str, serde_json::Value); N],
-) -> Result<Config, String> {
-    let mut next = file.config.clone();
-    let settings = next.get_mut("settings").and_then(|s| s.as_object_mut()).ok_or(NOT_SAVED)?;
-    for (key, value) in values {
-        settings.insert(key.to_owned(), value);
-    }
-    match file.save(&next) {
-        Ok(true) => Ok(next),
-        Ok(false) => Err(NOT_SAVED.into()),
-        Err(e) => Err(format!("{NOT_SAVED}: {e}")),
+        Ok(true) => {}
+        Ok(false) => log::warn!("settings.{key} not saved: the config is not ours to write"),
+        Err(e) => log::error!("settings.{key} not saved: {e}"),
     }
 }
 

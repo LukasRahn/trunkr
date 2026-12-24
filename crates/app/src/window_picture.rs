@@ -81,7 +81,7 @@ pub fn send(reply: Reply, agreed: &'static str, window: &Window, cx: &App) {
     let failed = move |why: String| failed(agreed, &why);
     let drawn = folder(cx).map_err(str::to_owned).and_then(|dir| {
         let no = |e: anyhow::Error| {
-            format!("No picture: {}", manifold_mods::engine::one_line(&e.to_string()))
+            format!("No picture: {}", manifold_core::mcp_probe::one_line(&e.to_string()))
         };
         Ok((dir, draw(window, cx).map_err(no)?))
     });

@@ -65,7 +65,6 @@ mod account_store;
 mod add_account;
 pub(super) mod forwards;
 mod mcp;
-mod mods;
 mod ssh;
 mod ssh_sessions;
 mod theme_history;
@@ -202,23 +201,6 @@ fn theme_rows(cx: &App) -> ThemeRows {
     (rows, at)
 }
 
-/// The Layout select's rows (#940): the default, then the layout files read good, by name, then
-/// the one in use on this device when it cannot show; and the one in use.
-type LayoutRows = (Vec<(Option<String>, String)>, usize);
-
-fn layout_rows(cx: &App) -> LayoutRows {
-    let mut rows = super::layouts::choices(cx);
-    let in_use = crate::layout_files::in_use(cx);
-    // The file in use that cannot show: a row of its own, so picking Default ends it.
-    if let Some(id) = &in_use
-        && !rows.iter().any(|(row, _)| row.as_ref() == Some(id))
-    {
-        rows.push((Some(id.clone()), format!("{id} (not shown)")));
-    }
-    let at = rows.iter().position(|(id, _)| *id == in_use).unwrap_or(0);
-    (rows, at)
-}
-
 /// Settings' Open folder (#815): the themes folder in the system's file manager, with its guide.
 fn open_theme_folder(window: &mut Window, cx: &mut App) {
     let Some(dir) = crate::theme_files::folder(cx) else {
@@ -266,7 +248,7 @@ const PULSE: [&str; 5] = ["enabled", "notifications", "inAppNotifications", "tel
 /// Settings' list of the agent tools (#472): each tool, its plain name, and under it the tool's own
 /// name and, short, what it does; "asks" where a card asks the user first whatever the setting
 /// (#621, #641: one that can act without a card has Ask and Allow beside it instead).
-const TOOL_LINES: [(&str, &str, &str); 29] = [
+const TOOL_LINES: [(&str, &str, &str); 25] = [
     ("open_folder", "Open a folder", "open_folder \u{b7} Opens a folder in a new tab"),
     (
         "run_in_pane",
@@ -355,11 +337,7 @@ const TOOL_LINES: [(&str, &str, &str); 29] = [
         "wait_for_pane \u{b7} Waits until an agent it started is done",
     ),
     ("set_theme", "Switch the theme", "set_theme \u{b7} Switches to a theme file it wrote"),
-    ("preview_layout", "Preview a layout", "preview_layout \u{b7} Checks a layout file it wrote"),
-    ("set_layout", "Switch the layout", "set_layout \u{b7} Switches to a layout file it wrote"),
-    ("check_mod", "Check a mod", "check_mod \u{b7} Loads a mod once to check it"),
     ("window_picture", "See the window", "window_picture \u{b7} Gets a picture of this window"),
-    ("duplicate", "Duplicate", "duplicate \u{b7} Copies a layout or a mod as the user's own"),
 ];
 
 /// A Settings page (#577). In the nav in this order, under their group's caption.
@@ -376,8 +354,6 @@ pub(super) enum Cat {
     Tools,
     /// The MCP library (#629), in a build that has it.
     Library,
-    /// Mods (#941), in a build that has them.
-    Mods,
     Ssh,
     /// Port forward profiles (#387), in a build that has them.
     Forwards,
@@ -393,7 +369,7 @@ pub(super) enum Cat {
 }
 
 impl Cat {
-    const ALL: [Cat; 15] = [
+    const ALL: [Cat; 14] = [
         Cat::Terminal,
         Cat::Appearance,
         Cat::Keys,
@@ -401,7 +377,6 @@ impl Cat {
         Cat::Pulse,
         Cat::Tools,
         Cat::Library,
-        Cat::Mods,
         Cat::Ssh,
         Cat::Forwards,
         Cat::Account,
@@ -420,7 +395,6 @@ impl Cat {
             Cat::Pulse => "Agent status",
             Cat::Tools => "Agent tools",
             Cat::Library => "MCP library",
-            Cat::Mods => "Mods",
             Cat::Ssh => "SSH",
             Cat::Forwards => "Port forwards",
             Cat::Account => "Manifold account",
@@ -441,7 +415,6 @@ impl Cat {
             Cat::Pulse => "What each pane's agent is doing.",
             Cat::Tools => "What agents can ask Manifold for.",
             Cat::Library => "MCP servers, skills and plugins for your agents.",
-            Cat::Mods => "Tabs of your own in the right panel.",
             Cat::Ssh => "Servers and groups of servers.",
             Cat::Forwards => "Tunnels through your SSH servers.",
             Cat::Account => "Optional. For Sync and the leaderboard.",
@@ -456,7 +429,7 @@ impl Cat {
     fn group(self) -> &'static str {
         match self {
             Cat::Terminal | Cat::Appearance | Cat::Keys => "General",
-            Cat::Claude | Cat::Pulse | Cat::Tools | Cat::Library | Cat::Mods => "Agents",
+            Cat::Claude | Cat::Pulse | Cat::Tools | Cat::Library => "Agents",
             Cat::Ssh | Cat::Forwards => "Connections",
             Cat::Account | Cat::Sync => "You",
             Cat::Discord | Cat::Help | Cat::Admin => "App",
@@ -472,7 +445,6 @@ impl Cat {
             Cat::Pulse => icons::NAV_PULSE,
             Cat::Tools => icons::NAV_TOOLS,
             Cat::Library => icons::NAV_LIBRARY,
-            Cat::Mods => icons::NAV_MODS,
             Cat::Ssh => icons::NAV_SSH,
             Cat::Forwards => icons::NAV_FORWARDS,
             Cat::Account => icons::NAV_ACCOUNT,
@@ -512,9 +484,6 @@ pub(super) struct SettingsPanel {
     theme: Entity<Select>,
     /// What the Theme select was built from ([`theme_rows`]).
     theme_from: ThemeRows,
-    /// The Layout select (#940), and what it was built from ([`layout_rows`]).
-    layout: Entity<Select>,
-    layout_from: LayoutRows,
     /// Where the in-app notices show, or Off (#688).
     notice_place: Entity<Select>,
     default_account: Entity<Select>,
@@ -549,7 +518,6 @@ pub(super) struct SettingsPanel {
     ssh_sessions: Option<ssh_sessions::SshSessions>,
     _default_changed: Subscription,
     _theme_changed: Subscription,
-    _layout_changed: Subscription,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -614,7 +582,6 @@ impl SettingsPanel {
         let labels = shells.iter().map(|(_, label)| SharedString::from(*label)).collect();
         let shell = cx.new(|cx| Select::new(Size::Compact, labels, at, cx));
         let (theme, theme_changed) = Self::theme_select(cx);
-        let (layout, layout_changed) = Self::layout_select(cx);
         // The places, then Off.
         let place = crate::config::settings(cx).and_then(NoticePlace::of);
         let at = place.and_then(|p| NoticePlace::ALL.iter().position(|q| *q == p));
@@ -675,16 +642,7 @@ impl SettingsPanel {
                 if this.theme_from != theme_rows(cx) {
                     this.themes_changed(cx);
                 }
-                if this.layout_from != layout_rows(cx) {
-                    this.layouts_changed(cx);
-                }
                 cx.notify();
-            }),
-            // A layout file written, fixed or deleted while the panel is open (#940).
-            cx.observe_global::<crate::layout_files::LayoutFiles>(|this, cx| {
-                if this.layout_from != layout_rows(cx) {
-                    this.layouts_changed(cx);
-                }
             }),
             // A theme file written, fixed or deleted while the panel is open (#815).
             cx.observe_global::<crate::theme_files::ThemeFiles>(|this, cx| {
@@ -719,12 +677,6 @@ impl SettingsPanel {
             cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify()),
             // A command an agent ran over SSH (#555), while Agent tools is open.
             cx.observe_global::<super::agent_asks::SshLog>(|_, cx| cx.notify()),
-            // A mod read, started or failed while Mods is open (#941).
-            cx.observe_global::<crate::mods::Mods>(|this, cx| {
-                if this.cat == Cat::Mods {
-                    cx.notify();
-                }
-            }),
         ];
         SettingsPanel {
             focus,
@@ -735,8 +687,6 @@ impl SettingsPanel {
             shell,
             theme,
             theme_from: theme_rows(cx),
-            layout,
-            layout_from: layout_rows(cx),
             notice_place,
             default_account,
             default_from: Self::account_source(cx),
@@ -758,7 +708,6 @@ impl SettingsPanel {
             ssh_sessions: None,
             _default_changed: default_changed,
             _theme_changed: theme_changed,
-            _layout_changed: layout_changed,
             _subscriptions: subscriptions,
         }
     }
@@ -816,34 +765,6 @@ impl SettingsPanel {
             }
         });
         (select, changed)
-    }
-
-    /// The Layout select (#940), its rows as [`layout_rows`] has them now. A pick shows at once and
-    /// stays in use on this device.
-    fn layout_select(cx: &mut Context<Self>) -> (Entity<Select>, Subscription) {
-        let (rows, at) = layout_rows(cx);
-        let labels = rows.iter().map(|(_, name)| SharedString::from(name.clone())).collect();
-        let select = cx.new(|cx| Select::new(Size::Compact, labels, at, cx));
-        let changed = cx.subscribe(&select, move |this, _, SelectEvent::Changed(i), cx| {
-            let Some((id, _)) = rows.get(*i).cloned() else { return };
-            if let Some(workspace) = this.workspace.upgrade() {
-                workspace.update(cx, |ws, cx| ws.pick_layout(id, cx));
-            }
-            // The same rows: no rebuild. Other rows (a gone file's row left): the config's
-            // observer rebuilds the select.
-            let now = layout_rows(cx);
-            if now.0 == rows {
-                this.layout_from = now;
-            }
-        });
-        (select, changed)
-    }
-
-    /// The layout files or the one in use changed: the Layout select follows.
-    fn layouts_changed(&mut self, cx: &mut Context<Self>) {
-        (self.layout, self._layout_changed) = Self::layout_select(cx);
-        self.layout_from = layout_rows(cx);
-        cx.notify();
     }
 
     /// The theme files or the config's theme changed: the Theme select follows.
@@ -958,8 +879,8 @@ impl SettingsPanel {
         crate::config::confirm_typed(cx, &self.shown_start, &typed);
     }
 
-    /// The pages listed: Agent tools, the MCP library, Mods and Port forwards in a build with them, Sync where its
-    /// service runs, Admin only for an admin (the server checks every call anyway).
+    /// The pages listed: Agent tools, the MCP library and Port forwards in a build with them,
+    /// Sync where its service runs, Admin only for an admin (the server checks every call anyway).
     pub(super) fn cats(cx: &App) -> Vec<Cat> {
         let flags = Flags::this_build();
         let admin = crate::account::state(cx).is_admin;
@@ -969,7 +890,6 @@ impl SettingsPanel {
             .filter(|cat| match cat {
                 Cat::Tools => flags.agent_tools,
                 Cat::Library => flags.mcp_library,
-                Cat::Mods => flags.mods,
                 Cat::Forwards => flags.port_forwards,
                 Cat::Sync => sync,
                 Cat::Admin => admin,
@@ -1281,7 +1201,7 @@ impl SettingsPanel {
 
     fn render_appearance(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let frame = FrameSize::parse(setting_value(cx, "frameSize").and_then(Value::as_str));
-        let mut rows = vec![
+        let rows = vec![
             irow(
                 "set-theme",
                 div()
@@ -1307,15 +1227,6 @@ impl SettingsPanel {
                 t,
             ),
         ];
-        // Customise (#981, flag `CUSTOMISE`): its drawer, under the theme files it writes.
-        if Flags::this_build().customise {
-            let button = Button::new("set-customise-button", "Customise\u{2026}")
-                .size(Size::Compact)
-                .on_press(|_, window, cx| {
-                    window.dispatch_action(Box::new(super::OpenCustomise), cx)
-                });
-            rows.insert(2, irow("set-customise", button, t));
-        }
         // Motion (#192): the native app's own two settings.
         let now = Motion::from_settings(config_of(cx).and_then(|c| c.get("settings")));
         let modes = motion::Mode::ALL.map(|m| (m.label(), m == now.mode));
@@ -1359,22 +1270,9 @@ impl SettingsPanel {
                     .into_any_element()
             })
             .collect();
-        // Layouts (#940): the one in use, and the folder of their files.
-        let layout_rows = vec![
-            irow("set-layout", div().w(px(220.0)).child(self.layout.clone()), t),
-            irow(
-                "set-layout-folder",
-                Button::new("set-layout-folder-button", "Open folder")
-                    .size(Size::Compact)
-                    .on_press(|_, window, cx| super::layouts::open_folder(window, cx)),
-                t,
-            ),
-        ];
         div()
             .child(eyebrow("Theme", true, t))
             .child(card(rows, t))
-            .child(eyebrow("Layout", false, t))
-            .child(card(layout_rows, t))
             .child(eyebrow("Motion", false, t))
             .child(card(motion_rows, t))
             .when_some(cat_rows, |d, rows| {
@@ -2315,7 +2213,6 @@ impl SettingsPanel {
             Cat::Pulse => self.render_pulse(t, cx),
             Cat::Tools => self.render_tools(t, cx),
             Cat::Library => div().children(self.library.clone()),
-            Cat::Mods => mods::page(t, cx),
             Cat::Ssh => self.render_ssh(t, cx),
             Cat::Forwards => ssh::forwards_page(t, cx).children(self.forwards.clone()),
             Cat::Discord => self.render_discord(t, cx),
@@ -2786,7 +2683,6 @@ fn row_shown(id: &str, cx: &App) -> bool {
         "set-account-premium" => crate::account::state(cx).premium.is_some(),
         "set-tools-acp" => Flags::this_build().acp_pane,
         "set-cat" | "set-cat-sound" => Flags::this_build().title_bar_cat,
-        "set-customise" => Flags::this_build().customise,
         id if id.starts_with("set-sync-") => super::settings_sync::row_shown(id, cx),
         _ => true,
     }
@@ -3802,8 +3698,7 @@ fn pane_modifier_id(m: PaneModifier) -> &'static str {
     }
 }
 
-/// The way back to Graphite (#815) and the default layout (#940): the key list's last line,
-/// fixed, its caps never clicked.
+/// The way back to Graphite (#815): the key list's last line, fixed, its caps never clicked.
 fn way_back_row(t: &ChromeTheme) -> AnyElement {
     let chord = manifold_core::keybindings::way_back_chord(MAC);
     let caps = chord_tokens(chord).into_iter().enumerate().fold(
@@ -3814,7 +3709,7 @@ fn way_back_row(t: &ChromeTheme) -> AnyElement {
         },
     );
     let name = div().flex_1().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text));
-    let tip = "Graphite and the default layout, from any theme or layout. Fixed.";
+    let tip = "Graphite, from any theme. Fixed.";
     let caps = div().id("set-key-way-back").px(px(4.0)).child(caps);
     div()
         .debug_selector(|| "set-key-way-back".into())
@@ -4147,48 +4042,6 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
     ) {
         cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_theme(choice, cx)));
-    }
-
-    /// #940: the Layout select lists the default and the layout files read good, by name, and a
-    /// pick shows at once and stays in use on this device.
-    #[gpui::test]
-    fn the_layout_select_switches_the_layout(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join(crate::layout_files::FOLDER);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("focus.json"), r#"{"name":"Focus","body":"panes"}"#).unwrap();
-        std::fs::write(dir.join("broken.json"), "{").unwrap();
-        cx.update(|_, cx| cx.set_global(crate::layout_files::open(Some(dir.clone()))));
-        let panel = appearance(&view, cx);
-        let drawn =
-            cx.update(|_, cx| cx.global::<Spots>().at.borrow().contains_key("set-layout-folder"));
-        assert!(drawn, "Open folder is not drawn");
-        let (rows, at) = cx.update(|_, cx| layout_rows(cx));
-        let want = [(None, "Default".to_owned()), (Some("focus".to_owned()), "Focus".to_owned())];
-        assert_eq!((rows, at), (want.to_vec(), 0), "not the broken one");
-        let select = cx.update(|_, cx| panel.read(cx).layout.clone());
-        cx.update(|_, cx| select.update(cx, |_, cx| cx.emit(SelectEvent::Changed(1))));
-        draw_now(cx);
-        cx.update(|_, cx| {
-            assert_eq!(view.read(cx).layout.name, "Focus");
-            assert_eq!(crate::layout_files::in_use(cx).as_deref(), Some("focus"));
-            assert_eq!(layout_rows(cx).1, 1, "the select follows");
-        });
-        // A file in use that cannot show has a row of its own, so Default can end it.
-        cx.update(|_, cx| crate::layout_files::set_in_use(cx, Some("gone")));
-        draw_now(cx);
-        let (rows, at) = cx.update(|_, cx| layout_rows(cx));
-        assert_eq!(
-            (rows[at].0.as_deref(), rows[at].1.as_str()),
-            (Some("gone"), "gone (not shown)")
-        );
-        let select = cx.update(|_, cx| panel.read(cx).layout.clone());
-        cx.update(|_, cx| select.update(cx, |_, cx| cx.emit(SelectEvent::Changed(0))));
-        draw_now(cx);
-        cx.update(|_, cx| assert_eq!(crate::layout_files::in_use(cx), None));
-        let now = cx.update(|_, cx| panel.read(cx).layout.clone());
-        assert_ne!(now.entity_id(), select.entity_id(), "the gone file's row stays");
     }
 
     #[gpui::test]

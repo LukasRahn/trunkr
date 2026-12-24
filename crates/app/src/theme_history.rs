@@ -11,11 +11,10 @@ use chrono::{DateTime, Datelike, TimeZone};
 use manifold_config::atomic::write_atomic;
 use manifold_core::theme_history::{self, Entry, Kind, Step, is_plain_name};
 
-/// The most of an entry read back: a theme file is 256 KB at most, a mod 1 MB as JSON text (#1024).
+/// The most of an entry read back: a theme file that reads is 256 KB at most.
 const CAP: u64 = 4 << 20;
 
-/// `<data>/history/themes`, beside the themes folder `<data>/themes`; the same for the layouts and
-/// mods folders (#1024): `<data>/history/<folder's name>`.
+/// `<data>/history/themes`, beside the themes folder `<data>/themes`.
 pub fn root(themes_dir: &Path) -> Option<PathBuf> {
     Some(themes_dir.parent()?.join("history").join(themes_dir.file_name()?))
 }

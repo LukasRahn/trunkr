@@ -180,7 +180,7 @@ pub(super) fn part(kind: Kind, search: &Entity<TextField>, t: &ChromeTheme, cx: 
         Kind::Skill => SKILL_LIST,
         Kind::Plugin => PLUGIN_LIST,
         // The gallery's themes have a part of their own (`mcp::gallery`).
-        Kind::Theme | Kind::Package => "",
+        Kind::Theme => "",
     };
     let tip = (SharedString::from(format!("lib-{plural}-list-tip")), about);
     let list = found_line(format!("lib-{plural}-list"), found, lists.line(kind), tip, refresh, t);

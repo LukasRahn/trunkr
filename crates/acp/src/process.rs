@@ -298,9 +298,9 @@ fn term_group(pid: u32) {
     unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
 }
 
-/// Ends process `pid` and what it started (a mod's command too, `manifold_mods::io`). `exited`, set
-/// once it is reaped, keeps the late kill on Unix from reaching a group of the same id.
-pub fn end_tree(pid: u32, exited: Arc<AtomicBool>) {
+/// Ends process `pid` and what it started. `exited`, set once it is reaped, keeps the late kill on
+/// Unix from reaching a group of the same id.
+fn end_tree(pid: u32, exited: Arc<AtomicBool>) {
     #[cfg(unix)]
     {
         term_group(pid);

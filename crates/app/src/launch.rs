@@ -737,23 +737,6 @@ impl Launcher {
         spawn_shell_kind(pane.shell.as_deref(), workspace.shell.as_deref(), self.shell)
     }
 
-    /// The Customise drawer's agent's environment (#995): its way to Manifold's tools as
-    /// [`manifold_core::customise_run::PANE`], with no library server, and without the plugin
-    /// folder or OpenCode config of a Manifold this app was started from. No tools here (flag
-    /// off, no helper beside the app, no listener): their variables go too.
-    pub fn customise_env(&self) -> Vec<(String, Option<String>)> {
-        let pane = manifold_core::customise_run::PANE;
-        let mut env: Vec<(String, Option<String>)> =
-            [PLUGIN_DIRS_VAR, OPENCODE_CONTENT_VAR].map(|k| (k.to_owned(), None)).into();
-        // No PowerShell tool on Windows either: `--tools` leaves it out, and this as well.
-        env.push(("CLAUDE_CODE_USE_POWERSHELL_TOOL".into(), Some("0".into())));
-        match self.tools.as_ref().and_then(|tools| tools.pane_env(pane, Some(&[]))) {
-            Some(vars) => env.extend(vars.map(|(k, v)| (k.to_owned(), Some(v)))),
-            None => env.extend(TOOL_VARS.map(|k| (k.to_owned(), None))),
-        }
-        env
-    }
-
     /// Pane `id`'s question is answered: its agent may ask again.
     pub fn tool_answered(&self, id: PaneId) {
         if let Some(tools) = &self.tools {

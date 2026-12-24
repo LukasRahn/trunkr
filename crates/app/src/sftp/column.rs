@@ -1182,7 +1182,7 @@ impl Column {
                         .children(rows)
                         .children(self.empty_note(t)),
                 );
-        // Narrower than its columns (a layout's place, #940): cut at its edge, the name kept.
+        // Narrower than its columns (a pane of the main window, #940): cut at its edge, the name kept.
         let table = div().flex().flex_col().flex_1().min_h(px(0.0)).overflow_hidden();
         table.child(header).child(body).into_any_element()
     }

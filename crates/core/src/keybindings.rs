@@ -32,7 +32,6 @@ pub enum Action {
     PrevSession,
     NextWaiting,
     ScreenshotMode,
-    NextLayout,
     Copy,
     Paste,
     BringToFront,
@@ -82,7 +81,7 @@ pub struct ActionDef {
     pub hud: &'static str,
 }
 
-const N: usize = 32;
+const N: usize = 31;
 
 const fn def(
     action: Action,
@@ -100,7 +99,7 @@ pub static ACTIONS: [ActionDef; N] = [
     def(Action::NewTab, "new-tab", "New tab", Group::App, "new tab"),
     def(Action::CloseTab, "close-tab", "Close tab", Group::App, "close tab"),
     def(Action::Home, "home", "Home", Group::App, "home"),
-    def(Action::Launcher, "launcher", "Search or ask", Group::App, "folders"),
+    def(Action::Launcher, "launcher", "Search", Group::App, "folders"),
     // The prompt list (#355); Electron has no such action and drops its override.
     def(Action::Prompts, "prompts", "Prompts", Group::App, "prompts"),
     def(Action::Sidebar, "sidebar", "Toggle sidebar", Group::App, "sidebar"),
@@ -115,9 +114,6 @@ pub static ACTIONS: [ActionDef; N] = [
     // Hosts, names and paths masked for a screen share (#762); Electron has no such action and
     // drops its override.
     def(Action::ScreenshotMode, "screenshot-mode", "Screenshot mode", Group::App, "screenshot"),
-    // The default layout and the layout files in turn (#940); Electron has no such action and drops
-    // its override.
-    def(Action::NextLayout, "next-layout", "Next layout", Group::App, "layout"),
     def(Action::Copy, "copy", "Copy", Group::App, "copy"),
     def(Action::Paste, "paste", "Paste", Group::App, "paste"),
     // A system-wide shortcut (#618): the app's `global_key` holds it, no window's keymap.
@@ -272,8 +268,6 @@ pub fn default_bindings(mac: bool, global_keys: bool, pane: PaneModifier) -> [Op
     put(Action::NextWaiting, (if mac { "Shift+Cmd+A" } else { "Ctrl+Shift+A" }).into());
     // #762: M for mask, free in every preset too.
     put(Action::ScreenshotMode, (if mac { "Shift+Cmd+M" } else { "Ctrl+Shift+M" }).into());
-    // #940: L for layout, free in every preset too.
-    put(Action::NextLayout, (if mac { "Shift+Cmd+L" } else { "Ctrl+Shift+L" }).into());
     if !mac {
         put(Action::Copy, "Ctrl+Shift+C".into());
         put(Action::Paste, "Ctrl+Shift+V".into());
@@ -960,7 +954,6 @@ mod tests {
                 ("prev-session", Some("Ctrl+Shift+Tab")),
                 ("next-waiting", Some("Ctrl+Shift+A")),
                 ("screenshot-mode", Some("Ctrl+Shift+M")),
-                ("next-layout", Some("Ctrl+Shift+L")),
                 ("copy", Some("Ctrl+Shift+C")),
                 ("paste", Some("Ctrl+Shift+V")),
                 ("bring-to-front", Some("Ctrl+Alt+1")),
@@ -1013,7 +1006,6 @@ mod tests {
                 ("prev-session", Some("Ctrl+Shift+Tab")),
                 ("next-waiting", Some("Shift+Cmd+A")),
                 ("screenshot-mode", Some("Shift+Cmd+M")),
-                ("next-layout", Some("Shift+Cmd+L")),
                 ("copy", None),
                 ("paste", None),
                 ("bring-to-front", None),

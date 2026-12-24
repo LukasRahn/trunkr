@@ -88,23 +88,9 @@ pub(crate) struct TipShown {
     pub chrome: Option<ChromeTheme>,
 }
 
-/// Where a window's toasts go instead of its own toast (#1023): the text, and whether it says
-/// something was refused. It answers whether it took the toast; when not, the window shows it.
-pub type ToastSink = std::rc::Rc<dyn Fn(SharedString, bool, &mut App) -> bool>;
-
-/// Where the toasts of a window without a sink of its own go (#1023:
-/// every window's toasts reach the notification mod, the Office's, SFTP's and a
-/// torn-off pane's too). The main window sets it with its own.
-#[derive(Clone)]
-pub struct AppToastSink(pub ToastSink);
-
-impl gpui::Global for AppToastSink {}
-
 #[derive(Default)]
 pub struct OverlayHost {
     toast: Option<ToastState>,
-    /// While set, every toast of this window goes there instead (a layout's notification mod).
-    toast_sink: Option<ToastSink>,
     tip: Option<TipShown>,
     menu: Option<MenuState>,
     menu_seq: usize,
@@ -363,11 +349,6 @@ impl OverlayHost {
 
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
-    }
-
-    /// Every toast of this window to `sink` instead of its own toast (#1023); `None`: its own.
-    pub fn set_toast_sink(&mut self, sink: Option<ToastSink>) {
-        self.toast_sink = sink;
     }
 
     /// Whether the toast is up (not while it fades out).
@@ -647,12 +628,6 @@ pub fn toast_result(
 
 fn show(window: &Window, cx: &mut App, text: SharedString, refused: bool) {
     if let Some(host) = OverlayHost::for_window(window, cx) {
-        let app = cx.try_global::<AppToastSink>().map(|s| s.0.clone());
-        if let Some(sink) = host.read(cx).toast_sink.clone().or(app)
-            && sink(text.clone(), refused, cx)
-        {
-            return;
-        }
         host.update(cx, |h, cx| h.show_toast(text, refused, cx));
     }
 }

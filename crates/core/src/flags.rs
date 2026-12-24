@@ -130,22 +130,6 @@ pub const MEMORY_SYNC: FlagState = FlagState::On;
 /// the website for the gallery's list.
 pub const GALLERY: FlagState = FlagState::Dev;
 
-/// Mods (#941, #1020, `manifold_mods`): folders of JavaScript in `mods/` that draw a tab in the
-/// right panel, with the user's full rights (network, programs, files).
-///
-/// Out of the release since 2026-12-24 (#1140): mods never shipped and go after
-/// 0.64.0. Gated at the one way in: without it the app neither looks at the folder nor starts a mod, so no tab,
-/// card or Settings page shows. `Dev` until the code goes, so its tests still run.
-pub const MODS: FlagState = FlagState::Dev;
-
-/// Customise (#981, `manifold_core::customise`): Claude Code behind a drawer (#995), told where
-/// the guides of themes, layouts and mods are, so the user only describes a look.
-///
-/// Out of the release since 2026-12-24 (#1140): it never shipped and goes after
-/// 0.64.0. Gated at the ways in: Settings' "Customise…" and the Ctrl+K row; without it no drawer
-/// ever opens. `Dev` until the code goes, so its tests still run.
-pub const CUSTOMISE: FlagState = FlagState::Dev;
-
 /// A saved workspace's About (#1091, `manifold_core::workspace_about`): a short note for its
 /// agents, which every agent started there gets and keeps current, whichever Claude account it
 /// runs on; it syncs with the workspaces.
@@ -173,8 +157,6 @@ pub struct Flags {
     pub activity_calendar: bool,
     pub memory_sync: bool,
     pub gallery: bool,
-    pub mods: bool,
-    pub customise: bool,
     pub workspace_about: bool,
 }
 
@@ -194,8 +176,6 @@ impl Flags {
             activity_calendar: ACTIVITY_CALENDAR.enabled(packaged),
             memory_sync: MEMORY_SYNC.enabled(packaged),
             gallery: GALLERY.enabled(packaged),
-            mods: MODS.enabled(packaged),
-            customise: CUSTOMISE.enabled(packaged),
             workspace_about: WORKSPACE_ABOUT.enabled(packaged),
         }
     }
@@ -243,16 +223,13 @@ mod tests {
 
     #[test]
     fn the_dev_features_run_in_a_debug_build_only() {
-        let dev = [ACP_PANE, SMOKE_CHECKS, GALLERY, MODS, CUSTOMISE];
-        assert_eq!(dev, [FlagState::Dev; 5]);
+        let dev = [ACP_PANE, SMOKE_CHECKS, GALLERY];
+        assert_eq!(dev, [FlagState::Dev; 3]);
         let (debug, release) = (Flags::resolve(false), Flags::resolve(true));
         assert!(debug.acp_pane && !release.acp_pane);
         assert!(debug.smoke_checks && !release.smoke_checks);
         // #942: no release asks for the gallery's list before its repository and key exist.
         assert!(debug.gallery && !release.gallery);
-        // #1140: both go after 0.64.0, so no release shows them first.
-        assert!(debug.mods && !release.mods);
-        assert!(debug.customise && !release.customise);
     }
 
     /// #1140: what 0.64.0 turns on.

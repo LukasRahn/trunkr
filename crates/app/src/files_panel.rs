@@ -32,7 +32,7 @@ use manifold_ui::{
 };
 
 use crate::config::AppConfig;
-use crate::editor_dialogs::{ask_discard, ask_discard_all, unreadable};
+use crate::editor_dialogs::{ask_discard, unreadable};
 use crate::workspace::side_panel::{DocEvent, SideContext, SideTabView};
 use doc::{DocOut, FileDoc};
 
@@ -207,31 +207,31 @@ enum Leave {
     Save,
 }
 
-/// What a poll reads off the UI thread: the open folders, and each open file that changed.
+/// What a poll reads off the UI thread: the open folders, and the open file if it changed.
 struct Look {
     generation: u64,
     root: PathBuf,
     dirs: Vec<String>,
-    files: Vec<(PathBuf, String, FileStamp)>,
+    file: Option<(PathBuf, String, FileStamp)>,
 }
 
 struct Seen {
     generation: u64,
     listings: Vec<(String, Option<FileList>)>,
-    /// Each open file read anew, with the version the editor showed when the poll looked.
-    files: Vec<(String, FileStamp, FileText)>,
+    /// The open file read anew, with the version the editor showed when the poll looked.
+    file: Option<(String, FileStamp, FileText)>,
 }
 
 impl Look {
     fn run(self) -> Seen {
         let listings = read_levels(&self.root, self.dirs);
-        // A file is read only when its version moved.
-        let files = self.files.into_iter().filter_map(|(root, path, seen)| {
+        // The file is read only when its version moved.
+        let file = self.file.and_then(|(root, path, seen)| {
             let abs = on_disk(&safe_resolve_real(&root, &path)?);
             let now = std::fs::metadata(abs).ok().map(|m| FileStamp::of(&m))?;
             (now != seen).then(|| read_file(&root, &path).ok()).flatten().map(|f| (path, seen, f))
         });
-        Seen { generation: self.generation, listings, files: files.collect() }
+        Seen { generation: self.generation, listings, file }
     }
 }
 
@@ -271,26 +271,24 @@ pub struct FilesPanel {
     /// the window moves on to another.
     declined: Option<Option<String>>,
     scroll: ScrollHandle,
-    /// The file shown: one of `docs`.
     doc: Entity<FileDoc>,
-    /// Every open file, in the order of the editor's tabs (#996): a second one opens beside the
-    /// first only while the layout has an editor block; else there is one, `doc`.
-    docs: Vec<Entity<FileDoc>>,
-    /// The layout in use has an editor block.
-    editor: bool,
-    /// The doc the last load reads into, and the one shown before a new tab was made for it:
-    /// a tab whose file does not open goes again, and that one shows (#996).
-    loading: Option<Entity<FileDoc>>,
-    before_tab: Option<Entity<FileDoc>>,
     poll: Option<Task<()>>,
-    _docs: HashMap<gpui::EntityId, Subscription>,
+    _doc: Subscription,
 }
 
 impl EventEmitter<DocEvent> for FilesPanel {}
 
 impl FilesPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (doc, events) = Self::make_doc(window, cx);
+        let doc = cx.new(|cx| FileDoc::new(window, cx));
+        let _doc = cx.subscribe_in(&doc, window, |this, _, event, window, cx| match event {
+            DocOut::Rename => {
+                if let Some(path) = this.doc.read(cx).path().map(str::to_owned) {
+                    this.rename_entry(path, window, cx);
+                }
+            }
+            DocOut::Close => this.ask_close(window, cx),
+        });
         // The panel is not on the focus path the action comes down, so it listens app-wide and
         // opens the file once the window is free again.
         #[cfg(debug_assertions)]
@@ -321,97 +319,10 @@ impl FilesPanel {
             shown: false,
             declined: None,
             scroll: ScrollHandle::new(),
-            docs: vec![doc.clone()],
-            _docs: HashMap::from([(doc.entity_id(), events)]),
             doc,
-            editor: false,
-            loading: None,
-            before_tab: None,
             poll: None,
+            _doc,
         }
-    }
-
-    /// A document, empty, and what it asks of the panel: about itself, which comes to the front.
-    fn make_doc(window: &mut Window, cx: &mut Context<Self>) -> (Entity<FileDoc>, Subscription) {
-        let doc = cx.new(|cx| FileDoc::new(window, cx));
-        let events = cx.subscribe_in(&doc, window, |this, doc, event, window, cx| {
-            if this.doc != *doc && this.docs.contains(doc) {
-                this.doc = doc.clone();
-            }
-            match event {
-                DocOut::Rename => {
-                    if let Some(path) = this.doc.read(cx).path().map(str::to_owned) {
-                        this.rename_entry(path, window, cx);
-                    }
-                }
-                DocOut::Close => this.ask_close(window, cx),
-            }
-        });
-        (doc, events)
-    }
-
-    /// A new, empty tab right of the one shown, shown now (#996).
-    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (doc, events) = Self::make_doc(window, cx);
-        let at = self.docs.iter().position(|d| *d == self.doc).map_or(self.docs.len(), |i| i + 1);
-        self.docs.insert(at, doc.clone());
-        self._docs.insert(doc.entity_id(), events);
-        self.before_tab = Some(std::mem::replace(&mut self.doc, doc));
-    }
-
-    /// `doc`, a tab whose file never opened, goes; the tab shown before it shows again.
-    fn drop_empty(&mut self, doc: &Entity<FileDoc>, cx: &mut Context<Self>) {
-        if self.docs.len() < 2 || doc.read(cx).is_open() || !self.docs.contains(doc) {
-            return;
-        }
-        self.docs.retain(|d| d != doc);
-        self._docs.remove(&doc.entity_id());
-        if self.doc == *doc {
-            let back = self.before_tab.take().filter(|d| self.docs.contains(d));
-            self.doc = back.unwrap_or_else(|| self.docs[self.docs.len() - 1].clone());
-        }
-        cx.notify();
-    }
-
-    /// The open document of `path`, if one is.
-    fn doc_of(&self, path: &str, cx: &App) -> Option<Entity<FileDoc>> {
-        self.docs.iter().find(|d| d.read(cx).path() == Some(path)).cloned()
-    }
-
-    /// What the editor's tabs show (#996): each open file's path, whether it has unsaved changes,
-    /// and whether it is the one shown. A tab is named by its path, which no two tabs share.
-    pub fn tabs(&self, cx: &App) -> Vec<(String, bool, bool)> {
-        let open = self.docs.iter().filter_map(|d| {
-            let doc = d.read(cx);
-            Some((doc.path()?.to_owned(), doc.is_dirty(), *d == self.doc))
-        });
-        open.collect()
-    }
-
-    /// The editor's tab of `path` clicked: its file shown, with the keyboard.
-    pub fn select_tab(&mut self, path: &str, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc_of(path, cx) else { return };
-        self.doc = doc;
-        self.report(true, cx);
-        cx.notify();
-    }
-
-    /// × on the editor's tab of `path`: closed, asking first about unsaved changes.
-    pub fn close_tab(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.doc_of(path, cx) else { return };
-        self.doc = doc;
-        self.ask_close(window, cx);
-    }
-
-    /// The open files with unsaved changes.
-    fn dirty_docs(&self, cx: &App) -> Vec<Entity<FileDoc>> {
-        self.docs.iter().filter(|d| d.read(cx).is_dirty()).cloned().collect()
-    }
-
-    /// The paths of the open files with unsaved changes.
-    fn dirty_paths(&self, cx: &App) -> Vec<String> {
-        let paths = self.dirty_docs(cx).into_iter();
-        paths.map(|d| d.read(cx).path().unwrap_or_default().to_owned()).collect()
     }
 
     /// The folder workspace `id` shows here, and its own folder without a picked one.
@@ -436,21 +347,17 @@ impl FilesPanel {
     ) {
         self.switch_gen += 1;
         let generation = self.switch_gen;
-        let dirty = self.dirty_paths(cx);
-        if dirty.is_empty() {
+        let Some(dirty) = self.unsaved(cx) else {
             self.declined = None;
             return self.commit(workspace, name, root, home, cx);
-        }
+        };
         if self.declined.as_ref() == Some(&workspace) {
             return;
         }
         // Its workspace was removed meanwhile: there is nowhere to save it any more (#591).
         let gone = self.workspace.as_deref().is_none_or(|id| self.roots(id, cx).0.is_none());
         if gone {
-            let said = match dirty.as_slice() {
-                [one] => format!("Workspace removed: “{one}” not saved"),
-                many => format!("Workspace removed: {} files not saved", many.len()),
-            };
+            let said = format!("Workspace removed: “{dirty}” not saved");
             crate::workspace::notice(window, cx, "Files", said);
             return self.commit(workspace, name, root, home, cx);
         }
@@ -462,11 +369,7 @@ impl FilesPanel {
                 Choice::new("Save", ChoiceKind::Primary, Leave::Save),
             ],
         );
-        let what = match dirty.as_slice() {
-            [one] => format!("“{one}”"),
-            many => format!("{} files", many.len()),
-        };
-        opts.body = Some(format!("Save changes to {what} before switching?").into());
+        opts.body = Some(format!("Save changes to “{dirty}” before switching?").into());
         opts.dismiss = 1;
         opts.focus = 2;
         let this = cx.weak_entity();
@@ -490,7 +393,7 @@ impl FilesPanel {
                                 }
                             });
                         };
-                        save_all(this.dirty_docs(cx), window, cx, Box::new(then));
+                        this.doc.update(cx, |doc, cx| doc.save_then(window, cx, then));
                     }
                 }
             });
@@ -515,7 +418,7 @@ impl FilesPanel {
         self.load_seq += 1;
         self.listings.clear();
         self.expanded.clear();
-        self.close_all(cx);
+        self.close_now(cx);
         self.refresh(cx);
         self.watch(cx);
         cx.notify();
@@ -538,7 +441,7 @@ impl FilesPanel {
         let read = cx.background_executor().spawn(async move { read_levels(&root, dirs) });
         cx.spawn(async move |this, cx| {
             let listings = read.await;
-            let seen = Seen { generation, listings, files: Vec::new() };
+            let seen = Seen { generation, listings, file: None };
             let _ = this.update(cx, |this, cx| this.seen(seen, cx));
         })
         .detach();
@@ -569,8 +472,8 @@ impl FilesPanel {
 
     fn look(&self, cx: &App) -> Option<Look> {
         let root = self.root.clone()?;
-        let files = self.docs.iter().filter_map(|d| d.read(cx).clean_file()).collect();
-        Some(Look { generation: self.generation, root, dirs: self.open_dirs(), files })
+        let file = self.doc.read(cx).clean_file();
+        Some(Look { generation: self.generation, root, dirs: self.open_dirs(), file })
     }
 
     /// The root and every open folder.
@@ -592,10 +495,8 @@ impl FilesPanel {
                 cx.notify();
             }
         }
-        for (path, looked, file) in seen.files {
-            if let Some(doc) = self.doc_of(&path, cx) {
-                doc.update(cx, |doc, cx| doc.follow_disk(&path, looked, file, cx));
-            }
+        if let Some((path, looked, file)) = seen.file {
+            self.doc.update(cx, |doc, cx| doc.follow_disk(&path, looked, file, cx));
         }
     }
 
@@ -645,21 +546,13 @@ impl FilesPanel {
         cx: &mut Context<Self>,
     ) {
         // Already open: it comes to the front, as a click that did nothing would read as dead.
-        if let Some(open) = self.doc_of(&rel, cx) {
-            self.doc = open;
+        if self.doc.read(cx).path() == Some(rel.as_str()) {
             if let Some((line, col)) = at {
                 self.doc.update(cx, |doc, cx| doc.go_to(line, col, cx));
             }
-            cx.notify();
             return self.report(true, cx);
         }
-        // An editor block (#996): a tab of its own beside the one shown, which stays as it is.
-        if self.editor && self.doc.read(cx).is_open() {
-            self.new_tab(window, cx);
-        }
-        let doc = self.doc.read(cx);
-        if doc.is_dirty() {
-            let path = doc.path().unwrap_or_default().to_owned();
+        if let Some(path) = self.unsaved(cx) {
             let this = cx.weak_entity();
             return ask_discard(&path, window, cx, move |window, cx| {
                 let _ = this.update(cx, |this, cx| this.load(rel, at, window, cx));
@@ -679,29 +572,18 @@ impl FilesPanel {
         self.load_seq += 1;
         let seq = self.load_seq;
         let (at_root, path) = (root.clone(), rel.clone());
-        let target = self.doc.clone();
-        self.loading = Some(target.clone());
         let read = cx.background_executor().spawn(async move { read_file(&at_root, &path) });
         cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                // Another file was asked for, or the panel moved on, while this one was read: a
-                // tab made for this one alone goes again.
-                if this.load_seq != seq || !this.docs.contains(&target) {
-                    if this.loading.as_ref() != Some(&target) {
-                        this.drop_empty(&target, cx);
-                    }
+                // Another file was asked for, or the panel moved on, while this one was read.
+                if this.load_seq != seq {
                     return;
                 }
-                this.loading = None;
                 let file = match read {
                     Ok(file) => file,
-                    Err(why) => {
-                        this.drop_empty(&target, cx);
-                        return toast_refused(window, cx, unreadable(why));
-                    }
+                    Err(why) => return toast_refused(window, cx, unreadable(why)),
                 };
-                this.doc = target;
                 // Typed into the file shown meanwhile: asked about first, and read again.
                 if this.doc.read(cx).is_dirty() {
                     return this.open_file_at(rel, at, window, cx);
@@ -746,8 +628,9 @@ impl FilesPanel {
     }
 
     /// The open file's path while it has unsaved changes: what quitting would lose.
-    pub fn unsaved(&self, cx: &App) -> Vec<String> {
-        self.dirty_paths(cx)
+    pub fn unsaved(&self, cx: &App) -> Option<String> {
+        let doc = self.doc.read(cx);
+        doc.path().filter(|_| doc.is_dirty()).map(str::to_owned)
     }
 
     #[cfg(test)]
@@ -757,11 +640,7 @@ impl FilesPanel {
 
     /// ✕, Esc or the document row's ×: closes the file, asking first about unsaved changes.
     fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let doc = self.doc.read(cx);
-        if !doc.is_dirty() {
-            return self.close_now(cx);
-        }
-        let path = doc.path().unwrap_or_default().to_owned();
+        let Some(path) = self.unsaved(cx) else { return self.close_now(cx) };
         let this = cx.weak_entity();
         ask_discard(&path, window, cx, move |_, cx| {
             let _ = this.update(cx, |this, cx| this.close_now(cx));
@@ -772,47 +651,17 @@ impl FilesPanel {
         if !self.doc.read(cx).is_open() {
             return;
         }
-        // Another tab is left (#996): its file shows, with the keyboard.
-        if let Some(at) =
-            self.docs.iter().position(|d| *d == self.doc).filter(|_| self.docs.len() > 1)
-        {
-            let gone = self.docs.remove(at);
-            self._docs.remove(&gone.entity_id());
-            self.doc = self.docs[at.min(self.docs.len() - 1)].clone();
-            self.report(true, cx);
-            self.watch(cx);
-            return cx.notify();
-        }
         self.doc.update(cx, |doc, cx| doc.reset(cx));
         cx.emit(DocEvent::Closed);
         self.watch(cx);
         cx.notify();
     }
 
-    /// Every open file closed, without asking: the panel moves on.
-    fn close_all(&mut self, cx: &mut Context<Self>) {
-        let keep = self.doc.clone();
-        self.docs.retain(|d| *d == keep);
-        self._docs.retain(|id, _| *id == keep.entity_id());
-        self.close_now(cx);
-    }
-
     /// The open file at `path`, or inside it, closed without asking: it was deleted.
     fn close_under(&mut self, path: &str, cx: &mut Context<Self>) {
-        let under = |d: &Entity<FileDoc>, cx: &App| {
-            d.read(cx).path().and_then(|p| moved(p, path, "")).is_some()
-        };
-        // The tabs behind go quietly; the one shown closes as ✕ closes it.
-        let behind: Vec<_> =
-            self.docs.iter().filter(|d| **d != self.doc && under(d, cx)).cloned().collect();
-        for doc in behind {
-            self.docs.retain(|d| *d != doc);
-            self._docs.remove(&doc.entity_id());
-        }
-        if under(&self.doc, cx) {
+        if self.doc.read(cx).path().and_then(|p| moved(p, path, "")).is_some() {
             self.close_now(cx);
         }
-        cx.notify();
     }
 
     fn row_menu(
@@ -968,13 +817,11 @@ impl FilesPanel {
         let (a, b) = (from.clone(), to.clone());
         let op = move |root: &Path| rename(root, &a, &b);
         self.run(asked, window, cx, op, move |this, _, cx| {
-            for doc in this.docs.clone() {
-                let open = doc.read(cx).path().and_then(|p| moved(p, &from, &to));
-                if let Some(path) = open {
-                    doc.update(cx, |doc, cx| doc.retarget(path, cx));
-                }
+            let open = this.doc.read(cx).path().and_then(|p| moved(p, &from, &to));
+            if let Some(path) = open {
+                this.doc.update(cx, |doc, cx| doc.retarget(path, cx));
+                this.report(false, cx);
             }
-            this.report(false, cx);
             this.reveal(&to, cx);
             this.refresh(cx);
             cx.notify();
@@ -1033,12 +880,9 @@ impl FilesPanel {
     /// "Change folder": another folder in the system's dialog, for this workspace and session.
     /// Unsaved changes are asked about first: the open file may not be in the new folder.
     fn choose_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dirty = self.dirty_paths(cx);
-        if dirty.is_empty() {
-            return self.pick_root(window, cx);
-        }
+        let Some(dirty) = self.unsaved(cx) else { return self.pick_root(window, cx) };
         let this = cx.weak_entity();
-        ask_discard_all(&dirty, window, cx, move |window, cx| {
+        ask_discard(&dirty, window, cx, move |window, cx| {
             let _ = this.update(cx, |this, cx| this.pick_root(window, cx));
         });
     }
@@ -1068,12 +912,9 @@ impl FilesPanel {
     /// ⌂: back to the workspace's own folder.
     fn reset_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.workspace.clone() else { return };
-        let dirty = self.dirty_paths(cx);
-        if dirty.is_empty() {
-            return self.reroot(&id, None, cx);
-        }
+        let Some(dirty) = self.unsaved(cx) else { return self.reroot(&id, None, cx) };
         let this = cx.weak_entity();
-        ask_discard_all(&dirty, window, cx, move |_, cx| {
+        ask_discard(&dirty, window, cx, move |_, cx| {
             let _ = this.update(cx, |this, cx| {
                 if this.workspace.as_deref() == Some(id.as_str()) {
                     this.reroot(&id, None, cx);
@@ -1224,16 +1065,6 @@ fn ask_path(
     });
 }
 
-/// What runs once every file is saved.
-type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
-
-/// Saves each of `docs` in turn, then runs `then`; a save that does not land stops there.
-fn save_all(mut docs: Vec<Entity<FileDoc>>, window: &mut Window, cx: &mut App, then: Then) {
-    let Some(doc) = docs.pop() else { return then(window, cx) };
-    let next = move |window: &mut Window, cx: &mut App| save_all(docs, window, cx, then);
-    doc.update(cx, |doc, cx| doc.save_then(window, cx, next));
-}
-
 impl SideTabView for FilesPanel {
     fn doc_view(&self) -> AnyView {
         self.doc.clone().into()
@@ -1249,14 +1080,6 @@ impl SideTabView for FilesPanel {
 
     fn set_context(&mut self, context: &SideContext, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = context.shown;
-        // No editor block any more: the other tabs go, but one with unsaved changes (#996).
-        if self.editor && !context.editor {
-            let shown = self.doc.clone();
-            self.docs.retain(|d| *d == shown || d.read(cx).is_dirty());
-            let kept: HashSet<_> = self.docs.iter().map(|d| d.entity_id()).collect();
-            self._docs.retain(|id, _| kept.contains(id));
-        }
-        self.editor = context.editor;
         let (root, home) = match &context.files {
             Some(id) => self.roots(id, cx),
             None => (None, None),
@@ -1515,126 +1338,19 @@ mod tests {
     #[gpui::test]
     fn the_open_file_is_unsaved_once_typed_into(cx: &mut gpui::TestAppContext) {
         let (panel, cx, _dirs) = two_workspaces(cx);
-        cx.update(|_, cx| assert!(panel.read(cx).unsaved(cx).is_empty()));
+        cx.update(|_, cx| assert_eq!(panel.read(cx).unsaved(cx), None));
         cx.update(|_, cx| panel.update(cx, |p, cx| p.doc.update(cx, |d, cx| d.type_text("x", cx))));
-        cx.update(|_, cx| assert_eq!(panel.read(cx).unsaved(cx), ["a.txt"]));
+        cx.update(|_, cx| assert_eq!(panel.read(cx).unsaved(cx).as_deref(), Some("a.txt")));
     }
 
-    /// The panel of [`two_workspaces`] with an editor block, `b.txt` and `c.txt` beside `a.txt`.
-    fn with_editor(
-        cx: &mut gpui::TestAppContext,
-    ) -> (Entity<FilesPanel>, &mut gpui::VisualTestContext, [tempfile::TempDir; 2]) {
-        let (panel, cx, dirs) = two_workspaces(cx);
-        std::fs::write(dirs[0].path().join("b.txt"), "two\n").unwrap();
-        std::fs::write(dirs[0].path().join("c.txt"), "three\n").unwrap();
-        let editor = SideContext { editor: true, ..at("wa", "Alpha") };
-        cx.update(|window, cx| panel.update(cx, |p, cx| p.set_context(&editor, window, cx)));
-        (panel, cx, dirs)
-    }
-
-    fn open_in(panel: &Entity<FilesPanel>, name: &str, cx: &mut gpui::VisualTestContext) {
-        cx.update(|window, cx| panel.update(cx, |p, cx| p.open_file(name.into(), window, cx)));
-        cx.run_until_parked();
-    }
-
-    fn tab_names(panel: &Entity<FilesPanel>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
-        cx.update(|_, cx| panel.read(cx).tabs(cx).into_iter().map(|t| t.0).collect())
-    }
-
-    /// #996: a file that does not open (binary) leaves no tab, the one shown before shows, and
-    /// each tab's ✕ closes its own file.
+    /// A file that does not open (binary) leaves the one shown as it is.
     #[gpui::test]
-    fn a_file_that_does_not_open_leaves_no_tab(cx: &mut gpui::TestAppContext) {
-        let (panel, cx, dirs) = with_editor(cx);
+    fn a_file_that_does_not_open_leaves_the_one_shown(cx: &mut gpui::TestAppContext) {
+        let (panel, cx, dirs) = two_workspaces(cx);
         std::fs::write(dirs[0].path().join("x.bin"), [0u8, 1, 2]).unwrap();
-        open_in(&panel, "b.txt", cx);
-        cx.update(|_, cx| panel.update(cx, |p, cx| p.select_tab("a.txt", cx)));
-        open_in(&panel, "x.bin", cx);
-        cx.update(|_, cx| {
-            let p = panel.read(cx);
-            assert_eq!(p.docs.len(), 2, "a tab stayed for the file that did not open");
-            assert_eq!(p.doc.read(cx).path(), Some("a.txt"), "the tab shown before is gone");
-        });
-        open_in(&panel, "c.txt", cx);
-        cx.update(|window, cx| panel.update(cx, |p, cx| p.close_tab("c.txt", window, cx)));
-        assert_eq!(tab_names(&panel, cx), ["a.txt", "b.txt"], "another tab closed");
-    }
-
-    /// #996: a file deleted in a tab behind goes quietly; the one shown stays shown and named.
-    #[gpui::test]
-    fn deleting_a_file_behind_keeps_the_one_shown(cx: &mut gpui::TestAppContext) {
-        let (panel, cx, dirs) = with_editor(cx);
-        open_in(&panel, "b.txt", cx);
-        open_in(&panel, "c.txt", cx);
-        cx.update(|_, cx| panel.update(cx, |p, cx| p.select_tab("a.txt", cx)));
-        let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
-        let log = said.clone();
-        cx.update(|_, cx| {
-            cx.subscribe(&panel, move |_, e: &DocEvent, _| {
-                if let DocEvent::Open { title, .. } = e {
-                    log.borrow_mut().push(title.clone());
-                }
-            })
-            .detach()
-        });
-        let root = Some(dirs[0].path().to_path_buf());
-        cx.update(|window, cx| {
-            panel.update(cx, |p, cx| p.remove("c.txt".into(), root, window, cx))
-        });
+        cx.update(|window, cx| panel.update(cx, |p, cx| p.open_file("x.bin".into(), window, cx)));
         cx.run_until_parked();
-        let tabs = cx.update(|_, cx| panel.read(cx).tabs(cx));
-        assert_eq!(tabs, [("a.txt".into(), false, true), ("b.txt".into(), false, false)]);
-        assert!(said.borrow().iter().all(|t| t == "a.txt"), "named another: {:?}", said.borrow());
-    }
-
-    /// #996: Save before a switch writes every tab with unsaved changes.
-    #[gpui::test]
-    fn save_before_a_switch_saves_every_tab(cx: &mut gpui::TestAppContext) {
-        let (panel, cx, dirs) = with_editor(cx);
-        cx.update(|_, cx| panel.update(cx, |p, cx| p.doc.update(cx, |d, cx| d.type_text("x", cx))));
-        open_in(&panel, "b.txt", cx);
-        cx.update(|_, cx| panel.update(cx, |p, cx| p.doc.update(cx, |d, cx| d.type_text("y", cx))));
-        let done = std::rc::Rc::new(std::cell::Cell::new(false));
-        let then = done.clone();
-        cx.update(|window, cx| {
-            let dirty = panel.read(cx).dirty_docs(cx);
-            save_all(dirty, window, cx, Box::new(move |_, _| then.set(true)));
-        });
-        cx.run_until_parked();
-        assert!(done.get(), "the switch did not go on");
-        let read = |name: &str| std::fs::read_to_string(dirs[0].path().join(name)).unwrap();
-        assert_eq!((read("a.txt"), read("b.txt")), ("xone\n".into(), "ytwo\n".into()));
-    }
-
-    /// #996: with an editor block each file has a tab; quitting and a switch ask about every
-    /// one with unsaved changes, and without the block the clean ones go.
-    #[gpui::test]
-    fn every_tab_with_unsaved_changes_is_asked_about(cx: &mut gpui::TestAppContext) {
-        let (panel, cx, dirs) = two_workspaces(cx);
-        std::fs::write(dirs[0].path().join("b.txt"), "two\n").unwrap();
-        std::fs::write(dirs[0].path().join("c.txt"), "three\n").unwrap();
-        let editor = SideContext { editor: true, ..at("wa", "Alpha") };
-        cx.update(|window, cx| panel.update(cx, |p, cx| p.set_context(&editor, window, cx)));
-        let type_into = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| {
-                panel.update(cx, |p, cx| p.doc.update(cx, |d, cx| d.type_text("x", cx)))
-            })
-        };
-        type_into(cx);
-        for name in ["b.txt", "c.txt"] {
-            cx.update(|window, cx| panel.update(cx, |p, cx| p.open_file(name.into(), window, cx)));
-            cx.run_until_parked();
-        }
-        cx.update(|_, cx| assert_eq!(panel.read(cx).tabs(cx).len(), 3));
-        type_into(cx);
-        cx.update(|_, cx| assert_eq!(panel.read(cx).unsaved(cx), ["a.txt", "c.txt"]));
-        // No editor block any more: the clean tab goes, the unsaved ones stay.
-        cx.update(|window, cx| {
-            panel.update(cx, |p, cx| p.set_context(&at("wa", "Alpha"), window, cx))
-        });
-        let open: Vec<String> =
-            cx.update(|_, cx| panel.read(cx).tabs(cx).into_iter().map(|t| t.0).collect());
-        assert_eq!(open, ["a.txt", "c.txt"]);
+        cx.update(|_, cx| assert_eq!(panel.read(cx).doc.read(cx).path(), Some("a.txt")));
     }
 
     #[gpui::test]
@@ -1783,7 +1499,7 @@ mod tests {
         let look = cx.update(|_, cx| panel.read(cx).look(cx).expect("a folder"));
         std::fs::write(&file, "theirs, longer\n").unwrap();
         let seen = look.run();
-        assert!(!seen.files.is_empty(), "the poll read the changed file");
+        assert!(seen.file.is_some(), "the poll read the changed file");
         // ... while the user's own save writes over the version it opened (a conflict would ask;
         // here the save goes over by name, as Overwrite does).
         cx.update(|_, cx| {

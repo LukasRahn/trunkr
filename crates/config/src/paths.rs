@@ -47,9 +47,9 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The Electron app's old data folder (its Electron `userData`), only to keep out of: no mod's
-/// `files` reaches it and the uninstall deletes nothing in it. On Windows its `Local State` can
-/// hold the key of this app's secrets, which the import of earlier versions copied.
+/// The Electron app's old data folder (its Electron `userData`), only to keep out of: the
+/// uninstall deletes nothing in it. On Windows its `Local State` can hold the key of this app's
+/// secrets, which the import of earlier versions copied.
 pub fn electron_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("manifold"))
 }

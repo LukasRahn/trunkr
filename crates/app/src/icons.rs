@@ -113,15 +113,6 @@ pub const SERVER: &[u8] = line_icon!(
 /// A window with its title bar: a pane torn off into its own window.
 pub const WINDOW: &[u8] =
     line_icon!(r#"<rect x="3" y="4" width="18" height="16" rx="2"/>"#, r#"<path d="M3 9h18"/>"#);
-/// Six dots: a grip, to drag a head by (Arrange, #940).
-pub const GRIP: &[u8] = line_icon!(
-    r#"<circle cx="9" cy="6" r="1"/>"#,
-    r#"<circle cx="15" cy="6" r="1"/>"#,
-    r#"<circle cx="9" cy="12" r="1"/>"#,
-    r#"<circle cx="15" cy="12" r="1"/>"#,
-    r#"<circle cx="9" cy="18" r="1"/>"#,
-    r#"<circle cx="15" cy="18" r="1"/>"#
-);
 /// Three dots: the pane menu.
 pub const MORE: &[u8] = line_icon!(
     r#"<circle cx="5" cy="12" r="1"/>"#,
@@ -168,7 +159,7 @@ pub const ACTIVITY: &[u8] = line_icon!(r#"<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>"
 /// An arrow up and one down: the title bar's SFTP browser (#579).
 pub const TRANSFER: &[u8] =
     line_icon!(r#"<path d="M7 20V4M3 8l4-4 4 4"/>"#, r#"<path d="M17 4v16M13 16l4 4 4-4"/>"#);
-/// A speech bubble with two lines: the prompt library where a layout places it (#940).
+/// A speech bubble with two lines: the prompt library in a pane (#940).
 pub const PROMPT: &[u8] =
     line_icon!(r#"<path d="M4 5h16v11H10l-6 4Z"/>"#, r#"<path d="M8 9h8M8 12h5"/>"#);
 /// Two ticked lines: the title bar's Smoke tests (#579).
@@ -225,7 +216,7 @@ pub const PANEL_LEFT: &[u8] =
     line_icon!(r#"<rect x="3" y="3" width="18" height="18" rx="2"/>"#, r#"<path d="M9 3v18"/>"#);
 pub const PANEL_RIGHT: &[u8] =
     line_icon!(r#"<rect x="3" y="3" width="18" height="18" rx="2"/>"#, r#"<path d="M15 3v18"/>"#);
-/// A window with a top bar and a left column: the title bar's layouts menu (#940).
+/// A window with a top bar and a left column: a pane of a block this version does not know (#940).
 pub const LAYOUT: &[u8] = line_icon!(
     r#"<rect x="3" y="3" width="18" height="18" rx="2"/>"#,
     r#"<path d="M3 9h18"/>"#,
@@ -283,13 +274,6 @@ pub const NAV_TOOLS: &[u8] = nav_icon!(
 /// Books on a shelf: Settings' MCP library (#629).
 pub const NAV_LIBRARY: &[u8] =
     nav_icon!(r#"<path d="M2.5 2.5v11M5.5 2.5v11M8.5 4.5v9M10.6 4.2l2.9 9.1M1.5 13.5h13"/>"#);
-/// Three blocks and a plus: Settings' Mods (#941).
-pub const NAV_MODS: &[u8] = nav_icon!(
-    r#"<rect x="2" y="2" width="5" height="5" rx="1"/>"#,
-    r#"<rect x="9" y="2" width="5" height="5" rx="1"/>"#,
-    r#"<rect x="2" y="9" width="5" height="5" rx="1"/>"#,
-    r#"<path d="M11.5 9v5M9 11.5h5"/>"#
-);
 /// A keyboard: Settings' Keyboard.
 pub const NAV_KEYS: &[u8] = nav_icon!(
     r#"<rect x="1.5" y="4" width="13" height="8" rx="1.5"/>"#,

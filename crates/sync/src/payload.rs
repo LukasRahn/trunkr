@@ -9,11 +9,8 @@
 //! #500), `sshKeyFiles` (the SSH key files of this device, #569), `premiumWelcomed` (the
 //! accounts this device showed "You're Premium now", #695), `soundFiles` (#758) and
 //! `keepTerminals` (whether a quit here keeps its terminals running, #765), `themeFile` (a theme
-//! file in this device's folder, #815), `layoutFile` (a layout file there, #940), `catPettedAt`
-//! (when the title-bar cat was petted here, #748), `mods` and `modsAsk` (the yeses to mods,
-//! sealed with this device's key, #941), `modsFrom` (where this device's mods came from, #1020),
-//! and
-//! `pathLinks`, `recents`,
+//! file in this device's folder, #815), `catPettedAt` (when the title-bar cat was petted here,
+//! #748), and `pathLinks`, `recents`,
 //! `lastLayout`, `ui`, `version`. Secrets travel as `apiKeyPlain` / `passwordPlain` inside the sealed payload only and never reach a
 //! config. A secret the user removed travels as [`SECRET_REMOVED`] on its entry, an ordinary field
 //! to Electron.
@@ -45,12 +42,10 @@ pub const SCHEMA: u64 = 5;
 /// files on this device, a plugin's hooks run here), the accounts this device showed
 /// "You're Premium now" (#695: once per account on each device), the own sound files (#758:
 /// files on this device), the theme file in use (#815: a file in this device's themes folder),
-/// the layout file in use (#940: a file in this device's layouts folder),
 /// when the title-bar cat was petted last (#748: a cat on another device keeps her own mood),
 /// and the gallery's themes installed here with the newest list's serial seen here (#942: files
-/// in this device's themes folder, and this device's floor), and its packages installed here
-/// (#1026: files in this device's themes, layouts and mods folders).
-const LOCAL_SETTINGS: [&str; 26] = [
+/// in this device's themes folder, and this device's floor).
+const LOCAL_SETTINGS: [&str; 21] = [
     "shell",
     "paneModifier",
     "scrollback",
@@ -69,14 +64,9 @@ const LOCAL_SETTINGS: [&str; 26] = [
     manifold_core::sound::FILES_KEY,
     manifold_core::keep_terminals::KEY,
     "themeFile",
-    "layoutFile",
     manifold_core::cat::PETTED_KEY,
     manifold_core::library_items::Kind::Theme.key(),
     manifold_core::gallery::SERIAL_KEY,
-    manifold_core::library_items::Kind::Package.key(),
-    "mods",
-    "modsAsk",
-    "modsFrom",
 ];
 /// The list fields, in the order a merged payload holds them.
 pub(crate) const LISTS: [&str; 7] =
@@ -1548,18 +1538,6 @@ mod tests {
         assert_eq!(out["settings"]["theme"], "light");
     }
 
-    /// #940: a layout file lives in this device's folder; another device keeps its own.
-    #[test]
-    fn the_layout_file_is_never_synced() {
-        let mut c = config(json!({}));
-        c["settings"]["layoutFile"] = json!("focus");
-        let p = pick(&c, 1, unwrap_a, |_| None);
-        assert!(p["settings"].get("layoutFile").is_none());
-        let theirs = with_settings(json!({"layoutFile": "wide"}), 2);
-        let out = apply(&c, &theirs, rewrap_b);
-        assert_eq!(out["settings"]["layoutFile"], "focus");
-    }
-
     /// #483: agents acting without a card here does not switch the questions off elsewhere.
     #[test]
     fn allow_all_for_agents_stays_on_this_device() {
@@ -1629,25 +1607,6 @@ mod tests {
         assert!(out["settings"].get("mcpServers").is_none());
     }
 
-    /// #941: a yes to a mod is sealed with this device's key and its code is in this device's
-    /// folder: neither the yeses nor the asking's switch go up, and a payload naming them changes
-    /// nothing.
-    #[test]
-    fn the_yeses_to_mods_stay_on_this_device() {
-        for key in ["mods", "modsAsk", "modsFrom"] {
-            let mine = json!({"clock": {"on": "v10mine"}});
-            let mut c = config(json!({}));
-            c["settings"][key] = mine.clone();
-            let p = pick(&c, 1, unwrap_a, |_| None);
-            assert!(p["settings"].get(key).is_none(), "{key}");
-            let theirs = with_settings(json!({ key: {"clock": {"on": "v10theirs"}} }), 2);
-            let out = apply(&c, &theirs, rewrap_b);
-            assert_eq!(out["settings"][key], mine, "{key}");
-            let out = apply(&config(json!({})), &theirs, rewrap_b);
-            assert!(out["settings"].get(key).is_none(), "{key}: none arrives from elsewhere");
-        }
-    }
-
     /// #637: the skills and plugins installed here never go up, and a payload naming some changes
     /// nothing: their files are on this device, and a plugin's hooks run here.
     /// #942: the gallery's themes installed here and the serial seen here never go up, and a
@@ -1657,10 +1616,7 @@ mod tests {
         let themes = json!({"nord": {"name": "Nord", "sha": "1".repeat(40), "file": "nord",
             "fileSha256": "a".repeat(64)}});
         let serial = json!(1_765_100_000u64);
-        let packages = json!({"xmas": {"name": "Xmas", "sha": "1".repeat(40), "mods": {}}});
-        let all =
-            [("galleryThemes", themes), ("gallerySerial", serial), ("galleryPackages", packages)];
-        for (key, mine) in all {
+        for (key, mine) in [("galleryThemes", themes), ("gallerySerial", serial)] {
             let mut c = config(json!({}));
             c["settings"][key] = mine.clone();
             let p = pick(&c, 1, unwrap_a, |_| None);

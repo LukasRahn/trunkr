@@ -763,13 +763,7 @@ impl Workspace {
     /// waits or is done: the count in the worst state's colour. A pane that comes to need the
     /// user swings it once like a bell; while one does, it glows, breathing with the blink and
     /// its ring pinging (still, with motion off). A click opens the compact list under it.
-    /// `own`: its click is today's list under it; else the header item's `open` (#940).
-    pub(super) fn activity_button(
-        &self,
-        own: bool,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn activity_button(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let id = "tool-activity";
         let inbox = self.inbox(cx);
         let needs = inbox.as_ref().filter(|i| i.urgent).map(|i| t.state(i.color));
@@ -837,11 +831,7 @@ impl Workspace {
             .rounded(manifold_ui::rpx(7.0))
             .cursor_pointer()
             .on_click(cx.listener(move |ws, event: &ClickEvent, window, cx| {
-                if own {
-                    return ws.open_activity_list(event.position(), window, cx);
-                }
-                let block = manifold_core::window_layout::Block::Activity.id();
-                ws.show_block_action(&super::ShowBlock { block }, window, cx);
+                ws.open_activity_list(event.position(), window, cx)
             }))
             .children(glow)
             .child(glyph)
@@ -1063,6 +1053,18 @@ impl Workspace {
             let at = if place.top() { cards.len() } else { 0 };
             cards.insert(at, more.into_any_element());
         }
+        // It takes no mouse of its own: beside the cards the panes keep their clicks.
+        let notices_at = div().absolute().flex().map(|d| match place.across() {
+            Across::Left => d.left(px(NOTICE_EDGE)),
+            Across::Center => d.left_0().right_0().justify_center(),
+            Across::Right => d.right(px(NOTICE_EDGE)),
+        });
+        let notices_at = if place.top() {
+            let width = f32::from(window.viewport_size().width);
+            notices_at.top(px(self.notices_top(place, width, cx)))
+        } else {
+            notices_at.bottom(px(NOTICE_EDGE))
+        };
         let at = self.notices_at.clone();
         let stack = div()
             .flex()
@@ -1094,26 +1096,7 @@ impl Workspace {
                 .size_full(),
             )
             .children(cards);
-        Some(self.notices_place(place, window, cx).child(stack))
-    }
-
-    /// Where the notices lie in the window, for `place`: Manifold's own cards and a layout's
-    /// notification mod (#1057). It takes no mouse of its own: beside the cards the panes keep
-    /// their clicks.
-    pub(super) fn notices_place(&self, place: NoticePlace, window: &Window, cx: &App) -> Div {
-        // Beside the open Customise drawer, not under it (#1182).
-        let drawer = self.drawer_room();
-        let place_at = div().absolute().flex().map(|d| match place.across() {
-            Across::Left => d.left(px(NOTICE_EDGE)),
-            Across::Center => d.left_0().right_0().pr(px(drawer)).justify_center(),
-            Across::Right => d.right(px(NOTICE_EDGE + drawer)),
-        });
-        if place.top() {
-            let width = f32::from(window.viewport_size().width) - drawer;
-            place_at.top(px(self.notices_top(place, width, cx)))
-        } else {
-            place_at.bottom(px(NOTICE_EDGE))
-        }
+        Some(notices_at.child(stack))
     }
 
     /// How far down the window the notices start at its top (#688): under the title bar, and

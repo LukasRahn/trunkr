@@ -21,14 +21,6 @@ pub enum MarkShape {
     Square,
 }
 
-impl MarkShape {
-    /// Whether a turn shows on it: the round shapes look the same at any turn, and the square is
-    /// left as it is.
-    pub fn turns(self) -> bool {
-        self == Self::Arc
-    }
-}
-
 /// The colour a mark in `colour` is drawn in over the opaque `ground` it sits on: the thin
 /// outlines (arc, ring, target) moved as far as 3:1, so they stand out on the light themes too
 /// (#773) and an idle grey stays apart from the quiet ring on the dark ones; the filled dot and
@@ -65,27 +57,6 @@ pub fn mark(shape: MarkShape, colour: Rgba, ground: Rgba, size: f32) -> AnyEleme
         // Not the theme's radius: a large one would round the square into the dot (#752).
         MarkShape::Square => base.rounded(px(1.5)).bg(c).into_any_element(),
     }
-}
-
-/// A mark as [`mark`] draws it, turned by `turn` radians where that shows
-/// ([`MarkShape::turns`]; a mod's `spin`, #1021).
-pub fn mark_turned(
-    shape: MarkShape,
-    colour: Rgba,
-    ground: Rgba,
-    size: f32,
-    turn: f32,
-) -> AnyElement {
-    if !shape.turns() || turn == 0.0 {
-        return mark(shape, colour, ground, size);
-    }
-    svg()
-        .data(crate::motion::SPINNER)
-        .flex_none()
-        .size(px(size))
-        .text_color(hsla(mark_colour(shape, colour, ground)))
-        .with_transformation(gpui::Transformation::rotate(gpui::radians(turn)))
-        .into_any_element()
 }
 
 /// A badge's fill and words over `ground`: `colour` at 15 %, and the words in `colour` moved as

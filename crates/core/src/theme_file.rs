@@ -555,8 +555,8 @@ pub fn guide_with(gallery: bool) -> String {
         Manifold keeps every earlier version of each theme in `../history/themes/<id>/`, and \
         the user goes back to one with a click in Settings, so make no backup copies here.\n\n\
         ## The way back\n\n\
-        Ctrl+Shift+R (Shift+Cmd+R on macOS) always shows Graphite and the default layout, \
-        whatever theme or layout is in use.\n\n\
+        Ctrl+Shift+R (Shift+Cmd+R on macOS) always shows Graphite, whatever theme is in \
+        use.\n\n\
         ## Example: Graphite with every key\n\n\
         ```json\n{example}\n```\n\n\
         {sharing}",
@@ -567,7 +567,7 @@ pub fn guide_with(gallery: bool) -> String {
         states = list(&STATE_KEYS),
         example = example(ThemeId::Graphite),
         style = crate::theme_style::guide(),
-        sharing = crate::gallery::sharing_part("theme", gallery),
+        sharing = crate::gallery::sharing_part(gallery),
     )
 }
 
@@ -917,7 +917,7 @@ mod tests {
     #[test]
     fn the_guide_says_how_to_share_with_a_recipe_and_a_picture() {
         let guide = guide_with(true);
-        assert!(guide.contains(&crate::gallery::sharing_guide("theme")), "{guide}");
+        assert!(guide.contains(&crate::gallery::sharing_part(true)), "{guide}");
         assert!(!guide_with(false).contains("Sharing it with the gallery"));
     }
 }

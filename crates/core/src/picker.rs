@@ -33,15 +33,6 @@ pub enum Target {
         id: &'static str,
         keywords: &'static str,
     },
-    /// A layout (#940): a layout file's id, `None` for the default. Listed with the actions.
-    Layout {
-        id: Option<String>,
-    },
-    /// A copy of a layout or a mod that is the user's (#1024): `mod_id` `None` for the layout
-    /// that shows. Listed with the actions.
-    Duplicate {
-        mod_id: Option<String>,
-    },
     /// A block to open as a pane beside the active one (#940), by its id. Listed with the actions.
     BlockPane {
         block: String,
@@ -80,10 +71,7 @@ impl Entry {
             Target::Folder { .. } => Kind::Folder,
             Target::Workspace { .. } => Kind::Workspace,
             Target::Ssh { .. } => Kind::Ssh,
-            Target::Action { .. }
-            | Target::Layout { .. }
-            | Target::Duplicate { .. }
-            | Target::BlockPane { .. } => Kind::Action,
+            Target::Action { .. } | Target::BlockPane { .. } => Kind::Action,
             Target::Pane { .. } => Kind::Pane,
         }
     }
@@ -95,8 +83,6 @@ impl Entry {
     fn search_key(&self) -> String {
         let keywords = match self.target {
             Target::Action { keywords, .. } => keywords,
-            Target::Layout { .. } => LAYOUT_KEYWORDS,
-            Target::Duplicate { .. } => DUPLICATE_KEYWORDS,
             Target::BlockPane { .. } => BLOCK_PANE_KEYWORDS,
             Target::Pane { needs_you: true, .. } => NEEDS_YOU,
             _ => "",
@@ -298,29 +284,6 @@ pub fn build_entries(src: &Sources) -> Vec<Entry> {
     out
 }
 
-/// What else finds a layout's entry.
-const LAYOUT_KEYWORDS: &str = "window arrange blocks";
-
-/// What else finds a Duplicate entry.
-const DUPLICATE_KEYWORDS: &str = "copy clone edit own";
-
-/// The Duplicate entries (#1024): "Duplicate layout" for the layout that shows (its name the
-/// detail), then "Duplicate mod: <name>" for each mod, `(id, name)`; among the actions.
-pub fn duplicate_entries(layout: &str, mods: &[(String, String)]) -> Vec<Entry> {
-    let first = Target::Duplicate { mod_id: None };
-    let layout = entry("duplicate:layout".into(), "Duplicate layout".into(), layout.into(), first);
-    let entry_of = |(id, name): &(String, String)| {
-        let target = Target::Duplicate { mod_id: Some(id.clone()) };
-        entry(
-            format!("duplicate:mod:{id}"),
-            format!("Duplicate mod: {name}"),
-            String::new(),
-            target,
-        )
-    };
-    std::iter::once(layout).chain(mods.iter().map(entry_of)).collect()
-}
-
 /// What else finds a block's "Open … as a pane".
 const BLOCK_PANE_KEYWORDS: &str = "block pane beside split";
 
@@ -331,17 +294,6 @@ pub fn block_pane_entries(blocks: &[(String, String)]) -> Vec<Entry> {
         entry(format!("block-pane:{id}"), format!("Open {name} as a pane"), String::new(), target)
     };
     blocks.iter().map(entry_of).collect()
-}
-
-/// The entries of the layouts (#940), `(id, name)` as the app offers them: `Layout: <name>`,
-/// among the actions.
-pub fn layout_entries(layouts: &[(Option<String>, String)]) -> Vec<Entry> {
-    let entry_of = |(id, name): &(Option<String>, String)| {
-        let key = format!("layout:{}", id.as_deref().unwrap_or_default());
-        let target = Target::Layout { id: id.clone() };
-        entry(key, format!("Layout: {name}"), String::new(), target)
-    };
-    layouts.iter().map(entry_of).collect()
 }
 
 /// The ad-hoc entry for the text after `@`, or `None` when that text is no destination main
@@ -605,7 +557,6 @@ pub enum Flag {
     AgentPane,
     PortForwards,
     SmokeChecks,
-    Customise,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -643,7 +594,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 24] = [
+pub static ACTIONS: [ActionDef; 23] = [
     act("new-tab", "New tab", "", Needs::Nothing, None),
     act("close-tab", "Close tab", "", Needs::Tab, None),
     act("reopen-tab", "Reopen closed tab", "", Needs::ClosedTab, None),
@@ -673,13 +624,6 @@ pub static ACTIONS: [ActionDef; 24] = [
     act("memory", "Memory panel", "claude notes side panel", Needs::Nothing, None),
     act("files", "Files panel", "editor side panel", Needs::Nothing, None),
     act("settings", "Settings", "preferences options", Needs::Nothing, None),
-    act(
-        "customise",
-        "Customise\u{2026}",
-        "customize theme layout mod look colours colors describe agent",
-        Needs::Nothing,
-        Some(Flag::Customise),
-    ),
     act("home", "Home", "start screen workspaces", Needs::Nothing, None),
     act(
         "sftp",
@@ -723,23 +667,6 @@ pub fn available_actions(s: &ActionState) -> Vec<&'static ActionDef> {
     };
     let flag_on = |a: &ActionDef| a.flag.is_none_or(|f| s.flags.contains(&f));
     ACTIONS.iter().filter(|a| flag_on(a) && allowed(a)).collect()
-}
-
-/// What a mod can run by name (#1053), `(name, label)`: every action Ctrl+K has in this build,
-/// then each chord's action it does not have, in Settings' order. Bring to front is left out: the
-/// system holds its key, no window does. A name is the keybinding's id where there is one.
-pub fn mod_actions(flags: &[Flag], mac: bool) -> Vec<(&'static str, &'static str)> {
-    let mut out: Vec<_> = ACTIONS
-        .iter()
-        .filter(|a| a.flag.is_none_or(|f| flags.contains(&f)))
-        .map(|a| (a.id, a.name))
-        .collect();
-    for d in crate::keybindings::actions_for(mac, false) {
-        if !out.iter().any(|(id, _)| *id == d.id) {
-            out.push((d.id, d.name));
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -823,10 +750,7 @@ mod tests {
             Target::Folder { .. } => "folder",
             Target::Workspace { .. } => "workspace",
             Target::Ssh { .. } => "ssh",
-            Target::Action { .. }
-            | Target::Layout { .. }
-            | Target::Duplicate { .. }
-            | Target::BlockPane { .. } => "action",
+            Target::Action { .. } | Target::BlockPane { .. } => "action",
             Target::Pane { .. } => "pane",
         }
     }
@@ -1323,14 +1247,13 @@ mod tests {
         available_actions(s).iter().map(|a| a.id).collect()
     }
 
-    const ALL_FLAGS: [Flag; 7] = [
+    const ALL_FLAGS: [Flag; 6] = [
         Flag::Sftp,
         Flag::AgentOffice,
         Flag::BrowserPane,
         Flag::AgentPane,
         Flag::PortForwards,
         Flag::SmokeChecks,
-        Flag::Customise,
     ];
 
     #[test]
@@ -1343,15 +1266,8 @@ mod tests {
     #[test]
     fn a_flag_gates_exactly_its_own_action() {
         let off = ids(&state(&[]));
-        let flagged = [
-            "sftp",
-            "office",
-            "browser-pane",
-            "agent-pane",
-            "port-forwards",
-            "smoke-tests",
-            "customise",
-        ];
+        let flagged =
+            ["sftp", "office", "browser-pane", "agent-pane", "port-forwards", "smoke-tests"];
         for id in flagged {
             assert!(!off.contains(&id), "{id}");
         }
@@ -1363,7 +1279,6 @@ mod tests {
             (Flag::AgentPane, "agent-pane"),
             (Flag::PortForwards, "port-forwards"),
             (Flag::SmokeChecks, "smoke-tests"),
-            (Flag::Customise, "customise"),
         ];
         for (flag, id) in gated {
             let others: Vec<Flag> = ALL_FLAGS.into_iter().filter(|f| *f != flag).collect();
@@ -1400,33 +1315,6 @@ mod tests {
         assert!(!nothing_closed.contains(&"reopen-tab"));
     }
 
-    /// #1024: Duplicate layout for the one that shows, and one Duplicate per mod.
-    #[test]
-    fn duplicates_are_listed_with_the_actions() {
-        let mods = [("manifold-clock".to_owned(), "Clock".to_owned())];
-        let entries = duplicate_entries("IDE", &mods);
-        assert_eq!(entries[0].target, Target::Duplicate { mod_id: None });
-        assert_eq!(entries[0].detail, "IDE");
-        let clock = Target::Duplicate { mod_id: Some("manifold-clock".into()) };
-        assert_eq!(entries[1].target, clock);
-        assert_eq!(
-            shape(&rows(&entries, ">clone", &[])),
-            ["# Actions", "action:Duplicate layout", "action:Duplicate mod: Clock"]
-        );
-    }
-
-    /// #940: each layout is an entry among the actions, `Layout: <name>`.
-    #[test]
-    fn layouts_are_listed_with_the_actions() {
-        let layouts =
-            [(None, "Default".to_owned()), (Some("focus".to_owned()), "Focus".to_owned())];
-        let entries = layout_entries(&layouts);
-        assert_eq!(entries[1].target, Target::Layout { id: Some("focus".into()) });
-        assert_ne!(entries[0].key, entries[1].key);
-        assert_eq!(shape(&rows(&entries, ">focus", &[])), ["# Actions", "action:Layout: Focus"]);
-        assert_eq!(shape(&rows(&entries, "arrange", &[])).len(), 3, "its keywords find it");
-    }
-
     /// #940: a block opens as a pane from the picker, `Open <block> as a pane`.
     #[test]
     fn blocks_open_as_panes_from_the_actions() {
@@ -1435,19 +1323,5 @@ mod tests {
         assert_eq!(entries[0].target, Target::BlockPane { block: "office".into() });
         let found = shape(&rows(&entries, ">office", &[]));
         assert_eq!(found, ["# Actions", "action:Open Office as a pane"]);
-    }
-
-    #[test]
-    fn a_mod_gets_ctrl_k_s_actions_and_every_chord_s_once() {
-        let all = mod_actions(&[Flag::Sftp], false);
-        let names: Vec<_> = all.iter().map(|(n, _)| *n).collect();
-        let once = names.iter().collect::<HashSet<_>>();
-        assert_eq!(once.len(), names.len(), "{names:?}");
-        assert!(names.contains(&"sftp") && !names.contains(&"office"), "a flag off hides it");
-        assert!(names.contains(&"focus-left") && names.contains(&"next-layout"));
-        assert!(!names.contains(&"bring-to-front"), "the system holds its key");
-        assert!(all.contains(&("split-row", "Split right")));
-        let mac: Vec<_> = mod_actions(&[], true).into_iter().map(|(n, _)| n).collect();
-        assert!(!mac.contains(&"copy"), "the Edit menu's on macOS");
     }
 }

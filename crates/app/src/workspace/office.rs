@@ -93,14 +93,14 @@ fn group_inputs(groups: &[Group]) -> Vec<GroupInput<'_>> {
 }
 
 impl Workspace {
-    /// The office (`openOffice`): where the layout places it in this window (#940), else its own.
+    /// The office (`openOffice`): the pane that shows it (#940), else its own window.
     pub(super) fn open_office(
         &mut self,
         _: &OpenOffice,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.place_block(&Block::Office, window, cx) {
+        if !self.go_to_block_pane(Block::Office, window, cx) {
             self.open_office_window(window, cx);
         }
     }
@@ -321,9 +321,9 @@ impl Main {
 pub struct Office {
     workspace: WeakEntity<Workspace>,
     main: Main,
-    /// Drawn inside the main window where a layout places it (#940), not in a window of its own.
+    /// Drawn in a pane of the main window (#940), not in a window of its own.
     embedded: bool,
-    /// Painted since the last step: an embedded office no layout shows now steps no picture.
+    /// Painted since the last step: an embedded office no pane shows now steps no picture.
     painted: bool,
     scene: Scene,
     steps: u64,
@@ -358,8 +358,8 @@ pub struct Office {
 }
 
 impl Office {
-    /// The office in `window`: its own (`embedded` false), or the main window where a layout
-    /// places it, whose overlay and keyboard stay the workspace's.
+    /// The office in `window`: its own (`embedded` false), or the main window where a pane shows
+    /// it, whose overlay and keyboard stay the workspace's.
     pub(super) fn new(
         workspace: Entity<Workspace>,
         main: WindowHandle<Workspace>,
@@ -1276,14 +1276,16 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use manifold_pulse::Status;
 
-    /// #940: a click in the office a layout placed in the main window reaches the workspace there
+    /// #940: a click in the office a pane of the main window shows reaches the workspace there
     /// (`Main::here`): a figure's pane comes to the front, its tab with it.
     #[gpui::test]
-    fn a_click_in_the_placed_office_brings_its_pane_to_the_front(cx: &mut TestAppContext) {
-        use super::super::areas::tests::{draw, use_file, window};
+    fn a_click_in_the_offices_pane_brings_a_figures_pane_to_the_front(cx: &mut TestAppContext) {
+        use super::super::areas::tests::{draw, window};
         let (view, cx) = window(cx);
-        use_file(&view, r#"{"body":{"row":["panes",{"block":"office","size":500}]}}"#, cx);
-        let office = cx.update(|_, cx| view.read(cx).office_view.clone()).expect("placed");
+        let block = super::Block::Office;
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(block, window, cx)));
+        draw(cx);
+        let office = cx.update(|_, cx| view.read(cx).office_view.clone()).expect("the office");
         // The other tab in front, drawn (an agent pane's view is made as its leaf is drawn).
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.select_tab_of(2, window, cx)));
         draw(cx);

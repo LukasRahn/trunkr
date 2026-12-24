@@ -337,13 +337,7 @@ mod tests {
         for dir in [root.join("src"), root.join("../ui/src")] {
             walk(&dir, &mut |path, text| {
                 // The office's pixel art, and the state marks, whose square must not turn into the dot.
-                // A layout's look (#1022): its radius is the theme's already where the theme sets one
-                // (`layout_look::with_theme`), so it is drawn as it is.
-                // A mod's canvas (#1056): its shapes' corners are the mod's drawing.
-                let art = path.ends_with("office.rs")
-                    || path.ends_with("mark.rs")
-                    || path.ends_with("workspace/look.rs")
-                    || path.ends_with("workspace/mod_canvas.rs");
+                let art = path.ends_with("office.rs") || path.ends_with("mark.rs");
                 // `.rounded(` or a side's (`.rounded_t(`), then `px(`: built, so not found here.
                 let unscaled =
                     ["", "_t", "_b", "_l", "_r"].map(|side| format!(".rounded{side}(px("));

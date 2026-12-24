@@ -224,18 +224,8 @@ pub enum ToolRequest {
     /// Offer to switch the theme to the theme file `theme`, or with `""` back to the built-in
     /// theme (#815).
     SetTheme { pane: PaneId, theme: String, reply: Reply },
-    /// What the layout file `layout` (`None`: the one in use; `""`: the default) draws in a
-    /// window of `size` (`None`: the main window's), at once (#940).
-    PreviewLayout { pane: PaneId, layout: Option<String>, size: Option<(f32, f32)>, reply: Reply },
-    /// Offer to switch to the layout file `layout` (`""`: the default), or with `workspace` to
-    /// make it the asking tab's saved workspace's own (`""`: the layout in use) (#940).
-    SetLayout { pane: PaneId, layout: String, workspace: bool, reply: Reply },
-    /// Load mod `id` of the mods folder once, apart from the running one, at once (#1025).
-    CheckMod { pane: PaneId, id: String, reply: Reply },
     /// Offer the agent a PNG of the window (#1025): on a card, as it shows all of it.
     WindowPicture { pane: PaneId, reply: Reply },
-    /// A copy of a layout file or a mod that is the user's, at once (#1024).
-    Duplicate { pane: PaneId, what: manifold_core::agent_tools::Duplicate, reply: Reply },
     /// What the About server tells `pane`'s agent at its start (#1091), at once: no tool, the
     /// server's question.
     AboutStart { pane: PaneId, reply: Reply },
@@ -273,17 +263,14 @@ impl ToolRequest {
             | ToolRequest::SendToPane { pane, .. }
             | ToolRequest::WaitForPane { pane, .. }
             | ToolRequest::SetTheme { pane, .. }
-            | ToolRequest::PreviewLayout { pane, .. }
-            | ToolRequest::SetLayout { pane, .. }
-            | ToolRequest::CheckMod { pane, .. }
             | ToolRequest::WindowPicture { pane, .. }
-            | ToolRequest::Duplicate { pane, .. }
             | ToolRequest::AboutStart { pane, .. }
             | ToolRequest::UpdateAbout { pane, .. } => *pane,
         }
     }
 
     /// Where what came of it goes: the call waits there.
+    #[cfg(test)]
     pub fn reply(&self) -> &Reply {
         match self {
             ToolRequest::OpenFolder { reply, .. }
@@ -312,11 +299,7 @@ impl ToolRequest {
             | ToolRequest::SendToPane { reply, .. }
             | ToolRequest::WaitForPane { reply, .. }
             | ToolRequest::SetTheme { reply, .. }
-            | ToolRequest::PreviewLayout { reply, .. }
-            | ToolRequest::SetLayout { reply, .. }
-            | ToolRequest::CheckMod { reply, .. }
             | ToolRequest::WindowPicture { reply, .. }
-            | ToolRequest::Duplicate { reply, .. }
             | ToolRequest::AboutStart { reply, .. }
             | ToolRequest::UpdateAbout { reply, .. } => reply,
         }
@@ -759,15 +742,13 @@ fn handler(
                 open(sealed).map(|key| key.as_str().to_owned())
             });
         }
-        // The Customise drawer's agent (#995) has its few tools whatever the switch says: the
-        // workspace answers it nothing else, and its token is the app's own start's.
-        let on_here = on.load(Ordering::Relaxed) || pane == manifold_core::customise_run::PANE;
+        let on = on.load(Ordering::Relaxed);
         // Manifold's own server asking at its start whether to offer the tools at all (#629).
         if tool == TOOLS_ON {
-            return Outcome::ok(if on_here { "on" } else { "off" });
+            return Outcome::ok(if on { "on" } else { "off" });
         }
         // Off, every call is refused (#472): a repeat of one whose card is up too.
-        if !on_here {
+        if !on {
             return Outcome::error(SWITCHED_OFF);
         }
         // The About server's question at its start (#1091) is no call of the agent's: an answer
@@ -922,23 +903,8 @@ fn window_handler(tx: Sender<ToolRequest>, asking: Asking, answer: Duration) -> 
                 let theme = manifold_core::agent_tools::theme_arg(args);
                 card(theme.map(|theme| ToolRequest::SetTheme { pane, theme, reply }))
             }
-            manifold_core::agent_tools::PREVIEW_LAYOUT => {
-                now(manifold_core::agent_tools::preview_args(args)
-                    .map(|(layout, size)| ToolRequest::PreviewLayout { pane, layout, size, reply }))
-            }
-            manifold_core::agent_tools::SET_LAYOUT => {
-                card(manifold_core::agent_tools::layout_arg(args).map(|(layout, workspace)| {
-                    ToolRequest::SetLayout { pane, layout, workspace, reply }
-                }))
-            }
-            manifold_core::agent_tools::CHECK_MOD => now(manifold_core::agent_tools::mod_arg(args)
-                .map(|id| ToolRequest::CheckMod { pane, id, reply })),
             manifold_core::agent_tools::WINDOW_PICTURE => {
                 card(Ok(ToolRequest::WindowPicture { pane, reply }))
-            }
-            manifold_core::agent_tools::DUPLICATE => {
-                now(manifold_core::agent_tools::duplicate_arg(args)
-                    .map(|what| ToolRequest::Duplicate { pane, what, reply }))
             }
             LIST_SSH_PROFILES => now(Ok(ToolRequest::ListSshProfiles { pane, reply })),
             ADD_SMOKE_CHECK => {
@@ -1605,30 +1571,6 @@ mod tests {
         let heard = handler(6, READ_OUTPUT, &read);
         assert_eq!(heard, Outcome::ok(format!("{earlier}{AGREED}\n\ndone")));
         assert_eq!(handler(6, READ_OUTPUT, &read), Outcome::ok("done"), "said once");
-    }
-
-    /// #1025: `check_mod`'s call reaches the window with the mod's id and takes no card's place; a
-    /// path reaches no window.
-    #[test]
-    fn check_mod_reaches_the_window_with_the_mods_id() {
-        use manifold_core::agent_tools::CHECK_MOD;
-        let (tx, rx) = async_channel::unbounded();
-        let asking = Asking::default();
-        let free = asking.clone();
-        std::thread::spawn(move || {
-            while let Ok(request) = rx.recv_blocking() {
-                let said = match &request {
-                    ToolRequest::CheckMod { pane, id, .. } => format!("{pane} {id}"),
-                    _ => "another tool".to_owned(),
-                };
-                let asks = free.lock().contains(&request.pane());
-                let _ = request.reply().send(Outcome::ok(format!("{said} {asks}")));
-            }
-        });
-        let handler = handler(tx, asking, on(), Duration::from_secs(20));
-        assert_eq!(handler(6, CHECK_MOD, &json!({"mod": "clock"})), Outcome::ok("6 clock false"));
-        assert!(handler(6, CHECK_MOD, &json!({"mod": "../clock"})).is_error);
-        assert!(handler(6, CHECK_MOD, &json!({})).is_error);
     }
 
     /// #639: the same call again while its card is up waits for that card instead of being
