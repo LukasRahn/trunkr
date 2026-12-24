@@ -1,7 +1,7 @@
-//! What stands where the panes do while the chosen checkout has no tab open: what it is, and what can
-//! be started in it. Nothing starts by itself.
+//! What stands where the panes do while the chosen checkout has no tab open: what it is, what can
+//! be started in it, and its saved tabs. Nothing starts by itself.
 
-use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::projects::{Trouble, label};
 use trunkr_core::sftp::visible_name;
@@ -9,7 +9,11 @@ use trunkr_ui::{
     Align, Button, ButtonVariant, MenuFamily, cut_text, hsla, menu_anchor, open_dropdown,
 };
 
+use crate::icons::{self, icon};
 use crate::workspace::Workspace;
+
+/// How wide the list of the saved tabs is, about as the two buttons over it.
+const SAVED_W: f32 = 220.0;
 
 impl Workspace {
     /// `None` while a tab is in front.
@@ -34,7 +38,7 @@ impl Workspace {
             let agents = Button::new("empty-new-agent", "New agent")
                 .variant(ButtonVariant::Primary)
                 .on_press(cx.listener(move |ws, _, window, cx| {
-                    let items = ws.agent_items(&agent, cx);
+                    let items = ws.agent_items(Some(&agent), cx);
                     if items.is_empty() {
                         return trunkr_ui::flash_refused(window, cx, "No agents found");
                     }
@@ -46,7 +50,7 @@ impl Workspace {
             ));
             [div().relative().child(menu_anchor(Align::Left)).child(agents), div().child(terminal)]
         };
-        let buttons = div().flex().gap(px(tokens::SPACE_SM)).pt(px(tokens::SPACE_SM));
+        let buttons = div().flex().flex_none().gap(px(tokens::SPACE_SM)).pt(px(tokens::SPACE_SM));
         let buttons = match trouble {
             Some(Trouble::Missing) => buttons.child(find),
             Some(Trouble::Gone) => buttons,
@@ -54,6 +58,47 @@ impl Workspace {
         };
         // An untrusted repository can be worked in; its row asks for the trust.
         let away = matches!(trouble, Some(Trouble::Missing | Trouble::Gone));
+        let saved = if away { Vec::new() } else { self.closed_tabs(project, spot.1, true) };
+        let saved = saved.into_iter().enumerate().map(|(i, saved)| {
+            let id = saved.id.clone();
+            let name = visible_name(&saved.name);
+            let open = cx.listener(move |ws, _: &ClickEvent, window, cx| {
+                ws.open_or_focus(&id, window, cx);
+            });
+            let row = div()
+                .id(("empty-saved", i))
+                .debug_selector(move || format!("empty-saved-{i}"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(tokens::SPACE_SM))
+                .w_full()
+                .h(px(tokens::ROW_H))
+                .px(px(tokens::SPACE_SM))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                .cursor_pointer()
+                .hover(|s| s.bg(hsla(t.hover)))
+                .on_click(open)
+                .child(icon(icons::SAVED, 14.0).flex_none().text_color(hsla(t.text_faint)))
+                .child(cut_text(("empty-saved-name", i), name));
+            row.into_any_element()
+        });
+        let saved: Vec<AnyElement> = saved.collect();
+        let saved = (!saved.is_empty()).then(|| {
+            // Many of them scroll in the room that is left.
+            div()
+                .id("empty-saved-tabs")
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .w(px(SAVED_W))
+                .max_w_full()
+                .pt(px(tokens::SPACE_MD))
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text))
+                .children(saved)
+        });
         let line = match trouble.filter(|_| away) {
             Some(trouble) => trouble.tip(&visible_name(&folder), false),
             None => visible_name(&folder),
@@ -69,6 +114,7 @@ impl Workspace {
             .p(px(tokens::SPACE_XL))
             .child(
                 cut_text("empty-name", label(&self.projects.built, spot))
+                    .flex_none()
                     .max_w_full()
                     .text_size(px(tokens::UI_FONT_LG))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -76,11 +122,56 @@ impl Workspace {
             )
             .child(
                 cut_text("empty-folder", line)
+                    .flex_none()
                     .max_w_full()
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.text_dim)),
             )
-            .child(buttons);
+            .child(buttons)
+            .children(saved);
         Some(view.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::workspace::projects::tests::{change, folders, tab, window};
+    use gpui::{Modifiers, TestAppContext};
+    use serde_json::json;
+    use trunkr_core::projects::Place;
+
+    /// The empty view lists the saved tabs of its checkout; a click opens one, and nothing else is
+    /// started.
+    #[gpui::test]
+    fn the_empty_view_opens_a_saved_tab(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop, notes] = &folders(&root, ["shop", "notes"]);
+        let entry = |id: &str, name: &str| {
+            json!({"id": id, "name": name, "rootCwd": shop, "startCommand": "echo hi",
+                "grid": {"rows": 1, "cols": 1}})
+        };
+        let entries = json!([entry("shop", "Shop"), entry("server", "Server")]);
+        let (view, cx) = window(entries, vec![tab(1, "Notes", notes, None)], cx);
+        change(&view, cx, |ws, window, cx| ws.choose(Place::here(shop, shop), window, cx));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        };
+        draw(cx);
+        assert!(cx.debug_bounds("empty-checkout").is_some());
+        assert!(cx.debug_bounds("empty-saved-0").is_some());
+        let server = cx.debug_bounds("empty-saved-1").expect("its saved tab is listed");
+        cx.simulate_click(server.center(), Modifiers::none());
+        draw(cx);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.tabs.count(), 2);
+            assert!(ws.tabs.tab_of_workspace("server").is_some());
+            assert!(!ws.on_empty_place());
+        });
+        assert!(cx.debug_bounds("empty-checkout").is_none());
     }
 }

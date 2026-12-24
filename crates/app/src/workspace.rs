@@ -1,6 +1,7 @@
-//! The window's content: the title bar, the sidebar with the tabs and their panes, and the active
-//! tab's panes as cards on the darker ground, laid out from `trunkr_core::layout`. Owns the panes
-//! and decides which one is active.
+//! The window's content: the title bar, the sidebar with the projects, the strip with the tabs of
+//! the checkout the user is in, and the active tab's panes as cards on the darker ground, laid out
+//! from
+//! `trunkr_core::layout`. Owns the panes and decides which one is active.
 
 mod about;
 mod accounts;
@@ -42,6 +43,7 @@ mod sidebar;
 mod ssh_exit;
 mod ssh_menu;
 mod start;
+mod tab_strip;
 mod tearoff;
 mod titlebar;
 mod worktrees;
@@ -81,10 +83,11 @@ use trunkr_core::dialog::{close_tab_question, quit_question};
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameSize;
 use trunkr_core::keep_terminals::KeepTerminals;
-use trunkr_core::layout::{self, Dir, PaneId, Rect, Tabs, Toward, drag_pair, neighbor};
+use trunkr_core::layout::{self, Dir, PaneId, Rect, TabKey, Tabs, Toward, drag_pair, neighbor};
 use trunkr_core::palette::ThemeId;
 use trunkr_core::pane_drop::DropZone;
 use trunkr_core::picker::{ActionState, Flag};
+use trunkr_core::projects::Place;
 use trunkr_core::session;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::sidebar::{PanelDrag, SidebarDrag};
@@ -318,8 +321,12 @@ pub struct Workspace {
     maximized: HashSet<PaneId>,
     /// The right panel (Ctrl+J), its tabs, and the documents they opened.
     side: side_panel::SidePanel,
-    /// The sidebar with the tabs and the workspaces.
+    /// The sidebar with the projects.
     sidebar: sidebar::SidebarState,
+    /// The strip over the panes: where no chip of it lies, as drawn last.
+    strip_free: Rc<Cell<Bounds<Pixels>>>,
+    /// What the window's own title says now.
+    window_title: String,
     /// The prompt library's column a pane shows (#940).
     prompt_column: prompts::PromptColumn,
     /// Where the port forwards' column is scrolled to (#940).
@@ -362,7 +369,8 @@ pub struct Workspace {
     saved: saved::Saved,
     /// The projects of those workspaces, and where the open tabs belong.
     projects: projects::Projects,
-    /// A page drawn where the panes go, instead of them: Home (#14), the workspace wizard (#15).
+    /// A page drawn beside the sidebar, over all the rest: Home (#14), the wizard of a saved tab
+    /// (#15).
     page: Option<AnyView>,
     /// The messages at the top right, and the bell that keeps them.
     messages: messages::Messages,
@@ -539,6 +547,15 @@ struct CloseArm {
     epoch: u64,
 }
 
+/// What was known of a tab before something in it closed ([`Workspace::after_close`]).
+struct Closing {
+    key: TabKey,
+    /// The user looked at it.
+    front: bool,
+    /// The checkout it belongs to; `None`: a loose tab.
+    place: Option<Place>,
+}
+
 /// What an inline name field is over: a pane's name, or a tab's title (named by a pane in it, as
 /// clicks name a tab).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -554,6 +571,8 @@ pub(crate) struct Rename {
     /// A tab's field that started with a name its row only borrows (its pane's, #976): committed
     /// unchanged, it claims nothing.
     borrowed: Option<String>,
+    /// It is drawn in the tab's chip, not in its sidebar row: one field is only ever in one place.
+    in_strip: bool,
     _done: Subscription,
 }
 
@@ -725,6 +744,8 @@ impl Workspace {
             maximized: HashSet::new(),
             side: side_panel::SidePanel::load(cx),
             sidebar: sidebar::SidebarState::load(cx),
+            strip_free: Rc::default(),
+            window_title: String::new(),
             prompt_column: prompts::PromptColumn::default(),
             forwards_scroll: gpui::ScrollHandle::new(),
             sftp_view: None,
@@ -1421,7 +1442,7 @@ impl Workspace {
         self.browser_keys_back(Some(id), cx);
         // A pane taking the keys brings the panes back over any page and in front of an open
         // document, which stays open.
-        self.page = None;
+        self.leave_page();
         self.projects.chosen = None;
         self.side.send_back();
         // An armed close belongs to the pane it was armed on.
@@ -1484,39 +1505,107 @@ impl Workspace {
             if window.window_handle() == self.window_of(id) {
                 window.remove_window();
             }
+            let was = self.closing_in(tab);
             self.abandon_detached(id, cx);
-            let none_left = !self.tabs.remove_empty_tab(tab);
+            self.tabs.remove_empty_tab(tab);
             // From the main window (a chord, Ctrl+K) at once: no handle update reaches it now.
             if window.window_handle() == self.main_window {
-                self.after_detached_close(none_left, window, cx);
-                cx.notify();
-                return;
+                return self.after_close(was, window, cx);
             }
-            // `window` is the pane's own, which is closing: Home or the next pane is the main
-            // window's, once this update is over.
+            // `window` is the pane's own, which is closing: what the main window shows now is up to
+            // that window, once this update is over.
             let workspace = cx.weak_entity();
             let _ = self.main_window.update(cx, move |_, window, cx| {
                 window.defer(cx, move |window, cx| {
-                    let _ = workspace
-                        .update(cx, |ws, cx| ws.after_detached_close(none_left, window, cx));
+                    let _ = workspace.update(cx, |ws, cx| ws.after_close(was, window, cx));
                 });
             });
             cx.notify();
             return;
         }
+        let key = self.tabs.tab_of(id).and_then(|index| self.tabs.tab_key(index));
+        let was = key.map(|key| self.closing_in(key));
         self.forget_pane(id);
         if self.close_arm.pane == Some(id) {
             self.close_arm.pane = None;
         }
-        // The last tab went: Home (the window's × quits).
-        if !self.tabs.close_pane(id) {
-            self.show_home(window, cx);
-            return;
+        self.tabs.close_pane(id);
+        if let Some(was) = was {
+            self.after_close(was, window, cx);
         }
-        if id == self.active || !layout::contains(self.tabs.active(), self.active) {
-            self.activate_in_tab(window, cx);
+    }
+
+    /// What is known of tab `key` before something in it, or all of it, closes.
+    fn closing_in(&self, key: TabKey) -> Closing {
+        let index = self.tabs.index_of_key(key);
+        Closing {
+            key,
+            front: index == Some(self.tabs.active_index()) && !self.on_empty_place(),
+            place: index.and_then(|index| self.place_of_tab(index)),
+        }
+    }
+
+    /// What shows once a pane or a tab closed. Under a page the page stays. Where the tab in front
+    /// went, its checkout stays the one the user is in: with the tab of it active last, else with
+    /// its empty view. A loose tab gives way to the tab active before it. Home comes up only once
+    /// no tab is left at all.
+    fn after_close(&mut self, was: Closing, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.page.is_some() {
+            return self.mend_active();
+        }
+        if self.tabs.count() == 0 {
+            return self.show_home(window, cx);
+        }
+        if !was.front {
+            return self.mend_active();
+        }
+        if self.tabs.index_of_key(was.key).is_some() {
+            let there = layout::contains(self.tabs.active(), self.active);
+            // Not from under a document someone reads.
+            return match self.side.front() {
+                None if !there => self.activate_in_tab(window, cx),
+                _ => self.mend_active(),
+            };
+        }
+        let next = self.last_pane_in(was.place.as_ref());
+        let next = match (next, was.place) {
+            (None, Some(place)) => return self.show_empty(place, window, cx),
+            (None, None) => self.last_pane_of(|_| true),
+            (next, _) => next,
+        };
+        // The tab itself, also where its panes are all out in windows of their own.
+        if let Some(index) = next.and_then(|pane| self.tab_index_of_pane(pane)) {
+            self.tabs.select(index);
+        }
+        self.activate_in_tab(window, cx);
+    }
+
+    /// The active pane closed behind a page or an empty view: another one of its tab is the active
+    /// one, with nothing brought up.
+    fn mend_active(&mut self) {
+        let there = self.detached.panes.contains_key(&self.active)
+            || layout::contains(self.tabs.active(), self.active);
+        if !there && let Some(id) = self.last_active(self.tabs.active()) {
+            self.active = id;
+        }
+    }
+
+    /// Back from a page to what it covers: the empty view of the checkout chosen, else the tab in
+    /// front.
+    fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_page();
+        match self.projects.chosen.clone() {
+            Some(place) => self.show_empty(place, window, cx),
+            None => self.activate_in_tab(window, cx),
         }
         cx.notify();
+    }
+
+    /// Whether Home is the page that shows.
+    #[cfg(test)]
+    fn on_home(&self) -> bool {
+        self.page.as_ref().is_some_and(|page| page.entity_id() == self.home.entity_id())
     }
 
     /// The two-press close (Alt+W, a pane's ×): the first press arms `id` (a danger frame and
@@ -1738,23 +1827,19 @@ impl Workspace {
             }
         }
         let title = self.tabs.shown_title(index).to_owned();
+        let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);
         for &id in &closed {
             self.forget_pane(id);
         }
         self.tab_closed(title, closed.len(), cx);
-        // Closed from Home's menu (#582): Home stays, with its search (#891). The last tab:
-        // Home comes up.
-        let on_home = self.page.as_ref().is_some_and(|p| p.entity_id() == self.home.entity_id());
-        if on_home {
-            self.refresh_home(cx);
-            return;
+        let Some(was) = was else { return };
+        let behind = !was.front;
+        self.after_close(was, window, cx);
+        // The click that closed a tab behind took the keyboard: the pane in front has it again.
+        if behind && self.panes_in_front() {
+            self.activate_in_tab(window, cx);
         }
-        if self.tabs.count() == 0 {
-            self.show_home(window, cx);
-            return;
-        }
-        self.activate_in_tab(window, cx);
     }
 
     /// Selects the tab holding `pane`. Clicks name a tab by a pane in it, never by its index: the
@@ -1769,8 +1854,8 @@ impl Workspace {
         }
     }
 
-    /// A tab's row in the sidebar: select it and show all of it, so a pane a pane row put
-    /// full-frame gives the frame back.
+    /// A tab's chip or its row in the sidebar: select it and show all of it, so a pane a pane row
+    /// put full-frame gives the frame back.
     fn show_tab_of(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         self.select_tab_of(pane, window, cx);
         self.restore();
@@ -1796,7 +1881,7 @@ impl Workspace {
         self.panes_in_tab(index).iter().filter(|&&p| self.is_live(p)).count()
     }
 
-    /// The user closes the tab holding `pane` (Ctrl+W, a row's × or menu): with running
+    /// The user closes the tab holding `pane` (Ctrl+W, a chip's or a row's × or menu): with running
     /// sessions "Close “title”?" first (`requestCloseTab`). Named by a pane in it, as clicks
     /// name a tab: its index can shift while the question is up.
     fn close_tab_of(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1846,13 +1931,25 @@ impl Workspace {
     }
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.next(|_| true);
-        self.activate_in_tab(window, cx);
+        self.step_tab(|tabs, among| tabs.next(among), window, cx);
     }
 
     fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.prev(|_| true);
-        self.activate_in_tab(window, cx);
+        self.step_tab(|tabs, among| tabs.prev(among), window, cx);
+    }
+
+    /// The tab after or before the one in front, among those the strip shows.
+    fn step_tab(
+        &mut self,
+        step: fn(&mut Tabs, &dyn Fn(usize) -> bool),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let among = self.strip_tabs();
+        if !among.is_empty() {
+            step(&mut self.tabs, &|index| among.contains(&index));
+            self.activate_in_tab(window, cx);
+        }
     }
 
     fn split(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
@@ -2406,8 +2503,8 @@ impl Workspace {
         self.begin_inline_edit(Renamed::Pane(pane), &value, None, window, cx);
     }
 
-    /// The inline field over the title of the tab holding `pane` (a sidebar row's double-click,
-    /// `renameTab`): saved trimmed; a blank title changes nothing.
+    /// The inline field over the title of the tab holding `pane` in its sidebar row (a double click
+    /// there, `renameTab`): saved trimmed; a blank title changes nothing.
     pub(super) fn begin_rename_tab(
         &mut self,
         pane: PaneId,
@@ -2474,7 +2571,7 @@ impl Workspace {
                 cx.notify();
             }
         });
-        self.renaming = Some(Rename { what, field, borrowed, _done: done });
+        self.renaming = Some(Rename { what, field, borrowed, in_strip: false, _done: done });
         cx.notify();
     }
 
@@ -2681,11 +2778,12 @@ impl Render for Workspace {
         let shown = self.tabs.tab_key(self.tabs.active_index());
         let view_key = shown.map_or(0, |k| k.number() as usize);
         let body = match self.page.clone() {
-            // A page covers the sidebar too, under the title bar, and fades in.
+            // A page stands beside the sidebar, over all the rest, and fades in.
             Some(page) => {
                 let id = ("page", page.entity_id().as_u64() as usize);
-                motion::fade_in(div().flex_1().min_h(px(0.0)).child(page), id, cx)
-                    .into_any_element()
+                let view = div().debug_selector(|| "area-page".into()).size_full().child(page);
+                let view = motion::fade_in(view, id, cx).into_any_element();
+                self.render_page_body(view, window, cx)
             }
             None => {
                 let panes = match self.render_empty_place(&t, cx) {
@@ -2711,6 +2809,7 @@ impl Render for Workspace {
             }
         };
         self.tell_side_tabs(window, cx);
+        self.tell_window_title(window);
         let content = div()
             .key_context("Workspace")
             .track_focus(&self.focus)

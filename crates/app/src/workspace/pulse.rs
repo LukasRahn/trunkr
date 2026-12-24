@@ -78,7 +78,7 @@ fn swell(ms: u64, cycle: u64) -> f32 {
 }
 
 /// The shape of a state's mark (#752): the states read apart without their colours.
-fn mark_shape(state: AgentState) -> MarkShape {
+pub(super) fn mark_shape(state: AgentState) -> MarkShape {
     match state {
         AgentState::NeedsYou => MarkShape::Target,
         AgentState::Working => MarkShape::Arc,

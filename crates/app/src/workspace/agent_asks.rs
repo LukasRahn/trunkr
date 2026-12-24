@@ -8997,14 +8997,14 @@ pub(super) mod tests {
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, data.path(), 1, None);
         let files = super::super::side_panel::SideTab::Files;
-        let before = cx.update(|_, cx| view.read(cx).side_context(files, cx).files);
+        let before = cx.update(|_, cx| view.read(cx).side_context(files).files);
         assert!(before.is_some(), "the terminal's folder is not known");
         let block = trunkr_core::window_layout::Block::Files;
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(block, window, cx)));
         let after = cx.update(|_, cx| {
             let ws = view.read(cx);
             assert!(ws.is_block(ws.active), "the Files pane is not the active one");
-            ws.side_context(files, cx).files
+            ws.side_context(files).files
         });
         assert_eq!(after, before, "the Files pane lost its terminal's folder");
     }

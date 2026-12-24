@@ -627,21 +627,6 @@ impl Workspace {
         self.detached.panes.get(&pane).map_or(self.main_window, |detached| detached.window.into())
     }
 
-    /// A torn-off pane closed for good: Home once no tab is left, else the active tab's pane, in
-    /// the main window (`window`).
-    pub(super) fn after_detached_close(
-        &mut self,
-        none_left: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if none_left {
-            self.show_home(window, cx);
-        } else {
-            self.activate_in_tab(window, cx);
-        }
-    }
-
     /// The main window is in front again (Alt+Tab from a torn-off pane's window): its chords act
     /// on its own pane again, its tab's last active one (#417). Only `active` follows: the
     /// window's focus stayed there, and an activation would close Home or hide an open document.

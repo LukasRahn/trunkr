@@ -88,7 +88,7 @@ fn note_tip(note: &str) -> &'static str {
             "This pane has no folder on this device. An SSH pane's folder is on its \
             server: browse it with SFTP."
         }
-        NO_FOLDER => "This workspace has no folder on this device. Pick one in Workspaces.",
+        NO_FOLDER => "This project has no folder on this device. Find it in its menu.",
         UNREADABLE => "It may have been moved or deleted.",
         _ => "Right-click to add a file or folder.",
     }
@@ -1081,15 +1081,15 @@ impl SideTabView for FilesPanel {
             Some(id) => self.roots(id, cx),
             None => (None, None),
         };
-        // A plain tab's pane folder (#485) is named after the folder.
+        // A loose tab's pane folder (#485) is named after the folder.
         let folder = || home.as_ref()?.file_name().map(|n| n.to_string_lossy().into_owned());
-        let name = context.workspace_name.clone().or_else(folder);
+        let name = context.name.clone().or_else(folder);
         if context.files != self.workspace || root != self.root {
             self.switch(context.files.clone(), name, root, home, window, cx);
         } else {
             self.declined = None;
             self.home = home;
-            // The same workspace, renamed perhaps.
+            // The same folder, on another branch perhaps.
             self.name = name;
         }
         self.watch(cx);
@@ -1296,8 +1296,7 @@ mod tests {
     fn at(id: &str, name: &str) -> SideContext {
         SideContext {
             shown: true,
-            workspace: Some(id.into()),
-            workspace_name: Some(name.into()),
+            name: Some(name.into()),
             files: Some(id.into()),
             ..Default::default()
         }

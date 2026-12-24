@@ -575,14 +575,6 @@ pub fn listens_at(f: &PortForward) -> String {
     }
 }
 
-/// The title bar tool's tip, counting the forwards that are on.
-pub fn menu_label(on: usize) -> String {
-    match on {
-        0 => "Port forwards".into(),
-        n => format!("Port forwards \u{b7} {n} on"),
-    }
-}
-
 /// What the app start turns back on (#387, setting `restorePortForwards`, off by default).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RestorePlan {
@@ -1140,8 +1132,6 @@ mod tests {
         assert_eq!(listens_at(&r), want);
         assert_eq!(listens_at(&s), "it is a SOCKS proxy at localhost:8080");
         assert!(![&l, &r, &s].iter().any(|f| listens_at(f).contains("5432")), "a target");
-        assert_eq!(menu_label(0), "Port forwards");
-        assert_eq!(menu_label(2), "Port forwards \u{b7} 2 on");
     }
 
     /// #690: a port hangs under the machine it lives on; a target past the server is a machine of

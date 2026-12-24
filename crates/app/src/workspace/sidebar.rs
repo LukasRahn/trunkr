@@ -15,7 +15,6 @@ use gpui::{
 use trunkr_account::AuthStatus;
 use trunkr_account::copy::SyncShown;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
-use trunkr_core::doc_tabs::{DocKind, DocRow};
 use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::layout::{Dir, PaneId, TabKey, is_new_title};
@@ -34,6 +33,8 @@ use crate::icons::{self, PaneMark, icon};
 
 mod menus;
 mod projects;
+
+pub(super) use menus::item;
 
 /// Below this window width the sidebar and the right panel step aside on their own: at 220 px
 /// the sidebar left two panes side by side too little room for their names (#532).
@@ -118,15 +119,15 @@ impl SidebarState {
 /// What the user is in: the active pane, or the checkout chosen without one.
 type Spot = (PaneId, Option<(usize, usize)>);
 
-/// The group of a row, whose buttons show while the mouse is on it.
-const ROW: &str = "nav-row";
+/// The group of a row or a tab's chip, whose buttons show while the mouse is on it.
+pub(super) const ROW: &str = "nav-row";
 
-/// A tab row being dragged to another place in the list.
+/// A tab being dragged to another place among the tabs, by its row or its chip in the strip.
 #[derive(Clone)]
-struct DraggedTab {
+pub(super) struct DraggedTab {
     /// By key: a tab closing during the drag moves the indices.
-    key: TabKey,
-    title: SharedString,
+    pub(super) key: TabKey,
+    pub(super) title: SharedString,
 }
 
 impl Render for DraggedTab {
@@ -214,7 +215,7 @@ impl Workspace {
             div()
                 .relative()
                 .child(super::onboarding::probe(&self.onboarding.spots.account))
-                .child(account_button(false, &t, cx)),
+                .child(account_button(&t, cx)),
         );
         rail_card(&t, cx)
             .child(super::onboarding::probe(&self.onboarding.spots.sidebar))
@@ -238,7 +239,7 @@ impl Workspace {
         (0..self.tabs.count()).map(|index| self.panes_in_tab(index)).collect()
     }
 
-    /// The tabs that belong to no project, and the open documents.
+    /// The tabs that belong to no project.
     fn other_tabs(
         &self,
         tabs: &[Vec<PaneId>],
@@ -250,9 +251,6 @@ impl Workspace {
         let mut rows = Vec::new();
         for index in loose {
             rows.extend(self.tab_rows(index, &tabs[index], t, cx));
-        }
-        for doc in self.side.doc_rows() {
-            rows.push(self.doc_row(doc, t, cx));
         }
         if !rows.is_empty() {
             rows.insert(0, section("Other tabs", t).into_any_element());
@@ -293,10 +291,8 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        // Under a document no tab row is the active one: the document's row is.
-        let active_tab = index == self.tabs.active_index()
-            && self.side.front().is_none()
-            && !self.on_empty_place();
+        // Under a page, a document or an empty view no tab row is the active one.
+        let active_tab = self.is_front_tab(index);
         let lists = panes.len() > 1;
         let key = self.tabs.tab_key(index);
         let folded = key.is_some_and(|key| self.sidebar.folded.contains(&key));
@@ -385,7 +381,7 @@ impl Workspace {
     }
 
     /// The name of tab `index`: that of the block it is, unless somebody gave it one.
-    fn row_title(&self, index: usize, panes: &[PaneId], cx: &App) -> SharedString {
+    pub(super) fn row_title(&self, index: usize, panes: &[PaneId], cx: &App) -> SharedString {
         let title = self.tabs.shown_title(index);
         match panes {
             &[only] if self.block_of(only).is_some() && is_new_title(title) => {
@@ -398,12 +394,11 @@ impl Workspace {
     /// Whether pane `id` is what the user is in: active, in the tab on screen, with nothing over
     /// the panes.
     fn is_active_row(&self, id: PaneId) -> bool {
-        let shown = self.tab_index_of_pane(id) == Some(self.tabs.active_index());
-        id == self.active && shown && self.side.front().is_none() && !self.on_empty_place()
+        id == self.active && self.tab_index_of_pane(id).is_some_and(|tab| self.is_front_tab(tab))
     }
 
     /// The mark of the most urgent state of `panes`, on the ground `on`.
-    fn rolled_up(
+    pub(super) fn rolled_up(
         &self,
         panes: &[PaneId],
         on: Rgba,
@@ -577,33 +572,6 @@ impl Workspace {
         (info.agent == trunkr_pulse::Agent::Program).then_some(PaneMark::Icon(icons::AGENT))
     }
 
-    /// An open document (#1215): a click brings it in front of the panes, × closes it (its panel
-    /// asks first about unsaved changes). No mark, no rename and no drag: it is a file or a note,
-    /// not a set of sessions.
-    fn doc_row(&self, doc: DocRow, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
-        let kind = doc.kind;
-        let (key, glyph) = match kind {
-            DocKind::File => (0usize, icons::FILE),
-            DocKind::Note => (1, icons::NOTE),
-        };
-        let close = nav_button(("close-doc", key), icons::CLOSE, t).on_click(cx.listener(
-            move |this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.close_doc(kind, window, cx);
-            },
-        ));
-        let row =
-            row(("doc-row", key), 0, tab_fill(doc.active, t, cx), doc.active, t)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.show_doc(kind, window, cx)
-                }))
-                .child(icon(glyph, tokens::ICON).text_color(hsla(t.text_faint)))
-                .child(name(doc.info.title.clone().into()))
-                .child(swap(BUTTON, div(), close));
-        // Its path.
-        Tip::new(("doc-tip", key), doc.info.tip, row).into_any_element()
-    }
-
     /// A tab row's title: the inline field while it is being renamed, else the name, which a
     /// double-click renames.
     fn tab_title(
@@ -614,7 +582,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(Rename { field, .. }) =
-            self.renaming.as_ref().filter(|r| r.what == Renamed::Tab(first))
+            self.renaming.as_ref().filter(|r| r.what == Renamed::Tab(first) && !r.in_strip)
         {
             // As wide as the name was.
             return div().flex_1().min_w(px(0.0)).child(field.clone()).into_any_element();
@@ -713,15 +681,15 @@ fn name(text: SharedString) -> Div {
     div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(text)
 }
 
-/// What a tab's row is filled with (#1199): the theme's `activeTab`, else `bgActive`, for the
-/// current one, the theme's `tab`, else nothing, for the others.
+/// What a tab's row or chip is filled with (#1199): the theme's `activeTab`, else `bgActive`, for
+/// the current one, the theme's `tab`, else nothing, for the others.
 pub(super) fn tab_fill(active: bool, t: &ChromeTheme, cx: &App) -> Option<Rgba> {
     let style = crate::theme::style(cx);
     if active { Some(style.active_tab.unwrap_or(t.bg_active)) } else { style.tab }
 }
 
 /// The tint under the mouse on a row filled with `fill`, which it replaces.
-fn hover_on(fill: Option<Rgba>, t: &ChromeTheme) -> Rgba {
+pub(super) fn hover_on(fill: Option<Rgba>, t: &ChromeTheme) -> Rgba {
     fill.map_or(t.hover, |fill| t.hover.with_alpha(1.0).mix(fill, t.hover.a))
 }
 
@@ -732,14 +700,14 @@ const MARK: f32 = 7.0;
 const STEP: f32 = tokens::ICON;
 
 /// The side of a row's button.
-const BUTTON: f32 = 22.0;
+pub(super) const BUTTON: f32 = 22.0;
 
 /// What the list keeps free at its sides.
 const LIST_PAD: f32 = 6.0;
 
 /// A row's tail: what it shows at rest, and its buttons in the same place while the mouse is on
 /// the row, so the name keeps its box. `min` is the room the buttons take.
-fn swap(min: f32, rest: Div, acts: impl IntoElement) -> Div {
+pub(super) fn swap(min: f32, rest: Div, acts: impl IntoElement) -> Div {
     div()
         .relative()
         .flex()
@@ -764,7 +732,7 @@ fn swap(min: f32, rest: Div, acts: impl IntoElement) -> Div {
 }
 
 /// A row's button: ×, ＋ or "…".
-fn nav_button(
+pub(super) fn nav_button(
     id: impl Into<gpui::ElementId>,
     glyph: &'static [u8],
     t: &ChromeTheme,
@@ -833,20 +801,19 @@ fn rail_card(t: &ChromeTheme, cx: &App) -> Div {
         }))
 }
 
-/// The account button: avatar · name · one status line · ▾, at the foot of the sidebar and of
-/// Home's actions. A click opens its menu (`openAccountMenu`, #579): the account, its sync,
-/// Settings and help, the same at both feet.
-pub(super) fn account_button(home: bool, t: &ChromeTheme, cx: &App) -> Tip {
+/// The account button: avatar · name · one status line · ▾, at the foot of the sidebar. A click
+/// opens its menu (`openAccountMenu`, #579): the account, its sync, Settings and help.
+fn account_button(t: &ChromeTheme, cx: &App) -> Tip {
     let m = crate::account::button_model(cx);
     let line = || div().overflow_hidden().whitespace_nowrap().text_ellipsis();
     // With Premium, the ring around it (#695).
-    let ring = m.premium.as_ref().map(|_| if home { "home-account-ring" } else { "account-ring" });
+    let ring = m.premium.as_ref().map(|_| "account-ring");
     let avatar = crate::account::avatar(m.initial.clone(), ring, 26.0, tokens::UI_FONT_SM, t);
     let tip = m.tip();
-    let id = if home { "home-account-btn" } else { "account-btn" };
+    let id = "account-btn";
     let button = div()
         .id(id)
-        .debug_selector(move || id.to_owned())
+        .debug_selector(|| id.to_owned())
         .relative()
         .flex()
         .items_center()
@@ -888,12 +855,12 @@ pub(super) fn account_button(home: bool, t: &ChromeTheme, cx: &App) -> Tip {
     // Its fill and text ease in.
     let look = HoverLook::bg(Rgba::hexa(0, 0.0), t.hover).fg(t.text_dim, t.text);
     let button = hovering(id, button, look);
-    Tip::new(if home { "home-account-tip" } else { "account-tip" }, tip, button)
+    Tip::new("account-tip", tip, button)
 }
 
 /// The account menu (#579): a context menu opened UPWARD off the button pressed at `at`, its
 /// bottom edge 4 px above the button's top and its left edge on the button's, as the button sits
-/// at the bottom of the window. The same at Home's foot.
+/// at the bottom of the window.
 fn account_menu(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let items = account_menu_items(cx);
     open_dropdown_above(window, cx, MenuFamily::Context, at, items);
@@ -1055,7 +1022,7 @@ mod account_menu_tests {
 #[cfg(test)]
 mod account_button_tests {
     /// Acceptance (#860): with the account menu open, a click on the account button closes it
-    /// and it stays closed; the next click opens it again. In the sidebar and on Home.
+    /// and it stays closed; the next click opens it again.
     #[gpui::test]
     fn a_second_click_on_the_account_button_closes_its_menu(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
@@ -1068,21 +1035,16 @@ mod account_button_tests {
             });
             cx.run_until_parked();
         };
-        for id in ["account-btn", "home-account-btn"] {
+        draw(cx);
+        let button = cx.debug_bounds("account-btn").expect("the account button is drawn");
+        let click = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_click(button.center(), gpui::Modifiers::none());
             draw(cx);
-            let button = cx.debug_bounds(id).expect("the account button is drawn");
-            let click = |cx: &mut gpui::VisualTestContext| {
-                cx.simulate_click(button.center(), gpui::Modifiers::none());
-                draw(cx);
-                cx.update(|_, cx| overlay.read(cx).menu_open())
-            };
-            assert!(click(cx), "{id}: the first click opened no menu");
-            assert!(!click(cx), "{id}: the second click opened it again");
-            assert!(click(cx), "{id}: the third click opened none");
-            cx.update(|_, cx| overlay.update(cx, |h, cx| h.close_menu(cx)));
-            // Home's foot has the button too.
-            cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
-        }
+            cx.update(|_, cx| overlay.read(cx).menu_open())
+        };
+        assert!(click(cx), "the first click opened no menu");
+        assert!(!click(cx), "the second click opened it again");
+        assert!(click(cx), "the third click opened none");
     }
 }
 
@@ -1091,36 +1053,32 @@ mod premium_ring_tests {
     use crate::account::testing::{ann, premium, set_state};
     use trunkr_account::state::Premium;
 
-    /// #695: the avatar of the account button has the Premium ring, in the sidebar and on Home,
-    /// exactly while the server says the account has Premium: not without it, not once it
-    /// ended, and not while the app does not know.
+    /// #695: the avatar of the account button has the Premium ring exactly while the server says
+    /// the account has Premium: not without it, not once it ended, and not while the app does not
+    /// know.
     #[gpui::test]
     fn the_account_button_has_the_ring_while_the_account_has_premium(
         cx: &mut gpui::TestAppContext,
     ) {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
         cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.visible = true));
-        let ring = |p: Option<Premium>, name: &'static str, cx: &mut gpui::VisualTestContext| {
+        let ring = |p: Option<Premium>, cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| set_state(cx, ann(p)));
             cx.run_until_parked();
             cx.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear(cx);
             });
-            cx.debug_bounds(name).is_some()
+            cx.debug_bounds("account-ring").is_some()
         };
         let alpha = || Some(premium(true, Some("alpha"), None));
         let ended = || Some(premium(false, Some("code"), Some(86_400_000)));
-        for name in ["account-ring", "home-account-ring"] {
-            assert!(ring(alpha(), name, cx), "{name}: Premium without its ring");
-            assert!(!ring(ended(), name, cx), "{name}: the ring stayed after Premium ended");
-            let code = Some(premium(true, Some("code"), Some(86_400_000)));
-            assert!(ring(code, name, cx), "{name}: Premium from a code without its ring");
-            assert!(!ring(Some(premium(false, None, None)), name, cx), "{name}: no Premium");
-            assert!(!ring(None, name, cx), "{name}: not known yet");
-            // The same on Home, whose foot has the button too.
-            cx.update(|window, cx| view.update(cx, |ws, cx| ws.show_home(window, cx)));
-        }
+        assert!(ring(alpha(), cx), "Premium without its ring");
+        assert!(!ring(ended(), cx), "the ring stayed after Premium ended");
+        let code = Some(premium(true, Some("code"), Some(86_400_000)));
+        assert!(ring(code, cx), "Premium from a code without its ring");
+        assert!(!ring(Some(premium(false, None, None)), cx), "no Premium");
+        assert!(!ring(None, cx), "not known yet");
     }
 }
 

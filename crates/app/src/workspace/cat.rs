@@ -1,10 +1,11 @@
 //! The title-bar cat (#748, `trunkr_core::cat`, flag `TITLE_BAR_CAT`): her own view over the
 //! window's content, under the menus, dialogs and cards, so a frame of hers draws no card again.
 //! She lives in the title bar's free middle (a probe in its spacer) and now and then strolls down
-//! the gap between two side-by-side panes. A loop steps her: every 33 ms while something of her
-//! moves, else at her next blink or change and at least once a second, which draws only once she
-//! looks different. Her box takes her clicks: a left one pets her (held: longer), a right one
-//! opens Mute, Nap for an hour and Hide the cat; the window's focus stays where it was.
+//! the gap between two side-by-side panes, through the tab strip where no chip lies. A loop steps
+//! her: every 33 ms while something of her moves, else at her next blink or change and at least
+//! once a second, which draws only once she looks different. Her box takes her clicks: a left one
+//! pets her (held: longer), a right one opens Mute, Nap for an hour and Hide the cat; the window's
+//! focus stays where it was.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -44,8 +45,6 @@ const SAVE_PET_MS: u64 = 60_000;
 pub(super) struct CatHome {
     view: Option<Entity<CatView>>,
     room: Rc<Cell<Bounds<Pixels>>>,
-    /// The title bar folds items into `…`: no room for her, whatever a fold freed (#1035).
-    cramped: Cell<bool>,
 }
 
 /// Whether she is wanted: this build has her and her switch is on.
@@ -72,11 +71,6 @@ impl Workspace {
         };
         self.cat.view = Some(view.clone());
         Some(view.into_any_element())
-    }
-
-    /// The title bar folds items (it says so each draw): she has no room there.
-    pub(super) fn set_cat_cramped(&self, cramped: bool) {
-        self.cat.cramped.set(cramped);
     }
 
     /// Where the title bar's free middle is drawn: its spacer reports it here.
@@ -117,10 +111,11 @@ impl Workspace {
         (self.cat_gaps(cx), agents.collect(), covered)
     }
 
-    /// The gaps between the side-by-side cards of the active tab, as they were drawn last. None
-    /// while a page covers them or a pane is maximized.
+    /// The gaps between the side-by-side cards of the active tab that she can climb down to, as
+    /// they were drawn last: under the free part of the tab strip, never over a chip. None while
+    /// something covers the panes or one is maximized.
     fn cat_gaps(&self, cx: &App) -> Vec<Gap> {
-        if self.page.is_some() || self.maximized_in_tab().is_some() {
+        if !self.panes_in_front() || self.maximized_in_tab().is_some() {
             return Vec::new();
         }
         let cards: Vec<Bounds<Pixels>> = layout::panes(self.tabs.active())
@@ -129,7 +124,11 @@ impl Workspace {
             .map(|spot| spot.bounds.get())
             .filter(|b| b.size.width > px(0.0))
             .collect();
-        gaps_between(&cards, crate::theme::frame(cx).pad)
+        let free = self.strip_free.get();
+        let (left, right) = (f32::from(free.left()), f32::from(free.right()));
+        let mut gaps = gaps_between(&cards, crate::theme::frame(cx).pad);
+        gaps.retain(|gap| gap.x - gap.reach >= left && gap.x + gap.reach <= right);
+        gaps
     }
 }
 
@@ -226,8 +225,7 @@ impl CatView {
         let (gaps, agents, covered) = workspace.read(cx).cat_world(cx);
         let at = self.room.get();
         let (left, right) = (f32::from(at.left()), f32::from(at.right()));
-        let cramped = workspace.read(cx).cat.cramped.get();
-        let room = (right > left && !cramped).then_some((left, right));
+        let room = (right > left).then_some((left, right));
         let still = covered || !window.is_window_active() || !motion::moving(cx);
         let keys = std::mem::take(&mut self.keys);
         let held = self.held;
@@ -522,9 +520,9 @@ mod tests {
     fn she_stays_in_the_free_middle_and_takes_no_other_click(cx: &mut TestAppContext) {
         let (ws, cx) = window(cx);
         let room = cx.update(|_, cx| ws.read(cx).cat_room().get());
-        let sidebar = cx.debug_bounds("sidebar-btn").expect("drawn");
-        let tool = cx.debug_bounds("tool-sftp").expect("drawn");
-        assert!(room.left() >= sidebar.right() && room.right() <= tool.left(), "{room:?}");
+        let search = cx.debug_bounds("search-pill").expect("drawn");
+        let tools = cx.debug_bounds("tools-btn").expect("drawn");
+        assert!(room.left() >= search.right() && room.right() <= tools.left(), "{room:?}");
         let view = view_of(&ws, cx);
         for _ in 0..600 {
             later(0.034, cx);
@@ -535,9 +533,16 @@ mod tests {
                 assert!(y <= room.bottom(), "{y:?} below the title bar");
             }
         }
-        // The two panes leave her one gap, at their middle.
+        // The two panes leave her one gap, at their middle, unless a tab's chip lies over it.
         let gaps = cx.update(|_, cx| ws.read(cx).cat_world(cx).0);
         assert_eq!(gaps.len(), 1, "{gaps:?}");
+        cx.update(|_, cx| {
+            let free = ws.read(cx).strip_free.clone();
+            let was = free.get();
+            free.set(Bounds::from_corners(point(px(gaps[0].x), was.top()), was.bottom_right()));
+            assert!(ws.read(cx).cat_world(cx).0.is_empty(), "she climbs over a chip");
+            free.set(was);
+        });
         // A click beside her moves no cat; on her, it takes no focus.
         let her = cx.debug_bounds("title-bar-cat").expect("she is drawn");
         let beside = if her.left() - room.left() > px(40.0) {

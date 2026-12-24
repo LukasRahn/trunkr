@@ -18,17 +18,13 @@ type Config = Map<String, Value>;
 
 /// How many workspaces a config keeps; adding past it evicts one.
 pub const MAX_WORKSPACES: usize = 50;
-/// How many Home's Pinned row holds; pinning a further one is refused.
-pub const MAX_PINNED: usize = 4;
 /// The most panes a saved workspace opens (#500): the wizard's largest grid. A synced tree with
 /// more opens its first ones, not a shell for each of thousands.
 pub const MAX_PANES: usize = MAX_GRID * MAX_GRID;
 
-/// Why a pin or a hide was refused.
+/// Why a hide was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// `MAX_PINNED` are pinned already.
-    Limit,
     /// No workspace has that id.
     Missing,
 }
@@ -80,8 +76,8 @@ pub fn is_hidden(w: &Value) -> bool {
     w["hidden"] == true
 }
 
-/// Strictly `pinned == true`, and not hidden: a pin nobody can see is neither shown, counted
-/// against the cap, nor protected like one.
+/// Strictly `pinned == true`, and not hidden. Nothing here pins one any more; one an older version
+/// pinned stands before the others, and an entry that has to go is not it.
 pub fn is_pinned(w: &Value) -> bool {
     w["pinned"] == true && !is_hidden(w)
 }
@@ -151,31 +147,6 @@ fn least_recent(workspaces: &[Value], eligible: impl Fn(&Value) -> bool) -> Opti
     found
 }
 
-/// Whether the workspace `id` may be pinned now: already pinned (a no-op), or fewer than `max`
-/// are. False for an unknown id.
-pub fn can_pin(config: &Config, id: &str, max: usize) -> bool {
-    find(config, id).is_some_and(|w| is_pinned(w) || pinned_count(config) < max)
-}
-
-/// Pins or unpins `id`. A pin drops `hidden` (never both, and a pin is a wish to see it); an
-/// unpin deletes the key and leaves `hidden` alone.
-pub fn set_pinned(config: &Config, id: &str, pinned: bool, max: usize) -> Result<Config, Refused> {
-    if find(config, id).is_none() {
-        return Err(Refused::Missing);
-    }
-    if pinned && !can_pin(config, id, max) {
-        return Err(Refused::Limit);
-    }
-    Ok(map_one(config, id, |w| {
-        if pinned {
-            w.shift_remove("hidden");
-            w.insert("pinned".into(), true.into());
-        } else {
-            w.shift_remove("pinned");
-        }
-    }))
-}
-
 /// Hides or shows every one of `ids` (#1228), the entries of a project; those no workspace has are
 /// passed over, unless none is left. Hiding drops the pin; showing deletes the key and brings no
 /// pin back.
@@ -203,24 +174,6 @@ pub fn clear_layout(config: &Config, id: &str) -> Config {
         }
         w.insert("grid".into(), serde_json::json!({"rows": 1, "cols": 1}));
     })
-}
-
-/// How many are pinned (and so visible as pinned).
-pub fn pinned_count(config: &Config) -> usize {
-    list(config).iter().filter(|w| is_pinned(w)).count()
-}
-
-/// The workspaces, most recently opened first.
-pub fn recent(config: &Config) -> Vec<Value> {
-    let mut sorted = list(config).to_vec();
-    sorted.sort_by(|a, b| opened_at(b).total_cmp(&opened_at(a)));
-    sorted
-}
-
-/// Every pinned workspace, most recently opened first. Deliberately not capped: two devices each
-/// pinning within the cap merge to more, and hiding some would hide pins without a word.
-pub fn pinned(config: &Config) -> Vec<Value> {
-    recent(config).into_iter().filter(is_pinned).collect()
 }
 
 /// How many panes a closed workspace opens with, the count its sidebar row shows: its tree's
@@ -426,13 +379,6 @@ mod tests {
         json!({"id": id, "name": id, "rootCwd": "C:\\x", "grid": grid, "lastOpenedAt": at})
     }
 
-    /// Pinned workspaces with these ids, opened at 0, and then `rest`.
-    fn pins_then(pinned_ids: &[&str], rest: Vec<Value>) -> Config {
-        let mut all: Vec<Value> = pinned_ids.iter().map(|id| pinned_ws(id, 0)).collect();
-        all.extend(rest);
-        cfg(all)
-    }
-
     fn with(mut w: Value, key: &str, v: Value) -> Value {
         w[key] = v;
         w
@@ -513,16 +459,6 @@ mod tests {
         assert_eq!(ids(&upsert(&mixed, &ws("n", 99), 2)), ["p", "n"]);
     }
 
-    #[test]
-    fn the_fourth_pin_goes_through_and_a_both_flags_entry_becomes_a_visible_pin() {
-        let three = pins_then(&["a", "b", "c"], vec![ws("d", 0)]);
-        let four = set_pinned(&three, "d", true, MAX_PINNED).unwrap();
-        same(&list(&four)[3], &pinned_ws("d", 0));
-        let room = cfg(vec![pinned_ws("a", 0), both_ws("x", 0)]);
-        let shown = set_pinned(&room, "x", true, MAX_PINNED).unwrap();
-        same(&list(&shown)[1], &pinned_ws("x", 0));
-    }
-
     /// A new `startCommand` and `shell` go last, in that order, as the spread puts them.
     #[test]
     fn edit_appends_new_keys_in_spread_order() {
@@ -569,15 +505,13 @@ mod tests {
     }
 
     #[test]
-    fn touch_remove_and_recent() {
+    fn touch_and_remove() {
         let c = cfg(vec![ws("a", 10), ws("b", 30), ws("c", 20)]);
         let touched = touch(&c, "a", 999);
         assert_eq!(find(&touched, "a").unwrap()["lastOpenedAt"], 999);
         assert_eq!(find(&touched, "b").unwrap()["lastOpenedAt"], 30);
         assert_eq!(touch(&c, "zzz", 999), c);
         assert_eq!(ids(&remove(&c, "a")), ["b", "c"]);
-        let order: Vec<Value> = recent(&c).iter().map(|w| w["id"].clone()).collect();
-        assert_eq!(order, [json!("b"), json!("c"), json!("a")]);
         assert_eq!(ids(&c), ["a", "b", "c"]);
     }
 
@@ -690,60 +624,9 @@ mod tests {
     }
 
     #[test]
-    fn pinning_spreads_and_unpinning_restores_the_entry_byte_for_byte() {
-        let w0 = with(ws("a", 7), "futureField", json!({"x": 1}));
-        let out = set_pinned(&cfg(vec![w0.clone(), ws("b", 0)]), "a", true, MAX_PINNED).unwrap();
-        same(&list(&out)[0], &with(w0.clone(), "pinned", json!(true)));
-        same(&list(&out)[1], &ws("b", 0));
-        let back = set_pinned(&out, "a", false, MAX_PINNED).unwrap();
-        assert_eq!(text(&list(&back)[0]), text(&w0));
-    }
-
-    #[test]
-    fn the_fifth_pin_is_refused_and_a_missing_id_too() {
-        let full = pins_then(&["a", "b", "c", "d"], vec![ws("e", 0)]);
-        assert_eq!(set_pinned(&full, "e", true, MAX_PINNED), Err(Refused::Limit));
-        assert!(!can_pin(&full, "e", MAX_PINNED));
-        // At the limit a pinned one re-pins as a no-op and still unpins.
-        assert_eq!(set_pinned(&full, "a", true, MAX_PINNED), Ok(full.clone()));
-        let unpinned = set_pinned(&full, "a", false, MAX_PINNED).unwrap();
-        assert!(!list(&unpinned)[0].as_object().unwrap().contains_key("pinned"));
-        let three = pins_then(&["a", "b", "c"], vec![ws("d", 0)]);
-        assert!(can_pin(&three, "d", MAX_PINNED));
-        assert_eq!(set_pinned(&cfg(vec![ws("a", 0)]), "zzz", true, 4), Err(Refused::Missing));
-        assert_eq!(
-            set_hidden(&cfg(vec![ws("a", 0)]), &["zzz".into()], false),
-            Err(Refused::Missing)
-        );
-        assert!(!can_pin(&cfg(vec![ws("a", 0)]), "zzz", MAX_PINNED));
-    }
-
-    #[test]
-    fn only_a_real_true_counts_as_a_pin() {
-        let odd = |id: &str, v: Value| with(ws(id, 99), "pinned", v);
-        let malformed = vec![odd("x", json!("yes")), odd("y", json!(1)), ws("d", 0)];
-        assert!(can_pin(&pins_then(&["a", "b", "c"], malformed), "d", MAX_PINNED));
-        let c = cfg(vec![
-            pinned_ws("a", 10),
-            ws("b", 50),
-            pinned_ws("c", 30),
-            odd("x", json!("yes")),
-            pinned_ws("d", 20),
-        ]);
-        let order: Vec<Value> = pinned(&c).iter().map(|w| w["id"].clone()).collect();
-        assert_eq!(order, [json!("c"), json!("d"), json!("a")]);
-    }
-
-    /// A sync merge can exceed the cap: every pin is shown, none further allowed.
-    #[test]
-    fn pins_past_the_cap_are_all_shown() {
-        let mut all: Vec<Value> = (1..=6).map(|i| pinned_ws(&format!("p{i}"), i)).collect();
-        all.push(ws("g", 0));
-        let c = cfg(all);
-        assert_eq!(pinned(&c).len(), 6);
-        assert_eq!(pinned_count(&c), 6);
-        assert!(!can_pin(&c, "g", MAX_PINNED));
-        assert!(can_pin(&c, "p1", MAX_PINNED));
+    fn a_missing_entry_is_not_hidden() {
+        let hidden = set_hidden(&cfg(vec![ws("a", 0)]), &["zzz".into()], true);
+        assert_eq!(hidden, Err(Refused::Missing));
     }
 
     #[test]
@@ -841,15 +724,6 @@ mod tests {
     }
 
     #[test]
-    fn pinning_a_hidden_workspace_shows_it_and_unpinning_leaves_it_hidden() {
-        let hidden_f = cfg(vec![with(hidden_ws("a", 3), "f", json!(1))]);
-        let out = set_pinned(&hidden_f, "a", true, MAX_PINNED).unwrap();
-        same(&list(&out)[0], &with(with(ws("a", 3), "f", json!(1)), "pinned", json!(true)));
-        let unpinned = set_pinned(&cfg(vec![both_ws("a", 0)]), "a", false, 4).unwrap();
-        same(&list(&unpinned)[0], &hidden_ws("a", 0));
-    }
-
-    #[test]
     fn hidden_wins_over_a_pin_the_entry_still_carries() {
         let flags = |w: &Value| (is_hidden(w), is_pinned(w));
         assert_eq!(flags(&ws("a", 0)), (false, false));
@@ -859,15 +733,5 @@ mod tests {
         for v in [json!("yes"), json!(1), json!(false), json!(null)] {
             assert_eq!(flags(&with(pinned_ws("x", 0), "hidden", v.clone())), (false, true), "{v}");
         }
-        let c =
-            cfg(vec![pinned_ws("a", 10), both_ws("b", 30), pinned_ws("c", 20), hidden_ws("d", 40)]);
-        let order: Vec<Value> = pinned(&c).iter().map(|w| w["id"].clone()).collect();
-        assert_eq!(order, [json!("c"), json!("a")]);
-        // Three on screen and one nobody sees: the cap counts the pins a user can see.
-        let three = pins_then(&["a", "b", "c"], vec![both_ws("x", 0), ws("d", 0)]);
-        assert_eq!(pinned_count(&three), 3);
-        assert!(can_pin(&three, "d", MAX_PINNED));
-        let full = pins_then(&["a", "b", "c", "d"], vec![both_ws("x", 0)]);
-        assert_eq!(set_pinned(&full, "x", true, MAX_PINNED), Err(Refused::Limit));
     }
 }

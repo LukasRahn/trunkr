@@ -24,7 +24,7 @@ use trunkr_core::ssh::{SshRef, parse_config_hosts, resolve_group, target_list};
 use trunkr_core::tree::{Node, all_leaf_ids, first_leaves, normalize_tree, set_leaf_meta};
 use trunkr_core::wizard::ssh_ref_json;
 use trunkr_core::workspaces::{self, MAX_PANES, MAX_WORKSPACES};
-use trunkr_ui::{CheckText, PromptOptions, confirm, prompt, toast_refused};
+use trunkr_ui::{CheckText, PromptOptions, prompt, toast_refused};
 
 use super::{EditWorkspace, NewWorkspace, NewWorkspacePane, OpenWorkspace, Workspace};
 use crate::config::{self, AppConfig};
@@ -485,47 +485,6 @@ impl Workspace {
                 .map(|p| p.cwd.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         }
-    }
-
-    /// Asks, then removes workspace `id` from the config; files on disk stay. A tab still open on it
-    /// runs on as a plain tab. The question names it as the sidebar does.
-    pub(super) fn confirm_remove(
-        &mut self,
-        id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let name = match self.tabs.tab_of_workspace(&id) {
-            Some(index) => self.tabs.shown_title(index).to_owned(),
-            None => saved_config(cx)
-                .and_then(|c| Some(text(workspaces::find(&c, &id)?, "name").to_owned()))
-                .unwrap_or_default(),
-        };
-        let this = cx.entity().downgrade();
-        confirm(
-            window,
-            cx,
-            format!("Remove \u{201c}{name}\u{201d}?"),
-            "This removes the workspace from your home screen. Files on disk are left untouched.",
-            "Remove workspace",
-            "Cancel",
-            move |ok, _, cx| {
-                if ok {
-                    let _ = this.update(cx, |ws, cx| ws.remove_workspace(&id, cx));
-                }
-            },
-        );
-    }
-
-    fn remove_workspace(&mut self, id: &str, cx: &mut Context<Self>) {
-        config::update(cx, |c| workspaces::remove(c, id));
-        // Its tab stays in the project while another entry has it.
-        self.refresh_projects(cx);
-        if let Some(index) = self.tabs.tab_of_workspace(id) {
-            self.tabs.set_workspace(index, None);
-        }
-        self.saved.committed.remove(id);
-        cx.notify();
     }
 
     pub(super) fn new_workspace(

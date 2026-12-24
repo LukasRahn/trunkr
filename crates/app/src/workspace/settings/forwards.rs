@@ -1066,8 +1066,8 @@ impl Workspace {
         }
     }
 
-    /// The title bar's port forwards button: the quick menu under it (at the pointer from a key),
-    /// or the editor at once while there is no forward.
+    /// "Port forwards" in the title bar's tools: the quick menu at the pointer, or the editor at
+    /// once while there is no forward.
     pub(crate) fn port_forwards_menu(
         &mut self,
         _: &PortForwardsMenu,
@@ -1187,6 +1187,12 @@ mod tests {
         draw(cx);
     }
 
+    /// "Port forwards" in the title bar's tools.
+    fn click_forwards(cx: &mut VisualTestContext) {
+        click("tools-btn", cx);
+        click("menu-row-1", cx);
+    }
+
     fn overlay(cx: &mut VisualTestContext) -> Entity<OverlayHost> {
         cx.update(|window, cx| OverlayHost::for_window(window, cx)).expect("an overlay")
     }
@@ -1230,16 +1236,16 @@ mod tests {
         ])
     }
 
-    /// #393: the title bar's icon lists every forward, ✓ on the one that is on, and a click on a
-    /// row switches it off, or on.
+    /// #393: "Port forwards" lists every forward, ✓ on the one that is on, and a click on a row
+    /// switches it off, or on.
     #[gpui::test]
-    fn the_icon_lists_every_forward_and_a_click_switches_it(cx: &mut TestAppContext) {
+    fn the_tool_lists_every_forward_and_a_click_switches_it(cx: &mut TestAppContext) {
         if !Flags::this_build().port_forwards {
             return;
         }
         let (view, cx) = main_on(two(), cx);
         cx.update(|_, cx| PortForwards::fake_on("a1", cx));
-        click("tool-forwards", cx);
+        click_forwards(cx);
         assert!(menu_open(cx), "no menu");
         assert_eq!(settings_page(&view, cx), None, "Settings opened over the menu");
         // Row 0 is the caption; the forwards follow in the list's order.
@@ -1248,7 +1254,7 @@ mod tests {
         assert!(cx.debug_bounds("menu-row-2").is_some(), "the second forward is not listed");
         click("menu-row-1", cx);
         assert_eq!(status("a1", cx), Status::Off, "the click did not switch it off");
-        click("tool-forwards", cx);
+        click_forwards(cx);
         click("menu-row-2", cx);
         let refused = Status::Failed("Not a usable SSH host".into());
         assert_eq!(status("b2", cx), refused, "the click did not switch it on");
@@ -1287,14 +1293,14 @@ mod tests {
         assert_eq!((right.as_deref(), dot.is_some()), (Some("SOCKS 1080"), false));
     }
 
-    /// #393: with no forward the icon opens the editor at once, no menu.
+    /// #393: with no forward the tool opens the editor at once, no menu.
     #[gpui::test]
-    fn with_no_forward_the_icon_opens_the_editor(cx: &mut TestAppContext) {
+    fn with_no_forward_the_tool_opens_the_editor(cx: &mut TestAppContext) {
         if !Flags::this_build().port_forwards {
             return;
         }
         let (view, cx) = main_on(json!([]), cx);
-        click("tool-forwards", cx);
+        click_forwards(cx);
         assert!(!menu_open(cx), "a menu with nothing in it");
         assert_eq!(settings_page(&view, cx), Some(Cat::Forwards));
     }
@@ -1308,7 +1314,7 @@ mod tests {
         }
         let (view, cx) = main_on(two(), cx);
         let windows = cx.update(|_, cx| cx.windows().len());
-        click("tool-forwards", cx);
+        click_forwards(cx);
         // Caption, two forwards, the separator: New forward is row 4, Edit forwards… row 5.
         click("menu-row-5", cx);
         assert_eq!(settings_page(&view, cx), Some(Cat::Forwards));
@@ -1320,7 +1326,7 @@ mod tests {
                 cx.notify();
             })
         });
-        click("tool-forwards", cx);
+        click_forwards(cx);
         click("menu-row-4", cx);
         assert_eq!(settings_page(&view, cx), None, "Settings opened before a kind was picked");
         // Local, Remote, SOCKS.
@@ -1926,15 +1932,12 @@ mod tests {
         assert_eq!(second, first, "a second new forward");
     }
 
-    /// #674: the title bar's icon hangs its menu below the bar, right edges in line: over none
-    /// of the bar, where the window's buttons are.
+    /// #674: the title bar's tools hang their menu below the bar, right edges in line: over none of
+    /// the bar, where the window's buttons are.
     #[gpui::test]
-    fn the_icons_menu_hangs_below_the_title_bar(cx: &mut TestAppContext) {
-        if !Flags::this_build().port_forwards {
-            return;
-        }
+    fn the_tools_menu_hangs_below_the_title_bar(cx: &mut TestAppContext) {
         let (_view, cx) = main_on(two(), cx);
-        let [menu, icon] = menu_of("tool-forwards", cx);
+        let [menu, icon] = menu_of("tools-btn", cx);
         assert!(near(menu.right(), icon.right()), "not on the icon's right edge: {menu:?}");
         let bar = px(crate::window_chrome::TITLE_BAR_HEIGHT);
         assert!(menu.top() >= bar, "over the title bar: {menu:?}");

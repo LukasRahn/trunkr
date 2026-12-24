@@ -420,14 +420,6 @@ pub fn format_rate(bytes_per_sec: f64) -> String {
     format!("{}/s", format_size(bytes_per_sec))
 }
 
-/// The title bar's SFTP tip: it carries the count of transfers still queued or running.
-pub fn menu_label(running: usize) -> String {
-    match running {
-        0 => "SFTP browser".into(),
-        n => format!("SFTP browser \u{b7} {n} running"),
-    }
-}
-
 /// A server-chosen name made safe to look at, so it cannot lie: a control character becomes its
 /// Control Pictures glyph (NUL ␀, ESC ␛, DEL ␡); a bidi control, a C1 control, a line or
 /// paragraph separator (a text system may break the line there) and an invisible one (zero width
@@ -1175,12 +1167,6 @@ mod tests {
         }
         assert_eq!(format_rate(1.5 * 1024f64.powi(2)), "1.5 MB/s");
         assert_eq!(format_rate(512.4), "512 B/s");
-    }
-
-    #[test]
-    fn the_menu_row_counts_the_unfinished_transfers() {
-        assert_eq!(menu_label(0), "SFTP browser");
-        assert_eq!(menu_label(3), "SFTP browser \u{b7} 3 running");
     }
 
     #[test]

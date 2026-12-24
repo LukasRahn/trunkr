@@ -1,9 +1,9 @@
-//! Home: a page under the title bar that covers the sidebar and the panes. Actions on the left with
-//! the account button at their foot; on the right the search, the pinned workspaces, the activity
-//! calendar (`calendar`, #677: a picked day narrows both lists), and Workspaces | Recent folders
-//! side by side. The lists, the search and the keys are `trunkr_core::home`; this file draws them
-//! and does what a row asks. Opening, creating and editing a workspace and the picker belong to
-//! other views (#15, #16): Home asks for them with their actions.
+//! Home: a page right of the sidebar, over the strip, the panes and the panel. Actions on the left;
+//! on the right the search, the activity calendar (`calendar`, #677: a picked day narrows both
+//! lists), and Projects | Recent folders, side by side or in a narrow page under each other. The
+//! projects are the window's own (`Workspace::projects`), read as the page is drawn. The lists, the
+//! search and the keys are `trunkr_core::home`; this file draws them and does what a row asks.
+//! Adding a project and the picker belong to other views: Home asks for them with their actions.
 //!
 //! The page holds the keyboard, not the search: the first printable key moves into the search with
 //! its character, the arrows move the selection (←/→ in the search only once the user has moved
@@ -16,26 +16,26 @@ use chrono::NaiveDate;
 
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, CursorStyle, Div, Entity, FocusHandle, Focusable,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point,
-    ScrollHandle, SharedString, Stateful, Subscription, Task, WeakEntity, Window, div,
-    linear_color_stop, linear_gradient, prelude::*, px,
+    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Point, ScrollHandle, SharedString,
+    Stateful, Subscription, Task, WeakEntity, Window, div, prelude::*, px,
 };
 use serde_json::{Map, Value};
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::home::{self as lists, Column, ColumnKeys, NavKey, Selection, Sizes};
-use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path, ws_link_key};
+use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path};
 use trunkr_core::picker::label_from_cwd;
+use trunkr_core::projects::Trouble;
+use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::workspaces;
 use trunkr_ui::text_input_actions::{Down, Left, Paste, Right, Up};
 use trunkr_ui::{
-    HoverLook, MenuFamily, ScrollArea, TextFieldEvent, TextInput, Tip, chrome, hovering, hsla,
-    open_menu, ui_font,
+    Align, HoverLook, MenuFamily, MenuItem, ScrollArea, TextFieldEvent, TextInput, Tip, chrome,
+    hovering, hsla, menu_anchor, open_dropdown, open_menu, ui_font,
 };
 
-use super::{
-    EditWorkspace, NewTab, NewWorkspace, OpenFolder, OpenHome, OpenPicker, OpenWorkspace, Workspace,
-};
+use super::sidebar::{BUTTON, ROW, nav_button, swap};
+use super::{NewWorkspace, OpenFolder, OpenHome, OpenPicker, Workspace};
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
 use trunkr_core::clock::epoch_now_ms;
@@ -44,27 +44,43 @@ mod calendar;
 
 /// How many recent folders the column lists, and how many the config keeps (`addRecent`).
 const RECENTS: usize = 20;
-/// Below this window height the Pinned row gives its room to the lists (every pin is a row too).
-const PINS_MIN_HEIGHT: f32 = 600.0;
+const WINDOWS: bool = cfg!(windows);
+/// Below this window height the calendar gives its room to the lists.
+const CALENDAR_MIN_HEIGHT: f32 = 600.0;
+/// The actions' column, and in a page narrower than `NARROW` beside the sidebar.
 const ACTIONS_WIDTH: f32 = 236.0;
+const ACTIONS_NARROW: f32 = 168.0;
+const NARROW: f32 = 620.0;
 const MAIN_LEFT: f32 = 20.0;
 const MAIN_RIGHT: f32 = 26.0;
 /// The width below which the lists stand under each other, measured without the padding and the
 /// actions.
 const STACKED_COLUMNS_WIDTH: f32 = 680.0;
+/// Below this width of a column its rows show no age.
+const AGE_MIN_WIDTH: f32 = 260.0;
+/// A list row, the room under it, the heading over a list, and the room under the last row.
+const ROW_HEIGHT: f32 = 48.0;
+const ROW_GAP: f32 = 4.0;
+const HEADING: f32 = 28.0;
+const LIST_END: f32 = 16.0;
+/// Between the two lists while they stand side by side.
+const COLUMNS_GAP: f32 = 20.0;
+/// A project's layout preview.
+const THUMB: (f32, f32) = (46.0, 32.0);
 const CLEAR: Rgba = Rgba::hexa(0, 0.0);
-/// The hover groups of a list row and of a pin card.
-const ROW: &str = "start-item";
-const PIN: &str = "start-pin";
-pub(super) const GONE: &str = "That workspace no longer exists.";
+/// Said for a saved tab that went meanwhile.
+pub(super) const GONE: &str = "That saved tab is gone";
 
-/// A saved workspace as a row of the Workspaces column or a pin card shows it.
-struct WsRow {
-    w: Value,
+/// A project as a row of the Projects column shows it.
+struct ProjectRow {
     id: String,
     name: String,
-    /// Its folder on this device: a re-link wins over the synced one.
-    path: String,
+    /// "3 worktrees · ~/code/shop", and with the folder whole.
+    line: String,
+    whole: String,
+    /// The saved tab it began with: its layout is the row's picture.
+    lead: Value,
+    opened: u64,
     missing: bool,
     open: bool,
     hidden: bool,
@@ -73,29 +89,33 @@ struct WsRow {
 struct FolderRow {
     label: String,
     path: String,
+    /// `path` as the row shows it.
+    short: String,
     missing: bool,
 }
 
 impl FolderRow {
-    fn of(f: lists::RecentFolder) -> FolderRow {
-        FolderRow { label: label_from_cwd(&f.path), path: f.path, missing: f.missing }
+    fn of(f: lists::RecentFolder, home: &str) -> FolderRow {
+        FolderRow {
+            label: visible_name(&label_from_cwd(&f.path)),
+            short: visible_name(&lists::short_path(&f.path, home, WINDOWS)),
+            path: f.path,
+            missing: f.missing,
+        }
     }
 
     fn tip(&self) -> String {
-        let mut tip = format!("{}\n{}", self.label, self.path);
-        if self.missing {
-            tip.push_str("\nNot found on this device");
-        }
-        tip
+        let path = visible_name(&self.path);
+        let path = if self.missing { Trouble::Missing.tip(&path, false) } else { path };
+        format!("{}\n{path}", self.label)
     }
 }
 
 #[derive(Default)]
 struct Lists {
-    pins: Vec<WsRow>,
-    workspaces: Vec<WsRow>,
+    projects: Vec<ProjectRow>,
     folders: Vec<FolderRow>,
-    /// Every saved workspace, hidden ones too: what the empty note counts.
+    /// Every project, hidden ones too: what the empty note counts.
     total: usize,
     searching: bool,
     /// The lists are a picked day's (#677).
@@ -109,19 +129,18 @@ pub(super) struct Home {
     sel: Option<Selection>,
     /// The selection moved since the user last typed: until then ←/→ in the search move its caret.
     navigated: bool,
-    /// Each column's rows by identity (workspace id, folder path) as last drawn, so a re-render
+    /// Each column's rows by identity (project id, folder path) as last drawn, so a re-render
     /// keeps the selected row rather than its index.
-    ws_keys: Vec<String>,
+    project_keys: Vec<String>,
     folder_keys: Vec<String>,
-    /// Folders not found on this device, recents and workspace folders, as the last probe said.
+    /// The recents, and a picked day's folders, not found on this device, as the last probe said.
     missing: HashSet<String>,
-    /// The workspaces open in a tab, and how many tabs are, as of the last show.
-    open: HashSet<String>,
-    tabs: usize,
-    /// The activity calendar's day the lists are narrowed to (#677): its workspaces and folders.
+    /// The activity calendar's day the lists are narrowed to (#677): its projects and folders.
     picked: Option<NaiveDate>,
+    /// How wide the page is beside the sidebar, as the window lays it out (`render_page_body`).
+    pub(super) width: f32,
     home_dir: String,
-    ws_scroll: ScrollHandle,
+    project_scroll: ScrollHandle,
     folder_scroll: ScrollHandle,
     actions_scroll: ScrollHandle,
     /// The running probe; a newer one replaces (and so cancels) it.
@@ -138,7 +157,7 @@ impl Home {
     ) -> Self {
         let search = cx.new(|cx| {
             let mut input = TextInput::new(false, "", cx);
-            input.set_placeholder("Search workspaces and folders\u{2026}".into(), cx);
+            input.set_placeholder("Search projects and folders\u{2026}".into(), cx);
             input
         });
         let events = cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
@@ -155,15 +174,14 @@ impl Home {
             workspace,
             sel: None,
             navigated: false,
-            ws_keys: Vec::new(),
+            project_keys: Vec::new(),
             folder_keys: Vec::new(),
             missing: HashSet::new(),
-            open: HashSet::new(),
-            tabs: 0,
             picked: None,
+            width: f32::from(window.viewport_size().width),
             home_dir: trunkr_config::paths::home_dir()
                 .map_or(String::new(), |h| h.to_string_lossy().into_owned()),
-            ws_scroll: ScrollHandle::new(),
+            project_scroll: ScrollHandle::new(),
             folder_scroll: ScrollHandle::new(),
             actions_scroll: ScrollHandle::new(),
             _probe: Task::ready(()),
@@ -173,16 +191,9 @@ impl Home {
     }
 
     /// Home comes up: a clean search, nothing selected or picked, the folders probed again, the
-    /// calendar's days read again, and the keyboard taken from the pane behind it.
-    pub(super) fn show(
-        &mut self,
-        open: HashSet<String>,
-        tabs: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open = open;
-        self.tabs = tabs;
+    /// calendar's days read again, and the keyboard taken from the pane behind it. The window calls
+    /// it, so nothing of the window's is read here.
+    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |s, cx| s.set_text("", cx));
         self.sel = None;
         self.navigated = false;
@@ -200,50 +211,56 @@ impl Home {
     fn lists(&self, cx: &App) -> Lists {
         let Some(config) = config_of(cx) else { return Lists::default() };
         let query = self.query(cx);
-        let row = |w: &Value| {
-            let id = w["id"].as_str().unwrap_or_default().to_owned();
-            let synced = w["rootCwd"].as_str().unwrap_or_default();
-            let path = effective_path(config, synced, &ws_link_key(&id)).to_owned();
-            WsRow {
-                w: w.clone(),
-                name: w["name"].as_str().unwrap_or_default().to_owned(),
-                missing: self.missing.contains(&path),
-                open: self.open.contains(&id),
-                hidden: workspaces::is_hidden(w),
-                id,
-                path,
+        let workspace = self.workspace.upgrade();
+        let ws = workspace.as_ref().map(|ws| ws.read(cx));
+        let built = ws.map_or(&[][..], |ws| &ws.projects.built);
+        let open = ws.map(open_projects).unwrap_or_default();
+        // A picked day lists every project Claude Code worked in, hidden ones too.
+        let day = self.picked.and_then(|date| calendar::day(cx, date));
+        let mut found =
+            lists::listed_projects(config, built, &query, |at| day.is_some() || open.contains(&at));
+        if let Some(day) = &day {
+            // In one of its worktrees counts too, wherever that is.
+            let holds = |folder: &str| day.folders.iter().any(|f| inside(f, folder));
+            found.retain(|&at| built[at].checkouts.iter().any(|c| holds(&c.folder)));
+        }
+        let row = |at: usize| {
+            let project = &built[at];
+            let line =
+                |folder: &str| visible_name(&lists::project_line(project.checkouts.len(), folder));
+            ProjectRow {
+                id: project.id.clone(),
+                name: visible_name(&project.name),
+                line: line(&lists::short_path(&project.folder, &self.home_dir, WINDOWS)),
+                whole: line(&project.folder),
+                lead: workspaces::find(config, &project.id).cloned().unwrap_or_default(),
+                opened: lists::last_opened(config, project),
+                missing: ws.and_then(|ws| ws.trouble((at, 0))) == Some(Trouble::Missing),
+                open: open.contains(&at),
+                hidden: project.hidden,
             }
         };
-        let recent = workspaces::recent(config);
-        // A picked day lists every workspace and folder Claude Code worked in, hidden ones too.
-        let day = self.picked.and_then(|date| calendar::day(cx, date));
-        let listed = match day {
-            Some(_) => recent.iter().collect(),
-            None => lists::listed_workspaces(&recent, &query, |id| self.open.contains(id)),
-        };
-        let mut rows = lists::missing_last(listed.into_iter().map(row).collect(), |r| r.missing);
-        match &day {
-            Some(day) => rows.retain(|r| day.folders.iter().any(|f| inside(f, &r.path))),
-            None => rows.retain(|r| lists::matches_query(&query, &[&r.name, &r.path])),
-        }
-        // A hidden workspace's folder stays out of the recents too: hiding must not bring it back.
-        let roots: Vec<String> = recent.iter().map(|w| row(w).path).collect();
-        let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+        let projects = lists::missing_last(found.into_iter().map(row).collect(), |r| r.missing);
+        // A hidden project's folder stays out too: hiding must not bring it back as a folder.
         let (home, missing) = (&self.home_dir, &self.missing);
         let found = match &day {
             Some(day) => {
-                let day_folders: Vec<String> = day.folders.iter().cloned().collect();
-                lists::day_folders(&day_folders, &roots, missing, cfg!(windows))
+                let worked: Vec<String> = day.folders.iter().cloned().collect();
+                let roots = built.iter().flat_map(|p| &p.checkouts).map(|c| &*c.folder);
+                lists::day_folders(&worked, &roots.collect::<Vec<_>>(), missing, WINDOWS)
             }
-            None => lists::recent_folders(&recents(config), home, &roots, missing, cfg!(windows)),
+            None => {
+                let roots: Vec<&str> = built.iter().map(|p| &*p.folder).collect();
+                lists::recent_folders(&recents(config), home, &roots, missing, WINDOWS)
+            }
         };
-        let mut folders: Vec<FolderRow> = found.into_iter().map(FolderRow::of).collect();
+        let mut folders: Vec<FolderRow> =
+            found.into_iter().map(|f| FolderRow::of(f, home)).collect();
         folders.retain(|f| lists::matches_query(&query, &[&f.label, &f.path]));
         Lists {
-            pins: workspaces::pinned(config).iter().map(row).collect(),
-            workspaces: rows,
+            projects,
             folders,
-            total: recent.len(),
+            total: built.len(),
             searching: !query.trim().is_empty(),
             picked: day.is_some(),
         }
@@ -252,18 +269,18 @@ impl Home {
     /// The rows changed: a new search starts over (the first hit while searching, nothing when
     /// the search was cleared); anything else keeps the selected row by its identity.
     fn sync(&mut self, shown: &Lists, query_changed: bool) {
-        let ws: Vec<String> = shown.workspaces.iter().map(|r| r.id.clone()).collect();
+        let projects: Vec<String> = shown.projects.iter().map(|r| r.id.clone()).collect();
         let folders: Vec<String> = shown.folders.iter().map(|f| f.path.clone()).collect();
         self.sel = if query_changed {
-            let sizes = Sizes { workspaces: ws.len(), folders: folders.len() };
-            shown.searching.then(|| lists::initial_selection(&sizes, Column::Workspaces)).flatten()
+            let sizes = Sizes { projects: projects.len(), folders: folders.len() };
+            shown.searching.then(|| lists::initial_selection(&sizes, Column::Projects)).flatten()
         } else {
-            let old = ColumnKeys { workspaces: &self.ws_keys, folders: &self.folder_keys };
+            let old = ColumnKeys { projects: &self.project_keys, folders: &self.folder_keys };
             let prev = lists::selected_key(self.sel, &old).map(str::to_owned);
-            let keys = ColumnKeys { workspaces: &ws, folders: &folders };
+            let keys = ColumnKeys { projects: &projects, folders: &folders };
             lists::follow_selection(self.sel, prev.as_deref(), &keys)
         };
-        self.ws_keys = ws;
+        self.project_keys = projects;
         self.folder_keys = folders;
     }
 
@@ -275,23 +292,18 @@ impl Home {
         }
         let shown = self.lists(cx);
         self.sync(&shown, true);
-        self.ws_scroll.set_offset(Point::default());
+        self.project_scroll.set_offset(Point::default());
         self.folder_scroll.set_offset(Point::default());
         cx.notify();
     }
 
-    /// Which recents and workspace folders are gone on this device, off the UI thread (a slow
-    /// disk can take a moment). Until it answers, the last answer stands.
+    /// Which recents are gone on this device, off the UI thread (a slow disk can take a moment).
+    /// Until it answers, the last answer stands. The window knows it of the projects' folders.
     fn probe(&mut self, cx: &mut Context<Self>) {
         let Some(config) = config_of(cx) else { return };
         let mut paths = recents(config);
         let day = self.picked.and_then(|date| calendar::day(cx, date));
         paths.extend(day.into_iter().flat_map(|d| d.folders));
-        for w in workspaces::recent(config) {
-            let id = w["id"].as_str().unwrap_or_default();
-            let synced = w["rootCwd"].as_str().unwrap_or_default();
-            paths.push(effective_path(config, synced, &ws_link_key(id)).to_owned());
-        }
         // A network path is never looked at: it counts as present (`is_network_path`).
         let gone = |p: &String| !p.is_empty() && !is_network_path(p) && !Path::new(p).is_dir();
         let task = cx
@@ -308,11 +320,11 @@ impl Home {
 
     fn nav(&mut self, key: NavKey, cx: &mut Context<Self>) {
         self.navigated = true;
-        let sizes = Sizes { workspaces: self.ws_keys.len(), folders: self.folder_keys.len() };
+        let sizes = Sizes { projects: self.project_keys.len(), folders: self.folder_keys.len() };
         self.sel = lists::move_selection(self.sel, key, &sizes);
         if let Some(sel) = self.sel {
             match sel.column {
-                Column::Workspaces => self.ws_scroll.scroll_to_item(sel.index),
+                Column::Projects => self.project_scroll.scroll_to_item(sel.index),
                 Column::Folders => self.folder_scroll.scroll_to_item(sel.index),
             }
         }
@@ -332,17 +344,35 @@ impl Home {
 
     /// Opens the selected row; false when nothing is selected.
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let keys = ColumnKeys { workspaces: &self.ws_keys, folders: &self.folder_keys };
+        let keys = ColumnKeys { projects: &self.project_keys, folders: &self.folder_keys };
         let (Some(sel), Some(key)) = (self.sel, lists::selected_key(self.sel, &keys)) else {
             return false;
         };
         let key = key.to_owned();
-        let action: Box<dyn Action> = match sel.column {
-            Column::Workspaces => Box::new(OpenWorkspace { id: key }),
-            Column::Folders => Box::new(OpenFolder { path: key }),
-        };
-        window.dispatch_action(action, cx);
+        match sel.column {
+            Column::Projects => self.open_project(key, window, cx),
+            Column::Folders => window.dispatch_action(Box::new(OpenFolder { path: key }), cx),
+        }
         true
+    }
+
+    /// Does `act` in the window once this click or key is done with: what it does may bring Home up
+    /// again, which is busy until then.
+    fn in_window(
+        &self,
+        act: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |ws, cx| act(ws, window, cx));
+        });
+    }
+
+    /// Project `id`: where the user was in it last, else as a click on its row in the sidebar.
+    fn open_project(&self, id: String, window: &mut Window, cx: &mut App) {
+        self.in_window(move |ws, window, cx| ws.go_to_project(&id, window, cx), window, cx);
     }
 
     /// Esc: clears the search, else the picked day, else the selection, else hands the chords
@@ -416,78 +446,58 @@ impl Home {
         window.focus(&self.search.focus_handle(cx), cx);
     }
 
-    fn pick_folder(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let options =
-            PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
-        let picked = cx.prompt_for_paths(options);
-        cx.spawn_in(window, async move |_, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let path = path.to_string_lossy().into_owned();
-                let _ = cx.update(|window, cx| {
-                    window.dispatch_action(Box::new(OpenFolder { path }), cx);
-                });
-            }
-        })
-        .detach();
+    /// A project's menu: the sidebar's own (#582).
+    fn project_menu(&self, id: &str, cx: &mut App) -> Vec<MenuItem> {
+        let Some(ws) = self.workspace.upgrade() else { return Vec::new() };
+        ws.update(cx, |ws, cx| ws.workspace_menu_items(id, cx))
     }
 
-    /// Back to the tabs: Resume while tabs are open only closes Home.
-    fn resume(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = self.workspace.update(cx, |ws, cx| ws.activate_in_tab(window, cx));
-    }
-
-    /// A workspace row's or pin card's menu at the pointer: the sidebar's own (#582).
-    fn workspace_menu(
-        &mut self,
-        id: &str,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ws) = self.workspace.upgrade() else { return };
-        let items = ws.update(cx, |ws, cx| ws.workspace_menu_items(id, cx));
-        open_menu(window, cx, MenuFamily::Context, at, items);
-    }
-
-    /// The re-link chip of a workspace whose folder is missing here (`relinkChip`): the folder
-    /// picked becomes this device's folder for it. The card's or row's own click stays its own.
-    fn relink_chip(
+    /// "Find folder\u{2026}" of a project whose folder is missing here, as in the sidebar. The
+    /// row's own click stays its own.
+    fn find_chip(
         &self,
-        id: (&'static str, usize),
-        workspace: &str,
+        ix: usize,
+        project: &str,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let key = ws_link_key(workspace);
+        let id = project.to_owned();
         let (text, hover) = (t.text, t.hover);
         // Muted on Home: with several devices most rows can carry it, and a wall of red read as a
-        // fault. The sidebar keeps the danger tint.
+        // fault.
         div()
-            .id(id)
+            .id(("home-find", ix))
             .flex_none()
-            .px(px(4.0))
+            .px(px(tokens::SPACE_XS))
             .rounded(trunkr_ui::rpx(4.0))
             .bg(hsla(t.button()))
             .hover(move |s| s.bg(hsla(hover)).text_color(hsla(text)))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_dim))
-            .child("Re-link")
-            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+            .child(Trouble::Missing.text())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                let home = cx.weak_entity();
-                super::saved::pick_relink(key.clone(), cx, move |cx| {
-                    let _ = home.update(cx, |home, cx| home.probe(cx));
-                });
+                let id = id.clone();
+                let find =
+                    move |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                        ws.pick_project_folder(&id, window, cx)
+                    };
+                this.in_window(find, window, cx);
             }))
     }
 }
 
-/// Whether folder `path` is in workspace folder `root`, as this device's filesystem compares them.
+/// The projects with a tab open, by their index.
+fn open_projects(ws: &Workspace) -> HashSet<usize> {
+    let tabs = 0..ws.tabs.count();
+    tabs.filter_map(|index| ws.spot_of_tab(index)).map(|spot| spot.0).collect()
+}
+
+/// Whether folder `path` is in a project's folder `root`, as this device's filesystem compares
+/// them.
 fn inside(path: &str, root: &str) -> bool {
-    lists::inside(path, root, cfg!(windows))
+    lists::inside(path, root, WINDOWS)
 }
 
 fn config_of(cx: &App) -> Option<&Map<String, Value>> {
@@ -518,16 +528,11 @@ fn typed(e: &KeyDownEvent) -> Option<&str> {
     lists::starts_typing(&key, cfg!(target_os = "macos")).then_some(text)
 }
 
-/// A click that asks for `action`: a new tab, or another view's (the wizard, the picker, a
-/// workspace opening).
+/// A click that asks for `action`: another view's (the wizard, the picker), or a folder opening.
 fn ask(action: impl Action) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
         window.dispatch_action(action.boxed_clone(), cx)
     }
-}
-
-fn opened_at(w: &Value) -> u64 {
-    w["lastOpenedAt"].as_f64().map_or(0, |v| v as u64)
 }
 
 impl Workspace {
@@ -536,25 +541,26 @@ impl Workspace {
         self.show_home(window, cx);
     }
 
-    /// Under Home, what is open changed: its rows say so, its search and selection stay.
-    pub(super) fn refresh_home(&mut self, cx: &mut Context<Self>) {
-        let open = self.open_workspaces();
-        let tabs = self.tabs.count();
-        self.home.update(cx, |home, cx| {
-            home.open = open;
-            home.tabs = tabs;
-            cx.notify();
-        });
-    }
-
-    /// Home over the sidebar and the panes: from the chord, the brand, and whenever the last tab
-    /// goes.
+    /// Home over the strip, the panes and the panel: from the chord, the brand, and whenever the
+    /// last tab goes.
     pub(super) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.open_workspaces();
-        let tabs = self.tabs.count();
-        self.home.update(cx, |home, cx| home.show(open, tabs, window, cx));
+        // A folder that came or went meanwhile: its project's row says so.
+        self.refresh_missing(cx);
+        self.home.update(cx, |home, cx| home.show(window, cx));
         self.page = Some(self.home.clone().into());
         cx.notify();
+    }
+
+    /// Project `id`: the pane of it that was active last, in whichever of its worktrees; with none
+    /// open, as a click on its row in the sidebar.
+    fn go_to_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.projects.built.iter().position(|p| p.id == id) else { return };
+        let in_it = |index| self.spot_of_tab(index).is_some_and(|spot| spot.0 == at);
+        if let Some(pane) = self.last_pane_of(in_it) {
+            self.select_tab_of(pane, window, cx);
+        } else if let Some(place) = self.place_at((at, 0)) {
+            self.choose(place, window, cx);
+        }
     }
 
     /// A new tab with a shell in `path`, a favorite's re-link on this device applied, and the
@@ -581,32 +587,22 @@ impl Render for Home {
         let t = *chrome(cx);
         let shown = self.lists(cx);
         self.sync(&shown, false);
-        let short = f32::from(window.viewport_size().height) < PINS_MIN_HEIGHT;
-        let main_width =
-            f32::from(window.viewport_size().width) - ACTIONS_WIDTH - MAIN_LEFT - MAIN_RIGHT;
-        let show_pins = !shown.searching && !shown.picked && !shown.pins.is_empty() && !short;
-        let pins = show_pins.then(|| self.render_pins(&shown.pins, &t, cx));
-        // The calendar steps aside for a search's results, as the pins do.
+        let short = f32::from(window.viewport_size().height) < CALENDAR_MIN_HEIGHT;
+        let main_width = self.width - self.actions_width() - MAIN_LEFT - MAIN_RIGHT;
+        // The calendar steps aside for a search's results.
         let calendar = (!shown.searching && !short)
             .then(|| self.render_calendar(main_width, &t, cx))
             .flatten();
-        // A glow from the top, as a fall from the top edge.
-        let glow = linear_gradient(
-            180.0,
-            linear_color_stop(hsla(t.text.mix(t.ground, 0.07)), 0.0),
-            linear_color_stop(hsla(t.ground), 0.35),
-        );
         let main = div()
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
             .flex()
             .flex_col()
-            .pt(px(30.0))
+            .pt(px(tokens::SPACE_XL))
             .pr(px(MAIN_RIGHT))
             .pl(px(MAIN_LEFT))
             .child(self.render_search(window, &t, cx))
-            .children(pins)
             .children(calendar)
             .child(self.render_columns(&shown, main_width, &t, cx));
         div()
@@ -618,7 +614,7 @@ impl Render for Home {
             .flex()
             .flex_row()
             .overflow_hidden()
-            .bg(glow)
+            .bg(hsla(t.ground))
             .font_family(ui_font())
             .text_color(hsla(t.text))
             .child(self.render_actions(&t, cx))
@@ -627,55 +623,46 @@ impl Render for Home {
 }
 
 impl Home {
-    /// The left column: the actions, and the account button at its foot.
+    fn actions_width(&self) -> f32 {
+        if self.width < NARROW { ACTIONS_NARROW } else { ACTIONS_WIDTH }
+    }
+
+    /// The left column: what can be started.
     fn render_actions(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let row = |id, glyph, label, sub| action_row(id, glyph, label, sub, false, t);
-        let mut actions = div().flex().flex_col().gap(px(4.0));
-        if self.tabs > 0 {
-            let hint = lists::resume_hint(self.tabs, 0);
+        let tabs = self.workspace.upgrade().map_or(0, |ws| ws.read(cx).tabs.count());
+        let mut actions = div().flex().flex_col().gap(px(tokens::SPACE_XS));
+        if tabs > 0 {
+            let hint = lists::resume_hint(tabs, 0);
             let resume = action_row("resume", icons::RELOAD, "Resume", hint, true, t);
-            let resume = resume.on_click(cx.listener(Self::resume));
+            let resume = resume.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.in_window(Workspace::resume, window, cx)
+            }));
             actions = actions.child(hovering("resume", resume, action_look(t)));
         }
-        let new = row("new-ws", icons::PLUS, "New workspace", "name \u{b7} folder \u{b7} grid")
+        let row = |id, glyph, label, sub| action_row(id, glyph, label, sub, false, t);
+        let add = row("add-project", icons::PLUS, "Add project", "a folder on this PC")
             .on_click(ask(NewWorkspace));
-        let folder =
-            row("folder", icons::FOLDER, "Open folder\u{2026}", "shell in a picked folder")
-                .on_click(cx.listener(Self::pick_folder));
         let terminal = row("terminal", icons::SHELL, "Empty terminal", "shell in your home")
-            .on_click(ask(NewTab));
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.in_window(|ws, window, cx| ws.new_tab_in(None, window, cx), window, cx)
+            }));
         // The launcher's own SSH scope: hosts, profiles and ad-hoc user@host in one place.
         let ssh = row("ssh", icons::SERVER, "SSH", "connect to a host")
             .on_click(ask(OpenPicker { query: "@".into() }));
-        // A short window scrolls the column, with the slim bar, rather than cut the account button
-        // off; a tall one keeps the button at the foot.
-        let column = div()
-            .flex()
-            .flex_col()
-            .min_h_full()
-            .pt(px(30.0))
-            .pr(px(14.0))
-            .pb(px(16.0))
-            .pl(px(26.0))
-            .child(
-                actions
-                    .child(hovering("new-ws", new, action_look(t)))
-                    .child(hovering("folder", folder, action_look(t)))
-                    .child(hovering("terminal", terminal, action_look(t)))
-                    .child(hovering("ssh", ssh, action_look(t))),
-            )
-            .child(div().flex_1().min_h(px(12.0)))
-            .child(
-                div()
-                    .flex_none()
-                    .p(px(tokens::SPACE_XS))
-                    .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-                    .bg(hsla(t.bg_elev.mix(CLEAR, 0.7)))
-                    .child(super::sidebar::account_button(true, t, cx)),
-            );
+        let actions = actions
+            .child(hovering("add-project", add, action_look(t)))
+            .child(hovering("terminal", terminal, action_look(t)))
+            .child(hovering("ssh", ssh, action_look(t)));
+        // A short window scrolls the column, with the slim bar.
+        let narrow = self.width < NARROW;
+        let column = actions
+            .pt(px(tokens::SPACE_XL))
+            .pb(px(tokens::SPACE_LG))
+            .pl(px(if narrow { tokens::SPACE_XS } else { tokens::SPACE_LG }))
+            .pr(px(if narrow { 0.0 } else { tokens::SPACE_MD }));
         div()
             .flex_none()
-            .w(px(ACTIONS_WIDTH))
+            .w(px(self.actions_width()))
             .min_h(px(0.0))
             .child(ScrollArea::new("home-actions", &self.actions_scroll).child(column))
     }
@@ -743,82 +730,7 @@ impl Home {
             }))
     }
 
-    /// The Pinned row: four cards to a row (a sync merge can bring more, and all show).
-    fn render_pins(&self, pins: &[WsRow], t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let now = epoch_now_ms();
-        let mut grid = div().flex().flex_col().gap(px(10.0)).mb(px(22.0));
-        for (at_row, chunk) in pins.chunks(4).enumerate() {
-            let mut cards = div().flex().gap(px(10.0));
-            for (at, r) in chunk.iter().enumerate() {
-                let card = self.pin_card(at_row * 4 + at, r, now, t, cx);
-                cards = cards.child(div().flex_1().min_w(px(0.0)).child(card));
-            }
-            grid = grid.child(cards.children((chunk.len()..4).map(|_| div().flex_1())));
-        }
-        div().flex_none().child(section_title("Pinned", None, t)).child(grid)
-    }
-
-    /// A pinned workspace: its layout beside the name and "1 pane · 5 min ago"; the folder is in
-    /// the tooltip.
-    fn pin_card(
-        &self,
-        ix: usize,
-        r: &WsRow,
-        now: u64,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (detail, tip) = pin_texts(r, now);
-        let menu_id = r.id.clone();
-        let missing = r.missing;
-        let card = div()
-            .id(("home-pin", ix))
-            .group(PIN)
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .px(px(12.0))
-            .py(px(10.0))
-            .bg(hsla(t.bg_elev))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-            .when(missing, |d| d.opacity(0.55).hover(|s| s.opacity(1.0)))
-            .on_click(ask(OpenWorkspace { id: r.id.clone() }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    this.workspace_menu(&menu_id, e.position, window, cx)
-                }),
-            )
-            .child(thumb(&r.w, PIN, false, t))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .min_w(px(0.0))
-                            .child(line(r.name.clone(), tokens::UI_FONT_MD, t.text))
-                            .when(r.open, |d| d.child(tag("open", false, t)))
-                            .when(missing, |d| {
-                                d.child(self.relink_chip(("home-pin-relink", ix), &r.id, t, cx))
-                            }),
-                    )
-                    .child(line(detail, tokens::UI_FONT_XS, t.text_dim)),
-            );
-        // `.start-pin:hover`, eased.
-        let look = HoverLook::bg(t.bg_elev, t.bg_active);
-        Tip::new(("home-pin-tip", ix), tip, hovering(("home-pin", ix), card, look))
-            .into_any_element()
-    }
-
-    /// Workspaces | Recent folders, each scrolling on its own.
+    /// Projects | Recent folders, each scrolling on its own.
     fn render_columns(
         &self,
         shown: &Lists,
@@ -827,25 +739,25 @@ impl Home {
         cx: &mut Context<Self>,
     ) -> Div {
         let stacked = width <= STACKED_COLUMNS_WIDTH;
-        let column_width = if stacked { width } else { (width - 20.0) / 2.0 };
+        let column_width = if stacked { width } else { (width - COLUMNS_GAP) / 2.0 };
         let now = epoch_now_ms();
-        let mut ws_rows = Vec::new();
-        for (ix, r) in shown.workspaces.iter().enumerate() {
-            ws_rows.push(self.workspace_row(ix, r, now, column_width > 420.0, t, cx));
+        let mut projects = Vec::new();
+        for (ix, r) in shown.projects.iter().enumerate() {
+            projects.push(self.project_row(ix, r, now, column_width >= AGE_MIN_WIDTH, t, cx));
         }
-        if ws_rows.is_empty() {
+        if projects.is_empty() {
             let note = if shown.picked {
-                "No saved workspace that day."
+                "No project that day."
             } else {
-                lists::workspaces_empty_note(shown.searching, shown.total)
+                lists::projects_empty_note(shown.searching, shown.total)
             };
-            ws_rows.push(empty_note(note, t));
+            projects.push(empty_note(note, t));
         }
-        let mut folder_rows = Vec::new();
+        let mut folders = Vec::new();
         for (ix, f) in shown.folders.iter().enumerate() {
-            folder_rows.push(self.folder_row(ix, f, t));
+            folders.push(self.folder_row(ix, f, t));
         }
-        if folder_rows.is_empty() {
+        if folders.is_empty() {
             let note = if shown.picked {
                 "No other folder that day."
             } else if shown.searching {
@@ -853,119 +765,141 @@ impl Home {
             } else {
                 "Folders you open will show up here."
             };
-            folder_rows.push(empty_note(note, t));
+            folders.push(empty_note(note, t));
         }
-        // 20 px under the list (a row's own 4 px margin is part of them) and a stable gutter.
-        let list = |id: &'static str, handle: &ScrollHandle| {
-            ScrollArea::new(id, handle).stable_gutter().padding(4.0, 16.0)
+        let column = |title: &'static str,
+                      count: usize,
+                      id: &'static str,
+                      scroll: &ScrollHandle,
+                      rows: Vec<AnyElement>| {
+            // One above the other, neither is taller than its rows need: what the short one leaves
+            // of its half goes to the other.
+            let needs = HEADING + rows.len() as f32 * (ROW_HEIGHT + ROW_GAP) + LIST_END;
+            let list =
+                ScrollArea::new(id, scroll).stable_gutter().padding(tokens::SPACE_XS, LIST_END);
+            div()
+                .flex_1()
+                .flex_basis(px(0.0))
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .when(stacked, |d| d.max_h(px(needs)))
+                .flex()
+                .flex_col()
+                .child(section_title(title, Some(count), t))
+                .child(div().flex_1().min_h(px(0.0)).child(list.children(rows)))
         };
-        let ws = list("home-ws", &self.ws_scroll).children(ws_rows);
-        let folders = list("home-folders", &self.folder_scroll).children(folder_rows);
+        let projects = column(
+            "Projects",
+            shown.projects.len(),
+            "home-projects",
+            &self.project_scroll,
+            projects,
+        );
+        let folders = column(
+            "Recent folders",
+            shown.folders.len(),
+            "home-folders",
+            &self.folder_scroll,
+            folders,
+        );
         div()
             .flex_1()
             .min_h(px(0.0))
             .flex()
             .when(stacked, |d| d.flex_col())
-            .gap(px(if stacked { 14.0 } else { 20.0 }))
-            .child(column("Workspaces", shown.workspaces.len(), ws, t))
-            .child(column("Recent folders", shown.folders.len(), folders, t))
+            .when(!stacked, |d| d.gap(px(COLUMNS_GAP)))
+            .child(projects)
+            .child(folders)
     }
 
-    /// A workspace's row: its layout, name, "N panes · folder", when it was opened, the "open"
-    /// (or a search's "hidden") tag, then ✎ and ×, which show under the pointer.
-    fn workspace_row(
+    /// A project's row: its layout, its name with the "open" (or a search's "hidden") tag and when
+    /// it was opened, and below, the whole width for where it is. While the mouse is on the row its
+    /// menu's button stands in place of the age.
+    fn project_row(
         &self,
         ix: usize,
-        r: &WsRow,
+        r: &ProjectRow,
         now: u64,
         show_age: bool,
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = self.sel == Some(Selection { column: Column::Workspaces, index: ix });
-        let (subtitle, tip) = workspace_texts(r);
-        let (menu_id, kill_id) = (r.id.clone(), r.id.clone());
-        let edit = ask(EditWorkspace { id: r.id.clone() });
-        // The sidebar's confirm, which also unlinks an open tab at once.
-        let kill = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            let id = kill_id.clone();
-            let _ = this.workspace.update(cx, |ws, cx| ws.confirm_remove(id, window, cx));
-        });
-        let age = show_age
-            .then(|| lists::age(opened_at(&r.w), now))
-            .flatten()
-            .map(|age| age_label(age, t));
-        let row = item(("home-ws", ix), selected, r.missing, t)
-            .debug_selector(move || format!("home-ws-row-{ix}"))
-            .on_click(ask(OpenWorkspace { id: r.id.clone() }))
+        let selected = self.sel == Some(Selection { column: Column::Projects, index: ix });
+        let (id, menu_id, more_id) = (r.id.clone(), r.id.clone(), r.id.clone());
+        let more = nav_button(("home-project-more", ix), icons::MORE, t)
+            .debug_selector(move || format!("home-project-more-{ix}"))
+            .child(menu_anchor(Align::Right))
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let items = this.project_menu(&more_id, cx);
+                open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
+            }));
+        let more = Tip::new(("home-project-more-tip", ix), "More", more);
+        let age = show_age.then(|| lists::age(r.opened, now)).flatten();
+        let rest = div().children(age.map(|age| small(age, t.text_faint)));
+        let tags = [("open", r.open, t.text), ("hidden", r.hidden && !r.open, t.text_faint)];
+        let tags = tags.into_iter().filter(|(_, on, _)| *on).map(|(text, _, c)| small(text, c));
+        let first = div()
+            .flex()
+            .items_center()
+            .h(px(BUTTON))
+            .gap(px(tokens::SPACE_SM))
+            .child(line(r.name.clone(), tokens::UI_FONT_MD, t.text))
+            .children(tags)
+            .child(div().flex_1())
+            .when(r.missing, |d| d.child(self.find_chip(ix, &r.id, t, cx)))
+            .child(swap(BUTTON, rest, more));
+        let row = item(("home-project", ix), selected, r.missing, t)
+            .debug_selector(move || format!("home-project-{ix}"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_project(id.clone(), window, cx)
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    this.workspace_menu(&menu_id, e.position, window, cx)
+                    let items = this.project_menu(&menu_id, cx);
+                    open_menu(window, cx, MenuFamily::Context, e.position, items);
                 }),
             )
-            .child(thumb(&r.w, ROW, selected, t).mr(px(6.0)))
-            .child(body(r.name.clone(), subtitle, t))
-            .children(age)
-            .when(r.open, |d| d.child(tag("open", false, t)))
-            .when(!r.open && r.hidden, |d| d.child(tag("hidden", true, t)))
-            .when(r.missing, |d| d.child(self.relink_chip(("home-ws-relink", ix), &r.id, t, cx)))
-            .child(row_button(("home-ws-edit", ix), "\u{270e}", 13.0, t, edit))
-            .child(
-                row_button(("home-ws-kill", ix), "\u{d7}", 15.0, t, kill)
-                    .debug_selector(move || format!("home-ws-kill-{ix}")),
-            );
-        let row = hovering(("home-ws", ix), row, item_look(selected, t));
-        Tip::new(("home-ws-tip", ix), tip, row).into_any_element()
+            .child(thumb(&r.lead, selected, t))
+            .child(body(first, r.line.clone(), t));
+        let row = hovering(("home-project", ix), row, item_look(selected, t));
+        Tip::new(("home-project-tip", ix), r.tip(), row).into_any_element()
     }
 
     fn folder_row(&self, ix: usize, f: &FolderRow, t: &ChromeTheme) -> AnyElement {
         let selected = self.sel == Some(Selection { column: Column::Folders, index: ix });
+        let first = line(f.label.clone(), tokens::UI_FONT_MD, t.text);
+        let first = div().flex().items_center().h(px(BUTTON)).child(first);
         let row = item(("home-folder", ix), selected, f.missing, t)
             .on_click(ask(OpenFolder { path: f.path.clone() }))
             .child(
-                // As wide as the layout preview with its margin, so the names line up across
-                // the columns.
+                // As wide as the layout preview, so the names line up across the columns.
                 div()
-                    .flex_none()
-                    .size(px(26.0))
-                    .mr(px(26.0))
-                    .rounded(trunkr_ui::rpx(6.0))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .justify_center()
-                    .bg(hsla(t.bg))
-                    .child(icon(icons::FOLDER, 14.0).text_color(hsla(t.text_dim))),
+                    .w(px(THUMB.0))
+                    .h(px(THUMB.1))
+                    .child(icon(icons::FOLDER, tokens::ICON).text_color(hsla(t.text_faint))),
             )
-            .child(body(f.label.clone(), f.path.clone(), t));
+            .child(body(first, f.short.clone(), t));
         let row = hovering(("home-folder", ix), row, item_look(selected, t));
         Tip::new(("home-folder-tip", ix), f.tip(), row).into_any_element()
     }
 }
 
-/// The line under a pin card's name, and its tooltip.
-fn pin_texts(r: &WsRow, now: u64) -> (String, String) {
-    let summary = lists::pane_summary(&r.w);
-    let detail = match lists::age(opened_at(&r.w), now) {
-        Some(age) => format!("{summary} \u{b7} {age}"),
-        None => summary,
-    };
-    let tip = format!("{}\n{detail}\n{}", r.name, r.path);
-    (detail, tip)
-}
-
-/// The line under a workspace row's name, and its tooltip.
-fn workspace_texts(r: &WsRow) -> (String, String) {
-    let subtitle = format!("{} \u{b7} {}", lists::pane_summary(&r.w), r.path);
-    let mut tip = if r.open {
-        format!("{} (open, click to focus)\n{subtitle}", r.name)
-    } else {
-        format!("{}\n{subtitle}", r.name)
-    };
-    if r.missing {
-        tip.push_str("\nThis workspace\u{2019}s folder is missing on this device");
+impl ProjectRow {
+    /// Everything the row may cut.
+    fn tip(&self) -> String {
+        let open = if self.open { " \u{b7} open" } else { "" };
+        let mut tip = format!("{}{open}\n{}", self.name, self.whole);
+        if self.missing {
+            tip.push_str("\nThe folder is not on this PC");
+        }
+        tip
     }
-    (subtitle, tip)
 }
 
 /// A left-column action: an icon tile, the title and one hint line; a card under the pointer.
@@ -980,13 +914,14 @@ fn action_row(
     let (fg, bg) = if main { (t.text, t.button()) } else { (t.text_dim, t.text.mix(CLEAR, 0.05)) };
     div()
         .id(id)
+        .debug_selector(move || format!("home-{id}"))
         .group(id)
         .flex()
         .items_center()
-        .gap(px(12.0))
+        .gap(px(tokens::SPACE_MD))
         .min_w(px(0.0))
-        .px(px(10.0))
-        .py(px(9.0))
+        .px(px(tokens::SPACE_SM))
+        .py(px(tokens::SPACE_SM))
         .border_1()
         .border_color(hsla(CLEAR))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
@@ -1037,14 +972,14 @@ fn item(
         .relative()
         .flex()
         .items_center()
-        .gap(px(10.0))
-        .px(px(12.0))
-        .py(px(11.0))
-        .mb(px(4.0))
+        .gap(px(tokens::SPACE_MD))
+        .h(px(ROW_HEIGHT))
+        .mb(px(ROW_GAP))
+        .px(px(tokens::SPACE_SM))
         .bg(hsla(if selected { t.bg_active } else { t.bg_elev }))
         .border_1()
         .border_color(hsla(if selected { t.active_frame() } else { CLEAR }))
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .when(missing && !selected, |d| d.opacity(0.55).hover(|s| s.opacity(1.0)))
 }
 
@@ -1058,25 +993,11 @@ fn action_look(t: &ChromeTheme) -> HoverLook {
     HoverLook::bg(CLEAR, t.bg_elev).border(CLEAR, t.border)
 }
 
-/// One of Workspaces | Recent folders: its heading with the count of rows shown, and its list.
-fn column(title: &'static str, count: usize, list: ScrollArea, t: &ChromeTheme) -> Div {
-    div()
-        .flex_1()
-        .flex_basis(px(0.0))
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .flex()
-        .flex_col()
-        .child(section_title(title, Some(count), t))
-        .child(div().flex_1().min_h(px(0.0)).child(list))
-}
-
-/// The layout preview: a cell per pane, an SSH pane's brighter; lit while `group` is under
-/// the pointer or the row is selected.
-fn thumb(w: &Value, group: &'static str, lit: bool, t: &ChromeTheme) -> Div {
-    const W: f32 = 46.0;
-    const H: f32 = 32.0;
-    let cells = lists::thumb_rects(w).into_iter().map(|c| {
+/// The layout preview: a cell per pane, an SSH pane's brighter; lit while its row is under the
+/// pointer or selected.
+fn thumb(lead: &Value, lit: bool, t: &ChromeTheme) -> Div {
+    let (width, height) = THUMB;
+    let cells = lists::thumb_rects(lead).into_iter().map(|c| {
         let (base, bright) = if c.ssh {
             (t.text.mix(t.bg_active, 0.3), t.text.mix(t.bg, 0.4))
         } else {
@@ -1084,36 +1005,31 @@ fn thumb(w: &Value, group: &'static str, lit: bool, t: &ChromeTheme) -> Div {
         };
         div()
             .absolute()
-            .left(px(c.rect.x * W))
-            .top(px(c.rect.y * H))
-            .w(px(c.rect.w * W))
-            .h(px(c.rect.h * H))
+            .left(px(c.rect.x * width))
+            .top(px(c.rect.y * height))
+            .w(px(c.rect.w * width))
+            .h(px(c.rect.h * height))
             .bg(hsla(if lit { bright } else { base }))
             .border_1()
             .border_color(hsla(t.bg_elev))
-            .group_hover(group, |s| s.bg(hsla(bright)))
+            .group_hover(ROW, |s| s.bg(hsla(bright)))
     });
     div()
         .relative()
         .flex_none()
-        .w(px(W))
-        .h(px(H))
+        .w(px(width))
+        .h(px(height))
         .rounded(trunkr_ui::rpx(4.0))
         .overflow_hidden()
         .bg(hsla(t.border))
         .children(cells)
 }
 
-/// A row's name and the line under it, each cut short with an ellipsis.
-fn body(label: impl Into<SharedString>, sub: impl Into<SharedString>, t: &ChromeTheme) -> Div {
-    div()
-        .flex_1()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(1.0))
-        .child(line(label, tokens::UI_FONT_MD, t.text))
-        .child(line(sub, tokens::UI_FONT_XS, t.text_dim))
+/// A row's two lines: `first` with the name, and `sub` across the whole width, cut short with an
+/// ellipsis.
+fn body(first: Div, sub: String, t: &ChromeTheme) -> Div {
+    let body = div().flex_1().min_w(px(0.0)).flex().flex_col();
+    body.child(first).child(line(sub, tokens::UI_FONT_XS, t.text_dim))
 }
 
 fn line(text: impl Into<SharedString>, size: f32, colour: Rgba) -> Div {
@@ -1127,66 +1043,24 @@ fn line(text: impl Into<SharedString>, size: f32, colour: Rgba) -> Div {
         .child(text.into())
 }
 
-/// When a workspace was opened last: faint, level with its name.
-fn age_label(age: String, t: &ChromeTheme) -> Div {
+/// A word beside a row's name: "open", "hidden", or when it was opened.
+fn small(text: impl Into<SharedString>, colour: Rgba) -> Div {
     div()
         .flex_none()
-        .self_start()
-        .mt(px(1.0))
-        .text_size(px(tokens::UI_FONT_XS))
-        .text_color(hsla(t.text_faint))
         .whitespace_nowrap()
-        .child(age)
-}
-
-/// "open", or its fainter twin "hidden".
-fn tag(text: &'static str, muted: bool, t: &ChromeTheme) -> Div {
-    div()
-        .flex_none()
-        .self_start()
-        .mt(px(1.0))
         .text_size(px(tokens::UI_FONT_XS))
-        .text_color(hsla(if muted { t.text_faint } else { t.text }))
-        .child(text)
+        .text_color(hsla(colour))
+        .child(text.into())
 }
 
-/// ✎ or × at a row's end: hidden until the row is under the pointer; a click on it is its own,
-/// never the row's.
-fn row_button(
-    id: impl Into<gpui::ElementId>,
-    glyph: &'static str,
-    size: f32,
-    t: &ChromeTheme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let (hover, text) = (t.hover, t.text);
-    div()
-        .id(id)
-        .flex_none()
-        .size(px(20.0))
-        .rounded(trunkr_ui::rpx(4.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(size))
-        .text_color(hsla(t.text_dim))
-        .opacity(0.0)
-        .group_hover(ROW, |s| s.opacity(0.6))
-        .hover(move |s| s.opacity(1.0).bg(hsla(hover)).text_color(hsla(text)))
-        .on_click(move |e, window, cx| {
-            cx.stop_propagation();
-            on_click(e, window, cx);
-        })
-        .child(glyph)
-}
-
-/// A section's heading, with the count of what its column shows.
+/// A section's heading, `HEADING` tall, with the count of what its column shows.
 fn section_title(title: &'static str, count: Option<usize>, t: &ChromeTheme) -> Div {
     div()
         .flex()
         .flex_none()
         .items_center()
-        .mb(px(10.0))
+        .h(px(HEADING - tokens::SPACE_SM))
+        .mb(px(tokens::SPACE_SM))
         .ml(px(2.0))
         .text_size(px(tokens::UI_FONT_XS))
         .font_weight(FontWeight::SEMIBOLD)
@@ -1197,8 +1071,11 @@ fn section_title(title: &'static str, count: Option<usize>, t: &ChromeTheme) -> 
 
 fn empty_note(text: &'static str, t: &ChromeTheme) -> AnyElement {
     div()
+        .flex()
+        .items_center()
+        .h(px(ROW_HEIGHT))
+        .mb(px(ROW_GAP))
         .px(px(2.0))
-        .py(px(10.0))
         .text_size(px(tokens::UI_FONT_SM))
         .text_color(hsla(t.text_faint))
         .child(text)
@@ -1208,8 +1085,10 @@ fn empty_note(text: &'static str, t: &ChromeTheme) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::projects::tests::{change, folders, repository, tab, window};
     use gpui::EntityInputHandler;
-    use gpui::{ClipboardItem, TestAppContext, VisualTestContext, size};
+    use gpui::{ClipboardItem, Modifiers, TestAppContext, VisualTestContext, size};
+    use serde_json::json;
 
     fn setup(cx: &mut TestAppContext) -> (Entity<Home>, &mut VisualTestContext) {
         cx.update(|cx| {
@@ -1284,7 +1163,7 @@ mod tests {
     }
 
     /// Acceptance (#891): a tab closed from Home's menu leaves Home's search as typed, and Home
-    /// counts the tabs left.
+    /// has no Resume once no tab is left.
     #[gpui::test]
     fn closing_a_tab_under_home_keeps_its_search(cx: &mut TestAppContext) {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
@@ -1293,11 +1172,13 @@ mod tests {
         cx.update(|_, cx| {
             home.read(cx).search.clone().update(cx, |search, cx| search.set_text("api", cx));
         });
+        draw(cx);
+        assert!(cx.debug_bounds("home-resume").is_some());
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_tab_at(0, window, cx)));
-        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("home-resume").is_none(), "Home still offers the closed tab");
         cx.update(|_, cx| {
             assert_eq!(home.read(cx).query(cx).as_ref(), "api", "the search was wiped");
-            assert_eq!(home.read(cx).tabs, 0, "Home still counts the closed tab");
         });
     }
 
@@ -1315,26 +1196,131 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn lists_stack_at_the_content_breakpoint_and_resize_back(cx: &mut TestAppContext) {
-        let (home, cx) = setup(cx);
-        for (width, stacked) in [(1280.0, false), (962.0, true), (700.0, true), (963.0, false)] {
-            cx.simulate_resize(size(px(width), px(700.0)));
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
             cx.run_until_parked();
+        }
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        draw(cx);
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}")).center();
+        // A button that shows on hover is there once the mouse is.
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        draw(cx);
+        cx.simulate_click(at, Modifiers::none());
+        draw(cx);
+    }
+
+    fn entry(id: &str, folder: &str, at: u64) -> Value {
+        json!({"id": id, "name": id, "rootCwd": folder, "lastOpenedAt": at,
+            "grid": {"rows": 1, "cols": 1}})
+    }
+
+    /// Home of a window on `entries` and `tabs`, `size` big.
+    fn home_of(
+        entries: Value,
+        tabs: Vec<trunkr_core::layout::Tab>,
+        at: (f32, f32),
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, Entity<Home>, &mut VisualTestContext) {
+        let (view, cx) = window(entries, tabs, cx);
+        cx.simulate_resize(size(px(at.0), px(at.1)));
+        change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
+        draw(cx);
+        let home = cx.update(|_, cx| view.read(cx).home.clone());
+        (view, home, cx)
+    }
+
+    /// The lists stand side by side where the page has the room beside the sidebar, else under each
+    /// other.
+    #[gpui::test]
+    fn the_lists_stack_in_a_narrow_page(cx: &mut TestAppContext) {
+        let tabs = vec![tab(1, "Notes", "/elsewhere", None)];
+        let (_, home, cx) = home_of(json!([entry("shop", "/shop", 1)]), tabs, (1600.0, 700.0), cx);
+        for (width, stacked) in [(1600.0, false), (900.0, true), (1600.0, false)] {
+            cx.simulate_resize(size(px(width), px(700.0)));
+            draw(cx);
             cx.update(|_, cx| {
                 let home = home.read(cx);
-                let ws = home.ws_scroll.bounds();
-                let folders = home.folder_scroll.bounds();
-                assert!(ws.size.height > px(0.0) && folders.size.height > px(0.0));
+                let (projects, folders) =
+                    (home.project_scroll.bounds(), home.folder_scroll.bounds());
+                assert!(projects.size.height > px(0.0) && folders.size.height > px(0.0));
+                assert!(home.width < width, "the page does not stand beside the sidebar");
                 if stacked {
-                    assert_eq!(ws.origin.x, folders.origin.x, "columns did not stack at {width}");
-                    assert!(folders.origin.y >= ws.bottom());
-                    assert!((ws.size.height - folders.size.height).abs() < px(1.0));
+                    assert_eq!(projects.origin.x, folders.origin.x, "not stacked at {width}");
+                    assert!(folders.origin.y >= projects.bottom());
                 } else {
-                    assert_eq!(ws.origin.y, folders.origin.y, "columns did not unstack at {width}");
-                    assert!(folders.origin.x >= ws.right());
+                    assert_eq!(projects.origin.y, folders.origin.y, "stacked at {width}");
+                    assert!(folders.origin.x >= projects.right());
                 }
             });
         }
+    }
+
+    /// In a low window the long list has all the room the short one leaves: nothing stays free
+    /// below them.
+    #[gpui::test]
+    fn a_long_list_takes_the_room_a_short_one_leaves(cx: &mut TestAppContext) {
+        let entries: Vec<Value> =
+            (1..=14).map(|n| entry(&format!("p{n}"), &format!("/p{n}"), n)).collect();
+        let tabs = vec![tab(1, "Notes", "/elsewhere", None)];
+        let (_, home, cx) = home_of(json!(entries), tabs, (900.0, 560.0), cx);
+        cx.update(|window, cx| {
+            let home = home.read(cx);
+            let (projects, folders) = (home.project_scroll.bounds(), home.folder_scroll.bounds());
+            let one_row = px(ROW_HEIGHT + ROW_GAP + LIST_END);
+            assert_eq!(folders.size.height, one_row, "the short list has more than it needs");
+            assert!(projects.size.height > one_row * 2.0, "{projects:?}");
+            let free = window.viewport_size().height - folders.bottom();
+            assert!(free < px(2.0 * tokens::SPACE_MD), "{free:?} stay free below the lists");
+        });
+    }
+
+    /// A project's row goes to where the user was in it last, in whichever of its worktrees; its
+    /// "\u{2026}" opens the sidebar's menu and nothing else. One with nothing open is chosen.
+    #[gpui::test]
+    fn a_projects_row_leads_into_it(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["shop", "fix", "docs"]);
+        repository(&all[..2], true, cx);
+        let [shop, fix, docs] = &all;
+        let entries = json!([entry("shop", shop, 2), entry("docs", docs, 1)]);
+        let (view, home, cx) = home_of(entries, vec![tab(1, "1", fix, None)], (1400.0, 900.0), cx);
+        cx.update(|_, cx| {
+            let home = home.read(cx);
+            assert_eq!(home.project_keys, ["shop", "docs"]);
+            let rows = home.lists(cx).projects;
+            assert!(rows[0].line.starts_with("2 worktrees"), "{}", rows[0].line);
+            assert!(!rows[1].line.contains("worktree"), "{}", rows[1].line);
+            assert_eq!([rows[0].open, rows[1].open], [true, false]);
+        });
+
+        click("home-project-more-1", cx);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.on_home(), "the row took the click of its button");
+            assert!(ws.overlay.read(cx).menu_open(), "no menu came up");
+        });
+        cx.simulate_keystrokes("escape");
+
+        click("home-project-0", cx);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.page.is_none());
+            assert_eq!(ws.chosen_place().unwrap().folder, *fix);
+        });
+        change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
+        click("home-project-1", cx);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(ws.page.is_none() && ws.on_empty_place());
+            assert_eq!(ws.chosen_place().unwrap().folder, *docs);
+            assert_eq!(ws.tabs.count(), 1, "the click started something");
+        });
     }
 }
