@@ -461,9 +461,10 @@ fn start_discord(config: &Config) -> Option<Discord> {
 }
 
 /// `--delete-user-data` (#363): this user's data folder, the updater's folder, the Trunkr home and
-/// the Pulse hook, under the app's former name too (`trunkr_pulse::uninstall`). `--data-dir` does not move it. Exit code 0 when all
-/// of it is gone, 1 when something stayed, 2 when nothing was deleted (the app runs, or a place is
-/// not ours). On Windows a release build has no console: the uninstaller reads the exit code.
+/// the Pulse hook, under the app's former name too (`trunkr_pulse::uninstall`). `--data-dir` does
+/// not move it. Exit code 0 when all of it is gone, 1 when something stayed, 2 when nothing was
+/// deleted (the app runs, or a place is not ours). On Windows a release build has no console: the
+/// uninstaller reads the exit code.
 fn delete_user_data() -> i32 {
     use trunkr_pulse::uninstall::{Refused, Targets};
     let (data_dirs, homes) = rename::user_folders();

@@ -12,7 +12,7 @@ use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::names;
+use crate::{names, path_links};
 
 /// What is at the place of a data folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,8 +152,8 @@ pub fn rewrite_under(p: &str, source: &Path, target: &Path) -> String {
 }
 
 /// The folders this device's part of the config keeps (never one that syncs), moved along with
-/// `moves` (from, to): the last session's panes, the recent folders, the user's own sounds. `true`
-/// when one was.
+/// `moves` (from, to): the last session's panes, the recent folders, the user's own sounds, and
+/// where a saved workspace or a favorite is on this device. `true` when one was.
 pub fn move_folders(config: &mut Map<String, Value>, moves: &[(PathBuf, PathBuf)]) -> bool {
     fn text(v: &mut Value, moves: &[(PathBuf, PathBuf)]) -> bool {
         let Some(old) = v.as_str() else { return false };
@@ -182,6 +182,14 @@ pub fn move_folders(config: &mut Map<String, Value>, moves: &[(PathBuf, PathBuf)
     let sounds = config.get_mut("settings").and_then(|s| s.get_mut(crate::sound::FILES_KEY));
     for v in sounds.and_then(Value::as_object_mut).into_iter().flat_map(|m| m.values_mut()) {
         any |= text(v, moves);
+    }
+    // Their own paths sync, so this device's link to them says where they are now.
+    for entry in path_links::path_issues(config, |_| true) {
+        let mut path = Value::from(entry.path);
+        if text(&mut path, moves) {
+            *config = path_links::set_path_link(config, &entry.key, path.as_str());
+            any = true;
+        }
     }
     any
 }
@@ -334,7 +342,11 @@ mod tests {
         let mut moved = config(old).as_object().unwrap().clone();
         let moves = [(old.to_owned(), new.to_owned())];
         assert!(move_folders(&mut moved, &moves));
+        // The workspace's own path stays, for the other devices: here it is where it went.
+        let links = moved.shift_remove("pathLinks").unwrap();
+        assert_eq!(links, json!({"links": {"workspace:w": under(new, "themes")}}));
         assert_eq!(Value::Object(moved.clone()), config(new));
+        moved.insert("pathLinks".into(), links);
         assert!(!move_folders(&mut moved, &moves), "again: nothing left to move");
     }
 }
