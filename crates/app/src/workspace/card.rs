@@ -227,8 +227,10 @@ impl Workspace {
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                 this.pulse_seen(id, cx);
-                // A block's own part took the keys with this press (#940): they stay there.
-                let took = this.is_block(id) && window.default_prevented();
+                // A block's own part (#940) or a page's address took the keys with this press:
+                // they stay there.
+                let own = this.is_block(id) || this.is_browser(id);
+                let took = own && window.default_prevented();
                 let focused = took.then(|| window.focused(cx)).flatten();
                 // A press in a document's list beside it leaves the document in front (#940).
                 let beside = this.side.front().filter(|_| this.doc_beside(id));
@@ -1330,7 +1332,10 @@ mod tests {
             "Connection",
             "Close pane",
         ]);
-        assert_eq!(labels(&items), want);
+        // The shell runs in this checkout, and git may have told already that nobody trusts it.
+        let mut shown = labels(&items);
+        shown.retain(|row| *row != "Trust this folder\u{2026}");
+        assert_eq!(shown, want);
         let right_of = |name: &str| {
             items.iter().find_map(|i| match i {
                 MenuItem::Item { label, right, .. } if label.as_ref() == name => right.clone(),
