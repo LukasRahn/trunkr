@@ -559,6 +559,7 @@ mod tests {
             tree: json!({"type": "leaf", "id": "pane-1", "block": "clock"}),
             workspace_id: None,
             open_root: None,
+            place: None,
         };
         let tabs = Tabs::from_session(vec![tab], 0, 1).unwrap();
         cx.update(|_, cx| {

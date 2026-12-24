@@ -3086,17 +3086,19 @@ impl Workspace {
         }
     }
 
-    /// `get_context` (#554): where pane `pane`'s agent is. The tab, its saved workspace and that
-    /// one's folder on this device, the folder `open_file` shows from, the pane's name and folder,
-    /// the tab's panes (#627: by name; #639: kind, ended, active), and the panes it started. Of
-    /// the rest only what an agent's tool takes (#639): the saved workspaces (name, folder here,
-    /// open) and the port forwards (name, kind, port, state; never a host). No pane of another
-    /// tab, and no output. Each list bounded ([`context_list`]).
+    /// `get_context` (#554): where pane `pane`'s agent is. The tab, its saved workspace (in any
+    /// other tab of a project its first one) and that one's folder on this device, the folder
+    /// `open_file` shows from, the pane's name and folder, the tab's panes (#627: by name; #639:
+    /// kind, ended, active), and the panes it started. Of the rest only what an agent's tool takes
+    /// (#639): the saved workspaces (name, folder here, open) and the port forwards (name, kind,
+    /// port, state; never a host). No pane of another tab, and no output. Each list bounded
+    /// ([`context_list`]).
     fn context(&self, pane: PaneId, cx: &App) -> Outcome {
         let index = self.tab_index_of_pane(pane);
         let tab = index.and_then(|i| self.tabs.tab(i));
-        let workspace = tab.and_then(|t| t.workspace_id.as_deref()).and_then(|id| {
-            let name = index.and_then(|i| self.workspace_name(i, cx));
+        let level = index.map(|i| self.level_of_tab(i)).unwrap_or_default();
+        let workspace = level.own.as_ref().or(level.ids.first()).and_then(|id| {
+            let name = Self::entry_name(id, cx);
             Some(serde_json::json!({"name": name, "folder": self.workspace_root(id, cx)?}))
         });
         let shown = |folder: &Path| folder.to_string_lossy().into_owned();
@@ -3154,10 +3156,9 @@ impl Workspace {
         });
         // #1091: the saved workspace's About and the version `update_workspace_about` takes.
         if trunkr_core::agent_tools::about_on() {
-            let id = tab.and_then(|t| t.workspace_id.as_deref());
-            context["about"] = match id.filter(|id| workspace.is_some() && !about_held(id, cx)) {
+            context["about"] = match self.about_entry_of_pane(pane, cx) {
                 Some(id) => {
-                    let about = config.and_then(|c| workspace_about::text(c, id));
+                    let about = config.and_then(|c| workspace_about::text(c, &id));
                     let version = workspace_about::version(about);
                     serde_json::json!({"text": about.unwrap_or_default(), "version": version})
                 }
@@ -3448,24 +3449,35 @@ impl Workspace {
         Outcome::ok(format!("Named this pane \"{name}\"."))
     }
 
-    /// The saved workspace of pane `pane`'s tab (#1091): its id and name. None for a plain tab.
-    fn saved_workspace_of_pane(&self, pane: PaneId, cx: &App) -> Option<(String, String)> {
-        let index = self.tab_index_of_pane(pane)?;
-        let id = self.tabs.tab(index)?.workspace_id.clone()?;
-        Some((id, self.workspace_name(index, cx)?))
+    /// The saved entry whose About pane `pane`'s agent hears and keeps (#1091): the one its tab
+    /// shows if that has an About, else its project's first. None in a loose tab.
+    fn about_entry_of_pane(&self, pane: PaneId, cx: &App) -> Option<String> {
+        let level = self.level_of_tab(self.tab_index_of_pane(pane)?);
+        let config = &cx.try_global::<crate::config::AppConfig>()?.0.config;
+        let held = |id: &str| about_held(id, cx);
+        trunkr_core::projects::about_entry(config, level.own.as_deref(), &level.ids, held)
+            .map(str::to_owned)
+    }
+
+    /// The name of saved entry `id`; None once it is gone.
+    fn entry_name(id: &str, cx: &App) -> Option<String> {
+        let config = &cx.try_global::<crate::config::AppConfig>()?.0.config;
+        let entry = trunkr_core::workspaces::find(config, id)?;
+        Some(text(entry, "name").unwrap_or_default().to_owned())
     }
 
     /// What the About server tells its agent at the start (#1091): the line that names pane
-    /// `pane`'s saved workspace and its folder on this device, then its About. Nothing for a pane
-    /// of a plain tab, where there is no About, nor of a workspace another account's sync brought
-    /// in that the user has not kept: its About is not theirs yet.
+    /// `pane`'s saved workspace, in any other tab of a project its first one, and its folder on
+    /// this device, then the About. Nothing for a pane of a loose tab, where there is no About, nor
+    /// of a workspace another account's sync brought in that the user has not kept: its About is
+    /// not theirs yet.
     fn about_start(&self, pane: PaneId, cx: &App) -> Outcome {
-        let saved = self.saved_workspace_of_pane(pane, cx);
-        let Some((id, name)) = saved.filter(|(id, _)| !about_held(id, cx)) else {
-            return Outcome::ok("");
-        };
+        let Some(entry) = self.about_entry_of_pane(pane, cx) else { return Outcome::ok("") };
+        let own = self.tab_index_of_pane(pane).and_then(|index| self.level_of_tab(index).own);
+        let id = own.filter(|own| !about_held(own, cx)).unwrap_or_else(|| entry.clone());
+        let Some(name) = Self::entry_name(&id, cx) else { return Outcome::ok("") };
         let folder = self.workspace_root(&id, cx).unwrap_or_default();
-        let about = about_of(&id, cx);
+        let about = about_of(&entry, cx);
         Outcome::ok(workspace_about::start_text(&name, &folder, about.as_deref()))
     }
 
@@ -3480,12 +3492,15 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        let Some((workspace, name)) = self.saved_workspace_of_pane(pane, cx) else {
-            return self.refuse(pane, &reply, NO_SAVED_WORKSPACE);
+        let entry = self.about_entry_of_pane(pane, cx);
+        let Some((workspace, name)) =
+            entry.and_then(|id| Some((id.clone(), Self::entry_name(&id, cx)?)))
+        else {
+            let index = self.tab_index_of_pane(pane);
+            let loose = index.is_none_or(|index| self.level_of_tab(index).ids.is_empty());
+            let why = if loose { NO_SAVED_WORKSPACE } else { ABOUT_HELD };
+            return self.refuse(pane, &reply, why);
         };
-        if about_held(&workspace, cx) {
-            return self.refuse(pane, &reply, ABOUT_HELD);
-        }
         let current = about_of(&workspace, cx);
         match workspace_about::check(current.as_deref(), read, text) {
             Err(refused) => self.refuse(pane, &reply, refused.message()),
@@ -4216,6 +4231,7 @@ pub(super) mod tests {
                     tree,
                     workspace_id,
                     open_root: None,
+                    place: None,
                 };
                 tabs = Tabs::from_session(vec![tab], 0, 1).unwrap();
             }
@@ -9571,6 +9587,26 @@ pub(super) mod tests {
         if trunkr_core::agent_tools::about_on() {
             assert!(context["about"].is_null(), "{context}");
         }
+    }
+
+    /// A new tab beside the saved workspace's: its agent works in the same project, so it hears
+    /// and keeps the same About.
+    #[gpui::test]
+    fn another_tab_of_the_project_hears_and_keeps_its_about(cx: &mut TestAppContext) {
+        let (data, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (view, cx) = setup_with(cx, data.path(), 1, Some(root.path()));
+        change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
+        let pane = cx.update(|_, cx| view.read(cx).active);
+        assert_ne!(pane, 1);
+        let (text, version) = ("Lab VPN configs.".to_owned(), String::new());
+        let update = |reply| ToolRequest::UpdateAbout { pane, text, version, reply };
+        assert_eq!(done(&view, update, cx), Outcome::ok("The About is saved."));
+        assert_eq!(about_now(cx).as_deref(), Some("Lab VPN configs."));
+        let told = done(&view, |reply| ToolRequest::AboutStart { pane, reply }, cx);
+        assert!(told.text.contains("\"W1\"") && told.text.contains("Lab VPN"), "{}", told.text);
+        let context = done(&view, |reply| ToolRequest::GetContext { pane, reply }, cx);
+        let context: serde_json::Value = serde_json::from_str(&context.text).unwrap();
+        assert_eq!(context["workspace"]["name"], "W1");
     }
 
     /// #1091: an agent's About is saved at once, without a card; one it read before a change,

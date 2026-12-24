@@ -111,6 +111,7 @@ pub(super) mod tests {
             tree: json!({"type": "leaf", "id": leaf, "browser": {"url": ""}}),
             workspace_id: workspace.map(Into::into),
             open_root: None,
+            place: None,
         };
         let tabs = vec![tab("Plain", "pane-1", None), tab("Proj", "pane-2", Some("w1"))];
         let tabs = Tabs::from_session(tabs, 0, 1).unwrap();
