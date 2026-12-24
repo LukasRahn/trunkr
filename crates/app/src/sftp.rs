@@ -791,7 +791,7 @@ impl Render for SftpWindow {
             .border_color(hsla(t.border_soft()))
             .text_size(px(tokens::UI_FONT_LG))
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(crate::icons::mark(crate::icons::Mark::Title, &t))
+            .child(crate::icons::mark(16.0))
             .child("SFTP browser");
         // `.sf-panes`: the two sides flush in the window, split by the right side's line. Cached:
         // a transfer's tick draws the transfer rows again, not every row of both sides (#416).

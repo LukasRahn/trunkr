@@ -2172,7 +2172,7 @@ impl SettingsPanel {
                     .gap(px(10.0))
                     .text_size(px(tokens::UI_FONT_LG))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(icons::mark(icons::Mark::Title, t))
+                    .child(icons::mark(16.0))
                     .child("Settings"),
             )
             .child(close)

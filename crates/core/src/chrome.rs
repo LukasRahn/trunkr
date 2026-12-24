@@ -392,11 +392,6 @@ impl ChromeTheme {
         if on { (self.accent, self.accent_contrast) } else { (self.text_faint, self.bg_elev) }
     }
 
-    /// The brand mark's dark end: `color-mix(in srgb, var(--accent), #000 45%)`.
-    pub fn brand_dark(&self) -> Rgba {
-        self.accent.mix(Rgba::hex(0), 0.55)
-    }
-
     /// The Premium ring's gold (#695), its light end and its deep end. Gold is no theme colour:
     /// one pair for the dark themes and a deeper one for the light ones, so both ends read on
     /// `bg`, `bg_elev` and `ground`.
@@ -494,7 +489,6 @@ mod tests {
         assert_eq!(G.compact_primary_hover(), Rgba::hex(0x69b3b3));
         assert_eq!(G.ring(), Rgba::hexa(0x5fa3a3, 0.28));
         assert_eq!(G.border_soft(), Rgba::hexa(0xe6e6e6, 0.06));
-        assert_eq!(G.brand_dark(), Rgba::hex(0x345a5a));
     }
 
     #[test]

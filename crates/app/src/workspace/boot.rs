@@ -9,7 +9,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_ui::hsla;
 use trunkr_ui::motion::{self, Curve};
 
-use crate::icons::{Mark, mark};
+use crate::icons::mark;
 
 const BAR_WIDTH: f32 = 190.0;
 /// The sliding part: 40 % of the bar, from 105 % of itself left of it to 255 % right.
@@ -49,7 +49,7 @@ pub(super) fn screen(t: &ChromeTheme, fading: bool, cx: &App) -> AnyElement {
         .gap(px(14.0))
         .bg(hsla(t.ground))
         .text_color(hsla(t.text))
-        .child(mark(Mark::Boot, t))
+        .child(mark(48.0))
         .child(
             div()
                 .text_size(px(tokens::UI_FONT_LG))

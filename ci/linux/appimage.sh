@@ -50,7 +50,7 @@ install -Dm755 -- "$bins/trunkr" "$app/usr/bin/trunkr"
 install -Dm755 -- "$bins/trunkr-askpass" "$app/usr/bin/trunkr-askpass"
 install -Dm755 -- "$bins/trunkr-holder" "$app/usr/bin/trunkr-holder"
 install -Dm644 -- "$resources/trunkr.desktop" "$app/trunkr.desktop"
-install -Dm644 -- "$resources/trunkr.svg" "$app/trunkr.svg"
+install -Dm644 -- "$resources/../../assets/brand/icon.svg" "$app/trunkr.svg"
 install -Dm644 -- "$resources/copyright" "$app/usr/share/doc/trunkr/copyright"
 install -Dm644 -- "$resources/../../LICENSE" "$app/usr/share/doc/trunkr/LICENSE"
 install -Dm644 -- "$resources/../../THIRD-PARTY-NOTICES.txt" \

@@ -33,7 +33,7 @@ actions!(workspace, [RestartToUpdate]);
 use super::parts::Part;
 use super::{NewTab, ToggleSidePanel, ToggleSidebar, Workspace};
 use crate::config::AppConfig;
-use crate::icons::{self, Mark};
+use crate::icons;
 use crate::window_chrome::{self, TITLE_BAR_HEIGHT};
 
 /// How often the SFTP badge looks at the transfers ([`Workspace::watch_sftp`]).
@@ -388,7 +388,7 @@ impl Workspace {
                     .text_size(px(tokens::UI_FONT_MD))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hsla(t.text))
-                    .child(icons::mark(Mark::Brand, t))
+                    .child(icons::mark(18.0))
                     .child("Trunkr"),
                 HoverLook::bg(Rgba::hexa(0, 0.0), t.hover),
             ),

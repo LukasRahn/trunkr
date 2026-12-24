@@ -49,7 +49,7 @@ install -Dm755 -- "$bins/trunkr-askpass" "$payload/usr/bin/trunkr-askpass"
 install -Dm755 -- "$bins/trunkr-holder" "$payload/usr/bin/trunkr-holder"
 install -Dm644 -- "$resources/trunkr.desktop" \
   "$payload/usr/share/applications/trunkr.desktop"
-install -Dm644 -- "$resources/trunkr.svg" \
+install -Dm644 -- "$resources/../../assets/brand/icon.svg" \
   "$payload/usr/share/icons/hicolor/scalable/apps/trunkr.svg"
 install -Dm644 -- "$resources/copyright" "$payload/usr/share/doc/trunkr/copyright"
 install -Dm644 -- "$resources/../../LICENSE" "$payload/usr/share/doc/trunkr/LICENSE"
