@@ -2305,8 +2305,7 @@ mod tests {
         assert_eq!(named.mod_place(), "Tab in the left panel");
         let under = read(r#"{"body":{"column":["panes",{"tabs":["files"]}]}}"#);
         assert_eq!(under.mod_place(), "Tab beside Files");
-        let nested =
-            read(r#"{"body":{"row":["panes",{"column":[{"tabs":["files"]},"memory"]}]}}"#);
+        let nested = read(r#"{"body":{"row":["panes",{"column":[{"tabs":["files"]},"memory"]}]}}"#);
         assert_eq!(nested.mod_place(), "Tab beside Files");
         // A header item of a mod draws nothing, nor Files alone.
         let button = read(r#"{"header":["brand","space","mod:ci"],"body":{"row":["panes"]}}"#);
