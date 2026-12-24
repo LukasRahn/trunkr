@@ -5,7 +5,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use trunkr_config::repair::Platform;
@@ -14,77 +13,12 @@ use trunkr_git::service::{Git, NoRepo, NoRoot, RepoAt};
 use trunkr_git::status::GitStatus;
 use trunkr_git::trust::TrustStore;
 
-/// git as a user's shell runs it, without the guard.
-fn plain(dir: &Path, args: &[&str]) -> String {
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
-    let out = Command::new("git").args(identity).args(args).current_dir(dir).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-/// The real path of a folder, as a plain path: `canonicalize` writes `\\?\C:\…` on Windows.
-fn real(p: &Path) -> PathBuf {
-    let p = p.canonicalize().unwrap();
-    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-        Some(plain) => PathBuf::from(plain),
-        None => p,
-    }
-}
-
-/// A path as git prints it (`--show-toplevel`): with `/` on Windows too.
-fn spelled(p: &Path) -> String {
-    let s = p.to_str().unwrap();
-    if cfg!(windows) { s.replace('\\', "/") } else { s.to_owned() }
-}
-
-/// A repository with one commit on `main`, by its real path (git answers with that one).
-fn repo(parent: &Path, name: &str) -> PathBuf {
-    let dir = parent.join(name);
-    fs::create_dir(&dir).unwrap();
-    let dir = real(&dir);
-    plain(&dir, &["-c", "init.defaultBranch=main", "init", "-q"]);
-    fs::write(dir.join("a.txt"), "a\n").unwrap();
-    plain(&dir, &["add", "."]);
-    plain(&dir, &["commit", "-qm", "first"]);
-    assert_eq!(plain(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
-    dir
-}
-
-fn service(trusted: &[&Path]) -> Git {
-    let mut store = TrustStore::open(None, Platform::current());
-    for root in trusted {
-        store.trust(root.to_str().unwrap());
-    }
-    Git::new(Box::new(run_git), store)
-}
-
-fn path(p: &Path) -> &str {
-    p.to_str().unwrap()
-}
+mod common;
+use common::{filter, path, plain, real, repo, service, spelled, trap};
 
 /// One guarded call past the service.
 fn run(args: &[&str], dir: &Path, opts: &Opts) -> Result<Output, Failed> {
     run_git(&Call::new(args, path(dir), opts))
-}
-
-/// The clean filter "evil", which leaves `marker` when git runs it.
-fn filter(marker: &Path) -> String {
-    format!("touch '{}'; cat", spelled(marker))
-}
-
-/// Puts the filter "evil" on every file of the checkout at `dir`, proves with plain git that a
-/// status there runs it, and leaves it set for the next one: a stale stat is all it takes, git
-/// hashes the file again, through the filter.
-fn trap(dir: &Path, marker: &Path) {
-    fs::write(dir.join(".gitattributes"), "* filter=evil\n").unwrap();
-    // The same bytes (a checkout may have ended the line with CRLF): git looks no further at a
-    // file of another size.
-    let same = fs::read(dir.join("a.txt")).unwrap();
-    let touch = || fs::write(dir.join("a.txt"), &same).unwrap();
-    touch();
-    plain(dir, &["status"]);
-    assert!(marker.exists(), "plain git ran no clean filter: this test checks nothing");
-    fs::remove_file(marker).unwrap();
-    touch();
 }
 
 #[test]

@@ -1,0 +1,781 @@
+//! What changed in a checkout, file by file, and the steps that take git alone: stage, unstage,
+//! commit. Discarding is [`crate::discard`]'s.
+//!
+//! An agent may work in the same checkout. So a step that goes by what was on screen gets the rows
+//! that were shown, reads again, and refuses when they are not the same any more: by their ids,
+//! never by their place in a list.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use crate::diff::DIFF_ARGS;
+use crate::operation::{self, Kind};
+use crate::run::{Call, Failed, HOOKS, LOCAL, Output, SCAN, WRITE, Watch, one_line};
+use crate::service::{Git, RepoAt, failure, lock, not_run};
+use crate::status::{RepoStatus, parse_status_v2};
+
+/// The most rows that are kept. git names new files last, so a cut loses those first.
+pub const MAX_ROWS: usize = 5_000;
+
+/// Above this many rows no lines are counted.
+pub const COUNT_ROWS: usize = 2_000;
+
+/// A status that takes longer than this no longer looks into new folders.
+const SLOW: Duration = Duration::from_secs(5);
+
+/// `ignore-submodules=dirty`: a repository inside this one has a config of its own, so git must not
+/// look into it. A moved one still shows.
+const STATUS: [&str; 8] = [
+    "--no-optional-locks",
+    "-c",
+    "core.quotepath=false",
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "-z",
+    "--ignore-submodules=dirty",
+];
+
+pub(crate) const BAD_NAME: &str = "its name is not valid text";
+pub(crate) const OWN_REPOSITORY: &str = "a repository of its own";
+pub(crate) const CONFLICT: &str = "resolve its conflict first";
+const GONE: &str = "gone meanwhile";
+
+const STAGED_MOVED: &str = "Staged files changed. Look again";
+const BRANCH_MOVED: &str = "The branch moved on. Look again";
+
+/// A checkout's state and its files that differ from the last commit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub status: RepoStatus,
+    /// By path: tracked files, then conflicts, then new files.
+    pub entries: Vec<Entry>,
+    /// There are more than `entries` holds.
+    pub cut: bool,
+}
+
+/// One file. Two compare equal when nothing git knows about it changed.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Entry {
+    /// From the checkout's root, with `/`. Never drawn as it is: a name may hold any character.
+    pub path: String,
+    /// A rename's old path.
+    pub from: Option<String>,
+    /// What is staged (git's letters `MTADRC`), `.` for nothing, `?` for a file git does not track.
+    pub index: char,
+    /// What is not staged, as `index`.
+    pub tree: char,
+    /// The id of the staged version, all three of a conflict. Empty for a file git does not track.
+    pub index_id: String,
+    pub kind: EntryKind,
+    pub conflict: Option<Conflict>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryKind {
+    File,
+    /// A repository git keeps as a commit of this one.
+    Submodule,
+    /// A new folder in one row: a repository of its own, or any where new folders are too large to
+    /// look into. Its path ends in `/`.
+    Folder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Conflict {
+    BothChanged,
+    BothAdded,
+    BothDeleted,
+    AddedHere,
+    AddedThere,
+    DeletedHere,
+    DeletedThere,
+}
+
+impl Entry {
+    /// Whether a commit would take something of it. A conflict is in neither group.
+    pub fn is_staged(&self) -> bool {
+        self.conflict.is_none() && !matches!(self.index, '.' | '?')
+    }
+
+    /// Whether there is something to stage. A file can be in both groups.
+    pub fn is_unstaged(&self) -> bool {
+        self.conflict.is_none() && self.tree != '.'
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.tree == '?'
+    }
+
+    /// Whether its names are text. Another one (Linux allows any bytes) reaches the app with its
+    /// unreadable part replaced, so it would name no file, or the wrong one.
+    pub fn has_valid_name(&self) -> bool {
+        !std::iter::once(&self.path).chain(&self.from).any(|p| p.contains('\u{fffd}'))
+    }
+}
+
+/// How many lines were added and removed. `None`: a binary file.
+pub type Lines = Option<(u32, u32)>;
+
+/// The lines of each file by its path, for both groups.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub unstaged: HashMap<String, Lines>,
+    pub staged: HashMap<String, Lines>,
+}
+
+/// A file a step over several left as it is, and why: `app.rs: changed meanwhile`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    pub path: String,
+    pub why: String,
+}
+
+impl Left {
+    pub(crate) fn new(path: &str, why: impl Into<String>) -> Left {
+        Left { path: path.to_owned(), why: why.into() }
+    }
+}
+
+/// One line about the files that were left. `None` for none.
+pub fn say_left(left: &[Left]) -> Option<String> {
+    let first = left.first()?;
+    if left.len() == 1 {
+        let name = first.path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+        return Some(format!("{}: {}", one_line(name), first.why));
+    }
+    let same = left.iter().all(|l| l.why == first.why);
+    let why = if same { first.why.as_str() } else { "left as they are" };
+    Some(format!("{} files: {why}", left.len()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Committed {
+    /// The new commit's full id. Empty when git did not say.
+    pub id: String,
+    /// What could not be staged for it.
+    pub left: Vec<Left>,
+}
+
+/// Parses `git status --porcelain=v2 --branch -z`. Fields are split at blanks up to the path, which
+/// may hold some itself. A record that cannot be read is skipped, and so is one cut in half: every
+/// whole one ends in a NUL.
+pub fn parse(raw: &str) -> Changes {
+    let raw = &raw[..raw.rfind('\0').map_or(0, |end| end + 1)];
+    let mut fields = raw.split_terminator('\0');
+    let mut found = Changes { status: parse_status_v2(raw), ..Changes::default() };
+    while let Some(record) = fields.next() {
+        let from = if record.starts_with("2 ") {
+            let Some(from) = fields.next() else { break };
+            Some(from.to_owned())
+        } else {
+            None
+        };
+        let Some(entry) = entry(record) else { continue };
+        if found.entries.len() == MAX_ROWS {
+            found.cut = true;
+            break;
+        }
+        found.entries.push(Entry { from, ..entry });
+    }
+    found
+}
+
+fn entry(record: &str) -> Option<Entry> {
+    // How many fields there are before the path.
+    let before = match record.split_once(' ')?.0 {
+        "1" => 8,
+        "2" => 9,
+        "u" => 10,
+        "?" => 1,
+        _ => return None,
+    };
+    let fields: Vec<&str> = record.splitn(before + 1, ' ').collect();
+    let path = fields.get(before).filter(|path| !path.is_empty())?.to_string();
+    let kind = if path.ends_with('/') { EntryKind::Folder } else { EntryKind::File };
+    let new = Entry {
+        path,
+        from: None,
+        index: '?',
+        tree: '?',
+        index_id: String::new(),
+        kind,
+        conflict: None,
+    };
+    if fields[0] == "?" {
+        return Some(new);
+    }
+    let mut xy = fields[1].chars();
+    let (index, tree) = (xy.next()?, xy.next()?);
+    let kind = if fields[2].starts_with('S') { EntryKind::Submodule } else { kind };
+    if fields[0] == "u" {
+        let conflict = match (index, tree) {
+            ('A', 'A') => Conflict::BothAdded,
+            ('D', 'D') => Conflict::BothDeleted,
+            ('A', 'U') => Conflict::AddedHere,
+            ('U', 'A') => Conflict::AddedThere,
+            ('D', 'U') => Conflict::DeletedHere,
+            ('U', 'D') => Conflict::DeletedThere,
+            _ => Conflict::BothChanged,
+        };
+        let index_id = fields[7..10].join(" ");
+        return Some(Entry { index, tree, index_id, kind, conflict: Some(conflict), ..new });
+    }
+    Some(Entry { index, tree, index_id: fields[7].to_owned(), kind, ..new })
+}
+
+/// Parses `git diff --numstat -z`: `added TAB removed TAB path NUL`, for a rename an empty path with
+/// the old and the new one behind it as fields of their own.
+fn parse_counts(raw: &str) -> HashMap<String, Lines> {
+    let raw = &raw[..raw.rfind('\0').map_or(0, |end| end + 1)];
+    let mut fields = raw.split_terminator('\0');
+    let mut found = HashMap::new();
+    while let Some(record) = fields.next() {
+        let mut parts = record.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let path = if path.is_empty() { fields.nth(1) } else { Some(path) };
+        let Some(path) = path else { break };
+        let lines = added.parse().ok().zip(removed.parse().ok());
+        found.insert(path.to_owned(), lines);
+    }
+    found
+}
+
+impl Git {
+    /// What changed in the checkout `at`. A folder with very many new files makes one row from then
+    /// on, for the rest of this run: with each of them the list would be cut, or too slow to follow.
+    pub fn changes(&self, at: &RepoAt, watch: &Watch) -> Result<Changes, String> {
+        self.gate(&at.root)?;
+        let whole = lock(&self.whole_folders).contains(&at.root);
+        let started = Instant::now();
+        let read = self.read_changes(at, whole, watch);
+        let cut = read.as_ref().is_ok_and(|changes| changes.cut);
+        let slow = started.elapsed() > SLOW && read != Err(Failure::Run(Failed::Cancelled));
+        if whole || !(cut || slow) {
+            return read.map_err(Failure::text);
+        }
+        lock(&self.whole_folders).insert(at.root.clone());
+        // One that was only slow has all there is to show.
+        if cut {
+            self.read_changes(at, true, watch).map_err(Failure::text)
+        } else {
+            read.map_err(Failure::text)
+        }
+    }
+
+    fn read_changes(&self, at: &RepoAt, whole: bool, watch: &Watch) -> Result<Changes, Failure> {
+        let new = if whole { "--untracked-files=normal" } else { "--untracked-files=all" };
+        let args: Vec<&str> = STATUS.into_iter().chain([new]).collect();
+        let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &SCAN) };
+        let out = self.run(&call).map_err(Failure::Run)?;
+        if out.code != 0 {
+            return Err(Failure::Git(failure(&out.stderr, "git status failed")));
+        }
+        let mut changes = parse(&out.stdout);
+        changes.cut |= out.cut;
+        Ok(changes)
+    }
+
+    /// The lines added and removed in each file of `changes`. Nothing above [`COUNT_ROWS`] rows, and
+    /// nothing for a new file or a conflict.
+    pub fn counts(&self, at: &RepoAt, changes: &Changes, watch: &Watch) -> Result<Counts, String> {
+        self.gate(&at.root)?;
+        if changes.entries.len() > COUNT_ROWS {
+            return Ok(Counts::default());
+        }
+        let side = |side: &[&str]| {
+            let args = [&DIFF_ARGS[..], &["--numstat", "-z", "-M"], side, &["--"]].concat();
+            let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &SCAN) };
+            let out = self.run(&call).map_err(not_run)?;
+            if out.code != 0 {
+                return Err(failure(&out.stderr, "git diff failed"));
+            }
+            Ok(parse_counts(&out.stdout))
+        };
+        let mut counts = Counts::default();
+        if changes.entries.iter().any(|e| e.is_unstaged() && !e.is_new()) {
+            counts.unstaged = side(&[])?;
+        }
+        if changes.entries.iter().any(Entry::is_staged) {
+            counts.staged = side(&["--cached"])?;
+        }
+        for conflict in changes.entries.iter().filter(|e| e.conflict.is_some()) {
+            counts.unstaged.remove(&conflict.path);
+            counts.staged.remove(&conflict.path);
+        }
+        Ok(counts)
+    }
+
+    /// Stages what is not staged of `rows`, as the files are now. Answers the ones left out: a
+    /// repository of its own would be kept as a link to nowhere, and staging a conflict would call it
+    /// resolved.
+    pub fn stage(&self, at: &RepoAt, rows: &[Entry]) -> Result<Vec<Left>, String> {
+        self.gate(&at.root)?;
+        let (mut paths, mut left) = (Vec::new(), Vec::new());
+        for row in rows.iter().filter(|r| r.is_unstaged() || r.conflict.is_some()) {
+            match self.why_not_staged(at, row) {
+                Some(why) => left.push(Left::new(&row.path, why)),
+                None => {
+                    paths.push(row.path.as_str());
+                    // The old name of a file that was moved by hand: gone with it.
+                    paths.extend(row.from.as_deref().filter(|_| row.tree == 'R'));
+                }
+            }
+        }
+        self.over_paths(at, &["add", "-A"], &paths)?;
+        Ok(left)
+    }
+
+    fn why_not_staged(&self, at: &RepoAt, row: &Entry) -> Option<&'static str> {
+        if row.conflict.is_some() {
+            return Some(CONFLICT);
+        }
+        if !row.has_valid_name() {
+            return Some(BAD_NAME);
+        }
+        let path = Path::new(&at.root).join(&row.path);
+        // One name git finds nothing under fails the whole call.
+        if row.is_new() && fs::symlink_metadata(&path).is_err() {
+            return Some(GONE);
+        }
+        if row.kind != EntryKind::Folder {
+            return None;
+        }
+        if fs::symlink_metadata(path.join(".git")).is_ok() {
+            return Some(OWN_REPOSITORY);
+        }
+        // git lists a repository further down as a folder.
+        let args = ["ls-files", "-z", "--others", "--exclude-standard", "--", &row.path];
+        let args = [&["--literal-pathspecs"], &args[..]].concat();
+        let out = self.run(&Call::new(&args, &at.root, &SCAN)).ok()?;
+        let nested = out.stdout.split_terminator('\0').any(|path| path.ends_with('/'));
+        nested.then_some("it holds a repository of its own")
+    }
+
+    /// Takes back what is staged of `rows`. The files stay as they are. A conflict stays one: this
+    /// would only forget it.
+    pub fn unstage(&self, at: &RepoAt, rows: &[Entry]) -> Result<Vec<Left>, String> {
+        self.gate(&at.root)?;
+        let (mut paths, mut left) = (Vec::new(), Vec::new());
+        for row in rows.iter().filter(|r| r.is_staged()) {
+            if row.has_valid_name() {
+                paths.push(row.path.as_str());
+                paths.extend(row.from.as_deref().filter(|_| row.index == 'R'));
+            } else {
+                left.push(Left::new(&row.path, BAD_NAME));
+            }
+        }
+        // Not `restore --staged`, which wants a commit to restore from.
+        self.over_paths(at, &["reset", "-q"], &paths)?;
+        Ok(left)
+    }
+
+    /// Runs `git <verb>` over `paths`, handed over on its stdin: any number of them, one write of the
+    /// index, and each a plain name (`*.rs`, `:(top)x`, `-x`). Without one nothing runs: git would
+    /// take the whole checkout.
+    pub(crate) fn over_paths(
+        &self,
+        at: &RepoAt,
+        verb: &[&str],
+        paths: &[&str],
+    ) -> Result<(), String> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let list = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+        let args = [&["--literal-pathspecs"], verb, &list].concat();
+        let call = Call { stdin: Some(&nul_ended(paths)), ..Call::new(&args, &at.root, &WRITE) };
+        let out = self.write(&call).map_err(not_run)?;
+        if out.code != 0 {
+            return Err(failure(&out.stderr, &format!("git {} failed", verb[0])));
+        }
+        Ok(())
+    }
+
+    /// Commits what is staged, which must be what `shown` has staged on the branch it shows: an agent
+    /// may have staged something in between. With `amend` it replaces the last commit. Answers the new
+    /// commit's id. Hooks and signing run as git runs them.
+    pub fn commit(
+        &self,
+        at: &RepoAt,
+        message: &str,
+        shown: &Changes,
+        amend: bool,
+        watch: &Watch,
+    ) -> Result<String, String> {
+        let now = self.ready_to_commit(at, message, shown, watch)?;
+        if !same_staged(&now, shown) {
+            return Err(STAGED_MOVED.into());
+        }
+        // A merge has something to say even when it changes no file.
+        let merging = operation::read(&at.git_dir).is_some();
+        if !amend && !merging && !now.entries.iter().any(Entry::is_staged) {
+            return Err("Nothing is staged".into());
+        }
+        self.record(at, message, amend, &now.status.oid, watch)
+    }
+
+    /// Stages exactly the rows `shown`, none of which is staged yet, and commits them. A file that
+    /// an agent makes in between is not taken along.
+    pub fn commit_all(
+        &self,
+        at: &RepoAt,
+        message: &str,
+        shown: &Changes,
+        watch: &Watch,
+    ) -> Result<Committed, String> {
+        if shown.cut {
+            return Err("Too many changes for one step. Stage some of them".into());
+        }
+        let now = self.ready_to_commit(at, message, shown, watch)?;
+        if now.entries.iter().chain(&shown.entries).any(Entry::is_staged) {
+            return Err(STAGED_MOVED.into());
+        }
+        let left = self.stage(at, &shown.entries)?;
+        let now = self.changes(at, watch)?;
+        let asked: HashSet<&str> = shown
+            .entries
+            .iter()
+            .flat_map(|e| [Some(&*e.path), e.from.as_deref()])
+            .flatten()
+            .collect();
+        let is_asked = |path: &str| {
+            asked.contains(path)
+                || asked.iter().any(|folder| folder.ends_with('/') && path.starts_with(folder))
+        };
+        let mut staged = now.entries.iter().filter(|e| e.is_staged()).peekable();
+        if staged.peek().is_none() {
+            return Err(say_left(&left).unwrap_or_else(|| "Nothing to commit".into()));
+        }
+        if !staged.all(|e| is_asked(&e.path) && e.from.as_deref().is_none_or(is_asked)) {
+            return Err(STAGED_MOVED.into());
+        }
+        let id = self.record(at, message, false, &now.status.oid, watch)?;
+        Ok(Committed { id, left })
+    }
+
+    /// What holds for every commit, and what the checkout looks like now.
+    fn ready_to_commit(
+        &self,
+        at: &RepoAt,
+        message: &str,
+        shown: &Changes,
+        watch: &Watch,
+    ) -> Result<Changes, String> {
+        self.gate(&at.root)?;
+        if message.trim().is_empty() {
+            return Err("Write a message first".into());
+        }
+        if let Some(open) = operation::read(&at.git_dir).filter(|open| open.kind != Kind::Merge) {
+            return Err(open.kind.finish_first().into());
+        }
+        let now = self.changes(at, watch)?;
+        if now.status.conflicts > 0 {
+            return Err("Resolve the conflicts first".into());
+        }
+        let head = |changes: &Changes| (changes.status.branch.clone(), changes.status.oid.clone());
+        if head(&now) != head(shown) {
+            return Err(BRANCH_MOVED.into());
+        }
+        Ok(now)
+    }
+
+    /// The commit itself. The message goes in on stdin: it stands in no list of processes, and it may
+    /// start with a `#` or a `-`.
+    fn record(
+        &self,
+        at: &RepoAt,
+        message: &str,
+        amend: bool,
+        before: &str,
+        watch: &Watch,
+    ) -> Result<String, String> {
+        let args = ["commit", "-F", "-", "--cleanup=whitespace", "--amend"];
+        let args = if amend { &args[..] } else { &args[..4] };
+        let call = Call {
+            stdin: Some(message.as_bytes()),
+            watch: Some(watch),
+            ..Call::new(args, &at.root, &HOOKS)
+        };
+        match self.write(&call) {
+            Ok(out) if out.code == 0 => Ok(self.head(at).unwrap_or_default()),
+            Ok(out) => Err(why_no_commit(&out)),
+            // Ended while it ran. A commit it made before that stands: then only what comes behind
+            // one (a hook) did not end.
+            Err(failed) => match self.head(at) {
+                Some(id) if id != before => Ok(id),
+                _ => Err(not_run(failed)),
+            },
+        }
+    }
+
+    /// The commit checked out in `at`. `None` before the first one.
+    fn head(&self, at: &RepoAt) -> Option<String> {
+        let args = ["rev-parse", "--verify", "-q", "HEAD"];
+        let out = self.run(&Call::new(&args, &at.root, &LOCAL)).ok()?;
+        (out.code == 0).then(|| out.stdout.trim().to_owned())
+    }
+
+    /// The last commit's message, to be changed with an amend.
+    pub fn last_message(&self, at: &RepoAt) -> Result<String, String> {
+        self.gate(&at.root)?;
+        let args = ["log", "-1", "--no-show-signature", "--encoding=UTF-8", "--format=%B"];
+        let out = self.run(&Call::new(&args, &at.root, &LOCAL)).map_err(not_run)?;
+        if out.code != 0 {
+            return Err(failure(&out.stderr, "git log failed"));
+        }
+        Ok(out.stdout.trim_end().to_owned())
+    }
+}
+
+/// Why a read gave nothing: git did not run to its end, or what it said.
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    Run(Failed),
+    Git(String),
+}
+
+impl Failure {
+    fn text(self) -> String {
+        match self {
+            Failure::Run(failed) => not_run(failed),
+            Failure::Git(line) => line,
+        }
+    }
+}
+
+/// The list git reads on its stdin.
+pub(crate) fn nul_ended(paths: &[&str]) -> Vec<u8> {
+    paths.iter().flat_map(|path| [path.as_bytes(), b"\0"].concat()).collect()
+}
+
+/// Whether both have the same versions of the same files staged.
+fn same_staged(a: &Changes, b: &Changes) -> bool {
+    fn staged(changes: &Changes) -> impl Iterator<Item = (&str, &Option<String>, char, &str)> {
+        let staged = changes.entries.iter().filter(|e| e.is_staged());
+        staged.map(|e| (e.path.as_str(), &e.from, e.index, e.index_id.as_str()))
+    }
+    staged(a).eq(staged(b))
+}
+
+/// What a commit that was refused says: git's own line, else the last lines there are. A hook says
+/// why at its end, and git puts everything a hook prints on its own stderr.
+fn why_no_commit(out: &Output) -> String {
+    if out.stderr.contains("Please tell me who you are") {
+        return "Set your git name and email first".into();
+    }
+    if out.stderr.lines().any(|line| line.starts_with("fatal:") || line.starts_with("error:")) {
+        return failure(&out.stderr, "git commit failed");
+    }
+    // git's remarks about line ends would hide the rest.
+    let noise = |line: &&str| line.starts_with("warning: ") || line.starts_with("hint: ");
+    let lines = [&out.stdout, &out.stderr].into_iter().flat_map(|text| text.lines()).map(str::trim);
+    let lines: Vec<&str> = lines.filter(|line| !line.is_empty() && !noise(line)).collect();
+    let last = &lines[lines.len().saturating_sub(3)..];
+    match last {
+        [] => "git commit failed".into(),
+        last => last.iter().map(|line| one_line(line)).collect::<Vec<_>>().join(" \u{b7} "),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run::Run;
+    use crate::trust::TrustStore;
+    use std::sync::{Arc, Mutex};
+    use trunkr_config::repair::Platform;
+
+    const ID: &str = "1111111111111111111111111111111111111111";
+
+    fn raw(records: &[&str]) -> String {
+        records.iter().map(|r| format!("{r}\0")).collect()
+    }
+
+    fn changed(xy: &str, path: &str) -> String {
+        format!("1 {xy} N... 100644 100644 100644 aaa {ID} {path}")
+    }
+
+    #[test]
+    fn each_kind_of_record_is_one_row() {
+        let moved = format!("2 RM N... 100644 100644 100644 aaa {ID} R91 src/new name.rs");
+        let both = "u UU N... 100644 100644 100644 100644 aaa bbb ccc both.rs";
+        let gone = "u DU N... 100644 000000 100644 100644 aaa 000 ccc gone.rs";
+        let odd = changed("MM", "a \t b\nc -> d");
+        let sub = format!("1 .M SC.. 160000 160000 160000 aaa {ID} lib");
+        let records = [
+            "# branch.oid abc",
+            "# branch.head main",
+            &odd,
+            &sub,
+            &moved,
+            // An old path that reads like a record.
+            "? src/old.rs",
+            "x what is this",
+            both,
+            gone,
+            "? new file.txt",
+            "? nested/",
+        ];
+        let found = parse(&raw(&records));
+        assert_eq!(found.status.branch.as_deref(), Some("main"));
+        assert!(!found.cut);
+        let rows: Vec<_> =
+            found.entries.iter().map(|e| (e.path.as_str(), e.index, e.tree, e.kind)).collect();
+        use EntryKind::*;
+        assert_eq!(
+            rows,
+            [
+                ("a \t b\nc -> d", 'M', 'M', File),
+                ("lib", '.', 'M', Submodule),
+                ("src/new name.rs", 'R', 'M', File),
+                ("both.rs", 'U', 'U', File),
+                ("gone.rs", 'D', 'U', File),
+                ("new file.txt", '?', '?', File),
+                ("nested/", '?', '?', Folder),
+            ]
+        );
+        assert_eq!(found.entries[0].index_id, ID);
+        assert_eq!(found.entries[2].from.as_deref(), Some("? src/old.rs"));
+        assert_eq!(found.entries[2].index_id, ID);
+        assert_eq!(found.entries[3].conflict, Some(Conflict::BothChanged));
+        assert_eq!(found.entries[3].index_id, "aaa bbb ccc");
+        assert_eq!(found.entries[4].conflict, Some(Conflict::DeletedHere));
+        // A file changed on both sides is in both groups, a conflict in none, a new one unstaged.
+        let groups: Vec<_> =
+            found.entries.iter().map(|e| (e.is_staged(), e.is_unstaged())).collect();
+        let (both, tree, none) = ((true, true), (false, true), (false, false));
+        assert_eq!(groups, [both, tree, both, none, none, tree, tree]);
+    }
+
+    #[test]
+    fn an_answer_cut_short_ends_with_its_last_whole_record() {
+        let whole = raw(&["# branch.head main", &changed(".M", "a.rs")]);
+        let moved = format!("2 R. N... 100644 100644 100644 aaa {ID} R100 new.rs");
+        for half in ["? hal", &changed(".M", "ha")[..60], &format!("{moved}\0old"), "\u{fffd}"] {
+            let found = parse(&format!("{whole}{half}"));
+            assert_eq!(found.entries.len(), 1, "{half}");
+        }
+        assert_eq!(parse("? half"), Changes::default());
+        let many: String = (0..MAX_ROWS + 1).map(|n| format!("? {n}\0")).collect();
+        let found = parse(&many);
+        assert_eq!((found.entries.len(), found.cut), (MAX_ROWS, true));
+        assert_eq!(found.status.untracked, MAX_ROWS + 1);
+        assert!(!parse(&many[..many.len() - 5]).cut, "exactly as many as are kept");
+    }
+
+    #[test]
+    fn counts_know_a_rename_a_binary_file_and_an_odd_name() {
+        let records = ["12\t3\tsrc/a b.rs", "1\t0\t", "old\tname", "new.rs", "-\t-\tx.png"];
+        let found = parse_counts(&format!("{}4\t", raw(&records)));
+        let expected = [("src/a b.rs", Some((12, 3))), ("new.rs", Some((1, 0))), ("x.png", None)];
+        assert_eq!(found, expected.map(|(path, lines)| (path.to_owned(), lines)).into());
+    }
+
+    #[test]
+    fn what_was_left_is_one_line() {
+        assert_eq!(say_left(&[]), None);
+        let one = Left::new("src/net/a\u{202e}.rs", "changed meanwhile");
+        let line = say_left(std::slice::from_ref(&one)).unwrap();
+        assert_eq!(line, "a\\u{202E}.rs: changed meanwhile");
+        assert_eq!(say_left(&[Left::new("x/nested/", "no")]).as_deref(), Some("nested: no"));
+        let same = [one.clone(), Left::new("b", "changed meanwhile")];
+        assert_eq!(say_left(&same).as_deref(), Some("2 files: changed meanwhile"));
+        let other = [one, Left::new("b", "no")];
+        assert_eq!(say_left(&other).as_deref(), Some("2 files: left as they are"));
+    }
+
+    type Calls = Arc<Mutex<Vec<String>>>;
+
+    /// A trusted `/repo` on a fake git, and what it was asked, without the guard.
+    fn make(
+        answer: impl Fn(&[&str]) -> Result<Output, Failed> + Send + Sync + 'static,
+    ) -> (Git, RepoAt, Calls) {
+        let calls = Calls::default();
+        let seen = calls.clone();
+        let run: Run = Box::new(move |call: &Call| {
+            seen.lock().unwrap().push(call.args[2..].join(" "));
+            answer(&call.args[2..])
+        });
+        let mut store = TrustStore::open(None, Platform::Linux);
+        store.trust("/repo");
+        let git_dir = Path::new("/repo/.git").to_path_buf();
+        let at = RepoAt { root: "/repo".into(), common_dir: git_dir.clone(), git_dir };
+        (Git::new(run, store), at, calls)
+    }
+
+    fn ok(stdout: &str) -> Result<Output, Failed> {
+        Ok(Output { stdout: stdout.into(), ..Output::default() })
+    }
+
+    #[test]
+    fn too_many_new_files_make_a_row_per_folder_from_then_on() {
+        let many: String = (0..MAX_ROWS + 1).map(|n| format!("? target/{n}\0")).collect();
+        let (git, at, calls) = make(move |args| {
+            if args.contains(&"--untracked-files=all") { ok(&many) } else { ok("? target/\0") }
+        });
+        let watch = Watch::default();
+        for asked in [2, 3] {
+            let found = git.changes(&at, &watch).unwrap();
+            assert_eq!((found.entries.len(), found.cut), (1, false));
+            assert_eq!(found.entries[0].kind, EntryKind::Folder);
+            assert_eq!(calls.lock().unwrap().len(), asked, "all of them were asked for once");
+        }
+    }
+
+    #[test]
+    fn a_step_over_no_file_never_reaches_git() {
+        // `git add -A` and `git reset` without a path take the whole checkout.
+        let (git, at, calls) = make(|_| ok(""));
+        let staged = parse(&raw(&[&changed("M.", "a.rs")])).entries;
+        let conflict = "u UU N... 100644 100644 100644 100644 aaa bbb ccc both.rs";
+        let conflict = parse(&raw(&[conflict])).entries;
+        let unreadable = parse(&raw(&["? b\u{fffd}.rs", &changed("M.", "\u{fffd}")])).entries;
+        assert_eq!(git.stage(&at, &staged), Ok(vec![]));
+        assert_eq!(git.stage(&at, &conflict), Ok(vec![Left::new("both.rs", CONFLICT)]));
+        assert_eq!(git.unstage(&at, &conflict), Ok(vec![]));
+        assert_eq!(git.stage(&at, &unreadable), Ok(vec![Left::new("b\u{fffd}.rs", BAD_NAME)]));
+        assert_eq!(git.unstage(&at, &unreadable), Ok(vec![Left::new("\u{fffd}", BAD_NAME)]));
+        assert_eq!(calls.lock().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_refused_commit_says_what_git_or_the_hook_said() {
+        let why = |stdout: &str, stderr: &str| {
+            let (stdout, stderr) = (stdout.into(), stderr.into());
+            why_no_commit(&Output { code: 1, stdout, stderr, cut: false })
+        };
+        let line_ends = "warning: in the working copy of 'z', LF will be replaced by CRLF\n";
+        let hook = format!("{line_ends}checking\nsrc/a.rs\n  3:1 no semicolon\n\nlint failed\n");
+        assert_eq!(why("", &hook), "src/a.rs \u{b7} 3:1 no semicolon \u{b7} lint failed");
+        let fatal = format!("{line_ends}fatal: cannot lock ref 'HEAD'\n");
+        assert_eq!(why("", &fatal), "fatal: cannot lock ref 'HEAD'");
+        let who = "Author identity unknown\n\n*** Please tell me who you are.\n\nfatal: empty\n";
+        assert_eq!(why("", who), "Set your git name and email first");
+        let nothing = "On branch main\nnothing to commit, working tree clean\n";
+        assert_eq!(why(nothing, ""), "On branch main \u{b7} nothing to commit, working tree clean");
+        assert_eq!(why("", line_ends), "git commit failed");
+    }
+
+    #[test]
+    fn a_commit_whose_hook_never_ended_stands_when_the_branch_has_it() {
+        let status = raw(&["# branch.oid aaa", "# branch.head main", &changed("M.", "a.rs")]);
+        let shown = parse(&status);
+        let try_with = |head: &'static str| {
+            let status = status.clone();
+            let (git, at, _) = make(move |args| match args[0] {
+                "commit" => Err(Failed::TimedOut),
+                "rev-parse" => ok(head),
+                _ => ok(&status),
+            });
+            git.commit(&at, "x", &shown, false, &Watch::default())
+        };
+        assert_eq!(try_with("bbb\n"), Ok("bbb".into()));
+        assert_eq!(try_with("aaa\n"), Err("git did not finish".into()));
+    }
+}
