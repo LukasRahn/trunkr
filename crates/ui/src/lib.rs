@@ -1,11 +1,12 @@
 //! The app's building blocks: buttons, checkboxes, text fields, selects, dialogs, tooltips, menus,
-//! scroll areas and the toast. Colours and sizes come from `trunkr_core::chrome`; the logic
+//! scroll areas, flashes and the toast. Colours and sizes come from `trunkr_core::chrome`; the logic
 //! behind them lives in `trunkr_core` too.
 
 mod button;
 mod checkbox;
 mod dialog;
 mod drag;
+mod flash;
 mod hover;
 mod inline_edit;
 mod leftover;
@@ -15,6 +16,7 @@ mod menu;
 pub mod motion;
 mod overlay;
 mod popup;
+mod problem;
 mod scroll;
 mod segmented;
 mod select;
@@ -49,6 +51,7 @@ pub use dialog::{
     prompt,
 };
 pub use drag::{AtPointer, drag_chip};
+pub use flash::{flash, flash_refused, flash_result};
 pub use hover::{Grow, HoverFade, HoverLook, Hovering, Turn, between, grow, hovering, turn};
 pub use inline_edit::{InlineEdit, InlineEditEvent};
 pub use leftover::{Leftover, leftover};
@@ -60,6 +63,7 @@ pub use menu::{
 };
 pub use overlay::{OverlayHost, mono_ms, toast, toast_refused, toast_result, window_root};
 pub use popup::{Place, Popup};
+pub use problem::Problem;
 pub use scroll::{GUTTER, ScrollArea, offset_for_thumb, page, thumb_metrics};
 pub use segmented::{Segmented, segmented};
 pub use select::{Select, SelectEvent, step, typeahead_char};
@@ -120,5 +124,5 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, Some(TABBING)),
         KeyBinding::new("shift-tab", FocusPrev, Some(TABBING)),
     ]);
-    OverlayHost::intercept_escape(cx);
+    OverlayHost::intercept_keys(cx);
 }
