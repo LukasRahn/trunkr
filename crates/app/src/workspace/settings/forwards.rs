@@ -2112,9 +2112,14 @@ mod tests {
         assert_eq!(settings_page(&view, cx), None, "the switch opened Settings");
     }
 
+    /// The port forwards in a pane beside the window's one.
     fn open_as_pane(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
-            view.update(cx, |ws, cx| ws.open_block_pane(Block::Forwards, window, cx))
+            view.update(cx, |ws, cx| {
+                // Without a terminal it was never made the active one.
+                ws.active = 1;
+                ws.open_block_pane(Block::Forwards, window, cx)
+            })
         });
         draw(cx);
     }
