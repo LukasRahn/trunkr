@@ -37,13 +37,15 @@ use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Corners, CursorStyle, Div, ElementId, Entity,
     EventEmitter, FocusHandle, Focusable, HighlightStyle, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, StyledText, Subscription,
-    Window, canvas, container_query, div, fill, outline, point, prelude::*, px, relative, size,
+    Task, Window, canvas, container_query, div, fill, outline, point, prelude::*, px, relative,
+    size,
 };
 use serde_json::Value;
 use trunkr_core::browser_pane::{
     Device, Engine, FEEDS, Go, LeafState, LoadError, PageBox, Refusal, Store, Zone, address,
-    allowed_url, around, error_text, file_input, here_addresses, host_of, is_feed_url, is_here,
-    is_local_page, preview_viewport, scheme_guessed, search_url, shown_address, zoom_step,
+    allowed_url, around, error_text, file_input, file_page_parts, here_addresses, host_of,
+    is_feed_url, is_here, is_local_page, preview_viewport, scheme_guessed, search_url,
+    shown_address, zoom_step,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
@@ -124,7 +126,6 @@ fn listening_ports() -> Vec<u16> {
 }
 
 /// Whether something takes a connection at one of `places`, each given `wait`.
-#[cfg(not(test))]
 fn answers(places: &[std::net::SocketAddr], wait: Duration) -> bool {
     places.iter().any(|place| std::net::TcpStream::connect_timeout(place, wait).is_ok())
 }
@@ -240,6 +241,8 @@ pub struct BrowserPane {
     asked: Option<Asked>,
     /// The address of the load under way.
     under_way: Option<String>,
+    /// Asks why the load under way failed ([`Self::find_out`]).
+    finding_out: Option<Task<()>>,
     /// The page's own address is the one it shows: no load under way, and no error over it.
     settled: bool,
     /// The page the history took last, and when: its title may come late.
@@ -390,6 +393,7 @@ impl BrowserPane {
             made: Made::Pending,
             asked,
             under_way: None,
+            finding_out: None,
             settled: false,
             recorded: None,
             field,
@@ -518,6 +522,9 @@ impl BrowserPane {
 
     #[cfg(page)]
     fn on_page(&mut self, event: PageEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(event, PageEvent::Changed | PageEvent::Focus(_) | PageEvent::Blocked(..)) {
+            self.finding_out = None;
+        }
         match event {
             PageEvent::Ready => {
                 self.made = Made::Ready;
@@ -547,6 +554,7 @@ impl BrowserPane {
                 self.page_there(window, cx);
                 self.remember(cx);
             }
+            PageEvent::Loaded(Err(LoadError::Other(0))) => self.find_out(window, cx),
             PageEvent::Loaded(Err(why)) => self.failed(Why::Load(why), window, cx),
             PageEvent::Stopped => {
                 self.shown.loading = false;
@@ -590,6 +598,21 @@ impl BrowserPane {
             self.asked = None;
         }
         self.put_address(window, cx);
+    }
+
+    /// The load under way failed and the engine does not say why, as WebView2 with a connection
+    /// that was refused: a server of this computer is asked whether it is there at all.
+    fn find_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let places = here_addresses(self.under_way.as_deref().unwrap_or(self.page_url()));
+        if places.is_empty() {
+            return self.failed(Why::Load(LoadError::Other(0)), window, cx);
+        }
+        self.finding_out = Some(cx.spawn_in(window, async move |this, cx| {
+            let ask = async move { answers(&places, Duration::from_millis(300)) };
+            let up = cx.background_executor().spawn(ask).await;
+            let why = if up { LoadError::Other(0) } else { LoadError::Refused };
+            let _ = this.update_in(cx, |p, window, cx| p.failed(Why::Load(why), window, cx));
+        }));
     }
 
     /// The load under way brought no page. The bar has the address that failed, the leaf keeps its
@@ -1353,6 +1376,14 @@ impl BrowserPane {
             // A file's page without a title (#691): WebView2 names it by its server's address.
             title if self.files.is_some() && served_by_address(title) => None,
             title => Some(title.to_owned().into()),
+        }
+    }
+
+    /// Where it is, for a pane with neither a title nor a name of its own.
+    pub fn place(&self) -> SharedString {
+        match self.bar_url() {
+            "" => "Browser".into(),
+            url => file_page_parts(url).map_or_else(|| host_of(url), |(name, _)| name).into(),
         }
     }
 
@@ -2526,7 +2557,8 @@ mod tests {
         let shows = |cx: &mut VisualTestContext| {
             pane.update(cx, |p, _| p.holes.borrow_mut().clear());
             drawn_wide(&host, 900.0, cx);
-            pane.update(cx, |p, _| p.holes.borrow().len() == 1)
+            // The change drew the window once already.
+            pane.update(cx, |p, _| !p.holes.borrow().is_empty())
         };
         assert!(shows(cx));
         // A click takes the whole address, and shows no rows yet.
@@ -2701,5 +2733,31 @@ mod tests {
             assert_eq!(p.shown.error.as_ref().unwrap().says().0, "The browser ended");
             assert!(p.shown.error.as_ref().unwrap().page_died());
         });
+    }
+
+    /// WebView2 calls a refused connection an unknown error: the pane looks itself, and waits for
+    /// a dev server that is not there.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_failure_without_a_reason_is_looked_into(cx: &mut TestAppContext) {
+        let (pane, cx) = pane_on("http://localhost:5173/", cx);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let local = format!("http://{}/", server.local_addr().expect("its address"));
+        let fail = |url: &str, cx: &mut gpui::VisualTestContext| {
+            pane.update_in(cx, |p, window, cx| {
+                p.made = Made::Ready;
+                p.on_page(PageEvent::Loading(url.into()), window, cx);
+                p.on_page(PageEvent::Loaded(Err(LoadError::Other(0))), window, cx);
+            });
+            cx.run_until_parked();
+            pane.read_with(cx, |p, _| p.shown.error.clone().expect("an error page"))
+        };
+        // Something is there and talks nonsense: loading it again and again helps nobody.
+        let nonsense = fail(&local, cx);
+        assert_eq!((nonsense.says().0, nonsense.waits()), ("Can't load this page", false));
+        drop(server);
+        assert!(fail(&local, cx).waits());
+        let site = fail("https://example.com/", cx);
+        assert_eq!(site.says(), ("Can't load this page", "example.com".into()));
     }
 }

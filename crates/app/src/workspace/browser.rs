@@ -19,6 +19,7 @@ use serde_json::json;
 use trunkr_core::browser_pane::{MAX_BROWSER_PANES, is_browser_leaf};
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, Dir, PaneId};
+use trunkr_core::pane_names::is_first_name;
 use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
 
@@ -67,10 +68,14 @@ impl Workspace {
     }
 
     /// The name in its header: the one the user gave it, else the page's title, which can be its
-    /// address, else the one the sidebar has for it (#1188).
+    /// address, else the one the sidebar has for it (#1188), or where it is while that is only
+    /// the name every new pane gets: a page is no terminal to call Gustav.
     pub(super) fn browser_title(&self, pane: PaneId, cx: &App) -> SharedString {
+        let label = self.pane_label(pane);
         let page = self.browsers.panes.get(&pane).filter(|_| !self.tabs.user_named(pane));
-        page.and_then(|b| b.view.read(cx).title()).unwrap_or_else(|| self.pane_label(pane))
+        let Some(page) = page.map(|b| b.view.read(cx)) else { return label };
+        let place = || if is_first_name(&label) { page.place() } else { label.clone() };
+        page.title().unwrap_or_else(place)
     }
 
     /// What its card shows under the header.
@@ -428,6 +433,11 @@ mod tests {
         let title = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| view.read(cx).browser_title(1, cx).to_string())
         };
+        // Nobody named it: where it is.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Gustav 2", "agent", None)));
+        });
+        assert_eq!(title(cx), "localhost:5173");
         let rename = |name: &str, by: &str, cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, name, by, None)));

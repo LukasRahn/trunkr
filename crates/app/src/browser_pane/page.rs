@@ -11,6 +11,9 @@
 //! - the top frame, every frame inside it and every request go where [`Guard`] lets them, through
 //!   every redirect: nothing nearer to this computer than the page itself. A navigation whose
 //!   address cannot be read is refused;
+//! - what comes by no hook (a WebSocket, WebRTC, what a page has loaded ahead) meets the engine's
+//!   own rule for this computer and its network, switched on here ([`OWN_NETWORK_RULE`]), and a
+//!   profile that loads nothing ahead ([`load_nothing_ahead`]);
 //! - no JavaScript dialogs, no file dropped onto the page, no way past a certificate error.
 //!
 //! What it does NOT protect against: a bug in the browser engine exploitable from web content (the
@@ -26,6 +29,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use async_channel::Sender;
+use serde_json::{Map, Value};
 use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, request_allowed};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -76,6 +80,38 @@ pub fn forget_claude(folder: &Path) {
     std::thread::spawn(move || std::fs::remove_dir_all(old));
 }
 
+/// Switches on the engine's own guard of this computer and its network, which WebView2 leaves off.
+/// It judges addresses, not names, and holds what comes by no hook of the app: a WebSocket, WebRTC,
+/// a public name that leads here, a request sent as the page goes. What it would ask the user is
+/// a permission request, refused as every other. A runtime that does not know a name of these
+/// goes without.
+const OWN_NETWORK_RULE: &str = "--enable-features=msWebViewAllowLocalNetworkAccessChecks,\
+    LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets,LocalNetworkAccessChecksWebRTC,\
+    LocalNetworkAccessChecksWebTransport,LocalNetworkAccessForWorkers,\
+    LocalNetworkAccessForSubframeNavigations";
+
+/// Makes the profile of `store` load nothing ahead: what a page has the engine fetch or connect to
+/// before the user goes there comes by no hook, and neither rule holds it. The runtime offers no
+/// call for it, only this setting of its own, which it reads as it opens the profile.
+fn load_nothing_ahead(folder: &Path, store: &Store) -> std::io::Result<()> {
+    /// Chromium's `NetworkPredictionOptions::kDisabled`.
+    const NEVER: i64 = 2;
+    let profile = folder.join("EBWebView").join(format!("WV2Profile_{}", store.windows_profile()));
+    let file = profile.join("Preferences");
+    let mut kept: Map<String, Value> = match std::fs::read(&file) {
+        Ok(text) => serde_json::from_slice(&text)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(e) => return Err(e),
+    };
+    let net = kept.entry("net").or_insert_with(|| Map::new().into());
+    let Some(net) = net.as_object_mut() else { return Ok(()) };
+    if net.insert("network_prediction_options".into(), NEVER.into()) == Some(NEVER.into()) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&profile)?;
+    trunkr_config::atomic::write_atomic(&file, &serde_json::to_vec(&kept)?)
+}
+
 impl Page {
     /// Starts making a page in `parent`, in the profile of `store`, the runtime's files in
     /// `folder`; [`PageEvent::Ready`] says when it is there.
@@ -102,8 +138,14 @@ impl Page {
                 }
                 Ok(())
             }));
-        let options: ICoreWebView2EnvironmentOptions =
-            CoreWebView2EnvironmentOptions::default().into();
+        if store.is_kept()
+            && let Err(e) = load_nothing_ahead(folder, &store)
+        {
+            log::warn!("browser pane: its profile may load ahead: {e}");
+        }
+        let options = CoreWebView2EnvironmentOptions::default();
+        unsafe { options.set_additional_browser_arguments(OWN_NETWORK_RULE.into()) };
+        let options: ICoreWebView2EnvironmentOptions = options.into();
         let folder = HSTRING::from(folder.as_os_str());
         let made = unsafe {
             CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &handler)
@@ -457,7 +499,6 @@ fn near_patterns() -> Vec<String> {
 }
 
 /// The page (or worker) `args` comes from asks for something near this computer: whether it may.
-/// A document is not judged here but by the guards of the top frame and of frames.
 fn request_may(
     guard: &Guard,
     args: &ICoreWebView2WebResourceRequestedEventArgs,
@@ -465,29 +506,27 @@ fn request_may(
     unsafe {
         let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
         args.ResourceContext(&mut context)?;
-        if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
-            return Ok(true);
-        }
         let request = args.Request()?;
         let to = text_of(|v| request.Uri(v))?;
+        if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+            return Ok(guard.document(&to));
+        }
         let headers = request.Headers()?;
         let header = |name: PCWSTR| {
             let value = text_of(|v| headers.GetHeader(name, v)).ok();
             value.filter(|v| v.starts_with("http"))
         };
-        let origin = header(w!("Origin"));
+        // No page can write either: the engine names the page or frame that asks.
+        let owner = header(w!("Origin")).or_else(|| header(w!("Referer")));
         let mut kind = COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS::default();
         args.cast::<ICoreWebView2WebResourceRequestedEventArgs2>()?
             .RequestedSourceKind(&mut kind)?;
         if kind != COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT {
-            // A worker belongs to no page of this pane for sure: it is judged by what it says of
-            // itself, and as a public one when it says nothing.
-            let owner = origin.or_else(|| header(w!("Referer"))).unwrap_or_default();
-            return Ok(request_allowed(&owner, &to));
+            // A worker belongs to no page of this pane for sure: as a public one when it says
+            // nothing of itself.
+            return Ok(request_allowed(owner.as_deref().unwrap_or_default(), &to));
         }
-        // A request a page sends as it goes may come once the next one is there: it still names
-        // its own origin.
-        Ok(guard.request(&to) && origin.is_none_or(|origin| request_allowed(&origin, &to)))
+        Ok(guard.request(owner.as_deref(), &to))
     }
 }
 
@@ -715,7 +754,7 @@ fn lock_down(
                 .HttpStatusCode(&mut answer)?;
             match ended.end(ok, status, answer) {
                 Some(end) => tell.send(PageEvent::Loaded(end)),
-                None => tell.stopped(),
+                None => tell.gave_up(),
             }
             Ok(())
         }));
@@ -760,6 +799,27 @@ fn lock_down(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The setting goes into the profile the pages live in, beside what the runtime keeps there.
+    #[test]
+    fn a_profile_loads_nothing_ahead() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let profile = folder.path().join("EBWebView").join("WV2Profile_browser-feeds");
+        let file = profile.join("Preferences");
+        let read = || -> Value {
+            serde_json::from_slice(&std::fs::read(&file).expect("the file")).expect("its settings")
+        };
+        load_nothing_ahead(folder.path(), &Store::Shared).expect("a new profile");
+        assert_eq!(read(), serde_json::json!({ "net": { "network_prediction_options": 2 } }));
+        let before = r#"{"a":{"b":1.5},"net":{"c":[],"network_prediction_options":0}}"#;
+        std::fs::write(&file, before).expect("the runtime's");
+        load_nothing_ahead(folder.path(), &Store::Shared).expect("a used profile");
+        assert_eq!(read()["a"]["b"], 1.5);
+        assert_eq!(read()["net"], serde_json::json!({ "c": [], "network_prediction_options": 2 }));
+        std::fs::write(&file, "{").expect("a broken one");
+        assert!(load_nothing_ahead(folder.path(), &Store::Shared).is_err());
+        assert_eq!(std::fs::read(&file).expect("left alone"), b"{");
+    }
 
     #[test]
     fn a_loads_end_is_a_page_an_error_or_neither() {

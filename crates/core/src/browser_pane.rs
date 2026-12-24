@@ -19,10 +19,11 @@
 //!   ([`crate::page_files`]), and its top frame never leaves that folder's address. No `file:`
 //!   address ever loads in the pane itself, in any zone or frame.
 //!
-//! Known limits: a public name that resolves to a private address passes, since only the name is
-//! judged; on Windows a WebSocket and a host of one label (`http://nas/`) do not go through the
-//! filter for requests. The engine's own checks (mixed content, CORS, its local network rule)
-//! stay on for those.
+//! Known limits: only names are judged here, so a public name that resolves to a private address
+//! passes, and on Windows a WebSocket, WebRTC and a host of one label (`http://nas/`) do not go
+//! through the filter for requests. There the engine's own rule for the local network holds them,
+//! which the page switches on. A click on a link with `download` still sends its one request
+//! inward; the download is refused and the page learns nothing of the answer.
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -777,6 +778,8 @@ pub fn error_text(e: &LoadError, host: &str) -> (&'static str, String) {
         LoadError::Hangs => ("The page hangs", String::new()),
         LoadError::BrowserEnded => ("The browser ended", String::new()),
         LoadError::FileGone => ("File not found", host_line()),
+        // The engine knows no more either.
+        LoadError::Other(0) => ("Can't load this page", host_line()),
         LoadError::Other(n) => ("Can't load this page", format!("Error {n}")),
     }
 }

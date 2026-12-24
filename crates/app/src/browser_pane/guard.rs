@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use async_channel::Sender;
 use trunkr_core::browser_pane::{
-    LoadError, Move, Zone, frame_allowed, host_of, near_origin, top_move,
+    LoadError, Move, Zone, frame_allowed, host_of, near_origin, request_allowed, top_move,
 };
 
 /// Why there is no page where WebKit takes no rules for what a page may ask for.
@@ -156,10 +156,25 @@ impl Guard {
         self.judge(to, redirect) == Move::Go || self.frame(to)
     }
 
-    /// Whether the page may ask `to` for anything that is no document.
+    /// Whether `to` may be asked for anything that is no document, by the page or frame `owner`,
+    /// where the request names one. One that names none may be the page's shown or, sent as that
+    /// one came, the next one's: both have to be allowed it.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn request(&self, to: &str) -> bool {
-        trunkr_core::browser_pane::request_allowed(&self.page.borrow(), to)
+    pub fn request(&self, owner: Option<&str>, to: &str) -> bool {
+        if let Some(owner) = owner {
+            return request_allowed(owner, to);
+        }
+        let page = self.page.borrow();
+        request_allowed(&self.under_way.borrow(), to)
+            && (page.is_empty() || request_allowed(&page, to))
+    }
+
+    /// Whether the document at `to` may be asked for: the one the top frame goes to, or a frame's.
+    /// The engine may load one ahead that no frame has gone to.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn document(&self, to: &str) -> bool {
+        let goes_there = near_origin(to) == near_origin(&self.under_way.borrow());
+        goes_there || self.frame(to)
     }
 
     /// A new window the page asks for never opens. The one a user's click asks for (a sign-in's)
@@ -202,6 +217,14 @@ impl Guard {
         if !self.asked.get() {
             self.send(PageEvent::Stopped);
         }
+    }
+
+    /// [`Guard::stopped`] where the engine numbers its loads, so that none has begun since: what
+    /// the ended one was let go to is nobody's any more.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn gave_up(&self) {
+        *self.under_way.borrow_mut() = self.page.borrow().clone();
+        self.stopped();
     }
 }
 
@@ -262,6 +285,34 @@ mod tests {
         assert_eq!(stops(), 1);
     }
 
+    /// A request is judged by who it says asks; one that says nothing, between two pages, by both.
+    /// A document is let through where a frame may go or the top frame is on its way to.
+    #[test]
+    fn a_request_between_two_pages_is_judged_by_its_own() {
+        const DEV: &str = "http://localhost:5173/";
+        const TOOL: &str = "http://localhost:3000/x";
+        let (guard, _events) = guard();
+        // The first page of all, before the engine said that it is there.
+        guard.ask(DEV, Zone::Web);
+        assert!(guard.top(DEV, Redirect::No, false));
+        assert!(guard.request(None, "http://localhost:5173/main.css") && guard.document(DEV));
+        guard.committed(true);
+        guard.ask("https://example.com/", Zone::Web);
+        assert!(guard.top("https://example.com/", Redirect::No, false));
+        assert!(guard.request(Some(DEV), TOOL), "the local page's own");
+        assert!(!guard.request(Some("https://example.com"), TOOL), "the next page's");
+        assert!(!guard.request(None, TOOL), "nobody's");
+        guard.committed(true);
+        assert!(!guard.request(None, TOOL) && !guard.document(TOOL) && !guard.document(DEV));
+        // On the way to a local page again; stopped, the public one keeps nothing of it.
+        guard.ask(DEV, Zone::Web);
+        assert!(guard.top(DEV, Redirect::No, false));
+        assert!(guard.document(DEV) && !guard.document(TOOL) && !guard.request(None, DEV));
+        guard.started();
+        guard.gave_up();
+        assert!(!guard.document(DEV));
+    }
+
     /// A click out of a file's folder is the pane's to open; a script's move there is refused,
     /// and so is a public page's frame or request on this computer.
     #[test]
@@ -288,7 +339,8 @@ mod tests {
         assert!(guard.new_window("https://example.org/", true));
         assert!(!guard.new_window("mailto:a@b.c", true));
         assert!(!guard.frame("http://localhost:3000/") && guard.frame("https://example.org/"));
-        assert!(!guard.request("http://nas/x") && guard.request("https://example.org/x.png"));
+        assert!(!guard.request(None, "http://nas/x"));
+        assert!(guard.request(None, "https://example.org/x.png"));
         assert!(!guard.any_frame("http://192.168.0.1/", Redirect::No));
         assert!(guard.any_frame("about:blank", Redirect::No));
     }
