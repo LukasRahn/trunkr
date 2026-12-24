@@ -265,7 +265,8 @@ pub const NAV_APPEARANCE: &[u8] = nav_icon!(
     r#"<circle cx="8" cy="8" r="6"/>"#,
     r#"<path d="M8 2a6 6 0 0 1 0 12z" fill="black" stroke="none" opacity=".45"/>"#
 );
-pub const NAV_CLAUDE: &[u8] = nav_icon!(
+/// Rays: Settings' Agents.
+pub const NAV_AGENTS: &[u8] = nav_icon!(
     r#"<path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3M3.4 3.4l2.1 2.1M10.5 10.5l2.1 2.1M12.6 3.4l-2.1 2.1M5.5 10.5l-2.1 2.1"/>"#
 );
 pub const NAV_SSH: &[u8] = nav_icon!(
@@ -292,8 +293,6 @@ pub const NAV_KEYS: &[u8] = nav_icon!(
     r#"<rect x="1.5" y="4" width="13" height="8" rx="1.5"/>"#,
     r#"<path d="M4 6.8h.01M6.7 6.8h.01M9.3 6.8h.01M12 6.8h.01M5 9.4h6"/>"#
 );
-/// A pulse line: Settings' Agent status.
-pub const NAV_PULSE: &[u8] = nav_icon!(r#"<path d="M1.5 8h3l1.5-4 3 8 1.5-4h4"/>"#);
 /// Two opposed arrows: Settings' Port forwards.
 pub const NAV_FORWARDS: &[u8] =
     nav_icon!(r#"<path d="M2 5.5h11M10.5 3 13 5.5 10.5 8M14 10.5H3M5.5 8 3 10.5 5.5 13"/>"#);

@@ -1,8 +1,8 @@
-//! A pane's Claude account in its menu: which account a pane runs under, and the switch, which
-//! restarts the pane's shell in place. The accounts are the config's `claudeAccounts` as read at
-//! startup; adding and removing them is Settings' (#23).
+//! A pane's account in its menu: which account of its agent it runs under, and the switch, which
+//! restarts the pane's shell in place. Adding and removing them is Settings' (#23).
 
 use gpui::{Context, Window};
+use trunkr_core::agents::find;
 use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_ui::{MenuItem, confirm};
@@ -44,12 +44,20 @@ impl Workspace {
         p.launch.account.as_deref().filter(|id| self.launcher.account_name(id).is_some())
     }
 
+    /// The agent whose accounts pane `p` picks from: its account's, else the one its start command
+    /// starts where that has accounts, else Claude Code.
+    fn accounts_agent(&self, p: &super::Pane) -> &'static str {
+        let own = p.launch.account.as_deref().and_then(|id| self.launcher.account_agent(id));
+        let by_line = p.by_line.filter(|def| def.home.is_some());
+        own.and_then(find).or(by_line).map_or("claude", |def| def.id)
+    }
+
     /// The Account row's value: the pane's account by name, or System
     /// (also for an id that names no account: it runs as System). `None` on an SSH pane, which runs
     /// no account, and where there are no accounts to pick from.
     pub(super) fn account_value(&self, pane: PaneId) -> Option<String> {
         let p = self.panes.get(&pane)?;
-        if p.launch.ssh.is_some() || self.launcher.accounts().is_empty() {
+        if p.launch.ssh.is_some() || self.launcher.accounts(self.accounts_agent(p)).is_empty() {
             return None;
         }
         let name = self.running_account(p).and_then(|id| self.launcher.account_name(id));
@@ -69,8 +77,8 @@ impl Workspace {
         self.launcher.home_settings_win(id, folder).then(|| HOME_SETTINGS.to_owned())
     }
 
-    /// The pane's Claude account to pick (`accountMenuSection`), the menu's Account: System and
-    /// every account, the pane's own with ✓, and the way to the accounts in Settings. A pick
+    /// The pane's account to pick, the menu's Account: System and every account of its agent, the
+    /// pane's own with ✓, and the way to the accounts in Settings. A pick
     /// restarts the pane, after a question.
     pub(super) fn account_list(&self, pane: PaneId, cx: &mut Context<Self>) -> Vec<MenuItem> {
         if self.account_value(pane).is_none() {
@@ -79,8 +87,9 @@ impl Workspace {
         let Some(p) = self.panes.get(&pane) else { return Vec::new() };
         let current = self.running_account(p).map(str::to_owned);
         let this = cx.entity().downgrade();
+        let accounts = self.launcher.accounts(self.accounts_agent(p));
         let choices = std::iter::once((None, "System".to_owned()))
-            .chain(self.launcher.accounts().into_iter().map(|(id, name)| (Some(id), name)));
+            .chain(accounts.into_iter().map(|(id, name)| (Some(id), name)));
         let mut items = Vec::new();
         for (id, name) in choices {
             let is = id == current;
@@ -97,7 +106,7 @@ impl Workspace {
         let main = self.main_window;
         let settings = move |window: &mut Window, cx: &mut gpui::App| {
             let open = |window: &mut Window, cx: &mut gpui::App| {
-                let _ = this.update(cx, |ws, cx| ws.open_settings_on(Cat::Claude, window, cx));
+                let _ = this.update(cx, |ws, cx| ws.open_settings_on(Cat::Agents, window, cx));
             };
             if window.window_handle() == main {
                 open(window, cx);
@@ -109,7 +118,7 @@ impl Workspace {
             }
         };
         items.push(MenuItem::Separator);
-        items.push(MenuItem::item("Claude account settings", settings));
+        items.push(MenuItem::item("Agent settings", settings));
         items
     }
 
@@ -129,7 +138,7 @@ impl Workspace {
         let this = cx.entity().downgrade();
         let body =
             format!("This terminal restarts with “{name}”. Running processes in it will end.");
-        let title = "Switch Claude account";
+        let title = "Switch account";
         confirm(window, cx, title, body, "Restart terminal", "Cancel", move |ok, window, cx| {
             if ok {
                 let _ = this.update(cx, |ws, cx| ws.switch_account(pane, account, window, cx));

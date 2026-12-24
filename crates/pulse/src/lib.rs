@@ -3,8 +3,8 @@
 //! of an untrusted line, and the decisions the UI asks for. [`scan`] finds the lines in a pane's
 //! raw output.
 //!
-//! Beside it, what else ties a pane to Claude Code: the hook's registration ([`hooks`]), the
-//! accounts a pane runs under ([`accounts`]), the prompt queue the hook delivers ([`queue`]), and
+//! Beside it, what else ties a pane to its agent: the hook's registration ([`hooks`]), the
+//! accounts a pane runs under ([`accounts`], Codex's folder for one in [`codex`]), the prompt queue the hook delivers ([`queue`]), and
 //! Claude Code's own memory notes across those accounts ([`memory`], on [`notes`]). For the user:
 //! the three states they read ([`state`]), who is blocked on them and for how long ([`wait`]), the
 //! notices a status gives ([`display`]), the bell and the messages they go to ([`bell`]), and the
@@ -18,6 +18,7 @@ pub mod account_card;
 pub mod accounts;
 pub mod agent_session;
 pub mod bell;
+pub mod codex;
 pub mod context;
 pub mod display;
 pub mod handoff;

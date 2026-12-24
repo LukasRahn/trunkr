@@ -892,34 +892,30 @@ pub(super) mod tests {
         });
     }
 
-    /// #612: "Claude account settings", picked in a torn-off pane's menu, opens Settings on
-    /// Claude accounts in the main window, where Settings draws.
+    /// #612: "Agent settings", picked in a torn-off pane's menu, opens Settings on
+    /// Agents in the main window, where Settings draws.
     #[gpui::test]
-    fn claude_account_settings_from_a_torn_off_pane_opens_in_the_main_window(
-        cx: &mut TestAppContext,
-    ) {
+    fn agent_settings_from_a_torn_off_pane_opens_in_the_main_window(cx: &mut TestAppContext) {
         let (view, cx) = setup_with(cx, json!([{"id": "w", "name": "Work", "kind": "login"}]));
         tear_off(&view, 2, cx);
         let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
         let open = cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
                 ws.account_list(2, cx).into_iter().find_map(|i| match i {
-                    MenuItem::Item { label, on_select, .. }
-                        if label.as_ref() == "Claude account settings" =>
-                    {
+                    MenuItem::Item { label, on_select, .. } if label == "Agent settings" => {
                         Some(on_select)
                     }
                     _ => None,
                 })
             })
         });
-        let open = open.expect("no Claude account settings row out there");
+        let open = open.expect("no Agent settings row out there");
         own.update(cx, |_, window, cx| open(window, cx)).unwrap();
         cx.run_until_parked();
         cx.update(|_, cx| {
             let ws = view.read(cx);
             let (panel, _) = ws.open.settings.as_ref().expect("Settings did not open");
-            assert_eq!(panel.read(cx).cat, super::super::settings::Cat::Claude);
+            assert_eq!(panel.read(cx).cat, super::super::settings::Cat::Agents);
         });
     }
 

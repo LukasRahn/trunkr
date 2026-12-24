@@ -1,15 +1,15 @@
-//! What a Settings account card says about its account's plan: one bar per limit with its reset
-//! time, and a footer on how fresh the reading is.
+//! What an account's row in Settings says about its plan: one line with the 5-hour and the weekly
+//! limit, every limit with its reset and the time of the reading in its tooltip, and the limit
+//! resets the account can use.
 //!
-//! The rule that matters most is the freshness gate: a card shows percentages only for a reading
-//! younger than [`PLAN_FRESH_MS`](crate::usage::plan::PLAN_FRESH_MS), the same 15 minutes the
-//! Pulse hook and the pane header use. A
-//! stale reading is not shown with its age beside it (a big percentage with small print reads as
-//! the use right now): it is dropped, and the footer says how old the last one is.
+//! A reading comes only while the agent runs in a pane of the account, so it can be hours old. Its
+//! percentages are shown for as long as they say something: a limit whose window has reset since
+//! is left out, and so is one without a reset time once the reading is older than
+//! [`PLAN_FRESH_MS`](crate::usage::plan::PLAN_FRESH_MS), the 15 minutes the Pulse hook uses.
 
 use crate::accounts::{Limit, Reset, Usage};
-use crate::usage::plan::{plan_absence_note, plan_age, plan_reading_fresh};
-use chrono::TimeZone;
+use crate::usage::plan::plan_reading_fresh;
+use chrono::{DateTime, TimeZone};
 
 /// A limit's key as a label; a weekly limit of any model as "Weekly · <Model>"
 /// (`seven_day_fable` → "Weekly · Fable", #678); any other unknown one as words
@@ -75,54 +75,10 @@ pub fn reset_in(resets_at: Option<&str>, now: f64) -> Option<ResetIn> {
     Some(ResetIn::Future(format!("resets in {span}")))
 }
 
-/// Why a card has no current reading, and what turns one on: a reading exists only while Claude
-/// Code runs in a pane of the account with Pulse on.
-pub fn usage_hint(pulse_on: bool, macos: bool) -> String {
-    let base = if pulse_on {
-        "Usage is measured while Claude Code runs in a pane of this account."
-    } else {
-        "Turn on \u{201c}Live status per pane\u{201d} in Agent status to measure usage."
-    };
-    match plan_absence_note(macos, 0) {
-        Some(mac) => format!("{base} {mac}"),
-        None => base.into(),
-    }
-}
-
-/// How full a bar is, for its colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BarLevel {
-    /// Below 70 %: the accent.
-    Ok,
-    /// 70–89 %.
-    Warn,
-    /// From 90 %.
-    Danger,
-}
-
-pub fn bar_level(pct: u8) -> BarLevel {
-    match pct {
-        90.. => BarLevel::Danger,
-        70.. => BarLevel::Warn,
-        _ => BarLevel::Ok,
-    }
-}
-
-/// One limit's row.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bar {
-    pub label: String,
-    /// `None`: no percentage, its window reset since the reading.
-    pub pct: Option<u8>,
-    /// "resets in …", or why there is no percentage.
-    pub note: Option<String>,
-    pub level: Option<BarLevel>,
-}
-
 /// Claude's usage page, where the user uses a limit reset: the app never uses one itself (#679).
 pub const USAGE_PAGE: &str = "https://claude.ai/settings/usage";
 
-/// The limit resets a card offers (#679), a link to [`USAGE_PAGE`].
+/// The limit resets a row offers (#679), a link to [`USAGE_PAGE`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardResets {
     /// "1 limit reset", "3 limit resets".
@@ -131,15 +87,69 @@ pub struct CardResets {
     pub tip: String,
 }
 
-/// A card's limits and footer.
+/// What a row says of its account's last reading.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CardUsage {
-    pub bars: Vec<Bar>,
-    pub footer: String,
-    /// How a reading comes about, while there is no current one: behind an ⓘ by the footer.
-    pub hint: Option<String>,
+pub struct UsageLine {
+    /// "5 h 42 % · week 71 %".
+    pub text: String,
+    /// Every limit with its reset, and "As of 14:12".
+    pub tip: String,
     /// Only from a current reading, and only with one not ended by `now`.
     pub resets: Option<CardResets>,
+}
+
+/// `at` as the user reads a time, seen from `now` (both ms): "14:12" today, "Fri 14:12" within six
+/// days, else "2 Jan 14:12".
+pub fn time_label(at: f64, now: f64) -> Option<String> {
+    time_label_in(at, now, &chrono::Local)
+}
+
+fn time_label_in<Tz: TimeZone>(at: f64, now: f64, zone: &Tz) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let day = |ms: f64| zone.timestamp_millis_opt(ms as i64).single();
+    let (at, now): (DateTime<Tz>, DateTime<Tz>) = (day(at)?, day(now)?);
+    let days = (at.date_naive() - now.date_naive()).num_days().abs();
+    let format = match days {
+        0 => "%H:%M",
+        1..=6 => "%a %H:%M",
+        _ => "%-d %b %H:%M",
+    };
+    Some(at.format(format).to_string())
+}
+
+/// The line for `usage`; `None` when nothing in it still says something at `now`.
+pub fn usage_line(usage: &Usage, now: f64) -> Option<UsageLine> {
+    let fresh = plan_reading_fresh(usage.at, now);
+    let limits: Vec<(&Limit, Option<String>)> = order_limits(&usage.limits)
+        .into_iter()
+        .filter_map(|l| match reset_in(l.resets_at.as_deref(), now) {
+            Some(ResetIn::Past) => None,
+            Some(ResetIn::Future(text)) => Some((l, Some(text))),
+            None => fresh.then_some((l, None)),
+        })
+        .collect();
+    let short = |l: &Limit| match l.key.as_str() {
+        "five_hour" => Some(format!("5 h {} %", l.pct)),
+        "seven_day" => Some(format!("week {} %", l.pct)),
+        _ => None,
+    };
+    let mut text: Vec<String> = limits.iter().filter_map(|(l, _)| short(l)).collect();
+    if text.is_empty() {
+        let (first, _) = limits.first()?;
+        text.push(format!("{} {} %", limit_label(&first.key), first.pct));
+    }
+    let mut tip: Vec<String> = limits
+        .iter()
+        .map(|(l, reset)| {
+            let reset = reset.as_ref().map_or_else(String::new, |r| format!(", {r}"));
+            format!("{} {} %{reset}", limit_label(&l.key), l.pct)
+        })
+        .collect();
+    tip.push(format!("As of {}", time_label(usage.at, now)?));
+    let resets = card_resets(&usage.resets, now).filter(|_| fresh);
+    Some(UsageLine { text: text.join(" \u{b7} "), tip: tip.join("\n"), resets })
 }
 
 /// The day `ms` falls on here, unambiguous in any locale ("10 Dec 2026").
@@ -177,51 +187,6 @@ pub fn card_resets(resets: &[Reset], now: f64) -> Option<CardResets> {
         label: format!("{count} limit reset{}", if count == 1 { "" } else { "s" }),
         tip: format!("{when}. Opens Claude's usage page, where you can use {it}."),
     })
-}
-
-fn bar_for(l: &Limit, now: f64) -> Bar {
-    let label = limit_label(&l.key);
-    match reset_in(l.resets_at.as_deref(), now) {
-        Some(ResetIn::Past) => {
-            Bar { label, pct: None, note: Some("reset since last reading".into()), level: None }
-        }
-        reset => Bar {
-            label,
-            pct: Some(l.pct),
-            note: match reset {
-                Some(ResetIn::Future(text)) => Some(text),
-                _ => None,
-            },
-            level: Some(bar_level(l.pct)),
-        },
-    }
-}
-
-/// What a card's limits and footer show for its last reading; `hint` is set only while there is no
-/// current one.
-pub fn card_usage(usage: Option<&Usage>, now: f64, hint: &str) -> CardUsage {
-    let Some(usage) = usage else {
-        return CardUsage {
-            bars: Vec::new(),
-            footer: "Not measured yet".into(),
-            hint: Some(hint.into()),
-            resets: None,
-        };
-    };
-    if !plan_reading_fresh(usage.at, now) {
-        let footer = match plan_age(usage.at, now) {
-            Some(age) => format!("No current reading \u{b7} last measured {age}"),
-            None => "No current reading".into(),
-        };
-        return CardUsage { bars: Vec::new(), footer, hint: Some(hint.into()), resets: None };
-    }
-    let age = plan_age(usage.at, now).unwrap_or_else(|| "just now".into());
-    CardUsage {
-        bars: order_limits(&usage.limits).into_iter().map(|l| bar_for(l, now)).collect(),
-        footer: format!("Updated {age}"),
-        hint: None,
-        resets: card_resets(&usage.resets, now),
-    }
 }
 
 #[cfg(test)]
@@ -286,63 +251,57 @@ mod tests {
         assert_eq!(reset_in(None, NOW), None);
     }
 
-    #[test]
-    fn bars_turn_warning_at_70_and_danger_at_90() {
-        assert_eq!(
-            [69, 70, 89, 90].map(bar_level),
-            [BarLevel::Ok, BarLevel::Warn, BarLevel::Warn, BarLevel::Danger]
-        );
+    fn usage(mins_ago: f64, limits: Vec<Limit>, resets: Vec<Reset>) -> Usage {
+        Usage { at: NOW - mins_ago * MIN, limits, resets }
     }
 
     #[test]
-    fn only_a_fresh_reading_shows_percentages() {
-        assert_eq!(card_usage(None, NOW, "h").footer, "Not measured yet");
-        let stale = Usage {
-            at: NOW - 3.0 * 60.0 * MIN,
-            limits: vec![limit("five_hour", 50, None)],
-            resets: vec![],
-        };
-        let card = card_usage(Some(&stale), NOW, "h");
-        assert!(card.bars.is_empty(), "a stale reading shows no bars");
-        assert_eq!(card.footer, "No current reading \u{b7} last measured 3 h ago");
-        assert_eq!(card.hint.as_deref(), Some("h"));
-        let fresh = Usage {
-            at: NOW - 5.0 * MIN,
-            limits: vec![
-                limit("seven_day", 95, Some(&iso(90.0))),
-                limit("five_hour", 10, Some(&iso(-1.0))),
-            ],
-            resets: vec![],
-        };
-        let card = card_usage(Some(&fresh), NOW, "h");
-        assert_eq!(card.footer, "Updated 5 min ago");
-        assert_eq!(card.hint, None);
-        assert_eq!(
-            card.bars,
-            [
-                Bar {
-                    label: "5-hour".into(),
-                    pct: None,
-                    note: Some("reset since last reading".into()),
-                    level: None
-                },
-                Bar {
-                    label: "Weekly".into(),
-                    pct: Some(95),
-                    note: Some("resets in 1h 30m".into()),
-                    level: Some(BarLevel::Danger),
-                },
-            ]
-        );
+    fn a_row_shows_the_two_limits_and_its_tip_all_of_them() {
+        let limits = vec![
+            limit("seven_day_opus", 12, None),
+            limit("seven_day", 71, Some(&iso(36.0 * 60.0))),
+            limit("five_hour", 42, Some(&iso(90.0))),
+        ];
+        let line = usage_line(&usage(5.0, limits.clone(), vec![]), NOW).unwrap();
+        assert_eq!(line.text, "5 h 42 % \u{b7} week 71 %");
+        let tip: Vec<&str> = line.tip.lines().collect();
+        let all = [
+            "5-hour 42 %, resets in 1h 30m",
+            "Weekly 71 %, resets in 1d 12h",
+            "Weekly \u{b7} Opus 12 %",
+        ];
+        assert_eq!(tip[..3], all);
+        assert!(tip[3].starts_with("As of ") && tip.len() == 4, "{tip:?}");
+        // Hours later the 5-hour window has reset, the week still counts; one without a reset
+        // time says nothing any more.
+        let mut old = usage(300.0, limits, vec![]);
+        old.limits[2].resets_at = Some(iso(-1.0));
+        let line = usage_line(&old, NOW).unwrap();
+        assert_eq!((line.text.as_str(), line.tip.lines().count()), ("week 71 %", 2));
+        old.limits.remove(1);
+        assert_eq!(usage_line(&old, NOW), None);
+        let other = usage(1.0, vec![limit("extra_usage", 9, None)], vec![]);
+        assert_eq!(usage_line(&other, NOW).unwrap().text, "Extra usage 9 %");
+    }
+
+    #[test]
+    fn a_time_reads_short_today_and_with_its_day_else() {
+        // NOW is 2027-01-15T08:00Z, a Friday.
+        let at = |hours: f64| time_label_in(NOW + hours * 60.0 * MIN, NOW, &chrono::Utc).unwrap();
+        assert_eq!(at(-1.0), "07:00");
+        assert_eq!(at(7.5), "15:30");
+        assert_eq!(at(-24.0), "Thu 08:00");
+        assert_eq!(at(6.0 * 24.0), "Thu 08:00");
+        assert_eq!(at(-13.0 * 24.0), "2 Jan 08:00");
     }
 
     fn reset(left: u32, mins: Option<f64>) -> Reset {
         Reset { left, ends_at: mins.map(iso) }
     }
 
-    /// #679: a card counts the limit resets not ended yet, its tip says when they end.
+    /// #679: a row counts the limit resets not ended yet, its tip says when they end.
     #[test]
-    fn a_card_counts_the_limit_resets_and_its_tip_names_their_end() {
+    fn a_row_counts_the_limit_resets_and_its_tip_names_their_end() {
         // NOW is 2027-01-15T08:00Z: 30 days on is in February wherever this runs.
         let month = Some(30.0 * 24.0 * 60.0);
         let one = card_resets(&[reset(1, month)], NOW).unwrap();
@@ -356,31 +315,18 @@ mod tests {
         assert_eq!(several.label, "3 limit resets", "the one ended is not counted");
         assert!(several.tip.starts_with("1 until "), "{}", several.tip);
         assert!(several.tip.contains(" Feb 2027, 2 with no end date. "), "{}", several.tip);
-        let fresh = Usage {
-            at: NOW - MIN,
-            limits: vec![limit("five_hour", 1, None)],
-            resets: three.to_vec(),
-        };
-        assert_eq!(card_usage(Some(&fresh), NOW, "h").resets, Some(several));
+        let fresh = usage(1.0, vec![limit("five_hour", 1, None)], three.to_vec());
+        assert_eq!(usage_line(&fresh, NOW).unwrap().resets, Some(several));
     }
 
-    /// #679: with none, all ended, or only a reading gone stale, a card says nothing of resets.
+    /// #679: with none, all ended, or only a reading gone stale, a row says nothing of resets.
     #[test]
-    fn a_card_without_a_limit_reset_says_nothing_of_them() {
+    fn a_row_without_a_limit_reset_says_nothing_of_them() {
         assert_eq!(card_resets(&[], NOW), None);
         assert_eq!(card_resets(&[reset(2, Some(-1.0))], NOW), None);
-        let limits = vec![limit("five_hour", 1, None)];
-        let none = Usage { at: NOW - MIN, limits: limits.clone(), resets: vec![] };
-        assert_eq!(card_usage(Some(&none), NOW, "h").resets, None);
-        let stale = Usage { at: NOW - 60.0 * MIN, limits, resets: vec![reset(1, None)] };
-        assert_eq!(card_usage(Some(&stale), NOW, "h").resets, None);
-        assert_eq!(card_usage(None, NOW, "h").resets, None);
-    }
-
-    #[test]
-    fn the_hint_names_the_switches_while_they_are_off() {
-        assert!(usage_hint(true, false).starts_with("Usage is measured while"));
-        assert!(usage_hint(false, false).starts_with("Turn on"));
-        assert!(usage_hint(true, true).contains("Keychain"));
+        let limits = vec![limit("five_hour", 1, Some(&iso(200.0)))];
+        assert_eq!(usage_line(&usage(1.0, limits.clone(), vec![]), NOW).unwrap().resets, None);
+        let stale = usage(60.0, limits, vec![reset(1, None)]);
+        assert_eq!(usage_line(&stale, NOW).unwrap().resets, None);
     }
 }

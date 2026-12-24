@@ -13,6 +13,10 @@ trunkr_config = { path = "../config" }
 trunkr_core = { path = "../core" }
 trunkr_git = { path = "../git" }
 serde_json = "1"
+log = "0.4"
+# Codex's `config.toml` for an account, from System's with its comments and order kept. Already
+# built for trunkr_core.
+toml_edit = "0.22"
 # The user's time zone for a transcript line's day (`chrono::Local`); gpui builds it already.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # A note's id folds accents: NFD, then every `\p{Diacritic}` dropped. Both already built for idna,

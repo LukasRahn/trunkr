@@ -22,7 +22,6 @@ use trunkr_account::AuthStatus;
 use trunkr_account::copy::{
     Mode, SyncShown, address_unconfirmed, premium_row, status_line, totp_row,
 };
-use trunkr_config::paths::trunkr_home;
 use trunkr_config::repair::Config;
 use trunkr_core::agent_tools;
 use trunkr_core::cat as title_cat;
@@ -43,15 +42,11 @@ use trunkr_core::sound::{self, Sound};
 use trunkr_core::theme_file::Palette;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, clamp_font_size, clamp_to_range};
 use trunkr_discord::presence_enabled;
-use trunkr_pulse::account_card::{Bar, BarLevel, CardResets, USAGE_PAGE, card_usage, usage_hint};
-use trunkr_pulse::accounts::{AccountStatus, account_statuses, profile_dir};
-use trunkr_pulse::plugins_copy::CopyResult;
 use trunkr_secrets::SafeStorage;
 use trunkr_ui::motion::{self, Curve, Motion, Side};
 use trunkr_ui::{
-    Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, HoverLook, Hovering, MenuFamily,
-    MenuItem, Pressed, ScrollArea, Select, SelectEvent, Size, TextArea, TextField, TextFieldEvent,
-    TextFieldOptions, Tip, chrome, confirm, hovering, hsla, info_tip, open_dialog, open_dropdown,
+    Button, ButtonVariant, HoverLook, Hovering, ScrollArea, Select, SelectEvent, Size, TextArea,
+    TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, confirm, hovering, hsla, info_tip,
     shadow, toast_refused, ui_font,
 };
 use trunkr_update::status::Phase;
@@ -60,6 +55,7 @@ use super::Workspace;
 
 mod account_store;
 mod add_account;
+mod agents;
 pub(super) mod forwards;
 mod mcp;
 mod ssh;
@@ -67,7 +63,6 @@ mod ssh_sessions;
 mod theme_history;
 use crate::config::{AppConfig, data_dir, keystore, set_setting, setting, setting_value};
 use crate::icons;
-use account_store::{add_account, without_account};
 
 actions!(workspace, [OpenSettings]);
 // Settings on one page, for the account menu's links (#579) and a script.
@@ -330,10 +325,8 @@ pub(super) enum Cat {
     Terminal,
     Appearance,
     Keys,
-    /// Claude Code accounts: the default, the cards, adding one.
-    Claude,
-    /// Trunkr Pulse: what each pane's agent is doing.
-    Pulse,
+    /// The agents, their permissions and accounts, and what tells the user that one waits.
+    Agents,
     /// The agent tools (#472), in a build that has them.
     Tools,
     /// The MCP library (#629), in a build that has it.
@@ -353,12 +346,11 @@ pub(super) enum Cat {
 }
 
 impl Cat {
-    const ALL: [Cat; 14] = [
+    const ALL: [Cat; 13] = [
         Cat::Terminal,
         Cat::Appearance,
         Cat::Keys,
-        Cat::Claude,
-        Cat::Pulse,
+        Cat::Agents,
         Cat::Tools,
         Cat::Library,
         Cat::Ssh,
@@ -375,8 +367,7 @@ impl Cat {
             Cat::Terminal => "Terminal",
             Cat::Appearance => "Appearance",
             Cat::Keys => "Keyboard",
-            Cat::Claude => "Claude accounts",
-            Cat::Pulse => "Agent status",
+            Cat::Agents => "Agents",
             Cat::Tools => "Agent tools",
             Cat::Library => "MCP library",
             Cat::Ssh => "SSH",
@@ -395,8 +386,7 @@ impl Cat {
             Cat::Terminal => "Shell, font and scrolling.",
             Cat::Appearance => "Theme, size and motion.",
             Cat::Keys => "Shortcuts for panes and the app.",
-            Cat::Claude => "Which Claude Code login a terminal uses.",
-            Cat::Pulse => "What each pane's agent is doing.",
+            Cat::Agents => "Their accounts, what they may do, and how they reach you.",
             Cat::Tools => "What agents can ask Trunkr for.",
             Cat::Library => "MCP servers, skills and plugins for your agents.",
             Cat::Ssh => "Servers and groups of servers.",
@@ -413,7 +403,7 @@ impl Cat {
     fn group(self) -> &'static str {
         match self {
             Cat::Terminal | Cat::Appearance | Cat::Keys => "General",
-            Cat::Claude | Cat::Pulse | Cat::Tools | Cat::Library => "Agents",
+            Cat::Agents | Cat::Tools | Cat::Library => "Agents",
             Cat::Ssh | Cat::Forwards => "Connections",
             Cat::Account | Cat::Sync => "You",
             Cat::Discord | Cat::Help | Cat::Admin => "App",
@@ -425,8 +415,7 @@ impl Cat {
             Cat::Terminal => icons::NAV_TERMINAL,
             Cat::Appearance => icons::NAV_APPEARANCE,
             Cat::Keys => icons::NAV_KEYS,
-            Cat::Claude => icons::NAV_CLAUDE,
-            Cat::Pulse => icons::NAV_PULSE,
+            Cat::Agents => icons::NAV_AGENTS,
             Cat::Tools => icons::NAV_TOOLS,
             Cat::Library => icons::NAV_LIBRARY,
             Cat::Ssh => icons::NAV_SSH,
@@ -446,11 +435,8 @@ pub(super) enum SettingsEvent {
     ReplayTour,
     /// Updates & help's "Show": the panel closes and every release's notes come up.
     WhatsNew,
-    /// A login account's Sign in: a tab running `claude` under it, whose first run signs in.
-    SignIn {
-        id: String,
-        name: String,
-    },
+    /// An account's Sign in: the panel closes and a tab runs the agent's own.
+    SignIn(agents::SignIn),
     /// Updates & help's "Restart & install": the panel closes and the restart is asked.
     RestartToUpdate,
 }
@@ -468,9 +454,6 @@ pub(super) struct SettingsPanel {
     theme: Entity<Select>,
     /// What the Theme select was built from ([`theme_rows`]).
     theme_from: ThemeRows,
-    default_account: Entity<Select>,
-    /// What the default account's picker was built from ([`SettingsPanel::account_source`]).
-    default_from: (Vec<Value>, Option<Value>),
     start_command: Entity<TextArea>,
     /// What `start_command` showed when the panel opened ([`crate::config::confirm_typed`]).
     shown_start: String,
@@ -479,12 +462,12 @@ pub(super) struct SettingsPanel {
     /// Search (#581): the field on top of the nav, and the row a pick goes to once it is drawn.
     search: Entity<TextField>,
     reveal: Option<&'static str>,
-    /// The account cards' facts (email, plan), read when the panel opens or the list changes.
-    statuses: Vec<AccountStatus>,
     /// The keystore opens: API keys and SSH passwords can be stored.
     keystore: bool,
     /// While the Discord page is up, its status line follows the connection.
     _discord_status: Option<Task<()>>,
+    /// The Agents page, only while it shows: it looks at the accounts' logins then.
+    agents: Option<Entity<agents::AgentsPage>>,
     /// The Admin page, made when it first shows; its fresh invite codes go with the panel.
     admin: Option<Entity<super::settings_admin::AdminPage>>,
     /// The MCP library's page (#629), made when it first shows.
@@ -500,7 +483,6 @@ pub(super) struct SettingsPanel {
     workspace: WeakEntity<Workspace>,
     /// The remote tmux sessions listed under a keep-alive profile.
     ssh_sessions: Option<ssh_sessions::SshSessions>,
-    _default_changed: Subscription,
     _theme_changed: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -511,42 +493,8 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// What an account row's menu does with the account's id and name.
-type RowAct = fn(&mut SettingsPanel, String, String, &mut Window, &mut Context<SettingsPanel>);
-
-/// An account card's ⋯ (#580): Copy plugins for a login account, Set as default (✓ on the
-/// default), and Remove…, which asks.
-fn account_row_menu(
-    panel: &WeakEntity<SettingsPanel>,
-    id: &str,
-    name: &str,
-    login: bool,
-    is_default: bool,
-) -> Vec<MenuItem> {
-    let on = |f: RowAct| {
-        let (panel, id, name) = (panel.clone(), id.to_owned(), name.to_owned());
-        move |window: &mut Window, cx: &mut App| {
-            let _ = panel.update(cx, |p, cx| f(p, id.clone(), name.clone(), window, cx));
-        }
-    };
-    let mut items = Vec::new();
-    if login {
-        items.push(MenuItem::item("Copy plugins\u{2026}", on(SettingsPanel::copy_plugins)));
-    }
-    let set = MenuItem::item("Set as default", on(|p, id, _, _, cx| p.set_default(id, cx)));
-    items.push(if is_default { set.current(true).inert() } else { set.current(false) });
-    items.push(MenuItem::Separator);
-    items.push(MenuItem::item("Remove\u{2026}", on(SettingsPanel::remove_account)).danger());
-    items
-}
-
 pub(super) fn config_of(cx: &App) -> Option<&Config> {
     cx.try_global::<AppConfig>().map(|c| &c.0.config)
-}
-
-fn accounts(cx: &App) -> Vec<Value> {
-    let list = config_of(cx).and_then(|c| c.get("claudeAccounts")).and_then(Value::as_array);
-    list.cloned().unwrap_or_default()
 }
 
 impl SettingsPanel {
@@ -575,7 +523,6 @@ impl SettingsPanel {
             area
         });
         let shown_start = start_command.read(cx).text(cx).to_string();
-        let (default_account, default_changed) = Self::account_select(cx);
         // A panel closed within a highlight's moment left it set: never carried into this one.
         cx.default_global::<Spots>().lit.set(None);
         let search = cx.new(|cx| {
@@ -607,12 +554,8 @@ impl SettingsPanel {
                     }
                 }
             }),
-            // Every save shows at once: this panel's, a sync's, the zoom's. A sync that changed the
-            // accounts or the default builds the default's picker anew (#612).
+            // Every save shows at once: this panel's, a sync's, the zoom's.
             cx.observe_global::<AppConfig>(|this, cx| {
-                if this.default_from != Self::account_source(cx) {
-                    this.accounts_changed(cx);
-                }
                 if this.theme_from != theme_rows(cx) {
                     this.themes_changed(cx);
                 }
@@ -661,18 +604,16 @@ impl SettingsPanel {
             shell,
             theme,
             theme_from: theme_rows(cx),
-            default_account,
-            default_from: Self::account_source(cx),
             start_command,
             shown_start,
             recording: None,
             search,
             reveal: None,
-            statuses: Self::statuses(cx),
             keystore: data_dir(cx)
                 .and_then(|dir| SafeStorage::open_read_only(&dir).ok())
                 .is_some_and(|s| s.is_available()),
             _discord_status: None,
+            agents: None,
             admin: None,
             library: None,
             account_page: None,
@@ -680,7 +621,6 @@ impl SettingsPanel {
             forwards: None,
             workspace,
             ssh_sessions: None,
-            _default_changed: default_changed,
             _theme_changed: theme_changed,
             _subscriptions: subscriptions,
         }
@@ -704,28 +644,6 @@ impl SettingsPanel {
     fn leave(&mut self, event: SettingsEvent, cx: &mut Context<Self>) {
         self.commit_start_command(cx);
         cx.emit(event);
-    }
-
-    fn statuses(cx: &App) -> Vec<AccountStatus> {
-        trunkr_home().map(|home| account_statuses(&accounts(cx), &home)).unwrap_or_default()
-    }
-
-    /// The default account's picker: System, then every account.
-    fn account_select(cx: &mut Context<Self>) -> (Entity<Select>, Subscription) {
-        let list = accounts(cx);
-        let current = setting_value(cx, "defaultClaudeAccountId").and_then(Value::as_str);
-        let at = list.iter().position(|a| Some(text(a, "id")) == current).map_or(0, |i| i + 1);
-        let mut names = vec![SharedString::from("System")];
-        names.extend(list.iter().map(|a| SharedString::from(text(a, "name").to_owned())));
-        let ids: Vec<Value> = list.iter().map(|a| json!(text(a, "id"))).collect();
-        let select = cx.new(|cx| Select::new(Size::Compact, names, at, cx));
-        let changed = cx.subscribe(&select, move |this, _, SelectEvent::Changed(i), cx| {
-            // The row's own account, whatever the config lists by now.
-            let id = i.checked_sub(1).and_then(|i| ids.get(i).cloned()).unwrap_or(Value::Null);
-            set_setting(cx, "defaultClaudeAccountId", id);
-            this.default_from = Self::account_source(cx);
-        });
-        (select, changed)
     }
 
     /// The Theme select, its rows as [`theme_rows`] has them now.
@@ -775,42 +693,6 @@ impl SettingsPanel {
     /// Whether a row of the Keys page waits for a chord: the way back's key is that chord then.
     pub(super) fn is_recording(&self) -> bool {
         self.recording.is_some()
-    }
-
-    /// What the default account's picker lists: the accounts, and the default it marks.
-    fn account_source(cx: &App) -> (Vec<Value>, Option<Value>) {
-        (accounts(cx), setting_value(cx, "defaultClaudeAccountId").cloned())
-    }
-
-    /// The accounts changed: the cards and the default picker follow.
-    fn accounts_changed(&mut self, cx: &mut Context<Self>) {
-        self.statuses = Self::statuses(cx);
-        (self.default_account, self._default_changed) = Self::account_select(cx);
-        self.default_from = Self::account_source(cx);
-        cx.notify();
-    }
-
-    fn remove_account(
-        &mut self,
-        id: String,
-        name: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let this = cx.weak_entity();
-        let title = format!("Remove account \u{201c}{name}\u{201d}?");
-        let body = "The login/profile folder on disk is kept.";
-        confirm(window, cx, title, body, "Remove account", "Cancel", move |remove, _, cx| {
-            if remove {
-                crate::config::update(cx, |c| without_account(c, &id));
-                let _ = this.update(cx, |this, cx| this.accounts_changed(cx));
-            }
-        });
-    }
-
-    fn set_default(&mut self, id: String, cx: &mut Context<Self>) {
-        set_setting(cx, "defaultClaudeAccountId", json!(id));
-        self.accounts_changed(cx);
     }
 
     fn set_start_command(&mut self, command: &str, cx: &mut Context<Self>) {
@@ -930,6 +812,14 @@ impl SettingsPanel {
                 None => self.admin = Some(cx.new(super::settings_admin::AdminPage::new)),
             }
         }
+        self.agents = match (cat, self.agents.take()) {
+            (Cat::Agents, None) => {
+                let panel = cx.weak_entity();
+                Some(cx.new(|cx| agents::AgentsPage::new(panel, cx)))
+            }
+            (Cat::Agents, page) => page,
+            _ => None,
+        };
         // Made when it first shows: that is also the first look at the website's list (#629).
         // It opens on its servers (#637), where a search's rows are.
         if cat == Cat::Library {
@@ -1244,10 +1134,11 @@ impl SettingsPanel {
             })
     }
 
-    /// Agent status: Trunkr Pulse's switches and Resume agent sessions.
-    fn render_pulse(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+    /// The agents, and under them what tells the user that one waits: agent status, its
+    /// notifications, messages and sounds, and Resume agent sessions.
+    fn render_agents(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let pulse = setting_value(cx, "pulse").cloned().unwrap_or(Value::Null);
-        // The rest only works with Live status per pane (`PULSE[0]`): indented under it.
+        // The rest only works with agent status (`PULSE[0]`): indented under it.
         let live = pulse[PULSE[0]] == true;
         let ids: [&str; PULSE.len()] = ["set-pulse-0", "set-pulse-1", "set-pulse-2"];
         let mut switches: Vec<AnyElement> = PULSE
@@ -1275,286 +1166,10 @@ impl SettingsPanel {
             set_setting(cx, "resumeAgentSessions", json!(on))
         });
         switches.push(resume.under(live).into_any_element());
-        div().child(card(switches, t))
-    }
-
-    /// Claude accounts: the default first, then every account a card of its own (#1204), and
-    /// the way to add one (a dialog, #580).
-    fn render_claude(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let list = accounts(cx);
-        let cards: Vec<AnyElement> = list.iter().map(|a| self.account_card(a, t, cx)).collect();
-        let cards = if cards.is_empty() {
-            div()
-                .px(px(14.0))
-                .py(px(14.0))
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_faint))
-                .child("No accounts yet.")
-        } else {
-            div().flex().flex_col().gap(px(10.0)).children(cards)
-        };
-        let default =
-            irow("set-default-account", div().w(px(220.0)).child(self.default_account.clone()), t);
-        let panel = cx.entity().downgrade();
-        let add = Button::new("set-account-add", row_of("set-account-add").label)
-            .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
-            .on_press(move |_, window, cx| {
-                add_account::ask(panel.clone(), window, cx);
-            });
         div()
-            .child(card(vec![default], t))
-            .child(eyebrow("Accounts", false, t))
-            .child(cards)
-            .child(div().mt(px(10.0)).flex().child(spot("set-account-add", add)))
-    }
-
-    /// One account as a card: a status dot, the name with its plan and Default pills over its
-    /// email, Sign in and ⋯ (#580); the plan limits the Pulse hook last measured, with their reset
-    /// times; and how fresh that is.
-    fn account_card(&self, account: &Value, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
-        let id = text(account, "id").to_owned();
-        let name = text(account, "name").to_owned();
-        let login = text(account, "kind") == "login";
-        let key = hash(&id);
-        let is_default = setting_value(cx, "defaultClaudeAccountId").and_then(Value::as_str)
-            == Some(id.as_str());
-        let status = self.statuses.iter().find(|s| match s {
-            AccountStatus::Login { id: of, .. } | AccountStatus::ApiKey { id: of } => *of == id,
-        });
-        // The dot: signed in (bright), not signed in (warning), or nothing to say.
-        let (signed_in, meta, plan, usage) = match status {
-            Some(AccountStatus::Login { signed_in, email, plan, usage, .. }) => {
-                let meta = email.clone().unwrap_or_else(|| {
-                    if *signed_in { "Signed in" } else { "Not signed in" }.to_owned()
-                });
-                (Some(*signed_in), meta, plan.clone(), usage.as_ref())
-            }
-            _ => (None, if login { "Login" } else { "API key" }.to_owned(), None, None),
-        };
-        let dot = match signed_in {
-            Some(true) => t.text,
-            Some(false) => t.warning,
-            None => t.text_faint,
-        };
-        let dot_tip = match signed_in {
-            Some(true) => "Signed in",
-            Some(false) => "Not signed in",
-            None => "",
-        };
-        let word = |text: SharedString| {
-            div()
-                .flex_none()
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_dim))
-                .child(text)
-        };
-        let identity = div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(px(3.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .min_w(px(0.0))
-                    .child(
-                        trunkr_ui::cut_text(("set-account-name", key), name.clone())
-                            .text_size(px(tokens::UI_FONT_MD))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(hsla(t.text)),
-                    )
-                    .children(plan.map(|plan| word(plan.into())))
-                    .when(is_default, |d| d.child(word("Default".into()))),
-            )
-            .child(
-                trunkr_ui::cut_text(("set-account-meta", key), meta)
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_faint)),
-            );
-        let sign_in = (signed_in == Some(false)).then(|| {
-            let (id, name) = (id.clone(), name.clone());
-            let button = Button::new(("set-account-signin", key), "Sign in")
-                .size(Size::Compact)
-                .variant(ButtonVariant::Standard)
-                .on_press(cx.listener(move |this, _: &Pressed, _, cx| {
-                    this.leave(SettingsEvent::SignIn { id: id.clone(), name: name.clone() }, cx)
-                }));
-            Tip::new(
-                ("set-account-signin-tip", key),
-                "Open a tab that runs claude in this account to sign in",
-                button,
-            )
-        });
-        let more = {
-            let this = cx.entity().downgrade();
-            let (id, name) = (id.clone(), name.clone());
-            let button = div()
-                .id(("set-account-more", key))
-                .relative()
-                .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(22.0))
-                .rounded(trunkr_ui::rpx(5.0))
-                .cursor_pointer()
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_faint))
-                .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
-                .on_click(move |event: &ClickEvent, window, cx| {
-                    let items = account_row_menu(&this, &id, &name, login, is_default);
-                    open_dropdown(window, cx, MenuFamily::Floating, event.position(), items);
-                })
-                .child("\u{22ef}");
-            Tip::new(("set-account-more-tip", key), "More", button)
-        };
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .pt(px(14.0))
-            .pr(px(14.0))
-            .pb(px(12.0))
-            .pl(px(16.0))
-            .child(
-                Tip::new(
-                    ("set-account-dot", key),
-                    dot_tip,
-                    div().size(px(8.0)).rounded_full().bg(hsla(dot)),
-                )
-                .self_start()
-                .mt(px(7.0))
-                .flex_none(),
-            )
-            .child(identity)
-            .children(sign_in)
-            .child(more);
-        // The limits, or one sentence in the footer.
-        let (bars, foot, hint, empty, resets) = match (login, signed_in) {
-            (false, _) => {
-                (Vec::new(), "Billed per token \u{2014} no plan limits.".to_owned(), None, false, None)
-            }
-            (true, None) => (Vec::new(), "Status unavailable.".to_owned(), None, false, None),
-            (true, Some(false)) => (
-                Vec::new(),
-                "Not signed in yet. \u{201c}Sign in\u{201d} opens a tab that runs claude, which logs in."
-                    .to_owned(),
-                None,
-                true,
-                None,
-            ),
-            (true, Some(true)) => {
-                let pulse = setting_value(cx, "pulse").cloned().unwrap_or(Value::Null);
-                let hint = usage_hint(pulse["enabled"] == true, cfg!(target_os = "macos"));
-                let view = card_usage(usage, trunkr_core::clock::epoch_now_ms() as f64, &hint);
-                (view.bars, view.footer, view.hint, false, view.resets)
-            }
-        };
-        let has_bars = !bars.is_empty();
-        let limits = has_bars.then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(9.0))
-                .pr(px(16.0))
-                .pb(px(2.0))
-                .pl(px(36.0))
-                .children(bars.into_iter().map(|bar| limit_row(bar, t)))
-        });
-        let footer = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .text_size(px(tokens::UI_FONT_XS))
-            .line_height(relative(1.5))
-            .map(|d| {
-                if empty {
-                    d.mr(px(14.0))
-                        .mb(px(14.0))
-                        .ml(px(36.0))
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-                        .bg(hsla(t.hover))
-                        .text_color(hsla(t.text_dim))
-                } else {
-                    d.pt(px(if has_bars { 12.0 } else { 10.0 }))
-                        .pr(px(16.0))
-                        .pb(px(13.0))
-                        .pl(px(36.0))
-                        .text_color(hsla(t.text_faint))
-                }
-            })
-            .child(foot)
-            .children(hint.map(|hint| info_tip(("set-account-hint", key), hint)))
-            .children(resets.map(|resets| resets_link(key, resets, t)));
-        div()
-            .bg(hsla(t.bg_elev))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-            .overflow_hidden()
-            .child(head)
-            .children(limits)
-            .child(footer)
-            .into_any_element()
-    }
-
-    /// Copy plugins (`copyAccountPlugins`): asked first, as it writes into the account's folder,
-    /// then run off the UI thread; the toast says what came of it.
-    fn copy_plugins(
-        &mut self,
-        id: String,
-        name: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let title = format!("Copy system plugins into \u{201c}{name}\u{201d}?");
-        let mut opts = DialogOptions::new(
-            title,
-            vec![
-                Choice::new("Cancel", ChoiceKind::Normal, false),
-                Choice::new("Copy plugins", ChoiceKind::Primary, true),
-            ],
-        );
-        opts.body = Some(
-            "Copies the plugins from your default Claude install into this account. Existing \
-             plugins are kept; nothing is removed. Takes effect in a new Claude session in this \
-             account."
-                .into(),
-        );
-        open_dialog(window, cx, opts, move |ok, window, cx| {
-            if !ok {
-                return;
-            }
-            let dirs = crate::pulse::claude_dir()
-                .zip(trunkr_home().and_then(|home| profile_dir(&home, &id)));
-            let Some((source, target)) = dirs else {
-                return trunkr_ui::toast_refused(
-                    window,
-                    cx,
-                    "Could not copy plugins: no Claude folder",
-                );
-            };
-            let copy = cx.background_executor().spawn(async move {
-                trunkr_pulse::plugins_copy::copy_system_plugins_into(&source, &target)
-            });
-            window
-                .spawn(cx, async move |cx| {
-                    let result = copy.await;
-                    let _ = cx.update(|window, cx| {
-                        let said = copy_toast(&result, &name);
-                        match result {
-                            Ok(_) => trunkr_ui::toast(window, cx, said),
-                            Err(_) => trunkr_ui::toast_refused(window, cx, said),
-                        }
-                    });
-                })
-                .detach();
-        });
+            .children(self.agents.clone())
+            .child(eyebrow(index::NEEDS_YOU, false, t))
+            .child(card(switches, t))
     }
 
     /// The agent tools (#472): the switch, which agents get them, and what they can ask for, each
@@ -2135,8 +1750,7 @@ impl SettingsPanel {
             Cat::Terminal => self.render_terminal(t, cx),
             Cat::Appearance => self.render_appearance(t, cx),
             Cat::Keys => self.render_keys(t, cx),
-            Cat::Claude => self.render_claude(t, cx),
-            Cat::Pulse => self.render_pulse(t, cx),
+            Cat::Agents => self.render_agents(t, cx),
             Cat::Tools => self.render_tools(t, cx),
             Cat::Library => div().children(self.library.clone()),
             Cat::Ssh => self.render_ssh(t, cx),
@@ -2616,7 +2230,7 @@ fn row_shown(id: &str, cx: &App) -> bool {
         "set-account-premium" => crate::account::state(cx).premium.is_some(),
         "set-cat" | "set-cat-sound" => Flags::this_build().title_bar_cat,
         id if id.starts_with("set-sync-") => super::settings_sync::row_shown(id, cx),
-        _ => true,
+        _ => agents::row_shown(id, cx),
     }
 }
 
@@ -2984,8 +2598,8 @@ fn set_pulse(window: &mut Window, cx: &mut App, key: &str, on: bool) {
     .detach();
 }
 
-/// One of Agent status' sounds (#758): its own file (whole on hover) or Built-in, ✕ back to that,
-/// Choose… and Play. Indented under Live status as the switch is, still while the sounds are
+/// One of the agents' sounds (#758): its own file (whole on hover) or Built-in, ✕ back to that,
+/// Choose… and Play. Indented under agent status as the switch is, still while the sounds are
 /// off.
 fn sound_row(which: Sound, enabled: bool, t: &ChromeTheme, cx: &App) -> AnyElement {
     let id = match which {
@@ -3083,90 +2697,6 @@ fn save_pulse(cx: &mut App, key: &str, on: bool) {
     pulse[key] = json!(on);
     let pulse = pulse.clone();
     set_setting(cx, "pulse", pulse);
-}
-
-/// What Copy plugins says when it is done.
-fn copy_toast(result: &std::io::Result<CopyResult>, name: &str) -> String {
-    match result {
-        Err(e) => format!("Could not copy plugins: {e}"),
-        Ok(CopyResult { copied: 0, skipped: 0 }) => "No system plugins found to copy".into(),
-        Ok(CopyResult { copied: 0, .. }) => "All system plugins were already present".into(),
-        Ok(CopyResult { copied, .. }) => {
-            let what = if *copied == 1 { "plugin" } else { "plugins" };
-            format!("Copied {copied} {what} into \u{201c}{name}\u{201d}")
-        }
-    }
-}
-
-/// A card's limit resets (#679) at the footer's end: a click opens Claude's usage page, where the
-/// user uses one. The app never uses one itself: that cannot be undone.
-fn resets_link(key: usize, resets: CardResets, t: &ChromeTheme) -> Tip {
-    let link = trunkr_ui::link(div().id(("set-account-resets", key)), t)
-        .debug_selector(|| "set-account-resets".into())
-        .flex_none()
-        .whitespace_nowrap()
-        .on_click(|_, _, cx| cx.open_url(USAGE_PAGE))
-        .child(format!("{} \u{2197}", resets.label));
-    Tip::new(("set-account-resets-tip", key), resets.tip, link).ml_auto().flex_none()
-}
-
-/// One limit of an account card: label, bar, percent, reset time, in columns that line up from row
-/// to row.
-fn limit_row(bar: Bar, t: &ChromeTheme) -> AnyElement {
-    let fill = match bar.level {
-        Some(BarLevel::Danger) => t.danger,
-        Some(BarLevel::Warn) => t.warning,
-        _ => t.text_dim,
-    };
-    let pct = bar.pct.map_or_else(|| "\u{2014}".to_owned(), |p| format!("{p}%"));
-    div()
-        .flex()
-        .items_center()
-        .gap(px(12.0))
-        .child(
-            div()
-                .flex_none()
-                .min_w(px(96.0))
-                .whitespace_nowrap()
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_dim))
-                .child(bar.label),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(60.0))
-                .h(px(6.0))
-                .rounded(trunkr_ui::rpx(3.0))
-                .bg(hsla(t.bg_active))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .rounded(trunkr_ui::rpx(3.0))
-                        .bg(hsla(fill))
-                        .w(relative(f32::from(bar.pct.unwrap_or(0)) / 100.0)),
-                ),
-        )
-        .child(
-            div()
-                .flex_none()
-                .w(px(34.0))
-                .text_right()
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(if bar.pct.is_some() { t.text } else { t.text_faint }))
-                .child(pct),
-        )
-        .child(
-            div()
-                .flex_none()
-                .min_w(px(120.0))
-                .whitespace_nowrap()
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_faint))
-                .child(bar.note.unwrap_or_default()),
-        )
-        .into_any_element()
 }
 
 impl Workspace {
@@ -3275,7 +2805,7 @@ impl Workspace {
         }
     }
 
-    /// Settings on `page`: a menu's link straight to a page ("Claude account settings"). A page no
+    /// Settings on `page`: a menu's link straight to a page ("Agent settings"). A page no
     /// longer listed shows Terminal, the panel open or not (#612).
     pub(super) fn open_settings_on(
         &mut self,
@@ -3320,7 +2850,7 @@ impl Workspace {
         cx.notify();
         match event {
             SettingsEvent::Closed => {}
-            SettingsEvent::SignIn { id, name } => self.sign_in(id, name, window, cx),
+            SettingsEvent::SignIn(to) => self.sign_in(to, window, cx),
             SettingsEvent::ReplayTour => {
                 self.start_tour_action(&super::onboarding::StartTour, window, cx);
             }
@@ -3333,19 +2863,23 @@ impl Workspace {
         }
     }
 
-    /// A tab in the home folder running `claude` under login account `id`: Claude Code's first run
-    /// in an empty profile is its sign-in.
-    fn sign_in(&mut self, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// A tab in the home folder that runs the agent's own sign-in on the account: this app sees
+    /// neither the password nor what comes of it.
+    fn sign_in(&mut self, to: &agents::SignIn, window: &mut Window, cx: &mut Context<Self>) {
+        // The user asked for it with that button.
+        if !trunkr_core::agents::is_bare_line(&to.line) {
+            self.confirm_commands([to.line.as_str()], cx);
+        }
         let launch = PaneLaunch {
-            account: Some(id.to_owned()),
-            start_command: Some("claude".to_owned()),
+            account: to.account.clone(),
+            start_command: Some(to.line.clone()),
             cwd: trunkr_config::paths::home_dir(),
             ..PaneLaunch::default()
         };
         let pane = self.open_pane(launch.clone(), window, cx);
         self.tabs.open_tab(pane, &launch);
         let index = self.tabs.active_index();
-        self.tabs.rename_tab(index, &format!("Claude \u{b7} {name}"));
+        self.tabs.rename_tab(index, &format!("{} \u{b7} {}", to.def.name, to.name));
         self.activate(pane, window, cx);
     }
 
@@ -3742,6 +3276,7 @@ mod key_tests {
 mod tests {
     use super::*;
     use gpui::Focusable;
+    use trunkr_ui::{MenuFamily, MenuItem};
 
     #[test]
     fn a_tool_row_is_a_plain_name_over_the_tools_own() {
@@ -3772,12 +3307,32 @@ mod tests {
     }
 
     /// The window drawn again, and what that started settled.
-    fn draw_now(cx: &mut gpui::VisualTestContext) {
+    pub(super) fn draw_now(cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
+    }
+
+    /// Settings on its Agents page, drawn, with `installed` found on this device.
+    pub(super) fn agents_page(
+        view: &Entity<Workspace>,
+        installed: &[&str],
+        cx: &mut gpui::VisualTestContext,
+    ) -> Entity<agents::AgentsPage> {
+        let found = installed.iter().map(|id| trunkr_core::agents::find(id).unwrap());
+        let found = found.map(|def| (def, def.commands[0])).collect();
+        cx.update(|window, cx| {
+            cx.set_global(crate::agents::Agents { found, looked_at: Some(trunkr_ui::mono_ms()) });
+            view.update(cx, |ws, cx| ws.open_settings_on(Cat::Agents, window, cx));
+        });
+        cx.run_until_parked();
+        draw_now(cx);
+        cx.update(|_, cx| {
+            let (panel, _) = view.read(cx).open.settings.as_ref().unwrap();
+            panel.read(cx).agents.clone().unwrap()
+        })
     }
 
     /// Nothing moves (#1088): Settings' card comes 8 px down over 160 ms of real time, so a place
@@ -4404,17 +3959,6 @@ mod tests {
         assert_eq!(every(cx), [false, false], "Ask lit while the forward goes without a card");
     }
 
-    #[test]
-    fn copy_plugins_says_what_it_did() {
-        let done = |copied, skipped| copy_toast(&Ok(CopyResult { copied, skipped }), "Work");
-        assert_eq!(done(0, 0), "No system plugins found to copy");
-        assert_eq!(done(0, 3), "All system plugins were already present");
-        assert_eq!(done(1, 0), "Copied 1 plugin into \u{201c}Work\u{201d}");
-        assert_eq!(done(4, 1), "Copied 4 plugins into \u{201c}Work\u{201d}");
-        let err = std::io::Error::other("locked");
-        assert_eq!(copy_toast(&Err(err), "Work"), "Could not copy plugins: locked");
-    }
-
     /// The Reset all button is as far from the list's line above as from the line below (#193).
     #[gpui::test]
     fn reset_all_is_centred_in_its_row(cx: &mut gpui::TestAppContext) {
@@ -4502,59 +4046,12 @@ mod tests {
         assert_eq!(shown(None, cx), [false; 4], "not known: no ring, and no Premium row");
     }
 
-    /// #679: an account card shows the limit resets the account can use, and a click on them
-    /// opens Claude's usage page (the app never uses one); without any it shows nothing of them.
-    #[gpui::test]
-    fn a_limit_reset_on_an_account_card_opens_claudes_usage_page(cx: &mut gpui::TestAppContext) {
-        use trunkr_pulse::accounts::{Limit, Reset, Usage};
-        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
-        cx.update(|_, cx| {
-            crate::config::update(cx, |c| {
-                let mut c = c.clone();
-                let work = json!([{"id": "w", "name": "Work", "kind": "login"}]);
-                c.insert("claudeAccounts".into(), work);
-                c
-            })
-        });
-        cx.update(|window, cx| {
-            view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
-        });
-        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-        // The card as a current reading with `resets` draws it: where its resets are, if shown.
-        let card = |resets: Vec<Reset>, cx: &mut gpui::VisualTestContext| {
-            let five = Limit { key: "five_hour".into(), pct: 10, resets_at: None };
-            let at = trunkr_core::clock::epoch_now_ms() as f64;
-            let usage = Some(Usage { at, limits: vec![five], resets });
-            let (id, email, plan) = ("w".into(), None, None);
-            let status = AccountStatus::Login { id, signed_in: true, email, plan, usage };
-            cx.update(|_, cx| {
-                panel.update(cx, |p, cx| {
-                    p.show_cat(Cat::Claude, cx);
-                    p.statuses = vec![status];
-                    cx.notify();
-                })
-            });
-            draw_now(cx);
-            cx.debug_bounds("set-account-resets")
-        };
-        assert_eq!(card(vec![], cx), None, "no reset: nothing about resets");
-        let ended = Reset { left: 1, ends_at: Some("2020-01-01T00:00:00Z".into()) };
-        assert_eq!(card(vec![ended], cx), None, "one that ended is none");
-        let at =
-            card(vec![Reset { left: 2, ends_at: None }], cx).expect("the card shows its resets");
-        assert!(at.size.width > px(0.0), "drawn: {at:?}");
-        assert_eq!(cx.opened_url(), None);
-        cx.simulate_click(at.center(), gpui::Modifiers::none());
-        draw_now(cx);
-        assert_eq!(cx.opened_url().as_deref(), Some(USAGE_PAGE));
-    }
-
     /// The nav lists the pages in their order, each group's pages together under one caption.
     #[gpui::test]
     fn the_pages_come_in_their_groups(cx: &mut gpui::TestAppContext) {
         let (_, cx) = crate::workspace::onboarding::bare_window(cx);
         let cats = cx.update(|_, cx| SettingsPanel::cats(cx));
-        assert_eq!(cats[..5], [Cat::Terminal, Cat::Appearance, Cat::Keys, Cat::Claude, Cat::Pulse]);
+        assert_eq!(cats[..4], [Cat::Terminal, Cat::Appearance, Cat::Keys, Cat::Agents]);
         for cat in [Cat::Ssh, Cat::Account, Cat::Discord, Cat::Help] {
             assert!(cats.contains(&cat), "{cat:?} is not listed");
         }
@@ -4954,44 +4451,6 @@ mod tests {
         cx.update(|_, cx| assert_eq!(panel.read(cx).cat, Cat::Terminal));
     }
 
-    /// #612: a sync that changes the accounts or the default while Settings is open: the default
-    /// account's picker lists them as they are now, and a pick saves the account it shows.
-    #[gpui::test]
-    fn the_default_account_picker_follows_a_sync(cx: &mut gpui::TestAppContext) {
-        fn config(cx: &mut App) -> &mut Config {
-            &mut cx.global_mut::<AppConfig>().0.config
-        }
-        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
-        let work = json!({"id": "w", "name": "Work", "kind": "login"});
-        cx.update(|window, cx| {
-            config(cx).insert("claudeAccounts".into(), json!([work.clone()]));
-            view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
-        });
-        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-        let picker = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| panel.read(cx).default_account.clone())
-        };
-        let shown = picker(cx);
-        cx.update(|_, cx| assert_eq!(shown.read(cx).selected(), 0, "System"));
-        // A sync: Home comes in before Work, and Work becomes the default.
-        cx.update(|_, cx| {
-            let home = json!({"id": "h", "name": "Home", "kind": "login"});
-            let c = config(cx);
-            c.insert("claudeAccounts".into(), json!([home, work]));
-            let settings = c.get_mut("settings").and_then(Value::as_object_mut).unwrap();
-            settings.insert("defaultClaudeAccountId".into(), json!("w"));
-        });
-        cx.run_until_parked();
-        let shown = picker(cx);
-        cx.update(|_, cx| assert_eq!(shown.read(cx).selected(), 2, "System, Home, Work"));
-        // Home, picked where it is listed now.
-        cx.update(|_, cx| shown.update(cx, |_, cx| cx.emit(SelectEvent::Changed(1))));
-        cx.run_until_parked();
-        let saved = cx.update(|_, cx| setting_value(cx, "defaultClaudeAccountId").cloned());
-        assert_eq!(saved, Some(json!("h")));
-        assert_eq!(picker(cx).entity_id(), shown.entity_id(), "its own pick rebuilt it");
-    }
-
     /// #612: Settings search finds the Agent tools page's agent rows; the Sync page's rows only
     /// where that page is listed, which needs the sync service (none here).
     #[gpui::test]
@@ -5040,39 +4499,6 @@ mod tests {
         assert!(!click("set-discord-workspace-label", cx), "its words did not toggle it back");
         cx.update(|_, cx| set_setting(cx, "discordPresence", json!(false)));
         assert!(!click("set-discord-workspace-label", cx), "a row under an off switch moved");
-    }
-
-    /// #580: an account card's ⋯ fits its account: Copy plugins only for a login, ✓ on the
-    /// default's Set as default, Remove… last and red.
-    /// The rows are built, never run: no window needed.
-    #[test]
-    fn an_account_row_menu_fits_its_account() {
-        let panel = WeakEntity::new_invalid();
-        // (label, ✓, can't be picked again, red)
-        let rows = |login, default| -> Vec<(String, bool, bool, bool)> {
-            account_row_menu(&panel, "a", "Work", login, default)
-                .into_iter()
-                .filter_map(|i| match i {
-                    MenuItem::Item { label, current, inert, danger, .. } => {
-                        Some((label.to_string(), current, inert, danger))
-                    }
-                    _ => None,
-                })
-                .collect()
-        };
-        let row = |label: &str, current, inert, danger| (label.to_owned(), current, inert, danger);
-        assert_eq!(
-            rows(true, false),
-            [
-                row("Copy plugins\u{2026}", false, false, false),
-                row("Set as default", false, false, false),
-                row("Remove\u{2026}", false, false, true),
-            ]
-        );
-        assert_eq!(
-            rows(false, true),
-            [row("Set as default", true, true, false), row("Remove\u{2026}", false, false, true)]
-        );
     }
 
     /// #776: each package's notices are found from the app's own path, and none where there are
@@ -5128,9 +4554,7 @@ mod tests {
     #[gpui::test]
     fn every_indexed_row_is_drawn_on_its_page(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
-        cx.update(|window, cx| {
-            view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
-        });
+        agents_page(&view, &["claude", "codex", "gemini"], cx);
         let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
         for r in index::ROWS {
             let named = Cat::ALL.iter().any(|c| c.label() == r.page);

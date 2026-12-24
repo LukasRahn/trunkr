@@ -1,6 +1,7 @@
 //! What a pane is started with: its shell, folder, environment and run-on-open lines, from the
-//! pane's own picks and the settings, by the rules of `trunkr_core::shell`, and its Claude
-//! account's variables (`trunkr_pulse::accounts`). An SSH pane starts the system ssh instead: no
+//! pane's own picks and the settings, by the rules of `trunkr_core::shell`, and its account's
+//! variables (`trunkr_pulse::accounts`); what a Codex or OpenCode account needs on the disk comes
+//! there on the thread that starts the shell ([`Launch::make_ready`]). An SSH pane starts the system ssh instead: no
 //! shell, no account, its stored password through askpass or else the screen-reading autofill, and
 //! its run-on-open lines typed after login. With Pulse on a local pane also names the folder of the
 //! OpenCode plugin (`trunkr_pulse::opencode`). With the agent tools (flag `AGENT_TOOLS`) a local
@@ -25,7 +26,7 @@ use trunkr_config::repair::Config;
 use trunkr_core::agent_tools::{
     HELPER_VAR, OPENCODE_CONTENT_VAR, PLUGIN_DIR, PLUGIN_DIRS_VAR, TOOL_VARS,
 };
-use trunkr_core::agents::{AgentDef, start_line_as_set};
+use trunkr_core::agents::{AGENTS, AgentDef, start_line_as_set};
 use trunkr_core::confirmed_commands;
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, PaneId};
@@ -42,7 +43,10 @@ use trunkr_core::ssh::{
 use trunkr_core::ssh_config::{PathEnv, Tokens, normalize_ssh_path};
 use trunkr_core::ssh_guard::{Route, SshGuards, init_steps};
 use trunkr_core::ssh_reconnect::ExitReason;
-use trunkr_pulse::accounts::{account_env, home_has_project_settings, home_settings_win};
+use trunkr_pulse::accounts::{
+    Prepare, SystemHomes, Vars, account_env, accounts_of, agent_of, default_of,
+    home_has_project_settings, home_settings_win,
+};
 use trunkr_pulse::opencode;
 use trunkr_secrets::{SafeStorage, decode_stored_key};
 use trunkr_term::SpawnSpec;
@@ -55,10 +59,12 @@ use crate::holders::{Holders, KeptTools};
 pub struct Launch {
     pub spec: SpawnSpec,
     pub lines: Vec<String>,
-    /// Why the pane's Claude account could not be applied (a bad id, a key that does not open).
-    /// The shell then starts without it and types no run-on-open lines, so no `claude` runs
-    /// under another account; the header says why.
+    /// Why the pane's account could not be applied (a bad id, a key that does not open, a config
+    /// Codex cannot run with). The shell then starts without it and types no run-on-open lines, so
+    /// no agent runs under another account; the header says why.
     pub account_error: Option<String>,
+    /// What its account needs before the shell starts ([`Launch::make_ready`]).
+    pub ready: Option<Ready>,
     /// An SSH pane's guards: its stored password when askpass cannot answer, its lines to type
     /// after login.
     pub guards: Option<SshGuards>,
@@ -70,6 +76,27 @@ pub struct Launch {
     /// Where its program runs apart from the app (#765, flag `KEEP_TERMINALS`): a holder of its
     /// own for this leaf. `None`: in the app's pty, as before.
     pub keep: Option<Keep>,
+}
+
+/// What an account needs on the disk, and the environment of a pane that goes without it.
+pub struct Ready {
+    prepare: Prepare,
+    without: Vars,
+}
+
+impl Launch {
+    /// Gives its account what that needs on the disk; where that fails, the shell starts without
+    /// the account, as for one that cannot be applied. Never on the UI's thread.
+    pub fn make_ready(&mut self) {
+        let Some(Ready { prepare, without }) = self.ready.take() else { return };
+        if let Err(e) = prepare.run() {
+            log::warn!("a pane starts without its account: {e}");
+            self.account_error = Some(e);
+            self.spec.env = without;
+            self.lines = Vec::new();
+            self.held = None;
+        }
+    }
 }
 
 /// A pane's holder to be (#765): the data folder's holders and the leaf's id.
@@ -87,9 +114,6 @@ type Decrypt = Arc<dyn Fn(&str) -> Option<Zeroizing<String>> + Send + Sync>;
 type RouteCheck = Box<dyn Fn(&Route, &Path, &[String])>;
 /// Gives the login accounts' folders what they need ([`crate::pulse::heal_profiles`]).
 type HealAccounts = Box<dyn Fn(&Config)>;
-/// Variables of a pane, over the app's own: `Some` sets one, `None` removes it.
-type PaneVars = Vec<(String, Option<String>)>;
-
 /// What the launcher takes from this machine (tests hand in their own).
 struct Machine {
     /// The app's folder in the home folder and this app's instance key: where the panes' prompt queues are.
@@ -98,10 +122,10 @@ struct Machine {
     /// A run with a home of its own ([`home_env`]): its panes' programs find that one. Said here
     /// too, not only in the app's own environment: on Windows a pane reads the user's variables
     /// from the registry, over the app's.
-    home_env: PaneVars,
+    home_env: Vars,
     which: Which,
-    /// The app inherited a pane's Claude account in `CLAUDE_CONFIG_DIR` (see `pulse::is_accounts`).
-    scrub_claude_dir: bool,
+    /// Where the agents keep what is no account's, and what the app inherited of a pane's account.
+    system: SystemHomes,
     /// Opens an API-key account's stored key (`apiKeyEnc`) or a profile's password.
     decrypt: Decrypt,
     /// Where askpass's broker listens (its socket's folder off Windows); `None`: no askpass.
@@ -127,14 +151,14 @@ pub struct Launcher {
     pulse: Pulse,
     queues: Option<(PathBuf, String)>,
     home: PathBuf,
-    home_env: PaneVars,
+    home_env: Vars,
     which: CachedWhich<Which>,
-    scrub_claude_dir: bool,
+    system: SystemHomes,
     decrypt: Decrypt,
-    /// `claudeAccounts`.
+    /// The accounts of every agent that has some, agent by agent (`accounts_of`).
     accounts: Vec<Value>,
-    /// `settings.defaultClaudeAccountId`: the account a new pane gets.
-    default_account: Option<String>,
+    /// The account a new pane gets, by its agent's id.
+    defaults: Vec<(&'static str, String)>,
     /// `~/.claude` holds settings a login account's pane in the home folder reads over its own
     /// (#298): looked at with the accounts, at the start and at every config change.
     home_settings: bool,
@@ -172,9 +196,14 @@ pub struct Launcher {
     holders: Option<Arc<Holders>>,
 }
 
-/// `claudeAccounts`.
-fn accounts_of(config: &Config) -> Vec<Value> {
-    config.get("claudeAccounts").and_then(Value::as_array).cloned().unwrap_or_default()
+/// The ids of the agents that can have accounts.
+fn agents_with_accounts() -> impl Iterator<Item = &'static str> {
+    AGENTS.iter().filter(|def| def.home.is_some()).map(|def| def.id)
+}
+
+/// The accounts of all of them.
+fn every_account(config: &Config) -> Vec<Value> {
+    agents_with_accounts().flat_map(|agent| accounts_of(config, agent)).collect()
 }
 
 impl Launcher {
@@ -182,17 +211,16 @@ impl Launcher {
     /// folder this app runs on (`--data-dir`, else the user's), which keys the prompt queues and
     /// holds askpass's socket and the SSH exit relay's captures; `None`: none of them.
     pub fn new(config: &Config, run: Option<String>, data_dir: Option<&Path>) -> Launcher {
-        let inherited = crate::pulse::inherited_claude_config_dir().map(|(_, absolute)| absolute);
-        let scrub = crate::pulse::is_accounts(inherited.as_deref());
-        if scrub {
-            log::info!("CLAUDE_CONFIG_DIR inherited from a Trunkr pane: the panes go without");
+        let system = crate::agents::system_homes();
+        for (key, _) in &system.scrub {
+            log::info!("{key} inherited from a Trunkr pane: the panes go without");
         }
         let machine = Machine {
             queues: trunkr_home().zip(data_dir.map(instance_key)),
             home: home_dir().unwrap_or_default(),
             home_env: home_env(),
             which: Box::new(trunkr_term::which),
-            scrub_claude_dir: scrub,
+            system,
             // The data folder's key, which sealed its secrets; a `--data-dir` folder has its own.
             decrypt: {
                 let dir = data_dir.map(Path::to_path_buf);
@@ -261,10 +289,10 @@ impl Launcher {
             home: machine.home,
             home_env: machine.home_env,
             which: CachedWhich::new(machine.which),
-            scrub_claude_dir: machine.scrub_claude_dir,
+            system: machine.system,
             decrypt: machine.decrypt,
-            accounts: accounts_of(config),
-            default_account: None,
+            accounts: every_account(config),
+            defaults: Vec::new(),
             home_settings: false,
             askpass_dir: machine.askpass_dir,
             askpass: OnceCell::new(),
@@ -316,15 +344,13 @@ impl Launcher {
             library_items::plugin_folders(data, &installed(Kind::Skill), &installed(Kind::Plugin))
         });
         // One that came, by Settings or a sync, cannot wait for the next start.
-        let accounts = accounts_of(config);
+        let accounts = every_account(config);
         if accounts != self.accounts {
             (self.heal_accounts)(config);
             self.accounts = accounts;
         }
-        self.default_account = setting("defaultClaudeAccountId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .map(Into::into);
+        let default = |agent| Some((agent, default_of(config, agent)?));
+        self.defaults = agents_with_accounts().filter_map(default).collect();
         let login = |a: &Value| a.get("kind").and_then(Value::as_str) == Some("login");
         // Only with a login account: without one nobody asks, and the disk stays untouched.
         self.home_settings =
@@ -344,22 +370,35 @@ impl Launcher {
         self.queues = Some((home, key.to_owned()));
     }
 
-    /// The picks of a pane that is made new (a new tab, the first panes): the default account,
-    /// nothing else of its own. A split takes its pane's picks instead ([`PaneLaunch::split`]), and
+    /// The picks of a pane that is made new (a new tab, the first panes): Claude Code's default
+    /// account, nothing else of its own. A split takes its pane's picks instead ([`PaneLaunch::split`]), and
     /// a restored pane its leaf's.
     pub fn fresh(&self) -> PaneLaunch {
-        PaneLaunch { account: self.default_account.clone(), ..PaneLaunch::default() }
+        PaneLaunch { account: self.default_account("claude"), ..PaneLaunch::default() }
     }
 
-    /// The name of the account new panes get, or "System" without one (or with a deleted one).
+    /// The account a new pane of `agent` gets; `None` is System.
+    pub fn default_account(&self, agent: &str) -> Option<String> {
+        self.defaults.iter().find(|(of, _)| *of == agent).map(|(_, id)| id.clone())
+    }
+
+    /// The name of the account new panes of Claude Code get, or "System" without one (or with a
+    /// deleted one).
     pub fn default_account_name(&self) -> &str {
-        self.default_account.as_deref().and_then(|id| self.account_name(id)).unwrap_or("System")
+        let id = self.defaults.iter().find(|(of, _)| *of == "claude").map(|(_, id)| id);
+        id.and_then(|id| self.account_name(id)).unwrap_or("System")
     }
 
-    /// Every account as (id, name), in the config's order.
-    pub fn accounts(&self) -> Vec<(String, String)> {
+    /// `agent`'s accounts as (id, name), in the config's order.
+    pub fn accounts(&self, agent: &str) -> Vec<(String, String)> {
         let text = |a: &Value, key: &str| a.get(key).and_then(Value::as_str).map(String::from);
-        self.accounts.iter().filter_map(|a| Some((text(a, "id")?, text(a, "name")?))).collect()
+        let own = self.accounts.iter().filter(|a| agent_of(a) == agent);
+        own.filter_map(|a| Some((text(a, "id")?, text(a, "name")?))).collect()
+    }
+
+    /// The agent account `id` is for; `None` for an id that names no account.
+    pub fn account_agent(&self, id: &str) -> Option<&str> {
+        self.account(id).map(agent_of)
     }
 
     /// The name of account `id`; `None` for an id that names no account (deleted, or from another
@@ -407,7 +446,8 @@ impl Launcher {
     /// Whether a pane under account `id` in `folder` gets `~/.claude`'s settings over its
     /// account's own (#298): a login account in the home folder while those settings exist.
     pub fn home_settings_win(&self, id: &str, folder: &Path) -> bool {
-        self.home_settings && home_settings_win(self.account(id), folder, &self.home, cfg!(windows))
+        let account = self.account(id).filter(|account| agent_of(account) == "claude");
+        self.home_settings && home_settings_win(account, folder, &self.home, cfg!(windows))
     }
 
     fn account(&self, id: &str) -> Option<&Value> {
@@ -456,17 +496,16 @@ impl Launcher {
         env.extend(self.home_env.iter().cloned());
         env.extend(shell.env.into_iter().map(|(key, value)| (key, Some(value))));
         let account = pane.account.as_deref().and_then(|id| self.account(id));
-        let profiles = self.home.join(home_name());
+        let homes = self.home.join(home_name());
         let decrypt = |enc: &str| (self.decrypt)(enc).map(|key| key.as_str().to_owned());
-        let (vars, account_error) = match account_env(account, &profiles, decrypt) {
+        let (vars, account_error) = match account_env(account, &homes, &self.system, decrypt) {
             Ok(vars) => (vars, None),
-            Err(e) => (Vec::new(), Some(e)),
+            Err(e) => (Vars::new(), Some(e)),
         };
-        if !vars.iter().any(|(key, _)| key == "CLAUDE_CONFIG_DIR") {
-            self.scrub(&mut env);
-        }
-        env.extend(vars.into_iter().map(|(key, value)| (key, Some(value))));
-        if let Some(dir) = self.opencode_dir() {
+        let prepare =
+            Prepare::of(account, &homes, &self.system).filter(|_| account_error.is_none());
+        let shared = matches!(prepare, Some(Prepare::OpenCode { .. }));
+        if let Some(dir) = self.opencode_dir(shared) {
             env.push((opencode::CONFIG_DIR_VAR.into(), Some(dir.to_string_lossy().into_owned())));
         }
         let inherited = |key: &str| std::env::var(key).ok();
@@ -474,6 +513,13 @@ impl Launcher {
         let choice = workspace.mcp_servers.as_deref();
         let tools = self.tools.as_ref().filter(|t| t.serves_for(choice));
         env.extend(tools_env(tools, id, choice, &self.library_dirs(), inherited));
+        let ready = prepare.map(|prepare| {
+            let mut without = env.clone();
+            self.scrub(&mut without, &[]);
+            Ready { prepare, without }
+        });
+        self.scrub(&mut env, &vars);
+        env.extend(vars);
         let command = self.start_command(pane, workspace);
         // Without its account it types nothing anyway.
         let held = self.held(command.as_deref()).filter(|_| account_error.is_none());
@@ -491,6 +537,7 @@ impl Launcher {
             },
             lines,
             account_error,
+            ready,
             guards: None,
             ssh_label: None,
             held,
@@ -528,11 +575,11 @@ impl Launcher {
         self.holders.as_ref()
     }
 
-    /// An inherited `CLAUDE_CONFIG_DIR` that is a pane's Claude account goes (`pulse::is_accounts`).
-    fn scrub(&self, env: &mut Vec<(String, Option<String>)>) {
-        if self.scrub_claude_dir {
-            env.push(("CLAUDE_CONFIG_DIR".into(), None));
-        }
+    /// What the app inherited of the account of a pane it was started in goes, but for what the
+    /// pane's own account sets (`given`).
+    fn scrub(&self, env: &mut Vars, given: &[(String, Option<String>)]) {
+        let set = |key: &str| given.iter().any(|(k, _)| k == key);
+        env.extend(self.system.scrub.iter().filter(|(key, _)| !set(key)).cloned());
     }
 
     /// The plugin folders of the library's skills and plugins a pane starting now names (#637):
@@ -542,10 +589,12 @@ impl Launcher {
         self.library_dirs.iter().map(PathBuf::as_path).filter(|dir| dir.is_dir()).collect()
     }
 
-    /// The OpenCode plugin's folder for a pane starting now: with Pulse on, and once the plugin is
-    /// in place (a folder that cannot be written is not named: OpenCode would find no plugin).
-    fn opencode_dir(&self) -> Option<&Path> {
-        let dir = self.opencode.as_deref().filter(|_| self.pulse.enabled)?;
+    /// The OpenCode plugin's folder for a pane starting now: with Pulse on, or on an account
+    /// (`account`), whose folder the plugin keeps from the shells OpenCode starts; and once the
+    /// plugin is in place (a folder that cannot be written is not named: OpenCode would find no
+    /// plugin).
+    fn opencode_dir(&self, account: bool) -> Option<&Path> {
+        let dir = self.opencode.as_deref().filter(|_| self.pulse.enabled || account)?;
         let ready = self.opencode_ready.get_or_init(|| {
             opencode::install(dir)
                 .inspect_err(|e| log::warn!("pulse: the OpenCode plugin was not put in place: {e}"))
@@ -592,7 +641,7 @@ impl Launcher {
         });
         env.extend(self.home_env.iter().cloned());
         // No account: a decrypted API key must not reach the ssh client's environment.
-        self.scrub(&mut env);
+        self.scrub(&mut env, &[]);
         let decrypt = self.decrypt.clone();
         // One look for the whole spawn (#852): its stored password's answer and its relay run the
         // same helper, and a holders' copy that cannot run here is tried once for this pane.
@@ -659,6 +708,7 @@ impl Launcher {
             },
             lines: Vec::new(),
             account_error: None,
+            ready: None,
             guards: Some(SshGuards::new(password, steps, 0)),
             ssh_label: self.ssh_label(pane, profiles),
             held,
@@ -1011,9 +1061,9 @@ impl Launcher {
             decrypt: self.decrypt.clone(),
             prompter,
         });
-        let mut env: Vec<(String, Option<String>)> = Vec::new();
+        let mut env = Vars::new();
         // No account: a decrypted API key must not reach the ssh client's environment.
-        self.scrub(&mut env);
+        self.scrub(&mut env, &[]);
         Ok(SftpStart { program, args, env, label, asking })
     }
 }
@@ -1041,8 +1091,8 @@ pub fn config_hosts(home: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Askpass, ExitReason, Launcher, Machine, PLUGIN_DIR, SshRelay, instance_key, path_env,
-        queue_root, trunkr_home,
+        Askpass, ExitReason, Launcher, Machine, PLUGIN_DIR, SshRelay, SystemHomes, instance_key,
+        path_env, queue_root, trunkr_home,
     };
     use serde_json::json;
     use std::path::{Path, PathBuf};
@@ -1078,12 +1128,15 @@ mod tests {
                 format!("/on-path/{cmd}")
             }))
         });
+        // `scrub`: the app was started in a pane on a Claude account.
+        let mut system = SystemHomes::of(&home, &[], |_| None);
+        system.scrub.extend(scrub.then(|| ("CLAUDE_CONFIG_DIR".to_owned(), None)));
         let machine = Machine {
             queues: Some((PathBuf::from("/h/.trunkr"), "key".to_owned())),
             home,
             home_env: Vec::new(),
             which,
-            scrub_claude_dir: scrub,
+            system,
             // A stand-in for safeStorage: `enc:<key>` opens, anything else does not.
             decrypt: std::sync::Arc::new(|enc: &str| {
                 enc.strip_prefix("enc:").map(|k| zeroize::Zeroizing::new(k.to_owned()))
@@ -1604,6 +1657,60 @@ mod tests {
         }
     }
 
+    /// Codex and OpenCode have accounts of their own, and a pane on one gets that agent's
+    /// variables alone, with what the account needs on the disk made ready before its shell.
+    #[test]
+    fn a_pane_runs_under_an_account_of_its_agent() {
+        let home = tempfile::tempdir().unwrap();
+        let config = json!({
+            "claudeAccounts": [{"id": "w", "name": "Work", "kind": "login"}],
+            "agentAccounts": [
+                {"id": "c", "agent": "codex", "name": "Team", "kind": "login"},
+                {"id": "o", "agent": "opencode", "name": "Home", "kind": "login"}
+            ],
+            "settings": {"startCommand": "codex", "defaultAccounts": {"codex": "c"}}
+        });
+        let l = launcher_at(config, None, true, home.path().to_path_buf());
+        let l = confirmed(l, &["codex"]);
+        assert_eq!(l.accounts("codex"), [("c".to_owned(), "Team".to_owned())]);
+        assert_eq!(l.accounts("claude"), [("w".to_owned(), "Work".to_owned())]);
+        assert_eq!(l.default_account("codex").as_deref(), Some("c"));
+        assert_eq!((l.default_account("opencode"), l.default_account("claude")), (None, None));
+        assert_eq!((l.account_agent("o"), l.account_name("o")), (Some("opencode"), Some("Home")));
+        assert_eq!(l.account_agent("gone"), None);
+
+        let trunkr = home.path().join(super::home_name());
+        let mut launch = l.launch(1, &on("c"));
+        let dir = trunkr.join("codex-accounts").join("c");
+        assert_eq!(var(&launch, "CODEX_HOME"), dir.to_str());
+        assert_eq!(var(&launch, "CLAUDE_CONFIG_DIR"), None, "the inherited one goes");
+        assert!(!dir.exists(), "nothing on the disk yet");
+        launch.make_ready();
+        assert!(dir.join("config.toml").is_file());
+        assert_eq!(
+            (launch.account_error.as_deref(), &*launch.lines),
+            (None, &["codex".into()][..])
+        );
+
+        // Codex as the user set it up would not use the login: a pane without the account.
+        std::fs::create_dir(home.path().join(".codex")).unwrap();
+        let own = "model_provider = \"azure\"";
+        std::fs::write(home.path().join(".codex").join("config.toml"), own).unwrap();
+        let mut launch = l.launch(1, &on("c"));
+        launch.make_ready();
+        assert!(launch.account_error.is_some() && launch.lines.is_empty());
+        assert!(!has(&launch, "CODEX_HOME"));
+        assert_eq!(var(&launch, "CLAUDE_CONFIG_DIR"), None);
+
+        let mut launch = l.launch(1, &on("o"));
+        let dir = trunkr.join("opencode-accounts").join("o");
+        assert_eq!(var(&launch, "XDG_DATA_HOME"), dir.to_str());
+        assert!(has(&launch, "OPENCODE_DB") && !has(&launch, "CODEX_HOME"));
+        launch.make_ready();
+        assert!(dir.is_dir() && launch.account_error.is_none());
+        assert!(l.launch(1, &on("w")).ready.is_none(), "a Claude account needs nothing");
+    }
+
     #[test]
     fn a_new_pane_gets_the_default_account() {
         let l = with_accounts(false);
@@ -1611,8 +1718,8 @@ mod tests {
         assert_eq!(launcher(json!({}), None).fresh(), PaneLaunch::default());
         assert_eq!(l.account_name("api"), Some("Billing"));
         assert_eq!(l.account_name("gone"), None);
-        assert_eq!(l.accounts().len(), 4);
-        assert_eq!(l.accounts()[0], ("work".to_owned(), "Work".to_owned()));
+        assert_eq!(l.accounts("claude").len(), 4);
+        assert_eq!(l.accounts("claude")[0], ("work".to_owned(), "Work".to_owned()));
         assert_eq!(l.default_account_name(), "Work");
         assert_eq!(launcher(json!({}), None).default_account_name(), "System");
         // A deleted default seeds an id that runs as System.

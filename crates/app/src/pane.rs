@@ -112,7 +112,7 @@ pub struct Shell {
     pub cwd: std::path::PathBuf,
     /// When it started, in ms since the epoch: an agent's start report must be newer.
     started: u64,
-    /// Why it runs without its Claude account ([`Launch::account_error`]).
+    /// Why it runs without its account ([`Launch::account_error`]).
     pub account_error: Option<String>,
     /// An SSH pane's target, as its header names it ([`Launch::ssh_label`]).
     pub ssh_label: Option<String>,
@@ -208,10 +208,13 @@ impl Shell {
     /// terminal that runs nothing and says why, an SSH pane never with a local shell, and is never
     /// dropped from the session or the workspace. `Err` only when not even that terminal opens.
     pub fn start_pane(
-        launch: Result<Launch, String>,
+        mut launch: Result<Launch, String>,
         ssh_label: Option<String>,
         palette: Palette,
     ) -> Result<Shell, String> {
+        if let Ok(launch) = &mut launch {
+            launch.make_ready();
+        }
         // A local pane keeps its folder and why it runs without its account: its header says both.
         let local = launch.as_ref().ok().filter(|_| ssh_label.is_none());
         let cwd = local.map(|l| l.spec.cwd.clone());
@@ -2614,6 +2617,7 @@ mod tests {
             spec,
             lines: Vec::new(),
             account_error: None,
+            ready: None,
             guards: None,
             ssh_label: None,
             held: None,
@@ -2711,6 +2715,7 @@ mod tests {
             spec,
             lines,
             account_error,
+            ready: None,
             guards: None,
             ssh_label: None,
             held: None,

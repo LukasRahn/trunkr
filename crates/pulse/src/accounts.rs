@@ -1,50 +1,242 @@
-//! Claude accounts per pane. A login account runs Claude Code in a config folder of its own
-//! (`CLAUDE_CONFIG_DIR`), an API-key account by `ANTHROPIC_API_KEY`, and no account ("System")
-//! changes nothing. The account cards read three files Trunkr does not own, every field
-//! shape-checked: an unexpected shape reads as unknown.
+//! The accounts of the agents that can have several: Claude Code, Codex and OpenCode. A pane runs
+//! on one of them by its environment alone ([`account_env`]); no account ("System") changes
+//! nothing. A Claude login runs in a config folder of its own (`CLAUDE_CONFIG_DIR`), an API-key
+//! account by `ANTHROPIC_API_KEY`, a Codex account in a `CODEX_HOME` of its own
+//! ([`crate::codex`]), an OpenCode account in a data folder of its own ([`crate::opencode`]).
+//!
+//! The statuses read files Trunkr does not own, every field shape-checked: an unexpected shape
+//! reads as unknown. No token leaves this module.
 
 use serde_json::{Map, Value};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use trunkr_config::format::parse;
-use trunkr_config::paths::is_safe_id;
+use trunkr_config::paths::{create_private_dir, is_safe_id};
 use trunkr_core::names;
+use trunkr_core::shell::scrub_claude_dir;
 
 use crate::plugins_copy::same_path;
-use crate::{clamp_pct, hooks};
+use crate::{clamp_pct, codex, hooks, opencode};
 
-/// A login account's own Claude folder, `<home>/claude-profiles/<id>`; `None` for an id
-/// that would leave it.
-pub fn profile_dir(trunkr_home: &Path, id: &str) -> Option<PathBuf> {
-    is_safe_id(id).then(|| trunkr_home.join("claude-profiles").join(id))
+/// The variable that names Claude Code's folder.
+const CLAUDE_VAR: &str = "CLAUDE_CONFIG_DIR";
+
+/// Variables of a pane, over the app's own: `Some` sets one, `None` removes it.
+pub type Vars = Vec<(String, Option<String>)>;
+
+/// The folder below the app's home that holds the accounts' folders of `agent`; `None` for an
+/// agent without accounts.
+fn accounts_folder(agent: &str) -> Option<&'static str> {
+    match agent {
+        "claude" => Some("claude-profiles"),
+        "codex" => Some("codex-accounts"),
+        "opencode" => Some("opencode-accounts"),
+        _ => None,
+    }
 }
 
-/// The variables a pane's shell gets for `account` (a `claudeAccounts` entry); none for System.
-/// `decrypt` opens a stored key (`trunkr_secrets::decode_stored_key`, which refuses a legacy
-/// `plain:` one). An error when the account cannot run as itself: a bad id, a key that does not
-/// open. The pane then says so instead of quietly running under another account.
+/// The folder of `agent`'s account `id`; `None` for an id that would leave the accounts' folder.
+pub fn account_dir(trunkr_home: &Path, agent: &str, id: &str) -> Option<PathBuf> {
+    let folder = accounts_folder(agent)?;
+    is_safe_id(id).then(|| trunkr_home.join(folder).join(id))
+}
+
+/// A Claude login account's own folder, `<home>/claude-profiles/<id>`; `None` for an id
+/// that would leave it.
+pub fn profile_dir(trunkr_home: &Path, id: &str) -> Option<PathBuf> {
+    account_dir(trunkr_home, "claude", id)
+}
+
+/// The agent an account is for, by its catalog id: an entry of `claudeAccounts` names none.
+pub fn agent_of(account: &Value) -> &str {
+    account.get("agent").and_then(Value::as_str).unwrap_or("claude")
+}
+
+/// The accounts of `agent` in the config, in the user's order: Claude Code's are its
+/// `claudeAccounts`, which sync, the others' its `agentAccounts`, logins of this device.
+pub fn accounts_of(config: &Map<String, Value>, agent: &str) -> Vec<Value> {
+    let list = config.get(list_of(agent)).and_then(Value::as_array);
+    list.into_iter().flatten().filter(|account| agent_of(account) == agent).cloned().collect()
+}
+
+/// The config's list that holds `agent`'s accounts.
+pub fn list_of(agent: &str) -> &'static str {
+    if agent == "claude" { "claudeAccounts" } else { "agentAccounts" }
+}
+
+/// The account a new pane of `agent` gets; `None` is System.
+pub fn default_of(config: &Map<String, Value>, agent: &str) -> Option<String> {
+    let settings = config.get("settings")?;
+    let id = match agent {
+        "claude" => settings.get("defaultClaudeAccountId"),
+        _ => settings.get("defaultAccounts").and_then(|ids| ids.get(agent)),
+    };
+    id.and_then(Value::as_str).filter(|id| !id.is_empty()).map(Into::into)
+}
+
+/// What names an account across the agents: its id, or `<agent>:system` for the agent's own login
+/// on this device.
+pub fn account_key(agent: &str, id: Option<&str>) -> String {
+    id.map_or_else(|| format!("{agent}:system"), str::to_owned)
+}
+
+/// Whether a pane of `agent` may go on on this account (`None`: System) when its own is full:
+/// `settings.failoverAccounts`, unset on for a login and off for an API key, which costs money
+/// for every token.
+pub fn used_when_full(config: &Map<String, Value>, agent: &str, account: Option<&Value>) -> bool {
+    let id = account.and_then(|a| a.get("id")).and_then(Value::as_str);
+    let set = config.get("settings").and_then(|s| s.get("failoverAccounts"));
+    let set = set.and_then(|on| on.get(account_key(agent, id))).and_then(Value::as_bool);
+    let api_key = account.and_then(|a| a.get("kind")).is_some_and(|kind| kind == "api-key");
+    set.unwrap_or(!api_key)
+}
+
+/// Where the agents keep System's logins, settings and conversations on this device, read once
+/// from the app's environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemHomes {
+    /// Claude Code's folder, and its `.claude.json`, which is beside it unless the user names the
+    /// folder in `CLAUDE_CONFIG_DIR`.
+    pub claude: PathBuf,
+    pub claude_config: PathBuf,
+    /// Codex's folder (`CODEX_HOME`, else `~/.codex`).
+    pub codex: PathBuf,
+    /// OpenCode's data folder and its database.
+    pub opencode: PathBuf,
+    pub opencode_db: PathBuf,
+    /// `XDG_DATA_HOME` as a pane on System has it; `None`: not set.
+    pub data_home: Option<String>,
+    /// The app was started in a pane on an account, whose variables it inherited: what takes them
+    /// out again for a pane that is not on one.
+    pub scrub: Vars,
+}
+
+impl SystemHomes {
+    /// `home` is the user's home folder, `trunkr_homes` every folder of the app's in it, `var` the
+    /// app's environment.
+    pub fn of(
+        home: &Path,
+        trunkr_homes: &[PathBuf],
+        var: impl Fn(&str) -> Option<String>,
+    ) -> SystemHomes {
+        let set = |key: &str| var(key).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        let absolute = |dir: &str| std::path::absolute(dir).unwrap_or_else(|_| dir.into());
+        let an_accounts = |dir: &str, agent: &str| {
+            let root = accounts_folder(agent).unwrap_or_default();
+            let dir = absolute(dir);
+            trunkr_homes.iter().any(|home| scrub_claude_dir(dir.to_str(), &home.join(root)))
+        };
+        let mut scrub = Vars::new();
+        let mut users = |key: &str, agent: &str| {
+            let dir = set(key)?;
+            if an_accounts(&dir, agent) {
+                scrub.push((key.to_owned(), None));
+                return None;
+            }
+            Some(absolute(&dir))
+        };
+        let claude = users(CLAUDE_VAR, "claude");
+        let codex = users(codex::HOME_VAR, "codex");
+        let mut data_home = set(opencode::DATA_HOME_VAR);
+        let inherited = data_home.as_deref().is_some_and(|dir| an_accounts(dir, "opencode"));
+        if inherited {
+            data_home = set(names::XDG_DATA_HOME_VAR);
+            scrub.push((opencode::DATA_HOME_VAR.to_owned(), data_home.clone()));
+            scrub.push((names::XDG_DATA_HOME_VAR.to_owned(), None));
+        }
+        let data = data_home.as_deref().map_or_else(|| home.join(".local").join("share"), absolute);
+        let data = data.join(opencode::DATA_FOLDER);
+        // An account's pane names System's database, so an inherited one is right as it is; but a
+        // pane on System has none unless the user set it.
+        let db = opencode::system_db(&data, set(opencode::DB_VAR).as_deref());
+        if inherited && db == opencode::system_db(&data, None) {
+            scrub.push((opencode::DB_VAR.to_owned(), None));
+        }
+        SystemHomes {
+            claude_config: claude.as_deref().unwrap_or(home).join(".claude.json"),
+            claude: claude.unwrap_or_else(|| home.join(".claude")),
+            codex: codex.unwrap_or_else(|| home.join(".codex")),
+            opencode: data,
+            opencode_db: db,
+            data_home,
+            scrub,
+        }
+    }
+}
+
+/// The variables a pane's shell gets for `account` (an entry of `claudeAccounts` or
+/// `agentAccounts`), its own agent's alone; none for System. `decrypt` opens a stored key
+/// (`trunkr_secrets::decode_stored_key`, which refuses a legacy `plain:` one). An error when the
+/// account cannot run as itself: a bad id, a key that does not open. The pane then says so instead
+/// of quietly running under another account.
 pub fn account_env(
     account: Option<&Value>,
     trunkr_home: &Path,
+    system: &SystemHomes,
     decrypt: impl Fn(&str) -> Option<String>,
-) -> Result<Vec<(String, String)>, String> {
-    let Some(account) = account else { return Ok(Vec::new()) };
+) -> Result<Vars, String> {
+    let Some(account) = account else { return Ok(Vars::new()) };
+    let agent = agent_of(account);
     let id = account.get("id").and_then(Value::as_str).unwrap_or_default();
-    match account.get("kind").and_then(Value::as_str) {
-        Some("login") => {
-            let dir = profile_dir(trunkr_home, id).ok_or("Invalid account id")?;
-            Ok(vec![("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned())])
-        }
-        Some("api-key") => match account.get("apiKeyEnc").and_then(Value::as_str) {
-            None | Some("") => Ok(Vec::new()),
+    let dir = || account_dir(trunkr_home, agent, id).ok_or("Invalid account id");
+    let path = |path: &Path| Some(path.to_string_lossy().into_owned());
+    match (agent, account.get("kind").and_then(Value::as_str)) {
+        ("claude", Some("login")) => Ok(vec![(CLAUDE_VAR.into(), path(&dir()?))]),
+        ("claude", Some("api-key")) => match account.get("apiKeyEnc").and_then(Value::as_str) {
+            None | Some("") => Ok(Vars::new()),
             Some(enc) => {
                 let key =
                     decrypt(enc).ok_or("The stored API key cannot be read. Enter it again")?;
-                Ok(vec![("ANTHROPIC_API_KEY".into(), key)])
+                Ok(vec![("ANTHROPIC_API_KEY".into(), Some(key))])
             }
         },
-        _ => Ok(Vec::new()),
+        ("codex", _) => Ok(vec![(codex::HOME_VAR.into(), path(&dir()?))]),
+        ("opencode", _) => Ok(vec![
+            (opencode::DATA_HOME_VAR.into(), path(&dir()?)),
+            (opencode::DB_VAR.into(), path(&system.opencode_db)),
+            (names::XDG_DATA_HOME_VAR.into(), Some(system.data_home.clone().unwrap_or_default())),
+            (opencode::AUTH_VAR.into(), None),
+        ]),
+        _ => Ok(Vars::new()),
+    }
+}
+
+/// What has to be on the disk before a pane starts on an account: [`Prepare::run`] on the thread
+/// that starts its shell, never the UI's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Prepare {
+    Codex { system: PathBuf, account: PathBuf },
+    OpenCode { db: PathBuf, account: PathBuf },
+}
+
+impl Prepare {
+    /// `None` for System, and for a Claude account, which needs nothing.
+    pub fn of(
+        account: Option<&Value>,
+        trunkr_home: &Path,
+        system: &SystemHomes,
+    ) -> Option<Prepare> {
+        let account = account?;
+        let agent = agent_of(account);
+        let dir = account_dir(trunkr_home, agent, account.get("id")?.as_str()?)?;
+        match agent {
+            "codex" => Some(Prepare::Codex { system: system.codex.clone(), account: dir }),
+            "opencode" => Some(Prepare::OpenCode { db: system.opencode_db.clone(), account: dir }),
+            _ => None,
+        }
+    }
+
+    /// An error says why the account cannot run as itself, as [`account_env`]'s does.
+    pub fn run(&self) -> Result<(), String> {
+        match self {
+            Prepare::Codex { system, account } => codex::prepare_home(system, account),
+            Prepare::OpenCode { db, account } => {
+                create_private_dir(account)
+                    .map_err(|e| format!("Could not create the account's folder: {e}"))?;
+                opencode::prepare_db(db)
+            }
+        }
     }
 }
 
@@ -183,33 +375,48 @@ pub struct Usage {
     pub resets: Vec<Reset>,
 }
 
-/// What an account card shows.
+/// What an account's row shows; `key` names the account ([`account_key`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountStatus {
     Login {
-        id: String,
+        key: String,
         signed_in: bool,
         email: Option<String>,
-        /// The plan as a badge: `PRO`, `MAX`, ….
+        /// The plan's name: `Pro`, `Max`, ….
         plan: Option<String>,
         usage: Option<Usage>,
     },
     /// Billed per token, off any plan: no sign-in, no plan, no plan usage.
-    ApiKey { id: String },
+    ApiKey { key: String },
 }
 
-/// `pro` → `PRO`; anything but a short plain word is no badge.
-pub fn plan_badge(v: &Value) -> Option<String> {
+impl AccountStatus {
+    pub fn key(&self) -> &str {
+        let (AccountStatus::Login { key, .. } | AccountStatus::ApiKey { key }) = self;
+        key
+    }
+
+    /// Waits for a sign-in.
+    pub fn signed_out(&self) -> bool {
+        matches!(self, AccountStatus::Login { signed_in: false, .. })
+    }
+}
+
+/// `pro` → `Pro`; anything but a short plain word is no plan.
+fn plan_name(v: &Value) -> Option<String> {
     let t = v.as_str()?.trim();
     let word = t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    ((1..=20).contains(&t.len()) && word).then(|| t.to_uppercase())
+    if !(1..=20).contains(&t.len()) || !word {
+        return None;
+    }
+    Some(t[..1].to_uppercase() + &t[1..].to_lowercase())
 }
 
-/// The two facts the cards need from `.credentials.json`, and nothing else: whether a claude.ai
+/// The two facts the rows need from `.credentials.json`, and nothing else: whether a claude.ai
 /// login is stored, and its plan. No token ever leaves this function.
 pub fn credentials_summary(parsed: &Value) -> (bool, Option<String>) {
     match parsed.get("claudeAiOauth").filter(|o| o.is_object()) {
-        Some(oauth) => (true, plan_badge(&oauth["subscriptionType"])),
+        Some(oauth) => (true, plan_name(&oauth["subscriptionType"])),
         None => (false, None),
     }
 }
@@ -270,6 +477,15 @@ pub(crate) fn read_json(path: &Path) -> Option<Value> {
     parse(&fs::read_to_string(path).ok()?).ok()
 }
 
+/// A login's file is a few KB; the ones here are read again and again.
+const AUTH_MAX: u64 = 1024 * 1024;
+
+/// The login file `path`; null when there is none that reads.
+fn read_auth(path: &Path) -> Value {
+    let small = fs::metadata(path).is_ok_and(|meta| meta.len() <= AUTH_MAX);
+    small.then(|| read_json(path)).flatten().unwrap_or(Value::Null)
+}
+
 /// The last reading of the account in `profile`: the hook keeps it in its folder there, and so does
 /// the former app's hook, in its own; the newer of the two.
 fn last_usage(profile: &Path) -> Option<Usage> {
@@ -280,33 +496,56 @@ fn last_usage(profile: &Path) -> Option<Usage> {
         .max_by(|a, b| a.at.total_cmp(&b.at))
 }
 
-/// One card per account, in their order: an API-key account as such, a login account from its
-/// profile's `.claude.json`, `.credentials.json` and the hook's usage cache. Signed in means an
-/// email is recorded or a login is stored (the minutes after a login, before the email). An
-/// account whose id is no account id gets no card; the others still do.
-pub fn account_statuses(accounts: &[Value], trunkr_home: &Path) -> Vec<AccountStatus> {
-    let status = |acc: &Value| {
-        let id = acc.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-        match acc.get("kind").and_then(Value::as_str)? {
-            "api-key" => Some(AccountStatus::ApiKey { id }),
-            "login" => {
-                let root = profile_dir(trunkr_home, &id)?;
-                let json = |p: PathBuf| read_json(&p).unwrap_or(Value::Null);
-                let config = json(root.join(".claude.json"));
-                let (oauth, plan) = credentials_summary(&json(root.join(".credentials.json")));
-                let email = email_from(&config);
-                Some(AccountStatus::Login {
-                    id,
-                    signed_in: email.is_some() || oauth,
-                    email,
-                    plan,
-                    usage: last_usage(&root),
-                })
+/// A Claude login in `folder`, whose `.claude.json` is `config`: from it, `.credentials.json` and
+/// the hook's usage cache. Signed in means an email is recorded (on macOS the login itself is in
+/// the keychain) or a login is stored (the minutes after a login, before the email).
+fn claude_status(key: String, folder: &Path, config: &Path) -> AccountStatus {
+    let email = read_json(config).as_ref().and_then(email_from);
+    let (oauth, plan) = credentials_summary(&read_auth(&folder.join(".credentials.json")));
+    let signed_in = email.is_some() || oauth;
+    AccountStatus::Login { key, signed_in, email, plan, usage: last_usage(folder) }
+}
+
+/// A login of Codex or OpenCode, whose file says only whether there is one.
+fn login_status(key: String, signed_in: bool) -> AccountStatus {
+    AccountStatus::Login { key, signed_in, email: None, plan: None, usage: None }
+}
+
+/// The status of `agent`'s System login and then of each of its `accounts`, in their order. An
+/// account whose id is no account id gets none; the others still do. Reads the disk.
+pub fn account_statuses(
+    agent: &str,
+    accounts: &[Value],
+    trunkr_home: &Path,
+    system: &SystemHomes,
+) -> Vec<AccountStatus> {
+    let codex = |dir: &Path| codex::signed_in(&read_auth(&dir.join(codex::AUTH_FILE)));
+    let opencode = |dir: &Path| opencode::signed_in(&read_auth(&dir.join(opencode::AUTH_FILE)));
+    let key = account_key(agent, None);
+    let own = match agent {
+        "claude" => Some(claude_status(key, &system.claude, &system.claude_config)),
+        "codex" => Some(login_status(key, codex(&system.codex))),
+        "opencode" => Some(login_status(key, opencode(&system.opencode))),
+        _ => None,
+    };
+    let status = |account: &Value| {
+        let id = account.get("id").and_then(Value::as_str)?;
+        let key = account_key(agent, Some(id));
+        let dir = || account_dir(trunkr_home, agent, id);
+        match (agent, account.get("kind").and_then(Value::as_str)?) {
+            ("claude", "api-key") => Some(AccountStatus::ApiKey { key }),
+            ("claude", "login") => {
+                let dir = dir()?;
+                Some(claude_status(key, &dir, &dir.join(".claude.json")))
+            }
+            ("codex", _) => Some(login_status(key, codex(&dir()?))),
+            ("opencode", _) => {
+                Some(login_status(key, opencode(&dir()?.join(opencode::DATA_FOLDER))))
             }
             _ => None,
         }
     };
-    accounts.iter().filter_map(status).collect()
+    own.into_iter().chain(accounts.iter().filter_map(status)).collect()
 }
 
 #[cfg(test)]
@@ -318,30 +557,193 @@ mod tests {
         enc.strip_prefix("enc:").map(str::to_string)
     }
 
+    fn env(account: &Value) -> Result<Vars, String> {
+        let system = SystemHomes {
+            opencode_db: "/data/opencode/opencode.db".into(),
+            data_home: Some("/data".into()),
+            ..SystemHomes::default()
+        };
+        account_env(Some(account), Path::new("h"), &system, decrypt)
+    }
+
+    fn vars(vars: &[(&str, Option<&str>)]) -> Vars {
+        vars.iter().map(|(k, v)| ((*k).to_owned(), v.map(str::to_owned))).collect()
+    }
+
     #[test]
-    fn a_login_account_gets_its_own_claude_folder_and_an_api_key_its_key() {
-        let home = Path::new("h");
+    fn each_agents_account_sets_that_agents_variables_alone() {
+        let dir = |folder: &str| Path::new("h").join(folder).join("a-1");
         let login = json!({"id": "a-1", "name": "Work", "kind": "login"});
-        let dir = home.join("claude-profiles").join("a-1").to_string_lossy().into_owned();
-        let env = account_env(Some(&login), home, decrypt).unwrap();
-        assert_eq!(env, [("CLAUDE_CONFIG_DIR".to_string(), dir)]);
+        let claude = dir("claude-profiles");
+        assert_eq!(env(&login), Ok(vars(&[("CLAUDE_CONFIG_DIR", claude.to_str())])));
         let api = json!({"id": "b", "kind": "api-key", "apiKeyEnc": "enc:sk-1"});
-        let env = account_env(Some(&api), home, decrypt).unwrap();
-        assert_eq!(env, [("ANTHROPIC_API_KEY".to_string(), "sk-1".to_string())]);
-        assert_eq!(account_env(None, home, decrypt), Ok(vec![]));
-        let no_key = json!({"id": "b", "kind": "api-key"});
-        assert_eq!(account_env(Some(&no_key), home, decrypt), Ok(vec![]));
+        assert_eq!(env(&api), Ok(vars(&[("ANTHROPIC_API_KEY", Some("sk-1"))])));
+        assert_eq!(env(&json!({"id": "b", "kind": "api-key"})), Ok(vec![]));
+        let codex = dir("codex-accounts");
+        assert_eq!(
+            env(&json!({"id": "a-1", "agent": "codex", "kind": "login"})),
+            Ok(vars(&[("CODEX_HOME", codex.to_str())]))
+        );
+        let opencode = dir("opencode-accounts");
+        assert_eq!(
+            env(&json!({"id": "a-1", "agent": "opencode", "kind": "login"})),
+            Ok(vars(&[
+                ("XDG_DATA_HOME", opencode.to_str()),
+                ("OPENCODE_DB", Some("/data/opencode/opencode.db")),
+                (names::XDG_DATA_HOME_VAR, Some("/data")),
+                ("OPENCODE_AUTH_CONTENT", None),
+            ]))
+        );
+        assert_eq!(env(&json!({"id": "a-1", "agent": "gemini", "kind": "login"})), Ok(vec![]));
+        let system = SystemHomes::default();
+        assert_eq!(account_env(None, Path::new("h"), &system, decrypt), Ok(vec![]));
     }
 
     #[test]
     fn an_account_that_cannot_run_as_itself_is_an_error() {
-        let home = Path::new("h");
-        let traversal = json!({"id": "../..", "kind": "login"});
-        assert!(account_env(Some(&traversal), home, decrypt).is_err());
-        let broken = json!({"id": "b", "kind": "api-key", "apiKeyEnc": "plain:sk"});
-        assert!(account_env(Some(&broken), home, decrypt).is_err());
-        assert_eq!(profile_dir(home, &"a".repeat(65)), None);
-        assert_eq!(profile_dir(home, "a.b"), None);
+        for agent in ["claude", "codex", "opencode"] {
+            let traversal = json!({"id": "../..", "agent": agent, "kind": "login"});
+            assert!(env(&traversal).is_err(), "{agent}");
+            assert_eq!(account_dir(Path::new("h"), agent, &"a".repeat(65)), None);
+        }
+        assert!(env(&json!({"id": "b", "kind": "api-key", "apiKeyEnc": "plain:sk"})).is_err());
+        assert_eq!(profile_dir(Path::new("h"), "a.b"), None);
+    }
+
+    #[test]
+    fn each_agent_has_its_own_accounts_and_its_own_default() {
+        let config = json!({
+            "claudeAccounts": [{"id": "w", "kind": "login"}],
+            "agentAccounts": [
+                {"id": "c", "agent": "codex", "kind": "login"},
+                {"id": "o", "agent": "opencode", "kind": "login"},
+                {"id": "stray", "kind": "login"}
+            ],
+            "settings": {"defaultClaudeAccountId": "w", "defaultAccounts": {"codex": "c", "x": 1}}
+        });
+        let config = config.as_object().unwrap();
+        let of = |agent: &str| {
+            let ids = accounts_of(config, agent);
+            let ids: Vec<String> = ids.iter().map(|a| a["id"].as_str().unwrap().into()).collect();
+            (ids.join(" "), default_of(config, agent))
+        };
+        assert_eq!(of("claude"), ("w".into(), Some("w".into())));
+        assert_eq!(of("codex"), ("c".into(), Some("c".into())));
+        assert_eq!(of("opencode"), ("o".into(), None));
+        assert_eq!(account_key("codex", Some("c")), "c");
+        assert_eq!(account_key("codex", None), "codex:system");
+    }
+
+    /// An API key costs money for every token, so it takes over only where the user says so.
+    #[test]
+    fn a_login_takes_over_unless_set_off_and_an_api_key_only_when_set_on() {
+        let used = |set: Value| {
+            let config = json!({"settings": {"failoverAccounts": set}});
+            let config = config.as_object().unwrap();
+            let login = json!({"id": "w", "kind": "login"});
+            let key = json!({"id": "k", "kind": "api-key"});
+            [None, Some(&login), Some(&key)].map(|a| used_when_full(config, "claude", a))
+        };
+        assert_eq!(used(Value::Null), [true, true, false]);
+        assert_eq!(
+            used(json!({"claude:system": false, "w": false, "k": true})),
+            [false, false, true]
+        );
+        assert_eq!(used(json!({"codex:system": false, "w": "no"})), [true, true, false]);
+    }
+
+    /// The homes with `set` in the environment, below a home folder of a test's own.
+    fn homes(home: &Path, set: &[(&str, &Path)]) -> SystemHomes {
+        let var = |key: &str| {
+            let (_, value) = set.iter().find(|(k, _)| *k == key)?;
+            Some(value.to_string_lossy().into_owned())
+        };
+        SystemHomes::of(home, &[home.join(names::HOME_DIR)], var)
+    }
+
+    #[test]
+    fn systems_folders_are_the_agents_own_or_the_ones_the_user_names() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let plain = homes(home, &[]);
+        assert_eq!(plain.claude, home.join(".claude"));
+        assert_eq!(plain.claude_config, home.join(".claude.json"));
+        assert_eq!(plain.codex, home.join(".codex"));
+        let data = home.join(".local").join("share").join("opencode");
+        assert_eq!((&plain.opencode, &plain.opencode_db), (&data, &data.join("opencode.db")));
+        assert_eq!((plain.data_home, plain.scrub), (None, vec![]));
+
+        let own = home.join("own");
+        let named: [(&str, &Path); 3] =
+            [("CLAUDE_CONFIG_DIR", &own), ("CODEX_HOME", &own), ("XDG_DATA_HOME", &own)];
+        let named = homes(home, &named);
+        assert_eq!((&named.claude, &named.codex), (&own, &own));
+        assert_eq!(named.claude_config, own.join(".claude.json"));
+        assert_eq!(named.opencode, own.join("opencode"));
+        assert_eq!(named.data_home.as_deref(), own.to_str());
+        assert!(named.scrub.is_empty());
+    }
+
+    /// The app was started in a pane on an account: its panes on System are not on that one.
+    #[test]
+    fn an_inherited_account_is_taken_out_again() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let dir = |agent| account_dir(&home.join(names::HOME_DIR), agent, "a").unwrap();
+        let (claude, codex) = (dir("claude"), dir("codex"));
+        let inherited = homes(home, &[("CLAUDE_CONFIG_DIR", &claude), ("CODEX_HOME", &codex)]);
+        assert_eq!(inherited.scrub, vars(&[("CLAUDE_CONFIG_DIR", None), ("CODEX_HOME", None)]));
+        assert_eq!(inherited.claude, home.join(".claude"));
+        assert_eq!(inherited.codex, home.join(".codex"));
+
+        let (opencode, before) = (dir("opencode"), home.join("data"));
+        let db = before.join("opencode").join("opencode.db");
+        let account: [(&str, &Path); 3] = [
+            ("XDG_DATA_HOME", &opencode),
+            (names::XDG_DATA_HOME_VAR, &before),
+            ("OPENCODE_DB", &db),
+        ];
+        let inherited = homes(home, &account);
+        assert_eq!(
+            (&inherited.opencode_db, inherited.data_home.as_deref()),
+            (&db, before.to_str())
+        );
+        let gone = [
+            ("XDG_DATA_HOME", before.to_str()),
+            (names::XDG_DATA_HOME_VAR, None),
+            ("OPENCODE_DB", None),
+        ];
+        assert_eq!(inherited.scrub, vars(&gone));
+        // It was not set before; and a database the user names stays theirs.
+        let own = home.join("own.db");
+        let account: [(&str, &Path); 2] = [("XDG_DATA_HOME", &opencode), ("OPENCODE_DB", &own)];
+        let inherited = homes(home, &account);
+        assert_eq!(inherited.opencode, home.join(".local").join("share").join("opencode"));
+        assert_eq!(inherited.opencode_db, own);
+        assert_eq!(
+            inherited.scrub,
+            vars(&[("XDG_DATA_HOME", None), (names::XDG_DATA_HOME_VAR, None)])
+        );
+    }
+
+    #[test]
+    fn an_account_names_what_its_start_needs() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join(names::HOME_DIR);
+        let system = homes(root.path(), &[]);
+        let of = |agent: &str| {
+            let account = json!({"id": "a", "agent": agent, "kind": "login"});
+            Prepare::of(Some(&account), &home, &system)
+        };
+        assert_eq!(of("claude"), None);
+        assert_eq!(Prepare::of(None, &home, &system), None);
+        assert_eq!(of("codex").unwrap().run(), Ok(()));
+        assert!(home.join("codex-accounts").join("a").join("config.toml").is_file());
+        assert_eq!(of("opencode").unwrap().run(), Ok(()));
+        assert!(home.join("opencode-accounts").join("a").is_dir());
+        assert!(system.opencode.is_dir());
+        fs::write(system.opencode.join("opencode-local.db"), "").unwrap();
+        assert!(of("opencode").unwrap().run().is_err());
     }
 
     #[test]
@@ -485,13 +887,13 @@ mod tests {
     }
 
     #[test]
-    fn badges_emails_and_credentials_read_only_what_fits() {
-        assert_eq!(plan_badge(&json!(" pro ")).as_deref(), Some("PRO"));
+    fn plans_emails_and_credentials_read_only_what_fits() {
+        assert_eq!(plan_name(&json!(" pro ")).as_deref(), Some("Pro"));
         for bad in [json!("pro plan"), json!(""), json!(5), json!("x".repeat(21))] {
-            assert_eq!(plan_badge(&bad), None, "{bad}");
+            assert_eq!(plan_name(&bad), None, "{bad}");
         }
         let creds = json!({"claudeAiOauth": {"accessToken": "secret", "subscriptionType": "max"}});
-        assert_eq!(credentials_summary(&creds), (true, Some("MAX".into())));
+        assert_eq!(credentials_summary(&creds), (true, Some("Max".into())));
         assert_eq!(credentials_summary(&json!({"claudeAiOauth": "x"})), (false, None));
         assert_eq!(credentials_summary(&Value::Null), (false, None));
         let config = json!({"oauthAccount": {"emailAddress": " a@b.c "}});
@@ -537,9 +939,9 @@ mod tests {
     }
 
     /// The app under its former name has a hook of its own with a cache of its own, about the same
-    /// account: the card shows the newer reading, whichever hook made it.
+    /// account: the row shows the newer reading, whichever hook made it.
     #[test]
-    fn a_card_shows_the_newer_of_both_hooks_readings() {
+    fn a_row_shows_the_newer_of_both_hooks_readings() {
         let profile = tempfile::tempdir().unwrap();
         let reading = |dir: &str, at: u64, week: u64| {
             fs::create_dir_all(profile.path().join(dir)).unwrap();
@@ -557,9 +959,11 @@ mod tests {
     }
 
     #[test]
-    fn cards_come_from_the_profile_files() {
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().join("claude-profiles").join("a");
+    fn the_statuses_come_from_the_logins_files_system_first() {
+        let user = tempfile::tempdir().unwrap();
+        let system = homes(user.path(), &[]);
+        let home = user.path().join(names::HOME_DIR);
+        let root = home.join("claude-profiles").join("a");
         fs::create_dir_all(root.join(names::PULSE_DIR)).unwrap();
         let config = r#"{"oauthAccount": {"emailAddress": "x@y.z"}}"#;
         let creds = r#"{"claudeAiOauth": {"subscriptionType": "pro"}}"#;
@@ -567,28 +971,45 @@ mod tests {
         fs::write(root.join(".claude.json"), config).unwrap();
         fs::write(root.join(".credentials.json"), creds).unwrap();
         fs::write(root.join(names::PULSE_DIR).join("usage-cache.json"), usage).unwrap();
+        // As on macOS, where System's login itself is in the keychain.
+        fs::write(&system.claude_config, config).unwrap();
         let accounts = [
             json!({"id": "a", "kind": "login"}),
             json!({"id": "k", "kind": "api-key"}),
             json!({"id": "../x", "kind": "login"}),
             json!({"id": "n", "kind": "login"}),
         ];
-        let cards = account_statuses(&accounts, home.path());
-        assert_eq!(cards.len(), 3);
-        let AccountStatus::Login { signed_in, email, plan, usage, .. } = &cards[0] else {
-            panic!("a login card")
+        let status =
+            |agent: &str, accounts: &[Value]| account_statuses(agent, accounts, &home, &system);
+        let claude = status("claude", &accounts);
+        let keys: Vec<&str> = claude.iter().map(AccountStatus::key).collect();
+        assert_eq!(keys, ["claude:system", "a", "k", "n"]);
+        let AccountStatus::Login { signed_in, email, plan, usage, .. } = &claude[1] else {
+            panic!("a login")
         };
-        assert!(*signed_in);
-        assert_eq!((email.as_deref(), plan.as_deref()), (Some("x@y.z"), Some("PRO")));
+        assert!(*signed_in && !claude[0].signed_out());
+        assert_eq!((email.as_deref(), plan.as_deref()), (Some("x@y.z"), Some("Pro")));
         assert_eq!(usage.as_ref().unwrap().limits[0].pct, 12);
-        assert_eq!(cards[1], AccountStatus::ApiKey { id: "k".into() });
-        let empty = AccountStatus::Login {
-            id: "n".into(),
-            signed_in: false,
-            email: None,
-            plan: None,
-            usage: None,
+        assert_eq!(claude[2], AccountStatus::ApiKey { key: "k".into() });
+        assert!(claude[3].signed_out());
+
+        // Codex and OpenCode: whether there is a login, and nothing of it.
+        let put = |dir: PathBuf, auth: &str| {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("auth.json"), auth).unwrap();
         };
-        assert_eq!(cards[2], empty);
+        put(system.codex.clone(), r#"{"OPENAI_API_KEY": "sk"}"#);
+        put(home.join("codex-accounts").join("c"), r#"{"tokens": {"refresh_token": ""}}"#);
+        put(system.opencode.clone(), "{}");
+        put(home.join("opencode-accounts").join("c").join("opencode"), r#"{"p": {}}"#);
+        let account = [json!({"id": "c", "kind": "login"})];
+        let out = |agent: &str| -> Vec<(String, bool)> {
+            let all = status(agent, &account);
+            all.iter().map(|s| (s.key().to_owned(), s.signed_out())).collect()
+        };
+        assert_eq!(out("codex"), [("codex:system".to_owned(), false), ("c".to_owned(), true)]);
+        let opencode = [("opencode:system".to_owned(), true), ("c".to_owned(), false)];
+        assert_eq!(out("opencode"), opencode);
+        assert!(out("gemini").is_empty());
     }
 }

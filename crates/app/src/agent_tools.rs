@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use trunkr_askpass::service::{app_helper, installed_helper};
 use trunkr_askpass::tools::{Handler, ToolServer};
 use trunkr_config::atomic::write_atomic;
-use trunkr_config::paths::{folder_var, home_dir};
+use trunkr_config::paths::home_dir;
 use trunkr_core::agent_tools::{
     ADD_FORWARD, ADD_SSH, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, GET_CONTEXT,
     HAND_OFF, LIST_SSH_PROFILES, NAME_PANE, OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE,
@@ -613,10 +613,10 @@ impl AgentTools {
     }
 }
 
-/// Codex's `config.toml`: in `CODEX_HOME` when that is set, else in `~/.codex` (#445).
+/// Codex's `config.toml`: in `CODEX_HOME` when the user set that, else in `~/.codex` (#445). An
+/// account's folder gets it from there at each start.
 pub fn codex_config_path() -> Option<PathBuf> {
-    let home = folder_var("CODEX_HOME");
-    Some(home.or_else(|| home_dir().map(|h| h.join(".codex")))?.join("config.toml"))
+    home_dir().map(|_| crate::agents::system_homes().codex.join("config.toml"))
 }
 
 /// Whether Codex's config names this app's helper as Trunkr's server already; no file counts as
