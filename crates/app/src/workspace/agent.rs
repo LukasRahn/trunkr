@@ -6,6 +6,8 @@
 //! hook at the agent's Stop, never typed into the pty (`manifold_pulse::queue`). An agent other
 //! than Claude Code (#283) gets its name instead of those, which are Claude Code's alone.
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, Context, Div, MouseButton, MouseDownEvent, Pixels, Point, Window, div, prelude::*,
     px,
@@ -21,7 +23,10 @@ use manifold_pulse::agent_session::next_agent_session;
 use manifold_pulse::context::ContextSchedule;
 use manifold_pulse::usage::plan::{PLAN_FRESH_MS, plan_reading_fresh};
 use manifold_pulse::{Agent, PulseInfo, Status, queue};
-use manifold_ui::{MenuFamily, MenuItem, Tip, hsla, open_dropdown, toast_refused, toast_result};
+use manifold_ui::{
+    CheckText, MenuFamily, MenuItem, PromptOptions, Tip, hsla, open_dropdown, prompt,
+    toast_refused, toast_result,
+};
 
 use super::Workspace;
 use super::card::{header_group, header_part};
@@ -337,11 +342,7 @@ impl Workspace {
             // The whole prompt on hover, cut where a pasted wall would outgrow the window.
             let text: String = entry.text.chars().take(QUEUE_TIP_CHARS).collect();
             let text = if text.len() < entry.text.len() { format!("{text}\u{2026}") } else { text };
-            let whole = match &entry.looping {
-                Some(spec) => format!("{text}\nUntil: {}", spec.goal),
-                None => text,
-            };
-            let item = MenuItem::item(queue_label(entry), |_, _| {}).inert().tip(whole);
+            let item = MenuItem::item(first_line(&entry.text), |_, _| {}).inert().tip(text);
             items.push(item.removable(remove));
         }
         if !queued.is_empty() {
@@ -379,23 +380,24 @@ impl Workspace {
     fn ask_follow_up(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.launcher.queue_root();
         let this = cx.entity().downgrade();
-        let add = move |text: String,
-                        spec: Option<queue::LoopSpec>,
-                        window: &mut Window,
-                        cx: &mut gpui::App| {
-            let Some(root) = root else { return };
-            let id = layout::leaf_id(pane);
-            let added = match &spec {
-                Some(spec) => queue::enqueue_loop(&root, &id, &text, spec),
-                None => queue::enqueue(&root, &id, &text),
-            };
+        let validate: CheckText = Rc::new(|text: &str| match text.is_empty() {
+            true => Err("Write the prompt".into()),
+            false => Ok(()),
+        });
+        let opts = PromptOptions {
+            title: "Queue a follow-up for this pane".into(),
+            initial: "".into(),
+            placeholder: "e.g. now run the tests and fix what fails".into(),
+            ok_label: "Queue".into(),
+            cancel_label: "Cancel".into(),
+            validate: Some(validate),
+        };
+        prompt(window, cx, opts, move |text, window, cx| {
+            let (Some(text), Some(root)) = (text, root) else { return };
+            let added = queue::enqueue(&root, &layout::leaf_id(pane), &text);
             toast_result(window, cx, added.map(|_| "Queued"));
             let _ = this.update(cx, |ws, cx| ws.refresh_queue(pane, cx));
-        };
-        let on_queue = move |(text, spec), window: &mut Window, cx: &mut gpui::App| {
-            add(text, spec, window, cx)
-        };
-        super::queue_form::ask(window, cx, on_queue);
+        });
     }
 
     /// A pane that closes for good never reaches another Stop: what it had queued goes with it.
@@ -423,15 +425,6 @@ fn plan_went_stale(status_at: u64, since: u64, now: u64) -> bool {
     since < end && end <= now
 }
 
-/// A queued prompt's row in the menu; a loop leads with how far it is.
-fn queue_label(entry: &queue::Entry) -> String {
-    let line = first_line(&entry.text);
-    match &entry.looping {
-        Some(spec) => format!("\u{21bb} {}/{} {line}", entry.rounds, spec.max),
-        None => line,
-    }
-}
-
 /// A queued prompt in the menu: its first line, cut with an ellipsis.
 fn first_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or_default();
@@ -445,9 +438,7 @@ fn first_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        PLAN_FRESH_MS, PulseInfo, first_line, header_plan, plan_went_stale, queue, queue_label,
-    };
+    use super::{PLAN_FRESH_MS, PulseInfo, first_line, header_plan, plan_went_stale};
 
     /// #419: the readout ages with the status it came on, and exactly one sweep round sees it go,
     /// so an idle header is drawn once for it.
@@ -464,15 +455,6 @@ mod tests {
             rounds.map(|(since, now)| plan_went_stale(at, since, now)),
             [false, true, false]
         );
-    }
-
-    #[test]
-    fn a_loop_says_how_far_it_is_in_the_menu() {
-        let looping = Some(queue::LoopSpec { goal: "green".into(), max: 5 });
-        let name = String::new();
-        let entry = queue::Entry { name, text: "retry\nmore".into(), looping, rounds: 2 };
-        assert_eq!(queue_label(&entry), "\u{21bb} 2/5 retry");
-        assert_eq!(queue_label(&queue::Entry { looping: None, ..entry }), "retry");
     }
 
     /// #286: a switch the pane's screen makes unsafe types nothing, says so and keeps the chip;

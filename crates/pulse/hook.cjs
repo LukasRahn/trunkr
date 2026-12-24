@@ -485,127 +485,22 @@ function keepMainState(sid, state, ask) {
 // main appending while this pops can never lose an entry.
 const QUEUE_ENTRY_RE = /^\d{10}-[a-z0-9]{6}\.txt$/
 
-// ---- loops (#291) ------------------------------------------------------------------------------
-// A loop entry stays on disk and is delivered again at every Stop, until the agent's answer ENDS on
-// the done line or its rounds are used up. Its files (format in crates/pulse/src/queue.rs, which
-// this mirrors): <base>.loop.json, written once by the app, and one empty <base>.round-<k> per
-// delivered round, made here only, so nobody reads-modifies-writes a shared file.
-const LOOP_MAX_ROUNDS = 10
-const LOOP_DEFAULT_ROUNDS = 5
-const LOOP_MAX_GOAL = 200
-const LOOP_DONE_TOKEN = 'MANIFOLD-LOOP-DONE'
-
-function loopBase(name) { return name.replace(/\.txt$/, '') }
-function loopSpec(raw) {
-  try {
-    const v = JSON.parse(raw)
-    const goal = v && typeof v.goal === 'string' ? v.goal.replace(/\s+/g, ' ').trim().slice(0, LOOP_MAX_GOAL) : ''
-    if (!goal) return null
-    const n = typeof v.max === 'number' ? Math.trunc(v.max) : NaN
-    return { goal: goal, max: Number.isFinite(n) ? Math.min(LOOP_MAX_ROUNDS, Math.max(1, n)) : LOOP_DEFAULT_ROUNDS }
-  } catch { return null }
-}
-// Done = the LAST non-empty line of the answer is the token, as the round asks. Markdown around it
-// (`code`, **bold**) and a closing period are still that line; anything else on it is not, and the
-// token anywhere earlier never counts. The answer is the Stop input's `last_assistant_message`
-// (measured on Claude Code 2.1.316); a build without it just runs to the cap.
-function hasDoneLine(text) {
-  if (typeof text !== 'string') return false
-  const lines = text.split('\n').filter((l) => l.trim())
-  const last = lines.length ? lines[lines.length - 1].trim() : ''
-  // A longer line cannot be the token, and the cap keeps the strips below on a few characters.
-  if (last.length > LOOP_DONE_TOKEN.length + 8) return false
-  const unwrap = (s) => s.replace(/^[`*]+|[`*]+$/g, '')
-  return unwrap(unwrap(last).replace(/\.$/, '')) === LOOP_DONE_TOKEN
-}
-// Removes a loop entry, its .txt FIRST, and nothing else when that fails (false). The other order
-// could leave a .txt without its meta, which the next Stop would deliver once more as a plain entry.
-// A sidecar left behind once the .txt is gone matches no entry, so it is inert.
-function removeLoopFiles(dir, name, all) {
-  try { fs.unlinkSync(path.join(dir, name)) } catch { return false }
-  const base = loopBase(name)
-  for (const f of all) {
-    if (f === base + '.loop.json' || f.startsWith(base + '.round-')) {
-      try { fs.unlinkSync(path.join(dir, f)) } catch { /* best effort: inert without the .txt */ }
-    }
-  }
-  return true
-}
-function countRounds(name, all) {
-  const prefix = loopBase(name) + '.round-'
-  return all.filter((f) => f.startsWith(prefix) && /^\d{1,2}$/.test(f.slice(prefix.length))).length
-}
-// The loop meta of an entry, or null (none, or one that does not parse = a plain entry).
-function readLoopSpec(dir, name, all) {
-  const meta = loopBase(name) + '.loop.json'
-  if (!all.includes(meta)) return null
-  try { return loopSpec(fs.readFileSync(path.join(dir, meta), 'utf8')) } catch { return null }
-}
-// One loop entry's turn: `text` to deliver; `skip` when the loop is over (its files are removed
-// here) and the next entry is up; `stop` when nothing may be delivered this Stop: the round could not
-// be recorded (it would never count toward the cap), or the finished entry could not be removed.
-function takeLoopRound(dir, name, text, spec, all, payload) {
-  const rounds = countRounds(name, all)
-  if (rounds >= spec.max || (rounds > 0 && hasDoneLine(payload && payload.last_assistant_message))) {
-    return removeLoopFiles(dir, name, all) ? { skip: true } : { stop: true }
-  }
-  try { fs.writeFileSync(path.join(dir, loopBase(name) + '.round-' + (rounds + 1)), '', { flag: 'wx' }) } catch { return { stop: true } }
-  return {
-    text: text + '\n\nRound ' + (rounds + 1) + ' of ' + spec.max + ', until: ' + spec.goal + '. Once there, end with ' +
-      LOOP_DONE_TOKEN + ' on a line of its own.'
-  }
-}
-
-// Claude Code runs no Stop hook when the user interrupts (Esc), so a loop cut short keeps its round
-// markers, and the NEXT ordinary turn's Stop would deliver its next round and judge it by that turn's
-// unrelated answer. So a prompt ends every loop of this pane that has delivered a round; one still
-// waiting for its first round stays queued. A round raises no prompt event itself: a Stop-hook block
-// continues the SAME turn (measured on 2.1.316: two Stops, one prompt). The turns Claude Code starts
-// on its own say so in `source` and leave a loop running; a typed prompt sends no `source` there, so
-// anything else counts as typed: a loop may end early. A turn that ended with no Stop (an Esc, say)
-// followed by such a machine turn does run a round unasked; the cap still holds it.
-const MACHINE_PROMPT_SOURCES = ['system', 'loop_wakeup', 'schedule_wakeup', 'poll_event']
-
-function endInterruptedLoops(payload) {
-  const dir = process.env.MANIFOLD_QUEUE_DIR
-  if (!dir || MACHINE_PROMPT_SOURCES.includes(payload && payload.source)) return
-  let all
-  try { all = fs.readdirSync(dir) } catch { return }
-  for (const name of all) {
-    if (QUEUE_ENTRY_RE.test(name) && countRounds(name, all) > 0) removeLoopFiles(dir, name, all)
-  }
-}
-
-// Deliberately mirrors shared/prompt-queue.ts rather than importing it: the hook runs OUTSIDE the
-// build, under the plain `node` Claude Code spawns, with no bundler and no access to src/. The
-// duplication is one regex and one sort — pinned on both sides by hook.test.ts. `payload` is the
-// Stop input (only a loop entry looks at it).
-function takeQueuedPrompt(payload) {
+// Mirrors queue.rs: the hook runs OUTSIDE the build, under the plain `node` Claude Code spawns. The
+// duplication is one regex and one sort.
+function takeQueuedPrompt() {
   const dir = process.env.MANIFOLD_QUEUE_DIR
   if (!dir) return null
-  let all
   let names
-  // Explicit code-unit comparator, mirroring sortQueueEntries in shared/prompt-queue.ts. A bare
-  // .sort() happens to give the same order for these zero-padded ASCII names, but the two sides of
-  // this duplication have to say the same thing — and a default sort is the footgun Sonar S2871 is
-  // about. NOT localeCompare: locale-independent order is the whole point of the padding.
+  // By code unit, as queue.rs sorts. NOT localeCompare: locale-independent order is the whole point
+  // of the padding.
   const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
   try {
-    all = fs.readdirSync(dir)
-    names = all.filter((n) => QUEUE_ENTRY_RE.test(n)).sort(byName)
+    names = fs.readdirSync(dir).filter((n) => QUEUE_ENTRY_RE.test(n)).sort(byName)
   } catch { return null }
   for (const name of names) {
     const file = path.join(dir, name)
     let text
     try { text = fs.readFileSync(file, 'utf8') } catch { continue }
-    // A loop entry is kept and delivered again; its meta decides.
-    const spec = text.trim() ? readLoopSpec(dir, name, all) : null
-    if (spec) {
-      const round = takeLoopRound(dir, name, text, spec, all, payload)
-      if (round.stop) return null
-      if (round.text) return round.text
-      continue
-    }
     // Unlink BEFORE returning: a prompt that is delivered but still on disk would be delivered again
     // on the next Stop, forever. Losing one to a failed unlink is bad; an infinite loop is worse.
     try { fs.unlinkSync(file) } catch { return null }
@@ -754,9 +649,9 @@ function attachUsage(state) {
 }
 
 // A follow-up the user queued in Manifold, as the continuation `out` hands back to Claude Code.
-function attachQueuedPrompt(out, payload) {
+function attachQueuedPrompt(out) {
   try {
-    const queued = takeQueuedPrompt(payload)
+    const queued = takeQueuedPrompt()
     if (queued) {
       // TOP-LEVEL decision/reason: that is the Stop (and PostToolUse) contract. The
       // `hookSpecificOutput` wrapper belongs to OTHER events (PreToolUse, UserPromptSubmit,
@@ -814,13 +709,12 @@ function main() {
   attachUsage(state)
   const out = { suppressOutput: true, terminalSequence: buildSequence(state) }
   trackSession(event, state)
-  if (event === 'prompt') endInterruptedLoops(payload)
 
   // A queued follow-up turns this Stop into a continuation. Only on the FINAL stop (no subagent
   // still running): an intermediate Stop is a turn boundary inside ongoing work, and consuming a
   // prompt there would hand Claude the next task while it is still busy with this one.
   if (event === 'stop' && liveSubs === 0 && !failed) {
-    attachQueuedPrompt(out, payload)
+    attachQueuedPrompt(out)
     // Claude goes on with the queued prompt: report it as its prompt would be, not Done.
     if (out.decision === 'block') {
       turnDuration('prompt', sid, 0)
@@ -853,4 +747,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { SESSION_START_FILE, LOOP_MAX_ROUNDS, LOOP_DEFAULT_ROUNDS, LOOP_MAX_GOAL, LOOP_DONE_TOKEN, takeQueuedPrompt, hasDoneLine, keyForTool, keyForEvent, deriveDetail, resolveMode, deriveState, buildSequence, USAGE_URL, pctOf, limitsFrom, resetsFrom, usageCacheFrom, usageCacheToWrite, extractMentions, isSilentNotification, safeId, readStdin }
+module.exports = { SESSION_START_FILE, takeQueuedPrompt, keyForTool, keyForEvent, deriveDetail, resolveMode, deriveState, buildSequence, USAGE_URL, pctOf, limitsFrom, resetsFrom, usageCacheFrom, usageCacheToWrite, extractMentions, isSilentNotification, safeId, readStdin }

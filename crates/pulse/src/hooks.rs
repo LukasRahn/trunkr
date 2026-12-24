@@ -17,13 +17,13 @@ use crate::uninstall::subfolders;
 pub const MARKER: &str = "manifold-pulse";
 
 /// The hook: Electron's `pulse/hook.cjs` at 1d9af70f (git blob 9f230cb) plus the spawn-error fix
-/// of #273, the loops of #291, the queued prompt's Thinking of #379, the agent's folder of #398,
+/// of #273, the queued prompt's Thinking of #379, the agent's folder of #398,
 /// #418's StopFailure, quiet notifications and the subagents a Stop lists, and the subagents of
 /// #457 and #458 (their calls repeat the main agent's line, which lists them) and the limit resets
 /// in the usage cache (#679), which the frozen Electron never got. Both apps
 /// install it at the same place and speak the same protocol through it, so where both still run,
-/// each start puts its own copy back; under Electron's copy a loop entry runs once, as a plain
-/// prompt, and the header shows every subagent's call again.
+/// each start puts its own copy back; under Electron's copy the header shows every subagent's call
+/// again.
 pub const HOOK_JS: &str = include_str!("../hook.cjs");
 
 /// Claude Code's event, the argument `hook.cjs` gets, and the matcher Claude Code requires on the

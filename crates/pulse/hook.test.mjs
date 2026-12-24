@@ -183,123 +183,15 @@ test('only a notification that waits on the user says so (#418)', (t) => {
   assert.equal(notify({ message: 'Something else' }).k, 'input')
 })
 
-// ---- loops (#291) ------------------------------------------------------------------------------
-const ENTRY = '0000000001-aaa111'
-
-// A pane's queue with one loop entry in it, as `queue::enqueue_loop` writes one, and the hook's
-// Stop and prompt as Claude Code raises them there.
-function loopPane(t, meta = '{"goal":"green","max":2}') {
-  const pane = hookPane(t)
-  const queue = pane.queue
-  if (meta !== null) fs.writeFileSync(path.join(queue, `${ENTRY}.loop.json`), meta)
-  fs.writeFileSync(path.join(queue, `${ENTRY}.txt`), 'retry')
-  const event = (name, payload) => pane.event(name, payload).out
-  return {
-    queue,
-    stop: (answer) => event('stop', answer === undefined ? {} : { last_assistant_message: answer }),
-    prompt: (payload = {}) => event('prompt', { prompt: 'hi', ...payload }),
-    files: () => fs.readdirSync(queue).sort()
-  }
-}
-
-test('a loop runs round by round, then goes whole at its cap', (t) => {
-  const pane = loopPane(t)
-  const first = pane.stop('working')
-  assert.equal(first.decision, 'block')
-  assert.match(first.reason, /^Queued by the user in Manifold:\n\nretry\n\nRound 1 of 2, until: green\. /)
-  assert.match(first.reason, /end with MANIFOLD-LOOP-DONE on a line of its own\.$/)
-  assert.ok(pane.files().includes(`${ENTRY}.round-1`), 'the round is on disk')
-  assert.match(pane.stop('still red').reason, /Round 2 of 2/)
-  assert.equal(pane.stop('still red').decision, undefined, 'the cap ends it')
-  assert.deepEqual(pane.files(), [])
-})
-
-test('a loop ends on the done line, and the next prompt runs at that Stop', (t) => {
-  const pane = loopPane(t)
-  fs.writeFileSync(path.join(pane.queue, '0000000002-bbb222.txt'), 'then lint')
-  pane.stop('working')
-  const out = pane.stop('All green.\n\nMANIFOLD-LOOP-DONE\n')
-  assert.match(out.reason, /then lint$/)
-  assert.deepEqual(pane.files(), [])
-})
-
 test('a Stop that hands Claude a queued prompt reports Thinking, and its own Stop the Done', (t) => {
-  const pane = loopPane(t, null)
-  const state = (out) => JSON.parse(out.terminalSequence.slice('\x1b]777;manifold;'.length, -1))
-  const handed = pane.stop('first')
-  assert.equal(handed.decision, 'block')
-  assert.deepEqual([state(handed).k, state(handed).sid, state(handed).dur], ['thinking', 'sid-1', undefined])
-  const done = state(pane.stop('second'))
+  const pane = hookPane(t)
+  fs.writeFileSync(path.join(pane.queue, '0000000001-aaa111.txt'), 'retry')
+  const handed = pane.event('stop')
+  assert.equal(handed.out.decision, 'block')
+  assert.deepEqual([handed.state.k, handed.state.sid, handed.state.dur], ['thinking', 'sid-1', undefined])
+  const done = pane.event('stop').state
   assert.equal(done.k, 'done')
   assert.match(done.dur, /^\d+s$/, 'the queued prompt is timed as a turn of its own')
-})
-
-test('the first round is not judged by the answer before it', (t) => {
-  const pane = loopPane(t)
-  assert.match(pane.stop('MANIFOLD-LOOP-DONE').reason, /Round 1 of 2/)
-})
-
-test('only the last line counts, and only the token on it', (t) => {
-  const { hasDoneLine } = createRequire(import.meta.url)(HOOK)
-  for (const yes of ['MANIFOLD-LOOP-DONE', 'done\n\nMANIFOLD-LOOP-DONE\n\n', '`MANIFOLD-LOOP-DONE`', '**MANIFOLD-LOOP-DONE**', 'MANIFOLD-LOOP-DONE.']) {
-    assert.equal(hasDoneLine(yes), true, yes)
-  }
-  for (const no of ['', 'MANIFOLD-LOOP-DONE\nbut one more thing', 'not MANIFOLD-LOOP-DONE yet', 'I will say MANIFOLD-LOOP-DONE when done', undefined, null, 7]) {
-    assert.equal(hasDoneLine(no), false, String(no))
-  }
-})
-
-test('without the answer a loop is not done: the cap still ends it', (t) => {
-  const pane = loopPane(t)
-  pane.stop()
-  assert.match(pane.stop().reason, /Round 2 of 2/)
-  assert.equal(pane.stop().decision, undefined)
-  assert.deepEqual(pane.files(), [])
-})
-
-test('a hand-edited cap is held to the limit and junk meta is a plain entry', (t) => {
-  const huge = loopPane(t, '{"goal":"g","max":999}')
-  assert.match(huge.stop().reason, /Round 1 of 10,/)
-  const junk = loopPane(t, '{not json')
-  const out = junk.stop('x')
-  assert.match(out.reason, /retry$/)
-  assert.deepEqual(junk.files(), [`${ENTRY}.loop.json`], 'delivered once and gone; the meta is inert')
-})
-
-test('a round that cannot be recorded is not delivered', (t) => {
-  const pane = loopPane(t, '{"goal":"g","max":5}')
-  // One marker, so round 2 is next, and that name is taken: its write refuses.
-  fs.writeFileSync(path.join(pane.queue, `${ENTRY}.round-2`), '')
-  assert.equal(pane.stop('x').decision, undefined)
-  assert.ok(pane.files().includes(`${ENTRY}.txt`), 'it stays for the next Stop')
-})
-
-test('a typed prompt ends a loop under way and leaves one not started', (t) => {
-  const pane = loopPane(t)
-  pane.prompt()
-  assert.ok(pane.files().includes(`${ENTRY}.txt`), 'no round yet: it stays queued')
-  pane.stop('x')
-  pane.prompt()
-  assert.deepEqual(pane.files(), [])
-  assert.equal(pane.stop('x').decision, undefined, 'no stray round after the interruption')
-})
-
-test('a turn Claude Code starts by itself leaves a loop running', (t) => {
-  const pane = loopPane(t)
-  pane.stop('x')
-  pane.prompt({ source: 'system' })
-  assert.ok(pane.files().includes(`${ENTRY}.txt`))
-  assert.match(pane.stop('x').reason, /Round 2 of 2/)
-})
-
-test("the hook's constants are queue.rs's", () => {
-  const hook = createRequire(import.meta.url)(HOOK)
-  const rust = fs.readFileSync(path.join(import.meta.dirname, 'src', 'queue.rs'), 'utf8')
-  const value = (name) => rust.match(new RegExp(`pub const ${name}: [^=]+= "?([^";]+)"?;`))[1]
-  assert.equal(String(hook.LOOP_MAX_ROUNDS), value('LOOP_MAX_ROUNDS'))
-  assert.equal(String(hook.LOOP_DEFAULT_ROUNDS), value('LOOP_DEFAULT_ROUNDS'))
-  assert.equal(String(hook.LOOP_MAX_GOAL), value('MAX_LOOP_GOAL'))
-  assert.equal(hook.LOOP_DONE_TOKEN, value('LOOP_DONE_TOKEN'))
 })
 
 test('an exception on a later tick is swallowed, not printed', (t) => {

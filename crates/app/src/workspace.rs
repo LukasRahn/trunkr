@@ -43,7 +43,6 @@ pub(crate) mod onboarding;
 mod parts;
 mod prompts;
 mod pulse;
-mod queue_form;
 mod quit;
 mod saved;
 pub(crate) mod screenshot;
