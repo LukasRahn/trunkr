@@ -36,7 +36,7 @@ for v in $(compgen -e | grep -E '^(CLAUDE|CCR_|ANTHROPIC|MANIFOLD|NO_COLOR$|OPEN
 # An empty home: the app's data folder, Claude Code's settings and the shells' dotfiles stay out
 # of the runner's own.
 HOME=$(mktemp -d)
-export HOME SHELL=/bin/bash
+export HOME TRUNKR_TEST_HOME="$HOME" SHELL=/bin/bash
 unset XDG_CONFIG_HOME
 data=$HOME/data
 work=$HOME/work

@@ -161,7 +161,9 @@ fn field(placeholder: &str, cx: &mut Context<Column>) -> Entity<TextInput> {
 /// The hosts of the user's `~/.ssh/config` (never the workspace's: a view must not read the
 /// workspace while drawing, it may be the one being updated).
 fn read_config_hosts() -> Vec<String> {
-    dirs::home_dir().map(|home| crate::launch::config_hosts(&home)).unwrap_or_default()
+    manifold_config::paths::home_dir()
+        .map(|home| crate::launch::config_hosts(&home))
+        .unwrap_or_default()
 }
 
 /// A file's time as the table shows it: local, to the minute.

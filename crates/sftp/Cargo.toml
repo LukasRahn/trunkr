@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+manifold_config = { path = "../config" }
 manifold_core = { path = "../core" }
 # A part file's name: random, so two transfers never pick the same one.
 getrandom = "0.2"

@@ -1574,7 +1574,7 @@ impl Workspace {
         let before = self.tabs.active_index();
         let mut cell = serde_json::Map::new();
         cell.insert("ssh".into(), action.target.clone());
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = manifold_config::paths::home_dir() {
             cell.insert("cwd".into(), home.to_string_lossy().into_owned().into());
         }
         let Some(ids) = self.tabs.open_grid_tab(&action.name, 1, 1, &[Some(cell)]) else { return };

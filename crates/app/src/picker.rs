@@ -110,7 +110,8 @@ impl Picker {
     ) -> Self {
         let actions: Vec<&'static ActionDef> =
             available_actions(state).into_iter().filter(|a| action_for(a.id).is_some()).collect();
-        let hosts = crate::launch::config_hosts(&dirs::home_dir().unwrap_or_default());
+        let hosts =
+            crate::launch::config_hosts(&manifold_config::paths::home_dir().unwrap_or_default());
         let mut entries = match cx.try_global::<AppConfig>() {
             Some(file) => entries(&file.0.config, &hosts, &actions, panes, switch.is_some()),
             None => entries(&Config::default(), &hosts, &actions, panes, switch.is_some()),

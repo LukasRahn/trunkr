@@ -41,7 +41,7 @@ impl Resumes {
             accounts: accounts.cloned().unwrap_or_default(),
             manifold_home: manifold_config::paths::manifold_home()?,
             system_dir: crate::pulse::claude_dir()?,
-            home: dirs::home_dir().unwrap_or_default(),
+            home: manifold_config::paths::home_dir().unwrap_or_default(),
         })
     }
 

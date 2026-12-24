@@ -827,7 +827,7 @@ fn pickers(launcher: &Launcher, cx: &App) -> Pickers {
     let config = saved_config(cx).unwrap_or_default();
     let list = |key: &str| config.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
     let profiles = list("sshProfiles");
-    let home = dirs::home_dir().unwrap_or_default();
+    let home = manifold_config::paths::home_dir().unwrap_or_default();
     let hosts = std::fs::read_to_string(home.join(".ssh").join("config"))
         .map(|c| parse_config_hosts(&c))
         .unwrap_or_default();

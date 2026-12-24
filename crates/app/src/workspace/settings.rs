@@ -3386,7 +3386,7 @@ impl Workspace {
         let launch = PaneLaunch {
             account: Some(id.to_owned()),
             start_command: Some("claude".to_owned()),
-            cwd: dirs::home_dir(),
+            cwd: manifold_config::paths::home_dir(),
             ..PaneLaunch::default()
         };
         let pane = self.open_pane(launch.clone(), window, cx);

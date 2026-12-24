@@ -35,7 +35,7 @@ impl Workspace {
     fn ssh_choices(&self, pane: PaneId, cx: &Context<Self>) -> Option<(Vec<MenuChoice>, bool)> {
         let p = self.panes.get(&pane)?;
         let profiles = crate::config::list(cx, "sshProfiles");
-        let home = dirs::home_dir().unwrap_or_default();
+        let home = manifold_config::paths::home_dir().unwrap_or_default();
         let targets = target_list(&profiles, &config_hosts(&home));
         // The picker lies over the main window: a pane in its own window lists every target.
         if self.detached.panes.contains_key(&pane) {

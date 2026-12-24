@@ -60,7 +60,7 @@ use gpui::{
 };
 use manifold_config::instance;
 use manifold_config::log::{BOOT_PAINT_DEADLINE_MS, BootPhase, log_panics};
-use manifold_config::paths::native_dir;
+use manifold_config::paths::{self, native_dir};
 use manifold_config::repair::{Config, Platform};
 use manifold_core::browser_pane::needs_no_shell;
 use manifold_core::flags::Flags;
@@ -100,8 +100,13 @@ struct Options {
     /// quotes from a native command's arguments: `'workspace::SetTheme={\"id\":\"light\"}'`).
     actions: Vec<String>,
     /// `--data-dir <folder>`: the config from (and saved to) this folder instead of the user's
-    /// (Electron's `--user-data-dir`): for checks that change settings.
+    /// (Electron's `--user-data-dir`): for checks that change settings. In a debug build its home
+    /// folder is this folder's `home` too (`manifold_config::paths::choose_home`).
     data_dir: Option<PathBuf>,
+    /// `--real-home` (debug builds): a run with `--data-dir` that works in the user's home folder
+    /// all the same.
+    #[cfg(debug_assertions)]
+    real_home: bool,
     /// `--gallery`: a window with every UI building block instead of the terminals.
     gallery: bool,
     /// `--keys "a,b,tab,ctrl-c"`: typed into OUR window after `--actions`, 150 ms apart, through
@@ -212,6 +217,8 @@ fn parse_options(all: Vec<String>) -> Result<Options, &'static str> {
             "--relaunched" => options.relaunched = true,
             "--delete-user-data" => options.delete_user_data = true,
             #[cfg(debug_assertions)]
+            "--real-home" => options.real_home = true,
+            #[cfg(debug_assertions)]
             "--update-now" => options.update_now = true,
             #[cfg(debug_assertions)]
             "--own-session" => options.own_session = true,
@@ -230,15 +237,22 @@ fn parse_options(all: Vec<String>) -> Result<Options, &'static str> {
     Ok(options)
 }
 
-/// Debug builds on Linux and macOS: `MANIFOLD_TEST_HOME` is this run's `HOME`, so its data
-/// folder, its updater's folder, `~/Applications` and the Keychain's search list are the test's.
-/// The macOS update run (#1009) needs it: the app the update's swap starts again through `open`
-/// gets the bundle's `LSEnvironment`, never a `HOME` of the test's.
-fn test_home() {
-    #[cfg(all(debug_assertions, unix))]
-    if let Some(home) = std::env::var_os("MANIFOLD_TEST_HOME").filter(|h| !h.is_empty()) {
-        // SAFETY: the first thing `main` does, while this process has no other thread.
-        unsafe { std::env::set_var("HOME", home) };
+/// The home folder this run works in, before anything looks for it
+/// (`manifold_config::paths::choose_home`): one that is not the user's goes into this process's
+/// environment too, for every program it starts and for what the system finds by `HOME` (macOS:
+/// the Keychain's search list).
+fn choose_home(options: &Options) {
+    #[cfg(debug_assertions)]
+    let real_home = options.real_home;
+    #[cfg(not(debug_assertions))]
+    let real_home = false;
+    paths::choose_home(options.data_dir.as_deref(), real_home);
+    for (key, value) in paths::home_env() {
+        // SAFETY: `main` calls this first, while this process has no other thread.
+        match value {
+            Some(value) => unsafe { std::env::set_var(key, value) },
+            None => unsafe { std::env::remove_var(key) },
+        }
     }
 }
 
@@ -453,9 +467,9 @@ fn delete_user_data() -> i32 {
     let targets = Targets {
         data_dir: native_dir(),
         updater_dir: updates::updater_dir(),
-        manifold_home: manifold_config::paths::manifold_home(),
+        manifold_home: paths::manifold_home(),
         claude_dir: pulse::claude_dir(),
-        electron_dir: manifold_config::paths::electron_dir(),
+        electron_dir: paths::electron_dir(),
         // Kept terminals end first: on Windows their copies in the data folder are in use.
         before: Some(holders::end_for_uninstall),
     };
@@ -487,7 +501,7 @@ fn read_tokens(
     abort: &std::sync::atomic::AtomicBool,
     files: &std::sync::Mutex<manifold_pulse::usage::Transcripts>,
 ) -> Option<f64> {
-    let profiles = manifold_config::paths::manifold_home()?.join("claude-profiles");
+    let profiles = paths::manifold_home()?.join("claude-profiles");
     let roots = manifold_pulse::usage::usage_roots(pulse::claude_dir()?, &profiles);
     let mut files = files.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     manifold_pulse::usage::month_tokens_now(&roots, abort, &mut files)
@@ -495,10 +509,10 @@ fn read_tokens(
 
 fn main() {
     STARTED.get_or_init(SystemTime::now);
-    test_home();
     // Before the options: a bad one is logged.
     env_logger::init();
     let options = options();
+    choose_home(&options);
     if options.delete_user_data {
         std::process::exit(delete_user_data());
     }
@@ -518,7 +532,7 @@ fn main() {
     // Owner-only before anything lands in it; a `--data-dir` keeps the rights it has.
     if options.data_dir.is_none()
         && let Some(dir) = &data_dir
-        && let Err(e) = manifold_config::paths::create_private_dir(dir)
+        && let Err(e) = paths::create_private_dir(dir)
     {
         log::warn!("{}: {e}", dir.display());
     }
@@ -967,6 +981,61 @@ mod tests {
         assert!(!own(&["--run", "ping -t 127.0.0.1", "--script", "a.txt"]));
         assert!(!own(&["--panes", "2"]));
         assert!(own(&["--own-session", "--run", "ping -t 127.0.0.1", "--script", "a.txt"]));
+    }
+
+    /// A run on a data folder of its own never reaches the user's agents: an early one put its
+    /// hook into the real `~/.claude`. Decided once per process, so in one of its own (the test
+    /// below), with the user's Claude Code folder named in the environment, as a pane has it.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_run_on_a_data_dir_heals_nothing_outside_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, users) = (dir.path().join("data"), dir.path().join("users"));
+        std::fs::create_dir_all(&users).unwrap();
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args(["--exact", "tests::heals_in_the_data_dir_of_its_process", "--ignored"])
+            .env(HEALED_DATA_DIR, &data)
+            .env("CLAUDE_CONFIG_DIR", &users)
+            .env_remove(super::paths::TEST_HOME_VAR);
+        let out = run.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        assert!(data.join("home/.claude/manifold-pulse/hook.cjs").is_file());
+        assert!(data.join("home/.manifold/claude-profiles/work/settings.json").is_file());
+        assert_eq!(std::fs::read_dir(&users).unwrap().count(), 0, "the user's own folder");
+        let beside: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert_eq!(beside.len(), 2, "{beside:?}");
+    }
+
+    /// The data folder of [`heals_in_the_data_dir_of_its_process`].
+    #[cfg(debug_assertions)]
+    const HEALED_DATA_DIR: &str = "TRUNKR_TEST_HEALED_DATA_DIR";
+
+    /// The run of [`a_run_on_a_data_dir_heals_nothing_outside_of_it`], as `main` begins one.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[ignore = "run by a_run_on_a_data_dir_heals_nothing_outside_of_it"]
+    fn heals_in_the_data_dir_of_its_process() {
+        let Some(data) = std::env::var_os(HEALED_DATA_DIR).map(PathBuf::from) else { return };
+        let args = ["--data-dir".to_owned(), data.to_str().unwrap().to_owned()];
+        super::choose_home(&parse_options(args.into()).unwrap());
+        let config = json!({"settings": {"pulse": {"enabled": true}},
+            "claudeAccounts": [{"id": "work", "kind": "login"}]});
+        let config = config.as_object().unwrap();
+        // Never on to the healing with a folder that is not this run's.
+        let (main, profiles) = super::pulse::claude_dirs(config).unwrap();
+        for dir in profiles.iter().chain([&main]) {
+            assert!(dir.starts_with(&data), "{}", dir.display());
+        }
+        super::pulse::heal_profiles(config).unwrap().join().unwrap();
+        // And a pane's programs find that home: said for the pane itself, as Windows' registry
+        // would bring the user's variables back.
+        let pane = super::launch::Launcher::new(config, None, None).launch(1, &Default::default());
+        let var = |key: &str| pane.spec.env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+        let home = var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap().unwrap();
+        assert_eq!(PathBuf::from(home), data.join("home"));
+        assert_eq!(var("CLAUDE_CONFIG_DIR"), Some(None));
+        assert_eq!(std::env::var_os("CLAUDE_CONFIG_DIR"), None);
     }
 
     #[test]

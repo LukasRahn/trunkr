@@ -66,7 +66,8 @@ const AUTOMOUNT_ROOTS: [&str; 3] = ["net", "Network", "afs"];
 /// `C:/x`, `C:\x`), and never a UNC or device path (`\\host\share`, `//host/x`) or one below an
 /// automounter's root (`/net/host/x`, #506) — checking one would connect to a host the terminal
 /// output chose. No `..` either, which could climb into one. A path in the user's home stays
-/// fine wherever that is (AFS homes: `/afs/<cell>/user/...`).
+/// fine wherever that is (AFS homes: `/afs/<cell>/user/...`): read from the environment, where a
+/// run with a home of its own has that one too; nothing is opened there.
 pub fn osc7_path_plausible(path: &str) -> bool {
     let home = std::env::var_os("HOME").filter(|_| cfg!(unix)).map(PathBuf::from);
     plausible_below(path, home.as_deref())

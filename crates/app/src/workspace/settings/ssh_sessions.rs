@@ -248,7 +248,7 @@ fn profile_args(
         .iter()
         .find(|p| p.get("id").and_then(Value::as_str) == Some(id))
         .ok_or("Profile no longer exists")?;
-    let home = dirs::home_dir().unwrap_or_default();
+    let home = manifold_config::paths::home_dir().unwrap_or_default();
     // A folder is no key (#740): ssh would fail on it.
     if let Some(problem) = manifold_core::ssh::key_folder_problem(p, &home, Path::is_dir) {
         return Err(problem.into());

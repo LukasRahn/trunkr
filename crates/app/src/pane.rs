@@ -232,7 +232,7 @@ impl Shell {
             program: None,
             woken: Some(woken),
             lines: Vec::new(),
-            cwd: cwd.unwrap_or_else(|| dirs::home_dir().unwrap_or_default()),
+            cwd: cwd.unwrap_or_else(|| manifold_config::paths::home_dir().unwrap_or_default()),
             account_error,
             ssh_label,
             refusal: Some(reason),
@@ -262,8 +262,10 @@ impl Shell {
             program: None,
             woken: None,
             lines: Vec::new(),
-            cwd: launch
-                .map_or_else(|| dirs::home_dir().unwrap_or_default(), |l| l.spec.cwd.clone()),
+            cwd: launch.map_or_else(
+                || manifold_config::paths::home_dir().unwrap_or_default(),
+                |l| l.spec.cwd.clone(),
+            ),
             account_error: launch.and_then(|l| l.account_error.clone()),
             ssh_label,
             refusal,
@@ -1424,7 +1426,7 @@ impl TerminalView {
         }
         let asked = context.clone();
         let answers = cx.background_executor().spawn(async move {
-            let home = dirs::home_dir().unwrap_or_default();
+            let home = manifold_config::paths::home_dir().unwrap_or_default();
             let mut resolve = terminal_path_resolver(&asked.root, Some(&asked.base), &home);
             let answer = |raw: String| {
                 let rel = resolve(&raw);

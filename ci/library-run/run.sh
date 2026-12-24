@@ -26,7 +26,7 @@ out=$PWD/library-run
 mkdir -p "$out"
 # An empty home: the app's data folder and the shells' dotfiles stay out of the runner's own.
 HOME=$(mktemp -d)
-export HOME SHELL=/bin/bash
+export HOME TRUNKR_TEST_HOME="$HOME" SHELL=/bin/bash
 unset XDG_CONFIG_HOME
 data=$HOME/data
 site=$HOME/site

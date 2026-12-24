@@ -63,7 +63,7 @@ pub const FOLLOW_AGENT: &str = "feedsFollowAgent";
 pub fn wide_folders() -> Vec<std::path::PathBuf> {
     let unix = |path: &str| cfg!(unix).then(|| std::path::PathBuf::from(path));
     let folders = [
-        dirs::home_dir(),
+        manifold_config::paths::home_dir(),
         dirs::download_dir(),
         dirs::desktop_dir(),
         dirs::document_dir(),

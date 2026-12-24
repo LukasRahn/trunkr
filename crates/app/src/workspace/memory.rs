@@ -151,7 +151,7 @@ impl MemoryPanel {
             workspace,
             profiles: Vec::new(),
             buckets: Vec::new(),
-            home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()),
+            home: manifold_config::paths::home_dir().map(|h| h.to_string_lossy().into_owned()),
             bucket: None,
             pane_bucket: None,
             pane_cwd: None,

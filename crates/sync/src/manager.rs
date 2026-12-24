@@ -1132,7 +1132,7 @@ impl SyncManager {
             };
             check(Area::Favorites, path, fav_link_key(path.unwrap_or_default()), name);
         }
-        let home = std::env::home_dir().unwrap_or_default();
+        let home = manifold_config::paths::home_dir().unwrap_or_default();
         let ssh: &[Value] = if off.contains(&Area::SshProfiles) {
             &[]
         } else {

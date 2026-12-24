@@ -2634,7 +2634,7 @@ fn a_key_file_in_the_home_folder_is_looked_for_there() {
     setup(&a, PASS);
     assert_eq!(a.mgr.state().unavailable, Vec::<String>::new());
     // Control: gone from the home folder, it is reported.
-    let home = std::env::home_dir().unwrap().to_string_lossy().into_owned();
+    let home = manifold_config::paths::home_dir().unwrap().to_string_lossy().into_owned();
     a.missing.lock().unwrap().push(home);
     a.mgr.sync_now();
     assert_eq!(a.mgr.state().unavailable, ["work"]);

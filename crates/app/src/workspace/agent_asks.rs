@@ -769,7 +769,7 @@ fn forward_named<'a>(
 /// Whether `key` is a key file on this device (#724): a file or its `.pub`, no folder. A path
 /// Manifold cannot look at (a relative one, a `%` token) is none: what it names is not known.
 fn key_file_here(key: &str) -> bool {
-    let home = dirs::home_dir().unwrap_or_default();
+    let home = manifold_config::paths::home_dir().unwrap_or_default();
     let here = |is: fn(&Path) -> bool| manifold_core::ssh::identity_file_on_disk(key, &home, is);
     here(Path::is_file) && !here(Path::is_dir)
 }
@@ -2879,7 +2879,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(key) = ask.key_file.take() {
-            let home = dirs::home_dir().unwrap_or_default();
+            let home = manifold_config::paths::home_dir().unwrap_or_default();
             // Its public half named by mistake: the private key beside it, which ssh needs (#573).
             let key = manifold_core::ssh::private_key(&key, &home, Path::is_file).to_owned();
             if !key_file_here(&key) {
@@ -3979,7 +3979,7 @@ impl Workspace {
             // In the home folder, as the picker's SSH pane; no account of this computer's.
             Some((id, _)) => PaneLaunch {
                 ssh: Some(serde_json::json!({"kind": "profile", "id": id})),
-                cwd: dirs::home_dir(),
+                cwd: manifold_config::paths::home_dir(),
                 ..PaneLaunch::default()
             },
             None => PaneLaunch { cwd: Some(cwd), ..source },

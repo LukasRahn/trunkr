@@ -458,7 +458,7 @@ fn ssh_test_run(
 /// Whether key path `file` is known not to be on this device (a profile synced from another one):
 /// its ssh here connects without it (#550).
 fn key_not_here(file: &str) -> bool {
-    let home = dirs::home_dir().unwrap_or_default();
+    let home = manifold_config::paths::home_dir().unwrap_or_default();
     ssh::key_checkable(file) && !ssh::identity_file_on_disk(file, &home, Path::exists)
 }
 
@@ -618,7 +618,7 @@ impl ProfileForm {
     /// the private key beside it, which ssh needs. The synced key as it is, or a rename alone
     /// would make it this device's own.
     fn key_file(&self, field: Option<String>) -> Option<String> {
-        let home = dirs::home_dir().unwrap_or_default();
+        let home = manifold_config::paths::home_dir().unwrap_or_default();
         field.filter(|k| !k.is_empty()).map(|k| {
             if Some(&k) == self.synced_key.as_ref() {
                 k

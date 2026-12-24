@@ -85,7 +85,9 @@ fn servers(cx: &App) -> Vec<(Value, String)> {
             Some((json!({"kind": "profile", "id": id}), label.to_owned()))
         })
         .collect();
-    let hosts = dirs::home_dir().map(|h| crate::launch::config_hosts(&h)).unwrap_or_default();
+    let hosts = manifold_config::paths::home_dir()
+        .map(|h| crate::launch::config_hosts(&h))
+        .unwrap_or_default();
     out.extend(hosts.into_iter().map(|h| (json!({"kind": "config-host", "host": h}), h)));
     out
 }

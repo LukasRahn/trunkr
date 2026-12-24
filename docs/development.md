@@ -20,6 +20,11 @@ Settings live in `manifold-native/manifold.config.json` in the OS config folder 
 Windows, `~/Library/Application Support` on macOS, `~/.config` on Linux). Pass
 `--data-dir <folder>` to keep a test run away from your real config.
 
+A debug build then works in `<folder>/home` instead of your home folder too: its panes' shells,
+git and agents find that one, without your logins and dotfiles. `TRUNKR_TEST_HOME=<folder>` names
+another home, for a run and for the tests (which otherwise take one in the temp folder), and
+`--real-home` keeps yours. A release build knows neither.
+
 ## Options for testing
 
 - `--panes N`: N panes in an even grid.

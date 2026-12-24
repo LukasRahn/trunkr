@@ -750,8 +750,9 @@ impl Fs for LocalFs {
     }
 
     fn home(&self) -> Result<String> {
-        let var = if self.windows { "USERPROFILE" } else { "HOME" };
-        std::env::var(var).map_err(|_| Error::new(ErrorKind::NotFound, "No home folder"))
+        manifold_config::paths::home_dir()
+            .and_then(|home| home.into_os_string().into_string().ok())
+            .ok_or_else(|| Error::new(ErrorKind::NotFound, "No home folder"))
     }
 
     fn open_read(&self, p: &str) -> Result<Box<dyn ReadFile>> {

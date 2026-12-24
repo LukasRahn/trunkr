@@ -74,7 +74,7 @@ EOF
   # A GNOME desktop, so the keystore is the Secret Service (never KWallet), in a short runtime
   # folder: the keyring's control socket must fit a sockaddr. The same password every start
   # opens the device's keyring again.
-  HOME=$home SHELL=/bin/bash RUST_LOG=info XDG_CURRENT_DESKTOP=GNOME XDG_RUNTIME_DIR=$home/r \
+  HOME=$home TRUNKR_TEST_HOME=$home SHELL=/bin/bash RUST_LOG=info XDG_CURRENT_DESKTOP=GNOME XDG_RUNTIME_DIR=$home/r \
     XDG_DATA_HOME=$home/xdg APP=$app \
     dbus-run-session -- bash -c '
       mkdir -p "$XDG_DATA_HOME/keyrings"

@@ -366,7 +366,7 @@ fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdi
         run.env.into_iter().map(|(k, v)| (k, Some(v))).collect();
     // Never the way into a Manifold this app was started from.
     env.extend([HELPER_VAR, SOCK_VAR, TOKEN_VAR].map(|key| (key.to_owned(), None)));
-    let cwd = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+    let cwd = manifold_config::paths::home_dir().unwrap_or_else(std::env::temp_dir);
     let running = match spawn(&Launch { program, args: run.args }, &cwd, &env) {
         Ok(running) => running,
         Err(e) => return Verdict::Failed(format!("Did not start: {e}")),
@@ -418,9 +418,10 @@ pub struct OtherApp {
 
 /// Where the other apps keep their servers on this computer.
 fn sources() -> Vec<(&'static str, Option<PathBuf>, bool)> {
-    let home = dirs::home_dir();
+    let home = manifold_config::paths::home_dir();
     let at = |rest: &[&str]| home.as_ref().map(|h| rest.iter().fold(h.clone(), |p, r| p.join(r)));
-    let desktop = dirs::config_dir().map(|c| c.join("Claude").join("claude_desktop_config.json"));
+    let desktop = manifold_config::paths::config_dir()
+        .map(|c| c.join("Claude").join("claude_desktop_config.json"));
     vec![
         ("Claude Code", at(&[".claude.json"]), false),
         ("Claude Desktop", desktop, false),

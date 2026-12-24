@@ -18,6 +18,7 @@ use async_channel::{Receiver, Sender};
 use manifold_askpass::service::{app_helper, installed_helper};
 use manifold_askpass::tools::{Handler, ToolServer};
 use manifold_config::atomic::write_atomic;
+use manifold_config::paths::{folder_var, home_dir};
 use manifold_core::agent_tools::{
     ADD_FORWARD, ADD_SSH, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, GET_CONTEXT,
     HAND_OFF, LIST_SSH_PROFILES, NAME_PANE, OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE,
@@ -614,8 +615,8 @@ impl AgentTools {
 
 /// Codex's `config.toml`: in `CODEX_HOME` when that is set, else in `~/.codex` (#445).
 pub fn codex_config_path() -> Option<PathBuf> {
-    let home = std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
-    Some(home.or_else(|| dirs::home_dir().map(|h| h.join(".codex")))?.join("config.toml"))
+    let home = folder_var("CODEX_HOME");
+    Some(home.or_else(|| home_dir().map(|h| h.join(".codex")))?.join("config.toml"))
 }
 
 /// Whether Codex's config names this app's helper as Manifold's server already; no file counts as

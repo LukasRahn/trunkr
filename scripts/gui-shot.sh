@@ -24,7 +24,7 @@ else
   # An empty home: the app's data folder and the shells' dotfiles stay out of the runner's own.
   HOME=$(mktemp -d)
   # A container has no $SHELL, and the app's fallback (zsh, as Electron's) is not installed.
-  export HOME SHELL=/bin/bash
+  export HOME TRUNKR_TEST_HOME="$HOME" SHELL=/bin/bash
   unset XDG_CONFIG_HOME
   if [ -n "${SHOT_CONFIG:-}" ]; then
     mkdir -p "$HOME/.config/manifold-native"

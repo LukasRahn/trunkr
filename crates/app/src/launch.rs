@@ -20,7 +20,9 @@ use manifold_askpass::relay::SshRelay;
 use manifold_askpass::service::{
     Askpass, HelperAt, app_helper, installed_helper, probe_ssh_version,
 };
-use manifold_config::paths::{instance_key, manifold_home, pane_queue_dir, queue_root};
+use manifold_config::paths::{
+    home_dir, home_env, instance_key, manifold_home, pane_queue_dir, queue_root,
+};
 use manifold_config::repair::Config;
 use manifold_core::agent_tools::{
     HELPER_VAR, OPENCODE_CONTENT_VAR, PLUGIN_DIR, PLUGIN_DIRS_VAR, SOCK_VAR, TOKEN_VAR,
@@ -88,12 +90,18 @@ type Decrypt = Arc<dyn Fn(&str) -> Option<Zeroizing<String>> + Send + Sync>;
 type RouteCheck = Box<dyn Fn(&Route, &Path, &[String])>;
 /// Gives the login accounts' folders what they need ([`crate::pulse::heal_profiles`]).
 type HealAccounts = Box<dyn Fn(&Config)>;
+/// Variables of a pane, over the app's own: `Some` sets one, `None` removes it.
+type PaneVars = Vec<(String, Option<String>)>;
 
 /// What the launcher takes from this machine (tests hand in their own).
 struct Machine {
     /// `~/.manifold` and this app's instance key: where the panes' prompt queues are.
     queues: Option<(PathBuf, String)>,
     home: PathBuf,
+    /// A run with a home of its own ([`home_env`]): its panes' programs find that one. Said here
+    /// too, not only in the app's own environment: on Windows a pane reads the user's variables
+    /// from the registry, over the app's.
+    home_env: PaneVars,
     which: Which,
     /// The app inherited a pane's Claude account in `CLAUDE_CONFIG_DIR` (see `scrub_claude_dir`).
     scrub_claude_dir: bool,
@@ -122,6 +130,7 @@ pub struct Launcher {
     pulse: Pulse,
     queues: Option<(PathBuf, String)>,
     home: PathBuf,
+    home_env: PaneVars,
     which: CachedWhich<Which>,
     scrub_claude_dir: bool,
     decrypt: Decrypt,
@@ -179,7 +188,8 @@ impl Launcher {
         }
         let machine = Machine {
             queues: manifold_home().zip(data_dir.map(instance_key)),
-            home: dirs::home_dir().unwrap_or_default(),
+            home: home_dir().unwrap_or_default(),
+            home_env: home_env(),
             which: Box::new(manifold_term::which),
             scrub_claude_dir: scrub,
             // The data folder's key: the native one adopted Electron's at the start
@@ -194,7 +204,9 @@ impl Launcher {
             // A folder of its own: made 0700 off Windows, and swept of dead sockets.
             askpass_dir: data_dir.map(|dir| dir.join("askpass")),
             route: Box::new(check_route),
-            heal_accounts: Box::new(crate::pulse::heal_profiles),
+            heal_accounts: Box::new(|config| {
+                crate::pulse::heal_profiles(config);
+            }),
             // A folder the user set is theirs: then OpenCode reports nothing (spec decision 4).
             opencode: data_dir.map(opencode::config_dir).filter(|_| {
                 let inherited = std::env::var(opencode::CONFIG_DIR_VAR).ok();
@@ -247,6 +259,7 @@ impl Launcher {
             pulse: Pulse::default(),
             queues: machine.queues,
             home: machine.home,
+            home_env: machine.home_env,
             which: CachedWhich::new(machine.which),
             scrub_claude_dir: machine.scrub_claude_dir,
             decrypt: machine.decrypt,
@@ -408,6 +421,7 @@ impl Launcher {
         let mut env = pane_env(&pane_id, self.pulse, |id| {
             self.queues.as_ref().and_then(|(home, key)| pane_queue_dir(home, key, id))
         });
+        env.extend(self.home_env.iter().cloned());
         env.extend(shell.env.into_iter().map(|(key, value)| (key, Some(value))));
         let account = pane.account.as_deref().and_then(|id| self.account(id));
         let profiles = self.home.join(".manifold");
@@ -548,6 +562,7 @@ impl Launcher {
         let mut env = pane_env(&pane_id, self.pulse, |id| {
             self.queues.as_ref().and_then(|(home, key)| pane_queue_dir(home, key, id))
         });
+        env.extend(self.home_env.iter().cloned());
         // No account: a decrypted API key must not reach the ssh client's environment.
         self.scrub(&mut env);
         let decrypt = self.decrypt.clone();
@@ -810,7 +825,7 @@ fn path_env(home: &Path) -> PathEnv {
 /// the user.
 fn check_route(route: &Route, ssh: &Path, args: &[String]) {
     let (route, ssh, args) = (route.clone(), ssh.to_path_buf(), args.to_vec());
-    let home = dirs::home_dir().unwrap_or_default();
+    let home = home_dir().unwrap_or_default();
     let spawned = std::thread::Builder::new().name("ssh-route".into()).spawn(move || {
         if let Some(cfg) = manifold_askpass::ssh_g(&ssh, &args, &path_env(&home)) {
             route.set_direct(!cfg.has_hop());
@@ -1039,6 +1054,7 @@ mod tests {
         let machine = Machine {
             queues: Some((PathBuf::from("/h/.manifold"), "key".to_owned())),
             home,
+            home_env: Vec::new(),
             which,
             scrub_claude_dir: scrub,
             // A stand-in for safeStorage: `enc:<key>` opens, anything else does not.

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use manifold_config::paths::manifold_home;
+use manifold_config::paths::{folder_var, home_dir, manifold_home};
 use manifold_config::repair::Config;
 use manifold_core::shell::scrub_claude_dir;
 use manifold_pulse::accounts::{exclude_home_instructions, profile_dir};
@@ -54,11 +54,9 @@ pub fn enabled(cx: &gpui::App) -> bool {
 /// `~/.claude`'s instructions kept out of them, and under an enabled Pulse the hook copy and its
 /// registration in them and in Claude Code's folder. Best effort; nothing here may hold up or stop
 /// the start.
-pub fn heal_profiles(config: &Config) {
+pub fn heal_profiles(config: &Config) -> Option<std::thread::JoinHandle<()>> {
     let pulse = PulseSettings::from_config(config).enabled();
-    let (Some((main, profiles)), Some(home)) = (claude_dirs(config), dirs::home_dir()) else {
-        return;
-    };
+    let ((main, profiles), home) = claude_dirs(config).zip(home_dir())?;
     let spawned = std::thread::Builder::new().name("account-folders".into()).spawn(move || {
         let _one = HOOK.lock().unwrap_or_else(|e| e.into_inner());
         heal(pulse, &main, &profiles, &home);
@@ -70,9 +68,9 @@ pub fn heal_profiles(config: &Config) {
             }
         }
     });
-    if let Err(e) = spawned {
-        log::warn!("pulse: the account folders' self-heal did not start: {e}");
-    }
+    spawned
+        .inspect_err(|e| log::warn!("pulse: the account folders' self-heal did not start: {e}"))
+        .ok()
 }
 
 fn heal(pulse: bool, main: &Path, profiles: &[PathBuf], home: &Path) {
@@ -174,14 +172,14 @@ pub fn claude_dir() -> Option<PathBuf> {
         Some((dir, _)) if !scrub_claude_dir(own, &home.join("claude-profiles")) => {
             PathBuf::from(dir)
         }
-        _ => dirs::home_dir()?.join(".claude"),
+        _ => home_dir()?.join(".claude"),
     })
 }
 
 /// The inherited `CLAUDE_CONFIG_DIR` as `(trimmed, absolute)`; `None` when unset or blank.
 pub fn inherited_claude_config_dir() -> Option<(String, String)> {
-    let dir = std::env::var("CLAUDE_CONFIG_DIR").ok()?;
-    let dir = dir.trim();
+    let dir = folder_var("CLAUDE_CONFIG_DIR")?;
+    let dir = dir.to_str()?.trim();
     if dir.is_empty() {
         return None;
     }

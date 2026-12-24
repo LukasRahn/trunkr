@@ -3832,6 +3832,7 @@ dependencies = [
  "getrandom 0.2.17",
  "icu_normalizer",
  "libc",
+ "manifold_config",
  "manifold_core",
  "serde_json",
  "tempfile",

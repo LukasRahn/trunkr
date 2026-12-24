@@ -177,7 +177,7 @@ pub fn start(cx: &mut App, dir: &Path, storage: Arc<SafeStorage>) {
     });
     // The one way in for memory sync (#280): without its flag the manager gets no memory folders.
     let memory = manifold_core::flags::Flags::this_build().memory_sync.then(|| {
-        let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
+        let home = manifold_config::paths::home_dir().map(|h| h.to_string_lossy().into_owned());
         let profiles = Arc::new(crate::pulse::memory_profiles);
         Arc::new(FileMemory { profiles, home: home.unwrap_or_default() }) as Arc<dyn MemoryDisk>
     });

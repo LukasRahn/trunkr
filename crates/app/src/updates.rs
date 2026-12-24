@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use gpui::{App, Global, Task};
 use manifold_config::log::append_rotating_log;
+use manifold_config::paths::{home_dir, local_data_dir};
 use manifold_update::status::{Unavailable, UpdateStatus};
 use manifold_update::updater::{
     BACKGROUND_POLL, Endpoint, HttpFetch, INITIAL_DELAY, MacTarget, Updater,
@@ -65,7 +66,7 @@ fn plan() -> Result<(Endpoint, PathBuf), Unavailable> {
 /// The updater's own folder, electron-updater's place for it: per user, never roaming, as an
 /// installer is big. Deleted with the user's data (`--delete-user-data`).
 pub fn updater_dir() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|local| local.join("manifold-native-updater"))
+    local_data_dir().map(|local| local.join("manifold-native-updater"))
 }
 
 /// The updater's lines: the app's log, and `updates.log` in the data folder `dir`.
@@ -92,7 +93,7 @@ fn updater(
     if !cfg!(target_os = "macos") {
         return updater;
     }
-    let (Ok(exe), Some(home)) = (std::env::current_exe(), dirs::home_dir()) else {
+    let (Ok(exe), Some(home)) = (std::env::current_exe(), home_dir()) else {
         return updater;
     };
     // Without a data folder the helper's lines go nowhere.

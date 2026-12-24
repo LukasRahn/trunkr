@@ -162,7 +162,8 @@ impl Home {
             open: HashSet::new(),
             tabs: 0,
             picked: None,
-            home_dir: dirs::home_dir().map_or(String::new(), |h| h.to_string_lossy().into_owned()),
+            home_dir: manifold_config::paths::home_dir()
+                .map_or(String::new(), |h| h.to_string_lossy().into_owned()),
             ws_scroll: ScrollHandle::new(),
             folder_scroll: ScrollHandle::new(),
             actions_scroll: ScrollHandle::new(),

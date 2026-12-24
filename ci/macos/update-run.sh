@@ -6,7 +6,7 @@
 #
 # Runs on the user's Mac (`bash ci/macos/update-run.sh` from the repository's root) and on GitHub's
 # macOS runner (ci.yml, `macos_update`). Everything happens in a throwaway home: the app takes it
-# as its HOME (`MANIFOLD_TEST_HOME`, debug builds), and so does the N+1 that the swap starts again
+# as its HOME (`TRUNKR_TEST_HOME`, debug builds), and so does the N+1 that the swap starts again
 # through `open`, which hands it only the bundle's `LSEnvironment`. So the data folder, the
 # updater's folder and `~/Applications` are the test's, never the user's. The keychain search list
 # and default keychain may be the user's own whatever HOME says: the run keeps both and puts them
@@ -124,7 +124,7 @@ dmg_of() {
   local plist=$bundle/Contents/Info.plist
   /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$plist"
   /usr/libexec/PlistBuddy -c 'Add :LSEnvironment dict' \
-    -c "Add :LSEnvironment:MANIFOLD_TEST_HOME string $home" \
+    -c "Add :LSEnvironment:TRUNKR_TEST_HOME string $home" \
     -c 'Add :LSEnvironment:MANIFOLD_DISCORD_OFF string 1' "$plist"
   plutil -lint "$plist" > /dev/null
   codesign --force --deep --sign - "$bundle"
@@ -193,7 +193,7 @@ action workspace::RestartToUpdate
 picture asked
 click "Restart & update"
 EOF
-RUST_LOG=${RUST_LOG:-info} MANIFOLD_TEST_HOME=$home HOME=$home MANIFOLD_DISCORD_OFF=1 \
+RUST_LOG=${RUST_LOG:-info} TRUNKR_TEST_HOME=$home HOME=$home MANIFOLD_DISCORD_OFF=1 \
   MANIFOLD_UPDATE_URL=$url MANIFOLD_UPDATE_PUBKEY=$(base64 < "$work/test-pub.pem" | tr -d '\n') \
   "$exe" --script "$work/restart.txt" --script-out "$out/script-out" > "$work/n.log" 2>&1 &
 n=$!
