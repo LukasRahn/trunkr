@@ -58,25 +58,40 @@ pub const PANE_ID_VAR: &str = "MANIFOLD_PANE_ID";
 pub const USAGE_VAR: &str = "MANIFOLD_USAGE";
 pub const FILE_MENTIONS_VAR: &str = "MANIFOLD_FILE_MENTIONS";
 pub const QUEUE_DIR_VAR: &str = "MANIFOLD_QUEUE_DIR";
-pub const TOOLS_SOCK_VAR: &str = "MANIFOLD_TOOLS_SOCK";
-pub const TOOLS_TOKEN_VAR: &str = "MANIFOLD_TOOLS_TOKEN";
-pub const TOOLS_HELPER_VAR: &str = "MANIFOLD_TOOLS_HELPER";
-pub const ASKPASS_SOCK_VAR: &str = "MANIFOLD_ASKPASS_SOCK";
-pub const ASKPASS_TOKEN_VAR: &str = "MANIFOLD_ASKPASS_TOKEN";
+pub const TOOLS_SOCK_VAR: &str = "TRUNKR_TOOLS_SOCK";
+pub const TOOLS_TOKEN_VAR: &str = "TRUNKR_TOOLS_TOKEN";
+pub const TOOLS_HELPER_VAR: &str = "TRUNKR_TOOLS_HELPER";
+pub const ASKPASS_SOCK_VAR: &str = "TRUNKR_ASKPASS_SOCK";
+pub const ASKPASS_TOKEN_VAR: &str = "TRUNKR_ASKPASS_TOKEN";
 
 /// The agent tools' plugin and its server.
-pub const TOOLS_PLUGIN: &str = "manifold";
+pub const TOOLS_PLUGIN: &str = "trunkr";
 /// The server that tells an agent its workspace's About.
-pub const ABOUT_SERVER: &str = "manifold-about";
+pub const ABOUT_SERVER: &str = "trunkr-about";
 /// The agent tools' plugin folder, in the data folder.
-pub const TOOLS_DIR: &str = "manifold-agent-tools";
+pub const TOOLS_DIR: &str = "trunkr-agent-tools";
 
 /// The start of askpass's pipe and of a holder's; a random part follows.
-pub const ASKPASS_PIPE: &str = "manifold-askpass-";
-pub const HOLDER_PIPE: &str = "manifold-holder-";
+pub const ASKPASS_PIPE: &str = "trunkr-askpass-";
+pub const HOLDER_PIPE: &str = "trunkr-holder-";
 /// The start of the short folder a holder's socket is in where the data folder's path is too
 /// long for one; the data folder's key follows.
-pub const SOCKET_DIR: &str = "manifold-";
+pub const SOCKET_DIR: &str = "trunkr-";
+
+/// The agent tools' names before the rename: only read, never written. A pane that kept running
+/// has them in its environment, Codex's config in its entry, Claude's settings in their rules.
+pub const FORMER_TOOLS_SOCK_VAR: &str = "MANIFOLD_TOOLS_SOCK";
+pub const FORMER_TOOLS_TOKEN_VAR: &str = "MANIFOLD_TOOLS_TOKEN";
+pub const FORMER_TOOLS_HELPER_VAR: &str = "MANIFOLD_TOOLS_HELPER";
+pub const FORMER_ASKPASS_SOCK_VAR: &str = "MANIFOLD_ASKPASS_SOCK";
+pub const FORMER_ASKPASS_TOKEN_VAR: &str = "MANIFOLD_ASKPASS_TOKEN";
+pub const FORMER_TOOLS_PLUGIN: &str = "manifold";
+pub const FORMER_TOOLS_DIR: &str = "manifold-agent-tools";
+pub const FORMER_ASKPASS_PIPE: &str = "manifold-askpass-";
+pub const FORMER_HOLDER_PIPE: &str = "manifold-holder-";
+pub const FORMER_SOCKET_DIR: &str = "manifold-";
+/// The program of a kept pane's holder from before the rename, without `.exe`.
+pub const FORMER_HOLDER_BINARY: &str = "manifold-holder";
 
 // --- On an SSH host and in the network ---
 
@@ -92,3 +107,13 @@ pub const SITE: &str = "https://manifold.rahnlab.de";
 pub const CATALOG_URL: &str = "https://manifold.rahnlab.de/mcp-catalog.json";
 /// The picture of the app's Discord application.
 pub const DISCORD_IMAGE: &str = "manifold";
+
+/// The first of two variables' names both of which `var` has a value for: a pair counts only
+/// whole.
+pub fn first_pair<const N: usize>(
+    pairs: [(&str, &str); N],
+    var: impl Fn(&str) -> Option<String>,
+) -> Option<(String, String)> {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty());
+    pairs.into_iter().find_map(|(one, other)| Some((set(one)?, set(other)?)))
+}

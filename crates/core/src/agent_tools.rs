@@ -10,12 +10,14 @@
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
+use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 use crate::browser_pane::{
     Refusal, file_input, is_claude_artifact_url, is_local_url, normalize_input,
 };
 use crate::flags::Flags;
 use crate::js::js_space;
+use crate::names;
 use crate::osc::{decode_uri_component, osc7_path_plausible};
 use crate::page_files::html_file;
 use crate::pane_names::clamp_agent_pane_name;
@@ -30,7 +32,7 @@ use crate::ssh_tmux::{HOST_KEY_HINT, host_key_refusal};
 pub use crate::names::TOOLS_PLUGIN as PLUGIN;
 
 /// The plugin's folder in the data folder. One of this name inherited in `CLAUDE_CODE_PLUGIN_DIRS`
-/// belongs to the Trunkr this app was started from: [`plugin_dirs`] drops it.
+/// (or of the former one) belongs to the Trunkr this app was started from: [`plugin_dirs`] drops it.
 pub use crate::names::TOOLS_DIR as PLUGIN_DIR;
 
 /// Claude Code (v2.1.280+) loads each folder named here as a plugin, for that session only.
@@ -40,6 +42,25 @@ pub const PLUGIN_DIRS_VAR: &str = "CLAUDE_CODE_PLUGIN_DIRS";
 pub use crate::names::{
     TOOLS_HELPER_VAR as HELPER_VAR, TOOLS_SOCK_VAR as SOCK_VAR, TOOLS_TOKEN_VAR as TOKEN_VAR,
 };
+/// Every variable the tools have or had in a pane, the former names last. A new pane gets none of
+/// the former ones, a server of the library none at all.
+pub const TOOL_VARS: [&str; 6] = [
+    HELPER_VAR,
+    SOCK_VAR,
+    TOKEN_VAR,
+    names::FORMER_TOOLS_HELPER_VAR,
+    names::FORMER_TOOLS_SOCK_VAR,
+    names::FORMER_TOOLS_TOKEN_VAR,
+];
+
+/// A pane's way to the app, its address and its token, as `var` reads the environment: by the
+/// names of today, else by the former ones, which a pane that kept running still has. Never one of
+/// each: they would be two apps'.
+pub fn way_to_app(var: impl Fn(&str) -> Option<String>) -> Option<(String, String)> {
+    let former = (names::FORMER_TOOLS_SOCK_VAR, names::FORMER_TOOLS_TOKEN_VAR);
+    names::first_pair([(SOCK_VAR, TOKEN_VAR), former], var)
+}
+
 /// The server's question to the app at its start: whether Trunkr's own tools are switched on
 /// (#629). A pane has the way to the app for the MCP library's servers alone too, and Codex
 /// hands its servers only the variables its entry names, so the server asks rather than reads a
@@ -164,39 +185,87 @@ pub fn opencode_content_of(
     }
 }
 
+/// Whether an entry of Codex's config is the helper as Trunkr's own server, of whatever build.
+fn is_codex_entry(entry: &Item) -> bool {
+    let args = entry.get("args").and_then(Item::as_array);
+    entry.get("url").is_none()
+        && args.is_some_and(|args| args.iter().map(|a| a.as_str()).eq(SERVER_ARGS.map(Some)))
+}
+
+/// An entry of Codex's config that is the helper, put right: its program is `helper`, and it
+/// passes on the pane's way to the app (`env_vars`) by the names a pane has it under now. The
+/// rest of the entry is the user's and stays. Whether that changed anything.
+pub(crate) fn put_codex_entry_right(entry: &mut Item, helper: &str) -> bool {
+    let moved = entry.get("command").and_then(Item::as_str) != Some(helper);
+    if moved {
+        entry["command"] = value(helper);
+    }
+    let there = entry.get("env_vars").and_then(Item::as_array);
+    let mut passed = there.cloned().unwrap_or_default();
+    let place = |passed: &Array, name: &str| passed.iter().position(|v| v.as_str() == Some(name));
+    let mut renamed = false;
+    for (former, now) in
+        [(names::FORMER_TOOLS_SOCK_VAR, SOCK_VAR), (names::FORMER_TOOLS_TOKEN_VAR, TOKEN_VAR)]
+    {
+        while let Some(at) = place(&passed, former) {
+            match place(&passed, now) {
+                Some(_) => passed.remove(at),
+                None => passed.replace(at, now),
+            };
+            renamed = true;
+        }
+        if place(&passed, now).is_none() {
+            passed.push(now);
+            renamed = true;
+        }
+    }
+    if renamed {
+        entry["env_vars"] = value(passed);
+    }
+    moved || renamed
+}
+
 /// Codex's `config.toml` with Trunkr's server in it (#445): `config` is its text (empty when
 /// there is none), `helper` the server's program (an entry naming another one, of a build that
 /// moved, gets this one). Codex finds MCP servers only in that file, and starts them with a short list of
 /// variables, so the entry names the pane's socket and token to pass on (`env_vars`). Outside a
 /// Trunkr pane they are not there, and the server lists no tools ([`handle_in`]).
-/// `Ok(None)`: an entry of that name is there already, left as it is. `Err`: the file does not
-/// parse, or `mcp_servers` is no table, and it is not touched. Comments and order stay.
+/// Trunkr's own entry under its former name becomes this one, in its place in the file.
+/// `Ok(None)`: Trunkr's entry is there already as it should be. `Err`: the file does not
+/// parse, `mcp_servers` is no table, or someone else's server has the name, and it is not touched.
+/// Comments and order stay.
 pub fn codex_config(config: &str, helper: &str) -> Result<Option<String>, String> {
-    use toml_edit::{Array, DocumentMut, Item, Table, value};
     let refused = || "Codex's config.toml could not be read: Trunkr left it as it is.".to_owned();
     let mut doc: DocumentMut = config.parse().map_err(|_| refused())?;
     // (`get_mut` would add the key it looks for.)
-    if let Some(entry) = doc.get("mcp_servers").and_then(|s| s.get(PLUGIN)) {
-        // There already. Only Trunkr's own (a stdio server with our arguments) whose helper moved
-        // (another build, an update) is put right, the user's own keys in it kept; a server of
-        // that name that is someone else's is left alone.
-        if entry.get("command").and_then(|c| c.as_str()) == Some(helper) {
-            return Ok(None);
+    if doc.get("mcp_servers").is_some() {
+        let servers = doc["mcp_servers"].as_table_like_mut().ok_or_else(refused)?;
+        let mut changed = false;
+        if let Some(entry) = servers.get(PLUGIN) {
+            // A server of the library that had the name before it was Trunkr's: `codex_library`
+            // names it by its new id.
+            if crate::mcp_import::launched(entry).is_some() {
+                servers.remove(PLUGIN);
+                changed = true;
+            } else if !is_codex_entry(entry) {
+                return Err(format!(
+                    "Codex has another server named \"{PLUGIN}\": Trunkr left it alone."
+                ));
+            }
         }
-        let args: Option<Vec<&str>> = entry
-            .get("args")
-            .and_then(|a| a.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str()).collect());
-        if entry.get("url").is_some() || args.as_deref() != Some(&SERVER_ARGS[..]) {
-            return Err(format!(
-                "Codex has another server named \"{PLUGIN}\": Trunkr left it alone."
-            ));
+        if servers.get(names::FORMER_TOOLS_PLUGIN).is_some_and(is_codex_entry) {
+            let former = servers.remove(names::FORMER_TOOLS_PLUGIN);
+            // Moved as it is: the user's keys in it, and its place in the file.
+            if let Some(former) = former.filter(|_| servers.get(PLUGIN).is_none()) {
+                servers.insert(PLUGIN, former);
+            }
+            changed = true;
         }
-        // In place: the key keeps its own comment and spacing.
-        if let Some(command) = doc["mcp_servers"][PLUGIN].get_mut("command") {
-            *command = value(helper);
+        if servers.get(PLUGIN).is_some() {
+            // In place: the keys keep their own comments and spacing.
+            changed |= put_codex_entry_right(&mut doc["mcp_servers"][PLUGIN], helper);
+            return Ok(changed.then(|| doc.to_string()));
         }
-        return Ok(Some(doc.to_string()));
     }
     // Comments at the very end of the file stay where they are, above the new entry, and do not
     // end up inside it; one without a line break after it would swallow the entry's header.
@@ -222,13 +291,27 @@ pub fn codex_config(config: &str, helper: &str) -> Result<Option<String>, String
     Ok(Some(doc.to_string()))
 }
 
-/// Whether Codex's `config` names Trunkr's server with `helper` already (an unreadable file
-/// counts as not).
+/// Whether Codex's `config` names Trunkr's server as [`codex_config`] would leave it (an
+/// unreadable file counts as not).
 pub fn codex_config_has(config: &str, helper: &str) -> bool {
-    config.parse::<toml_edit::DocumentMut>().is_ok_and(|doc| {
-        let entry = doc.get("mcp_servers").and_then(|s| s.get(PLUGIN));
-        entry.and_then(|e| e.get("command")).and_then(|c| c.as_str()) == Some(helper)
+    codex_config(config, helper) == Ok(None)
+}
+
+/// Whether Codex's `config` still has Trunkr's server under its former name, where it starts the
+/// app from before: [`codex_config`] replaces it.
+pub fn codex_config_is_former(config: &str) -> bool {
+    config.parse::<DocumentMut>().is_ok_and(|doc| {
+        let entry = doc.get("mcp_servers").and_then(|s| s.get(names::FORMER_TOOLS_PLUGIN));
+        entry.is_some_and(is_codex_entry)
     })
+}
+
+/// Whether a `settings.json` of Claude Code's allows a tool of Trunkr's plugin by its former name:
+/// Claude asks again for those. Only read: the rules are the user's.
+pub fn allows_former_tools(settings: &Value) -> bool {
+    let rule = format!("mcp__plugin_{}_", names::FORMER_TOOLS_PLUGIN);
+    let allow = settings["permissions"]["allow"].as_array();
+    allow.into_iter().flatten().any(|r| r.as_str().is_some_and(|r| r.starts_with(&rule)))
 }
 
 /// The plugin's files: their place in the plugin folder, and what they hold.
@@ -259,7 +342,8 @@ pub fn plugin_dirs_of(
     let sep = if windows { ';' } else { ':' };
     let of_trunkr = |entry: &str| {
         let trimmed = entry.trim_end_matches(['/', '\\']);
-        trimmed.rsplit(['/', '\\']).next() == Some(PLUGIN_DIR)
+        let folder = trimmed.rsplit(['/', '\\']).next();
+        [PLUGIN_DIR, names::FORMER_TOOLS_DIR].map(Some).contains(&folder)
             || crate::library_items::is_library_folder(entry)
     };
     let mut dirs: Vec<String> = inherited
@@ -3452,6 +3536,88 @@ mod tests {
         assert!(codex_config("mcp_servers = 3", helper).is_err());
     }
 
+    /// Codex's entry from before the rename becomes today's by the same click, where it stands
+    /// and with what the user wrote into it; a server of the user's under the former name stays.
+    #[test]
+    fn codexs_former_entry_becomes_todays() {
+        use names::{FORMER_TOOLS_PLUGIN, FORMER_TOOLS_SOCK_VAR, FORMER_TOOLS_TOKEN_VAR};
+        let helper = "/new/trunkr-askpass";
+        let former = format!(
+            "model = \"gpt-6\"\n\n# the panes' tools\n[mcp_servers.{FORMER_TOOLS_PLUGIN}] # mine\n\
+             command = \"/old/helper\"\nargs = [\"--mcp\", \"stdio\"]\n\
+             env_vars = [\n    \"{FORMER_TOOLS_SOCK_VAR}\",\n    \"HTTPS_PROXY\",\n    \
+             \"{FORMER_TOOLS_TOKEN_VAR}\",\n]\nstartup_timeout_sec = 30\n\n\
+             [mcp_servers.docs]\ncommand = \"npx\"\n"
+        );
+        assert!(codex_config_is_former(&former) && !codex_config_has(&former, helper));
+        let text = codex_config(&former, helper).unwrap().unwrap();
+        let want = former
+            .replace(&format!("[mcp_servers.{FORMER_TOOLS_PLUGIN}]"), "[mcp_servers.trunkr]")
+            .replace("/old/helper", helper)
+            .replace(FORMER_TOOLS_SOCK_VAR, SOCK_VAR)
+            .replace(FORMER_TOOLS_TOKEN_VAR, TOKEN_VAR);
+        assert_eq!(text, want);
+        assert!(codex_config_has(&text, helper) && !codex_config_is_former(&text));
+
+        // Both there: one stays, today's.
+        let both = codex_config("", helper).unwrap().unwrap() + "\n" + &former;
+        let one = codex_config(&both, helper).unwrap().unwrap();
+        assert!(!codex_config_is_former(&one) && codex_config_has(&one, helper), "{one}");
+        assert_eq!(one.matches("[mcp_servers.").count(), 2, "{one}");
+
+        // Someone else's server under the former name, and one under today's.
+        let theirs = format!("[mcp_servers.{FORMER_TOOLS_PLUGIN}]\ncommand = \"their-server\"\n");
+        assert!(!codex_config_is_former(&theirs));
+        assert!(codex_config(&theirs, helper).unwrap().unwrap().starts_with(&theirs));
+        let taken = format!("{former}\n[mcp_servers.trunkr]\ncommand = \"their-server\"\n");
+        assert!(codex_config(&taken, helper).is_err());
+
+        // A library server that had today's name makes room; the library's own part of the click
+        // names it anew.
+        let library = "[mcp_servers.trunkr]\ncommand = \"/old/helper\"\n\
+                       args = [\"--mcp-run\", \"trunkr\"]\n";
+        let text = codex_config(library, helper).unwrap().unwrap();
+        assert!(codex_config_has(&text, helper) && !text.contains("--mcp-run"), "{text}");
+    }
+
+    /// Only rules for the former plugin's tools count, wherever its servers are.
+    #[test]
+    fn claudes_rules_for_the_former_tools_are_known() {
+        let allow = |rule: String| json!({"permissions": {"allow": ["Bash(ls:*)", rule]}});
+        let former = names::FORMER_TOOLS_PLUGIN;
+        for rest in [format!("{former}__open_folder"), "obsidian".into(), format!("{former}__*")] {
+            assert!(allows_former_tools(&allow(format!("mcp__plugin_{former}_{rest}"))), "{rest}");
+        }
+        for other in
+            [format!("mcp__plugin_{PLUGIN}_{PLUGIN}__open_folder"), format!("Read({former})")]
+        {
+            assert!(!allows_former_tools(&allow(other)));
+        }
+        let denied = format!("mcp__plugin_{former}_{former}__open_folder");
+        assert!(!allows_former_tools(&json!({"permissions": {"deny": [denied]}})));
+        for none in [json!({}), json!([]), json!({"permissions": {"allow": "x"}})] {
+            assert!(!allows_former_tools(&none));
+        }
+    }
+
+    /// A pane that kept running has the former names: read as a pair, after today's, and never
+    /// one half of each.
+    #[test]
+    fn the_way_to_the_app_is_read_by_todays_names_then_the_former() {
+        use names::{FORMER_TOOLS_SOCK_VAR, FORMER_TOOLS_TOKEN_VAR};
+        let way = |set: &[(&str, &str)]| {
+            way_to_app(|name| set.iter().find(|(n, _)| *n == name).map(|(_, v)| (*v).to_owned()))
+        };
+        let pair = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+        let former = [(FORMER_TOOLS_SOCK_VAR, "old"), (FORMER_TOOLS_TOKEN_VAR, "t-old")];
+        let now = [(SOCK_VAR, "new"), (TOKEN_VAR, "t-new")];
+        assert_eq!(way(&former), pair("old", "t-old"));
+        assert_eq!(way(&[former[0], former[1], now[0], now[1]]), pair("new", "t-new"));
+        assert_eq!(way(&[now[0], former[1]]), None);
+        assert_eq!(way(&[now[0], (TOKEN_VAR, ""), former[0], former[1]]), pair("old", "t-old"));
+        assert_eq!(way(&[]), None);
+    }
+
     /// Outside a Trunkr pane (no socket or token) the server lists no tools: an agent's own
     /// config may name it everywhere.
     #[test]
@@ -3480,6 +3646,10 @@ mod tests {
         assert_eq!(server["env"][TOKEN_VAR], format!("${{{TOKEN_VAR}}}"));
     }
 
+    fn both_mine(data: &str) -> Option<Option<String>> {
+        Some(Some(format!("/mine:{data}")))
+    }
+
     #[test]
     fn plugin_dirs_keeps_the_users_folders_and_drops_another_trunkrs() {
         let data = format!("/data/{PLUGIN_DIR}");
@@ -3489,8 +3659,7 @@ mod tests {
         assert_eq!(plugin_dirs(None, Some(ours), false), alone);
         assert_eq!(plugin_dirs(None, None, false), None);
         // The user's own folder stays, ours goes after it.
-        let both = Some(Some(format!("/mine:{data}")));
-        assert_eq!(plugin_dirs(Some("/mine"), Some(ours), false), both);
+        assert_eq!(plugin_dirs(Some("/mine"), Some(ours), false), both_mine(&data));
         assert_eq!(plugin_dirs(Some("/mine"), None, false), None);
         // The Trunkr this one was started from: its folder goes, and ours is not named twice.
         let parent = format!(r"C:\other\{PLUGIN_DIR}");
@@ -3499,6 +3668,9 @@ mod tests {
         assert_eq!(plugin_dirs(Some(&parent), None, true), Some(None));
         let again = format!("/mine:{data}");
         assert_eq!(plugin_dirs(Some(&again), Some(ours), false), None);
+        // One under the former name goes too.
+        let former = format!("/up/{}/:/mine", names::FORMER_TOOLS_DIR);
+        assert_eq!(plugin_dirs(Some(&former), Some(ours), false), both_mine(&data));
     }
 
     /// #637: a pane's Claude Code gets the library's folders after the tools' plugin, and a
