@@ -32,7 +32,7 @@ pub fn append_rotating_log(file: &Path, body: &str) {
 }
 
 /// `toISOString()`: `2023-11-14T22:13:20.000Z`, in UTC. A clock before 1970 reads as 1970.
-fn iso_time(t: SystemTime) -> String {
+pub(crate) fn iso_time(t: SystemTime) -> String {
     let ms = t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()) as i64;
     let (days, ms) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
     // Howard Hinnant's `civil_from_days`: the proleptic Gregorian date of a day count.

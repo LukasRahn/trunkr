@@ -1,0 +1,337 @@
+//! On made-up installs in folders of their own, never on a real one.
+
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use serde_json::json;
+use trunkr_core::rename::RESET_SUFFIX;
+
+use super::*;
+use crate::paths::{instance_key, other_reset_marker, sync_reset_marker};
+
+/// A user whose computer ran the app under its former name, and the one before that.
+struct User {
+    root: tempfile::TempDir,
+    places: Places,
+}
+
+fn put(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// Every file under `dir` by its path from there, with its text. Not the lock's two files, which
+/// each run writes anew, and which cannot be read while it is held.
+fn files(dir: &Path) -> BTreeMap<String, String> {
+    fn walk(dir: &Path, root: &Path, all: &mut BTreeMap<String, String>) {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            if path.is_dir() {
+                walk(&path, root, all);
+            } else if !name.contains("/instance.") {
+                all.insert(name, fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    let mut all = BTreeMap::new();
+    walk(dir, dir, &mut all);
+    all
+}
+
+impl User {
+    fn new() -> User {
+        let root = tempfile::tempdir().unwrap();
+        let (config, home) = (root.path().join("config"), root.path().join("home"));
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let places = Places {
+            data: config.join(names::DATA_DIR),
+            old_data: config.join(names::OLD_DATA_DIR),
+            home: home.join(names::HOME_DIR),
+            old_home: home.join(names::OLD_HOME_DIR),
+        };
+        User { root, places }
+    }
+
+    fn with_older_install() -> User {
+        let user = User::new();
+        let (data, home) = (&user.places.old_data, &user.places.old_home);
+        let config = names::OLD_CONFIG_FILE;
+        put(&data.join(config), "{\"settings\": {\"theme\": \"ocean\"}}");
+        put(&data.join(format!("{config}{}", RESET_SUFFIX)), "{\"reconciled\": []}");
+        put(&data.join(format!("{config}.bak")), "{torn");
+        put(&data.join("Local State"), "the key");
+        put(&data.join("sync-vaults/ann.memory"), "sealed");
+        put(&data.join(names::OLD_SKILLS_DIR).join("skills/tidy/SKILL.md"), "tidy");
+        put(&data.join(names::OLD_PLUGINS_DIR).join("lint/plugin.json"), "{}");
+        let work = home.join(PROFILES).join("work");
+        put(&work.join(".credentials.json"), "a login");
+        let plugins = work.join("plugins");
+        let at = |rest: &str| plugins.join(rest).to_string_lossy().into_owned();
+        let installed = json!({"plugins": {"a@m": [{"installPath": at("cache"), "version": "1"}]}});
+        put(&plugins.join("installed_plugins.json"), &installed.to_string());
+        let known = json!({"m": {"installLocation": at("marketplaces"), "of": "/elsewhere"}});
+        put(&plugins.join("known_marketplaces.json"), &known.to_string());
+        put(&home.join(QUEUES).join(instance_key(data)).join("pane-1/1.json"), "a prompt");
+        // The app before that one, whose folder is nobody's business.
+        put(&data.with_file_name(names::PREDECESSOR_DIR).join(config), "theirs");
+        user
+    }
+
+    /// What [`User::with_older_install`] is once all of it moved.
+    fn moved(&self) -> BTreeMap<String, String> {
+        let old = [names::OLD_DATA_DIR, names::OLD_HOME_DIR, names::OLD_CONFIG_FILE];
+        let new = [names::DATA_DIR, names::HOME_DIR, names::CONFIG_FILE];
+        let key = |dir: &Path| instance_key(dir);
+        let mut all = BTreeMap::new();
+        for (name, text) in files(self.root.path()) {
+            let mut name = name.clone();
+            if !name.contains(&format!("/{}/", names::PREDECESSOR_DIR)) {
+                for (old, new) in old.iter().zip(new).chain([
+                    (&names::OLD_SKILLS_DIR, names::SKILLS_DIR),
+                    (&names::OLD_PLUGINS_DIR, names::PLUGINS_DIR),
+                ]) {
+                    name = name.replace(&format!("/{old}"), &format!("/{new}"));
+                }
+                name = name.replace(&key(&self.places.old_data), &key(&self.places.data));
+            }
+            let text = match name.contains("/plugins/") {
+                true => {
+                    let text = text.replace(names::OLD_HOME_DIR, names::HOME_DIR);
+                    let map = serde_json::from_str::<Value>(&text).unwrap();
+                    to_pretty(map.as_object().unwrap())
+                }
+                false => text,
+            };
+            all.insert(name, text);
+        }
+        all
+    }
+
+    fn start(&self) -> Settled {
+        settle(&self.places, false, &|_| false, &mut |_| {}).unwrap()
+    }
+}
+
+#[test]
+fn a_whole_install_moves_and_nothing_stays_behind() {
+    let user = User::with_older_install();
+    let want = user.moved();
+    let run = user.start();
+    assert_eq!(run.data_dir, user.places.data);
+    assert!(!run.old_home && run.instance.is_some());
+    assert_eq!(files(user.root.path()), want);
+    assert!(!user.places.old_data.exists() && !user.places.old_home.exists());
+    // Another start finds it running, and one after it nothing to do.
+    let second = settle(&user.places, false, &|_| false, &mut |_| {});
+    assert_eq!(second.err(), Some(user.places.data.clone()));
+    drop(run);
+    let mut said = Vec::new();
+    settle(&user.places, false, &|_| false, &mut |line| said.push(line)).unwrap();
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(files(user.root.path()), want);
+}
+
+/// The process ends right after each change in turn; the next start finishes from there.
+#[test]
+fn a_stop_after_any_change_is_finished_by_the_next_start() {
+    let mut stops = 0;
+    loop {
+        let user = User::with_older_install();
+        let want = user.moved();
+        // With all there is in the way.
+        put(&user.places.home.join("pasted-images/1.png"), "a picture");
+        fs::create_dir(&user.places.data).unwrap();
+        let mut left = stops;
+        let stopped = catch_unwind(AssertUnwindSafe(|| {
+            settle(&user.places, false, &|_| false, &mut |_| {
+                if left == 0 {
+                    std::panic::resume_unwind(Box::new("the power goes"));
+                }
+                left -= 1;
+            })
+            .map(|run| run.data_dir)
+        }));
+        // Wherever it stopped, the config is there with its marker, and the login with it.
+        let (data, old_home) = user.places.in_use();
+        let config = config_path(&data);
+        assert!(config.is_file(), "after {stops}: {}", config.display());
+        let other = other_reset_marker(&config).unwrap();
+        assert!(sync_reset_marker(&config).is_file() || other.is_file(), "after {stops}");
+        let home = if old_home { &user.places.old_home } else { &user.places.home };
+        assert!(home.join(PROFILES).join("work/.credentials.json").is_file(), "after {stops}");
+
+        assert_eq!(user.start().data_dir, user.places.data, "after {stops}");
+        let mut now = files(user.root.path());
+        let aside = |name: &String| name.contains(".aside-");
+        let picture = now.keys().find(|name| aside(name)).cloned().expect("the picture's folder");
+        assert_eq!(now.remove(&picture).as_deref(), Some("a picture"));
+        assert_eq!(now, want, "after {stops}");
+        if stopped.is_ok() {
+            break;
+        }
+        stops += 1;
+    }
+    assert!(stops >= 11, "only {stops} changes");
+}
+
+/// A kept terminal runs from the old data folder, and its programs work in the old home: all of it
+/// stays, but the config's name.
+#[test]
+fn a_running_holder_puts_the_move_off() {
+    let user = User::with_older_install();
+    let want = user.moved();
+    let run = settle(&user.places, false, &|dir| dir == user.places.old_data, &mut |_| {}).unwrap();
+    assert_eq!(run.data_dir, user.places.old_data);
+    assert!(run.old_home && run.instance.is_some());
+    assert!(config_path(&run.data_dir).ends_with(names::CONFIG_FILE));
+    assert!(sync_reset_marker(&config_path(&run.data_dir)).is_file());
+    assert!(run.data_dir.join(names::OLD_SKILLS_DIR).is_dir());
+    assert!(!user.places.data.exists() && !user.places.home.exists());
+    assert_eq!(user.places.in_use(), (user.places.old_data.clone(), true));
+    drop(run);
+    // It ended: the next start moves.
+    user.start();
+    assert_eq!(files(user.root.path()), want);
+}
+
+/// The older app runs: nothing moves under it.
+#[test]
+fn the_running_older_app_is_left_alone() {
+    let user = User::with_older_install();
+    let before = files(user.root.path());
+    let _runs = instance::claim(&user.places.old_data, false).unwrap().unwrap();
+    let start = settle(&user.places, false, &|_| false, &mut |line| panic!("{line}"));
+    assert_eq!(start.err(), Some(user.places.old_data.clone()));
+    assert_eq!(files(user.root.path()), before);
+}
+
+/// A program holds a file in the accounts' folder, which Windows then does not rename: the start
+/// works on all of the old install, and the next one moves it.
+#[cfg(windows)]
+#[test]
+fn a_folder_in_use_is_moved_by_a_later_start() {
+    let user = User::with_older_install();
+    let want = user.moved();
+    let login = user.places.old_home.join(PROFILES).join("work/.credentials.json");
+    let open = fs::File::open(login).unwrap();
+    let run = user.start();
+    assert_eq!(run.data_dir, user.places.old_data);
+    assert!(run.old_home && run.instance.is_some());
+    drop((run, open));
+    // The same of the data folder, whose home is new by then.
+    let key = fs::File::open(user.places.old_data.join("Local State")).unwrap();
+    let run = user.start();
+    assert_eq!(run.data_dir, user.places.old_data);
+    assert!(!run.old_home && run.instance.is_some(), "the lock is taken again");
+    assert!(user.places.home.join(PROFILES).join("work/.credentials.json").is_file());
+    drop((run, key));
+    user.start();
+    assert_eq!(files(user.root.path()), want);
+}
+
+#[test]
+fn a_new_folder_with_a_config_is_used_and_the_old_one_left() {
+    let user = User::with_older_install();
+    put(&user.places.data.join(names::CONFIG_FILE), "{}");
+    let before = files(user.root.path());
+    let run = user.start();
+    assert_eq!(run.data_dir, user.places.data);
+    assert!(!run.old_home);
+    assert_eq!(files(user.root.path()), before);
+}
+
+#[test]
+fn something_elses_folder_under_the_new_name_is_not_touched() {
+    let user = User::with_older_install();
+    put(&user.places.data.join("theirs.txt"), "not ours");
+    let run = user.start();
+    assert_eq!(run.data_dir, user.places.old_data);
+    assert!(run.old_home && user.places.old_home.is_dir());
+    let theirs = files(&user.places.data);
+    assert_eq!(theirs, BTreeMap::from([("theirs.txt".into(), "not ours".into())]));
+}
+
+/// Only the app before the one with the former name ran here: its accounts are its own, and this
+/// app starts as on a new computer.
+#[test]
+fn an_even_older_apps_folders_stay() {
+    let user = User::new();
+    let login = user.places.old_home.join(PROFILES).join("theirs/.credentials.json");
+    put(&login, "a login");
+    put(&user.places.data.with_file_name(names::PREDECESSOR_DIR).join("x.json"), "{}");
+    let run = user.start();
+    assert_eq!(run.data_dir, user.places.data);
+    assert!(!run.old_home && login.is_file() && !user.places.home.exists());
+}
+
+/// The older app made its marker anew beside the new config's: neither is written over.
+#[test]
+fn a_taken_name_inside_the_folder_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    put(&at(names::CONFIG_FILE), "new");
+    put(&at(names::OLD_CONFIG_FILE), "old");
+    let before = files(dir.path());
+    config_names(dir.path(), &mut |line| panic!("{line}"));
+    assert_eq!(files(dir.path()), before);
+    assert_eq!(config_path(dir.path()), at(names::CONFIG_FILE));
+}
+
+/// Prompts queued under the old key join those a start in between queued under the new one.
+#[test]
+fn queues_join_pane_by_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("old"), dir.path().join("new"));
+    put(&from.join("pane-1/1.json"), "a");
+    put(&from.join("pane-2/1.json"), "b");
+    put(&to.join("pane-2/1.json"), "c");
+    move_queues(&from, &to, &mut |_| {});
+    let left = files(dir.path());
+    let text = |name: &str| left.get(name).map(String::as_str);
+    assert_eq!(text("new/pane-1/1.json"), Some("a"));
+    assert_eq!((text("old/pane-2/1.json"), text("new/pane-2/1.json")), (Some("b"), Some("c")));
+}
+
+/// macOS' stores of the browser panes' pages, by the ids the data folder keeps.
+#[test]
+fn a_pages_store_moves_to_the_new_bundles_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (webkit, panes) = (dir.path().join("WebKit"), dir.path().join("browser-panes"));
+    let (feeds, claude, other) = ("0a1b-feeds", "0a1b-claude", "0a1b-other");
+    put(&panes.join("feed-store-id"), feeds);
+    put(&panes.join("claude-store-id"), claude);
+    let store = |bundle: &str, id: &str| webkit.join(bundle).join("WebsiteDataStore").join(id);
+    let old = names::OLD_BUNDLE_ID;
+    put(&store(old, &feeds.to_uppercase()).join("Cookies"), "signed in");
+    put(&store(old, claude).join("Cookies"), "signed in before");
+    put(&store(old, other).join("Cookies"), "another's");
+    // Signed in to this one since: it stays.
+    put(&store("new", claude).join("Cookies"), "signed in since");
+    move_page_stores(&webkit, "new", &panes, &mut |_| {});
+    let cookies = |bundle: &str, id: &str| fs::read_to_string(store(bundle, id).join("Cookies"));
+    assert_eq!(cookies("new", &feeds.to_uppercase()).unwrap(), "signed in");
+    assert!(!store(old, &feeds.to_uppercase()).exists());
+    assert_eq!(cookies("new", claude).unwrap(), "signed in since");
+    assert_eq!(cookies(old, claude).unwrap(), "signed in before");
+    assert!(cookies(old, other).is_ok() && !store("new", other).exists());
+}
+
+#[test]
+fn the_log_says_a_wait_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines = || {
+        let text = fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
+        parse(&text).unwrap()["lines"].as_array().unwrap().len()
+    };
+    keep_log(dir.path(), &[]);
+    assert!(files(dir.path()).is_empty());
+    let wait = ["it waits".to_owned()];
+    keep_log(dir.path(), &wait);
+    keep_log(dir.path(), &wait);
+    assert_eq!(lines(), 1);
+    let many: Vec<String> = (0..LOG_LINES).map(|n| n.to_string()).collect();
+    keep_log(dir.path(), &many);
+    assert_eq!(lines(), LOG_LINES);
+}

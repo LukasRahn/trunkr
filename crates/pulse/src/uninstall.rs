@@ -4,23 +4,32 @@
 //! never at an update, never at a silent uninstall); on Linux the user runs
 //! `trunkr --delete-user-data` before `apt remove` (`ci/linux/README.md`).
 //!
+//! Every place goes under the app's former name too: an older install's folders that a start could
+//! not move yet, or that an older version made again, are this app's as well.
+//!
 //! What stays: the data folder of the app's predecessor (`predecessor_dir`, never written, not even
 //! here), the OS keystore entry on Linux and macOS, and what the account and Sync keep on the
 //! server.
 
-use std::fs::{self, OpenOptions, TryLockError};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use trunkr_core::names;
 
-use trunkr_config::instance::LOCK_FILE;
+use trunkr_config::instance::is_held;
 use trunkr_config::paths::is_within;
 
 use crate::hooks;
 
-/// The hook's folder in a Claude folder: the hook copy and its usage cache (`hooks::MARKER`).
-const HOOK_DIR: &str = hooks::MARKER;
+/// The hook's folder in a Claude folder: the hook copy and its usage cache (`hooks::MARKER`), and
+/// an older install's.
+const HOOK_DIRS: [&str; 2] = [hooks::MARKER, names::OLD_PULSE_DIR];
+/// What the places may be called: anything else is not ours.
+const DATA_DIRS: [&str; 4] =
+    [names::DATA_DIR, names::LINUX_DATA_DIR, names::DEV_DATA_DIR, names::OLD_DATA_DIR];
+const UPDATER_DIRS: [&str; 2] = [names::UPDATER_DIR, names::OLD_UPDATER_DIR];
+const HOMES: [&str; 3] = [names::HOME_DIR, names::DEV_HOME_DIR, names::OLD_HOME_DIR];
 /// The login profiles' folder in the Trunkr home (`accounts::profile_dir`).
 const PROFILES_DIR: &str = "claude-profiles";
 /// How long the data folder's delete tries again on Windows: what `Targets::before` ended lets go
@@ -28,23 +37,23 @@ const PROFILES_DIR: &str = "claude-profiles";
 /// console host only once every program on it closed, which Windows gives 5 s.
 const IN_USE_WAIT: Duration = Duration::from_secs(10);
 
-/// What gets deleted, each `None` when this user has no such place.
+/// What gets deleted, under each name it can have; none when this user has no such place.
 #[derive(Debug, Default, Clone)]
 pub struct Targets {
     /// The data folder (`trunkr_config::paths::native_dir`).
-    pub data_dir: Option<PathBuf>,
+    pub data_dirs: Vec<PathBuf>,
     /// The updater's folder (in `%LOCALAPPDATA%` on Windows).
-    pub updater_dir: Option<PathBuf>,
-    /// The app's folder in the home folder: the Claude login profiles (logins, transcripts, memory) and the prompt
-    /// queues.
-    pub trunkr_home: Option<PathBuf>,
+    pub updater_dirs: Vec<PathBuf>,
+    /// The app's folder in the home folder: the Claude login profiles (logins, transcripts,
+    /// memory) and the prompt queues.
+    pub homes: Vec<PathBuf>,
     /// The Claude folder the hook is registered in (`~/.claude`, or the inherited
     /// `CLAUDE_CONFIG_DIR`). Only our registration and our hook folder go, the folder stays.
     pub claude_dir: Option<PathBuf>,
     /// The predecessor's data folder: neither it, nor anything in it, nor a folder holding it is
     /// deleted.
     pub predecessor_dir: Option<PathBuf>,
-    /// Runs with `data_dir` once the app was found not running, before anything is deleted: ends
+    /// Runs with each data folder once the app was found not running, before anything is deleted: ends
     /// what runs on from the data folder (kept terminals' holders, #806).
     pub before: Option<fn(&Path)>,
 }
@@ -81,46 +90,50 @@ impl Report {
 /// folder, the Trunkr home, the data folder and the updater's folder. Nothing at all when a
 /// place is not ours or the app runs.
 pub fn delete_user_data(targets: &Targets) -> Result<Report, Refused> {
-    let named = [
-        (&targets.data_dir, names::DATA_DIR),
-        (&targets.updater_dir, names::UPDATER_DIR),
-        (&targets.trunkr_home, names::HOME_DIR),
-    ];
-    let hook_dir = targets.claude_dir.as_ref().map(|d| d.join(HOOK_DIR));
-    for (path, name) in named {
-        if let Some(path) = path
-            && path.file_name().and_then(|n| n.to_str()) != Some(name)
-        {
+    let Targets { data_dirs, updater_dirs, homes, .. } = targets;
+    let named: [(&[PathBuf], &[&str]); 3] =
+        [(data_dirs, &DATA_DIRS), (updater_dirs, &UPDATER_DIRS), (homes, &HOMES)];
+    for (paths, names) in named {
+        let ours = |p: &&PathBuf| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|name| names.contains(&name))
+        };
+        if let Some(path) = paths.iter().find(|p| !ours(p)) {
             return Err(Refused::NotOurs(path.clone()));
         }
     }
-    let doomed = named.iter().filter_map(|(p, _)| p.as_ref()).chain(&hook_dir);
+    let doomed = named.iter().flat_map(|(paths, _)| paths.iter().cloned());
     if let Some(before) = &targets.predecessor_dir {
-        for path in doomed {
-            if overlaps(path, before) {
-                return Err(Refused::NotOurs(path.clone()));
+        for path in doomed.chain(hook_dirs(targets)) {
+            if overlaps(&path, before) {
+                return Err(Refused::NotOurs(path));
             }
         }
     }
-    if let Some(dir) = &targets.data_dir
-        && is_running(dir)
-    {
+    if data_dirs.iter().any(|dir| is_held(dir)) {
         return Err(Refused::Running);
     }
-    if let (Some(before), Some(dir)) = (targets.before, &targets.data_dir) {
-        before(dir);
+    if let Some(before) = targets.before {
+        data_dirs.iter().for_each(|dir| before(dir));
     }
 
     let mut report = Report::default();
     unhook(targets, &mut report);
-    for path in
-        [&targets.trunkr_home, &targets.data_dir, &targets.updater_dir].into_iter().flatten()
+    for (paths, wait) in
+        [(homes, Duration::ZERO), (data_dirs, IN_USE_WAIT), (updater_dirs, Duration::ZERO)]
     {
-        let wait =
-            if Some(path) == targets.data_dir.as_ref() { IN_USE_WAIT } else { Duration::ZERO };
-        report.note(path.clone(), remove_tree_within(path, wait));
+        for path in paths {
+            report.note(path.clone(), remove_tree_within(path, wait));
+        }
     }
     Ok(report)
+}
+
+/// The hook's folders in the Claude folder.
+fn hook_dirs(targets: &Targets) -> Vec<PathBuf> {
+    let mut names = HOOK_DIRS.to_vec();
+    names.dedup();
+    let claude = targets.claude_dir.iter();
+    claude.flat_map(|dir| names.iter().map(|name| dir.join(name))).collect()
 }
 
 /// [`remove_tree`], tried again on Windows within `wait` while it fails: a file still in use
@@ -137,12 +150,12 @@ fn remove_tree_within(path: &Path, wait: Duration) -> io::Result<()> {
     }
 }
 
-/// The hook's registration out of every login profile and the Claude folder, then the hook
-/// folder: a profile whose folder cannot be deleted afterwards no longer names the hook. A
+/// The hook's registration out of every login profile and the Claude folder, then the hook's
+/// folders: a profile whose folder cannot be deleted afterwards no longer names the hook. A
 /// settings.json that does not parse may keep our registration, so then the hook stays too.
 fn unhook(targets: &Targets, report: &mut Report) {
     let mut kept = None;
-    if let Some(home) = &targets.trunkr_home {
+    for home in &targets.homes {
         for profile in subfolders(&home.join(PROFILES_DIR)) {
             if let Err(e) = hooks::unregister(&profile) {
                 kept = Some(format!("a login profile may still name it: {e}"));
@@ -150,15 +163,20 @@ fn unhook(targets: &Targets, report: &mut Report) {
         }
     }
     let Some(claude) = &targets.claude_dir else { return };
-    let hook_dir = claude.join(HOOK_DIR);
     // `write_settings` keeps the file as it was before its first edit: one made only now holds
     // nothing but our registration, while an older one is the user's file from before Trunkr.
     let bak = claude.join(hooks::SETTINGS_BACKUP);
     let had_bak = bak.exists();
-    match (hooks::unregister(claude), kept) {
-        (Ok(()), None) => report.note(hook_dir.clone(), remove_tree(&hook_dir)),
-        (Ok(()), Some(why)) => report.failed.push((hook_dir.clone(), why)),
-        (Err(e), _) => report.failed.push((claude.join("settings.json"), e.to_string())),
+    match hooks::unregister(claude) {
+        Ok(()) => {
+            for dir in hook_dirs(targets) {
+                match &kept {
+                    None => report.note(dir.clone(), remove_tree(&dir)),
+                    Some(why) => report.failed.push((dir, why.clone())),
+                }
+            }
+        }
+        Err(e) => report.failed.push((claude.join("settings.json"), e.to_string())),
     }
     if !had_bak {
         let _ = fs::remove_file(&bak);
@@ -170,13 +188,6 @@ fn unhook(targets: &Targets, report: &mut Report) {
 /// run, a missed one would delete in that folder).
 fn overlaps(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a) || is_within(a, b) || is_within(b, a)
-}
-
-/// Whether an app holds `dir`'s instance lock (`trunkr_config::instance`). Opened, never
-/// created: a folder without the file has no app.
-fn is_running(dir: &Path) -> bool {
-    let Ok(lock) = OpenOptions::new().write(true).open(dir.join(LOCK_FILE)) else { return false };
-    matches!(lock.try_lock(), Err(TryLockError::WouldBlock))
 }
 
 /// `dir`'s folders, links not followed.
@@ -253,7 +264,7 @@ mod tests {
     fn user() -> User {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("AppData").join("Roaming");
-        let data = config.join(names::DATA_DIR);
+        let (data, older) = (config.join(names::DATA_DIR), config.clone());
         let predecessor = config.join(names::PREDECESSOR_DIR);
         let updater = root.path().join("AppData").join("Local").join(names::UPDATER_DIR);
         let home = root.path().join(names::HOME_DIR);
@@ -273,9 +284,9 @@ mod tests {
         hooks::enable(&claude, &profiles).unwrap();
         put(&claude.join(names::PULSE_DIR).join("usage-cache.json"), "{}");
         let targets = Targets {
-            data_dir: Some(data),
-            updater_dir: Some(updater),
-            trunkr_home: Some(home),
+            data_dirs: vec![data, older.join(names::OLD_DATA_DIR)],
+            updater_dirs: vec![updater],
+            homes: vec![home, root.path().join(names::OLD_HOME_DIR)],
             claude_dir: Some(claude.clone()),
             predecessor_dir: Some(predecessor.clone()),
             before: None,
@@ -291,7 +302,7 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         use std::time::Duration;
         let u = user();
-        let data = u.targets.data_dir.clone().unwrap();
+        let data = u.targets.data_dirs[0].clone();
         let held = data.join("holders").join("bin").join("held.exe");
         put(&held, "MZ");
         let file = fs::OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
@@ -322,8 +333,8 @@ mod tests {
         let report = delete_user_data(&u.targets).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         let t = &u.targets;
-        for gone in [&t.data_dir, &t.updater_dir, &t.trunkr_home] {
-            assert!(!gone.as_ref().unwrap().exists(), "{gone:?} is still there");
+        for gone in [&t.data_dirs, &t.updater_dirs, &t.homes].into_iter().flatten() {
+            assert!(!gone.exists(), "{gone:?} is still there");
         }
         assert!(!u.claude.join(names::PULSE_DIR).exists());
         // Claude Code's own folder and its other settings stay, only our groups are out.
@@ -378,8 +389,8 @@ mod tests {
         assert!(hook_path(&u.claude).is_file());
         assert_eq!(fs::read_to_string(u.claude.join("settings.json")).unwrap(), "{ not json");
         // Everything else went all the same.
-        assert!(!u.targets.data_dir.as_ref().unwrap().exists());
-        assert!(!u.targets.trunkr_home.as_ref().unwrap().exists());
+        assert!(!u.targets.data_dirs[0].exists());
+        assert!(!u.targets.homes[0].exists());
     }
 
     #[test]
@@ -397,8 +408,12 @@ mod tests {
     #[test]
     fn nothing_goes_while_the_app_runs() {
         let u = user();
-        let data = u.targets.data_dir.clone().unwrap();
+        let data = u.targets.data_dirs[0].clone();
         let running = instance::claim(&data, false).unwrap().unwrap();
+        assert_eq!(delete_user_data(&u.targets).unwrap_err(), Refused::Running);
+        // An older version on its own folder counts as much.
+        drop(running);
+        let running = instance::claim(&u.targets.data_dirs[1], false).unwrap().unwrap();
         assert_eq!(delete_user_data(&u.targets).unwrap_err(), Refused::Running);
         assert!(data.join(names::CONFIG_FILE).is_file());
         assert!(registered(&u.claude));
@@ -410,22 +425,19 @@ mod tests {
     #[test]
     fn a_place_that_is_not_ours_refuses_the_whole_run() {
         let u = user();
-        let into_theirs = |t: &mut Targets| t.data_dir = Some(u.predecessor.clone());
-        let holding_theirs = |t: &mut Targets| {
-            t.predecessor_dir = t.data_dir.as_ref().map(|d| d.join(names::PREDECESSOR_DIR))
-        };
-        let renamed =
-            |t: &mut Targets| t.updater_dir = Some(u.predecessor.parent().unwrap().into());
+        let into_theirs = |t: &mut Targets| t.data_dirs[1] = u.predecessor.clone();
+        let holding_theirs =
+            |t: &mut Targets| t.predecessor_dir = Some(t.data_dirs[0].join(names::PREDECESSOR_DIR));
+        let renamed = |t: &mut Targets| t.updater_dirs[0] = u.predecessor.parent().unwrap().into();
         let inside_theirs =
-            |t: &mut Targets| t.trunkr_home = Some(u.predecessor.join("sub").join(names::HOME_DIR));
+            |t: &mut Targets| t.homes[0] = u.predecessor.join("sub").join(names::HOME_DIR);
         // The predecessor's folder in another case: the same folder on Windows and macOS, and on
         // Linux a refusal too, the safe side.
         let other_case = |t: &mut Targets| {
-            t.trunkr_home = Some(
-                u.predecessor
-                    .with_file_name(names::PREDECESSOR_DIR.to_uppercase())
-                    .join(names::HOME_DIR),
-            )
+            t.homes[0] = u
+                .predecessor
+                .with_file_name(names::PREDECESSOR_DIR.to_uppercase())
+                .join(names::HOME_DIR)
         };
         let changes: [&dyn Fn(&mut Targets); 5] =
             [&into_theirs, &holding_theirs, &renamed, &inside_theirs, &other_case];
@@ -433,8 +445,28 @@ mod tests {
             let mut t = u.targets.clone();
             change(&mut t);
             assert!(matches!(delete_user_data(&t), Err(Refused::NotOurs(_))), "case {i}");
-            assert!(u.targets.data_dir.as_ref().unwrap().exists(), "case {i}");
+            assert!(u.targets.data_dirs[0].exists(), "case {i}");
             assert!(registered(&u.claude), "case {i}");
+        }
+        assert!(u.predecessor.join(names::CONFIG_FILE).is_file());
+    }
+
+    /// An older install whose folders could not move yet, or one that came back: its accounts lose
+    /// the hook's registration and all of it goes, the predecessor's folder beside it not.
+    #[test]
+    fn the_places_of_the_former_name_go_too() {
+        let mut u = user();
+        let (data, home) = (u.targets.data_dirs[1].clone(), u.targets.homes[1].clone());
+        let updater = u.targets.updater_dirs[0].with_file_name(names::OLD_UPDATER_DIR);
+        put(&data.join(names::OLD_CONFIG_FILE), "{}");
+        put(&updater.join("pending").join("setup.exe"), "MZ");
+        put(&home.join("claude-profiles").join("work").join(".credentials.json"), "{}");
+        put(&u.claude.join(names::OLD_PULSE_DIR).join("hook.cjs"), "//");
+        u.targets.updater_dirs.push(updater.clone());
+        let report = delete_user_data(&u.targets).unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        for gone in [data, updater, home, u.claude.join(names::OLD_PULSE_DIR)] {
+            assert!(!gone.exists(), "{gone:?} is still there");
         }
         assert!(u.predecessor.join(names::CONFIG_FILE).is_file());
     }
@@ -443,9 +475,9 @@ mod tests {
     fn missing_places_count_as_deleted() {
         let root = tempfile::tempdir().unwrap();
         let t = Targets {
-            data_dir: Some(root.path().join(names::DATA_DIR)),
-            updater_dir: Some(root.path().join(names::UPDATER_DIR)),
-            trunkr_home: Some(root.path().join(names::HOME_DIR)),
+            data_dirs: vec![root.path().join(names::DATA_DIR)],
+            updater_dirs: vec![root.path().join(names::UPDATER_DIR)],
+            homes: vec![root.path().join(names::HOME_DIR)],
             claude_dir: Some(root.path().join(".claude")),
             predecessor_dir: Some(root.path().join(names::PREDECESSOR_DIR)),
             before: None,
@@ -462,7 +494,7 @@ mod tests {
         let u = user();
         let outside = u.claude.with_file_name("projects");
         put(&outside.join("keep.txt"), "mine");
-        let home = u.targets.trunkr_home.clone().unwrap();
+        let home = u.targets.homes[0].clone();
         std::os::unix::fs::symlink(&outside, home.join("link")).unwrap();
         delete_user_data(&u.targets).unwrap();
         assert!(!home.exists());
@@ -480,6 +512,6 @@ mod tests {
         fs::set_permissions(&object, perms).unwrap();
         let report = delete_user_data(&u.targets).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        assert!(!u.targets.trunkr_home.as_ref().unwrap().exists());
+        assert!(!u.targets.homes[0].exists());
     }
 }

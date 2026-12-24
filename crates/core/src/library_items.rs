@@ -35,6 +35,30 @@ pub use crate::names::PLUGINS_DIR;
 /// The folder in the data folder that holds the installed skills: one plugin of Trunkr's, its
 /// `skills/` their folders.
 pub use crate::names::SKILLS_DIR;
+use crate::names::{OLD_PLUGINS_DIR, OLD_SKILLS_DIR};
+
+/// [`SKILLS_DIR`] in the data folder `data`: under the app's former name while only that is there
+/// (an older install's folder that could not move yet, [`crate::rename`]).
+pub fn skills_dir(data: &Path) -> PathBuf {
+    in_use(data, SKILLS_DIR, OLD_SKILLS_DIR)
+}
+
+/// [`PLUGINS_DIR`] in the data folder `data`, as [`skills_dir`].
+pub fn plugins_dir(data: &Path) -> PathBuf {
+    in_use(data, PLUGINS_DIR, OLD_PLUGINS_DIR)
+}
+
+fn in_use(data: &Path, name: &str, old: &str) -> PathBuf {
+    let (new, old) = (data.join(name), data.join(old));
+    if !new.exists() && old.is_dir() { old } else { new }
+}
+
+/// Whether `folder` is [`skills_dir`] or [`plugins_dir`] of some data folder.
+pub fn is_library_root(folder: &Path) -> bool {
+    let names = [SKILLS_DIR, PLUGINS_DIR, OLD_SKILLS_DIR, OLD_PLUGINS_DIR];
+    folder.file_name().is_some_and(|n| names.iter().any(|name| n == *name))
+}
+
 /// The manifest of the plugin that holds the installed skills.
 pub fn skills_plugin_json() -> String {
     format!(
@@ -889,8 +913,8 @@ impl Installed {
     /// Its folder in the data folder `data`.
     pub fn folder(&self, data: &Path) -> PathBuf {
         match self.kind {
-            Kind::Skill => data.join(SKILLS_DIR).join("skills").join(&self.dir),
-            Kind::Plugin => data.join(PLUGINS_DIR).join(&self.dir),
+            Kind::Skill => skills_dir(data).join("skills").join(&self.dir),
+            Kind::Plugin => plugins_dir(data).join(&self.dir),
             // Only gathered there: the theme's file then goes into the themes folder.
             Kind::Theme => data.join(crate::gallery::STAGING_DIR).join(&self.dir),
         }
@@ -917,16 +941,18 @@ pub fn to_setting(list: &[Installed]) -> Value {
 /// The plugin folders a pane's Claude Code gets for what is installed, in the data folder
 /// `data`: the one that holds the skills when there is a skill, and each plugin's own.
 pub fn plugin_folders(data: &Path, skills: &[Installed], plugins: &[Installed]) -> Vec<PathBuf> {
-    let skills = (!skills.is_empty()).then(|| data.join(SKILLS_DIR));
+    let skills = (!skills.is_empty()).then(|| skills_dir(data));
     skills.into_iter().chain(plugins.iter().map(|p| p.folder(data))).collect()
 }
 
 /// Whether `folder`, an entry of an inherited `CLAUDE_CODE_PLUGIN_DIRS`, is one a Trunkr made
-/// for its library: a Trunkr started from a pane drops it, as it drops the tools' plugin.
+/// for its library, under its former name too: a Trunkr started from a pane drops it, as it drops
+/// the tools' plugin.
 pub fn is_library_folder(folder: &str) -> bool {
     let mut parts = folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
     let (last, parent) = (parts.next(), parts.next());
-    last == Some(SKILLS_DIR) || parent == Some(PLUGINS_DIR)
+    last.is_some_and(|name| [SKILLS_DIR, OLD_SKILLS_DIR].contains(&name))
+        || parent.is_some_and(|name| [PLUGINS_DIR, OLD_PLUGINS_DIR].contains(&name))
 }
 
 #[cfg(test)]
@@ -1563,6 +1589,8 @@ mod tests {
             format!("/data/{SKILLS_DIR}/"),
             format!(r"C:\data\{PLUGINS_DIR}\acme-tools"),
             format!("/data/{PLUGINS_DIR}/acme-tools"),
+            format!("/data/{OLD_SKILLS_DIR}"),
+            format!("/data/{OLD_PLUGINS_DIR}/acme-tools"),
         ] {
             assert!(is_library_folder(&ours), "{ours}");
         }
@@ -1574,6 +1602,24 @@ mod tests {
             assert!(!is_library_folder(&theirs), "{theirs}");
         }
         serde_json::from_str::<Value>(&skills_plugin_json()).unwrap();
+    }
+
+    /// An older install's folders whose move waits are what a pane loads and an install goes
+    /// into, so nothing is in two places.
+    #[test]
+    fn the_folders_of_the_former_name_serve_until_they_moved() {
+        let data = tempfile::tempdir().unwrap();
+        let data = data.path();
+        let pdf = Installed::of(&one(Kind::Skill, skill()).unwrap());
+        assert_eq!(skills_dir(data), data.join(SKILLS_DIR));
+        std::fs::create_dir(data.join(OLD_SKILLS_DIR)).unwrap();
+        assert_eq!(pdf.folder(data), data.join(OLD_SKILLS_DIR).join("skills/pdf"));
+        assert_eq!(plugin_folders(data, &[pdf], &[]), [data.join(OLD_SKILLS_DIR)]);
+        assert_eq!(plugins_dir(data), data.join(PLUGINS_DIR));
+        std::fs::rename(data.join(OLD_SKILLS_DIR), data.join(SKILLS_DIR)).unwrap();
+        assert_eq!(skills_dir(data), data.join(SKILLS_DIR));
+        assert!([skills_dir(data), plugins_dir(data)].iter().all(|dir| is_library_root(dir)));
+        assert!(!is_library_root(data));
     }
 
     fn theme() -> Value {

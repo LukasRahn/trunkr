@@ -69,6 +69,13 @@ pub fn updater_dir() -> Option<PathBuf> {
     local_data_dir().map(|local| local.join(names::UPDATER_DIR))
 }
 
+/// [`updater_dir`] and an older install's, for the uninstall. A build being worked on has neither.
+pub fn updater_dirs() -> Vec<PathBuf> {
+    let local = local_data_dir().filter(|_| !trunkr_config::paths::is_dev());
+    let names = [names::UPDATER_DIR, names::OLD_UPDATER_DIR];
+    local.map(|local| names.map(|name| local.join(name)).into()).unwrap_or_default()
+}
+
 /// The updater's lines: the app's log, and `updates.log` in the data folder `dir`.
 fn journal(dir: Option<PathBuf>) -> Box<dyn Fn(&str) + Send + Sync> {
     let file = dir.map(|d| d.join(LOG_FILE));

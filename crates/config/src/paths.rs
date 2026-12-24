@@ -22,8 +22,20 @@ pub const SYNC_VAULTS_DIR: &str = "sync-vaults";
 /// (`trunkr_sync::reset` reads and writes it).
 pub fn sync_reset_marker(config: &Path) -> PathBuf {
     let mut name = config.as_os_str().to_owned();
-    name.push(".sync-reset");
+    name.push(trunkr_core::rename::RESET_SUFFIX);
     PathBuf::from(name)
+}
+
+/// The sync reset marker under the config's other name (the former one, or today's): a start
+/// that ended between its rename and the config's leaves the two apart, and a marker that is not
+/// found would let a config of defaults pass for the user's.
+pub fn other_reset_marker(config: &Path) -> Option<PathBuf> {
+    let other = match config.file_name()?.to_str()? {
+        names::CONFIG_FILE => names::OLD_CONFIG_FILE,
+        names::OLD_CONFIG_FILE => names::CONFIG_FILE,
+        _ => return None,
+    };
+    Some(sync_reset_marker(&config.with_file_name(other)))
 }
 
 /// The home folder of a debug build's run or of a test, in place of the user's.
@@ -152,9 +164,42 @@ fn env_below(home: &Path) -> Vec<(String, Option<String>)> {
     env
 }
 
-/// The app's own data folder.
+/// Whether this is a build being worked on that runs in the user's own home. One with a home of its
+/// own ([`choose_home`]) has the real names in there, an older install's too.
+pub fn is_dev() -> bool {
+    cfg!(debug_assertions) && replaced_home().is_none()
+}
+
+/// The names of the app's folder in the config folder and in the home.
+struct Folders {
+    data: &'static str,
+    home: &'static str,
+    /// The same two of an install under the app's former name, which a start takes over.
+    old: Option<(&'static str, &'static str)>,
+}
+
+/// A build being worked on (`dev`, [`is_dev`]) has folders of its own, and what an older install
+/// left is none of its business. Linux names the data folder in lower case, as it does.
+const fn folders(dev: bool) -> Folders {
+    if dev {
+        return Folders { data: names::DEV_DATA_DIR, home: names::DEV_HOME_DIR, old: None };
+    }
+    let lower = !cfg!(any(windows, target_os = "macos"));
+    let data = if lower { names::LINUX_DATA_DIR } else { names::DATA_DIR };
+    let old = Some((names::OLD_DATA_DIR, names::OLD_HOME_DIR));
+    Folders { data, home: names::HOME_DIR, old }
+}
+
+/// The app's own data folder. Where an install under the former name still has its own, a start
+/// settles which of the two it works on (`crate::rename`).
 pub fn native_dir() -> Option<PathBuf> {
-    config_dir().map(|d| d.join(names::DATA_DIR))
+    config_dir().map(|d| d.join(folders(is_dev()).data))
+}
+
+/// The data folder of an install under the app's former name.
+pub fn old_native_dir() -> Option<PathBuf> {
+    let (old, _) = folders(is_dev()).old?;
+    config_dir().map(|d| d.join(old))
 }
 
 /// Creates `dir` owner-only (0700), every folder it makes on the way too, and narrows `dir` to that
@@ -207,10 +252,35 @@ fn resolved(p: &Path) -> PathBuf {
     found.unwrap_or(p)
 }
 
+/// Whether this run works in the home folder with the app's former name ([`use_old_home`]).
+static OLD_HOME_IN_USE: OnceLock<bool> = OnceLock::new();
+
+/// Settles whether this run works in the home folder with the app's former name, which could not
+/// move yet (`crate::rename`): the start's, before anything asks for [`trunkr_home`].
+pub fn use_old_home(old: bool) {
+    let _ = OLD_HOME_IN_USE.set(old);
+}
+
+/// The name of [`trunkr_home`] in the user's home.
+pub fn home_name() -> &'static str {
+    let folders = folders(is_dev());
+    match folders.old {
+        Some((_, old)) if OLD_HOME_IN_USE.get() == Some(&true) => old,
+        _ => folders.home,
+    }
+}
+
 /// Trunkr's private per-user root in the user's home, shared by every instance of the app: the prompt
 /// queues and the Claude profiles live there.
 pub fn trunkr_home() -> Option<PathBuf> {
-    home_dir().map(|home| home.join(names::HOME_DIR))
+    home_dir().map(|home| home.join(home_name()))
+}
+
+/// Every folder in the home that is one of the app's, a build's being worked on and the one with
+/// the former name too: a Claude folder in one of them is an account's, whichever this run works in.
+pub fn trunkr_homes() -> Vec<PathBuf> {
+    let names = [names::HOME_DIR, names::DEV_HOME_DIR, names::OLD_HOME_DIR];
+    home_dir().map(|home| names.map(|name| home.join(name)).into()).unwrap_or_default()
 }
 
 /// The key of an app instance by its data folder: the first 12 hex digits of the folder's SHA-256.
@@ -279,8 +349,21 @@ mod tests {
     fn the_data_folder_and_its_predecessors_are_siblings() {
         let (native, before) = (native_dir().unwrap(), predecessor_dir().unwrap());
         assert_eq!(native.parent(), before.parent());
-        assert_eq!(native.file_name().unwrap(), names::DATA_DIR);
+        assert_eq!(native.file_name().unwrap(), super::folders(false).data);
+        assert_eq!(super::old_native_dir().unwrap(), native.with_file_name(names::OLD_DATA_DIR));
         assert_eq!(before.file_name().unwrap(), names::PREDECESSOR_DIR);
+    }
+
+    /// A build being worked on, started in the user's own home, shares no folder with the installed
+    /// app and knows nothing of an older install.
+    #[test]
+    fn a_debug_build_in_the_users_home_has_folders_of_its_own() {
+        assert!(!super::is_dev(), "a test has a home of its own");
+        let (dev, real) = (super::folders(true), super::folders(false));
+        assert!(dev.old.is_none());
+        let (old_data, old_home) = real.old.unwrap();
+        assert!(![real.data, old_data].contains(&dev.data));
+        assert!(![real.home, old_home].contains(&dev.home));
     }
 
     #[test]

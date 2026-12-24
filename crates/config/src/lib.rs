@@ -6,5 +6,6 @@ pub mod format;
 pub mod instance;
 pub mod log;
 pub mod paths;
+pub mod rename;
 pub mod repair;
 pub mod store;

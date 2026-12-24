@@ -19,8 +19,7 @@ use gpui::{App, Global};
 use sha2::{Digest, Sha256};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::library_items::{
-    self as items, Catalog, Installed, Item, Kind, MAX_CATALOG, MAX_MANIFEST, PLUGINS_DIR,
-    SKILLS_DIR, skills_plugin_json,
+    self as items, Catalog, Installed, Item, Kind, MAX_CATALOG, MAX_MANIFEST, skills_plugin_json,
 };
 use trunkr_update::updater::{Fetch, HttpFetch};
 
@@ -209,7 +208,7 @@ fn take_away(folder: &Path, kind: Kind) {
 /// The skills' folders in the data folder `data` that no installed skill names (#908): what a
 /// removal could not take away. Only at the start, before an install can be under way.
 pub fn sweep(data: &Path, skills: &[Installed]) {
-    let root = data.join(SKILLS_DIR).join("skills");
+    let root = items::skills_dir(data).join("skills");
     for entry in fs::read_dir(&root).into_iter().flatten().flatten() {
         let named = entry.file_name().to_str().is_some_and(|n| skills.iter().any(|s| s.dir == n));
         if !named && entry.file_type().is_ok_and(|t| t.is_dir()) {
@@ -229,10 +228,18 @@ fn sweep_plan(cx: &App) -> Option<(PathBuf, Vec<Installed>)> {
     Some((crate::config::data_dir(cx)?, installed(cx, Kind::Skill)))
 }
 
-/// [`sweep`] for this run's data folder, on a thread of its own.
+/// [`sweep`] for this run's data folder, on a thread of its own, and the skills' plugin as this
+/// build names it: an older one's manifest has the app's former name.
 pub fn sweep_at_start(cx: &App) {
     let Some((data, skills)) = sweep_plan(cx) else { return };
-    let swept = move || sweep(&data, &skills);
+    let swept = move || {
+        sweep(&data, &skills);
+        if !skills.is_empty()
+            && let Err(e) = skills_plugin(&data)
+        {
+            log::warn!("library: the skills' plugin was not written: {e}");
+        }
+    };
     if thread::Builder::new().name("library-sweep".into()).spawn(swept).is_err() {
         log::warn!("library: the skills folder was not swept");
     }
@@ -251,8 +258,11 @@ fn staging(target: &Path) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let ours = |dir: &&Path| dir.file_name().is_some_and(|n| n == SKILLS_DIR || n == PLUGINS_DIR);
-    let beside = target.ancestors().find(ours).and_then(Path::parent).or(target.parent());
+    let beside = target
+        .ancestors()
+        .find(|dir| items::is_library_root(dir))
+        .and_then(Path::parent)
+        .or(target.parent());
     beside.unwrap_or(target).join(format!(".{name}.part-{}-{stamp}", std::process::id()))
 }
 
@@ -348,7 +358,7 @@ pub fn fetch_into(fetch: &dyn Fetch, site: &str, item: &Item, target: &Path) -> 
 
 /// The manifest of the plugin that holds the skills, written when it is missing or differs.
 fn skills_plugin(data: &Path) -> std::io::Result<()> {
-    let file = data.join(SKILLS_DIR).join(".claude-plugin").join("plugin.json");
+    let file = items::skills_dir(data).join(".claude-plugin").join("plugin.json");
     let manifest = skills_plugin_json();
     if fs::read(&file).is_ok_and(|b| b == manifest.as_bytes()) {
         return Ok(());
@@ -473,7 +483,7 @@ pub mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
-    use trunkr_core::library_items::File;
+    use trunkr_core::library_items::{File, PLUGINS_DIR, SKILLS_DIR};
 
     pub const SHA: &str = "1780c5e5a552fd4d1c9d6a7b0cab26b0c2bef064";
     pub const SITE: &str = "https://lists.example";

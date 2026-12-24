@@ -9,11 +9,12 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Map, Value};
 use trunkr_config::atomic::write_atomic;
 use trunkr_config::format::{parse, to_pretty};
+use trunkr_core::rename::rewrite_under;
 
 use crate::hooks::{read_object, read_settings, write_settings};
 
@@ -43,24 +44,6 @@ fn write_json(path: &Path, obj: &Map<String, Value>) -> io::Result<()> {
 /// cannot be resolved is not the same one.
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
-}
-
-/// `p` moved from under `source` to under `target`, for the absolute paths the stores keep: either
-/// slash, a trailing one or not, without regard to case (NTFS and APFS), and a sibling whose name
-/// only starts like `source` is not under it. Anything else comes back as it was.
-pub fn rewrite_under(p: &str, source: &Path, target: &Path) -> String {
-    let slashed = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_owned();
-    let (sp, ss) = (slashed(p), slashed(&source.to_string_lossy()));
-    let (lp, ls) = (sp.to_lowercase(), ss.to_lowercase());
-    let under = lp == ls || lp.starts_with(&format!("{ls}/"));
-    // A lower case of another length (rare letters) would put the cut in the wrong place: such a
-    // path stays as it was.
-    if p.is_empty() || !under || lp.len() != sp.len() || ls.len() != ss.len() {
-        return p.to_owned();
-    }
-    let rel = sp[ss.len()..].trim_start_matches('/').replace('/', std::path::MAIN_SEPARATOR_STR);
-    let out: PathBuf = if rel.is_empty() { target.to_owned() } else { target.join(rel) };
-    out.to_string_lossy().into_owned()
 }
 
 /// Whether `name` is one plain folder name, as Claude Code's kebab-case names are. The names come
@@ -216,21 +199,6 @@ mod tests {
 
     fn read(path: &Path) -> Value {
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn a_path_moves_only_from_under_the_source() {
-        let (s, t) = (Path::new("C:/Users/a/.claude"), Path::new("T"));
-        let moved = rewrite_under("C:\\Users\\A\\.claude\\plugins\\x", s, t);
-        let sep = std::path::MAIN_SEPARATOR;
-        assert_eq!(moved, format!("T{sep}plugins{sep}x"));
-        assert_eq!(rewrite_under("C:/Users/a/.claude/", s, t), "T");
-        assert_eq!(
-            rewrite_under("C:/Users/a/.claude-backup/x", s, t),
-            "C:/Users/a/.claude-backup/x"
-        );
-        assert_eq!(rewrite_under("D:/elsewhere", s, t), "D:/elsewhere");
-        assert_eq!(rewrite_under("", s, t), "");
     }
 
     #[test]

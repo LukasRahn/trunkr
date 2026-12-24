@@ -14,13 +14,12 @@ use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
-use trunkr_core::names;
 
 use serde_json::Value;
 use trunkr_askpass::relay::SshRelay;
 use trunkr_askpass::service::{Askpass, HelperAt, app_helper, installed_helper, probe_ssh_version};
 use trunkr_config::paths::{
-    home_dir, home_env, instance_key, pane_queue_dir, queue_root, trunkr_home,
+    home_dir, home_env, home_name, instance_key, pane_queue_dir, queue_root, trunkr_home,
 };
 use trunkr_config::repair::Config;
 use trunkr_core::agent_tools::{
@@ -33,8 +32,7 @@ use trunkr_core::library_items::{self, Kind};
 use trunkr_core::mcp_library;
 use trunkr_core::shell::{
     CachedWhich, PaneLaunch, Pulse, ShellEnv, ShellKind, pane_env, resolve_shell,
-    resolve_spawn_cwd, resolve_start_command, scrub_claude_dir, spawn_shell_kind,
-    start_command_lines,
+    resolve_spawn_cwd, resolve_start_command, spawn_shell_kind, start_command_lines,
 };
 use trunkr_core::ssh::{
     SshRef, identity_file_on_disk, key_folder_problem, label, ref_refusal, resolve_spawn,
@@ -101,7 +99,7 @@ struct Machine {
     /// from the registry, over the app's.
     home_env: PaneVars,
     which: Which,
-    /// The app inherited a pane's Claude account in `CLAUDE_CONFIG_DIR` (see `scrub_claude_dir`).
+    /// The app inherited a pane's Claude account in `CLAUDE_CONFIG_DIR` (see `pulse::is_accounts`).
     scrub_claude_dir: bool,
     /// Opens an API-key account's stored key (`apiKeyEnc`) or a profile's password.
     decrypt: Decrypt,
@@ -179,8 +177,7 @@ impl Launcher {
     /// holds askpass's socket and the SSH exit relay's captures; `None`: none of them.
     pub fn new(config: &Config, run: Option<String>, data_dir: Option<&Path>) -> Launcher {
         let inherited = crate::pulse::inherited_claude_config_dir().map(|(_, absolute)| absolute);
-        let profiles = trunkr_home().map(|home| home.join("claude-profiles"));
-        let scrub = profiles.is_some_and(|root| scrub_claude_dir(inherited.as_deref(), &root));
+        let scrub = crate::pulse::is_accounts(inherited.as_deref());
         if scrub {
             log::info!("CLAUDE_CONFIG_DIR inherited from a Trunkr pane: the panes go without");
         }
@@ -421,7 +418,7 @@ impl Launcher {
         env.extend(self.home_env.iter().cloned());
         env.extend(shell.env.into_iter().map(|(key, value)| (key, Some(value))));
         let account = pane.account.as_deref().and_then(|id| self.account(id));
-        let profiles = self.home.join(names::HOME_DIR);
+        let profiles = self.home.join(home_name());
         let decrypt = |enc: &str| (self.decrypt)(enc).map(|key| key.as_str().to_owned());
         let (vars, account_error) = match account_env(account, &profiles, decrypt) {
             Ok(vars) => (vars, None),
@@ -497,7 +494,7 @@ impl Launcher {
         self.holders.as_ref()
     }
 
-    /// An inherited `CLAUDE_CONFIG_DIR` that is a pane's Claude account goes (`scrub_claude_dir`).
+    /// An inherited `CLAUDE_CONFIG_DIR` that is a pane's Claude account goes (`pulse::is_accounts`).
     fn scrub(&self, env: &mut Vec<(String, Option<String>)>) {
         if self.scrub_claude_dir {
             env.push(("CLAUDE_CONFIG_DIR".into(), None));

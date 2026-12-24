@@ -28,7 +28,7 @@ else
   unset XDG_CONFIG_HOME
   if [ -n "${SHOT_CONFIG:-}" ]; then
     . "$(dirname "$0")/../ci/names.sh"
-    data=$HOME/.config/$(stored DATA_DIR)
+    data=$HOME/.config/$(stored LINUX_DATA_DIR)
     mkdir -p "$data"
     printf '%s' "$SHOT_CONFIG" > "$data/$(stored CONFIG_FILE)"
   fi

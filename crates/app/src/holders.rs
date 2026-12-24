@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 use trunkr_core::names;
 
 use portable_pty::{Child, ChildKiller, ExitStatus};
@@ -704,6 +705,52 @@ fn read_registry(dir: &Path) -> io::Result<BTreeMap<String, Entry>> {
     }
 }
 
+/// Whether a holder in data folder `dir`'s registry still runs: its files are in use and its
+/// address is in there, so the folder keeps its name (`crate::rename`). A registry that does not
+/// read may name one, until the system started anew: no holder outlives that, so an older one is
+/// set aside.
+pub fn any_runs(dir: &Path) -> bool {
+    match read_registry(dir) {
+        Ok(all) => all.values().any(Entry::runs),
+        Err(e) => {
+            log::warn!("the kept terminals could not be read: {e}");
+            !(before_boot(&dir.join(REGISTRY)) && set_aside(&dir.join(REGISTRY)).is_ok())
+        }
+    }
+}
+
+fn set_aside(file: &Path) -> io::Result<()> {
+    std::fs::rename(file, trunkr_core::rename::aside(file, epoch_now_ms()))
+}
+
+/// Whether `file` was last written before the system started.
+fn before_boot(file: &Path) -> bool {
+    let written = std::fs::metadata(file).and_then(|meta| meta.modified()).ok();
+    written.and_then(|at| at.elapsed().ok()).is_some_and(|age| age > since_boot())
+}
+
+/// How long the system has run, asleep too: the longest there is where it does not say.
+fn since_boot() -> Duration {
+    // SAFETY: plain calls; `clock_gettime` writes the struct it is given.
+    #[cfg(windows)]
+    unsafe {
+        Duration::from_millis(windows_sys::Win32::System::SystemInformation::GetTickCount64())
+    }
+    #[cfg(unix)]
+    unsafe {
+        // The clock that counts a sleep: macOS' monotonic one does.
+        #[cfg(target_os = "linux")]
+        let clock = libc::CLOCK_BOOTTIME;
+        #[cfg(not(target_os = "linux"))]
+        let clock = libc::CLOCK_MONOTONIC;
+        let mut now: libc::timespec = std::mem::zeroed();
+        match libc::clock_gettime(clock, &mut now) {
+            0 => Duration::new(now.tv_sec as u64, now.tv_nsec as u32),
+            _ => Duration::MAX,
+        }
+    }
+}
+
 /// The folders a holder's socket may go in, in order (#1164): the data folder `dir`'s own; where
 /// its path is too long for a socket (macOS: a user name over about 18 characters), one of `dir`'s
 /// own in this user's `short` folder of the system (`launch::short_root`), named by its instance
@@ -814,7 +861,10 @@ fn end_holder(pid: u32, _bins: &Path) {
 fn is_holder_in(image: &Path, bins: &Path) -> bool {
     let Ok(image) = std::fs::canonicalize(image) else { return false };
     let named = |p: &Path, name: &str| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name));
-    named(&image, BINARY) && image.parent().and_then(Path::parent) == Some(bins)
+    // An older install's holder has the name of its day.
+    let old = format!("{}.exe", names::OLD_HOLDER);
+    (named(&image, BINARY) || named(&image, &old))
+        && image.parent().and_then(Path::parent) == Some(bins)
 }
 
 /// The `bin/` folder a copy `holder` is in.
@@ -1368,7 +1418,7 @@ pub(crate) mod tests {
         assert!(entry.runs());
 
         let targets = Targets {
-            data_dir: Some(dir.clone()),
+            data_dirs: vec![dir.clone()],
             before: Some(end_for_uninstall),
             ..Targets::default()
         };
@@ -1428,7 +1478,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(link.status.success(), "{}", String::from_utf8_lossy(&link.stderr));
         let targets = Targets {
-            data_dir: Some(dir.clone()),
+            data_dirs: vec![dir.clone()],
             before: Some(end_for_uninstall),
             ..Targets::default()
         };
@@ -1767,6 +1817,37 @@ pub(crate) mod tests {
         let all = holders.read().unwrap();
         assert!(!all.contains_key("pane-1"), "the leaf's next holder does not take its place");
         assert!(all.contains_key(&format!("pane-1@{}", std::process::id())));
+    }
+
+    /// What keeps the data folder where it is at a start (`crate::rename`): a holder that runs, and
+    /// a registry that may name one. Not one from before the system started, which is set aside.
+    #[test]
+    fn a_holder_that_runs_or_may_run_holds_the_data_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let holders = fake(dir.path());
+        assert!(!super::any_runs(dir.path()), "no registry");
+        let start = trunkr_askpass::peer::root(std::process::id()).unwrap().1;
+        let set = |start| {
+            holders.change(|all| drop(all.insert("pane-1".into(), mine(start)))).unwrap();
+        };
+        set(start);
+        assert!(super::any_runs(dir.path()));
+        // The same process id, started at another time: it ended.
+        set(start + 1);
+        assert!(!super::any_runs(dir.path()));
+
+        let file = dir.path().join(REGISTRY);
+        std::fs::write(&file, b"{ half").unwrap();
+        assert!(super::any_runs(dir.path()), "it may name one");
+        assert!(file.is_file());
+        let long_ago = std::time::SystemTime::now() - super::since_boot() - Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(long_ago).unwrap();
+        assert!(!super::any_runs(dir.path()));
+        assert!(!file.exists());
+        let entries = std::fs::read_dir(dir.path()).unwrap().flatten();
+        let aside = entries.map(|e| e.file_name().to_string_lossy().into_owned());
+        let aside = aside.filter(|n| n.starts_with(REGISTRY)).collect::<Vec<_>>();
+        assert!(aside.len() == 1 && aside[0].contains(".aside-"), "{aside:?}");
     }
 
     #[test]

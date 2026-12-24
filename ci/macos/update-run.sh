@@ -44,7 +44,7 @@ app=$apps/Trunkr.app
 exe=$app/Contents/MacOS/Trunkr
 data="$home/Library/Application Support/$(stored DATA_DIR)"
 keychain=$home/Library/Keychains/login.keychain-db
-key=$(stored KEYSTORE_APP)
+key=$(stored KEYCHAIN_APP)
 mkdir -p "$apps" "$work/keep"
 rm -rf "$out"
 mkdir -p "$out"
@@ -222,7 +222,7 @@ done
 # and does a second `open` by this script start it, or bring a running one to paint.
 diagnose() {
   set +e
-  local real=$HOME/Library/Application\ Support/$(stored DATA_DIR)/boot.log
+  local real=$HOME/Library/Application\ Support/$(stored DEV_DATA_DIR)/boot.log
   echo '--- processes'; ps -axo pid,ppid,etime,command | grep -iE 'trunkr' | grep -v grep
   echo '--- data folder'; ls -la "$data"
   echo "--- real home's boot.log"; tail -3 "$real"
