@@ -18,7 +18,7 @@
 //! filters and hooks in a TRUSTED repository, which run as git runs them.
 //!
 //! The service works per repository, not per pane: which pane is in which repository, the poll and
-//! the status cache come with the badge. After an action, its caller refreshes the status.
+//! the last status are the app's. After an action, its caller refreshes the status.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -341,7 +341,7 @@ impl Git {
         }
     }
 
-    /// The badge for a repository root. In an untrusted one nothing runs: `git status` is what
+    /// The state of a repository. In an untrusted one nothing runs: `git status` is what
     /// starts a hostile clean filter. A failed run keeps `last`, but never a trust prompt: by now
     /// the repository IS trusted.
     pub fn status(&self, root: &str, last: Option<&GitStatus>) -> GitStatus {
@@ -356,8 +356,7 @@ impl Git {
         }
     }
 
-    /// The user vouched for a pane's repository (the badge's prompt). A root the pane reached
-    /// only through a reported cwd is not trusted on one click: [`Trust::Confirm`] asks about that
+    /// The user vouched for a pane's repository. A root the pane reached only through a reported cwd is not trusted on one click: [`Trust::Confirm`] asks about that
     /// folder by name, and only a call naming it back as `confirmed` trusts it. A name that is not
     /// the root (a stale dialog, another folder) trusts nothing and asks again, for any root.
     pub fn trust(&self, at: &PaneRoot, confirmed: Option<&str>) -> Trust {
@@ -947,7 +946,7 @@ mod tests {
             "--no-optional-locks -c core.quotepath=false status --porcelain=v2 --branch -z";
         assert_eq!(lines(&calls), [status]);
         let call = calls.lock().unwrap()[0].clone();
-        // A big repository's status passes LOCAL's 4 s, and a killed one drops the badge.
+        // A big repository's status passes LOCAL's 4 s, and a killed one says nothing.
         assert_eq!((call.cwd.as_str(), call.opts), ("/repo", SCAN));
     }
 

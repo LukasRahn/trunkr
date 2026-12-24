@@ -1530,7 +1530,7 @@ pub(super) mod tests {
         });
     }
 
-    /// A torn-off pane's git badge has no tab to split (#262): the worktree opens as a tab with
+    /// A torn-off pane has no tab to split (#262): the worktree opens as a tab with
     /// the pane's picks, which takes the keyboard in the main window. It used to start a shell,
     /// drop it and report success.
     #[gpui::test]

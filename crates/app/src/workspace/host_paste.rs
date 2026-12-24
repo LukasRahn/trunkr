@@ -123,8 +123,8 @@ impl Workspace {
     }
 }
 
-/// Off the UI thread: the PNG, the login, the copy and the text the pane gets for it; else the
-/// line that says why not. The connection ends with it. A path the host's shell could not read back is
+/// Off the UI thread: the PNG, the login, the copy and the text the pane gets for it; else the line
+/// that says why not. The connection ends with it. A path the host's shell could not read back is
 /// refused before anything is written.
 fn copy(
     mut start: SftpStart,

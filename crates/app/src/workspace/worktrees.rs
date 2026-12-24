@@ -1,4 +1,4 @@
-//! "Manage worktrees…" in the git badge's menu: every worktree of the pane's repository, one row
+//! "Manage worktrees…" in the git menu: every worktree of the pane's repository, one row
 //! each, with a ✕ on the rows that may go. What may go and what a removal takes along is
 //! `trunkr_git`'s, decided again from a fresh `git worktree list` on every removal; this only hides
 //! the ✕ where git would refuse anyway. Nothing goes without a click and a confirm, and `--force`

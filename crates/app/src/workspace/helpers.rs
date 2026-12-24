@@ -149,7 +149,7 @@ impl Workspace {
                         if matches!(sent, Sent::Typed | Sent::Queued(_)) {
                             let _ = this.update(cx, |ws, cx| {
                                 ws.mark_sent(pane, target, &sent);
-                                // Its queue tag shows the waiting line at once.
+                                // Its menu and its tooltip count the waiting line at once.
                                 ws.refresh_queue(target, cx);
                             });
                         }

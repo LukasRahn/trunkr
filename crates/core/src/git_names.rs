@@ -1,5 +1,5 @@
-//! Branch and worktree names, checked before they reach `git`: the checks of the git badge's menu
-//! and of `trunkr_git`.
+//! Branch and worktree names, checked before they reach `git`: the checks of the git menu and of
+//! `trunkr_git`.
 
 use crate::js::js_space;
 use std::path::{Path, PathBuf};

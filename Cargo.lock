@@ -6579,7 +6579,6 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "serde_json",
- "sha2",
  "tempfile",
  "trunkr_config",
  "trunkr_core",

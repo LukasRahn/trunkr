@@ -13,7 +13,7 @@
 //!   names: its target is the folder's choice too;
 //! - cannot be read, or parsed as git parses it.
 //!
-//! Too strict costs a repository that does one of these its badge; too loose costs the login. The
+//! Too strict costs a repository that does one of these its git here; too loose costs the login. The
 //! walk goes up from the cwd's real path, like git's discovery, but does not stop where git's
 //! would: that depends on checks not repeated here (what `HEAD` says, permissions). Every `.git`
 //! folder and every folder that looks bare up to the root is checked; only a `.git` file ends it,
@@ -170,7 +170,7 @@ fn look(path: &Path) -> Result<Kind, Unsafe> {
 
 /// A file [`look`] found, opened again without following a link and without waiting, and read
 /// only when the handle shows a plain file: it may have been swapped since (a FIFO would hold the
-/// open, and with it every badge). One longer than `max` is refused.
+/// open, and with it every pane's git). One longer than `max` is refused.
 pub(crate) fn read(path: &Path, max: u64) -> Result<Vec<u8>, Unsafe> {
     let mut open = fs::OpenOptions::new();
     open.read(true);

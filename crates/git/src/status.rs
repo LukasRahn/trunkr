@@ -1,17 +1,16 @@
-//! What a repository's state reads as: the parse of `git status --porcelain=v2 --branch -z`, the
-//! badge text and its spelled-out lines. The branch name check and the worktree folder from the
-//! same file are `trunkr_core::git_names`.
+//! What a repository's state reads as: the parse of `git status --porcelain=v2 --branch -z`, and
+//! the git menu's head.
 
 use unicode_segmentation::UnicodeSegmentation;
 
-/// What the badge shows for a pane's folder.
+/// What git says of a pane's folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitStatus {
     Repo(RepoStatus),
     NotRepo,
     NoGit,
     /// A real repository root the user has not vouched for on this device. Nothing but the root
-    /// probe ran there; the badge shows the trust prompt with this root.
+    /// probe ran there; the pane's menu offers to trust this root.
     Untrusted {
         root: String,
     },
@@ -117,23 +116,6 @@ fn dirty(s: &RepoStatus) -> i64 {
     (s.staged + s.unstaged + s.untracked) as i64
 }
 
-/// The badge: `⎇ main · 3 changed · 1 conflict · ↑2 ↓1`, a part left out at zero. The counts are
-/// words, not glyphs: a bare `●6` read as "what six?".
-pub fn badge_text(s: &RepoStatus) -> String {
-    let mut parts = vec![format!("⎇ {}", head_name(s))];
-    if dirty(s) > 0 {
-        parts.push(format!("{} changed", dirty(s)));
-    }
-    if s.conflicts > 0 {
-        parts.push(plural(s.conflicts as i64, "conflict"));
-    }
-    let tracking = arrows(s);
-    if !tracking.is_empty() {
-        parts.push(tracking.join(" "));
-    }
-    parts.join(" · ")
-}
-
 /// The branch, else the detached commit.
 fn head_name(s: &RepoStatus) -> String {
     match &s.branch {
@@ -151,7 +133,7 @@ fn arrows(s: &RepoStatus) -> Vec<String> {
 }
 
 /// The git menu's head (#583): `main ↑1 ↓2`, then `3 changed · tracks origin/main`, then the
-/// conflicts when there are any. What each count means stays in the badge's tooltip.
+/// conflicts when there are any.
 pub fn menu_head(s: &RepoStatus) -> Vec<String> {
     let first = std::iter::once(head_name(s)).chain(arrows(s)).collect::<Vec<_>>().join(" ");
     let changes = match dirty(s) {
@@ -169,72 +151,18 @@ pub fn menu_head(s: &RepoStatus) -> Vec<String> {
     lines
 }
 
-/// A header tag shows at most this many characters; its tooltip carries the whole text.
+/// The longest text at a menu row's right end.
 pub const TAG_MAX_CHARS: usize = 24;
 
-/// The badge as the pane header's tag shows it: without the leading `⎇ `, which the tag's icon
-/// stands for, and capped with an ellipsis so one long branch name cannot push the rest of the
-/// header out. By grapheme, so a cap never splits an emoji or an accented letter.
-pub fn tag_text(badge: &str) -> String {
-    let bare = badge.strip_prefix("⎇ ").unwrap_or(badge);
-    let graphemes: Vec<&str> = bare.graphemes(true).collect();
+/// `text` for a menu row's right end, cut with "…" so that one long branch name does not make the
+/// menu wide. By grapheme, so a cut never splits an emoji or an accented letter.
+pub fn tag_text(text: &str) -> String {
+    let graphemes: Vec<&str> = text.graphemes(true).collect();
     if graphemes.len() > TAG_MAX_CHARS {
         format!("{}…", graphemes[..TAG_MAX_CHARS - 1].concat())
     } else {
-        bare.to_owned()
+        text.to_owned()
     }
-}
-
-/// One full sentence per badge part, joined with ` · ` for the badge's tooltip. Same input as
-/// [`badge_text`], so the two cannot disagree.
-pub fn status_detail(s: &RepoStatus) -> Vec<String> {
-    let mut lines = vec![head_line(s), changes_line(s)];
-    if s.conflicts > 0 {
-        let files = plural(s.conflicts as i64, "file");
-        lines.push(format!("{files} with merge conflicts to resolve"));
-    }
-    lines.push(tracking_line(s));
-    lines
-}
-
-fn head_line(s: &RepoStatus) -> String {
-    match s.branch.as_deref().filter(|b| !b.is_empty()) {
-        Some(branch) => format!("On branch {branch}"),
-        None if s.oid.is_empty() => "Detached HEAD, no commit yet".into(),
-        None => format!("Detached HEAD at {}", s.oid.chars().take(7).collect::<String>()),
-    }
-}
-
-fn changes_line(s: &RepoStatus) -> String {
-    if dirty(s) == 0 {
-        return "No uncommitted changes".into();
-    }
-    let kinds = [
-        (s.staged, "staged"),
-        (s.unstaged, "modified"),
-        (s.untracked, "untracked (new, not added yet)"),
-    ];
-    let kinds: Vec<String> =
-        kinds.iter().filter(|(n, _)| *n > 0).map(|(n, kind)| format!("{n} {kind}")).collect();
-    format!("{} not committed yet: {}", plural(dirty(s), "changed file"), kinds.join(", "))
-}
-
-fn tracking_line(s: &RepoStatus) -> String {
-    let Some(upstream) = s.upstream.as_deref().filter(|u| !u.is_empty()) else {
-        return "No upstream branch: nothing to push or pull".into();
-    };
-    let (ahead, behind) = (s.ahead.unwrap_or(0), s.behind.unwrap_or(0));
-    if ahead == 0 && behind == 0 {
-        return format!("Up to date with {upstream}");
-    }
-    let mut parts = Vec::new();
-    if ahead != 0 {
-        parts.push(format!("↑{ahead} = {} to push", plural(ahead, "commit")));
-    }
-    if behind != 0 {
-        parts.push(format!("↓{behind} = {} to pull", plural(behind, "commit")));
-    }
-    format!("{} ({upstream})", parts.join(", "))
 }
 
 #[cfg(test)]
@@ -310,54 +238,11 @@ mod tests {
     }
 
     #[test]
-    fn the_badge_sums_the_changes_into_one_worded_count() {
-        assert_eq!(badge_text(&repo()), "⎇ main");
-        let dirty = RepoStatus { staged: 1, unstaged: 2, untracked: 3, ..repo() };
-        assert_eq!(badge_text(&dirty), "⎇ main · 6 changed");
-    }
-
-    #[test]
-    fn the_badge_shows_conflicts_and_tracking_in_a_fixed_order() {
-        let s = RepoStatus { unstaged: 1, conflicts: 2, ahead: Some(3), behind: Some(4), ..repo() };
-        assert_eq!(badge_text(&s), "⎇ main · 1 changed · 2 conflicts · ↑3 ↓4");
-        assert_eq!(badge_text(&RepoStatus { conflicts: 1, ..repo() }), "⎇ main · 1 conflict");
-        let up_to_date = RepoStatus { ahead: Some(0), behind: Some(0), ..repo() };
-        assert_eq!(badge_text(&up_to_date), "⎇ main");
-    }
-
-    #[test]
-    fn a_detached_badge_shows_the_short_oid_or_a_word() {
-        assert_eq!(badge_text(&RepoStatus { branch: None, ..repo() }), "⎇ abc1234");
-        let fresh = RepoStatus { branch: None, oid: String::new(), ..repo() };
-        assert_eq!(badge_text(&fresh), "⎇ detached");
-    }
-
-    #[test]
-    fn the_tag_drops_the_glyph_and_caps_by_grapheme() {
-        assert_eq!(tag_text("⎇ main · 2 changed"), "main · 2 changed");
-        let long = format!("⎇ {}", "b".repeat(30));
-        assert_eq!(tag_text(&long), format!("{}…", "b".repeat(23)));
-        assert_eq!(tag_text(&format!("⎇ {}", "c".repeat(24))), "c".repeat(24));
-        // 25 family emoji: the cap keeps 23 whole ones, never half a ZWJ sequence.
+    fn a_tag_is_cut_by_grapheme() {
+        assert_eq!(tag_text(&"b".repeat(30)), format!("{}…", "b".repeat(23)));
+        assert_eq!(tag_text(&"c".repeat(24)), "c".repeat(24));
+        // 25 family emoji: the cut keeps 23 whole ones, never half a ZWJ sequence.
         let family = "👨‍👩‍👧";
         assert_eq!(tag_text(&family.repeat(25)), format!("{}…", family.repeat(23)));
-    }
-
-    #[test]
-    fn the_detail_spells_every_part_out() {
-        let lines = status_detail(&RepoStatus { staged: 2, untracked: 4, ..repo() });
-        assert_eq!(lines[0], "On branch main");
-        let changed =
-            "6 changed files not committed yet: 2 staged, 4 untracked (new, not added yet)";
-        assert_eq!(lines[1], changed);
-        assert_eq!(status_detail(&repo())[1], "No uncommitted changes");
-        let conflicts = status_detail(&RepoStatus { conflicts: 3, ..repo() });
-        assert!(conflicts.contains(&"3 files with merge conflicts to resolve".into()));
-        let mut tracked = RepoStatus { ahead: Some(2), behind: Some(1), ..repo() };
-        tracked.upstream = Some("o/m".into());
-        let last = "↑2 = 2 commits to push, ↓1 = 1 commit to pull (o/m)";
-        assert_eq!(status_detail(&tracked).last().unwrap(), last);
-        let none = "No upstream branch: nothing to push or pull";
-        assert_eq!(status_detail(&repo()).last().unwrap(), none);
     }
 }

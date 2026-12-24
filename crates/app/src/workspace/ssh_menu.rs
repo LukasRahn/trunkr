@@ -40,9 +40,9 @@ impl Workspace {
         })
     }
 
-    /// Where the pane runs, to pick, the menu's Connection: the targets when there is one to pick, or the pane is on one (a pane whose profile is
-    /// gone keeps its way back to local); the shells on a local pane; SFTP on a target. A pick
-    /// restarts the pane, after a question.
+    /// The menu's Connection: the targets when there is one to pick or the pane is on one (a pane
+    /// whose profile is gone keeps its way back to this device); the shells on a local pane; SFTP
+    /// on a target. A pick restarts the pane, after a question.
     pub(super) fn connection_list(&self, pane: PaneId, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let Some(p) = self.panes.get(&pane) else { return Vec::new() };
         let Some((choices, more)) = self.ssh_choices(pane, cx) else { return Vec::new() };

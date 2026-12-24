@@ -1,6 +1,6 @@
 //! Which repository roots the user has vouched for on this device.
 //!
-//! Why a gate at all: the badge runs `git status` on its own, and a repository's `.git/config` can
+//! Why a gate at all: the app runs `git status` on its own, and a repository's `.git/config` can
 //! name commands git starts while doing it (`filter.<name>.clean`, triggered by nothing more than a
 //! stale stat). The driver name is chosen by whoever made the folder, so no `-c` switches it off;
 //! the only answer is to run no git in a folder the user has not vouched for.
