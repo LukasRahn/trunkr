@@ -1,12 +1,12 @@
 //! A local file's path typed into a pane: a file or folder dropped on the pane, and the screenshot
 //! fallback of the app's own paste. The quoting is `trunkr_core::drop_path_quote`, the image folder
-//! `trunkr_core::pasted_images`; this decides WHEN, and says in a toast why nothing was pasted.
+//! `trunkr_core::pasted_images`; this decides WHEN, and says in the pane's header why nothing was pasted.
 //! Both go through the pane's one paste funnel, so an agent in the pane sees a paste.
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, Window};
+use gpui::{ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, Window};
 use trunkr_core::drop_path_quote::{
     PasteTarget, PathPasteRefusal, paste_paths_text, paste_target_for,
 };
@@ -15,7 +15,7 @@ use trunkr_core::pasted_images::{
     save_pasted_image,
 };
 
-use super::TerminalView;
+use super::{PaneEvent, TerminalView};
 
 /// A path that is no text (not UTF-8): a control character stands in for it, which every shell's
 /// quoting refuses as unsupported, at the place the path itself would be judged.
@@ -23,10 +23,10 @@ fn path_text(path: &Path) -> &str {
     path.to_str().unwrap_or("\0")
 }
 
-/// One short toast; the quiet refusal shows none.
-fn refuse(text: &'static str, window: &mut Window, cx: &mut App) {
+/// One short hint in the pane's header; the quiet refusal shows none.
+fn refuse(text: &'static str, cx: &mut Context<TerminalView>) {
     if !text.is_empty() {
-        trunkr_ui::toast_refused(window, cx, text);
+        cx.emit(PaneEvent::Hint { text: text.into(), refused: true });
     }
 }
 
@@ -118,7 +118,7 @@ impl TerminalView {
         let texts: Vec<&str> = paths.iter().map(|p| path_text(p)).collect();
         match self.paste_target().and_then(|target| paste_paths_text(&texts, target, None)) {
             Ok(text) => self.paste_text(text, window, cx),
-            Err(reason) => refuse(reason.text(), window, cx),
+            Err(reason) => refuse(reason.text(), cx),
         }
     }
 
@@ -134,7 +134,7 @@ impl TerminalView {
     ) {
         let Some(image) = raster_image(item) else { return };
         if self.paste_target() == Ok(PasteTarget::Remote) {
-            return cx.emit(super::PaneEvent::PasteImageOnHost(std::sync::Arc::new(image)));
+            return cx.emit(PaneEvent::PasteImageOnHost(std::sync::Arc::new(image)));
         }
         let data_dir = crate::config::data_dir(cx);
         let prepared = self
@@ -143,7 +143,7 @@ impl TerminalView {
             .and_then(|target| image_destination(target, data_dir));
         let (dir, name, text) = match prepared {
             Ok(prepared) => prepared,
-            Err(reason) => return refuse(reason.text(), window, cx),
+            Err(reason) => return refuse(reason.text(), cx),
         };
         cx.spawn_in(window, async move |view, cx| {
             let save = async move {
@@ -153,13 +153,13 @@ impl TerminalView {
             let _ = view.update_in(cx, |view, window, cx| match saved {
                 // The shell may have ended during the encode: nothing to paste into then.
                 Ok(_) if view.paste_target().is_err() => {
-                    refuse(PathPasteRefusal::NoPane.text(), window, cx)
+                    refuse(PathPasteRefusal::NoPane.text(), cx)
                 }
                 Ok(_) => {
-                    trunkr_ui::toast(window, cx, "Image saved \u{b7} path pasted");
+                    cx.emit(PaneEvent::Hint { text: "Image pasted".into(), refused: false });
                     view.paste_text(text, window, cx);
                 }
-                Err(reason) => refuse(reason.text(), window, cx),
+                Err(reason) => refuse(reason.text(), cx),
             });
         })
         .detach();

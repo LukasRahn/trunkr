@@ -1,26 +1,21 @@
-//! The context readout of a pane: how full the context window of its Claude session is, `Ctx
-//! 232.3K` in the agent's box of its header, the rest in its tooltip. This is only the wiring: when
-//! to read and what may be shown is `trunkr_pulse::context::ContextSchedule`, the reading itself
-//! its `ContextReader`, which runs off the UI thread.
+//! How full the context window of a pane's Claude session is, which its header's tooltip says. This
+//! is only the wiring: when to read and what may be shown is
+//! `trunkr_pulse::context::ContextSchedule`, the reading itself its `ContextReader`, which runs off
+//! the UI thread.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui::{AnyElement, App, Context, Global, prelude::*, px};
+use gpui::{App, Context, Global};
 use trunkr_core::agent_tools::title_pane_name;
-use trunkr_core::chrome::ChromeTheme;
 use trunkr_core::claude_models::label_for_model;
-use trunkr_core::frame_size::FrameMetrics;
 use trunkr_core::layout::PaneId;
-use trunkr_pulse::context::{ContextReader, ContextReading, ContextStep, context_readout};
+use trunkr_pulse::context::{ContextReader, ContextReading, ContextStep};
 use trunkr_pulse::usage::usage_roots;
 use trunkr_pulse::{Agent, PulseInfo};
-use trunkr_ui::{Tip, hsla};
 
 use super::Workspace;
-use super::agent::readout_colour;
-use super::card::header_part;
 
 /// The one reader of the app: it remembers where each session's transcript is, for every pane of
 /// every window.
@@ -49,8 +44,8 @@ fn reader(cx: &mut App) -> Arc<ContextReader> {
 }
 
 /// What of a pane's status the schedule gets: nothing on an SSH pane (its transcript is on the far
-/// side; this also takes down a readout that showed before the pane went to SSH), nothing from
-/// another agent than Claude (#283: no Claude transcript, and it takes down Claude's readout),
+/// side; this also takes down a reading from before the pane went to SSH), nothing from
+/// another agent than Claude (#283: no Claude transcript, and it takes down Claude's reading),
 /// else the status.
 fn schedule_input(local: bool, info: &PulseInfo) -> Option<&PulseInfo> {
     (local && info.agent == Agent::Claude).then_some(info)
@@ -139,24 +134,6 @@ impl Workspace {
             cx.notify();
         }
     }
-
-    /// The readout in the agent's box, while the pane has a reading for its session: plain faint
-    /// text like the plan readout, tinted near the limit of a proven window.
-    pub(super) fn render_context(
-        &self,
-        pane: PaneId,
-        frame: &FrameMetrics,
-        t: &ChromeTheme,
-    ) -> Option<AnyElement> {
-        let p = self.panes.get(&pane)?;
-        let reading = p.agent.context.reading.as_ref().filter(|_| p.launch.ssh.is_none())?;
-        let r = context_readout(reading);
-        let text = gpui::div()
-            .text_size(px(frame.status_font))
-            .text_color(hsla(readout_colour(r.level, t)))
-            .child(r.text);
-        Some(header_part(frame).child(Tip::new(("context-tip", pane), r.title, text)).into_any())
-    }
 }
 
 #[cfg(test)]
@@ -180,7 +157,7 @@ mod tests {
     }
 
     /// A local Claude pane's status reaches the schedule, which reads its session's transcript:
-    /// the readout shows, and the session's title names the pane (#553), only while the pane is
+    /// the reading is there, and the session's title names the pane (#553), only while the pane is
     /// still on that session.
     #[gpui::test]
     fn a_status_reads_its_transcript_and_the_title_names_the_pane(cx: &mut gpui::TestAppContext) {
@@ -241,7 +218,7 @@ mod tests {
         }
         assert_eq!(read(cx).map(|r| r.tokens), Some(1000));
         assert_eq!(named(cx), "Fix the login");
-        // Acceptance (#1185): the model chip of a pane no session start was seen of.
+        // Acceptance (#1185): the model of a pane no session start was seen of.
         let model = cx.update(|_, cx| view.read(cx).panes[&1].agent.model.clone());
         assert_eq!(model, label_for_model("claude-opus-5-5"));
         assert!(model.is_some());

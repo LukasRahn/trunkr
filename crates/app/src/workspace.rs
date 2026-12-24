@@ -19,6 +19,7 @@ mod context;
 mod git;
 mod handoff;
 mod helpers;
+mod hints;
 mod home;
 mod host_paste;
 mod memory;
@@ -244,17 +245,17 @@ struct Pane {
     launch: PaneLaunch,
     /// The agent its start command starts ([`Workspace::agent_of`]).
     by_line: Option<&'static AgentDef>,
-    /// The folder its shell started in, which the header names.
+    /// The folder its shell started in, which its header's tooltip names.
     cwd: PathBuf,
-    /// What its git badge shows.
+    /// What git says of its folder, for its menu.
     git: git::PaneGit,
     /// What it announced of its agent's status, and how long that waits on the user.
     pulse: pulse::PanePulse,
-    /// Why it runs without its Claude account, which its header says.
+    /// Why it runs without its Claude account, which its header's tooltip says.
     account_error: Option<String>,
-    /// Its agent's model and queued prompts, which its header shows.
+    /// Its agent's model and queued prompts, for its header's tooltip and its menu.
     agent: agent::PaneAgent,
-    /// An SSH pane's target, which its header names in place of the folder.
+    /// An SSH pane's target, which its header's tooltip names in place of the folder.
     ssh_label: Option<String>,
     /// Where its saved SSH profile connected as it started (`ssh::connection_of`): an image is
     /// pasted to that host only while the profile still connects so (#764).
@@ -265,6 +266,8 @@ struct Pane {
     started: std::time::Instant,
     /// The command it started without, not confirmed here (#500), until its card is answered.
     held: Option<String>,
+    /// What its header says after its name.
+    hints: hints::Hints,
     _events: Subscription,
 }
 
@@ -331,6 +334,9 @@ pub struct Workspace {
     memory: Option<Entity<memory::MemoryPanel>>,
     /// What floats over the window: toast, tooltips, menus, dialogs.
     overlay: Entity<OverlayHost>,
+    /// The pane whose menu was opened last in this window, and that menu: its header's buttons
+    /// stay while it is open.
+    menu_of: Option<(PaneId, usize)>,
     /// The global font size (`settings.fontSize`): every pane's that has no size of its own.
     font_size: f32,
     /// A zoom's font size waiting to be saved ([`FONT_SAVE_DELAY`]).
@@ -731,6 +737,7 @@ impl Workspace {
                 overlay.update(cx, |host, _| host.set_title_bar(bar));
                 overlay
             },
+            menu_of: None,
             font_size: crate::config::setting_value(cx, "fontSize")
                 .and_then(|v| v.as_f64())
                 .map_or(DEFAULT_FONT_SIZE, clamp_to_range) as f32,
@@ -873,8 +880,10 @@ impl Workspace {
         .detach();
         // The account button follows a sign-in, a sign-out and the clock.
         cx.observe_global_in::<crate::account::Account>(window, Self::account_changed).detach();
-        // A dialog that closes may be what "You're Premium now" waited for (#695).
         if let Some(overlay) = OverlayHost::for_window(window, cx) {
+            // A pane's menu that closes takes its header's buttons along.
+            cx.observe(&overlay, |this, _, cx| this.header_menu_closed(cx)).detach();
+            // A dialog that closes may be what "You're Premium now" waited for (#695).
             cx.observe_in(&overlay, window, |this, _, window, cx| this.welcome_premium(window, cx))
                 .detach();
         }
@@ -1226,6 +1235,7 @@ impl Workspace {
             refusal,
             started,
             held: held.clone(),
+            hints: hints::Hints::default(),
             _events: events,
         };
         self.panes.insert(id, pane);
@@ -1275,6 +1285,7 @@ impl Workspace {
             PaneEvent::PasteImageOnHost(image) => {
                 this.paste_image_on_host(id, image.clone(), window, cx)
             }
+            PaneEvent::Hint { text, refused } => this.hint(id, text.clone(), *refused, cx),
         })
     }
 
@@ -1861,7 +1872,7 @@ impl Workspace {
         let id = self.tabs.next_pane_id();
         if !self.tabs.split(self.active, dir, id, &launch) {
             // Its pane would be too small to use (#1187).
-            return trunkr_ui::toast_refused(window, cx, NO_ROOM);
+            return trunkr_ui::flash_refused(window, cx, NO_ROOM);
         }
         self.start_pane(id, launch, window, cx);
         self.activate(id, window, cx);
@@ -2100,7 +2111,7 @@ impl Workspace {
         if self.panes.contains_key(&action.id) {
             self.show_pane_of(&layout::leaf_id(action.id), window, cx);
         } else {
-            trunkr_ui::toast_refused(window, cx, "Pane closed");
+            trunkr_ui::flash_refused(window, cx, "That pane is closed");
         }
     }
 
@@ -2425,7 +2436,7 @@ impl Workspace {
                     Renamed::Pane(pane) => {
                         this.tabs.rename(pane, typed);
                         if trunkr_core::pane_names::pane_name_cut(typed) {
-                            trunkr_ui::toast(window, cx, trunkr_core::pane_names::NAME_CUT);
+                            trunkr_ui::flash(window, cx, trunkr_core::pane_names::NAME_CUT);
                         }
                     }
                     // Left as its row borrowed it: the row goes on following its pane (#976).

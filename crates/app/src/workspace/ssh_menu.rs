@@ -1,33 +1,17 @@
-//! Where a pane runs: the list the header's connection chip and the menu's Connection submenu show
-//! (#578), targets and shells; a pick restarts the pane in place on the new one, after a question.
+//! Where a pane runs: the pane menu's Connection (#578), targets and shells; a pick restarts the
+//! pane in place on the new one, after a question.
 
-use gpui::{AnyElement, Context, Pixels, Point, Window, prelude::*};
+use gpui::{Context, Window};
 use serde_json::Value;
-use trunkr_core::chrome::ChromeTheme;
-use trunkr_core::frame_size::FrameMetrics;
 use trunkr_core::layout::PaneId;
 use trunkr_core::shell::{PaneLaunch, shell_choices, shell_switch_confirm};
 use trunkr_core::ssh::{
-    MenuChoice, is_own_target, menu_choices, menu_targets, switch_confirm, target_list,
+    MenuChoice, THIS_PC, is_own_target, menu_choices, menu_targets, switch_confirm, target_list,
 };
-use trunkr_ui::{MenuFamily, MenuItem, Tip, confirm, open_dropdown};
+use trunkr_ui::{MenuItem, confirm};
 
-use super::card::header_part;
 use super::{SwitchPaneSsh, Workspace};
 use crate::launch::{config_hosts, give_ssh_session};
-
-/// A target's name in the menus: an SSH target carries the header's ⇅, local does not.
-fn shown(c: &MenuChoice) -> String {
-    match c.target {
-        Some(_) => format!("\u{21c5} {}", c.name),
-        None => c.name.clone(),
-    }
-}
-
-/// The connection chip's tooltip, which names the target whole: the chip cuts it (#610).
-pub(super) fn connection_tip(value: &str) -> String {
-    format!("{value}. Where this terminal runs; a switch restarts it")
-}
 
 impl Workspace {
     /// The rows of the pane's target list, and whether "All SSH targets…" follows them.
@@ -45,58 +29,18 @@ impl Workspace {
         Some((menu_choices(p.launch.ssh.as_ref(), &shown), more))
     }
 
-    /// What the connection chip and the menu's Connection row say: "⇅ target" on SSH, "Local"
-    /// (with the pane's own shell after it, when it has one) on a local pane.
+    /// What the menu's Connection row says: the target on SSH, else "This PC" (with the pane's own
+    /// shell after it, when it has one).
     pub(super) fn connection_value(&self, pane: PaneId) -> Option<String> {
         let p = self.panes.get(&pane)?;
         Some(match (&p.launch.ssh, &p.launch.shell) {
-            (Some(_), _) => format!("\u{21c5} {}", p.ssh_label.as_deref().unwrap_or("ssh")),
-            (None, Some(shell)) => format!("Local \u{b7} {shell}"),
-            (None, None) => "Local".into(),
+            (Some(_), _) => p.ssh_label.clone().unwrap_or_else(|| "ssh".into()),
+            (None, Some(shell)) => format!("{THIS_PC} \u{b7} {shell}"),
+            (None, None) => THIS_PC.into(),
         })
     }
 
-    /// The connection chip, `Local · pwsh ▾` or `⇅ web ▾` (#578): a press opens the
-    /// list. An SSH pane's target is here, not in the header's folder.
-    pub(super) fn render_connection_chip(
-        &self,
-        pane: PaneId,
-        frame: &FrameMetrics,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let value = self.connection_value(pane)?;
-        let chip = super::agent::menu_tag(
-            ("connection", pane),
-            t.text_dim,
-            t.text,
-            frame,
-            t,
-            cx,
-            Self::open_connection_menu,
-        )
-        .child(format!("{} \u{25be}", trunkr_git::status::tag_text(&value)));
-        let tip = connection_tip(&value);
-        Some(
-            header_part(frame)
-                .child(Tip::new(("connection-tip", pane), tip, chip))
-                .into_any_element(),
-        )
-    }
-
-    pub(super) fn open_connection_menu(
-        &mut self,
-        pane: PaneId,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let items = self.connection_list(pane, cx);
-        open_dropdown(window, cx, MenuFamily::Floating, at, items);
-    }
-
-    /// Where the pane runs, as the connection chip and the menu's Connection submenu list it:
-    /// the targets when there is one to pick, or the pane is on one (a pane whose profile is
+    /// Where the pane runs, to pick, the menu's Connection: the targets when there is one to pick, or the pane is on one (a pane whose profile is
     /// gone keeps its way back to local); the shells on a local pane; SFTP on a target. A pick
     /// restarts the pane, after a question.
     pub(super) fn connection_list(&self, pane: PaneId, cx: &mut Context<Self>) -> Vec<MenuItem> {
@@ -107,7 +51,7 @@ impl Workspace {
         if choices.len() >= 2 || more || p.launch.ssh.is_some() {
             items.push(MenuItem::Caption("Runs on".into()));
             for c in choices {
-                let label = shown(&c);
+                let label = c.name.clone();
                 let this = this.clone();
                 let (target, name, current) = (c.target, c.name, c.current);
                 let pick = move |window: &mut Window, cx: &mut gpui::App| {
@@ -163,7 +107,6 @@ impl Workspace {
             items.push(MenuItem::Separator);
             items.push(MenuItem::item("SFTP browser", browse).tip(tip));
         }
-        items.push(MenuItem::Note("Switching restarts the terminal.".into()));
         items
     }
 
@@ -221,7 +164,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(p) = self.panes.get(&action.pane) else {
-            trunkr_ui::toast_refused(window, cx, "Pane closed");
+            trunkr_ui::flash_refused(window, cx, "That pane is closed");
             return;
         };
         if is_own_target(p.launch.ssh.as_ref(), &action.target) {

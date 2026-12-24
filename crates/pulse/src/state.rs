@@ -88,6 +88,66 @@ pub fn state_line(state: AgentState, doing: Option<&str>, held_ms: u64) -> Strin
     format!("{}{doing}{held}", state.word())
 }
 
+/// What the tooltip of a pane's header has to say: all that the header itself leaves out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TipFacts {
+    /// The pane's name, where the header cuts it.
+    pub name: Option<String>,
+    /// The state of its agent, and for how long in ms.
+    pub state: Option<(AgentState, u64)>,
+    pub doing: Option<String>,
+    /// Its project and branch, or its tab.
+    pub place: Option<String>,
+    pub folder: Option<String>,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub account: Option<String>,
+    /// What is wrong with that account here.
+    pub trouble: Option<String>,
+    /// How full the context window is: a share, or the tokens in it where its size is not known.
+    pub context: Option<String>,
+    /// What the account has used of its plan.
+    pub plan: Option<String>,
+    /// The server the pane is on.
+    pub connection: Option<String>,
+    pub queued: usize,
+}
+
+/// The tooltip's lines, each only where it says something: the name, the state, where the pane is,
+/// its folder, its agent, what that has used, its server, its queue.
+pub fn tip(facts: &TipFacts) -> String {
+    let dots = |parts: [Option<String>; 3]| {
+        let parts: Vec<String> = parts.into_iter().flatten().filter(|p| !p.is_empty()).collect();
+        (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
+    };
+    let state = facts.state.map(|(s, held)| state_line(s, facts.doing.as_deref(), held));
+    let agent = dots([facts.agent.clone(), facts.model.clone(), facts.account.clone()]);
+    let used = facts.context.as_ref().map(|c| format!("Context {c}"));
+    // Without the context the plan starts the line.
+    let used = dots([used, facts.plan.clone(), None]).map(|line| {
+        let mut chars = line.chars();
+        chars.next().map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
+    });
+    let queued = match facts.queued {
+        0 => None,
+        1 => Some("1 prompt queued".to_owned()),
+        n => Some(format!("{n} prompts queued")),
+    };
+    let lines = [
+        facts.name.clone(),
+        state,
+        facts.place.clone(),
+        facts.folder.clone(),
+        agent,
+        facts.trouble.clone(),
+        used,
+        facts.connection.as_ref().map(|on| format!("On {on}")),
+        queued,
+    ];
+    let lines: Vec<String> = lines.into_iter().flatten().filter(|l| !l.is_empty()).collect();
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::AgentState::{Done, NeedsYou, Working};
@@ -149,6 +209,42 @@ mod tests {
         assert_eq!(line(&info(Status::Done), 12 * min), "Done, 12 min");
         let error = PulseInfo { agent: Agent::Program, ..info(Status::Exited) };
         assert_eq!(line(&error, min), "Done: stopped with an error, 1 min");
+    }
+
+    #[test]
+    fn a_headers_tooltip_leaves_out_what_says_nothing() {
+        let all = TipFacts {
+            name: Some("api tests".into()),
+            state: Some((NeedsYou, 4 * 60_000)),
+            doing: Some("wants your approval".into()),
+            place: Some("shop · fix/header".into()),
+            folder: Some("~/code/shop".into()),
+            agent: Some("Claude Code".into()),
+            model: Some("Opus".into()),
+            account: Some("work".into()),
+            trouble: Some("Signed out".into()),
+            context: Some("62%".into()),
+            plan: Some("week 41% · 5 h 12%".into()),
+            connection: Some("build-box".into()),
+            queued: 2,
+        };
+        let said = [
+            "api tests",
+            "Needs you: wants your approval, 4 min",
+            "shop · fix/header",
+            "~/code/shop",
+            "Claude Code · Opus · work",
+            "Signed out",
+            "Context 62% · week 41% · 5 h 12%",
+            "On build-box",
+            "2 prompts queued",
+        ];
+        assert_eq!(tip(&all), said.join("\n"));
+        assert_eq!(tip(&TipFacts::default()), "");
+        let shell = TipFacts { folder: Some("~/code".into()), ..TipFacts::default() };
+        assert_eq!(tip(&shell), "~/code");
+        let plan = TipFacts { plan: Some("week 41%".into()), queued: 1, ..TipFacts::default() };
+        assert_eq!(tip(&plan), "Week 41%\n1 prompt queued");
     }
 
     /// #815: the colours theme files change, and what the built-in themes have there.

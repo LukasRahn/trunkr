@@ -750,15 +750,15 @@ pub struct MenuChoice {
     pub current: bool,
 }
 
-/// A pane's target menu: the local terminal, the pane's own ad-hoc destination (in no list, so
+/// This device as a place a pane runs on, beside the SSH targets.
+pub const THIS_PC: &str = "This PC";
+
+/// A pane's target menu: this device, the pane's own ad-hoc destination (in no list, so
 /// listed as itself), then every target. `current`: the leaf's `ssh`.
 pub fn menu_choices(current: Option<&Value>, targets: &[Target]) -> Vec<MenuChoice> {
     let own = current.and_then(SshRef::from_json);
-    let mut choices = vec![MenuChoice {
-        target: None,
-        name: "Local terminal".into(),
-        current: current.is_none(),
-    }];
+    let mut choices =
+        vec![MenuChoice { target: None, name: THIS_PC.into(), current: current.is_none() }];
     // Also one this app cannot read (a port 0 from a hand-edited layout): the pane is on it.
     let adhoc = current.filter(|c| c.get("kind").and_then(Value::as_str) == Some("adhoc"));
     if let Some(raw) = adhoc {

@@ -17,19 +17,6 @@ pub fn format_tokens(n: f64) -> String {
     }
 }
 
-/// A whole count with a comma between each three digits, `n.toLocaleString('en-US')`.
-pub fn group_thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,24 +54,6 @@ mod tests {
         ];
         for (n, text) in written {
             assert_eq!(format_tokens(n as f64), text, "{n}");
-        }
-    }
-
-    #[test]
-    fn whole_counts_are_grouped_as_en_us_groups_them() {
-        let written = [
-            (0_u64, "0"),
-            (7, "7"),
-            (999, "999"),
-            (1000, "1,000"),
-            (37_105, "37,105"),
-            (232_300, "232,300"),
-            (1_000_000, "1,000,000"),
-            (1_200_000, "1,200,000"),
-            (u64::MAX, "18,446,744,073,709,551,615"),
-        ];
-        for (n, text) in written {
-            assert_eq!(group_thousands(n), text, "{n}");
         }
     }
 }

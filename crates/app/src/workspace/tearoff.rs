@@ -6,9 +6,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight,
-    Pixels, Point, Render, StyleRefinement, WeakEntity, Window, WindowBounds, WindowControlArea,
-    WindowHandle, WindowOptions, div, point, prelude::*, px, relative, size,
+    AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Pixels,
+    Point, Render, SharedString, StyleRefinement, WeakEntity, Window, WindowBounds,
+    WindowControlArea, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba};
 use trunkr_core::layout::{self, PaneId, TabKey, Tabs};
@@ -19,7 +19,8 @@ use trunkr_core::tree::Node;
 use trunkr_ui::{OverlayHost, chrome, hsla, ui_font};
 
 use super::Workspace;
-use super::card::{FOLDER_GIVES_WAY, header_button, header_group, header_part};
+use super::card::{header_button, header_icon, header_name, header_named, render_hint};
+use super::hints::HintKind;
 use super::ssh_exit::{EndedLook, render_ssh_ended};
 use crate::config::AppConfig;
 use crate::icons::{self, PaneMark};
@@ -62,23 +63,23 @@ pub(super) struct PaneWindow {
     terminal: Entity<crate::pane::TerminalView>,
     /// What the overlay says while its ssh has ended.
     ended: Option<EndedLook>,
-    name: String,
+    /// The pane's name, as the title bar last showed it.
+    name: SharedString,
+    /// Where the pane came from, for the window's title.
     origin: Origin,
-    place: String,
     overlay: Entity<OverlayHost>,
     /// Past the first frame, which `open_window` draws inside the workspace's own update: from
-    /// then on the header reads the workspace for the parts it shares with the pane's header.
+    /// then on the title bar reads the workspace for what it shows of its pane.
     ready: bool,
 }
 
 /// What a torn-off pane's title bar shows of its pane, read from the workspace as it draws.
 pub(super) struct DetachedHeader {
     kind: PaneMark,
+    /// The pane's own colour, on its icon.
     colour: Option<Rgba>,
-    /// Its folder; none on an SSH pane, whose target is on its connection chip.
-    place: Option<String>,
-    /// The git tag, the agent's box and the status, as the pane's header has them.
-    parts: Vec<AnyElement>,
+    name: SharedString,
+    hint: Option<(SharedString, HintKind)>,
     /// The state's mark, which never goes.
     mark: Option<AnyElement>,
 }
@@ -86,9 +87,8 @@ pub(super) struct DetachedHeader {
 struct PaneWindowInit {
     terminal: Entity<crate::pane::TerminalView>,
     ended: Option<EndedLook>,
-    name: String,
+    name: SharedString,
     origin: Origin,
-    place: String,
     root_focus: FocusHandle,
 }
 
@@ -101,11 +101,10 @@ impl PaneWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let overlay = OverlayHost::install(window, cx);
-        // The pane's header is the title bar, its line under it included (`render_header`).
-        let bar = window_chrome::TITLE_BAR_HEIGHT + 1.0;
+        // The pane's header is the title bar (`render_header`): a menu opens below it.
         overlay.update(cx, |host, _| {
             host.set_root_focus(init.root_focus);
-            host.set_title_bar(bar);
+            host.set_title_bar(window_chrome::TITLE_BAR_HEIGHT);
         });
         let close = workspace.clone();
         window.on_window_should_close(cx, move |_, cx| {
@@ -126,7 +125,6 @@ impl PaneWindow {
             ended: init.ended,
             name: init.name,
             origin: init.origin,
-            place: init.place,
             overlay,
             ready: false,
         }
@@ -145,7 +143,7 @@ impl PaneWindow {
         let ws = workspace.read(cx);
         let Some(view) = ws.panes.get(&pane).map(|p| p.view.clone()) else { return };
         let ended = ws.ssh_ended_look(pane);
-        // The title bar shows the pane's git tag and status, which change with the workspace.
+        // The title bar shows the pane's name, hint and state, which change with the workspace.
         if view == self.terminal && ended == self.ended {
             cx.notify();
             return;
@@ -164,8 +162,6 @@ impl PaneWindow {
 
 impl Render for PaneWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The taskbar and Alt+Tab show it too.
-        window.set_window_title(&window_title(&self.name, Some(&self.origin)));
         let t = *chrome(cx);
         let pane = self.pane;
         let shared = self
@@ -173,8 +169,12 @@ impl Render for PaneWindow {
             .upgrade()
             .filter(|_| self.ready)
             .and_then(|ws| ws.update(cx, |ws, cx| ws.detached_header(pane, &t, cx)));
-        let header =
-            self.render_header(shared, (self.name.clone(), self.origin.label.clone()), &t, cx);
+        if let Some(header) = &shared {
+            self.name = header.name.clone();
+        }
+        // The taskbar and Alt+Tab show it too.
+        window.set_window_title(&window_title(&self.name, Some(&self.origin)));
+        let header = self.render_header(shared, &t, cx);
         let workspace = self.workspace.clone();
         let ended =
             self.ended.clone().map(|look| render_ssh_ended(look, self.pane, workspace, &t, cx));
@@ -200,11 +200,10 @@ impl Render for PaneWindow {
             );
         trunkr_ui::window_root(content, &self.overlay)
             // The way back to Graphite (#815) works here as in the main window.
-            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
                 if super::apply::is_way_back(e) {
                     if let Some(ws) = this.workspace.upgrade() {
                         ws.update(cx, |ws, cx| ws.way_back(cx));
-                        trunkr_ui::toast(window, cx, super::apply::WAY_BACK_SAID);
                     }
                     cx.stop_propagation();
                 }
@@ -214,50 +213,25 @@ impl Render for PaneWindow {
     }
 }
 
-/// How readily what is right of the name (its folder, git tag, agent and status) gives way: long
-/// before the name.
-const PARTS_GIVE_WAY: f32 = 1e12;
-
 impl PaneWindow {
-    /// The pane's header as the window's title bar (`body.pane-window .pane-header`): it moves
-    /// the window, a line in the session colour under it. Where the pane came from leads, as an
-    /// outlined chip; then its name, git tag and folder, and at the right its agent, its status and
-    /// ⋯. Its maximize and close go: the window's own buttons do that.
+    /// The pane's header as the window's title bar: `[icon] Name … hint … ● ⋯`, with the window's
+    /// own buttons after them, which maximize and close. It moves the window by all but ⋯, the mark
+    /// and a hint. ⋯ always shows: beside the window's buttons it is one more of them.
     fn render_header(
         &self,
         shared: Option<DetachedHeader>,
-        (name, from): (String, String),
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let frame = crate::theme::frame(cx);
-        let (kind, colour, place, parts, mark) = match shared {
-            Some(h) => (h.kind, h.colour, h.place, h.parts, h.mark),
-            None => {
-                let shell = PaneMark::Icon(icons::SHELL);
-                (shell, None, Some(self.place.clone()), Vec::new(), None)
-            }
+        let (pane, workspace) = (self.pane, self.workspace.clone());
+        let (kind, colour, hint, mark) = match shared {
+            Some(h) => (h.kind, h.colour, h.hint, h.mark),
+            None => (PaneMark::Icon(icons::SHELL), None, None, None),
         };
-        let line = colour.unwrap_or(t.text_faint);
-        let origin = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(5.0))
-            .max_w(relative(0.4))
-            .px(px(7.0))
-            .rounded(trunkr_ui::rpx(8.0))
-            .border_1()
-            .border_color(hsla(line))
-            .text_size(px(frame.status_font))
-            .text_color(hsla(t.text_dim))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .child(div().flex_none().text_color(hsla(line)).child("\u{25a6}"))
-            .child(trunkr_ui::cut_text("tearoff-origin", from));
-        let workspace = self.workspace.clone();
-        let pane = self.pane;
-        let more = header_button(("more", pane), icons::MORE, "More", true, &frame, t)
+        let row = header_icon(kind, colour, t).child(header_name(pane, self.name.clone()));
+        let named = header_named(pane, self.name.clone(), row, workspace.clone());
+        let more = header_button(("more", pane), icons::MORE, "Menu", &frame, t)
             .debug_selector(|| "tearoff-more".into())
             .occlude()
             .relative()
@@ -266,66 +240,23 @@ impl PaneWindow {
                 let at = event.position();
                 let _ = workspace.update(cx, |ws, cx| ws.open_header_menu(pane, at, window, cx));
             });
-        window_chrome::drag_bar(t, window_chrome::TITLE_BAR_HEIGHT + 1.0, 10.0)
+        window_chrome::drag_bar(t, window_chrome::TITLE_BAR_HEIGHT, 10.0)
             .gap(px(6.0))
-            .border_b_1()
-            .border_color(hsla(line))
             .text_size(px(frame.font))
             .text_color(hsla(t.text))
-            // The kind, the origin and the name move the window themselves (#965): in a narrow
-            // window the folder and the spare room are gone, and these are what is left to grab.
-            .child(
-                div()
-                    .flex_none()
-                    .child(kind.draw(14.0, colour.unwrap_or(t.text_faint)))
-                    .window_control_area(WindowControlArea::Drag),
-            )
-            .child(origin.window_control_area(WindowControlArea::Drag))
+            // The icon and the name move the window themselves (#965): in a narrow one they are
+            // what is left to grab.
             .child(
                 div()
                     .flex()
                     .min_w(px(0.0))
                     .debug_selector(|| "tearoff-name".into())
                     .window_control_area(WindowControlArea::Drag)
-                    .child(
-                        trunkr_ui::cut_text("tearoff-name", name)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .max_w(px(180.0)),
-                    ),
+                    .child(named),
             )
-            // Everything right of the name in one box, so it gives way in the pane header's order
-            // (#835): the folder, the agent's box, the git tag; then the name. It blocks the
-            // window's move, as its parts are clicked, but for the folder and the room after it.
+            // The hint gives way before the name.
             .child(
-                div()
-                    .flex()
-                    .flex_grow(1.0)
-                    .flex_shrink(PARTS_GIVE_WAY)
-                    .min_w(px(0.0))
-                    .items_center()
-                    .overflow_hidden()
-                    .occlude()
-                    .debug_selector(|| "tearoff-parts".into())
-                    .child(
-                        header_group(FOLDER_GIVES_WAY, &frame)
-                            .window_control_area(WindowControlArea::Drag)
-                            .children(place.map(|place| {
-                                header_part(&frame)
-                                    .debug_selector(|| "tearoff-folder".into())
-                                    .ml(px(0.0))
-                                    .text_size(px(frame.status_font))
-                                    .text_color(hsla(t.text_faint))
-                                    .child(place)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .h_full()
-                            .window_control_area(WindowControlArea::Drag),
-                    )
-                    .children(parts),
+                div().flex_1().min_w(px(0.0)).children(hint.map(|hint| render_hint(pane, hint, t))),
             )
             // The state's mark and ⋯ never give way.
             .children(mark)
@@ -334,9 +265,8 @@ impl PaneWindow {
 }
 
 impl Workspace {
-    /// What pane `pane`'s window shows in its title bar of the pane's own header: its kind and
-    /// colour, its folder, and its git tag, agent and status, which act on this workspace.
-    pub(super) fn detached_header(
+    /// What pane `pane`'s window shows in its title bar of the pane's own header.
+    fn detached_header(
         &self,
         pane: PaneId,
         t: &ChromeTheme,
@@ -344,19 +274,12 @@ impl Workspace {
     ) -> Option<DetachedHeader> {
         self.panes.get(&pane)?;
         let frame = crate::theme::frame(cx);
-        let info = self.pulse_of(pane, cx);
-        let mut parts: Vec<AnyElement> = Vec::new();
-        parts.extend(self.render_git_tag(pane, &frame, t, cx));
-        parts.extend(self.render_agent(pane, info.as_ref(), &frame, t, cx));
-        // Out of what gives way.
-        let mark = self.render_mark(pane, &frame, t, cx);
         Some(DetachedHeader {
             kind: self.agent_mark_of(pane, cx).unwrap_or(PaneMark::Icon(icons::SHELL)),
             colour: self.session_colour(pane),
-            // An SSH pane's target is on its connection chip.
-            place: self.header_folder(pane),
-            parts,
-            mark,
+            name: self.pane_label(pane),
+            hint: self.hint_of(pane),
+            mark: self.render_mark(pane, &frame, t, cx),
         })
     }
 
@@ -472,6 +395,7 @@ impl Workspace {
             .or_else(|| self.panes.get(&pane)?.cwd.to_str())
             .unwrap_or_default()
             .to_owned();
+        let name = self.pane_label(pane);
         let Some((tab_key, detached)) = self.tabs.detach_pane(pane, self.active, &root) else {
             return;
         };
@@ -488,12 +412,6 @@ impl Workspace {
             || Origin { label: tab.title.clone(), kind: trunkr_core::tearoff::OriginKind::Tab },
             |config| origin(config, &tab.title, tab.workspace_id.as_deref()),
         );
-        let name = detached
-            .leaf
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("Terminal")
-            .to_owned();
         let parent = window.window_bounds().get_bounds().origin;
         let screen = (f32::from(parent.x + at.x), f32::from(parent.y + at.y));
         let measured =
@@ -510,12 +428,7 @@ impl Workspace {
             ..Default::default()
         };
         let workspace = cx.weak_entity();
-        let Some((terminal, place)) = self.panes.get(&pane).map(|pane| {
-            let place = pane.ssh_label.clone().unwrap_or_else(|| {
-                pane.cwd.file_name().unwrap_or(pane.cwd.as_os_str()).to_string_lossy().into_owned()
-            });
-            (pane.view.clone(), place)
-        }) else {
+        let Some(terminal) = self.panes.get(&pane).map(|pane| pane.view.clone()) else {
             let active = detached.rest.as_ref().and_then(|(_, selected)| layout::pane_of(selected));
             self.tabs.attach_pane(tab_key, active, &detached.leaf);
             cx.notify();
@@ -529,7 +442,7 @@ impl Workspace {
             let origin = origin.clone();
             move |window, cx| {
                 cx.new(|cx| {
-                    let init = PaneWindowInit { terminal, ended, name, origin, place, root_focus };
+                    let init = PaneWindowInit { terminal, ended, name, origin, root_focus };
                     PaneWindow::new(workspace, pane, init, window, cx)
                 })
             }
@@ -816,7 +729,7 @@ impl Workspace {
         }
     }
 
-    /// Tab/workspace renames follow a pane that is out, in both its chip and OS title.
+    /// Tab/workspace renames follow a pane that is out, in its window's title.
     pub(super) fn refresh_detached_origins(&mut self, cx: &mut Context<Self>) {
         // Every render comes through here: the config is only borrowed, and the windows are told
         // after, so a frame copies nothing while no origin changed.
@@ -947,16 +860,6 @@ pub(super) mod tests {
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_pane_row_menu(2, at, window, cx)));
         cx.run_until_parked();
         alone(cx, "its row's menu");
-        // #608: its header's chips, out in its own window.
-        let chip = Workspace::open_connection_menu;
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.press_tag(2, at, chip, window, cx)));
-        cx.run_until_parked();
-        alone(cx, "its connection chip");
-        // #610: its git tag, and a model picked in its model menu.
-        let git = Workspace::open_git_menu;
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.press_tag(2, at, git, window, cx)));
-        cx.run_until_parked();
-        alone(cx, "its git tag");
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.switch_model(2, "sonnet", window, cx)));
         cx.run_until_parked();
         alone(cx, "a model pick");
@@ -1041,7 +944,7 @@ pub(super) mod tests {
     }
 
     /// #675: ⋯ in a torn-off window's header, its title bar, hangs its menu below the bar, clear
-    /// of the window buttons; the chips there take the same way (`OverlayHost::set_title_bar`).
+    /// of the window buttons (`OverlayHost::set_title_bar`).
     #[gpui::test]
     fn a_torn_off_headers_menu_hangs_below_its_title_bar(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
@@ -1061,17 +964,20 @@ pub(super) mod tests {
         win.simulate_click(more.center(), gpui::Modifiers::none());
         draw(&mut win);
         let menu = win.debug_bounds("menu").expect("no menu");
-        let bar = px(window_chrome::TITLE_BAR_HEIGHT + 1.0);
+        let bar = px(window_chrome::TITLE_BAR_HEIGHT);
         assert!(menu.top() >= bar, "over the title bar: {menu:?}");
         assert!(menu.top() <= bar + px(8.0), "away from the bar: {menu:?}");
         assert!((menu.right() - more.right()).abs() <= px(0.5), "not on ⋯'s right edge: {menu:?}");
     }
 
-    /// #835: WHEN a torn-off pane's window narrows THEN its bar gives way as the pane's own header
-    /// does: the folder goes, the state's mark never.
+    /// #835, #965: WHEN a torn-off pane's window is narrow and its agent asks and its close waits
+    /// for the second press THEN the state's mark and the name are still on the bar, and a press on
+    /// the name is left to the window (Windows starts the move only when no handler stops the
+    /// press); a press on ⋯ is its own. WHEN it is wide THEN the hint shows too.
     #[gpui::test]
-    fn a_narrow_torn_off_window_keeps_the_state_longest(cx: &mut TestAppContext) {
+    fn a_torn_off_windows_bar_keeps_the_mark_and_moves_by_the_name(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
+        cx.update(|_, cx| view.update(cx, |ws, _| assert!(ws.tabs.rename(2, "fixing the login"))));
         let asking = PulseInfo {
             status: Status::Waiting,
             needs_approval: true,
@@ -1086,53 +992,8 @@ pub(super) mod tests {
         cx.run_until_parked();
         tear_off(&view, 2, cx);
         let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
-        let mut win = VisualTestContext::from_window(own.into(), &cx.cx);
-        let at_width = |w: f32, win: &mut VisualTestContext| {
-            win.simulate_resize(size(px(w), px(400.0)));
-            win.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-            });
-            win.run_until_parked();
-        };
-        // On the bar's line: a part that gave way wrapped onto the line its box hides.
-        let shown = |what: &str, win: &mut VisualTestContext| {
-            let line = win.debug_bounds("tearoff-name").expect("the name").center().y;
-            let at = win.debug_bounds(what.to_owned().leak());
-            at.is_some_and(|b| b.size.width > px(0.5) && (b.center().y - line).abs() < px(3.0))
-        };
-        at_width(3000.0, &mut win);
-        assert!(shown("pane-mark-2", &mut win) && shown("tearoff-folder", &mut win), "wide");
-        let mut without_folder = false;
-        for w in (200..3000).rev().step_by(100) {
-            at_width(w as f32, &mut win);
-            assert!(shown("pane-mark-2", &mut win), "at {w} px the state went");
-            without_folder |= !shown("tearoff-folder", &mut win);
-        }
-        assert!(without_folder, "the folder never gave way");
-    }
-
-    /// #965: WHEN a torn-off pane's window is so narrow that its folder and spare room are gone
-    /// THEN its name is still on the bar, under no part that takes a click, and a press on it is
-    /// left to the window (Windows starts the move only when no handler stops the press); a press
-    /// on ⋯ is still its own. WHEN it is wide THEN the folder is free to grab as before.
-    #[gpui::test]
-    fn a_narrow_torn_off_window_still_moves_by_its_name(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx);
-        let asking = PulseInfo {
-            status: Status::Waiting,
-            needs_approval: true,
-            label: "x".into(),
-            detail: Some("Delete 3 files in the build folders?".into()),
-            ..Default::default()
-        };
-        cx.update(|_, cx| {
-            let pane = view.read(cx).panes[&2].view.clone();
-            pane.update(cx, |pane, cx| pane.set_status(asking, cx));
-        });
-        cx.run_until_parked();
-        tear_off(&view, 2, cx);
-        let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
+        own.update(cx, |_, window, cx| view.update(cx, |ws, cx| ws.close_press(2, window, cx)))
+            .unwrap();
         let mut win = VisualTestContext::from_window(own.into(), &cx.cx);
         let draw = |win: &mut VisualTestContext| {
             win.update(|window, cx| {
@@ -1160,46 +1021,28 @@ pub(super) mod tests {
             win.update(|window, cx| window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx));
             result.propagate
         };
-        let line = |win: &mut VisualTestContext| {
-            win.debug_bounds("tearoff-name").expect("the name").center().y
-        };
-        let on_line = |what: &str, win: &mut VisualTestContext| {
-            let y = line(win);
-            win.debug_bounds(what.to_owned().leak())
-                .filter(|b| b.size.width > px(0.5) && (b.center().y - y).abs() < px(3.0))
-        };
-
-        // Wide: the folder shows on the bar and a press there is the window's.
-        win.simulate_resize(size(px(1200.0), px(400.0)));
-        draw(&mut win);
-        let folder = on_line("tearoff-folder", &mut win).expect("wide: no folder");
-        assert!(press(folder.center(), &mut win), "wide: a press on the folder was kept");
-
-        let min = trunkr_core::tearoff::PANE_WINDOW_MIN.width as u32;
-        let mut narrow = false;
-        // Down to the narrowest the user can make it: below that, Windows' window buttons leave
-        // the name no room.
-        for w in (min..=900).rev().step_by(20) {
-            win.simulate_resize(size(px(w as f32), px(400.0)));
+        let min = trunkr_core::tearoff::PANE_WINDOW_MIN.width;
+        for w in [1200.0, 600.0, min] {
+            win.simulate_resize(size(px(w), px(400.0)));
             draw(&mut win);
-            if on_line("tearoff-folder", &mut win).is_some() {
-                continue;
+            let shown = |what: &'static str, win: &mut VisualTestContext| {
+                win.debug_bounds(what).filter(|b| b.size.width > px(0.5))
+            };
+            let name = shown("tearoff-name", &mut win).expect("the name");
+            let mark = shown("pane-mark-2", &mut win).expect("the mark");
+            let more = shown("tearoff-more", &mut win).expect("⋯");
+            assert!(name.right() <= mark.left() && mark.right() <= more.left(), "at {w} px");
+            if w > 1000.0 {
+                let hint = shown("pane-hint-2", &mut win).expect("the hint");
+                assert!(name.right() <= hint.left() && hint.right() <= mark.left(), "{hint:?}");
             }
-            narrow = true;
-            let name = on_line("tearoff-name", &mut win)
-                .unwrap_or_else(|| panic!("at {w} px the name is gone"));
-            let parts = win.debug_bounds("tearoff-parts").expect("the parts' box");
-            let more = win.debug_bounds("tearoff-more").expect("⋯");
-            let at = name.center();
-            assert!(!parts.contains(&at) && !more.contains(&at), "at {w} px the name is covered");
-            assert!(press(at, &mut win), "at {w} px a press on the name was kept");
+            assert!(press(name.center(), &mut win), "at {w} px a press on the name was kept");
             draw(&mut win);
             assert!(!press(more.center(), &mut win), "at {w} px a press on ⋯ went to the window");
             // That press opened ⋯'s menu: Escape closes it again.
             win.simulate_keystrokes("escape");
             draw(&mut win);
         }
-        assert!(narrow, "the folder never gave way");
     }
 
     /// #578: a torn-off pane's menu keeps only what it can do out there: no rows that need a tab,
@@ -1220,7 +1063,7 @@ pub(super) mod tests {
                 _ => None,
             })
             .collect();
-        let want = [("Connection".to_string(), None), ("Close pane".to_string(), None)];
+        let want = ["Copy path", "Connection", "Close pane"].map(|row| (row.to_string(), None));
         assert_eq!(shown, want, "a torn-off pane's menu");
     }
 

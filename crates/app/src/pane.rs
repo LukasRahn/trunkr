@@ -12,9 +12,9 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, DispatchPhase, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla,
     InputHandler, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollDelta, ScrollWheelEvent, Size, StrikethroughStyle, Subscription, TextAlign,
-    TextInputConfiguration, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window, actions,
-    canvas, div, fill, font, outline, point, prelude::*, px, rgb, size,
+    Point, ScrollDelta, ScrollWheelEvent, SharedString, Size, StrikethroughStyle, Subscription,
+    TextAlign, TextInputConfiguration, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
+    actions, canvas, div, fill, font, outline, point, prelude::*, px, rgb, size,
 };
 use trunkr_core::chrome::tokens;
 use trunkr_core::claude_models::{
@@ -23,7 +23,7 @@ use trunkr_core::claude_models::{
 };
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::drop_path_quote::{PasteTarget, PathPasteRefusal};
-use trunkr_core::osc::{OSC52_TOAST_WINDOW_MS, osc7_path_plausible, should_confirm_osc52};
+use trunkr_core::osc::osc7_path_plausible;
 use trunkr_core::palette::{Rgb, Theme};
 use trunkr_core::paste::{has_paste_controls, needs_multiline_paste_warning};
 use trunkr_core::terminal_paths::{PATH_OPEN_DELAY_MS, path_link_hint, should_open_path_click};
@@ -354,6 +354,9 @@ pub enum PaneEvent {
     /// A screenshot pasted into it while it runs ssh (#764): the workspace copies it to the host
     /// of the pane's profile, or refuses.
     PasteImageOnHost(std::sync::Arc<gpui::Image>),
+    /// The answer to what the user or its program did in it, for its header (`Workspace::hint`).
+    /// `refused`: it did not work.
+    Hint { text: SharedString, refused: bool },
 }
 
 /// Where a pane's printed paths lead (#848): its workspace's folder on this device, and the folder
@@ -522,12 +525,6 @@ pub struct TerminalView {
     /// and the steps that scroll the view while it is above or below the pane.
     drag_at: Option<Point<Pixels>>,
     drag_scroll: Option<gpui::Task<()>>,
-    /// When this pane last showed an OSC 52 confirmation (`mono_ms`).
-    osc52_toast_at: Option<u64>,
-    /// The length of the latest OSC 52 write no toast has named yet, and the timer that names it
-    /// once the rate limit allows.
-    osc52_unconfirmed: Option<usize>,
-    osc52_trailing: Option<gpui::Task<()>>,
     /// The button whose press went to the program: its drags and its release go there too.
     reported: Option<Button>,
     /// The web link under the pointer, and where the pointer is (to look again after output).
@@ -736,9 +733,6 @@ impl TerminalView {
             selecting: false,
             drag_at: None,
             drag_scroll: None,
-            osc52_toast_at: None,
-            osc52_unconfirmed: None,
-            osc52_trailing: None,
             reported: None,
             link: None,
             pointer: None,
@@ -1587,7 +1581,7 @@ impl TerminalView {
 
     /// Also called when the button comes up outside the pane: a drag-selection ends wherever it
     /// is let go, and the program hears the release of a press it got.
-    fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn release(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         // A link opens on a release over the link the press was on (xterm's linkifier).
         if event.button == MouseButton::Left
             && let Some(target) = self.link_down.take()
@@ -1612,7 +1606,7 @@ impl TerminalView {
         let copies = crate::config::setting(cx, "autoCopyPaste", true)
             && (!self.terminal.alt_screen() || self.terminal.mouse_tracking() == Tracking::None);
         if copies {
-            self.copy_selection(window, cx);
+            self.copy_selection(cx);
         }
     }
 
@@ -1738,50 +1732,13 @@ impl TerminalView {
     }
 
     /// A program wrote `text` to the clipboard (OSC 52), the last write of a batch of output (the
-    /// earlier ones would be overwritten at once); the toast shows at the start of a burst and then
-    /// about once per 120 ms. The last write of a burst is always named too, once the window
-    /// allows: a toast for an earlier write must not stand for what is in the clipboard now. Only
-    /// the pane with the keyboard, in a window in front, may write it (#499): output in a pane the
-    /// user is not at (`cat` of a log, a hostile host) would choose what their next paste runs.
+    /// earlier ones would be overwritten at once). Only the pane with the keyboard, in a window in
+    /// front, may write it (#499): output in a pane the user is not at (`cat` of a log, a hostile
+    /// host) would choose what their next paste runs. Its header says that it was, never what.
     fn program_copied(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.where_drawn(window, cx, Self::has_keyboard) {
-            return;
-        }
-        let n = text.encode_utf16().count();
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        let now = trunkr_ui::mono_ms();
-        if should_confirm_osc52(now as f64, self.osc52_toast_at.map(|t| t as f64)) {
-            self.confirm_copy(n, now, window, cx);
-            return;
-        }
-        self.osc52_unconfirmed = Some(n);
-        if self.osc52_trailing.is_some() {
-            return;
-        }
-        let last = self.osc52_toast_at.unwrap_or(now);
-        let wait = (last + OSC52_TOAST_WINDOW_MS as u64).saturating_sub(now);
-        self.osc52_trailing = Some(cx.spawn_in(window, async move |view, cx| {
-            cx.background_executor().timer(Duration::from_millis(wait)).await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.osc52_trailing = None;
-                if let Some(n) = view.osc52_unconfirmed {
-                    view.confirm_copy(n, trunkr_ui::mono_ms(), window, cx);
-                }
-            });
-        }));
-    }
-
-    fn confirm_copy(&mut self, n: usize, now: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.osc52_toast_at = Some(now);
-        self.osc52_unconfirmed = None;
-        let text = format!("Copied {n} char{}", if n == 1 { "" } else { "s" });
-        // Where the pane is drawn: a torn-off pane's own window (#466).
-        let drawn = self.drawn_in.filter(|&w| w != window.window_handle());
-        let shown = drawn.is_some_and(|w| {
-            w.update(cx, |_, window, cx| trunkr_ui::toast(window, cx, text.clone())).is_ok()
-        });
-        if !shown {
-            trunkr_ui::toast(window, cx, text);
+        if self.where_drawn(window, cx, Self::has_keyboard) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.emit(PaneEvent::Hint { text: "Copied".into(), refused: false });
         }
     }
 
@@ -1919,18 +1876,16 @@ impl TerminalView {
         Some(trunkr_ui::motion::fade_in(bar_ui, "find-in", cx))
     }
 
-    fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
-        self.copy_selection(window, cx);
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_selection(cx);
     }
 
-    /// The selection to the clipboard, with a toast; whether there was one. Not gated on
-    /// `autoCopyPaste`: Ctrl+Shift+C is an explicit copy.
-    fn copy_selection(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The selection to the clipboard, which the pane's header confirms; whether there was one. Not
+    /// gated on `autoCopyPaste`: Ctrl+Shift+C is an explicit copy.
+    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
         let Some(text) = self.terminal.selection_text() else { return false };
-        // JavaScript's `length`: UTF-16 units.
-        let n = text.encode_utf16().count();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        trunkr_ui::toast(window, cx, format!("Copied {n} char{}", if n == 1 { "" } else { "s" }));
+        cx.emit(PaneEvent::Hint { text: "Copied".into(), refused: false });
         true
     }
 
@@ -2940,22 +2895,6 @@ mod window_tests {
                 assert!(p.blinks_where_drawn(window, cx), "it never blinks in its own window");
             })
         });
-    }
-
-    /// A program's clipboard write is confirmed where the pane is, not in the main window.
-    #[gpui::test]
-    fn a_torn_off_panes_copy_toast_shows_in_its_own_window(cx: &mut TestAppContext) {
-        let (pane, own, cx) = torn_off(cx);
-        cx.update(|window, cx| pane.update(cx, |p, cx| p.program_copied("hi".into(), window, cx)));
-        let main = cx.update(|window, _| window.window_handle());
-        let toast_in = |w: gpui::AnyWindowHandle, cx: &mut VisualTestContext| {
-            w.update(cx, |_, window, cx| {
-                OverlayHost::for_window(window, cx).is_some_and(|h| h.read(cx).toast_showing())
-            })
-            .unwrap()
-        };
-        assert!(toast_in(own.into(), cx), "no toast in the pane's own window");
-        assert!(!toast_in(main, cx), "the toast showed in the main window");
     }
 
     /// #499: a program's clipboard write counts only from the pane with the keyboard, in a window

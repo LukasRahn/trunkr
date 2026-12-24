@@ -1,26 +1,19 @@
-//! A pane's Claude account in its header: which account a pane runs under, and the switch, which
+//! A pane's Claude account in its menu: which account a pane runs under, and the switch, which
 //! restarts the pane's shell in place. The accounts are the config's `claudeAccounts` as read at
 //! startup; adding and removing them is Settings' (#23).
 
-use gpui::{AnyElement, Context, Pixels, Point, Window, div, prelude::*, px};
-use trunkr_core::chrome::{ChromeTheme, Rgba};
-use trunkr_core::frame_size::FrameMetrics;
+use gpui::{Context, Window};
 use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
-use trunkr_git::status::tag_text;
-use trunkr_ui::{MenuFamily, MenuItem, Tip, confirm, hsla, open_dropdown};
+use trunkr_ui::{MenuItem, confirm};
 
 use super::Workspace;
-use super::card::header_part;
 use super::settings::Cat;
 
-/// The tag's dot (`.pane-account::before`), the same in every theme.
-const DOT: Rgba = Rgba::hex(0xd97757);
-
-/// The tag's tooltip on a login account's pane in the home folder (#298).
+/// Said of a login account's pane in the home folder (#298).
 const HOME_SETTINGS: &str = concat!(
-    "In the home folder, Claude Code reads ~/.claude/settings.json as project settings, ",
-    "which override this account's settings. Open the terminal in another folder"
+    "In the home folder, ~/.claude/settings.json overrides this account's settings. ",
+    "Open the terminal in another folder"
 );
 
 // The active pane's header menu without a mouse, for screenshots of it
@@ -36,18 +29,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let size = window.viewport_size();
-        let at = gpui::point(size.width / 2.0, size.height / 4.0);
+        // Where its button is: the right end of the pane's header.
+        let card = self.drags.pane_bounds.get(&self.active).map(|spot| spot.bounds.get());
+        let high = gpui::px(crate::theme::frame(cx).header_h);
+        let at = card.map_or_else(Default::default, |card| {
+            gpui::point(card.right() - high * 2.0, card.top() + high)
+        });
         self.open_header_menu(self.active, at, window, cx);
     }
 
     /// The account pane `p` runs: its id, unless that names no account, which runs as System. The
-    /// chip, the list's ✓ and the restart question all go by it.
+    /// menu's row, its list's ✓ and the restart question all go by it.
     pub(super) fn running_account<'a>(&self, p: &'a super::Pane) -> Option<&'a str> {
         p.launch.account.as_deref().filter(|id| self.launcher.account_name(id).is_some())
     }
 
-    /// The account chip's and the Claude account row's value: the pane's account by name, or System
+    /// The Account row's value: the pane's account by name, or System
     /// (also for an id that names no account: it runs as System). `None` on an SSH pane, which runs
     /// no account, and where there are no accounts to pick from.
     pub(super) fn account_value(&self, pane: PaneId) -> Option<String> {
@@ -59,62 +56,22 @@ impl Workspace {
         Some(name.unwrap_or("System").to_owned())
     }
 
-    /// The account chip, `● Name ▾` (#578), on every local pane once there are accounts: a press
-    /// opens the list. In the danger colour when the account could not be applied, in the warning
-    /// colour when the pane sits in the home folder, whose `~/.claude` settings Claude Code puts
-    /// over the account's (#298); the tooltip says why.
-    pub(super) fn render_account_chip(
-        &self,
-        pane: PaneId,
-        frame: &FrameMetrics,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let name = self.account_value(pane)?;
+    /// What is wrong with pane `pane`'s account, if something is: it could not be applied, or the
+    /// pane sits in the home folder, whose `~/.claude` settings Claude Code puts over the account's
+    /// (#298).
+    pub(super) fn account_trouble(&self, pane: PaneId) -> Option<String> {
         let p = self.panes.get(&pane)?;
-        let mut tip = format!("Claude account: {name}");
-        let mut colour = t.text_dim;
-        let account = self.running_account(p);
-        let folder = p.git.reported().unwrap_or(&p.cwd);
-        let home_settings = account.is_some_and(|id| self.launcher.home_settings_win(id, folder));
         if let Some(e) = &p.account_error {
-            tip = format!("{tip}. {e}. This terminal runs without it");
-            colour = t.danger;
-        } else if home_settings {
-            tip = format!("{tip}. {HOME_SETTINGS}");
-            colour = t.warning;
+            return Some(format!("{e}. This terminal runs without its account"));
         }
-        let chip = super::agent::menu_tag(
-            ("account", pane),
-            colour,
-            t.text,
-            frame,
-            t,
-            cx,
-            Self::open_account_menu,
-        )
-        .child(div().flex_none().size(px(6.0)).rounded_full().bg(hsla(DOT)))
-        .child(tag_text(&name))
-        .child("\u{25be}");
-        Some(
-            header_part(frame).child(Tip::new(("account-tip", pane), tip, chip)).into_any_element(),
-        )
+        let folder = p.git.reported().unwrap_or(&p.cwd);
+        let id = self.running_account(p)?;
+        self.launcher.home_settings_win(id, folder).then(|| HOME_SETTINGS.to_owned())
     }
 
-    fn open_account_menu(
-        &mut self,
-        pane: PaneId,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let items = self.account_list(pane, cx);
-        open_dropdown(window, cx, MenuFamily::Floating, at, items);
-    }
-
-    /// The pane's Claude account to pick (`accountMenuSection`), as the account chip and the
-    /// menu's Claude account submenu list it: System and every account, the pane's own with ✓,
-    /// and the way to the accounts in Settings. A pick restarts the pane, after a question.
+    /// The pane's Claude account to pick (`accountMenuSection`), the menu's Account: System and
+    /// every account, the pane's own with ✓, and the way to the accounts in Settings. A pick
+    /// restarts the pane, after a question.
     pub(super) fn account_list(&self, pane: PaneId, cx: &mut Context<Self>) -> Vec<MenuItem> {
         if self.account_value(pane).is_none() {
             return Vec::new();
@@ -124,7 +81,7 @@ impl Workspace {
         let this = cx.entity().downgrade();
         let choices = std::iter::once((None, "System".to_owned()))
             .chain(self.launcher.accounts().into_iter().map(|(id, name)| (Some(id), name)));
-        let mut items = vec![MenuItem::Caption("Claude account".into())];
+        let mut items = Vec::new();
         for (id, name) in choices {
             let is = id == current;
             let label = name.clone();
@@ -153,7 +110,6 @@ impl Workspace {
         };
         items.push(MenuItem::Separator);
         items.push(MenuItem::item("Claude account settings", settings));
-        items.push(MenuItem::Note("Switching restarts the terminal.".into()));
         items
     }
 

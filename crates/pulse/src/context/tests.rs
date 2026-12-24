@@ -107,7 +107,7 @@ fn user_line(text: &str) -> String {
 }
 
 fn by(tokens: u64, model: &str) -> ContextReading {
-    ContextReading { tokens, model: Some(model.to_owned()), compacted: false }
+    ContextReading { tokens, model: Some(model.to_owned()) }
 }
 
 fn reading(tokens: u64) -> ContextReading {
@@ -119,11 +119,11 @@ fn says(tokens: u64) -> Option<Verdict> {
 }
 
 fn unnamed(tokens: u64) -> Option<Verdict> {
-    Some(Verdict::Reading(ContextReading { tokens, model: None, compacted: false }))
+    Some(Verdict::Reading(ContextReading { tokens, model: None }))
 }
 
 fn compacted(tokens: u64) -> ContextReading {
-    ContextReading { tokens, model: None, compacted: true }
+    ContextReading { tokens, model: None }
 }
 
 // Control characters as ESCAPES, never literals.
@@ -346,83 +346,20 @@ fn past_1m_proves_nothing() {
 
 // --- contextReadout ---
 
-fn readout(tokens: u64, model: Option<&str>) -> ContextReadout {
-    context_readout(&ContextReading { tokens, model: model.map(str::to_owned), compacted: false })
-}
-
 #[test]
-fn the_readout_is_one_short_value_and_the_exact_count_in_the_tooltip() {
-    let r = readout(232_300, Some("claude-opus-5"));
-    assert_eq!(r.text, "Ctx 232.3K");
-    assert_eq!(
-        r.title.split('\n').collect::<Vec<_>>(),
-        ["Context: 232,300 tokens", "23% of 1M", "Model: Opus"]
-    );
-    assert_eq!(r.level, ReadoutLevel::Normal);
-}
-
-#[test]
-fn without_a_proven_window_the_count_stands_alone() {
+fn the_readout_is_a_share_only_of_a_proven_window() {
+    let readout = |tokens| context_readout(&compacted(tokens));
+    assert_eq!(readout(232_300), "23%");
+    assert_eq!(readout(749_999), "74%", "rounded down");
+    assert_eq!(readout(570_000), "57%");
+    assert_eq!(readout(1_000_000), "100%");
     // 199,999 would be a full 200k window, which is exactly why nothing may be claimed about it.
-    for tokens in [999, 136_105, 199_999, 200_000] {
-        let r = readout(tokens, Some("claude-opus-5"));
-        assert!(!r.title.contains('%'), "{tokens}");
-        assert_eq!(r.level, ReadoutLevel::Normal, "{tokens}");
+    for (tokens, said) in
+        [(999, "999 tokens"), (136_105, "136.1K tokens"), (200_000, "200.0K tokens")]
+    {
+        assert_eq!(readout(tokens), said);
     }
-    let plain = ContextReadout {
-        text: "Ctx 999".into(),
-        title: "Context: 999 tokens".into(),
-        level: ReadoutLevel::Normal,
-    };
-    assert_eq!(readout(999, None), plain);
-    assert_eq!(
-        readout(136_105, Some("claude-opus-5")).title,
-        "Context: 136,105 tokens\nModel: Opus"
-    );
-}
-
-#[test]
-fn past_1m_the_readout_claims_nothing_either() {
-    let want = ContextReadout {
-        text: "Ctx 1.2M".into(),
-        title: "Context: 1,200,000 tokens".into(),
-        level: ReadoutLevel::Normal,
-    };
-    assert_eq!(readout(1_200_000, None), want);
-}
-
-#[test]
-fn the_readout_is_amber_from_75_and_red_from_90_percent_of_the_proven_window() {
-    let at = |tokens: u64| {
-        let r = readout(tokens, None);
-        (r.level, r.title.split('\n').nth(1).unwrap_or_default().to_owned())
-    };
-    assert_eq!(at(749_999), (ReadoutLevel::Normal, "74% of 1M".into()));
-    assert_eq!(at(750_000), (ReadoutLevel::Warn, "75% of 1M".into()));
-    assert_eq!(at(899_999), (ReadoutLevel::Warn, "89% of 1M".into()));
-    assert_eq!(at(900_000), (ReadoutLevel::Critical, "90% of 1M".into()));
-    assert_eq!(at(1_000_000), (ReadoutLevel::Critical, "100% of 1M".into()));
-    // 0.57 * 100 is 56.99999999999999 in floating point: the percentage is integer arithmetic.
-    assert_eq!(at(570_000).1, "57% of 1M");
-    assert_eq!([CONTEXT_WARN_PERCENT, CONTEXT_CRITICAL_PERCENT], [75, 90]);
-}
-
-#[test]
-fn the_readout_says_when_the_count_is_what_a_compaction_left() {
-    let want = ContextReadout {
-        text: "Ctx 37.1K".into(),
-        title: "Context: 37,105 tokens\nJust compacted".into(),
-        level: ReadoutLevel::Normal,
-    };
-    assert_eq!(context_readout(&compacted(37_105)), want);
-    assert!(!readout(37_105, None).title.contains("compacted"));
-}
-
-#[test]
-fn the_readout_names_the_model_by_its_label_an_unknown_one_as_it_is() {
-    assert_eq!(readout(5, Some("claude-sonnet-4-5")).title, "Context: 5 tokens\nModel: Sonnet");
-    assert_eq!(readout(5, Some("gpt-x")).title, "Context: 5 tokens\nModel: gpt-x");
-    assert_eq!(readout(5, None).title, "Context: 5 tokens");
+    assert_eq!(readout(1_200_000), "1.2M tokens", "past 1M proves none either");
 }
 
 // --- readContextTail ---

@@ -1,45 +1,30 @@
-//! The agent's box in a pane header: the plan readout, the context readout (`context`), the account
-//! tag, the model chip and the queue tag, shown right to left, so as the header narrows the
-//! readouts go first and the queue last. Then the model menu (`/model` typed into the pane), the
-//! queue menu, and "Queue a follow-up…" in the header menu's Session section. A queued prompt is
-//! delivered by the Pulse hook at the agent's Stop, never typed into the pty
-//! (`trunkr_pulse::queue`). An agent other than Claude Code (#283) gets its name instead of those,
-//! which are Claude Code's alone.
+//! What a pane's agent has to say and to be told beside its state: the tooltip of the pane's
+//! header, and in its menu the model (`/model` typed into the pane) and the queue. A queued prompt
+//! is delivered by the Pulse hook at the agent's Stop, never typed into the pty
+//! (`trunkr_pulse::queue`), so model and queue are Claude Code's alone.
 
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, Context, Div, MouseButton, MouseDownEvent, Pixels, Point, Window, div, prelude::*,
-    px,
-};
-use trunkr_core::chrome::{ChromeTheme, Rgba};
-use trunkr_core::claude_models::{
-    MODEL_CHOICES, READOUT_CRITICAL, READOUT_WARN, ReadoutLevel, label_for_model, plan_readout,
-};
+use gpui::{App, Context, Window};
+use trunkr_core::claude_models::{MODEL_CHOICES, ModelChoice, label_for_model, plan_readout};
 use trunkr_core::clock::epoch_now_ms;
-use trunkr_core::frame_size::FrameMetrics;
 use trunkr_core::layout::{self, PaneId};
 use trunkr_pulse::agent_session::next_agent_session;
-use trunkr_pulse::context::ContextSchedule;
-use trunkr_pulse::usage::plan::{PLAN_FRESH_MS, plan_reading_fresh};
+use trunkr_pulse::context::{ContextSchedule, context_readout};
+use trunkr_pulse::memory::tildify;
+use trunkr_pulse::state::{TipFacts, doing, tip};
+use trunkr_pulse::usage::plan::plan_reading_fresh;
 use trunkr_pulse::{Agent, PulseInfo, Status, queue};
-use trunkr_ui::{
-    CheckText, MenuFamily, MenuItem, PromptOptions, Tip, hsla, open_dropdown, prompt,
-    toast_refused, toast_result,
-};
+use trunkr_ui::{CheckText, MenuItem, PromptOptions, flash_refused, flash_result, mono_ms, prompt};
 
 use super::Workspace;
-use super::card::{header_group, header_part};
-use crate::icons::{self, icon};
 
-/// How readily the agent's box gives way: after the folder, before the hints.
-const AGENT_GIVES_WAY: f32 = 1e24;
 /// A queued prompt in the queue menu: its first line, cut beyond this.
 const QUEUE_ITEM_CHARS: usize = 60;
 /// A queued prompt's tooltip shows this much of it.
 const QUEUE_TIP_CHARS: usize = 600;
 
-/// What the header keeps of a pane's agent beside its status.
+/// What the workspace keeps of a pane's agent beside its status.
 #[derive(Default)]
 pub(super) struct PaneAgent {
     /// The model's label (`currentModel`): from the status that reported one, or from a switch
@@ -50,7 +35,7 @@ pub(super) struct PaneAgent {
     /// The reads of the queue started so far: only the latest one's answer is taken, so a read
     /// from before a removal cannot bring the removed prompt back.
     queue_reads: u64,
-    /// When its session's context fill is read, and the reading its header shows.
+    /// When its session's context fill is read, and the reading its header's tooltip shows.
     pub(super) context: ContextSchedule,
     /// The Claude Code session the session snapshot records for it, for a resume at the next
     /// start: it follows whether the agent is still in the pane.
@@ -65,152 +50,39 @@ impl PaneAgent {
     }
 }
 
-/// A readout's colour (`--usage-color`): faint, or the tint near a limit. One for both readouts,
-/// so the plan and the context readout read alike.
-pub(super) fn readout_colour(level: ReadoutLevel, t: &ChromeTheme) -> Rgba {
-    match level {
-        ReadoutLevel::Normal => t.text_faint,
-        ReadoutLevel::Warn => Rgba::hex(READOUT_WARN),
-        ReadoutLevel::Critical => Rgba::hex(READOUT_CRITICAL),
-    }
-}
-
-/// A tag that opens a menu: the header's height less 12 px, the hover fill, its text in `hover`
-/// under the mouse. A press opens its list under it (#674) and never starts a header drag.
-pub(super) fn menu_tag(
-    id: (&'static str, PaneId),
-    colour: Rgba,
-    hover: Rgba,
-    frame: &FrameMetrics,
-    t: &ChromeTheme,
-    cx: &mut Context<Workspace>,
-    open: fn(&mut Workspace, PaneId, Point<Pixels>, &mut Window, &mut Context<Workspace>),
-) -> gpui::Stateful<Div> {
-    let (name, pane) = id;
-    let fill = t.bg_active;
-    div()
-        .id(id)
-        .debug_selector(move || format!("{name}-tag-{pane}"))
-        .relative()
-        .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .h(px(frame.header_h - 12.0))
-        .px(px(6.0))
-        .rounded(trunkr_ui::rpx(5.0))
-        .bg(hsla(t.hover))
-        .hover(move |s| s.bg(hsla(fill)).text_color(hsla(hover)))
-        .text_size(px(frame.status_font))
-        .text_color(hsla(colour))
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |ws, event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                ws.press_tag(pane, event.position, open, window, cx);
-            }),
-        )
-}
-
 impl Workspace {
-    /// A header tag's press: its pane becomes the active one, except out in its own window, where
-    /// the main window stays as it was (#608), and the tag's list opens.
-    pub(super) fn press_tag(
-        &mut self,
-        pane: PaneId,
-        at: Point<Pixels>,
-        open: fn(&mut Workspace, PaneId, Point<Pixels>, &mut Window, &mut Context<Workspace>),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.activate_unless_detached(pane, window, cx);
-        open(self, pane, at, window, cx);
-    }
-
-    /// The agent's box: `[plan] [context] [account ▾] [model ▾] [≡ n] [connection ▾]`, each part
-    /// only while it has something to show; nothing at all when none has. Another agent than
-    /// Claude: its name.
-    pub(super) fn render_agent(
-        &self,
-        pane: PaneId,
-        info: Option<&PulseInfo>,
-        frame: &FrameMetrics,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let p = self.panes.get(&pane)?;
-        // Right to left (row-reverse): the box wraps its last parts away first, so where the pane
-        // runs goes last of all.
-        let mut parts: Vec<AnyElement> = Vec::new();
-        parts.extend(self.render_connection_chip(pane, frame, t, cx));
-        if let Some(agent) = info.map(|i| i.agent).filter(|&a| a != Agent::Claude) {
-            let tip = match agent {
-                Agent::Codex => "Codex, read from its window title: working or ready only",
-                Agent::Program => "A program, reporting its status itself (OSC 7501)",
-                _ => "OpenCode, reported by Trunkr\u{2019}s plugin",
-            };
-            let name = header_part(frame)
-                .text_size(px(frame.status_font))
-                .text_color(hsla(t.text_dim))
-                .child(agent.label());
-            parts.push(Tip::new(("agent-tip", pane), tip, name).into_any_element());
+    /// What pane `pane`'s header says on hover ([`tip`]): its `name` where the header cuts it, and
+    /// all that the header leaves out.
+    pub(super) fn header_tip(&self, pane: PaneId, name: Option<String>, cx: &App) -> String {
+        let place = self.place_label(pane);
+        // A loose tab goes by its pane's name, which the header already says.
+        let place = (place != *self.pane_label(pane)).then_some(place);
+        let mut facts = TipFacts { name, place, ..TipFacts::default() };
+        let Some(p) = self.panes.get(&pane) else { return tip(&facts) };
+        let view = p.view.read(cx);
+        let info = view.pulse();
+        let held = self.held_ms(pane, mono_ms()).unwrap_or(0);
+        facts.state = self.pane_state(pane, cx).map(|state| (state, held));
+        facts.doing = info.and_then(doing);
+        facts.queued = p.agent.queued.len();
+        if p.launch.ssh.is_some() {
+            facts.connection = Some(p.ssh_label.clone().unwrap_or_else(|| "ssh".into()));
+        } else {
+            let home = trunkr_config::paths::home_dir();
+            let folder = p.git.reported().unwrap_or(&p.cwd).to_string_lossy();
+            facts.folder = Some(tildify(&folder, home.as_deref().and_then(|h| h.to_str())));
         }
-        if !p.agent.queued.is_empty() {
-            let n = p.agent.queued.len();
-            let tip = if n == 1 {
-                "1 queued prompt. Runs when this agent finishes".to_owned()
-            } else {
-                format!("{n} queued prompts. Run one after another as this agent finishes")
-            };
-            let (dim, lit) = (t.text_dim, t.text);
-            let tag = menu_tag(("queue", pane), dim, lit, frame, t, cx, Self::open_queue_menu)
-                .child(icon(icons::QUEUE, 12.0).text_color(hsla(dim)))
-                .child(n.to_string());
-            let tag = Tip::new(("queue-tip", pane), tip, tag);
-            parts.push(header_part(frame).child(tag).into_any());
+        let Some(agent) = self.agent_of(pane, cx) else { return tip(&facts) };
+        facts.agent = Some(agent.name.to_owned());
+        // The rest is Claude Code's, on this machine: only that says it, and only that has accounts.
+        if agent.id == Agent::Claude.name() && p.launch.ssh.is_none() {
+            facts.model = p.agent.model.clone();
+            facts.account = self.account_value(pane);
+            facts.trouble = self.account_trouble(pane);
+            facts.context = p.agent.context.reading.as_ref().map(context_readout);
+            facts.plan = info.and_then(|i| fresh_plan(i, view.status_at(), epoch_now_ms()));
         }
-        // While a live Claude session is in the pane: a status of Claude's that is not the shell's
-        // exit. Not on an SSH pane, where a pick could not be typed.
-        let claude = info.is_some_and(|i| i.agent == Agent::Claude && i.status != Status::Exited);
-        if p.launch.ssh.is_none() && claude {
-            let label = p.agent.model.as_deref().unwrap_or("Model");
-            let tip = "Claude model. A switch sets the default for new sessions too";
-            let (dim, lit) = (t.text_dim, t.text);
-            let tag = menu_tag(("model", pane), dim, lit, frame, t, cx, Self::open_model_menu)
-                .child(format!("{label} \u{25be}"));
-            let tag = Tip::new(("model-tip", pane), tip, tag);
-            parts.push(header_part(frame).child(tag).into_any());
-        }
-        parts.extend(self.render_account_chip(pane, frame, t, cx));
-        parts.extend(self.render_context(pane, frame, t));
-        let status_at = p.view.read(cx).status_at();
-        if let Some((text, level)) = info.and_then(|i| header_plan(i, status_at, epoch_now_ms())) {
-            let readout = header_part(frame)
-                .text_size(px(frame.status_font))
-                .text_color(hsla(readout_colour(level, t)))
-                .child(text);
-            parts.push(readout.into_any());
-        }
-        if parts.is_empty() {
-            return None;
-        }
-        let group = header_group(AGENT_GIVES_WAY, frame).flex_row_reverse().children(parts);
-        Some(group.into_any_element())
-    }
-
-    /// Draws the headers again when a pane's plan readout went stale after `since` (the wait
-    /// sweep's last round) and by `now`: nothing else draws an idle window.
-    pub(super) fn expire_plans(&self, since: u64, now: u64, cx: &mut Context<Self>) {
-        let stale = self.panes.values().any(|p| {
-            let view = p.view.read(cx);
-            view.pulse().is_some_and(|i| i.wk.is_some() || i.s5.is_some())
-                && plan_went_stale(view.status_at(), since, now)
-        });
-        if stale {
-            cx.notify();
-        }
+        tip(&facts)
     }
 
     /// A status for `pane`'s agent: the model it reported, its queue read again (the hook takes
@@ -230,7 +102,7 @@ impl Workspace {
         self.context_status(pane, info, cx);
     }
 
-    /// Reads `pane`'s queue again, off the UI thread, and repaints its tag when it changed.
+    /// Reads `pane`'s queue again, off the UI thread.
     pub(super) fn refresh_queue(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         let Some(root) = self.launcher.queue_root() else { return };
         let Some(p) = self.panes.get_mut(&pane) else { return };
@@ -241,49 +113,43 @@ impl Workspace {
             let queued = cx.background_executor().spawn(read).await;
             let _ = this.update(cx, |ws, cx| {
                 let Some(p) = ws.panes.get_mut(&pane) else { return };
-                if p.agent.queue_reads == read_no && p.agent.queued != queued {
+                if p.agent.queue_reads == read_no {
                     p.agent.queued = queued;
-                    cx.notify();
                 }
             });
         })
         .detach();
     }
 
-    /// The model chip's menu (`showModelMenu`): every choice, the pane's own marked. Not on an
-    /// SSH pane (it has no chip): this app never types into one on its own.
-    fn open_model_menu(
-        &mut self,
-        pane: PaneId,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(p) = self.panes.get(&pane) else { return };
-        if p.launch.ssh.is_some() {
-            return;
+    /// The menu's "Model": every choice, the pane's own marked. Only while a live Claude session is
+    /// in the pane, and not on an SSH pane: this app never types into one on its own.
+    pub(super) fn model_item(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<MenuItem> {
+        let p = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none())?;
+        let info = p.view.read(cx).pulse()?;
+        if info.agent != Agent::Claude || info.status == Status::Exited {
+            return None;
         }
         let this = cx.entity().downgrade();
-        let mut items: Vec<MenuItem> = MODEL_CHOICES
-            .iter()
-            .map(|&choice| {
-                let this = this.clone();
-                let pick = move |window: &mut Window, cx: &mut gpui::App| {
-                    let alias = choice.alias;
-                    let _ = this.update(cx, |ws, cx| ws.switch_model(pane, alias, window, cx));
-                };
-                let current = p.agent.model.as_deref() == Some(choice.label);
-                MenuItem::item(choice.label, pick).current(current)
-            })
-            .collect();
-        items.push(MenuItem::Separator);
-        items.push(MenuItem::Note("Sets the default for new sessions".into()));
-        open_dropdown(window, cx, MenuFamily::Floating, at, items);
+        let choice = |choice: &'static ModelChoice| {
+            let this = this.clone();
+            let pick = move |window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |ws, cx| ws.switch_model(pane, choice.alias, window, cx));
+            };
+            let current = p.agent.model.as_deref() == Some(choice.label);
+            MenuItem::item(choice.label, pick).current(current)
+        };
+        let mut items: Vec<MenuItem> = MODEL_CHOICES.iter().map(choice).collect();
+        items.extend([MenuItem::Separator, MenuItem::Note("For new sessions too".into())]);
+        let row = MenuItem::submenu("Model", items);
+        Some(match &p.agent.model {
+            Some(model) => row.right(model.clone()),
+            None => row,
+        })
     }
 
-    /// `switchModel`: typed into the pane, the chip shows the pick at once, the pane gets the
+    /// `switchModel`: typed into the pane, the menu shows the pick at once, the pane gets the
     /// keyboard back (out in its own window, the main window stays as it was, #610). When the
-    /// pane's screen makes typing unsafe (#286), a toast says so instead.
+    /// pane's screen makes typing unsafe (#286), a flash says so instead.
     pub(super) fn switch_model(
         &mut self,
         pane: PaneId,
@@ -296,82 +162,60 @@ impl Workspace {
             let choice = MODEL_CHOICES.iter().find(|c| c.alias == alias);
             p.agent.model = choice.map(|c| c.label.to_owned());
         } else {
-            toast_refused(window, cx, "Clear the prompt, then switch");
+            flash_refused(window, cx, "Clear the prompt, then switch");
         }
         self.activate_unless_detached(pane, window, cx);
         cx.notify();
     }
 
-    /// The queue tag's menu (`showQueueMenu`, #583), from the queue as it is now: each prompt with
-    /// an × that removes it (hover shows it whole, a click on it does nothing), then Clear.
-    fn open_queue_menu(
-        &mut self,
-        pane: PaneId,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(root) = self.launcher.queue_root() else { return };
+    /// The menu's "Queue", from the queue as it is now: "Add…", each prompt with an × that removes
+    /// it (hover shows it whole, a click on it does nothing), then Clear. Adding is only for a live
+    /// local Claude with the status on: the hook that delivers a prompt runs inside it.
+    pub(super) fn queue_item(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<MenuItem> {
+        let p = self.panes.get(&pane)?;
+        let root = self.launcher.queue_root()?;
         let queued = queue::list(&root, &layout::leaf_id(pane));
-        let Some(p) = self.panes.get_mut(&pane) else { return };
-        // A read still on its way is older than this one.
-        p.agent.queue_reads += 1;
-        p.agent.queued = queued.clone();
-        cx.notify();
-        let head = match queued.len() {
-            0 => "Nothing queued".to_owned(),
-            n => format!("{n} queued"),
-        };
-        let mut items = vec![MenuItem::Head(head.into())];
-        if !queued.is_empty() {
-            items
-                .extend([MenuItem::Note("Run when the agent is done".into()), MenuItem::Separator]);
-        }
+        let claude = self.agent_of(pane, cx).is_some_and(|a| a.id == Agent::Claude.name());
+        let live = p.launch.ssh.is_none() && p.view.read(cx).exit_code().is_none();
         let this = cx.entity().downgrade();
-        for entry in &queued {
+        let mut items = Vec::new();
+        if claude && live && crate::pulse::enabled(cx) {
             let this = this.clone();
-            let (root, name) = (root.clone(), entry.name.clone());
-            let remove = move |_: &mut Window, cx: &mut gpui::App| {
-                if let Err(e) = queue::remove(&root, &layout::leaf_id(pane), &name) {
-                    log::warn!("queue: pane {pane}: {e}");
-                }
-                let _ = this.update(cx, |ws, cx| ws.refresh_queue(pane, cx));
+            let ask = move |window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |ws, cx| ws.ask_follow_up(pane, window, cx));
             };
-            // The whole prompt on hover, cut where a pasted wall would outgrow the window.
-            let text: String = entry.text.chars().take(QUEUE_TIP_CHARS).collect();
-            let text = if text.len() < entry.text.len() { format!("{text}\u{2026}") } else { text };
-            let item = MenuItem::item(first_line(&entry.text), |_, _| {}).inert().tip(text);
-            items.push(item.removable(remove));
+            let tip = "Runs by itself when this pane\u{2019}s agent finishes its turn";
+            items.push(MenuItem::item("Add\u{2026}", ask).tip(tip));
         }
         if !queued.is_empty() {
+            if !items.is_empty() {
+                items.push(MenuItem::Separator);
+            }
+            for entry in &queued {
+                let this = this.clone();
+                let (root, name) = (root.clone(), entry.name.clone());
+                let remove = move |_: &mut Window, cx: &mut App| {
+                    if let Err(e) = queue::remove(&root, &layout::leaf_id(pane), &name) {
+                        log::warn!("queue: pane {pane}: {e}");
+                    }
+                    let _ = this.update(cx, |ws, cx| ws.refresh_queue(pane, cx));
+                };
+                // The whole prompt on hover, cut where a pasted wall would outgrow the window.
+                let text: String = entry.text.chars().take(QUEUE_TIP_CHARS).collect();
+                let whole = text.len() == entry.text.len();
+                let text = if whole { text } else { format!("{text}\u{2026}") };
+                let item = MenuItem::item(first_line(&entry.text), |_, _| {}).inert().tip(text);
+                items.push(item.removable(remove));
+            }
             items.push(MenuItem::Separator);
-            let clear = move |_: &mut Window, cx: &mut gpui::App| {
+            let clear = move |_: &mut Window, cx: &mut App| {
                 queue::clear(&root, &layout::leaf_id(pane));
                 let _ = this.update(cx, |ws, cx| ws.refresh_queue(pane, cx));
             };
-            items.push(MenuItem::item("Clear the queue", clear).danger());
+            items.push(MenuItem::item("Clear queue", clear).danger());
         }
-        open_dropdown(window, cx, MenuFamily::Floating, at, items);
-    }
-
-    /// The Session section's "Queue a follow-up…": only for a live local session with Pulse on,
-    /// the hook that delivers it runs inside the pane's own Claude (so not while another agent
-    /// reports there).
-    pub(super) fn queue_item(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<MenuItem> {
-        let p = self.panes.get(&pane)?;
-        let view = p.view.read(cx);
-        let live = view.exit_code().is_none();
-        let other = view.pulse().is_some_and(|i| i.agent != Agent::Claude);
-        if !live || other || p.launch.ssh.is_some() || !crate::pulse::enabled(cx) {
-            return None;
-        }
-        self.launcher.queue_root()?;
-        let this = cx.entity().downgrade();
-        let ask = move |window: &mut Window, cx: &mut gpui::App| {
-            let _ = this.update(cx, |ws, cx| ws.ask_follow_up(pane, window, cx));
-        };
-        let tip = "Runs by itself when this pane\u{2019}s agent finishes its turn";
-        Some(MenuItem::item("Queue a follow-up\u{2026}", ask).tip(tip))
+        let row = (!items.is_empty()).then(|| MenuItem::submenu("Queue", items))?;
+        Some(if queued.is_empty() { row } else { row.right(queued.len().to_string()) })
     }
 
     /// `promptQueueAdd`: asks for the prompt, then queues it, or says why it did not.
@@ -393,7 +237,7 @@ impl Workspace {
         prompt(window, cx, opts, move |text, window, cx| {
             let (Some(text), Some(root)) = (text, root) else { return };
             let added = queue::enqueue(&root, &layout::leaf_id(pane), &text);
-            toast_result(window, cx, added.map(|_| "Queued"));
+            flash_result(window, cx, added.map(|_| "Queued"));
             let _ = this.update(cx, |ws, cx| ws.refresh_queue(pane, cx));
         });
     }
@@ -407,20 +251,11 @@ impl Workspace {
     }
 }
 
-/// The plan readout `info` carries while it is fresh (#419): the hook sends a reading under 15
-/// minutes old, and it ages from its status on, as on the account cards.
-fn header_plan(info: &PulseInfo, status_at: u64, now: u64) -> Option<(String, ReadoutLevel)> {
-    if !plan_reading_fresh(status_at as f64, now as f64) {
-        return None;
-    }
-    plan_readout(info.wk, info.s5)
-}
-
-/// Whether the readout of a status that came at `status_at` went stale after `since` and by
-/// `now` ([`header_plan`]'s edge).
-fn plan_went_stale(status_at: u64, since: u64, now: u64) -> bool {
-    let end = status_at.saturating_add(PLAN_FRESH_MS as u64);
-    since < end && end <= now
+/// What of its plan `info`'s account has used, while that is fresh (#419): the hook sends a reading
+/// under 15 minutes old, and it ages from its status on, as on the account cards.
+fn fresh_plan(info: &PulseInfo, status_at: u64, now: u64) -> Option<String> {
+    let fresh = plan_reading_fresh(status_at as f64, now as f64);
+    plan_readout(info.wk, info.s5).filter(|_| fresh)
 }
 
 /// A queued prompt in the menu: its first line, cut with an ellipsis.
@@ -436,29 +271,26 @@ fn first_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PLAN_FRESH_MS, PulseInfo, first_line, header_plan, plan_went_stale};
+    use super::{PulseInfo, first_line, fresh_plan};
+    use trunkr_pulse::usage::plan::PLAN_FRESH_MS;
 
-    /// #419: the readout ages with the status it came on, and exactly one sweep round sees it go,
-    /// so an idle header is drawn once for it.
+    /// #419: the readout ages with the status it came on.
     #[test]
     fn a_plan_readout_goes_stale_with_its_status() {
         let info = PulseInfo { wk: Some(40), s5: Some(98), ..PulseInfo::default() };
         let (at, fresh) = (1_790_000_000_000, PLAN_FRESH_MS as u64);
-        assert_eq!(header_plan(&info, at, at + fresh - 1).unwrap().0, "Week 40% \u{b7} 5h 98%");
-        assert!(header_plan(&info, at, at + fresh).is_none(), "hours later it says nothing");
-        assert!(header_plan(&info, 0, at).is_none());
-        let rounds =
-            [(at, at + fresh - 1), (at + fresh - 1, at + fresh), (at + fresh, at + 2 * fresh)];
         assert_eq!(
-            rounds.map(|(since, now)| plan_went_stale(at, since, now)),
-            [false, true, false]
+            fresh_plan(&info, at, at + fresh - 1).as_deref(),
+            Some("week 40% \u{b7} 5 h 98%")
         );
+        assert!(fresh_plan(&info, at, at + fresh).is_none(), "hours later it says nothing");
+        assert!(fresh_plan(&info, 0, at).is_none());
     }
 
-    /// #286: a switch the pane's screen makes unsafe types nothing, says so and keeps the chip;
-    /// a draft is stashed and the chip shows the pick at once.
+    /// #286: a switch the pane's screen makes unsafe types nothing, says so and keeps the model;
+    /// a draft is stashed and the menu shows the pick at once.
     #[gpui::test]
-    fn a_refused_model_switch_says_so_and_keeps_the_chip(cx: &mut gpui::TestAppContext) {
+    fn a_refused_model_switch_says_so_and_keeps_the_model(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::workspace::saved::tests::setup(cx, false);
         // Even a terminal that runs nothing has a thread of its own.
         cx.executor().allow_parking();
@@ -477,7 +309,7 @@ mod tests {
                     let shown = format!("\x1b[2J\x1b[H{screen}");
                     ws.panes[&1].view.read(cx).feed_output(shown.as_bytes());
                     ws.switch_model(1, alias, window, cx);
-                    (ws.panes[&1].agent.model.clone(), ws.overlay.read(cx).toast_showing())
+                    (ws.panes[&1].agent.model.clone(), ws.overlay.read(cx).flash_showing())
                 })
             })
         };

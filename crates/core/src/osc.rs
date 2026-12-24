@@ -197,16 +197,6 @@ pub fn forgiving_base64(data: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// How long a burst of OSC 52 writes shows one confirmation (a toast that refreshes, not stacks).
-pub const OSC52_TOAST_WINDOW_MS: f64 = 120.0;
-
-/// Whether an OSC 52 write shows its confirmation now. Leading edge: the first write of a burst
-/// always does, a burst that goes on once per window — a trailing debounce could be starved to
-/// silence by the very burst that is worth seeing. `now` from a monotonic clock.
-pub fn should_confirm_osc52(now: f64, last_shown: Option<f64>) -> bool {
-    last_shown.is_none_or(|last| now - last >= OSC52_TOAST_WINDOW_MS)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,12 +275,5 @@ mod tests {
         // A leading BOM goes, a broken sequence becomes U+FFFD.
         assert_eq!(decode_osc52_payload("c;77u/eA=="), Some("x".into()));
         assert_eq!(decode_osc52_payload("c;/w=="), Some("\u{fffd}".into()));
-    }
-
-    #[test]
-    fn osc52_confirms_on_the_leading_edge() {
-        assert!(should_confirm_osc52(5.0, None));
-        assert!(!should_confirm_osc52(100.0, Some(0.0)));
-        assert!(should_confirm_osc52(120.0, Some(0.0)));
     }
 }

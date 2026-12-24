@@ -257,7 +257,7 @@ impl Workspace {
         self.restore();
         let id = self.tabs.next_pane_id();
         if !self.tabs.split(self.active, Dir::Row, id, &PaneLaunch::default()) {
-            return trunkr_ui::toast_refused(window, cx, super::NO_ROOM);
+            return trunkr_ui::flash_refused(window, cx, super::NO_ROOM);
         }
         self.tabs.set_browser(id, json!({"url": ""}));
         self.activate(id, window, cx);

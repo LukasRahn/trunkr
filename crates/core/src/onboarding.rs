@@ -516,8 +516,8 @@ pub fn tour_steps(
         ),
         step(
             "git",
-            "Git, in the pane header",
-            "The header shows a repo's branch. Click it for branches and worktrees.",
+            "Git, in the pane menu",
+            "Right-click a pane's header: Git has its branches and worktrees.",
             vec![],
             Pane,
         ),
@@ -857,7 +857,7 @@ mod tests {
             assert!(layout.body.contains(term), "{term}");
         }
         let git = by_id(&steps, "git");
-        for term in ["branch", "worktrees"] {
+        for term in ["header", "branches", "worktrees"] {
             assert!(git.body.contains(term), "{term}");
         }
         assert!(!by_id(&steps, "settings").body.contains("Knowledge"));
