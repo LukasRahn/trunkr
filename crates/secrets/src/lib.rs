@@ -211,10 +211,10 @@ mod os_keystore {
 
     #[cfg(target_os = "linux")]
     impl Items for Os {
-        fn new(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+        fn new_item(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
             super::keyring::read(names::KEYSTORE_APP)
         }
-        fn old(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+        fn old_item(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
             super::keyring::read_old(names::OLD_KEYSTORE_APP)
         }
         fn unlock(&self) -> Result<(), SecretsError> {
@@ -227,10 +227,10 @@ mod os_keystore {
 
     #[cfg(target_os = "macos")]
     impl Items for Os {
-        fn new(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+        fn new_item(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
             super::keychain::read(&[names::KEYCHAIN_APP])
         }
-        fn old(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+        fn old_item(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
             super::keychain::read(&names::OLD_KEYCHAIN_APPS)
         }
         /// A locked keychain asks at the read itself.
@@ -244,10 +244,10 @@ mod os_keystore {
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     impl Items for Os {
-        fn new(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+        fn new_item(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
             Err(SecretsError::NoKeystore)
         }
-        fn old(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+        fn old_item(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
             Err(SecretsError::NoKeystore)
         }
         fn unlock(&self) -> Result<(), SecretsError> {
@@ -291,10 +291,10 @@ mod os_keystore {
         /// Two items that differ, as a copy to the new name that another program came before.
         struct Two;
         impl Items for Two {
-            fn new(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+            fn new_item(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
                 Ok(Some(Zeroizing::new("newer".into())))
             }
-            fn old(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+            fn old_item(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
                 Ok(Some(Zeroizing::new("older".into())))
             }
             fn unlock(&self) -> Result<(), SecretsError> {

@@ -21,9 +21,9 @@ type Password = Zeroizing<String>;
 /// The keystore's two items. A read answers `None` when none shows: a locked keystore may hide it.
 pub(crate) trait Items {
     /// The password under today's name.
-    fn new(&self) -> Result<Option<Password>, SecretsError>;
+    fn new_item(&self) -> Result<Option<Password>, SecretsError>;
     /// The one under the former name.
-    fn old(&self) -> Result<Option<Password>, SecretsError>;
+    fn old_item(&self) -> Result<Option<Password>, SecretsError>;
     /// Opens where an item is made, which may prompt; from then on a read shows all there is.
     fn unlock(&self) -> Result<(), SecretsError>;
     /// Stores `password` under today's name unless something is there already, and answers what the
@@ -60,17 +60,17 @@ fn stored(
     opens: &dyn Fn(&str) -> bool,
     create: bool,
 ) -> Result<Option<Password>, SecretsError> {
-    if let Some(new) = items.new()? {
+    if let Some(new) = items.new_item()? {
         // The usual start: the old item is not even asked for, which may prompt.
         if opens(&new) {
             return Ok(Some(new));
         }
-        return Ok(Some(match items.old()? {
+        return Ok(Some(match items.old_item()? {
             Some(old) if old != new => old,
             _ => new,
         }));
     }
-    let Some(old) = items.old()? else { return Ok(None) };
+    let Some(old) = items.old_item()? else { return Ok(None) };
     if create {
         // The old item serves either way: the next start finds the copy, or tries again.
         match items.create(old.clone()) {
@@ -110,14 +110,14 @@ mod tests {
     }
 
     impl Items for Store {
-        fn new(&self) -> Result<Option<Password>, SecretsError> {
+        fn new_item(&self) -> Result<Option<Password>, SecretsError> {
             if self.locked.get() != Ok(false) {
                 return Ok(None);
             }
             let new = self.new.borrow().clone();
             new.map(|p| p.map(Zeroizing::new)).map_err(|()| SecretsError::KeyUnreadable)
         }
-        fn old(&self) -> Result<Option<Password>, SecretsError> {
+        fn old_item(&self) -> Result<Option<Password>, SecretsError> {
             if self.locked.get() != Ok(false) {
                 return Ok(None);
             }
