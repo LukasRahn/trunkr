@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
-use trunkr_core::names;
 
 use serde_json::json;
 use trunkr_askpass::net::{Server, listen};
@@ -288,7 +287,12 @@ fn a_pipe_name_that_climbs_out_of_the_pipe_folder_is_never_opened() {
     for address in [
         climbing.clone(),
         format!(r"\\.\PIPE\..\{}", fake.display()),
-        format!(r"\\.\pipe\{}{}\..\..\{}", names::ASKPASS_PIPE, "0".repeat(32), fake.display()),
+        format!(
+            r"\\.\pipe\{}{}\..\..\{}",
+            trunkr_core::names::ASKPASS_PIPE,
+            "0".repeat(32),
+            fake.display()
+        ),
     ] {
         let reply = trunkr_askpass::net::ask(&address, &line, Duration::from_secs(5));
         assert_eq!(reply, None, "{address}");

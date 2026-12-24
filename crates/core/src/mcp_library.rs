@@ -316,7 +316,8 @@ pub(crate) fn pairs(v: &Value, key: &str) -> Option<Vec<(String, String)>> {
 }
 
 impl Server {
-    /// A server as the config holds it in `list`; `None` for one that is out of shape, which never runs.
+    /// A server as the config holds it in `list`; `None` for one that is out of shape, which never
+    /// runs.
     fn from_json(v: &Value, list: &[Value]) -> Option<Server> {
         let id = Some(id_beside_own(text(v, "id")?, list)).filter(|id| valid_id(id))?;
         let name = text(v, "name").filter(|n| plain(n, MAX_NAME)).unwrap_or(&id).trim().to_owned();

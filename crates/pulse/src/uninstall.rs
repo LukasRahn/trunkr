@@ -53,8 +53,8 @@ pub struct Targets {
     /// The predecessor's data folder: neither it, nor anything in it, nor a folder holding it is
     /// deleted.
     pub predecessor_dir: Option<PathBuf>,
-    /// Runs with each data folder once the app was found not running, before anything is deleted: ends
-    /// what runs on from the data folder (kept terminals' holders, #806).
+    /// Runs with each data folder once the app was found not running, before anything is deleted:
+    /// ends what runs on from it (kept terminals' holders, #806).
     pub before: Option<fn(&Path)>,
 }
 
@@ -130,10 +130,8 @@ pub fn delete_user_data(targets: &Targets) -> Result<Report, Refused> {
 
 /// The hook's folders in the Claude folder.
 fn hook_dirs(targets: &Targets) -> Vec<PathBuf> {
-    let mut names = HOOK_DIRS.to_vec();
-    names.dedup();
     let claude = targets.claude_dir.iter();
-    claude.flat_map(|dir| names.iter().map(|name| dir.join(name))).collect()
+    claude.flat_map(|dir| HOOK_DIRS.map(|name| dir.join(name))).collect()
 }
 
 /// [`remove_tree`], tried again on Windows within `wait` while it fails: a file still in use
@@ -169,7 +167,8 @@ fn unhook(targets: &Targets, report: &mut Report) {
     let had_bak = bak.exists();
     match hooks::unregister(claude) {
         Ok(()) => {
-            for dir in hook_dirs(targets) {
+            let there = |dir: &PathBuf| fs::symlink_metadata(dir).is_ok();
+            for dir in hook_dirs(targets).into_iter().filter(there) {
                 match &kept {
                     None => report.note(dir.clone(), remove_tree(&dir)),
                     Some(why) => report.failed.push((dir, why.clone())),

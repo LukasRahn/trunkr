@@ -164,8 +164,8 @@
 ; templates/nsis/uninstaller.nsh). Instead the app itself deletes, as
 ; `Trunkr.exe --delete-user-data` (trunkr_pulse::uninstall, where `cargo test` reaches it): the
 ; data folder, the updater's folder, the app's folder in the home folder and the Pulse hook, under
-; the app's former name too, the hook's registration first. customUnInstall runs before the template removes the files, so the exe
-; is still there.
+; the app's former name too, the hook's registration first. customUnInstall runs before the
+; template removes the files, so the exe is still there.
 ;
 ; Deleted only when the user asked:
 ;  - never at an update: every update runs the OLD uninstaller with `--updated /S /KEEP_APP_DATA`
