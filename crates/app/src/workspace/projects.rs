@@ -14,6 +14,7 @@ use trunkr_core::projects::{
     self, Look, Place, Project, TabFacts, build, is_local, place_at, place_of, saved_order,
 };
 use trunkr_core::session::Tab;
+use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::workspaces;
 
@@ -196,13 +197,18 @@ impl Workspace {
 
     /// Where pane `pane` is, in words: "shop · fix/header"; the title of a loose tab. Whole: who
     /// shows it cuts it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the notices and the agents' list show it"))]
     pub(super) fn place_label(&self, pane: PaneId) -> String {
         let Some(index) = self.tab_index_of_pane(pane) else { return String::new() };
         match self.spot_of_tab(index) {
             Some(spot) => projects::label(&self.projects.built, spot),
             None => self.tabs.shown_title(index).to_owned(),
         }
+    }
+
+    /// The name of the project pane `pane`'s tab belongs to; `None`: a loose tab.
+    pub(super) fn project_of_pane(&self, pane: PaneId) -> Option<String> {
+        let (project, _) = self.spot_of_tab(self.tab_index_of_pane(pane)?)?;
+        Some(visible_name(&self.projects.built.get(project)?.name))
     }
 
     /// The panes with a running agent in the tabs of `place`, in the tabs' order.

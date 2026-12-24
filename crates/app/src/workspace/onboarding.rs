@@ -1004,14 +1004,14 @@ mod window_tests {
         cx.update(|_, cx| view.read(cx).open.settings.is_some())
     }
 
-    /// The dialogs and notices up once a start on `native`'s config has settled.
+    /// The dialogs and messages up once a start on `native`'s config has settled.
     fn asked_at_start(native: &std::path::Path, cx: &mut gpui::TestAppContext) -> (usize, usize) {
         let file = config::load_from(native, trunkr_config::repair::Platform::current());
         let (view, cx) = window_on(file, true, cx);
         cx.run_until_parked();
         cx.update(|_, cx| {
             let ws = view.read(cx);
-            (ws.overlay.read(cx).dialog_count(), ws.notices.visible().len())
+            (ws.overlay.read(cx).dialog_count(), ws.messages().len())
         })
     }
 

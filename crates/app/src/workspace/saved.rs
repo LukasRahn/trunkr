@@ -949,7 +949,7 @@ pub(super) mod tests {
         cx.update(|_, cx| assert_eq!(view.read(cx).tabs.title(0), "Beta"));
     }
 
-    /// #976: a plain tab of one pane is named in the sidebar, the Ctrl+K picker and Activity as
+    /// #976: a plain tab of one pane is named in the sidebar, the Ctrl+K picker and the bell as
     /// its pane once that has a name of its own, and its rename field starts with that name,
     /// which left as it is changes nothing. A typed title stays whatever the pane is named.
     #[gpui::test]
@@ -958,9 +958,7 @@ pub(super) mod tests {
         let shown = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| view.read(cx).tabs.shown_title(0).to_owned())
         };
-        let inbox = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).with_inbox_panes(cx, |p| p[0].tab_title.to_owned()))
-        };
+        let place = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).place_label(1));
         // What Enter or a click away does: the field commits its text.
         let commit = |cx: &mut VisualTestContext, text: &str| {
             cx.update(|_, cx| {
@@ -986,7 +984,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Fix login", "agent", None)))
         });
-        assert_eq!((shown(cx), inbox(cx)), ("Fix login".into(), "Fix login".into()));
+        assert_eq!((shown(cx), place(cx)), ("Fix login".into(), "Fix login".into()));
         cx.update(|_, cx| {
             view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Login flow", "title", None)))
         });
@@ -1021,7 +1019,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Other", "agent", None)))
         });
-        assert_eq!((shown(cx), inbox(cx)), ("Backend".into(), "Backend".into()));
+        assert_eq!((shown(cx), place(cx)), ("Backend".into(), "Backend".into()));
     }
 
     /// #976: a saved workspace's tab keeps its name, whatever its one pane is named.

@@ -10,7 +10,7 @@ use trunkr_pulse::send::{Route, SUBMIT_GAP_MS, agent_line, agent_route};
 use trunkr_pulse::{Key, queue};
 use trunkr_ui::{mono_ms, toast};
 
-use super::Workspace;
+use super::{Message, Workspace};
 
 const NO_AGENT: &str = "Not sent: no agent";
 /// Pulse says Claude waits at its prompt, but its composer is not on the pane's screen.
@@ -137,11 +137,8 @@ impl Workspace {
                 continue;
             }
             if now.saturating_sub(brief.since) >= BRIEF_WAIT_MS {
-                let name = &brief.name;
-                let text = format!(
-                    "No Claude prompt seen in \u{201c}{name}\u{201d}, so its task was not sent."
-                );
-                self.notice("Task", text, cx);
+                let said = Message::failed(brief.name, "Task not sent: no Claude prompt came up");
+                self.say(said.pane(brief.pane), cx);
                 continue;
             }
             let pulse = self.pulse_of(brief.pane, cx);
@@ -177,21 +174,16 @@ impl Workspace {
             cx.background_executor().timer(Duration::from_millis(SUBMIT_GAP_MS)).await;
             let _ = this.update_in(cx, |ws, window, cx| {
                 let at_prompt = ws.at_claudes_prompt(brief.pane, cx);
-                let name = &brief.name;
                 match ws.panes.get(&brief.pane).filter(|_| at_prompt) {
                     Some(pane) => {
                         pane.view.read(cx).type_text("\r");
                         toast(window, cx, brief.done.clone());
                     }
-                    // Long after the hand-off, with no click before it: it stays (#394).
-                    None => ws.notice(
-                        "Task",
-                        format!(
-                            "The prompt of \u{201c}{name}\u{201d} was not sent: The agent moved \
-                             on before the line could be submitted. The text is in its input."
-                        ),
-                        cx,
-                    ),
+                    // Long after the hand-off, with no click before it (#394).
+                    None => {
+                        let line = "Task not sent: the text is still in its input";
+                        ws.say(Message::failed(&brief.name, line).pane(brief.pane), cx);
+                    }
                 }
             });
         })

@@ -245,11 +245,11 @@ pub const ROWS: &[Row] = &[
         "Agent status",
         "",
         "set-pulse-2",
-        "In-app notifications",
-        Some("where they show, or Off"),
+        "Messages for agents",
+        Some("needs you / done"),
         Some(
-            "A card when another pane needs you or is done, while Trunkr is focused. Off shows \
-             none; the OS notifications are not affected.",
+            "At the top right when an agent in another pane needs you or is done. Off: only the \
+             bell shows it.",
         ),
     ),
     // Sounds (#758): the switch, then each sound's own file.
@@ -279,14 +279,6 @@ pub const ROWS: &[Row] = &[
         "Done sound",
         None,
         Some("Built-in, or a WAV file of your own (on this device only)."),
-    ),
-    row(
-        "Agent status",
-        "",
-        "set-pulse-4",
-        "Show account usage in the header",
-        Some("this account's plan limits (Week \u{b7} 5h %)"),
-        None,
     ),
     row(
         "Agent status",

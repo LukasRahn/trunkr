@@ -13,7 +13,7 @@ use trunkr_core::ssh_reconnect::{Decision, Evidence, Reconnect, Stopped, ended_m
 use trunkr_pulse::{PulseInfo, Status};
 use trunkr_ui::{Button, hsla};
 
-use super::Workspace;
+use super::{Message, Workspace};
 
 /// An SSH pane's status once no reconnect follows.
 const DISCONNECTED: &str = "Disconnected";
@@ -158,6 +158,11 @@ impl Workspace {
         // The labels: the countdown's, then the end's.
         let waiting = matches!(state, EndedState::Waiting { .. });
         entry.ended = Some(Ended { detail: reason, state });
+        // One that connects again by itself is no news, nor is the end the user typed.
+        if !waiting && code != 0 && !self.looked_at(id, cx) {
+            let name = self.name_or_terminal(id);
+            self.say(Message::failed(name, "Connection lost").pane(id), cx);
+        }
         self.mark_ended(id, if waiting { "Reconnecting\u{2026}" } else { DISCONNECTED }, cx);
         cx.notify();
     }
@@ -408,6 +413,41 @@ mod tests {
             assert_eq!(look.buttons.iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Reconnect"]);
         });
         assert_eq!(label(cx), "Disconnected");
+    }
+
+    /// A connection that broke is told while the user looks elsewhere: not one that connects again
+    /// by itself, nor one the user ended.
+    #[gpui::test]
+    fn a_lost_connection_is_told_unless_it_comes_back_by_itself(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = setup(cx);
+        let ends = |keep_alive: bool, code: i64, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                crate::config::update(cx, |c| {
+                    let mut c = c.clone();
+                    let profile = json!([{"id": "a", "keepAlive": keep_alive}]);
+                    c.insert("sshProfiles".into(), profile);
+                    c
+                });
+                view.update(cx, |ws, cx| {
+                    let pane = ws.panes.get_mut(&1).unwrap();
+                    pane.refusal = None;
+                    pane.launch.ssh = Some(json!({"kind": "profile", "id": "a"}));
+                    ws.ssh_panes.get_mut(&1).unwrap().ladder = Default::default();
+                    ws.ssh_ended_with(1, Some(code), None, cx);
+                    let said: Vec<_> = ws.messages().into_iter().map(|(_, line)| line).collect();
+                    ws.messages = Default::default();
+                    said
+                })
+            })
+        };
+        let none: Vec<String> = Vec::new();
+        assert_eq!(ends(true, 255, cx), none, "it reconnects");
+        assert_eq!(ends(false, 0, cx), none, "the user logged out");
+        assert_eq!(ends(false, 255, cx), ["Connection lost"]);
+        // In front of the user, whose pane says it.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(ends(false, 255, cx), none, "the pane looked at");
     }
 
     #[test]

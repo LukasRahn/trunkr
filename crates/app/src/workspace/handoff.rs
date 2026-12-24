@@ -20,8 +20,8 @@ use trunkr_pulse::send::{Route, agent_line};
 use trunkr_ui::{MenuItem, mono_ms, toast, toast_refused};
 use uuid::Uuid;
 
-use super::Workspace;
 use super::send::{Sent, send_line};
+use super::{Message, Workspace};
 
 /// What the new pane runs: the plain agent, for this start only.
 const AGENT_COMMAND: &str = "claude";
@@ -121,12 +121,14 @@ impl Workspace {
                         if let Err(why) =
                             ws.open_successor(pane, account, None, &who, &follow, window, cx)
                         {
-                            ws.notice("Handoff", failed(why), cx);
+                            ws.say(Message::failed("Hand off", failed(why)).pane(pane), cx);
                         }
                     }
                     Err(NoBrief::AtOnce(why)) => toast_refused(window, cx, failed(why)),
                     // The agent took its time over the brief: this comes on its own (#394).
-                    Err(NoBrief::Later(why)) => ws.notice("Handoff", failed(why), cx),
+                    Err(NoBrief::Later(why)) => {
+                        ws.say(Message::failed("Hand off", failed(why)).pane(pane), cx);
+                    }
                 }
             });
         })

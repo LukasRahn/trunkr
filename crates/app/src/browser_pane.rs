@@ -985,7 +985,7 @@ impl BrowserPane {
         });
     }
 
-    fn page_has_keys(&self) -> bool {
+    pub(crate) fn page_has_keys(&self) -> bool {
         #[cfg(page)]
         if let Some(page) = &self.page {
             return page.focused();

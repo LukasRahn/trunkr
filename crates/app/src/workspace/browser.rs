@@ -105,7 +105,7 @@ impl Workspace {
             b.view.update(cx, |pane, _| {
                 let page = pane.page_at.get();
                 pane.covered = covered
-                    || self.notices_over(page)
+                    || self.messages_over(page)
                     || update_card.is_some_and(|card| reaches(card, page));
                 pane.set_hidden(!shown);
                 if follow {
@@ -164,13 +164,20 @@ impl Workspace {
             || !self.asks.is_empty()
     }
 
-    /// Whether the notice cards (where Settings puts them, #688) lie over a page at `page`: they
-    /// take the clicks it would get. Only the pages they reach, as they can stay up for long
+    /// Whether the messages at the top right lie over a page at `page`: they take the clicks it
+    /// would get. Only the pages they reach, as they can stay up for long
     /// (#394). Both spots are the last frame's: a stack not drawn yet covers every page, and one
     /// that comes to reach a page, or no longer does, asks for one more frame to tell it
-    /// (`render_notices`).
-    pub(super) fn notices_over(&self, page: Bounds<Pixels>) -> bool {
-        !self.notices.visible().is_empty() && reaches(self.notices_at.get(), page)
+    /// (`render_messages`).
+    pub(super) fn messages_over(&self, page: Bounds<Pixels>) -> bool {
+        !self.messages.stack.visible().is_empty() && reaches(self.messages.at.get(), page)
+    }
+
+    /// Where the page that has the keyboard lies, if one has it.
+    pub(super) fn typed_page(&self, cx: &App) -> Option<Bounds<Pixels>> {
+        let mut views = self.browsers.panes.values().map(|b| b.view.read(cx));
+        let page = views.find(|v| !v.hidden && v.page_has_keys())?.page_at.get();
+        (!page.is_empty()).then_some(page)
     }
 
     /// Each page's spot and whether a card covered it (`over`) as this frame began, for the
@@ -276,13 +283,13 @@ pub(super) fn reaches(stack: Bounds<Pixels>, page: Bounds<Pixels>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Message;
     use super::*;
     use crate::config::AppConfig;
     use gpui::{TestAppContext, VisualTestContext};
     use trunkr_core::browser_pane::Device;
     use trunkr_core::layout::Tabs;
     use trunkr_core::session::Tab;
-    use trunkr_pulse::display::{Notice, NoticeKind};
 
     fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
         setup_tabs(cx, 1)
@@ -489,10 +496,11 @@ mod tests {
             }
             cx.run_until_parked();
         };
-        let change = |cx: &mut VisualTestContext, f: &dyn Fn(&mut Workspace)| {
+        let change = |cx: &mut VisualTestContext,
+                      f: &dyn Fn(&mut Workspace, &mut Context<Workspace>)| {
             cx.update(|_, cx| {
                 view.update(cx, |ws, cx| {
-                    f(ws);
+                    f(ws, cx);
                     cx.notify();
                 })
             });
@@ -500,15 +508,15 @@ mod tests {
         };
         settle(cx);
         assert_eq!((told(&view, 1, cx), told(&view, 2, cx)), ((false, false), (false, false)));
-        change(cx, &|ws| ws.notices.message("Settings", "Not saved", true));
+        change(cx, &|ws, cx| ws.say(Message::failed("Settings", "Not saved"), cx));
         assert_eq!(told(&view, 1, cx), (false, false), "the page beside the stack froze");
         assert_eq!(told(&view, 2, cx), (true, false), "the page under the stack takes its clicks");
         // They trade places: the frame that moves them began with the old places.
-        change(cx, &|ws| assert!(ws.tabs.swap(1, 2)));
+        change(cx, &|ws, _| assert!(ws.tabs.swap(1, 2)));
         assert_eq!(told(&view, 1, cx), (true, false), "the page now under the stack");
         assert_eq!(told(&view, 2, cx), (false, false), "the page now beside it");
         // Closed: both play on.
-        change(cx, &|ws| ws.notices = Default::default());
+        change(cx, &|ws, _| ws.messages = Default::default());
         assert_eq!((told(&view, 1, cx), told(&view, 2, cx)), ((false, false), (false, false)));
     }
 
@@ -566,19 +574,15 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(told(&view, 1, cx), (false, false));
 
-        // A notice card.
-        let notice = Notice { kind: NoticeKind::Done, body: "Done".into(), color: 0 };
+        // A message.
         cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                ws.notices.show("pane-2", "Web", notice, trunkr_ui::mono_ms());
-                cx.notify();
-            })
+            view.update(cx, |ws, cx| ws.say(Message::news("Web", "Something happened"), cx))
         });
         cx.run_until_parked();
         assert_eq!(told(&view, 1, cx), (true, false));
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
-                ws.notices.take("pane-2", NoticeKind::Done);
+                ws.messages = Default::default();
                 cx.notify();
             })
         });
