@@ -26,11 +26,11 @@ use trunkr_core::home::{self as lists, Column, ColumnKeys, NavKey, Selection, Si
 use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path, ws_link_key};
 use trunkr_core::picker::label_from_cwd;
 use trunkr_core::shell::PaneLaunch;
-use trunkr_core::workspaces::{self, MAX_PINNED, Refused};
+use trunkr_core::workspaces;
 use trunkr_ui::text_input_actions::{Down, Left, Paste, Right, Up};
 use trunkr_ui::{
     HoverLook, MenuFamily, ScrollArea, TextFieldEvent, TextInput, Tip, chrome, hovering, hsla,
-    open_menu, toast, toast_refused, ui_font,
+    open_menu, ui_font,
 };
 
 use super::{
@@ -56,7 +56,6 @@ const CLEAR: Rgba = Rgba::hexa(0, 0.0);
 /// The hover groups of a list row and of a pin card.
 const ROW: &str = "start-item";
 const PIN: &str = "start-pin";
-const PIN_LIMIT: &str = "Home already has as many pinned workspaces as it holds. Unpin one first.";
 pub(super) const GONE: &str = "That workspace no longer exists.";
 
 /// A saved workspace as a row of the Workspaces column or a pin card shows it.
@@ -524,43 +523,6 @@ fn typed(e: &KeyDownEvent) -> Option<&str> {
 fn ask(action: impl Action) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
         window.dispatch_action(action.boxed_clone(), cx)
-    }
-}
-
-/// Pins or unpins `id`, decided on the config as it is now; a refusal is said (`writePinned`).
-pub(super) fn set_pinned(id: &str, pinned: bool, window: &mut Window, cx: &mut App) {
-    let mut refused = None;
-    config::update(cx, |c| {
-        workspaces::set_pinned(c, id, pinned, MAX_PINNED).unwrap_or_else(|r| {
-            refused = Some(r);
-            c.clone()
-        })
-    });
-    if let Some(r) = refused {
-        toast_refused(window, cx, refusal(r));
-    }
-}
-
-/// Hides or shows `id` and says where it went (`writeHidden`, #1228).
-pub(super) fn set_hidden(id: &str, hidden: bool, window: &mut Window, cx: &mut App) {
-    let mut refused = None;
-    config::update(cx, |c| {
-        workspaces::set_hidden(c, id, hidden).unwrap_or_else(|r| {
-            refused = Some(r);
-            c.clone()
-        })
-    });
-    match refused {
-        Some(r) => toast_refused(window, cx, refusal(r)),
-        None if hidden => toast(window, cx, "Moved to Hidden"),
-        None => toast(window, cx, "Back in Workspaces"),
-    }
-}
-
-fn refusal(r: Refused) -> &'static str {
-    match r {
-        Refused::Limit => PIN_LIMIT,
-        Refused::Missing => GONE,
     }
 }
 

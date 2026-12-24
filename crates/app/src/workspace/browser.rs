@@ -19,6 +19,7 @@ use serde_json::json;
 use trunkr_core::browser_pane::{MAX_BROWSER_PANES, is_browser_leaf};
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, Dir, PaneId};
+use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
 
 use super::{Boot, Workspace};
@@ -242,16 +243,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !Flags::this_build().browser_pane || layout::panes(self.tabs.active()).is_empty() {
+        if !Flags::this_build().browser_pane {
             return;
         }
-        let open = self.tabs.iter().flat_map(layout::panes).filter(|p| self.is_browser(*p)).count();
-        if open >= MAX_BROWSER_PANES {
-            trunkr_ui::toast_refused(
-                window,
-                cx,
-                format!("At most {MAX_BROWSER_PANES} browser panes"),
-            );
+        // Beside no pane: a tab of its own.
+        if self.on_empty_place() {
+            return self.browser_tab_in(self.chosen_place(), window, cx);
+        }
+        if layout::panes(self.tabs.active()).is_empty() || !self.browser_fits(window, cx) {
             return;
         }
         self.restore();
@@ -260,6 +259,34 @@ impl Workspace {
             return trunkr_ui::toast_refused(window, cx, super::NO_ROOM);
         }
         self.tabs.set_browser(id, json!({"url": ""}));
+        self.activate(id, window, cx);
+    }
+
+    /// Whether there may be one browser pane more; says so where not.
+    fn browser_fits(&self, window: &Window, cx: &mut App) -> bool {
+        let open = self.tabs.iter().flat_map(layout::panes).filter(|p| self.is_browser(*p)).count();
+        if open >= MAX_BROWSER_PANES {
+            let full = format!("At most {MAX_BROWSER_PANES} browser panes");
+            trunkr_ui::flash_refused(window, cx, full);
+        }
+        open < MAX_BROWSER_PANES
+    }
+
+    /// A browser pane in a tab of its own, which belongs to `place`.
+    pub(super) fn browser_tab_in(
+        &mut self,
+        place: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.browser_fits(window, cx) {
+            return;
+        }
+        let id = self.tabs.next_pane_id();
+        self.tabs.open_tab(id, &PaneLaunch::default());
+        self.tabs.set_browser(id, json!({"url": ""}));
+        self.tabs.set_place(self.tabs.active_index(), place);
+        self.refresh_projects(cx);
         self.activate(id, window, cx);
     }
 

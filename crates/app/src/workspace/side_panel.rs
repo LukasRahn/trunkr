@@ -698,9 +698,10 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// Whether the panes are what the user looks at: no page, no document over them.
+    /// Whether the panes are what the user looks at: no page, no document over them, no checkout
+    /// chosen that has none.
     pub(super) fn panes_in_front(&self) -> bool {
-        self.page.is_none() && self.side.front().is_none()
+        self.page.is_none() && self.side.front().is_none() && !self.on_empty_place()
     }
 }
 

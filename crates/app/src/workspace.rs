@@ -127,8 +127,7 @@ actions!(
         ToggleSidebar,
         ReopenTab,
         FlipSplit,
-        NextWaiting,
-        PutAwayTab
+        NextWaiting
     ]
 );
 
@@ -749,7 +748,7 @@ impl Workspace {
             quit: Quit::default(),
             signed_in: None,
             saved: saved::Saved::default(),
-            projects: projects::Projects::default(),
+            projects: projects::Projects::load(cx),
             page: None,
             messages: messages::Messages::default(),
             asks: Vec::new(),
@@ -795,6 +794,7 @@ impl Workspace {
             this.activate(first, window, cx);
         }
         Self::start_git_poll(cx);
+        Self::watch_projects(cx);
         Self::start_wait_sweep(window, cx);
         this.start_report_poll(cx);
         this.observe_workspace_layouts(cx);
@@ -910,6 +910,7 @@ impl Workspace {
                 trunkr_ui::motion::refresh_os(cx);
                 this.keep_blinking(window, cx);
                 this.active_back_from_tearoff(cx);
+                this.look_at_projects(cx);
             }
         })
         .detach();
@@ -1143,6 +1144,9 @@ impl Workspace {
         let mut ui = json!({"sidebarVisible": self.sidebar.setting(), "sidebarWidth": width});
         for (key, value) in self.side.ui() {
             ui[key] = value;
+        }
+        if let Some(kept) = self.projects.to_save() {
+            ui["projects"] = kept;
         }
         (snap, ui)
     }
@@ -1407,6 +1411,7 @@ impl Workspace {
         // A pane taking the keys brings the panes back over any page and in front of an open
         // document, which stays open.
         self.page = None;
+        self.projects.chosen = None;
         self.side.send_back();
         // An armed close belongs to the pane it was armed on.
         if self.close_arm.pane.is_some_and(|armed| armed != id) {
@@ -1588,7 +1593,7 @@ impl Workspace {
             cell.insert("cwd".into(), home.to_string_lossy().into_owned().into());
         }
         // It belongs where the user is; its folder is the server's.
-        let place = self.place_of_tab(before);
+        let place = self.chosen_place();
         let Some(ids) = self.tabs.open_grid_tab(&action.name, 1, 1, &[Some(cell)]) else { return };
         self.tabs.set_place(self.tabs.active_index(), place);
         self.start_tab(ids, None, before, window, cx);
@@ -1624,9 +1629,11 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Ctrl+T: a terminal in the folder of the checkout the user is in, under a page (Home's
+    /// "Empty terminal") in the home folder.
     fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        let place = self.place_of_tab(self.tabs.active_index());
-        self.open_tab_at(self.launcher.fresh(), place, window, cx);
+        let place = if self.page.is_none() { self.chosen_place() } else { None };
+        self.new_tab_in(place, window, cx);
     }
 
     /// Alt+T: the tab closed last comes back with its layout, names and folders, each pane with a
@@ -1838,6 +1845,10 @@ impl Workspace {
     }
 
     fn split(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        // No pane is on screen to split: the checkout gets its first tab.
+        if self.on_empty_place() {
+            return self.new_tab(&NewTab, window, cx);
+        }
         self.restore();
         if layout::panes(self.tabs.active()).is_empty() {
             let launch = self.launcher.fresh();
@@ -1891,6 +1902,9 @@ impl Workspace {
     }
 
     fn move_focus(&mut self, toward: Toward, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_empty_place() {
+            return;
+        }
         // The panes it moves between are hidden while one is maximized: they come back first.
         self.restore();
         let rects = layout::rects(self.tabs.active(), Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 });
@@ -1916,6 +1930,9 @@ impl Workspace {
     }
 
     fn cycle_pane(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_empty_place() {
+            return;
+        }
         self.restore();
         let panes = layout::panes(self.tabs.active());
         let Some(at) = panes.iter().position(|id| *id == self.active) else {
@@ -2519,7 +2536,6 @@ impl Workspace {
             .on_action(cx.listener(Self::restart_to_update))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
-            .on_action(cx.listener(Self::put_away_tab))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::open_workspace_action))
             .on_action(cx.listener(Self::show_pane))
@@ -2640,7 +2656,9 @@ impl Render for Workspace {
             None => self.tabs.active().clone(),
         };
         // The browser panes drawn now, before their cards are.
-        let drawn = if self.page.is_none() { layout::panes(&tab) } else { Vec::new() };
+        let empty = self.on_empty_place();
+        let drawn =
+            if self.page.is_none() && !empty { layout::panes(&tab) } else { Vec::new() };
         self.prepare_browsers(&drawn, window, cx);
         self.prepare_block_panes(&drawn);
         self.retain_parts();
@@ -2660,14 +2678,17 @@ impl Render for Workspace {
                     .into_any_element()
             }
             None => {
-                let panes = self.render_node(&tab, cx);
+                let panes = match self.render_empty_place(&t, cx) {
+                    Some(view) => view,
+                    None => self.render_node(&tab, cx),
+                };
                 let view = div()
                     .relative()
                     .flex_1()
                     .min_w(px(0.0))
                     .min_h(px(0.0))
                     .child(panes)
-                    .children(self.render_all_out(&tab, &t, cx))
+                    .children(self.render_all_out(&tab, &t, cx).filter(|_| !empty))
                     .child(self.track_panes_area(cx))
                     .children(self.render_doc_cover(&t, cx))
                     // The tab fades in when it comes into view, a pane maximized on its own.

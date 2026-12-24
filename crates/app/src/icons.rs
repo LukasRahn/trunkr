@@ -172,6 +172,8 @@ pub const FILE: &[u8] = line_icon!(
 pub const FOLDER: &[u8] = line_icon!(
     r#"<path d="M4 20h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-8l-2-3H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1Z"/>"#
 );
+/// A ribbon: a saved tab.
+pub const SAVED: &[u8] = line_icon!(r#"<path d="M7 4h10v16l-5-4-5 4Z"/>"#);
 /// An arrow turning off its way: a symbolic link.
 pub const LINK: &[u8] =
     line_icon!(r#"<path d="m15 14 5-5-5-5"/>"#, r#"<path d="M4 20v-7a4 4 0 0 1 4-4h12"/>"#);

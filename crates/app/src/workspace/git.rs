@@ -63,6 +63,15 @@ impl PaneGit {
         self.root.as_ref()?.as_deref().ok()
     }
 
+    /// How far the pane's checkout is ahead of its upstream and behind it, as the last look at it
+    /// said: 0 where nobody knows.
+    pub(super) fn ahead_behind(&self) -> (i64, i64) {
+        match &self.status {
+            Some(GitStatus::Repo(repo)) => (repo.ahead.unwrap_or(0), repo.behind.unwrap_or(0)),
+            _ => (0, 0),
+        }
+    }
+
     /// The folder the shell reported, when it is not the start folder.
     pub(super) fn reported(&self) -> Option<&Path> {
         self.reported.as_deref()
@@ -133,7 +142,7 @@ struct Answer {
 }
 
 /// How many repositories' `git status` a poll round runs at once: each one walks a whole tree.
-const AT_ONCE: usize = 4;
+pub(super) const AT_ONCE: usize = 4;
 
 /// One poll round, off the main thread: the root of each pane without a verdict yet (the probe,
 /// the one call before trust), then one `git status` per repository, however many panes sit in it.
@@ -254,6 +263,8 @@ impl Workspace {
     /// Asks git about every pane in the background and shows what it answers.
     pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
         self.refresh_panes(None, cx).detach();
+        // The app's own git call may have added a worktree, removed one or switched a branch.
+        self.look_at_projects(cx);
     }
 
     /// [`Workspace::refresh_git`] for one pane only, or for every pane; done once the answers
@@ -321,6 +332,7 @@ impl Workspace {
         p.git.reported = reported;
         p.git.root = None;
         self.refresh_panes(Some(pane), cx).detach();
+        self.look_after_pane(pane, Some(dir), cx);
     }
 
     /// `work` with the git service on a background thread, then `done` with its answer here.
@@ -658,7 +670,7 @@ impl Workspace {
 
     /// A new branch in a new worktree beside the repository, opened as a pane beside `pane` or as
     /// a tab (`handleNewWorktree`). The name is asked first, a free pane name suggested.
-    fn new_worktree(
+    pub(super) fn new_worktree(
         &mut self,
         pane: PaneId,
         root: String,
@@ -680,6 +692,7 @@ impl Workspace {
         prompt(window, cx, opts, move |branch, window, cx| {
             let Some(branch) = branch else { return };
             let _ = this.update(cx, |ws, cx| {
+                let from = root.clone();
                 ws.in_background(
                     window,
                     cx,
@@ -687,6 +700,9 @@ impl Workspace {
                     move |ws, added, window, cx| match added {
                         Ok(new) => {
                             ws.open_worktree(pane, &new.path, tab, window, cx);
+                            if tab {
+                                ws.place_new_worktree(&from, &new.path, cx);
+                            }
                             toast(window, cx, format!("Worktree ready · {}", new.path));
                         }
                         Err(e) => toast_refused(window, cx, format!("Worktree: {e}")),

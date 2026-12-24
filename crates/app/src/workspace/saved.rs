@@ -58,7 +58,7 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn names(config: &Map<String, Value>, except: Option<&str>) -> Vec<String> {
+pub(super) fn names(config: &Map<String, Value>, except: Option<&str>) -> Vec<String> {
     let list = config.get("workspaces").and_then(Value::as_array).cloned().unwrap_or_default();
     let others = list.iter().filter(|w| except.is_none_or(|id| text(w, "id") != id));
     others.map(|w| text(w, "name").to_owned()).collect()
@@ -383,7 +383,7 @@ impl Workspace {
     }
 
     /// The override keys of the synced folders that are missing on this device, probed off the UI
-    /// thread, for the sidebar's re-link tags. A network path counts as there and is never probed:
+    /// thread, for the sidebar and Home. A network path counts as there and is never probed:
     /// on Windows the probe opens an SMB connection, offering the user's NTLM hash to whatever
     /// server a synced config names.
     pub(super) fn refresh_missing(&mut self, cx: &mut Context<Self>) {
@@ -401,17 +401,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-
-    /// The sidebar's re-link tag: the folder picked becomes this device's folder for `key`.
-    pub(super) fn relink(&mut self, key: String, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
-        pick_relink(key, cx, move |cx| {
-            let _ = this.update(cx, |ws, cx| {
-                ws.refresh_missing(cx);
-                cx.notify();
-            });
-        });
     }
 
     /// A name, required and unique, and the tab holding `pane` becomes a workspace. Cancel leaves
@@ -545,8 +534,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let home = trunkr_config::paths::home_dir().unwrap_or_default();
+        self.new_saved_tab(home.to_string_lossy().into_owned(), window, cx);
+    }
+
+    /// The wizard on a new saved tab in `folder`.
+    pub(super) fn new_saved_tab(
+        &mut self,
+        folder: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = WizardStart { folder, ..WizardStart::default() };
         let pickers = pickers(&self.launcher, cx);
-        let start = WizardStart { folder: pickers.home.clone(), ..WizardStart::default() };
         let wizard = cx.new(|cx| Wizard::new(None, start, pickers, window, cx));
         self.show_wizard(wizard, window, cx);
     }
@@ -596,7 +596,7 @@ impl Workspace {
     }
 
     /// A tab is shown: the page over the panes goes (Home, the wizard).
-    fn leave_page(&mut self) {
+    pub(super) fn leave_page(&mut self) {
         self.open.wizard = None;
         self.page = None;
     }

@@ -1,0 +1,468 @@
+//! What the user changes about the projects: a repository's trust, a folder on this device, a name,
+//! the order, and what is in the list at all. Whatever asks first keeps the project's id and looks
+//! at the end whether it is still there: a sync may have removed it meanwhile.
+
+use std::path::Path;
+use std::rc::Rc;
+
+use gpui::{Context, PathPromptOptions, Window};
+use serde_json::Value;
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::path_links::{is_network_path, remap_path};
+use trunkr_core::projects::{self, GitState, Place, Project, Trouble, checkout_name};
+use trunkr_core::sftp::visible_name;
+use trunkr_core::workspaces::{self, MAX_WORKSPACES};
+use trunkr_core::{home::same_path, layout::PaneId};
+use trunkr_git::service::{Git, PaneRoot, Trust};
+use trunkr_ui::{CheckText, PromptOptions, confirm, flash, flash_refused, prompt};
+
+use super::WINDOWS;
+use super::watch::is_whole;
+use crate::config::{self, AppConfig};
+use crate::workspace::Workspace;
+use crate::workspace::saved::{names, new_id};
+
+const REMOVED: &str = "This project was removed";
+
+impl Workspace {
+    /// The project saved entry `id` is in.
+    pub(in crate::workspace) fn project_of_entry(&self, id: &str) -> Option<&Project> {
+        self.projects.built.iter().find(|p| p.entries.iter().any(|entry| entry == id))
+    }
+
+    pub(in crate::workspace) fn ask_trust(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.project_of_entry(id) else { return };
+        let title = format!("Trust \u{201c}{}\u{201d}?", visible_name(&project.name));
+        let (id, folder) = (id.to_owned(), project.folder.clone());
+        let body = Trouble::Untrusted.tip(&folder, false);
+        let this = cx.weak_entity();
+        confirm(window, cx, title, body, "Trust", "Not now", move |yes, window, cx| {
+            if yes {
+                let _ = this.update(cx, |ws, cx| ws.trust_project(&id, folder, window, cx));
+            }
+        });
+    }
+
+    /// The user vouched for the repository on `folder`, the one the question was about.
+    fn trust_project(
+        &mut self,
+        id: &str,
+        folder: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let there = self.project_of_entry(id).is_some_and(|p| p.folder == folder);
+        if !there {
+            return flash_refused(window, cx, REMOVED);
+        }
+        let on = folder.clone();
+        let work = move |git: &Git| {
+            let root = git.resolve_root(&on).map_err(|why| why.message())?;
+            if !is_whole(&root, &on) {
+                return Err("The folder changed. Try again");
+            }
+            match git.trust(&PaneRoot { root, reported: false }, None) {
+                Trust::Trusted(_) => Ok(()),
+                Trust::Refused(why) => Err(why),
+                Trust::Confirm(_) => Err("The folder changed. Try again"),
+            }
+        };
+        self.in_background(window, cx, work, move |ws, done, window, cx| {
+            if let Err(why) = done {
+                flash_refused(window, cx, why);
+            }
+            ws.project_changed(&folder, cx);
+            ws.refresh_git(cx);
+        });
+    }
+
+    /// "Find folder…", "Change folder…": the folder picked is the project's on this device.
+    pub(in crate::workspace) fn pick_project_folder(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use this folder".into()),
+        });
+        let id = id.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let path = path.to_string_lossy().into_owned();
+            let _ = this
+                .update_in(cx, |ws, window, cx| ws.move_project_folder(&id, &path, window, cx));
+        })
+        .detach();
+    }
+
+    /// The project's folder is `path` on this device from now on. Its tabs stay in it.
+    pub(super) fn move_project_folder(
+        &mut self,
+        id: &str,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.project_of_entry(id).cloned() else {
+            return flash_refused(window, cx, REMOVED);
+        };
+        let from = project.folder.as_str();
+        config::update(cx, |c| {
+            projects::relink(c, &project, &self.saved.missing, path, WINDOWS)
+        });
+        if !from.is_empty() {
+            let moved = |place: &Place| {
+                let there = same_path(&place.project, from, WINDOWS);
+                (there || place.project == project.id).then(|| {
+                    let own = if there { path } else { &place.project };
+                    Place::here(own, &remap_path(&place.folder, from, path))
+                })
+            };
+            for index in 0..self.tabs.count() {
+                if let Some(place) = self.tabs.place(index).and_then(moved) {
+                    self.tabs.set_place(index, Some(place));
+                }
+            }
+            if let Some(place) = self.projects.chosen.as_ref().and_then(moved) {
+                self.projects.chosen = Some(place);
+            }
+            let kept = &mut self.projects.kept;
+            let folders = kept.names.iter_mut().map(|(folder, _)| folder);
+            for folder in folders.chain(&mut kept.folded_checkouts) {
+                *folder = remap_path(folder, from, path);
+            }
+        }
+        self.refresh_projects(cx);
+        self.refresh_missing(cx);
+        self.look_at_project(path, true, cx);
+        self.offer_restart(&project.entries, window, cx);
+        cx.notify();
+    }
+
+    /// The open tabs of the saved `entries` that run in another folder than their project has now
+    /// restart there once the user says so: that ends what runs in them.
+    fn offer_restart(
+        &mut self,
+        entries: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let elsewhere = |id: &&String| {
+            let tab = self.tabs.tab_of_workspace(id).and_then(|index| self.tabs.tab(index));
+            let root = self.workspace_root(id, cx);
+            let runs_in = tab.and_then(|tab| tab.open_root.as_deref());
+            workspaces::restart_after_move(true, runs_in, root.as_deref())
+        };
+        let ids: Vec<String> = entries.iter().filter(elsewhere).cloned().collect();
+        if ids.is_empty() {
+            return;
+        }
+        let this = cx.weak_entity();
+        confirm(
+            window,
+            cx,
+            "Restart panes in the new folder?",
+            "What runs in them ends. Later leaves them in the old folder.",
+            "Restart panes",
+            "Later",
+            move |restart, window, cx| {
+                if restart {
+                    let _ = this.update(cx, |ws, cx| {
+                        ids.iter().for_each(|id| ws.reroot_open_tab(id, window, cx));
+                    });
+                }
+            },
+        );
+    }
+
+    /// A new name for saved entry `id`: the project's own where it leads one. Its open tab follows.
+    pub(in crate::workspace) fn ask_rename_entry(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(config) = cx.try_global::<AppConfig>().map(|c| &c.0.config) else { return };
+        let Some(entry) = workspaces::find(config, id) else { return };
+        let initial = entry["name"].as_str().unwrap_or_default().to_owned();
+        let taken = names(config, Some(id));
+        let leads = self.projects.built.iter().any(|p| p.id == id);
+        let (title, noun) =
+            if leads { ("Rename project", "project") } else { ("Rename saved tab", "saved tab") };
+        let validate: CheckText = Rc::new(move |name: &str| {
+            let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+            workspaces::validate_unique_name(name, &taken, noun)
+                .map_or(Ok(()), |why| Err(why.into()))
+        });
+        let opts = PromptOptions {
+            title: title.into(),
+            initial: initial.into(),
+            placeholder: "Name".into(),
+            ok_label: "Rename".into(),
+            cancel_label: "Cancel".into(),
+            validate: Some(validate),
+        };
+        let (this, id) = (cx.weak_entity(), id.to_owned());
+        prompt(window, cx, opts, move |name, window, cx| {
+            let Some(name) = name else { return };
+            let _ = this.update(cx, |ws, cx| ws.rename_entry(&id, &name, window, cx));
+        });
+    }
+
+    pub(super) fn rename_entry(
+        &mut self,
+        id: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+        let Some(entry) = config.and_then(|c| workspaces::find(c, id)) else {
+            return flash_refused(window, cx, REMOVED);
+        };
+        // Both stay as they are: only the name is asked.
+        let pick = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+        let (command, shell) = (pick("startCommand"), pick("shell"));
+        config::update(cx, |c| {
+            workspaces::edit(c, id, name, command.as_deref(), shell.as_deref())
+        });
+        if let Some(index) = self.tabs.tab_of_workspace(id) {
+            self.tabs.rename_tab(index, name);
+        }
+        self.refresh_projects(cx);
+        cx.notify();
+    }
+
+    /// A name for the row of the checkout in `folder`, on this device; blank brings its branch
+    /// back. The branch itself keeps its name.
+    pub(in crate::workspace) fn ask_rename_checkout(
+        &mut self,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut all = self.projects.built.iter().flat_map(|p| &p.checkouts);
+        let Some(checkout) = all.find(|c| c.folder == folder) else { return };
+        let mut unnamed = checkout.clone();
+        let initial = unnamed.name.take().unwrap_or_default();
+        let opts = PromptOptions {
+            title: "Rename worktree".into(),
+            initial: initial.into(),
+            placeholder: visible_name(&checkout_name(&unnamed, false).unwrap_or_default()).into(),
+            ok_label: "Rename".into(),
+            cancel_label: "Cancel".into(),
+            validate: Some(Rc::new(|_| Ok(()))),
+        };
+        let (this, folder) = (cx.weak_entity(), folder.to_owned());
+        prompt(window, cx, opts, move |name, _, cx| {
+            let Some(name) = name else { return };
+            let _ = this.update(cx, |ws, cx| {
+                ws.keep(|kept, _| kept.set_name(&folder, &name, WINDOWS), cx);
+            });
+        });
+    }
+
+    /// Hides project `id`, on every device, or shows it again. Its tabs run on.
+    pub(in crate::workspace) fn hide_project(
+        &mut self,
+        id: &str,
+        hide: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.project_of_entry(id) else {
+            return flash_refused(window, cx, REMOVED);
+        };
+        let ids = project.entries.clone();
+        config::update(cx, |c| {
+            workspaces::set_hidden(c, &ids, hide).unwrap_or_else(|_| c.clone())
+        });
+        self.refresh_projects(cx);
+        flash(window, cx, if hide { "Moved to Hidden" } else { "Shown again" });
+        cx.notify();
+    }
+
+    /// Asks, then takes the project off the list with all its saved tabs. The disk is left alone;
+    /// its open tabs run on under "Other tabs".
+    pub(in crate::workspace) fn ask_remove_project(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.project_of_entry(id) else { return };
+        let title = format!("Remove \u{201c}{}\u{201d} from Trunkr?", visible_name(&project.name));
+        let mut body = "The folder and its worktrees stay on disk.".to_owned();
+        let saved = project.checkouts.iter().flat_map(|c| &c.saved).filter(|s| !s.bare).count();
+        match saved {
+            0 => {}
+            1 if project.entries.len() == 1 => {}
+            1 => body += " Its saved tab is deleted on every device.",
+            _ => body += &format!(" Its {saved} saved tabs are deleted on every device."),
+        }
+        let (this, ids) = (cx.weak_entity(), project.entries.clone());
+        confirm(window, cx, title, body, "Remove", "Cancel", move |yes, window, cx| {
+            if yes {
+                let _ = this.update(cx, |ws, cx| ws.remove_entries(&ids, window, cx));
+            }
+        });
+    }
+
+    /// Asks, then deletes the closed saved tab `id`. The one its project stands on only loses its
+    /// layout, so the project keeps its id, its name and its About.
+    pub(in crate::workspace) fn ask_delete_saved(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+        let Some(entry) = config.and_then(|c| workspaces::find(c, id)) else { return };
+        let name = visible_name(entry["name"].as_str().unwrap_or_default());
+        let title = format!("Delete saved tab \u{201c}{name}\u{201d}?");
+        let body = "It is deleted on every device. Files on disk stay.";
+        let (this, id) = (cx.weak_entity(), id.to_owned());
+        confirm(window, cx, title, body, "Delete", "Cancel", move |yes, window, cx| {
+            if yes {
+                let _ = this.update(cx, |ws, cx| ws.delete_saved(id, window, cx));
+            }
+        });
+    }
+
+    pub(super) fn delete_saved(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.projects.built.iter().any(|p| p.id == id) {
+            config::update(cx, |c| workspaces::clear_layout(c, &id));
+            self.refresh_projects(cx);
+            cx.notify();
+        } else {
+            self.remove_entries(&[id], window, cx);
+        }
+    }
+
+    pub(super) fn remove_entries(
+        &mut self,
+        ids: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+        if !config.is_some_and(|c| ids.iter().any(|id| workspaces::find(c, id).is_some())) {
+            return flash_refused(window, cx, REMOVED);
+        }
+        config::update(cx, |c| ids.iter().fold(c.clone(), |c, id| workspaces::remove(&c, id)));
+        // Their tabs become plain ones, which stay in the project while it has another entry.
+        self.refresh_projects(cx);
+        self.commit_layouts(cx);
+        cx.notify();
+    }
+
+    /// The project dragged onto another one's row takes its place, on this device.
+    pub(in crate::workspace) fn move_project(
+        &mut self,
+        id: &str,
+        onto: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep(|kept, projects| kept.move_project(projects, id, onto), cx);
+    }
+
+    pub(in crate::workspace) fn fold_project(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(project) = self.project_of_entry(id).cloned() else { return };
+        // Folded, it lists the first few again.
+        self.projects.all_shown.remove(&project.id);
+        self.keep(|kept, _| kept.fold(&project, !kept.is_folded(&project)), cx);
+    }
+
+    pub(in crate::workspace) fn fold_checkout(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let fold = !self.projects.kept.is_checkout_folded(folder, WINDOWS);
+        self.keep(|kept, _| kept.fold_checkout(folder, fold, WINDOWS), cx);
+    }
+
+    /// The folder the loose tab holding `pane` can be added as a project with: its first local
+    /// pane's, as long as it is there and is not the home folder.
+    pub(in crate::workspace) fn addable_folder(&self, pane: PaneId) -> Option<String> {
+        let index = self.tab_index_of_pane(pane)?;
+        if self.spot_of_tab(index).is_some() {
+            return None;
+        }
+        let folder = self.tab_folder(index)?;
+        let away = !is_network_path(&folder) && !same_path(&folder, &self.projects.home, WINDOWS);
+        (away && Path::new(&folder).is_dir()).then_some(folder)
+    }
+
+    /// The loose tab's folder becomes a project, and the tab is in it.
+    pub(in crate::workspace) fn add_as_project(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(folder) = self.addable_folder(pane) else { return };
+        let Some(config) = cx.try_global::<AppConfig>().map(|c| &c.0.config) else { return };
+        let taken = names(config, None);
+        if taken.len() >= MAX_WORKSPACES {
+            let full = format!("At most {MAX_WORKSPACES} projects and saved tabs");
+            return flash_refused(window, cx, full);
+        }
+        let last = Path::new(&folder).file_name().map(|name| name.to_string_lossy().into_owned());
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        // A drive has no name of its own.
+        let name = projects::free_name(last.as_deref().unwrap_or(&folder), &taken);
+        let id = new_id();
+        let now = epoch_now_ms();
+        let entry =
+            workspaces::new_workspace(&id, &name, &folder, (1, 1), now, None, None, None);
+        let open = self.open_workspaces();
+        config::update(cx, |c| workspaces::upsert(c, &entry, MAX_WORKSPACES, &open));
+        self.refresh_projects(cx);
+        self.look_at_project(&folder, true, cx);
+        cx.notify();
+    }
+
+    /// The root git works in for project `id`: only a repository the user trusted has one here.
+    pub(in crate::workspace) fn trusted_root(&self, id: &str) -> Option<String> {
+        let project = self.project_of_entry(id)?;
+        let repo = project.git == GitState::Repo;
+        self.root_of(&project.folder).filter(|_| repo)
+    }
+
+    /// Opens `folder` in the system's file manager: nothing but a folder, whatever a synced path
+    /// names.
+    pub(in crate::workspace) fn open_in_system(
+        &mut self,
+        folder: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let look = cx.background_executor().spawn({
+            let folder = folder.clone();
+            async move { Path::new(&folder).is_dir() }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let there = look.await;
+            let _ = this.update_in(cx, |_, window, cx| {
+                if there {
+                    cx.open_with_system(Path::new(&folder));
+                } else {
+                    flash_refused(window, cx, "The folder is not on this PC");
+                }
+            });
+        })
+        .detach();
+    }
+}

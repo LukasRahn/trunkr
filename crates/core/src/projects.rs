@@ -12,7 +12,7 @@ use crate::home::{inside, path_key, same_path};
 use crate::js::js_truthy;
 use crate::mcp_library::workspace_choice;
 use crate::pane_names::is_first_name;
-use crate::path_links::{effective_path, ws_link_key};
+use crate::path_links::{effective_path, set_path_link, ws_link_key};
 use crate::sftp::visible_name;
 use crate::shell::PaneLaunch;
 use crate::tree::{Node, all_leaves, normalize_tree};
@@ -560,6 +560,39 @@ pub fn shown_checkouts(
     (every.filter(|i| !hidden.contains(i)).collect(), hidden.len())
 }
 
+/// `project` on `path` on this device: the re-link of every entry on its own folder, and of every
+/// other one that was synced with the same folder and is `missing` here (its keys as
+/// [`ws_link_key`] has them). Moved alone, one entry would leave its project.
+pub fn relink(
+    config: &Config,
+    project: &Project,
+    missing: &HashSet<String>,
+    path: &str,
+    windows: bool,
+) -> Config {
+    let list = config.get("workspaces").and_then(Value::as_array).into_iter().flatten();
+    let root = |w: &Value| text(w, "rootCwd").unwrap_or_default().to_owned();
+    let entries: Vec<(&str, String)> = list.filter_map(|w| Some((text(w, "id")?, root(w)))).collect();
+    let own = |id: &str| project.checkouts[0].saved.iter().any(|saved| saved.id == id);
+    let synced = |root: &str| entries.iter().any(|(id, r)| own(id) && same_path(r, root, windows));
+    let moves = |id: &str, root: &str| {
+        own(id) || (!root.is_empty() && missing.contains(&ws_link_key(id)) && synced(root))
+    };
+    let moved = entries.iter().filter(|(id, root)| moves(id, root));
+    moved.fold(config.clone(), |config, (id, root)| {
+        // Back on the synced folder there is nothing to keep.
+        let link = Some(path).filter(|path| !same_path(path, root, windows));
+        set_path_link(&config, &ws_link_key(id), link)
+    })
+}
+
+/// `name`, or with a number after it where one of `taken` has that name already, in any case.
+pub fn free_name(name: &str, taken: &[&str]) -> String {
+    let free = |name: &str| !taken.iter().any(|t| t.trim().to_lowercase() == name.to_lowercase());
+    let numbered = (2..).map(|n| format!("{name} {n}"));
+    std::iter::once(name.to_owned()).chain(numbered).find(|name| free(name)).unwrap_or_default()
+}
+
 /// What the panes of a tab take from the level above their own picks. `own` is the saved entry the
 /// tab shows, `ids` all entries of its project, the lead first; both empty for a loose tab. The
 /// shell and the start command are the entry's own; a tab without one takes the lead's shell and
@@ -687,6 +720,34 @@ mod tests {
         assert_eq!(folders(first), ["/code/shop"]);
         let saved: Vec<&str> = first.checkouts[0].saved.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(saved, ["shop", "agents"]);
+    }
+
+    /// A project found again takes the entries of its folder along that are missing too, and none
+    /// that is somewhere of its own; put back where it was synced, no link stays behind.
+    #[test]
+    fn a_project_on_another_folder_stays_one_project() {
+        let mut c = workspaces(vec![
+            entry("shop", "/code/shop"),
+            entry("agents", "/code/shop"),
+            entry("mine", "/code/shop"),
+            entry("docs", "/code/docs"),
+        ]);
+        let links = json!({"links": {"workspace:mine": "/own", "workspace:agents": "/lost"}});
+        c.insert("pathLinks".into(), links);
+        let missing = ["shop", "agents", "docs"].map(ws_link_key).into_iter().collect();
+        let all = built(&c, &HashMap::new());
+        let moved = relink(&c, &all[0], &missing, "/new/shop", false);
+        let all = built(&moved, &HashMap::new());
+        assert_eq!(ids(&all), [vec!["shop", "agents"], vec!["mine"], vec!["docs"]]);
+        assert_eq!(all[0].folder, "/new/shop");
+        let back = relink(&moved, &all[0], &HashSet::new(), "/code/shop", false);
+        assert_eq!(back["pathLinks"]["links"], json!({"workspace:mine": "/own"}));
+    }
+
+    #[test]
+    fn a_taken_name_gets_a_number() {
+        assert_eq!(free_name("shop", &["docs"]), "shop");
+        assert_eq!(free_name("shop", &["Shop ", "shop 2"]), "shop 3");
     }
 
     #[test]

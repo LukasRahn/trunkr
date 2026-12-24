@@ -347,9 +347,9 @@ impl Workspace {
                     self.sound(kind, cx);
                 }
             }
-            // Its tab, put away, comes back to the open tabs (#763).
-            if asks {
-                self.bring_back_tab_of(id);
+            // Agents make worktrees in their turns.
+            if kind == Kind::Done {
+                self.look_after_pane(id, None, cx);
             }
         }
         self.keep_blinking(window, cx);
