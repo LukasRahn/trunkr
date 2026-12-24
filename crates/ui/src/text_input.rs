@@ -1139,6 +1139,8 @@ struct Prepaint {
     first: usize,
     selection: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
+    /// The caret's row, also while the caret blinks off.
+    caret_row: Bounds<Pixels>,
     scroll: Point<Pixels>,
     widest: Pixels,
     /// Where the text shows: the bounds less the scrollbar's gutter.
@@ -1327,15 +1329,9 @@ impl Element for TextElement {
                 ));
             }
         }
-        let caret = (sel.is_empty() && input.caret_on).then(|| {
-            fill(
-                Bounds::new(
-                    point(origin.x + caret_x, origin.y + caret_y),
-                    size(px(1.0), line_height),
-                ),
-                hsla(t.text),
-            )
-        });
+        let caret_row =
+            Bounds::new(point(origin.x + caret_x, origin.y + caret_y), size(px(1.0), line_height));
+        let caret = (sel.is_empty() && input.caret_on).then(|| fill(caret_row, hsla(t.text)));
         let thumb = bar.then(|| {
             let (top, length) =
                 thumb_metrics(view.height.as_f32(), content_h.as_f32(), scroll.y.as_f32());
@@ -1373,6 +1369,7 @@ impl Element for TextElement {
             first,
             selection,
             caret,
+            caret_row,
             scroll,
             widest,
             mask,
@@ -1393,6 +1390,7 @@ impl Element for TextElement {
     ) {
         let focus = self.input.read(cx).focus.clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.input.clone()), cx);
+        crate::note_typing(&focus, bounds, prepaint.caret_row, window, cx);
         let Some(layout) = prepaint.layout.take() else { return };
         let (origin, line_height, first) = (layout.origin, layout.line_height, prepaint.first);
         let lines = std::mem::take(&mut prepaint.lines);

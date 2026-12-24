@@ -694,7 +694,7 @@ impl OverlayHost {
 
 /// Shows `text` in the window's toast: bottom centre, gone its reading time after the last
 /// message, but not while the pointer rests on it. For what answers the user's own action; what
-/// comes on its own is a notice that stays (the app's `Workspace::notice`, #394).
+/// comes on its own is a message at the top right (the app's `Workspace::say`, #394).
 pub fn toast(window: &Window, cx: &mut App, text: impl Into<SharedString>) {
     show(window, cx, text.into(), false);
 }
