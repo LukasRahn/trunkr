@@ -366,11 +366,11 @@ pub fn validate_unique_name(name: &str, existing: &[&str], noun: &str) -> Option
     Some(format!("{article} {noun} named \"{trimmed}\" already exists"))
 }
 
-/// After an edit, whether to offer restarting the open tab's panes in the workspace's folder:
-/// only when the edit moved the folder and it is now elsewhere than where they run. Moving it back
-/// after a Later leaves nothing to restart.
-pub fn restart_after_move(moved: bool, runs_in: Option<&str>, root: Option<&str>) -> bool {
-    moved && root.is_some() && runs_in != root
+/// After a workspace's folder moved, whether to offer restarting its open tab's panes there: only
+/// when it is now elsewhere than where they run. Moving it back after a Later leaves nothing to
+/// restart.
+pub fn restart_after_move(runs_in: Option<&str>, root: Option<&str>) -> bool {
+    root.is_some() && runs_in != root
 }
 
 /// A linked tab's title is its workspace's name (`canRenameLinkedTab`). Other workspaces
@@ -382,7 +382,7 @@ pub fn linked_tab_name_error(config: &Config, id: Option<&str>, name: &str) -> O
         .filter(|w| id_of(w) != Some(id))
         .filter_map(|w| w.get("name").and_then(Value::as_str))
         .collect();
-    validate_unique_name(name, &others, "workspace")
+    validate_unique_name(name, &others, "saved tab")
 }
 
 #[cfg(test)]
@@ -392,11 +392,10 @@ mod tests {
 
     #[test]
     fn a_restart_is_offered_only_away_from_where_the_panes_run() {
-        assert!(restart_after_move(true, Some("/old"), Some("/new")));
+        assert!(restart_after_move(Some("/old"), Some("/new")));
         // Moved back after a Later: the panes already run there.
-        assert!(!restart_after_move(true, Some("/old"), Some("/old")));
-        assert!(!restart_after_move(false, Some("/old"), Some("/new")));
-        assert!(!restart_after_move(true, Some("/old"), None));
+        assert!(!restart_after_move(Some("/old"), Some("/old")));
+        assert!(!restart_after_move(Some("/old"), None));
     }
 
     #[test]

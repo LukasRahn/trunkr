@@ -765,20 +765,27 @@ pub(super) mod tests {
     }
 
     /// The projects lead a moved repository's tabs along, and find their folder for every entry.
+    /// Only an open saved tab is asked about, as its panes run in the old folder.
     #[gpui::test]
     fn a_projects_tabs_go_with_its_folder(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
-        let [new] = &folders(&root, ["new"]);
-        let tabs = vec![tab(1, "1", "/shop/src", None)];
+        let [new, other] = &folders(&root, ["new", "other"]);
+        let tabs = vec![tab(1, "1", "/shop/src", None), tab(2, "Docs", "/docs", Some("docs"))];
         let (view, cx) = setup(cx, tabs);
         cx.update(|_, cx| assert_eq!(view.read(cx).trouble((0, 0)), Some(Trouble::Missing)));
         change(&view, cx, |ws, window, cx| ws.move_project_folder("shop", new, window, cx));
-        assert_eq!(places(&view, cx), [at(new)]);
+        assert_eq!(places(&view, cx), [at(new), at("/docs")]);
+        let asked = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count())
+        };
         cx.update(|_, cx| {
             let ws = view.read(cx);
             assert_eq!(ws.projects.built[0].entries, ["shop", "api"]);
             assert_eq!(ws.trouble((0, 0)), None);
         });
+        assert_eq!(asked(cx), 0, "none of its saved tabs is open");
+        change(&view, cx, |ws, window, cx| ws.move_project_folder("docs", other, window, cx));
+        assert_eq!(asked(cx), 1);
     }
 
     /// The entry a tab shows goes (removed here, or by a sync): the tab stays in the project

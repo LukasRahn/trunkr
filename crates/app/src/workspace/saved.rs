@@ -729,35 +729,10 @@ impl Workspace {
         self.close_wizard(window, cx);
         self.refresh_missing(cx);
         // Its open panes still run in the old folder, and Memory, git and every agent there follow
-        // the shell (#821). Asked, never done unasked: a restart ends whatever runs in them. Only
-        // when the folder moved away from where they RUN: moving it back after a Later asks nothing.
-        let Some(index) = self.tabs.tab_of_workspace(&s.id) else { return };
-        let runs_in = self.tabs.tab(index).and_then(|t| t.open_root.clone());
-        let root = self.workspace_root(&s.id, cx);
-        if !workspaces::restart_after_move(moved, runs_in.as_deref(), root.as_deref()) {
-            return;
+        // the shell (#821).
+        if moved {
+            self.offer_restart(std::slice::from_ref(&s.id), window, cx);
         }
-        let body = format!(
-            "\u{201c}{}\u{201d} is open, and its panes are still running in the old folder. \
-             Restarting them ends whatever runs there, scrollback included. Later leaves them \
-             there until you close and reopen the workspace, or restart Trunkr.",
-            self.tabs.title(index)
-        );
-        let this = cx.weak_entity();
-        let id = s.id.clone();
-        confirm(
-            window,
-            cx,
-            "Restart panes in the new folder?",
-            body,
-            "Restart panes",
-            "Later",
-            move |restart, window, cx| {
-                if restart {
-                    let _ = this.update(cx, |ws, cx| ws.reroot_open_tab(&id, window, cx));
-                }
-            },
-        );
     }
 
     /// This device's folder for workspace `id`: its re-link, else the synced one.

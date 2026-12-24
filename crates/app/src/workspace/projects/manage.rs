@@ -145,14 +145,21 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The open tabs of the saved `entries` that run in another folder than their project has now
-    /// restart there once the user says so: that ends what runs in them.
-    fn offer_restart(&mut self, entries: &[String], window: &mut Window, cx: &mut Context<Self>) {
+    /// The open tabs of the saved `entries` that run in another folder than theirs is now restart
+    /// there once the user says so: that ends what runs in them. Moved back to where they run after a
+    /// Later, nothing is asked.
+    pub(in crate::workspace) fn offer_restart(
+        &mut self,
+        entries: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let elsewhere = |id: &&String| {
             let tab = self.tabs.tab_of_workspace(id).and_then(|index| self.tabs.tab(index));
             let root = self.workspace_root(id, cx);
-            let runs_in = tab.and_then(|tab| tab.open_root.as_deref());
-            workspaces::restart_after_move(true, runs_in, root.as_deref())
+            tab.is_some_and(|tab| {
+                workspaces::restart_after_move(tab.open_root.as_deref(), root.as_deref())
+            })
         };
         let ids: Vec<String> = entries.iter().filter(elsewhere).cloned().collect();
         if ids.is_empty() {
