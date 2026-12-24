@@ -1323,7 +1323,7 @@ impl Element for TextElement {
                         point(origin.x + x0, top),
                         point(origin.x + x1, top + line_height),
                     ),
-                    hsla(t.ring()),
+                    hsla(t.selection()),
                 ));
             }
         }

@@ -129,7 +129,7 @@ fn show(id: &str, name: String, form: Entity<AboutForm>, window: &mut Window, cx
     opts.close_button = true;
     opts.focus = 1;
     opts.focus_view = Some(area.focus_handle(cx));
-    opts.width = 440.0;
+    opts.width = 480.0;
     let id = id.to_owned();
     open_dialog(window, cx, opts, move |save, window, cx| {
         if save {

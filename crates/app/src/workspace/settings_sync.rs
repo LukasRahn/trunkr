@@ -41,14 +41,14 @@ fn link(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) ->
     Button::new(id, label).size(Size::Compact).variant(ButtonVariant::Ghost)
 }
 
-/// An accent text link: the reset and the details toggle.
+/// A text link: the reset and the details toggle.
 fn text_link(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> Button {
     Button::new(id, label).variant(ButtonVariant::Link)
 }
 
 fn dot(level: Level, t: &ChromeTheme) -> Div {
     let colour = match level {
-        Level::Ok => t.accent,
+        Level::Ok => t.text,
         Level::Warn => t.warning,
         Level::Error => t.danger,
         Level::Idle => t.text_faint,
@@ -421,7 +421,7 @@ fn relink_list(missing: &[PathIssue], t: &ChromeTheme) -> Div {
         .child(
             div()
                 .text_size(px(tokens::UI_FONT_XS))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(hsla(t.danger))
                 .child("Not on this device"),
         )

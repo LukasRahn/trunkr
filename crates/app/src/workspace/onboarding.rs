@@ -629,7 +629,7 @@ impl Workspace {
             .py(px(18.0))
             .bg(hsla(t.bg_elev))
             .border_1()
-            .border_color(hsla(t.border_active))
+            .border_color(hsla(t.border))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
             .shadow(vec![shadow(tokens::SHADOW_MODAL)])
             .child(probe(&self.onboarding.spots.card))
@@ -695,12 +695,11 @@ fn chips(combos: &[Vec<String>], t: &ChromeTheme) -> Vec<Div> {
             .py(px(1.0))
             .rounded(trunkr_ui::rpx(4.0))
             .font_family(trunkr_ui::mono_font())
-            .text_size(px(11.0))
+            .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text))
             .bg(hsla(t.bg_active))
             .border_1()
             .border_color(hsla(t.border))
-            .shadow(vec![shadow(tokens::Shadow { y: 1.0, blur: 0.0, alpha: 0.4 })])
             .child(token.clone())
     };
     let mut out = Vec::new();
@@ -799,7 +798,7 @@ impl Render for WhatsNew {
                                 .h(px(20.0))
                                 .flex()
                                 .items_center()
-                                .child(icons::icon(glyph, 15.0).text_color(hsla(t.accent))),
+                                .child(icons::icon(glyph, 16.0).text_color(hsla(t.text_dim))),
                         )
                         .child(text)
                         .into_any_element(),

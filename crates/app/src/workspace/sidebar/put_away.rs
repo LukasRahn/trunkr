@@ -2,9 +2,7 @@
 //! at the foot of Tabs. It comes back by itself once an agent in it needs the user (a question,
 //! an approval, a card its call waits on), and as it was when picked there.
 
-use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, ClickEvent, Context, SharedString, Window, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::PaneId;
 use trunkr_pulse::state::roll_up;
@@ -138,7 +136,6 @@ impl Workspace {
                     .rounded(trunkr_ui::rpx(7.0))
                     .cursor_pointer()
                     .text_size(px(tokens::UI_FONT_SM))
-                    .font_weight(FontWeight::MEDIUM)
                     .text_color(hsla(t.text_dim))
                     .hover(|s| s.bg(hsla(t.hover)))
                     .child(div().flex_none().size(px(16.0)))

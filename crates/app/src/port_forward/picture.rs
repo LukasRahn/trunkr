@@ -40,7 +40,7 @@ const WALL_W: f32 = 26.0;
 const BRICK_H: f32 = 10.0;
 /// The wall's hole, around the tunnel.
 const HOLE: f32 = 26.0;
-const LABEL_H: f32 = 14.0;
+const LABEL_H: f32 = 16.0;
 /// The least of the way from This PC to the server, and of the one on to a third machine, which
 /// stays short: the tunnel gets the room.
 const TUNNEL_MIN: f32 = 70.0;
@@ -93,7 +93,7 @@ impl Look {
         match self {
             Look::Off => t.border_active,
             Look::Connecting => t.warning,
-            Look::On => t.accent,
+            Look::On => t.text,
             Look::Failed => t.danger,
         }
     }
@@ -129,7 +129,7 @@ pub(crate) fn status_colour(status: &Status, t: &ChromeTheme) -> Option<Rgba> {
     match status {
         Status::Off => None,
         Status::Connecting { .. } => Some(t.warning),
-        Status::On => Some(t.accent),
+        Status::On => Some(t.text),
         Status::Failed(_) => Some(t.danger),
     }
 }
@@ -226,8 +226,6 @@ pub(crate) fn picture(p: Picture, t: &ChromeTheme, cx: &App) -> Div {
         .pt(px(30.0))
         .pb(px(12.0))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-        .border_1()
-        .border_color(hsla(t.border))
         .bg(hsla(ground(t)))
         .child(row)
         .children(state)
@@ -256,8 +254,6 @@ pub(crate) fn mini(t: &ChromeTheme, cx: &App) -> Div {
         .flex()
         .items_center()
         .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-        .border_1()
-        .border_color(hsla(t.border))
         .bg(hsla(ground(t)))
         .child(pc_icon(Look::Off, false, t))
         .child(between)
@@ -278,7 +274,7 @@ fn way(min: f32, max: Option<f32>) -> Div {
 /// The light around the part of the picture being typed into.
 fn glow(t: &ChromeTheme) -> Vec<BoxShadow> {
     vec![BoxShadow {
-        color: hsla(t.accent.with_alpha(0.55)),
+        color: hsla(t.ring()),
         offset: point(px(0.0), px(0.0)),
         blur_radius: px(8.0),
         spread_radius: px(0.0),
@@ -286,9 +282,9 @@ fn glow(t: &ChromeTheme) -> Vec<BoxShadow> {
     }]
 }
 
-/// The line colour of a machine: the accent while one of its fields is typed in.
+/// The line colour of a machine: the text's while one of its fields is typed in.
 fn edge(hot: bool, t: &ChromeTheme) -> Hsla {
-    hsla(if hot { t.accent } else { t.border_active })
+    hsla(if hot { t.text } else { t.border_active })
 }
 
 /// One machine, as wide as its icon, which sits on the tunnel's line; its name above and its port
@@ -325,7 +321,7 @@ fn machine(
     div().relative().flex_none().w(px(icon_w)).h(px(HEIGHT)).child(labelled)
 }
 
-/// A port on a machine; lit while it is typed in, in the accent while the forward is on.
+/// A port on a machine; lit while it is typed in, its line brighter while the forward is on.
 fn tag(id: &'static str, text: &str, hot: bool, on: bool, t: &ChromeTheme) -> Div {
     div()
         .debug_selector(move || id.into())
@@ -337,7 +333,7 @@ fn tag(id: &'static str, text: &str, hot: bool, on: bool, t: &ChromeTheme) -> Di
         .rounded(trunkr_ui::rpx(6.0))
         .bg(hsla(t.bg_elev))
         .border_1()
-        .border_color(hsla(if hot || on { t.accent } else { t.border }))
+        .border_color(hsla(if hot || on { t.text } else { t.border }))
         .when(hot, |d| d.shadow(glow(t)))
         .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(t.text))
@@ -347,7 +343,7 @@ fn tag(id: &'static str, text: &str, hot: bool, on: bool, t: &ChromeTheme) -> Di
 /// This PC: a screen with a prompt on a stand.
 fn pc_icon(look: Look, hot: bool, t: &ChromeTheme) -> Div {
     let line = edge(hot, t);
-    let prompt = if look == Look::On { t.accent } else { t.text_faint };
+    let prompt = if look == Look::On { t.text } else { t.text_faint };
     let screen = div()
         .w(px(PC_W))
         .h(px(36.0))
@@ -480,7 +476,7 @@ fn wall(hole: Option<&str>, above: usize, below: usize, t: &ChromeTheme) -> Div 
         div()
             .h(px(LABEL_H))
             .whitespace_nowrap()
-            .text_size(px(11.0))
+            .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_faint))
             .child(hole.to_owned())
     });
@@ -584,7 +580,7 @@ fn packet(
 /// From the server to the machine past it: a line with its head, and packets while it is on.
 fn link(look: Look, t: &ChromeTheme, cx: &App) -> Div {
     let on = look == Look::On;
-    let colour = hsla(if on { t.accent } else { t.border_active });
+    let colour = hsla(if on { t.text } else { t.border_active });
     let line = div().absolute().left_0().right(px(4.0)).top(px(MID - 0.75)).h(px(1.5)).bg(colour);
     let head = div()
         .absolute()

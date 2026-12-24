@@ -258,7 +258,7 @@ pub const NAV_ADMIN: &[u8] = nav_icon!(
 pub fn nav(data: &'static [u8], active: bool, group: SharedString, t: &ChromeTheme) -> Svg {
     let svg = icon(data, 15.0);
     if active {
-        return svg.text_color(hsla(t.accent));
+        return svg.text_color(hsla(t.text));
     }
     let dim = |c: Rgba| hsla(c.with_alpha(c.a * 0.75));
     svg.text_color(dim(t.text_dim)).group_hover(group, |s| s.text_color(dim(t.text)))

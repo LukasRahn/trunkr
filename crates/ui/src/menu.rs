@@ -571,7 +571,7 @@ fn row_shell(
                     .flex_none()
                     .w(px(tokens::MENU_GUTTER))
                     .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.accent))
+                    .text_color(hsla(t.text))
                     .when(current, |d| {
                         d.debug_selector(move || format!("{prefix}-check-{i}")).child("✓")
                     }),

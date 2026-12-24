@@ -148,7 +148,6 @@ impl Render for DraggedTab {
             .border_color(hsla(t.border))
             .font_family(ui_font())
             .text_size(px(tokens::UI_FONT_SM))
-            .font_weight(FontWeight::MEDIUM)
             .text_color(hsla(t.text))
             .child(self.title.clone())
     }
@@ -213,8 +212,6 @@ impl Workspace {
             .relative()
             .flex_none()
             .p(px(6.0))
-            .border_t_1()
-            .border_color(hsla(t.border_soft()))
             .child(super::onboarding::probe(&self.onboarding.spots.account))
             .child(account_button(false, &t, cx));
         rail_card(&t, cx)
@@ -429,7 +426,6 @@ impl Workspace {
                     .pr(px(4.0))
                     .rounded(trunkr_ui::rpx(7.0))
                     .text_size(px(tokens::UI_FONT_SM))
-                    .font_weight(FontWeight::MEDIUM)
                     .text_color(hsla(t.text))
                     .when_some(fill, |d, fill| d.bg(hsla(fill)))
                     .when(!filled, |d| d.group_hover("nav-row", |s| s.bg(hsla(hover_on(fill, t)))))
@@ -628,7 +624,6 @@ impl Workspace {
                         .pr(px(4.0))
                         .rounded(trunkr_ui::rpx(7.0))
                         .text_size(px(tokens::UI_FONT_SM))
-                        .font_weight(FontWeight::MEDIUM)
                         .text_color(hsla(t.text))
                         .when_some(fill, |d, fill| d.bg(hsla(fill)))
                         .when(!doc.active, |d| {
@@ -839,7 +834,6 @@ impl Workspace {
                     .rounded(trunkr_ui::rpx(7.0))
                     .cursor_pointer()
                     .text_size(px(tokens::UI_FONT_SM))
-                    .font_weight(FontWeight::MEDIUM)
                     .text_color(hsla(t.text_dim))
                     .hover(|s| s.bg(hsla(t.hover)))
                     // The slot stays empty: a closed workspace has no panes to fold.
@@ -1084,24 +1078,21 @@ fn menu_row(row: MenuRow, id: &str, cx: &Context<Workspace>) -> MenuItem {
     }
 }
 
-/// A synced workspace whose folder is missing on this device: a danger-tinted tag that re-links on
-/// click.
+/// A synced workspace whose folder is missing on this device: a word in the danger colour that
+/// re-links on click, a "!" where only a mark fits.
 fn relink_tag(t: &ChromeTheme, compact: bool) -> Stateful<Div> {
     div()
         .id("relink")
         .flex_none()
-        // The ⚠ alone sits tighter.
-        .px(px(if compact { 4.0 } else { 5.0 }))
+        .px(px(tokens::SPACE_XS))
         .rounded(trunkr_ui::rpx(4.0))
-        .border_1()
-        .border_color(hsla(t.danger.with_alpha(0.45)))
-        .bg(hsla(t.danger.with_alpha(0.14)))
-        .hover(|s| s.bg(hsla(t.danger.with_alpha(0.26))))
+        .hover(|s| s.bg(hsla(t.danger.with_alpha(0.16))))
         .cursor_pointer()
         .text_size(px(tokens::UI_FONT_XS))
         .line_height(gpui::relative(1.5))
         .text_color(hsla(t.danger))
-        .child(if compact { "\u{26a0}" } else { "\u{26a0} re-link" })
+        .when(compact, |d| d.font_weight(FontWeight::SEMIBOLD))
+        .child(if compact { "!" } else { "Re-link" })
 }
 
 /// The heading of a group of rows that folds them: chevron, word, count, and a line to the edge.
@@ -1136,10 +1127,9 @@ fn group_heading(label: &'static str, rows: usize, folded: bool, t: &ChromeTheme
         .child(chevron)
         .child(label)
         .child(count(rows, t))
-        .child(div().flex_1().h(px(1.0)).bg(hsla(t.border_soft())))
 }
 
-/// The accent ring around the row of the pane a card points at (#688): over the row, so it moves
+/// The ring around the row of the pane a card points at (#688): over the row, so it moves
 /// nothing in it.
 fn pointed_ring(radius: f32, id: (&'static str, usize), t: &ChromeTheme) -> Div {
     div()
@@ -1150,7 +1140,7 @@ fn pointed_ring(radius: f32, id: (&'static str, usize), t: &ChromeTheme) -> Div 
         .size_full()
         .rounded(trunkr_ui::rpx(radius))
         .border_1()
-        .border_color(hsla(t.accent))
+        .border_color(hsla(t.ring()))
 }
 
 /// A row's count.
@@ -1158,7 +1148,7 @@ fn count(n: usize, t: &ChromeTheme) -> Div {
     div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(n.to_string())
 }
 
-/// A section heading: "TABS", "WORKSPACES", as Settings' and Home's (`settings::eyebrow`).
+/// A section heading: "Tabs", "Workspaces", as Settings' and Home's (`settings::eyebrow`).
 fn section(label: &'static str, t: &ChromeTheme) -> Div {
     div()
         .flex()
@@ -1170,7 +1160,7 @@ fn section(label: &'static str, t: &ChromeTheme) -> Div {
         .text_size(px(tokens::UI_FONT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(t.text_faint))
-        .child(label.to_uppercase())
+        .child(label)
 }
 
 /// [`name`] for a row without a tooltip of its own: the whole name on hover while it is cut.
@@ -1277,7 +1267,8 @@ fn rail_list() -> Div {
     div().flex().flex_col().pt(px(4.0)).px(px(6.0)).pb(px(8.0))
 }
 
-/// The sidebar's card, a theme's fill (#997) under what goes in it.
+/// The sidebar's card, a theme's fill (#997) under what goes in it: no line, its ground sets it
+/// apart.
 fn rail_card(t: &ChromeTheme, cx: &App) -> Div {
     div()
         .relative()
@@ -1286,12 +1277,9 @@ fn rail_card(t: &ChromeTheme, cx: &App) -> Div {
         .min_h(px(0.0))
         .overflow_hidden()
         .bg(hsla(t.bg))
-        .border(trunkr_ui::line())
-        .border_color(hsla(t.border))
         .rounded(trunkr_ui::rpx(CARD_RADIUS))
         .children(crate::theme::style(cx).sidebar.as_ref().map(|fill| {
-            // Inside the card's line: its radius less the line.
-            let corners = gpui::Corners::all(trunkr_ui::inner_rpx(CARD_RADIUS));
+            let corners = gpui::Corners::all(trunkr_ui::rpx(CARD_RADIUS));
             trunkr_ui::fill_layer(fill, corners).debug_selector(|| "sidebar-fill".into())
         }))
 }

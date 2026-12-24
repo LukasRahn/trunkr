@@ -93,7 +93,7 @@ impl SettingsPanel {
         let r = row_of("set-sshgrp-add");
         let add = Button::new(r.id, r.label)
             .size(Size::Compact)
-            .variant(ButtonVariant::Primary)
+            .variant(ButtonVariant::Standard)
             .on_press(cx.listener(|_, _: &Pressed, window, cx| open_group(None, window, cx)));
         let words = (r.desc.unwrap_or_default(), r.tip.unwrap_or_default());
         group_rows.push(spot(r.id, foot(words.0, ("set-sshgrp-info", words.1), add, t)));
@@ -826,7 +826,7 @@ impl Render for ProfileForm {
                 cx.notify();
             }))
             .child(if self.more { "\u{25be}" } else { "\u{25b8}" })
-            .child("MORE OPTIONS")
+            .child("More options")
             .when(count > 0, |d| d.child(format!("\u{b7} {count} set")));
         let key = self.identity_file.clone();
         let key_name = key.as_deref().map(|k| k.rsplit(['\\', '/']).next().unwrap_or(k).to_owned());
@@ -1007,7 +1007,7 @@ pub(super) fn open_profile(p: Option<Value>, focus_host: bool, window: &mut Wind
     opts.footer = Some(error.into());
     opts.focus = 2;
     opts.focus_view = Some(first);
-    opts.width = 440.0;
+    opts.width = 480.0;
     let dialog = open_dialog_handle(window, cx, opts, |_, _, _| {});
     form.update(cx, |f, _| f.dialog = dialog);
 }
@@ -1095,7 +1095,7 @@ impl Render for GroupForm {
                 .text_size(px(tokens::UI_FONT_SM))
                 .map(|d| match at {
                     Some(_) => d
-                        .border_color(hsla(t.accent))
+                        .border_color(hsla(t.ring()))
                         .bg(hsla(t.bg_active))
                         .text_color(hsla(t.text)),
                     None => d.border_color(hsla(t.border)).text_color(hsla(t.text_dim)),
@@ -1109,7 +1109,7 @@ impl Render for GroupForm {
                     div()
                         .text_size(px(tokens::UI_FONT_XS))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(hsla(t.accent))
+                        .text_color(hsla(t.text))
                         .child((n + 1).to_string())
                 }))
                 .child(div().overflow_hidden().text_ellipsis().child(name.clone()));
@@ -1197,7 +1197,7 @@ pub(super) fn open_group(g: Option<Value>, window: &mut Window, cx: &mut App) {
     opts.content = Some(form.into());
     opts.focus = 1;
     opts.focus_view = Some(first);
-    opts.width = 440.0;
+    opts.width = 480.0;
     open_dialog(window, cx, opts, |_, _, _| {});
 }
 

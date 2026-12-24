@@ -1106,16 +1106,14 @@ impl SettingsPanel {
             chips = chips.child(
                 div()
                     .id(("set-startcmd", i))
-                    .px(px(11.0))
-                    .py(px(3.0))
-                    .rounded_full()
+                    .px(px(tokens::SPACE_SM))
+                    .py(px(tokens::SPACE_XS))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
                     .cursor_pointer()
                     .text_size(px(tokens::UI_FONT_XS))
-                    .bg(hsla(t.bg_elev))
+                    .bg(hsla(t.bg_active))
                     .text_color(hsla(t.text_dim))
-                    .border_1()
-                    .border_color(hsla(t.border))
-                    .hover(|s| s.text_color(hsla(t.text)).border_color(hsla(t.border_active)))
+                    .hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.button_hover())))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.set_start_command(command, cx)
                     }))
@@ -1130,23 +1128,21 @@ impl SettingsPanel {
                 .id("set-startcmd-mode")
                 .debug_selector(|| "set-startcmd-mode".into())
                 .relative()
-                .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left).inset(px(-1.0)))
+                .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
                 .ml(px(8.0))
                 .max_w(px(260.0))
                 .whitespace_nowrap()
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .px(px(11.0))
-                .py(px(3.0))
-                .rounded_full()
+                .px(px(tokens::SPACE_SM))
+                .py(px(tokens::SPACE_XS))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
                 .cursor_pointer()
                 .text_size(px(tokens::UI_FONT_XS))
-                .bg(hsla(t.bg_elev))
-                .text_color(hsla(if mode.is_empty() { t.text_dim } else { t.accent }))
-                .border_1()
-                .border_color(hsla(t.border))
-                .hover(|s| s.border_color(hsla(t.border_active)))
+                .bg(hsla(t.bg_active))
+                .text_color(hsla(if mode.is_empty() { t.text_dim } else { t.text }))
+                .hover(|s| s.bg(hsla(t.button_hover())))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |_, e: &MouseDownEvent, window, cx| {
@@ -1363,7 +1359,7 @@ impl SettingsPanel {
         let status = self.statuses.iter().find(|s| match s {
             AccountStatus::Login { id: of, .. } | AccountStatus::ApiKey { id: of } => *of == id,
         });
-        // The dot: signed in (accent), not signed in (warning), or nothing to say.
+        // The dot: signed in (bright), not signed in (warning), or nothing to say.
         let (signed_in, meta, plan, usage) = match status {
             Some(AccountStatus::Login { signed_in, email, plan, usage, .. }) => {
                 let meta = email.clone().unwrap_or_else(|| {
@@ -1374,7 +1370,7 @@ impl SettingsPanel {
             _ => (None, if login { "Login" } else { "API key" }.to_owned(), None, None),
         };
         let dot = match signed_in {
-            Some(true) => t.accent,
+            Some(true) => t.text,
             Some(false) => t.warning,
             None => t.text_faint,
         };
@@ -1383,16 +1379,12 @@ impl SettingsPanel {
             Some(false) => "Not signed in",
             None => "",
         };
-        let pill = |text: SharedString, colour: Rgba| {
+        let word = |text: SharedString| {
             div()
                 .flex_none()
-                .px(px(7.0))
-                .rounded_full()
-                .line_height(px(18.0))
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(hsla(colour))
-                .child(text.to_uppercase())
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.text_dim))
+                .child(text)
         };
         let identity = div()
             .flex_1()
@@ -1409,19 +1401,11 @@ impl SettingsPanel {
                     .child(
                         trunkr_ui::cut_text(("set-account-name", key), name.clone())
                             .text_size(px(tokens::UI_FONT_MD))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(t.text)),
                     )
-                    .children(plan.map(|plan| {
-                        pill(plan.into(), t.accent).bg(hsla(t.accent.with_alpha(0.16)))
-                    }))
-                    .when(is_default, |d| {
-                        d.child(
-                            pill("Default".into(), t.text_dim)
-                                .border_1()
-                                .border_color(hsla(t.border_active)),
-                        )
-                    }),
+                    .children(plan.map(|plan| word(plan.into())))
+                    .when(is_default, |d| d.child(word("Default".into()))),
             )
             .child(
                 trunkr_ui::cut_text(("set-account-meta", key), meta)
@@ -1432,7 +1416,7 @@ impl SettingsPanel {
             let (id, name) = (id.clone(), name.clone());
             let button = Button::new(("set-account-signin", key), "Sign in")
                 .size(Size::Compact)
-                .variant(ButtonVariant::Primary)
+                .variant(ButtonVariant::Standard)
                 .on_press(cx.listener(move |this, _: &Pressed, _, cx| {
                     this.leave(SettingsEvent::SignIn { id: id.clone(), name: name.clone() }, cx)
                 }));
@@ -1551,9 +1535,7 @@ impl SettingsPanel {
             .children(hint.map(|hint| info_tip(("set-account-hint", key), hint)))
             .children(resets.map(|resets| resets_link(key, resets, t)));
         div()
-            .bg(hsla(t.bg))
-            .border_1()
-            .border_color(hsla(t.border))
+            .bg(hsla(t.bg_elev))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .overflow_hidden()
             .child(head)
@@ -1855,7 +1837,7 @@ impl SettingsPanel {
                     d.child(
                         Button::new("set-totp-enable", "Set up\u{2026}")
                             .size(Size::Compact)
-                            .variant(ButtonVariant::Primary)
+                            .variant(ButtonVariant::Standard)
                             .disabled(totp.enable_disabled)
                             .on_press(|_, window, cx| {
                                 crate::account_dialogs::enable_totp(window, cx)
@@ -1960,7 +1942,7 @@ impl SettingsPanel {
     fn render_help(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let report = Button::new("set-bug-report", "Open Discord")
             .size(Size::Compact)
-            .variant(ButtonVariant::Primary)
+            .variant(ButtonVariant::Ghost)
             .on_press(|_, _, cx| cx.open_url(COMMUNITY_DISCORD_URL));
         let replay = Button::new("set-tour-replay", "Replay")
             .size(Size::Compact)
@@ -2068,8 +2050,8 @@ impl SettingsPanel {
             .py(px(10.0))
             .px(px(8.0))
             .bg(hsla(t.bg))
-            .border_r_1()
-            .border_color(hsla(t.border));
+            // In the window's lower left corner.
+            .rounded_bl(trunkr_ui::inner_rpx(tokens::RADIUS_LG));
         let search = div()
             .key_context(SEARCH_CONTEXT)
             .on_action(cx.listener(|this, _: &ClearSearch, _, cx| {
@@ -2089,17 +2071,17 @@ impl SettingsPanel {
         let mut group = "";
         for cat in Self::cats(cx) {
             if cat.group() != group {
-                let top = if group.is_empty() { 2.0 } else { 10.0 };
+                let top = if group.is_empty() { 4.0 } else { 12.0 };
                 group = cat.group();
                 nav = nav.child(
                     div()
                         .px(px(10.0))
                         .pt(px(top))
-                        .pb(px(3.0))
-                        .text_size(px(10.5))
+                        .pb(px(4.0))
+                        .text_size(px(tokens::UI_FONT_XS))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(hsla(t.text_faint))
-                        .child(group.to_uppercase()),
+                        .child(group),
                 );
             }
             nav = nav.child(self.nav_item(cat, t, cx));
@@ -2176,8 +2158,6 @@ impl SettingsPanel {
             .justify_between()
             .h(px(HEAD_H))
             .px(px(18.0))
-            .border_b_1()
-            .border_color(hsla(t.border_soft()))
             .child(
                 div()
                     .flex()
@@ -2210,7 +2190,7 @@ impl SettingsPanel {
             Cat::Admin => div().children(self.admin.clone()),
         };
         let head = div()
-            .mb(px(14.0))
+            .mb(px(tokens::SPACE_LG))
             .mx(px(2.0))
             .child(
                 div()
@@ -2352,7 +2332,7 @@ impl Render for SettingsPanel {
             .overflow_hidden()
             .bg(hsla(t.ground))
             .border_1()
-            .border_color(hsla(t.border_active))
+            .border_color(hsla(t.border))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
             .shadow(vec![shadow(tokens::SHADOW_MODAL)])
             .font_family(ui_font())
@@ -2404,7 +2384,7 @@ fn nav_mark(cat: Cat, t: &ChromeTheme, cx: &App) -> Option<AnyElement> {
             match crate::sync::shown(cx)? {
                 SyncShown::Synced(Some(at)) => Some(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(px(tokens::UI_FONT_XS))
                         .text_color(hsla(t.text_faint))
                         .child(crate::account::clock_label(at))
                         .into_any_element(),
@@ -2413,7 +2393,7 @@ fn nav_mark(cat: Cat, t: &ChromeTheme, cx: &App) -> Option<AnyElement> {
                 _ => None,
             }
         }
-        Cat::Help => (crate::updates::status(cx).phase == Phase::Downloaded).then(|| dot(t.accent)),
+        Cat::Help => (crate::updates::status(cx).phase == Phase::Downloaded).then(|| dot(t.text)),
         _ => None,
     }
 }
@@ -2426,31 +2406,28 @@ pub(super) fn end_trial_soon(workspace: &WeakEntity<Workspace>, cx: &mut App) {
     });
 }
 
-/// A category's heading; the ones after a card stand 26 px under it.
+/// A category's heading; the ones after a card stand 24 px under it.
 pub(super) fn eyebrow(title: &str, first: bool, t: &ChromeTheme) -> Div {
     div()
-        .when(!first, |d| d.mt(px(26.0)))
+        .when(!first, |d| d.mt(px(tokens::SPACE_XL)))
         .mb(px(8.0))
         .mx(px(2.0))
         .text_size(px(tokens::UI_FONT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(t.text_faint))
-        .child(title.to_uppercase())
+        .child(title.to_owned())
 }
 
-/// Rows with a line between each two.
+/// Rows on a raised card.
 pub(super) fn card(rows: Vec<AnyElement>, t: &ChromeTheme) -> Div {
-    let card = div()
+    div()
         .flex()
         .flex_col()
-        .bg(hsla(t.bg))
-        .border_1()
-        .border_color(hsla(t.border))
+        .py(px(tokens::SPACE_XS))
+        .bg(hsla(t.bg_elev))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
-        .overflow_hidden();
-    rows.into_iter().enumerate().fold(card, |card, (i, row)| {
-        card.child(div().when(i > 0, |d| d.border_t_1().border_color(hsla(t.border))).child(row))
-    })
+        .overflow_hidden()
+        .children(rows)
 }
 
 /// A label, its description and its ⓘ.
@@ -2644,7 +2621,7 @@ pub(super) fn spot(id: &'static str, el: impl IntoElement) -> AnyElement {
         },
         move |bounds, _, window, cx| {
             if cx.try_global::<Spots>().is_some_and(|s| s.lit.get() == Some(id)) {
-                let tint = chrome(cx).accent.with_alpha(0.14);
+                let tint = chrome(cx).text.with_alpha(0.1);
                 window.paint_quad(gpui::fill(bounds, hsla(tint)));
             }
         },
@@ -3005,9 +2982,7 @@ fn stepper(size: f64, t: &ChromeTheme) -> Div {
             div()
                 .flex()
                 .h(px(tokens::CTL_H_SM))
-                .bg(hsla(t.bg_active))
-                .border_1()
-                .border_color(hsla(t.border_active))
+                .bg(hsla(t.button()))
                 .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
                 .overflow_hidden()
                 .child(button("set-fontsize-dec", "\u{2212}", -1.0))
@@ -3018,9 +2993,6 @@ fn stepper(size: f64, t: &ChromeTheme) -> Div {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .border_l_1()
-                        .border_r_1()
-                        .border_color(hsla(t.border_active))
                         .text_size(px(tokens::CTL_FONT_SM))
                         .child(format!("{size}")),
                 )
@@ -3179,14 +3151,10 @@ fn copy_toast(result: &std::io::Result<CopyResult>, name: &str) -> String {
 /// A card's limit resets (#679) at the footer's end: a click opens Claude's usage page, where the
 /// user uses one. The app never uses one itself: that cannot be undone.
 fn resets_link(key: usize, resets: CardResets, t: &ChromeTheme) -> Tip {
-    let link = div()
-        .id(("set-account-resets", key))
+    let link = trunkr_ui::link(div().id(("set-account-resets", key)), t)
         .debug_selector(|| "set-account-resets".into())
         .flex_none()
         .whitespace_nowrap()
-        .cursor_pointer()
-        .text_color(hsla(t.accent))
-        .hover(|s| s.underline())
         .on_click(|_, _, cx| cx.open_url(USAGE_PAGE))
         .child(format!("{} \u{2197}", resets.label));
     Tip::new(("set-account-resets-tip", key), resets.tip, link).ml_auto().flex_none()
@@ -3198,7 +3166,7 @@ fn limit_row(bar: Bar, t: &ChromeTheme) -> AnyElement {
     let fill = match bar.level {
         Some(BarLevel::Danger) => t.danger,
         Some(BarLevel::Warn) => t.warning,
-        _ => t.accent,
+        _ => t.text_dim,
     };
     let pct = bar.pct.map_or_else(|| "\u{2014}".to_owned(), |p| format!("{p}%"));
     div()
@@ -3474,10 +3442,11 @@ impl SettingsPanel {
                 let title = if def.group == Group::App { "App" } else { "Panes" };
                 list = list.child(
                     div()
-                        .pt(px(6.0))
+                        .pt(px(tokens::SPACE_XS))
                         .text_size(px(tokens::UI_FONT_XS))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(hsla(t.text_faint))
-                        .child(title.to_uppercase()),
+                        .child(title),
                 );
             }
             list = list.child(spot(def.id, self.key_row(def.action, &bindings, t, cx)));
@@ -3562,7 +3531,7 @@ impl SettingsPanel {
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_SM))
             .hover(|s| s.bg(hsla(t.hover)))
-            .when(recording, |d| d.border_1().border_color(hsla(t.accent)))
+            .when(recording, |d| d.border_1().border_color(hsla(t.ring())))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.recording = Some(action);
                 // The keys come to the card itself, past every field's own keys.
@@ -3754,8 +3723,7 @@ fn edit_settings(cx: &mut App, edit: impl FnOnce(&mut Map<String, Value>)) {
     });
 }
 
-/// A key as a key cap (`kbd`).
-/// A key of a chord (`kbd`); a rebound one is outlined in the accent.
+/// A key of a chord (`kbd`); a rebound one has a brighter line.
 fn key_cap(token: &str, overridden: bool, t: &ChromeTheme) -> Div {
     div()
         .px(px(6.0))
@@ -3763,10 +3731,9 @@ fn key_cap(token: &str, overridden: bool, t: &ChromeTheme) -> Div {
         .rounded(trunkr_ui::rpx(4.0))
         .bg(hsla(t.bg_active))
         .border_1()
-        .border_color(hsla(if overridden { t.accent } else { t.border }))
-        .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_KEY)])
+        .border_color(hsla(if overridden { t.ring() } else { t.border }))
         .font_family(trunkr_ui::mono_font())
-        .text_size(px(11.0))
+        .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(t.text))
         .child(token.to_owned())
 }

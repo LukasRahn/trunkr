@@ -17,7 +17,7 @@ use trunkr_account::copy::{self, ButtonModel};
 use trunkr_account::manager::{AuthOptions, STATE_TICK_MS, system_clock};
 use trunkr_account::transport::HttpTransport;
 use trunkr_account::{AuthManager, AuthState, AuthStatus, Endpoint};
-use trunkr_core::chrome::ChromeTheme;
+use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_secrets::SafeStorage;
 use trunkr_ui::{hsla, toast_refused};
 
@@ -85,9 +85,7 @@ pub fn avatar(
         .text_size(px(font))
         .font_weight(FontWeight::SEMIBOLD);
     let face = match initial {
-        Some(initial) => {
-            face.bg(hsla(t.accent.with_alpha(0.18))).text_color(hsla(t.accent)).child(initial)
-        }
+        Some(initial) => face.bg(hsla(t.button())).text_color(hsla(t.text)).child(initial),
         None => face.border_1().border_color(hsla(t.text_faint)),
     };
     let ring =
@@ -104,7 +102,7 @@ pub fn premium_label(t: &ChromeTheme) -> Div {
         .px(px(6.0))
         .py(px(1.0))
         .rounded(trunkr_ui::rpx(4.0))
-        .text_size(px(11.0))
+        .text_size(px(tokens::UI_FONT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .bg(hsla(gold.with_alpha(0.16)))
         .text_color(hsla(gold.readable_on(gold.with_alpha(0.16).over(t.bg))))

@@ -544,8 +544,8 @@ impl Workspace {
                 SideTab::Memory => icons::NOTE,
                 SideTab::Files => icons::FILE,
             };
-            let colour = if active { t.accent } else { t.text_dim };
-            let glyph = icon(glyph, 18.0).text_color(hsla(colour));
+            let colour = if active { t.text } else { t.text_dim };
+            let glyph = icon(glyph, tokens::ICON).text_color(hsla(colour));
             let id = SharedString::from(format!("side-tip-{}", tab.id()));
             let tip = Tip::new(id, tab.label(), glyph);
             let tab_id = SharedString::from(format!("side-tab-{}", tab.id()));
@@ -555,21 +555,22 @@ impl Workspace {
                 .flex_1()
                 .min_w(px(0.0))
                 .flex()
+                .items_center()
                 .justify_center()
-                .py(px(9.0))
-                .px(px(8.0))
-                // The active tab's line sits on the bar's own (`margin-bottom: -1px`).
-                .mb(px(-1.0))
-                .border_b_2()
-                .border_color(if active { hsla(t.accent) } else { gpui::transparent_black() })
+                .h(px(tokens::ROW_H))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
                 .cursor_pointer()
                 .child(tip)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.side.show(tab);
                     cx.notify();
                 }));
-            // Its fill eases in.
-            hovering(tab_id, el, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover))
+            // The picked one is filled; the others' fill eases in.
+            let look = match active {
+                true => HoverLook::bg(t.bg_active, t.bg_active),
+                false => HoverLook::bg(Rgba::hexa(0, 0.0), t.hover),
+            };
+            hovering(tab_id, el, look)
         });
         let bar: Vec<_> = bar.map(IntoElement::into_any_element).collect();
         let body = self.side_body(shown);
@@ -579,15 +580,13 @@ impl Workspace {
             .min_h(px(0.0))
             .overflow_hidden()
             .bg(hsla(t.bg))
-            .border_1()
-            .border_color(hsla(t.border))
             .rounded(trunkr_ui::rpx(CARD_RADIUS))
             .child(
                 div()
                     .flex()
                     .flex_none()
-                    .border_b_1()
-                    .border_color(hsla(t.border_soft()))
+                    .gap(px(tokens::SPACE_XS))
+                    .p(px(tokens::SPACE_XS))
                     .children(bar),
             )
             // Each tab's page fades in when it is picked.

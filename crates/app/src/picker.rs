@@ -18,9 +18,9 @@ use trunkr_config::repair::Config;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::layout::PaneId;
 use trunkr_core::picker::{
-    ActionDef, ActionState, Entry, Favorite, NEEDS_YOU, OpenPane, Row, SshGroup, SshProfile,
-    Target, Workspace, available_actions, build_entries, label_from_cwd, move_selection, push_mru,
-    rows, ssh_backspace_fill, start_selection,
+    ActionDef, ActionState, Entry, Favorite, OpenPane, Row, SshGroup, SshProfile, Target,
+    Workspace, available_actions, build_entries, label_from_cwd, move_selection, push_mru, rows,
+    ssh_backspace_fill, start_selection,
 };
 use trunkr_core::ssh::{Destination, SshRef, parse_destination};
 use trunkr_core::wizard::ssh_ref_json;
@@ -329,10 +329,7 @@ impl Render for Picker {
             .iter()
             .enumerate()
             .map(|(at, row)| match row {
-                Row::Heading(title) => {
-                    let colour = blocked_colour(title).map_or(t.text_faint, |c| t.state(c));
-                    heading(title, at == 0, colour).into_any_element()
-                }
+                Row::Heading(title) => heading(title, at == 0, t.text_faint).into_any_element(),
                 Row::Entry(entry) => self.entry_row(at, entry, cx),
             })
             .collect();
@@ -373,12 +370,12 @@ pub(crate) fn field_box(input: &Entity<TextInput>, focused: bool, t: &ChromeThem
     div()
         .flex_none()
         .px(px(12.0))
-        .py(px(10.0))
-        .bg(hsla(t.bg))
+        .py(px(8.0))
+        .bg(hsla(t.bg_elev))
         .border_1()
-        .border_color(hsla(if focused { t.border_active } else { t.border }))
-        .rounded(trunkr_ui::rpx(6.0))
-        .text_size(px(tokens::UI_FONT_LG))
+        .border_color(hsla(if focused { t.field_focus() } else { t.field_line() }))
+        .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS))
+        .text_size(px(tokens::CTL_FONT))
         .text_color(hsla(t.text))
         .child(input.clone())
 }
@@ -434,11 +431,6 @@ pub(crate) fn place_card(
         .child(card)
 }
 
-/// The colour of the heading `title` when it is the one over the blocked panes.
-fn blocked_colour(title: &str) -> Option<u32> {
-    (title == NEEDS_YOU).then(|| AgentState::NeedsYou.color())
-}
-
 /// A section's heading.
 pub(crate) fn heading(title: &str, first: bool, colour: Rgba) -> Div {
     div()
@@ -449,7 +441,7 @@ pub(crate) fn heading(title: &str, first: bool, colour: Rgba) -> Div {
         .text_size(px(tokens::UI_FONT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(colour))
-        .child(title.to_uppercase())
+        .child(title.to_owned())
 }
 
 /// What choosing `entry` runs. An ad-hoc SSH tab is named after its destination, not after its
@@ -650,13 +642,6 @@ mod tests {
         let entry = Entry { key, label, detail: String::new(), target };
         let want = crate::workspace::OpenBlockPane { block: "files".into() };
         assert!(entry_action(&entry, None).unwrap().partial_eq(&want));
-    }
-
-    /// Only "Needs you" takes the colour (#373): with text typed, a blocked pane leads "Panes".
-    #[test]
-    fn the_blocked_panes_heading_takes_their_colour() {
-        assert_eq!(blocked_colour(NEEDS_YOU), Some(AgentState::NeedsYou.color()));
-        assert_eq!(blocked_colour("Panes"), None);
     }
 
     #[test]

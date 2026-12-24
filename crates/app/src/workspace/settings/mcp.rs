@@ -327,7 +327,7 @@ fn from_line(tag: String, text: String, page: Option<String>, t: &ChromeTheme) -
         let cut = cut_text(SharedString::from(format!("{tag}-text")), text);
         return line.debug_selector(move || tag.clone()).child(cut).into_any_element();
     };
-    let (opened, accent) = (page.clone(), hsla(t.accent));
+    let (opened, lit) = (page.clone(), hsla(t.text));
     let tip = SharedString::from(format!("{tag}-tip"));
     let link = div()
         .id(SharedString::from(tag.clone()))
@@ -336,7 +336,7 @@ fn from_line(tag: String, text: String, page: Option<String>, t: &ChromeTheme) -
         .whitespace_nowrap()
         .text_ellipsis()
         .cursor_pointer()
-        .hover(move |s| s.text_color(accent))
+        .hover(move |s| s.text_color(lit))
         .on_click(move |_, _, cx| cx.open_url(&opened))
         .child(format!("{text} \u{2197}"));
     line.child(Tip::new(tip, page, link).min_w(px(0.0))).into_any_element()
@@ -350,7 +350,7 @@ fn shown_page(page: &str) -> String {
 
 /// What an entry of a list says once agents get it.
 fn active_mark(t: &ChromeTheme) -> AnyElement {
-    let mark = div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.accent));
+    let mark = div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim));
     mark.child("\u{2713} Active").into_any_element()
 }
 
@@ -429,9 +429,7 @@ fn restart_notice(page: WeakEntity<LibraryPage>, t: &ChromeTheme) -> Div {
         .pl(px(14.0))
         .pr(px(8.0))
         .py(px(8.0))
-        .bg(hsla(t.accent.with_alpha(0.08)))
-        .border_1()
-        .border_color(hsla(t.accent.with_alpha(0.45)))
+        .bg(hsla(t.bg_active))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
         .child(said)
         .child(tagged("lib-restart-close", close))
@@ -476,7 +474,7 @@ impl LibraryPage {
         let row = Row {
             selector: "mcp-tools".into(),
             name: words.label.into(),
-            dot: Some(if on { t.accent } else { t.text_faint }),
+            dot: Some(if on { t.text } else { t.text_faint }),
             tip: words.tip.map(|tip| ("set-mcp-tools", tip)),
             line: words.desc.unwrap_or_default().into(),
             ..Row::default()
@@ -520,14 +518,14 @@ impl LibraryPage {
             .child(tagged(format!("mcp-remove-{}", server.id), remove));
         let note = match test {
             Some(None) => Some(("Testing\u{2026}".to_owned(), t.text_dim)),
-            Some(Some(verdict)) if verdict.ok() => Some((verdict.line(), t.accent)),
+            Some(Some(verdict)) if verdict.ok() => Some((verdict.line(), t.text_dim)),
             Some(Some(verdict)) => Some((verdict.line(), t.warning)),
             None => lacking(server.needs(), missing).map(|w| (w, t.warning)),
         };
         let row = Row {
             selector: format!("mcp-server-{}", server.id),
             name: server.name.clone(),
-            dot: Some(if server.on { t.accent } else { t.text_faint }),
+            dot: Some(if server.on { t.text } else { t.text_faint }),
             line: server.line(),
             from: page.map(|page| (shown_page(&page), Some(page))),
             note,
@@ -758,7 +756,7 @@ impl LibraryPage {
                 .items_center()
                 .gap(px(6.0))
                 .text_size(px(tokens::UI_FONT_XS))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(hsla(t.text_dim))
                 .child(mcp_registry::CATEGORY)
                 .child(info_tip(
@@ -784,7 +782,7 @@ impl LibraryPage {
                 .mb(px(6.0))
                 .mx(px(2.0))
                 .text_size(px(tokens::UI_FONT_XS))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(hsla(t.text_dim))
                 .child(name.to_owned());
             div().child(caption).child(card(rows, &t))
@@ -856,7 +854,7 @@ pub(super) fn ask_remove_tools(window: &mut Window, cx: &mut App) {
     let remove = Choice::new("Remove anyway", ChoiceKind::Danger, true);
     let mut opts = DialogOptions::new("Remove Trunkr's own tools?", vec![keep, remove]);
     opts.content = Some(cx.new(|_| ToolsWarning).into());
-    opts.width = 420.0;
+    opts.width = 480.0;
     open_dialog(window, cx, opts, |remove, _, cx| {
         if remove {
             set_setting(cx, "agentTools", json!(false));
@@ -894,8 +892,6 @@ fn shown_command(caption: &'static str, line: String, t: &ChromeTheme) -> Div {
             .px(px(10.0))
             .py(px(8.0))
             .bg(hsla(t.bg))
-            .border_1()
-            .border_color(hsla(t.border))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .font_family(mono_font())
             .text_size(px(tokens::UI_FONT_XS))
@@ -1069,7 +1065,7 @@ fn install_dialog(
     opts.close_button = true;
     opts.focus = 1;
     opts.focus_view = form.read(cx).fields.first().map(|f| f.focus_handle(cx));
-    opts.width = 440.0;
+    opts.width = 480.0;
     open_dialog(window, cx, opts, |_, _, _| {});
     form
 }
@@ -1203,7 +1199,7 @@ fn custom_dialog(editing: Option<Server>, window: &mut Window, cx: &mut App) -> 
     opts.close_button = true;
     opts.focus = 1;
     opts.focus_view = Some(form.read(cx).name.focus_handle(cx));
-    opts.width = 440.0;
+    opts.width = 480.0;
     open_dialog(window, cx, opts, |_, _, _| {});
     form
 }
@@ -1374,7 +1370,7 @@ pub(super) fn ask_import_of(
     opts.content = Some(form.clone().into());
     opts.close_button = true;
     opts.focus = 1;
-    opts.width = 460.0;
+    opts.width = 500.0;
     open_dialog(window, cx, opts, |_, _, _| {});
     form
 }
@@ -1464,7 +1460,7 @@ pub(in crate::workspace) fn ask_workspace_servers(
     opts.content = Some(form.clone().into());
     opts.close_button = true;
     opts.focus = 1;
-    opts.width = 440.0;
+    opts.width = 480.0;
     let saved = form.clone();
     open_dialog(window, cx, opts, move |save, _, cx| {
         if save {

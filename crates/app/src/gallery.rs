@@ -476,11 +476,8 @@ impl Gallery {
 
     fn list(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = *chrome(cx);
-        let rows = (0..200usize).map(|i| {
-            ListRow::new(("row", i), format!("Account {i}"))
-                .meta(format!("acc-{i:03}"))
-                .first(i == 0)
-        });
+        let rows = (0..200usize)
+            .map(|i| ListRow::new(("row", i), format!("Account {i}")).meta(format!("acc-{i:03}")));
         div()
             .flex()
             .gap(px(10.0))

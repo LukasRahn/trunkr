@@ -955,7 +955,7 @@ const TIP_RUNS: usize = 6;
 fn label(text: impl Into<SharedString>, t: &ChromeTheme) -> Div {
     div()
         .text_size(px(tokens::UI_FONT_SM))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(t.text_dim))
         .child(text.into())
 }
@@ -977,8 +977,6 @@ fn card(t: &ChromeTheme) -> Div {
         .gap(px(14.0))
         .p(px(22.0))
         .bg(hsla(t.bg_elev))
-        .border_1()
-        .border_color(hsla(t.border))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
 }
 
@@ -989,26 +987,21 @@ fn preset(
     active: bool,
     t: &ChromeTheme,
 ) -> Stateful<Div> {
-    let border = if active { t.accent } else { t.border };
     div()
         .id(id)
         .px(px(12.0))
         .py(px(6.0))
-        .rounded(trunkr_ui::rpx(6.0))
-        .border_1()
-        .border_color(hsla(border))
-        .bg(hsla(if active { t.accent } else { t.bg }))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+        .bg(hsla(if active { t.bg_active } else { t.bg }))
         .text_size(px(tokens::UI_FONT_SM))
-        .text_color(hsla(if active { t.accent_contrast } else { t.text_dim }))
+        .text_color(hsla(if active { t.text } else { t.text_dim }))
         .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
-        .when(!active, |d| {
-            d.hover(|s| s.text_color(hsla(t.text)).border_color(hsla(t.border_active)))
-        })
+        .when(!active, |d| d.hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.bg_active))))
         .cursor_pointer()
         .child(text)
 }
 
-/// A chip of the pane bar: `label value ▾`, tinted when it differs from the default.
+/// A chip of the pane bar: `label value ▾`, brighter when it differs from the default.
 fn prop(
     id: &'static str,
     key: Option<&str>,
@@ -1016,7 +1009,7 @@ fn prop(
     set: bool,
     t: &ChromeTheme,
 ) -> Stateful<Div> {
-    let faint = if set { t.accent } else { t.text_faint };
+    let (text, faint) = if set { (t.text, t.text_dim) } else { (t.text_dim, t.text_faint) };
     div()
         .id(id)
         .flex()
@@ -1027,22 +1020,12 @@ fn prop(
         .max_w(px(260.0))
         .px(px(12.0))
         .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS))
-        .border_1()
         .cursor_pointer()
         .text_size(px(tokens::UI_FONT_SM))
         .whitespace_nowrap()
-        .map(|d| {
-            if set {
-                d.bg(hsla(t.accent.with_alpha(0.12)))
-                    .border_color(hsla(t.accent.with_alpha(0.4)))
-                    .text_color(hsla(t.accent))
-            } else {
-                d.bg(hsla(t.bg))
-                    .border_color(hsla(t.border))
-                    .text_color(hsla(t.text_dim))
-                    .hover(|s| s.text_color(hsla(t.text)).border_color(hsla(t.border_active)))
-            }
-        })
+        .bg(hsla(t.bg_active))
+        .text_color(hsla(text))
+        .hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.button_hover())))
         .when_some(key, |d, key| d.child(div().text_color(hsla(faint)).child(key.to_owned())))
         .child(trunkr_ui::cut_text((gpui::ElementId::from(id), "value"), value))
         .child(div().text_color(hsla(faint)).child("\u{25be}"))
@@ -1060,7 +1043,7 @@ impl Wizard {
     ) -> Stateful<Div> {
         prop(id, key, value, set, t)
             .relative()
-            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left).inset(px(-1.0)))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -1073,7 +1056,7 @@ impl Wizard {
     fn render_head(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let title = if self.editing.is_some() { "Edit workspace" } else { "New workspace" };
         let at = self.at();
-        // `1 Basics › 2 Layout › 3 Commands`: the current number filled, the done ones in accent.
+        // `1 Basics › 2 Layout › 3 Commands`: the current number filled, the done ones quieter.
         let mut steps = div().ml_auto().flex().items_center().gap(px(10.0));
         for (i, &step) in self.steps().iter().enumerate() {
             let on = i == at;
@@ -1092,18 +1075,13 @@ impl Wizard {
                 .justify_center()
                 .size(px(18.0))
                 .rounded_full()
-                .border_1()
                 .text_size(px(tokens::UI_FONT_XS))
                 .font_weight(FontWeight::SEMIBOLD)
                 .map(|d| {
                     if on {
-                        d.bg(hsla(t.accent))
-                            .border_color(hsla(t.accent))
-                            .text_color(hsla(t.accent_contrast))
-                    } else if done {
-                        d.border_color(hsla(t.accent.with_alpha(0.4))).text_color(hsla(t.accent))
+                        d.bg(hsla(t.text)).text_color(hsla(t.bg))
                     } else {
-                        d.border_color(hsla(t.border)).text_color(hsla(t.text_faint))
+                        d.bg(hsla(t.bg_active))
                     }
                 })
                 .child((i + 1).to_string());
@@ -1135,7 +1113,7 @@ impl Wizard {
             .child(
                 div()
                     .text_size(px(26.0))
-                    .font_weight(FontWeight::BOLD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hsla(t.text))
                     .child(title),
             )
@@ -1305,20 +1283,18 @@ impl Wizard {
         let color = div()
             .id("wiz-color")
             .relative()
-            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left).inset(px(-1.0)))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
             .flex()
             .items_center()
             .gap(px(6.0))
             .h(px(tokens::CTL_H))
             .px(px(12.0))
             .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS))
-            .border_1()
-            .border_color(hsla(t.border))
-            .bg(hsla(t.bg))
+            .bg(hsla(t.bg_active))
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_dim))
             .cursor_pointer()
-            .hover(|s| s.text_color(hsla(t.text)).border_color(hsla(t.border_active)))
+            .hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.button_hover())))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
@@ -1393,8 +1369,6 @@ impl Wizard {
             .px(px(16.0))
             .py(px(14.0))
             .bg(hsla(t.bg_elev))
-            .border_1()
-            .border_color(hsla(t.border))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .child(label(format!("Pane {}", i + 1), t))
             .child(bar)
@@ -1409,7 +1383,7 @@ impl Wizard {
             let name = name.map_or_else(|| format!("Pane {}", i + 1), Into::into);
             // Numbered for their tooltips' ids: a cut one shows whole on hover.
             let count = std::cell::Cell::new(0usize);
-            let badge = |text: String, accent: bool| {
+            let badge = |text: String, main: bool| {
                 let n = count.replace(count.get() + 1);
                 div()
                     .max_w_full()
@@ -1420,8 +1394,8 @@ impl Wizard {
                     .bg(hsla(t.bg))
                     .text_size(px(tokens::UI_FONT_XS))
                     .overflow_hidden()
-                    .border_color(hsla(if accent { t.accent.with_alpha(0.4) } else { t.border }))
-                    .text_color(hsla(if accent { t.accent } else { t.text_dim }))
+                    .border_color(hsla(t.border))
+                    .text_color(hsla(if main { t.text } else { t.text_dim }))
                     .child(trunkr_ui::cut_text(("wiz-badge", i * 8 + n), text))
             };
             let mut badges = Vec::new();
@@ -1453,7 +1427,7 @@ impl Wizard {
                 .py(px(10.0))
                 .bg(hsla(t.bg_elev))
                 .border_1()
-                .border_color(hsla(if sel { t.accent } else { t.border }))
+                .border_color(hsla(if sel { t.active_frame() } else { t.border }))
                 .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                 .cursor_pointer()
                 .when(!sel, |d| d.hover(|s| s.border_color(hsla(t.border_active))))
@@ -1478,7 +1452,7 @@ impl Wizard {
                             .inset_0()
                             .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                             .border_1()
-                            .border_color(hsla(t.accent)),
+                            .border_color(hsla(t.active_frame())),
                     )
                 })
                 .child(
@@ -1523,8 +1497,6 @@ impl Wizard {
                     .px(px(14.0))
                     .py(px(10.0))
                     .bg(hsla(t.bg_elev))
-                    .border_1()
-                    .border_color(hsla(t.border))
                     .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.text_dim))
@@ -1552,10 +1524,10 @@ impl Wizard {
                         .flex()
                         .items_center()
                         .rounded(trunkr_ui::rpx(6.0))
-                        .bg(hsla(t.accent.with_alpha(0.12)))
+                        .bg(hsla(t.hover))
                         .text_size(px(tokens::UI_FONT_SM))
                         .line_height(relative(1.5))
-                        .text_color(hsla(t.accent))
+                        .text_color(hsla(t.text_dim))
                         .child("Not typed into SSH panes")
                         .child(info_tip("wiz-ssh-note-info", ssh_note_tip(&runs))),
                 );

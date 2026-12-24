@@ -169,12 +169,11 @@ fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
             .bg(hsla(t.bg_active))
             .border_1()
             .border_color(hsla(t.border))
-            .shadow(vec![shadow(tokens::SHADOW_KEY)])
             .child(text.to_owned())
     };
     // The cap's colours and opacity ease over 250 ms (`.chord kbd`'s transition): a key that
-    // comes in from the dashed place, a chord that turns out to do something into the accent.
-    let (text, border, accent) = (t.text, t.border, t.accent);
+    // comes in from the dashed place, a chord that turns out to do something gets a brighter line.
+    let (border, done) = (t.border, t.ring());
     // An empty cap is `min-width: 1.6em; min-height: 1.4em` of content at 20 px, plus padding and
     // border: 58 x 38.
     let key: AnyElement = if line.key.is_empty() {
@@ -184,8 +183,7 @@ fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
         cap(&line.key)
             .with_animation(id, motion::animation(cx, KEY_MS, Curve::EASE), move |cap, d| {
                 if ok {
-                    cap.text_color(hsla(between(text, accent, d)))
-                        .border_color(hsla(between(border, accent, d)))
+                    cap.border_color(hsla(between(border, done, d)))
                 } else {
                     cap.opacity(0.35 + 0.65 * d)
                 }
@@ -224,8 +222,8 @@ fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
                 .h(px(22.0))
                 .px(px(6.0))
                 .rounded(trunkr_ui::rpx(11.0))
-                .bg(hsla(t.accent))
-                .text_color(hsla(t.accent_contrast))
+                .bg(hsla(t.text))
+                .text_color(hsla(t.bg))
                 .text_size(px(12.0))
                 .line_height(px(22.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)

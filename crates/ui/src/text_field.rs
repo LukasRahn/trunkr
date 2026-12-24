@@ -6,10 +6,10 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, SharedString, Subscription, Window, canvas,
     div, point, prelude::*, px, relative,
 };
-use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 
 use crate::text_input::{TextFieldEvent, TextInput};
-use crate::{Size, chrome, focus_ring, hsla, mono_font, ui_font};
+use crate::{Size, chrome, hsla, mono_font, ui_font};
 
 /// How a new single-line field starts.
 #[derive(Clone, Default)]
@@ -24,11 +24,10 @@ pub struct TextFieldOptions {
 /// What a single-line field looks like.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum FieldLook {
-    /// A form control: `--bg-active`, accent border and ring on focus, at its [`Size`]'s height.
+    /// A form control on the raised ground, at its [`Size`]'s height.
     #[default]
     Control,
-    /// A find bar's field: `--bg`, `--border`, `--border-active` on focus and no ring; 14 px,
-    /// padding 6 px 9 px, radius 5.
+    /// A find bar's field: on the window's ground, 13 px, padding 6 px 8 px, radius 6.
     Find,
 }
 
@@ -113,24 +112,28 @@ impl Focusable for TextField {
     }
 }
 
-/// The box around a field: fill, border, radius, focus ring.
-fn field_box(t: &ChromeTheme, radius: f32, invalid: bool, focused: bool) -> gpui::Div {
-    let border = if invalid {
+/// The line round a field. It alone says which one has the keyboard: a focus ring besides would
+/// show for every click, as typing is what a field is for.
+fn field_line(t: &ChromeTheme, invalid: bool, focused: bool) -> Rgba {
+    if invalid {
         t.danger
     } else if focused {
-        t.accent
+        t.field_focus()
     } else {
-        t.border_active
-    };
+        t.field_line()
+    }
+}
+
+/// The box around a field: fill, line, radius.
+fn field_box(t: &ChromeTheme, radius: f32, invalid: bool, focused: bool) -> gpui::Div {
     div()
         .relative()
         .flex()
-        .bg(hsla(t.bg_active))
+        .bg(hsla(t.bg_elev))
         .border_1()
-        .border_color(hsla(border))
+        .border_color(hsla(field_line(t, invalid, focused)))
         .rounded(crate::rpx(radius))
         .text_color(hsla(t.text))
-        .when(focused, |d| d.child(focus_ring(radius, 1.0, t)))
 }
 
 impl TextField {
@@ -143,32 +146,29 @@ impl TextField {
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.chrome.unwrap_or(*chrome(cx));
-        let (h, radius, font) = match self.size {
-            Size::Regular => (tokens::CTL_H, tokens::CTL_RADIUS, tokens::CTL_FONT),
-            Size::Compact => (tokens::CTL_H_SM, tokens::CTL_RADIUS_SM, tokens::CTL_FONT_SM),
+        let (h, radius, font, pad) = match self.size {
+            Size::Regular => {
+                (tokens::CTL_H, tokens::CTL_RADIUS, tokens::CTL_FONT, tokens::SPACE_MD)
+            }
+            Size::Compact => {
+                (tokens::CTL_H_SM, tokens::CTL_RADIUS_SM, tokens::CTL_FONT_SM, tokens::SPACE_SM)
+            }
         };
         let focused = self.input.read(cx).is_focused(window);
         if self.look == FieldLook::Find {
-            let border = if self.invalid {
-                t.danger
-            } else if focused {
-                t.border_active
-            } else {
-                t.border
-            };
             return div()
                 .flex()
                 .bg(hsla(t.bg))
                 .border_1()
-                .border_color(hsla(border))
-                .rounded(crate::rpx(5.0))
+                .border_color(hsla(field_line(&t, self.invalid, focused)))
+                .rounded(crate::rpx(tokens::CTL_RADIUS_SM))
                 .text_color(hsla(t.text))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::padding_down))
                 .items_center()
                 .py(px(6.0))
-                .px(px(9.0))
+                .px(px(8.0))
                 .font_family(ui_font())
-                .text_size(px(tokens::UI_FONT_MD))
+                .text_size(px(tokens::UI_FONT_SM))
                 .line_height(relative(tokens::LINE_HEIGHT))
                 .child(div().flex_1().min_w(px(0.0)).child(self.input.clone()));
         }
@@ -176,7 +176,7 @@ impl Render for TextField {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::padding_down))
             .h(px(h))
             .items_center()
-            .px(px(10.0))
+            .px(px(pad))
             .font_family(ui_font())
             .text_size(px(font))
             .line_height(relative(tokens::LINE_HEIGHT))
@@ -187,14 +187,14 @@ impl Render for TextField {
 /// The three text areas.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum AreaLook {
-    /// 13 px monospace, padding 9 px 12 px, the regular radius.
+    /// 13 px monospace, padding 8 px 12 px, the regular radius.
     #[default]
     Wizard,
-    /// Settings' "Run on open": 12 px monospace at line height 1.55, padding 8 px 10 px, the
-    /// compact radius, at least 72 px tall.
+    /// Settings' "Run on open": 12 px monospace at line height 1.5, padding 8 px, the compact
+    /// radius, at least 72 px tall.
     Settings,
     /// A dialog's field grown to several lines (`textarea.prompt-input.ssh-opts`): the UI font at
-    /// 14 px and line height 1.5, padding 8 px 10 px.
+    /// 14 px and line height 1.5, padding 8 px 12 px.
     Dialog,
 }
 
@@ -217,7 +217,7 @@ impl AreaLook {
                 mono: true,
                 font: tokens::UI_FONT_SM,
                 line_height: 1.17,
-                pad_y: 9.0,
+                pad_y: 8.0,
                 pad_x: 12.0,
                 radius: tokens::CTL_RADIUS,
                 min_h: 0.0,
@@ -225,9 +225,9 @@ impl AreaLook {
             AreaLook::Settings => AreaMetrics {
                 mono: true,
                 font: tokens::UI_FONT_XS,
-                line_height: 1.55,
+                line_height: 1.5,
                 pad_y: 8.0,
-                pad_x: 10.0,
+                pad_x: 8.0,
                 radius: tokens::CTL_RADIUS_SM,
                 min_h: 72.0,
             },
@@ -236,7 +236,7 @@ impl AreaLook {
                 font: tokens::CTL_FONT,
                 line_height: 1.5,
                 pad_y: 8.0,
-                pad_x: 10.0,
+                pad_x: 12.0,
                 radius: tokens::CTL_RADIUS,
                 min_h: 0.0,
             },

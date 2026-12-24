@@ -67,7 +67,7 @@ fn installed_row(item: &Installed, listed: Option<&Item>, t: &ChromeTheme) -> An
     let row = Row {
         selector: name("installed", kind, &item.id),
         name: item.name.clone(),
-        dot: Some(t.accent),
+        dot: Some(t.text),
         line: listed.map(|l| l.description.clone()).unwrap_or_default(),
         from: Some((item.source(), github_page(&item.repo, &item.sha, path))),
         ..Row::default()
@@ -127,7 +127,7 @@ fn group(caption: &str, rows: Vec<AnyElement>, t: &ChromeTheme) -> Div {
         .mb(px(6.0))
         .mx(px(2.0))
         .text_size(px(tokens::UI_FONT_XS))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(t.text_dim))
         .child(capitalized(caption));
     div().child(caption).child(card(rows, t))
@@ -229,8 +229,6 @@ impl Render for InstallItem {
             .px(px(10.0))
             .py(px(8.0))
             .bg(hsla(t.bg))
-            .border_1()
-            .border_color(hsla(t.border))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .font_family(mono_font())
             .text_size(px(tokens::UI_FONT_XS))
@@ -292,7 +290,7 @@ pub(in crate::workspace::settings) fn ask_install(item: Item, window: &mut Windo
     opts.content = Some(content.into());
     opts.close_button = true;
     opts.focus = 1;
-    opts.width = 440.0;
+    opts.width = 480.0;
     open_dialog(window, cx, opts, move |install, _, cx| {
         if install {
             lib::install(cx, &job);

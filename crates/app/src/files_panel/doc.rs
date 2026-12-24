@@ -641,18 +641,17 @@ pub(crate) fn highlights(text: &str, lang: Lang, cx: &App) -> Vec<(Range<usize>,
         .collect()
 }
 
-/// The editor head's Save: accent, faded while there is nothing to save.
+/// The editor head's Save: the primary button while there is something to save, else faded.
 pub(crate) fn save_button(id: &'static str, dirty: bool, t: &ChromeTheme) -> Stateful<Div> {
+    let (fill, text) = if dirty { (t.accent, t.accent_contrast) } else { (t.button(), t.text) };
     div()
         .id(id)
         .flex_none()
         .px(px(12.0))
-        .py(px(3.0))
-        .rounded(trunkr_ui::rpx(6.0))
-        .bg(hsla(t.accent))
-        .border_1()
-        .border_color(hsla(t.accent))
-        .text_color(hsla(t.accent_contrast))
+        .py(px(4.0))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+        .bg(hsla(fill))
+        .text_color(hsla(text))
         .text_size(px(tokens::UI_FONT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .child("Save")
@@ -687,14 +686,12 @@ impl Render for FileDoc {
             .gap(px(8.0))
             .px(px(10.0))
             .py(px(6.0))
-            .border_b_1()
-            .border_color(hsla(t.border_soft()))
             .child(
                 div()
                     .flex_none()
                     .size(px(7.0))
                     .rounded_full()
-                    .bg(hsla(t.accent))
+                    .bg(hsla(t.text_dim))
                     .opacity(if dirty { 1.0 } else { 0.0 }),
             )
             .child(

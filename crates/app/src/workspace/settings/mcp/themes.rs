@@ -106,7 +106,7 @@ fn entry_row(
     let action = match state {
         Some(None) => dim("Installing\u{2026}", t).into_any_element(),
         _ if installed => {
-            let mark = div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.accent));
+            let mark = div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim));
             mark.child("\u{2713} Installed").into_any_element()
         }
         _ => {
@@ -175,7 +175,7 @@ fn installed_row(
     });
     let using = match in_use {
         true => {
-            let mark = div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.accent));
+            let mark = div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim));
             let mark = mark.debug_selector({
                 let tag = name("in-use", id);
                 move || tag.clone()
@@ -203,7 +203,7 @@ fn installed_row(
     let row = Row {
         selector: name("installed", id),
         name: theme.name.clone(),
-        dot: Some(t.accent),
+        dot: Some(t.text),
         line: listed.map(|e| e.item.description.clone()).unwrap_or_default(),
         from: listed.map(from_of),
         // Why its last update failed, here where it was clicked.
@@ -303,9 +303,7 @@ fn trial_bar(
         .pl(px(14.0))
         .pr(px(8.0))
         .py(px(8.0))
-        .bg(hsla(t.accent.with_alpha(0.08)))
-        .border_1()
-        .border_color(hsla(t.accent.with_alpha(0.45)))
+        .bg(hsla(t.bg_active))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
         .child(said)
         .child(ctrl.child(tagged("lib-theme-trial-back", back)).children(install))
@@ -413,8 +411,6 @@ impl Render for InstallTheme {
             .px(px(10.0))
             .py(px(8.0))
             .bg(hsla(t.bg))
-            .border_1()
-            .border_color(hsla(t.border))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .font_family(mono_font())
             .text_size(px(tokens::UI_FONT_XS))
@@ -453,7 +449,7 @@ fn ask_install(
     opts.content = Some(content.into());
     opts.close_button = true;
     opts.focus = 1;
-    opts.width = 440.0;
+    opts.width = 480.0;
     open_dialog(window, cx, opts, move |install, _, cx| {
         if !install {
             return;

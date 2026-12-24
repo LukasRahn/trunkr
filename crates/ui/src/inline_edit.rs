@@ -1,4 +1,4 @@
-//! The inline rename field: a bare line of text with an accent underline in place of a label. Enter
+//! The inline rename field: a bare line of text with a line under it in place of a label. Enter
 //! or leaving it saves, Esc drops the edit. gpui runs key bindings before key listeners, so the
 //! view that shows the field keeps its own chords off while it is up.
 
@@ -88,7 +88,7 @@ impl Render for InlineEdit {
         div()
             .min_w(px(0.0))
             .border_b_1()
-            .border_color(hsla(t.accent))
+            .border_color(hsla(t.ring()))
             .text_color(hsla(t.text))
             .on_key_down(cx.listener(Self::key_down))
             // A click in it places the caret; it must not start a header drag or select a row.

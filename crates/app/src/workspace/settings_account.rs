@@ -117,7 +117,7 @@ impl AccountPage {
     fn method_row(&self, i: usize, row: MethodRow, cx: &mut Context<Self>) -> AnyElement {
         let t = *chrome(cx);
         let (label, variant) = match row.action {
-            MethodAction::SetPassword => ("Set\u{2026}", ButtonVariant::Primary),
+            MethodAction::SetPassword => ("Set\u{2026}", ButtonVariant::Standard),
             MethodAction::ChangePassword => ("Change\u{2026}", ButtonVariant::Ghost),
             MethodAction::Add => ("Add\u{2026}", ButtonVariant::Ghost),
             MethodAction::Remove => ("Remove\u{2026}", ButtonVariant::Ghost),

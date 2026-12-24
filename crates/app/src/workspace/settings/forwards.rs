@@ -446,7 +446,7 @@ impl ForwardsEditor {
         let me = cx.weak_entity();
         let add = Button::new("pf-new", "+ New forward")
             .size(Size::Compact)
-            .variant(ButtonVariant::Primary)
+            .variant(ButtonVariant::Standard)
             .disabled(full)
             .on_press(move |_: &Pressed, window, cx| {
                 ask_kind(me.clone(), window.mouse_position(), window, cx)
@@ -482,12 +482,11 @@ impl ForwardsEditor {
         };
         div()
             .debug_selector(|| "pf-list-box".into())
-            .map(|d| if stacked { d.w_full().border_b_1() } else { d.w(px(LIST_W)).border_r_1() })
+            .map(|d| if stacked { d.w_full() } else { d.w(px(LIST_W)) })
             .flex_none()
             .flex()
             .flex_col()
             .p(px(8.0))
-            .border_color(hsla(t.border))
             .child(
                 div().pb(px(6.0)).child(
                     div()
@@ -586,7 +585,12 @@ fn forward_row(
                 .flex_col()
                 .flex_1()
                 .min_w(px(0.0))
-                .child(div().text_color(hsla(t.text)).child(cut_text(("pf-name", i), name)))
+                .child(
+                    div()
+                        .text_size(px(tokens::UI_FONT_SM))
+                        .text_color(hsla(t.text))
+                        .child(cut_text(("pf-name", i), name)),
+                )
                 .child(
                     div()
                         .text_size(px(tokens::UI_FONT_XS))
@@ -696,7 +700,7 @@ impl ForwardsEditor {
                 div()
                     .debug_selector(|| "pf-kind-head".into())
                     .flex_none()
-                    .text_size(px(tokens::UI_FONT_MD))
+                    .text_size(px(tokens::UI_FONT_SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{} forward", kind.label())),
             )
@@ -913,9 +917,7 @@ impl Render for ForwardsEditor {
             .relative()
             .flex()
             .flex_wrap()
-            .bg(hsla(t.bg))
-            .border_1()
-            .border_color(hsla(t.border))
+            .bg(hsla(t.bg_elev))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .overflow_hidden()
             .child(self.render_list(stacked, &t, cx))

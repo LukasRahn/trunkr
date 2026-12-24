@@ -151,7 +151,7 @@ fn read(kept: &Record, file: Option<PathBuf>) -> Option<Record> {
 fn shade_colour(shade: u8, t: &ChromeTheme) -> Rgba {
     match shade {
         0 => t.text.mix(CLEAR, 0.07),
-        n => t.accent.mix(CLEAR, SHADES[usize::from(n.min(4)) - 1]),
+        n => t.text.mix(CLEAR, SHADES[usize::from(n.min(4)) - 1]),
     }
 }
 
@@ -267,14 +267,11 @@ impl Home {
             .id("home-day-picked")
             .debug_selector(|| "home-day-picked".into())
             .px(px(6.0))
-            // Its border takes no height of the row: the days stay put (#938).
-            .my(px(-1.0))
             .rounded(trunkr_ui::rpx(4.0))
-            .border_1()
-            .border_color(hsla(t.border_active))
+            .bg(hsla(t.button()))
             .hover(move |s| s.bg(hsla(hover)).text_color(hsla(text)))
             .cursor_pointer()
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text_dim))
             .child(format!("{} \u{d7}", date.format("%a %-d %b")))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick(date, cx)));
@@ -286,7 +283,7 @@ impl Home {
 fn streak_line(now: u32, best: u32, t: &ChromeTheme) -> Div {
     div()
         .debug_selector(|| "home-streak".into())
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(t.text_dim))
         .child(format!("Streak {now} \u{b7} best {best}"))
 }

@@ -34,12 +34,12 @@ pub enum ButtonVariant {
     Standard,
     Primary,
     Danger,
-    /// No fill, dim text, a faint border.
+    /// No fill, dim text; filled under the mouse.
     Ghost,
     /// A row's text button: no border, faint 12 px text, filled under the mouse. Its size is its
     /// own.
     Text,
-    /// An accent text link: 13 px, underlined under the mouse. Its size is its own.
+    /// A text link (`ChromeTheme::link`): 13 px, underlined. Its size is its own.
     Link,
     /// A sign-in provider's "Continue with …" (#694): `ChromeTheme::logo_ground` as its fill, on
     /// which a logo keeps its own colours visible in every theme. The fill stays under the mouse
@@ -135,94 +135,49 @@ impl Button {
     }
 }
 
-/// Fill, text, border and hover fill of one variant.
+/// Fill, text and line of one variant, at rest and under the mouse. The line is the provider
+/// button's border and the one under a link; no other variant draws one.
 #[derive(Clone, Copy)]
 struct Look {
     bg: Rgba,
     fg: Rgba,
-    border: Rgba,
+    line: Rgba,
     hover_bg: Rgba,
     hover_fg: Rgba,
-    hover_border: Rgba,
+    hover_line: Rgba,
     weight: FontWeight,
 }
 
-fn look(variant: ButtonVariant, size: Size, t: &ChromeTheme) -> Look {
+fn look(variant: ButtonVariant, t: &ChromeTheme) -> Look {
     let none = Rgba::hexa(0, 0.0);
-    match (variant, size) {
-        (ButtonVariant::Standard, _) => Look {
-            bg: t.bg_active,
-            fg: t.text,
-            border: t.border_active,
-            hover_bg: t.button_hover(),
-            hover_fg: t.text,
-            hover_border: t.border_active,
-            weight: FontWeight::NORMAL,
-        },
-        (ButtonVariant::Primary, Size::Regular) => Look {
-            bg: t.accent,
-            fg: t.accent_contrast,
-            border: t.accent,
-            hover_bg: t.primary_hover(),
-            hover_fg: t.accent_contrast,
-            hover_border: t.primary_hover(),
-            weight: FontWeight::SEMIBOLD,
-        },
-        // The accent fill with a transparent border, a brighter hover.
-        (ButtonVariant::Primary, Size::Compact) => Look {
-            bg: t.accent,
-            fg: t.accent_contrast,
-            border: none,
-            hover_bg: t.compact_primary_hover(),
-            hover_fg: t.accent_contrast,
-            hover_border: none,
-            weight: FontWeight::SEMIBOLD,
-        },
-        (ButtonVariant::Danger, _) => Look {
-            bg: t.danger,
-            fg: t.accent_contrast,
-            border: t.danger,
-            hover_bg: t.danger_hover(),
-            hover_fg: t.accent_contrast,
-            hover_border: t.danger_hover(),
-            weight: FontWeight::SEMIBOLD,
-        },
-        (ButtonVariant::Ghost, _) => Look {
-            bg: none,
-            fg: t.text_dim,
-            border: t.border,
-            hover_bg: t.hover,
-            hover_fg: t.text,
-            hover_border: t.border_active,
-            weight: FontWeight::MEDIUM,
-        },
-        (ButtonVariant::Text, _) => Look {
-            bg: none,
-            fg: t.text_faint,
-            border: none,
-            hover_bg: t.hover,
-            hover_fg: t.text,
-            hover_border: none,
-            weight: FontWeight::NORMAL,
-        },
-        (ButtonVariant::Link, _) => Look {
-            bg: none,
-            fg: t.accent,
-            border: none,
-            hover_bg: none,
-            hover_fg: t.accent,
-            hover_border: none,
-            weight: FontWeight::NORMAL,
-        },
-        (ButtonVariant::Provider, _) => Look {
-            bg: t.logo_ground(),
-            fg: t.text,
-            border: t.border_active,
-            hover_bg: t.logo_ground(),
-            hover_fg: t.text,
-            hover_border: t.text_dim,
-            weight: FontWeight::NORMAL,
-        },
+    let filled = |bg, hover_bg, fg, weight| Look {
+        bg,
+        fg,
+        line: none,
+        hover_bg,
+        hover_fg: fg,
+        hover_line: none,
+        weight,
+    };
+    let (regular, strong) = (FontWeight::NORMAL, FontWeight::SEMIBOLD);
+    match variant {
+        ButtonVariant::Standard => filled(t.button(), t.button_hover(), t.text, regular),
+        ButtonVariant::Primary => filled(t.accent, t.primary_hover(), t.accent_contrast, strong),
+        ButtonVariant::Danger => filled(t.danger, t.danger_hover(), t.accent_contrast, strong),
+        ButtonVariant::Ghost => Look { fg: t.text_dim, ..filled(none, t.hover, t.text, regular) },
+        ButtonVariant::Text => Look { fg: t.text_faint, ..filled(none, t.hover, t.text, regular) },
+        ButtonVariant::Link => {
+            let (text, line) = t.link();
+            Look { line, hover_line: text, ..filled(none, none, text, regular) }
+        }
+        ButtonVariant::Provider => {
+            let fill = t.logo_ground();
+            Look {
+                line: t.field_line(),
+                hover_line: t.ring(),
+                ..filled(fill, fill, t.text, regular)
+            }
+        }
     }
 }
 
@@ -230,12 +185,14 @@ fn look(variant: ButtonVariant, size: Size, t: &ChromeTheme) -> Look {
 fn metrics(variant: ButtonVariant, size: Size) -> (f32, f32, f32, f32) {
     let line = |font: f32| (font * tokens::LINE_HEIGHT).round();
     match (variant, size) {
-        // `padding: 2px 8px; border-radius: 5px`, 12 px text.
-        (ButtonVariant::Text, _) => (line(tokens::UI_FONT_XS) + 4.0, 8.0, 5.0, tokens::UI_FONT_XS),
-        // `padding: 0`, 13 px text; the radius only rounds the focus ring.
-        (ButtonVariant::Link, _) => (line(tokens::UI_FONT_SM), 0.0, 3.0, tokens::UI_FONT_SM),
+        // 2 px above and below, 12 px text.
+        (ButtonVariant::Text, _) => {
+            (line(tokens::UI_FONT_XS) + 4.0, 8.0, tokens::RADIUS_XS, tokens::UI_FONT_XS)
+        }
+        // No padding, 13 px text; the radius only rounds the focus ring.
+        (ButtonVariant::Link, _) => (line(tokens::UI_FONT_SM), 0.0, 4.0, tokens::UI_FONT_SM),
         (_, Size::Regular) => (tokens::CTL_H, 16.0, tokens::CTL_RADIUS, tokens::CTL_FONT),
-        (_, Size::Compact) => (tokens::CTL_H_SM, 13.0, tokens::CTL_RADIUS_SM, tokens::CTL_FONT_SM),
+        (_, Size::Compact) => (tokens::CTL_H_SM, 12.0, tokens::CTL_RADIUS_SM, tokens::CTL_FONT_SM),
     }
 }
 
@@ -254,10 +211,10 @@ pub(crate) fn own_focus(id: &ElementId, window: &mut Window, cx: &mut App) -> Fo
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.chrome.unwrap_or(*chrome(cx));
-        let l = look(self.variant, self.size, &t);
+        let l = look(self.variant, &t);
         let (h, pad, radius, font) = metrics(self.variant, self.size);
         let link = self.variant == ButtonVariant::Link;
-        let text_only = matches!(self.variant, ButtonVariant::Text | ButtonVariant::Link);
+        let bordered = self.variant == ButtonVariant::Provider;
         let focus = self.focus.clone().unwrap_or_else(|| own_focus(&self.id, window, cx));
         let ringed = self.force == ForcedState::Focus || focus_visible(&focus, window);
         let enabled = !self.disabled;
@@ -273,7 +230,7 @@ impl RenderOnce for Button {
         };
         let press = self.on_press.clone();
         let key_press = self.on_press.clone();
-        let spinner = self.busy.then(|| crate::motion::spinner("busy", 11.0, hsla(l.fg), cx));
+        let spinner = self.busy.then(|| crate::motion::spinner("busy", 12.0, hsla(l.fg), cx));
         // 12 px in from the edge, as Google's rules place its logo.
         let leading = self.leading.map(|el| {
             div().absolute().left(px(12.0)).top_0().bottom_0().flex().items_center().child(el)
@@ -294,25 +251,24 @@ impl RenderOnce for Button {
             .h(px(h))
             .px(px(pad))
             .rounded(crate::rpx(radius))
-            .when(!text_only, |d| d.border_1())
+            .when(bordered, |d| d.border_1())
             .font_family(ui_font())
             .text_size(px(font))
             .font_weight(l.weight)
             .whitespace_nowrap()
             .bg(hsla(between(l.bg, l.hover_bg, a)))
             .text_color(hsla(between(l.fg, l.hover_fg, a)))
-            .border_color(hsla(between(l.border, l.hover_border, a)))
+            .border_color(hsla(between(l.line, l.hover_line, a)))
+            .when(link, |d| {
+                d.underline().text_decoration_color(hsla(between(l.line, l.hover_line, a)))
+            })
             .relative()
             .when(ringed && enabled, |d| {
-                // The text variants have no border to colour or to ring outside of.
-                let border = if text_only { 0.0 } else { 1.0 };
-                d.when(!text_only, |d| d.border_color(hsla(t.accent)))
-                    .child(focus_ring(radius, border, &t))
+                d.child(focus_ring(radius, if bordered { 1.0 } else { 0.0 }, &t))
             })
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .map(|d| fade.track(d))
-                    .when(link, |d| d.hover(|s| s.underline()))
                     .on_click(move |_, window, cx| {
                         if let Some(press) = &press {
                             press(&Pressed, window, cx);
@@ -325,7 +281,7 @@ impl RenderOnce for Button {
                     })
             })
             .when(!enabled, |d| d.opacity(0.45))
-            .when(spinner.is_some(), |d| d.gap(px(7.0)))
+            .when(spinner.is_some(), |d| d.gap(px(tokens::SPACE_SM)))
             .children(leading)
             .children(spinner)
             .child(self.label)
@@ -334,12 +290,11 @@ impl RenderOnce for Button {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IconKind {
-    /// The dialog's and the settings' ✕: 26×26, radius 6.
+    /// The dialog's and the settings' ✕: 28×28.
     Close,
-    /// A small row button like the sidebar's: 22×22, radius 5.
+    /// A small button at a row's end: 24×24, which leaves a row's own edge around it.
     Nav,
-    /// A panel header's glyph (the Files and Memory headers): dim, padding 2 px 5 px, radius 5,
-    /// `--hover` under the mouse.
+    /// A panel header's glyph (the Files and Memory headers): dim, 28×28.
     Header,
 }
 
@@ -394,11 +349,12 @@ impl IconButton {
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.chrome.unwrap_or(*chrome(cx));
-        let (side, radius, hover_bg, rest) = match self.kind {
-            IconKind::Close => (Some(26.0), 6.0, t.hover, t.text_faint),
-            IconKind::Nav => (Some(22.0), 5.0, t.bg_active, t.text_faint),
-            IconKind::Header => (None, 5.0, t.hover, t.text_dim),
+        let (side, hover_bg, rest) = match self.kind {
+            IconKind::Close => (28.0, t.hover, t.text_faint),
+            IconKind::Nav => (24.0, t.button(), t.text_faint),
+            IconKind::Header => (28.0, t.hover, t.text_dim),
         };
+        let radius = tokens::RADIUS_XS;
         let focus = self.focus.clone().unwrap_or_else(|| own_focus(&self.id, window, cx));
         let fade = HoverFade::new(&self.id, window, cx);
         let a = if self.force == ForcedState::Hover { 1.0 } else { fade.amount(window, cx) };
@@ -413,10 +369,7 @@ impl RenderOnce for IconButton {
             .flex_none()
             .items_center()
             .justify_center()
-            .map(|d| match side {
-                Some(side) => d.size(px(side)),
-                None => d.px(px(5.0)).py(px(2.0)),
-            })
+            .size(px(side))
             .rounded(crate::rpx(radius))
             .font_family(ui_font())
             .text_size(px(tokens::UI_FONT_MD))
@@ -449,7 +402,7 @@ mod tests {
     #[test]
     fn a_button_draws_in_a_given_chrome() {
         let t = *ThemeId::Light.chrome();
-        assert_eq!(look(ButtonVariant::Primary, Size::Regular, &t).bg, t.accent);
+        assert_eq!(look(ButtonVariant::Primary, &t).bg, t.accent);
         assert_eq!(Button::new("b", "B").chrome(t).chrome, Some(t));
         assert_eq!(IconButton::new("i", IconKind::Close, "x").chrome(t).chrome, Some(t));
     }

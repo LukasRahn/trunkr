@@ -2201,9 +2201,9 @@ impl Workspace {
             .into()
     }
 
-    /// A divider's slim accent pill (`.divider::after`): faint under the pointer, strong while held.
+    /// A divider's slim pill (`.divider::after`): faint under the pointer, strong while held.
     fn divider_pill(dir: Dir, held: bool, t: &ChromeTheme) -> Div {
-        let pill = div().absolute().rounded(trunkr_ui::rpx(2.0)).bg(hsla(t.accent));
+        let pill = div().absolute().rounded(trunkr_ui::rpx(2.0)).bg(hsla(t.text_dim));
         let pill = if held {
             pill.opacity(0.95)
         } else {
