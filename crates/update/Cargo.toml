@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 base64 = "0.22"
-# The feed's lines, read with the patterns Electron reads them with.
+# The feed's lines are read with patterns.
 regex = "1"
 # Ed25519 and SHA-512: the ring the account's ticket and ureq's TLS already use.
 ring = "0.17"

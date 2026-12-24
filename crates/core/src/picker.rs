@@ -591,7 +591,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 20] = [
+pub static ACTIONS: [ActionDef; 19] = [
     act("new-tab", "New tab", "", Needs::Nothing, None),
     act("close-tab", "Close tab", "", Needs::Tab, None),
     act("reopen-tab", "Reopen closed tab", "", Needs::ClosedTab, None),
@@ -622,7 +622,6 @@ pub static ACTIONS: [ActionDef; 20] = [
         Needs::Nothing,
         Some(Flag::Sftp),
     ),
-    act("activity", "Activity", "agents log what happened", Needs::Nothing, None),
     act(
         "port-forwards",
         "Port forwards",

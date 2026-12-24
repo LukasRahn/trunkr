@@ -1,6 +1,5 @@
-//! The connection to the local Discord client (Electron's `src/main/discord-presence.ts`):
-//! HANDSHAKE, Discord answers with a READY frame, and only then SET_ACTIVITY. A PING is answered
-//! with a PONG carrying the same payload.
+//! The connection to the local Discord client: HANDSHAKE, Discord answers with a READY frame, and
+//! only then SET_ACTIVITY. A PING is answered with a PONG carrying the same payload.
 //!
 //! [`Presence`] is the connection's logic without a clock or a thread: every call gets the time,
 //! and [`Presence::next_wake`] says when it wants to be called again. [`spawn`] runs it on a thread
@@ -93,7 +92,7 @@ pub struct Options {
 /// Runs on a thread of its own.
 pub type ReadTokens = Arc<dyn Fn(&AtomicBool) -> Option<f64> + Send + Sync>;
 
-/// The connection state as Settings shows it (Electron's `DiscordStatus`).
+/// The connection state as Settings shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Off,
@@ -232,8 +231,8 @@ impl Presence {
         self.schedule_send(now);
     }
 
-    /// Whether the token total is worth reading now (Electron's `wantsTokens`): the user asked for
-    /// it, and a Discord is there to show it to. Off, waiting or rejected, nothing is read.
+    /// Whether the token total is worth reading now: the user asked for it, and a Discord is there
+    /// to show it to. Off, waiting or rejected, nothing is read.
     pub fn wants_tokens(&self) -> bool {
         self.setup.show_tokens && self.status() == Status::Connected
     }

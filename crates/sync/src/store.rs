@@ -1,12 +1,8 @@
-//! The vault's local copy (Electron's `src/main/vault-store.ts` at 1d9af70f, gotcha #18): one file
-//! per Manifold account in `<data folder>/sync-vaults/`, named by a hash of the account's email,
-//! never the email. It holds the envelope, the merge base (the last synced payload, its secrets in
-//! the clear), the server's last revision and, on a trusted device, the VMK wrapped for this
-//! device. So the whole file is `safeStorage`-sealed ([`seal_store_file`]), and without a keystore
-//! nothing is written at all.
-//!
-//! Electron's one-time move of its older single `sync-store.json` is not here: this app never wrote
-//! one.
+//! The vault's local copy: one file per Manifold account in `<data folder>/sync-vaults/`, named by
+//! a hash of the account's email, never the email. It holds the envelope, the merge base (the last
+//! synced payload, its secrets in the clear), the server's last revision and, on a trusted device,
+//! the VMK wrapped for this device. So the whole file is `safeStorage`-sealed
+//! ([`seal_store_file`]), and without a keystore nothing is written at all.
 
 use manifold_config::atomic::{sweep_orphan_tmps, write_atomic};
 use manifold_secrets::{
@@ -20,7 +16,7 @@ use std::{fmt, fs, io};
 /// The folder of the stores, in the data folder.
 pub const DIR: &str = manifold_config::paths::SYNC_VAULTS_DIR;
 
-/// One account's store (Electron's `VaultStoreFile`).
+/// One account's store.
 #[derive(Clone, PartialEq)]
 pub struct VaultStore {
     /// The account (the email it signed in with) the vault belongs to: a store is never adopted
@@ -49,7 +45,7 @@ impl fmt::Debug for VaultStore {
 }
 
 impl VaultStore {
-    /// The JSON inside the sealed file, in the key order Electron's `persist` builds it.
+    /// The JSON inside the sealed file, in its key order.
     fn to_json(&self) -> Zeroizing<String> {
         let mut v = Map::new();
         v.insert("account".into(), self.account.clone().into());
@@ -66,8 +62,8 @@ impl VaultStore {
         text
     }
 
-    /// `loadVaultStore`'s shape check: an object envelope, a string base and account, a numeric
-    /// revision. Anything else is a store this device cannot trust.
+    /// The shape check: an object envelope, a string base and account, a numeric revision. Anything
+    /// else is a store this device cannot trust.
     fn from_json(json: &str) -> Option<VaultStore> {
         let v: Value = serde_json::from_str(json).ok()?;
         let envelope = v.get("envelope").filter(|e| e.is_object())?.clone();
@@ -81,19 +77,19 @@ impl VaultStore {
     }
 }
 
-/// Electron's `normalizeEmail`: trimmed as JavaScript trims, lower-cased.
+/// `email` normalized: trimmed as JavaScript trims, lower-cased.
 pub fn normalize_email(raw: &str) -> String {
     raw.trim_matches(is_js_whitespace).to_lowercase()
 }
 
-/// Electron's `accountKey`: an account's name on disk, the first 32 hex digits of the SHA-256 of
-/// its normalized email. Never the email itself.
+/// An account's name on disk, the first 32 hex digits of the SHA-256 of its normalized email. Never
+/// the email itself.
 pub fn account_key(email: &str) -> String {
     let digest = Sha256::digest(normalize_email(email).as_bytes());
     digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
-/// The store of `email`'s vault in the data folder `data_dir` (Electron's `vaultStorePathFor`).
+/// The store of `email`'s vault in the data folder `data_dir`.
 pub fn store_path(data_dir: &Path, email: &str) -> PathBuf {
     data_dir.join(DIR).join(format!("{}.json", account_key(email)))
 }

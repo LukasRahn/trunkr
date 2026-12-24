@@ -1,6 +1,5 @@
-//! Electron's `agent-session.test.ts` and `resume-session.test.ts` at 1d9af70f, ported. The
-//! transcript check runs against real folders: every "not found" case is one way a
-//! `claude --resume <sid>` would print "No conversation found" instead of continuing.
+//! The transcript check runs against real folders: every "not found" case is one way a `claude
+//! --resume <sid>` would print "No conversation found" instead of continuing.
 
 use super::*;
 use serde_json::json;
@@ -137,7 +136,7 @@ fn a_line_that_already_picks_a_session_is_left_alone() {
         format!("claude --session-id {OTHER}"),
         "claude --fork-session".into(),
         "claude --model opus -c".into(),
-        // Beyond Electron: after `--` the resume would be prompt text.
+        // After `--` the resume would be prompt text.
         "claude --".into(),
         "claude --model opus -- hi".into(),
     ];

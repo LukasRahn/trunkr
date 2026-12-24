@@ -31,7 +31,6 @@ pub enum Action {
     NextSession,
     PrevSession,
     NextWaiting,
-    ScreenshotMode,
     Copy,
     Paste,
     BringToFront,
@@ -81,7 +80,7 @@ pub struct ActionDef {
     pub hud: &'static str,
 }
 
-const N: usize = 31;
+const N: usize = 30;
 
 const fn def(
     action: Action,
@@ -111,9 +110,6 @@ pub static ACTIONS: [ActionDef; N] = [
     // The agent that has waited on the user longest, then the next (#753); Electron has no such
     // action and drops its override.
     def(Action::NextWaiting, "next-waiting", "Next waiting agent", Group::App, "next waiting"),
-    // Hosts, names and paths masked for a screen share (#762); Electron has no such action and
-    // drops its override.
-    def(Action::ScreenshotMode, "screenshot-mode", "Screenshot mode", Group::App, "screenshot"),
     def(Action::Copy, "copy", "Copy", Group::App, "copy"),
     def(Action::Paste, "paste", "Paste", Group::App, "paste"),
     // A system-wide shortcut (#618): the app's `global_key` holds it, no window's keymap.
@@ -266,8 +262,6 @@ pub fn default_bindings(mac: bool, global_keys: bool, pane: PaneModifier) -> [Op
     put(Action::PrevSession, "Ctrl+Shift+Tab".into());
     // #753: free in every preset, as Prompts' P is.
     put(Action::NextWaiting, (if mac { "Shift+Cmd+A" } else { "Ctrl+Shift+A" }).into());
-    // #762: M for mask, free in every preset too.
-    put(Action::ScreenshotMode, (if mac { "Shift+Cmd+M" } else { "Ctrl+Shift+M" }).into());
     if !mac {
         put(Action::Copy, "Ctrl+Shift+C".into());
         put(Action::Paste, "Ctrl+Shift+V".into());
@@ -953,7 +947,6 @@ mod tests {
                 ("next-session", Some("Ctrl+Tab")),
                 ("prev-session", Some("Ctrl+Shift+Tab")),
                 ("next-waiting", Some("Ctrl+Shift+A")),
-                ("screenshot-mode", Some("Ctrl+Shift+M")),
                 ("copy", Some("Ctrl+Shift+C")),
                 ("paste", Some("Ctrl+Shift+V")),
                 ("bring-to-front", Some("Ctrl+Alt+1")),
@@ -1005,7 +998,6 @@ mod tests {
                 ("next-session", Some("Ctrl+Tab")),
                 ("prev-session", Some("Ctrl+Shift+Tab")),
                 ("next-waiting", Some("Shift+Cmd+A")),
-                ("screenshot-mode", Some("Shift+Cmd+M")),
                 ("copy", None),
                 ("paste", None),
                 ("bring-to-front", None),

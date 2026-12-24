@@ -39,9 +39,9 @@ pub(crate) fn protect_as(data: &[u8], flags: u32) -> io::Result<Vec<u8>> {
     Ok(unsafe { take(output) }.to_vec())
 }
 
-/// Unwraps what [`protect`] (or Chromium) wrapped. Never shows a dialog: a blob that would need
-/// one fails instead. Refuses a machine-scope blob, which every user of this machine can unwrap
-/// (#511): as a key it would be no secret, and neither app ever makes one.
+/// Unwraps what [`protect`] (or Chromium) wrapped. Never shows a dialog: a blob that would need one
+/// fails instead. Refuses a machine-scope blob, which every user of this machine can unwrap (#511):
+/// as a key it would be no secret, and this app never makes one.
 pub(crate) fn unprotect(blob: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
     if header_flags(blob).is_some_and(|f| f & CRYPTPROTECT_LOCAL_MACHINE != 0) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "machine-scope DPAPI blob"));

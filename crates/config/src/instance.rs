@@ -1,7 +1,7 @@
-//! One running app per data folder (Electron's `app.requestSingleInstanceLock()`): every instance
-//! saves the whole config it holds, so a second one would undo the first one's changes at its next
-//! save. The first start locks [`LOCK_FILE`] for its life and listens on a loopback port; a later
-//! start finds the lock taken, hands over to that port (the running app comes forward) and ends.
+//! One running app per data folder: every instance saves the whole config it holds, so a second one
+//! would undo the first one's changes at its next save. The first start locks [`LOCK_FILE`] for its
+//! life and listens on a loopback port; a later start finds the lock taken, hands over to that port
+//! (the running app comes forward) and ends.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};

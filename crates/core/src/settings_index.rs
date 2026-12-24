@@ -34,10 +34,6 @@ pub const ALLOW_ALL_INFO: &str = "Allow: what an agent asks for runs at once, wi
     new SSH profile or port forward, closing a pane the agent did not start, a message to one \
     and switching off a port forward it did not switch on. On this device only.";
 
-/// Screenshot mode's switches' ⓘ (#944).
-const SCREENSHOT_INFO: &str = "Screenshot mode hides it in the sidebar, the title bar, the pane \
-    headers, Home and the picker; not in what the panes print. Its shortcut is under Keyboard.";
-
 pub const ROWS: &[Row] = &[
     // Terminal
     row(
@@ -184,30 +180,6 @@ pub const ROWS: &[Row] = &[
         "Cat sounds",
         Some("A short meow, rarely."),
         Some("Quiet too while Agent status' sounds are off."),
-    ),
-    row(
-        "Appearance",
-        "Screenshot mode hides",
-        "set-shot-hosts",
-        "Hosts",
-        Some("Servers and SSH targets."),
-        Some(SCREENSHOT_INFO),
-    ),
-    row(
-        "Appearance",
-        "Screenshot mode hides",
-        "set-shot-users",
-        "User names",
-        Some("Yours, SSH logins, accounts."),
-        Some(SCREENSHOT_INFO),
-    ),
-    row(
-        "Appearance",
-        "Screenshot mode hides",
-        "set-shot-folders",
-        "Folders",
-        Some("Folder names and paths."),
-        Some(SCREENSHOT_INFO),
     ),
     // Keyboard
     row(

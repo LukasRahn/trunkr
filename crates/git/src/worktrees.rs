@@ -1,7 +1,7 @@
-//! Worktree housekeeping (Electron's `src/shared/git-worktrees.ts`): the parse of `git worktree
-//! list --porcelain -z`, the rows "Manage worktrees" shows, and the one decision of what a removal
-//! runs. No I/O here; [`crate::service`] runs the argv. Nothing is ever removed on its own: from
-//! the outside a worktree the user parked looks exactly like one an agent abandoned.
+//! Worktree housekeeping: the parse of `git worktree list --porcelain -z`, the rows "Manage
+//! worktrees" shows, and the one decision of what a removal runs. No I/O here; [`crate::service`]
+//! runs the argv. Nothing is ever removed on its own: from the outside a worktree the user parked
+//! looks exactly like one an agent abandoned.
 
 /// Every worktree, main first (git documents that order, and [`build_rows`] relies on it). `-z`: a
 /// path may hold a newline, which would read as a record of its own.

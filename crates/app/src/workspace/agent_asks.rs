@@ -1108,9 +1108,6 @@ impl Workspace {
         let pane = request.pane();
         // Its pane was closed meanwhile: nobody is left to have asked.
         let gone = !self.panes.contains_key(&pane);
-        if !gone {
-            self.log_tool_call(&request, cx);
-        }
         let card = match request {
             ToolRequest::NamePane { name, reply, .. } => {
                 let outcome = if gone {
@@ -1639,10 +1636,10 @@ impl Workspace {
 
     /// Who a card in the stack is from: its pane ("From …"), and that pane's tab ("in …") while
     /// another one is on screen (#557).
-    fn ask_from(&self, ask: &AgentAsk, cx: &App) -> (String, Option<String>) {
+    fn ask_from(&self, ask: &AgentAsk) -> (String, Option<String>) {
         let tab = self.tabs.tab_of(ask.pane).filter(|&tab| tab != self.tabs.active_index());
         // As the sidebar names it (#976).
-        let tab = tab.map(|tab| visible_name(&self.shown_tab_title(tab, cx)));
+        let tab = tab.map(|tab| visible_name(self.tabs.shown_title(tab)));
         let tab = tab.filter(|tab| !tab.is_empty() && *tab != ask.from);
         (format!("From {}", ask.from), tab.map(|tab| format!("in {tab}")))
     }
@@ -2657,7 +2654,7 @@ impl Workspace {
         };
         let live = self.running_in_tab(index);
         // As the sidebar names it (#976).
-        let title = self.shown_tab_title(index, cx).to_string();
+        let title = self.tabs.shown_title(index).to_owned();
         let workspace = self.workspace_name(index, cx).is_some();
         self.put_card(pane, Card::CloseTab { key, title, workspace, live }, Some(reply), cx);
     }
@@ -3876,7 +3873,7 @@ impl Workspace {
         }
         let cards: Vec<Stateful<Div>> = stacked
             .into_iter()
-            .map(|ask| self.ask_card(ask, Some(self.ask_from(ask, cx)), cx))
+            .map(|ask| self.ask_card(ask, Some(self.ask_from(ask)), cx))
             .collect();
         // The scroll area cuts off what lies outside it: room for the cards' shadows, which takes
         // no click (the panes under it keep theirs), and the cards where they always were.
@@ -5080,12 +5077,12 @@ pub(super) mod tests {
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
         let from = cx.update(|_, cx| {
             let ws = view.read(cx);
-            (ws.shown_tab_title(0, cx).to_string(), ws.ask_from(&ws.asks[0], cx))
+            (ws.tabs.shown_title(0).to_owned(), ws.ask_from(&ws.asks[0]))
         });
         assert_eq!(from, ("Fix login".into(), ("From Fix login".into(), None)));
         // A title the user typed: the card says it.
         change(&view, cx, |ws, _, _| assert!(ws.tabs.rename_tab(0, "Backend")));
-        let from = cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0], cx));
+        let from = cx.update(|_, cx| view.read(cx).ask_from(&view.read(cx).asks[0]));
         assert_eq!(from, ("From Fix login".into(), Some("in Backend".into())));
     }
 
@@ -5102,7 +5099,7 @@ pub(super) mod tests {
         let from = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 let ws = view.read(cx);
-                ws.ask_from(&ws.asks[0], cx)
+                ws.ask_from(&ws.asks[0])
             })
         };
         let name = cx.update(|_, cx| view.read(cx).asks[0].from.clone());
@@ -5492,41 +5489,6 @@ pub(super) mod tests {
         let probe = cx.debug_bounds("agent-ask-text-probe-1").expect("its text is drawn");
         assert!(probe.bottom() > px(200.0), "the window shows all of it at once");
         assert!(!unread(&view, 1, cx), "what was read went with it");
-    }
-
-    /// #624: what an agent asks through the tools goes into the activity log, whatever comes of
-    /// it and with its hidden characters shown; a call that only reads adds nothing, nor does
-    /// one of a pane that is gone.
-    #[gpui::test]
-    fn a_call_goes_into_the_activity_log_and_a_reading_one_does_not(cx: &mut TestAppContext) {
-        let here = tempfile::tempdir().unwrap();
-        let (view, cx) = setup(cx, here.path());
-        let logged = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                let log = view.read(cx).activity_log.newest_first();
-                log.into_iter().map(|e| (e.text, e.color)).collect::<Vec<_>>()
-            })
-        };
-        send(&view, ToolRequest::ReadOutput { pane: 1, lines: 5, reply: noreply() }, cx);
-        send(&view, ToolRequest::GetContext { pane: 1, reply: noreply() }, cx);
-        send(&view, ToolRequest::ListSshProfiles { pane: 1, reply: noreply() }, cx);
-        assert!(logged(cx).is_empty(), "a reading call was logged");
-        let command = "npm run dev\u{202e}".to_owned();
-        let shown = visible_name(&command);
-        assert!(!shown.contains('\u{202e}'));
-        let cwd = here.path().to_path_buf();
-        send(&view, ToolRequest::RunInPane { pane: 1, command, cwd, reply: noreply() }, cx);
-        ask(&view, 1, here.path().to_path_buf(), cx);
-        assert_eq!(
-            logged(cx),
-            [
-                (format!("Asked to open {}", here.path().display()), None),
-                (format!("Asked to run {shown}"), None),
-            ]
-        );
-        let url = "http://localhost:3000".to_owned();
-        send(&view, ToolRequest::OpenUrl { pane: 9, url, reply: noreply() }, cx);
-        assert_eq!(logged(cx).len(), 2, "a closed pane's call was logged");
     }
 
     /// #442: done at once, no card, as a rename in the header.
@@ -6956,7 +6918,6 @@ pub(super) mod tests {
 
         // The card comes whatever is allowed, with what Settings' dialog would show of it.
         let declined = asked(&view, add_ssh(boxed.clone()), cx);
-        assert_eq!(last_logged(&view, cx), "Asked to add SSH profile for box.lan: Box");
         assert!(declined.try_recv().is_err(), "a setting answered the card");
         assert_eq!(cards(&view, cx), 1);
         let (title, lines, act) = text_of(cx);
@@ -8274,11 +8235,6 @@ pub(super) mod tests {
         panes
     }
 
-    /// The newest line of the activity log (#624).
-    fn last_logged(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
-        cx.update(|_, cx| view.read(cx).activity_log.newest_first().remove(0).text)
-    }
-
     /// The title, lines and button of the one card that is up.
     fn card_up(
         view: &Entity<Workspace>,
@@ -8307,7 +8263,6 @@ pub(super) mod tests {
         };
         let none = format!("No pane of this tab is named \"nope\". Panes: {}.", listed(&names));
         assert_eq!(done(&view, close("nope"), cx), Outcome::error(none));
-        assert_eq!(last_logged(&view, cx), "Asked to close pane nope", "whatever came of it");
         // Two of that name (the user's own rename takes any): theirs to pick from.
         cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.rename(4, &names[1])));
         let twins = [&names[..3], &names[1..2]].concat();
@@ -8845,7 +8800,6 @@ pub(super) mod tests {
         assert_eq!(titles(cx), ["W1", "Tab 2"]);
         let none = "No open tab is named \"web\". Open tabs: \"W1\", \"Tab 2\".";
         assert_eq!(done(&view, close(1, Some("web")), cx), Outcome::error(none));
-        assert_eq!(last_logged(&view, cx), "Asked to close tab web");
         assert_eq!(cards(&view, cx), 0, "nothing asked");
         // Any case; the card says what ends with it, and nothing closes before a click. Pane 1
         // never started a shell: no session, whether its end is in yet or not (#717, #726).
@@ -8870,7 +8824,6 @@ pub(super) mod tests {
         // No setting answers for a tab: its own, with no name given, waits for the click too.
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOW_ALL, true.into()));
         assert_eq!(done(&view, close(1, None), cx), Outcome::ok(CARD_UP));
-        assert_eq!(last_logged(&view, cx), "Asked to close its tab");
         assert_eq!(card_up(&view, cx).0, "Close workspace W1?");
         click("No", cx);
         assert_eq!(titles(cx), ["W1"]);

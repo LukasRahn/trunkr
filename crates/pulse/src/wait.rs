@@ -1,6 +1,6 @@
-//! A pane blocked on the user for too long, said a second time (Electron's `src/shared/agent-wait.ts`
-//! at 1d9af70f, #652). Pulse notifies on the TRANSITION only, once, so a pane blocked for 25 minutes
-//! looks like one blocked for two seconds, and whoever missed that one toast missed it for good.
+//! A pane blocked on the user for too long, said a second time. Pulse notifies on the TRANSITION
+//! only, once, so a pane blocked for 25 minutes looks like one blocked for two seconds, and whoever
+//! missed that one toast missed it for good.
 //!
 //! The escalation fires ONCE per stretch of waiting (a repeat every few minutes is noise); the
 //! blinking frame is what keeps signalling while the pane is blocked. Do not make the toast repeat:
@@ -68,7 +68,7 @@ pub struct DueEscalation {
 }
 
 /// Every pane whose wait passed `after_ms` and was not announced yet, in the order `waits` gives
-/// them (the caller's pane order; Electron's `Map` keeps insertion order, a `HashMap` would not).
+/// them (the caller's pane order; a `HashMap` would not keep it).
 pub fn due_escalations<'a>(
     waits: impl IntoIterator<Item = (&'a str, &'a WaitState)>,
     now: i64,

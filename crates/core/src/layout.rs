@@ -2073,10 +2073,10 @@ mod tests {
         use crate::window_layout::{Block, pane_block};
         let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
         tabs.open_tab(3, &none());
-        tabs.set_block(1, Block::Activity);
+        tabs.set_block(1, Block::Files);
         assert!(tabs.move_pane(1, 1, 3));
         let leaf = tree::find_leaf(tabs.active(), "pane-1").unwrap();
-        assert_eq!(pane_block(leaf), Some(Block::Activity));
+        assert_eq!(pane_block(leaf), Some(Block::Files));
     }
 
     #[test]

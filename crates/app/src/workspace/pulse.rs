@@ -29,7 +29,7 @@ use manifold_pulse::{Channel, PulseInfo, Status, notify_channel};
 use manifold_ui::motion::{self, Curve, Side};
 use manifold_ui::{
     HoverLook, MarkShape, MenuFamily, MenuItem, Tip, hovering, hsla, mono_ms, open_dropdown,
-    shadow, ui_font,
+    shadow, toast_refused, ui_font,
 };
 
 use super::Workspace;
@@ -59,8 +59,6 @@ const RING_STEPS: f32 = 12.0;
 pub(super) const NOTICE_IN_MS: u64 = 180;
 /// The Activity button's bell (#687): a swing when a pane comes to need the user.
 const BELL_MS: u64 = 900;
-/// How many of what the agents did last Activity's list shows (#687).
-const RECENT: usize = 5;
 /// The notices' room from the window's sides and bottom (`.notify-host`), and from the title
 /// bar above them (#688), as the agents' questions there have.
 const NOTICE_EDGE: f32 = 18.0;
@@ -97,8 +95,6 @@ pub(super) struct PanePulse {
     pub(super) since: Option<(RowStatus, i64)>,
     /// Done, and looked at since ([`Workspace::pulse_seen`]): its frame no longer blinks.
     seen: bool,
-    /// The state the activity log said of it last ([`super::activity_log`]).
-    pub(super) logged: Option<&'static str>,
     /// Where its agent's session started ([`super::agent_folder`]).
     pub(super) session_folder: manifold_pulse::SessionFolder,
     /// The folders its agent moved to that the user was asked about: never twice.
@@ -320,7 +316,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.agent_status(id, info, cx);
-        self.log_status(id, info, cx);
         self.follow_agent(id, info, window, cx);
         if info.agent == manifold_pulse::Agent::Codex {
             self.offer_codex_tools(id, cx);
@@ -528,6 +523,14 @@ impl Workspace {
         layout::pane_of(leaf).filter(|id| self.panes.contains_key(id))
     }
 
+    /// To the pane with leaf id `leaf`, from Activity's list. One closed meanwhile says so.
+    pub(super) fn go_to_leaf(&mut self, leaf: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_pane_of(leaf).is_none() {
+            return toast_refused(window, cx, "Pane closed");
+        }
+        self.show_pane_of(leaf, window, cx);
+    }
+
     /// A notification or a card about the pane with leaf id `leaf` was clicked: its window comes
     /// forward with that pane active, wherever it is (`focusPaneById`).
     pub fn show_pane_of(&mut self, leaf: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -643,9 +646,7 @@ impl Workspace {
         let status = RowStatus::of(info);
         let telemetry = cx.try_global::<PulseSettings>().is_some_and(PulseSettings::telemetry);
         let parts = display::status_parts(info, telemetry);
-        // What an agent does names its files and commands: only its state in screenshot mode.
-        let rest =
-            if super::screenshot::on(cx) { String::new() } else { parts[1..].join(" \u{b7} ") };
+        let rest = parts[1..].join(" \u{b7} ");
         let words = if display::loud(info) { colour.readable_on(t.bg) } else { t.text_dim };
         // Waiting on the user: the badge the sidebar and Activity show too (#752).
         let label = match status.badge() {
@@ -685,25 +686,21 @@ impl Workspace {
         out
     }
 
-    /// Every shell pane for the Ctrl+K picker, tab by tab (#276), named as the sidebar names it
-    /// (screenshot mode, #944). A browser pane has no shell and no Pulse, and
-    /// [`show_pane_of`](Self::show_pane_of) goes to none.
+    /// Every shell pane for the Ctrl+K picker, tab by tab (#276), named as the sidebar names it. A
+    /// browser pane has no shell and no Pulse, and [`show_pane_of`](Self::show_pane_of) goes to
+    /// none.
     pub(super) fn open_panes(&self, cx: &App) -> Vec<OpenPane> {
         let mut open = Vec::new();
         for index in 0..self.tabs.count() {
             for id in self.panes_in_tab(index) {
                 let Some(pane) = self.panes.get(&id) else { continue };
                 let pulse = pane.view.read(cx).pulse();
-                let name = self.shown_pane_label(id, cx);
+                let name = self.pane_label(id);
                 open.push(OpenPane {
                     id,
                     name: if name.is_empty() { "Terminal".into() } else { name.to_string() },
-                    tab: self.shown_tab_title(index, cx).to_string(),
-                    // A private workspace's folder shows nowhere in screenshot mode.
-                    folder: self
-                        .shown_place(id, cx)
-                        .filter(|_| !self.tab_left_out(index, cx))
-                        .unwrap_or_default(),
+                    tab: self.tabs.shown_title(index).to_owned(),
+                    folder: self.folder_label(id).unwrap_or_default(),
                     status: display::status_word(pulse).unwrap_or_default(),
                     needs_you: wait::wait_kind_of(pulse).and(display::blink_color(pulse)),
                 });
@@ -717,24 +714,14 @@ impl Workspace {
         self.with_inbox_panes(cx, build_inbox)
     }
 
-    /// Every pane, tab by tab, as the inbox and the Activity panel read them.
+    /// Every pane, tab by tab, as the inbox reads them.
     pub(super) fn with_inbox_panes<R>(&self, cx: &App, read: impl FnOnce(&[InboxPane]) -> R) -> R {
-        // Named as the sidebar names them: screenshot mode (#762), a pane's name (#976).
-        let masked = super::screenshot::on(cx);
-        let titles: Vec<SharedString> =
-            (0..self.tabs.count()).map(|i| self.shown_tab_title(i, cx)).collect();
         let mut leaves = Vec::new();
         for index in 0..self.tabs.count() {
             for id in self.panes_in_tab(index) {
-                let name = self
-                    .tabs
-                    .name_of(id)
-                    .or_else(|| {
-                        self.detached_leaf(id)?.get("name").and_then(serde_json::Value::as_str)
-                    })
-                    .map(
-                        |n| if masked { super::screenshot::pane_name(n, id) } else { n.to_owned() },
-                    );
+                let name = self.tabs.name_of(id).or_else(|| {
+                    self.detached_leaf(id)?.get("name").and_then(serde_json::Value::as_str)
+                });
                 // Borrowed: the title bar asks on every frame.
                 let pulse = self.panes.get(&id).and_then(|p| p.view.read(cx).pulse());
                 leaves.push((layout::leaf_id(id), name, index, pulse));
@@ -744,8 +731,9 @@ impl Workspace {
             .iter()
             .map(|(leaf, name, index, pulse)| InboxPane {
                 leaf_id: leaf,
-                pane_name: name.as_deref(),
-                tab_title: titles.get(*index).map_or(self.tabs.title(*index), |t| &**t),
+                pane_name: *name,
+                // As the sidebar names it (#976).
+                tab_title: self.tabs.shown_title(*index),
                 pulse: *pulse,
             })
             .collect();
@@ -835,7 +823,7 @@ impl Workspace {
 
     /// Activity's compact list under its button (#687): the panes that want the user, most
     /// urgent first, under Needs you, Done and Working (#583), a working one with what its pane
-    /// header says it does, then what the agents did last, and More… for the whole of it (#624).
+    /// header says it does.
     /// As narrow as the pane menus: a long row ends in "…" and shows whole on hover. A click on a
     /// row goes to its pane.
     pub(super) fn open_activity_list(
@@ -851,9 +839,8 @@ impl Workspace {
                 let _ = this.update(cx, |ws, cx| ws.go_to_leaf(&leaf, window, cx));
             }
         };
-        let agents = self.activity_agents(cx);
+        let telemetry = cx.try_global::<PulseSettings>().is_some_and(PulseSettings::telemetry);
         let now = mono_ms();
-        let doing = |leaf: &str| agents.iter().find(|a| a.leaf_id == leaf).map(|a| a.state.clone());
         let mut items = Vec::new();
         let mut group = "";
         for row in self.inbox(cx).map(|inbox| inbox.rows).unwrap_or_default() {
@@ -866,8 +853,10 @@ impl Workspace {
             let item =
                 MenuItem::item(row.label, go(leaf)).mark(shape, crate::theme::state(row.color, cx));
             // What it does now while no state says more, and how long its state has held (#753).
-            let busy = doing(&row.leaf_id).filter(|_| row.state.is_none());
-            let age = layout::pane_of(&row.leaf_id).and_then(|id| self.state_age(id, now));
+            let id = layout::pane_of(&row.leaf_id);
+            let pulse = id.filter(|_| row.state.is_none()).and_then(|id| self.pulse_of(id, cx));
+            let busy = pulse.map(|p| display::status_parts(&p, telemetry).join(" \u{b7} "));
+            let age = id.and_then(|id| self.state_age(id, now));
             // The age first: the menu cuts a row's meta at its end.
             let meta: Vec<String> = age.into_iter().chain(busy).collect();
             let item = if meta.is_empty() { item } else { item.meta(meta.join(" \u{b7} ")) };
@@ -879,36 +868,8 @@ impl Workspace {
                 None => item,
             });
         }
-        let recent = self.shown_log(RECENT, cx);
-        let any_recent = !recent.is_empty();
-        if any_recent {
-            items.push(MenuItem::Caption("Recent".into()));
-        }
-        let today = chrono::Local::now().date_naive();
-        let t = *manifold_ui::chrome(cx);
-        for entry in recent {
-            let when = super::activity_log::clock(entry.at, today);
-            // A tool call has no state's colour: the accent, as the panel has it.
-            let dot = entry.color.map_or(t.accent, |c| t.state(c));
-            let item = MenuItem::item(entry.text, go(entry.leaf_id)).meta(entry.label);
-            items.push(item.right(when).dot(dot));
-        }
         if items.is_empty() {
             items.push(MenuItem::Note("No agent activity yet".into()));
-        }
-        items.push(MenuItem::Separator);
-        let more = this.clone();
-        items.push(MenuItem::item("More\u{2026}", move |window, cx| {
-            let _ = more.update(cx, |ws, cx| ws.open_activity(&super::OpenActivity, window, cx));
-        }));
-        if any_recent {
-            // As the panel's Clear (#702): the log only, the agents' rows stay.
-            items.push(MenuItem::item("Clear recent", move |_, cx| {
-                let _ = this.update(cx, |ws, cx| {
-                    ws.activity_log.clear();
-                    cx.notify();
-                });
-            }));
         }
         open_dropdown(window, cx, MenuFamily::Floating, at, items);
     }
@@ -1611,18 +1572,16 @@ pub(super) mod tests {
         click_on("tool-activity", cx);
         assert!(menu_open(&view, cx), "no list");
         cx.update(|_, cx| assert_eq!(view.read(cx).overlay.read(cx).dialog_count(), 0));
-        // Row 0 is Needs you, row 1 the waiting pane; then Recent, and what it did last.
+        // Row 0 is Needs you, row 1 the waiting pane.
         let row = cx.debug_bounds("menu-row-1").expect("the pane's row is drawn");
         assert!(row.top() > button.bottom(), "not under the button: {row:?} {button:?}");
-        // Its time: More… has none, and would be row 3 with no Recent.
-        assert!(cx.debug_bounds("menu-right-3").is_some(), "no latest activity under Recent");
         click_on("menu-row-1", cx);
         assert!(!menu_open(&view, cx), "the list stayed open");
         cx.update(|_, cx| assert_eq!(view.read(cx).active, 2, "the pane is not shown"));
     }
 
     /// #752: an agent that waits on the user shows the same badge in its sidebar row, its pane
-    /// header, Activity's list and Activity's panel.
+    /// header and Activity's list.
     #[gpui::test]
     fn a_waiting_agent_shows_one_badge_in_its_row_header_and_activity(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 2);
@@ -1634,11 +1593,6 @@ pub(super) mod tests {
         click_on("tool-activity", cx);
         // Row 0 is Needs you, row 1 the waiting pane.
         assert!(cx.debug_bounds("menu-badge-1").is_some(), "no badge in Activity's list");
-        cx.update(|window, cx| {
-            view.update(cx, |ws, cx| ws.open_activity(&super::super::OpenActivity, window, cx))
-        });
-        draw(cx);
-        assert!(cx.debug_bounds("activity-agent-badge-pane-2").is_some(), "none in the panel");
         // Working: no badge anywhere.
         set_status(&view, 2, Status::Working, cx);
         draw(cx);
@@ -1818,54 +1772,9 @@ pub(super) mod tests {
         }
     }
 
-    /// #687: a Recent entry outlives its pane: a click on it says the pane is closed.
+    /// #687: a click beside the list closes it, Escape too, and the keys stay where they were.
     #[gpui::test]
-    fn a_recent_entry_of_a_closed_pane_says_so(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 1);
-        cx.update(|_, cx| {
-            view.update(cx, |ws, _| {
-                ws.activity_log.add(manifold_pulse::activity_log::Entry {
-                    at: 0,
-                    leaf_id: layout::leaf_id(99),
-                    label: "Gone".into(),
-                    text: "Done".into(),
-                    color: None,
-                })
-            })
-        });
-        // Row 0 is Recent, row 1 the entry.
-        click_on("tool-activity", cx);
-        click_on("menu-row-1", cx);
-        assert!(!menu_open(&view, cx), "the list stayed open");
-        cx.update(|_, cx| assert!(view.read(cx).overlay.read(cx).toast_showing(), "no word"));
-    }
-
-    /// #702: with entries under Recent the list ends in "Clear recent": a click empties the log
-    /// and closes the list, the agents' rows stay, and with nothing under Recent there is none.
-    #[gpui::test]
-    fn clear_recent_in_the_list_empties_the_log_and_keeps_the_agents(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, 2);
-        set_status(&view, 2, Status::Waiting, cx);
-        let logged = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).activity_log.newest_first().len())
-        };
-        assert_eq!(logged(cx), 1, "the need is not logged");
-        // Needs you, the pane, Recent, its entry, the line, More…, then Clear recent.
-        click_on("tool-activity", cx);
-        click_on("menu-row-6", cx);
-        assert!(!menu_open(&view, cx), "the list stayed open");
-        assert_eq!(logged(cx), 0, "the log is not empty");
-        // The pane still needs the user: its row stays; Recent and Clear recent are gone.
-        click_on("tool-activity", cx);
-        assert!(cx.debug_bounds("menu-row-1").is_some(), "the pane's row went");
-        assert!(cx.debug_bounds("menu-row-3").is_some(), "no More…");
-        assert!(cx.debug_bounds("menu-row-4").is_none(), "a Clear with nothing to clear");
-    }
-
-    /// #687: the list ends in More…, which opens the side panel on Activity (#760); with no
-    /// agent yet it says so. A click beside it closes it, Escape too, and the keys stay where they were.
-    #[gpui::test]
-    fn activity_lists_more_and_closes_on_a_click_beside_it(cx: &mut TestAppContext) {
+    fn activitys_list_closes_on_a_click_beside_it_and_on_escape(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 1);
         click_on("tool-activity", cx);
         assert!(menu_open(&view, cx), "no list");
@@ -1880,15 +1789,6 @@ pub(super) mod tests {
         draw(cx);
         assert!(!menu_open(&view, cx), "Escape left it open");
         assert_eq!(focused(cx), before, "the keys moved");
-        // No agent yet: its note, the line, More….
-        click_on("tool-activity", cx);
-        click_on("menu-row-2", cx);
-        assert!(!menu_open(&view, cx));
-        cx.update(|_, cx| {
-            let ws = view.read(cx);
-            assert_eq!(ws.overlay.read(cx).dialog_count(), 0, "a card");
-            assert!(ws.side.shows(super::super::side_panel::SideTab::Activity), "no panel");
-        });
     }
 
     /// #687: a pane that comes to need the user swings the bell once and the button glows until

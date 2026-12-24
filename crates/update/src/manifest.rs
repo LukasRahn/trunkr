@@ -1,6 +1,6 @@
-//! The signed release manifest (Electron's `update-manifest.ts`): the token
-//! `base64url(JSON { version, sha512, size }) "." base64url(Ed25519 signature)`, rides the feed as
-//! a `releaseSignature:` line. The decision to install is made here, from it alone.
+//! The signed release manifest: the token `base64url(JSON { version, sha512, size }) "."
+//! base64url(Ed25519 signature)`, rides the feed as a `releaseSignature:` line. The decision to
+//! install is made here, from it alone.
 
 use base64::Engine;
 use base64::engine::DecodePaddingMode;
@@ -42,8 +42,7 @@ pub fn decode_release_manifest(token: &str, keys: &UpdateKeys) -> Option<Release
     if body.is_empty() || sig.is_empty() || !keys.verify(&body, &sig) {
         return None;
     }
-    // A signed body that is not an object (`null`, `42`, `[]`) is refused, not dereferenced
-    // (Electron's #485).
+    // A signed body that is not an object (`null`, `42`, `[]`) is refused, not dereferenced.
     let v: Value = serde_json::from_slice(&body).ok()?;
     let o = v.as_object()?;
     let version = o.get("version")?.as_str()?;
@@ -55,8 +54,8 @@ pub fn decode_release_manifest(token: &str, keys: &UpdateKeys) -> Option<Release
     Some(ReleaseManifest { version: version.to_owned(), sha512: sha512.to_owned(), size })
 }
 
-/// A JSON number as a byte count: a whole number above zero. Electron takes any number above zero;
-/// a fraction could never match a file's size, so refusing it here changes no outcome.
+/// A JSON number as a byte count: a whole number above zero. A fraction could never match a file's
+/// size.
 fn byte_count(n: f64) -> Option<u64> {
     // 2^53: beyond it a JSON number is no longer an exact integer.
     (n > 0.0 && n.fract() == 0.0 && n <= 9_007_199_254_740_992.0).then_some(n as u64)
@@ -109,9 +108,9 @@ pub enum Refusal {
     Downgrade,
 }
 
-/// The install decision for a downloaded update (`stagedInstallVerdict`): only a valid signature
-/// over a strictly newer version installs, and then only bytes matching the SIGNED hash and size,
-/// which the caller checks on disk ([`crate::staged::verify`]).
+/// The install decision for a downloaded update: only a valid signature over a strictly newer
+/// version installs, and then only bytes matching the SIGNED hash and size, which the caller checks
+/// on disk ([`crate::staged::verify`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StagedVerdict {
     Install { sha512: String, size: u64 },
@@ -259,12 +258,12 @@ mod tests {
         assert!(is_strictly_newer("0.47.0", "0.46.9"));
         assert!(is_strictly_newer("0.100.0", "0.99.0"));
         assert!(is_strictly_newer("1.0.0", "0.99.99"));
-        // Every part is read whole (Electron's #1160): 0.55.10 is not 0.55.1.
+        // Every part is read whole: 0.55.10 is not 0.55.1.
         assert!(is_strictly_newer("0.55.10", "0.55.9"));
         assert!(!is_strictly_newer("0.55.9", "0.55.10"));
         assert!(is_strictly_newer("10.0.0", "9.9.9"));
         assert!(!is_strictly_newer("9.9.9", "10.0.0"));
-        // What follows the third number does not count (Electron's regex reads a prefix).
+        // What follows the third number does not count.
         assert!(is_strictly_newer(" 0.47.0-beta ", "0.46.0"));
     }
 

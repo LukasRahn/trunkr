@@ -1,8 +1,6 @@
-//! How full the context window of ONE Claude Code session is (Electron #1227), for `Ctx 232.3K`
-//! in its pane's header. Ported from Electron's
-//! `shared/context-fill.ts` (what a transcript line says, which window a count proves, what the
-//! header shows), `main/context-reader.ts` (finding and reading the transcript) and
-//! `shared/context-schedule.ts` (when a pane reads). Claude Code only: Codex writes another file.
+//! How full the context window of ONE Claude Code session is, for `Ctx 232.3K` in its pane's
+//! header. What a transcript line says, which window a count proves, what the header shows, finding
+//! and reading the transcript, and when a pane reads. Claude Code only: Codex writes another file.
 //!
 //! The rules of the reading:
 //! - Transcripts are large (one of 114 MB was measured), and a read runs at every turn end of
@@ -97,10 +95,10 @@ fn from_boundary(o: &Map<String, Value>) -> Verdict {
     }
 }
 
-/// What one line of a session transcript says about the context fill (`contextFromLine`), or
-/// `None` when it says nothing and the line before it decides. A line that is not JSON (the
-/// half-written last line of a file Claude Code is appending to) says nothing, and so does a
-/// subagent's line (`isSidechain`): a subagent has a window of its own.
+/// What one line of a session transcript says about the context fill, or `None` when it says
+/// nothing and the line before it decides. A line that is not JSON (the half-written last line of a
+/// file Claude Code is appending to) says nothing, and so does a subagent's line (`isSidechain`): a
+/// subagent has a window of its own.
 pub fn context_from_line(line: &str) -> Option<Verdict> {
     let parsed = parse_overflow_as_array(line).ok()?;
     let o = parsed.as_object()?;
@@ -120,7 +118,7 @@ pub const STANDARD_WINDOW: u64 = 200_000;
 pub const LARGE_WINDOW: u64 = 1_000_000;
 const LARGE_WINDOW_LABEL: &str = "1M";
 
-/// The context window a token count PROVES (`contextWindow`), or `None` when it proves none.
+/// The context window a token count PROVES, or `None` when it proves none.
 ///
 /// Evidence only: the transcript's model names no `[1m]` (a session that reached 966,463 tokens
 /// named plain `claude-opus-5`), and the model the pane knows is stale after a `/model` typed in
@@ -149,9 +147,9 @@ pub struct ContextReadout {
     pub level: ReadoutLevel,
 }
 
-/// The header's readout for a reading (`contextReadout`). The percentage and the tint appear only
-/// with a proven window, and the percentage is rounded DOWN, so "75%" never stands there untinted.
-/// Integer arithmetic throughout: 0.57 * 100 is 56.99999999999999 in floating point.
+/// The header's readout for a reading. The percentage and the tint appear only with a proven
+/// window, and the percentage is rounded DOWN, so "75%" never stands there untinted. Integer
+/// arithmetic throughout: 0.57 * 100 is 56.99999999999999 in floating point.
 pub fn context_readout(r: &ContextReading) -> ContextReadout {
     let proven = context_window(r.tokens);
     let mut lines = vec![format!("Context: {} tokens", group_thousands(r.tokens))];
@@ -260,9 +258,9 @@ fn scan_tail(file: &mut File, limits: TailLimits) -> std::io::Result<Option<Cont
     Ok(None)
 }
 
-/// The context reading at the end of a transcript (`readContextTail`): what its last main-chain
-/// answer, or a compaction after it, says; `Ok(None)` when the file holds no reading inside the
-/// cap (or failed while being read); `Err` when it could not be opened (gone, or never there).
+/// The context reading at the end of a transcript: what its last main-chain answer, or a compaction
+/// after it, says; `Ok(None)` when the file holds no reading inside the cap (or failed while being
+/// read); `Err` when it could not be opened (gone, or never there).
 pub fn read_context_tail(
     file: &Path,
     limits: TailLimits,
@@ -294,7 +292,7 @@ pub fn read_title_tail(file: &Path, span: u64) -> Option<String> {
 
 // The entry of `dir` that IS the file named `wanted`, by equality with what the directory lists:
 // the path handed back is made of the name read off disk. A folder or a link of that name is no
-// match (a link's own type, as Electron's `Dirent.isFile`).
+// match (a link's own type).
 fn file_named(dir: &Path, wanted: &str) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
     let hit = entries
@@ -314,10 +312,10 @@ fn matches_in(root: &Path, wanted: &str) -> Vec<PathBuf> {
 }
 
 /// The transcript of session `sid` under any of `roots` (`<root>/projects/<project>/<sid>.jsonl`),
-/// or `None` (`findTranscript`). Found by listing every project folder and comparing names; `sid`
-/// is never joined into a path. The same session in two profiles (one account in `~/.claude` and
-/// in a login profile): the most recently modified file wins, because that is the one being
-/// written, and of two equally recent the first found.
+/// or `None`. Found by listing every project folder and comparing names; `sid` is never joined into
+/// a path. The same session in two profiles (one account in `~/.claude` and in a login profile):
+/// the most recently modified file wins, because that is the one being written, and of two equally
+/// recent the first found.
 pub fn find_transcript(roots: &[PathBuf], sid: &str) -> Option<PathBuf> {
     let wanted = format!("{sid}.jsonl");
     let mut files: Vec<PathBuf> = roots.iter().flat_map(|root| matches_in(root, &wanted)).collect();

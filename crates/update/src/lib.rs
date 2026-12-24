@@ -1,5 +1,4 @@
-//! The update's root of trust, UI-free (Electron's `update-manifest.ts`, `notify-update.ts`,
-//! `release-feed.ts` and `update-pubkey.ts` at 1d9af70f).
+//! The update's root of trust, UI-free.
 //!
 //! The feed's own sha512 only proves the installer is the one the same host announced: whoever can
 //! replace the file replaces the hash with it. So CI signs `{ version, sha512, size }` with an
@@ -9,8 +8,7 @@
 //! never "cannot check, install anyway". And no URL is ever taken from the feed: an artifact's
 //! address is built from the signed version and a plain file name ([`feed::artifact_url_at`]).
 //!
-//! The token and the feed are Electron's, byte for byte, so a release signed by its
-//! `scripts/sign-release.mjs` verifies here too.
+//! The token is what the release's `sign-release.mjs` writes, byte for byte.
 
 pub mod feed;
 pub mod keys;

@@ -1,6 +1,5 @@
-//! Text fields as in Electron: one line (`.prompt-input`, 34 px; the settings' 30 px) and several
-//! lines (`.wiz textarea` and its two siblings, resizable in height). The editing is `TextInput`;
-//! the box around it is drawn here.
+//! Text fields: one line (34 px; the settings' 30 px) and several lines (resizable in height). The
+//! editing is `TextInput`; the box around it is drawn here.
 
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent,
@@ -25,12 +24,11 @@ pub struct TextFieldOptions {
 /// What a single-line field looks like.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum FieldLook {
-    /// A form control (`.prompt-input`, `.set-input`): `--bg-active`, accent border and ring on
-    /// focus, at its [`Size`]'s height.
+    /// A form control: `--bg-active`, accent border and ring on focus, at its [`Size`]'s height.
     #[default]
     Control,
-    /// A find bar's field (`.find-box-input`): `--bg`, `--border`, `--border-active` on focus and
-    /// no ring; 14 px, padding 6 px 9 px, radius 5.
+    /// A find bar's field: `--bg`, `--border`, `--border-active` on focus and no ring; 14 px,
+    /// padding 6 px 9 px, radius 5.
     Find,
 }
 
@@ -115,7 +113,7 @@ impl Focusable for TextField {
     }
 }
 
-/// The box Electron draws around a field: fill, border, radius, focus ring.
+/// The box around a field: fill, border, radius, focus ring.
 fn field_box(t: &ChromeTheme, radius: f32, invalid: bool, focused: bool) -> gpui::Div {
     let border = if invalid {
         t.danger
@@ -186,14 +184,14 @@ impl Render for TextField {
     }
 }
 
-/// Electron's three text areas.
+/// The three text areas.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum AreaLook {
-    /// `.wiz textarea`: 13 px monospace, padding 9 px 12 px, the regular radius.
+    /// 13 px monospace, padding 9 px 12 px, the regular radius.
     #[default]
     Wizard,
-    /// Settings' "Run on open" (`#set-startcmd`): 12 px monospace at line height 1.55, padding
-    /// 8 px 10 px, the compact radius, at least 72 px tall.
+    /// Settings' "Run on open": 12 px monospace at line height 1.55, padding 8 px 10 px, the
+    /// compact radius, at least 72 px tall.
     Settings,
     /// A dialog's field grown to several lines (`textarea.prompt-input.ssh-opts`): the UI font at
     /// 14 px and line height 1.5, padding 8 px 10 px.

@@ -1,19 +1,17 @@
-//! The synced slice of the config and its 3-way merge (Electron's `src/shared/sync-payload.ts` at
-//! 1d9af70f, gotcha #18), on the payload's own JSON. An entry keeps its key order and every field
-//! this app does not know, and a change is the spread JavaScript makes, so a payload written here
-//! merges in Electron exactly as one Electron wrote.
+//! The synced slice of the config and its 3-way merge, on the payload's own JSON. An entry keeps
+//! its key order and every field this app does not know, and a change is laid over it, as
+//! JavaScript's spread does.
 //!
 //! Never synced: `settings.shell`, `paneModifier`, `scrollback`, `keybindings`, `portForwardsOn`
-//! (which port forwards are on here, #387), `agentToolsAllowAll` (#483), `agentToolsAllowed`
-//! (#621) and `agentToolsServers` (#663), `confirmedCommands` (which start commands run here,
-//! #500), `sshKeyFiles` (the SSH key files of this device, #569), `premiumWelcomed` (the
-//! accounts this device showed "You're Premium now", #695), `soundFiles` (#758) and
-//! `keepTerminals` (whether a quit here keeps its terminals running, #765), `themeFile` (a theme
-//! file in this device's folder, #815), `catPettedAt` (when the title-bar cat was petted here,
-//! #748), and `pathLinks`, `recents`,
-//! `lastLayout`, `ui`, `version`. Secrets travel as `apiKeyPlain` / `passwordPlain` inside the sealed payload only and never reach a
-//! config. A secret the user removed travels as [`SECRET_REMOVED`] on its entry, an ordinary field
-//! to Electron.
+//! (which port forwards are on here, #387), `agentToolsAllowAll` (#483), `agentToolsAllowed` (#621)
+//! and `agentToolsServers` (#663), `confirmedCommands` (which start commands run here, #500),
+//! `sshKeyFiles` (the SSH key files of this device, #569), `premiumWelcomed` (the accounts this
+//! device showed "You're Premium now", #695), `soundFiles` (#758) and `keepTerminals` (whether a
+//! quit here keeps its terminals running, #765), `themeFile` (a theme file in this device's folder,
+//! #815), `catPettedAt` (when the title-bar cat was petted here, #748), and `pathLinks`,
+//! `recents`, `lastLayout`, `ui`, `version`. Secrets travel as `apiKeyPlain` / `passwordPlain`
+//! inside the sealed payload only and never reach a config. A secret the user removed travels as
+//! [`SECRET_REMOVED`] on its entry.
 //!
 //! An area a device keeps off (`ui.syncOff`, [`crate::report::off_areas`], #388) passes its merge
 //! as the vault has it ([`hold_off`]), stays this device's own ([`keep_off`]), and keeps the merge
@@ -100,10 +98,9 @@ pub(crate) fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     v.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
 }
 
-/// Electron's `validateSyncPayload`: the shape the merge relies on. No schema above [`SCHEMA`],
-/// settings an object, every list a list of objects, a finite `updatedAt`; `claudeSessions` (an
-/// object), `sshGroups` (groups with a `memberIds` list) and `themes` (entries with a string `id`
-/// and `text`) may be absent.
+/// The shape the merge relies on. No schema above [`SCHEMA`], settings an object, every list a list
+/// of objects, a finite `updatedAt`; `claudeSessions` (an object), `sshGroups` (groups with a
+/// `memberIds` list) and `themes` (entries with a string `id` and `text`) may be absent.
 pub fn validate(x: &Value) -> bool {
     let Some(p) = x.as_object() else { return false };
     let all = |v: &Value, ok: fn(&Value) -> bool| v.as_array().is_some_and(|l| l.iter().all(ok));
@@ -128,9 +125,9 @@ pub fn known_only(mut payload: Value) -> Value {
     payload
 }
 
-/// What this device syncs (Electron's `pickSyncableWithSecrets`), stamped `now`. Each secret is
-/// decrypted by `unwrap` into its `...Plain` field and left out where it cannot be read; each login
-/// account's session comes from `read_session`.
+/// What this device syncs, stamped `now`. Each secret is decrypted by `unwrap` into its `...Plain`
+/// field and left out where it cannot be read; each login account's session comes from
+/// `read_session`.
 pub fn pick(
     config: &Config,
     now: u64,
@@ -146,7 +143,7 @@ pub fn pick(
         let mut entry = entry.clone();
         if let Some(e) = entry.as_object_mut() {
             let secret = e.shift_remove(enc);
-            // A secret held beside a marker (Electron keeps both) is no removal, read or not.
+            // A secret held beside a marker is no removal, read or not.
             if secret.is_some() {
                 e.shift_remove(SECRET_REMOVED);
             }
@@ -204,14 +201,13 @@ pub fn pick(
     Value::Object(out)
 }
 
-/// `config` with `payload` applied (Electron's `applySyncableWithSecrets`). Each `...Plain` secret
-/// is encrypted for this device by `rewrap` into its `...Enc` field; where that fails, or the
-/// payload has none, the local `...Enc` stays. Only a [`SECRET_REMOVED`] in the payload, with no
-/// secret beside it, takes it away, and only the copy it names. The device-local settings stay
-/// this device's.
-/// `sshGroups` is only taken when the payload has the field: an older payload lacking it is not a
-/// deletion. The account's `apiKeyPlain` and the profile's `passwordPlain` never reach the config;
-/// any other `...Plain` field in an entry does, as in Electron.
+/// `config` with `payload` applied. Each `...Plain` secret is encrypted for this device by `rewrap`
+/// into its `...Enc` field; where that fails, or the payload has none, the local `...Enc` stays.
+/// Only a [`SECRET_REMOVED`] in the payload, with no secret beside it, takes it away, and only the
+/// copy it names. The device-local settings stay this device's. `sshGroups` is only taken when the
+/// payload has the field: an older payload lacking it is not a deletion. The account's
+/// `apiKeyPlain` and the profile's `passwordPlain` never reach the config; any other `...Plain`
+/// field in an entry does.
 pub fn apply(config: &Config, payload: &Value, rewrap: impl Fn(&str) -> Option<String>) -> Config {
     let local = config.get("settings").and_then(Value::as_object);
     let mut settings = payload["settings"].as_object().cloned().unwrap_or_default();
@@ -246,10 +242,10 @@ pub fn apply(config: &Config, payload: &Value, rewrap: impl Fn(&str) -> Option<S
                 if let Some(enc) = fresh {
                     e.insert(enc_key.into(), enc.into());
                 } else if let Some(enc) = copy.filter(|_| !removed) {
-                    // Heals a device that only lost its `...Enc` (a session without a keystore):
-                    // it sends the same missing plain as a removal, but no marker.
-                    // shortcut: Electron ignores the marker, so it keeps its copy and pushes it
-                    // back into the vault; a removal only holds once no Electron device shares it.
+                    // Heals a device that only lost its `...Enc` (a session without a keystore): it
+                    // sends the same missing plain as a removal, but no marker. shortcut: a device
+                    // whose version does not know the marker keeps its copy and pushes it back into
+                    // the vault; a removal only holds once none shares it.
                     e.insert(enc_key.into(), enc);
                     // Still the copy it was, older or newer, whatever id the entry came in with.
                     match copy_id {
@@ -282,13 +278,12 @@ pub fn keep_local_settings(settings: &mut Map<String, Value>, local: Option<&Map
     }
 }
 
-/// `target` with the vault's secret put back wherever this device has no opinion about it
-/// (Electron's `keepUnreadableSecrets`, #770): its pick dropped the `...Plain` because it could not
-/// read the secret, which the merge would otherwise take for a deletion and push. No opinion means
-/// `mine` carries no secret for the id, and either this device has no `keystore` at all or its
-/// config holds an `...Enc` for the id that did not decrypt. A secret the user removed (keystore
-/// working and no `...Enc`, or [`SECRET_REMOVED`] with or without a keystore) still goes out as
-/// removed.
+/// `target` with the vault's secret put back wherever this device has no opinion about it (#770):
+/// its pick dropped the `...Plain` because it could not read the secret, which the merge would
+/// otherwise take for a deletion and push. No opinion means `mine` carries no secret for the id,
+/// and either this device has no `keystore` at all or its config holds an `...Enc` for the id that
+/// did not decrypt. A secret the user removed (keystore working and no `...Enc`, or
+/// [`SECRET_REMOVED`] with or without a keystore) still goes out as removed.
 pub fn keep_unreadable_secrets(
     target: &Value,
     mine: &Value,
@@ -405,7 +400,7 @@ impl Conflict {
         Conflict { field: field.into(), id: Some(id), kept_from }
     }
 
-    /// Electron's `SyncConflict`: `{kind, field, id?, keptFrom}`.
+    /// `{kind, field, id?, keptFrom}`.
     pub fn to_json(&self) -> Value {
         let mut c = Map::new();
         c.insert("kind".into(), if self.id.is_some() { "list" } else { "scalar" }.into());
@@ -498,14 +493,13 @@ pub(crate) fn js_string(v: &Value) -> String {
     }
 }
 
-/// Synthetic keys start with NUL, which no real id holds. (A real id spelled like one collides
-/// with it, in Electron too.)
+/// Synthetic keys start with NUL, which no real id holds. (A real id spelled like one collides with
+/// it.)
 const SYNTHETIC: &str = "\u{0}";
 
-/// Electron's `indexList`: every entry under a key of its own, in list order. An entry without a
-/// key (none, or an empty one) gets a positional synthetic key; a second entry with a key already
-/// taken is kept under a synthetic one too, and reported as a conflict for `side`. `None` for a
-/// `null` entry: Electron's `keyOf` throws on it.
+/// Every entry under a key of its own, in list order. An entry without a key (none, or an empty
+/// one) gets a positional synthetic key; a second entry with a key already taken is kept under a
+/// synthetic one too, and reported as a conflict for `side`. `None` for a `null` entry.
 fn index<'a>(
     field: &str,
     entries: &'a [Value],
@@ -541,8 +535,8 @@ fn index<'a>(
     Some(map)
 }
 
-/// A payload's list `field`, `None` where Electron throws. A missing `sshGroups` is empty
-/// (`?? []`): an older payload has none, which is an absence, not a deletion.
+/// A payload's list `field`, `None` where it is no list. A missing `sshGroups` is empty: an older
+/// payload has none, which is an absence, not a deletion.
 fn side<'a>(p: &'a Value, field: &str) -> Option<&'a [Value]> {
     match p.get(field) {
         None | Some(Value::Null) if field == "sshGroups" || no_say(field) => Some(&[]),
@@ -569,9 +563,9 @@ fn same(a: &Value, b: &Value) -> bool {
     to_compact(a) == to_compact(b)
 }
 
-/// Electron's `mergeList`: an entry gone from one side that `base` had is a delete, an add and a
-/// one-sided edit apply, a two-sided different edit goes to `mine_newer` and is reported. Keys in
-/// the order mine has them, then theirs. `None` where Electron throws.
+/// An entry gone from one side that `base` had is a delete, an add and a one-sided edit apply, a
+/// two-sided different edit goes to `mine_newer` and is reported. Keys in the order mine has them,
+/// then theirs. `None` for a list with a `null` entry.
 // shortcut: linear key lookups, O(n^2) per list; lists are tens of entries.
 fn merge_list(
     field: &str,
@@ -617,9 +611,9 @@ fn merge_list(
     Some(out)
 }
 
-/// Electron's `mergeSessions`: login sessions by presence, never by content (a token refresh
-/// rewrites them all the time). Every session either side has, the newer side's where both do,
-/// only for accounts that survived the merge; never a conflict. `None` when none is left.
+/// Login sessions by presence, never by content (a token refresh rewrites them all the time). Every
+/// session either side has, the newer side's where both do, only for accounts that survived the
+/// merge; never a conflict. `None` when none is left.
 fn merge_sessions(
     mine: &Value,
     theirs: &Value,
@@ -645,14 +639,13 @@ fn merge_sessions(
     (!out.is_empty()).then_some(Value::Object(out))
 }
 
-/// Electron's `mergeSync`: `mine` and `theirs` against `base`, their last common payload (`None`:
-/// none yet). Changes from both sides survive; a two-sided clash goes to `mine` when its
-/// `updatedAt` is not older than theirs, which in practice is always: `mine` is picked now, so
-/// the device that syncs last wins (#772). Theirs is capped at `now` for that comparison, so a
-/// clock in the future cannot win every clash (#235); the merged `updatedAt` is never lowered
-/// (#260). `None` for a side that `validate` refuses (a `null` list entry, settings that are not
-/// an object), where Electron throws or merges nonsense: validate first. A base read from disk as
-/// `null` (Electron writes that before the first sync) is `None` here, not `Some(Null)`.
+/// `mine` and `theirs` against `base`, their last common payload (`None`: none yet). Changes from
+/// both sides survive; a two-sided clash goes to `mine` when its `updatedAt` is not older than
+/// theirs, which in practice is always: `mine` is picked now, so the device that syncs last wins
+/// (#772). Theirs is capped at `now` for that comparison, so a clock in the future cannot win every
+/// clash (#235); the merged `updatedAt` is never lowered (#260). `None` for a side that `validate`
+/// refuses (a `null` list entry, settings that are not an object): validate first. A base read from
+/// disk as `null` (none before the first sync) is `None` here, not `Some(Null)`.
 pub fn merge(base: Option<&Value>, mine: &Value, theirs: &Value, now: u64) -> Option<Merged> {
     let at = |p: &Value| p.get("updatedAt").and_then(Value::as_f64).unwrap_or(f64::NAN);
     let mine_newer = at(mine) >= at(theirs).min(now as f64);
@@ -728,10 +721,10 @@ pub fn merge(base: Option<&Value>, mine: &Value, theirs: &Value, now: u64) -> Op
     Some(Merged { payload: Value::Object(merged), conflicts })
 }
 
-/// Electron's `mergeUnion`, for a local side that is no opinion of the user's (a first unlock, a
-/// config that fell back to defaults): nothing on either side counts as deleted, the settings
-/// come from `theirs`, and only list clashes are reported. One exception: this device's own port
-/// forwards (#387) are data, not a setting, and join the vault's instead of being dropped.
+/// The merge for a local side that is no opinion of the user's (a first unlock, a config that fell
+/// back to defaults): nothing on either side counts as deleted, the settings come from `theirs`,
+/// and only list clashes are reported. One exception: this device's own port forwards (#387) are
+/// data, not a setting, and join the vault's instead of being dropped.
 pub fn merge_union(mine: &Value, theirs: &Value, now: u64) -> Option<Merged> {
     let mut merged = merge(None, mine, theirs, now)?;
     union_settings(&mut merged, mine, theirs);
@@ -798,7 +791,7 @@ mod tests {
         base
     }
 
-    /// Electron's test `baseConfig`, `over` spread on top.
+    /// A config, `over` spread on top.
     fn config(over: Value) -> Config {
         let c = json!({
             "version": 1,
@@ -820,7 +813,7 @@ mod tests {
         spread(c, over).as_object().unwrap().clone()
     }
 
-    /// Electron's test `payload`, `over` spread on top.
+    /// A payload, `over` spread on top.
     fn payload(over: Value, updated_at: u64) -> Value {
         let p = json!({
             "schema": 4,

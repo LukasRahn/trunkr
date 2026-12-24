@@ -1,6 +1,5 @@
-//! The transfer engine on real folders, and through OpenSSH's own `sftp-server` (Electron's
-//! `transfer-engine.test.ts`): what it copies, what it asks, and that nothing the user already had
-//! is lost whatever is answered.
+//! The transfer engine on real folders, and through OpenSSH's own `sftp-server`: what it copies,
+//! what it asks, and that nothing the user already had is lost whatever is answered.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

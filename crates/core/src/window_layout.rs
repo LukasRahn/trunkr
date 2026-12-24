@@ -13,17 +13,15 @@ pub enum Block {
     Workspaces,
     Memory,
     Files,
-    Activity,
     Sftp,
     Forwards,
     Prompts,
 }
 
-const BLOCKS: [(&str, Block); 7] = [
+const BLOCKS: [(&str, Block); 6] = [
     ("workspaces", Block::Workspaces),
     ("memory", Block::Memory),
     ("files", Block::Files),
-    ("activity", Block::Activity),
     ("sftp", Block::Sftp),
     ("forwards", Block::Forwards),
     ("prompts", Block::Prompts),
@@ -46,7 +44,6 @@ impl Block {
             Block::Workspaces => "Workspaces",
             Block::Memory => "Memory",
             Block::Files => "Files",
-            Block::Activity => "Activity",
             Block::Sftp => "SFTP",
             Block::Forwards => "Port forwards",
             Block::Prompts => "Prompts",

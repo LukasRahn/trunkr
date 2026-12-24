@@ -71,7 +71,7 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let name = super::screenshot::account(self.account_value(pane)?, cx);
+        let name = self.account_value(pane)?;
         let p = self.panes.get(&pane)?;
         let mut tip = format!("Claude account: {name}");
         let mut colour = t.text_dim;
@@ -126,12 +126,7 @@ impl Workspace {
         let choices = std::iter::once((None, "System".to_owned()))
             .chain(self.launcher.accounts().into_iter().map(|(id, name)| (Some(id), name)));
         let mut items = vec![MenuItem::Caption("Claude account".into())];
-        let masked = super::screenshot::hides(cx, super::screenshot::Kind::Users);
-        for (n, (id, mut name)) in choices.enumerate() {
-            // An account is often an email: by its place, as the chip says "Account" (#944).
-            if masked && id.is_some() {
-                name = format!("Account {n}");
-            }
+        for (id, name) in choices {
             let is = id == current;
             let label = name.clone();
             let this = this.clone();

@@ -1,6 +1,5 @@
-//! The right side panel (Electron's `#knowledge-panel`, Ctrl+J) with its tabs Memory, Files and
-//! Activity (#760, drawn by the workspace itself: `render_activity_panel`), and the document tabs
-//! (`doc-tabs.ts`, #1215): a note or a file a tab opened, drawn over the panes while it is in
+//! The right side panel (Electron's `#knowledge-panel`, Ctrl+J) with its tabs Memory and Files,
+//! and the document tabs (`doc-tabs.ts`, #1215): a note or a file a tab opened, drawn over the panes while it is in
 //! front. The tab underneath stays active and running, as under Home.
 //!
 //! A tab's view is mounted with [`Workspace::mount_side_tab`]; it implements [`SideTabView`] and
@@ -15,8 +14,8 @@ use std::rc::Rc;
 
 use gpui::{
     Action, AnyElement, AnyView, App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter,
-    FocusHandle, MouseButton, MouseDownEvent, Pixels, Render, ScrollHandle, SharedString,
-    Subscription, Window, actions, canvas, div, point, prelude::*, px, size,
+    FocusHandle, MouseButton, MouseDownEvent, Pixels, Render, SharedString, Subscription, Window,
+    actions, canvas, div, point, prelude::*, px, size,
 };
 use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
 use manifold_core::doc_tabs::{DocInfo, DocKind, DocTabs, Effects};
@@ -41,8 +40,7 @@ use crate::pane::PathContext;
 
 actions!(workspace, [ToggleSidePanel]);
 
-/// Opens the right panel on a tab: `"memory"`, `"files"` or `"activity"` (the picker's Memory and
-/// Files, `--actions`).
+/// Opens the right panel on a tab: `"memory"` or `"files"` (the picker's, `--actions`).
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = workspace)]
 pub struct ShowSideTab {
@@ -54,19 +52,16 @@ pub struct ShowSideTab {
 pub enum SideTab {
     Memory,
     Files,
-    Activity,
 }
 
 impl SideTab {
-    pub(super) const ALL: [SideTab; 3] = [SideTab::Memory, SideTab::Files, SideTab::Activity];
+    pub(super) const ALL: [SideTab; 2] = [SideTab::Memory, SideTab::Files];
 
     /// As `ui.sidePanelTab` keeps it.
     fn id(self) -> &'static str {
         match self {
             SideTab::Memory => "memory",
             SideTab::Files => "files",
-            // Electron reads a tab it does not know as Memory (`sidePanelTabAvailable`).
-            SideTab::Activity => "activity",
         }
     }
 
@@ -78,16 +73,14 @@ impl SideTab {
         match self {
             SideTab::Memory => "Memory",
             SideTab::Files => "Files",
-            SideTab::Activity => "Activity",
         }
     }
 
-    /// The document a tab opens: a note from Memory, a file from Files; none from Activity.
-    fn doc(self) -> Option<DocKind> {
+    /// The document a tab opens: a note from Memory, a file from Files.
+    fn doc(self) -> DocKind {
         match self {
-            SideTab::Memory => Some(DocKind::Note),
-            SideTab::Files => Some(DocKind::File),
-            SideTab::Activity => None,
+            SideTab::Memory => DocKind::Note,
+            SideTab::Files => DocKind::File,
         }
     }
 
@@ -96,7 +89,6 @@ impl SideTab {
         match self {
             SideTab::Memory => Block::Memory,
             SideTab::Files => Block::Files,
-            SideTab::Activity => Block::Activity,
         }
     }
 
@@ -181,8 +173,6 @@ pub(super) struct SidePanel {
     mounts: Vec<Mount>,
     /// What each tab was last told.
     told: HashMap<SideTab, SideContext>,
-    /// Where Activity's list is scrolled to.
-    pub(super) activity_scroll: ScrollHandle,
     /// The tabs the window drew this frame, in the panel or in a pane (#940): a tab that is not
     /// drawn and has no document open stops watching.
     pub(super) drawn: HashSet<SideTab>,
@@ -209,17 +199,10 @@ impl SidePanel {
             docs: DocTabs::default(),
             mounts: Vec::new(),
             told: HashMap::new(),
-            activity_scroll: ScrollHandle::new(),
             drawn: HashSet::new(),
             panes_at: Rc::default(),
             cover_at: Rc::default(),
         }
-    }
-
-    /// Whether the panel shows `tab` now.
-    #[cfg(test)]
-    pub(super) fn shows(&self, tab: SideTab) -> bool {
-        self.visible && self.tab == tab
     }
 
     /// Shown on `tab`, in a narrow window too (#532).
@@ -289,7 +272,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(kind) = tab.doc() else { return };
+        let kind = tab.doc();
         let events =
             cx.subscribe_in(&view, window, move |this, _, event: &DocEvent, window, cx| {
                 let doc = match event {
@@ -559,7 +542,6 @@ impl Workspace {
             let glyph = match tab {
                 SideTab::Memory => icons::NOTE,
                 SideTab::Files => icons::FILE,
-                SideTab::Activity => icons::ACTIVITY,
             };
             let colour = if active { t.accent } else { t.text_dim };
             let glyph = icon(glyph, 18.0).text_color(hsla(colour));
@@ -589,7 +571,7 @@ impl Workspace {
             hovering(tab_id, el, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover))
         });
         let bar: Vec<_> = bar.map(IntoElement::into_any_element).collect();
-        let body = self.side_body(shown, t, cx);
+        let body = self.side_body(shown);
         div()
             .flex()
             .flex_col()
@@ -616,16 +598,8 @@ impl Workspace {
     }
 
     /// What `tab` draws under its bar.
-    pub(super) fn side_body(
-        &self,
-        tab: SideTab,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        match tab {
-            SideTab::Activity => Some(self.render_activity_panel(t, cx)),
-            tab => self.side.mount(tab).map(|m| m.view.clone().into_any_element()),
-        }
+    pub(super) fn side_body(&self, tab: SideTab) -> Option<AnyElement> {
+        self.side.mount(tab).map(|m| m.view.clone().into_any_element())
     }
 
     /// The gap left of the panel: its resize grip, with the dividers' pill.

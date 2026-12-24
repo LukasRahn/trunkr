@@ -1,11 +1,11 @@
-//! Electron's rules on top of [`SafeStorage`]: what may be stored, and what may be read back.
+//! The rules on top of [`SafeStorage`]: what may be stored, and what may be read back.
 
 use crate::{SafeStorage, SecretsError, Zeroizing};
 use serde_json::{Value, json};
 
-/// `encryptSecret` (`ipc-handlers.ts`), used for SSH passwords and API keys: trims the secret
-/// the way JavaScript's `trim()` does, refuses an empty one with `empty_error`, and refuses
-/// without a keystore. The empty check comes first, as in Electron.
+/// Seals a secret the user typed (an SSH password, an API key): trims the secret the way
+/// JavaScript's `trim()` does, refuses an empty one with `empty_error`, and refuses without a
+/// keystore. The empty check comes first.
 pub fn encrypt_secret(
     storage: &SafeStorage,
     secret: &str,
@@ -18,8 +18,8 @@ pub fn encrypt_secret(
     storage.encrypt_string(secret)
 }
 
-/// `decodeStoredKey` (`claude-accounts.ts`): a stored `passwordEnc` / `apiKeyEnc` in the clear. A
-/// legacy `plain:` value is refused, never honoured; the user re-enters that secret.
+/// A stored `passwordEnc` / `apiKeyEnc` in the clear. A legacy `plain:` value is refused, never
+/// honoured; the user re-enters that secret.
 pub fn decode_stored_key(
     storage: &SafeStorage,
     enc: &str,
@@ -30,17 +30,15 @@ pub fn decode_stored_key(
     storage.decrypt_string(enc)
 }
 
-/// The file `auth-store.json` and `sync-vaults/*.json` hold: `{"enc":true,"blob":…}` around
-/// `json`, as `saveAuthStore` / `saveVaultStore` write it. Refused without a keystore, so such a
-/// store is simply not written.
+/// The file `auth-store.json` and `sync-vaults/*.json` hold: `{"enc":true,"blob":…}` around `json`.
+/// Refused without a keystore, so such a store is simply not written.
 pub fn seal_store_file(storage: &SafeStorage, json: &str) -> Result<String, SecretsError> {
     Ok(json!({ "enc": true, "blob": storage.encrypt_string(json)? }).to_string())
 }
 
-/// The JSON inside such a file, or `None`, like `loadAuthStore` / `loadVaultStore`: a store not
-/// flagged `enc: true` was not written by either app and is never read, not even its blob. Stricter
-/// than Electron, whose `!raw.enc` takes any truthy flag; `true` is all either app writes. The
-/// checks on what is inside (fields, the vault's account binding) are the caller's.
+/// The JSON inside such a file, or `None`: a store not flagged `enc: true` was not written by the
+/// app and is never read, not even its blob. The checks on what is inside (fields, the vault's
+/// account binding) are the caller's.
 pub fn open_store_file(storage: &SafeStorage, content: &str) -> Option<Zeroizing<String>> {
     let file: Value = serde_json::from_str(content).ok()?;
     let blob = file.get("blob")?.as_str()?;
@@ -85,7 +83,7 @@ mod tests {
     }
 
     #[test]
-    fn encrypt_secret_trims_like_electron() {
+    fn encrypt_secret_trims_as_javascript_does() {
         let s = storage();
         let enc = encrypt_secret(&s, "  pw \n", "Password is empty").unwrap();
         assert_eq!(*s.decrypt_string(&enc).unwrap(), "pw");
@@ -114,7 +112,7 @@ mod tests {
             result.unwrap_err().to_string(),
             "No OS keystore available, so this secret cannot be stored securely"
         );
-        // Empty is checked first, as in Electron.
+        // Empty is checked first.
         let result = encrypt_secret(&none, " ", "API key is empty");
         assert!(matches!(result, Err(SecretsError::Empty("API key is empty"))), "{result:?}");
     }
@@ -184,7 +182,7 @@ mod tests {
         let cases = [
             r#"{"enc":false,"blob":"{\"email\":\"a\"}"}"#.to_string(),
             format!(r#"{{"enc":false,"blob":"{valid}"}}"#),
-            // Electron would take these truthy flags; native, deliberately, does not.
+            // Truthy, but not `true`.
             format!(r#"{{"enc":"true","blob":"{valid}"}}"#),
             format!(r#"{{"enc":1,"blob":"{valid}"}}"#),
             format!(r#"{{"blob":"{valid}"}}"#),

@@ -1,15 +1,14 @@
 //! Pulse: the per-pane agent status that the bundled Claude Code hook reports through the pane's
-//! pty, as a private `ESC ] 777 ; manifold ; <json> BEL` line. Ported from Electron's
-//! `src/shared/pulse.ts` (1d9af70f): the vocabulary, the parsing of an untrusted line, and the
-//! decisions the UI asks for. [`scan`] finds the lines in a pane's raw output.
+//! pty, as a private `ESC ] 777 ; manifold ; <json> BEL` line. Here are the vocabulary, the parsing
+//! of an untrusted line, and the decisions the UI asks for. [`scan`] finds the lines in a pane's
+//! raw output.
 //!
 //! Beside it, what else ties a pane to Claude Code: the hook's registration ([`hooks`]), the
 //! accounts a pane runs under ([`accounts`]), the prompt queue the hook delivers ([`queue`]), and
 //! Claude Code's own memory notes across those accounts ([`memory`], on [`notes`]). For the user:
 //! who is blocked on them and for how long ([`wait`]), the inbox Activity lists them by
-//! ([`inbox`]), every agent and what it did ([`activity_log`]), what the window shows and
-//! announces of a status ([`display`]), and the agent start a pane hears from a file instead
-//! ([`start`]). From Claude Code's own transcripts: the tokens used in the last 30 days
+//! ([`inbox`]), what the window shows and announces of a status ([`display`]), and the agent
+//! start a pane hears from a file instead ([`start`]). From Claude Code's own transcripts: the tokens used in the last 30 days
 //! ([`usage`]), and how full a session's context window is ([`context`]). Other agents than
 //! Claude Code (#283): OpenCode reports through a bundled plugin
 //! ([`opencode`]), Codex only working or not, read off its window title ([`title`]), and any
@@ -17,7 +16,6 @@
 
 pub mod account_card;
 pub mod accounts;
-pub mod activity_log;
 pub mod agent_session;
 pub mod context;
 pub mod display;
@@ -381,9 +379,9 @@ fn clamp_str(s: &str, max: usize) -> String {
         .collect()
 }
 
-/// Electron's `stripControlChars` (`src/shared/auth-contract.ts`): C0 and C1 controls, the
-/// Arabic letter mark, zero-width space, the direction marks, bidi embeddings, overrides and
-/// isolates, word joiner and BOM. ZWJ and ZWNJ stay: they carry meaning (emoji, scripts).
+/// What is taken out of a line: C0 and C1 controls, the Arabic letter mark, zero-width space, the
+/// direction marks, bidi embeddings, overrides and isolates, word joiner and BOM. ZWJ and ZWNJ
+/// stay: they carry meaning (emoji, scripts).
 pub(crate) fn strippable(c: char) -> bool {
     matches!(
         c,

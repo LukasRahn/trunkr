@@ -5,7 +5,6 @@
 mod about;
 mod accounts;
 mod activity;
-mod activity_log;
 mod agent;
 mod agent_asks;
 mod agent_folder;
@@ -28,10 +27,8 @@ pub(crate) mod onboarding;
 mod parts;
 mod prompts;
 mod pulse;
-mod queue_form;
 mod quit;
 mod saved;
-pub(crate) mod screenshot;
 mod send;
 mod settings;
 mod settings_account;
@@ -50,7 +47,6 @@ pub(crate) use memory::bindings as memory_bindings;
 pub use settings::{OpenSettings, bindings as settings_bindings};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
 
-pub use activity_log::OpenActivity;
 pub use block_pane::OpenBlockPane;
 pub(crate) use block_pane::pane_blocks;
 pub use browser::SplitBrowser;
@@ -128,7 +124,6 @@ actions!(
         ReopenTab,
         FlipSplit,
         NextWaiting,
-        ToggleScreenshotMode,
         PutAwayTab
     ]
 );
@@ -416,8 +411,6 @@ pub struct Workspace {
     ssh_panes: HashMap<PaneId, ssh_exit::SshPaneState>,
     /// Panes that printed while another had the keys ([`activity`]).
     activity: activity::Activity,
-    /// What the agents did, for the Activity panel ([`activity_log`]).
-    activity_log: manifold_pulse::activity_log::Log,
     /// The browser panes and the holes their pages leave in the ground ([`browser`]).
     browsers: browser::Browsers,
     /// Which pane draws each block a pane shows ([`block_pane`]).
@@ -554,8 +547,8 @@ pub(crate) enum Renamed {
 pub(crate) struct Rename {
     pub(crate) what: Renamed,
     pub(crate) field: Entity<InlineEdit>,
-    /// A tab's field that started with a name its row only borrows (its pane's, or screenshot
-    /// mode's "Tab N", #976): committed unchanged, it claims nothing.
+    /// A tab's field that started with a name its row only borrows (its pane's, #976): committed
+    /// unchanged, it claims nothing.
     borrowed: Option<String>,
     _done: Subscription,
 }
@@ -784,7 +777,6 @@ impl Workspace {
             esc: EscPair::default(),
             ssh_panes: HashMap::new(),
             activity: activity::Activity::default(),
-            activity_log: Default::default(),
             browsers: browser::Browsers::default(),
             block_panes: block_pane::BlockPanes::default(),
             parts: parts::Parts::default(),
@@ -1775,9 +1767,9 @@ impl Workspace {
         let Some(index) = self.tab_index_of_pane(pane) else { return };
         let panes = self.panes_in_tab(index);
         let live = self.running_in_tab(index);
-        // As the sidebar names it: screenshot mode keeps a folder's name out of it (#834).
-        let shown = self.shown_tab_title(index, cx);
-        let Some((title, body)) = close_tab_question(&shown, live) else {
+        // As the sidebar names it.
+        let shown = self.tabs.shown_title(index);
+        let Some((title, body)) = close_tab_question(shown, live) else {
             self.close_tab_at(index, window, cx);
             return;
         };
@@ -2374,9 +2366,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.tab_index_of_pane(pane) else { return };
-        // As its row shows it (#976): a tab of one named pane by that name, screenshot mode's
-        // "Tab N" while that hides the title.
-        let value = self.shown_tab_title(index, cx).to_string();
+        // As its row shows it (#976): a tab of one named pane by that name.
+        let value = self.tabs.shown_title(index).to_owned();
         let borrowed = (value != self.tabs.title(index)).then(|| value.clone());
         self.begin_inline_edit(Renamed::Tab(pane), &value, borrowed, window, cx);
     }
@@ -2538,13 +2529,11 @@ impl Workspace {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::open_picker))
             .on_action(cx.listener(Self::reopen_tab))
-            .on_action(cx.listener(Self::open_activity))
             .on_action(cx.listener(Self::open_sftp))
             .on_action(cx.listener(Self::open_port_forwards))
             .on_action(cx.listener(Self::port_forwards_menu))
             .on_action(cx.listener(Self::flip_split))
             .on_action(cx.listener(Self::next_waiting))
-            .on_action(cx.listener(Self::toggle_screenshot_mode))
             .on_action(cx.listener(Self::open_block_pane_action))
             .when(cfg!(debug_assertions), |d| {
                 #[cfg(debug_assertions)]

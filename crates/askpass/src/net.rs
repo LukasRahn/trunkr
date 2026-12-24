@@ -1,6 +1,5 @@
-//! The broker on the wire (Electron's `AskpassBroker.serve`): one line in, `{"token", "prompt",
-//! "hint"}`, one JSON line out. A named pipe with a random name on Windows, a Unix socket in a
-//! private 0700 folder elsewhere.
+//! The broker on the wire: one line in, `{"token", "prompt", "hint"}`, one JSON line out. A named
+//! pipe with a random name on Windows, a Unix socket in a private 0700 folder elsewhere.
 //!
 //! Every connection is bounded, since any process of the user can open one: one line of at most
 //! [`MAX_LINE_BYTES`], which must be COMPLETE within [`crate::Opts::read_timeout`] of connecting (an
@@ -19,9 +18,8 @@ use manifold_core::askpass::{MAX_REQUEST_BYTES, relay_reply};
 
 use crate::{Broker, Opts};
 
-/// The longest request line read off the wire, in bytes: [`MAX_REQUEST_BYTES`] counts UTF-16
-/// units (as Electron's `line.length`), and one of those is at most 3 bytes of UTF-8. The exact
-/// rule is `parse_request`'s.
+/// The longest request line read off the wire, in bytes: [`MAX_REQUEST_BYTES`] counts UTF-16 units,
+/// and one of those is at most 3 bytes of UTF-8. The exact rule is `parse_request`'s.
 pub const MAX_LINE_BYTES: usize = 3 * MAX_REQUEST_BYTES;
 
 /// The longest reply the helper reads.
@@ -66,10 +64,9 @@ trait Conn {
     fn finish(&mut self) {}
 }
 
-/// Serves one connection: Electron's `serve`, with its deadlines. Besides the read deadline and
-/// the linger, the connection as a whole ends at Electron's hard deadline (read timeout + target
-/// wait + linger), and after the reply at most [`MAX_LINE_BYTES`] more are read: a client that
-/// keeps sending never holds it open.
+/// Serves one connection. Besides the read deadline and the linger, the connection as a whole ends
+/// at a hard deadline (read timeout + target wait + linger), and after the reply at most
+/// [`MAX_LINE_BYTES`] more are read: a client that keeps sending never holds it open.
 fn serve<R: Respond + ?Sized>(broker: &R, conn: &mut dyn Conn) {
     let opts = broker.limits();
     let start = Instant::now();

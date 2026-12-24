@@ -59,7 +59,6 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::Workspace;
-use super::screenshot::Kind as Shot;
 
 mod account_store;
 mod add_account;
@@ -235,12 +234,6 @@ const SCROLLBACK: [(&str, u64); 4] =
     [("1k", 1_000), ("5k", 5_000), ("10k", 10_000), ("25k", 25_000)];
 const FRAMES: [(&str, FrameSize); 3] =
     [("Compact", FrameSize::Compact), ("Normal", FrameSize::Normal), ("Large", FrameSize::Large)];
-/// What screenshot mode hides (#944), a switch each: its row and its kind.
-const SHOT_ROWS: [(&str, Shot); 3] = [
-    ("set-shot-hosts", Shot::Hosts),
-    ("set-shot-users", Shot::Users),
-    ("set-shot-folders", Shot::Folders),
-];
 /// `settings.pulse`'s switches, as Electron's Claude category lists them; their words are the
 /// index's `set-pulse-<n>`.
 const PULSE: [&str; 5] = ["enabled", "notifications", "inAppNotifications", "telemetry", "usage"];
@@ -1256,15 +1249,6 @@ impl SettingsPanel {
                 .into_any_element(),
             ]
         });
-        // What screenshot mode hides (#944): all three unless switched off.
-        let shot_rows = SHOT_ROWS
-            .into_iter()
-            .map(|(id, kind)| {
-                let on = setting(cx, kind.key(), true);
-                icheck(id, on, move |on, _, cx| set_setting(cx, kind.key(), json!(on)))
-                    .into_any_element()
-            })
-            .collect();
         div()
             .child(eyebrow("Theme", true, t))
             .child(card(rows, t))
@@ -1273,8 +1257,6 @@ impl SettingsPanel {
             .when_some(cat_rows, |d, rows| {
                 d.child(eyebrow("Title-bar cat", false, t)).child(card(rows, t))
             })
-            .child(eyebrow("Screenshot mode hides", false, t))
-            .child(card(shot_rows, t))
     }
 
     /// Agent status: Manifold Pulse's switches and Resume agent sessions.
@@ -4975,29 +4957,6 @@ mod tests {
         let second = cx.debug_bounds("ssh-ran-line-1").expect("a line each");
         assert!(second.top() >= first.bottom(), "{first:?} {second:?}");
         assert!(second.size.height > first.size.height * 2.0, "wrapped, not cut: {second:?}");
-    }
-
-    /// #944: Appearance has screenshot mode's three switches, on while untouched; a click on one
-    /// switches its kind off and leaves the others.
-    #[gpui::test]
-    fn screenshot_mode_switches_start_on_and_a_click_turns_one_off(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = crate::workspace::onboarding::bare_window(cx);
-        cx.update(|window, cx| {
-            view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
-        });
-        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-        cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Appearance, cx)));
-        for (id, kind) in SHOT_ROWS {
-            draw_now(cx);
-            cx.update(|window, cx| panel.update(cx, |p, cx| p.reveal_row(id, window, cx)));
-            draw_now(cx);
-            let at = cx.debug_bounds(id).expect("its switch is drawn");
-            cx.simulate_click(at.center(), gpui::Modifiers::none());
-            cx.run_until_parked();
-            let on = cx.update(|_, cx| SHOT_ROWS.map(|(_, k)| setting(cx, k.key(), true)));
-            assert_eq!(on, SHOT_ROWS.map(|(_, k)| k != kind), "after a click on {id}");
-            cx.update(|_, cx| set_setting(cx, kind.key(), json!(true)));
-        }
     }
 
     /// #580: a row under a switch that is off takes no click; with the switch on, it does.

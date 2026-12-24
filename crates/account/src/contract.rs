@@ -1,6 +1,6 @@
-//! The auth API's contract (Electron's `src/shared/auth-contract.ts` at 1d9af70f): the limits, the
-//! input checks the sign-in card runs before it sends anything, and the server's error codes.
-//! The server stays the authority on every rule here; these only catch a typo before a round trip.
+//! The auth API's contract: the limits, the input checks the sign-in card runs before it sends
+//! anything, and the server's error codes. The server stays the authority on every rule here; these
+//! only catch a typo before a round trip.
 
 use manifold_secrets::is_js_whitespace;
 
@@ -24,7 +24,7 @@ pub const TOTP_PENDING_MAX_ATTEMPTS: u32 = 5;
 pub const ADMIN_INVITE_CREATE_MAX: u32 = 20;
 
 /// Characters that change what a terminal renders. No address holds one, and each would be a
-/// distinct address to the server (Electron's `INVISIBLE_CHARS`).
+/// distinct address to the server.
 fn is_invisible(c: char) -> bool {
     matches!(
         c as u32,
@@ -239,7 +239,7 @@ impl Code {
         matches!(self, Code::Network | Code::ServerError)
     }
 
-    /// The code's name, as Electron spells it.
+    /// The code's name.
     pub fn as_str(&self) -> &str {
         match self {
             Code::Other(s) => s,
@@ -253,8 +253,8 @@ impl Code {
     }
 }
 
-/// An admin invite's state for the list (Electron's `adminInviteState`): used wins; an unused one
-/// is expired from `expires_at` on. No `expires_at` (a server before it) never expires.
+/// An admin invite's state for the list: used wins; an unused one is expired from `expires_at` on.
+/// No `expires_at` (a server before it) never expires.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InviteState {
     Used,

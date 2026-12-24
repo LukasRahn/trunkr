@@ -1,7 +1,7 @@
-//! Copy plugins (Electron's `claude-plugins-copy.ts`): the Claude Code plugin set of one config
-//! folder copied into another, merging. Only what the target lacks is added; its own plugins,
-//! enabled flags and settings.json hooks are never removed or overwritten. It seeds a login
-//! account's own `CLAUDE_CONFIG_DIR` from the user's `~/.claude`.
+//! Copy plugins: the Claude Code plugin set of one config folder copied into another, merging. Only
+//! what the target lacks is added; its own plugins, enabled flags and settings.json hooks are never
+//! removed or overwritten. It seeds a login account's own `CLAUDE_CONFIG_DIR` from the user's
+//! `~/.claude`.
 //!
 //! Reads come first and the writes after, all or nothing: the source is read leniently (a broken
 //! file there adds nothing), the target strictly (a store that exists and does not parse stops
@@ -39,16 +39,16 @@ fn write_json(path: &Path, obj: &Map<String, Value>) -> io::Result<()> {
     write_atomic(path, to_pretty(obj).as_bytes())
 }
 
-/// Whether `a` and `b` are one thing on disk (`sameDir`): the same text, or the same real path.
-/// A path that cannot be resolved is not the same one.
+/// Whether `a` and `b` are one thing on disk: the same text, or the same real path. A path that
+/// cannot be resolved is not the same one.
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
-/// `p` moved from under `source` to under `target` (`rewriteUnder`), for the absolute paths the
-/// stores keep: either slash, a trailing one or not, without regard to case (NTFS and APFS), and a
-/// sibling whose name only starts like `source` (`.claude-backup`) is not under it. Anything else
-/// comes back as it was.
+/// `p` moved from under `source` to under `target`, for the absolute paths the stores keep: either
+/// slash, a trailing one or not, without regard to case (NTFS and APFS), and a sibling whose name
+/// only starts like `source` (`.claude-backup`) is not under it. Anything else comes back as it
+/// was.
 pub fn rewrite_under(p: &str, source: &Path, target: &Path) -> String {
     let slashed = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_owned();
     let (sp, ss) = (slashed(p), slashed(&source.to_string_lossy()));

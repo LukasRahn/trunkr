@@ -164,9 +164,8 @@ impl PaneWindow {
 
 impl Render for PaneWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (name, origin) = self.names(cx);
         // The taskbar and Alt+Tab show it too.
-        window.set_window_title(&window_title(&name, Some(&origin)));
+        window.set_window_title(&window_title(&self.name, Some(&self.origin)));
         let t = *chrome(cx);
         let pane = self.pane;
         let shared = self
@@ -174,7 +173,8 @@ impl Render for PaneWindow {
             .upgrade()
             .filter(|_| self.ready)
             .and_then(|ws| ws.update(cx, |ws, cx| ws.detached_header(pane, &t, cx)));
-        let header = self.render_header(shared, (name, origin.label), &t, cx);
+        let header =
+            self.render_header(shared, (self.name.clone(), self.origin.label.clone()), &t, cx);
         let workspace = self.workspace.clone();
         let ended =
             self.ended.clone().map(|look| render_ssh_ended(look, self.pane, workspace, &t, cx));
@@ -219,11 +219,6 @@ impl Render for PaneWindow {
 const PARTS_GIVE_WAY: f32 = 1e12;
 
 impl PaneWindow {
-    /// Its name and where it came from, as screenshot mode names them (#762).
-    fn names(&self, cx: &App) -> (String, Origin) {
-        super::screenshot::torn_off(&self.name, &self.origin, self.pane, cx)
-    }
-
     /// The pane's header as the window's title bar (`body.pane-window .pane-header`): it moves
     /// the window, a line in the session colour under it. Where the pane came from leads, as an
     /// outlined chip; then its name, git tag and folder, and at the right its agent, its status and
@@ -238,11 +233,7 @@ impl PaneWindow {
         let frame = crate::theme::frame(cx);
         let (kind, colour, place, parts, dot) = match shared {
             Some(h) => (h.kind, h.colour, h.place, h.parts, h.dot),
-            None => {
-                // A folder or a host: as screenshot mode shows a plain tab's title (#944).
-                let place = (!super::screenshot::hides_any(cx)).then(|| self.place.clone());
-                (icons::SHELL, None, place, Vec::new(), None)
-            }
+            None => (icons::SHELL, None, Some(self.place.clone()), Vec::new(), None),
         };
         let line = colour.unwrap_or(t.accent);
         let origin = div()
@@ -362,7 +353,7 @@ impl Workspace {
             kind: icons::agent_icon(info.as_ref()).unwrap_or(icons::SHELL),
             colour: self.session_colour(pane),
             // An SSH pane's target is on its connection chip.
-            place: self.shown_folder(pane, cx),
+            place: self.header_folder(pane),
             parts,
             dot,
         })
@@ -512,10 +503,7 @@ impl Workspace {
                 point(px(bounds.0), px(bounds.1)),
                 size(px(bounds.2), px(bounds.3)),
             ))),
-            titlebar: Some(window_chrome::titlebar({
-                let (name, from) = super::screenshot::torn_off(&name, &origin, pane, cx);
-                window_title(&name, Some(&from))
-            })),
+            titlebar: Some(window_chrome::titlebar(window_title(&name, Some(&origin)))),
             window_min_size: Some(size(px(PANE_WINDOW_MIN.width), px(PANE_WINDOW_MIN.height))),
             app_id: crate::linux_app_id(),
             ..Default::default()
@@ -846,10 +834,10 @@ impl Workspace {
             changed.push((detached.window, next));
         }
         for (handle, next) in changed {
-            let _ = handle.update(cx, move |pane_window, window, cx| {
+            let _ = handle.update(cx, move |pane_window, window, _| {
                 pane_window.origin = next;
-                let (name, from) = pane_window.names(cx);
-                window.set_window_title(&window_title(&name, Some(&from)));
+                window
+                    .set_window_title(&window_title(&pane_window.name, Some(&pane_window.origin)));
                 window.refresh();
             });
         }

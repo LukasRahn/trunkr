@@ -1,7 +1,6 @@
-//! The optional Manifold account (Electron's `auth-*` at 1d9af70f), UI-free: the API contract,
-//! the offline ticket, the sealed session store and the account's lifecycle against `/v1`. To the
-//! server the native app is a device of its own: it signs in itself and never takes Electron's
-//! session.
+//! The optional Manifold account, UI-free: the API contract, the offline ticket, the sealed session
+//! store and the account's lifecycle against `/v1`. To the server every data folder is a device of
+//! its own.
 
 pub mod contract;
 pub mod copy;
@@ -29,9 +28,9 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// The live server, unless `dev` (a debug build, never a shipped one: gotcha #14) and the
-    /// environment says otherwise: `MANIFOLD_API_URL`, `MANIFOLD_AUTH_PUBKEY` (the PEM in base64)
-    /// and `MANIFOLD_AUTH_BYPASS=1`. `env` reads a variable.
+    /// The live server, unless `dev` (a debug build, never a shipped one) and the environment says
+    /// otherwise: `MANIFOLD_API_URL`, `MANIFOLD_AUTH_PUBKEY` (the PEM in base64) and
+    /// `MANIFOLD_AUTH_BYPASS=1`. `env` reads a variable.
     pub fn resolve(dev: bool, env: impl Fn(&str) -> Option<String>) -> Endpoint {
         let var = |name: &str| if dev { env(name).filter(|v| !v.is_empty()) } else { None };
         let key = match var("MANIFOLD_AUTH_PUBKEY") {
@@ -48,9 +47,8 @@ impl Endpoint {
     }
 }
 
-/// A key override that does not parse leaves no key at all (every ticket invalid), as Electron's
-/// failing `createPublicKey` does, rather than quietly trusting the live server's key against a
-/// test server.
+/// A key override that does not parse leaves no key at all (every ticket invalid), rather than
+/// quietly trusting the live server's key against a test server.
 fn decode_pem_b64(b64: &str) -> Option<TicketKey> {
     use base64::Engine;
     let pem = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;

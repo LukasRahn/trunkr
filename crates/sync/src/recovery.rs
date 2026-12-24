@@ -1,6 +1,4 @@
-//! The recovery key and the passphrase rule (Electron's `generateRecoveryKey` /
-//! `normalizeRecoveryKey` in `src/main/vault-store.ts` and `vaultPassphraseError` in
-//! `src/shared/vault-crypto.ts` at 1d9af70f).
+//! The recovery key and the passphrase rule.
 
 use aes_gcm::aead::OsRng;
 use aes_gcm::aead::rand_core::RngCore;
@@ -146,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_come_out_as_in_electron() {
+    fn keys_come_out_in_the_vaults_form() {
         let fixture = include_str!("../tests/fixtures/vault-electron.json");
         let f: serde_json::Value = serde_json::from_str(fixture).unwrap();
         for v in f["recovery"].as_array().unwrap() {

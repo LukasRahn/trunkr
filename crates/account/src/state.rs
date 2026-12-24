@@ -1,9 +1,9 @@
-//! What the app shows for the account (Electron's `src/shared/auth-state.ts` at 1d9af70f), from
-//! the session's ticket and when the server last confirmed the session.
+//! What the app shows for the account, from the session's ticket and when the server last confirmed
+//! the session.
 //!
-//! Unlike Electron, a session the server cannot be asked about stays signed in (#547): the account
-//! is optional and nothing on this device hangs on it, so only the server's own no (or the user)
-//! signs out. The ticket's expiry ends just what only a fresh ticket may show, the admin area.
+//! A session the server cannot be asked about stays signed in (#547): the account is optional and
+//! nothing on this device hangs on it, so only the server's own no (or the user) signs out. The
+//! ticket's expiry ends just what only a fresh ticket may show, the admin area.
 
 use crate::ticket::TicketPayload;
 
@@ -48,7 +48,7 @@ pub struct AuthState {
     pub has_password: Option<bool>,
 }
 
-/// What Premium unlocks: the server's list (`premium.ts`), mirrored. More can join later.
+/// What Premium unlocks: the server's list, mirrored. More can join later.
 pub const PREMIUM_FEATURES: [&str; 1] = ["sync"];
 
 /// A Premium feature as the app names it.

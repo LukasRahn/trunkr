@@ -1,4 +1,4 @@
-//! The one way into git for the badge and its menu (Electron's `src/main/git-service.ts`).
+//! The one way into git for the badge and its menu.
 //!
 //! A folder the user opens is untrusted input: its `.git/config` can name commands git starts on
 //! its own. Two halves keep that shut:

@@ -159,7 +159,7 @@ fn powershell_starts_in_the_folder_with_the_pane_variables() {
 fn a_pane_never_inherits_another_panes_variables() {
     // SAFETY: Windows guards its environment block itself; the race `set_var` warns of is Unix's.
     unsafe {
-        std::env::set_var("MANIFOLD_QUEUE_DIR", "C:\\electron\\queue\\pane-3");
+        std::env::set_var("MANIFOLD_QUEUE_DIR", "C:\\other\\queue\\pane-3");
         std::env::set_var("MANIFOLD_FILE_MENTIONS", "1");
     }
     let dir = tempfile::tempdir().unwrap();

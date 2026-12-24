@@ -1,18 +1,16 @@
-//! Claude Code's token use, read from its own transcripts (Electron's `main/claude-usage-store.ts`
-//! and `shared/claude-usage.ts` at 1d9af70f). For now the one number the Discord status shows with
-//! "Show tokens" (#26): every token of the last 30 days, cache included (Electron's Usage page's
-//! "Last 30 days"), and the plan readings' age ([`plan`]). Read only: nothing here writes or goes
-//! over the network.
+//! Claude Code's token use, read from its own transcripts. For now the one number the Discord
+//! status shows with "Show tokens" (#26): every token of the last 30 days, cache included, and the
+//! plan readings' age ([`plan`]). Read only: nothing here writes or goes over the network.
 //!
 //! The line format is Claude Code's, not ours, so every reading is fail-soft: a line that does not
 //! fit is skipped, and a format change means "no data", never a wrong number.
 //! - Claude Code copies a session's whole history into the file of its continuation: a turn
 //!   (`message.id`, else `requestId`) counts once across every file of every profile. Which file
-//!   keeps it is decided oldest file first, as in Electron; for the total the copies are the same.
+//!   keeps it is decided oldest file first; for the total the copies are the same.
 //! - A session's subagents write `<session>/subagents/*.jsonl` beside its file, about a third of
 //!   all tokens.
 //! - A line's tokens go to its own local calendar day, and a day counts when its midnight is at
-//!   most 30 days back (Electron's month period). A line without a timestamp is in no day.
+//!   most 30 days back. A line without a timestamp is in no day.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -68,8 +66,8 @@ impl Tokens {
         }
     }
 
-    /// Every token, cache included (`allTokens`): cache reads are most of what an agent run uses
-    /// and what counts against a plan.
+    /// Every token, cache included: cache reads are most of what an agent run uses and what counts
+    /// against a plan.
     pub fn all(self) -> f64 {
         self.input + self.output + self.cache_read + self.cache_write
     }
@@ -108,12 +106,12 @@ pub struct CostState {
     pub has_unknown_model_cost: bool,
 }
 
-/// A number as Electron's `num` takes one: a finite number, else 0.
+/// A finite number, else 0.
 fn num(v: Option<&Value>) -> f64 {
     v.and_then(Value::as_f64).filter(|n| n.is_finite()).unwrap_or(0.0)
 }
 
-/// A `message.usage` line (`parseUsageLine`), or `None`. `zone` reads a timestamp without offset.
+/// A `message.usage` line, or `None`. `zone` reads a timestamp without offset.
 pub fn parse_usage_line<Tz: TimeZone>(line: &str, zone: &Tz) -> Option<Record> {
     let o = parse(line).ok()?;
     let message = o.get("message");
@@ -142,9 +140,9 @@ pub fn parse_usage_line<Tz: TimeZone>(line: &str, zone: &Tz) -> Option<Record> {
     Some(Record { id, model: model.to_owned(), at, tokens, cwd })
 }
 
-/// A `cost-state` line (`parseCostStateLine`), or `None`. A HOLLOW one (no model rows and a total
-/// of 0, a session begun and left at once) is no data, never "it cost nothing": counted, it would
-/// put an invented $0.00 beside millions of tokens. A 0 with model rows stays real.
+/// A `cost-state` line, or `None`. A HOLLOW one (no model rows and a total of 0, a session begun
+/// and left at once) is no data, never "it cost nothing": counted, it would put an invented $0.00
+/// beside millions of tokens. A 0 with model rows stays real.
 pub fn parse_cost_state_line(line: &str) -> Option<CostState> {
     let o = parse(line).ok()?;
     if o.get("type").and_then(Value::as_str) != Some("cost-state") {
@@ -316,14 +314,13 @@ fn utc_of_local<Tz: TimeZone>(zone: &Tz, local: NaiveDateTime) -> Option<i64> {
     }
 }
 
-/// The local calendar day of a moment (`dayKey`).
+/// The local calendar day of a moment.
 fn day_of<Tz: TimeZone>(zone: &Tz, at: f64) -> Option<NaiveDate> {
     let utc = DateTime::from_timestamp_millis(at as i64)?;
     Some(utc.with_timezone(zone).date_naive())
 }
 
-/// The local midnight of a day (`dayStart(dayKey(…))`). Electron reads the day back from its
-/// `YYYY-MM-DD` key, and a year of other than four digits does not read: 0.
+/// The local midnight of a day ; 0 for a year of other than four digits.
 fn midnight<Tz: TimeZone>(zone: &Tz, day: NaiveDate) -> f64 {
     if !(1000..=9999).contains(&day.year()) {
         return 0.0;
@@ -542,7 +539,7 @@ struct RawSession {
     order: String,
 }
 
-/// The first and last timestamp of `records` (`spanOf`), 0/0 when none has one.
+/// The first and last timestamp of `records`, 0/0 when none has one.
 fn span_of(records: &[Turn]) -> (f64, f64) {
     let (mut first, mut last) = (0.0, 0.0);
     for r in records.iter().filter(|r| r.at > 0.0) {
@@ -595,8 +592,8 @@ fn read_root<Tz: TimeZone>(
 
 /// Oldest first, by both ends of the span: a continuation starts at its original's first line
 /// and only ends later. An undated transcript goes last, so it takes no dated session's lines.
-// shortcut: Electron breaks a remaining tie with `localeCompare`; this compares code units. The
-// tie only decides which file keeps a copied line, and a copy carries the same tokens.
+// A remaining tie goes by code units. The tie only decides which file keeps a copied line, and a
+// copy carries the same tokens.
 fn chronologically(a: &RawSession, b: &RawSession) -> Ordering {
     let start = |s: &RawSession| if s.first_at == 0.0 { UNDATED } else { s.first_at };
     let end = |s: &RawSession| if s.last_at == 0.0 { UNDATED } else { s.last_at };
@@ -652,9 +649,9 @@ fn read_all<Tz: TimeZone>(
 }
 
 /// Every token of the last 30 days across `roots` (id, folder), the first of two folders that
-/// resolve alike kept: `allTokens(readUsageFromRoots(roots, now).periods.month.tokens)`. `zone`
-/// is the user's time zone (`chrono::Local`). `files`: what the transcripts held at the last
-/// total, kept for the next. `None` when `abort` was set before the end.
+/// resolve alike kept. `zone` is the user's time zone (`chrono::Local`). `files`: what the
+/// transcripts held at the last total, kept for the next. `None` when `abort` was set before the
+/// end.
 pub fn month_tokens<Tz: TimeZone>(
     roots: &[(String, PathBuf)],
     now: f64,
@@ -701,8 +698,7 @@ pub fn month_tokens_now(
 }
 
 /// The folders whose transcripts count: Claude Code's own (`claude_dir`) and every account folder
-/// under `profiles_root` (Electron's `collectUsageRoots`, the configured accounts plus every
-/// profile folder on disk). A configured login account's folder is one of those, and an account
+/// under `profiles_root`. A configured login account's folder is one of those, and an account
 /// without a folder has no transcripts, so for the total the folders on disk are the whole list.
 pub fn usage_roots(claude_dir: PathBuf, profiles_root: &Path) -> Vec<(String, PathBuf)> {
     let mut roots = vec![("default".to_owned(), claude_dir)];

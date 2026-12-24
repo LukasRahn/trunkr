@@ -1,5 +1,5 @@
 //! One stored value: `v10` + 12-byte nonce + AES-256-GCM ciphertext + 16-byte tag, the layout of
-//! Chromium's os_crypt on Windows (`os_crypt_win.cc`), which Electron's `safeStorage` uses.
+//! Chromium's os_crypt on Windows (`os_crypt_win.cc`) and of Electron's `safeStorage`.
 
 use crate::SecretsError;
 use aes_gcm::aead::rand_core::RngCore;
@@ -56,8 +56,8 @@ pub(crate) fn seal(key: &Key, plain: &[u8]) -> Vec<u8> {
     [PREFIX, nonce.as_slice(), &sealed].concat()
 }
 
-/// Decrypts what [`seal`] (or Electron) produced: `Format` for a value that is not shaped like
-/// one, `Decrypt` when the tag does not verify.
+/// Decrypts what [`seal`] (or Chromium) produced: `Format` for a value that is not shaped like one,
+/// `Decrypt` when the tag does not verify.
 pub(crate) fn open(key: &Key, data: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretsError> {
     let rest = data.strip_prefix(PREFIX).ok_or(SecretsError::Format)?;
     if rest.len() < NONCE_LEN + TAG_LEN {
@@ -146,8 +146,8 @@ mod tests {
     }
 
     /// A value Electron 43's `safeStorage.encryptString` wrote, with the key of the THROWAWAY
-    /// profile it came from (that key protects nothing else). Pins the byte layout to Electron's,
-    /// which round trips through this module alone cannot.
+    /// profile it came from (that key protects nothing else). Pins the byte layout, which round
+    /// trips through this module alone cannot.
     #[test]
     fn electron_vector_decrypts() {
         use base64::Engine;

@@ -16,9 +16,7 @@ use gpui::{
 use manifold_config::atomic::write_atomic;
 use manifold_config::repair::Config;
 use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::home::same_path;
 use manifold_core::layout::PaneId;
-use manifold_core::path_links::{effective_path, ws_link_key};
 use manifold_core::picker::{
     ActionDef, ActionState, Entry, Favorite, NEEDS_YOU, OpenPane, Row, SshGroup, SshProfile,
     Target, Workspace, available_actions, build_entries, label_from_cwd, move_selection, push_mru,
@@ -35,7 +33,6 @@ use manifold_ui::{
 use serde_json::{Value, json};
 
 use crate::config::AppConfig;
-use crate::workspace::screenshot;
 use crate::workspace::{
     ClosePane, CloseTab, EvenPanes, FindInPane, FlipSplit, NewTab, OpenBlockPane, OpenFolder,
     OpenHome, OpenSettings, OpenSsh, OpenWorkspace, ReopenTab, ShowPane, ShowSideTab, SplitBrowser,
@@ -125,29 +122,6 @@ impl Picker {
                 .map(|b| (b.id().to_owned(), b.name().to_owned()))
                 .collect();
             entries.extend(manifold_core::picker::block_pane_entries(&blocks));
-        }
-        // Screenshot mode lists no private workspace, as the sidebar and Home (#944), nor its
-        // folder (synced or relinked) as a folder of its own: Home keeps it out of its recents.
-        if let Some(c) = cx.try_global::<AppConfig>().map(|c| &c.0.config)
-            && screenshot::on(cx)
-        {
-            let private = |id: &str| workspaces::find(c, id).is_some_and(workspaces::is_private);
-            let roots: Vec<String> = workspaces::recent(c)
-                .iter()
-                .filter(|w| workspaces::is_private(w))
-                .flat_map(|w| {
-                    let id = w["id"].as_str().unwrap_or_default();
-                    let synced = w["rootCwd"].as_str().unwrap_or_default();
-                    [synced.to_owned(), effective_path(c, synced, &ws_link_key(id)).to_owned()]
-                })
-                .collect();
-            entries.retain(|e| match &e.target {
-                Target::Workspace { id } => !private(id),
-                Target::Folder { path, .. } => {
-                    !roots.iter().any(|r| same_path(path, r, cfg!(windows)))
-                }
-                _ => true,
-            });
         }
         let input = cx.new(|cx| {
             let mut input = TextInput::new(false, query, cx);
@@ -248,13 +222,8 @@ impl Picker {
     /// row's destination into the field to edit, instead of deleting one character. Taken before
     /// the field sees it; any other Backspace goes on to the field.
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
-        // Screenshot mode does not spell out a target it hides (#944): a plain Backspace then.
-        let hidden = |e: &Entry| match &e.target {
-            Target::Ssh { dest, .. } => !screenshot::shows_target(dest, cx),
-            _ => false,
-        };
         let entry = match self.selected.map(|at| &self.rows[at]) {
-            Some(Row::Entry(entry)) if !hidden(entry) => Some(entry),
+            Some(Row::Entry(entry)) => Some(entry),
             _ => None,
         };
         let input = self.input.read(cx);
@@ -267,7 +236,7 @@ impl Picker {
 
     fn choose_at(&mut self, at: usize, _: &mut Window, cx: &mut Context<Self>) {
         let Some(Row::Entry(entry)) = self.rows.get(at) else { return };
-        let mut entry = entry.clone();
+        let entry = entry.clone();
         // An ad-hoc destination is built from the typed text and is in no list: its key could
         // never come back, it would only push a real entry out. Nor does a pane's id outlive
         // the run.
@@ -278,10 +247,6 @@ impl Picker {
         if !once {
             self.mru = push_mru(&self.mru, &entry.key);
             save_mru(cx, &self.mru);
-        }
-        // A pane's switch names the target in its question only: as its row did (#944).
-        if self.switch.is_some() {
-            entry.label = screenshot::picker_lines(&entry, number(&self.rows, at), cx).0;
         }
         cx.emit(PickerEvent::Closed(entry_action(&entry, self.switch)));
     }
@@ -309,8 +274,7 @@ impl Picker {
 
     fn entry_row(&self, at: usize, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
         let fav = matches!(entry.target, Target::Folder { fav: true, .. });
-        // As screenshot mode shows it (#944).
-        let (label, detail) = screenshot::picker_lines(entry, number(&self.rows, at), cx);
+        let (label, detail) = (entry.label.clone(), entry.detail.clone());
         let tip = if detail.is_empty() { label.clone() } else { detail.clone() };
         let label = if fav { format!("★ {label}") } else { label };
         let mut row = PickerRow::new(("picker-row", at), label).selected(self.selected == Some(at));
@@ -349,24 +313,6 @@ impl Picker {
     pub(crate) fn mark_of(&self, pane: PaneId) -> Option<&'static [u8]> {
         self.marks.get(&pane).copied()
     }
-
-    /// The field's text, then every listed entry's two lines as its row shows them (its tooltip
-    /// is one of them).
-    #[cfg(test)]
-    pub(crate) fn shown_lines(&self, cx: &App) -> Vec<String> {
-        let entries = self.rows.iter().enumerate().filter_map(|(at, row)| match row {
-            Row::Entry(entry) => Some(screenshot::picker_lines(entry, number(&self.rows, at), cx)),
-            Row::Heading(_) => None,
-        });
-        let field = self.input.read(cx).text().to_string();
-        std::iter::once(field).chain(entries.flat_map(|(label, detail)| [label, detail])).collect()
-    }
-}
-
-/// Row `at`'s place in its group (the entries since the heading above it), from 1: Home numbers
-/// its rows so, and a host stays "SSH 1" whether the picker lists everything or opens on `@`.
-fn number(rows: &[Row], at: usize) -> usize {
-    rows[..=at].iter().rev().take_while(|r| matches!(r, Row::Entry(_))).count()
 }
 
 impl Render for Picker {
@@ -548,7 +494,6 @@ pub(crate) fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "files" => Box::new(ShowSideTab { tab: "files".into() }),
         "home" => Box::new(OpenHome),
         "settings" => Box::new(OpenSettings),
-        "activity" => Box::new(crate::workspace::OpenActivity),
         "sftp" => Box::new(crate::sftp::OpenSftp),
         "port-forwards" => Box::new(crate::port_forward::OpenPortForwards),
         "browser-pane" => Box::new(SplitBrowser),
@@ -675,21 +620,6 @@ mod tests {
         let waiting: Vec<&str> =
             ACTIONS.iter().map(|a| a.id).filter(|id| action_for(id).is_none()).collect();
         assert_eq!(waiting, Vec::<&str>::new());
-    }
-
-    /// #624: Activity is offered with no flag on, and runs what the title bar's button runs.
-    #[test]
-    fn the_picker_offers_activity_in_every_build() {
-        let state = ActionState {
-            flags: Vec::new(),
-            has_tab: false,
-            can_flip: false,
-            has_closed_tab: false,
-        };
-        let offered: Vec<&str> = available_actions(&state).iter().map(|a| a.id).collect();
-        assert!(offered.contains(&"activity"), "{offered:?}");
-        let action = action_for("activity").expect("Activity has its action");
-        assert!(action.partial_eq(&crate::workspace::OpenActivity));
     }
 
     /// #434: Ctrl+K offers SFTP in every build (the title bar does); Usage is gone (#479).

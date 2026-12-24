@@ -1,5 +1,5 @@
-//! Where releases live and how a feed is read (Electron's `release-feed.ts` and `notify-update.ts`):
-//! GitHub Releases of the public repository below, which holds a README and release assets only.
+//! Where releases live and how a feed is read: GitHub Releases of the public repository below,
+//! which holds a README and release assets only.
 //!
 //! Two URL shapes:
 //! - FEED, `releases/latest/download/<manifest>`: the release flagged "Latest", which the publish
@@ -61,15 +61,15 @@ pub enum Artifact {
     MacDmg,
 }
 
-// Electron's patterns, each under JavaScript's `m` flag. `\s` there is Unicode whitespace, as in
-// `regex`; a plain file NAME keeps `%` because electron-builder percent-encodes a space.
+// The feed's patterns, each per line. A plain file NAME keeps `%` because electron-builder
+// percent-encodes a space.
 static SIGNATURE_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^releaseSignature:\s*([A-Za-z0-9._-]+)\s*$").expect("valid pattern")
 });
 static WINDOWS_PATH_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^path:\s*([A-Za-z0-9._%+-]+\.exe)\s*$").expect("valid pattern")
 });
-// Electron's `findMacArtifact`: the dmg, never a zip.
+// The dmg, never a zip.
 static MAC_PATH_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^path:\s*([A-Za-z0-9._%+-]+\.dmg)\s*$").expect("valid pattern")
 });
@@ -123,10 +123,10 @@ pub struct SignedBytes {
     pub size: u64,
 }
 
-/// The one place a feed's signature is judged (`verifiedOffer`), for the artifact `kind`. Fails
-/// closed: an unsigned or badly signed feed offers nothing. The version comes from the signed
-/// manifest, never from the feed's own `version:` line, and must be strictly newer than
-/// `current_version`. The artifact's address is under `releases_url` ([`artifact_url_at`]).
+/// The one place a feed's signature is judged, for the artifact `kind`. Fails closed: an unsigned
+/// or badly signed feed offers nothing. The version comes from the signed manifest, never from the
+/// feed's own `version:` line, and must be strictly newer than `current_version`. The artifact's
+/// address is under `releases_url` ([`artifact_url_at`]).
 pub fn verified_artifact_at(
     kind: Artifact,
     releases_url: &str,
@@ -344,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn the_signature_line_is_read_as_electron_reads_it() {
+    fn the_signature_line_is_read() {
         assert_eq!(release_signature("releaseSignature: ab.cd\n").as_deref(), Some("ab.cd"));
         assert_eq!(
             release_signature("releaseSignature:ab_c-d.e  \r\n").as_deref(),

@@ -1,7 +1,5 @@
-//! The per-pane prompt queue (Electron's `src/shared/prompt-queue.ts` and
-//! `src/main/prompt-queue-store.ts` at 1d9af70f): follow-up tasks a pane's agent picks up on its
-//! own. The hook delivers one at each Stop as Claude Code's own `decision: "block"`, never by
-//! typing into the pty.
+//! The per-pane prompt queue: follow-up tasks a pane's agent picks up on its own. The hook delivers
+//! one at each Stop as Claude Code's own `decision: "block"`, never by typing into the pty.
 //!
 //! One file per entry in a per-pane folder: this app appends and the hook (another process) pops,
 //! with no lock between them. Creating and deleting distinct files has no window in which an
@@ -9,16 +7,8 @@
 //! instance's `prompt-queue/<key>` root (`MANIFOLD_QUEUE_DIR`), never in the repo or Claude's
 //! config, so a queue survives an account switch.
 //!
-//! A loop entry (#291) is delivered again at every Stop, until the agent's answer ends on
-//! [`LOOP_DONE_TOKEN`] or its rounds are used up. It stays one file per entry, and nobody
-//! reads-modifies-writes anything:
-//! - `<base>.txt`: the prompt, as any entry;
-//! - `<base>.loop.json`: goal and cap, written once by this app BEFORE the `.txt` exists, so the
-//!   hook never sees a loop without what makes it one;
-//! - `<base>.round-<k>`: one empty marker per delivered round, made by the hook only.
-//!
-//! None of those names is an entry's. `hook.cjs` carries its own copy of the names, the cap and
-//! the token (it runs outside the build); `hook.test.mjs` runs it on the files this module writes.
+//! `hook.cjs` carries its own copy of the entries' names (it runs outside the build);
+//! `hook.test.mjs` runs it on files as this module writes them.
 
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
@@ -27,8 +17,6 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use manifold_config::paths::{create_private_dir, is_safe_id};
-use manifold_core::js::js_space;
-use serde_json::{Value, json};
 
 /// Enough for a paragraph of instructions, too little to fill a disk.
 pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
@@ -39,73 +27,11 @@ pub const SESSION_START_FILE: &str = "session-started.json";
 /// A Pulse state is a few hundred bytes; anything far beyond was not written by the hook.
 const MAX_SESSION_START_BYTES: u64 = 4096;
 
-/// The hard limit on a loop's rounds, whatever a file says (the same number in hook.cjs).
-pub const LOOP_MAX_ROUNDS: u32 = 10;
-pub const LOOP_DEFAULT_ROUNDS: u32 = 5;
-/// One line of intent, not a spec. In UTF-16 units, as the hook's `slice` counts.
-pub const MAX_LOOP_GOAL: usize = 200;
-/// The line that ends a loop (the same word in hook.cjs).
-pub const LOOP_DONE_TOKEN: &str = "MANIFOLD-LOOP-DONE";
-
-/// What makes an entry a loop.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LoopSpec {
-    pub goal: String,
-    pub max: u32,
-}
-
-/// A queued prompt: its file name, its text and, for a loop, its spec and the rounds delivered.
+/// A queued prompt: its file name and its text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub name: String,
     pub text: String,
-    pub looping: Option<LoopSpec>,
-    pub rounds: u32,
-}
-
-/// A goal and a cap as typed, or as read from a file: one line of the goal and a cap within the
-/// limit; `None` without a goal.
-pub fn normalize_loop(goal: &str, max: u32) -> Option<LoopSpec> {
-    let words: Vec<&str> = goal.split(js_space).filter(|w| !w.is_empty()).collect();
-    let mut units = 0;
-    let keep = |c: &char| {
-        units += c.len_utf16();
-        units <= MAX_LOOP_GOAL
-    };
-    let goal: String = words.join(" ").chars().take_while(keep).collect();
-    (!goal.is_empty()).then_some(LoopSpec { goal, max: max.clamp(1, LOOP_MAX_ROUNDS) })
-}
-
-fn base_of(entry: &str) -> &str {
-    entry.strip_suffix(".txt").unwrap_or(entry)
-}
-
-fn meta_name(entry: &str) -> String {
-    format!("{}.loop.json", base_of(entry))
-}
-
-/// A `.loop.json` as a spec, its cap held to the limit again: the file is not this app's alone.
-fn parse_meta(raw: &str) -> Option<LoopSpec> {
-    let v: Value = serde_json::from_str(raw).ok()?;
-    let max = v.get("max").and_then(Value::as_f64).filter(|n| n.is_finite());
-    let max = max.map_or(LOOP_DEFAULT_ROUNDS, |n| n.clamp(1.0, LOOP_MAX_ROUNDS as f64) as u32);
-    normalize_loop(v.get("goal")?.as_str()?, max)
-}
-
-/// How many rounds of `entry` were delivered, from the folder's listing.
-fn rounds_done(entry: &str, files: &[String]) -> u32 {
-    let prefix = format!("{}.round-", base_of(entry));
-    let is_round = |f: &&String| {
-        f.strip_prefix(&prefix)
-            .is_some_and(|k| (1..=2).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_digit()))
-    };
-    files.iter().filter(is_round).count() as u32
-}
-
-/// What belongs to `entry` besides the entry: its meta and its round markers.
-fn sidecars(entry: &str, files: &[String]) -> Vec<String> {
-    let (meta, rounds) = (meta_name(entry), format!("{}.round-", base_of(entry)));
-    files.iter().filter(|f| **f == meta || f.starts_with(&rounds)).cloned().collect()
 }
 
 /// Whether a file name is one of ours, `<10 digits>-<6 of a-z0-9>.txt`. Anything else in the
@@ -139,26 +65,19 @@ pub fn pane_dir(root: &Path, pane_id: &str) -> Option<PathBuf> {
     is_safe_id(pane_id).then(|| root.join(pane_id))
 }
 
-fn files_in(dir: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
-    entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect()
-}
-
 fn names_in(dir: &Path) -> Vec<String> {
-    sort_entries(files_in(dir))
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    sort_entries(entries.filter_map(|e| e.ok()?.file_name().into_string().ok()))
 }
 
 /// Every queued prompt of a pane, in delivery order; none for a missing folder or a bad id.
 pub fn list(root: &Path, pane_id: &str) -> Vec<Entry> {
     let Some(dir) = pane_dir(root, pane_id) else { return Vec::new() };
-    let files = files_in(&dir);
     let read = |name: String| {
         let text = fs::read_to_string(dir.join(&name)).ok()?;
-        let meta = fs::read_to_string(dir.join(meta_name(&name))).ok();
-        let looping = meta.and_then(|raw| parse_meta(&raw));
-        Some(Entry { rounds: rounds_done(&name, &files), text, looping, name })
+        Some(Entry { name, text })
     };
-    sort_entries(files.iter().cloned()).into_iter().filter_map(read).collect()
+    names_in(&dir).into_iter().filter_map(read).collect()
 }
 
 /// Writes a new file, never over an existing one: a name taken means another prompt, and losing
@@ -175,25 +94,6 @@ fn create(path: &Path, body: &str) -> Result<(), String> {
 /// Appends a prompt and answers its file name. An empty or oversized prompt, or a full queue, is
 /// refused with the words the pane shows, never trimmed: the user typed it and should know.
 pub fn enqueue(root: &Path, pane_id: &str, text: &str) -> Result<String, String> {
-    append(root, pane_id, text, None)
-}
-
-/// [`enqueue`], as a loop.
-pub fn enqueue_loop(
-    root: &Path,
-    pane_id: &str,
-    text: &str,
-    spec: &LoopSpec,
-) -> Result<String, String> {
-    append(root, pane_id, text, Some(spec))
-}
-
-fn append(
-    root: &Path,
-    pane_id: &str,
-    text: &str,
-    looping: Option<&LoopSpec>,
-) -> Result<String, String> {
     let body = text.trim();
     if body.is_empty() {
         return Err("Nothing to queue".into());
@@ -209,17 +109,7 @@ fn append(
         return Err(format!("This pane already has {MAX_QUEUE_LENGTH} queued prompts"));
     }
     let name = next_entry_name(&existing, &random_suffix());
-    // The meta first: seen without it, a loop would run once as a plain prompt and be gone.
-    let meta = dir.join(meta_name(&name));
-    if let Some(spec) = looping {
-        create(&meta, &json!({"goal": spec.goal, "max": spec.max}).to_string())?;
-    }
-    if let Err(e) = create(&dir.join(&name), body) {
-        if looping.is_some() {
-            let _ = fs::remove_file(&meta);
-        }
-        return Err(e);
-    }
+    create(&dir.join(&name), body)?;
     Ok(name)
 }
 
@@ -236,12 +126,7 @@ pub fn remove(root: &Path, pane_id: &str, name: &str) -> Result<(), String> {
         return Err("Invalid queue entry".into());
     }
     let dir = pane_dir(root, pane_id).ok_or("Invalid pane id")?;
-    fs::remove_file(dir.join(name)).map_err(|e| e.to_string())?;
-    // Best effort: without its `.txt` a loop's other files are inert.
-    for file in sidecars(name, &files_in(&dir)) {
-        let _ = fs::remove_file(dir.join(file));
-    }
-    Ok(())
+    fs::remove_file(dir.join(name)).map_err(|e| e.to_string())
 }
 
 /// When the agent in a pane last reported its start, and the state it reported as the hook wrote
@@ -328,14 +213,12 @@ mod tests {
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join(".manifold").join("prompt-queue").join("key");
-        let spec = LoopSpec { goal: "green".into(), max: 2 };
-        let entry = enqueue_loop(&root, "p1", "run the tests", &spec).unwrap();
+        let entry = enqueue(&root, "p1", "run the tests").unwrap();
         let dir = root.join("p1");
         for folder in [home.path().join(".manifold"), root.clone(), dir.clone()] {
             assert_eq!(mode(&folder), 0o700, "{folder:?}");
         }
         assert_eq!(mode(&dir.join(&entry)), 0o600);
-        assert_eq!(mode(&dir.join(meta_name(&entry))), 0o600);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         enqueue(&root, "p1", "then lint").unwrap();
         assert_eq!(mode(&dir), 0o700);
@@ -356,64 +239,16 @@ mod tests {
         assert_eq!(full, Err("This pane already has 20 queued prompts".to_string()));
     }
 
-    fn spec(goal: &str, max: u32) -> LoopSpec {
-        LoopSpec { goal: goal.into(), max }
-    }
-
+    /// An entry on disk with a goal to repeat until is a plain follow-up.
     #[test]
-    fn a_loop_needs_a_goal_of_one_line_and_a_cap_within_the_limit() {
-        assert_eq!(normalize_loop("  \n\t ", 3), None);
-        assert_eq!(normalize_loop(" all\n tests\u{a0}pass ", 3), Some(spec("all tests pass", 3)));
-        assert_eq!(normalize_loop("x", 0), Some(spec("x", 1)));
-        assert_eq!(normalize_loop("x", 99), Some(spec("x", LOOP_MAX_ROUNDS)));
-        let cut = normalize_loop(&"x".repeat(MAX_LOOP_GOAL + 1), 1).unwrap().goal;
-        assert_eq!(cut.len(), MAX_LOOP_GOAL);
-        // Emoji are two units each, as the hook's `slice` counts them; none is cut in half.
-        let emoji = normalize_loop(&"😀".repeat(MAX_LOOP_GOAL), 1).unwrap().goal;
-        assert_eq!(emoji.chars().count(), MAX_LOOP_GOAL / 2);
-    }
-
-    #[test]
-    fn a_hand_edited_meta_is_held_to_the_limit_and_junk_is_no_loop() {
-        assert_eq!(parse_meta(r#"{"goal":"g","max":99}"#), Some(spec("g", LOOP_MAX_ROUNDS)));
-        assert_eq!(parse_meta(r#"{"goal":"g","max":2.9}"#), Some(spec("g", 2)));
-        assert_eq!(parse_meta(r#"{"goal":"g"}"#), Some(spec("g", LOOP_DEFAULT_ROUNDS)));
-        assert_eq!(parse_meta(r#"{"goal":"g","max":"x"}"#), Some(spec("g", LOOP_DEFAULT_ROUNDS)));
-        for junk in ["", "{", "null", "[]", r#"{"max":3}"#, r#"{"goal":"  ","max":3}"#] {
-            assert_eq!(parse_meta(junk), None, "{junk}");
-        }
-    }
-
-    #[test]
-    fn a_loop_lists_its_rounds_and_goes_whole() {
+    fn a_goal_beside_an_entry_changes_nothing() {
         let root = tempfile::tempdir().unwrap();
-        let name = enqueue_loop(root.path(), "p1", " retry ", &spec("green", 4)).unwrap();
-        let plain = enqueue(root.path(), "p1", "after it").unwrap();
+        let name = enqueue(root.path(), "p1", "retry").unwrap();
         let dir = root.path().join("p1");
-        let base = base_of(&name);
-        for marker in ["round-1", "round-2", "round-x", "round-123"] {
-            fs::write(dir.join(format!("{base}.{marker}")), "").unwrap();
-        }
-
-        let listed = list(root.path(), "p1");
-        assert_eq!(listed.len(), 2, "a loop's files are no entries");
-        assert_eq!(listed[0].text, "retry");
-        assert_eq!(listed[0].looping, Some(spec("green", 4)));
-        assert_eq!(listed[0].rounds, 2, "only a number of one or two digits is a round");
-        assert_eq!(listed[1].looping, None);
-        let on_disk = fs::read_to_string(dir.join(format!("{base}.loop.json"))).unwrap();
-        assert_eq!(on_disk, r#"{"goal":"green","max":4}"#);
-
-        remove(root.path(), "p1", &name).unwrap();
-        let left: Vec<String> = files_in(&dir);
-        assert_eq!(left, [plain], "every file of the loop goes, and no other");
-    }
-
-    #[test]
-    fn a_loop_refused_leaves_no_meta_behind() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(enqueue_loop(root.path(), "p1", "  ", &spec("g", 1)).is_err());
-        assert!(files_in(&root.path().join("p1")).is_empty());
+        let base = name.strip_suffix(".txt").unwrap();
+        fs::write(dir.join(format!("{base}.loop.json")), r#"{"goal":"green","max":4}"#).unwrap();
+        fs::write(dir.join(format!("{base}.round-1")), "").unwrap();
+        assert_eq!(list(root.path(), "p1"), [Entry { name, text: "retry".into() }]);
     }
 
     #[test]

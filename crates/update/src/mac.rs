@@ -1,6 +1,5 @@
-//! The macOS install (Electron's `shared/mac-self-update.ts` and `main/mac-self-update-io.ts` at
-//! #1116): the app is ad-hoc signed, so no system updater installs over it, and the app replaces
-//! itself. The dmg is downloaded and checked against the signed manifest like the Windows
+//! The macOS install: the app is ad-hoc signed, so no system updater installs over it, and the app
+//! replaces itself. The dmg is downloaded and checked against the signed manifest like the Windows
 //! installer ([`crate::updater`]); then the app bundle is copied out of it into a staging folder
 //! beside the running bundle, checked to be the signed release, and swapped in by a small detached
 //! shell helper once this process is gone. The bridge to the new name (#1125): a dmg may hold
@@ -276,9 +275,8 @@ pub fn finished_copy_verdict(
     staged_bundle_verdict(found, expected, current_version)
 }
 
-/// The swap helper (Electron's, but for its first line). A CONSTANT: every value arrives as a
-/// positional argument, so no path is ever shell text; absolute tool paths, so the app's `PATH`
-/// cannot substitute another `mv`.
+/// The swap helper. A CONSTANT: every value arrives as a positional argument, so no path is ever
+/// shell text; absolute tool paths, so the app's `PATH` cannot substitute another `mv`.
 ///
 ///   $1 pid to wait for   $2 target bundle   $3 staged bundle   $4 staging root
 ///   $5 relaunch 1/0      $6 log file        $7 wait ticks (0.2 s each)

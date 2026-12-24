@@ -1,6 +1,5 @@
-//! A select as in Electron's settings: the closed box (`#settings select`, `.tk-select`) and, new,
-//! its open list drawn in the floating menu's look instead of the browser's dropdown. Typing jumps
-//! to the matching entry (`manifold_core::typeahead`), open or closed.
+//! A select: the closed box and its open list, drawn in the floating menu's look. Typing jumps to
+//! the matching entry (`manifold_core::typeahead`), open or closed.
 
 use gpui::{
     AnimationExt, App, Bounds, Context, EventEmitter, FocusHandle, Focusable, KeyBinding,
@@ -75,7 +74,7 @@ pub struct Select {
     scroll: ScrollHandle,
     /// Where the closed box was drawn last frame: the list opens next to it.
     box_bounds: Bounds<Pixels>,
-    /// The window's size when the list opened: a resize closes it, as Electron's dropdown.
+    /// The window's size when the list opened: a resize closes it.
     open_viewport: Option<gpui::Size<Pixels>>,
     /// Whether the window was in front at the last frame: going to the back closes the list.
     window_active: bool,
@@ -359,7 +358,7 @@ impl Render for Select {
             .when(focused, |d| d.child(focus_ring(radius, 1.0, &t)))
             .child(crate::cut_text("select-label", label).flex_1())
             .child(
-                // Electron's `--chevron`: `polyline 6 9 12 15 18 9` in 24 units, 12 px, 2.5 wide.
+                // `polyline 6 9 12 15 18 9` in 24 units, 12 px, 2.5 wide.
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {

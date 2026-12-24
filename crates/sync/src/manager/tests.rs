@@ -1,7 +1,7 @@
-//! Electron's `sync-manager.test.ts` at 1d9af70f, ported. A device is a manager over its own
-//! config, keystore (a tag: `A:` ciphertext opens only on device A), vault files and sessions,
-//! pointed at one fake server that applies the real server's revision rule. scrypt at the unit
-//! tests' lower cost (`vault.rs`, #1141); `tests/vault_cost.rs` holds the real one.
+//! The manager's rounds. A device is a manager over its own config, keystore (a tag: `A:`
+//! ciphertext opens only on device A), vault files and sessions, pointed at one fake server that
+//! applies the real server's revision rule. scrypt at the unit tests' lower cost (`vault.rs`,
+//! #1141); `tests/vault_cost.rs` holds the real one.
 
 use super::*;
 use serde_json::json;
@@ -1937,7 +1937,7 @@ fn a_reset_works_from_a_locked_vault_and_carries_this_devices_config() {
 
 #[test]
 fn a_reset_on_a_trusted_device_keeps_it_trusted_on_the_new_key() {
-    // Electron keeps the old wrap here, which boots into a key that opens nothing.
+    // The old wrap would boot into a key that opens nothing.
     let (s, c) = (Arc::new(Server::default()), clock());
     let a = device(&s, &c, "ocean");
     setup(&a, "the-old-passphrase");

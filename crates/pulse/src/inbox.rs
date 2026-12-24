@@ -1,7 +1,7 @@
-//! The agent inbox (Electron's `src/renderer/inbox-model.ts` at 1d9af70f, #624): which panes want
-//! the user, behind the title bar's Activity. Only the come-back states are rows (needs approval,
-//! waiting, done), plus working panes at the bottom so Activity says something while agents run.
-//! Idle and exited panes are what the sidebar dots already cover.
+//! The agent inbox (#624): which panes want the user, behind the title bar's Activity. Only the
+//! come-back states are rows (needs approval, waiting, done), plus working panes at the bottom so
+//! Activity says something while agents run. Idle and exited panes are what the sidebar dots
+//! already cover.
 
 use crate::display::RowStatus;
 use crate::wait::{WaitKind, wait_kind_of};
@@ -47,7 +47,7 @@ pub struct Inbox {
 
 /// The pane's bucket, most urgent first. Working is one bucket whatever the tool, so Activity and
 /// its rows never flap with each tool call. Blocked on the user is [`wait_kind_of`]'s call.
-pub(crate) fn bucket(p: &PulseInfo) -> Option<usize> {
+fn bucket(p: &PulseInfo) -> Option<usize> {
     match wait_kind_of(Some(p)) {
         Some(WaitKind::Approval) => Some(0),
         Some(WaitKind::Input) => Some(1),
@@ -59,7 +59,7 @@ pub(crate) fn bucket(p: &PulseInfo) -> Option<usize> {
 
 const GROUP: [&str; 4] = ["Needs you", "Needs you", "Done", "Working"];
 
-/// How a row names its pane, here and in the activity log: `<pane> · <tab>`.
+/// How a row names its pane: `<pane> · <tab>`.
 /// A tab named as its pane (#976) is not said twice.
 pub fn label(p: &InboxPane) -> String {
     let name = p.pane_name.unwrap_or("Terminal");
@@ -238,16 +238,6 @@ mod tests {
         };
         assert_eq!(label(&p("Fix login")), "Fix login");
         assert_eq!(label(&p("Backend")), "Fix login \u{b7} Backend");
-        let rows = crate::activity_log::agents(
-            &[InboxPane { pulse: Some(&info(Status::Working)), ..p("Fix login") }],
-            false,
-        );
-        assert_eq!(rows[0].tab, "");
-        let rows = crate::activity_log::agents(
-            &[InboxPane { pulse: Some(&info(Status::Working)), ..p("Backend") }],
-            false,
-        );
-        assert_eq!(rows[0].tab, "Backend");
     }
 
     #[test]

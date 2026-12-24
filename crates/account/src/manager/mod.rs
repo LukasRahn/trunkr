@@ -1,22 +1,19 @@
-//! The account's lifecycle (Electron's `src/main/auth-manager.ts` at 1d9af70f): talks to the API,
-//! keeps the sealed store, checks the session's ticket. The UI only ever sees an [`AuthState`],
-//! never a token.
+//! The account's lifecycle: talks to the API, keeps the sealed store, checks the session's ticket.
+//! The UI only ever sees an [`AuthState`], never a token.
 //!
 //! Every call blocks (the app runs them off the UI thread) and several may run at once. The state
-//! lives behind one lock that is never held across a request or a store write (the writes go in
-//! the order decided, `DiskWrite`): a call takes what it needs, sends, and then applies the answer
-//! only if it still belongs to the session it was sent for. That is
-//! what Electron's `epoch` and `credGen` do, and both are kept: a sign-out makes a late refresh or
-//! sign-in answer void, and a newer sign-in makes an older one's answer void.
+//! lives behind one lock that is never held across a request or a store write (the writes go in the
+//! order decided, `DiskWrite`): a call takes what it needs, sends, and then applies the answer only
+//! if it still belongs to the session it was sent for. So a sign-out makes a late refresh or
+//! sign-in answer void (`epoch`), and a newer sign-in makes an older one's answer void
+//! (`cred_gen`).
 //!
-//! Deliberately stricter than Electron: an answer about a session (a 401 that ends it, a refresh
-//! that renews it) is applied only while that session's token is still the one held. Electron
-//! checks the generation alone, so there a 401 of the session left behind could end the one signed
-//! into meanwhile.
+//! An answer about a session (a 401 that ends it, a refresh that renews it) is applied only while
+//! that session's token is still the one held: by the generation alone, a 401 of the session left
+//! behind could end the one signed into meanwhile.
 //!
-//! And unlike Electron, whose account was once required, a server that cannot be reached never
-//! signs out (#547): a held session stays signed in, offline, until the server itself answers 401
-//! or the user signs out. Electron ends it when the ticket runs out and on a refresh's 403.
+//! A server that cannot be reached never signs out (#547): a held session stays signed in, offline,
+//! until the server itself answers 401 or the user signs out.
 
 use crate::contract::{
     ADMIN_INVITE_CREATE_MAX, Code, TOTP_PENDING_MAX_ATTEMPTS, TOTP_PENDING_TTL_MS,
@@ -197,8 +194,8 @@ pub enum SyncPut {
 /// transport's 10 s carry on a slow line (#280).
 pub const MEMORY_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Claude Code's memory notes as `/v1/sync/memory` holds them (#280). `envelope` is `None` on
-/// the empty row a reset without notes leaves (Electron's): it names no vault.
+/// Claude Code's memory notes as `/v1/sync/memory` holds them (#280). `envelope` is `None` on the
+/// empty row a reset without notes leaves: it names no vault.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct MemoryBlob {
     pub envelope: Option<String>,

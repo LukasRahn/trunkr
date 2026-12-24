@@ -1,6 +1,5 @@
 //! Where the app keeps its data: a folder of its own in the OS config folder (`%APPDATA%` on
-//! Windows), beside the Electron app's old one, which it neither reads nor writes (#1127). No
-//! environment variable moves either folder — tests pass their own paths instead.
+//! Windows). No environment variable moves it: tests pass their own paths instead.
 
 use std::path::{Path, PathBuf};
 
@@ -8,29 +7,29 @@ use sha2::{Digest, Sha256};
 
 /// The config file in the data folder.
 pub const CONFIG_FILE: &str = "manifold.config.json";
-/// The repos the user trusted, device-local (Electron's `repo-trust-store.ts`).
+/// The repos the user trusted, device-local.
 pub const TRUST_FILE: &str = "repo-trust.json";
 /// The folder of the sync vaults' local stores, one sealed file per account (`manifold_sync`).
 pub const SYNC_VAULTS_DIR: &str = "sync-vaults";
 
-/// The sync reset marker beside the config at `config`, `<config>.sync-reset` (Electron's
-/// `resetMarkerPath`; `manifold_sync::reset` reads and writes it).
+/// The sync reset marker beside the config at `config`, `<config>.sync-reset`
+/// (`manifold_sync::reset` reads and writes it).
 pub fn sync_reset_marker(config: &Path) -> PathBuf {
     let mut name = config.as_os_str().to_owned();
     name.push(".sync-reset");
     PathBuf::from(name)
 }
 
-/// The native app's own data folder.
+/// The app's own data folder.
 pub fn native_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("manifold-native"))
 }
 
-/// Creates `dir` owner-only (0700, as Chromium makes Electron's folder), every folder it makes on
-/// the way too, and narrows `dir` to that if it is wider. For the native app's default folder (its
-/// config names hosts and paths, and anyone who can open its lock file can keep the app from
-/// starting) and what lies under [`manifold_home`] (queued prompts, Claude's sessions). Windows
-/// has no mode bits, and the user's own folders are per user already.
+/// Creates `dir` owner-only (0700), every folder it makes on the way too, and narrows `dir` to that
+/// if it is wider. For the app's default folder (its config names hosts and paths, and anyone who
+/// can open its lock file can keep the app from starting) and what lies under [`manifold_home`]
+/// (queued prompts, Claude's sessions). Windows has no mode bits, and the user's own folders are
+/// per user already.
 pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(not(unix))]
     return std::fs::create_dir_all(dir);
@@ -47,9 +46,9 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The Electron app's old data folder (its Electron `userData`), only to keep out of: the
-/// uninstall deletes nothing in it. On Windows its `Local State` can hold the key of this app's
-/// secrets, which the import of earlier versions copied.
+/// The data folder of the app's predecessor, only to keep out of (#1127): the uninstall
+/// deletes nothing in it. On Windows its `Local State` can hold the key of this app's secrets,
+/// which the import of earlier versions copied.
 pub fn electron_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("manifold"))
 }
@@ -76,23 +75,22 @@ fn resolved(p: &Path) -> PathBuf {
     found.unwrap_or(p)
 }
 
-/// Manifold's private per-user root, `~/.manifold`, shared by both apps and every instance of
-/// them (Electron's `manifoldHome`): the prompt queues and the Claude profiles live there.
+/// Manifold's private per-user root, `~/.manifold`, shared by every instance of the app: the prompt
+/// queues and the Claude profiles live there.
 pub fn manifold_home() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".manifold"))
 }
 
-/// The key of an app instance by its data folder (Electron's `setManifoldInstance`, #1356): the
-/// first 12 hex digits of the folder's SHA-256. Both apps number their panes from `pane-1`, so
-/// what is kept per pane under [`manifold_home`] is kept per instance too — under the native
-/// folder's key, a Claude in native pane 3 never takes the prompts queued for Electron's pane 3.
+/// The key of an app instance by its data folder: the first 12 hex digits of the folder's SHA-256.
+/// Every instance numbers its panes from `pane-1`, so what is kept per pane under [`manifold_home`]
+/// is kept per instance too: a Claude in one's pane 3 never takes the prompts queued for another's.
 pub fn instance_key(data_dir: &Path) -> String {
     let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
     digest.iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
-/// An instance's prompt-queue root, `<home>/prompt-queue/<instance>` (Electron's
-/// `promptQueueRoot`): every pane's queue folder lies in it.
+/// An instance's prompt-queue root, `<home>/prompt-queue/<instance>`: every pane's queue folder
+/// lies in it.
 pub fn queue_root(home: &Path, instance: &str) -> PathBuf {
     home.join("prompt-queue").join(instance)
 }
@@ -103,8 +101,8 @@ pub fn is_safe_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// A pane's prompt-queue folder, `<home>/prompt-queue/<instance>/<pane id>` (Electron's
-/// `paneQueueDir`). `None` for an id that is not [`is_safe_id`].
+/// A pane's prompt-queue folder, `<home>/prompt-queue/<instance>/<pane id>`. `None` for an id that
+/// is not [`is_safe_id`].
 pub fn pane_queue_dir(home: &Path, instance: &str, pane_id: &str) -> Option<PathBuf> {
     is_safe_id(pane_id).then(|| queue_root(home, instance).join(pane_id))
 }
@@ -159,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn the_instance_key_is_electrons() {
+    fn the_instance_key_is_the_start_of_the_folders_sha256() {
         // Expected from Node: createHash('sha256').update(dir).digest('hex').slice(0, 12).
         let windows = ["C:", "Users", "alex", "AppData", "Roaming", "manifold-native"].join("\\");
         assert_eq!(instance_key(Path::new(&windows)), "ee32c145566a");

@@ -17,7 +17,7 @@ pub(crate) struct Guard {
     /// Time 0 of the guards' clock: the spawn.
     origin: Instant,
     writer: PtyWriter,
-    /// The output's last [`TAIL_CHARS`] characters, for the reason an ssh ended (`sshTail`).
+    /// The output's last [`TAIL_CHARS`] characters, for the reason an ssh ended.
     tail: Mutex<String>,
 }
 

@@ -132,7 +132,7 @@ impl Render for Choices {
 }
 
 /// The unlock dialog's Passphrase / Recovery key is a segmented control: each choice a Tab stop
-/// that Enter and Space press, as Electron's buttons.
+/// that Enter and Space press.
 #[gpui::test]
 fn a_segmented_choice_is_reached_by_tab_and_pressed_by_enter_or_space(cx: &mut TestAppContext) {
     cx.update(manifold_ui::init);

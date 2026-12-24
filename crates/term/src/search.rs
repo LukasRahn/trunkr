@@ -1,9 +1,8 @@
-//! Ctrl+F in a pane, as Electron searches (`@xterm/addon-search` 0.16 with Electron's options):
-//! plain text, ignoring case, over the scrollback and the screen, rows a line wrapped across
-//! joined into one logical line. The found match becomes the selection (so it shows in the
-//! selection colour, as xterm's does); every other match is marked in the theme's match colour.
-//! A search reads on from the selected match (#863): Enter and typing on read as far as the next
-//! match, Shift+Enter back to the one before.
+//! Ctrl+F in a pane: plain text, ignoring case, over the scrollback and the screen, rows a line
+//! wrapped across joined into one logical line. The found match becomes the selection (so it shows
+//! in the selection colour, as xterm's does); every other match is marked in the theme's match
+//! colour. A search reads on from the selected match (#863): Enter and typing on read as far as the
+//! next match, Shift+Enter back to the one before.
 
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
@@ -224,10 +223,10 @@ pub fn selected<T: EventListener>(term: &Term<T>) -> Option<Match> {
     Some(Match { start: range.start, end: range.end })
 }
 
-/// Enter: the next match after `current` (`same`: the same text was searched for it), or from
-/// its start when the text changed (typing on keeps a match that still fits); from the top of
-/// the scrollback when nothing is found yet; round past the end (`findNextWithSelection`). The
-/// search reads from `current`'s line and stops at the match.
+/// Enter: the next match after `current` (`same`: the same text was searched for it), or from its
+/// start when the text changed (typing on keeps a match that still fits); from the top of the
+/// scrollback when nothing is found yet; round past the end. The search reads from `current`'s line
+/// and stops at the match.
 pub fn next<T: EventListener>(
     term: &Term<T>,
     text: &str,
@@ -261,8 +260,8 @@ pub fn next<T: EventListener>(
 }
 
 /// Shift+Enter: the last match before `current` (on a changed text, one starting at `current`
-/// itself first), round past the start (`findPreviousWithSelection`). The search reads back from
-/// `current`'s line and stops at the match.
+/// itself first), round past the start. The search reads back from `current`'s line and stops at
+/// the match.
 pub fn previous<T: EventListener>(
     term: &Term<T>,
     text: &str,

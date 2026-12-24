@@ -1,8 +1,7 @@
-//! Claude accounts per pane (Electron's `src/shared/claude-accounts.ts`,
-//! `src/shared/claude-account-status.ts` and `claudeProfileDir` at 1d9af70f). A login account runs
-//! Claude Code in a config folder of its own (`CLAUDE_CONFIG_DIR`), an API-key account by
-//! `ANTHROPIC_API_KEY`, and no account ("System") changes nothing. The account cards read three
-//! files Manifold does not own, every field shape-checked: an unexpected shape reads as unknown.
+//! Claude accounts per pane. A login account runs Claude Code in a config folder of its own
+//! (`CLAUDE_CONFIG_DIR`), an API-key account by `ANTHROPIC_API_KEY`, and no account ("System")
+//! changes nothing. The account cards read three files Manifold does not own, every field
+//! shape-checked: an unexpected shape reads as unknown.
 
 use manifold_config::format::parse;
 use manifold_config::paths::is_safe_id;

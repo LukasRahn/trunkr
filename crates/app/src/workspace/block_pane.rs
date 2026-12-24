@@ -156,9 +156,8 @@ impl Workspace {
             Block::Workspaces => {
                 Some(self.render_workspaces_pane(cx).size_full().into_any_element())
             }
-            Block::Memory => self.side_pane(SideTab::Memory, t, cx),
-            Block::Files => self.side_pane(SideTab::Files, t, cx),
-            Block::Activity => self.side_pane(SideTab::Activity, t, cx),
+            Block::Memory => self.side_pane(SideTab::Memory),
+            Block::Files => self.side_pane(SideTab::Files),
             Block::Forwards => Some(self.render_forwards_column(t, cx)),
             Block::Prompts => Some(self.render_prompts_column(t, cx)),
             Block::Sftp => self.sftp_view.clone().map(|v| v.cached(full).into_any_element()),
@@ -168,14 +167,9 @@ impl Workspace {
     }
 
     /// A side tab's body in a pane: it counts as drawn, so it keeps watching.
-    fn side_pane(
-        &mut self,
-        tab: SideTab,
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn side_pane(&mut self, tab: SideTab) -> Option<AnyElement> {
         self.side.drawn.insert(tab);
-        self.side_body(tab, t, cx)
+        self.side_body(tab)
     }
 
     pub(super) fn open_block_pane_action(
@@ -278,7 +272,6 @@ pub(crate) fn pane_blocks() -> Vec<Block> {
         Block::Memory,
         Block::Files,
         Block::Workspaces,
-        Block::Activity,
         Block::Sftp,
         Block::Forwards,
         Block::Prompts,
@@ -294,7 +287,6 @@ pub(super) fn block_glyph(block: Block) -> &'static [u8] {
         Block::Files => icons::FILE,
         Block::Prompts => icons::PROMPT,
         Block::Workspaces => icons::FOLDER,
-        Block::Activity => icons::ACTIVITY,
         Block::Sftp => icons::TRANSFER,
         Block::Forwards => icons::NAV_FORWARDS,
     }
@@ -354,28 +346,28 @@ mod tests {
         let (view, cx) = window(cx);
         cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Memory)));
         draw(cx);
-        assert!(drawn("side-tab-activity".into(), cx), "its place shows first");
+        assert!(drawn("side-tab-files".into(), cx), "its place shows first");
         // The picker's way: the action, from the workspace's keys.
         cx.update(|window, cx| {
             let focus = view.read(cx).focus.clone();
             window.focus(&focus, cx);
         });
-        cx.dispatch_action(OpenBlockPane { block: "activity".into() });
+        cx.dispatch_action(OpenBlockPane { block: "files".into() });
         draw(cx);
         let pane = cx.update(|_, cx| view.read(cx).active);
         cx.update(|_, cx| {
             let ws = view.read(cx);
-            assert_eq!(ws.block_of(pane), Some(Block::Activity));
+            assert_eq!(ws.block_of(pane), Some(Block::Files));
             assert!(ws.no_shell(pane) && !ws.panes.contains_key(&pane), "it has a terminal");
             let saved = ws.session_state().0.to_string();
-            assert!(saved.contains(r#""block":"activity""#), "not saved with the session");
+            assert!(saved.contains(r#""block":"files""#), "not saved with the session");
         });
         assert!(drawn(format!("block-pane-{pane}"), cx), "the pane shows the block");
-        assert!(!drawn("side-tab-activity".into(), cx), "its place takes room");
+        assert!(!drawn("side-tab-files".into(), cx), "its place takes room");
         // Closed, the block is back in its place.
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
         draw(cx);
-        assert!(drawn("side-tab-activity".into(), cx), "its place is not back");
+        assert!(drawn("side-tab-files".into(), cx), "its place is not back");
     }
 
     /// #940: a second visible pane of a block says where it shows, and Show here moves it there.
@@ -412,12 +404,12 @@ mod tests {
     fn a_block_pane_at_the_back_gives_its_place_back(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
         cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Memory)));
-        open_block(&view, Block::Activity, cx);
+        open_block(&view, Block::Files, cx);
         open_block(&view, Block::Sftp, cx);
-        assert!(!drawn("side-tab-activity".into(), cx), "its place takes room");
+        assert!(!drawn("side-tab-files".into(), cx), "its place takes room");
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.select_tab_of(2, window, cx)));
         draw(cx);
-        assert!(drawn("side-tab-activity".into(), cx), "its place is not back");
+        assert!(drawn("side-tab-files".into(), cx), "its place is not back");
         assert!(cx.debug_bounds("sftp-view").is_none(), "a pane at the back draws");
         assert!(cx.update(|_, cx| view.read(cx).sftp_view.is_some()));
     }

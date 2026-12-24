@@ -35,8 +35,7 @@ use manifold_ui::{
 use serde_json::{Map, Value};
 
 use super::{
-    EditWorkspace, NewTab, NewWorkspace, OpenFolder, OpenHome, OpenPicker, OpenWorkspace,
-    Workspace, screenshot,
+    EditWorkspace, NewTab, NewWorkspace, OpenFolder, OpenHome, OpenPicker, OpenWorkspace, Workspace,
 };
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
@@ -78,33 +77,17 @@ struct FolderRow {
     missing: bool,
 }
 
-impl WsRow {
-    /// Its name and folder as Home shows them, `place` its place in its list: in screenshot mode
-    /// (#944) one named after its folder by its place, the folder as the mode shows one.
-    fn shown(&self, place: String, cx: &App) -> (String, Option<String>) {
-        let keeps = !screenshot::on(cx) || screenshot::keeps_name(&self.w, cx);
-        (if keeps { self.name.clone() } else { place }, screenshot::shown_path(&self.path, cx))
-    }
-}
-
 impl FolderRow {
     fn of(f: lists::RecentFolder) -> FolderRow {
         FolderRow { label: label_from_cwd(&f.path), path: f.path, missing: f.missing }
     }
 
-    /// Its name, its path and its tooltip as Home shows them, the `n`th folder: in screenshot
-    /// mode (#944) as the mode shows a folder, else by its place.
-    fn shown(&self, n: usize, cx: &App) -> (String, String, String) {
-        let label = match screenshot::shows_folder_name(&self.path, cx) {
-            true => self.label.clone(),
-            false => format!("Folder {n}"),
-        };
-        let path = screenshot::shown_path(&self.path, cx).unwrap_or_default();
-        let mut tip = if path.is_empty() { label.clone() } else { format!("{label}\n{path}") };
+    fn tip(&self) -> String {
+        let mut tip = format!("{}\n{}", self.label, self.path);
         if self.missing {
             tip.push_str("\nNot found on this device");
         }
-        (label, path, tip)
+        tip
     }
 }
 
@@ -215,16 +198,6 @@ impl Home {
         self.search.read(cx).text()
     }
 
-    /// What its pins, workspaces and recent folders say, tooltips too, as their rows show it.
-    #[cfg(test)]
-    pub(super) fn shown_texts(&self, cx: &App) -> Vec<String> {
-        let shown = self.lists(cx);
-        let pins = shown.pins.iter().enumerate().map(|(ix, r)| pin_texts(ix, r, 0, cx));
-        let rows = shown.workspaces.iter().enumerate().map(|(ix, r)| workspace_texts(ix, r, cx));
-        let folders = shown.folders.iter().enumerate().map(|(ix, f)| f.shown(ix + 1, cx));
-        pins.chain(rows).chain(folders).flat_map(|(a, b, c)| [a, b, c]).collect()
-    }
-
     fn lists(&self, cx: &App) -> Lists {
         let Some(config) = config_of(cx) else { return Lists::default() };
         let query = self.query(cx);
@@ -254,20 +227,8 @@ impl Home {
             Some(day) => rows.retain(|r| day.folders.iter().any(|f| inside(f, &r.path))),
             None => rows.retain(|r| lists::matches_query(&query, &[&r.name, &r.path])),
         }
-        // Screenshot mode lists no private workspace, as the sidebar (#944); its folder stays out
-        // of the recents all the same.
-        let private = |r: &WsRow| screenshot::on(cx) && workspaces::is_private(&r.w);
-        rows.retain(|r| !private(r));
         // A hidden workspace's folder stays out of the recents too: hiding must not bring it back.
-        // A private one's synced root as well as its re-linked folder (#961), as the picker.
-        let roots: Vec<String> = recent
-            .iter()
-            .flat_map(|w| {
-                let synced = w["rootCwd"].as_str().filter(|_| screenshot::on(cx));
-                let synced = synced.filter(|_| workspaces::is_private(w)).map(str::to_owned);
-                [Some(row(w).path), synced].into_iter().flatten()
-            })
-            .collect();
+        let roots: Vec<String> = recent.iter().map(|w| row(w).path).collect();
         let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
         let (home, missing) = (&self.home_dir, &self.missing);
         let found = match &day {
@@ -279,17 +240,11 @@ impl Home {
         };
         let mut folders: Vec<FolderRow> = found.into_iter().map(FolderRow::of).collect();
         folders.retain(|f| lists::matches_query(&query, &[&f.label, &f.path]));
-        let mut pins: Vec<WsRow> = workspaces::pinned(config).iter().map(row).collect();
-        pins.retain(|r| !private(r));
         Lists {
-            pins,
+            pins: workspaces::pinned(config).iter().map(row).collect(),
             workspaces: rows,
             folders,
-            // No private one in screenshot mode: a search would not find it either.
-            total: recent
-                .iter()
-                .filter(|w| !(screenshot::on(cx) && workspaces::is_private(w)))
-                .count(),
+            total: recent.len(),
             searching: !query.trim().is_empty(),
             picked: day.is_some(),
         }
@@ -484,18 +439,16 @@ impl Home {
         let _ = self.workspace.update(cx, |ws, cx| ws.activate_in_tab(window, cx));
     }
 
-    /// A workspace row's or pin card's menu at the pointer: the sidebar's own (#582), its remove
-    /// question naming it `name` as Home shows it in screenshot mode (#961).
+    /// A workspace row's or pin card's menu at the pointer: the sidebar's own (#582).
     fn workspace_menu(
         &mut self,
         id: &str,
-        name: Option<String>,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(ws) = self.workspace.upgrade() else { return };
-        let items = ws.update(cx, |ws, cx| ws.workspace_menu_items_as(id, name, cx));
+        let items = ws.update(cx, |ws, cx| ws.workspace_menu_items(id, cx));
         open_menu(window, cx, MenuFamily::Context, at, items);
     }
 
@@ -859,9 +812,8 @@ impl Home {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (name, detail, tip) = pin_texts(ix, r, now, cx);
+        let (detail, tip) = pin_texts(r, now);
         let menu_id = r.id.clone();
-        let shown = screenshot::on(cx).then(|| name.clone());
         let missing = r.missing;
         let card = div()
             .id(("home-pin", ix))
@@ -882,7 +834,7 @@ impl Home {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    this.workspace_menu(&menu_id, shown.clone(), e.position, window, cx)
+                    this.workspace_menu(&menu_id, e.position, window, cx)
                 }),
             )
             .child(thumb(&r.w, PIN, false, t))
@@ -899,7 +851,7 @@ impl Home {
                             .items_center()
                             .gap(px(6.0))
                             .min_w(px(0.0))
-                            .child(line(name, tokens::UI_FONT_MD, t.text))
+                            .child(line(r.name.clone(), tokens::UI_FONT_MD, t.text))
                             .when(r.open, |d| d.child(tag("open", false, t)))
                             .when(missing, |d| {
                                 d.child(self.relink_chip(("home-pin-relink", ix), &r.id, t, cx))
@@ -938,7 +890,7 @@ impl Home {
         }
         let mut folder_rows = Vec::new();
         for (ix, f) in shown.folders.iter().enumerate() {
-            folder_rows.push(self.folder_row(ix, f, t, cx));
+            folder_rows.push(self.folder_row(ix, f, t));
         }
         if folder_rows.is_empty() {
             let note = if shown.picked {
@@ -979,17 +931,13 @@ impl Home {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.sel == Some(Selection { column: Column::Workspaces, index: ix });
-        let (name, subtitle, tip) = workspace_texts(ix, r, cx);
+        let (subtitle, tip) = workspace_texts(r);
         let (menu_id, kill_id) = (r.id.clone(), r.id.clone());
         let edit = ask(EditWorkspace { id: r.id.clone() });
         // The sidebar's confirm, which also unlinks an open tab at once.
-        // In screenshot mode it names the row as the row shows it (#961): the sidebar's place
-        // can be another row's.
-        let shown = screenshot::on(cx).then(|| name.clone());
-        let menu_name = shown.clone();
         let kill = cx.listener(move |this, _: &ClickEvent, window, cx| {
-            let (id, name) = (kill_id.clone(), shown.clone());
-            let _ = this.workspace.update(cx, |ws, cx| ws.confirm_remove_as(id, name, window, cx));
+            let id = kill_id.clone();
+            let _ = this.workspace.update(cx, |ws, cx| ws.confirm_remove(id, window, cx));
         });
         let age = show_age
             .then(|| lists::age(opened_at(&r.w), now))
@@ -1002,11 +950,11 @@ impl Home {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    this.workspace_menu(&menu_id, menu_name.clone(), e.position, window, cx)
+                    this.workspace_menu(&menu_id, e.position, window, cx)
                 }),
             )
             .child(thumb(&r.w, ROW, selected, t).mr(px(6.0)))
-            .child(body(name, subtitle, t))
+            .child(body(r.name.clone(), subtitle, t))
             .children(age)
             .when(r.open, |d| d.child(tag("open", false, t)))
             .when(!r.open && r.hidden, |d| d.child(tag("hidden", true, t)))
@@ -1020,9 +968,8 @@ impl Home {
         Tip::new(("home-ws-tip", ix), tip, row).into_any_element()
     }
 
-    fn folder_row(&self, ix: usize, f: &FolderRow, t: &ChromeTheme, cx: &App) -> AnyElement {
+    fn folder_row(&self, ix: usize, f: &FolderRow, t: &ChromeTheme) -> AnyElement {
         let selected = self.sel == Some(Selection { column: Column::Folders, index: ix });
-        let (label, path, tip) = f.shown(ix + 1, cx);
         let row = item(("home-folder", ix), selected, f.missing, t)
             .on_click(ask(OpenFolder { path: f.path.clone() }))
             .child(
@@ -1039,44 +986,35 @@ impl Home {
                     .bg(hsla(t.bg))
                     .child(icon(icons::FOLDER, 14.0).text_color(hsla(t.text_dim))),
             )
-            .child(body(label, path, t));
+            .child(body(f.label.clone(), f.path.clone(), t));
         let row = hovering(("home-folder", ix), row, item_look(selected, t));
-        Tip::new(("home-folder-tip", ix), tip, row).into_any_element()
+        Tip::new(("home-folder-tip", ix), f.tip(), row).into_any_element()
     }
 }
 
-/// Pin card `ix`'s name, its line under it and its tooltip, as Home shows them.
-fn pin_texts(ix: usize, r: &WsRow, now: u64, cx: &App) -> (String, String, String) {
+/// The line under a pin card's name, and its tooltip.
+fn pin_texts(r: &WsRow, now: u64) -> (String, String) {
     let summary = lists::pane_summary(&r.w);
     let detail = match lists::age(opened_at(&r.w), now) {
         Some(age) => format!("{summary} \u{b7} {age}"),
         None => summary,
     };
-    let (name, path) = r.shown(format!("Pinned {}", ix + 1), cx);
-    let tip = match path {
-        Some(path) => format!("{name}\n{detail}\n{path}"),
-        None => format!("{name}\n{detail}"),
-    };
-    (name, detail, tip)
+    let tip = format!("{}\n{detail}\n{}", r.name, r.path);
+    (detail, tip)
 }
 
-/// Workspace row `ix`'s name, its line under it and its tooltip, as Home shows them.
-fn workspace_texts(ix: usize, r: &WsRow, cx: &App) -> (String, String, String) {
-    let (name, path) = r.shown(format!("Workspace {}", ix + 1), cx);
-    let summary = lists::pane_summary(&r.w);
-    let subtitle = match path {
-        Some(path) => format!("{summary} \u{b7} {path}"),
-        None => summary,
-    };
+/// The line under a workspace row's name, and its tooltip.
+fn workspace_texts(r: &WsRow) -> (String, String) {
+    let subtitle = format!("{} \u{b7} {}", lists::pane_summary(&r.w), r.path);
     let mut tip = if r.open {
-        format!("{name} (open, click to focus)\n{subtitle}")
+        format!("{} (open, click to focus)\n{subtitle}", r.name)
     } else {
-        format!("{name}\n{subtitle}")
+        format!("{}\n{subtitle}", r.name)
     };
     if r.missing {
         tip.push_str("\nThis workspace\u{2019}s folder is missing on this device");
     }
-    (name, subtitle, tip)
+    (subtitle, tip)
 }
 
 /// A left-column action: an icon tile, the title and one hint line; a card under the pointer.

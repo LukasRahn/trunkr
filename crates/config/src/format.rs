@@ -1,4 +1,4 @@
-//! The text of a config file, byte for byte what Electron's `JSON.stringify(config, null, 2)`
+//! The text of a config file, byte for byte what JavaScript's `JSON.stringify(config, null, 2)`
 //! writes: two-space indent, keys in their order, non-ASCII as is.
 //!
 //! serde_json's own pretty printer matches that except for some floats: it writes `1.5e-6` where
@@ -11,10 +11,10 @@ use serde_json::ser::{Formatter, PrettyFormatter, Serializer};
 use std::io::{self, Write};
 
 /// `JSON.parse(text)`, also where serde_json alone refuses what JavaScript reads:
-/// - An escaped lone surrogate reads as U+FFFD. Electron cuts a pane name with `slice(0, 32)`,
-///   which can split an emoji, and `JSON.stringify` writes the half that is left as `\ud83d`.
+/// - An escaped lone surrogate reads as U+FFFD. JavaScript that cuts a name in the middle of an
+///   emoji writes the half that is left as `\ud83d`.
 /// - A number beyond f64 (`1e400`, Infinity in JavaScript) reads as `null`. That is what
-///   `JSON.stringify` writes for it, and Electron's repair treats both alike (`Number.isFinite`).
+///   `JSON.stringify` writes for it, and the repair takes neither for a number.
 pub fn parse(text: &str) -> serde_json::Result<Value> {
     serde_json::from_str(&lenient(text, "null"))
 }
@@ -291,20 +291,20 @@ mod tests {
 
     #[test]
     fn integer_keys_come_first_and_ascending_as_in_javascript() {
-        // Written by Electron 43: JSON.stringify(JSON.parse(text)) of this very text. "01", "-1"
-        // and 2^32 - 1 are no array indices and keep their place.
+        // Written by V8: JSON.stringify(JSON.parse(text)) of this very text. "01", "-1" and 2^32-1
+        // are no array indices and keep their place.
         let text = r#"{"b":1,"2":2,"a":3,"1":4,"01":5,"4294967295":6,"4294967294":7,"-1":8,"0":{"z":1,"10":2,"9":3},"x":[{"3":1,"c":2,"0":3}]}"#;
-        let electron = r#"{"0":{"9":3,"10":2,"z":1},"1":4,"2":2,"4294967294":7,"b":1,"a":3,"01":5,"4294967295":6,"-1":8,"x":[{"0":3,"3":1,"c":2}]}"#;
+        let v8 = r#"{"0":{"9":3,"10":2,"z":1},"1":4,"2":2,"4294967294":7,"b":1,"a":3,"01":5,"4294967295":6,"-1":8,"x":[{"0":3,"3":1,"c":2}]}"#;
         let v = parse(text).unwrap();
-        assert_eq!(to_compact(&v), electron);
+        assert_eq!(to_compact(&v), v8);
         // No key or value here holds a space, so the pretty text without its layout is the same.
-        assert_eq!(to_pretty(&v).replace(['\n', ' '], ""), electron);
+        assert_eq!(to_pretty(&v).replace(['\n', ' '], ""), v8);
     }
 
     #[test]
     fn an_integer_past_2_53_is_written_as_the_double_javascript_holds() {
         let text = r#"{"a":9007199254740993,"b":18446744073709551615,"c":-9007199254740993,"d":9007199254740992,"e":123456789012345678901}"#;
-        // Electron 43: JSON.stringify(JSON.parse(text)).
+        // V8's JSON.stringify(JSON.parse(text)).
         let want = r#"{"a":9007199254740992,"b":18446744073709552000,"c":-9007199254740992,"d":9007199254740992,"e":123456789012345680000}"#;
         let v = parse(text).unwrap();
         assert_eq!(to_compact(&v), want);
@@ -400,8 +400,8 @@ mod tests {
 
     #[test]
     fn numbers_round_trip_exactly() {
-        // Layout sizes as Electron wrote them: parsed and written back digit for digit. The last
-        // float needs serde_json's exact parser (`float_roundtrip`); the default one is 1 ulp off.
+        // Layout sizes from a real config: parsed and written back digit for digit. The last float
+        // needs serde_json's exact parser (`float_roundtrip`); the default one is 1 ulp off.
         let text = "{\n  \"sizes\": [\n    0.30000000000000004,\n    0.7,\n    1e-7,\n    \
                     0.0000015,\n    13,\n    -2,\n    3.1547907804716417e-31\n  ]\n}";
         let v: Value = serde_json::from_str(text).unwrap();

@@ -1,10 +1,9 @@
-//! The SSH exit relay (#850; Electron's `ssh-relay/relay.cjs` and
-//! `src/main/ssh-relay.ts` at 1d9af70f): an SSH pane's pty runs the helper as
-//! `manifold-askpass --ssh-relay <capture> <ssh> <args…>` ([`run`]). It starts the real ssh with
-//! stdin and stdout inherited (the pty, so ssh still sees a terminal) and stderr piped. Every
-//! stderr chunk goes on to the pane unchanged, and a bounded tail of it into the capture file.
-//! At the pty exit the app reads the capture ([`SshRelay::finish`]) and keeps only what it maps
-//! to (`manifold_core::ssh_reconnect::ExitReason`): the text names hosts, users, key paths and
+//! The SSH exit relay (#850): an SSH pane's pty runs the helper as `manifold-askpass --ssh-relay
+//! <capture> <ssh> <args…>` ([`run`]). It starts the real ssh with stdin and stdout inherited (the
+//! pty, so ssh still sees a terminal) and stderr piped. Every stderr chunk goes on to the pane
+//! unchanged, and a bounded tail of it into the capture file. At the pty exit the app reads the
+//! capture ([`SshRelay::finish`]) and keeps only what it maps to
+//! (`manifold_core::ssh_reconnect::ExitReason`): the text names hosts, users, key paths and
 //! fingerprints. Prompts never pass through here: ssh writes them to `/dev/tty` or the console.
 //!
 //! Why the askpass helper: the relay must be a console program (a GUI one gets no pseudoconsole,

@@ -2,7 +2,9 @@
 //! at the foot of Tabs. It comes back by itself once an agent in it needs the user (a question,
 //! an approval, a card its call waits on), and as it was when picked there.
 
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px,
+};
 use manifold_core::chrome::{ChromeTheme, tokens};
 use manifold_core::layout::PaneId;
 use manifold_pulse::PulseInfo;
@@ -81,11 +83,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         // As under Tabs: a tab with no pane has no row to show.
-        // Nor a private workspace's in screenshot mode (#762).
-        let away: Vec<usize> = (0..tabs.len())
-            .filter(|&i| self.tabs.is_away(i) && !tabs[i].is_empty())
-            .filter(|&i| !self.tab_left_out(i, cx))
-            .collect();
+        let away: Vec<usize> =
+            (0..tabs.len()).filter(|&i| self.tabs.is_away(i) && !tabs[i].is_empty()).collect();
         if away.is_empty() {
             return Vec::new();
         }
@@ -112,7 +111,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let first = panes[0];
-        let title = self.shown_tab_title(index, cx);
+        let title = SharedString::from(self.tabs.shown_title(index).to_owned());
         let pulses: Vec<Option<PulseInfo>> =
             panes.iter().map(|&id| self.pulse_of(id, cx)).collect();
         let status = display::row_status(pulses.iter().map(Option::as_ref));

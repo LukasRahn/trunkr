@@ -1,8 +1,6 @@
-//! The hook in Claude Code's `settings.json`, shared with the Electron app: the same file, the same
-//! command, the same marker (`src/shared/hook-registry.ts`, `src/main/hook-installer.ts` and
-//! `src/main/claude-settings-file.ts` at 1d9af70f). The file also belongs to Claude Code and other
-//! tools, so only what is ours is touched, a file that cannot be understood is never written,
-//! and nothing is written when nothing changed.
+//! The hook in Claude Code's `settings.json`. The file also belongs to Claude Code and other tools,
+//! so only what is ours is touched, a file that cannot be understood is never written, and nothing
+//! is written when nothing changed.
 
 use manifold_config::atomic::write_atomic;
 use manifold_config::format::{parse, to_pretty};
@@ -16,19 +14,11 @@ use crate::uninstall::subfolders;
 /// Every command of ours contains it: it is the folder the hook is installed in.
 pub const MARKER: &str = "manifold-pulse";
 
-/// The hook: Electron's `pulse/hook.cjs` at 1d9af70f (git blob 9f230cb) plus the spawn-error fix
-/// of #273, the loops of #291, the queued prompt's Thinking of #379, the agent's folder of #398,
-/// #418's StopFailure, quiet notifications and the subagents a Stop lists, #457 (a
-/// subagent's calls repeat the main agent's line) and the limit resets in the usage cache (#679),
-/// which the frozen Electron never got. Both apps
-/// install it at the same place and speak the same protocol through it, so where both still run,
-/// each start puts its own copy back; under Electron's copy a loop entry runs once, as a plain
-/// prompt, and the header shows every subagent's call again.
+/// The hook. Subagents' calls repeat the main agent's line (#457).
 pub const HOOK_JS: &str = include_str!("../hook.cjs");
 
 /// Claude Code's event, the argument `hook.cjs` gets, and the matcher Claude Code requires on the
-/// tool events. Electron does not know StopFailure and drops it, so while both apps run, each
-/// start rewrites settings.json once.
+/// tool events.
 const EVENTS: [(&str, &str, Option<&str>); 11] = [
     ("PreToolUse", "pre", Some("*")),
     ("PostToolUse", "post", Some("*")),
@@ -49,9 +39,8 @@ type Settings = Map<String, Value>;
 pub const SETTINGS_BACKUP: &str = "settings.json.manifold.bak";
 
 /// Where Claude Code runs the hook from: `<claude dir>/manifold-pulse/hook.cjs`, spelled as Node's
-/// `path.join` spells it, since that string is the command Electron registers: a
-/// `CLAUDE_CONFIG_DIR` of `C:/x/.claude` written as is would differ, and the two apps would then
-/// rewrite the shared file at every start, each putting its own spelling back.
+/// `path.join` spells it: one spelling, whatever `CLAUDE_CONFIG_DIR` says, so the registration is
+/// not written again at every start.
 pub fn hook_path(claude_dir: &Path) -> PathBuf {
     let dir = node_normalize(&claude_dir.to_string_lossy(), cfg!(windows));
     PathBuf::from(dir).join(MARKER).join("hook.cjs")
@@ -239,8 +228,7 @@ pub fn write_settings(dir: &Path, settings: &Settings) -> io::Result<()> {
     write_atomic(&path, to_pretty(settings).as_bytes())
 }
 
-/// Applies `change` to `dir`'s settings.json and writes the result unless it is the same: Electron
-/// does the same comparison, so neither app rewrites the shared file at every start.
+/// Applies `change` to `dir`'s settings.json and writes the result unless it is the same.
 pub(crate) fn update(dir: &Path, change: impl FnOnce(&Settings) -> Settings) -> io::Result<()> {
     let current = read_settings(dir)?;
     let next = change(&current);
@@ -298,13 +286,11 @@ pub fn enable(claude_dir: &Path, profiles: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
-/// Pulse switched off: our groups out of every settings.json, and the hook copy deleted. This
-/// also stops Pulse in Electron's panes until Electron's next start re-registers it: the
-/// registration is one and the same. Besides `profiles`, every folder in `profiles_root`
-/// (`claude-profiles`, shared with Electron) is unregistered, as the uninstall does: a removed
-/// account keeps its folder, and a pane may still run in it (#419). A profile that cannot be
-/// written keeps the hook copy: it may still name it, and Claude Code would fail on every event
-/// there without it.
+/// Pulse switched off: our groups out of every settings.json, and the hook copy deleted. Besides
+/// `profiles`, every folder in `profiles_root` (`claude-profiles`) is unregistered, as the
+/// uninstall does: a removed account keeps its folder, and a pane may still run in it (#419). A
+/// profile that cannot be written keeps the hook copy: it may still name it, and Claude Code would
+/// fail on every event there without it.
 pub fn disable(claude_dir: &Path, profiles: &[PathBuf], profiles_root: &Path) -> io::Result<()> {
     unregister(claude_dir)?;
     let mut all_out = true;
@@ -318,10 +304,10 @@ pub fn disable(claude_dir: &Path, profiles: &[PathBuf], profiles_root: &Path) ->
     Ok(())
 }
 
-/// The start-up self-heal of an enabled Pulse (Electron's gotcha #10): the hook copy can lag an
-/// update, and the registration can vanish (the file is shared; `enabled` can arrive by sync from
-/// a device where it was never installed). Best effort: nothing here may stop the start. `Err`
-/// only for a Claude folder no hook command could name (#510), for the log.
+/// The start-up self-heal of an enabled Pulse: the hook copy can lag an update, and the
+/// registration can vanish (the file is shared; `enabled` can arrive by sync from a device where it
+/// was never installed). Best effort: nothing here may stop the start. `Err` only for a Claude
+/// folder no hook command could name (#510), for the log.
 pub fn refresh(claude_dir: &Path, profiles: &[PathBuf]) -> io::Result<()> {
     let hook = hook_path(claude_dir);
     command_safe(&hook)?;
@@ -467,10 +453,10 @@ mod tests {
         assert_eq!(pre[1]["hooks"][0]["command"], format!("node \"{HOOK}\" pre"));
     }
 
-    /// The text Electron's `JSON.stringify(settings, null, 2)` writes, key order included, so
-    /// neither app takes the other's registration for a change.
+    /// The text JavaScript's `JSON.stringify(settings, null, 2)` writes, key order included, as
+    /// Claude Code writes the file.
     #[test]
-    fn writes_what_electron_writes() {
+    fn writes_the_file_as_javascript_does() {
         let text = manifold_config::format::to_pretty(&add(&obj(json!({"model": "opus"})), HOOK));
         let head = [
             "{",
@@ -690,18 +676,16 @@ mod tests {
         assert_eq!(fs::read_to_string(settings_file(dir.path())).unwrap(), "[1]");
     }
 
-    /// The file as shipped (Electron's 27932 bytes plus #273, #291, #379, #398, #418, #679 and
-    /// #739): no line ending converted.
+    /// The file as shipped: no line ending converted.
     #[test]
-    fn the_hook_is_shipped_byte_for_byte() {
-        assert_eq!(HOOK_JS.len(), 41354);
+    fn the_hook_is_shipped_with_its_own_line_endings() {
         assert!(!HOOK_JS.contains('\r'));
         assert!(HOOK_JS.starts_with("#!/usr/bin/env node\n"));
         assert!(HOOK_JS.contains(r"'\x1b]777;manifold;'"));
     }
 
     #[test]
-    fn the_hook_lives_where_electron_puts_it() {
+    fn the_hook_lives_in_the_claude_folder() {
         let want = Path::new("h").join("manifold-pulse").join("hook.cjs");
         assert_eq!(hook_path(Path::new("h")), want);
     }
@@ -729,8 +713,7 @@ mod tests {
         assert_eq!(hook, format!("x{sep}.claude{sep}manifold-pulse{sep}hook.cjs"));
     }
 
-    /// `hooks: null` in the middle of a file reads as absent, so the registration goes last, as
-    /// in Electron (`delete`, then the spread appends the key).
+    /// `hooks: null` in the middle of a file reads as absent, so the registration goes last.
     #[test]
     fn a_null_hooks_key_moves_to_the_end() {
         let dir = tempfile::tempdir().unwrap();

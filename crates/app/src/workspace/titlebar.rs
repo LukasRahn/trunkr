@@ -1,7 +1,6 @@
 //! The title bar (Electron's `#tabs`, `styles/05-titlebar.css`): the brand, +, and on Windows the
 //! window's own buttons, drawn here because the window has no frame. The rest of the bar moves
-//! the window. After +, the update pill (#34), and the screenshot mode chip while that is on
-//! (#762); the agent inbox's pill went into Activity (#687).
+//! the window. After +, the update pill (#34); the agent inbox's pill went into Activity (#687).
 //! Electron's offline pill is not here: it counted down to a sign-out this app no longer has
 //! (#547), and offline is the account button's line. At its two ends, over their columns, the
 //! buttons that hide and show the sidebar and the side panel (#437; Electron has none). Under the
@@ -80,7 +79,7 @@ enum BarItem {
     Panel,
     Brand,
     NewTab,
-    /// The update's pill and the screenshot mode chip, while they show.
+    /// The update's pill, while it shows.
     Update,
     Activity,
     Sftp,
@@ -286,13 +285,7 @@ impl Workspace {
                         ws.restart_to_update(&RestartToUpdate, window, cx)
                     })
                 });
-                let chip = super::screenshot::on(cx).then(|| {
-                    row("Screenshot mode", |ws, window, cx| {
-                        ws.toggle_screenshot_mode(&super::ToggleScreenshotMode, window, cx)
-                    })
-                    .current(true)
-                });
-                return pill.into_iter().chain(chip).collect();
+                return pill.into_iter().collect();
             }
             BarItem::Activity => row("Activity", |ws, window, cx| {
                 ws.open_activity_list(window.mouse_position(), window, cx)
@@ -340,9 +333,7 @@ impl Workspace {
             BarItem::NewTab => return vec![self.new_tab_button(t, bindings, cx)],
             BarItem::Update => {
                 let pill = update_pill(t, &self.update_notice.pill, cx);
-                let chip = self.screenshot_chip(t, bindings, cx);
-                let both = pill.into_iter().chain(chip);
-                return both.map(IntoElement::into_any_element).collect();
+                return pill.map(IntoElement::into_any_element).into_iter().collect();
             }
             BarItem::Activity => return vec![self.activity_button(t, cx)],
             BarItem::Sftp => {
@@ -825,17 +816,18 @@ pub(super) fn count_badge(id: &'static str, count: usize, fill: Rgba, text: Rgba
 }
 
 /// An item's natural width in the bar, about (#940): its buttons; the brand's mark, name and
-/// padding; the update pill and the screenshot chip, as they show.
+/// padding; the update pill, as it shows.
 fn item_width(item: BarItem, cx: &App) -> f32 {
     match item {
         BarItem::Brand => 125.0,
         BarItem::NewTab => 34.0,
-        // The pill with its margin, the chip with its text, and the gap between them.
+        // The pill with its margin.
         BarItem::Update => {
-            let pill = crate::updates::status(cx).pill_title().is_some();
-            let chip = super::screenshot::on(cx);
-            let (pill, chip) = (if pill { 36.0 } else { 0.0 }, if chip { 150.0 } else { 0.0 });
-            pill + chip + if pill > 0.0 && chip > 0.0 { 2.0 } else { 0.0 }
+            if crate::updates::status(cx).pill_title().is_some() {
+                36.0
+            } else {
+                0.0
+            }
         }
         // With the line and the gap before it.
         BarItem::Panel => 39.0,

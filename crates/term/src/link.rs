@@ -1,7 +1,7 @@
-//! The link under the pointer: the visible row's whole logical line (the rows it wraps
-//! across, as xterm's `_getWindowedLineStrings` joins them), its web links by Electron's rules
-//! (`manifold_core::links`) and, where the pane links them, its file paths
-//! (`manifold_core::terminal_paths`, #848), and the cells the one under the pointer covers.
+//! The link under the pointer: the visible row's whole logical line (the rows it wraps across, as
+//! xterm's `_getWindowedLineStrings` joins them), its web links (`manifold_core::links`) and, where
+//! the pane links them, its file paths (`manifold_core::terminal_paths`, #848), and the cells the
+//! one under the pointer covers.
 //!
 //! The line is read off the grid into a [`LogicalLine`] of its own first: whether a path is a real
 //! file is asked of the disk, and that must not happen with the terminal locked.

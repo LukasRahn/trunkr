@@ -1,8 +1,7 @@
-//! The updater (Electron's `update-manager.ts`, the part of electron-updater it drives, and
-//! `index.ts`'s `verifyStagedInstaller` at 1d9af70f): read the feed, take only a signed and newer
-//! offer, download its installer into a folder of this app's own, check the bytes, and run the
-//! installer when the app quits or the user asks. On macOS ([`Updater::with_mac`]) the artifact is
-//! the dmg, and installing is [`crate::mac`]'s swap of the app's own bundle. Blocking calls: the app runs them off its UI
+//! The updater: read the feed, take only a signed and newer offer, download its installer into a
+//! folder of this app's own, check the bytes, and run the installer when the app quits or the user
+//! asks. On macOS ([`Updater::with_mac`]) the artifact is the dmg, and installing is
+//! [`crate::mac`]'s swap of the app's own bundle. Blocking calls: the app runs them off its UI
 //! thread and keeps the clock ([`BACKGROUND_POLL`], [`FOCUS_COALESCE`], [`INITIAL_DELAY`]).
 //!
 //! Every step fails closed: a feed without a valid signature offers nothing, a download is never
@@ -30,7 +29,7 @@ use crate::manifest::{StagedVerdict, staged_install_verdict};
 use crate::staged;
 use crate::status::{Phase, UpdateEvent, UpdateStatus};
 
-/// How often a running app looks again (Electron's `BACKGROUND_POLL_MS`).
+/// How often a running app looks again.
 pub const BACKGROUND_POLL: Duration = Duration::from_secs(15 * 60);
 /// A focus does not look again within this long of the last look (`FOCUS_COALESCE_MS`).
 pub const FOCUS_COALESCE: Duration = Duration::from_secs(60);
@@ -162,7 +161,7 @@ impl Fetch for HttpFetch {
 }
 
 /// Why a look or an install stopped, in a fixed vocabulary (never an error's text, which could
-/// carry a local path; Electron's `UpdateInstallFailure`).
+/// carry a local path).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     Feed,
@@ -190,9 +189,8 @@ impl Failure {
     }
 }
 
-/// The installer's arguments (electron-updater's `NsisUpdater`, which the installer also takes
-/// from an Electron install updating to this app): silent, as an update, and with `--force-run`
-/// the app started again once it is done.
+/// The installer's arguments: silent, as an update, and with `--force-run` the app started again
+/// once it is done.
 pub fn installer_args(relaunch: bool) -> Vec<&'static str> {
     let mut args = vec!["--updated", "/S"];
     if relaunch {
@@ -305,7 +303,7 @@ impl Updater {
     }
 
     /// An installer is staged and the status says so: a quit installs it. A newer version on its
-    /// way, or its failed download, holds the older one back (Electron's `isDownloaded`).
+    /// way, or its failed download, holds the older one back.
     pub fn is_downloaded(&self) -> bool {
         let state = self.lock();
         state.staged.is_some() && state.status.phase == Phase::Downloaded

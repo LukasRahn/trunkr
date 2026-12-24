@@ -1,11 +1,11 @@
-//! Text read and written for the SFTP editor, over either side (Electron's `text-io.ts`), with the
-//! Files editor's contract (`manifold_core::workspace_files::read_file`): strict UTF-8 (a latin-1
-//! file refuses to open instead of becoming U+FFFD that the next save writes back for real), a NUL
-//! byte means binary, line endings are detected and put back on save, the stamp is taken BEFORE
-//! the read, and a save goes only over the version it names.
+//! Text read and written for the SFTP editor, over either side, with the Files editor's contract
+//! (`manifold_core::workspace_files::read_file`): strict UTF-8 (a latin-1 file refuses to open
+//! instead of becoming U+FFFD that the next save writes back for real), a NUL byte means binary,
+//! line endings are detected and put back on save, the stamp is taken BEFORE the read, and a save
+//! goes only over the version it names.
 //!
 //! A remote mtime has one-second resolution: an edit there that keeps the byte count and lands in
-//! the same second as the version read is invisible to the stamp. Accepted, as Electron does.
+//! the same second as the version read is invisible to the stamp. Accepted.
 //!
 //! A save rewrites the file in place rather than a temp file renamed over it: an SFTP v3 rename
 //! cannot replace a file, and a rename would also drop the file's owner and group on a shared host.

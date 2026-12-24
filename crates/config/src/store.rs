@@ -1,5 +1,4 @@
-//! Opening and saving the config file, with Electron's answers when it is not usable
-//! (`readConfigFile` / `openConfigFile` in `src/main/config-store.ts` there).
+//! Opening and saving the config file, and what happens when it is not usable.
 
 use crate::atomic::{sweep_orphan_tmps, write_atomic};
 use crate::format::{parse, to_pretty};
@@ -266,7 +265,7 @@ mod tests {
     }
 
     /// Both read by `JSON.parse` (#43): a pane name cut in the middle of an emoji, and a number
-    /// beyond f64 (Infinity there, which Electron's repair treats as not a number).
+    /// beyond f64, which the repair takes for no number.
     #[test]
     fn a_lone_surrogate_or_a_huge_number_does_not_make_the_file_corrupt() {
         let dir = tempfile::tempdir().unwrap();

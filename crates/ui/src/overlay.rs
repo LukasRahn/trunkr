@@ -121,7 +121,7 @@ impl OverlayHost {
     /// returned entity as the root's last child.
     pub fn install(window: &mut Window, cx: &mut App) -> Entity<OverlayHost> {
         let host = cx.new(|cx| {
-            // Electron closes a menu when the window loses the focus or changes size.
+            // A menu closes when the window loses the focus or changes size.
             let subscriptions = vec![
                 cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                     if !window.is_window_active() {
@@ -523,8 +523,8 @@ impl OverlayHost {
             .text_size(px(tokens::UI_FONT_SM))
             .line_height(gpui::relative(tokens::LINE_HEIGHT))
             .text_color(hsla(t.text_dim))
-            // No `occlude`: clicks, right-clicks and the wheel go through to the terminal, as
-            // Electron's `pointer-events: none`. Hovering keeps it (the approved change).
+            // No `occlude`: clicks, right-clicks and the wheel go through to the terminal. Hovering
+            // keeps it.
             .on_hover(cx.listener(|this, inside: &bool, _, cx| this.hover_toast(*inside, cx)))
             .children(dot)
             // Shrinks below its text's width, so a long one wraps beside the dot.

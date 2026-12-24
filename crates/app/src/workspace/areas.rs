@@ -185,7 +185,6 @@ pub(super) mod tests {
         assert!(cx.debug_bounds("side-tab-files").is_none(), "its tab stays");
         at("side-tab-memory", cx);
         open(Block::Memory, cx);
-        open(Block::Activity, cx);
         assert!(cx.debug_bounds("area-right").is_none(), "a panel of nothing");
     }
 }

@@ -82,7 +82,7 @@ pub fn moving(cx: &App) -> bool {
     !cx.reduce_motion()
 }
 
-/// `base_ms` (Electron's duration) at the set speed; 0 while nothing moves.
+/// `base_ms` at the set speed; 0 while nothing moves.
 pub fn ms(cx: &App, base_ms: u64) -> u64 {
     if moving(cx) { state(cx).motion.speed.scale(base_ms) } else { 0 }
 }
@@ -97,9 +97,8 @@ pub fn animation(cx: &App, base_ms: u64, curve: Curve) -> Animation {
     Animation::new(Duration::from_millis(ms(cx, base_ms).max(1))).with_easing(move |t| curve.at(t))
 }
 
-/// Fades `el` in the first time it is drawn under `id` (Electron's `ui-fade`: `--ui-in`,
-/// ease-out). The same `id` frame after frame keeps it shown; a new one fades it in again. Wrap
-/// last: the result takes no more styles.
+/// Fades `el` in the first time it is drawn under `id`. The same `id` frame after frame keeps it
+/// shown; a new one fades it in again. Wrap last: the result takes no more styles.
 pub fn fade_in<E: Styled + IntoElement + 'static>(
     el: E,
     id: impl Into<ElementId>,
@@ -123,7 +122,7 @@ pub fn card_in<E: Styled + IntoElement + 'static>(
     })
 }
 
-/// A turning ring in `color` (Electron's `auth-spin`: a turn in .6 s); still while nothing moves.
+/// A turning ring in `color`; still while nothing moves.
 pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla, cx: &App) -> impl IntoElement {
     svg().data(SPINNER).flex_none().size(px(size)).text_color(color).with_animation(
         id,

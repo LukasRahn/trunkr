@@ -1,7 +1,7 @@
-//! An element placed over everything else, kept inside the window as Electron keeps its popups:
-//! a menu at a point, shifted to stay 8 px from every edge; a list or tooltip next to the element
-//! it belongs to, below it if it fits there, else above. The rules are
-//! `manifold_core::placement`; this element only measures and moves.
+//! An element placed over everything else, kept inside the window: a menu at a point, shifted to
+//! stay 8 px from every edge; a list or tooltip next to the element it belongs to, below it if it
+//! fits there, else above. The rules are `manifold_core::placement`; this element only measures and
+//! moves.
 
 use gpui::{
     AnyElement, App, Bounds, Display, Element, ElementId, GlobalElementId, InspectorElementId,

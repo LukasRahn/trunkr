@@ -1,6 +1,5 @@
-//! What a Settings account card says about its account's plan (Electron's
-//! `claude-account-view.ts`, #1204): one bar per limit with its reset time, and a footer on how
-//! fresh the reading is.
+//! What a Settings account card says about its account's plan: one bar per limit with its reset
+//! time, and a footer on how fresh the reading is.
 //!
 //! The rule that matters most is the freshness gate: a card shows percentages only for a reading
 //! younger than [`PLAN_FRESH_MS`](crate::usage::plan::PLAN_FRESH_MS), the same 15 minutes the
@@ -76,8 +75,8 @@ pub fn reset_in(resets_at: Option<&str>, now: f64) -> Option<ResetIn> {
     Some(ResetIn::Future(format!("resets in {span}")))
 }
 
-/// Why a card has no current reading, and what turns one on (`usageHint`): a reading exists only
-/// while Claude Code runs in a pane of the account with the Pulse hook's usage switch on.
+/// Why a card has no current reading, and what turns one on: a reading exists only while Claude
+/// Code runs in a pane of the account with the Pulse hook's usage switch on.
 pub fn usage_hint(pulse_on: bool, usage_on: bool, macos: bool) -> String {
     let base = if pulse_on && usage_on {
         "Usage is measured while Claude Code runs in a pane of this account."
@@ -199,8 +198,8 @@ fn bar_for(l: &Limit, now: f64) -> Bar {
     }
 }
 
-/// What a card's limits and footer show for its last reading (`cardUsageView`); `hint` is set
-/// only while there is no current one.
+/// What a card's limits and footer show for its last reading; `hint` is set only while there is no
+/// current one.
 pub fn card_usage(usage: Option<&Usage>, now: f64, hint: &str) -> CardUsage {
     let Some(usage) = usage else {
         return CardUsage {

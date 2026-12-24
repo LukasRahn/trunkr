@@ -2,9 +2,9 @@
 //! is here, its notes as the sync sees them, and writing into it while Claude Code may write the
 //! same files at any time, under no lock this app could honour. UI-free; the merge is not here.
 //!
-//! A bucket's folder is found on disk, never only computed (gotcha 15a): Claude Code made it, or
-//! the bucket waits and nothing is read, written or deleted there. Nothing is written through a
-//! link, and nothing over what changed since the round read it.
+//! A bucket's folder is found on disk, never only computed: Claude Code made it, or the bucket
+//! waits and nothing is read, written or deleted there. Nothing is written through a link, and
+//! nothing over what changed since the round read it.
 
 use super::{
     BucketRef, MEMORY_INDEX, Profile, append_row, index_line_matches, index_row_fields,

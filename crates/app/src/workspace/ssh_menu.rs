@@ -66,7 +66,7 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let value = super::screenshot::connection(self.connection_value(pane)?, cx);
+        let value = self.connection_value(pane)?;
         let chip = super::agent::menu_tag(
             ("connection", pane),
             t.text_dim,
@@ -107,12 +107,7 @@ impl Workspace {
         let mut items = Vec::new();
         if choices.len() >= 2 || more || p.launch.ssh.is_some() {
             items.push(MenuItem::Caption("Runs on".into()));
-            // The first row is the local terminal: the targets count from 1.
-            for (n, mut c) in choices.into_iter().enumerate() {
-                // As screenshot mode shows a target (#944), the question after a pick too.
-                if c.target.is_some() {
-                    c.name = super::screenshot::target_name(c.name, n, cx);
-                }
+            for c in choices {
                 let label = shown(&c);
                 let this = this.clone();
                 let (target, name, current) = (c.target, c.name, c.current);

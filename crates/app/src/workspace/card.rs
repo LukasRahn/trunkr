@@ -347,13 +347,13 @@ impl Workspace {
         let info = self.pulse_of(id, cx);
         // A pane is an agent from its first status on (`paneFacts`).
         let kind = icons::agent_icon(info.as_ref()).unwrap_or(icons::SHELL);
-        let drag = PaneDrag { pane: id, label: self.shown_pane_label(id, cx) };
+        let drag = PaneDrag { pane: id, label: self.pane_label(id) };
         let workspace = cx.weak_entity();
         // Its folder by name (`labelFromCwd`): the one its shell reported after a `cd`, else the
         // one it started in (Electron's `reportedCwd ?? cwd`, #847: the header only, a split
         // still starts in the start folder). None on an SSH pane: the local folder means nothing
-        // over there, and the target is on its connection chip. None in screenshot mode (#762).
-        let folder = self.shown_folder(id, cx).map(|place| {
+        // over there, and the target is on its connection chip.
+        let folder = self.header_folder(id).map(|place| {
             header_part(&frame)
                 .debug_selector(move || format!("pane-folder-{id}"))
                 .text_size(px(frame.status_font))
@@ -500,7 +500,7 @@ impl Workspace {
                     this.begin_rename(id, window, cx);
                 }
             }))
-            .child(manifold_ui::cut_text(("pane-title-text", id), self.shown_pane_label(id, cx)))
+            .child(manifold_ui::cut_text(("pane-title-text", id), self.pane_label(id)))
             .into_any_element()
     }
 
@@ -512,6 +512,13 @@ impl Workspace {
             Some(target) => target.clone(),
             None => label_from_cwd(&p.git.reported().unwrap_or(&p.cwd).to_string_lossy()),
         })
+    }
+
+    /// Pane `id`'s folder where its header shows it: none on an SSH pane, whose target is on its
+    /// connection chip.
+    pub(super) fn header_folder(&self, id: PaneId) -> Option<String> {
+        let on_ssh = self.panes.get(&id).is_some_and(|p| p.launch.ssh.is_some());
+        self.folder_label(id).filter(|_| !on_ssh)
     }
 
     /// `pane`'s session colour, if it has one this app can draw.
@@ -682,7 +689,6 @@ impl Workspace {
         // header too narrow for a chip hides nothing for good.
         let mut restarts = Vec::new();
         if let Some(value) = self.account_value(pane) {
-            let value = super::screenshot::account(value, cx);
             let mut list = self.account_list(pane, cx);
             // The row says what the list is.
             if matches!(list.first(), Some(MenuItem::Caption(_))) {
@@ -692,7 +698,6 @@ impl Workspace {
             restarts.push(MenuItem::submenu("Claude account", list).right(tag_text(&value)));
         }
         if let Some(value) = self.connection_value(pane) {
-            let value = super::screenshot::connection(value, cx);
             let list = without_note(self.connection_list(pane, cx));
             restarts.push(MenuItem::submenu("Connection", list).right(tag_text(&value)));
         }
@@ -1230,20 +1235,6 @@ mod tests {
             manifold_ui::OverlayHost::for_window(window, cx).map(|h| h.read(cx).dialog_count())
         });
         assert_eq!(asked, Some(0), "picking the account it runs asked to restart");
-    }
-
-    /// #944: WHEN screenshot mode hides user names THEN the Claude account list names each
-    /// account by its place, never by its name (often an email).
-    #[gpui::test]
-    fn screenshot_mode_names_the_accounts_by_their_place(cx: &mut TestAppContext) {
-        let two = serde_json::json!([
-            {"id": "w", "name": "ann@example.com", "kind": "login"},
-            {"id": "p", "name": "Private", "kind": "login"}
-        ]);
-        let (view, cx) = two_panes_with(cx, two);
-        cx.update(|_, cx| cx.set_global(crate::workspace::screenshot::ScreenshotMode(true)));
-        let list = cx.update(|_, cx| view.update(cx, |ws, cx| ws.account_list(1, cx)));
-        assert_eq!(labels(&list), ["System", "Account 1", "Account 2", "Claude account settings"]);
     }
 
     /// #608: a pane whose account was removed runs as System, and Hand off ▸ ticks System as

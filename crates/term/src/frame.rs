@@ -181,7 +181,7 @@ fn resolve(
     let mut fg = match cell.fg {
         Color::Spec(c) => Rgb { r: c.r, g: c.g, b: c.b },
         // Bold draws the first eight in their bright variant, palette index or SGR 30–37 alike
-        // (xterm's `drawBoldTextInBrightColors`, on in Electron).
+        // (xterm's `drawBoldTextInBrightColors`).
         Color::Indexed(i) if bold && i < 8 => lookup(usize::from(i) + 8, colors, theme),
         Color::Indexed(i) => lookup(usize::from(i), colors, theme),
         Color::Named(n) if bold => lookup(n.to_bright() as usize, colors, theme),
@@ -462,8 +462,8 @@ mod tests {
 
     #[test]
     fn bold_brightens_the_first_eight_also_as_palette_indexes() {
-        // xterm (`drawBoldTextInBrightColors`, on in Electron): SGR 34 and 38;5;4 alike, as both
-        // are palette colours below 8 (`TextureAtlas._getForegroundColor`, CM_P16 and CM_P256).
+        // xterm (`drawBoldTextInBrightColors`): SGR 34 and 38;5;4 alike, as both are palette
+        // colours below 8 (`TextureAtlas._getForegroundColor`, CM_P16 and CM_P256).
         let f = render(
             20,
             1,
@@ -560,9 +560,8 @@ mod tests {
         let f = render(20, 1, b"\x1b[4m  ");
         assert_eq!(texts(&f, 0), vec![(0, "  ")]);
     }
-    // Minimum contrast 4.5 (Electron's `minimumContrastRatio`), as xterm's WebGL renderer applies
-    // it: against the background the cell really has, half the ratio for dim text, never for box
-    // drawing and Powerline glyphs.
+    // Minimum contrast 4.5, as xterm's WebGL renderer applies it: against the background the cell
+    // really has, half the ratio for dim text, never for box drawing and Powerline glyphs.
 
     #[test]
     fn text_too_close_to_its_background_is_lifted() {

@@ -1,5 +1,4 @@
-//! Which repository roots the user has vouched for on this device (Electron's
-//! `src/shared/repo-trust.ts` and `src/main/repo-trust-store.ts`).
+//! Which repository roots the user has vouched for on this device.
 //!
 //! Why a gate at all: the badge runs `git status` on its own, and a repository's `.git/config` can
 //! name commands git starts while doing it (`filter.<name>.clean`, triggered by nothing more than a
@@ -357,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn the_file_holds_the_normalized_key_as_electron_writes_it() {
+    fn the_file_holds_the_normalized_key() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(&dir, WIN);
         s.trust(r"C:\Work\App");

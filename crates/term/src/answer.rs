@@ -1,7 +1,6 @@
-//! A one-shot answer to a question a program asks in its output (Electron's
-//! `watchModelConfirm` in `terminal-pane.ts`): a watch sees the output as text, and the first chunk
-//! it says yes to gets the reply typed into the pty, once. Past its deadline it goes without a
-//! word, so an idle program never gets a stray keystroke.
+//! A one-shot answer to a question a program asks in its output: a watch sees the output as text,
+//! and the first chunk it says yes to gets the reply typed into the pty, once. Past its deadline it
+//! goes without a word, so an idle program never gets a stray keystroke.
 
 use std::time::Instant;
 

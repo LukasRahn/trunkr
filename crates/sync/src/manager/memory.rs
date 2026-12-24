@@ -618,10 +618,10 @@ impl SyncManager {
         let named = pulled.as_ref().and_then(|b| b.envelope.as_deref());
         let theirs = match named {
             None => {
-                // None on the server, or the empty row a reset without notes left (Electron's).
-                // For a vault this device synced notes under that is the server's word against
-                // its own (#280), also after the server lost them (the vault removed after Premium
-                // lapsed): the user goes on from this device's notes, and the others join them.
+                // None on the server, or the empty row a reset without notes left. For a vault this
+                // device synced notes under that is the server's word against its own (#280), also
+                // after the server lost them (the vault removed after Premium lapsed): the user
+                // goes on from this device's notes, and the others join them.
                 if seen.is_some() {
                     if !mine_asked {
                         return Attempt::Stop(MemoryProblem::Gone);

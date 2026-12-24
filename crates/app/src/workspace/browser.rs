@@ -67,11 +67,8 @@ impl Workspace {
     }
 
     /// The name in its header: the one the user gave it, else the page's title, which can be its
-    /// address, else the one the sidebar has for it (#1188). "Browser" in screenshot mode (#762).
+    /// address, else the one the sidebar has for it (#1188).
     pub(super) fn browser_title(&self, pane: PaneId, cx: &App) -> SharedString {
-        if super::screenshot::on(cx) {
-            return "Browser".into();
-        }
         let page = self.browsers.panes.get(&pane).filter(|_| !self.tabs.user_named(pane));
         page.and_then(|b| b.view.read(cx).title()).unwrap_or_else(|| self.pane_label(pane))
     }

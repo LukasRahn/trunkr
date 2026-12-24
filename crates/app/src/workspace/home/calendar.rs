@@ -255,12 +255,7 @@ impl Home {
                     .hover(move |s| s.border_color(hsla(if picked { ring } else { hover })))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick(date, cx)))
             });
-        // Its folders as screenshot mode shows them (#944).
-        let mut day = day.cloned();
-        if let Some(day) = &mut day {
-            day.folders.retain(|f| super::screenshot::shows_folder_name(f, cx));
-        }
-        let tip = days::tooltip(date, day.as_ref());
+        let tip = days::tooltip(date, day);
         Tip::new(gpui::ElementId::Name(format!("home-day-tip-{date}").into()), tip, square)
             .into_any_element()
     }

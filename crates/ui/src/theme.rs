@@ -18,9 +18,9 @@ pub fn hsla(c: Rgba) -> Hsla {
     gpui::Rgba { r: ch(c.r), g: ch(c.g), b: ch(c.b), a: c.a }.into()
 }
 
-/// The focus ring as CSS draws `box-shadow: 0 0 0 3px` — outside the element only. A gpui
-/// shadow would also fill a transparent element's inside, so the ring is a frame around it.
-/// `radius` and `border` are the element's own; the ring starts where its border ends.
+/// The focus ring, 3 px, outside the element only. A gpui shadow would also fill a transparent
+/// element's inside, so the ring is a frame around it. `radius` and `border` are the element's own;
+/// the ring starts where its border ends.
 pub fn focus_ring(radius: f32, border: f32, t: &ChromeTheme) -> Div {
     let width = manifold_core::chrome::tokens::RING_WIDTH;
     let out = px(-(border + width));
@@ -40,7 +40,7 @@ pub fn focus_ring(radius: f32, border: f32, t: &ChromeTheme) -> Div {
         .border_color(hsla(t.ring()))
 }
 
-/// CSS `:focus-visible`: focused, and the last input came from the keyboard.
+/// Focused, and the last input came from the keyboard.
 pub fn focus_visible(handle: &FocusHandle, window: &Window) -> bool {
     handle.is_focused(window) && window.last_input_was_keyboard()
 }
@@ -56,11 +56,11 @@ pub fn shadow(s: Shadow) -> BoxShadow {
     }
 }
 
-/// What Electron's `system-ui` resolves to on each platform. gpui takes no generic family on
-/// Linux: `sans-serif` failed every text layout's font lookup, then walked gpui's own fallbacks
-/// (a monospace one first). So it is the first desktop font this system has, in the order of
-/// gpui's fallbacks: Ubuntu, GNOME 47, older GNOME, KDE, then what nearly every distro ships.
-/// macOS takes gpui's own name for the system font, which `all_font_names` does not list.
+/// Each platform's own UI font. gpui takes no generic family on Linux: `sans-serif` failed every
+/// text layout's font lookup, then walked gpui's own fallbacks (a monospace one first). So it is
+/// the first desktop font this system has, in the order of gpui's fallbacks: Ubuntu, GNOME 47,
+/// older GNOME, KDE, then what nearly every distro ships. macOS takes gpui's own name for the
+/// system font, which `all_font_names` does not list.
 const UI_STACK: &[&str] = if cfg!(windows) {
     &["Segoe UI"]
 } else if cfg!(target_os = "macos") {
@@ -69,16 +69,15 @@ const UI_STACK: &[&str] = if cfg!(windows) {
     &["Ubuntu", "Adwaita Sans", "Cantarell", "Noto Sans", "DejaVu Sans", "Liberation Sans"]
 };
 
-/// Electron's `ui-monospace, "Cascadia Code", Consolas, Menlo, monospace`, in the order each
-/// platform resolves it, ending in what Linux's `monospace` usually is.
+/// The first of these the system has, ending in what Linux's `monospace` usually is.
 const MONO_STACK: &[&str] = if cfg!(target_os = "macos") {
     &["SF Mono", "Menlo", "Cascadia Code", "Monaco"]
 } else {
     &["Cascadia Code", "Consolas", "Menlo", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono"]
 };
 
-/// The terminal's font. Cascadia Mono: Cascadia Code, the Electron app's font, without the
-/// ligatures xterm.js never draws either; Windows 10 does not ship it, so Consolas after it.
+/// The terminal's font. Cascadia Mono: Cascadia Code without the ligatures; Windows 10 does not
+/// ship it, so Consolas after it.
 const TERM_STACK: &[&str] = if cfg!(windows) {
     &["Cascadia Mono", "Consolas"]
 } else if cfg!(target_os = "macos") {

@@ -29,7 +29,6 @@ use crate::port_forward::{
     OpenPortForwards, PortForwards, PortForwardsMenu, Status, forwards, id_of,
 };
 use crate::workspace::Workspace;
-use crate::workspace::screenshot::{self, Kind as ScreenshotKind};
 
 /// The list's width beside the editor.
 const LIST_W: f32 = 210.0;
@@ -931,17 +930,10 @@ fn quick_menu(ws: WeakEntity<Workspace>, cx: &App) -> Vec<MenuItem> {
     let profiles = crate::config::list(cx, "sshProfiles");
     let list = forwards(cx);
     let mut items = vec![MenuItem::Caption("Port forwards".into())];
-    // Screenshot mode (#961): no host, nor ssh's own words, which can name a host, a user or a
-    // key's folder.
-    let hosts = !screenshot::hides(cx, ScreenshotKind::Hosts);
-    let words = !screenshot::hides_any(cx);
-    for (n, raw) in list.iter().enumerate() {
+    for raw in &list {
         let id = id_of(raw).unwrap_or_default().to_owned();
         let status = cx.try_global::<PortForwards>().map_or(Status::Off, |p| p.status(&id));
         let (name, parsed) = facts(raw, &profiles);
-        // A name with `@` in it names a user, as an SSH profile's does.
-        let name =
-            if screenshot::shows_target(&name, cx) { name } else { format!("Forward {}", n + 1) };
         let on = matches!(status, Status::On | Status::Connecting { .. });
         let item = MenuItem::item(name, move |_, cx| {
             if on {
@@ -955,14 +947,12 @@ fn quick_menu(ws: WeakEntity<Workspace>, cx: &App) -> Vec<MenuItem> {
         let item = if parsed.is_err() && !on { item.disabled() } else { item };
         items.push(match (&status, &parsed) {
             // The kind of failure; ssh's own words after it in the tip.
-            (Status::Failed(why), _) if words => {
+            (Status::Failed(why), _) => {
                 let kind = why.split(": ").next().unwrap_or(why.as_str()).to_owned();
                 item.right(kind).dot(t.danger).tip(why.clone())
             }
-            (Status::Failed(_), _) => item.right("Failed").dot(t.danger),
             (Status::Connecting { .. }, _) => item.right(status_text(&status)).dot(t.warning),
-            (_, Ok(f)) if hosts => item.right(pf::summary(f)),
-            (_, Ok(f)) => item.right(port_only(f)),
+            (_, Ok(f)) => item.right(pf::summary(f)),
             (_, Err(why)) => item.right(why.clone()),
         });
     }
@@ -987,15 +977,6 @@ fn quick_menu(ws: WeakEntity<Workspace>, cx: &App) -> Vec<MenuItem> {
         let _ = ws.update(cx, |ws, cx| ws.open_settings_on(Cat::Forwards, window, cx));
     }));
     items
-}
-
-/// Forward `f`'s summary without where it goes: its port, by its kind.
-fn port_only(f: &PortForward) -> String {
-    match f.kind {
-        Kind::Local => format!("Port {}", f.port),
-        Kind::Remote => format!("Server {}", f.port),
-        Kind::Socks => format!("SOCKS {}", f.port),
-    }
 }
 
 impl Workspace {
@@ -1243,61 +1224,6 @@ mod tests {
                 "hostPort": 5432, "ssh": ssh},
             {"id": "b2", "name": "Web", "kind": "socks", "port": 1080, "ssh": ssh},
         ])
-    }
-
-    /// Every text of the quick menu's rows: label, right side and tip.
-    fn quick_texts(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
-        let ws = view.downgrade();
-        let items = cx.update(|_, cx| quick_menu(ws, cx));
-        let texts = items.into_iter().flat_map(|i| match i {
-            MenuItem::Item { label, right, tip, .. } => vec![Some(label), right, tip],
-            _ => Vec::new(),
-        });
-        texts.flatten().map(|t| t.to_string()).collect()
-    }
-
-    /// #961: WHEN screenshot mode is on THEN the Port forwards quick menu shows no host (hosts
-    /// hidden) and no folder or user name its kinds hide: no forward's name, target or ssh's
-    /// words; off, all of them.
-    #[gpui::test]
-    fn the_quick_menu_names_no_host_in_screenshot_mode(cx: &mut TestAppContext) {
-        use crate::workspace::screenshot::ScreenshotMode;
-        let words = "ssh: connect to host prod-db-7 as kq-user: refused";
-        let list = json!([
-            {"id": "a1", "name": "prod-db-7", "kind": "local", "port": 8080, "host": "db-host-q",
-                "hostPort": 5432, "ssh": {"kind": "profile", "id": "p1"}},
-            {"id": "b2", "name": "kq-user tunnel", "kind": "remote", "port": 9000,
-                "host": "db-host-q", "hostPort": 80, "ssh": {"kind": "profile", "id": "p1"}},
-            {"id": "c3", "name": "Web", "kind": "socks", "port": 1080,
-                "ssh": {"kind": "profile", "id": "p1"}},
-            {"id": "d4", "name": "ann@stage", "kind": "socks", "port": 1081,
-                "ssh": {"kind": "profile", "id": "p1"}},
-        ]);
-        let (view, cx) = main_on(list, cx);
-        cx.update(|_, cx| PortForwards::fake_on("c3", cx));
-        cx.update(|_, cx| PortForwards::fake_state("c3", Status::Failed(words.into()), cx));
-        let secrets = ["prod-db-7", "kq-user", "db-host-q", "ann@stage"];
-        let off = quick_texts(&view, cx);
-        for word in secrets {
-            assert!(off.iter().any(|t| t.contains(word)), "the setup shows no {word}: {off:?}");
-        }
-        cx.update(|_, cx| cx.set_global(ScreenshotMode(true)));
-        let on = quick_texts(&view, cx);
-        for word in secrets {
-            assert!(on.iter().all(|t| !t.contains(word)), "{word} shows: {on:?}");
-        }
-        for text in ["Forward 1", "Port 8080", "Server 9000", "Forward 3", "Failed"] {
-            assert!(on.iter().any(|t| t == text), "no {text}: {on:?}");
-        }
-        // Hosts shown, user names hidden: the names and targets show, ssh's words do not.
-        cx.update(|_, cx| crate::config::set_setting(cx, "screenshotHideHosts", json!(false)));
-        let hosts = quick_texts(&view, cx);
-        assert!(hosts.iter().any(|t| t.contains("db-host-q")), "no target: {hosts:?}");
-        assert!(hosts.iter().all(|t| !t.contains(words)), "ssh's words show: {hosts:?}");
-        // A name with a user in it, as an SSH profile's.
-        assert!(hosts.iter().all(|t| !t.contains("ann@")), "a user name shows: {hosts:?}");
-        assert!(hosts.iter().any(|t| t == "Forward 4"), "no Forward 4: {hosts:?}");
-        assert!(hosts.iter().any(|t| t == "kq-user tunnel"), "a name shows no more: {hosts:?}");
     }
 
     /// #393: the title bar's icon lists every forward, ✓ on the one that is on, and a click on a
