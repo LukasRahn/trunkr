@@ -200,7 +200,7 @@ const downloadsBlock = (v) => [
   `- **Windows:** \`Manifold-${v}-setup.exe\``,
   `- **macOS (Apple Silicon and Intel):** \`Manifold-${v}-universal.dmg\`. First start: System Settings → Privacy & Security → Open Anyway.`,
   '',
-  'The `.yml` and `.blockmap` files belong to the in-app updater. On Windows an installed Manifold ' +
+  'The `.yml` and `.blockmap` files belong to the in-app updater. On Windows an installed Trunkr ' +
     'updates itself and checks every update against a signing key built into the app.'
 ].join('\n')
 
@@ -285,7 +285,7 @@ function ensureRelease(a) {
     return
   }
   const created = a.gh([
-    'release', 'create', a.tag, '--repo', a.repo, '--title', `Manifold ${a.version}`,
+    'release', 'create', a.tag, '--repo', a.repo, '--title', `Trunkr ${a.version}`,
     '--notes-file', a.notesFile, '--prerelease'
   ])
   if (created.status === 0) {

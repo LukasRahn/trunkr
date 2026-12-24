@@ -11,9 +11,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use manifold_config::atomic::write_atomic;
-use manifold_config::format::{parse, to_pretty};
 use serde_json::{Map, Value};
+use trunkr_config::atomic::write_atomic;
+use trunkr_config::format::{parse, to_pretty};
 
 use crate::hooks::{read_object, read_settings, write_settings};
 

@@ -52,7 +52,7 @@ click "Delete…"
 wait "Delete your account?"
 type "flow@example.test"
 keys enter
-wait "Enter your Manifold account password."
+wait "Enter your Trunkr account password."
 type "second-pass-5678"
 keys enter
 # The toast "Account deleted" can be replaced by the sign-out's own at once, so the run waits

@@ -7,13 +7,13 @@ use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Entity, SharedString, Subscription, Window,
     div, prelude::*, px,
 };
-use manifold_account::contract::Code;
-use manifold_account::copy::{
+use trunkr_account::contract::Code;
+use trunkr_account::copy::{
     admin_counts, admin_error_text, admin_needs_totp, admin_user_meta, invite_meta, step_up,
 };
-use manifold_account::manager::{AdminInvite, AdminUser, system_clock};
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_ui::{
+use trunkr_account::manager::{AdminInvite, AdminUser, system_clock};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_ui::{
     Button, ButtonVariant, Select, SelectEvent, Size, Tip, chrome, confirm, hsla, info_tip,
 };
 
@@ -318,15 +318,15 @@ pub(super) fn list_row(
         .py(px(9.0))
         .children(lead)
         .child(
-            manifold_ui::cut_text((id.clone(), "name"), name)
+            trunkr_ui::cut_text((id.clone(), "name"), name)
                 .flex_none()
                 .max_w(px(260.0))
                 .text_size(px(tokens::UI_FONT_MD))
                 .text_color(hsla(t.text))
-                .when(mono, |d| d.font_family(manifold_ui::mono_font())),
+                .when(mono, |d| d.font_family(trunkr_ui::mono_font())),
         )
         .child(
-            manifold_ui::cut_text((id, "meta"), meta)
+            trunkr_ui::cut_text((id, "meta"), meta)
                 .flex_1()
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_dim)),
@@ -400,7 +400,7 @@ impl Render for AdminPage {
                 .py(px(12.0))
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_dim))
-                .child("Admin actions need two-factor. Turn it on in Manifold account.")
+                .child("Admin actions need two-factor. Turn it on in Trunkr account.")
                 .child(info_tip(
                     "set-admin-totp-tip",
                     "The server refuses every admin request from an account without two-factor \
@@ -473,7 +473,7 @@ impl Render for AdminPage {
                     .size(Size::Compact)
                     .on_press(move |_, window, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        manifold_ui::toast(window, cx, "Copied");
+                        trunkr_ui::toast(window, cx, "Copied");
                     });
                 rows.push(list_row(None, code.clone(), String::new(), true, copy, &t));
             }
@@ -496,10 +496,10 @@ mod tests {
     use super::*;
     use crate::account::testing::{admin_session, resp, settle, setup};
     use gpui::{TestAppContext, VisualTestContext};
-    use manifold_account::AuthStatus;
     use serde_json::{Value, json};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use trunkr_account::AuthStatus;
 
     fn users() -> Value {
         json!({ "users": [

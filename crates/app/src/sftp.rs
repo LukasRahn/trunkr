@@ -2,7 +2,7 @@
 //! two sides ([`column::Column`]), each this device or a host, the transfers under them, the
 //! editor over them, and the questions (ssh's, and a taken name's) as this window's dialogs.
 //!
-//! A host is the system `ssh` (`manifold_sftp`): every question ssh asks comes through the
+//! A host is the system `ssh` (`trunkr_sftp`): every question ssh asks comes through the
 //! askpass broker's asking lease to the window's prompter, one dialog at a time. The transfers
 //! live app-wide ([`SftpEngine`]): closing the window does not stop them, and a question one of
 //! them asks with no window to ask in is a Cancel.
@@ -21,13 +21,13 @@ use gpui::{
     StyleRefinement, Task, WeakEntity, Window, WindowBounds, WindowOptions, actions, div, point,
     prelude::*, px, size,
 };
-use manifold_askpass::Prompter;
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::sftp::{format_rate, format_size};
-use manifold_core::ssh::SshRef;
-use manifold_core::window_layout::Block;
-use manifold_sftp::engine::{Ask, ConflictAction, Endpoint, Engine, Snapshot, State};
-use manifold_ui::{
+use trunkr_askpass::Prompter;
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::sftp::{format_rate, format_size};
+use trunkr_core::ssh::SshRef;
+use trunkr_core::window_layout::Block;
+use trunkr_sftp::engine::{Ask, ConflictAction, Endpoint, Engine, Snapshot, State};
+use trunkr_ui::{
     Checkbox, Choice, ChoiceKind, DialogOptions, OverlayHost, Tip, chrome, hsla, open_dialog,
     toast_refused, ui_font,
 };
@@ -57,7 +57,7 @@ pub struct OpenSftpTest {
 }
 
 /// The window's title.
-const TITLE: &str = "SFTP browser \u{2014} Manifold";
+const TITLE: &str = "SFTP browser \u{2014} Trunkr";
 /// The window's smallest size, which it also opens at on a small screen.
 const MIN_SIZE: (f32, f32) = (720.0, 420.0);
 /// How often the window looks for questions and transfer progress.
@@ -83,7 +83,7 @@ impl Render for DraggedFiles {
         div()
             .px(px(8.0))
             .py(px(3.0))
-            .rounded(manifold_ui::rpx(6.0))
+            .rounded(trunkr_ui::rpx(6.0))
             .bg(hsla(t.bg_active))
             .border_1()
             .border_color(hsla(t.border))
@@ -176,7 +176,7 @@ impl Workspace {
         let mut bounds = Bounds { origin, size: size(px(1040.0), px(660.0)) };
         if let Some(area) = window.display(cx).map(|d| d.visible_bounds()) {
             let room = (f32::from(area.size.width), f32::from(area.size.height));
-            let (w, h) = manifold_core::tearoff::sftp_window_size(room, MIN_SIZE);
+            let (w, h) = trunkr_core::tearoff::sftp_window_size(room, MIN_SIZE);
             bounds.size = size(px(w), px(h));
             let far = area.origin + point(area.size.width, area.size.height);
             bounds.origin.x = bounds.origin.x.min(far.x - bounds.size.width).max(area.origin.x);
@@ -319,7 +319,7 @@ impl SftpWindow {
     /// What asks about a taken name for a transfer started here.
     fn asker(&self) -> Ask {
         let tx = self.ask_tx.clone();
-        Arc::new(move |q: manifold_sftp::engine::Question| {
+        Arc::new(move |q: trunkr_sftp::engine::Question| {
             let (answer, rx) = mpsc::channel();
             let cancelled = q.cancelled.clone();
             let question = Question::Conflict {
@@ -381,7 +381,7 @@ impl SftpWindow {
     ) {
         let Some(dest) = self.columns[to].read(cx).place.clone() else { return };
         let local = Place {
-            fs: Arc::new(manifold_sftp::LocalFs::default()),
+            fs: Arc::new(trunkr_sftp::LocalFs::default()),
             id: "local".into(),
             label: "Local".into(),
             session: None,
@@ -425,7 +425,7 @@ impl SftpWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fs = Arc::new(manifold_sftp::LocalFs::default());
+        let fs = Arc::new(trunkr_sftp::LocalFs::default());
         let place = Place { fs, id: "local".into(), label: "Local".into(), session: None };
         self.open_editor(place, path, window, cx);
     }
@@ -447,7 +447,7 @@ impl SftpWindow {
         }
         let this = cx.weak_entity();
         let body = "The open file has changes you haven\u{2019}t saved.";
-        manifold_ui::confirm(
+        trunkr_ui::confirm(
             window,
             cx,
             "Discard unsaved changes?",
@@ -553,7 +553,7 @@ impl SftpWindow {
         // Esc and Enter skip: the one answer that loses nothing and lets the rest run on.
         // Replace, the destructive one, sits away from the primary corner.
         let mut opts = DialogOptions::new(
-            format!("“{}” already exists", manifold_core::sftp::visible_name(&name)),
+            format!("“{}” already exists", trunkr_core::sftp::visible_name(&name)),
             vec![
                 Choice::new("Cancel transfer", ChoiceKind::Normal, ConflictAction::Cancel),
                 Choice::new("Replace", ChoiceKind::Danger, ConflictAction::Replace),
@@ -563,7 +563,7 @@ impl SftpWindow {
         );
         let what = if is_dir { "A folder" } else { "A file" };
         let folder = dest.rsplit_once(['/', '\\']).map_or(dest.as_str(), |(dir, _)| dir);
-        let folder = manifold_core::sftp::visible_name(folder);
+        let folder = trunkr_core::sftp::visible_name(folder);
         opts.body = Some(format!("{what} with this name is already in {folder}.").into());
         opts.content = Some(all.clone().into());
         opts.dismiss = 3;
@@ -598,7 +598,7 @@ impl SftpWindow {
         let clear = div()
             .id("sftp-clear")
             .px(px(8.0))
-            .rounded(manifold_ui::rpx(4.0))
+            .rounded(trunkr_ui::rpx(4.0))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_dim))
@@ -627,14 +627,14 @@ impl SftpWindow {
                 .max_h(px(180.0))
                 .mx(px(8.0))
                 .mb(px(8.0))
-                .rounded(manifold_ui::rpx(8.0))
+                .rounded(trunkr_ui::rpx(8.0))
                 .border_1()
                 .border_color(hsla(t.border))
                 .bg(hsla(t.bg))
                 .overflow_hidden()
                 .child(head)
                 .child(
-                    manifold_ui::ScrollArea::new("sftp-transfer-rows", &self.transfer_scroll)
+                    trunkr_ui::ScrollArea::new("sftp-transfer-rows", &self.transfer_scroll)
                         .fit()
                         .children(rows),
                 )
@@ -685,12 +685,12 @@ impl SftpWindow {
             .w(px(140.0))
             .flex_none()
             .h(px(4.0))
-            .rounded(manifold_ui::rpx(2.0))
+            .rounded(trunkr_ui::rpx(2.0))
             .bg(hsla(t.hover))
             .child(
                 div()
                     .h_full()
-                    .rounded(manifold_ui::rpx(2.0))
+                    .rounded(trunkr_ui::rpx(2.0))
                     .w(gpui::relative(fraction))
                     .bg(hsla(colour)),
             );
@@ -699,7 +699,7 @@ impl SftpWindow {
             div()
                 .id(("sftp-cancel-transfer", id as usize))
                 .px(px(5.0))
-                .rounded(manifold_ui::rpx(4.0))
+                .rounded(trunkr_ui::rpx(4.0))
                 .cursor_pointer()
                 .text_color(hsla(t.text_dim))
                 .hover(|st| st.bg(hsla(t.hover)).text_color(hsla(t.text)))
@@ -711,7 +711,7 @@ impl SftpWindow {
         });
         let what = format!(
             "{}  {} \u{2192} {}",
-            manifold_core::sftp::visible_name(&s.label),
+            trunkr_core::sftp::visible_name(&s.label),
             s.from_label,
             s.to_label
         );
@@ -725,14 +725,14 @@ impl SftpWindow {
             .py(px(4.0))
             .text_size(px(tokens::UI_FONT_SM))
             .child(
-                manifold_ui::cut_text(("sftp-transfer-what", id as usize), what)
+                trunkr_ui::cut_text(("sftp-transfer-what", id as usize), what)
                     .w(px(260.0))
                     .flex_none()
                     .text_color(hsla(t.text)),
             )
             .child(bar)
             .child(
-                manifold_ui::cut_text(("sftp-transfer-status", id as usize), status)
+                trunkr_ui::cut_text(("sftp-transfer-status", id as usize), status)
                     .flex_1()
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(status_colour)),
@@ -750,12 +750,12 @@ impl SftpWindow {
 /// A failed transfer's status. Its error may name what the server sent (#921), shown as the file
 /// list shows it.
 fn failed_status(error: Option<&str>) -> String {
-    format!("Failed: {}", manifold_core::sftp::visible_name(error.unwrap_or_default()))
+    format!("Failed: {}", trunkr_core::sftp::visible_name(error.unwrap_or_default()))
 }
 
 /// A transfer's notes, one a line, each shown as [`failed_status`] shows an error.
 fn notes_tip(notes: &[String]) -> String {
-    let notes: Vec<String> = notes.iter().map(|n| manifold_core::sftp::visible_name(n)).collect();
+    let notes: Vec<String> = notes.iter().map(|n| trunkr_core::sftp::visible_name(n)).collect();
     notes.join("\n")
 }
 
@@ -843,7 +843,7 @@ impl Render for SftpWindow {
             let content = content.debug_selector(|| "sftp-view".to_owned()).child(body);
             return content.into_any_element();
         }
-        manifold_ui::window_root(content.child(header).child(body), &self.overlay)
+        trunkr_ui::window_root(content.child(header).child(body), &self.overlay)
             .children(window_chrome::window_buttons(window, &t))
             .into_any_element()
     }

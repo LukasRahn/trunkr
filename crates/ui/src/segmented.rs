@@ -7,7 +7,7 @@ use gpui::{
     App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 
 use crate::button::{CONTEXT, Press, own_focus};
 use crate::hover::{HoverFade, between};

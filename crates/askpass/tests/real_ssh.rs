@@ -3,7 +3,7 @@
 //! goes into the spawn, ssh does the rest, and the test types into the pane only what a user would.
 //!
 //! `#[ignore]`d: it needs Docker and the sshd image (`lscr.io/linuxserver/openssh-server`, pinned below):
-//! `cargo test -p manifold_askpass --test real_ssh -- --ignored`.
+//! `cargo test -p trunkr_askpass --test real_ssh -- --ignored`.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use manifold_askpass::service::{Askpass, SpawnLease, probe_ssh_version};
-use manifold_core::ssh_config::PathEnv;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use trunkr_askpass::service::{Askpass, SpawnLease, probe_ssh_version};
+use trunkr_core::ssh_config::PathEnv;
 use zeroize::Zeroizing;
 
 // Pinned by digest (#1004): CI pulls it, so a new push to the tag cannot change what runs there.
@@ -244,7 +244,7 @@ struct Setup {
 /// Askpass as the app starts it: the real `ssh -V` probe, warmed up; the built helper for leases.
 fn askpass() -> Setup {
     let dir = tempfile::tempdir().unwrap();
-    let helper = PathBuf::from(env!("CARGO_BIN_EXE_manifold-askpass"));
+    let helper = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-askpass"));
     let askpass =
         Askpass::start(&dir.path().join("askpass"), path_env(), Arc::new(probe_ssh_version));
     assert_eq!(askpass.wait_warm(&ssh_exe(), Duration::from_secs(10)), Some(true), "ssh -V");
@@ -269,7 +269,7 @@ fn lease(
 }
 
 #[test]
-#[ignore = "needs Docker and the sshd image: cargo test -p manifold_askpass --test real_ssh -- --ignored"]
+#[ignore = "needs Docker and the sshd image: cargo test -p trunkr_askpass --test real_ssh -- --ignored"]
 fn the_host_key_question_reaches_the_pane_whole_and_the_password_is_answered() {
     let server = sshd();
     let a = askpass();
@@ -289,7 +289,7 @@ fn the_host_key_question_reaches_the_pane_whole_and_the_password_is_answered() {
 }
 
 #[test]
-#[ignore = "needs Docker and the sshd image: cargo test -p manifold_askpass --test real_ssh -- --ignored"]
+#[ignore = "needs Docker and the sshd image: cargo test -p trunkr_askpass --test real_ssh -- --ignored"]
 fn a_wrong_stored_password_is_tried_once_and_the_next_prompt_is_the_users() {
     let server = sshd();
     let a = askpass();
@@ -307,7 +307,7 @@ fn a_wrong_stored_password_is_tried_once_and_the_next_prompt_is_the_users() {
 }
 
 #[test]
-#[ignore = "needs Docker and the sshd image: cargo test -p manifold_askpass --test real_ssh -- --ignored"]
+#[ignore = "needs Docker and the sshd image: cargo test -p trunkr_askpass --test real_ssh -- --ignored"]
 fn control_without_a_lease_ssh_asks_in_the_pane_as_always() {
     let server = sshd();
     let kh = tempfile::tempdir().unwrap();

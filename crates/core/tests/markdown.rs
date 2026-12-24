@@ -4,9 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use manifold_core::markdown::{Block, Link, Rich, parse};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use trunkr_core::markdown::{Block, Link, Rich, parse};
 
 /// xorshift64*: the same notes from the same seed, on every machine.
 struct Rng(u64);

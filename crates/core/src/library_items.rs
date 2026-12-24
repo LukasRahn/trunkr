@@ -18,7 +18,7 @@
 //! checked parts.
 //!
 //! What is installed is this device's ([`Kind::key`]): never synced. The files
-//! are in the data folder, the skills together in one plugin folder of Manifold's
+//! are in the data folder, the skills together in one plugin folder of Trunkr's
 //! ([`SKILLS_DIR`]), each plugin in a folder of its own under [`PLUGINS_DIR`]; a pane's
 //! `CLAUDE_CODE_PLUGIN_DIRS` names them ([`plugin_folders`]). Nothing goes into `~/.claude`.
 
@@ -30,20 +30,24 @@ use url::Url;
 
 use crate::mcp_library::hidden_char;
 
-/// The folder in the data folder that holds the installed skills: one plugin of Manifold's, its
-/// `skills/` their folders.
-pub const SKILLS_DIR: &str = "manifold-skills";
 /// The folder in the data folder that holds the installed plugins, each in a folder of its id.
-pub const PLUGINS_DIR: &str = "manifold-plugins";
+pub use crate::names::PLUGINS_DIR;
+/// The folder in the data folder that holds the installed skills: one plugin of Trunkr's, its
+/// `skills/` their folders.
+pub use crate::names::SKILLS_DIR;
 /// The manifest of the plugin that holds the installed skills.
-pub const SKILLS_PLUGIN_JSON: &str = r#"{
-  "name": "manifold-skills",
-  "description": "Skills installed in Manifold's library"
+pub fn skills_plugin_json() -> String {
+    format!(
+        r#"{{
+  "name": "{SKILLS_DIR}",
+  "description": "Skills installed in Trunkr's library"
+}}
+"#
+    )
 }
-"#;
 
 /// Where the lists and the manifests are.
-pub const SITE: &str = "https://manifold.rahnlab.de";
+pub use crate::names::SITE;
 /// Where the files are: GitHub, by repository, commit and path.
 const FILES: &str = "https://raw.githubusercontent.com";
 /// The lists' format this build reads; a higher one is refused whole.
@@ -917,8 +921,8 @@ pub fn plugin_folders(data: &Path, skills: &[Installed], plugins: &[Installed]) 
     skills.into_iter().chain(plugins.iter().map(|p| p.folder(data))).collect()
 }
 
-/// Whether `folder`, an entry of an inherited `CLAUDE_CODE_PLUGIN_DIRS`, is one a Manifold made
-/// for its library: a Manifold started from a pane drops it, as it drops the tools' plugin.
+/// Whether `folder`, an entry of an inherited `CLAUDE_CODE_PLUGIN_DIRS`, is one a Trunkr made
+/// for its library: a Trunkr started from a pane drops it, as it drops the tools' plugin.
 pub fn is_library_folder(folder: &str) -> bool {
     let mut parts = folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
     let (last, parent) = (parts.next(), parts.next());
@@ -1448,16 +1452,10 @@ mod tests {
                 "https://raw.githubusercontent.com/anthropics/skills/{SHA}/skills/pdf/scripts/fill.py"
             )
         );
-        assert_eq!(
-            manifest_url(SITE, &pdf),
-            "https://manifold.rahnlab.de/library/skills/anthropics-pdf.json"
-        );
+        assert_eq!(manifest_url(SITE, &pdf), format!("{SITE}/library/skills/anthropics-pdf.json"));
         assert_eq!(
             pinned_manifest_url(SITE, &pdf),
-            format!(
-                "https://manifold.rahnlab.de/library/skills/anthropics-pdf.{}.json",
-                "ab".repeat(32)
-            )
+            format!("{SITE}/library/skills/anthropics-pdf.{}.json", "ab".repeat(32))
         );
         assert_eq!(
             catalog_url("http://127.0.0.1:9/", Kind::Plugin),
@@ -1541,14 +1539,11 @@ mod tests {
         assert_eq!(installed(None, Kind::Skill), []);
         assert_eq!(pdf.source(), "anthropics/skills @ 1780c5e");
         let data = Path::new("/data");
-        assert_eq!(pdf.folder(data), Path::new("/data/manifold-skills/skills/pdf"));
-        assert_eq!(tools.folder(data), Path::new("/data/manifold-plugins/acme-tools"));
+        assert_eq!(pdf.folder(data), data.join(SKILLS_DIR).join("skills/pdf"));
+        assert_eq!(tools.folder(data), data.join(PLUGINS_DIR).join("acme-tools"));
         assert_eq!(
             plugin_folders(data, std::slice::from_ref(&pdf), std::slice::from_ref(&tools)),
-            [
-                PathBuf::from("/data/manifold-skills"),
-                PathBuf::from("/data/manifold-plugins/acme-tools")
-            ]
+            [data.join(SKILLS_DIR), data.join(PLUGINS_DIR).join("acme-tools")]
         );
         assert_eq!(plugin_folders(data, &[], &[]), Vec::<PathBuf>::new());
         assert_eq!(
@@ -1564,24 +1559,26 @@ mod tests {
         let settings = json!({Kind::Skill.key(): [odd, pdf.to_json(), twin, pdf.to_json()]});
         assert_eq!(installed(Some(&settings), Kind::Skill), [pdf]);
         for ours in [
-            "/data/manifold-skills",
-            "/data/manifold-skills/",
-            r"C:\data\manifold-plugins\acme-tools",
-            "/data/manifold-plugins/acme-tools",
+            format!("/data/{SKILLS_DIR}"),
+            format!("/data/{SKILLS_DIR}/"),
+            format!(r"C:\data\{PLUGINS_DIR}\acme-tools"),
+            format!("/data/{PLUGINS_DIR}/acme-tools"),
         ] {
-            assert!(is_library_folder(ours), "{ours}");
+            assert!(is_library_folder(&ours), "{ours}");
         }
-        for theirs in
-            ["/home/me/plugins/mine", "/data/manifold-plugins", "/x/manifold-skills/skills"]
-        {
-            assert!(!is_library_folder(theirs), "{theirs}");
+        for theirs in [
+            "/home/me/plugins/mine".into(),
+            format!("/data/{PLUGINS_DIR}"),
+            format!("/x/{SKILLS_DIR}/skills"),
+        ] {
+            assert!(!is_library_folder(&theirs), "{theirs}");
         }
-        serde_json::from_str::<Value>(SKILLS_PLUGIN_JSON).unwrap();
+        serde_json::from_str::<Value>(&skills_plugin_json()).unwrap();
     }
 
     fn theme() -> Value {
         json!({"id": "nord-night", "name": "Nord Night", "description": "Dark, cool blue.",
-            "category": "Dark", "author": "Lukas", "repo": "LukasRahn/manifold-gallery",
+            "category": "Dark", "author": "Lukas", "repo": "LukasRahn/trunkr-gallery",
             "sha": SHA, "path": "themes/nord-night", "files": 1, "bytes": 30,
             "manifestSha256": "ab".repeat(32)})
     }
@@ -1597,10 +1594,7 @@ mod tests {
         assert!(other.unwrap_err().contains("has no theme.json"));
         let two = json!([file("theme.json", 15), file("gallery.json", 15)]);
         assert!(parse_manifest(&nord, &manifest(&nord, two)).is_err(), "only its theme.json");
-        assert_eq!(
-            manifest_url(SITE, &nord),
-            "https://manifold.rahnlab.de/library/themes/nord-night.json"
-        );
+        assert_eq!(manifest_url(SITE, &nord), format!("{SITE}/library/themes/nord-night.json"));
         let data = Path::new("data");
         assert_eq!(Installed::of(&nord).folder(data), data.join(".gallery").join("nord-night"));
     }

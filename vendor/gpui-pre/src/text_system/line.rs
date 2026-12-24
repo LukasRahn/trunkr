@@ -142,7 +142,7 @@ impl ShapedLine {
             &mut Window,
         ),
     ) -> Result<()> {
-        // Manifold: a scripted run finds the line here (`Window::painted_text`).
+        // Trunkr: a scripted run finds the line here (`Window::painted_text`).
         if window.records_painted_text() {
             let bounds = text_bounds(origin, &self.layout, line_height, align, align_width, &[]);
             window.note_painted_text(&self.text, bounds, line_height);
@@ -475,7 +475,7 @@ impl WrappedLine {
             Some(bounds) => Some(bounds.size.width),
             None => self.layout.wrap_width,
         };
-        // Manifold: a scripted run finds the line here (`Window::painted_text`).
+        // Trunkr: a scripted run finds the line here (`Window::painted_text`).
         if window.records_painted_text() {
             let painted = text_bounds(
                 origin,
@@ -1000,7 +1000,7 @@ fn line_paint_bounds(
     bounds
 }
 
-/// Manifold: where a line's glyphs are, the union of its rows as aligned (unlike
+/// Trunkr: where a line's glyphs are, the union of its rows as aligned (unlike
 /// `line_paint_bounds`, which starts from the unwrapped line's whole width at `origin`).
 fn text_bounds(
     origin: Point<Pixels>,

@@ -2,11 +2,11 @@
 //! `auth-store.json` beside the config, never in it. Without a keystore nothing is written: "stay
 //! signed in" then degrades to off.
 
-use manifold_config::atomic::{sweep_orphan_tmps, write_atomic};
-use manifold_secrets::{SafeStorage, Zeroizing, open_store_file, seal_store_file};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
+use trunkr_config::atomic::{sweep_orphan_tmps, write_atomic};
+use trunkr_secrets::{SafeStorage, Zeroizing, open_store_file, seal_store_file};
 
 /// The file's name in the data folder.
 pub const FILE: &str = "auth-store.json";

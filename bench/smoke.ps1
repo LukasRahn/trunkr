@@ -38,7 +38,7 @@ if ($Config -and -not (Test-Path -LiteralPath $Config -PathType Leaf)) {
   exit 1
 }
 
-$build = @('build', '-p', 'manifold', '-p', 'manifold_askpass', '-p', 'manifold_holder')
+$build = @('build', '-p', 'manifold', '-p', 'trunkr_askpass', '-p', 'trunkr_holder')
 if ($Release) { $build += '--release' }
 Push-Location $root
 try { & cargo @build } finally { Pop-Location }
@@ -68,11 +68,11 @@ Get-ChildItem Env: | Where-Object { $_.Name -like 'CLAUDE*' -or $_.Name -like 'M
   ForEach-Object { $cleaned[$_.Name] = $_.Value }
 foreach ($name in $cleaned.Keys) { Remove-Item -LiteralPath "Env:$name" }
 # Whatever the config says, the run stays out of the user's real Discord status.
-$env:MANIFOLD_DISCORD_OFF = '1'
+$env:TRUNKR_DISCORD_OFF = '1'
 
 # The holders this run kept: their binary is the copy in <data>\holders\bin.
 function Get-RunHolders {
-  Get-Process -Name 'manifold-holder' -ErrorAction SilentlyContinue |
+  Get-Process -Name 'trunkr-holder' -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -and $_.Path.StartsWith("$data\", [StringComparison]::OrdinalIgnoreCase) }
 }
 
@@ -102,7 +102,7 @@ try {
   $code = if ($timedOut) { 0 } else { $app.ExitCode }
   Write-Output "app ended, code $($app.ExitCode)"
 } finally {
-  Remove-Item -LiteralPath Env:MANIFOLD_DISCORD_OFF -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath Env:TRUNKR_DISCORD_OFF -ErrorAction SilentlyContinue
   foreach ($name in $cleaned.Keys) { Set-Item -LiteralPath "Env:$name" -Value $cleaned[$name] }
   if ($app -and -not $app.HasExited) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
   # What "End all…" did not end: by PID, never by name.
@@ -122,7 +122,7 @@ try {
 }
 
 $left = @()
-if (@(Get-RunHolders).Count -gt 0) { $left += 'a manifold-holder process' }
+if (@(Get-RunHolders).Count -gt 0) { $left += 'a trunkr-holder process' }
 if (Test-Path -LiteralPath $data) { $left += "the data folder $data" }
 if ($left.Count -gt 0) {
   Write-Output ("Left behind: " + ($left -join ', '))

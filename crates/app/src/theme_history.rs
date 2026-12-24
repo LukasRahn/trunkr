@@ -1,5 +1,5 @@
 //! The history of theme files on this device (#943): every good version of `themes/<id>.json`
-//! in `<data>/history/themes/<id>/`, one file per entry (`manifold_core::theme_history` decides
+//! in `<data>/history/themes/<id>/`, one file per entry (`trunkr_core::theme_history` decides
 //! which and how long), and the way back to one. Device-local, never synced.
 
 use std::collections::BTreeSet;
@@ -8,8 +8,8 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Datelike, TimeZone};
-use manifold_config::atomic::write_atomic;
-use manifold_core::theme_history::{self, Entry, Kind, Step, is_plain_name};
+use trunkr_config::atomic::write_atomic;
+use trunkr_core::theme_history::{self, Entry, Kind, Step, is_plain_name};
 
 /// The most of an entry read back: a theme file that reads is 256 KB at most.
 const CAP: u64 = 4 << 20;
@@ -241,7 +241,7 @@ fn remove(dir: &Path, e: Entry) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_core::theme_history::{BURST_MS, KEEP_MS};
+    use trunkr_core::theme_history::{BURST_MS, KEEP_MS};
 
     struct Folders {
         _tmp: tempfile::TempDir,

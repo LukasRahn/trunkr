@@ -82,7 +82,7 @@ pub fn close_tab_question(title: &str, live: usize) -> Option<(String, String)> 
     Some((format!("Close \u{201c}{title}\u{201d}?"), body))
 }
 
-/// The body of "Quit Manifold?" (`onConfirmQuit`): the running sessions, and each open document
+/// The body of "Quit Trunkr?" (`onConfirmQuit`): the running sessions, and each open document
 /// with unsaved changes (`unsaved`, their names); `None` with neither, and the window simply
 /// closes.
 pub fn quit_question(live: usize, unsaved: &[String]) -> Option<String> {
@@ -94,7 +94,7 @@ pub fn quit_question(live: usize, unsaved: &[String]) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join(" "))
 }
 
-/// What a quit says of an open file with unsaved changes (`path`): "Quit Manifold?" and
+/// What a quit says of an open file with unsaved changes (`path`): "Quit Trunkr?" and
 /// "Restart to update".
 pub fn unsaved_line(path: &str) -> String {
     format!("Unsaved changes in \u{201c}{path}\u{201d} will be lost.")

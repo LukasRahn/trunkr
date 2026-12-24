@@ -8,10 +8,10 @@ use gpui::{
     AnyElement, BoxShadow, Div, Image, ImageFormat, SharedString, Svg, div, img, point, prelude::*,
     px, svg,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba};
-use manifold_core::contrast::relative_luminance;
-use manifold_core::palette::Rgb;
-use manifold_ui::hsla;
+use trunkr_core::chrome::{ChromeTheme, Rgba};
+use trunkr_core::contrast::relative_luminance;
+use trunkr_core::palette::Rgb;
+use trunkr_ui::hsla;
 
 macro_rules! line_icon {
     ($($shape:literal),*) => {
@@ -60,9 +60,9 @@ pub const OPENCODE: &[u8] = brand_icon!(r#"<path d="M16 6H8v12h8V6zm4 16H4V2h16v
 /// The icon of a pane an agent works in, by what its status says it is (#755): the agent's own
 /// mark, the generic one for a program reporting through OSC 7501 (#759); `None` for a pane no
 /// agent reported in, or whose shell ended.
-pub fn agent_icon(info: Option<&manifold_pulse::PulseInfo>) -> Option<&'static [u8]> {
-    use manifold_pulse::Agent;
-    let info = info.filter(|i| manifold_pulse::display::is_agent(Some(i)))?;
+pub fn agent_icon(info: Option<&trunkr_pulse::PulseInfo>) -> Option<&'static [u8]> {
+    use trunkr_pulse::Agent;
+    let info = info.filter(|i| trunkr_pulse::display::is_agent(Some(i)))?;
     Some(match info.agent {
         Agent::Claude => CLAUDE,
         Agent::Codex => CODEX,
@@ -330,7 +330,7 @@ pub fn mark(kind: Mark, t: &ChromeTheme) -> Div {
     // `box-shadow: 0 0 10px` in the accent at 35%, under the square. gpui cannot turn a shadow:
     // it is the unturned square's, which a blur that wide makes look nearly the same.
     let glow = matches!(kind, Mark::Title).then(|| {
-        div().absolute().size_full().rounded(manifold_ui::rpx(3.0)).shadow(vec![BoxShadow {
+        div().absolute().size_full().rounded(trunkr_ui::rpx(3.0)).shadow(vec![BoxShadow {
             color: hsla(t.accent.mix(Rgba::hexa(0, 0.0), 0.35)),
             offset: point(px(0.0), px(0.0)),
             blur_radius: px(10.0),
@@ -445,9 +445,9 @@ pub fn drawn_in_its_colours(provider: &str, cx: &gpui::App) -> bool {
 mod tests {
     use super::*;
     use gpui::SvgRenderer;
-    use manifold_account::oauth::PROVIDERS;
-    use manifold_core::contrast::contrast_ratio;
-    use manifold_core::palette::ThemeId;
+    use trunkr_account::oauth::PROVIDERS;
+    use trunkr_core::contrast::contrast_ratio;
+    use trunkr_core::palette::ThemeId;
 
     /// The logo as gpui draws it: each pixel's colour and alpha.
     fn pixels(logo: Logo) -> Vec<(Rgba, u8)> {
@@ -471,7 +471,7 @@ mod tests {
     /// shell ended, keeps its other icon.
     #[test]
     fn each_agent_has_its_own_icon_that_draws() {
-        use manifold_pulse::{Agent, PulseInfo, Status};
+        use trunkr_pulse::{Agent, PulseInfo, Status};
         let of =
             |agent, status| agent_icon(Some(&PulseInfo { agent, status, ..PulseInfo::default() }));
         let agents = [Agent::Claude, Agent::Codex, Agent::OpenCode];

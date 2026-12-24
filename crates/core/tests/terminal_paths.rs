@@ -7,11 +7,11 @@ mod common;
 use common::{Rng, digest};
 use std::path::{Path, PathBuf};
 
-use manifold_core::terminal_paths::{
+use serde_json::{Value, json};
+use trunkr_core::terminal_paths::{
     TerminalPathMatch, find_terminal_paths, parse_terminal_path, path_link_hint,
     pick_non_overlapping, should_open_path_click, text_position,
 };
-use serde_json::{Value, json};
 
 /// What lines of output are made of: paths of every kind and the things that look like them.
 const PIECES: &[&str] = &[

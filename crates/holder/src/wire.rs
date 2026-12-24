@@ -6,8 +6,8 @@
 
 use std::io::{self, Read};
 
-use manifold_term::WindowSize;
 use serde::{Deserialize, Serialize};
+use trunkr_term::WindowSize;
 
 /// The version this holder speaks.
 pub const VERSION: u32 = 1;
@@ -26,7 +26,7 @@ pub const RESIZE: u8 = 3;
 pub const KILL: u8 = 4;
 /// Holder → app: [`State`].
 pub const STATE: u8 = 5;
-/// Holder → app: a piece of the first paint (`manifold_term::paint::first_paint`, then the
+/// Holder → app: a piece of the first paint (`trunkr_term::paint::first_paint`, then the
 /// status a pane shows as the OSCs that said it: `Terminal::attach`, #857).
 pub const PAINT: u8 = 6;
 /// Holder → app: the first paint is whole; output follows.

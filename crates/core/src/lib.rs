@@ -44,6 +44,7 @@ pub mod osc;
 pub mod page_files;
 pub mod palette;
 pub mod pane_drop;
+pub mod pane_names;
 pub mod paste;
 pub mod pasted_images;
 pub mod path_links;

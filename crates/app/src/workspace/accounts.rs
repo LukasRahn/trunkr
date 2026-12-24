@@ -4,12 +4,12 @@
 //! `claudeAccounts` as read at startup; adding and removing them is Settings' (#23).
 
 use gpui::{AnyElement, Context, Pixels, Point, Window, div, prelude::*, px};
-use manifold_core::chrome::{ChromeTheme, Rgba};
-use manifold_core::frame_size::FrameMetrics;
-use manifold_core::layout::PaneId;
-use manifold_core::shell::PaneLaunch;
-use manifold_git::status::tag_text;
-use manifold_ui::{MenuFamily, MenuItem, Tip, confirm, hsla, open_dropdown};
+use trunkr_core::chrome::{ChromeTheme, Rgba};
+use trunkr_core::frame_size::FrameMetrics;
+use trunkr_core::layout::PaneId;
+use trunkr_core::shell::PaneLaunch;
+use trunkr_git::status::tag_text;
+use trunkr_ui::{MenuFamily, MenuItem, Tip, confirm, hsla, open_dropdown};
 
 use super::Workspace;
 use super::card::header_part;

@@ -5,7 +5,7 @@
 //! A tab's view is mounted with [`Workspace::mount_side_tab`]; it implements [`SideTabView`] and
 //! reports its document with [`DocEvent`]. What it shows and when its document closes stay with
 //! it; this module only knows which documents are open and which one is in front
-//! ([`manifold_core::doc_tabs`]).
+//! ([`trunkr_core::doc_tabs`]).
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -17,17 +17,17 @@ use gpui::{
     FocusHandle, MouseButton, MouseDownEvent, Pixels, Render, SharedString, Subscription, Window,
     actions, canvas, div, point, prelude::*, px, size,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::doc_tabs::{DocInfo, DocKind, DocTabs, Effects};
-use manifold_core::layout::Dir;
-use manifold_core::path_links::{effective_path, ws_link_key};
-use manifold_core::sidebar::{PanelDrag, clamp_panel_width};
-use manifold_core::window_layout::Block;
-use manifold_core::workspaces;
-use manifold_ui::{HoverLook, Tip, hovering, hsla};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::doc_tabs::{DocInfo, DocKind, DocTabs, Effects};
+use trunkr_core::layout::Dir;
+use trunkr_core::path_links::{effective_path, ws_link_key};
+use trunkr_core::sidebar::{PanelDrag, clamp_panel_width};
+use trunkr_core::window_layout::Block;
+use trunkr_core::workspaces;
+use trunkr_ui::{HoverLook, Tip, hovering, hsla};
 
 use super::{
     CARD_RADIUS, ClosePane, CloseTab, Drag, EvenPanes, FlipSplit, FocusDown, FocusLeft, FocusRight,
@@ -166,7 +166,7 @@ pub(super) struct SidePanel {
     /// While the window is narrow: the setting from before, which the config keeps.
     wide: Option<bool>,
     /// As the user set it; a narrow window draws it narrower
-    /// ([`fit_side_columns`](manifold_core::sidebar::fit_side_columns)).
+    /// ([`fit_side_columns`](trunkr_core::sidebar::fit_side_columns)).
     width: f32,
     tab: SideTab,
     docs: DocTabs,
@@ -253,7 +253,7 @@ impl SidePanel {
         let _ = self.docs.show(kind);
     }
 
-    pub(super) fn doc_rows(&self) -> Vec<manifold_core::doc_tabs::DocRow> {
+    pub(super) fn doc_rows(&self) -> Vec<trunkr_core::doc_tabs::DocRow> {
         self.docs.rows()
     }
 
@@ -580,7 +580,7 @@ impl Workspace {
             .bg(hsla(t.bg))
             .border_1()
             .border_color(hsla(t.border))
-            .rounded(manifold_ui::rpx(CARD_RADIUS))
+            .rounded(trunkr_ui::rpx(CARD_RADIUS))
             .child(
                 div()
                     .flex()
@@ -590,7 +590,7 @@ impl Workspace {
                     .children(bar),
             )
             // Each tab's page fades in when it is picked (`.rp-pane`).
-            .child(manifold_ui::motion::fade_in(
+            .child(trunkr_ui::motion::fade_in(
                 div().flex_1().min_h(px(0.0)).flex().flex_col().children(body),
                 SharedString::from(format!("rp-pane-{}", shown.id())),
                 cx,
@@ -653,7 +653,7 @@ impl Workspace {
             .bg(hsla(t.bg))
             .border_1()
             .border_color(hsla(t.border))
-            .rounded(manifold_ui::rpx(CARD_RADIUS))
+            .rounded(trunkr_ui::rpx(CARD_RADIUS))
             .text_size(px(tokens::UI_FONT_MD))
             .child((mount.doc_view)(cx));
         Some(cover.into_any_element())
@@ -754,7 +754,7 @@ impl EventEmitter<DocEvent> for TestTab {}
 #[cfg(debug_assertions)]
 impl Render for TestTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *manifold_ui::chrome(cx);
+        let t = *trunkr_ui::chrome(cx);
         div()
             .p(px(12.0))
             .text_size(px(tokens::UI_FONT_SM))
@@ -766,7 +766,7 @@ impl Render for TestTab {
 #[cfg(debug_assertions)]
 impl Render for TestPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *manifold_ui::chrome(cx);
+        let t = *trunkr_ui::chrome(cx);
         div()
             .track_focus(&self.focus)
             .size_full()

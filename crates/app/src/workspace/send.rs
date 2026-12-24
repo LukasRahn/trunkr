@@ -5,10 +5,10 @@
 use std::time::Duration;
 
 use gpui::{App, AsyncWindowContext, Context, Window, WindowHandle};
-use manifold_core::layout::{self, PaneId};
-use manifold_pulse::send::{Route, SUBMIT_GAP_MS, agent_line, agent_route};
-use manifold_pulse::{Key, queue};
-use manifold_ui::{mono_ms, toast};
+use trunkr_core::layout::{self, PaneId};
+use trunkr_pulse::send::{Route, SUBMIT_GAP_MS, agent_line, agent_route};
+use trunkr_pulse::{Key, queue};
+use trunkr_ui::{mono_ms, toast};
 
 use super::Workspace;
 
@@ -73,7 +73,7 @@ impl Workspace {
         let mut agents = Vec::new();
         for index in 0..self.tabs.count() {
             for pane in self.panes_in_tab(index) {
-                if manifold_pulse::display::is_agent(self.pulse_of(pane, cx).as_ref()) {
+                if trunkr_pulse::display::is_agent(self.pulse_of(pane, cx).as_ref()) {
                     agents.push(AgentPane {
                         pane,
                         name: self.pane_label(pane).to_string(),
@@ -292,7 +292,7 @@ pub(super) async fn press_enter(
     echo: Option<&str>,
     cx: &mut AsyncWindowContext,
 ) -> Sent {
-    let typed = manifold_core::clock::epoch_now_ms();
+    let typed = trunkr_core::clock::epoch_now_ms();
     cx.background_executor().timer(Duration::from_millis(SUBMIT_GAP_MS)).await;
     // An Enter only ever goes to an agent at its own prompt, at the moment of the Enter, and not
     // when the user typed there meanwhile: it would send their half-typed words too (#761).
@@ -315,7 +315,7 @@ pub(super) async fn press_enter(
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
-    use manifold_pulse::{PulseInfo, Status};
+    use trunkr_pulse::{PulseInfo, Status};
 
     /// #510: a hand-off's brief is typed only once the screen shows Claude's composer too: a shell
     /// that printed Pulse's "ready" gets nothing typed.
@@ -326,10 +326,10 @@ mod tests {
         cx.executor().allow_parking();
         cx.update(|window, cx| {
             cx.set_global(crate::theme::ActiveTheme::builtin(
-                manifold_core::palette::ThemeId::default(),
+                trunkr_core::palette::ThemeId::default(),
             ));
             view.update(cx, |ws, cx| {
-                let launch = manifold_core::shell::PaneLaunch::default();
+                let launch = trunkr_core::shell::PaneLaunch::default();
                 ws.new_pane(1, crate::pane::Shell::idle(), launch, window, cx);
             })
         });

@@ -1,6 +1,6 @@
 # Native Linux packages
 
-These are prototype packages for #35, a Debian package and an AppImage. Both run **Manifold Native** alongside Electron:
+These are prototype packages for #35, a Debian package and an AppImage. Both run **Trunkr Native** alongside Electron:
 `manifold-native` is the package, executable and desktop entry name. It never replaces
 Electron's `manifold` package or writes into Electron's data folder.
 
@@ -10,7 +10,7 @@ On Debian/Ubuntu with the app's existing Linux build dependencies, install the p
 
 ```sh
 sudo apt-get install build-essential python3 dpkg-dev
-cargo build --release --locked -p manifold -p manifold_askpass -p manifold_holder
+cargo build --release --locked -p manifold -p trunkr_askpass -p trunkr_holder
 bash ci/linux/package.sh 0.0.0 "${CARGO_TARGET_DIR:-target}/release" target/linux-package
 ```
 
@@ -59,8 +59,8 @@ sudo apt remove manifold-native
 ```
 
 For arm64, use the `_arm64.deb` built on an arm64 host. The app and its helpers
-`manifold-askpass` and `manifold-holder` are siblings in `/usr/bin`, as the app's lookup requires.
-The desktop launcher is **Manifold Native**. Configuration stays in `$XDG_CONFIG_HOME/manifold-native` (or
+`trunkr-askpass` and `trunkr-holder` are siblings in `/usr/bin`, as the app's lookup requires.
+The desktop launcher is **Trunkr Native**. Configuration stays in `$XDG_CONFIG_HOME/manifold-native` (or
 `~/.config/manifold-native`), separate from Electron's `manifold` directory. Uninstalling keeps
 user configuration. Stored secrets (SSH passwords, the account session, sync) need a running
 Secret Service such as GNOME Keyring, which the package recommends; they share Electron's
@@ -69,7 +69,7 @@ keyring entry, so either app reads what the other stored. Do not run the GUI as 
 ### Delete your data too
 
 `apt` cannot ask, and a package script does not touch home folders, so `apt remove` keeps your
-data. To delete it as well, quit Manifold Native and run this first, as yourself (not with `sudo`):
+data. To delete it as well, quit Trunkr Native and run this first, as yourself (not with `sudo`):
 
 ```sh
 manifold-native --delete-user-data
@@ -103,7 +103,7 @@ one it was built on. It updates nothing and registers no desktop entry.
 
 ```sh
 python3 ci/linux/test_package.py
-MANIFOLD_APPIMAGE=1 python3 ci/linux/test_package.py  # adds the AppImage, downloads its tools
+TRUNKR_APPIMAGE=1 python3 ci/linux/test_package.py  # adds the AppImage, downloads its tools
 ```
 
 The tests compile fixtures, package them, inspect metadata and root ownership, extract and run

@@ -16,26 +16,26 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gpui::{App, BorrowAppContext, Global, Task};
-use manifold_account::copy::SyncShown;
-use manifold_account::{AuthManager, AuthState, AuthStatus};
-use manifold_config::paths::manifold_home;
-use manifold_config::repair::{Config, Platform, repair};
-use manifold_config::store::Fallback;
-use manifold_core::path_links::is_network_path;
-use manifold_pulse::accounts::profile_dir;
-use manifold_secrets::SafeStorage;
-use manifold_sync::copy;
-use manifold_sync::manager::{
+use serde_json::Value;
+use trunkr_account::copy::SyncShown;
+use trunkr_account::{AuthManager, AuthState, AuthStatus};
+use trunkr_config::paths::trunkr_home;
+use trunkr_config::repair::{Config, Platform, repair};
+use trunkr_config::store::Fallback;
+use trunkr_core::path_links::is_network_path;
+use trunkr_pulse::accounts::profile_dir;
+use trunkr_secrets::SafeStorage;
+use trunkr_sync::copy;
+use trunkr_sync::manager::{
     ConfigReset, FileMemory, FileVaults, MEMORY_KEYS, MEMORY_PACE, MemoryDisk, SYNC_DEBOUNCE,
     Saved, SyncDeps, SyncManager, SyncState, Written, memory_switched, switch_memory_sync,
 };
-use manifold_sync::origin::Origins;
-use manifold_sync::payload::keep_local_settings;
-use manifold_sync::report::{Area, Status, off_areas};
-use manifold_sync::reset::MarkerReset;
-use manifold_sync::themes::ThemeDisk;
-use manifold_ui::MenuItem;
-use serde_json::Value;
+use trunkr_sync::origin::Origins;
+use trunkr_sync::payload::keep_local_settings;
+use trunkr_sync::report::{Area, Status, off_areas};
+use trunkr_sync::reset::MarkerReset;
+use trunkr_sync::themes::ThemeDisk;
+use trunkr_ui::MenuItem;
 
 use crate::account::AuthHook;
 use crate::config::AppConfig;
@@ -49,7 +49,7 @@ const SYNCED: [&str; 7] = [
     "sshGroups",
     "workspaces",
     "favorites",
-    manifold_core::workspace_about::KEY,
+    trunkr_core::workspace_about::KEY,
 ];
 
 /// Where Claude Code keeps a login account's claude.ai session.
@@ -132,7 +132,7 @@ fn synced_here(off: &[Area]) -> impl Iterator<Item = &'static str> + '_ {
 }
 
 fn session_file(id: &str) -> Option<PathBuf> {
-    profile_dir(&manifold_home()?, id).map(|dir| dir.join(CREDENTIALS))
+    profile_dir(&trunkr_home()?, id).map(|dir| dir.join(CREDENTIALS))
 }
 
 /// Seeds a login account's session, only where it has none here: never clobber an active login.
@@ -176,8 +176,8 @@ pub fn start(cx: &mut App, dir: &Path, storage: Arc<SafeStorage>) {
         Some(Arc::new(reset) as Arc<dyn ConfigReset>)
     });
     // The one way in for memory sync (#280): without its flag the manager gets no memory folders.
-    let memory = manifold_core::flags::Flags::this_build().memory_sync.then(|| {
-        let home = manifold_config::paths::home_dir().map(|h| h.to_string_lossy().into_owned());
+    let memory = trunkr_core::flags::Flags::this_build().memory_sync.then(|| {
+        let home = trunkr_config::paths::home_dir().map(|h| h.to_string_lossy().into_owned());
         let profiles = Arc::new(crate::pulse::memory_profiles);
         Arc::new(FileMemory { profiles, home: home.unwrap_or_default() }) as Arc<dyn MemoryDisk>
     });
@@ -215,7 +215,7 @@ pub(crate) fn install(
         // As the sidebar's probe: a network path counts as there, so a round neither opens an SMB
         // connection to what a synced config names nor waits ~21 s on each dead share (#258).
         exists_path: Arc::new(|p| is_network_path(p) || Path::new(p).exists()),
-        now: Arc::new(manifold_core::clock::epoch_now_ms),
+        now: Arc::new(trunkr_core::clock::epoch_now_ms),
         read_config: Arc::new(move || read.lock().unwrap_or_else(|e| e.into_inner()).clone()),
         write_config: Arc::new(config_writer(mirror.clone(), queued.clone(), config_tx)),
         read_session: Arc::new(|id| std::fs::read_to_string(session_file(id)?).ok()),
@@ -502,8 +502,8 @@ pub fn run<T: Send + 'static>(
 /// already; another account's store stays.
 pub fn forget(cx: &App, email: &str) {
     if let Some(dir) = crate::config::data_dir(cx) {
-        manifold_sync::store::clear(&manifold_sync::store::store_path(&dir, email));
-        manifold_sync::store::clear(&manifold_sync::memory_store::memory_path(&dir, email));
+        trunkr_sync::store::clear(&trunkr_sync::store::store_path(&dir, email));
+        trunkr_sync::store::clear(&trunkr_sync::memory_store::memory_path(&dir, email));
     }
 }
 
@@ -584,12 +584,12 @@ pub(crate) mod tests {
     use super::*;
     use crate::account::testing::{resp, session, settle, setup};
     use gpui::{TestAppContext, VisualTestContext};
-    use manifold_account::manager::NO_NOTES;
-    use manifold_account::transport::Response;
-    use manifold_pulse::memory::{Profile, mangle_project_dir};
-    use manifold_sync::manager::{MemoryBucket, MemoryState, Moved, Profiles, memory_keys};
     use serde_json::json;
     use std::sync::Mutex as StdMutex;
+    use trunkr_account::manager::NO_NOTES;
+    use trunkr_account::transport::Response;
+    use trunkr_pulse::memory::{Profile, mangle_project_dir};
+    use trunkr_sync::manager::{MemoryBucket, MemoryState, Moved, Profiles, memory_keys};
 
     /// The server's vault: what was put, and its revision.
     #[derive(Default)]
@@ -657,7 +657,7 @@ pub(crate) mod tests {
         // Once a round has looked at Workspaces, it alone says: what this account's vault has
         // already is not held, marked or not. With the area kept off, the marks still do.
         cx.update(|_, cx| brought_in(cx, "workspaces", "t", "other@x.de"));
-        let mut facts: manifold_sync::report::AreaFacts = Default::default();
+        let mut facts: trunkr_sync::report::AreaFacts = Default::default();
         cx.cx.update(|cx| cx.global_mut::<SettingsSync>().state.areas = Some(facts.clone()));
         assert!(held(cx, "v") && !held(cx, "t"), "the round's word");
         facts[Area::Workspaces as usize].off = true;
@@ -880,7 +880,7 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(dialogs(cx), 1, "answered in its first moment");
-        std::thread::sleep(manifold_ui::GUARD);
+        std::thread::sleep(trunkr_ui::GUARD);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(dialogs(cx), 0);
@@ -894,7 +894,7 @@ pub(crate) mod tests {
         cx.cx.update(|cx| on_event(cx, Event::State(Box::new(back))));
         cx.cx.update(|cx| on_event(cx, Event::State(Box::new(asks.clone()))));
         assert_eq!(dialogs(cx), 1);
-        std::thread::sleep(manifold_ui::GUARD);
+        std::thread::sleep(trunkr_ui::GUARD);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(dialogs(cx), 0);
@@ -923,12 +923,12 @@ pub(crate) mod tests {
     fn switching_an_area_syncs_and_a_change_inside_one_that_is_off_does_not() {
         let a = json!({"settings": {"theme": "nord"}, "workspaces": [], "ui": {}});
         let a = a.as_object().unwrap().clone();
-        let off = manifold_sync::report::set_off(&a, Area::Workspaces, true);
+        let off = trunkr_sync::report::set_off(&a, Area::Workspaces, true);
         assert_ne!(fingerprint(&a), fingerprint(&off));
         let mut edited = off.clone();
         edited.insert("workspaces".into(), json!([{"id": "w1"}]));
         assert_eq!(fingerprint(&off), fingerprint(&edited));
-        let back = manifold_sync::report::set_off(&edited, Area::Workspaces, false);
+        let back = trunkr_sync::report::set_off(&edited, Area::Workspaces, false);
         assert_ne!(fingerprint(&edited), fingerprint(&back));
     }
 
@@ -986,7 +986,7 @@ pub(crate) mod tests {
     /// the config is not laid over.
     #[gpui::test]
     fn a_synced_config_brings_the_abouts_along(cx: &mut TestAppContext) {
-        use manifold_core::workspace_about::{self, KEY};
+        use trunkr_core::workspace_about::{self, KEY};
         let (_, _dir, cx) = signed_in_with_sync(cx);
         let config = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| cx.global::<AppConfig>().0.config.clone())
@@ -1001,7 +1001,7 @@ pub(crate) mod tests {
         // An About changed here is a change to sync; kept off with the workspaces, it is not.
         let print = fingerprint(&now);
         assert_ne!(fingerprint(&workspace_about::set(&now, "w1", "Edited here.")), print);
-        let off = manifold_sync::report::set_off(&now, Area::Workspaces, true);
+        let off = trunkr_sync::report::set_off(&now, Area::Workspaces, true);
         let print = fingerprint(&off);
         assert_eq!(fingerprint(&workspace_about::set(&off, "w1", "Edited here.")), print);
         // #896: changed after the round read the config: not laid over.
@@ -1159,8 +1159,7 @@ pub(crate) mod tests {
 
     fn dialogs(cx: &mut VisualTestContext) -> usize {
         cx.update(|window, cx| {
-            manifold_ui::OverlayHost::for_window(window, cx)
-                .map_or(0, |h| h.read(cx).dialog_count())
+            trunkr_ui::OverlayHost::for_window(window, cx).map_or(0, |h| h.read(cx).dialog_count())
         })
     }
 
@@ -1189,7 +1188,7 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(dialogs(cx), 1, "answered in its first moment");
-        std::thread::sleep(manifold_ui::GUARD);
+        std::thread::sleep(trunkr_ui::GUARD);
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(dialogs(cx), 0);

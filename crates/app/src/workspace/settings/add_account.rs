@@ -6,8 +6,8 @@ use std::rc::Rc;
 use gpui::{
     App, Context, Entity, Focusable, SharedString, WeakEntity, Window, div, prelude::*, px,
 };
-use manifold_core::chrome::tokens;
-use manifold_ui::{
+use trunkr_core::chrome::tokens;
+use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, TextField, TextFieldOptions, chrome, hsla, open_dialog,
 };
 

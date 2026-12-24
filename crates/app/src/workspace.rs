@@ -1,6 +1,6 @@
 //! The window's content, laid out like Electron's: the title bar, the sidebar with
 //! the tabs and their panes, and the active tab's panes as cards on the darker ground, laid out
-//! from `manifold_core::layout`. Owns the panes and decides which one is active.
+//! from `trunkr_core::layout`. Owns the panes and decides which one is active.
 
 mod about;
 mod accounts;
@@ -66,32 +66,32 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, SharedString, StyleRefinement, Subscription, Task,
     Window, actions, canvas, div, prelude::*, px, relative,
 };
-use manifold_config::repair::Config;
-use manifold_config::store::Saver;
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::dialog::{close_tab_question, quit_question};
-use manifold_core::flags::Flags;
-use manifold_core::frame_size::FrameSize;
-use manifold_core::keep_terminals::KeepTerminals;
-use manifold_core::layout::{self, Dir, PaneId, Rect, Tabs, Toward, drag_pair, neighbor};
-use manifold_core::palette::ThemeId;
-use manifold_core::pane_drop::DropZone;
-use manifold_core::picker::{ActionState, Flag};
-use manifold_core::session;
-use manifold_core::shell::PaneLaunch;
-use manifold_core::sidebar::{PanelDrag, SidebarDrag};
-use manifold_core::timers::{EscPair, EscPress};
-use manifold_core::tree::{self, Node};
-use manifold_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
-use manifold_discord::View;
-use manifold_pulse::Status;
-use manifold_pulse::agent_session::with_agent_sessions;
-use manifold_pulse::display::NoticeStack;
-use manifold_ui::motion;
-use manifold_ui::{InlineEdit, InlineEditEvent, OverlayHost, chrome, hsla, ui_font};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use trunkr_config::repair::Config;
+use trunkr_config::store::Saver;
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::dialog::{close_tab_question, quit_question};
+use trunkr_core::flags::Flags;
+use trunkr_core::frame_size::FrameSize;
+use trunkr_core::keep_terminals::KeepTerminals;
+use trunkr_core::layout::{self, Dir, PaneId, Rect, Tabs, Toward, drag_pair, neighbor};
+use trunkr_core::palette::ThemeId;
+use trunkr_core::pane_drop::DropZone;
+use trunkr_core::picker::{ActionState, Flag};
+use trunkr_core::session;
+use trunkr_core::shell::PaneLaunch;
+use trunkr_core::sidebar::{PanelDrag, SidebarDrag};
+use trunkr_core::timers::{EscPair, EscPress};
+use trunkr_core::tree::{self, Node};
+use trunkr_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
+use trunkr_discord::View;
+use trunkr_pulse::Status;
+use trunkr_pulse::agent_session::with_agent_sessions;
+use trunkr_pulse::display::NoticeStack;
+use trunkr_ui::motion;
+use trunkr_ui::{InlineEdit, InlineEditEvent, OverlayHost, chrome, hsla, ui_font};
 
 use crate::config::AppConfig;
 use crate::launch::Launcher;
@@ -218,7 +218,7 @@ pub struct SwitchPaneSsh {
 
 /// The gap between the cards and around them (`--pane-gutter`). A gap between two cards, and the
 /// one beside the sidebar, is that divider's grip.
-const GUTTER: f32 = manifold_core::window_layout::GAP;
+const GUTTER: f32 = trunkr_core::window_layout::GAP;
 /// A card's corner (`--radius-md`).
 const CARD_RADIUS: f32 = tokens::RADIUS_MD;
 /// How long a first close press waits for the second (Electron's `CLOSE_ARM_MS`).
@@ -233,7 +233,7 @@ const FONT_SAVE_DELAY: Duration = Duration::from_millis(500);
 /// The boot screen goes at the latest after this, output or not (`BOOT_WATCHDOG_MS`).
 const BOOT_WATCHDOG: Duration = Duration::from_secs(15);
 /// The boot screen's fade (`#boot`'s transition, plus the frame Electron waits to remove it), in ms
-/// at normal speed (`manifold_ui::motion`).
+/// at normal speed (`trunkr_ui::motion`).
 const BOOT_FADE_MS: u64 = 250;
 
 struct Pane {
@@ -369,7 +369,7 @@ pub struct Workspace {
     notice_hover: Option<String>,
     /// The card under the update pill (#685).
     update_notice: titlebar::UpdateNotice,
-    /// Whether this run looked once at offering Codex Manifold's tools (#445).
+    /// Whether this run looked once at offering Codex Trunkr's tools (#445).
     codex_offered: bool,
     /// The panes agents started (#439), by the new pane's id.
     started: HashMap<PaneId, agent_asks::Started>,
@@ -393,7 +393,7 @@ pub struct Workspace {
     /// How often a pane came to need the user: each rings Activity's bell once (#687).
     bell_rings: usize,
     /// When the last sound went out and for what (#758): one for a storm of statuses.
-    last_sound: Option<(u64, manifold_pulse::display::NoticeKind)>,
+    last_sound: Option<(u64, trunkr_pulse::display::NoticeKind)>,
     /// The minute the rows' times were drawn for (#753): the sweep draws them again in the next.
     age_minute: u64,
     /// The pane the jump key went to last (#753): a torn-off one takes the keys in its own
@@ -516,7 +516,7 @@ struct Autosave {
 /// Quitting the app from this window.
 #[derive(Default)]
 struct Quit {
-    /// "Quit Manifold?" is up, or "Keep terminals running?".
+    /// "Quit Trunkr?" is up, or "Keep terminals running?".
     asking: bool,
     /// The question up is "Keep terminals running?" (#765).
     keep_asked: bool,
@@ -583,7 +583,7 @@ fn drag_label(label: SharedString, cx: &gpui::App) -> Div {
         .items_center()
         .h(px(26.0))
         .px(px(8.0))
-        .rounded(manifold_ui::rpx(7.0))
+        .rounded(trunkr_ui::rpx(7.0))
         .bg(hsla(t.bg_active))
         .border_1()
         .border_color(hsla(t.border))
@@ -636,9 +636,9 @@ impl Workspace {
     /// How the SFTP window opens `reference` (#21): ssh with an asking askpass lease.
     pub(crate) fn sftp_start(
         &self,
-        reference: &manifold_core::ssh::SshRef,
+        reference: &trunkr_core::ssh::SshRef,
         profiles: &[Value],
-        prompter: manifold_askpass::Prompter,
+        prompter: trunkr_askpass::Prompter,
     ) -> Result<crate::launch::SftpStart, String> {
         self.launcher.sftp_start(reference, profiles, prompter)
     }
@@ -646,9 +646,9 @@ impl Workspace {
     /// How a port forward's ssh starts (#387): as SFTP's, with an asking askpass lease.
     pub(crate) fn forward_start(
         &self,
-        f: &manifold_core::port_forward::PortForward,
+        f: &trunkr_core::port_forward::PortForward,
         profiles: &[Value],
-        prompter: manifold_askpass::Prompter,
+        prompter: trunkr_askpass::Prompter,
     ) -> Result<crate::launch::SftpStart, String> {
         self.launcher.forward_start(f, profiles, prompter)
     }
@@ -658,7 +658,7 @@ impl Workspace {
         &self,
         p: &Value,
         command: &str,
-        prompter: manifold_askpass::Prompter,
+        prompter: trunkr_askpass::Prompter,
     ) -> Result<crate::launch::SftpStart, String> {
         self.launcher.ssh_run_start(p, command, prompter)
     }
@@ -667,7 +667,7 @@ impl Workspace {
 impl Workspace {
     #[cfg(debug_assertions)]
     fn open_test_menu(&mut self, _: &OpenTestMenu, window: &mut Window, cx: &mut Context<Self>) {
-        use manifold_ui::{MenuFamily, MenuItem, open_menu};
+        use trunkr_ui::{MenuFamily, MenuItem, open_menu};
         let size = window.viewport_size();
         let at = gpui::point(size.width / 2.0, size.height / 2.0);
         let items = vec![
@@ -687,7 +687,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let body = "This pane has a running session that will be terminated.";
-        manifold_ui::confirm(window, cx, "Close pane?", body, "Close pane", "Cancel", |_, _, _| {});
+        trunkr_ui::confirm(window, cx, "Close pane?", body, "Close pane", "Cancel", |_, _, _| {});
     }
 
     /// A window showing `tabs` (a fresh grid, or the session restored), each of its panes with
@@ -895,7 +895,7 @@ impl Workspace {
                 crate::updates::window_focused(cx);
                 // The OS's reduced motion may have changed meanwhile; a blink that stood still
                 // starts again.
-                manifold_ui::motion::refresh_os(cx);
+                trunkr_ui::motion::refresh_os(cx);
                 this.keep_blinking(window, cx);
                 this.active_back_from_tearoff(cx);
             }
@@ -943,7 +943,7 @@ impl Workspace {
     }
 
     /// The window's × or Alt+F4 (Electron's `close` handler): with running sessions or an unsaved
-    /// document ([`Self::unsaved_docs`]) "Quit Manifold?" first, the window staying until the
+    /// document ([`Self::unsaved_docs`]) "Quit Trunkr?" first, the window staying until the
     /// answer; then, or with neither, the session is saved and the window goes.
     pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.close_as(None, window, cx)
@@ -994,7 +994,7 @@ impl Workspace {
                 }
             });
         };
-        manifold_ui::confirm(window, cx, "Quit Manifold?", body, "Quit", "Cancel", answer);
+        trunkr_ui::confirm(window, cx, "Quit Trunkr?", body, "Quit", "Cancel", answer);
         false
     }
 
@@ -1004,7 +1004,7 @@ impl Workspace {
     pub(crate) fn quit_counts(&self, live: &[PaneId], cx: &gpui::App) -> (usize, usize) {
         let on_holder = |p: &PaneId| self.panes.get(p).is_some_and(|p| p.view.read(cx).on_holder());
         let leaves: Vec<String> =
-            self.panes.keys().map(|id| manifold_core::layout::leaf_id(*id)).collect();
+            self.panes.keys().map(|id| trunkr_core::layout::leaf_id(*id)).collect();
         let untabbed = self.launcher.holders().map_or(0, |h| h.running_except(&leaves));
         let kept = live.iter().filter(|p| on_holder(p)).count() + untabbed;
         (kept, live.len() + untabbed)
@@ -1372,7 +1372,7 @@ impl Workspace {
         self.boot = Boot::Fading;
         cx.notify();
         // At once while nothing moves.
-        let fade = manifold_ui::motion::duration(cx, BOOT_FADE_MS);
+        let fade = trunkr_ui::motion::duration(cx, BOOT_FADE_MS);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(fade).await;
             let _ = this.update(cx, |this, cx| {
@@ -1574,7 +1574,7 @@ impl Workspace {
         let before = self.tabs.active_index();
         let mut cell = serde_json::Map::new();
         cell.insert("ssh".into(), action.target.clone());
-        if let Some(home) = manifold_config::paths::home_dir() {
+        if let Some(home) = trunkr_config::paths::home_dir() {
             cell.insert("cwd".into(), home.to_string_lossy().into_owned().into());
         }
         let Some(ids) = self.tabs.open_grid_tab(&action.name, 1, 1, &[Some(cell)]) else { return };
@@ -1598,7 +1598,7 @@ impl Workspace {
             log::error!("workspace::SetTheme: there is no theme {:?}", action.id);
             return;
         };
-        self.apply_theme(manifold_core::theme_file::Palette::builtin(theme), None, cx);
+        self.apply_theme(trunkr_core::theme_file::Palette::builtin(theme), None, cx);
     }
 
     fn set_frame_size(&mut self, action: &SetFrameSize, _: &mut Window, cx: &mut Context<Self>) {
@@ -1663,7 +1663,7 @@ impl Workspace {
     /// follows, a sign-out is said once (it blocks nothing), and an account without a username
     /// is asked for one.
     fn account_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let signed_in = crate::account::state(cx).status != manifold_account::AuthStatus::LoggedOut;
+        let signed_in = crate::account::state(cx).status != trunkr_account::AuthStatus::LoggedOut;
         // The user's own Log out is answered by a toast; one by the server comes on its own. Any
         // signed-out state takes the mark: a Log out after the server's would leave it for later.
         // A deletion's sign-out is said by the deletion's own toast, which this one would replace.
@@ -1671,7 +1671,7 @@ impl Workspace {
         let by_hand = if signed_in { ByHand::No } else { crate::account::take_logout_by_hand(cx) };
         if self.signed_in == Some(true) && !signed_in {
             match by_hand {
-                ByHand::LogOut => manifold_ui::toast(window, cx, SIGNED_OUT),
+                ByHand::LogOut => trunkr_ui::toast(window, cx, SIGNED_OUT),
                 ByHand::Delete => {}
                 ByHand::No => self.notice("Account", SIGNED_OUT, cx),
             }
@@ -1747,7 +1747,7 @@ impl Workspace {
     /// shows its last screen, but nothing of theirs ends with them.
     pub(crate) fn ended_leaves(&self) -> Vec<String> {
         let ended = self.panes.keys().filter(|&&p| !self.is_live(p));
-        ended.map(|id| manifold_core::layout::leaf_id(*id)).collect()
+        ended.map(|id| trunkr_core::layout::leaf_id(*id)).collect()
     }
 
     fn is_live(&self, pane: PaneId) -> bool {
@@ -1785,7 +1785,7 @@ impl Workspace {
                 }
             });
         };
-        manifold_ui::confirm(window, cx, title, body, "Close tab", "Cancel", answer);
+        trunkr_ui::confirm(window, cx, title, body, "Close tab", "Cancel", answer);
     }
 
     fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
@@ -1843,7 +1843,7 @@ impl Workspace {
         let id = self.tabs.next_pane_id();
         if !self.tabs.split(self.active, dir, id, &launch) {
             // Its pane would be too small to use (#1187).
-            return manifold_ui::toast_refused(window, cx, NO_ROOM);
+            return trunkr_ui::toast_refused(window, cx, NO_ROOM);
         }
         self.start_pane(id, launch, window, cx);
         self.activate(id, window, cx);
@@ -1969,7 +1969,7 @@ impl Workspace {
         if self.side.front().is_some() {
             return;
         }
-        if self.esc.press(manifold_ui::mono_ms()) == EscPress::Exit {
+        if self.esc.press(trunkr_ui::mono_ms()) == EscPress::Exit {
             self.restore();
             cx.stop_propagation();
             cx.notify();
@@ -2079,7 +2079,7 @@ impl Workspace {
         if self.panes.contains_key(&action.id) {
             self.show_pane_of(&layout::leaf_id(action.id), window, cx);
         } else {
-            manifold_ui::toast_refused(window, cx, "Pane closed");
+            trunkr_ui::toast_refused(window, cx, "Pane closed");
         }
     }
 
@@ -2203,7 +2203,7 @@ impl Workspace {
 
     /// A divider's slim accent pill (`.divider::after`): faint under the pointer, strong while held.
     fn divider_pill(dir: Dir, held: bool, t: &ChromeTheme) -> Div {
-        let pill = div().absolute().rounded(manifold_ui::rpx(2.0)).bg(hsla(t.accent));
+        let pill = div().absolute().rounded(trunkr_ui::rpx(2.0)).bg(hsla(t.accent));
         let pill = if held {
             pill.opacity(0.95)
         } else {
@@ -2403,8 +2403,8 @@ impl Workspace {
                 match what {
                     Renamed::Pane(pane) => {
                         this.tabs.rename(pane, typed);
-                        if manifold_core::names::pane_name_cut(typed) {
-                            manifold_ui::toast(window, cx, manifold_core::names::NAME_CUT);
+                        if trunkr_core::pane_names::pane_name_cut(typed) {
+                            trunkr_ui::toast(window, cx, trunkr_core::pane_names::NAME_CUT);
                         }
                     }
                     // Left as its row borrowed it: the row goes on following its pane (#976).
@@ -2476,10 +2476,10 @@ impl Workspace {
     fn with_actions(&self, d: Div, cx: &mut Context<Self>) -> Div {
         d.on_action(cx.listener(Self::new_tab))
             .on_action(|_: &crate::account_card::SignIn, window, cx| {
-                crate::account_card::open(manifold_account::copy::Mode::Login, window, cx)
+                crate::account_card::open(trunkr_account::copy::Mode::Login, window, cx)
             })
             .on_action(|_: &crate::account_card::Register, window, cx| {
-                crate::account_card::open(manifold_account::copy::Mode::Register, window, cx)
+                crate::account_card::open(trunkr_account::copy::Mode::Register, window, cx)
             })
             .on_action(cx.listener(Self::open_home))
             .on_action(cx.listener(Self::open_folder))
@@ -2689,13 +2689,13 @@ impl Render for Workspace {
             .children(self.render_notices(&t, window, cx));
         // The overlay beside the content, not in it: no workspace key acts behind a dialog.
         let content = self.with_settings(content);
-        let root = manifold_ui::window_root(content, &self.overlay)
+        let root = trunkr_ui::window_root(content, &self.overlay)
             .capture_key_down(cx.listener(Self::way_back_key));
         self.with_hud(root, cx)
             // A question keeps the default font, whatever the theme sets (#997).
             .children(
-                manifold_ui::in_plain_font(|| self.render_agent_asks(&t, window, cx))
-                    .map(manifold_ui::plain_font),
+                trunkr_ui::in_plain_font(|| self.render_agent_asks(&t, window, cx))
+                    .map(trunkr_ui::plain_font),
             )
             .children(self.render_update_notice(&t, window, cx))
             .children(self.open.picker.as_ref().map(|(picker, _)| picker.clone()))
@@ -2721,10 +2721,10 @@ mod autosave_tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("data");
         std::fs::create_dir(&folder).unwrap();
-        let path = folder.join(manifold_config::paths::CONFIG_FILE);
-        let file = manifold_config::store::ConfigFile::open(
+        let path = folder.join(trunkr_config::paths::CONFIG_FILE);
+        let file = trunkr_config::store::ConfigFile::open(
             &path,
-            manifold_config::repair::Platform::current(),
+            trunkr_config::repair::Platform::current(),
         );
         let saver = file.saver();
         cx.update(|_, cx| cx.set_global(AppConfig(file)));
@@ -2763,8 +2763,8 @@ mod autosave_tests {
 #[cfg(test)]
 mod close_tests {
     use super::*;
-    use manifold_core::session::Tab;
     use serde_json::json;
+    use trunkr_core::session::Tab;
 
     fn draw(cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| {
@@ -2780,12 +2780,11 @@ mod close_tests {
         cx: &mut gpui::TestAppContext,
         both: bool,
     ) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
-        let file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
         let tab = |tree| Tab { title: "Agents".into(), tree, workspace_id: None, open_root: None };
@@ -2863,7 +2862,7 @@ mod close_tests {
     fn a_pane_brought_forward_under_a_dialog_gets_the_keys_after_it(cx: &mut gpui::TestAppContext) {
         let (view, cx) = tearoff::tests::setup(cx);
         cx.update(|window, cx| {
-            manifold_ui::confirm(window, cx, "Close?", "Body", "Close", "Cancel", |_, _, _| {});
+            trunkr_ui::confirm(window, cx, "Close?", "Body", "Close", "Cancel", |_, _, _| {});
         });
         cx.run_until_parked();
         let keys = |cx: &mut gpui::VisualTestContext| {

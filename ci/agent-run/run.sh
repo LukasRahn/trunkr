@@ -6,12 +6,12 @@
 #
 # The app, on a fresh data folder with Pulse and the agent tools on (all allowed, as the user's
 # "Allow all" would), runs the real Claude Code (npm, the version below) in a pane. Claude Code
-# talks to the scripted fake model (model.mjs), which plays the scenarios: Manifold's tools reach
+# talks to the scripted fake model (model.mjs), which plays the scenarios: Trunkr's tools reach
 # the app with the pane's token, a pane is named, a hand_off starts a helper,
 # send_to_pane gives it more work, and wait_for_pane hears it done and then needing the
-# user (Claude Code's own permission prompt, reported by Manifold's hook). Then it starts OpenCode
+# user (Claude Code's own permission prompt, reported by Trunkr's hook). Then it starts OpenCode
 # and Codex (npm, the versions below) with run_in_pane against the same fake model: OpenCode calls
-# Manifold's tools and reports its status through Manifold's plugin, Codex's status is its title.
+# Trunkr's tools and reports its status through Trunkr's plugin, Codex's status is its title.
 # Discord and the sounds (#1008): the app talks to a fake Discord (discord.mjs, discord.jsonl), and
 # plays its chimes with a fake `paplay` (bin/), which keeps each file it was given in played/.
 #
@@ -31,7 +31,7 @@ mkdir -p "$out"
 : > "$out/proxy-codex.jsonl"
 rm -rf "$out/played"
 # Nothing of the shell that started this run reaches the app or its panes' agents: a session's own
-# Claude Code, Manifold or model settings.
+# Claude Code, Trunkr or model settings.
 for v in $(compgen -e | grep -E '^(CLAUDE|CCR_|ANTHROPIC|MANIFOLD|NO_COLOR$|OPENAI|CODEX_|OPENCODE_)'); do unset "$v"; done
 # An empty home: the app's data folder, Claude Code's settings and the shells' dotfiles stay out
 # of the runner's own.
@@ -64,14 +64,14 @@ node -e '
   }))' "$HOME/.claude.json" "$work" "$key"
 
 # The plain permission mode (auto mode's check runs on Anthropic's server, which is not here) with
-# Manifold's tools allowed, as a user who trusts them would: Bash still asks (the helper's prompt).
+# Trunkr's tools allowed, as a user who trusts them would: Bash still asks (the helper's prompt).
 mkdir -p "$HOME/.claude"
 cat > "$HOME/.claude/settings.json" <<'EOF'
 {"permissions":{"defaultMode":"default","allow":["mcp__plugin_manifold_manifold"]}}
 EOF
 
 # OpenCode on the fake model, as an OpenAI-compatible provider, with nothing to fetch: its plugin
-# package goes into both of its config folders (its own and the one Manifold names in its panes)
+# package goes into both of its config folders (its own and the one Trunkr names in its panes)
 # now, as it would install it from npm at its start.
 mkdir -p "$HOME/.config/opencode"
 cat > "$HOME/.config/opencode/opencode.json" <<'EOF'
@@ -139,7 +139,7 @@ node "$here/proxy.mjs" 8791 "$out" proxy-codex.jsonl > "$out/proxy-codex.log" 2>
 proxy_codex=$!
 sleep 1
 
-export CI=1 MANIFOLD_DISCORD_IPC=$HOME/discord-ipc-0 AGENT_RUN_OUT=$out
+export CI=1 TRUNKR_DISCORD_IPC=$HOME/discord-ipc-0 AGENT_RUN_OUT=$out
 # Every request to another host goes to the fake proxy, which refuses and logs it.
 for v in HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy; do export "$v=http://127.0.0.1:8790"; done
 export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost

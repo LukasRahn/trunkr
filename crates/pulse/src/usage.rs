@@ -24,9 +24,9 @@ use std::time::SystemTime;
 use chrono::{
     DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, Offset, TimeZone,
 };
-use manifold_config::format::parse;
-use manifold_config::paths::is_safe_id;
 use serde_json::Value;
+use trunkr_config::format::parse;
+use trunkr_config::paths::is_safe_id;
 
 use crate::notes::has_suffix_ci;
 

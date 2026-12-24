@@ -1,4 +1,4 @@
-//! Motion (#192): whether the UI animates and how fast. UI-free; the `manifold_ui::motion` global
+//! Motion (#192): whether the UI animates and how fast. UI-free; the `trunkr_ui::motion` global
 //! applies it, and every animation takes its duration from there.
 //!
 //! Two settings of the native app only: `motion` (`system`, `on`, `off`) and `motionSpeed`

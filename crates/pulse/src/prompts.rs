@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use manifold_config::atomic::write_atomic;
-use manifold_core::js::js_space;
-use manifold_core::picker::{fuzzy_filter, push_mru};
 use serde_json::json;
+use trunkr_config::atomic::write_atomic;
+use trunkr_core::js::js_space;
+use trunkr_core::picker::{fuzzy_filter, push_mru};
 
 use crate::notes::{
     Expect, Note, NoteError, create_note_in_dir, delete_note_in_dir, failed, normalize_slug,

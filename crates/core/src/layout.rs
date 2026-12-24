@@ -2,7 +2,7 @@
 //! JSON a workspace or `lastLayout` stores), UI-free and `cargo test`-able.
 //!
 //! The app names a pane by a [`PaneId`]; in the tree it is the leaf `pane-<id>`, the id Electron's
-//! `nextId('pane')` would have made and the one the shell sees as `MANIFOLD_PANE_ID`. Split ids
+//! `nextId('pane')` would have made and the one the shell sees in its environment. Split ids
 //! come from the same counter (`split-<n>`), as in Electron. Operations take the focused pane as
 //! an explicit argument — focus lives in the app, not here.
 
@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use std::collections::HashSet;
 
-use crate::names::{clamp_pane_name, is_first_name, name_note, pick_name};
+use crate::pane_names::{clamp_pane_name, is_first_name, name_note, pick_name};
 use crate::shell::PaneLaunch;
 use crate::tree::{self, Edge, Ids, Node};
 
@@ -413,7 +413,7 @@ impl Tabs {
         }
     }
 
-    /// Gives `pane` a session colour (a `#rrggbb` of [`crate::names::SESSION_COLORS`]), or none.
+    /// Gives `pane` a session colour (a `#rrggbb` of [`crate::pane_names::SESSION_COLORS`]), or none.
     pub fn set_color(&mut self, pane: PaneId, color: Option<&str>) {
         let value = color.map_or(Value::Null, Value::from);
         self.set_meta(pane, Map::from_iter([("color".to_owned(), value)]));
@@ -551,7 +551,7 @@ impl Tabs {
     }
 
     /// The pane id kept terminal `key` (`pane-<n>` or `pane-<n>@<pid>`) had, when no open pane
-    /// has it (#807): reopened under it, its shell's `MANIFOLD_PANE_ID` stays true. Else a fresh
+    /// has it (#807): reopened under it, its shell's variable stays true. Else a fresh
     /// one.
     pub fn id_for_kept(&mut self, key: &str) -> PaneId {
         let leaf = key.split_once('@').map_or(key, |(leaf, _)| leaf);
@@ -1936,7 +1936,7 @@ mod tests {
             [1, 2, 3, 4, p, q].iter().map(|&x| tabs.name_of(x).unwrap()).collect();
         let unique: HashSet<&str> = names.iter().copied().collect();
         assert_eq!(unique.len(), 6, "{names:?}");
-        assert!(names.iter().all(|n| crate::names::PANE_NAMES.contains(n)), "{names:?}");
+        assert!(names.iter().all(|n| crate::pane_names::PANE_NAMES.contains(n)), "{names:?}");
         // Another seed, other names: they are drawn, not handed out in list order.
         let other = Tabs::new(&plain(&[1, 2, 3, 4]), 8);
         let theirs: Vec<&str> = (1..=4).map(|x| other.name_of(x).unwrap()).collect();
@@ -1951,7 +1951,7 @@ mod tests {
             .push(plain_tab("T".into(), json!({"type": "leaf", "id": "pane-90", "name": ""})));
         tabs.reopen();
         let got = tabs.name_of(90).unwrap();
-        assert!(crate::names::PANE_NAMES.contains(&got) && !before.contains(got), "{got}");
+        assert!(crate::pane_names::PANE_NAMES.contains(&got) && !before.contains(got), "{got}");
     }
 
     #[test]

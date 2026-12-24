@@ -11,7 +11,7 @@
 # updater's folder and `~/Applications` are the test's, never the user's. The keychain search list
 # and default keychain may be the user's own whatever HOME says: the run keeps both and puts them
 # back at the end. The test bundle has an id of its own, so LaunchServices never takes it for the installed
-# Manifold. Never the real signing key, nothing published.
+# Trunkr. Never the real signing key, nothing published.
 #
 # Builds debug builds (only those take a test feed) of the version 0.0.1 and 0.0.2: it writes the
 # version into crates/app/Cargo.toml and Cargo.lock and puts both back at the end (a run killed
@@ -114,10 +114,10 @@ target=${CARGO_TARGET_DIR:-$root/target}
 dmg_of() {
   local version=$1 stage=$work/stage-$1
   sed -i '' -E "s/^version = \"[0-9.]+\"/version = \"$version\"/" crates/app/Cargo.toml
-  cargo build -p manifold -p manifold_askpass -p manifold_holder ${features[@]+"${features[@]}"}
+  cargo build -p manifold -p trunkr_askpass -p trunkr_holder ${features[@]+"${features[@]}"}
   local bundle=$stage/Manifold.app
   mkdir -p "$bundle/Contents/MacOS"
-  for name in manifold-native manifold-askpass manifold-holder; do
+  for name in manifold-native trunkr-askpass trunkr-holder; do
     cp "$target/debug/$name" "$bundle/Contents/MacOS/$name"
   done
   sed "s/@VERSION@/$version/g" ci/macos/Info.plist > "$bundle/Contents/Info.plist"
@@ -125,11 +125,11 @@ dmg_of() {
   /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$plist"
   /usr/libexec/PlistBuddy -c 'Add :LSEnvironment dict' \
     -c "Add :LSEnvironment:TRUNKR_TEST_HOME string $home" \
-    -c 'Add :LSEnvironment:MANIFOLD_DISCORD_OFF string 1' "$plist"
+    -c 'Add :LSEnvironment:TRUNKR_DISCORD_OFF string 1' "$plist"
   plutil -lint "$plist" > /dev/null
   codesign --force --deep --sign - "$bundle"
   mkdir -p "$work/dist-$version"
-  hdiutil create -quiet -volname Manifold -srcfolder "$stage" -format UDZO -ov \
+  hdiutil create -quiet -volname Trunkr -srcfolder "$stage" -format UDZO -ov \
     "$work/dist-$version/Manifold-$version-universal.dmg"
 }
 dmg_of 0.0.1
@@ -193,8 +193,8 @@ action workspace::RestartToUpdate
 picture asked
 click "Restart & update"
 EOF
-RUST_LOG=${RUST_LOG:-info} TRUNKR_TEST_HOME=$home HOME=$home MANIFOLD_DISCORD_OFF=1 \
-  MANIFOLD_UPDATE_URL=$url MANIFOLD_UPDATE_PUBKEY=$(base64 < "$work/test-pub.pem" | tr -d '\n') \
+RUST_LOG=${RUST_LOG:-info} TRUNKR_TEST_HOME=$home HOME=$home TRUNKR_DISCORD_OFF=1 \
+  TRUNKR_UPDATE_URL=$url TRUNKR_UPDATE_PUBKEY=$(base64 < "$work/test-pub.pem" | tr -d '\n') \
   "$exe" --script "$work/restart.txt" --script-out "$out/script-out" > "$work/n.log" 2>&1 &
 n=$!
 for _ in $(seq 300); do

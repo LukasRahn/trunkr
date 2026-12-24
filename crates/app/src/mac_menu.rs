@@ -4,10 +4,10 @@
 //! runners check it, and used on macOS only.
 
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, Window, actions};
-use manifold_ui::text_input_actions as text;
+use trunkr_ui::text_input_actions as text;
 
-use manifold_core::flags::Flags;
-use manifold_core::keep_terminals::KeepTerminals;
+use trunkr_core::flags::Flags;
+use trunkr_core::keep_terminals::KeepTerminals;
 
 use crate::workspace::{ClosePane, OpenSettings, SplitDown, SplitRight, ToggleMaximize, Workspace};
 
@@ -41,18 +41,18 @@ pub fn menus() -> Vec<Menu> {
     let mut app = vec![
         MenuItem::action("Settings\u{2026}", OpenSettings),
         MenuItem::separator(),
-        MenuItem::action("Hide Manifold", Hide),
+        MenuItem::action("Hide Trunkr", Hide),
         MenuItem::action("Hide Others", HideOthers),
         MenuItem::action("Show All", ShowAll),
         MenuItem::separator(),
-        MenuItem::action("Quit Manifold", Quit),
+        MenuItem::action("Quit Trunkr", Quit),
     ];
     // #765: with terminals kept, a quit that ends them whatever the setting says.
     if Flags::this_build().keep_terminals {
         app.push(MenuItem::action("Quit and End Terminals", QuitAndEnd));
     }
     vec![
-        Menu::new("Manifold").items(app),
+        Menu::new("Trunkr").items(app),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", text::Undo, OsAction::Undo),
             MenuItem::os_action("Redo", text::Redo, OsAction::Redo),

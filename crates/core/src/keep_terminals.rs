@@ -37,7 +37,7 @@ impl KeepTerminals {
 }
 
 /// The body of "Keep terminals running?": the `kept` terminals, then what the quit ends anyway
-/// (`others`: sessions that run in no holder) and loses (`unsaved`), as "Quit Manifold?" says it.
+/// (`others`: sessions that run in no holder) and loses (`unsaved`), as "Quit Trunkr?" says it.
 pub fn keep_question(kept: usize, others: usize, unsaved: &[String]) -> String {
     let running = if kept == 1 {
         "1 terminal is running.".to_owned()

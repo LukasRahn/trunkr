@@ -1,4 +1,4 @@
-//! The 30-day token total (`manifold_pulse::usage`) against frozen answers: the random transcript
+//! The 30-day token total (`trunkr_pulse::usage`) against frozen answers: the random transcript
 //! trees and timestamp strings of `FIXTURE_SEED`, and the answers in `fixtures/usage-electron.json`
 //! (made in UTC, so it runs anywhere).
 //!
@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use chrono::{TimeZone, Utc};
-use manifold_pulse::usage::{Transcripts, date_parse, month_tokens};
 use serde_json::{Value, json};
+use trunkr_pulse::usage::{Transcripts, date_parse, month_tokens};
 
 const FIXTURE_SEED: u64 = 0x5eed_2026_0921;
 const FIXTURE_CASES: usize = 200;

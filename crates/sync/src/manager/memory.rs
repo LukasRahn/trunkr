@@ -19,24 +19,24 @@ use crate::store::account_key;
 use crate::vault::{self, MemoryError, Vmk};
 use aes_gcm::aead::OsRng;
 use aes_gcm::aead::rand_core::RngCore;
-use manifold_account::manager::{MemoryBlob, MemoryPut, SyncError};
-use manifold_config::format::to_compact;
-use manifold_core::path_links::is_under;
-use manifold_core::picker::label_from_cwd;
-use manifold_pulse::memory::Profile;
-use manifold_pulse::memory::sync::{
-    self as folders, Found, Key, MemoryFolder, ReadBucket, Sharer, Signature, Stamp, Wait,
-    WriteError, owner,
-};
-use manifold_secrets::Zeroizing;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use trunkr_account::manager::{MemoryBlob, MemoryPut, SyncError};
+use trunkr_config::format::to_compact;
+use trunkr_core::path_links::is_under;
+use trunkr_core::picker::label_from_cwd;
+use trunkr_pulse::memory::Profile;
+use trunkr_pulse::memory::sync::{
+    self as folders, Found, Key, MemoryFolder, ReadBucket, Sharer, Signature, Stamp, Wait,
+    WriteError, owner,
+};
+use trunkr_secrets::Zeroizing;
 
-/// Where this device keeps the buckets it syncs, in the config's `ui` (never synced): per Manifold
+/// Where this device keeps the buckets it syncs, in the config's `ui` (never synced): per Trunkr
 /// account by its store's name ([`account_key`]), a list of bucket keys (`ws:<id>`,
 /// `folder:<path>`).
 pub const MEMORY_KEYS: &str = "memorySync";
@@ -86,7 +86,7 @@ pub fn set_memory_sync(config: &Config, account: &str, key: &str, on: bool) -> C
     out
 }
 
-/// This device's memory folders as the round sees them: `manifold_pulse::memory::sync`'s, which a
+/// This device's memory folders as the round sees them: `trunkr_pulse::memory::sync`'s, which a
 /// test can step in between.
 pub trait MemoryDisk: Send + Sync {
     /// The Claude profiles whose memory can sync here: System, then the accounts of `config`.
@@ -162,7 +162,7 @@ pub enum MemoryProblem {
     },
     /// The server's notes of this vault do not open ("Replace with this device's notes").
     Unreadable,
-    /// A newer Manifold wrote them: update this one.
+    /// A newer Trunkr wrote them: update this one.
     Newer,
     /// This device has no keystore: the base cannot be kept, so no notes sync.
     NoKeystore,
@@ -613,7 +613,7 @@ impl SyncManager {
         let rev = pulled.as_ref().map_or(0, |b| b.rev);
 
         // 1. What the server holds, checked in this order: no notes, another vault, a newer
-        // Manifold's, notes that do not open.
+        // Trunkr's, notes that do not open.
         let (mut replaced, mut use_mine) = (false, false);
         let named = pulled.as_ref().and_then(|b| b.envelope.as_deref());
         let theirs = match named {
@@ -1063,7 +1063,7 @@ impl SyncManager {
         });
     }
 
-    /// A delete the user made in Manifold's memory panel (a move out of the bucket too), of the
+    /// A delete the user made in Trunkr's memory panel (a move out of the bucket too), of the
     /// note `name` in the memory folder `dir`: it reaches the other devices without the
     /// mass-delete question. Called once the note is gone, and never on the UI thread (#888): it
     /// waits for a running round, which holds its lock across its requests. A note this device

@@ -1,6 +1,6 @@
 //! The link under the pointer: the visible row's whole logical line (the rows it wraps across, as
-//! xterm's `_getWindowedLineStrings` joins them), its web links (`manifold_core::links`) and, where
-//! the pane links them, its file paths (`manifold_core::terminal_paths`, #848), and the cells the
+//! xterm's `_getWindowedLineStrings` joins them), its web links (`trunkr_core::links`) and, where
+//! the pane links them, its file paths (`trunkr_core::terminal_paths`, #848), and the cells the
 //! one under the pointer covers.
 //!
 //! The line is read off the grid into a [`LogicalLine`] of its own first: whether a path is a real
@@ -13,10 +13,8 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Term, viewport_to_point};
-use manifold_core::links::find_urls;
-use manifold_core::terminal_paths::{
-    MAX_PATH_CANDIDATES, find_terminal_paths, pick_non_overlapping,
-};
+use trunkr_core::links::find_urls;
+use trunkr_core::terminal_paths::{MAX_PATH_CANDIDATES, find_terminal_paths, pick_non_overlapping};
 
 /// How far a logical line is followed up and down (xterm stops at 2048 characters).
 pub(crate) const MAX_ROWS: usize = 64;
@@ -340,6 +338,6 @@ mod tests {
         assert_eq!(unique.len(), asked.len(), "a path was asked about twice");
         // The scanner stops at the cap already (32 matches: 16 paths, each printed twice).
         assert_eq!(asked.len(), 16);
-        assert!(asked.len() <= manifold_core::terminal_paths::MAX_PATH_CANDIDATES);
+        assert!(asked.len() <= trunkr_core::terminal_paths::MAX_PATH_CANDIDATES);
     }
 }

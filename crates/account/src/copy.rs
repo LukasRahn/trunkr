@@ -309,7 +309,7 @@ pub fn status_line(auth: &AuthState) -> &'static str {
 }
 
 /// What offline means, in the account button's tooltip: no deadline, and nothing lost.
-pub const OFFLINE_HINT: &str = "The Manifold account server has not answered lately. You stay \
+pub const OFFLINE_HINT: &str = "The Trunkr account server has not answered lately. You stay \
                                 signed in and your terminals are unaffected; Settings Sync \
                                 resumes when it answers again.";
 
@@ -409,7 +409,7 @@ pub fn totp_value(typed: &str, backup: bool) -> Result<String, &'static str> {
 /// The username dialog's text: why, and what a name may hold.
 pub fn username_body() -> String {
     format!(
-        "Your public name on the Manifold leaderboard. {USERNAME_MIN}–{USERNAME_MAX} characters: \
+        "Your public name on the Trunkr leaderboard. {USERNAME_MIN}–{USERNAME_MAX} characters: \
          letters, digits, - and _. You can hide yourself from the leaderboard any time in Settings."
     )
 }
@@ -626,7 +626,7 @@ pub fn device_rows(devices: &[Device], date: impl Fn(i64) -> String) -> Vec<Devi
 /// A failed change of a sign-in method or a device as a toast (#634).
 pub fn methods_error_text(code: &Code) -> &'static str {
     match code {
-        Code::AccountExists => "That account belongs to another Manifold account.",
+        Code::AccountExists => "That account belongs to another Trunkr account.",
         Code::LastMethod => LAST_WAY_IN,
         Code::NotFound => "It was already gone.",
         Code::ReauthRequired => "Confirm it\u{2019}s you again, then try once more.",

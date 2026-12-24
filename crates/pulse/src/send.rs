@@ -1,7 +1,7 @@
 //! Getting one line to a pane's agent: typed into its input only while it sits at its own prompt,
 //! and as one clean line.
 
-use manifold_core::js::js_space;
+use trunkr_core::js::js_space;
 
 use crate::wait::wait_kind_of;
 use crate::{Agent, Key, PulseInfo, Status, strippable};

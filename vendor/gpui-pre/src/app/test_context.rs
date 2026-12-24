@@ -1008,7 +1008,7 @@ impl VisualTestContext {
         self.simulate_window_visibility_change(self.window, visibility);
     }
 
-    /// Manifold: an accessibility client connects to the window (see
+    /// Trunkr: an accessibility client connects to the window (see
     /// [`TestWindow::simulate_a11y_activation`]); the tree is built from the next frame on.
     pub fn simulate_a11y_activation(&mut self) {
         self.cx.test_window(self.window).simulate_a11y_activation();

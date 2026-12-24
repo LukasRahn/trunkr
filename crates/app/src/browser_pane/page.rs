@@ -27,7 +27,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use async_channel::Sender;
-use manifold_core::browser_pane::{
+use trunkr_core::browser_pane::{
     Kept, Zone, host_of, sign_in_url, subframe_allowed, top_frame_url,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -162,7 +162,7 @@ impl Page {
         }
     }
 
-    /// Loads `url`, which the caller has judged ([`manifold_core::browser_pane`]); the guard
+    /// Loads `url`, which the caller has judged ([`trunkr_core::browser_pane`]); the guard
     /// judges every navigation again, and keeps the page in `url`'s zone.
     pub fn navigate(&self, url: &str, zone: Zone) {
         self.local.set(zone);

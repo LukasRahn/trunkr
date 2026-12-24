@@ -1,5 +1,5 @@
 //! The MCP library in the app (#629, flag `MCP_LIBRARY`; its rules are
-//! `manifold_core::mcp_library`'s): the catalog Settings shows, and the installed servers in the
+//! `trunkr_core::mcp_library`'s): the catalog Settings shows, and the installed servers in the
 //! config.
 //!
 //! The catalog is the one this build ships until the first look. A look happens when the user
@@ -14,17 +14,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{App, Global};
-use manifold_account::transport::{HttpTransport, Method, Request, Transport};
-use manifold_config::atomic::write_atomic;
-use manifold_core::agent_tools::{HELPER_VAR, SOCK_VAR, TOKEN_VAR};
-use manifold_core::mcp_import::{self, Found, Import};
-use manifold_core::mcp_library::{
+use trunkr_account::transport::{HttpTransport, Method, Request, Transport};
+use trunkr_config::atomic::write_atomic;
+use trunkr_core::agent_tools::{HELPER_VAR, SOCK_VAR, TOKEN_VAR};
+use trunkr_core::mcp_import::{self, Found, Import};
+use trunkr_core::mcp_library::{
     self as library, CATALOG_FILE, CATALOG_URL, Catalog, MAX_CATALOG, RUNNERS, Run, Server,
 };
-use manifold_core::mcp_probe::{self as probe, Heard, PROBE_SECS, Verdict};
-use manifold_process::{Io, Launch, spawn};
-use manifold_secrets::{SafeStorage, Zeroizing, decode_stored_key, is_js_whitespace};
-use manifold_update::updater::{Fetch, HttpFetch};
+use trunkr_core::mcp_probe::{self as probe, Heard, PROBE_SECS, Verdict};
+use trunkr_process::{Io, Launch, spawn};
+use trunkr_secrets::{SafeStorage, Zeroizing, decode_stored_key, is_js_whitespace};
+use trunkr_update::updater::{Fetch, HttpFetch};
 
 /// Where the list shown came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +82,7 @@ fn kept_file(cx: &App) -> Option<PathBuf> {
 /// Where the list is fetched from. A debug build takes another address (a test list, which may
 /// be `http://` on this computer); what ships asks the website only.
 fn catalog_url() -> String {
-    let test = std::env::var("MANIFOLD_MCP_CATALOG_URL").ok().filter(|u| !u.is_empty());
+    let test = std::env::var("TRUNKR_MCP_CATALOG_URL").ok().filter(|u| !u.is_empty());
     test.filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| CATALOG_URL.into())
 }
 
@@ -192,7 +192,7 @@ pub fn ask_registry(url: String) -> async_channel::Receiver<Option<String>> {
         return rx;
     }
     let asked = move || {
-        let limit = manifold_core::mcp_registry::MAX_ANSWER;
+        let limit = trunkr_core::mcp_registry::MAX_ANSWER;
         let _ = tx.send_blocking(HttpFetch::new().text(&url, limit));
     };
     if thread::Builder::new().name("mcp-registry".into()).spawn(asked).is_err() {
@@ -338,7 +338,7 @@ fn test_address(url: &str) -> Verdict {
     let request = Request { method: Method::Post, url, token: None, body, timeout: None };
     // A server on this computer answers in plain http, which a release build's own transport
     // refuses (#908); `url_ok` let only such an address be http.
-    let transport = match manifold_core::browser_pane::is_local_url(&request.url) {
+    let transport = match trunkr_core::browser_pane::is_local_url(&request.url) {
         true => HttpTransport::local(),
         false => HttpTransport::new(),
     };
@@ -364,9 +364,9 @@ fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdi
     };
     let mut env: Vec<(String, Option<String>)> =
         run.env.into_iter().map(|(k, v)| (k, Some(v))).collect();
-    // Never the way into a Manifold this app was started from.
+    // Never the way into a Trunkr this app was started from.
     env.extend([HELPER_VAR, SOCK_VAR, TOKEN_VAR].map(|key| (key.to_owned(), None)));
-    let cwd = manifold_config::paths::home_dir().unwrap_or_else(std::env::temp_dir);
+    let cwd = trunkr_config::paths::home_dir().unwrap_or_else(std::env::temp_dir);
     let running = match spawn(&Launch { program, args: run.args }, &cwd, &env) {
         Ok(running) => running,
         Err(e) => return Verdict::Failed(format!("Did not start: {e}")),
@@ -418,9 +418,9 @@ pub struct OtherApp {
 
 /// Where the other apps keep their servers on this computer.
 fn sources() -> Vec<(&'static str, Option<PathBuf>, bool)> {
-    let home = manifold_config::paths::home_dir();
+    let home = trunkr_config::paths::home_dir();
     let at = |rest: &[&str]| home.as_ref().map(|h| rest.iter().fold(h.clone(), |p, r| p.join(r)));
-    let desktop = manifold_config::paths::config_dir()
+    let desktop = trunkr_config::paths::config_dir()
         .map(|c| c.join("Claude").join("claude_desktop_config.json"));
     vec![
         ("Claude Code", at(&[".claude.json"]), false),
@@ -487,8 +487,8 @@ mod tests {
     #[gpui::test]
     fn an_import_that_fails_partway_installs_nothing(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            let platform = manifold_config::repair::Platform::current();
-            let config = manifold_config::store::ConfigFile::detached(platform);
+            let platform = trunkr_config::repair::Platform::current();
+            let config = trunkr_config::store::ConfigFile::detached(platform);
             cx.set_global(crate::config::AppConfig(config));
             let address = Found {
                 name: "Docs".into(),
@@ -541,16 +541,17 @@ mod tests {
     #[test]
     fn a_test_says_that_a_program_works_and_how_many_tools_it_has() {
         let answers = r#"
-            [ "$KEY-$PLAIN-${MANIFOLD_TOOLS_TOKEN:-none}" = opened-plain-none ] || exit 9
+            [ "$KEY-$PLAIN-${TOOLS_TOKEN:-none}" = opened-plain-none ] || exit 9
             read first; echo 'starting up...'
             echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
             read second; read third
             echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"a"},{"name":"b"}]}}'
             sleep 60
-        "#;
+        "#
+        .replace("TOOLS_TOKEN", trunkr_core::names::TOOLS_TOKEN_VAR);
         let started = Instant::now();
         for on in [true, false] {
-            let verdict = test_program(&scripted(answers, on), &open);
+            let verdict = test_program(&scripted(&answers, on), &open);
             assert_eq!(verdict, Verdict::Works { tools: 2, more: false }, "on: {on}");
         }
         assert!(started.elapsed() < Duration::from_secs(30), "it waited for the program's end");

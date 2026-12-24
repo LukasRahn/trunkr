@@ -1175,7 +1175,7 @@ mod tests {
             ("/etc/php/php.INI", Lang::Ini),
             ("Cargo.toml", Lang::Ini),
             ("app.properties", Lang::Ini),
-            ("manifold.desktop", Lang::Ini),
+            ("trunkr.desktop", Lang::Ini),
             (".bashrc", Lang::Shell),
             ("/home/u/.zshrc", Lang::Shell),
             (".profile", Lang::Shell),

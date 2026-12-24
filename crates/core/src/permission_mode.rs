@@ -38,7 +38,7 @@ const NO_SESSION: [&str; 9] =
 const PROGRAMS: [&str; 5] = ["claude", "claude.exe", "claude.cmd", "claude.ps1", "claude-code"];
 
 /// The words after `claude` of a line of plain words (the resume's rule in
-/// `manifold_pulse::agent_session`): no quote, `&&`, `|` or `$`, so a word is a word. Only a blank
+/// `trunkr_pulse::agent_session`): no quote, `&&`, `|` or `$`, so a word is a word. Only a blank
 /// or a tab parts two: a shell takes any other space as part of the word.
 fn claude_words(line: &str) -> Option<Vec<&str>> {
     let plain = |w: &str| w.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@+=:,./-".contains(&b));

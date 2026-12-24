@@ -16,12 +16,12 @@ case $arch in
   amd64|arm64) ;;
   *) fail "unsupported architecture: $arch" ;;
 esac
-for name in manifold-native manifold-askpass manifold-holder; do
+for name in manifold-native trunkr-askpass trunkr-holder; do
   [[ -f $bins/$name && -x $bins/$name ]] || fail "missing executable: $name"
 done
 
 # Refuse a cross-built or non-ELF payload instead of mislabelling it with the host architecture.
-python3 - "$arch" "$bins/manifold-native" "$bins/manifold-askpass" "$bins/manifold-holder" <<'PY'
+python3 - "$arch" "$bins/manifold-native" "$bins/trunkr-askpass" "$bins/trunkr-holder" <<'PY'
 import pathlib
 import struct
 import sys
@@ -45,8 +45,8 @@ stage=$(mktemp -d -t manifold-package.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 payload=$stage/payload
 install -Dm755 -- "$bins/manifold-native" "$payload/usr/bin/manifold-native"
-install -Dm755 -- "$bins/manifold-askpass" "$payload/usr/bin/manifold-askpass"
-install -Dm755 -- "$bins/manifold-holder" "$payload/usr/bin/manifold-holder"
+install -Dm755 -- "$bins/trunkr-askpass" "$payload/usr/bin/trunkr-askpass"
+install -Dm755 -- "$bins/trunkr-holder" "$payload/usr/bin/trunkr-holder"
 install -Dm644 -- "$resources/manifold-native.desktop" \
   "$payload/usr/share/applications/manifold-native.desktop"
 install -Dm644 -- "$resources/manifold-native.svg" \
@@ -62,15 +62,15 @@ cat > "$stage/debian/control" <<'CONTROL'
 Source: manifold-native
 Section: devel
 Priority: optional
-Maintainer: Manifold <noreply@rahnlab.de>
+Maintainer: Trunkr <noreply@rahnlab.de>
 
 Package: manifold-native
 Architecture: any
-Description: Native Manifold terminal workspace prototype
+Description: Native Trunkr terminal workspace prototype
 CONTROL
 shlibs=$(cd "$stage" && dpkg-shlibdeps -O \
-  -e"$payload/usr/bin/manifold-native" -e"$payload/usr/bin/manifold-askpass" \
-  -e"$payload/usr/bin/manifold-holder")
+  -e"$payload/usr/bin/manifold-native" -e"$payload/usr/bin/trunkr-askpass" \
+  -e"$payload/usr/bin/trunkr-holder")
 depends=${shlibs#shlibs:Depends=}
 [[ $depends != "$shlibs" && -n $depends && $depends != *$'\n'* ]] || fail 'no shared-library dependencies'
 # gpui loads some graphics libraries at runtime; ELF dependency scanning cannot see them.
@@ -86,11 +86,11 @@ Version: $version
 Section: devel
 Priority: optional
 Architecture: $arch
-Maintainer: Manifold <noreply@rahnlab.de>
+Maintainer: Trunkr <noreply@rahnlab.de>
 Installed-Size: $size
 Depends: $depends, $runtime
 Recommends: gnome-keyring
-Description: Native Manifold terminal workspace prototype
+Description: Native Trunkr terminal workspace prototype
  Native Rust terminal workspace with tabs, splits and SSH.
  Uses a separate data folder alongside the Electron app.
 CONTROL

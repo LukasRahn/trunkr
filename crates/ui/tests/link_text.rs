@@ -8,8 +8,8 @@ use gpui::{
     Context, ElementId, Entity, Modifiers, StyledText, TestAppContext, VisualTestContext, Window,
     div, point, prelude::*, px,
 };
-use manifold_core::timers::TooltipClock;
-use manifold_ui::{OverlayHost, link_text, window_root};
+use trunkr_core::timers::TooltipClock;
+use trunkr_ui::{OverlayHost, link_text, window_root};
 
 /// "plain text " (bytes 0 to 11), the link "the login page" (11 to 25), " more", in 10 px type:
 /// on gpui's test platform a character is 6 px wide, so the link runs from 66 to 150 px.
@@ -50,7 +50,7 @@ fn wait_for_tip(cx: &mut VisualTestContext) {
 
 #[gpui::test]
 fn a_links_target_shows_in_its_tooltip(cx: &mut TestAppContext) {
-    cx.update(manifold_ui::init);
+    cx.update(trunkr_ui::init);
     let (root, cx) =
         cx.add_window_view(|window, cx| Root { overlay: OverlayHost::install(window, cx) });
     cx.update(|window, _| window.activate_window());

@@ -10,8 +10,8 @@ use gpui::{
     Context, Entity, FocusHandle, Modifiers, Pixels, Point, TestAppContext, VisualTestContext,
     Window, div, point, prelude::*, px,
 };
-use manifold_core::motion::{Mode, Motion, Speed};
-use manifold_ui::{OverlayHost, confirm, motion, window_root};
+use trunkr_core::motion::{Mode, Motion, Speed};
+use trunkr_ui::{OverlayHost, confirm, motion, window_root};
 
 struct Root {
     overlay: Entity<OverlayHost>,
@@ -35,7 +35,7 @@ impl Render for Root {
 
 fn setup(cx: &mut TestAppContext, m: Motion) -> (Entity<Root>, &mut VisualTestContext) {
     cx.update(|cx| {
-        manifold_ui::init(cx);
+        trunkr_ui::init(cx);
         motion::set(cx, m);
         motion::set_os_reduced(cx, false);
     });

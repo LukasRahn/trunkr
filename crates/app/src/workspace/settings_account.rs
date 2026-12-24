@@ -1,15 +1,15 @@
-//! Settings › Manifold account's "Sign-in methods" and "Devices" (#634): pulled fresh from the
+//! Settings › Trunkr account's "Sign-in methods" and "Devices" (#634): pulled fresh from the
 //! server when the page opens, when another account signs in, and after every change. The flows
 //! behind the buttons are `account_dialogs`'.
 
 use gpui::{AnyElement, App, Context, Subscription, Window, div, prelude::*, px};
-use manifold_account::contract::Code;
-use manifold_account::copy::{
+use trunkr_account::contract::Code;
+use trunkr_account::copy::{
     DeviceRow, MethodAction, MethodRow, device_rows, method_rows, methods_error_text,
 };
-use manifold_account::manager::{Device, Methods};
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_ui::{Button, ButtonVariant, Size, Tip, chrome, hsla};
+use trunkr_account::manager::{Device, Methods};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_ui::{Button, ButtonVariant, Size, Tip, chrome, hsla};
 
 use super::settings::{card, eyebrow, spot};
 use super::settings_admin::list_row;
@@ -235,8 +235,8 @@ mod tests {
     use super::*;
     use crate::account::testing::{resp, session_with, settle, setup};
     use gpui::TestAppContext;
-    use manifold_account::AuthStatus;
     use serde_json::json;
+    use trunkr_account::AuthStatus;
 
     fn methods() -> serde_json::Value {
         json!({ "password": true, "providers": [{ "provider": "google", "linkedAt": 1 }] })

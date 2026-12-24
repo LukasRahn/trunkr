@@ -4,7 +4,7 @@
 #
 #   xvfb-run -a -s "-screen 0 1280x800x24" bash ci/account-run/run.sh <app binary>
 #
-# The app (a debug build: it takes MANIFOLD_API_URL and MANIFOLD_AUTH_PUBKEY) against the fake
+# The app (a debug build: it takes TRUNKR_API_URL and TRUNKR_AUTH_PUBKEY) against the fake
 # account API (api.mjs, 127.0.0.1 only, mails into a sink), each start a `--script` scenario
 # (scenarios/) in a D-Bus session with a GNOME Keyring of its own device, as
 # scripts/keyring-test.sh runs one:
@@ -34,7 +34,7 @@ for tool in dbus-run-session gnome-keyring-daemon curl; do
   }
 done
 
-# Nothing of the shell that started this run reaches the app: a session's Claude Code, Manifold or
+# Nothing of the shell that started this run reaches the app: a session's Claude Code, Trunkr or
 # keystore settings.
 for v in $(compgen -e | grep -E '^(CLAUDE|ANTHROPIC|MANIFOLD|OPENAI|DBUS_|GNOME_KEYRING|KDE_)'); do unset "$v"; done
 unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR DESKTOP_SESSION
@@ -56,7 +56,7 @@ mail_value() {
   return 1
 }
 
-export MANIFOLD_API_URL=$base MANIFOLD_AUTH_PUBKEY=$(cat "$out/pubkey.b64") MANIFOLD_DISCORD_OFF=1 CI=1
+export TRUNKR_API_URL=$base TRUNKR_AUTH_PUBKEY=$(cat "$out/pubkey.b64") TRUNKR_DISCORD_OFF=1 CI=1
 for v in HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy; do export "$v=http://127.0.0.1:8792"; done
 export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 

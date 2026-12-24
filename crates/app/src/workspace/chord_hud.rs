@@ -1,6 +1,6 @@
 //! The chord HUD in the window (Electron's `renderer/chord-hints.ts`): hold Alt, Ctrl or Cmd and it
 //! shows big at the bottom, then the chord typed and what it did. The rules are
-//! `manifold_core::chord_hints`; this feeds them the window's keys and draws what they say.
+//! `trunkr_core::chord_hints`; this feeds them the window's keys and draws what they say.
 
 use std::time::Duration;
 
@@ -8,10 +8,10 @@ use gpui::{
     AnimationExt, AnyElement, App, Context, Div, KeyUpEvent, Keystroke, Modifiers,
     ModifiersChangedEvent, MouseDownEvent, SharedString, Task, Window, div, prelude::*, px,
 };
-use manifold_core::chord_hints::{ChordHud, HudLine, Mods, held_modifier};
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_ui::motion::{self, Curve, Side};
-use manifold_ui::{between, chrome, hsla, mono_ms, shadow};
+use trunkr_core::chord_hints::{ChordHud, HudLine, Mods, held_modifier};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_ui::motion::{self, Curve, Side};
+use trunkr_ui::{between, chrome, hsla, mono_ms, shadow};
 
 use super::Workspace;
 use crate::config::{AppConfig, setting};
@@ -163,8 +163,8 @@ fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
         div()
             .px(px(12.0))
             .py(px(4.0))
-            .rounded(manifold_ui::rpx(6.0))
-            .font_family(manifold_ui::mono_font())
+            .rounded(trunkr_ui::rpx(6.0))
+            .font_family(trunkr_ui::mono_font())
             .text_size(px(20.0))
             .text_color(hsla(t.text))
             .bg(hsla(t.bg_active))
@@ -224,7 +224,7 @@ fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
                 .min_w(px(22.0))
                 .h(px(22.0))
                 .px(px(6.0))
-                .rounded(manifold_ui::rpx(11.0))
+                .rounded(trunkr_ui::rpx(11.0))
                 .bg(hsla(t.accent))
                 .text_color(hsla(t.accent_contrast))
                 .text_size(px(12.0))
@@ -242,7 +242,7 @@ fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
         .bg(hsla(t.bg_elev))
         .border_1()
         .border_color(hsla(t.border))
-        .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
         .child(chord);
     // Beside the card, not in it: gpui draws a border over the children.
@@ -264,7 +264,7 @@ mod tests {
     use std::time::Duration;
 
     use gpui::Modifiers;
-    use manifold_ui::mono_ms;
+    use trunkr_ui::mono_ms;
 
     use super::super::onboarding::bare_window;
 

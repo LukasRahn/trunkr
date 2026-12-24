@@ -15,19 +15,19 @@ use gpui::{
     AnyElement, App, Context, MouseButton, MouseDownEvent, Pixels, Point, Task, Window, div,
     prelude::*, px,
 };
-use manifold_config::paths::TRUST_FILE;
-use manifold_config::repair::Platform;
-use manifold_core::chrome::ChromeTheme;
-use manifold_core::frame_size::FrameMetrics;
-use manifold_core::git_names::{validate_branch_name, worktree_slug};
-use manifold_core::home::same_path;
-use manifold_core::layout::{Dir, PaneId};
-use manifold_core::names::pick_name;
-use manifold_core::shell::PaneLaunch;
-use manifold_git::service::{Git, NoRoot, PaneRoot, Trust, run_git};
-use manifold_git::status::{GitStatus, RepoStatus, badge_text, menu_head, status_detail, tag_text};
-use manifold_git::trust::TrustStore;
-use manifold_ui::{
+use trunkr_config::paths::TRUST_FILE;
+use trunkr_config::repair::Platform;
+use trunkr_core::chrome::ChromeTheme;
+use trunkr_core::frame_size::FrameMetrics;
+use trunkr_core::git_names::{validate_branch_name, worktree_slug};
+use trunkr_core::home::same_path;
+use trunkr_core::layout::{Dir, PaneId};
+use trunkr_core::pane_names::pick_name;
+use trunkr_core::shell::PaneLaunch;
+use trunkr_git::service::{Git, NoRoot, PaneRoot, Trust, run_git};
+use trunkr_git::status::{GitStatus, RepoStatus, badge_text, menu_head, status_detail, tag_text};
+use trunkr_git::trust::TrustStore;
+use trunkr_ui::{
     CheckText, MenuFamily, MenuItem, PromptOptions, Tip, confirm, hsla, open_dropdown, prompt,
     toast, toast_refused,
 };
@@ -384,12 +384,12 @@ impl Workspace {
             .id(("git", pane))
             .group("git-tag")
             .relative()
-            .child(manifold_ui::menu_anchor(manifold_ui::Align::Left))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
             .flex()
             .items_center()
             .h(px(frame.header_h - 12.0))
             .px(px(6.0))
-            .rounded(manifold_ui::rpx(5.0))
+            .rounded(trunkr_ui::rpx(5.0))
             .bg(hsla(t.hover))
             .hover(|s| s.bg(hsla(t.bg_active)).text_color(hsla(hover)))
             .text_size(px(frame.status_font))
@@ -735,8 +735,8 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_git::service::{Failed, Opts, Output};
     use std::sync::Mutex;
+    use trunkr_git::service::{Failed, Opts, Output};
 
     type Calls = Arc<Mutex<Vec<String>>>;
 

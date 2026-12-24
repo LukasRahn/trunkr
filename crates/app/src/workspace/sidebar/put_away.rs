@@ -5,11 +5,11 @@
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::layout::PaneId;
-use manifold_pulse::PulseInfo;
-use manifold_pulse::display;
-use manifold_ui::hsla;
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::layout::PaneId;
+use trunkr_pulse::PulseInfo;
+use trunkr_pulse::display;
+use trunkr_ui::hsla;
 
 use super::{RowMenu, count, cut_name, dot, group_heading};
 use crate::workspace::{PutAwayTab, Workspace};
@@ -138,7 +138,7 @@ impl Workspace {
                     .h_full()
                     .pl(px(6.0))
                     .pr(px(4.0))
-                    .rounded(manifold_ui::rpx(7.0))
+                    .rounded(trunkr_ui::rpx(7.0))
                     .cursor_pointer()
                     .text_size(px(tokens::UI_FONT_SM))
                     .font_weight(FontWeight::MEDIUM)
@@ -156,11 +156,11 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use manifold_core::layout::{PaneId, Tabs};
-    use manifold_core::palette::ThemeId;
-    use manifold_core::shell::PaneLaunch;
-    use manifold_pulse::{PulseInfo, Status};
-    use manifold_ui::MenuItem;
+    use trunkr_core::layout::{PaneId, Tabs};
+    use trunkr_core::palette::ThemeId;
+    use trunkr_core::shell::PaneLaunch;
+    use trunkr_pulse::{PulseInfo, Status};
+    use trunkr_ui::MenuItem;
 
     use super::super::RowMenu;
     use crate::config::AppConfig;
@@ -169,12 +169,11 @@ mod tests {
 
     /// Tab 0 holds panes 1 and 2 side by side, tab 1 pane 3; tab 0 is on screen.
     fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
-        let file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
         // The pane's pty has threads of its own, which wake its tasks from outside the test's
@@ -194,7 +193,7 @@ mod tests {
                     let shell = Shell::start_pane(
                         Err(none()),
                         Some(none()),
-                        manifold_core::theme_file::Palette::builtin(ThemeId::default()),
+                        trunkr_core::theme_file::Palette::builtin(ThemeId::default()),
                     )
                     .unwrap();
                     (id, launch, shell)

@@ -8,9 +8,9 @@
 
 use std::path::Path;
 
-use manifold_core::syntax::{Lang, Token, highlight};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use trunkr_core::syntax::{Lang, Token, highlight};
 
 const LANGS: [(&str, Lang); 12] = [
     ("js", Lang::Js),

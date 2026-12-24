@@ -13,7 +13,7 @@
 //! option of its runner, and a server that needs something this form cannot ask for (a header,
 //! an argument without a value) is left out rather than offered half.
 //!
-//! The registry is not Manifold's: its entries are their publishers'. The install dialog says so
+//! The registry is not Trunkr's: its entries are their publishers'. The install dialog says so
 //! ([`CATEGORY`]) and shows the command, as for every install.
 
 use std::collections::HashSet;
@@ -298,9 +298,9 @@ pub fn from_line(entry: &Entry) -> String {
 pub fn whose(entry: &Entry) -> String {
     match &entry.publisher {
         Some(namespace) => {
-            format!("From the MCP Registry, published as {namespace}: not reviewed by Manifold.")
+            format!("From the MCP Registry, published as {namespace}: not reviewed by Trunkr.")
         }
-        None => "From the MCP Registry: its publisher's, not reviewed by Manifold.".to_owned(),
+        None => "From the MCP Registry: its publisher's, not reviewed by Trunkr.".to_owned(),
     }
 }
 
@@ -665,12 +665,12 @@ mod tests {
                 "remotes": [{"type": "streamable-http", "url": "https://{tenant}.example.com/mcp"}]})),
             listed(json!({"name": "a/variables", "description": "D.", "remotes": [{"type": "sse",
                 "url": "https://example.com/sse", "variables": {"tenant": {"isRequired": true}}}]})),
-            // Nothing to run at all, no name, Manifold's own name.
+            // Nothing to run at all, no name, Trunkr's own name.
             listed(json!({"name": "a/nothing", "description": "D."})),
             listed(
                 json!({"description": "D.", "remotes": [{"type": "sse", "url": "https://example.com/sse"}]}),
             ),
-            listed(npm("manifold", "ok-mcp")),
+            listed(npm(crate::names::TOOLS_PLUGIN, "ok-mcp")),
         ];
         let count = refused.len();
         let mut all = refused;
@@ -693,12 +693,12 @@ mod tests {
         }
     }
 
-    /// A dump of the registry itself (`MANIFOLD_REGISTRY_DUMP`: a JSON list of its servers, as
+    /// A dump of the registry itself (`TRUNKR_REGISTRY_DUMP`: a JSON list of its servers, as
     /// its API lists them): how much of it this build offers. Nothing may panic on it.
     #[test]
     #[ignore = "needs a dump of the registry"]
     fn a_dump_of_the_registry_reads() {
-        let path = std::env::var("MANIFOLD_REGISTRY_DUMP").expect("MANIFOLD_REGISTRY_DUMP");
+        let path = std::env::var("TRUNKR_REGISTRY_DUMP").expect("TRUNKR_REGISTRY_DUMP");
         let all: Vec<Value> =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let offered: Vec<Entry> =

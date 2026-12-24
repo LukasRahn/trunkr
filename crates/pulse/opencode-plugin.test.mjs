@@ -41,7 +41,7 @@ test('OpenCode loads one plugin from the file: nothing else is exported', () => 
   assert.equal(typeof mod.ManifoldPulse, 'function')
 })
 
-test('only a TTY in a Manifold pane gets a line', async () => {
+test('only a TTY in a Trunkr pane gets a line', async () => {
   for (const [env, out] of [[{}, tty()], [PANE, tty(false)], [{ MANIFOLD_PANE_ID: '' }, tty()]]) {
     const { hooks } = plugin(env, out)
     await hooks.event(status('s', 'busy'))

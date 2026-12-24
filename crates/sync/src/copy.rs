@@ -7,9 +7,9 @@ use crate::manager::{
 };
 use crate::recovery::{PASSPHRASE_MIN, PassphraseError, passphrase_error};
 use crate::report::{self, Area, Level, Status};
-use manifold_account::copy::SyncShown;
-use manifold_pulse::memory::sync::{Key, Wait};
 use serde_json::Map;
+use trunkr_account::copy::SyncShown;
+use trunkr_pulse::memory::sync::{Key, Wait};
 
 /// Which flow failed: each has its own codes and its own fallback line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,7 +212,7 @@ pub fn foreign_label(n: usize) -> String {
 }
 
 /// What that question and its row explain on hover.
-pub const FOREIGN_TIP: &str = "They came in by sync while another Manifold account was signed in, \
+pub const FOREIGN_TIP: &str = "They came in by sync while another Trunkr account was signed in, \
      and stay out of this account's sync until you choose. Keep: they sync with this account. \
      Remove: they are deleted from this device. Entries made on this device are never held back.";
 
@@ -220,7 +220,7 @@ pub const FOREIGN_TIP: &str = "They came in by sync while another Manifold accou
 pub const HELD_BACK_LABEL: &str = "Some entries held back";
 
 /// What that row explains on hover: the file it waits for.
-pub const HELD_BACK_TIP: &str = "Manifold could not read sync-origins.json in its data folder, \
+pub const HELD_BACK_TIP: &str = "Trunkr could not read sync-origins.json in its data folder, \
      which records the account each synced entry came from. Until it can, entries made on this \
      device stay out of sync.";
 
@@ -268,7 +268,7 @@ pub const MEMORY_SWITCH_TIP: &str = "Claude Code's memory notes for this folder 
 
 /// The memory panel's switch for a memory folder that cannot be picked: its project folder is not
 /// known here, or does not lead back to it.
-pub const MEMORY_SWITCH_NO_FOLDER: &str = "Manifold does not know this memory's folder on this \
+pub const MEMORY_SWITCH_NO_FOLDER: &str = "Trunkr does not know this memory's folder on this \
      device, so it cannot sync it. Open a saved workspace in that folder and switch it on there.";
 
 /// Why "Sync Claude memory" cannot be switched here, as its tooltip says it; `None` where it can.
@@ -289,7 +289,7 @@ pub fn memory_switch_block(
         Status::Off => Some("Set up Settings Sync first: the notes sync through it."),
         Status::Locked => Some("Unlock Settings Sync first: the notes sync through it."),
         _ if state.note == Some(Note::StoreUnreadable) => {
-            Some("Settings Sync could not read its data on this device. Restart Manifold.")
+            Some("Settings Sync could not read its data on this device. Restart Trunkr.")
         }
         _ => None,
     }
@@ -684,7 +684,7 @@ mod tests {
         assert_eq!(status_label(&newer, false, |_| String::new()), "Needs a newer version");
         assert_eq!(status_level(&newer, false), Level::Error);
         let tip = status_tip(&newer, false).expect("a reason");
-        assert!(tip.contains("update Manifold on this device"), "{tip}");
+        assert!(tip.contains("update Trunkr on this device"), "{tip}");
         assert!(!tip.contains("all your devices"), "{tip}");
         for note in Note::ALL {
             let s = SyncState { note: Some(note), ..state(Status::Error) };

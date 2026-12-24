@@ -1,38 +1,39 @@
 //! Claude accounts per pane. A login account runs Claude Code in a config folder of its own
 //! (`CLAUDE_CONFIG_DIR`), an API-key account by `ANTHROPIC_API_KEY`, and no account ("System")
-//! changes nothing. The account cards read three files Manifold does not own, every field
+//! changes nothing. The account cards read three files Trunkr does not own, every field
 //! shape-checked: an unexpected shape reads as unknown.
 
-use manifold_config::format::parse;
-use manifold_config::paths::is_safe_id;
 use serde_json::{Map, Value};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use trunkr_config::format::parse;
+use trunkr_config::paths::is_safe_id;
+use trunkr_core::names;
 
 use crate::plugins_copy::same_path;
 use crate::{clamp_pct, hooks};
 
-/// A login account's own Claude folder, `<manifold home>/claude-profiles/<id>`; `None` for an id
+/// A login account's own Claude folder, `<home>/claude-profiles/<id>`; `None` for an id
 /// that would leave it.
-pub fn profile_dir(manifold_home: &Path, id: &str) -> Option<PathBuf> {
-    is_safe_id(id).then(|| manifold_home.join("claude-profiles").join(id))
+pub fn profile_dir(trunkr_home: &Path, id: &str) -> Option<PathBuf> {
+    is_safe_id(id).then(|| trunkr_home.join("claude-profiles").join(id))
 }
 
 /// The variables a pane's shell gets for `account` (a `claudeAccounts` entry); none for System.
-/// `decrypt` opens a stored key (`manifold_secrets::decode_stored_key`, which refuses a legacy
+/// `decrypt` opens a stored key (`trunkr_secrets::decode_stored_key`, which refuses a legacy
 /// `plain:` one). An error when the account cannot run as itself: a bad id, a key that does not
 /// open. The pane then says so instead of quietly running under another account.
 pub fn account_env(
     account: Option<&Value>,
-    manifold_home: &Path,
+    trunkr_home: &Path,
     decrypt: impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<(String, String)>, String> {
     let Some(account) = account else { return Ok(Vec::new()) };
     let id = account.get("id").and_then(Value::as_str).unwrap_or_default();
     match account.get("kind").and_then(Value::as_str) {
         Some("login") => {
-            let dir = profile_dir(manifold_home, id).ok_or("Invalid account id")?;
+            let dir = profile_dir(trunkr_home, id).ok_or("Invalid account id")?;
             Ok(vec![("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned())])
         }
         Some("api-key") => match account.get("apiKeyEnc").and_then(Value::as_str) {
@@ -273,17 +274,17 @@ pub(crate) fn read_json(path: &Path) -> Option<Value> {
 /// profile's `.claude.json`, `.credentials.json` and the hook's usage cache. Signed in means an
 /// email is recorded or a login is stored (the minutes after a login, before the email). An
 /// account whose id is no account id gets no card; the others still do.
-pub fn account_statuses(accounts: &[Value], manifold_home: &Path) -> Vec<AccountStatus> {
+pub fn account_statuses(accounts: &[Value], trunkr_home: &Path) -> Vec<AccountStatus> {
     let status = |acc: &Value| {
         let id = acc.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
         match acc.get("kind").and_then(Value::as_str)? {
             "api-key" => Some(AccountStatus::ApiKey { id }),
             "login" => {
-                let root = profile_dir(manifold_home, &id)?;
+                let root = profile_dir(trunkr_home, &id)?;
                 let json = |p: PathBuf| read_json(&p).unwrap_or(Value::Null);
                 let config = json(root.join(".claude.json"));
                 let (oauth, plan) = credentials_summary(&json(root.join(".credentials.json")));
-                let usage_file = root.join("manifold-pulse").join("usage-cache.json");
+                let usage_file = root.join(names::PULSE_DIR).join("usage-cache.json");
                 let email = email_from(&config);
                 Some(AccountStatus::Login {
                     id,
@@ -530,13 +531,13 @@ mod tests {
     fn cards_come_from_the_profile_files() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("claude-profiles").join("a");
-        fs::create_dir_all(root.join("manifold-pulse")).unwrap();
+        fs::create_dir_all(root.join(names::PULSE_DIR)).unwrap();
         let config = r#"{"oauthAccount": {"emailAddress": "x@y.z"}}"#;
         let creds = r#"{"claudeAiOauth": {"subscriptionType": "pro"}}"#;
         let usage = r#"{"at": 9, "wk": 12}"#;
         fs::write(root.join(".claude.json"), config).unwrap();
         fs::write(root.join(".credentials.json"), creds).unwrap();
-        fs::write(root.join("manifold-pulse").join("usage-cache.json"), usage).unwrap();
+        fs::write(root.join(names::PULSE_DIR).join("usage-cache.json"), usage).unwrap();
         let accounts = [
             json!({"id": "a", "kind": "login"}),
             json!({"id": "k", "kind": "api-key"}),

@@ -1,24 +1,25 @@
 //! A screenshot pasted into an SSH pane (#764): the PNG goes into the app's own folder on the host,
-//! `~/.manifold/pasted-images`, under a name the app mints, and the pane gets its path there. The
-//! rules of the local paste (`manifold_core::pasted_images`) hold on the host too: each folder must
+//! `pasted-images` of the app's folder ([`HOST_DIRS`]), under a name the app mints, and the pane gets its path there. The
+//! rules of the local paste (`trunkr_core::pasted_images`) hold on the host too: each folder must
 //! be a real one (a link in its place is refused, never followed) and the last is owner-only; the
 //! file is created exclusively (nothing is ever written over) and owner-only; half an image is
 //! removed again. Old images of ours are pruned as the local ones are, at each paste.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use trunkr_core::names;
 
-use manifold_core::drop_path_quote::{PasteShell, PasteTarget, PathPasteRefusal, paste_paths_text};
-use manifold_core::pasted_images::{
+use trunkr_core::drop_path_quote::{PasteShell, PasteTarget, PathPasteRefusal, paste_paths_text};
+use trunkr_core::pasted_images::{
     MAX_PASTED_IMAGE_BYTES, PASTED_IMAGE_MAX_AGE, PASTED_IMAGES_DIR, PastedImageEntry,
     expired_pasted_images, is_pasted_image_name,
 };
-use manifold_core::sftp::Kind;
+use trunkr_core::sftp::Kind;
 
 use crate::fs::Fs;
 use crate::session::{Error, ErrorKind, Result};
 
 /// The app's folder in the host's home, then the images' folder in it.
-pub const HOST_DIRS: [&str; 2] = [".manifold", PASTED_IMAGES_DIR];
+pub const HOST_DIRS: [&str; 2] = [names::HOST_DIR, PASTED_IMAGES_DIR];
 
 /// The most entries a prune looks at: a folder somebody filled stays cheap.
 const PRUNE_LIST_MAX: usize = 1000;
@@ -115,6 +116,7 @@ pub fn paste_text(path: &str, windows_host: bool) -> std::result::Result<String,
 mod tests {
     use super::*;
     use crate::fs::LocalFs;
+    use trunkr_core::names;
 
     const NAME: &str = "paste-0123456789abcdef.png";
 
@@ -133,7 +135,7 @@ mod tests {
         let path = upload(&fs, &home, NAME, b"png bytes").unwrap();
         assert_eq!(path, host_path(&fs, &home, NAME), "known before the write");
         let expected =
-            std::path::Path::new(&home).join(".manifold").join("pasted-images").join(NAME);
+            std::path::Path::new(&home).join(names::HOST_DIR).join("pasted-images").join(NAME);
         assert_eq!(std::path::Path::new(&path), expected);
         assert_eq!(std::fs::read(&expected).unwrap(), b"png bytes");
         #[cfg(unix)]
@@ -157,11 +159,12 @@ mod tests {
         upload(&fs, &home, NAME, b"first").unwrap();
         let again = upload(&fs, &home, NAME, b"second").unwrap_err();
         assert_eq!(again.kind, ErrorKind::Exists);
-        let kept = std::path::Path::new(&home).join(".manifold").join("pasted-images").join(NAME);
+        let kept =
+            std::path::Path::new(&home).join(names::HOST_DIR).join("pasted-images").join(NAME);
         assert_eq!(std::fs::read(kept).unwrap(), b"first");
-        // `.manifold` is a file here.
+        // The app's folder is a file here.
         let (_keep, other) = temp_home();
-        std::fs::write(std::path::Path::new(&other).join(".manifold"), b"x").unwrap();
+        std::fs::write(std::path::Path::new(&other).join(names::HOST_DIR), b"x").unwrap();
         assert!(upload(&fs, &other, NAME, b"png").is_err());
         // A name the app did not mint, and too many bytes, never reach the host.
         assert_eq!(upload(&fs, &other, "../x.png", b"png").unwrap_err().kind, ErrorKind::Invalid);
@@ -174,7 +177,7 @@ mod tests {
     fn a_link_in_place_of_the_images_folder_is_not_followed() {
         let (_keep, home) = temp_home();
         let (_elsewhere, target) = temp_home();
-        let app = std::path::Path::new(&home).join(".manifold");
+        let app = std::path::Path::new(&home).join(names::HOST_DIR);
         std::fs::create_dir(&app).unwrap();
         std::os::unix::fs::symlink(&target, app.join("pasted-images")).unwrap();
         let fs = LocalFs::default();
@@ -188,7 +191,7 @@ mod tests {
         let (_keep, home) = temp_home();
         let fs = LocalFs::default();
         upload(&fs, &home, NAME, b"old").unwrap();
-        let dir = std::path::Path::new(&home).join(".manifold").join("pasted-images");
+        let dir = std::path::Path::new(&home).join(names::HOST_DIR).join("pasted-images");
         std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
         let later = SystemTime::now() + PASTED_IMAGE_MAX_AGE + Duration::from_secs(60);
         prune(&fs, dir.to_str().unwrap(), later);
@@ -199,10 +202,10 @@ mod tests {
     #[test]
     fn the_path_is_quoted_for_the_hosts_shell() {
         // One trailing space, as every paste of a path has.
-        let spaced = paste_text("/home/a b/.manifold/x.png", false).unwrap();
-        assert_eq!(spaced, "'/home/a b/.manifold/x.png' ");
-        let windows = paste_text("/C:/Users/a b/.manifold/x.png", true).unwrap();
-        assert_eq!(windows, "\"C:\\Users\\a b\\.manifold\\x.png\" ");
+        let spaced = paste_text("/home/a b/.app/x.png", false).unwrap();
+        assert_eq!(spaced, "'/home/a b/.app/x.png' ");
+        let windows = paste_text("/C:/Users/a b/.app/x.png", true).unwrap();
+        assert_eq!(windows, "\"C:\\Users\\a b\\.app\\x.png\" ");
         // A path no shell there could read back is refused, not pasted wrong: fish and tcsh
         // read `\` and `!` inside single quotes.
         assert_eq!(paste_text("/home/a!b/x.png", false), Err(PathPasteRefusal::Unsupported));

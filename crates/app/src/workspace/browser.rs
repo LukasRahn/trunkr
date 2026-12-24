@@ -16,11 +16,11 @@ use gpui::{
     App, Bounds, Context, Div, Entity, FocusHandle, Pixels, SharedString, Subscription, Window,
     WindowBackgroundAppearance, actions, div, prelude::*, px,
 };
-use manifold_core::browser_pane::{MAX_BROWSER_PANES, is_browser_leaf};
-use manifold_core::flags::Flags;
-use manifold_core::layout::{self, Dir, PaneId};
-use manifold_core::shell::PaneLaunch;
 use serde_json::json;
+use trunkr_core::browser_pane::{MAX_BROWSER_PANES, is_browser_leaf};
+use trunkr_core::flags::Flags;
+use trunkr_core::layout::{self, Dir, PaneId};
+use trunkr_core::shell::PaneLaunch;
 
 use super::{Boot, Workspace};
 use crate::browser_pane::{BrowserEvent, BrowserPane, Holes};
@@ -36,7 +36,7 @@ pub(super) struct Browsers {
     /// The window lets show what it does not paint: a page is up.
     pub(super) see_through: bool,
     /// The whole address an agent's `open_url` gave a pane not made yet: its leaf keeps only
-    /// origin and path ([`manifold_core::browser_pane::stored_url`]).
+    /// origin and path ([`trunkr_core::browser_pane::stored_url`]).
     pub(super) first_url: HashMap<PaneId, String>,
 }
 
@@ -132,7 +132,7 @@ impl Workspace {
         let Some(tab) = self.tab_index_of_pane(pane) else { return false };
         self.panes_in_tab(tab).into_iter().any(|id| {
             let pulse = self.panes.get(&id).and_then(|p| p.view.read(cx).pulse());
-            pulse.is_some_and(|info| info.status == manifold_pulse::Status::Working)
+            pulse.is_some_and(|info| info.status == trunkr_pulse::Status::Working)
         })
     }
 
@@ -241,7 +241,7 @@ impl Workspace {
         }
         let open = self.tabs.iter().flat_map(layout::panes).filter(|p| self.is_browser(*p)).count();
         if open >= MAX_BROWSER_PANES {
-            manifold_ui::toast_refused(
+            trunkr_ui::toast_refused(
                 window,
                 cx,
                 format!("At most {MAX_BROWSER_PANES} browser panes"),
@@ -251,7 +251,7 @@ impl Workspace {
         self.restore();
         let id = self.tabs.next_pane_id();
         if !self.tabs.split(self.active, Dir::Row, id, &PaneLaunch::default()) {
-            return manifold_ui::toast_refused(window, cx, super::NO_ROOM);
+            return trunkr_ui::toast_refused(window, cx, super::NO_ROOM);
         }
         self.tabs.set_browser(id, json!({"url": ""}));
         self.activate(id, window, cx);
@@ -280,10 +280,10 @@ mod tests {
     use super::*;
     use crate::config::AppConfig;
     use gpui::{TestAppContext, VisualTestContext};
-    use manifold_core::browser_pane::Device;
-    use manifold_core::layout::Tabs;
-    use manifold_core::session::Tab;
-    use manifold_pulse::display::{Notice, NoticeKind};
+    use trunkr_core::browser_pane::Device;
+    use trunkr_core::layout::Tabs;
+    use trunkr_core::session::Tab;
+    use trunkr_pulse::display::{Notice, NoticeKind};
 
     fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
         setup_tabs(cx, 1)
@@ -294,12 +294,11 @@ mod tests {
         cx: &mut TestAppContext,
         count: usize,
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
-        let file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
         let url = "http://localhost:5173/";
@@ -461,12 +460,11 @@ mod tests {
     /// page than the frame began with asks for the next.
     #[gpui::test]
     fn a_notice_covers_only_the_page_under_it(cx: &mut TestAppContext) {
-        let file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
         let url = "http://localhost:5173/";
@@ -555,14 +553,14 @@ mod tests {
 
         // A menu.
         cx.update(|window, cx| {
-            let items = vec![manifold_ui::MenuItem::item("Item", |_, _| {})];
+            let items = vec![trunkr_ui::MenuItem::item("Item", |_, _| {})];
             let at = gpui::point(px(10.0), px(10.0));
-            manifold_ui::open_menu(window, cx, manifold_ui::MenuFamily::Floating, at, items);
+            trunkr_ui::open_menu(window, cx, trunkr_ui::MenuFamily::Floating, at, items);
         });
         cx.run_until_parked();
         assert_eq!(told(&view, 1, cx), (true, false));
         cx.update(|window, cx| {
-            let host = manifold_ui::OverlayHost::for_window(window, cx).unwrap();
+            let host = trunkr_ui::OverlayHost::for_window(window, cx).unwrap();
             host.update(cx, |h, cx| h.close_menu(cx));
         });
         cx.run_until_parked();
@@ -572,7 +570,7 @@ mod tests {
         let notice = Notice { kind: NoticeKind::Done, body: "Done".into(), color: 0 };
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
-                ws.notices.show("pane-2", "Web", notice, manifold_ui::mono_ms());
+                ws.notices.show("pane-2", "Web", notice, trunkr_ui::mono_ms());
                 cx.notify();
             })
         });
@@ -607,7 +605,7 @@ mod tests {
 
         // A dialog.
         cx.update(|window, cx| {
-            manifold_ui::confirm(window, cx, "Close?", "Body", "Close", "Cancel", |_, _, _| {});
+            trunkr_ui::confirm(window, cx, "Close?", "Body", "Close", "Cancel", |_, _, _| {});
         });
         cx.run_until_parked();
         assert_eq!(told(&view, 1, cx), (true, false));

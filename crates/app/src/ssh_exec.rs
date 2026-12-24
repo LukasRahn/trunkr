@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use manifold_core::agent_tools::SshRan;
-use manifold_core::port_forward::no_questions;
-use manifold_core::ssh_tmux::EXEC_ENV;
+use trunkr_core::agent_tools::SshRan;
+use trunkr_core::port_forward::no_questions;
+use trunkr_core::ssh_tmux::EXEC_ENV;
 
 /// How long its pipes may stay open once it ended: a ControlPersist master it started (the user's
 /// `ssh_config`) holds them for as long as it lives.
@@ -34,10 +34,10 @@ pub fn run(
     stop: &AtomicBool,
     spawned: impl FnOnce(u32),
 ) -> io::Result<SshRan> {
-    let mut cmd = manifold_core::ssh::hidden_command(program, args, env);
+    let mut cmd = trunkr_core::ssh::hidden_command(program, args, env);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Spawned on the thread that waits for it: on Linux the tether holds as long as the run.
-    let mut child = manifold_askpass::tether::spawn(&mut cmd)?;
+    let mut child = trunkr_askpass::tether::spawn(&mut cmd)?;
     spawned(child.id());
     let (stdout, out_done) = drain(child.stdout.take());
     let (stderr, err_done) = drain(child.stderr.take());
@@ -106,7 +106,7 @@ pub fn lease_or_no_questions(
 
 /// The prompter of an ssh nobody answers for: the stored password goes through its lease, any
 /// other question sets `asked`, which ends the run (a notice needs no answer).
-pub fn ask_nothing(asked: &Arc<AtomicBool>) -> manifold_askpass::Prompter {
+pub fn ask_nothing(asked: &Arc<AtomicBool>) -> trunkr_askpass::Prompter {
     let asked = asked.clone();
     Arc::new(move |_: &str, hint: &str| {
         if hint != "none" {

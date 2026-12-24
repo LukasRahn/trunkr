@@ -1,6 +1,6 @@
 //! Settings' MCP library (#629, flag `MCP_LIBRARY`): the servers installed on this device, with
-//! Manifold's own tools first, and the catalog to install from. The rules are
-//! `manifold_core::mcp_library`'s, the catalog and the config `crate::mcp_library`'s; this draws
+//! Trunkr's own tools first, and the catalog to install from. The rules are
+//! `trunkr_core::mcp_library`'s, the catalog and the config `crate::mcp_library`'s; this draws
 //! them and asks.
 //!
 //! Every install is the user's click on a dialog that shows the command or the address first.
@@ -22,19 +22,19 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, Focusable, FontWeight, SharedString, Subscription, Task,
     WeakEntity, Window, div, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::library_items::Kind;
-use manifold_core::mcp_import::Found;
-use manifold_core::mcp_library::{self as library, Entry, EntryRun, Server, WITHOUT_MANIFOLD};
-use manifold_core::mcp_probe::Verdict;
-use manifold_core::mcp_registry;
-use manifold_core::settings_index::row_of;
-use manifold_ui::{
+use serde_json::json;
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::library_items::Kind;
+use trunkr_core::mcp_import::Found;
+use trunkr_core::mcp_library::{self as library, Entry, EntryRun, Server, WITHOUT_TOOLS};
+use trunkr_core::mcp_probe::Verdict;
+use trunkr_core::mcp_registry;
+use trunkr_core::settings_index::row_of;
+use trunkr_ui::{
     AreaLook, Button, ButtonVariant, Checkbox, Choice, ChoiceKind, DialogOptions, IconButton,
     IconKind, Size, Switch, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome,
     confirm, cut_text, hsla, info_tip, mono_font, open_dialog, toast_refused,
 };
-use serde_json::json;
 
 use super::{Workspace, card, eyebrow, irow, seg, set_setting, setting, spot};
 use crate::config::AppConfig;
@@ -103,7 +103,7 @@ const ASK_AFTER: Duration = Duration::from_millis(450);
 /// What asks the registry: the address in, its answer's text out (nothing: no answer).
 type Ask = fn(String) -> async_channel::Receiver<Option<String>>;
 
-/// Whether Codex's config is as a click on its Update would leave it: Manifold's own tools while
+/// Whether Codex's config is as a click on its Update would leave it: Trunkr's own tools while
 /// they are on, and the library's servers.
 fn codex_current(cx: &App) -> bool {
     let tools = !setting(cx, "agentTools", true) || crate::agent_tools::codex_has_tools();
@@ -386,7 +386,7 @@ fn found_line(
         .child(refresh)
 }
 
-/// What agents load from the library: the servers, the skills, the plugins and Manifold's own
+/// What agents load from the library: the servers, the skills, the plugins and Trunkr's own
 /// tools, and whether Codex's config is current. Changed since the page showed, the agents that
 /// run already need a restart for it.
 type Loaded = (Vec<Option<serde_json::Value>>, bool);
@@ -432,7 +432,7 @@ fn restart_notice(page: WeakEntity<LibraryPage>, t: &ChromeTheme) -> Div {
         .bg(hsla(t.accent.with_alpha(0.08)))
         .border_1()
         .border_color(hsla(t.accent.with_alpha(0.45)))
-        .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
         .child(said)
         .child(tagged("lib-restart-close", close))
 }
@@ -454,34 +454,34 @@ fn tagged(name: impl Into<String>, el: impl IntoElement) -> Div {
 }
 
 impl LibraryPage {
-    /// Manifold's own tools: installed from the start, removed only through the warning.
-    fn manifold_row(&self, t: &ChromeTheme, cx: &App) -> AnyElement {
+    /// Trunkr's own tools: installed from the start, removed only through the warning.
+    fn tools_row(&self, t: &ChromeTheme, cx: &App) -> AnyElement {
         let on = setting(cx, "agentTools", true);
         let ctrl = if on {
-            let remove = Button::new("set-mcp-manifold-remove", "Remove\u{2026}")
+            let remove = Button::new("set-mcp-tools-remove", "Remove\u{2026}")
                 .size(Size::Compact)
                 .variant(ButtonVariant::Ghost)
-                .on_press(|_, window, cx| ask_remove_manifold(window, cx));
-            let remove = tagged("set-mcp-manifold-remove", remove);
+                .on_press(|_, window, cx| ask_remove_tools(window, cx));
+            let remove = tagged("set-mcp-tools-remove", remove);
             div().flex().items_center().gap(px(8.0)).child(dim("Built in", t)).child(remove)
         } else {
-            let back = Button::new("set-mcp-manifold-add", "Add back")
+            let back = Button::new("set-mcp-tools-add", "Add back")
                 .size(Size::Compact)
                 .variant(ButtonVariant::Primary)
                 .on_press(|_, _, cx| set_setting(cx, "agentTools", json!(true)));
-            let back = tagged("set-mcp-manifold-add", back);
+            let back = tagged("set-mcp-tools-add", back);
             div().flex().items_center().gap(px(8.0)).child(dim("Removed", t)).child(back)
         };
-        let words = row_of("set-mcp-manifold");
+        let words = row_of("set-mcp-tools");
         let row = Row {
-            selector: "mcp-manifold".into(),
+            selector: "mcp-tools".into(),
             name: words.label.into(),
             dot: Some(if on { t.accent } else { t.text_faint }),
-            tip: words.tip.map(|tip| ("set-mcp-manifold", tip)),
+            tip: words.tip.map(|tip| ("set-mcp-tools", tip)),
             line: words.desc.unwrap_or_default().into(),
             ..Row::default()
         };
-        spot("set-mcp-manifold", row.draw(ctrl, t))
+        spot("set-mcp-tools", row.draw(ctrl, t))
     }
 
     /// An installed server: its switch, and Test, Edit and Remove. Under its line its page, then
@@ -587,7 +587,7 @@ impl LibraryPage {
 impl Render for LibraryPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let parts = parts(manifold_core::flags::Flags::this_build().gallery);
+        let parts = parts(trunkr_core::flags::Flags::this_build().gallery);
         // Each part says how many of its own agents get (themes: are installed): none, and it
         // says nothing.
         let counts = [
@@ -606,7 +606,7 @@ impl Render for LibraryPage {
             })
             .collect();
         let page = cx.weak_entity();
-        let pick = manifold_ui::segmented("set-mcp-part", &options, &t, move |i, _, cx| {
+        let pick = trunkr_ui::segmented("set-mcp-part", &options, &t, move |i, _, cx| {
             let _ = page.update(cx, |page, cx| page.show(parts[i].1, cx));
         });
         let changed = loaded(self.codex, cx) != self.baseline;
@@ -621,14 +621,14 @@ impl Render for LibraryPage {
     }
 }
 
-/// How many servers agents get: the ones switched on, and Manifold's own while they are there.
+/// How many servers agents get: the ones switched on, and Trunkr's own while they are there.
 fn active_servers(cx: &App) -> usize {
     let on = app::servers(cx).iter().filter(|s| s.on).count();
     on + usize::from(setting(cx, "agentTools", true))
 }
 
 impl LibraryPage {
-    /// The servers' part: what agents get (Manifold's own tools first) with a server of your own
+    /// The servers' part: what agents get (Trunkr's own tools first) with a server of your own
     /// and the import beside it, which agents get them, and the list to add from with its search.
     fn servers(&mut self, cx: &mut Context<Self>) -> Div {
         let t = *chrome(cx);
@@ -642,7 +642,7 @@ impl LibraryPage {
                 state.catalog.entries.iter().find(|e| server.catalog.as_ref() == Some(&e.id));
             listed.and_then(|e| e.homepage.clone())
         };
-        let mut installed = vec![self.manifold_row(&t, cx)];
+        let mut installed = vec![self.tools_row(&t, cx)];
         installed.extend(servers.iter().map(|s| {
             let test = tests.and_then(|tests| tests.of(&s.id));
             Self::server_row(s, page_of(s), &missing, test, &t)
@@ -764,7 +764,7 @@ impl LibraryPage {
                 .child(info_tip(
                     "mcp-registry-tip",
                     "The official list of MCP servers, which anyone publishes to: far more than \
-                     Manifold's own list, and not reviewed by Manifold. A search asks \
+                     Trunkr's own list, and not reviewed by Trunkr. A search asks \
                      registry.modelcontextprotocol.io with what you typed.",
                 ));
             let state = match (self.registry.asking, self.registry.failed, rows.is_empty()) {
@@ -813,13 +813,13 @@ impl LibraryPage {
     }
 }
 
-/// The warnings before Manifold's own tools go: each thing that stops working, a line of its own.
-struct ManifoldWarning;
+/// The warnings before Trunkr's own tools go: each thing that stops working, a line of its own.
+struct ToolsWarning;
 
-impl Render for ManifoldWarning {
+impl Render for ToolsWarning {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let lines = WITHOUT_MANIFOLD.iter().map(|line| {
+        let lines = WITHOUT_TOOLS.iter().map(|line| {
             div()
                 .flex()
                 .gap(px(8.0))
@@ -827,7 +827,7 @@ impl Render for ManifoldWarning {
                 .child(div().min_w(px(0.0)).child(*line))
         });
         div()
-            .debug_selector(|| "mcp-manifold-warning".into())
+            .debug_selector(|| "mcp-tools-warning".into())
             .mb(px(12.0))
             .flex()
             .flex_col()
@@ -837,7 +837,7 @@ impl Render for ManifoldWarning {
             .child(
                 div()
                     .text_color(hsla(t.text_dim))
-                    .child("They are what makes an agent part of Manifold. Without them:"),
+                    .child("They are what makes an agent part of Trunkr. Without them:"),
             )
             .children(lines)
             .child(
@@ -849,13 +849,13 @@ impl Render for ManifoldWarning {
     }
 }
 
-/// Removing Manifold's own tools: only "Remove anyway" does it, Keep is the default and what Esc
+/// Removing Trunkr's own tools: only "Remove anyway" does it, Keep is the default and what Esc
 /// chooses.
-pub(super) fn ask_remove_manifold(window: &mut Window, cx: &mut App) {
+pub(super) fn ask_remove_tools(window: &mut Window, cx: &mut App) {
     let keep = Choice::new("Keep", ChoiceKind::Primary, false);
     let remove = Choice::new("Remove anyway", ChoiceKind::Danger, true);
-    let mut opts = DialogOptions::new("Remove Manifold's own tools?", vec![keep, remove]);
-    opts.content = Some(cx.new(|_| ManifoldWarning).into());
+    let mut opts = DialogOptions::new("Remove Trunkr's own tools?", vec![keep, remove]);
+    opts.content = Some(cx.new(|_| ToolsWarning).into());
     opts.width = 420.0;
     open_dialog(window, cx, opts, |remove, _, cx| {
         if remove {
@@ -896,7 +896,7 @@ fn shown_command(caption: &'static str, line: String, t: &ChromeTheme) -> Div {
             .bg(hsla(t.bg))
             .border_1()
             .border_color(hsla(t.border))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .font_family(mono_font())
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text))
@@ -993,7 +993,7 @@ impl Render for InstallForm {
             (false, false) if self.editing.is_some() => {
                 "Agents started from now on get the change."
             }
-            (false, false) => "Every agent started in Manifold from now on has it.",
+            (false, false) => "Every agent started in Trunkr from now on has it.",
         };
         let fields = self.entry.inputs.iter().zip(&self.fields).map(|(input, field)| {
             div().child(field_label(input_label(input), &t)).child(field.clone())
@@ -1445,7 +1445,7 @@ impl Render for ChoiceForm {
             .when(!all && !none, |d| d.child(list))
             .when(none, |d| d.child(small("No servers installed yet: Settings, MCP library.")))
             .child(small(
-                "For agents started in this workspace from now on. Manifold's own tools stay.",
+                "For agents started in this workspace from now on. Trunkr's own tools stay.",
             ))
     }
 }
@@ -1480,7 +1480,7 @@ mod tests {
     use super::*;
     use crate::mcp_library::OtherApp;
     use crate::workspace::Workspace;
-    use manifold_core::mcp_library::{Run, SCHEMA};
+    use trunkr_core::mcp_library::{Run, SCHEMA};
 
     type Cx<'a> = &'a mut gpui::VisualTestContext;
 
@@ -1551,20 +1551,20 @@ mod tests {
         cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count())
     }
 
-    /// #629: the page shows Manifold's own tools as installed and the catalog's servers as
+    /// #629: the page shows Trunkr's own tools as installed and the catalog's servers as
     /// available, before any look at the website (a test's window asks no network).
     #[gpui::test]
-    fn manifold_shows_installed_and_the_catalog_available(cx: &mut gpui::TestAppContext) {
+    fn trunkr_shows_installed_and_the_catalog_available(cx: &mut gpui::TestAppContext) {
         let (_view, _panel, cx) = library(cx);
         cx.update(|_, cx| {
             let state = cx.global::<McpCatalog>();
             assert_eq!(state.source, app::Source::Bundled);
             assert!(!state.looking, "a test's window looked at the network");
             let spots = cx.global::<Spots>().at.borrow();
-            assert!(spots.contains_key("set-mcp-manifold"), "Manifold's own row is not drawn");
+            assert!(spots.contains_key("set-mcp-tools"), "Trunkr's own row is not drawn");
         });
-        assert!(drawn(cx, "set-mcp-manifold-remove"), "installed: it can only be removed");
-        assert!(!drawn(cx, "set-mcp-manifold-add"));
+        assert!(drawn(cx, "set-mcp-tools-remove"), "installed: it can only be removed");
+        assert!(!drawn(cx, "set-mcp-tools-add"));
         for name in ["mcp-entry-obsidian", "mcp-entry-postman", "mcp-install-obsidian"] {
             assert!(drawn(cx, name), "{name} is not drawn");
         }
@@ -1688,33 +1688,30 @@ mod tests {
         assert!(drawn(cx, "mcp-install-time"), "it can be installed again");
     }
 
-    /// #629: Manifold's own tools go only through the warning's "Remove anyway"; Enter and Esc
+    /// #629: Trunkr's own tools go only through the warning's "Remove anyway"; Enter and Esc
     /// keep them. Removed, the row offers "Add back", which brings them back.
     #[gpui::test]
-    fn manifolds_own_tools_go_only_through_the_warning(cx: &mut gpui::TestAppContext) {
+    fn trunkrs_own_tools_go_only_through_the_warning(cx: &mut gpui::TestAppContext) {
         let (view, _panel, cx) = library(cx);
         let on = |cx: Cx| cx.update(|_, cx| setting(cx, "agentTools", true));
         for keep in ["enter", "escape"] {
-            click(cx, "set-mcp-manifold-remove");
+            click(cx, "set-mcp-tools-remove");
             assert_eq!(dialogs(&view, cx), 1, "removed without a warning");
-            assert!(
-                drawn(cx, "mcp-manifold-warning"),
-                "the dialog names nothing that stops working"
-            );
+            assert!(drawn(cx, "mcp-tools-warning"), "the dialog names nothing that stops working");
             assert!(on(cx), "removed before the answer");
             cx.simulate_keystrokes(keep);
             cx.run_until_parked();
             assert!(on(cx), "{keep} removed them");
             assert_eq!(dialogs(&view, cx), 0);
         }
-        click(cx, "set-mcp-manifold-remove");
+        click(cx, "set-mcp-tools-remove");
         cx.simulate_keystrokes("tab enter");
         cx.run_until_parked();
         assert!(!on(cx), "Remove anyway did not remove them");
-        assert!(!drawn(cx, "set-mcp-manifold-remove"));
-        click(cx, "set-mcp-manifold-add");
+        assert!(!drawn(cx, "set-mcp-tools-remove"));
+        click(cx, "set-mcp-tools-add");
         assert!(on(cx), "Add back did not bring them back");
-        assert!(drawn(cx, "set-mcp-manifold-remove"));
+        assert!(drawn(cx, "set-mcp-tools-remove"));
     }
 
     /// #629: a custom server, by command line or by address, is installed as one of the catalog's.
@@ -1903,7 +1900,7 @@ mod tests {
     }
 
     fn other_app(app: &'static str, config: serde_json::Value) -> OtherApp {
-        OtherApp { app, import: manifold_core::mcp_import::from_json(&config.to_string()) }
+        OtherApp { app, import: trunkr_core::mcp_import::from_json(&config.to_string()) }
     }
 
     /// #631: the import dialog lists what other apps have with what each runs; only what is
@@ -2248,14 +2245,14 @@ mod tests {
     ) {
         let (_view, panel, cx) = library(cx);
         let page = on_part(&panel, Part::Skills, cx);
-        let skills = manifold_core::library_items::bundled(Kind::Skill).items;
+        let skills = trunkr_core::library_items::bundled(Kind::Skill).items;
         let first = &skills[0];
         assert!(drawn(cx, leak(format!("lib-entry-skill-{}", first.id))), "{}", first.id);
         assert!(drawn(cx, leak(format!("lib-entry-skill-{}-from", first.id))), "where it is from");
         assert_eq!(items::from_of(first).0, first.repo);
         assert!(drawn(cx, "lib-skills-more"), "some 380 rows drawn at once");
         assert!(drawn(cx, "lib-skills-none-installed") && drawn(cx, "lib-skills-list"));
-        assert!(drawn(cx, "row-set-mcp-part") && !drawn(cx, "row-set-mcp-manifold"));
+        assert!(drawn(cx, "row-set-mcp-part") && !drawn(cx, "row-set-mcp-tools"));
         search_in(&page, Part::Skills, "pdf", cx);
         assert!(drawn(cx, "lib-entry-skill-anthropics-pdf"));
         let other = skills.iter().find(|s| !s.matches("pdf")).expect("a skill without pdf");
@@ -2263,7 +2260,7 @@ mod tests {
         search_in(&page, Part::Skills, "no such skill anywhere", cx);
         assert!(drawn(cx, "lib-skills-none"));
         cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Library, cx)));
-        assert!(drawn(cx, "row-set-mcp-manifold") && !drawn(cx, "lib-skills-list"));
+        assert!(drawn(cx, "row-set-mcp-tools") && !drawn(cx, "lib-skills-list"));
     }
 
     /// #637: Plugins shows the official marketplace's plugins, and a search narrows them.
@@ -2273,7 +2270,7 @@ mod tests {
     ) {
         let (_view, panel, cx) = library(cx);
         let page = on_part(&panel, Part::Plugins, cx);
-        let plugins = manifold_core::library_items::bundled(Kind::Plugin).items;
+        let plugins = trunkr_core::library_items::bundled(Kind::Plugin).items;
         assert!(drawn(cx, leak(format!("lib-entry-plugin-{}", plugins[0].id))));
         assert!(drawn(cx, "lib-plugins-more") && drawn(cx, "lib-plugins-list"));
         assert!(!drawn(cx, "lib-skills-list"), "the skills are not on this part");
@@ -2294,7 +2291,7 @@ mod tests {
     fn a_plugins_install_says_what_it_brings_and_that_it_runs_code(cx: &mut gpui::TestAppContext) {
         let (view, panel, cx) = library(cx);
         let page = on_part(&panel, Part::Plugins, cx);
-        let plugins = manifold_core::library_items::bundled(Kind::Plugin).items;
+        let plugins = trunkr_core::library_items::bundled(Kind::Plugin).items;
         let hooked = plugins.iter().find(|p| p.has.hooks).expect("a plugin with hooks");
         search_in(&page, Part::Plugins, &hooked.id, cx);
         click_in(&panel, cx, leak(format!("lib-install-plugin-{}", hooked.id)));
@@ -2307,14 +2304,14 @@ mod tests {
         assert_eq!(dialogs(&view, cx), 0);
         let listed = cx.update(|_, cx| crate::library_items::installed(cx, Kind::Plugin));
         assert!(listed.is_empty(), "installed without a click on Install");
-        let skill = manifold_core::library_items::bundled(Kind::Skill).items.remove(0);
+        let skill = trunkr_core::library_items::bundled(Kind::Skill).items.remove(0);
         cx.update(|window, cx| items::ask_install(skill, window, cx));
         cx.run_until_parked();
         assert!(drawn(cx, "lib-source") && drawn(cx, "lib-files") && drawn(cx, "lib-runs-code"));
         assert!(!drawn(cx, "lib-brings"), "it allows no tool, so it brings nothing to name");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        let skills = manifold_core::library_items::bundled(Kind::Skill).items;
+        let skills = trunkr_core::library_items::bundled(Kind::Skill).items;
         let allows = skills.into_iter().find(|s| !s.allowed_tools.is_empty()).expect("one allows");
         cx.update(|window, cx| items::ask_install(allows, window, cx));
         cx.run_until_parked();
@@ -2359,7 +2356,7 @@ mod tests {
         let page = on_part(&panel, Part::Skills, cx);
         search_in(&page, Part::Skills, "anthropics pdf", cx);
         click_in(&panel, cx, "lib-entry-skill-anthropics-pdf-from");
-        let skills = manifold_core::library_items::bundled(Kind::Skill).items;
+        let skills = trunkr_core::library_items::bundled(Kind::Skill).items;
         let pdf = skills.iter().find(|s| s.id == "anthropics-pdf").expect("pdf in the list");
         let at = format!("https://github.com/anthropics/skills/tree/{}/skills/pdf", pdf.sha);
         assert_eq!(cx.opened_url(), Some(at));
@@ -2393,7 +2390,7 @@ mod tests {
 
     #[test]
     fn an_entrys_size_reads_in_files_and_kilobytes() {
-        let mut item = manifold_core::library_items::bundled(Kind::Skill).items.remove(0);
+        let mut item = trunkr_core::library_items::bundled(Kind::Skill).items.remove(0);
         (item.files, item.bytes) = (1, 10);
         assert_eq!(items::size_of(&item), "1 file, 1 KB");
         (item.files, item.bytes) = (3, 5000);
@@ -2412,7 +2409,7 @@ mod tests {
 
     /// The gallery's Nord Night on the Themes part, its file served as `text` by a web of the
     /// test's own.
-    fn shelve(page: &Entity<LibraryPage>, text: &str, cx: Cx) -> manifold_core::gallery::Entry {
+    fn shelve(page: &Entity<LibraryPage>, text: &str, cx: Cx) -> trunkr_core::gallery::Entry {
         use crate::theme_gallery::{Shelf, tests};
         let entry = tests::nord(text);
         let web = std::sync::Arc::new(tests::serve(&entry, text));
@@ -2477,7 +2474,7 @@ mod tests {
         }
         let file = data.path().join("themes").join("nord-night.json");
         assert_eq!(std::fs::read_to_string(file).ok().as_deref(), Some(text), "not installed");
-        let palette = manifold_core::theme_file::parse("nord-night", text).theme.unwrap().palette;
+        let palette = trunkr_core::theme_file::parse("nord-night", text).theme.unwrap().palette;
         cx.update(|_, cx| {
             assert_eq!(crate::theme_files::in_use(cx).as_deref(), Some("nord-night"));
             assert_eq!(crate::theme::palette(cx), palette, "the theme is not on screen");
@@ -2488,7 +2485,7 @@ mod tests {
 
     /// An install record of Nord Night at `sha`, its file unchanged.
     fn installed_at(sha: &str, cx: Cx) {
-        use manifold_core::gallery::{InstalledTheme, themes_setting};
+        use trunkr_core::gallery::{InstalledTheme, themes_setting};
         let record = InstalledTheme {
             id: "nord-night".into(),
             name: "Nord Night".into(),
@@ -2537,8 +2534,8 @@ mod tests {
         let page = on_part(&panel, Part::Themes, cx);
         shelve(&page, crate::theme_gallery::tests::NORD, cx);
         let before = cx.update(|_, cx| crate::theme::palette(cx));
-        let nord = manifold_core::palette::ThemeId::Nord;
-        let nord = manifold_core::theme_file::Palette::builtin(nord);
+        let nord = trunkr_core::palette::ThemeId::Nord;
+        let nord = trunkr_core::theme_file::Palette::builtin(nord);
         let start = |cx: &mut gpui::VisualTestContext| {
             let (id, name) = ("nord-night".to_owned(), "Nord Night".to_owned());
             cx.update(|_, cx| {
@@ -2607,7 +2604,7 @@ mod tests {
         click(cx, "lib-try-theme-nord-night");
         until(cx, "the Try", |cx| view.read(cx).trial().is_some());
         let text = crate::theme_gallery::tests::NORD;
-        let nord = manifold_core::theme_file::parse("nord-night", text).theme.unwrap().palette;
+        let nord = trunkr_core::theme_file::parse("nord-night", text).theme.unwrap().palette;
         assert_eq!(cx.update(|_, cx| crate::theme::palette(cx)), nord, "not on screen");
         assert!(!drawn(cx, "lib-try-theme-nord-night"), "Try beside the theme tried");
         click(cx, "lib-try-back-theme-nord-night");
@@ -2640,8 +2637,8 @@ mod tests {
     fn a_try_left_before_its_answer_shows_nothing(cx: &mut gpui::TestAppContext) {
         let (view, panel, cx) = library(cx);
         let before = cx.update(|_, cx| crate::theme::palette(cx));
-        let nord = manifold_core::palette::ThemeId::Nord;
-        let nord = manifold_core::theme_file::Palette::builtin(nord);
+        let nord = trunkr_core::palette::ThemeId::Nord;
+        let nord = trunkr_core::theme_file::Palette::builtin(nord);
         let answer = |id: &str, cx: &mut gpui::VisualTestContext| {
             let (id, name) = (id.to_owned(), "Nord Night".to_owned());
             cx.update(|_, cx| view.update(cx, |ws, cx| ws.start_trial(id, name, nord, cx)));

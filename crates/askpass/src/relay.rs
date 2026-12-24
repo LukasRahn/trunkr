@@ -1,9 +1,9 @@
-//! The SSH exit relay (#850): an SSH pane's pty runs the helper as `manifold-askpass --ssh-relay
+//! The SSH exit relay (#850): an SSH pane's pty runs the helper as `trunkr-askpass --ssh-relay
 //! <capture> <ssh> <args…>` ([`run`]). It starts the real ssh with stdin and stdout inherited (the
 //! pty, so ssh still sees a terminal) and stderr piped. Every stderr chunk goes on to the pane
 //! unchanged, and a bounded tail of it into the capture file. At the pty exit the app reads the
 //! capture ([`SshRelay::finish`]) and keeps only what it maps to
-//! (`manifold_core::ssh_reconnect::ExitReason`): the text names hosts, users, key paths and
+//! (`trunkr_core::ssh_reconnect::ExitReason`): the text names hosts, users, key paths and
 //! fingerprints. Prompts never pass through here: ssh writes them to `/dev/tty` or the console.
 //!
 //! Why the askpass helper: the relay must be a console program (a GUI one gets no pseudoconsole,
@@ -38,7 +38,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use manifold_core::ssh_reconnect::{ExitReason, exit_reason_from_log};
+use trunkr_core::ssh_reconnect::{ExitReason, exit_reason_from_log};
 
 /// The helper's first argument in relay mode.
 pub const RELAY_ARG: &str = "--ssh-relay";

@@ -1,7 +1,7 @@
 //! `log_panics` sets the process-wide panic hook, so it gets a test binary of its own.
 
-use manifold_config::log::{CRASH_REPEAT_MAX, log_panics};
 use std::panic::catch_unwind;
+use trunkr_config::log::{CRASH_REPEAT_MAX, log_panics};
 
 #[test]
 fn a_panic_lands_in_the_crash_log_and_a_loop_collapses() {

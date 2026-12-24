@@ -1,9 +1,9 @@
-//! The chrome theme as a gpui global, and the conversions from `manifold_core::chrome`.
+//! The chrome theme as a gpui global, and the conversions from `trunkr_core::chrome`.
 
 use gpui::{App, BoxShadow, Div, FocusHandle, Global, Hsla, Window, div, point, prelude::*, px};
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens::Shadow};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens::Shadow};
 
-/// The active chrome theme. Set by `manifold_ui::init`; the theme switch (#8) replaces it.
+/// The active chrome theme. Set by `trunkr_ui::init`; the theme switch (#8) replaces it.
 pub struct Chrome(pub ChromeTheme);
 
 impl Global for Chrome {}
@@ -22,7 +22,7 @@ pub fn hsla(c: Rgba) -> Hsla {
 /// element's inside, so the ring is a frame around it. `radius` and `border` are the element's own;
 /// the ring starts where its border ends.
 pub fn focus_ring(radius: f32, border: f32, t: &ChromeTheme) -> Div {
-    let width = manifold_core::chrome::tokens::RING_WIDTH;
+    let width = trunkr_core::chrome::tokens::RING_WIDTH;
     let out = px(-(border + width));
     div()
         .absolute()
@@ -98,7 +98,7 @@ fn pick(stack: &'static [&'static str], installed: &[String]) -> &'static str {
     stack.iter().copied().find(|f| installed.iter().any(|i| i == f)).unwrap_or(stack[0])
 }
 
-/// Looks the fonts up, once (`manifold_ui::init`, or a theme's font before it, #997).
+/// Looks the fonts up, once (`trunkr_ui::init`, or a theme's font before it, #997).
 pub fn init_fonts(cx: &App) {
     if INSTALLED.get().is_some() {
         return;
@@ -144,7 +144,7 @@ pub fn term_font() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{MONO_STACK, TERM_STACK, UI_STACK, hsla, pick};
-    use manifold_core::chrome::Rgba;
+    use trunkr_core::chrome::Rgba;
 
     #[test]
     fn each_font_is_the_first_one_of_its_stack_installed() {

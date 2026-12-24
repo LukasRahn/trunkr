@@ -1,4 +1,4 @@
-//! The Manifold account in the app (#24): one [`AuthManager`] for the process, and its state as a
+//! The Trunkr account in the app (#24): one [`AuthManager`] for the process, and its state as a
 //! global the views read and observe. Every manager call blocks (the network, the store), so it
 //! runs on a thread of its own and comes back as a task; the state it tells arrives through a
 //! channel and is set on the UI thread.
@@ -13,13 +13,13 @@ use std::time::Duration;
 
 use chrono::{Local, TimeZone, Timelike};
 use gpui::{App, Div, FontWeight, Global, Task, Window, div, prelude::*, px};
-use manifold_account::copy::{self, ButtonModel};
-use manifold_account::manager::{AuthOptions, STATE_TICK_MS, system_clock};
-use manifold_account::transport::HttpTransport;
-use manifold_account::{AuthManager, AuthState, AuthStatus, Endpoint};
-use manifold_core::chrome::ChromeTheme;
-use manifold_secrets::SafeStorage;
-use manifold_ui::{hsla, toast_refused};
+use trunkr_account::copy::{self, ButtonModel};
+use trunkr_account::manager::{AuthOptions, STATE_TICK_MS, system_clock};
+use trunkr_account::transport::HttpTransport;
+use trunkr_account::{AuthManager, AuthState, AuthStatus, Endpoint};
+use trunkr_core::chrome::ChromeTheme;
+use trunkr_secrets::SafeStorage;
+use trunkr_ui::{hsla, toast_refused};
 
 /// The account's file in the data folder, next to the config (Electron's name).
 const STORE_FILE: &str = "auth-store.json";
@@ -104,7 +104,7 @@ pub fn premium_label(t: &ChromeTheme) -> Div {
         .flex_none()
         .px(px(6.0))
         .py(px(1.0))
-        .rounded(manifold_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .bg(hsla(gold.with_alpha(0.16)))
@@ -128,7 +128,7 @@ pub fn date_label(ms: i64) -> String {
         .map_or_else(String::new, |t| t.format("%-d %b %Y").to_string())
 }
 
-/// This device in the account's device list (#634): "Windows · Manifold 0.63.0".
+/// This device in the account's device list (#634): "Windows · Trunkr 0.63.0".
 fn device_name() -> String {
     let os = match std::env::consts::OS {
         "windows" => "Windows",
@@ -136,7 +136,7 @@ fn device_name() -> String {
         "linux" => "Linux",
         other => other,
     };
-    format!("{os} \u{b7} Manifold {}", crate::updates::VERSION)
+    format!("{os} \u{b7} Trunkr {}", crate::updates::VERSION)
 }
 
 /// The hour of day here, for the greeting.
@@ -311,10 +311,10 @@ pub fn window_focused(cx: &mut App) {
     }
 }
 
-/// Log out…, from the account menu and the Manifold account page (#579, #580): it asks first.
+/// Log out…, from the account menu and the Trunkr account page (#579, #580): it asks first.
 pub fn ask_logout(window: &mut Window, cx: &mut App) {
     let body = "Sync pauses on this device.";
-    manifold_ui::confirm(window, cx, "Log out?", body, "Log out", "Cancel", |yes, window, cx| {
+    trunkr_ui::confirm(window, cx, "Log out?", body, "Log out", "Cancel", |yes, window, cx| {
         if yes {
             logout(window, cx);
         }
@@ -373,15 +373,15 @@ pub(crate) mod testing {
     use gpui::{
         App, Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext, Window, div,
     };
-    use manifold_account::manager::{AuthOptions, system_clock};
-    use manifold_account::state::Premium;
-    use manifold_account::ticket::testing::TestSigner;
-    use manifold_account::transport::Response;
-    pub use manifold_account::transport::testing::Fake;
-    use manifold_account::{AuthState, AuthStatus};
-    use manifold_secrets::SafeStorage;
-    use manifold_ui::OverlayHost;
     use serde_json::{Value, json};
+    use trunkr_account::manager::{AuthOptions, system_clock};
+    use trunkr_account::state::Premium;
+    use trunkr_account::ticket::testing::TestSigner;
+    use trunkr_account::transport::Response;
+    pub use trunkr_account::transport::testing::Fake;
+    use trunkr_account::{AuthState, AuthStatus};
+    use trunkr_secrets::SafeStorage;
+    use trunkr_ui::OverlayHost;
 
     pub fn resp(status: u16, json: Value) -> Response {
         Response { status, json }
@@ -422,7 +422,7 @@ pub(crate) mod testing {
 
     impl Render for Root {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            manifold_ui::window_root(div(), &self.0)
+            trunkr_ui::window_root(div(), &self.0)
         }
     }
 
@@ -435,7 +435,7 @@ pub(crate) mod testing {
         let dir = tempfile::tempdir().unwrap();
         let (transport, store) = (fake.clone(), dir.path().join("auth-store.json"));
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             super::install(cx, |on_state| AuthOptions {
                 store_path: store,
                 api_url: "http://test".into(),
@@ -503,9 +503,9 @@ mod tests {
     use super::testing::{resp, session, setup};
     use super::*;
     use gpui::TestAppContext;
-    use manifold_account::manager::REFRESH_EVERY_MS;
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use trunkr_account::manager::REFRESH_EVERY_MS;
 
     fn down_at_will(
         cx: &mut TestAppContext,

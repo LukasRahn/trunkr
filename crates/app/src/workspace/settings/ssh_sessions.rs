@@ -1,7 +1,7 @@
 //! Settings → SSH: the remote tmux sessions under a keep-alive profile (Electron's
 //! `settings-ssh.ts` Sessions list and its two `ssh:*TmuxSession*` handlers, #562). Sessions opens
 //! the list under the row and reads it from the host with a one-off ssh; End asks, ends that one
-//! session and reads the list again. The rules are `manifold_core::ssh_tmux`.
+//! session and reads the list again. The rules are `trunkr_core::ssh_tmux`.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -10,11 +10,12 @@ use std::time::Duration;
 
 use chrono::TimeZone;
 use gpui::{AnyElement, App, Context, Task, WeakEntity, Window, div, prelude::*, px};
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::ssh::identity_file_on_disk;
-use manifold_core::ssh_tmux::{self, RemoteSession};
-use manifold_ui::{Button, ButtonVariant, Pressed, Size, Tip, confirm, hsla};
 use serde_json::{Map, Value};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::names::TMUX_PREFIX;
+use trunkr_core::ssh::identity_file_on_disk;
+use trunkr_core::ssh_tmux::{self, RemoteSession};
+use trunkr_ui::{Button, ButtonVariant, Pressed, Size, Tip, confirm, hsla};
 
 use super::{SettingsPanel, config_of, hash};
 
@@ -72,7 +73,7 @@ impl SettingsPanel {
             Err(e) => View::Note(e),
             Ok((true, _)) => View::Note("tmux is not installed on this host.".into()),
             Ok((false, sessions)) if sessions.is_empty() => {
-                View::Note("No Manifold sessions on this host.".into())
+                View::Note("No Trunkr sessions on this host.".into())
             }
             Ok((false, sessions)) => {
                 View::Rows(sessions.into_iter().map(|s| (live.contains(&s.id), s)).collect())
@@ -182,13 +183,13 @@ fn session_row(
         .pr(px(14.0))
         .py(px(6.0))
         .child(
-            manifold_ui::cut_text(("set-ssh-sess-name", key), format!("manifold-{}", s.id))
+            trunkr_ui::cut_text(("set-ssh-sess-name", key), format!("{TMUX_PREFIX}{}", s.id))
                 .flex_1()
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text)),
         )
         .child(
-            manifold_ui::cut_text(("set-ssh-sess-meta", key), meta)
+            trunkr_ui::cut_text(("set-ssh-sess-meta", key), meta)
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_faint)),
         )
@@ -223,7 +224,7 @@ fn ask_end(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let title = format!("End session \u{201c}manifold-{id}\u{201d}?");
+    let title = format!("End session \u{201c}{TMUX_PREFIX}{id}\u{201d}?");
     let body = if attached {
         "A client is attached to this session right now. Ending it terminates whatever runs inside."
     } else {
@@ -248,9 +249,9 @@ fn profile_args(
         .iter()
         .find(|p| p.get("id").and_then(Value::as_str) == Some(id))
         .ok_or("Profile no longer exists")?;
-    let home = manifold_config::paths::home_dir().unwrap_or_default();
+    let home = trunkr_config::paths::home_dir().unwrap_or_default();
     // A folder is no key (#740): ssh would fail on it.
-    if let Some(problem) = manifold_core::ssh::key_folder_problem(p, &home, Path::is_dir) {
+    if let Some(problem) = trunkr_core::ssh::key_folder_problem(p, &home, Path::is_dir) {
         return Err(problem.into());
     }
     make(p, &|file| identity_file_on_disk(file, &home, Path::exists))
@@ -260,7 +261,7 @@ fn profile_args(
 /// that could ask ([`ssh_tmux::EXEC_ENV`]), at most [`EXEC_TIMEOUT`]. Its output when it exits 0,
 /// else why not, in one line.
 fn ssh_exec(args: &[String]) -> Result<String, String> {
-    let program = manifold_term::which("ssh").ok_or("ssh client not found on this system")?;
+    let program = trunkr_term::which("ssh").ok_or("ssh client not found on this system")?;
     let env = ssh_tmux::EXEC_ENV.map(|(k, v)| (k.to_owned(), v.map(str::to_owned)));
     let never = AtomicBool::new(false);
     let ran = crate::ssh_exec::run(&program, args, &env, EXEC_TIMEOUT, &never, |_| ())
@@ -275,9 +276,9 @@ fn ssh_exec(args: &[String]) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::config::AppConfig;
-    use manifold_config::repair::Platform;
-    use manifold_config::store::ConfigFile;
     use serde_json::json;
+    use trunkr_config::repair::Platform;
+    use trunkr_config::store::ConfigFile;
 
     /// #569: the session list's ssh logs in with this device's key file, not the synced one.
     #[gpui::test]
@@ -287,7 +288,7 @@ mod tests {
         let p = json!({"id": "p1", "name": "box", "host": "box.lan", "keepAlive": true,
             "identityFile": "/other-pc/id"});
         file.config.insert("sshProfiles".into(), json!([p]));
-        manifold_core::ssh::set_device_key(&mut file.config, "p1", Some(here.as_str()));
+        trunkr_core::ssh::set_device_key(&mut file.config, "p1", Some(here.as_str()));
         cx.update(|cx| {
             cx.set_global(AppConfig(file));
             let args = profile_args(cx, "p1", ssh_tmux::list_args).unwrap();

@@ -1,4 +1,4 @@
-//! An app's side of a holder: attach to it and run a `manifold_term::Terminal` on what it sends.
+//! An app's side of a holder: attach to it and run a `trunkr_term::Terminal` on what it sends.
 //! The first paint and the output are the terminal's reader, its keys and sizes go back as
 //! frames, and its child is the holder's program: `wait` is the exit code the holder tells, and
 //! `kill` ends the program and the holder (a pane closed or started again). Everything an app
@@ -10,10 +10,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use manifold_term::{Before, Remote, WindowSize};
 use portable_pty::{Child, ChildKiller, ExitStatus};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use trunkr_term::{Before, Remote, WindowSize};
 use zeroize::Zeroizing;
 
 use crate::transport::{self, Conn, Reader};
@@ -23,7 +23,7 @@ use crate::wire::{self, HolderHello, MAX_FRAME, State};
 const ATTACH_WAIT: Duration = Duration::from_secs(5);
 
 /// A holder an app is attached to: its hello and state, and the end a terminal starts on
-/// (`manifold_term::Terminal::remote`, sized as `state` says, then to the pane).
+/// (`trunkr_term::Terminal::remote`, sized as `state` says, then to the pane).
 pub struct Attached {
     pub hello: HolderHello,
     pub state: State,

@@ -6,16 +6,17 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
+use trunkr_core::names;
 
 /// The config file in the data folder.
-pub const CONFIG_FILE: &str = "manifold.config.json";
+pub const CONFIG_FILE: &str = names::CONFIG_FILE;
 /// The repos the user trusted, device-local.
 pub const TRUST_FILE: &str = "repo-trust.json";
-/// The folder of the sync vaults' local stores, one sealed file per account (`manifold_sync`).
+/// The folder of the sync vaults' local stores, one sealed file per account (`trunkr_sync`).
 pub const SYNC_VAULTS_DIR: &str = "sync-vaults";
 
 /// The sync reset marker beside the config at `config`, `<config>.sync-reset`
-/// (`manifold_sync::reset` reads and writes it).
+/// (`trunkr_sync::reset` reads and writes it).
 pub fn sync_reset_marker(config: &Path) -> PathBuf {
     let mut name = config.as_os_str().to_owned();
     name.push(".sync-reset");
@@ -150,12 +151,12 @@ fn env_below(home: &Path) -> Vec<(String, Option<String>)> {
 
 /// The app's own data folder.
 pub fn native_dir() -> Option<PathBuf> {
-    config_dir().map(|d| d.join("manifold-native"))
+    config_dir().map(|d| d.join(names::DATA_DIR))
 }
 
 /// Creates `dir` owner-only (0700), every folder it makes on the way too, and narrows `dir` to that
 /// if it is wider. For the app's default folder (its config names hosts and paths, and anyone who
-/// can open its lock file can keep the app from starting) and what lies under [`manifold_home`]
+/// can open its lock file can keep the app from starting) and what lies under [`trunkr_home`]
 /// (queued prompts, Claude's sessions). Windows has no mode bits, and the user's own folders are
 /// per user already.
 pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
@@ -174,11 +175,11 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The data folder of the app's predecessor, only to keep out of (#1127): the uninstall
+/// The data folder of the app before this one, only to keep out of (#1127): the uninstall
 /// deletes nothing in it. On Windows its `Local State` can hold the key of this app's secrets,
 /// which the import of earlier versions copied.
-pub fn electron_dir() -> Option<PathBuf> {
-    config_dir().map(|d| d.join("manifold"))
+pub fn predecessor_dir() -> Option<PathBuf> {
+    config_dir().map(|d| d.join(names::PREDECESSOR_DIR))
 }
 
 /// Whether `dir` is `folder` or lies in it, as the file system resolves both (links, `..`, short
@@ -203,14 +204,14 @@ fn resolved(p: &Path) -> PathBuf {
     found.unwrap_or(p)
 }
 
-/// Manifold's private per-user root, `~/.manifold`, shared by every instance of the app: the prompt
+/// Trunkr's private per-user root in the user's home, shared by every instance of the app: the prompt
 /// queues and the Claude profiles live there.
-pub fn manifold_home() -> Option<PathBuf> {
-    home_dir().map(|home| home.join(".manifold"))
+pub fn trunkr_home() -> Option<PathBuf> {
+    home_dir().map(|home| home.join(names::HOME_DIR))
 }
 
 /// The key of an app instance by its data folder: the first 12 hex digits of the folder's SHA-256.
-/// Every instance numbers its panes from `pane-1`, so what is kept per pane under [`manifold_home`]
+/// Every instance numbers its panes from `pane-1`, so what is kept per pane under [`trunkr_home`]
 /// is kept per instance too: a Claude in one's pane 3 never takes the prompts queued for another's.
 pub fn instance_key(data_dir: &Path) -> String {
     let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
@@ -237,8 +238,9 @@ pub fn pane_queue_dir(home: &Path, instance: &str, pane_id: &str) -> Option<Path
 
 #[cfg(test)]
 mod tests {
-    use super::{electron_dir, instance_key, is_within, native_dir, pane_queue_dir};
+    use super::{instance_key, is_within, native_dir, pane_queue_dir, predecessor_dir};
     use std::path::Path;
+    use trunkr_core::names;
 
     /// No test works in the user's home, and every folder of the app follows.
     #[test]
@@ -248,7 +250,7 @@ mod tests {
         for dir in [super::config_dir(), super::local_data_dir(), native_dir()] {
             assert!(dir.as_ref().is_some_and(|d| d.starts_with(home)), "{dir:?}");
         }
-        assert!(super::manifold_home().unwrap().starts_with(home));
+        assert!(super::trunkr_home().unwrap().starts_with(home));
     }
 
     #[test]
@@ -271,25 +273,25 @@ mod tests {
     }
 
     #[test]
-    fn native_and_electron_folders_are_siblings() {
-        let (native, electron) = (native_dir().unwrap(), electron_dir().unwrap());
-        assert_eq!(native.parent(), electron.parent());
-        assert_eq!(native.file_name().unwrap(), "manifold-native");
-        assert_eq!(electron.file_name().unwrap(), "manifold");
+    fn the_data_folder_and_its_predecessors_are_siblings() {
+        let (native, before) = (native_dir().unwrap(), predecessor_dir().unwrap());
+        assert_eq!(native.parent(), before.parent());
+        assert_eq!(native.file_name().unwrap(), names::DATA_DIR);
+        assert_eq!(before.file_name().unwrap(), names::PREDECESSOR_DIR);
     }
 
     #[test]
     fn a_folder_is_within_itself_but_not_its_parent_or_sibling() {
         let root = tempfile::tempdir().unwrap();
-        let electron = root.path().join("manifold");
-        std::fs::create_dir(&electron).unwrap();
+        let folder = root.path().join("app");
+        std::fs::create_dir(&folder).unwrap();
         std::fs::create_dir(root.path().join("x")).unwrap();
-        assert!(is_within(&electron, &electron));
-        assert!(is_within(&electron.join("sub").join("new"), &electron), "not made yet");
-        assert!(is_within(&root.path().join("x").join("..").join("manifold"), &electron));
-        assert!(is_within(&root.path().join("MANIFOLD"), &electron), "another case");
-        assert!(!is_within(&root.path().join("manifold-native"), &electron), "a sibling");
-        assert!(!is_within(root.path(), &electron), "its parent");
+        assert!(is_within(&folder, &folder));
+        assert!(is_within(&folder.join("sub").join("new"), &folder), "not made yet");
+        assert!(is_within(&root.path().join("x").join("..").join("app"), &folder));
+        assert!(is_within(&root.path().join("APP"), &folder), "another case");
+        assert!(!is_within(&root.path().join("app-native"), &folder), "a sibling");
+        assert!(!is_within(root.path(), &folder), "its parent");
     }
 
     #[cfg(unix)]
@@ -297,7 +299,7 @@ mod tests {
     fn the_native_folder_is_the_users_alone() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("config").join("manifold-native");
+        let dir = root.path().join("config").join(names::DATA_DIR);
         let mode = |dir: &Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
         super::create_private_dir(&dir).unwrap();
         assert_eq!(mode(&dir), 0o700);
@@ -317,20 +319,20 @@ mod tests {
     #[test]
     fn the_instance_key_is_the_start_of_the_folders_sha256() {
         // Expected from Node: createHash('sha256').update(dir).digest('hex').slice(0, 12).
-        let windows = ["C:", "Users", "alex", "AppData", "Roaming", "manifold-native"].join("\\");
-        assert_eq!(instance_key(Path::new(&windows)), "ee32c145566a");
+        let windows = ["C:", "Users", "alex", "AppData", "Roaming", "trunkr"].join("\\");
+        assert_eq!(instance_key(Path::new(&windows)), "39b55da72b2b");
         let user = format!("J{}rgen", char::from(0xfc));
-        let umlaut = ["C:", "Users", &user, "AppData", "Roaming", "manifold-native"].join("\\");
-        assert_eq!(instance_key(Path::new(&umlaut)), "a8296d12bd43");
-        assert_eq!(instance_key(Path::new("/home/u/.config/manifold-native")), "69ba0fc1fc32");
+        let umlaut = ["C:", "Users", &user, "AppData", "Roaming", "trunkr"].join("\\");
+        assert_eq!(instance_key(Path::new(&umlaut)), "9ea9c014ba04");
+        assert_eq!(instance_key(Path::new("/home/u/.config/trunkr")), "5c5631e538a4");
     }
 
     #[test]
     fn a_queue_folder_only_for_a_pane_id() {
-        let home = Path::new("/h/.manifold");
+        let home = Path::new("/h/.trunkr");
         assert_eq!(
-            pane_queue_dir(home, "ee32c145566a", "pane-3").unwrap(),
-            home.join("prompt-queue").join("ee32c145566a").join("pane-3")
+            pane_queue_dir(home, "39b55da72b2b", "pane-3").unwrap(),
+            home.join("prompt-queue").join("39b55da72b2b").join("pane-3")
         );
         assert!(pane_queue_dir(home, "k", &"a".repeat(64)).is_some());
         let umlaut = char::from(0xe4).to_string();

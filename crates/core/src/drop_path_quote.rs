@@ -89,7 +89,7 @@ pub fn paste_target_for(file: &str, windows: bool) -> PasteTarget {
     let name = last.unwrap_or_default().to_lowercase();
     let base = if windows { name.strip_suffix(".exe").unwrap_or(&name) } else { name.as_str() };
     // The askpass helper as a pane's program is the SSH exit relay, which runs ssh.
-    if base == "ssh" || base == "manifold-askpass" {
+    if base == "ssh" || base == "trunkr-askpass" {
         return PasteTarget::Remote;
     }
     // PowerShell reads quotes the same on every platform (pwsh is a valid $SHELL there too).

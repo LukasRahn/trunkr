@@ -3,7 +3,7 @@
 use gpui::{
     Context, FocusHandle, Focusable, TestAppContext, VisualTestContext, Window, div, prelude::*,
 };
-use manifold_ui::{Button, Size};
+use trunkr_ui::{Button, Size};
 
 struct Form {
     stops: [FocusHandle; 3],
@@ -12,7 +12,7 @@ struct Form {
 impl Render for Form {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let [a, b, c] = &self.stops;
-        manifold_ui::tabbing(div().id("form"))
+        trunkr_ui::tabbing(div().id("form"))
             .size_full()
             .flex()
             .child(Button::new("a", "A").size(Size::Compact).focus_handle(a))
@@ -27,7 +27,7 @@ fn focused(form: &gpui::Entity<Form>, cx: &mut VisualTestContext) -> Option<usiz
 
 #[gpui::test]
 fn tab_skips_a_disabled_button(cx: &mut TestAppContext) {
-    cx.update(manifold_ui::init);
+    cx.update(trunkr_ui::init);
     let (form, cx) = cx
         .add_window_view(|_, cx| Form { stops: [(); 3].map(|_| cx.focus_handle().tab_stop(true)) });
     cx.update(|window, cx| window.focus(&form.read(cx).stops[0].clone(), cx));
@@ -40,8 +40,8 @@ fn tab_skips_a_disabled_button(cx: &mut TestAppContext) {
 }
 
 struct Fields {
-    field: gpui::Entity<manifold_ui::TextField>,
-    area: gpui::Entity<manifold_ui::TextArea>,
+    field: gpui::Entity<trunkr_ui::TextField>,
+    area: gpui::Entity<trunkr_ui::TextArea>,
 }
 
 impl Render for Fields {
@@ -56,11 +56,10 @@ impl Render for Fields {
 
 #[gpui::test]
 fn a_click_on_a_fields_padding_focuses_it(cx: &mut TestAppContext) {
-    cx.update(manifold_ui::init);
+    cx.update(trunkr_ui::init);
     let (view, cx) = cx.add_window_view(|_, cx| Fields {
-        field: cx
-            .new(|cx| manifold_ui::TextField::new(manifold_ui::TextFieldOptions::default(), cx)),
-        area: cx.new(|cx| manifold_ui::TextArea::new(2, "zwei\nZeilen", cx)),
+        field: cx.new(|cx| trunkr_ui::TextField::new(trunkr_ui::TextFieldOptions::default(), cx)),
+        area: cx.new(|cx| trunkr_ui::TextArea::new(2, "zwei\nZeilen", cx)),
     });
     cx.run_until_parked();
     let field_focused = |cx: &mut VisualTestContext| {
@@ -86,10 +85,10 @@ struct Row {
 impl Render for Row {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let toggles = self.toggles.clone();
-        manifold_ui::tabbing(div().id("row")).size_full().child(
-            manifold_ui::Checkbox::new("chk", false)
+        trunkr_ui::tabbing(div().id("row")).size_full().child(
+            trunkr_ui::Checkbox::new("chk", false)
                 .title("Title")
-                .info(manifold_ui::info_tip("tip", "Explained").focus_handle(&self.tip))
+                .info(trunkr_ui::info_tip("tip", "Explained").focus_handle(&self.tip))
                 .on_toggle(move |_, _, _| toggles.set(toggles.get() + 1)),
         )
     }
@@ -98,7 +97,7 @@ impl Render for Row {
 /// Space on the ⓘ in a checkbox's row is the ⓘ's: it bubbles past the row, which must not toggle.
 #[gpui::test]
 fn space_on_a_checkboxs_info_does_not_toggle_it(cx: &mut TestAppContext) {
-    cx.update(manifold_ui::init);
+    cx.update(trunkr_ui::init);
     let toggles = std::rc::Rc::new(std::cell::Cell::new(0));
     let (view, cx) = cx.add_window_view({
         let toggles = toggles.clone();
@@ -121,13 +120,13 @@ struct Choices {
 impl Render for Choices {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let picked = self.picked.clone();
-        let t = *manifold_ui::chrome(cx);
+        let t = *trunkr_ui::chrome(cx);
         let options = [("One", true), ("Two", false), ("Three", false)];
-        manifold_ui::tabbing(div().id("choices"))
+        trunkr_ui::tabbing(div().id("choices"))
             .size_full()
             .flex()
             .child(Button::new("start", "Start").size(Size::Compact).focus_handle(&self.start))
-            .child(manifold_ui::segmented("seg", &options, &t, move |i, _, _| picked.set(Some(i))))
+            .child(trunkr_ui::segmented("seg", &options, &t, move |i, _, _| picked.set(Some(i))))
     }
 }
 
@@ -135,7 +134,7 @@ impl Render for Choices {
 /// that Enter and Space press.
 #[gpui::test]
 fn a_segmented_choice_is_reached_by_tab_and_pressed_by_enter_or_space(cx: &mut TestAppContext) {
-    cx.update(manifold_ui::init);
+    cx.update(trunkr_ui::init);
     let picked = std::rc::Rc::new(std::cell::Cell::new(None));
     let (view, cx) = cx.add_window_view({
         let picked = picked.clone();

@@ -2,17 +2,14 @@
 //! replaces itself. The dmg is downloaded and checked against the signed manifest like the Windows
 //! installer ([`crate::updater`]); then the app bundle is copied out of it into a staging folder
 //! beside the running bundle, checked to be the signed release, and swapped in by a small detached
-//! shell helper once this process is gone. The bridge to the new name (#1125): a dmg may hold
-//! `Trunkr.app` with the bundle id `dev.trunkr.app` instead, which goes in under its own name on
-//! "Restart & update" only, and the running `Manifold.app` goes ([`swap_destination`]). Where the
-//! app cannot replace itself (not in an Applications folder, not writable, run from the dmg), the
-//! verified dmg is opened in Finder.
+//! shell helper once this process is gone. Where the app cannot replace itself (not in an
+//! Applications folder, not writable, run from the dmg), the verified dmg is opened in Finder.
 //!
 //! What decides is here and compiled everywhere, so CI's own runners test it; the tools (`hdiutil`,
 //! `ditto`, `plutil`) are called in [`io`], on macOS only, by absolute path with an argv, never
 //! through a shell. Trust, in order: the signature (the feed), the bytes (the dmg), and the bundle
 //! copied out of it ([`staged_bundle_verdict`], again right before the swap). What this does NOT
-//! defend against: a process of this user can rewrite `/Applications/Manifold.app` directly, so it
+//! defend against: a process of this user can rewrite `/Applications/Trunkr.app` directly, so it
 //! can also tamper with the staging folder between the checks and the swap.
 
 use std::fs;
@@ -23,36 +20,16 @@ use crate::manifest::is_strictly_newer;
 
 /// The hidden staging folder, NEXT TO the running bundle: the swap is then two renames on one
 /// volume, which are atomic (a temp folder can be another APFS volume).
-pub const UPDATE_DIR_NAME: &str = ".manifold-update";
+pub const UPDATE_DIR_NAME: &str = ".trunkr-update";
 
-/// The bundle id the app has under its new name (#1123): an update may swap it in for the running
-/// app's own one, and nothing else.
-pub const SUCCESSOR_BUNDLE_ID: &str = "dev.trunkr.app";
+/// The app bundle in a release's dmg.
+pub const BUNDLE_NAME: &str = "Trunkr.app";
 
-/// The new name's bundle, which a bundle of [`SUCCESSOR_BUNDLE_ID`] goes in as.
-pub const SUCCESSOR_BUNDLE_NAME: &str = "Trunkr.app";
-
-/// The bundles a release's dmg may hold, looked for in this order ([`bundle_in_dmg`]).
-pub const DMG_BUNDLE_NAMES: [&str; 2] = [SUCCESSOR_BUNDLE_NAME, "Manifold.app"];
-
-/// The app bundle in a mounted dmg: the first of [`DMG_BUNDLE_NAMES`] that is a folder there (a
-/// link is none). Which app it is, the bundle's own `Info.plist` says ([`staged_bundle_verdict`]).
+/// The app bundle in a mounted dmg: [`BUNDLE_NAME`], a folder there (a link is none). Which app it
+/// is, the bundle's own `Info.plist` says ([`staged_bundle_verdict`]).
 pub fn bundle_in_dmg(mount: &Path) -> Option<PathBuf> {
-    DMG_BUNDLE_NAMES
-        .iter()
-        .map(|name| mount.join(name))
-        .find(|at| fs::symlink_metadata(at).is_ok_and(|m| m.is_dir()))
-}
-
-/// Where a staged bundle goes: in place of the running bundle `target`, or, for the first bundle
-/// of the new name ([`SUCCESSOR_BUNDLE_ID`] over another id), `Trunkr.app` beside it, so no
-/// `Manifold.app` is left.
-pub fn swap_destination(target: &Path, own_id: &str, staged_id: &str) -> PathBuf {
-    if staged_id == SUCCESSOR_BUNDLE_ID && own_id != SUCCESSOR_BUNDLE_ID {
-        target.with_file_name(SUCCESSOR_BUNDLE_NAME)
-    } else {
-        target.to_path_buf()
-    }
+    let at = mount.join(BUNDLE_NAME);
+    fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()).then_some(at)
 }
 
 /// The running `.app` bundle, from the executable's path and nothing else:
@@ -125,7 +102,7 @@ pub const STAGED_MARKER: &str = "staged-version";
 /// The staging folder of a bundle and what goes in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StagingPaths {
-    /// `<parent>/.manifold-update`, shared by every run of the bundle. Nothing in it is ever
+    /// `<parent>/.trunkr-update`, shared by every run of the bundle. Nothing in it is ever
     /// deleted where it is ([`discard`]), and what a process works on there carries its pid
     /// ([`clear_leftovers`]): no other run touches it while that process runs (#917).
     pub root: PathBuf,
@@ -243,7 +220,7 @@ pub enum BundleRefusal {
 }
 
 /// The staged bundle must BE the signed release: its version, still newer than what runs, and the
-/// running app's own bundle id or the new name's ([`SUCCESSOR_BUNDLE_ID`]); never another app.
+/// running app's own bundle id; never another app.
 pub fn staged_bundle_verdict(
     found: Option<&BundleInfo>,
     expected: &BundleInfo,
@@ -253,8 +230,7 @@ pub fn staged_bundle_verdict(
     if found.version != expected.version || !is_strictly_newer(&found.version, current_version) {
         return Err(BundleRefusal::Version);
     }
-    let own = found.bundle_id == expected.bundle_id;
-    if expected.bundle_id.is_empty() || !(own || found.bundle_id == SUCCESSOR_BUNDLE_ID) {
+    if expected.bundle_id.is_empty() || found.bundle_id != expected.bundle_id {
         return Err(BundleRefusal::BundleId);
     }
     Ok(())
@@ -281,17 +257,13 @@ pub fn finished_copy_verdict(
 ///   $1 pid to wait for   $2 target bundle   $3 staged bundle   $4 staging root
 ///   $5 relaunch 1/0      $6 log file        $7 wait ticks (0.2 s each)
 ///   $8 the opener (`/usr/bin/open`; another only in a test)
-///   $9 where the new bundle goes: the target, or `Trunkr.app` beside it ([`swap_destination`])
 ///
 /// It ignores HUP/INT/TERM (a signal between the two renames would leave no app), waits for the
 /// app to be gone (and gives up without reopening: it still runs), moves the old bundle aside and
 /// the new one in, moves the old one back if that fails, and, when a relaunch was asked for,
-/// reopens the new bundle where it went or the old one where nothing was swapped. A new bundle
-/// under another name goes in FIRST and the old one goes after, so the folder never holds no app;
-/// a bundle already at that name is never replaced. Nor is the new bundle left inside one that
-/// came up between the check and the move (`mv` moves into a folder): it is moved back. The old
-/// bundle goes to a name with the helper's own pid, and only that and the marker are removed
-/// after: another run may be staging in the folder (#917).
+/// reopens the new bundle or, where nothing was swapped, the old one. The old bundle goes to a name
+/// with the helper's own pid, and only that and the marker are removed after: another run may be
+/// staging in the folder (#917).
 ///
 /// A log it cannot write to becomes `/dev/null`: a failed redirection on `exec` (a special
 /// built-in) ends the shell, which would then neither swap nor reopen; one on `true` does not.
@@ -299,51 +271,38 @@ pub const SWAP_SCRIPT: &str = r#"out=$6; true 2>/dev/null >>"$out" || out=/dev/n
 exec >>"$out" 2>&1
 trap '' HUP INT TERM
 log() { printf "%s [mac-swap] %s\n" "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
-target=$2; root=$4; relaunch=$5; opener=$8; dest=$9
+target=$2; root=$4; relaunch=$5; opener=$8
 old="$root/previous-$$.app"
-reopen() { if [ "$relaunch" = 1 ]; then "$opener" "$1"; fi; }
+reopen() { if [ "$relaunch" = 1 ]; then "$opener" "$target"; fi; }
 i=0
 while kill -0 "$1" 2>/dev/null; do
   i=$((i+1))
   if [ "$i" -gt "$7" ]; then log "app still running - not swapping"; exit 1; fi
   /bin/sleep 0.2
 done
-if [ ! -d "$3" ]; then log "no staged app - not swapping"; reopen "$target"; exit 1; fi
+if [ ! -d "$3" ]; then log "no staged app - not swapping"; reopen; exit 1; fi
 if [ -e "$old" ]; then /bin/rm -rf "$old"; fi
-if [ "$dest" != "$target" ]; then
-  if [ -e "$dest" ] || [ -L "$dest" ]; then log "$dest is there already - not swapping"; reopen "$target"; exit 1; fi
-  if ! /bin/mv "$3" "$dest"; then log "could not move the new app in - not swapping"; reopen "$target"; exit 1; fi
-  inside="$dest/${3##*/}"
-  if [ -e "$inside" ] || [ -L "$inside" ]; then
-    /bin/mv "$inside" "$3"; log "$dest came up meanwhile - not swapping"; reopen "$target"; exit 1
-  fi
-  if ! /bin/mv "$target" "$old"; then log "could not move the old app aside - both stay"; fi
-else
-  if ! /bin/mv "$2" "$old"; then log "could not move the old app aside - not swapping"; reopen "$target"; exit 1; fi
-  if ! /bin/mv "$3" "$2"; then
-    if /bin/mv "$old" "$2"; then log "could not move the new app in - rolled back"; else log "ROLLBACK FAILED - the previous app is at $old"; fi
-    reopen "$target"
-    exit 1
-  fi
+if ! /bin/mv "$2" "$old"; then log "could not move the old app aside - not swapping"; reopen; exit 1; fi
+if ! /bin/mv "$3" "$2"; then
+  if /bin/mv "$old" "$2"; then log "could not move the new app in - rolled back"; else log "ROLLBACK FAILED - the previous app is at $old"; fi
+  reopen
+  exit 1
 fi
 /bin/rm -f "$root/staged-version"
 /bin/rm -rf "$old"
 /bin/rmdir "$root" 2>/dev/null
 log "swapped"
-reopen "$dest"
+reopen
 exit 0"#;
 
 /// 300 × 0.2 s: a minute for the app to finish quitting.
 pub const WAIT_TICKS: u32 = 300;
 
 /// The detached helper's program and arguments. `None` when the staging paths are not the
-/// target's own, or `dest` is neither the target nor `Trunkr.app` beside it, so a mixed-up pair can
-/// never become an `mv` of an unrelated folder.
-#[allow(clippy::too_many_arguments)]
+/// target's own, so a mixed-up pair can never become an `mv` of an unrelated folder.
 pub fn swap_command(
     pid: u32,
     target: &Path,
-    dest: &Path,
     paths: &StagingPaths,
     relaunch: bool,
     log_file: &Path,
@@ -354,16 +313,11 @@ pub fn swap_command(
     if own != target || staging_paths(target) != *paths || pid == 0 {
         return None;
     }
-    // As strings, as the script compares them: a path that is only the same to `Path` is refused.
-    let successor = target.with_file_name(SUCCESSOR_BUNDLE_NAME);
-    if dest.as_os_str() != target.as_os_str() && dest.as_os_str() != successor.as_os_str() {
-        return None;
-    }
     let s = |p: &Path| p.to_str().map(str::to_owned);
     let args = vec![
         "-c".to_owned(),
         SWAP_SCRIPT.to_owned(),
-        "manifold-update-swap".to_owned(),
+        "trunkr-update-swap".to_owned(),
         pid.to_string(),
         s(target)?,
         s(&paths.incoming)?,
@@ -372,7 +326,6 @@ pub fn swap_command(
         s(log_file)?,
         wait_ticks.to_string(),
         s(opener)?,
-        s(dest)?,
     ];
     Some((PathBuf::from("/bin/sh"), args))
 }
@@ -471,8 +424,7 @@ pub mod io {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let point =
-            std::env::temp_dir().join(format!("manifold-dmg-{}-{nanos}", std::process::id()));
+        let point = std::env::temp_dir().join(format!("trunkr-dmg-{}-{nanos}", std::process::id()));
         std::fs::create_dir(&point)?;
         let args = ["attach", "-nobrowse", "-readonly", "-noautoopen", "-noverify", "-mountpoint"];
         let attached = run(
@@ -540,17 +492,17 @@ mod tests {
 
     #[test]
     fn the_bundle_comes_from_the_executable_only() {
-        let exe = p("/Applications/Manifold.app/Contents/MacOS/manifold-native");
-        assert_eq!(app_bundle_from_exe(&exe), Some(p("/Applications/Manifold.app")));
+        let exe = p("/Applications/Trunkr.app/Contents/MacOS/trunkr");
+        assert_eq!(app_bundle_from_exe(&exe), Some(p("/Applications/Trunkr.app")));
         for bad in [
-            "Applications/Manifold.app/Contents/MacOS/x",
-            "/Applications/../Manifold.app/Contents/MacOS/x",
-            "/Applications/./Manifold.app/Contents/MacOS/x",
-            "/Manifold.app/Contents/MacOS/x",
-            "/Applications/Manifold/Contents/MacOS/x",
+            "Applications/Trunkr.app/Contents/MacOS/x",
+            "/Applications/../Trunkr.app/Contents/MacOS/x",
+            "/Applications/./Trunkr.app/Contents/MacOS/x",
+            "/Trunkr.app/Contents/MacOS/x",
+            "/Applications/Trunkr/Contents/MacOS/x",
             "/Applications/.app/Contents/MacOS/x",
-            "/Applications/Manifold.app/Contents/Resources/x",
-            "/usr/local/bin/manifold-native",
+            "/Applications/Trunkr.app/Contents/Resources/x",
+            "/usr/local/bin/trunkr",
         ] {
             assert_eq!(app_bundle_from_exe(&p(bad)), None, "{bad}");
         }
@@ -561,39 +513,39 @@ mod tests {
         let home = p("/Users/u");
         let yes = |_: &Path| true;
         let mode = |b: &str| self_install_mode(Some(&p(b)), &home, yes);
-        assert_eq!(mode("/Applications/Manifold.app"), Ok(()));
-        assert_eq!(mode("/Users/u/Applications/Manifold.app"), Ok(()));
-        assert_eq!(mode("/Users/u/tools/Manifold.app"), Err(OpenDmg::NotInApplications));
-        assert_eq!(mode("/Applications/Tools/Manifold.app"), Err(OpenDmg::NotInApplications));
-        assert_eq!(mode("/Volumes/Manifold/Manifold.app"), Err(OpenDmg::MountedImage));
-        let translocated = "/private/var/folders/x/AppTranslocation/ABC/d/Manifold.app";
+        assert_eq!(mode("/Applications/Trunkr.app"), Ok(()));
+        assert_eq!(mode("/Users/u/Applications/Trunkr.app"), Ok(()));
+        assert_eq!(mode("/Users/u/tools/Trunkr.app"), Err(OpenDmg::NotInApplications));
+        assert_eq!(mode("/Applications/Tools/Trunkr.app"), Err(OpenDmg::NotInApplications));
+        assert_eq!(mode("/Volumes/Trunkr/Trunkr.app"), Err(OpenDmg::MountedImage));
+        let translocated = "/private/var/folders/x/AppTranslocation/ABC/d/Trunkr.app";
         assert_eq!(mode(translocated), Err(OpenDmg::Translocated));
         assert_eq!(self_install_mode(None, &home, yes), Err(OpenDmg::NotABundle));
-        let bundle = p("/Applications/Manifold.app");
+        let bundle = p("/Applications/Trunkr.app");
         let only_folder = |q: &Path| q == Path::new("/Applications");
         assert_eq!(self_install_mode(Some(&bundle), &home, only_folder), Err(OpenDmg::NotWritable));
         // No home: only /Applications counts.
         let root_home = |b: &str| self_install_mode(Some(&p(b)), Path::new("/"), yes);
-        assert_eq!(root_home("/Applications/Manifold.app"), Ok(()));
-        assert_eq!(root_home("/Applications/x/Manifold.app"), Err(OpenDmg::NotInApplications));
+        assert_eq!(root_home("/Applications/Trunkr.app"), Ok(()));
+        assert_eq!(root_home("/Applications/x/Trunkr.app"), Err(OpenDmg::NotInApplications));
     }
 
     #[test]
     fn staging_sits_beside_the_bundle() {
-        let paths = staging_paths(&p("/Applications/Manifold.app"));
-        assert_eq!(paths.root, p("/Applications/.manifold-update"));
-        assert_eq!(paths.incoming, p("/Applications/.manifold-update/incoming.app"));
+        let paths = staging_paths(&p("/Applications/Trunkr.app"));
+        assert_eq!(paths.root, p("/Applications/.trunkr-update"));
+        assert_eq!(paths.incoming, p("/Applications/.trunkr-update/incoming.app"));
     }
 
     /// A bundle as `ditto` writes it: its `Info.plist` early, the executable last.
     fn bundle(at: &Path) {
         fs::create_dir_all(at.join("Contents/MacOS")).unwrap();
         fs::write(at.join("Contents/Info.plist"), "plist").unwrap();
-        fs::write(at.join("Contents/MacOS/Manifold"), "exe").unwrap();
+        fs::write(at.join("Contents/MacOS/Trunkr"), "exe").unwrap();
     }
 
     fn whole(at: &Path) -> bool {
-        at.join("Contents/Info.plist").exists() && at.join("Contents/MacOS/Manifold").exists()
+        at.join("Contents/Info.plist").exists() && at.join("Contents/MacOS/Trunkr").exists()
     }
 
     fn names(root: &Path) -> Vec<String> {
@@ -656,7 +608,7 @@ mod tests {
     #[test]
     fn two_runs_staging_at_once_only_ever_put_a_whole_copy_in_place() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = staging_paths(&dir.path().join("Applications/Manifold.app"));
+        let paths = staging_paths(&dir.path().join("Applications/Trunkr.app"));
         let verify = |at: &Path| if whole(at) { Ok(()) } else { Err("not whole".to_owned()) };
         let in_place = || {
             let at = &paths.incoming;
@@ -678,7 +630,7 @@ mod tests {
                 };
                 assert_eq!(stage(&paths, "0.61.0", 2, other, verify), Ok(()));
                 in_place();
-                fs::write(to.join("Contents/MacOS/Manifold"), "exe").unwrap();
+                fs::write(to.join("Contents/MacOS/Trunkr"), "exe").unwrap();
                 Ok(())
             },
             verify,
@@ -694,7 +646,7 @@ mod tests {
     #[test]
     fn a_run_alone_stages_a_checked_copy_and_its_marker() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = staging_paths(&dir.path().join("Applications/Manifold.app"));
+        let paths = staging_paths(&dir.path().join("Applications/Trunkr.app"));
         let verify = |at: &Path| if whole(at) { Ok(()) } else { Err("not whole".to_owned()) };
         let full = |to: &Path| {
             bundle(to);
@@ -730,15 +682,13 @@ mod tests {
     #[test]
     fn a_staged_bundle_must_be_the_signed_release_of_this_app() {
         let info = |v: &str, id: &str| BundleInfo { version: v.into(), bundle_id: id.into() };
-        let expected = info("0.61.0", "com.manifold.app");
+        let expected = info("0.61.0", "dev.trunkr.app");
         let verdict =
             |found: Option<BundleInfo>| staged_bundle_verdict(found.as_ref(), &expected, "0.60.1");
-        assert_eq!(verdict(Some(info("0.61.0", "com.manifold.app"))), Ok(()));
+        assert_eq!(verdict(Some(info("0.61.0", "dev.trunkr.app"))), Ok(()));
         assert_eq!(verdict(None), Err(BundleRefusal::Unreadable));
-        assert_eq!(verdict(Some(info("0.61.1", "com.manifold.app"))), Err(BundleRefusal::Version));
+        assert_eq!(verdict(Some(info("0.61.1", "dev.trunkr.app"))), Err(BundleRefusal::Version));
         assert_eq!(verdict(Some(info("0.61.0", "com.other.app"))), Err(BundleRefusal::BundleId));
-        // #1125: the new name's id is taken too, and no other.
-        assert_eq!(verdict(Some(info("0.61.0", SUCCESSOR_BUNDLE_ID))), Ok(()));
         assert_eq!(
             verdict(Some(info("0.61.0", "dev.trunkr.app.evil"))),
             Err(BundleRefusal::BundleId)
@@ -758,8 +708,7 @@ mod tests {
     /// marked as whole is swapped in or taken over, never one still being copied (#414).
     #[test]
     fn only_a_finished_copy_is_swapped_in_or_taken_over() {
-        let expected =
-            BundleInfo { version: "0.61.0".into(), bundle_id: "com.manifold.app".into() };
+        let expected = BundleInfo { version: "0.61.0".into(), bundle_id: "dev.trunkr.app".into() };
         let verdict = |marker: Option<&str>, found: Option<&BundleInfo>| {
             finished_copy_verdict(marker, found, &expected, "0.60.1")
         };
@@ -775,12 +724,11 @@ mod tests {
 
     #[test]
     fn the_swap_command_refuses_paths_of_another_bundle() {
-        let target = p("/Applications/Manifold.app");
+        let target = p("/Applications/Trunkr.app");
         let paths = staging_paths(&target);
         let log = p("/tmp/swap.log");
         let open = p("/usr/bin/open");
-        let (program, args) =
-            swap_command(42, &target, &target, &paths, true, &log, 300, &open).unwrap();
+        let (program, args) = swap_command(42, &target, &paths, true, &log, 300, &open).unwrap();
         assert_eq!(program, p("/bin/sh"));
         assert_eq!(args[0], "-c");
         assert_eq!(args[1], SWAP_SCRIPT);
@@ -788,75 +736,37 @@ mod tests {
             &args[3..],
             [
                 "42",
-                "/Applications/Manifold.app",
-                "/Applications/.manifold-update/incoming.app",
-                "/Applications/.manifold-update",
+                "/Applications/Trunkr.app",
+                "/Applications/.trunkr-update/incoming.app",
+                "/Applications/.trunkr-update",
                 "1",
                 "/tmp/swap.log",
                 "300",
                 "/usr/bin/open",
-                "/Applications/Manifold.app",
             ]
         );
-        let other = staging_paths(&p("/Users/u/Applications/Manifold.app"));
-        assert_eq!(swap_command(42, &target, &target, &other, true, &log, 300, &open), None);
-        assert_eq!(swap_command(0, &target, &target, &paths, true, &log, 300, &open), None);
-        let not_a_bundle = p("/Applications/Manifold");
+        let other = staging_paths(&p("/Users/u/Applications/Trunkr.app"));
+        assert_eq!(swap_command(42, &target, &other, true, &log, 300, &open), None);
+        assert_eq!(swap_command(0, &target, &paths, true, &log, 300, &open), None);
+        let not_a_bundle = p("/Applications/Trunkr");
         let not_paths = staging_paths(&not_a_bundle);
-        assert_eq!(
-            swap_command(42, &not_a_bundle, &not_a_bundle, &not_paths, true, &log, 300, &open),
-            None
-        );
-        // #1125: the new bundle goes in as `Trunkr.app` beside it, and nowhere else.
-        let trunkr = p("/Applications/Trunkr.app");
-        let (_, args) = swap_command(42, &target, &trunkr, &paths, true, &log, 300, &open).unwrap();
-        assert_eq!(args.last().map(String::as_str), Some("/Applications/Trunkr.app"));
-        let elsewhere = [
-            "/Applications/Other.app",
-            "/Users/u/Applications/Trunkr.app",
-            "/tmp/x",
-            "/Applications/Trunkr.app/",
-            "/Applications/./Trunkr.app",
-            "/Applications/Manifold.app/",
-        ];
-        for elsewhere in elsewhere {
-            let dest = p(elsewhere);
-            assert_eq!(swap_command(42, &target, &dest, &paths, true, &log, 300, &open), None);
-        }
+        assert_eq!(swap_command(42, &not_a_bundle, &not_paths, true, &log, 300, &open), None);
     }
 
-    /// #1125: the bridge to the new name. A bundle of the new id goes in as `Trunkr.app` beside
-    /// the running one; the running app's own id keeps its place, whatever the folder is named.
+    /// A link or a file of the bundle's name is no bundle.
     #[test]
-    fn the_new_names_bundle_goes_in_as_trunkr_app() {
-        let manifold = p("/Applications/Manifold.app");
-        let trunkr = p("/Applications/Trunkr.app");
-        let own = "com.manifold.app";
-        assert_eq!(swap_destination(&manifold, own, SUCCESSOR_BUNDLE_ID), trunkr);
-        assert_eq!(swap_destination(&manifold, own, own), manifold);
-        // Once renamed, an update keeps the place the user gave it.
-        let renamed = p("/Users/u/Applications/My Trunkr.app");
-        assert_eq!(swap_destination(&renamed, SUCCESSOR_BUNDLE_ID, SUCCESSOR_BUNDLE_ID), renamed);
-        assert_eq!(swap_destination(&trunkr, own, SUCCESSOR_BUNDLE_ID), trunkr);
-    }
-
-    /// #1125: the dmg of the rename release holds `Trunkr.app`, every older one `Manifold.app`;
-    /// a link or a file of that name is no bundle.
-    #[test]
-    fn the_dmgs_bundle_is_trunkr_app_or_manifold_app() {
+    fn the_dmgs_bundle_is_a_folder_of_its_name() {
         let dir = tempfile::tempdir().unwrap();
         let mount = dir.path();
         assert_eq!(bundle_in_dmg(mount), None);
-        fs::write(mount.join("Trunkr.app"), "").unwrap();
+        fs::write(mount.join(BUNDLE_NAME), "").unwrap();
         assert_eq!(bundle_in_dmg(mount), None);
-        fs::create_dir(mount.join("Manifold.app")).unwrap();
-        assert_eq!(bundle_in_dmg(mount), Some(mount.join("Manifold.app")));
-        fs::remove_file(mount.join("Trunkr.app")).unwrap();
-        fs::create_dir(mount.join("Trunkr.app")).unwrap();
-        assert_eq!(bundle_in_dmg(mount), Some(mount.join("Trunkr.app")));
+        fs::remove_file(mount.join(BUNDLE_NAME)).unwrap();
+        fs::create_dir(mount.join(BUNDLE_NAME)).unwrap();
+        assert_eq!(bundle_in_dmg(mount), Some(mount.join(BUNDLE_NAME)));
         let linked = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(mount.join("Trunkr.app"), linked.path().join("Trunkr.app"))
-            .unwrap();
+        let link = linked.path().join(BUNDLE_NAME);
+        std::os::unix::fs::symlink(mount.join(BUNDLE_NAME), link).unwrap();
         assert_eq!(bundle_in_dmg(linked.path()), None);
     }
 
@@ -876,7 +786,7 @@ mod tests {
         fn setup(incoming: bool) -> Run {
             let dir = tempfile::tempdir().unwrap();
             let apps = dir.path().join("Applications");
-            let target = apps.join("Manifold.app");
+            let target = apps.join("Trunkr.app");
             fs::create_dir_all(target.join("Contents")).unwrap();
             fs::write(target.join("Contents/version"), "old").unwrap();
             let paths = staging_paths(&target);
@@ -894,15 +804,6 @@ mod tests {
         }
 
         fn swap_logged(r: &Run, relaunch: bool, log: &Path) -> bool {
-            swap_to(r, &r.target, relaunch, log)
-        }
-
-        /// `Trunkr.app` beside the target (#1125).
-        fn trunkr(r: &Run) -> PathBuf {
-            r.target.with_file_name(SUCCESSOR_BUNDLE_NAME)
-        }
-
-        fn swap_to(r: &Run, dest: &Path, relaunch: bool, log: &Path) -> bool {
             let opener = r.dir.path().join("open.sh");
             fs::write(&opener, format!("#!/bin/sh\necho \"$1\" >> '{}'\n", r.opened.display()))
                 .unwrap();
@@ -911,7 +812,7 @@ mod tests {
             let pid = gone.id();
             gone.wait().unwrap();
             let (program, args) =
-                swap_command(pid, &r.target, dest, &r.paths, relaunch, log, 5, &opener).unwrap();
+                swap_command(pid, &r.target, &r.paths, relaunch, log, 5, &opener).unwrap();
             Command::new(program).args(args).status().unwrap().success()
         }
 
@@ -961,63 +862,6 @@ mod tests {
             assert!(swap_logged(&r, true, &r.dir.path().join("no-such-folder/swap.log")));
             assert_eq!(version(&r), "new");
             assert!(r.opened.exists());
-        }
-
-        /// #1125: the first bundle of the new name goes in as `Trunkr.app`, the old
-        /// `Manifold.app` goes, and the relaunch opens Trunkr.
-        #[test]
-        fn the_new_name_replaces_manifold_app_under_its_own_name() {
-            let r = setup(true);
-            let dest = trunkr(&r);
-            assert!(swap_to(&r, &dest, true, &r.dir.path().join("swap.log")));
-            assert_eq!(fs::read_to_string(dest.join("Contents/version")).unwrap(), "new");
-            assert!(!r.target.exists(), "no Manifold.app is left");
-            assert!(!r.paths.root.exists());
-            assert_eq!(fs::read_to_string(&r.opened).unwrap().trim(), dest.to_str().unwrap());
-        }
-
-        /// The new bundle goes in before the old one goes: a folder whose old bundle cannot be
-        /// moved aside still has the new one, so a swap that stops halfway leaves an app there.
-        #[test]
-        fn the_new_name_goes_in_before_the_old_app_goes() {
-            let r = setup(true);
-            let dest = trunkr(&r);
-            fs::remove_dir_all(&r.target).unwrap();
-            assert!(swap_to(&r, &dest, true, &r.dir.path().join("swap.log")));
-            assert_eq!(fs::read_to_string(dest.join("Contents/version")).unwrap(), "new");
-            assert_eq!(fs::read_to_string(&r.opened).unwrap().trim(), dest.to_str().unwrap());
-        }
-
-        /// A `Trunkr.app` already there is never replaced nor moved into: nothing changes, and
-        /// the old app reopens.
-        #[test]
-        fn a_trunkr_app_already_there_is_left_alone() {
-            let r = setup(true);
-            let dest = trunkr(&r);
-            fs::create_dir_all(dest.join("Contents")).unwrap();
-            fs::write(dest.join("Contents/version"), "theirs").unwrap();
-            assert!(!swap_to(&r, &dest, true, &r.dir.path().join("swap.log")));
-            assert_eq!(fs::read_to_string(dest.join("Contents/version")).unwrap(), "theirs");
-            assert_eq!(names(&dest), ["Contents"]);
-            assert_eq!(version(&r), "old");
-            let staged = fs::read_to_string(r.paths.incoming.join("Contents/version"));
-            assert_eq!(staged.unwrap(), "new");
-            assert_eq!(fs::read_to_string(&r.opened).unwrap().trim(), r.target.to_str().unwrap());
-        }
-
-        /// A link at `Trunkr.app`, even one to nothing, is never replaced either.
-        #[test]
-        fn a_link_at_trunkr_app_is_left_alone() {
-            let r = setup(true);
-            let dest = trunkr(&r);
-            std::os::unix::fs::symlink(r.dir.path().join("nothing"), &dest).unwrap();
-            assert!(!swap_to(&r, &dest, true, &r.dir.path().join("swap.log")));
-            assert!(fs::symlink_metadata(&dest).unwrap().file_type().is_symlink());
-            assert!(!r.dir.path().join("nothing").exists());
-            assert_eq!(version(&r), "old");
-            let staged = fs::read_to_string(r.paths.incoming.join("Contents/version"));
-            assert_eq!(staged.unwrap(), "new");
-            assert_eq!(fs::read_to_string(&r.opened).unwrap().trim(), r.target.to_str().unwrap());
         }
 
         #[test]

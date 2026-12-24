@@ -15,12 +15,12 @@
 
 use crate::manager::ConfigReset;
 use crate::store::account_key;
-use manifold_config::atomic::write_atomic;
-use manifold_config::paths::sync_reset_marker;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use trunkr_config::atomic::write_atomic;
+use trunkr_config::paths::sync_reset_marker;
 
 /// The config's reset, as the manager reads it.
 pub struct MarkerReset {
@@ -87,11 +87,12 @@ impl ConfigReset for MarkerReset {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trunkr_core::names;
 
     #[test]
     fn a_clean_start_without_a_marker_is_never_pending() {
         let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("manifold.config.json");
+        let config = dir.path().join(names::CONFIG_FILE);
         let r = MarkerReset::open(&config, false, false);
         assert!(!r.pending("ann@b.de"));
         r.reconciled("ann@b.de");
@@ -101,7 +102,7 @@ mod tests {
     #[test]
     fn a_fallback_is_pending_per_account_until_its_round_and_across_restarts() {
         let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("manifold.config.json");
+        let config = dir.path().join(names::CONFIG_FILE);
         let r = MarkerReset::open(&config, true, false);
         assert!(r.pending("ann@b.de") && r.pending("bob@b.de"));
         // The email as it is normalized: the same account.
@@ -120,7 +121,7 @@ mod tests {
     #[test]
     fn a_read_only_session_keeps_the_account_pending_on_disk() {
         let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("manifold.config.json");
+        let config = dir.path().join(names::CONFIG_FILE);
         let r = MarkerReset::open(&config, true, true);
         r.reconciled("ann@b.de");
         assert!(!r.pending("ann@b.de"));
@@ -130,7 +131,7 @@ mod tests {
     #[test]
     fn an_unreadable_marker_counts_as_empty() {
         let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("manifold.config.json");
+        let config = dir.path().join(names::CONFIG_FILE);
         std::fs::write(sync_reset_marker(&config), "{torn").unwrap();
         assert!(MarkerReset::open(&config, false, false).pending("ann@b.de"));
     }

@@ -2,7 +2,7 @@
 //! move after a row a program filled exactly, so the terminal took such a row for a wrapped one
 //! and joined it with the next once the pane got wider. Each test runs as a copy of this binary
 //! with the bundled one beside it, so it picks its pseudoconsole as the app and the holder do
-//! (`conpty`). The files are those `node scripts/conpty.mjs` fetches: from `MANIFOLD_CONPTY_DIR`
+//! (`conpty`). The files are those `node scripts/conpty.mjs` fetches: from `TRUNKR_CONPTY_DIR`
 //! (CI), else from the build folder's `debug` (`node scripts/conpty.mjs target/debug`).
 #![cfg(windows)]
 
@@ -10,8 +10,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use manifold_core::palette::ThemeId;
-use manifold_term::{SpawnSpec, Terminal, WindowSize};
+use trunkr_core::palette::ThemeId;
+use trunkr_term::{SpawnSpec, Terminal, WindowSize};
 
 /// The pane's size before and after it gets wider.
 const COLS: u16 = 40;
@@ -19,10 +19,10 @@ const ROWS: u16 = 12;
 const WIDE: u16 = 100;
 
 /// The variable that names the printer's steps.
-const STEPS: &str = "MANIFOLD_REFLOW_STEPS";
+const STEPS: &str = "TRUNKR_REFLOW_STEPS";
 
 /// Set in a copy of this binary that [`beside`] started.
-const COPY: &str = "MANIFOLD_REFLOW_COPY";
+const COPY: &str = "TRUNKR_REFLOW_COPY";
 
 /// Not a test: the program the tests here run in their pane (this same binary, asked for this
 /// one alone). It prints the steps `STEPS` names, each a moment after the last as a program's
@@ -101,7 +101,7 @@ fn cursor_column() -> i16 {
 
 /// The folder with the pinned pseudoconsole.
 fn bundled_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("MANIFOLD_CONPTY_DIR") {
+    if let Some(dir) = std::env::var_os("TRUNKR_CONPTY_DIR") {
         return dir.into();
     }
     let exe = std::env::current_exe().unwrap();
@@ -117,7 +117,7 @@ fn beside(name: &str, body: fn()) {
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("reflow.exe");
     std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
-    for (file, _) in manifold_term::conpty::FILES {
+    for (file, _) in trunkr_term::conpty::FILES {
         if let Err(e) = std::fs::copy(from.join(file), dir.path().join(file)) {
             panic!("{file}: {e}: node scripts/conpty.mjs {}", from.display());
         }

@@ -1,6 +1,6 @@
 //! The editable text inside a text field or text area: draws the text, the selection and the
 //! caret, takes keys (in the key context `UiTextField`), the mouse and the IME. What an edit does
-//! to the text is `manifold_core::text_edit`; this file only puts it on screen.
+//! to the text is `trunkr_core::text_edit`; this file only puts it on screen.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use gpui::{
     ScrollWheelEvent, ShapedLine, SharedString, Style, Task, TextAlign, TextRun, UTF16Selection,
     UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
-use manifold_core::text_edit::{EditBuffer, row_of, utf16_to_byte};
+use trunkr_core::text_edit::{EditBuffer, row_of, utf16_to_byte};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::scroll::{GUTTER, offset_for_thumb, page, thumb_metrics};
@@ -205,7 +205,7 @@ pub struct TextInput {
     blink: Option<Task<()>>,
     /// What the caret, the selection and the placeholder draw in instead of the window's chrome
     /// (#815).
-    pub(crate) chrome: Option<manifold_core::chrome::ChromeTheme>,
+    pub(crate) chrome: Option<trunkr_core::chrome::ChromeTheme>,
 }
 
 impl EventEmitter<TextFieldEvent> for TextInput {}
@@ -235,7 +235,7 @@ impl TextInput {
     }
 
     /// Draws in `t`, not the window's chrome (#815: ssh's questions keep the base theme's).
-    pub fn set_chrome(&mut self, t: manifold_core::chrome::ChromeTheme) {
+    pub fn set_chrome(&mut self, t: trunkr_core::chrome::ChromeTheme) {
         self.chrome = Some(t);
     }
 

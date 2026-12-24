@@ -7,23 +7,23 @@
 use std::collections::HashSet;
 
 use gpui::{AnyElement, App, Div, FontWeight, div, prelude::*, px};
-use manifold_account::AuthStatus;
-use manifold_account::copy::{Mode, relative_time};
-use manifold_config::repair::Config;
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::path_links::{PathIssue, ack_path_link, path_issues};
-use manifold_sync::copy::{
+use trunkr_account::AuthStatus;
+use trunkr_account::copy::{Mode, relative_time};
+use trunkr_config::repair::Config;
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::path_links::{PathIssue, ack_path_link, path_issues};
+use trunkr_sync::copy::{
     FOREIGN_TIP, HELD_BACK_LABEL, HELD_BACK_TIP, area_switches, areas_on_label,
     details_toggle_label, foreign_label, memory_asks, section, status_label, status_level,
     status_tip,
 };
-use manifold_sync::report::{self, Area, Level};
-use manifold_ui::{Button, ButtonVariant, Size, Tip, cut_text, hsla};
+use trunkr_sync::report::{self, Area, Level};
+use trunkr_ui::{Button, ButtonVariant, Size, Tip, cut_text, hsla};
 
 use super::settings::{card, icheck, irow, row};
 use crate::sync::SettingsSync;
 use crate::sync_dialogs as flows;
-use manifold_core::clock::epoch_now_ms;
+use trunkr_core::clock::epoch_now_ms;
 
 /// The synced folders missing here, by the workspace's `missing` keys: the disk is asked off the
 /// UI thread (`refresh_missing`), as an offline mapped drive can block for seconds.
@@ -62,7 +62,7 @@ fn dot(level: Level, t: &ChromeTheme) -> Div {
 fn status_value(
     text: String,
     settled: bool,
-    state: &manifold_sync::manager::SyncState,
+    state: &trunkr_sync::manager::SyncState,
     signed_out: bool,
     t: &ChromeTheme,
 ) -> AnyElement {
@@ -158,7 +158,7 @@ pub(super) fn sync_section(t: &ChromeTheme, missing: &HashSet<String>, cx: &App)
             .size(Size::Compact)
             .variant(ButtonVariant::Primary)
             .on_press(|_, window, cx| crate::account_card::open(Mode::Login, window, cx));
-        rows.push(row("Needs a Manifold account", None, None, sign_in, t));
+        rows.push(row("Needs a Trunkr account", None, None, sign_in, t));
     } else {
         let busy = sync.busy();
         let buttons = div()
@@ -367,7 +367,7 @@ fn report_line(
                 .child(label),
         )
         .child(
-            manifold_ui::cut_text(("set-sync-summary", i), summary)
+            trunkr_ui::cut_text(("set-sync-summary", i), summary)
                 .flex_1()
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_faint)),
@@ -403,7 +403,7 @@ fn memory_rows(sync: &SettingsSync, t: &ChromeTheme) -> Vec<AnyElement> {
                 .disabled(busy)
                 .on_press(move |_, window, cx| flows::memory_answer(action.clone(), window, cx))
         });
-        let text = manifold_ui::cut_text(("set-sync-memory-ask", i), ask.text)
+        let text = trunkr_ui::cut_text(("set-sync-memory-ask", i), ask.text)
             .flex_1()
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_dim));
@@ -461,9 +461,9 @@ fn relink_list(missing: &[PathIssue], t: &ChromeTheme) -> Div {
 mod tests {
     use super::*;
     use crate::config::AppConfig;
-    use manifold_config::repair::Platform;
-    use manifold_config::store::ConfigFile;
-    use manifold_core::settings_index::row_of;
+    use trunkr_config::repair::Platform;
+    use trunkr_config::store::ConfigFile;
+    use trunkr_core::settings_index::row_of;
 
     /// Just the area rows, on the app's config.
     struct Rows;
@@ -533,7 +533,7 @@ mod tests {
     /// without the route gets none, and "Sync here" is this device's switch for that folder.
     #[gpui::test]
     fn the_memory_line_asks_what_the_round_left_open(cx: &mut gpui::TestAppContext) {
-        use manifold_sync::manager::{Held, MemoryBucket, MemoryProblem, MemoryState, memory_keys};
+        use trunkr_sync::manager::{Held, MemoryBucket, MemoryProblem, MemoryState, memory_keys};
         // An answer's button by its question and its place there (`question * 4 + place`).
         const ANSWERS: [(usize, &str); 4] = [
             (0, "button:set-sync-memory-answer-0"),
@@ -578,7 +578,7 @@ mod tests {
     }
 
     /// The Sync row with one state's status, in a narrow card.
-    struct StatusRow(manifold_sync::manager::SyncState);
+    struct StatusRow(trunkr_sync::manager::SyncState);
 
     impl Render for StatusRow {
         fn render(
@@ -598,7 +598,7 @@ mod tests {
     /// row's label keeps its room; a synced one has no dot.
     #[gpui::test]
     fn a_failed_sync_is_a_short_line_with_a_red_dot(cx: &mut gpui::TestAppContext) {
-        use manifold_sync::manager::{Note, SyncState};
+        use trunkr_sync::manager::{Note, SyncState};
         let synced = SyncState {
             status: report::Status::Synced,
             last_synced_at: None,

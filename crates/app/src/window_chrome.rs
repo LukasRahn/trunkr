@@ -6,13 +6,13 @@
 use gpui::{
     Div, SharedString, TitlebarOptions, Window, WindowControlArea, div, point, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba};
-use manifold_ui::hsla;
+use trunkr_core::chrome::{ChromeTheme, Rgba};
+use trunkr_ui::hsla;
 
 use crate::icons::{self, icon};
 
 /// The title bar's height, which is also the native window controls' in Electron.
-pub const TITLE_BAR_HEIGHT: f32 = manifold_core::window_layout::HEADER_HEIGHT;
+pub const TITLE_BAR_HEIGHT: f32 = trunkr_core::window_layout::HEADER_HEIGHT;
 /// One window button: Windows' caption button width.
 pub const WINDOW_BUTTON_WIDTH: f32 = 46.0;
 /// The close button under the mouse, as Windows draws it.

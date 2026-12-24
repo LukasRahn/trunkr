@@ -1,6 +1,6 @@
 //! One run of a forward's ssh: started without a window, the last lines of its stderr kept,
 //! whether it got through the login, and how it ended. No retry here: the controller decides
-//! ([`manifold_core::port_forward::next`]).
+//! ([`trunkr_core::port_forward::next`]).
 
 use std::collections::VecDeque;
 use std::io;
@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use manifold_core::port_forward::connected;
-use manifold_process::read_lines;
+use trunkr_core::port_forward::connected;
+use trunkr_process::read_lines;
 
 /// The stderr lines kept, and the characters kept of each.
 const TAIL_LINES: usize = 40;
@@ -65,10 +65,10 @@ impl Run {
         args: &[String],
         env: &[(String, Option<String>)],
     ) -> io::Result<Run> {
-        let mut cmd = manifold_core::ssh::hidden_command(program, args, env);
+        let mut cmd = trunkr_core::ssh::hidden_command(program, args, env);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         // It ends with the app, a crash included.
-        let mut child = manifold_askpass::tether::spawn(&mut cmd)?;
+        let mut child = trunkr_askpass::tether::spawn(&mut cmd)?;
         let shared = Arc::new(Shared::default());
         let reader = child.stderr.take().ok_or_else(|| io::Error::other("no stderr pipe"));
         let spawned = reader.and_then(|stderr| {
@@ -211,12 +211,12 @@ mod tests {
     }
 
     /// Run as a process of its own by the crash tests below: starts a sleeper the way a forward's
-    /// ssh starts (`MANIFOLD_CRASH_HELPER=forward`) or an agent's `ssh_run` runs its ssh
+    /// ssh starts (`TRUNKR_CRASH_HELPER=forward`) or an agent's `ssh_run` runs its ssh
     /// (`ssh_run`, #866), says its pid, and ends at once without any cleanup, as a crash.
     #[test]
     #[ignore = "a helper process of the crash tests"]
     fn crash_helper() {
-        let Some(what) = std::env::var_os("MANIFOLD_CRASH_HELPER") else { return };
+        let Some(what) = std::env::var_os("TRUNKR_CRASH_HELPER") else { return };
         let (program, args) = fake_sleep();
         let crash = |pid: u32| {
             println!("pid={pid}");
@@ -244,7 +244,7 @@ mod tests {
         let helper = "port_forward::run::tests::crash_helper";
         let mut app = Command::new(exe)
             .args([helper, "--exact", "--ignored", "--nocapture"])
-            .env("MANIFOLD_CRASH_HELPER", what)
+            .env("TRUNKR_CRASH_HELPER", what)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();

@@ -688,10 +688,10 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
-        let favorite = Favorite { label: "manifold".into(), path: "/code/manifold".into() };
+        let favorite = Favorite { label: "trunkr".into(), path: "/code/trunkr".into() };
         Fixture {
             favorites: vec![favorite],
-            recents: ["/code/api", "/code/manifold", "/tmp/scratch"].map(String::from).to_vec(),
+            recents: ["/code/api", "/code/trunkr", "/tmp/scratch"].map(String::from).to_vec(),
             workspaces: vec![
                 ws("w1", "Backend", "/code/api", 100.0),
                 ws("w2", "Website", "/code/site", 300.0),
@@ -794,7 +794,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let want = [("/code/manifold", true), ("/code/api", false), ("/tmp/scratch", false)];
+        let want = [("/code/trunkr", true), ("/code/api", false), ("/tmp/scratch", false)];
         assert_eq!(folders, want.map(|(p, f)| (p.to_string(), f)));
     }
 
@@ -878,7 +878,7 @@ mod tests {
     fn an_empty_query_lists_favorites_workspaces_ssh_folders_and_no_actions() {
         let want = [
             "# Favorites",
-            "folder:manifold",
+            "folder:trunkr",
             "# Workspaces",
             "workspace:Website",
             "workspace:Backend",
@@ -902,7 +902,7 @@ mod tests {
             "ssh:edge-fw",
             "workspace:Backend",
             "# Favorites",
-            "folder:manifold",
+            "folder:trunkr",
             "# Workspaces",
             "workspace:Website",
             "# SSH",
@@ -956,7 +956,7 @@ mod tests {
         let edge = ["# SSH", "ssh:edge-fw", "ssh:Connect to edge"];
         assert_eq!(shape(&rows(&entries, "@edge", &[])), edge);
         assert_eq!(shape(&rows(&entries, "@datacenter", &[]))[..2], ["# SSH", "ssh:core-sw01"]);
-        assert!(entries_of(&rows(&entries, ">manifold", &[])).iter().all(|e| kind(e) == "action"));
+        assert!(entries_of(&rows(&entries, ">trunkr", &[])).iter().all(|e| kind(e) == "action"));
         assert!(entries_of(&rows(&entries, "@settings", &[])).iter().all(|e| kind(e) == "ssh"));
     }
 
@@ -1054,7 +1054,7 @@ mod tests {
         finds("split side by side", "Split right");
         finds("toggle side panel", "Memory & Files");
         finds("find in terminal", "Find");
-        assert_eq!(shape(&rows(&entries, "manifold", &[]))[0], "# Folders");
+        assert_eq!(shape(&rows(&entries, "trunkr", &[]))[0], "# Folders");
         assert!(shape(&rows(&entries, "settings", &[])).contains(&"action:Settings".to_string()));
         assert!(rows(&entries, "zzzzqqq", &[]).is_empty());
     }
@@ -1199,11 +1199,11 @@ mod tests {
 
     #[test]
     fn fuzzy_keeps_subsequences_best_first() {
-        let items = vec!["Manifold", "my-project", "notes", "media-server"];
+        let items = vec!["Trunkr", "my-project", "notes", "media-server"];
         let key = |s: &&str| s.to_string();
         assert_eq!(fuzzy_filter(items.clone(), "   ", key), items);
         assert_eq!(fuzzy_filter(items.clone(), "mp", key), ["my-project"]);
-        assert!(fuzzy_filter(items, "MAN", key).contains(&"Manifold"));
+        assert!(fuzzy_filter(items, "MAN", key).contains(&"Trunkr"));
         assert_eq!(fuzzy_filter(vec!["abxxxc", "abc"], "abc", key)[0], "abc");
         // Positions in UTF-16 units: the emoji counts two, so "xabc" starts earlier.
         let emoji = vec!["\u{1F600}abc", "xabc"];
@@ -1213,8 +1213,8 @@ mod tests {
     /// #161: a real match on a long key can score below zero and is still a match.
     #[test]
     fn fuzzy_keeps_a_long_match_with_a_negative_score() {
-        let key = format!("label {}manifold", "z".repeat(600));
-        let kept = fuzzy_filter(vec![key.clone()], "label manifold", |s: &String| s.clone());
+        let key = format!("label {}trunkr", "z".repeat(600));
+        let kept = fuzzy_filter(vec![key.clone()], "label trunkr", |s: &String| s.clone());
         assert_eq!(kept, [key]);
     }
 

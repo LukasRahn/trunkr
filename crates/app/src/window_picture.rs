@@ -1,6 +1,6 @@
 //! `window_picture` (#1025): a PNG of the window for an agent that builds the look. The window's
 //! last frame is drawn once more into a texture of its own (gpui's `render_to_image`), so the
-//! picture shows the window as Manifold drew it, covered or not, and asks the system for no
+//! picture shows the window as Trunkr drew it, covered or not, and asks the system for no
 //! screen recording. It shows all of the window (every pane, what is typed there, Settings), so
 //! the user is asked on a card first (`workspace/agent_asks.rs`) or has allowed this tool on its
 //! own. The file goes to `<data folder>/window-pictures/`, which keeps the newest [`KEEP`]; the
@@ -17,22 +17,22 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, Window};
 use image::RgbaImage;
-use manifold_config::atomic::write_atomic;
-use manifold_core::agent_tools::Outcome;
+use trunkr_config::atomic::write_atomic;
+use trunkr_core::agent_tools::Outcome;
 
 use crate::agent_tools::Reply;
 
 /// The folder in the data folder; the MCP server reads a picture only from there.
-pub const FOLDER: &str = manifold_core::agent_tools::PICTURES;
+pub const FOLDER: &str = trunkr_core::agent_tools::PICTURES;
 /// How many pictures the folder keeps.
 pub const KEEP: usize = 5;
 
 /// What the agent hears where this build or system draws no picture.
-pub const NO_PICTURE: &str = "No picture: this build of Manifold cannot draw its window into one.";
+pub const NO_PICTURE: &str = "No picture: this build of Trunkr cannot draw its window into one.";
 /// What the agent hears when the window drew no frame without the card: it is minimised, say.
 pub const NO_FRAME: &str = "No picture: the window drew no frame";
 /// What the agent hears in a run that saves nothing.
-const NO_FOLDER: &str = "No picture: Manifold runs without a data folder.";
+const NO_FOLDER: &str = "No picture: Trunkr runs without a data folder.";
 
 /// Whether this build can draw its window into a picture: gpui does that only with its
 /// `test-support` feature (the app's `window_picture`), and only on Windows and macOS. The
@@ -81,7 +81,7 @@ pub fn send(reply: Reply, agreed: &'static str, window: &Window, cx: &App) {
     let failed = move |why: String| failed(agreed, &why);
     let drawn = folder(cx).map_err(str::to_owned).and_then(|dir| {
         let no = |e: anyhow::Error| {
-            format!("No picture: {}", manifold_core::mcp_probe::one_line(&e.to_string()))
+            format!("No picture: {}", trunkr_core::mcp_probe::one_line(&e.to_string()))
         };
         Ok((dir, draw(window, cx).map_err(no)?))
     });
@@ -92,7 +92,7 @@ pub fn send(reply: Reply, agreed: &'static str, window: &Window, cx: &App) {
             return;
         }
     };
-    let now = manifold_core::clock::epoch_now_ms();
+    let now = trunkr_core::clock::epoch_now_ms();
     cx.background_executor()
         .spawn(async move {
             let outcome = match save(&dir, &image, now) {
@@ -112,7 +112,7 @@ pub fn failed(agreed: &str, why: &str) -> Outcome {
 /// The answer's text for `image` saved at `path`.
 fn said(image: &RgbaImage, path: &Path) -> String {
     format!(
-        "Manifold's window as it is now, {} x {} pixels: {}",
+        "Trunkr's window as it is now, {} x {} pixels: {}",
         image.width(),
         image.height(),
         path.display()
@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(back.get_pixel(1202, 800), &image::Rgba([10, 20, 30, 255]));
         assert_eq!(
             said(&image, &path),
-            format!("Manifold's window as it is now, 1203 x 801 pixels: {}", path.display())
+            format!("Trunkr's window as it is now, 1203 x 801 pixels: {}", path.display())
         );
         assert!(save(tmp.path(), &RgbaImage::new(0, 10), 8).is_err());
     }

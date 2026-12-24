@@ -1,13 +1,13 @@
 //! The boot screen (Electron's `#boot`, `styles/03-boot.css`): the mark, the name, a line and a
 //! bar that slides without pretending to measure anything. It covers the window until the first
 //! shell prints, then fades out. The window can be moved by it meanwhile. While nothing may move
-//! (`manifold_ui::motion`) the bar is full and still and the screen goes at once, as Electron's
+//! (`trunkr_ui::motion`) the bar is full and still and the screen goes at once, as Electron's
 //! reduced motion has it.
 
 use gpui::{AnimationExt, AnyElement, App, FontWeight, WindowControlArea, div, prelude::*, px};
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_ui::hsla;
-use manifold_ui::motion::{self, Curve};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_ui::hsla;
+use trunkr_ui::motion::{self, Curve};
 
 use crate::icons::{Mark, mark};
 
@@ -22,7 +22,7 @@ const FADE_MS: u64 = 220;
 
 pub(super) fn screen(t: &ChromeTheme, fading: bool, cx: &App) -> AnyElement {
     let slider =
-        div().absolute().top(px(0.0)).h_full().rounded(manifold_ui::rpx(2.0)).bg(hsla(t.accent));
+        div().absolute().top(px(0.0)).h_full().rounded(trunkr_ui::rpx(2.0)).bg(hsla(t.accent));
     let slider = if motion::moving(cx) {
         slider
             .w(px(SLIDER_WIDTH))
@@ -54,7 +54,7 @@ pub(super) fn screen(t: &ChromeTheme, fading: bool, cx: &App) -> AnyElement {
             div()
                 .text_size(px(tokens::UI_FONT_LG))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Manifold"),
+                .child("Trunkr"),
         )
         .child(
             div()
@@ -68,7 +68,7 @@ pub(super) fn screen(t: &ChromeTheme, fading: bool, cx: &App) -> AnyElement {
                 .relative()
                 .w(px(BAR_WIDTH))
                 .h(px(3.0))
-                .rounded(manifold_ui::rpx(2.0))
+                .rounded(trunkr_ui::rpx(2.0))
                 .bg(hsla(t.border))
                 .overflow_hidden()
                 .child(slider),

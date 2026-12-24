@@ -2,7 +2,7 @@
 //! one square a day, darker the more its agents worked, and the current and longest streak beside
 //! its title. A click on a day narrows Home's two lists to the workspaces and folders Claude Code
 //! worked in that day (`Home::picked`): the calendar is a way back into the work. What a day holds
-//! and the record that keeps it are `manifold_pulse::usage::days`; this file reads them off the
+//! and the record that keeps it are `trunkr_pulse::usage::days`; this file reads them off the
 //! UI thread and draws them.
 
 use std::path::{Path, PathBuf};
@@ -11,12 +11,12 @@ use std::sync::atomic::AtomicBool;
 
 use chrono::{Duration, Local, NaiveDate};
 use gpui::{App, ClickEvent, Context, Div, FontWeight, Global, div, prelude::*, px};
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::clock::epoch_now_ms;
-use manifold_core::flags::Flags;
-use manifold_pulse::usage::days::{self, Day, Record};
-use manifold_pulse::usage::{Transcripts, usage_roots};
-use manifold_ui::{Tip, hsla};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::flags::Flags;
+use trunkr_pulse::usage::days::{self, Day, Record};
+use trunkr_pulse::usage::{Transcripts, usage_roots};
+use trunkr_ui::{Tip, hsla};
 
 use super::{CLEAR, Home, section_title};
 
@@ -40,7 +40,7 @@ pub(super) struct Activity {
     /// `None` until the record file was looked at.
     record: Option<Arc<Record>>,
     reading: bool,
-    /// When the last read began (`manifold_ui::mono_ms`).
+    /// When the last read began (`trunkr_ui::mono_ms`).
     read_at: Option<u64>,
     /// Where the record is saved: `None` without a data folder, or while an unreadable one could
     /// not be kept aside.
@@ -75,7 +75,7 @@ pub(super) fn refresh(cx: &mut App) {
         activity.file = file;
     }
     let activity = cx.global_mut::<Activity>();
-    let now = manifold_ui::mono_ms();
+    let now = trunkr_ui::mono_ms();
     if activity.reading || activity.read_at.is_some_and(|at| now.saturating_sub(at) < READ_AGAIN_MS)
     {
         return;
@@ -125,14 +125,14 @@ fn load(
 
 /// Moves an unreadable record aside as `activity-days.json.bak`, never over an earlier one.
 fn keep_aside(file: &Path) -> std::io::Result<()> {
-    std::fs::rename(file, manifold_config::store::backup_path(file, ""))
+    std::fs::rename(file, trunkr_config::store::backup_path(file, ""))
 }
 
 /// `kept` with what the transcripts say since its last read, saved to `file`. `None` when Claude
 /// Code's folders are not known here. Nothing of the transcripts is kept between reads: after the
 /// first, a read takes about a day of them.
 fn read(kept: &Record, file: Option<PathBuf>) -> Option<Record> {
-    let profiles = manifold_config::paths::manifold_home()?.join("claude-profiles");
+    let profiles = trunkr_config::paths::trunkr_home()?.join("claude-profiles");
     let roots = usage_roots(crate::pulse::claude_dir()?, &profiles);
     let now = epoch_now_ms() as f64;
     let (never, mut files) = (AtomicBool::new(false), Transcripts::default());
@@ -140,7 +140,7 @@ fn read(kept: &Record, file: Option<PathBuf>) -> Option<Record> {
     let mut record = kept.clone();
     record.merge(fresh, now, Local::now().date_naive());
     if let Some(file) = file
-        && let Err(e) = manifold_config::atomic::write_atomic(&file, record.to_text().as_bytes())
+        && let Err(e) = trunkr_config::atomic::write_atomic(&file, record.to_text().as_bytes())
     {
         log::error!("{FILE} not saved: {e}");
     }
@@ -246,7 +246,7 @@ impl Home {
             .id(gpui::ElementId::Name(format!("home-day-{id}").into()))
             .debug_selector(move || format!("home-day-{id}"))
             .size(px(CELL))
-            .rounded(manifold_ui::rpx(2.0))
+            .rounded(trunkr_ui::rpx(2.0))
             .border_1()
             .border_color(hsla(if picked { ring } else { CLEAR }))
             .bg(hsla(shade_colour(shade, t)))
@@ -269,7 +269,7 @@ impl Home {
             .px(px(6.0))
             // Its border takes no height of the row: the days stay put (#938).
             .my(px(-1.0))
-            .rounded(manifold_ui::rpx(4.0))
+            .rounded(trunkr_ui::rpx(4.0))
             .border_1()
             .border_color(hsla(t.border_active))
             .hover(move |s| s.bg(hsla(hover)).text_color(hsla(text)))
@@ -296,9 +296,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, WeakEntity, size};
-    use manifold_config::repair::Platform;
-    use manifold_config::store::ConfigFile;
     use serde_json::json;
+    use trunkr_config::repair::Platform;
+    use trunkr_config::store::ConfigFile;
 
     use super::*;
     use crate::config::AppConfig;
@@ -309,7 +309,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (Entity<Home>, &mut VisualTestContext) {
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.bind_keys(crate::key_bindings(None));
             let mut file = ConfigFile::detached(Platform::current());
             let workspaces = json!([

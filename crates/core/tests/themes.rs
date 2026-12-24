@@ -2,16 +2,15 @@
 //! array of the Electron app's `src/shared/themes.ts` (at 1d9af70f), dumped by its real code:
 //!
 //! ```text
-//! git -C ../Manifold show 1d9af70f:src/shared/themes.ts > themes.ts
 //! ../Manifold/node_modules/.bin/esbuild themes.ts --bundle --platform=node --format=cjs --outfile=themes.cjs
 //! node -e "const t=require('./themes.cjs'); process.stdout.write(JSON.stringify({source:'Manifold@1d9af70f src/shared/themes.ts', defaultThemeId:t.DEFAULT_THEME_ID, themes:t.THEMES, fallbackForUnknownId:t.getTheme('no-such-theme').id}, null, 2) + '\n')" > electron-themes.json
 //! ```
 
-use manifold_core::chrome::{ChromeTheme, Rgba};
-use manifold_core::palette::{Rgb, Theme, ThemeId};
-use manifold_core::syntax::Kind;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use trunkr_core::chrome::{ChromeTheme, Rgba};
+use trunkr_core::palette::{Rgb, Theme, ThemeId};
+use trunkr_core::syntax::Kind;
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!("fixtures/electron-themes.json")).unwrap()
@@ -206,7 +205,7 @@ fn every_chrome_colour_matches_electron() {
 /// stays a visible step below dim text: a hover from faint to dim must still show.
 #[test]
 fn every_text_colour_is_readable() {
-    use manifold_core::contrast::{contrast_ratio, relative_luminance};
+    use trunkr_core::contrast::{contrast_ratio, relative_luminance};
     let lum = |c: Rgba| relative_luminance(Rgb { r: c.r, g: c.g, b: c.b });
     for id in ThemeId::ALL {
         let t = id.chrome();

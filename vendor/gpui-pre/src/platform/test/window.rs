@@ -58,7 +58,7 @@ pub(crate) struct TestWindowState {
     appearance: WindowAppearance,
     external_drag_files: Vec<(PathBuf, bool)>,
     start_external_drag_result: bool,
-    // Manifold: what the window gave its accessibility adapter, for a test to activate it.
+    // Trunkr: what the window gave its accessibility adapter, for a test to activate it.
     a11y_callbacks: Option<crate::A11yCallbacks>,
 }
 
@@ -303,7 +303,7 @@ impl TestWindow {
         self.0.lock().external_drag_files.clone()
     }
 
-    /// Manifold: an accessibility client connects, as a screen reader or a dictation app
+    /// Trunkr: an accessibility client connects, as a screen reader or a dictation app
     /// would; from the next frame on the window builds its accessibility tree.
     pub fn simulate_a11y_activation(&self) {
         let lock = self.0.lock();
@@ -318,7 +318,7 @@ impl TestWindow {
 }
 
 impl PlatformWindow for TestWindow {
-    // Manifold: kept for `simulate_a11y_activation`.
+    // Trunkr: kept for `simulate_a11y_activation`.
     fn a11y_init(&self, callbacks: crate::A11yCallbacks) {
         self.0.lock().a11y_callbacks = Some(callbacks);
     }

@@ -1,5 +1,5 @@
 [package]
-name = "manifold_holder"
+name = "trunkr_holder"
 version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
@@ -8,12 +8,12 @@ license.workspace = true
 # One pane's program in a pty of its own, kept running while the app is closed, crashed or
 # updated (#765). The library is what the app shares with it: the spec, the wire, the transport.
 [[bin]]
-name = "manifold-holder"
+name = "trunkr-holder"
 path = "src/main.rs"
 
 [dependencies]
-manifold_core = { path = "../core" }
-manifold_term = { path = "../term" }
+trunkr_core = { path = "../core" }
+trunkr_term = { path = "../term" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zeroize = "1"
@@ -25,7 +25,7 @@ portable-pty = "0.9"
 getrandom = "0.2"
 # Whether the program's shell still runs a program (`peer::has_children`, #857); on Windows also
 # the pipe's security and the owner check, as the askpass broker's pipe has them.
-manifold_askpass = { path = "../askpass" }
+trunkr_askpass = { path = "../askpass" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -44,4 +44,4 @@ libc = "0.2"
 [dev-dependencies]
 tempfile = "3"
 # `Terminal::printed`: what a program printed, without a program.
-manifold_term = { path = "../term", features = ["test-support"] }
+trunkr_term = { path = "../term", features = ["test-support"] }

@@ -7,10 +7,10 @@
 //! Settings are the same on all three sides, so only list conflicts appear. `u64::MAX` as `now`
 //! caps nothing.
 
-use manifold_config::format::to_compact;
-use manifold_sync::payload::{Conflict, merge};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use trunkr_config::format::to_compact;
+use trunkr_sync::payload::{Conflict, merge};
 
 const FIELDS: [&str; 5] = ["claudeAccounts", "sshProfiles", "sshGroups", "workspaces", "favorites"];
 const WINNERS: [&str; 2] = ["mine", "theirs"];

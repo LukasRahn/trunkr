@@ -9,9 +9,9 @@ use gpui::{
     App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
     Window, div, px,
 };
-use manifold_askpass::Prompter;
-use manifold_core::askpass::{question_body, question_title, relay_echo};
-use manifold_ui::{
+use trunkr_askpass::Prompter;
+use trunkr_core::askpass::{question_body, question_title, relay_echo};
+use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, TextField, TextFieldOptions, open_dialog, toast,
 };
 

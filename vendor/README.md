@@ -1,6 +1,6 @@
 # vendor
 
-## gpui-pre (0.3.9, with Manifold's patch)
+## gpui-pre (0.3.9, with Trunkr's patch)
 
 `gpui-pre/` is the crate `gpui-pre` 0.3.9 from crates.io as it is (Apache-2.0, `LICENSE-APACHE`),
 plus the change in `gpui-pre.patch`. The workspace's `Cargo.toml` puts it in place of the
@@ -19,7 +19,7 @@ one.
   gives its accessibility adapter, and `VisualTestContext::simulate_a11y_activation` connects a
   client as a screen reader or a dictation app would; `Window::debug_a11y_tree_json` then shows
   the tree.
-- Each change in the code is marked with a `Manifold:` comment.
+- Each change in the code is marked with a `Trunkr:` comment.
 
 A path crate has no source, so two checks see it differently: `ci/notices/check.sh` lets
 `vendor/*` through as the crates.io crate it copies (the notices name `gpui-pre 0.3.9`), and
@@ -37,7 +37,7 @@ gpui-pre is then for a bump to carry over.
 4. Update this file's version, and `cargo build`: `Cargo.lock` loses gpui-pre's checksum, as a
    path crate has none.
 
-## portable-pty (0.9.0, with Manifold's patch)
+## portable-pty (0.9.0, with Trunkr's patch)
 
 `portable-pty/` is the crate `portable-pty` 0.9.0 from crates.io as it is (MIT, `LICENSE.md`; its
 files are wezterm's `pty/` at f8921727a11b, the commit its `.cargo_vcs_info.json` names, and the
@@ -54,8 +54,8 @@ and every folder on `PATH`. Now it loads none unless the program names one.
   so what it loads in turn comes from its own folder or System32 alone.
 - A pseudoconsole of the named DLL gets `PSEUDOCONSOLE_GLYPH_WIDTH_WCSWIDTH`: it counts columns per
   character, as alacritty does, not per grapheme.
-- `manifold_term::conpty` names the bundled one only once its bytes are the pinned ones.
-- Each change in the code is marked with a `Manifold:` comment.
+- `trunkr_term::conpty` names the bundled one only once its bytes are the pinned ones.
+- Each change in the code is marked with a `Trunkr:` comment.
 
 ### A portable-pty bump
 

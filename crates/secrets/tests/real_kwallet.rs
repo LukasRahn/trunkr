@@ -12,8 +12,8 @@ mod common;
 
 use common::{STORED_HUNTER2, STORED_PASSWORD, fixtures};
 use futures_lite::future::block_on;
-use manifold_secrets::{SafeStorage, SecretsError, open_store_file, seal_store_file};
 use std::env;
+use trunkr_secrets::{SafeStorage, SecretsError, open_store_file, seal_store_file};
 use zbus::Connection;
 
 const FOLDER: &str = "Chromium Keys";
@@ -22,7 +22,7 @@ const KEY: &str = "Chromium Safe Storage";
 /// Panics unless the script set up the throwaway wallet.
 fn throwaway_wallet() {
     assert_eq!(
-        env::var("MANIFOLD_TEST_KWALLET").as_deref(),
+        env::var("TRUNKR_TEST_KWALLET").as_deref(),
         Ok("throwaway"),
         "run these through scripts/kwallet-test.sh: they write into the session's wallet"
     );

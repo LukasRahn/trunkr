@@ -7,11 +7,12 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+use trunkr_core::names;
 
-use manifold_askpass::net::{Server, listen};
-use manifold_askpass::{Broker, Opts, Reveal};
-use manifold_core::askpass::Target;
 use serde_json::json;
+use trunkr_askpass::net::{Server, listen};
+use trunkr_askpass::{Broker, Opts, Reveal};
+use trunkr_core::askpass::Target;
 use zeroize::Zeroizing;
 
 const PW: &str = "alice@h.example's password: ";
@@ -118,13 +119,13 @@ fn the_helpers_own_call_gets_the_reply_line() {
     let s = start(opts());
     let token = lease(&s.broker, || Some(target()));
     let line = json!({"token": token, "prompt": PW}).to_string();
-    let reply = manifold_askpass::net::ask(s.server.address(), &line, Duration::from_secs(10));
+    let reply = trunkr_askpass::net::ask(s.server.address(), &line, Duration::from_secs(10));
     assert_eq!(reply.as_deref(), Some("{\"action\":\"answer\",\"secret\":\"s3cret\"}"));
     // A name that is no pipe (Windows) or no socket is never opened.
-    assert_eq!(manifold_askpass::net::ask("C:\\nope.txt", &line, Duration::from_secs(1)), None);
+    assert_eq!(trunkr_askpass::net::ask("C:\\nope.txt", &line, Duration::from_secs(1)), None);
 }
 
-/// A file put into `MANIFOLD_ASKPASS_SOCK` that reads like an answer is never opened: only a pipe
+/// A file put into the broker's variable that reads like an answer is never opened: only a pipe
 /// name is.
 #[cfg(windows)]
 #[test]
@@ -133,7 +134,7 @@ fn a_file_in_place_of_the_pipe_is_never_asked() {
     let fake = dir.path().join("broker");
     std::fs::write(&fake, "{\"action\":\"answer\",\"secret\":\"planted\"}\n").unwrap();
     let line = json!({"token": "a".repeat(64), "prompt": PW}).to_string();
-    let reply = manifold_askpass::net::ask(fake.to_str().unwrap(), &line, Duration::from_secs(5));
+    let reply = trunkr_askpass::net::ask(fake.to_str().unwrap(), &line, Duration::from_secs(5));
     assert_eq!(reply, None);
     assert_eq!(
         std::fs::read_to_string(&fake).unwrap(),
@@ -146,7 +147,7 @@ fn an_oversized_line_without_a_newline_is_cut_off_with_a_relay() {
     let s = start(opts());
     let mut c = connect(s.server.address());
     // All of it is read: the broker reads until it holds more than the limit.
-    c.write_all(&vec![b'x'; manifold_askpass::net::MAX_LINE_BYTES + 10]).unwrap();
+    c.write_all(&vec![b'x'; trunkr_askpass::net::MAX_LINE_BYTES + 10]).unwrap();
     let (reply, _) = until_closed(&c, Instant::now(), Duration::from_secs(10)).expect("closed");
     assert_eq!(reply, "{\"action\":\"relay\",\"echo\":false}\n");
 }
@@ -287,9 +288,9 @@ fn a_pipe_name_that_climbs_out_of_the_pipe_folder_is_never_opened() {
     for address in [
         climbing.clone(),
         format!(r"\\.\PIPE\..\{}", fake.display()),
-        format!(r"\\.\pipe\manifold-askpass-{}\..\..\{}", "0".repeat(32), fake.display()),
+        format!(r"\\.\pipe\{}{}\..\..\{}", names::ASKPASS_PIPE, "0".repeat(32), fake.display()),
     ] {
-        let reply = manifold_askpass::net::ask(&address, &line, Duration::from_secs(5));
+        let reply = trunkr_askpass::net::ask(&address, &line, Duration::from_secs(5));
         assert_eq!(reply, None, "{address}");
         assert_eq!(std::fs::read_to_string(&fake).unwrap(), planted, "{address} was opened");
     }
@@ -298,10 +299,8 @@ fn a_pipe_name_that_climbs_out_of_the_pipe_folder_is_never_opened() {
     let token = s.broker.lease(|| Some(target()), secret()).unwrap();
     let line = json!({"token": token, "prompt": PW}).to_string();
     let upper = s.server.address().to_uppercase();
-    assert_eq!(manifold_askpass::net::ask(&upper, &line, Duration::from_secs(5)), None);
-    assert!(
-        manifold_askpass::net::ask(s.server.address(), &line, Duration::from_secs(5)).is_some()
-    );
+    assert_eq!(trunkr_askpass::net::ask(&upper, &line, Duration::from_secs(5)), None);
+    assert!(trunkr_askpass::net::ask(s.server.address(), &line, Duration::from_secs(5)).is_some());
 }
 
 /// Two brokers in one folder (two instances of the app): each has its own socket, and the one that

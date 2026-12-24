@@ -10,18 +10,18 @@ use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, Focusable, FontWeight, Pixels,
     Point, Render, Stateful, Subscription, WeakEntity, Window, canvas, div, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::flags::Flags;
-use manifold_core::port_forward::{self as pf, Field, Kind, PortForward};
-use manifold_core::ssh::{SshRef, label as server_label, target_list};
-use manifold_core::ssh_form::parse_port;
-use manifold_core::window_layout::Block;
-use manifold_ui::{
+use serde_json::{Value, json};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::flags::Flags;
+use trunkr_core::port_forward::{self as pf, Field, Kind, PortForward};
+use trunkr_core::ssh::{SshRef, label as server_label, target_list};
+use trunkr_core::ssh_form::parse_port;
+use trunkr_core::window_layout::Block;
+use trunkr_ui::{
     Button, ButtonVariant, MenuFamily, MenuItem, Pressed, ScrollArea, Select, SelectEvent, Size,
     Switch, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, confirm, cut_text, hsla,
     open_dropdown, toast_refused,
 };
-use serde_json::{Value, json};
 
 use super::Cat;
 use crate::port_forward::picture::{self, Picture, status_colour, status_text};
@@ -85,7 +85,7 @@ fn servers(cx: &App) -> Vec<(Value, String)> {
             Some((json!({"kind": "profile", "id": id}), label.to_owned()))
         })
         .collect();
-    let hosts = manifold_config::paths::home_dir()
+    let hosts = trunkr_config::paths::home_dir()
         .map(|h| crate::launch::config_hosts(&h))
         .unwrap_or_default();
     out.extend(hosts.into_iter().map(|h| (json!({"kind": "config-host", "host": h}), h)));
@@ -494,7 +494,7 @@ impl ForwardsEditor {
                         .debug_selector(|| "pf-new".into())
                         .relative()
                         .child(add)
-                        .child(manifold_ui::menu_anchor(manifold_ui::Align::Left)),
+                        .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left)),
                 ),
             )
             .child(rows)
@@ -579,7 +579,7 @@ fn forward_row(
         .gap(px(8.0))
         .px(px(8.0))
         .py(px(6.0))
-        .rounded(manifold_ui::rpx(6.0))
+        .rounded(trunkr_ui::rpx(6.0))
         .child(
             div()
                 .flex()
@@ -667,13 +667,13 @@ impl ForwardsEditor {
             .id("pf-more")
             .debug_selector(|| "pf-more".into())
             .relative()
-            .child(manifold_ui::menu_anchor(manifold_ui::Align::Right))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .size(px(22.0))
-            .rounded(manifold_ui::rpx(5.0))
+            .rounded(trunkr_ui::rpx(5.0))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_faint))
@@ -822,7 +822,7 @@ fn unsaved_row(d: &Draft, t: &ChromeTheme, cx: &App) -> AnyElement {
         .gap(px(8.0))
         .px(px(8.0))
         .py(px(6.0))
-        .rounded(manifold_ui::rpx(6.0))
+        .rounded(trunkr_ui::rpx(6.0))
         .bg(hsla(t.bg_active))
         .child(
             div()
@@ -916,7 +916,7 @@ impl Render for ForwardsEditor {
             .bg(hsla(t.bg))
             .border_1()
             .border_color(hsla(t.border))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .overflow_hidden()
             .child(self.render_list(stacked, &t, cx))
             .child(self.render_editor(&t, window, cx))
@@ -1144,9 +1144,9 @@ impl Workspace {
 mod tests {
     use super::*;
     use gpui::{SharedString, TestAppContext, VisualTestContext};
-    use manifold_ui::OverlayHost;
     use std::sync::mpsc::{self, Receiver};
     use std::time::Duration;
+    use trunkr_ui::OverlayHost;
 
     /// The main window on a config holding SSH profile p1 ("prod") and `list`, the forwards'
     /// controller on it.

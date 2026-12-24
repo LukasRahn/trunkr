@@ -24,7 +24,7 @@ pub fn initialize() -> String {
         "params": {
             "protocolVersion": "2025-06-18",
             "capabilities": {},
-            "clientInfo": {"name": "manifold", "version": "1"}
+            "clientInfo": {"name": "trunkr", "version": "1"}
         }
     })
     .to_string()
@@ -149,7 +149,7 @@ mod tests {
     fn the_two_questions_are_json_rpc_requests() {
         let init: Value = serde_json::from_str(&initialize()).unwrap();
         assert_eq!((init["id"].as_u64(), init["method"].as_str()), (Some(1), Some("initialize")));
-        assert_eq!(init["params"]["clientInfo"]["name"], "manifold");
+        assert_eq!(init["params"]["clientInfo"]["name"], "trunkr");
         let list: Value = serde_json::from_str(&tools_list()).unwrap();
         assert_eq!((list["id"].as_u64(), list["method"].as_str()), (Some(2), Some("tools/list")));
         let done: Value = serde_json::from_str(INITIALIZED).unwrap();

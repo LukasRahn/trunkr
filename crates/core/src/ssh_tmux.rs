@@ -1,6 +1,6 @@
 //! The remote tmux sessions of SSH keep-alive profiles (Electron's
 //! `src/shared/ssh-tmux-sessions.ts` at 1d9af70f, #562). Every keep-alive pane starts a
-//! `manifold-<id>` session on its host ([`ssh::keep_alive_command`]) and nothing ends one, so
+//! session of ours on its host ([`ssh::keep_alive_command`]) and nothing ends one, so
 //! Settings lists them under the profile and ends the one the user picks. Here: the argv of the
 //! two one-off ssh calls, what their output means, and which sessions a pane of this app still
 //! uses. Never an automatic kill: a session that is only disconnected looks exactly like an
@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value};
 
 use crate::js::{js_space, js_truthy};
+use crate::names::TMUX_PREFIX;
 use crate::ssh::{self, is_valid_session_id};
 use crate::ssh_guard::{last_visible_line, strip_terminal_noise};
 
@@ -45,7 +46,7 @@ pub const EXEC_ENV: [(&str, Option<&str>); 4] = [
 /// What the list command prints on a host without tmux, told apart from "no sessions" without
 /// reading a shell's "not found" text. The colon is outside the session names' charset, so no
 /// tmux session can pose as it.
-const NO_TMUX_MARKER: &str = "manifold:no-tmux";
+const NO_TMUX_MARKER: &str = "trunkr:no-tmux";
 
 /// What a refused unknown host key turns into: a pane's connect is where that key is accepted.
 pub const HOST_KEY_HINT: &str =
@@ -88,23 +89,23 @@ fn exec_args(
     Ok(args)
 }
 
-/// The argv that lists the host's `manifold-*` sessions. The remote command is one word holding no
+/// The argv that lists the host's sessions of ours ([`TMUX_PREFIX`]). The remote command is one word holding no
 /// single quote (like [`ssh::keep_alive_command`]); the format sits in double quotes, since `#`
 /// starts a comment in a POSIX shell. It always exits 0 on the host ("no server running" is no
 /// error), so a failed ssh always means the connection failed, never the query.
 pub fn list_args(p: &Value, key_exists: &dyn Fn(&str) -> bool) -> Result<Vec<String>, String> {
     let remote = concat!(
-        "sh -c 'command -v tmux >/dev/null 2>&1 || { echo manifold:no-tmux; exit 0; }; ",
+        "sh -c 'command -v tmux >/dev/null 2>&1 || { echo trunkr:no-tmux; exit 0; }; ",
         "tmux ls -F \"#{session_name} #{session_created} #{session_attached}\" 2>/dev/null; ",
         "exit 0'"
     );
     exec_args(p, remote, key_exists)
 }
 
-/// A `manifold-*` session on a host.
+/// A session of ours on a host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteSession {
-    /// The name without `manifold-`, checked again on the way in.
+    /// The name without [`TMUX_PREFIX`], checked again on the way in.
     pub id: String,
     /// When tmux made it, in Unix seconds.
     pub created: u64,
@@ -114,7 +115,7 @@ pub struct RemoteSession {
 
 /// The list command's output: whether the host has no tmux, and our sessions on it (none: tmux
 /// is there and runs no server). The host's output is untrusted: a line that is not exactly
-/// `manifold-<id> <created> <attached>` (another program's session, an escape sequence in front,
+/// `<prefix><id> <created> <attached>` (another program's session, an escape sequence in front,
 /// an id outside the generated charset) is dropped, never shown or put into a command.
 pub fn parse_list(output: &str) -> (bool, Vec<RemoteSession>) {
     let digits =
@@ -126,7 +127,7 @@ pub fn parse_list(output: &str) -> (bool, Vec<RemoteSession>) {
             no_tmux = true;
             continue;
         }
-        let Some(rest) = line.strip_prefix("manifold-") else { continue };
+        let Some(rest) = line.strip_prefix(TMUX_PREFIX) else { continue };
         let fields: Vec<&str> = rest.split(' ').collect();
         let [id, created, attached] = fields[..] else { continue };
         if !is_valid_session_id(id) || !digits(created, 12) || !digits(attached, 6) {
@@ -157,7 +158,7 @@ pub fn kill_args(
     if live.contains(id) {
         return Err("Session is still in use by a pane".into());
     }
-    let remote = format!("sh -c 'tmux kill-session -t manifold-{id} 2>/dev/null; exit 0'");
+    let remote = format!("sh -c 'tmux kill-session -t {TMUX_PREFIX}{id} 2>/dev/null; exit 0'");
     exec_args(p, &remote, key_exists)
 }
 
@@ -267,7 +268,7 @@ mod tests {
         assert_eq!(
             args[n - 1],
             concat!(
-                "sh -c 'command -v tmux >/dev/null 2>&1 || { echo manifold:no-tmux; exit 0; }; ",
+                "sh -c 'command -v tmux >/dev/null 2>&1 || { echo trunkr:no-tmux; exit 0; }; ",
                 "tmux ls -F \"#{session_name} #{session_created} #{session_attached}\" ",
                 "2>/dev/null; exit 0'"
             )
@@ -296,19 +297,20 @@ mod tests {
     #[test]
     fn parse_keeps_only_our_well_formed_lines() {
         let out = concat!(
-            "manifold-abcd1234 1700000000 0\r\n",
-            "  manifold-zz99 1700000001 2  \n",
+            "<ours>abcd1234 1700000000 0\r\n",
+            "  <ours>zz99 1700000001 2  \n",
             "other 1700000000 1\n",
-            "manifold-ABCD1234 1 0\n",
-            "manifold-abc 1 0\n",
-            "manifold-abcd1234;rm 1 0\n",
-            "manifold-abcd1234 1 0 extra\n",
-            "manifold-abcd1234 1234567890123 0\n",
-            "\u{1b}[31mmanifold-abcd1234 1 0\n",
-            "manifold:no-tmux-x\n",
+            "<ours>ABCD1234 1 0\n",
+            "<ours>abc 1 0\n",
+            "<ours>abcd1234;rm 1 0\n",
+            "<ours>abcd1234 1 0 extra\n",
+            "<ours>abcd1234 1234567890123 0\n",
+            "\u{1b}[31m<ours>abcd1234 1 0\n",
+            "trunkr:no-tmux-x\n",
             "\n"
-        );
-        let (no_tmux, sessions) = parse_list(out);
+        )
+        .replace("<ours>", TMUX_PREFIX);
+        let (no_tmux, sessions) = parse_list(&out);
         assert!(!no_tmux);
         assert_eq!(
             sessions,
@@ -317,7 +319,7 @@ mod tests {
                 RemoteSession { id: "zz99".into(), created: 1_700_000_001, attached: true },
             ]
         );
-        assert_eq!(parse_list("manifold:no-tmux\n"), (true, vec![]));
+        assert_eq!(parse_list("trunkr:no-tmux\n"), (true, vec![]));
         assert_eq!(parse_list(""), (false, vec![]));
     }
 
@@ -337,7 +339,7 @@ mod tests {
         assert_eq!(args[..EXEC_ARGS.len()], EXEC_ARGS);
         assert_eq!(
             args.last().unwrap(),
-            "sh -c 'tmux kill-session -t manifold-gone1234 2>/dev/null; exit 0'"
+            &format!("sh -c 'tmux kill-session -t {TMUX_PREFIX}gone1234 2>/dev/null; exit 0'")
         );
     }
 

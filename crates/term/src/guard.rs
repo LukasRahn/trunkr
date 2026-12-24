@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use manifold_core::ssh_guard::SshGuards;
+use trunkr_core::ssh_guard::SshGuards;
 
 use crate::pty::PtyWriter;
 
@@ -171,9 +171,9 @@ impl Utf8Chunks {
 #[cfg(test)]
 mod tests {
     use super::{Guard, Utf8Chunks};
-    use manifold_core::ssh_guard::{Route, SshGuards, init_steps};
     use std::sync::mpsc;
     use std::time::Duration;
+    use trunkr_core::ssh_guard::{Route, SshGuards, init_steps};
     use zeroize::Zeroizing;
 
     #[test]

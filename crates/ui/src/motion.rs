@@ -1,4 +1,4 @@
-//! The motion setting (`manifold_core::motion`, #192) as a gpui global: every animation of the
+//! The motion setting (`trunkr_core::motion`, #192) as a gpui global: every animation of the
 //! app takes its duration and curve here. While nothing may move (Off, or System while the OS
 //! asks for reduced motion) gpui's `reduce_motion` is on: each `with_animation` draws its end
 //! state at once (a repeating one its first) and asks for no frame, so nothing waits on one.
@@ -11,8 +11,8 @@ use gpui::{
     Animation, AnimationElement, AnimationExt, App, ElementId, Global, Hsla, IntoElement, Styled,
     Transformation, px, radians, svg,
 };
-use manifold_core::chrome::tokens;
-pub use manifold_core::motion::{Curve, MODE_KEY, Mode, Motion, SPEED_KEY, Side, Speed};
+use trunkr_core::chrome::tokens;
+pub use trunkr_core::motion::{Curve, MODE_KEY, Mode, Motion, SPEED_KEY, Side, Speed};
 
 #[derive(Clone, Copy, Default)]
 struct MotionState {

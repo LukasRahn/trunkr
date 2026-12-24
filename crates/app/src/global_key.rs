@@ -1,5 +1,5 @@
 //! Bring to front (#618): the `bring-to-front` chord, held system-wide. Pressed in any other app it
-//! brings Manifold's windows forward; pressed while one of them is in front it minimizes that one.
+//! brings Trunkr's windows forward; pressed while one of them is in front it minimizes that one.
 //! Windows' `RegisterHotKey` on a thread of its own, whose message loop hears the presses. Only the
 //! run that owns the data folder holds it (`init`): a scripted run or the gallery beside the app
 //! would take the key from it.
@@ -11,9 +11,9 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use gpui::{AnyWindowHandle, App, Global};
-use manifold_core::keybindings::Action;
+use trunkr_core::keybindings::Action;
 #[cfg(any(windows, test))]
-use manifold_core::keybindings::{chord_tokens, is_well_formed_chord};
+use trunkr_core::keybindings::{chord_tokens, is_well_formed_chord};
 
 /// Whether this platform can hold the chord.
 pub const SUPPORTED: bool = cfg!(windows);
@@ -91,7 +91,7 @@ fn notice_in_front(cx: &mut App, text: String) {
 /// What a press does.
 #[derive(Debug, PartialEq)]
 enum Press {
-    /// The Manifold window in front goes down.
+    /// The Trunkr window in front goes down.
     Minimize(AnyWindowHandle),
     /// Every window comes forward in this order: the first one last, so it has the keys.
     Raise(Vec<AnyWindowHandle>),
@@ -275,7 +275,7 @@ mod win {
                     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                         if msg.message == WM_HOTKEY {
                             // A press that minimizes waits for the chord's keys to come up while
-                            // Manifold is still in front: their key-ups would reach the app behind
+                            // Trunkr is still in front: their key-ups would reach the app behind
                             // it (#640: Space plays or pauses a video there).
                             if in_front() {
                                 super::until_released(
@@ -332,7 +332,7 @@ mod tests {
     use gpui::{
         Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext, Window, div,
     };
-    use manifold_ui::OverlayHost;
+    use trunkr_ui::OverlayHost;
 
     /// A US layout's `VkKeyScanW` for the few characters the tests use; German's `@` is AltGr+Q.
     fn us(c: char) -> Option<(u16, u8)> {
@@ -364,7 +364,7 @@ mod tests {
     }
 
     // #640: a press that minimizes waits until the chord's keys are up, so their key-ups reach
-    // Manifold and not the app behind it; a key held on (or stuck) gives up after a while.
+    // Trunkr and not the app behind it; a key held on (or stuck) gives up after a while.
     #[test]
     fn a_minimizing_press_waits_until_the_chords_keys_are_up() {
         let (mut looks, mut waits) = (0, 0);
@@ -429,7 +429,7 @@ mod tests {
 
     impl Render for Root {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            manifold_ui::window_root(div(), &self.0)
+            trunkr_ui::window_root(div(), &self.0)
         }
     }
 

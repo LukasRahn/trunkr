@@ -1,7 +1,7 @@
 //! The chord HUD (Electron's `src/shared/chord-hints.ts` and `src/renderer/chord-hints.ts` at
 //! 1d9af70f): hold a modifier alone for a beat and the HUD shows it big (`Alt +`), then the second
-//! key and what the chord did (`Alt + K → folders`). A key Manifold's own table does not have shows
-//! nothing, the HUD hides (#688 there): that key goes to the pane, and Manifold cannot know what it
+//! key and what the chord did (`Alt + K → folders`). A key Trunkr's own table does not have shows
+//! nothing, the HUD hides (#688 there): that key goes to the pane, and Trunkr cannot know what it
 //! does there. Purely visual. Times are milliseconds on any monotonic clock.
 
 use crate::keybindings::{Action, ResolvedBindings, binding_rows, key_token};
@@ -191,7 +191,7 @@ impl ChordHud {
         let Some(held) = &self.held else { return };
         let Some((token, hit)) = resolve_chord(key, mods, held) else { return };
         let Some(hit) = hit else {
-            // Not Manifold's key: it went to the pane, and the HUD says nothing about it.
+            // Not Trunkr's key: it went to the pane, and the HUD says nothing about it.
             self.hide();
             return;
         };
@@ -456,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_that_is_not_manifolds_hides_the_hud() {
+    fn a_key_that_is_not_trunkrs_hides_the_hud() {
         let w = win();
         let mut hud = ChordHud::default();
         hud.press(alt(&w), 1000);

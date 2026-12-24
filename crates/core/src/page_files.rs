@@ -1,4 +1,4 @@
-//! A local HTML file in the browser pane (#691): Manifold serves the file's folder on loopback,
+//! A local HTML file in the browser pane (#691): Trunkr serves the file's folder on loopback,
 //! the same way on every platform, so the page loads what lies beside it (its CSS, scripts,
 //! pictures, the other pages it links to) and nothing else of the disk.
 //!

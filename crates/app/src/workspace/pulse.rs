@@ -4,7 +4,7 @@
 //! Settings puts them (#688) while another pane has the user's eye, and a second word for a pane
 //! blocked for ten minutes (Electron's `renderStatus` in `terminal-pane.ts`, `handlePaneStatus`,
 //! `sweepWaits` and the inbox in `app-shell.ts`, `notify-toast.ts`). The rules are
-//! `manifold_pulse::display`'s; the sidebar's dots and words are in `sidebar`. A sound goes with a
+//! `trunkr_pulse::display`'s; the sidebar's dots and words are in `sidebar`. A sound goes with a
 //! pane that comes to need the user, or finishes where the user does not look (#758).
 
 use std::path::Path;
@@ -14,20 +14,20 @@ use gpui::{
     AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, Pixels, Point,
     SharedString, SystemNotification, Transformation, Window, div, prelude::*, px, radians,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::clock::epoch_now_ms;
-use manifold_core::frame_size::FrameMetrics;
-use manifold_core::layout::{self, PaneId};
-use manifold_core::notice_place::{Across, NoticePlace};
-use manifold_core::picker::OpenPane;
-use manifold_core::sound::Sound;
-use manifold_pulse::display::{self, Notice, NoticeKind, RowStatus};
-use manifold_pulse::inbox::{Inbox, InboxPane, build_inbox};
-use manifold_pulse::queue;
-use manifold_pulse::wait::{self, DEFAULT_STUCK_AFTER_MS, WaitState};
-use manifold_pulse::{Channel, PulseInfo, Status, notify_channel};
-use manifold_ui::motion::{self, Curve, Side};
-use manifold_ui::{
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::frame_size::FrameMetrics;
+use trunkr_core::layout::{self, PaneId};
+use trunkr_core::notice_place::{Across, NoticePlace};
+use trunkr_core::picker::OpenPane;
+use trunkr_core::sound::Sound;
+use trunkr_pulse::display::{self, Notice, NoticeKind, RowStatus};
+use trunkr_pulse::inbox::{Inbox, InboxPane, build_inbox};
+use trunkr_pulse::queue;
+use trunkr_pulse::wait::{self, DEFAULT_STUCK_AFTER_MS, WaitState};
+use trunkr_pulse::{Channel, PulseInfo, Status, notify_channel};
+use trunkr_ui::motion::{self, Curve, Side};
+use trunkr_ui::{
     HoverLook, MarkShape, MenuFamily, MenuItem, Tip, hovering, hsla, mono_ms, open_dropdown,
     shadow, toast_refused, ui_font,
 };
@@ -96,7 +96,7 @@ pub(super) struct PanePulse {
     /// Done, and looked at since ([`Workspace::pulse_seen`]): its frame no longer blinks.
     seen: bool,
     /// Where its agent's session started ([`super::agent_folder`]).
-    pub(super) session_folder: manifold_pulse::SessionFolder,
+    pub(super) session_folder: trunkr_pulse::SessionFolder,
     /// The folders its agent moved to that the user was asked about: never twice.
     pub(super) asked_folders: std::collections::HashSet<String>,
     /// Such a question is open.
@@ -211,8 +211,8 @@ impl Workspace {
                 )
             }
         };
-        let line = format!("{}{payload}", manifold_pulse::PULSE_PREFIX);
-        let Some(info) = manifold_pulse::parse_pulse_osc(&line) else {
+        let line = format!("{}{payload}", trunkr_pulse::PULSE_PREFIX);
+        let Some(info) = trunkr_pulse::parse_pulse_osc(&line) else {
             log::error!("workspace::SimulatePulse: no status {:?}", action.k);
             return;
         };
@@ -317,7 +317,7 @@ impl Workspace {
     ) {
         self.agent_status(id, info, cx);
         self.follow_agent(id, info, window, cx);
-        if info.agent == manifold_pulse::Agent::Codex {
+        if info.agent == trunkr_pulse::Agent::Codex {
             self.offer_codex_tools(id, cx);
         }
         let info = Some(info);
@@ -543,7 +543,7 @@ impl Workspace {
 
     /// Starts the blink, unless it runs already or nothing blinks; it stops itself once nothing
     /// does. It looks at each frame of the main window, not at a timer, and draws again only when
-    /// the look moved on a step ([`SWELL_STEPS`]). While nothing may move (`manifold_ui::motion`)
+    /// the look moved on a step ([`SWELL_STEPS`]). While nothing may move (`trunkr_ui::motion`)
     /// it does not run: the frame stays tinted and the Activity button does not ping, as Electron's
     /// reduced motion has it.
     pub(super) fn keep_blinking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -647,7 +647,7 @@ impl Workspace {
         let label = match status.badge() {
             // Inside the header's line, which the Compact frame keeps 12 px tall.
             Some((badge, c)) => header_part(frame).child(
-                manifold_ui::badge(t.state(c), t.bg)
+                trunkr_ui::badge(t.state(c), t.bg)
                     .debug_selector(move || format!("pane-status-badge-{pane}"))
                     .h(px((frame.status_font + 5.0).min(frame.header_h - 12.0)))
                     .text_size(px(frame.status_font))
@@ -670,13 +670,13 @@ impl Workspace {
                 .min_w(px(0.0))
                 .text_size(px(frame.status_font))
                 .text_color(hsla(words))
-                .child(manifold_ui::cut_text(("pane-status-rest", pane), line.clone()).flex_1());
+                .child(trunkr_ui::cut_text(("pane-status-rest", pane), line.clone()).flex_1());
             let size = px(frame.status_font);
-            let rest = manifold_ui::leftover(line, size, px(STATUS_REST_MAX), shown)
+            let rest = trunkr_ui::leftover(line, size, px(STATUS_REST_MAX), shown)
                 .floor(px(STATUS_REST_MIN), REST_GIVES_WAY);
             out.push(rest.into_any_element());
         }
-        let mark = manifold_ui::mark(mark_shape(Some(status)), colour, t.bg, frame.status_dot);
+        let mark = trunkr_ui::mark(mark_shape(Some(status)), colour, t.bg, frame.status_dot);
         out.push(div().flex_none().ml(px(6.0)).child(mark).into_any_element());
         out
     }
@@ -743,7 +743,7 @@ impl Workspace {
         let id = "tool-activity";
         let inbox = self.inbox(cx);
         let needs = inbox.as_ref().filter(|i| i.urgent).map(|i| t.state(i.color));
-        let tip = manifold_pulse::inbox::tip(inbox.as_ref(), self.longest_wait(mono_ms()));
+        let tip = trunkr_pulse::inbox::tip(inbox.as_ref(), self.longest_wait(mono_ms()));
         // The state's colour as the bar can show it: a light theme darkens it.
         let readable = needs.map(|c| c.readable_on(t.ground));
         let glyph = icons::icon(icons::ACTIVITY, 16.0)
@@ -772,7 +772,7 @@ impl Workspace {
                     .top(px(-out))
                     .left(px(-out))
                     .size(px(28.0 + 2.0 * out))
-                    .rounded(manifold_ui::rpx(7.0 + out))
+                    .rounded(trunkr_ui::rpx(7.0 + out))
                     .border_1()
                     .border_color(hsla(c.with_alpha(0.6 * (1.0 - grown))))
             });
@@ -782,7 +782,7 @@ impl Workspace {
                 .top_0()
                 .left_0()
                 .size_full()
-                .rounded(manifold_ui::rpx(7.0))
+                .rounded(trunkr_ui::rpx(7.0))
                 .bg(hsla(c.with_alpha(0.12 + 0.16 * swell)))
                 .children(ping)
         });
@@ -798,13 +798,13 @@ impl Workspace {
             .occlude()
             .relative()
             // Its list hangs below the bar, right edges in line.
-            .child(manifold_ui::menu_anchor(manifold_ui::Align::Right))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
             .size(px(28.0))
-            .rounded(manifold_ui::rpx(7.0))
+            .rounded(trunkr_ui::rpx(7.0))
             .cursor_pointer()
             .on_click(cx.listener(move |ws, event: &ClickEvent, window, cx| {
                 ws.open_activity_list(event.position(), window, cx)
@@ -922,7 +922,7 @@ impl Workspace {
                 .bg(hsla(t.bg_elev))
                 .border_1()
                 .border_color(hsla(t.border_active))
-                .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
                 .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
                 .text_color(hsla(t.text_dim))
                 .debug_selector(|| "notices-more".into())
@@ -956,7 +956,7 @@ impl Workspace {
                 .bg(hsla(t.bg_elev))
                 .border_1()
                 .border_color(hsla(t.border_active))
-                .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
                 .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
                 .cursor_pointer()
                 .hover(move |s| s.border_color(hsla(accent)))
@@ -1134,7 +1134,7 @@ impl Workspace {
 pub fn notice(window: &Window, cx: &mut App, title: impl Into<String>, body: impl Into<String>) {
     let (title, body) = (title.into(), body.into());
     let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()) else {
-        return manifold_ui::toast_refused(window, cx, body);
+        return trunkr_ui::toast_refused(window, cx, body);
     };
     cx.defer(move |cx| {
         let _ = main.update(cx, |ws, _, cx| ws.notice(&title, body, cx));
@@ -1145,7 +1145,7 @@ pub fn notice(window: &Window, cx: &mut App, title: impl Into<String>, body: imp
 fn read_reports(root: &Path, panes: Vec<PaneId>) -> Vec<(PaneId, u64, String)> {
     let report = |id: PaneId| {
         let (at, state) = queue::read_session_start(root, &layout::leaf_id(id))?;
-        Some((id, manifold_core::clock::epoch_ms(at), state))
+        Some((id, trunkr_core::clock::epoch_ms(at), state))
     };
     panes.into_iter().filter_map(report).collect()
 }
@@ -1156,10 +1156,10 @@ pub(super) mod tests {
     use crate::config::AppConfig;
     use crate::pane::Shell;
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use manifold_core::layout::Tabs;
-    use manifold_core::palette::ThemeId;
-    use manifold_core::shell::PaneLaunch;
-    use manifold_ui::motion::{Mode, Motion};
+    use trunkr_core::layout::Tabs;
+    use trunkr_core::palette::ThemeId;
+    use trunkr_core::shell::PaneLaunch;
+    use trunkr_ui::motion::{Mode, Motion};
 
     const CYCLES: (u64, u64) = (SWELL_MS, PING_MS);
 
@@ -1240,12 +1240,11 @@ pub(super) mod tests {
         cx: &mut TestAppContext,
         panes: u64,
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
-        let file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
             // Moving whatever the OS asks: a window that gets the focus reads its wish again.
             motion::set(cx, Motion { mode: Mode::On, ..Motion::default() });
@@ -1265,7 +1264,7 @@ pub(super) mod tests {
                     let shell = Shell::start_pane(
                         Err(none()),
                         Some(none()),
-                        manifold_core::theme_file::Palette::builtin(ThemeId::default()),
+                        trunkr_core::theme_file::Palette::builtin(ThemeId::default()),
                     )
                     .unwrap();
                     (id, launch, shell)
@@ -1302,7 +1301,7 @@ pub(super) mod tests {
         let info =
             PulseInfo { status: Status::Waiting, needs_approval: true, ..PulseInfo::default() };
         cx.update(|_, cx| {
-            view.update(cx, |ws, _| ws.sidebar.width = manifold_core::sidebar::SIDEBAR_MIN_WIDTH);
+            view.update(cx, |ws, _| ws.sidebar.width = trunkr_core::sidebar::SIDEBAR_MIN_WIDTH);
             let pane = view.read(cx).panes[&2].view.clone();
             pane.update(cx, |pane, cx| pane.set_status(info, cx));
         });
@@ -1346,7 +1345,7 @@ pub(super) mod tests {
             at(400.0, cx);
             let whole: Vec<_> = [1, 2].map(|id| bounds("age-", id, cx).expect("no time")).into();
             let (mut gone, mut shown) = ([false; 2], [false; 2]);
-            for width in manifold_core::sidebar::SIDEBAR_MIN_WIDTH as u32..=320 {
+            for width in trunkr_core::sidebar::SIDEBAR_MIN_WIDTH as u32..=320 {
                 at(width as f32, cx);
                 for (n, id) in [1, 2].into_iter().enumerate() {
                     let row = bounds("", id, cx).expect("the pane's row is drawn");
@@ -1390,7 +1389,7 @@ pub(super) mod tests {
             pane.update(cx, |pane, cx| pane.set_status(info, cx));
         });
         super::super::tearoff::tests::tear_off(&view, 2, cx);
-        let narrowest = manifold_core::sidebar::SIDEBAR_MIN_WIDTH;
+        let narrowest = trunkr_core::sidebar::SIDEBAR_MIN_WIDTH;
         cx.update(|_, cx| view.update(cx, |ws, _| ws.sidebar.width = narrowest));
         draw(cx);
         let row = cx.debug_bounds("pane-row-2").expect("its row");
@@ -1402,13 +1401,13 @@ pub(super) mod tests {
         cx.run_until_parked();
         // The tooltip's clock is the real one (`mono_ms`), its timer the test executor's.
         let delay =
-            std::time::Duration::from_millis(manifold_core::timers::TooltipClock::DELAY_MS + 20);
+            std::time::Duration::from_millis(trunkr_core::timers::TooltipClock::DELAY_MS + 20);
         std::thread::sleep(delay);
         cx.executor().advance_clock(delay);
         cx.run_until_parked();
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
-        let age = cx.update(|_, cx| view.read(cx).state_age(2, manifold_ui::mono_ms()));
+        let age = cx.update(|_, cx| view.read(cx).state_age(2, trunkr_ui::mono_ms()));
         let overlay = cx.update(|_, cx| view.read(cx).overlay.clone());
         let tip = cx.update(|_, cx| overlay.read(cx).tip_text().cloned()).expect("no tooltip");
         assert!(tip.ends_with(&format!(" · {}", age.expect("a time"))), "it says {tip}");
@@ -1419,7 +1418,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_feed_stops_when_the_tabs_last_agent_finishes(cx: &mut TestAppContext) {
         // Where this run can show no page, no browser pane opens.
-        if !manifold_core::flags::Flags::this_build().browser_pane {
+        if !trunkr_core::flags::Flags::this_build().browser_pane {
             return;
         }
         let (view, cx) = setup(cx, 2);
@@ -1645,16 +1644,16 @@ pub(super) mod tests {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
         cx.executor().allow_parking();
         cx.update(|_, cx| cx.set_global(PulseSettings(serde_json::json!({"enabled": true}))));
-        let asks = "\x1b]777;manifold;{\"k\":\"input\",\"label\":\"Needs input\"}\x1b\\";
-        let before = manifold_term::Before { cwd: None, since: Some(epoch_now_ms() - 12 * 60_000) };
+        let state = r#"{"k":"input","label":"Needs input"}"#;
+        let asks = format!("\x1b]777;{}{state}\x1b\\", trunkr_pulse::PULSE_PREFIX);
+        let before = trunkr_term::Before { cwd: None, since: Some(epoch_now_ms() - 12 * 60_000) };
         let (wake, woken) = async_channel::bounded(1);
-        let theme = *manifold_core::palette::ThemeId::default().terminal();
-        let terminal =
-            manifold_term::Terminal::printed_on(before, asks.into(), theme, wake).unwrap();
+        let theme = *trunkr_core::palette::ThemeId::default().terminal();
+        let terminal = trunkr_term::Terminal::printed_on(before, asks.into(), theme, wake).unwrap();
         let shell = crate::pane::Shell::attached_for_test(terminal, woken);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
-                let launch = manifold_core::shell::PaneLaunch::default();
+                let launch = trunkr_core::shell::PaneLaunch::default();
                 ws.new_pane(1, shell, launch, window, cx);
             })
         });
@@ -1697,7 +1696,7 @@ pub(super) mod tests {
         });
         assert_eq!(longest, Some(240_000));
         let inbox = cx.update(|_, cx| view.read(cx).inbox(cx));
-        let tip = manifold_pulse::inbox::tip(inbox.as_ref(), longest);
+        let tip = trunkr_pulse::inbox::tip(inbox.as_ref(), longest);
         assert!(tip.ends_with(" · longest wait 4m"), "{tip}");
     }
 
@@ -1748,8 +1747,8 @@ pub(super) mod tests {
     /// #752: a badge's words read on its own fill, on every theme and every ground it sits on.
     #[test]
     fn a_badge_reads_on_every_theme() {
-        use manifold_core::contrast::{contrast_ratio, relative_luminance};
-        use manifold_core::palette::Rgb;
+        use trunkr_core::contrast::{contrast_ratio, relative_luminance};
+        use trunkr_core::palette::Rgb;
         let lum = |c: Rgba| relative_luminance(Rgb { r: c.r, g: c.g, b: c.b });
         let badges = [RowStatus::Approval, RowStatus::Pulse(Status::Waiting)].map(|s| {
             let (_, colour) = s.badge().expect("a wait has a badge");
@@ -1759,7 +1758,7 @@ pub(super) mod tests {
             let t = theme.chrome();
             for ground in [t.bg, t.bg_active, t.bg_elev] {
                 for colour in badges {
-                    let (fill, words) = manifold_ui::badge_colours(colour, ground);
+                    let (fill, words) = trunkr_ui::badge_colours(colour, ground);
                     let ratio = contrast_ratio(lum(words), lum(fill));
                     assert!(ratio >= 4.4, "{theme:?}: {ratio:.2} for {colour:?} on {ground:?}");
                 }
@@ -1958,7 +1957,7 @@ pub(super) mod tests {
         let sign_out = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 cx.update_global::<crate::account::Account, _>(|a, _| {
-                    a.state = manifold_account::AuthState::logged_out();
+                    a.state = trunkr_account::AuthState::logged_out();
                 });
             });
             draw(cx);
@@ -1994,13 +1993,13 @@ pub(super) mod tests {
         let sign_out = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 cx.update_global::<crate::account::Account, _>(|a, _| {
-                    a.state = manifold_account::AuthState::logged_out();
+                    a.state = trunkr_account::AuthState::logged_out();
                 });
             });
             draw(cx);
         };
         let answered = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| manifold_ui::toast(window, cx, "Account deleted"));
+            cx.update(|window, cx| trunkr_ui::toast(window, cx, "Account deleted"));
             draw(cx);
         };
         let last = |cx: &mut VisualTestContext| {
@@ -2113,7 +2112,7 @@ pub(super) mod tests {
     fn a_storm_of_statuses_raises_one_notification(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 1);
         cx.update(|_, cx| {
-            cx.set_app_identity("com.manifold.native", "Manifold");
+            cx.set_app_identity(crate::APP_ID, "Trunkr");
             let on = serde_json::json!({"enabled": true, "notifications": true});
             cx.set_global(PulseSettings(on));
         });
@@ -2230,7 +2229,7 @@ pub(super) mod tests {
         let (view, cx) = setup(cx, 2);
         pulse_on(true, cx);
         let sounds = |on: bool, cx: &mut VisualTestContext| {
-            cx.update(|_, cx| crate::config::set_setting(cx, manifold_core::sound::KEY, on.into()));
+            cx.update(|_, cx| crate::config::set_setting(cx, trunkr_core::sound::KEY, on.into()));
         };
         let ask_and_finish = |cx: &mut VisualTestContext| {
             set_status(&view, 1, Status::Working, cx);
@@ -2429,7 +2428,7 @@ pub(super) mod tests {
             pane.update(cx, |pane, cx| pane.set_status(approval, cx));
             let colours: Vec<_> =
                 view.read(cx).open_panes(cx).iter().map(|pane| pane.needs_you).collect();
-            let want = [Some(Status::Waiting.color()), None, Some(manifold_pulse::APPROVAL_COLOR)];
+            let want = [Some(Status::Waiting.color()), None, Some(trunkr_pulse::APPROVAL_COLOR)];
             assert_eq!(colours, want);
         });
     }

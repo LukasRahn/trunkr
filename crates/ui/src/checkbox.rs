@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, App, ElementId, PathBuilder, SharedString, Window, canvas, div, point, prelude::*,
     px,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 
 use crate::button::{is_press_key, own_focus};
 use crate::{ForcedState, chrome, focus_ring, focus_visible, hsla, ui_font};
@@ -191,15 +191,14 @@ impl RenderOnce for Checkbox {
 
 #[cfg(test)]
 mod tests {
-    use manifold_core::contrast::{contrast_ratio, relative_luminance};
-    use manifold_core::palette::{Rgb, ThemeId};
+    use trunkr_core::contrast::{contrast_ratio, relative_luminance};
+    use trunkr_core::palette::{Rgb, ThemeId};
 
     use super::{BOX_FILL, unchecked_look};
 
     #[test]
     fn an_unchecked_box_is_quiet_in_dark_themes_and_white_in_light_ones() {
-        let lum =
-            |c: manifold_core::chrome::Rgba| relative_luminance(Rgb { r: c.r, g: c.g, b: c.b });
+        let lum = |c: trunkr_core::chrome::Rgba| relative_luminance(Rgb { r: c.r, g: c.g, b: c.b });
         for id in ThemeId::ALL {
             let t = id.chrome();
             let (fill, edge, _) = unchecked_look(t);

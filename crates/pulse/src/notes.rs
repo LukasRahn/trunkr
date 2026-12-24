@@ -9,14 +9,14 @@
 
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use icu_properties::{CodePointSetData, props::Diacritic};
-use manifold_core::js::js_space;
-use manifold_core::sftp::{collate, safe_local_name};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use trunkr_core::js::js_space;
+use trunkr_core::sftp::{collate, safe_local_name};
 
 /// The largest note the panel saves, in bytes (the Files editor's cap).
 pub const MAX_NOTE_BYTES: usize = 2 * 1024 * 1024;
@@ -515,7 +515,7 @@ fn clean_field(s: &str) -> String {
 }
 
 /// Creates the note `<slug>.md` with Claude Code's frontmatter keys: `name:`, and `description:`
-/// when there is one (#667). `metadata.type` is never written: Manifold cannot know it, and a
+/// when there is one (#667). `metadata.type` is never written: Trunkr cannot know it, and a
 /// guessed type misleads. Refuses a slug that is not one, an index's name, and a slug a note
 /// already has; never overwrites (the file is created exclusively). Creates the folder if needed.
 pub fn create_note_in_dir(

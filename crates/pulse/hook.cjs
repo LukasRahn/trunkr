@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 /*
- * Manifold Pulse — Claude Code hook.
+ * Trunkr Pulse — Claude Code hook.
  *
- * Reports the running agent's state back to Manifold by writing a private OSC 777 line into the
+ * Reports the running agent's state back to Trunkr by writing a private OSC 777 line into the
  * pane's terminal (via the hook's `terminalSequence` output, which Claude Code writes to the PTY).
- * Manifold parses `ESC ] 777 ; manifold ; <json> BEL` per pane.
+ * Trunkr parses `ESC ] 777 ; manifold ; <json> BEL` per pane.
  *
- * Bundled with Manifold and registered into Claude Code's settings.json when the user enables
- * "Manifold Pulse" in Settings. Invoked as: node hook.cjs <event>
+ * Bundled with Trunkr and registered into Claude Code's settings.json when the user enables
+ * "Trunkr Pulse" in Settings. Invoked as: node hook.cjs <event>
  *
  * Invariants: must NEVER crash, block, or print to stderr (Claude Code runs it on every tool call).
- * Emits nothing unless MANIFOLD_PANE_ID is set, so it's a no-op outside Manifold.
+ * Emits nothing unless MANIFOLD_PANE_ID is set, so it's a no-op outside Trunkr.
  *
  * CommonJS + zero dependencies on purpose: maximally portable and directly `require`-able by the
  * unit test (which exercises the pure helpers below).
@@ -60,7 +60,7 @@ function pctOf(bucket) {
   return Math.max(0, Math.min(100, Math.round(u)))
 }
 
-// Every limit the endpoint reports, with its reset time (#1204) — for Manifold's account cards in
+// Every limit the endpoint reports, with its reset time (#1204) — for Trunkr's account cards in
 // Settings. Anthropic adds and renames buckets (seven_day_opus, seven_day_sonnet, extra_usage …),
 // so this keeps whatever top-level object carries a numeric `utilization`, in response order,
 // instead of a fixed list. The key charset and the caps bound what a hostile or broken response can
@@ -119,7 +119,7 @@ function usageCacheToWrite(body, now) {
 }
 
 // Last-known usage to attach to the OSC line, or null if absent / too old to trust. Gated on
-// MANIFOLD_USAGE (Manifold sets it per-pane only when the Pulse "account usage" sub-flag is on).
+// MANIFOLD_USAGE (Trunkr sets it per-pane only when the Pulse "account usage" sub-flag is on).
 function readUsage() {
   if (!process.env.MANIFOLD_USAGE) return null
   const c = readJsonFile(USAGE_CACHE)
@@ -311,7 +311,7 @@ function isSilentNotification(payload) {
   return msg.includes('waiting for your input')
 }
 
-// Build the PulsePayload object Manifold parses. Pure — no I/O.
+// Build the PulsePayload object Trunkr parses. Pure — no I/O.
 function deriveState(event, payload, extra) {
   extra = extra || {}
   const toolName = payload && typeof payload.tool_name === 'string' ? payload.tool_name : ''
@@ -330,19 +330,19 @@ function deriveState(event, payload, extra) {
   if (needsApprovalFrom(event, payload)) out.needsApproval = true
   if (typeof extra.sub === 'number' && extra.sub > 0) out.sub = extra.sub
   if (extra.dur) out.dur = extra.dur
-  // The active model is only in the payload at SessionStart; report it once so Manifold can show it.
+  // The active model is only in the payload at SessionStart; report it once so Trunkr can show it.
   if (event === 'start' && typeof extra.model === 'string' && extra.model) out.model = extra.model
-  // Claude Code's session_id (#721) — Manifold's Usage page uses it to filter down to this pane's
+  // Claude Code's session_id (#721) — Trunkr's Usage page uses it to filter down to this pane's
   // session. Already run through safeId by the caller; deliberately NOT the sidOf() 'default'
   // fallback, which is a placeholder and matches no real session.
   if (typeof extra.sid === 'string' && extra.sid) out.sid = extra.sid
-  // Claude Code's working folder, which follows its `cd` (#398): Manifold offers to follow an agent
+  // Claude Code's working folder, which follows its `cd` (#398): Trunkr offers to follow an agent
   // that moved to another repository.
   if (payload && typeof payload.cwd === 'string' && payload.cwd) out.cwd = payload.cwd
   return out
 }
 
-// The private OSC line Manifold parses (ESC ] 777 ; manifold ; <json> BEL).
+// The private OSC line Trunkr parses (ESC ] 777 ; manifold ; <json> BEL).
 function buildSequence(state) {
   return '\x1b]777;manifold;' + JSON.stringify(state) + '\x07'
 }
@@ -446,7 +446,7 @@ function keepMainState(sid, state, ask) {
 // ---- prompt queue (per-pane follow-up tasks) ----------------------------------------------------
 // MANIFOLD_QUEUE_DIR is this pane's OWN queue dir, resolved and guarded in main — the hook does no
 // path math, so a hostile value can only point this at a directory main already vouched for.
-// Unset (a pane spawned by an older build, or any Claude outside Manifold) → the whole feature is
+// Unset (a pane spawned by an older build, or any Claude outside Trunkr) → the whole feature is
 // inert. One file per prompt: taking the oldest is a readdir + unlink with no read-modify-write, so
 // main appending while this pops can never lose an entry.
 const QUEUE_ENTRY_RE = /^\d{10}-[a-z0-9]{6}\.txt$/
@@ -484,7 +484,7 @@ function takeQueuedPrompt() {
 //
 // So the start is ALSO written to a file in MANIFOLD_QUEUE_DIR, this pane's own dir, resolved and
 // guarded in main like the prompt queue below: no path math here. It holds exactly the state the
-// terminalSequence carries, and Manifold hands it to the pane where the line did not arrive. The
+// terminalSequence carries, and Trunkr hands it to the pane where the line did not arrive. The
 // name can never be taken for a queued prompt (QUEUE_ENTRY_RE).
 const SESSION_START_FILE = 'session-started.json'
 
@@ -591,7 +591,7 @@ function turnDuration(event, sid, liveSubs) {
 }
 
 // File-mention mirror: on prompt submit, if enabled per-pane, attach the @-mentioned paths so
-// Manifold can reveal them in the Files panel. Best-effort — never disturb Pulse.
+// Trunkr can reveal them in the Files panel. Best-effort — never disturb Pulse.
 function attachMentions(event, payload, state) {
   if (event !== 'prompt' || !process.env.MANIFOLD_FILE_MENTIONS) return
   try {
@@ -611,7 +611,7 @@ function attachUsage(state) {
   } catch { /* usage is best-effort */ }
 }
 
-// A follow-up the user queued in Manifold, as the continuation `out` hands back to Claude Code.
+// A follow-up the user queued in Trunkr, as the continuation `out` hands back to Claude Code.
 function attachQueuedPrompt(out) {
   try {
     const queued = takeQueuedPrompt()
@@ -621,7 +621,7 @@ function attachQueuedPrompt(out) {
       // PermissionRequest); for Stop it is an unknown key, silently ignored — which is exactly how
       // the first version drained the queue into nothing (#659). Mirrors stopHookContinuePayload.
       out.decision = 'block'
-      out.reason = 'Queued by the user in Manifold:\n\n' + queued
+      out.reason = 'Queued by the user in Trunkr:\n\n' + queued
     }
   } catch { /* a hook must never crash — an undelivered prompt just waits for the next Stop */ }
 }
@@ -630,7 +630,7 @@ function attachQueuedPrompt(out) {
 // caller controls flushing before exit (issue #194: a bare process.exit(0) can truncate a large
 // async pipe write on macOS/Linux, same trap knowledge/hook.cjs already guards against).
 function main() {
-  // Outside Manifold: do nothing (never touch a foreign terminal).
+  // Outside Trunkr: do nothing (never touch a foreign terminal).
   if (!process.env.MANIFOLD_PANE_ID) return JSON.stringify({ suppressOutput: true })
 
   const arg = process.argv[2] || 'pre'

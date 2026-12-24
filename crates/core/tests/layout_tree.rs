@@ -1,4 +1,4 @@
-//! `manifold_core::tree` against the Electron app's own `layout-tree.ts`: the generator's random
+//! `trunkr_core::tree` against the Electron app's own `layout-tree.ts`: the generator's random
 //! trees and operations from `FIXTURE_SEED`, compared as the text the config file would hold
 //! with the answers Electron's code gave for them, frozen in `fixtures/layout-tree-electron.json`.
 
@@ -7,9 +7,9 @@ mod common;
 use common::{Rng, digest};
 use std::path::{Path, PathBuf};
 
-use manifold_config::format::to_pretty;
-use manifold_core::tree::{self, Direction, Edge, Ids, Node};
 use serde_json::{Map, Value, json};
+use trunkr_config::format::to_pretty;
+use trunkr_core::tree::{self, Direction, Edge, Ids, Node};
 
 impl Rng {
     /// A size as a divider drag leaves it: a ragged float, now and then something odd.
@@ -227,7 +227,7 @@ fn str_of<'a>(op: &'a Value, key: &str) -> &'a str {
     op[key].as_str().unwrap_or_default()
 }
 
-/// One case through `manifold_core::tree`, op by op, as the harness runs it through Electron's.
+/// One case through `trunkr_core::tree`, op by op, as the harness runs it through Electron's.
 fn run(case: &Value, ids: &mut Ids) -> Vec<String> {
     let mut tree: Node = case["tree"].clone();
     let mut out = Vec::new();

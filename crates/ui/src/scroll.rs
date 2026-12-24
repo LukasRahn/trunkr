@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, App, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     ScrollHandle, Window, canvas, div, point, prelude::*, px,
 };
-use manifold_core::chrome::ChromeTheme;
+use trunkr_core::chrome::ChromeTheme;
 
 use crate::{chrome, hsla};
 

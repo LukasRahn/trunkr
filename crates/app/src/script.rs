@@ -1,6 +1,6 @@
-//! `--script <file>` (#1005): one scenario as plain steps (`manifold_core::scenario`), run inside
+//! `--script <file>` (#1005): one scenario as plain steps (`trunkr_core::scenario`), run inside
 //! the app on its first window. It finds texts where the window painted them (gpui's
-//! `Window::painted_text`, Manifold's patch in `vendor/gpui-pre`), presses keys and the mouse
+//! `Window::painted_text`, Trunkr's patch in `vendor/gpui-pre`), presses keys and the mouse
 //! through gpui's own dispatch (nothing goes through the OS, so no other window gets them), and
 //! writes one line per step to stdout and to `<out>/script.txt`. A value a `type` step names
 //! (`{name}`) is the file `<out>/values/<name>`, which the run's driver may write while it runs.
@@ -19,7 +19,7 @@ use gpui::{
     AnyWindowHandle, App, AsyncApp, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Window, point, px,
 };
-use manifold_core::scenario::{
+use trunkr_core::scenario::{
     self, Click, FIND_LIMIT, Line, PICTURE_LIMIT, Painted, Rect, SEE_LIMIT, Step, TYPE_PAUSE,
     Target, VALUE_LIMIT, VALUE_MAX,
 };

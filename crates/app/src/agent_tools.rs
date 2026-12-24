@@ -2,7 +2,7 @@
 //! folder, the listener every pane's server calls, and what a call becomes: a request the main
 //! window answers (`workspace/agent_asks.rs`) with a card the user clicks. A call that needs the
 //! window's word waits for it: a pane's name, set at once, and a file, checked before its card. The
-//! rules are `manifold_core::agent_tools`'; the pipe and the server are `manifold_askpass::tools`'.
+//! rules are `trunkr_core::agent_tools`'; the pipe and the server are `trunkr_askpass::tools`'.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -15,25 +15,25 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
-use manifold_askpass::service::{app_helper, installed_helper};
-use manifold_askpass::tools::{Handler, ToolServer};
-use manifold_config::atomic::write_atomic;
-use manifold_config::paths::{folder_var, home_dir};
-use manifold_core::agent_tools::{
+use sha2::{Digest, Sha256};
+use trunkr_askpass::service::{app_helper, installed_helper};
+use trunkr_askpass::tools::{Handler, ToolServer};
+use trunkr_config::atomic::write_atomic;
+use trunkr_config::paths::{folder_var, home_dir};
+use trunkr_core::agent_tools::{
     ADD_FORWARD, ADD_SSH, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, GET_CONTEXT,
     HAND_OFF, LIST_SSH_PROFILES, NAME_PANE, OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE,
-    Outcome, PLUGIN_DIR, PLUGIN_FILES, PaneAsk, READ_OUTPUT, RUN_IN_PANE, SEND_TO_PANE, SSH_RUN,
-    START_FORWARD, STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, TEST_SSH, TOOLS_ON,
-    UNREACHABLE, WAIT_FOR_PANE, add_forward_args, add_ssh_args, close_pane_arg, close_tab_arg,
+    Outcome, PLUGIN_DIR, PaneAsk, READ_OUTPUT, RUN_IN_PANE, SEND_TO_PANE, SSH_RUN, START_FORWARD,
+    STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, TEST_SSH, TOOLS_ON, UNREACHABLE,
+    WAIT_FOR_PANE, add_forward_args, add_ssh_args, close_pane_arg, close_tab_arg,
     create_workspace_args, forward_name_arg, hand_off_brief, is_tool, open_file_args,
-    open_folder_path, open_url_arg, pane_name_arg, read_output_lines, replace_arg,
+    open_folder_path, open_url_arg, pane_name_arg, plugin_files, read_output_lines, replace_arg,
     run_in_pane_args, run_on_server_args, send_to_pane_args, ssh_run_args, ssh_test_args,
     wait_for_pane_args, with_earlier, workspace_name_arg,
 };
-use manifold_core::flags::Flags;
-use manifold_core::layout::PaneId;
-use manifold_core::mcp_library::{self, SPAWN, Server};
-use sha2::{Digest, Sha256};
+use trunkr_core::flags::Flags;
+use trunkr_core::layout::PaneId;
+use trunkr_core::mcp_library::{self, SPAWN, Server};
 use zeroize::Zeroizing;
 
 /// Opens a secret the config holds sealed: a library server's key (#629).
@@ -209,7 +209,7 @@ pub enum ToolRequest {
     SshRun { pane: PaneId, profile: String, command: String, until: Instant, reply: Reply },
     /// Log in to the SSH profile named `profile` and out again (#706), asking first unless the
     /// user allowed `ssh_run` there for this pane. `until` goes along with `ssh_run`'s card path;
-    /// a test runs its whole [`manifold_core::agent_tools::SSH_TEST_SECS`] whenever it starts.
+    /// a test runs its whole [`trunkr_core::agent_tools::SSH_TEST_SECS`] whenever it starts.
     SshTest { pane: PaneId, profile: String, until: Instant, reply: Reply },
     /// Offer to add the SSH profile `ask` describes (#706).
     AddSsh { pane: PaneId, ask: SshProfileAsk, reply: Reply },
@@ -311,14 +311,14 @@ const ANSWER_WAIT: Duration = Duration::from_secs(50);
 /// grace after ssh ended, and time for the answer to be heard.
 const RUN_MARGIN: Duration = Duration::from_secs(3);
 /// What an agent hears when the user has not clicked in time.
-pub const NO_ANSWER_YET: &str = "No answer yet: the question is still up in Manifold. If the user \
+pub const NO_ANSWER_YET: &str = "No answer yet: the question is still up in Trunkr. If the user \
     agrees later, it happens then. The same call again waits for their answer; any other call of \
-    Manifold's tools from here says it once they answered.";
+    Trunkr's tools from here says it once they answered.";
 /// The same for `ssh_run` (#402): a later Allow lets the agent run commands there, but runs none.
-pub const SSH_NO_ANSWER: &str = "No answer yet: the question is still up in Manifold. The same \
+pub const SSH_NO_ANSWER: &str = "No answer yet: the question is still up in Trunkr. The same \
     ssh_run again waits for their answer; once they allowed it, call ssh_run again to run it.";
 /// What a call hears while the user has the agent tools switched off (#472).
-pub const SWITCHED_OFF: &str = "The user has switched Manifold's agent tools off.";
+pub const SWITCHED_OFF: &str = "The user has switched Trunkr's agent tools off.";
 
 /// The tools for the panes of one app: started at the first pane that gets them.
 pub struct AgentTools {
@@ -410,7 +410,7 @@ impl AgentTools {
         // Its plugin folder, which this run's start swept: named by the choice, so the same.
         // shortcut: a workspace whose servers were edited since the pane started gets the folder
         // of its choice now, and the one the pane names stays gone; keep restored panes' folders
-        // if a `claude` started there later is seen without Manifold's plugin.
+        // if a `claude` started there later is seen without Trunkr's plugin.
         let _ = self.plugin_for(choice);
         true
     }
@@ -424,7 +424,7 @@ impl AgentTools {
     /// refused.
     pub fn set_on(&self, on: bool) {
         let was = self.on.swap(on, Ordering::Relaxed);
-        // The plugin names Manifold's own server only while it is on (#629).
+        // The plugin names Trunkr's own server only while it is on (#629).
         if was != on && matches!(self.server.get(), Some(Some(_))) {
             self.write_plugin();
         }
@@ -456,7 +456,7 @@ impl AgentTools {
     }
 
     /// Whether a pane starting now gets anything, its workspace having chosen `choice`:
-    /// Manifold's own tools, or a server of the library.
+    /// Trunkr's own tools, or a server of the library.
     pub fn serves_for(&self, choice: Option<&[String]>) -> bool {
         self.is_on() || self.library_for(choice).iter().any(|s| s.on)
     }
@@ -473,8 +473,8 @@ impl AgentTools {
     }
 
     /// Where the choices' plugin folders are: beside the plugin's own. Each is named as the
-    /// plugin is, so a Manifold started from a pane drops it as it drops the plugin
-    /// (`manifold_core::agent_tools::plugin_dirs`).
+    /// plugin is, so a Trunkr started from a pane drops it as it drops the plugin
+    /// (`trunkr_core::agent_tools::plugin_dirs`).
     fn sets_root(&self) -> PathBuf {
         self.plugin.with_file_name(format!("{PLUGIN_DIR}-sets"))
     }
@@ -564,8 +564,8 @@ impl AgentTools {
         // Not the holders' copy of the helper, which may still be on its way: a kept pane's tools
         // come back here at the start (#844). Each new pane's variables ask for it.
         if app_helper().is_none() {
-            // `cargo build -p manifold` alone does not build it (it is manifold_askpass's).
-            log::warn!("no manifold-askpass beside the app: the panes get no agent tools");
+            // `cargo build -p trunkr` alone does not build it (it is trunkr_askpass's).
+            log::warn!("no trunkr-askpass beside the app: the panes get no agent tools");
             return None;
         }
         // What an earlier run left of its workspaces' choices: no pane of this run names one.
@@ -619,14 +619,14 @@ pub fn codex_config_path() -> Option<PathBuf> {
     Some(home.or_else(|| home_dir().map(|h| h.join(".codex")))?.join("config.toml"))
 }
 
-/// Whether Codex's config names this app's helper as Manifold's server already; no file counts as
+/// Whether Codex's config names this app's helper as Trunkr's server already; no file counts as
 /// not.
 pub fn codex_has_tools() -> bool {
     let helper = app_helper();
     let helper = helper.as_deref().and_then(Path::to_str);
     let text = codex_config_path().and_then(|path| fs::read_to_string(path).ok());
     text.zip(helper)
-        .is_some_and(|(text, helper)| manifold_core::agent_tools::codex_config_has(&text, helper))
+        .is_some_and(|(text, helper)| trunkr_core::agent_tools::codex_config_has(&text, helper))
 }
 
 /// Whether Codex's config has the MCP library's `servers` as a click on the button would leave
@@ -635,7 +635,7 @@ pub fn codex_has_library(servers: &[Server]) -> bool {
     let helper = app_helper();
     let Some(helper) = helper.as_deref().and_then(Path::to_str) else { return true };
     let text = codex_config_path().and_then(|path| fs::read_to_string(path).ok());
-    manifold_core::mcp_import::codex_has_library(&text.unwrap_or_default(), helper, servers)
+    trunkr_core::mcp_import::codex_has_library(&text.unwrap_or_default(), helper, servers)
 }
 
 /// What a click wrote into Codex's config.
@@ -648,12 +648,12 @@ pub struct CodexWritten {
     pub taken: Vec<String>,
 }
 
-/// Manifold's server added to Codex's config (#445), and with `library` the MCP library's
+/// Trunkr's server added to Codex's config (#445), and with `library` the MCP library's
 /// servers as they are now (#631: the programs switched on added, the ones that left removed),
 /// the user's own text kept. Only on the user's click: the file is Codex's. A link (dotfiles)
 /// stays a link: its target is written. One that leads nowhere is not touched.
 pub fn add_tools_to_codex(library: Option<&[Server]>) -> Result<CodexWritten, String> {
-    let helper = app_helper().ok_or("Manifold's helper is not beside the app.")?;
+    let helper = app_helper().ok_or("Trunkr's helper is not beside the app.")?;
     let helper = helper.to_str().ok_or("The helper's path is not plain text.")?.to_owned();
     let file = codex_config_path().ok_or("No home folder to find Codex's config in.")?;
     write_codex(&file, &helper, library)
@@ -666,7 +666,7 @@ fn write_codex(
     library: Option<&[Server]>,
 ) -> Result<CodexWritten, String> {
     if fs::symlink_metadata(path).is_ok() && !path.exists() {
-        return Err(format!("{} is a link to nothing: Manifold left it alone.", path.display()));
+        return Err(format!("{} is a link to nothing: Trunkr left it alone.", path.display()));
     }
     // A link's target is written; the message names the path as the user knows it.
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -680,12 +680,12 @@ fn write_codex(
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(failed("read", e)),
     };
-    let with_tools = manifold_core::agent_tools::codex_config(&now, helper)?;
+    let with_tools = trunkr_core::agent_tools::codex_config(&now, helper)?;
     let (next, taken) = match library {
         None => (with_tools, Vec::new()),
         Some(servers) => {
             let text = with_tools.as_deref().unwrap_or(&now);
-            let change = manifold_core::mcp_import::codex_library(text, helper, servers)?;
+            let change = trunkr_core::mcp_import::codex_library(text, helper, servers)?;
             (change.text.or(with_tools), change.taken)
         }
     };
@@ -699,9 +699,10 @@ fn write_codex(
 }
 
 /// The plugin's files in `dir`, each written only when it differs: its manifest, and `mcp_json`
-/// as its servers (Manifold's own, and the library's, #629).
+/// as its servers (Trunkr's own, and the library's, #629).
 fn install_plugin(dir: &Path, mcp_json: &str) -> io::Result<()> {
-    for (name, content) in [PLUGIN_FILES[0], (PLUGIN_FILES[1].0, mcp_json)] {
+    let [(manifest, plugin_json), (servers, _)] = plugin_files();
+    for (name, content) in [(manifest, plugin_json.as_str()), (servers, mcp_json)] {
         let file = dir.join(name);
         if fs::read(&file).is_ok_and(|b| b == content.as_bytes()) {
             continue;
@@ -739,7 +740,7 @@ fn handler(
             });
         }
         let on = on.load(Ordering::Relaxed);
-        // Manifold's own server asking at its start whether to offer the tools at all (#629).
+        // Trunkr's own server asking at its start whether to offer the tools at all (#629).
         if tool == TOOLS_ON {
             return Outcome::ok(if on { "on" } else { "off" });
         }
@@ -749,7 +750,7 @@ fn handler(
         }
         // The About server's question at its start (#1091) is no call of the agent's: an answer
         // a card left for the pane's next call is not its to take.
-        if tool == manifold_core::workspace_about::START {
+        if tool == trunkr_core::workspace_about::START {
             return window(pane, tool, args);
         }
         let session = asking.unheard().session(pane);
@@ -795,15 +796,15 @@ fn window_handler(tx: Sender<ToolRequest>, asking: Asking, answer: Duration) -> 
         let now = |request: Result<ToolRequest, String>| (request, false);
         let (request, asks) = match tool {
             // The About server's question at its start (#1091): no tool, answered at once.
-            manifold_core::workspace_about::START if Flags::this_build().workspace_about => {
+            trunkr_core::workspace_about::START if Flags::this_build().workspace_about => {
                 now(Ok(ToolRequest::AboutStart { pane, reply }))
             }
             // A tool this build does not offer, though the pipe can name any: `open_url` without
             // the browser pane.
             _ if !is_tool(tool) => return Outcome::error(format!("Unknown tool: {tool}")),
             // Saved at once, but one that drops most of the About waits for a card.
-            manifold_core::agent_tools::UPDATE_ABOUT => card(
-                manifold_core::agent_tools::about_args(args)
+            trunkr_core::agent_tools::UPDATE_ABOUT => card(
+                trunkr_core::agent_tools::about_args(args)
                     .map(|(text, version)| ToolRequest::UpdateAbout { pane, text, version, reply }),
             ),
             NAME_PANE => {
@@ -895,11 +896,11 @@ fn window_handler(tx: Sender<ToolRequest>, asking: Asking, answer: Duration) -> 
             CLOSE_TAB => {
                 card(close_tab_arg(args).map(|name| ToolRequest::CloseTab { pane, name, reply }))
             }
-            manifold_core::agent_tools::SET_THEME => {
-                let theme = manifold_core::agent_tools::theme_arg(args);
+            trunkr_core::agent_tools::SET_THEME => {
+                let theme = trunkr_core::agent_tools::theme_arg(args);
                 card(theme.map(|theme| ToolRequest::SetTheme { pane, theme, reply }))
             }
-            manifold_core::agent_tools::WINDOW_PICTURE => {
+            trunkr_core::agent_tools::WINDOW_PICTURE => {
                 card(Ok(ToolRequest::WindowPicture { pane, reply }))
             }
             LIST_SSH_PROFILES => now(Ok(ToolRequest::ListSshProfiles { pane, reply })),
@@ -972,7 +973,7 @@ fn window_handler(tx: Sender<ToolRequest>, asking: Asking, answer: Duration) -> 
                 asking.unheard().keep(pane, session, waiting);
                 no_answer_yet(tool)
             }
-            RecvTimeoutError::Timeout => Outcome::error("Manifold did not answer in time."),
+            RecvTimeoutError::Timeout => Outcome::error("Trunkr did not answer in time."),
             // Dropped unanswered: no card came of it, the pane may ask again.
             RecvTimeoutError::Disconnected => {
                 if asks {
@@ -988,18 +989,20 @@ fn window_handler(tx: Sender<ToolRequest>, asking: Asking, answer: Duration) -> 
 mod tests {
     use super::*;
     use serde_json::json;
+    use trunkr_core::names;
 
     #[test]
     fn the_plugin_goes_in_place_once_and_back_when_changed() {
         let data = tempfile::tempdir().unwrap();
-        let dir = data.path().join("manifold-agent-tools");
-        install_plugin(&dir, PLUGIN_FILES[1].1).unwrap();
-        for (name, content) in PLUGIN_FILES {
+        let dir = data.path().join(PLUGIN_DIR);
+        let [_, (servers, mcp_json)] = plugin_files();
+        install_plugin(&dir, &mcp_json).unwrap();
+        for (name, content) in plugin_files() {
             assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), content);
         }
-        fs::write(dir.join(".mcp.json"), "{}").unwrap();
-        install_plugin(&dir, PLUGIN_FILES[1].1).unwrap();
-        assert_eq!(fs::read_to_string(dir.join(".mcp.json")).unwrap(), PLUGIN_FILES[1].1);
+        fs::write(dir.join(servers), "{}").unwrap();
+        install_plugin(&dir, &mcp_json).unwrap();
+        assert_eq!(fs::read_to_string(dir.join(servers)).unwrap(), mcp_json);
     }
 
     /// What opens a key sealed as `sealed:<key>`, as the keystore would.
@@ -1036,7 +1039,7 @@ mod tests {
     }
 
     /// #629: a helper asking for a library server hears its command with the key opened, with
-    /// Manifold's own tools switched off too; one that is off or gone starts nothing; and the
+    /// Trunkr's own tools switched off too; one that is off or gone starts nothing; and the
     /// window is never asked.
     #[test]
     fn a_helper_hears_what_a_library_server_runs_whatever_the_tools_switch_says() {
@@ -1053,7 +1056,7 @@ mod tests {
         );
         for tools_on in [true, false] {
             switch.store(tools_on, Ordering::Relaxed);
-            // Manifold's own server hears whether to offer its tools (Codex's included).
+            // Trunkr's own server hears whether to offer its tools (Codex's included).
             let said = handler(1, TOOLS_ON, &json!({}));
             assert_eq!(said, Outcome::ok(if tools_on { "on" } else { "off" }));
             let told = handler(1, SPAWN, &mcp_library::spawn_args("obsidian"));
@@ -1074,16 +1077,16 @@ mod tests {
         assert!(rx.try_recv().is_err(), "the window was asked");
     }
 
-    /// The servers a plugin names, but the About's (#1091), which goes with Manifold's own.
+    /// The servers a plugin names, but the About's (#1091), which goes with Trunkr's own.
     fn about_with_own(servers: Vec<String>) -> Vec<String> {
         let has = |name: &str| servers.iter().any(|s| s == name);
-        let about = manifold_core::agent_tools::ABOUT_SERVER;
-        let own = manifold_core::agent_tools::about_on() && has("manifold");
-        assert_eq!(has(about), own, "the About's server goes with Manifold's own: {servers:?}");
+        let about = trunkr_core::agent_tools::ABOUT_SERVER;
+        let own = trunkr_core::agent_tools::about_on() && has(names::TOOLS_PLUGIN);
+        assert_eq!(has(about), own, "the About's server goes with Trunkr's own: {servers:?}");
         servers.into_iter().filter(|s| s != about).collect()
     }
 
-    /// #629: the plugin's file names the library's live servers and Manifold's own only while it
+    /// #629: the plugin's file names the library's live servers and Trunkr's own only while it
     /// is on, holds no key, and a pane is served while either is there.
     #[test]
     fn the_plugin_follows_the_library_and_the_tools_switch() {
@@ -1097,14 +1100,14 @@ mod tests {
             about_with_own(doc["mcpServers"].as_object().unwrap().keys().cloned().collect())
         };
         assert!(tools.write_plugin());
-        assert_eq!(listed(), ["manifold"]);
+        assert_eq!(listed(), [names::TOOLS_PLUGIN]);
         tools.set_library(vec![library_server("obsidian", true), library_server("off", false)]);
         assert!(tools.write_plugin());
-        assert_eq!(listed(), ["manifold", "obsidian"]);
+        assert_eq!(listed(), [names::TOOLS_PLUGIN, "obsidian"]);
         assert_eq!(tools.library().len(), 2);
         tools.set_on(false);
         assert!(tools.write_plugin() && tools.serves());
-        assert_eq!(listed(), ["obsidian"], "Manifold's own tools removed, the library stays");
+        assert_eq!(listed(), ["obsidian"], "Trunkr's own tools removed, the library stays");
         tools.set_library(vec![library_server("off", false)]);
         assert!(!tools.serves(), "nothing to hand a pane");
         tools.set_on(true);
@@ -1346,7 +1349,7 @@ mod tests {
         card.reply().send(Outcome::ok("The user agreed: it is open.")).unwrap();
         asking.lock().remove(&6);
         let window = window(rx, "the About");
-        let start = handler(6, manifold_core::workspace_about::START, &json!({}));
+        let start = handler(6, trunkr_core::workspace_about::START, &json!({}));
         assert_eq!(start, Outcome::ok("the About"));
         let next = handler(6, NAME_PANE, &json!({"name": "x"}));
         assert!(next.text.contains("The user agreed: it is open."), "{next:?}");
@@ -1376,7 +1379,7 @@ mod tests {
         let choice =
             |ids: &[&str]| -> Vec<String> { ids.iter().map(|i| (*i).to_owned()).collect() };
         assert_eq!(tools.plugin_for(None), Some(plugin.clone()));
-        assert_eq!(listed(&plugin), ["manifold", "git", "obsidian"]);
+        assert_eq!(listed(&plugin), [names::TOOLS_PLUGIN, "git", "obsidian"]);
         let git = tools.plugin_for(Some(&choice(&["git", "off", "gone"]))).unwrap();
         assert_ne!(git, plugin);
         assert_eq!(
@@ -1386,7 +1389,7 @@ mod tests {
         );
         assert_eq!(
             listed(&git),
-            ["manifold", "git"],
+            [names::TOOLS_PLUGIN, "git"],
             "its own tools, and the one chosen that is on"
         );
         assert!(git.join(".claude-plugin/plugin.json").is_file());
@@ -1397,7 +1400,7 @@ mod tests {
         );
         let none = tools.plugin_for(Some(&[])).unwrap();
         assert_ne!(none, git);
-        assert_eq!(listed(&none), ["manifold"]);
+        assert_eq!(listed(&none), [names::TOOLS_PLUGIN]);
         assert_eq!(tools.library_for(Some(&choice(&["obsidian"]))).len(), 1);
         // The library changes, the tools go: every folder follows.
         tools.set_library(vec![library_server("git", false), library_server("off", true)]);
@@ -1416,33 +1419,34 @@ mod tests {
         assert_eq!(next.plugin_for(Some(&choice(&["off", "gone", "git"]))), Some(git));
     }
 
-    /// #631: a click writes Manifold's own entry and the library's programs into Codex's config,
+    /// #631: a click writes Trunkr's own entry and the library's programs into Codex's config,
     /// a second click changes nothing, and a server that left goes with the next one. Without
-    /// the library the file gets Manifold's own entry alone, as before.
+    /// the library the file gets Trunkr's own entry alone, as before.
     #[test]
     fn a_click_writes_the_library_into_codexs_config() {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join(".codex").join("config.toml");
-        let helper = "/app/manifold-askpass";
+        let helper = "/app/trunkr-askpass";
         let library = vec![library_server("git", true), library_server("off", false)];
         let written = write_codex(&file, helper, Some(&library)).unwrap();
         assert!(written.changed && written.taken.is_empty());
         assert_eq!(written.file, file);
         let text = fs::read_to_string(&file).unwrap();
-        for entry in ["[mcp_servers.manifold]", "[mcp_servers.git]", "\"--mcp-run\", \"git\""] {
+        let own = format!("[mcp_servers.{}]", names::TOOLS_PLUGIN);
+        for entry in [own.as_str(), "[mcp_servers.git]", "\"--mcp-run\", \"git\""] {
             assert!(text.contains(entry), "{entry} is missing: {text}");
         }
         assert!(!text.contains("mcp_servers.off") && !text.contains("sk-1"), "{text}");
         assert!(!write_codex(&file, helper, Some(&library)).unwrap().changed, "written twice");
-        // Git removed from the library: its entry goes, Manifold's own stays.
+        // Git removed from the library: its entry goes, Trunkr's own stays.
         assert!(write_codex(&file, helper, Some(&[])).unwrap().changed);
         let text = fs::read_to_string(&file).unwrap();
-        assert!(text.contains("[mcp_servers.manifold]") && !text.contains("mcp_servers.git"));
-        // Without the library: Manifold's own entry alone.
+        assert!(text.contains(&own) && !text.contains("mcp_servers.git"));
+        // Without the library: Trunkr's own entry alone.
         let plain = home.path().join("plain.toml");
         assert!(write_codex(&plain, helper, None).unwrap().changed);
         let text = fs::read_to_string(&plain).unwrap();
-        assert!(text.contains("[mcp_servers.manifold]") && !text.contains("--mcp-run"), "{text}");
+        assert!(text.contains(&own) && !text.contains("--mcp-run"), "{text}");
     }
 
     #[test]
@@ -1516,7 +1520,7 @@ mod tests {
         first_card(&cards).send(Outcome::ok(AGREED)).unwrap();
         asking.lock().remove(&6);
         assert_eq!(handler(7, READ_OUTPUT, &read), Outcome::ok("done"), "another pane's");
-        let earlier = manifold_core::agent_tools::EARLIER;
+        let earlier = trunkr_core::agent_tools::EARLIER;
         let heard = handler(6, READ_OUTPUT, &read);
         assert_eq!(heard, Outcome::ok(format!("{earlier}{AGREED}\n\ndone")));
         assert_eq!(handler(6, READ_OUTPUT, &read), Outcome::ok("done"), "said once");

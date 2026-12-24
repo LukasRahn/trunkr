@@ -2,17 +2,18 @@
 //! so only what is ours is touched, a file that cannot be understood is never written, and nothing
 //! is written when nothing changed.
 
-use manifold_config::atomic::write_atomic;
-use manifold_config::format::{parse, to_pretty};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use trunkr_config::atomic::write_atomic;
+use trunkr_config::format::{parse, to_pretty};
+use trunkr_core::names;
 
 use crate::uninstall::subfolders;
 
 /// Every command of ours contains it: it is the folder the hook is installed in.
-pub const MARKER: &str = "manifold-pulse";
+pub const MARKER: &str = names::PULSE_DIR;
 
 /// The hook. Subagents' calls repeat the main agent's line (#457).
 pub const HOOK_JS: &str = include_str!("../hook.cjs");
@@ -36,9 +37,9 @@ const EVENTS: [(&str, &str, Option<&str>); 11] = [
 type Settings = Map<String, Value>;
 
 /// The settings.json as it was before our first edit, beside it ([`write_settings`]).
-pub const SETTINGS_BACKUP: &str = "settings.json.manifold.bak";
+pub const SETTINGS_BACKUP: &str = names::CLAUDE_SETTINGS_BACKUP;
 
-/// Where Claude Code runs the hook from: `<claude dir>/manifold-pulse/hook.cjs`, spelled as Node's
+/// Where Claude Code runs the hook from: `<claude dir>/<MARKER>/hook.cjs`, spelled as Node's
 /// `path.join` spells it: one spelling, whatever `CLAUDE_CONFIG_DIR` says, so the registration is
 /// not written again at every start.
 pub fn hook_path(claude_dir: &Path) -> PathBuf {
@@ -215,7 +216,7 @@ pub fn read_settings(dir: &Path) -> io::Result<Settings> {
 }
 
 /// Writes `dir`'s settings.json as `JSON.stringify(settings, null, 2)`, atomically. The first
-/// edit keeps the file as it was in `settings.json.manifold.bak`, once, never a rolling copy.
+/// edit keeps the file as it was in [`SETTINGS_BACKUP`], once, never a rolling copy.
 pub fn write_settings(dir: &Path, settings: &Settings) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let path = dir.join("settings.json");
@@ -328,8 +329,12 @@ mod tests {
     use serde_json::{Map, Value, json};
     use std::fs;
     use std::path::{Path, PathBuf};
+    use trunkr_core::names;
 
-    const HOOK: &str = "/x/manifold-pulse/hook.cjs";
+    /// Where the hook is in these tests.
+    fn hook() -> String {
+        format!("/x/{}/hook.cjs", names::PULSE_DIR)
+    }
 
     /// Whether any group of ours is registered.
     fn has(settings: &Settings) -> bool {
@@ -347,7 +352,7 @@ mod tests {
     }
 
     fn ours(arg: &str) -> Value {
-        group(format!("node \"{HOOK}\" {arg}"))
+        group(format!("node \"{}\" {arg}", hook()))
     }
 
     fn foreign(name: &str) -> Value {
@@ -355,7 +360,7 @@ mod tests {
     }
 
     fn stale(arg: &str) -> Value {
-        group(format!("node \"/old/manifold-pulse/hook.cjs\" {arg}"))
+        group(format!("node \"/old/{}/hook.cjs\" {arg}", names::PULSE_DIR))
     }
 
     fn hooks_of(settings: &Map<String, Value>) -> Value {
@@ -381,8 +386,8 @@ mod tests {
 
     #[test]
     fn add_is_idempotent_next_to_an_empty_foreign_key() {
-        let once = add(&obj(json!({"hooks": {"Custom": []}})), HOOK);
-        assert_eq!(add(&once, HOOK), once);
+        let once = add(&obj(json!({"hooks": {"Custom": []}})), &hook());
+        assert_eq!(add(&once, &hook()), once);
         assert_eq!(once["hooks"]["Custom"], json!([]));
     }
 
@@ -391,10 +396,10 @@ mod tests {
     fn add_replaces_ours_in_place() {
         let first = obj(json!({"hooks": {"SessionStart": [ours("start"), foreign("a")]}}));
         let want = json!([ours("start"), foreign("a")]);
-        assert_eq!(add(&first, HOOK)["hooks"]["SessionStart"], want);
+        assert_eq!(add(&first, &hook())["hooks"]["SessionStart"], want);
         let list = json!([foreign("a"), ours("start"), foreign("b")]);
         let middle = obj(json!({"hooks": {"SessionStart": list}}));
-        assert_eq!(add(&middle, HOOK)["hooks"]["SessionStart"], list);
+        assert_eq!(add(&middle, &hook())["hooks"]["SessionStart"], list);
     }
 
     #[test]
@@ -402,20 +407,20 @@ mod tests {
         let list = json!([stale("start"), foreign("a"), stale("start")]);
         let s = obj(json!({"hooks": {"SessionStart": list}}));
         let want = json!([ours("start"), foreign("a")]);
-        assert_eq!(add(&s, HOOK)["hooks"]["SessionStart"], want);
+        assert_eq!(add(&s, &hook())["hooks"]["SessionStart"], want);
     }
 
     #[test]
     fn add_strips_ours_from_an_event_it_no_longer_registers() {
         let s = obj(json!({"hooks": {"Custom": [stale("old"), foreign("a")]}}));
-        let next = add(&s, HOOK);
+        let next = add(&s, &hook());
         assert_eq!(next["hooks"]["Custom"], json!([foreign("a")]));
         assert_eq!(next["hooks"]["SessionStart"], json!([ours("start")]));
     }
 
     #[test]
     fn add_registers_every_event_with_a_matcher_only_on_tool_events() {
-        let next = add(&Map::new(), HOOK);
+        let next = add(&Map::new(), &hook());
         let events = [
             ("PreToolUse", "pre"),
             ("PostToolUse", "post"),
@@ -431,7 +436,7 @@ mod tests {
         ];
         for (event, arg) in events {
             let group = &next["hooks"][event][0];
-            assert_eq!(group["hooks"][0]["command"], format!("node \"{HOOK}\" {arg}"));
+            assert_eq!(group["hooks"][0]["command"], format!("node \"{}\" {arg}", hook()));
             let tool = event.ends_with("ToolUse");
             assert_eq!(group.get("matcher").is_some(), tool, "{event}");
         }
@@ -445,19 +450,19 @@ mod tests {
     fn add_keeps_foreign_hooks_and_other_settings() {
         let other = json!({"matcher": "*", "hooks": [{"type": "command", "command": "node o.js"}]});
         let s = obj(json!({"model": "opus", "hooks": {"PreToolUse": [other]}}));
-        let next = add(&s, HOOK);
+        let next = add(&s, &hook());
         assert_eq!(next["model"], "opus");
         let pre = next["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(pre.len(), 2);
         assert_eq!(pre[0], other);
-        assert_eq!(pre[1]["hooks"][0]["command"], format!("node \"{HOOK}\" pre"));
+        assert_eq!(pre[1]["hooks"][0]["command"], format!("node \"{}\" pre", hook()));
     }
 
     /// The text JavaScript's `JSON.stringify(settings, null, 2)` writes, key order included, as
     /// Claude Code writes the file.
     #[test]
     fn writes_the_file_as_javascript_does() {
-        let text = manifold_config::format::to_pretty(&add(&obj(json!({"model": "opus"})), HOOK));
+        let text = trunkr_config::format::to_pretty(&add(&obj(json!({"model": "opus"})), &hook()));
         let head = [
             "{",
             "  \"model\": \"opus\",",
@@ -467,7 +472,7 @@ mod tests {
             "        \"hooks\": [",
             "          {",
             "            \"type\": \"command\",",
-            "            \"command\": \"node \\\"/x/manifold-pulse/hook.cjs\\\" pre\"",
+            "            \"command\": \"node \\\"<hook>\\\" pre\"",
             "          }",
             "        ],",
             "        \"matcher\": \"*\"",
@@ -475,7 +480,8 @@ mod tests {
             "    ],",
             "    \"PostToolUse\": [",
         ]
-        .join("\n");
+        .join("\n")
+        .replace("<hook>", &hook());
         assert!(text.starts_with(&head), "{text}");
     }
 
@@ -493,10 +499,10 @@ mod tests {
         let s = obj(json!({"hooks": {"SessionStart": [junk]}}));
         assert!(!has(&s));
         assert_eq!(hooks_of(&remove(&s)), json!({"SessionStart": [junk]}));
-        let next = add(&s, HOOK);
+        let next = add(&s, &hook());
         assert!(has(&next));
         assert_eq!(next["hooks"]["SessionStart"][0], junk);
-        let command = format!("node \"{HOOK}\" start");
+        let command = format!("node \"{}\" start", hook());
         let mixed = json!({"hooks": [null, {"type": "command", "command": command}]});
         assert!(has(&obj(json!({"hooks": {"SessionStart": [mixed]}}))));
     }
@@ -542,7 +548,7 @@ mod tests {
         let command = format!("node \"{}\" stop", hook.display());
         assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], command);
         // There was no file before, so there is nothing to keep.
-        assert!(!claude.join("settings.json.manifold.bak").exists());
+        assert!(!claude.join(names::CLAUDE_SETTINGS_BACKUP).exists());
 
         // Registered already: neither a refresh nor a second enable writes, so a compact file
         // stays compact.
@@ -561,7 +567,7 @@ mod tests {
         fs::write(settings_file(claude), original).unwrap();
         enable(claude, &[]).unwrap();
         disable(claude, &[], &claude.join("claude-profiles")).unwrap();
-        let bak = claude.join("settings.json.manifold.bak");
+        let bak = claude.join(names::CLAUDE_SETTINGS_BACKUP);
         assert_eq!(fs::read_to_string(bak).unwrap(), original);
         let after = read_settings(claude).unwrap();
         assert_eq!(after["model"], "opus");
@@ -605,7 +611,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(dir.path().join("gone"), settings_file(dir.path())).unwrap();
         assert!(read_settings(dir.path()).is_err());
-        assert!(install_into(dir.path(), Path::new(HOOK)).is_err());
+        assert!(install_into(dir.path(), Path::new(&hook())).is_err());
         let link = fs::symlink_metadata(settings_file(dir.path())).unwrap();
         assert!(link.file_type().is_symlink(), "the link was replaced");
     }
@@ -681,12 +687,12 @@ mod tests {
     fn the_hook_is_shipped_with_its_own_line_endings() {
         assert!(!HOOK_JS.contains('\r'));
         assert!(HOOK_JS.starts_with("#!/usr/bin/env node\n"));
-        assert!(HOOK_JS.contains(r"'\x1b]777;manifold;'"));
+        assert!(HOOK_JS.contains(&format!(r"'\x1b]777;{}'", names::PULSE_OSC)));
     }
 
     #[test]
     fn the_hook_lives_in_the_claude_folder() {
-        let want = Path::new("h").join("manifold-pulse").join("hook.cjs");
+        let want = Path::new("h").join(names::PULSE_DIR).join("hook.cjs");
         assert_eq!(hook_path(Path::new("h")), want);
     }
 
@@ -710,7 +716,7 @@ mod tests {
         }
         let hook = hook_path(Path::new("x/./y/../.claude")).to_string_lossy().into_owned();
         let sep = std::path::MAIN_SEPARATOR;
-        assert_eq!(hook, format!("x{sep}.claude{sep}manifold-pulse{sep}hook.cjs"));
+        assert_eq!(hook, format!("x{sep}.claude{sep}{}{sep}hook.cjs", names::PULSE_DIR));
     }
 
     /// `hooks: null` in the middle of a file reads as absent, so the registration goes last.
@@ -718,7 +724,7 @@ mod tests {
     fn a_null_hooks_key_moves_to_the_end() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(settings_file(dir.path()), r#"{"a": 1, "hooks": null, "b": 2}"#).unwrap();
-        let hook = dir.path().join("manifold-pulse").join("hook.cjs");
+        let hook = dir.path().join(names::PULSE_DIR).join("hook.cjs");
         install_into(dir.path(), &hook).unwrap();
         let text = fs::read_to_string(settings_file(dir.path())).unwrap();
         let head = "{\n  \"a\": 1,\n  \"b\": 2,\n  \"hooks\": {\n    \"PreToolUse\": [";

@@ -1,5 +1,5 @@
 //! The SFTP editor (Electron's `sftp-editor.ts`): one text file of either side, over the two
-//! columns. Read and written with the Files editor's contract (`manifold_sftp::text`): strict
+//! columns. Read and written with the Files editor's contract (`trunkr_sftp::text`): strict
 //! UTF-8, the line ending put back, a save only over the version that was opened, so a file
 //! changed on the other side asks Reload / Cancel / Overwrite. It looks like the Files editor:
 //! the same head, Save and syntax colours.
@@ -8,14 +8,14 @@ use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Render,
     SharedString, Subscription, Task, Window, actions, div, prelude::*, px, relative,
 };
-use manifold_core::chrome::tokens;
-use manifold_core::file_stamp::{FileStamp, SaveExpect};
-use manifold_core::sftp::visible_name;
-use manifold_core::syntax::Lang;
-use manifold_core::text_eol::Eol;
-use manifold_core::workspace_files::BOM;
-use manifold_sftp::text::{Saved, read_text, write_text};
-use manifold_ui::{TextFieldEvent, TextInput, Tip, chrome, hsla, toast, toast_refused};
+use trunkr_core::chrome::tokens;
+use trunkr_core::file_stamp::{FileStamp, SaveExpect};
+use trunkr_core::sftp::visible_name;
+use trunkr_core::syntax::Lang;
+use trunkr_core::text_eol::Eol;
+use trunkr_core::workspace_files::BOM;
+use trunkr_sftp::text::{Saved, read_text, write_text};
+use trunkr_ui::{TextFieldEvent, TextInput, Tip, chrome, hsla, toast, toast_refused};
 
 use super::Place;
 use crate::editor_dialogs::{Conflict, ask_conflict, ask_discard, unreadable};
@@ -197,7 +197,7 @@ impl Editor {
     }
 
     pub(super) fn name(&self) -> String {
-        manifold_core::sftp::visible_name(&self.place.fs.basename(&self.path))
+        trunkr_core::sftp::visible_name(&self.place.fs.basename(&self.path))
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -231,7 +231,7 @@ impl Render for Editor {
                 .flex_none()
                 .px(px(8.0))
                 .py(px(2.0))
-                .rounded(manifold_ui::rpx(5.0))
+                .rounded(trunkr_ui::rpx(5.0))
                 .cursor_pointer()
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_dim))
@@ -242,7 +242,7 @@ impl Render for Editor {
             .on_click(cx.listener(|e, _: &ClickEvent, window, cx| e.save(None, window, cx)));
         let close = button("sftp-close-editor", "\u{2715}")
             .on_click(cx.listener(|e, _: &ClickEvent, window, cx| e.close(window, cx)));
-        let name = manifold_core::sftp::visible_name(&self.path);
+        let name = trunkr_core::sftp::visible_name(&self.path);
         let place = format!("{} \u{b7} {}", self.place.label, name);
         let bar = div()
             .debug_selector(|| "sftp-editor-head".into())
@@ -262,7 +262,7 @@ impl Render for Editor {
                     .when(!self.dirty, |d| d.invisible()),
             )
             .child(
-                manifold_ui::cut_text("sftp-editor-path", place)
+                trunkr_ui::cut_text("sftp-editor-path", place)
                     .flex_1()
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(t.text_dim)),
@@ -286,7 +286,7 @@ impl Render for Editor {
                     .min_h(px(0.0))
                     .px(px(10.0))
                     .py(px(8.0))
-                    .font_family(manifold_ui::mono_font())
+                    .font_family(trunkr_ui::mono_font())
                     .text_size(px(tokens::UI_FONT_SM))
                     .line_height(relative(1.5))
                     .text_color(hsla(t.text))

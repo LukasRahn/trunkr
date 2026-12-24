@@ -16,31 +16,31 @@ use gpui::{
     TextInputConfiguration, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window, actions,
     canvas, div, fill, font, outline, point, prelude::*, px, rgb, size,
 };
-use manifold_core::chrome::tokens;
-use manifold_core::claude_models::{
+use trunkr_core::chrome::tokens;
+use trunkr_core::claude_models::{
     ConfirmMatcher, MODEL_SWITCH_CONFIRM_ANSWER, MODEL_SWITCH_CONFIRM_WINDOW_MS, composer_row,
     model_switch_input, model_switch_sequence,
 };
-use manifold_core::clock::epoch_now_ms;
-use manifold_core::drop_path_quote::{PasteTarget, PathPasteRefusal};
-use manifold_core::osc::{OSC52_TOAST_WINDOW_MS, osc7_path_plausible, should_confirm_osc52};
-use manifold_core::palette::{Rgb, Theme};
-use manifold_core::paste::{has_paste_controls, needs_multiline_paste_warning};
-use manifold_core::terminal_paths::{PATH_OPEN_DELAY_MS, path_link_hint, should_open_path_click};
-use manifold_core::theme_file::Palette;
-use manifold_core::timers::CursorBlink;
-use manifold_core::workspace_files::terminal_path_resolver;
-use manifold_core::zoom::{ZoomIntent, zoom_intent};
-use manifold_core::{DRAG_SCROLL_MS, cell_at, drag_scroll_lines, grid_size, input};
-use manifold_pulse::display::RowStatus;
-use manifold_pulse::program::{self, program_status};
-use manifold_pulse::start::{is_new_start, open_for_start, start_info};
-use manifold_pulse::title::title_status;
-use manifold_pulse::{PulseInfo, parse_pulse_osc, status_after_key};
-use manifold_term::link::{Link, LogicalLine, Target};
-use manifold_term::mouse::{Action, Button, MouseEvent as Report, Tracking};
-use manifold_term::{CursorShape, Frame, Style, Terminal, WindowSize};
-use manifold_ui::{FieldLook, Size as UiSize, TextField, TextFieldEvent, TextFieldOptions, Tip};
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::drop_path_quote::{PasteTarget, PathPasteRefusal};
+use trunkr_core::osc::{OSC52_TOAST_WINDOW_MS, osc7_path_plausible, should_confirm_osc52};
+use trunkr_core::palette::{Rgb, Theme};
+use trunkr_core::paste::{has_paste_controls, needs_multiline_paste_warning};
+use trunkr_core::terminal_paths::{PATH_OPEN_DELAY_MS, path_link_hint, should_open_path_click};
+use trunkr_core::theme_file::Palette;
+use trunkr_core::timers::CursorBlink;
+use trunkr_core::workspace_files::terminal_path_resolver;
+use trunkr_core::zoom::{ZoomIntent, zoom_intent};
+use trunkr_core::{DRAG_SCROLL_MS, cell_at, drag_scroll_lines, grid_size, input};
+use trunkr_pulse::display::RowStatus;
+use trunkr_pulse::program::{self, program_status};
+use trunkr_pulse::start::{is_new_start, open_for_start, start_info};
+use trunkr_pulse::title::title_status;
+use trunkr_pulse::{PulseInfo, parse_pulse_osc, status_after_key};
+use trunkr_term::link::{Link, LogicalLine, Target};
+use trunkr_term::mouse::{Action, Button, MouseEvent as Report, Tracking};
+use trunkr_term::{CursorShape, Frame, Style, Terminal, WindowSize};
+use trunkr_ui::{FieldLook, Size as UiSize, TextField, TextFieldEvent, TextFieldOptions, Tip};
 
 use crate::holders::{Kept, OnHolder};
 use crate::launch::Launch;
@@ -232,7 +232,7 @@ impl Shell {
             program: None,
             woken: Some(woken),
             lines: Vec::new(),
-            cwd: cwd.unwrap_or_else(|| manifold_config::paths::home_dir().unwrap_or_default()),
+            cwd: cwd.unwrap_or_else(|| trunkr_config::paths::home_dir().unwrap_or_default()),
             account_error,
             ssh_label,
             refusal: Some(reason),
@@ -263,7 +263,7 @@ impl Shell {
             woken: None,
             lines: Vec::new(),
             cwd: launch.map_or_else(
-                || manifold_config::paths::home_dir().unwrap_or_default(),
+                || trunkr_config::paths::home_dir().unwrap_or_default(),
                 |l| l.spec.cwd.clone(),
             ),
             account_error: launch.and_then(|l| l.account_error.clone()),
@@ -287,7 +287,7 @@ impl Shell {
     #[cfg(test)]
     pub(crate) fn silent(text: &str) -> (Shell, async_channel::Sender<()>) {
         let (wake, woken) = async_channel::bounded(1);
-        let palette = Palette::builtin(manifold_core::palette::ThemeId::default());
+        let palette = Palette::builtin(trunkr_core::palette::ThemeId::default());
         let pending = Shell::pending(&Err(String::new()), None, palette);
         let shell = Shell { woken: Some(woken), refusal: None, ..pending };
         shell.terminal.feed_output(text.as_bytes());
@@ -308,7 +308,7 @@ impl Shell {
     pub(crate) fn idle() -> Shell {
         let (wake, woken) = async_channel::bounded(1);
         let size = WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
-        let colours = *manifold_core::palette::ThemeId::default().terminal();
+        let colours = *trunkr_core::palette::ThemeId::default().terminal();
         let terminal = Terminal::not_started(size, colours, wake).unwrap();
         Shell {
             terminal,
@@ -658,7 +658,7 @@ fn press_goes_to_program(
 impl TerminalView {
     /// A pane for `shell` in `font_size` points; its run-on-open lines are typed into it.
     pub fn new(shell: Shell, font_size: f32, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let regular = font(manifold_ui::term_font());
+        let regular = font(trunkr_ui::term_font());
         let fonts = Fonts {
             bold: Font { weight: FontWeight::BOLD, ..regular.clone() },
             italic: Font { style: FontStyle::Italic, ..regular.clone() },
@@ -875,7 +875,7 @@ impl TerminalView {
     /// After output, the folder the OS says the pane's foreground process (or its shell) is in,
     /// for a shell that sends no OSC 7 (#1036): zsh, bash. One look at a time, the next at least
     /// 500 ms later and only if output came meanwhile, off the UI thread. Not once the shell
-    /// reported a folder itself: its reports are followed. Unix only (`manifold_term::foreground`).
+    /// reported a folder itself: its reports are followed. Unix only (`trunkr_term::foreground`).
     fn look_cwd(&mut self, cx: &mut Context<Self>) {
         if !cfg!(unix) || self.terminal.reported_cwd().is_some() {
             return;
@@ -890,7 +890,7 @@ impl TerminalView {
             loop {
                 let dir = cx
                     .background_spawn(async move {
-                        let dir = manifold_term::foreground::foreground_cwd(pid)?;
+                        let dir = trunkr_term::foreground::foreground_cwd(pid)?;
                         let plausible = osc7_path_plausible(&dir.to_string_lossy());
                         (plausible && dir.is_dir()).then_some(dir)
                     })
@@ -941,7 +941,7 @@ impl TerminalView {
     /// The last non-empty line of an SSH pane's output: where ssh prints why it ended (#108).
     /// Not the screen's: tmux leaves its status line at the bottom.
     pub fn last_line(&self) -> Option<String> {
-        manifold_core::ssh_guard::last_visible_line(&self.terminal.output_tail()?)
+        trunkr_core::ssh_guard::last_visible_line(&self.terminal.output_tail()?)
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -962,7 +962,7 @@ impl TerminalView {
     #[cfg(test)]
     pub fn screen_text(&self) -> String {
         let rows = self.terminal.frame().rows;
-        let line = |r: &manifold_term::Row| r.segments.iter().map(|s| s.text.as_str()).collect();
+        let line = |r: &trunkr_term::Row| r.segments.iter().map(|s| s.text.as_str()).collect();
         rows.iter().map(line).collect::<Vec<String>>().join("\n")
     }
 
@@ -1081,7 +1081,7 @@ impl TerminalView {
         }
     }
 
-    /// A program's own status (OSC 7501, `manifold_pulse::program`): after
+    /// A program's own status (OSC 7501, `trunkr_pulse::program`): after
     /// the Pulse lines of the same output, so an agent that reports itself wins.
     fn take_program(&mut self, cx: &mut Context<Self>) {
         let Some(info) = self.terminal.take_program_status() else { return };
@@ -1111,7 +1111,7 @@ impl TerminalView {
             let mut seen = false;
             while let Ok(at) = view.update(cx, |view, _| view.status_at) {
                 let busy =
-                    cx.background_spawn(async move { manifold_askpass::peer::has_children(pid) });
+                    cx.background_spawn(async move { trunkr_askpass::peer::has_children(pid) });
                 let busy = busy.await;
                 let go_on = view.update(cx, |view, cx| {
                     let running = program::running(view.pulse.as_ref());
@@ -1134,7 +1134,7 @@ impl TerminalView {
         .detach();
     }
 
-    /// Codex's status from the title the program set, when that changed (`manifold_pulse::title`).
+    /// Codex's status from the title the program set, when that changed (`trunkr_pulse::title`).
     /// After the Pulse lines of the same output: an agent that reports itself wins.
     fn take_title(&mut self, cx: &mut Context<Self>) {
         if !crate::pulse::enabled(cx) {
@@ -1426,7 +1426,7 @@ impl TerminalView {
         }
         let asked = context.clone();
         let answers = cx.background_executor().spawn(async move {
-            let home = manifold_config::paths::home_dir().unwrap_or_default();
+            let home = trunkr_config::paths::home_dir().unwrap_or_default();
             let mut resolve = terminal_path_resolver(&asked.root, Some(&asked.base), &home);
             let answer = |raw: String| {
                 let rel = resolve(&raw);
@@ -1733,7 +1733,7 @@ impl TerminalView {
         }
         let n = text.encode_utf16().count();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        let now = manifold_ui::mono_ms();
+        let now = trunkr_ui::mono_ms();
         if should_confirm_osc52(now as f64, self.osc52_toast_at.map(|t| t as f64)) {
             self.confirm_copy(n, now, window, cx);
             return;
@@ -1749,7 +1749,7 @@ impl TerminalView {
             let _ = view.update_in(cx, |view, window, cx| {
                 view.osc52_trailing = None;
                 if let Some(n) = view.osc52_unconfirmed {
-                    view.confirm_copy(n, manifold_ui::mono_ms(), window, cx);
+                    view.confirm_copy(n, trunkr_ui::mono_ms(), window, cx);
                 }
             });
         }));
@@ -1759,13 +1759,13 @@ impl TerminalView {
         self.osc52_toast_at = Some(now);
         self.osc52_unconfirmed = None;
         let text = format!("Copied {n} char{}", if n == 1 { "" } else { "s" });
-        // Where the pane is drawn: a torn-off pane's own window (Manifold#466).
+        // Where the pane is drawn: a torn-off pane's own window (#466).
         let drawn = self.drawn_in.filter(|&w| w != window.window_handle());
         let shown = drawn.is_some_and(|w| {
-            w.update(cx, |_, window, cx| manifold_ui::toast(window, cx, text.clone())).is_ok()
+            w.update(cx, |_, window, cx| trunkr_ui::toast(window, cx, text.clone())).is_ok()
         });
         if !shown {
-            manifold_ui::toast(window, cx, text);
+            trunkr_ui::toast(window, cx, text);
         }
     }
 
@@ -1861,8 +1861,8 @@ impl TerminalView {
 
     fn find_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let bar = self.find.as_ref()?;
-        let t = *manifold_ui::chrome(cx);
-        let ui = manifold_ui::hsla;
+        let t = *trunkr_ui::chrome(cx);
+        let ui = trunkr_ui::hsla;
         // Never past the pane's left edge (`max-width: calc(100% - 28px)`): the field gives way,
         // and below 420 px of pane the key hint goes first.
         let measured = self.placement.get().width;
@@ -1882,8 +1882,8 @@ impl TerminalView {
             .bg(ui(t.bg_elev))
             .border_1()
             .border_color(ui(t.border))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
-            .shadow(vec![manifold_ui::shadow(tokens::SHADOW_POPOVER)])
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+            .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_POPOVER)])
             // Clicks on the bar stay on it, never reach the terminal under it.
             .occlude()
             .on_key_down(cx.listener(Self::find_key))
@@ -1893,14 +1893,14 @@ impl TerminalView {
                     div()
                         .flex_none()
                         .whitespace_nowrap()
-                        .font_family(manifold_ui::ui_font())
+                        .font_family(trunkr_ui::ui_font())
                         .text_size(px(tokens::UI_FONT_XS))
                         .text_color(ui(t.text_faint))
                         .child("\u{21b5} next\u{a0}\u{a0}\u{21e7}\u{21b5} prev\u{a0}\u{a0}esc"),
                 )
             });
         // It fades in when it opens (`.find-box`).
-        Some(manifold_ui::motion::fade_in(bar_ui, "find-in", cx))
+        Some(trunkr_ui::motion::fade_in(bar_ui, "find-in", cx))
     }
 
     fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
@@ -1914,7 +1914,7 @@ impl TerminalView {
         // JavaScript's `length`: UTF-16 units.
         let n = text.encode_utf16().count();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        manifold_ui::toast(window, cx, format!("Copied {n} char{}", if n == 1 { "" } else { "s" }));
+        trunkr_ui::toast(window, cx, format!("Copied {n} char{}", if n == 1 { "" } else { "s" }));
         true
     }
 
@@ -2100,7 +2100,7 @@ impl Render for TerminalView {
             .p(pad)
             .bg(hsla(theme.background))
             // A square corner would paint over the card's round one.
-            .rounded(manifold_ui::inner_rpx(CORNER))
+            .rounded(trunkr_ui::inner_rpx(CORNER))
             .child(
                 canvas(
                     move |bounds, _, cx| {
@@ -2514,14 +2514,14 @@ fn paint(
 }
 
 /// Opens a web link in the browser: http(s) only, as Electron's preload allows (terminal output
-/// is half trusted). Debug builds with `MANIFOLD_LINK_LOG` set only log it, for checks that must
+/// is half trusted). Debug builds with `TRUNKR_LINK_LOG` set only log it, for checks that must
 /// not open a browser.
 pub(crate) fn open_link(url: &str, cx: &mut App) {
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return;
     }
-    if cfg!(debug_assertions) && std::env::var_os("MANIFOLD_LINK_LOG").is_some() {
+    if cfg!(debug_assertions) && std::env::var_os("TRUNKR_LINK_LOG").is_some() {
         log::warn!("open link {url}");
         return;
     }
@@ -2532,12 +2532,12 @@ pub(crate) fn open_link(url: &str, cx: &mut App) {
 /// another host than the link leads to, which asks first (#510).
 pub(crate) fn open_markdown_link(label: &str, url: &str, window: &mut Window, cx: &mut App) {
     let url = url.trim().to_owned();
-    if !manifold_core::markdown::link_misleads(label, &url) {
+    if !trunkr_core::markdown::link_misleads(label, &url) {
         return open_link(&url, cx);
     }
-    let title = format!("Open {}?", manifold_core::browser_pane::host_of(&url));
+    let title = format!("Open {}?", trunkr_core::browser_pane::host_of(&url));
     let body = url.clone();
-    manifold_ui::confirm(window, cx, title, body, "Open", "Cancel", move |yes, _, cx| {
+    trunkr_ui::confirm(window, cx, title, body, "Open", "Cancel", move |yes, _, cx| {
         if yes {
             open_link(&url, cx);
         }
@@ -2631,7 +2631,7 @@ mod tests {
         let dir = root.path().join("u".repeat(90));
         std::fs::create_dir(&dir).unwrap();
         let holders = crate::holders::tests::fake(&dir);
-        let spec = manifold_term::SpawnSpec {
+        let spec = trunkr_term::SpawnSpec {
             program: "/bin/sh".into(),
             args: vec!["-c".to_owned(), "sleep 30".to_owned()],
             cwd: dir,
@@ -2646,8 +2646,8 @@ mod tests {
             held: None,
             keep: Some(crate::launch::Keep { holders, leaf: "pane-1".to_owned() }),
         };
-        let theme = manifold_core::palette::ThemeId::default();
-        let palette = manifold_core::theme_file::Palette::builtin(theme);
+        let theme = trunkr_core::palette::ThemeId::default();
+        let palette = trunkr_core::theme_file::Palette::builtin(theme);
         let shell = super::Shell::start(launch, palette).unwrap();
         assert!(shell.on_holder.is_none(), "not on a holder");
         assert!(shell.pid().is_some(), "its program runs in the app");
@@ -2673,7 +2673,7 @@ mod tests {
             assert!(draft_after(line_break, true, prompt), "{line_break:?}: still their draft");
         }
     }
-    use manifold_core::drop_path_quote::PasteShell;
+    use trunkr_core::drop_path_quote::PasteShell;
 
     /// #506: a web link's hint is its whole address, which colour may hide on screen; one too
     /// long to read is cut. A path's says how a click opens it.
@@ -2726,7 +2726,7 @@ mod tests {
     #[test]
     fn a_local_shell_that_cannot_start_keeps_its_pane_and_says_why() {
         let folder = std::env::temp_dir();
-        let spec = manifold_term::SpawnSpec {
+        let spec = trunkr_term::SpawnSpec {
             program: folder.join("no-such-dir-424").join("fish"),
             args: Vec::new(),
             cwd: folder.clone(),
@@ -2744,7 +2744,7 @@ mod tests {
             keep: None,
         };
         let theme =
-            manifold_core::theme_file::Palette::builtin(manifold_core::palette::ThemeId::default());
+            trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());
         let shell = super::Shell::start_pane(Ok(launch), None, theme).expect("kept");
         let why = shell.refusal.as_deref().unwrap_or_default();
         assert!(why.starts_with("Could not start the shell: "), "{why}");
@@ -2788,8 +2788,8 @@ mod tests {
 #[cfg(test)]
 mod window_tests {
     use gpui::{AnyView, Quad, ScaledPixels, StyleRefinement, TestAppContext, VisualTestContext};
-    use manifold_core::motion::{Mode, Motion, Speed};
-    use manifold_ui::{OverlayHost, motion, window_root};
+    use trunkr_core::motion::{Mode, Motion, Speed};
+    use trunkr_ui::{OverlayHost, motion, window_root};
 
     use super::*;
 
@@ -2824,7 +2824,7 @@ mod window_tests {
         // task from outside the test's thread: gpui's check for that stands down.
         cx.executor().allow_parking();
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             motion::set(cx, Motion { mode, speed: Speed::Normal });
         });
         let (host, cx) = cx.add_window_view(|window, cx| Host {
@@ -3107,7 +3107,7 @@ mod window_tests {
     /// The terminal's paste chord in the find bar pastes into its field, not into the shell.
     #[gpui::test]
     fn the_paste_chord_pastes_into_the_find_field(cx: &mut TestAppContext) {
-        use manifold_core::keybindings::Action;
+        use trunkr_core::keybindings::Action;
         // macOS has no paste chord: Cmd+V is the field's own.
         let Some(paste) = crate::stroke_of(&crate::resolved_bindings(None), Action::Paste) else {
             return;
@@ -3181,7 +3181,7 @@ mod window_tests {
         });
         cx.update(|window, _| assert!(field.is_focused(window), "the find field has no keys"));
         cx.update(|window, cx| {
-            manifold_ui::confirm(window, cx, "Quit?", "Body", "Quit", "Cancel", |_, _, _| {});
+            trunkr_ui::confirm(window, cx, "Quit?", "Body", "Quit", "Cancel", |_, _, _| {});
         });
         draw(cx);
         cx.update(|window, cx| {
@@ -3203,7 +3203,7 @@ mod window_tests {
         open_find(&pane, cx);
         draw(cx);
         cx.update(|window, cx| {
-            manifold_ui::confirm(window, cx, "Quit?", "Body", "Quit", "Cancel", |_, _, _| {});
+            trunkr_ui::confirm(window, cx, "Quit?", "Body", "Quit", "Cancel", |_, _, _| {});
         });
         draw(cx);
         cx.update(|_, cx| assert!(pane.read(cx).find.is_some(), "the bar went under the dialog"));
@@ -3328,7 +3328,7 @@ mod window_tests {
     /// composer's place, Bash mode or no Claude at all get nothing typed.
     #[gpui::test]
     fn a_model_switch_types_only_what_the_screen_makes_safe(cx: &mut TestAppContext) {
-        use manifold_core::claude_models::SwitchInput;
+        use trunkr_core::claude_models::SwitchInput;
         let (pane, cx) = pane_window(Mode::Off, cx);
         let switch = |screen: String, cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
@@ -3398,7 +3398,7 @@ mod window_tests {
         output: &str,
         cx: &'a mut TestAppContext,
     ) -> (Entity<TerminalView>, &'a mut VisualTestContext) {
-        let theme = *manifold_core::palette::ThemeId::default().terminal();
+        let theme = *trunkr_core::palette::ThemeId::default().terminal();
         let (wake, woken) = async_channel::bounded(1);
         let held = Terminal::printed(output.as_bytes().to_vec(), theme, wake).unwrap();
         // Closed once its output was read.
@@ -3444,26 +3444,31 @@ mod window_tests {
         })
     }
 
-    /// #857: WHEN Claude in a kept terminal waits for a permission and Manifold is restarted THEN
+    /// The payload of a line of the hook's that says `state`.
+    fn ours(state: &str) -> String {
+        format!("{}{state}", trunkr_pulse::PULSE_PREFIX)
+    }
+
+    /// #857: WHEN Claude in a kept terminal waits for a permission and Trunkr is restarted THEN
     /// its pane shows that it needs input.
     #[gpui::test]
     fn a_kept_claude_that_asks_shows_it_after_a_restart(cx: &mut TestAppContext) {
-        let working = r#"manifold;{"k":"shell","label":"Running","detail":"cargo test"}"#;
-        let asks = r#"manifold;{"k":"input","label":"Needs input","needsApproval":true}"#;
+        let working = ours(r#"{"k":"shell","label":"Running","detail":"cargo test"}"#);
+        let asks = ours(r#"{"k":"input","label":"Needs input","needsApproval":true}"#);
         let output = format!("\x1b]777;{working}\x07> cargo test\r\n\x1b]777;{asks}\x07Allow?\r\n");
         let (pane, cx) = restarted(&output, cx);
         let shown = after_start_report(&pane, cx).expect("no status");
-        assert_eq!((shown.status, shown.needs_approval), (manifold_pulse::Status::Waiting, true));
+        assert_eq!((shown.status, shown.needs_approval), (trunkr_pulse::Status::Waiting, true));
     }
 
-    /// #857: WHEN Claude in a kept terminal is working and Manifold is restarted THEN its pane
+    /// #857: WHEN Claude in a kept terminal is working and Trunkr is restarted THEN its pane
     /// shows it working, not Ready.
     #[gpui::test]
     fn a_kept_claude_at_work_shows_working_after_a_restart(cx: &mut TestAppContext) {
-        let working = r#"manifold;{"k":"editing","label":"Editing","detail":"main.rs"}"#;
+        let working = ours(r#"{"k":"editing","label":"Editing","detail":"main.rs"}"#);
         let (pane, cx) = restarted(&format!("\x1b]777;{working}\x07"), cx);
         let shown = after_start_report(&pane, cx).expect("no status");
-        assert_eq!(shown.status, manifold_pulse::Status::Working, "{shown:?}");
+        assert_eq!(shown.status, trunkr_pulse::Status::Working, "{shown:?}");
     }
 
     /// #857: a kept terminal whose Claude session ended and where a new one waits at its prompt
@@ -3471,20 +3476,20 @@ mod window_tests {
     /// report, as before: the old session's end is not replayed over it.
     #[gpui::test]
     fn a_new_claude_at_its_prompt_shows_ready_after_a_restart(cx: &mut TestAppContext) {
-        let ended = r#"manifold;{"k":"idle","label":"Idle"}"#;
+        let ended = ours(r#"{"k":"idle","label":"Idle"}"#);
         let (pane, cx) = restarted(&format!("\x1b]777;{ended}\x07> claude\r\n"), cx);
         let shown = after_start_report(&pane, cx).expect("no status");
-        assert_eq!(shown.key, Some(manifold_pulse::Key::Ready), "{shown:?}");
+        assert_eq!(shown.key, Some(trunkr_pulse::Key::Ready), "{shown:?}");
     }
 
-    /// #857: WHEN a program in a kept terminal reported its own status (OSC 7501) and Manifold is
+    /// #857: WHEN a program in a kept terminal reported its own status (OSC 7501) and Trunkr is
     /// restarted THEN its pane shows that status.
     #[gpui::test]
     fn a_kept_programs_own_status_shows_after_a_restart(cx: &mut TestAppContext) {
         let (pane, cx) = restarted("\x1b]7501;state=blocked\x1b\\", cx);
         let shown = cx.update(|_, cx| pane.read(cx).pulse().cloned()).expect("no status");
-        let agent = manifold_pulse::Agent::Program;
-        assert_eq!((shown.agent, shown.status), (agent, manifold_pulse::Status::Waiting));
+        let agent = trunkr_pulse::Agent::Program;
+        assert_eq!((shown.agent, shown.status), (agent, trunkr_pulse::Status::Waiting));
     }
 
     /// #809: a pane whose connection to its holder drops while the program runs, and whose attach
@@ -3498,7 +3503,7 @@ mod window_tests {
         let dir = tempfile::tempdir().unwrap();
         let (holders, hold, _reap) = shell_on_a_holder(dir.path());
         let (wake, woken) = async_channel::bounded(1);
-        let theme = *manifold_core::palette::ThemeId::default().terminal();
+        let theme = *trunkr_core::palette::ThemeId::default().terminal();
         let (terminal, on_holder) = hold.terminal(theme, wake, None).unwrap();
         let wakes = woken.clone();
         let shell =

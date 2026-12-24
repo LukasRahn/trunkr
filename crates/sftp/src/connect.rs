@@ -1,5 +1,5 @@
 //! Opening a host: `ssh … -s <destination> sftp`, built from the pane's own rules
-//! (`manifold_core::ssh`), and started with its pipes as the session's.
+//! (`trunkr_core::ssh`), and started with its pipes as the session's.
 //!
 //! What OpenSSH's `sftp` passes ssh goes FIRST ([`SFTP_OPTIONS`]): ssh keeps the first value it
 //! gets, and a profile's own `RequestTTY=yes` would otherwise give the session a terminal, which
@@ -9,10 +9,10 @@
 use std::path::Path;
 use std::process::Stdio;
 
-use manifold_core::ssh::{
+use serde_json::Value;
+use trunkr_core::ssh::{
     CONNECT_TIMEOUT, KEEPALIVE_ARGS, SshRef, build_args, shell_host, spawn_refusal, unsafe_fields,
 };
-use serde_json::Value;
 
 use crate::session::{Error, ErrorKind, Result, Session};
 
@@ -111,7 +111,7 @@ pub fn start_until(
 ) -> Result<Session> {
     // No tether: once logged in it ends with its stdin, the app's end of the pipe, a crash
     // included; before that it holds no login.
-    let mut cmd = manifold_core::ssh::hidden_command(program, args, env);
+    let mut cmd = trunkr_core::ssh::hidden_command(program, args, env);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = cmd.spawn().map_err(|e| {
         Error::new(ErrorKind::Failed, format!("Could not start {}: {e}", program.display()))
@@ -123,8 +123,8 @@ pub fn start_until(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_core::ssh::parse_destination;
     use serde_json::json;
+    use trunkr_core::ssh::parse_destination;
 
     #[test]
     fn a_profile_opens_with_sftps_options_first_and_its_own_after() {

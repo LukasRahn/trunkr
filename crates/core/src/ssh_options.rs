@@ -4,7 +4,7 @@
 //! LocalCommand, PKCS11Provider, …), move no destination or remote command, and weaken no host-key
 //! check; an allowlist fails closed when OpenSSH grows an option. Every accepted option is
 //! normalized to one `Key=Value`, which goes after its own `-o`: it can never be read as a flag or
-//! as the destination. OpenSSH keeps the first value it gets, so these go ahead of Manifold's own
+//! as the destination. OpenSSH keeps the first value it gets, so these go ahead of Trunkr's own
 //! defaults and a user's value wins.
 
 use crate::js::js_space;
@@ -29,7 +29,7 @@ const ALLOWED: [(&str, Rule); 25] = [
     ("PubkeyAcceptedKeyTypes", algorithms),
     ("CASignatureAlgorithms", algorithms),
     ("RequiredRSASize", integer),
-    // Liveness and connecting, a correction of Manifold's own ServerAlive* defaults included.
+    // Liveness and connecting, a correction of Trunkr's own ServerAlive* defaults included.
     ("ServerAliveInterval", integer),
     ("ServerAliveCountMax", integer),
     ("TCPKeepAlive", yes_no),

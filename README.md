@@ -1,13 +1,13 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Manifold: run Claude Code, Codex and OpenCode side by side in one window" width="800">
+  <img src="assets/banner.png" alt="Trunkr: run Claude Code, Codex and OpenCode side by side in one window" width="800">
 </p>
 
-Manifold is a native terminal workspace for running AI coding agents and shells side by side:
+Trunkr is a native terminal workspace for running AI coding agents and shells side by side:
 tabs, splits and workspaces, git worktrees, SSH and SFTP, and a live status of every Claude Code,
 Codex or OpenCode session. Written in Rust on [gpui](https://github.com/zed-industries/zed) and
 [`alacritty_terminal`](https://github.com/alacritty/alacritty), for Windows, macOS and Linux.
 
-![Six Claude Code sessions at work in Manifold](assets/screenshot.jpg)
+![Six Claude Code sessions at work in Trunkr](assets/screenshot.jpg)
 
 ## Key features
 
@@ -20,8 +20,8 @@ Codex or OpenCode session. Written in Rust on [gpui](https://github.com/zed-indu
 - **SSH and SFTP.** Profiles with stored passwords, keep-alive and reconnect, a file browser, and
   port forwards you switch on with one click.
 - **Tools for the agents.** An agent can open a pane, a file or a page, run a command on one of
-  your SSH servers or hand work to another agent; Manifold asks you first.
-- **MCP servers** for every agent started in Manifold, **skills and plugins** for Claude Code.
+  your SSH servers or hand work to another agent; Trunkr asks you first.
+- **MCP servers** for every agent started in Trunkr, **skills and plugins** for Claude Code.
 - **Settings Sync** through an optional account, end-to-end encrypted.
 - **Signed updates.**
 
@@ -35,13 +35,13 @@ source for now ([Linux packaging](ci/linux/README.md)).
 
 ```sh
 node scripts/conpty.mjs target/debug target/release        # Windows: Microsoft's pseudoconsole, once
-cargo build --release -p manifold_askpass -p manifold_holder   # the helpers, once
+cargo build --release -p trunkr_askpass -p trunkr_holder   # the helpers, once
 cargo run --release -p manifold     # Windows, Linux
 cargo run --release -p manifold --features gpui_platform/runtime_shaders,gpui_platform/font-kit   # macOS without Xcode
 ```
 
-The app looks for its helpers next to its own executable: `manifold-askpass` (stored SSH
-passwords) and `manifold-holder` (terminals that outlive the app). Tests, the UI gallery, the
+The app looks for its helpers next to its own executable: `trunkr-askpass` (stored SSH
+passwords) and `trunkr-holder` (terminals that outlive the app). Tests, the UI gallery, the
 data folder and measuring: [docs/development.md](docs/development.md).
 
 <details>

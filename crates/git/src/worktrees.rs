@@ -217,11 +217,11 @@ mod tests {
     use super::*;
 
     /// Real output of git 2.52 on Windows: forward slashes even there.
-    const LIST: &str = "worktree C:/Users/x/Manifold\n\
+    const LIST: &str = "worktree C:/Users/x/Trunkr\n\
         HEAD a306ec2af10feeb0241d621f32f3b4caf884dddb\n\
         branch refs/heads/develop\n\
         \n\
-        worktree C:/Users/x/Manifold.worktrees/mani-fix-auth\n\
+        worktree C:/Users/x/Trunkr.worktrees/mani-fix-auth\n\
         HEAD 2c353b193e2dc4539ac95da469e6ae154082a1e2\n\
         branch refs/heads/mani/fix-auth\n\n";
 
@@ -243,13 +243,13 @@ mod tests {
         let e = parse_list(LIST);
         assert_eq!(e.len(), 2);
         let first = Entry {
-            path: "C:/Users/x/Manifold".into(),
+            path: "C:/Users/x/Trunkr".into(),
             head: "a306ec2af10feeb0241d621f32f3b4caf884dddb".into(),
             branch: Some("develop".into()),
             ..Entry::default()
         };
         assert_eq!(e[0], first);
-        assert_eq!(e[1].path, "C:/Users/x/Manifold.worktrees/mani-fix-auth");
+        assert_eq!(e[1].path, "C:/Users/x/Trunkr.worktrees/mani-fix-auth");
         assert_eq!(e[1].branch.as_deref(), Some("mani/fix-auth"));
     }
 

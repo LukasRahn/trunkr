@@ -4,7 +4,7 @@
  mod procthreadattr;
  mod psuedocon;
  
-+// Manifold: which conpty.dll the process uses, set before its first pseudoconsole.
++// Trunkr: which conpty.dll the process uses, set before its first pseudoconsole.
 +pub use psuedocon::use_conpty_dll;
 +
  use filedescriptor::OwnedHandle;
@@ -33,7 +33,7 @@
  pub const PSEUDOCONSOLE_WIN32_INPUT_MODE: DWORD = 0x4;
  #[allow(dead_code)]
  pub const PSEUDOCONSOLE_PASSTHROUGH_MODE: DWORD = 0x8;
-+// Manifold: a newer conpty.dll counts columns per character, as the terminal does. Its default
++// Trunkr: a newer conpty.dll counts columns per character, as the terminal does. Its default
 +// counts per grapheme: a character with U+FE0F or a joined emoji is as wide there as one emoji.
 +const PSEUDOCONSOLE_GLYPH_WIDTH_WCSWIDTH: DWORD = 0x10;
  
@@ -44,11 +44,11 @@
  );
  
 -fn load_conpty() -> ConPtyFuncs {
-+// Manifold: the conpty.dll this process's pseudoconsoles come from, by its absolute path, or
++// Trunkr: the conpty.dll this process's pseudoconsoles come from, by its absolute path, or
 +// `None` for Windows' own (kernel32's). Decided once, at the latest by the first pseudoconsole.
 +static CONPTY_DLL: OnceLock<Option<PathBuf>> = OnceLock::new();
 +
-+// Manifold: LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32: what the DLL itself
++// Trunkr: LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32: what the DLL itself
 +// loads comes from its own folder or System32, never the current folder or PATH.
 +const SEARCH_DLL_DIR_AND_SYSTEM32: DWORD = 0x0000_0100 | 0x0000_0800;
 +
@@ -57,14 +57,14 @@
 +    fn LoadLibraryExW(name: *const u16, file: HANDLE, flags: DWORD) -> HMODULE;
 +}
 +
-+/// Manifold: which conpty.dll the pseudoconsoles of this process use: the one at `path` (an
++/// Trunkr: which conpty.dll the pseudoconsoles of this process use: the one at `path` (an
 +/// absolute path, and loaded by that path alone), or `None` for Windows' own. Only the first
 +/// call counts, and only before the first pseudoconsole: `false` when it came too late.
 +pub fn use_conpty_dll(path: Option<PathBuf>) -> bool {
 +    CONPTY_DLL.set(path).is_ok()
 +}
 +
-+/// Manifold: with the functions, the flags only the named DLL takes (none for Windows' own).
++/// Trunkr: with the functions, the flags only the named DLL takes (none for Windows' own).
 +fn load_conpty() -> (ConPtyFuncs, DWORD) {
      // If the kernel doesn't export these functions then their system is
      // too old and we cannot run.
@@ -79,7 +79,7 @@
 -        sideloaded
 -    } else {
 -        kernel
-+    // Manifold: never a conpty.dll found through the DLL search path (the program's folder, the
++    // Trunkr: never a conpty.dll found through the DLL search path (the program's folder, the
 +    // current folder, PATH), only the one `use_conpty_dll` named. Loaded first with a search of
 +    // its own folder and System32 alone for what it needs; `open` then gets that same module.
 +    match CONPTY_DLL.get_or_init(|| None) {

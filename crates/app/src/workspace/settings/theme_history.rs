@@ -6,10 +6,10 @@ use std::path::PathBuf;
 
 use chrono::Local;
 use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div};
-use manifold_core::clock::epoch_now_ms;
-use manifold_core::theme_file;
-use manifold_core::theme_history::{Entry, Kind};
-use manifold_ui::{
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::theme_file;
+use trunkr_core::theme_history::{Entry, Kind};
+use trunkr_ui::{
     Align, Button, MenuFamily, MenuItem, Pressed, Size, Tip, menu_anchor, open_dropdown,
     toast_refused,
 };

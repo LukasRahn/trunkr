@@ -1366,7 +1366,7 @@ mod tests {
                 security: *const std::ffi::c_void,
             ) -> HANDLE;
         }
-        let name = format!(r"\\.\pipe\manifold-discord-test-{}", std::process::id());
+        let name = format!(r"\\.\pipe\trunkr-discord-test-{}", std::process::id());
         let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
         let (open, mode, null) = (PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, std::ptr::null());
         // SAFETY: a NUL-terminated name and no security attributes.

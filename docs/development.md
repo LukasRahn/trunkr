@@ -11,7 +11,7 @@ cargo fmt --check
 ```
 
 These are what CI runs. On a Mac without Xcode, build the helpers alone
-(`-p manifold_askpass -p manifold_holder`) and the app with the features in the README: the
+(`-p trunkr_askpass -p trunkr_holder`) and the app with the features in the README: the
 workspace build compiles gpui's shaders with Xcode's `metal`.
 
 ## Run without touching your own setup

@@ -5,7 +5,7 @@
 //! Every menu follows one grammar (#575): ✓ in a left gutter for the current choice or a switch
 //! that is on (the gutter is there as soon as any row can carry one), the label, then a right
 //! column for a shortcut, the current value or a short state. A row with ▸ opens its list beside
-//! the menu (a submenu); which one is open follows `manifold_core::submenu`.
+//! the menu (a submenu); which one is open follows `trunkr_core::submenu`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -16,9 +16,9 @@ use gpui::{
     ScrollWheelEvent, SharedString, StyledText, Task, TextRun, Window, canvas, div, font, point,
     prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::placement::{Align, DROPDOWN_GAP};
-use manifold_core::submenu::SubmenuHover;
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::placement::{Align, DROPDOWN_GAP};
+use trunkr_core::submenu::SubmenuHover;
 
 use crate::overlay::OverlayHost;
 use crate::popup::{Place, Popup};

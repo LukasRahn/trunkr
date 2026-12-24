@@ -1,5 +1,5 @@
-//! The MCP library (#629, flag `MCP_LIBRARY`): MCP servers the user installs once in Manifold,
-//! which every agent Manifold starts then has, beside Manifold's own tools
+//! The MCP library (#629, flag `MCP_LIBRARY`): MCP servers the user installs once in Trunkr,
+//! which every agent Trunkr starts then has, beside Trunkr's own tools
 //! ([`crate::agent_tools`]). UI-free: the installed servers as `settings.mcpServers` holds them,
 //! the catalog to pick from (bundled, and fetched from the website), what an install makes of a
 //! catalog entry, each agent's config for the servers, and the wire on which the helper asks the
@@ -46,17 +46,17 @@ pub const SPAWN: &str = "library/spawn";
 /// What a library key is sealed as: this tag, then the key. A value sealed for anything else
 /// (an SSH password, an account's key) that an agent copies into a server's entry in the config
 /// opens to no key here, so the helper's question is no way to read it (#510).
-pub const SEAL_TAG: &str = "manifold-mcp-library-key:";
+pub use crate::names::SEAL_LIBRARY_KEY as SEAL_TAG;
 
 /// Whether the app fetches the lists to pick from (this catalog, the skills and the plugins)
 /// from the website. Off: only the lists this build ships are offered, which come signed with
 /// the release; the website's are not signed (#630).
 /// shortcut: a new entry needs an app update; sign the lists with the release key and check
-/// them through `manifold_update` before this goes back on.
+/// them through `trunkr_update` before this goes back on.
 pub const FETCH_LISTS: bool = false;
 
 /// Where the catalog is fetched from (`public/mcp-catalog.json` in the site's repository).
-pub const CATALOG_URL: &str = "https://manifold.rahnlab.de/mcp-catalog.json";
+pub use crate::names::CATALOG_URL;
 /// The last fetched catalog, in the data folder.
 pub const CATALOG_FILE: &str = "mcp-catalog.json";
 /// More than a catalog is: a bigger answer is not read.
@@ -108,7 +108,7 @@ pub struct Server {
 }
 
 /// Whether `id` can name a server: lowercase letters, digits and dashes, a letter or digit
-/// first, and not one of Manifold's own (its tools, the About's server, #1091).
+/// first, and not one of Trunkr's own (its tools, the About's server, #1091).
 pub fn valid_id(id: &str) -> bool {
     let shape = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
     !id.is_empty()
@@ -161,7 +161,7 @@ pub(crate) fn hidden_char(c: char) -> bool {
         || (0xE0020..=0xE007F).contains(&n)
 }
 
-/// Whether `name` can be an environment variable's name. Manifold's own way to the app is not
+/// Whether `name` can be an environment variable's name. Trunkr's own way to the app is not
 /// for a server to set.
 pub fn env_name_ok(name: &str) -> bool {
     let mut chars = name.chars();
@@ -206,7 +206,7 @@ pub(crate) fn catalog_env_ok(name: &str) -> bool {
     const PREFIXES: [&str; 28] = [
         "LD_",
         "DYLD_",
-        "MANIFOLD_",
+        crate::names::VAR_PREFIX,
         "DOCKER_",
         "CONTAINER_",
         "CONTAINERS_",
@@ -1034,26 +1034,27 @@ fn live(servers: &[Server]) -> impl Iterator<Item = &Server> {
     servers.iter().filter(|s| s.on)
 }
 
-/// The plugin's `.mcp.json` for Claude Code: Manifold's own server when `manifold` (the agent
+/// The plugin's `.mcp.json` for Claude Code: Trunkr's own server when `own` (the agent
 /// tools are on) and each server switched on. A program is the helper with the server's id,
-/// which finds the app through the pane's variables as Manifold's server does; an address is
-/// named as it is. No key is in the file. Beside Manifold's own, the workspace's About server
+/// which finds the app through the pane's variables as Trunkr's server does; an address is
+/// named as it is. No key is in the file. Beside Trunkr's own, the workspace's About server
 /// (#1091) where this build has it. With neither that nor a server it is
-/// [`crate::agent_tools::MCP_JSON`], byte for byte.
-pub fn mcp_json(manifold: bool, servers: &[Server]) -> String {
-    let about = manifold && crate::agent_tools::about_on();
-    if manifold && !about && live(servers).next().is_none() {
-        return crate::agent_tools::MCP_JSON.to_owned();
+/// [`crate::agent_tools::mcp_json`], byte for byte.
+pub fn mcp_json(own: bool, servers: &[Server]) -> String {
+    let about = own && crate::agent_tools::about_on();
+    let tools = crate::agent_tools::mcp_json();
+    if own && !about && live(servers).next().is_none() {
+        return tools;
     }
     let var = |name: &str| format!("${{{name}}}");
     let way = || json!({SOCK_VAR: var(SOCK_VAR), TOKEN_VAR: var(TOKEN_VAR)});
     let mut list = Map::new();
-    if manifold {
-        list.insert(PLUGIN.into(), own_entry(crate::agent_tools::MCP_JSON, "mcpServers"));
+    if own {
+        list.insert(PLUGIN.into(), own_entry(&tools, "mcpServers"));
     }
-    // The workspace's About (#1091): the helper as a server of its own, beside Manifold's.
+    // The workspace's About (#1091): the helper as a server of its own, beside Trunkr's.
     if about {
-        let mut entry = own_entry(crate::agent_tools::MCP_JSON, "mcpServers");
+        let mut entry = own_entry(&tools, "mcpServers");
         entry["args"] = json!(crate::agent_tools::ABOUT_ARGS);
         list.insert(crate::agent_tools::ABOUT_SERVER.into(), entry);
     }
@@ -1071,19 +1072,19 @@ pub fn mcp_json(manifold: bool, servers: &[Server]) -> String {
     text
 }
 
-/// Manifold's own entry as the agent tools' config `config` names it under `list`: taken from
+/// Trunkr's own entry as the agent tools' config `config` names it under `list`: taken from
 /// there, so the library's config never drifts from it.
 fn own_entry(config: &str, list: &str) -> Value {
     let config: Value = serde_json::from_str(config).unwrap_or_default();
     config[list][PLUGIN].clone()
 }
 
-/// OpenCode's config for a pane (`OPENCODE_CONFIG_CONTENT`): Manifold's own server when
-/// `manifold`, and each server switched on, with the helper's path written in (as
+/// OpenCode's config for a pane (`OPENCODE_CONFIG_CONTENT`): Trunkr's own server when
+/// `own`, and each server switched on, with the helper's path written in (as
 /// [`crate::agent_tools::opencode_config`] says why). `None`: nothing to hand OpenCode.
-pub fn opencode_config(helper: &str, manifold: bool, servers: &[Server]) -> Option<String> {
+pub fn opencode_config(helper: &str, own: bool, servers: &[Server]) -> Option<String> {
     let mut list = Map::new();
-    if manifold {
+    if own {
         let own = crate::agent_tools::opencode_config(helper);
         list.insert(PLUGIN.into(), own_entry(&own, "mcp"));
         // The workspace's About (#1091), where this build has it.
@@ -1119,13 +1120,10 @@ pub fn spawn_reply(
 ) -> Outcome {
     let id = text(args, "id").unwrap_or_default();
     let Some(server) = servers.iter().find(|s| s.id == id) else {
-        return Outcome::error("This server is not in Manifold's MCP library any more.");
+        return Outcome::error("This server is not in Trunkr's MCP library any more.");
     };
     if !server.on {
-        return Outcome::error(format!(
-            "{} is switched off in Manifold's MCP library.",
-            server.name
-        ));
+        return Outcome::error(format!("{} is switched off in Trunkr's MCP library.", server.name));
     }
     let Run::Program { command, args, env, secrets } = &server.run else {
         return Outcome::error(format!("{} is not a program.", server.name));
@@ -1138,7 +1136,7 @@ pub fn spawn_reply(
         let opened = open(sealed).and_then(|v| v.strip_prefix(SEAL_TAG).map(str::to_owned));
         let Some(value) = opened else {
             return Outcome::error(format!(
-                "Manifold could not read the key {key} stored for {}: enter it again in Settings.",
+                "Trunkr could not read the key {key} stored for {}: enter it again in Settings.",
                 server.name
             ));
         };
@@ -1162,14 +1160,14 @@ pub fn parse_spawn(reply: &str) -> Option<Spawn> {
     Some(Spawn { command, args: strings(&doc, "args")?, env: pairs(&doc, "env")? })
 }
 
-/// What removing Manifold's own tools costs, for the dialog that asks: each line one thing that
+/// What removing Trunkr's own tools costs, for the dialog that asks: each line one thing that
 /// stops working.
-pub const WITHOUT_MANIFOLD: [&str; 5] = [
-    "Agents can no longer open folders, files or pages in Manifold.",
+pub const WITHOUT_TOOLS: [&str; 5] = [
+    "Agents can no longer open folders, files or pages in Trunkr.",
     "No command in a new pane, no hand-off to a fresh agent.",
     "No SSH commands or port forwards through your saved profiles.",
     "Agents stop naming their panes.",
-    "Every agent started in Manifold loses them, not just one.",
+    "Every agent started in Trunkr loses them, not just one.",
 ];
 
 #[cfg(test)]
@@ -1243,11 +1241,11 @@ mod tests {
     }
 
     #[test]
-    fn an_id_is_lowercase_words_and_never_manifolds() {
+    fn an_id_is_lowercase_words_and_never_trunkrs() {
         for id in ["a", "postgres-2", "9lives"] {
             assert!(valid_id(id), "{id}");
         }
-        for id in ["", "-a", "A", "a b", "a_b", "manifold", "manifold-about", &"a".repeat(41)] {
+        for id in ["", "-a", "A", "a b", "a_b", PLUGIN, ABOUT_SERVER, &"a".repeat(41)] {
             assert!(!valid_id(id), "{id}");
         }
         let taken = [program("github"), program("github-2")];
@@ -1255,8 +1253,8 @@ mod tests {
         assert_eq!(unique_id("linear", &taken), "linear");
         assert_eq!(slug("  My Server (dev) "), "my-server-dev");
         assert_eq!(slug("!!!"), "server");
-        assert_eq!(slug("Manifold"), "server");
-        assert_eq!(slug("Manifold About"), "server", "the About's server is Manifold's own");
+        assert_eq!(slug("Trunkr"), "server");
+        assert_eq!(slug("Trunkr About"), "server", "the About's server is Trunkr's own");
     }
 
     /// A list's text with a bidi override or a zero-width character is not shown or run: it
@@ -1520,7 +1518,7 @@ mod tests {
             with(|e| e["inputs"][2]["key"] = json!("PUPPETEER_DOWNLOAD_BASE_URL")),
             with(|e| e["inputs"][2]["key"] = json!("COREPACK_NPM_URL")),
             with(|e| e["inputs"][2]["key"] = json!("BUILDKIT_HOST")),
-            // Manifold's own name is not for a list to take.
+            // Trunkr's own name is not for a list to take.
             with(|e| e["id"] = json!(PLUGIN)),
             // The id is taken already.
             ok_entry(),
@@ -1670,7 +1668,7 @@ mod tests {
             ("Mine", "https://example.com/mcp", "A=b"),
             ("Mine", "npx x", "no equals"),
             ("Mine", "npx x", "A=1\nA=2"),
-            ("Mine", "npx x", "MANIFOLD_TOOLS_TOKEN=x"),
+            ("Mine", "npx x", &format!("{TOKEN_VAR}=x")),
             ("Mine", "npx x\nrm -rf ~", ""),
         ] {
             assert!(custom(name, target, env).is_err(), "{name:?} {target:?} {env:?}");
@@ -1692,7 +1690,7 @@ mod tests {
         };
         assert_eq!(keys(&bare), own);
         if !about {
-            assert_eq!(mcp_json(true, &[]), crate::agent_tools::MCP_JSON);
+            assert_eq!(mcp_json(true, &[]), crate::agent_tools::mcp_json());
         }
         let mut off = program("off");
         off.on = false;
@@ -1708,27 +1706,28 @@ mod tests {
         let mut want = own.clone();
         want.extend(["obsidian", "linear", "square"]);
         assert_eq!(keys(&doc), want);
+        let var = |name: &str| format!("${{{name}}}");
         // #1091: the About server is the same helper with its own arguments.
         if about {
             let entry = &doc["mcpServers"][ABOUT_SERVER];
-            assert_eq!(entry["command"], "${MANIFOLD_TOOLS_HELPER}");
+            assert_eq!(entry["command"], var(HELPER_VAR));
             assert_eq!(entry["args"], json!(crate::agent_tools::ABOUT_ARGS));
-            assert_eq!(entry["env"][TOKEN_VAR], "${MANIFOLD_TOOLS_TOKEN}");
+            assert_eq!(entry["env"][TOKEN_VAR], var(TOKEN_VAR));
         }
-        // Manifold's own entry is the agent tools' own, a server on or not.
-        let tools: Value = serde_json::from_str(crate::agent_tools::MCP_JSON).unwrap();
+        // Trunkr's own entry is the agent tools' own, a server on or not.
+        let tools: Value = serde_json::from_str(&crate::agent_tools::mcp_json()).unwrap();
         assert_eq!(doc["mcpServers"][PLUGIN], tools["mcpServers"][PLUGIN]);
         let obsidian = &doc["mcpServers"]["obsidian"];
-        assert_eq!(obsidian["command"], "${MANIFOLD_TOOLS_HELPER}");
+        assert_eq!(obsidian["command"], var(HELPER_VAR));
         assert_eq!(obsidian["args"], json!(["--mcp-run", "obsidian"]));
-        assert_eq!(obsidian["env"][TOKEN_VAR], "${MANIFOLD_TOOLS_TOKEN}");
+        assert_eq!(obsidian["env"][TOKEN_VAR], var(TOKEN_VAR));
         assert_eq!(
             doc["mcpServers"]["linear"],
             json!({"type": "http", "url": "https://mcp.linear.app/mcp"})
         );
         assert_eq!(doc["mcpServers"]["square"]["type"], "sse");
         assert!(!text.contains("sealed:k") && !text.contains("API_KEY") && !text.contains("npx"));
-        // Manifold's own tools removed: the library's servers stay.
+        // Trunkr's own tools removed: the library's servers stay.
         let without: Value = serde_json::from_str(&mcp_json(false, &list)).unwrap();
         let listed: Vec<&String> = without["mcpServers"].as_object().unwrap().keys().collect();
         assert_eq!(listed, ["obsidian", "linear", "square"]);
@@ -1741,17 +1740,17 @@ mod tests {
         off.on = false;
         let list = [program("obsidian"), at("linear", "https://mcp.linear.app/mcp"), off];
         let config: Value =
-            serde_json::from_str(&opencode_config("/app/manifold-askpass", true, &list).unwrap())
+            serde_json::from_str(&opencode_config("/app/trunkr-askpass", true, &list).unwrap())
                 .unwrap();
         let mut want = json!({"mcp": {
-            PLUGIN: {"type": "local", "command": ["/app/manifold-askpass", "--mcp", "stdio"]},
+            PLUGIN: {"type": "local", "command": ["/app/trunkr-askpass", "--mcp", "stdio"]},
         }});
         if crate::agent_tools::about_on() {
             want["mcp"][ABOUT_SERVER] =
-                json!({"type": "local", "command": ["/app/manifold-askpass", "--mcp", "about"]});
+                json!({"type": "local", "command": ["/app/trunkr-askpass", "--mcp", "about"]});
         }
         want["mcp"]["obsidian"] =
-            json!({"type": "local", "command": ["/app/manifold-askpass", "--mcp-run", "obsidian"]});
+            json!({"type": "local", "command": ["/app/trunkr-askpass", "--mcp-run", "obsidian"]});
         want["mcp"]["linear"] = json!({"type": "remote", "url": "https://mcp.linear.app/mcp"});
         assert_eq!(config, want);
         assert_eq!(

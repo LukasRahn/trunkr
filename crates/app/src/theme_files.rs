@@ -12,13 +12,13 @@ use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 use gpui::{App, BorrowAppContext, Global};
-use manifold_config::atomic::write_atomic;
-use manifold_core::clock::epoch_now_ms;
-use manifold_core::palette::ThemeId;
-use manifold_core::theme_file::{self, MAX_BYTES, Palette, Parsed, Problem, ThemeFile};
-use manifold_core::theme_history::{BURST_MS, Kind, is_plain_name};
-use manifold_core::theme_style::{Bytes, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE, Style};
 use serde_json::Value;
+use trunkr_config::atomic::write_atomic;
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::palette::ThemeId;
+use trunkr_core::theme_file::{self, MAX_BYTES, Palette, Parsed, Problem, ThemeFile};
+use trunkr_core::theme_history::{BURST_MS, Kind, is_plain_name};
+use trunkr_core::theme_style::{Bytes, MAX_IMAGE_BYTES, MAX_IMAGE_SIDE, Style};
 
 use crate::theme_history::listed;
 
@@ -171,7 +171,7 @@ pub fn look(dir: &Path, last: &Look) -> Option<Look> {
         }
         match parsed.theme {
             Ok(mut file) => {
-                let has = |font: &str| manifold_ui::has_font(font) != Some(false);
+                let has = |font: &str| trunkr_ui::has_font(font) != Some(false);
                 check_style(dir, &mut file.style, has, &mut parsed.warnings);
                 next.good.insert(id.clone(), file);
                 next.fresh.extend(text.map(|text| (id.clone(), text)));
@@ -313,7 +313,7 @@ pub(crate) fn check_fonts(cx: &mut App) {
     let mut added = false;
     for (id, file) in &files.look.good {
         let Some(font) = file.style.font.as_deref() else { continue };
-        if manifold_ui::has_font(font) != Some(false) {
+        if trunkr_ui::has_font(font) != Some(false) {
             continue;
         }
         let line = Problem(format!("style.font: \"{font}\" is not installed: the default shows"));
@@ -476,7 +476,7 @@ pub(crate) mod tests {
         fs::write(dir.join(name), text).unwrap();
     }
 
-    fn accent(look: &Look, id: &str) -> manifold_core::chrome::Rgba {
+    fn accent(look: &Look, id: &str) -> trunkr_core::chrome::Rgba {
         look.good[id].palette.chrome.accent
     }
 
@@ -532,17 +532,17 @@ pub(crate) mod tests {
         write(dir, "notes.txt", "not a theme");
         let first = look(dir, &Look::default()).unwrap();
         assert_eq!(first.problems.keys().collect::<Vec<_>>(), ["forest"]);
-        assert_eq!(accent(&first, "forest"), manifold_core::chrome::Rgba::hex(0xeeeeee));
+        assert_eq!(accent(&first, "forest"), trunkr_core::chrome::Rgba::hex(0xeeeeee));
         assert!(look(dir, &first).is_none(), "nothing changed");
         write(dir, "forest.json", r##"{"chrome":{"accent":"#12"}}"##);
         let broken = look(dir, &first).unwrap();
         assert_eq!(changed(&first, &broken), ["forest"]);
-        assert_eq!(accent(&broken, "forest"), manifold_core::chrome::Rgba::hex(0xeeeeee));
+        assert_eq!(accent(&broken, "forest"), trunkr_core::chrome::Rgba::hex(0xeeeeee));
         let (result, _) = &broken.problems["forest"];
         assert!(result.as_ref().unwrap_err().0.contains("chrome.accent"), "{result:?}");
         write(dir, "forest.json", r##"{"name":"F","chrome":{"accent":"#dddddd"}}"##);
         let fixed = look(dir, &broken).unwrap();
-        assert_eq!(accent(&fixed, "forest"), manifold_core::chrome::Rgba::hex(0xdddddd));
+        assert_eq!(accent(&fixed, "forest"), trunkr_core::chrome::Rgba::hex(0xdddddd));
         assert_eq!(fixed.problems["forest"].0, Ok(()));
     }
 
@@ -814,7 +814,7 @@ pub(crate) mod tests {
             "forest.json: style.font: \"No Such Family 997\" is not installed: the default shows";
         cx.update(|cx| {
             cx.set_global(files);
-            manifold_ui::init_fonts(cx);
+            trunkr_ui::init_fonts(cx);
             check_fonts(cx);
             check_fonts(cx);
         });

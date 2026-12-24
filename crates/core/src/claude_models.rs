@@ -441,7 +441,7 @@ mod tests {
     fn the_composer_is_the_lowest_marked_row_under_a_rule() {
         assert_eq!(composer_row(&bottom("", &["❯ my draft", "  more"])), Some(4));
         assert_eq!(composer_row(&bottom("› stashed", &["❯"])), Some(4));
-        let shell = ["user@box:~$ printf '\\e]777;manifold;{\"k\":\"ready\"}\\a'", "user@box:~$"];
+        let shell = ["user@box:~$ printf '\\e]777;trunkr;{\"k\":\"ready\"}\\a'", "user@box:~$"];
         assert_eq!(composer_row(&shell), None);
         assert_eq!(composer_row(&["❯ git status", "  ⎿  clean", "❯ "]), None, "no rule");
         assert_eq!(composer_row(&bottom("", &["! ls"])), None, "Bash mode");

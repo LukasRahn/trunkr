@@ -347,7 +347,7 @@ impl ChromeTheme {
     };
 
     /// The colour to draw a state colour of Pulse's in (one of `theme_file::STATE_DEFAULTS`, as
-    /// `manifold_pulse` hands them out): this theme's; any other colour as it is.
+    /// `trunkr_pulse` hands them out): this theme's; any other colour as it is.
     pub fn state(&self, colour: u32) -> Rgba {
         crate::theme_file::STATE_DEFAULTS
             .iter()
@@ -386,7 +386,7 @@ impl ChromeTheme {
         self.text.mix(Rgba::hexa(0, 0.0), 0.06)
     }
 
-    /// A switch's track and knob (`manifold_ui::Switch`, #580): on, the accent with its contrast
+    /// A switch's track and knob (`trunkr_ui::Switch`, #580): on, the accent with its contrast
     /// colour; off, a `text_faint` track with a knob in the raised background.
     pub fn switch_colors(&self, on: bool) -> (Rgba, Rgba) {
         if on { (self.accent, self.accent_contrast) } else { (self.text_faint, self.bg_elev) }

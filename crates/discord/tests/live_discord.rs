@@ -1,19 +1,19 @@
 //! The Windows pipe against the Discord desktop app running on this PC: open, handshake, READY,
 //! close. No SET_ACTIVITY, so nobody sees a status. `#[ignore]`d because it needs Discord:
-//! `cargo test -p manifold_discord --test live_discord -- --ignored`.
+//! `cargo test -p trunkr_discord --test live_discord -- --ignored`.
 #![cfg(windows)]
 
 use std::time::{Duration, Instant};
 
-use manifold_discord::frame::{CLOSE, Decoder, FRAME, HANDSHAKE, encode};
-use manifold_discord::service::dial;
-use manifold_discord::{CLIENT_ID, ipc_paths};
 use serde_json::json;
+use trunkr_discord::frame::{CLOSE, Decoder, FRAME, HANDSHAKE, encode};
+use trunkr_discord::service::dial;
+use trunkr_discord::{CLIENT_ID, ipc_paths};
 
 #[test]
-#[ignore = "needs the Discord desktop app: cargo test -p manifold_discord -- --ignored"]
+#[ignore = "needs the Discord desktop app: cargo test -p trunkr_discord -- --ignored"]
 fn the_pipe_reaches_ready() {
-    let paths = ipc_paths(manifold_config::repair::Platform::Windows, |k| std::env::var(k).ok());
+    let paths = ipc_paths(trunkr_config::repair::Platform::Windows, |k| std::env::var(k).ok());
     let mut conn = paths.iter().find_map(|p| dial(p).ok()).expect("no Discord pipe open");
     conn.send(&encode(HANDSHAKE, &json!({ "v": 1, "client_id": CLIENT_ID }))).unwrap();
     let mut decoder = Decoder::default();

@@ -21,8 +21,8 @@ case "$version" in
 *) echo "usage: $0 [5|6]" >&2; exit 2 ;;
 esac
 
-cargo test -p manifold_secrets --test real_kwallet --no-run
-tests=$(cargo test -q -p manifold_secrets --test real_kwallet -- --ignored --list 2>/dev/null |
+cargo test -p trunkr_secrets --test real_kwallet --no-run
+tests=$(cargo test -q -p trunkr_secrets --test real_kwallet -- --ignored --list 2>/dev/null |
   sed -n 's/: test$//p')
 [ -n "$tests" ] || { echo "no tests found" >&2; exit 1; }
 
@@ -51,7 +51,7 @@ RC
     XDG_STATE_HOME="$root/home/.local/state" QT_QPA_PLATFORM=offscreen \
     XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION="$version" \
     CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
-    MANIFOLD_TEST_KWALLET=throwaway \
+    TRUNKR_TEST_KWALLET=throwaway \
     dbus-run-session -- bash -c '
       test=$1 version=$4
       kwalletd=(--session --dest "org.kde.kwalletd$version" --object-path "/modules/kwalletd$version")
@@ -84,7 +84,7 @@ RC
       status=0
       # A prompt would wait forever offscreen: end the test instead (a test that opens the wallet
       # where it must not, for one).
-      timeout 120 cargo test -q -p manifold_secrets --test real_kwallet -- --ignored --exact "$1" ||
+      timeout 120 cargo test -q -p trunkr_secrets --test real_kwallet -- --ignored --exact "$1" ||
         status=$?
       # By the PIDs this bus names, never by name: that would end a real daemon of the desktop.
       for name in "org.kde.kwalletd$version" org.kde.secretservicecompat org.kde.ksecretd; do

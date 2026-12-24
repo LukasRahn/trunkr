@@ -3620,297 +3620,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "manifold"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "block2 0.6.2",
- "chrono",
- "dirs",
- "embed-resource",
- "env_logger",
- "gpui-pre",
- "gpui-pre-platform",
- "gtk",
- "image",
- "libc",
- "log",
- "manifold_account",
- "manifold_askpass",
- "manifold_config",
- "manifold_core",
- "manifold_discord",
- "manifold_git",
- "manifold_holder",
- "manifold_process",
- "manifold_pulse",
- "manifold_secrets",
- "manifold_sftp",
- "manifold_sync",
- "manifold_term",
- "manifold_ui",
- "manifold_update",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-web-kit",
- "portable-pty",
- "qrcode",
- "raw-window-handle",
- "schemars",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "uuid",
- "webkit2gtk",
- "webview2-com",
- "windows 0.62.2",
- "windows-sys 0.59.0",
- "x11rb",
- "zeroize",
-]
-
-[[package]]
-name = "manifold_account"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "manifold_config",
- "manifold_secrets",
- "ring",
- "serde_json",
- "tempfile",
- "ureq",
-]
-
-[[package]]
-name = "manifold_askpass"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.2.17",
- "libc",
- "manifold_core",
- "portable-pty",
- "serde_json",
- "tempfile",
- "windows-sys 0.59.0",
- "zeroize",
-]
-
-[[package]]
-name = "manifold_config"
-version = "0.0.0"
-dependencies = [
- "dirs",
- "getrandom 0.2.17",
- "manifold_core",
- "manifold_secrets",
- "ryu",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
-]
-
-[[package]]
-name = "manifold_core"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.2.17",
- "icu_normalizer",
- "libc",
- "manifold_config",
- "serde_json",
- "sha2",
- "tempfile",
- "toml_edit 0.22.27",
- "unicode-segmentation",
- "url",
- "zeroize",
-]
-
-[[package]]
-name = "manifold_discord"
-version = "0.0.0"
-dependencies = [
- "libc",
- "manifold_config",
- "manifold_core",
- "serde_json",
- "tempfile",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "manifold_git"
-version = "0.0.0"
-dependencies = [
- "libc",
- "manifold_config",
- "manifold_core",
- "serde_json",
- "sha2",
- "tempfile",
- "unicode-segmentation",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "manifold_holder"
-version = "0.0.0"
-dependencies = [
- "async-channel",
- "getrandom 0.2.17",
- "libc",
- "manifold_askpass",
- "manifold_core",
- "manifold_term",
- "portable-pty",
- "serde",
- "serde_json",
- "tempfile",
- "windows-sys 0.59.0",
- "zeroize",
-]
-
-[[package]]
-name = "manifold_process"
-version = "0.0.0"
-dependencies = [
- "async-channel",
- "libc",
- "manifold_core",
- "tempfile",
-]
-
-[[package]]
-name = "manifold_pulse"
-version = "0.0.0"
-dependencies = [
- "chrono",
- "icu_normalizer",
- "icu_properties",
- "libc",
- "manifold_config",
- "manifold_core",
- "manifold_git",
- "serde_json",
- "tempfile",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "manifold_secrets"
-version = "0.0.0"
-dependencies = [
- "aes",
- "aes-gcm",
- "base64 0.22.1",
- "cbc",
- "core-foundation 0.10.1",
- "futures-lite",
- "libc",
- "log",
- "oo7",
- "pbkdf2",
- "security-framework",
- "serde",
- "serde_json",
- "sha1",
- "tempfile",
- "windows-sys 0.59.0",
- "zbus",
- "zeroize",
-]
-
-[[package]]
-name = "manifold_sftp"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.2.17",
- "icu_normalizer",
- "libc",
- "manifold_config",
- "manifold_core",
- "serde_json",
- "tempfile",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "manifold_sync"
-version = "0.0.0"
-dependencies = [
- "aes",
- "aes-gcm",
- "base64 0.22.1",
- "diffy",
- "hkdf",
- "log",
- "manifold_account",
- "manifold_config",
- "manifold_core",
- "manifold_pulse",
- "manifold_secrets",
- "scrypt",
- "serde_json",
- "sha2",
- "tempfile",
- "zeroize",
-]
-
-[[package]]
-name = "manifold_term"
-version = "0.0.0"
-dependencies = [
- "alacritty_terminal",
- "anyhow",
- "async-channel",
- "gethostname",
- "libc",
- "log",
- "manifold_core",
- "manifold_pulse",
- "portable-pty",
- "serde_json",
- "sha2",
- "tempfile",
- "unicode-width",
- "windows-sys 0.59.0",
- "zeroize",
-]
-
-[[package]]
-name = "manifold_ui"
-version = "0.0.0"
-dependencies = [
- "gpui-pre",
- "log",
- "manifold_core",
- "serde_json",
- "unicode-segmentation",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "manifold_update"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "libc",
- "manifold_core",
- "manifold_secrets",
- "regex",
- "ring",
- "serde_json",
- "tempfile",
- "ureq",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "maybe-rayon"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6737,6 +6446,299 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "trunkr"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "block2 0.6.2",
+ "chrono",
+ "dirs",
+ "embed-resource",
+ "env_logger",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "gtk",
+ "image",
+ "libc",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
+ "portable-pty",
+ "qrcode",
+ "raw-window-handle",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "trunkr_account",
+ "trunkr_askpass",
+ "trunkr_config",
+ "trunkr_core",
+ "trunkr_discord",
+ "trunkr_git",
+ "trunkr_holder",
+ "trunkr_process",
+ "trunkr_pulse",
+ "trunkr_secrets",
+ "trunkr_sftp",
+ "trunkr_sync",
+ "trunkr_term",
+ "trunkr_ui",
+ "trunkr_update",
+ "uuid",
+ "webkit2gtk",
+ "webview2-com",
+ "windows 0.62.2",
+ "windows-sys 0.59.0",
+ "x11rb",
+ "zeroize",
+]
+
+[[package]]
+name = "trunkr_account"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "ring",
+ "serde_json",
+ "tempfile",
+ "trunkr_config",
+ "trunkr_core",
+ "trunkr_secrets",
+ "ureq",
+]
+
+[[package]]
+name = "trunkr_askpass"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "libc",
+ "portable-pty",
+ "serde_json",
+ "tempfile",
+ "trunkr_core",
+ "windows-sys 0.59.0",
+ "zeroize",
+]
+
+[[package]]
+name = "trunkr_config"
+version = "0.0.0"
+dependencies = [
+ "dirs",
+ "getrandom 0.2.17",
+ "ryu",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "trunkr_core",
+ "trunkr_secrets",
+]
+
+[[package]]
+name = "trunkr_core"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "icu_normalizer",
+ "libc",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml_edit 0.22.27",
+ "trunkr_config",
+ "unicode-segmentation",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "trunkr_discord"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tempfile",
+ "trunkr_config",
+ "trunkr_core",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "trunkr_git"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "trunkr_config",
+ "trunkr_core",
+ "unicode-segmentation",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "trunkr_holder"
+version = "0.0.0"
+dependencies = [
+ "async-channel",
+ "getrandom 0.2.17",
+ "libc",
+ "portable-pty",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "trunkr_askpass",
+ "trunkr_core",
+ "trunkr_term",
+ "windows-sys 0.59.0",
+ "zeroize",
+]
+
+[[package]]
+name = "trunkr_process"
+version = "0.0.0"
+dependencies = [
+ "async-channel",
+ "libc",
+ "tempfile",
+ "trunkr_core",
+]
+
+[[package]]
+name = "trunkr_pulse"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "icu_normalizer",
+ "icu_properties",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "trunkr_config",
+ "trunkr_core",
+ "trunkr_git",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "trunkr_secrets"
+version = "0.0.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "base64 0.22.1",
+ "cbc",
+ "core-foundation 0.10.1",
+ "futures-lite",
+ "libc",
+ "log",
+ "oo7",
+ "pbkdf2",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+ "trunkr_core",
+ "windows-sys 0.59.0",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
+name = "trunkr_sftp"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "icu_normalizer",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "trunkr_config",
+ "trunkr_core",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "trunkr_sync"
+version = "0.0.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "base64 0.22.1",
+ "diffy",
+ "hkdf",
+ "log",
+ "scrypt",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "trunkr_account",
+ "trunkr_config",
+ "trunkr_core",
+ "trunkr_pulse",
+ "trunkr_secrets",
+ "zeroize",
+]
+
+[[package]]
+name = "trunkr_term"
+version = "0.0.0"
+dependencies = [
+ "alacritty_terminal",
+ "anyhow",
+ "async-channel",
+ "gethostname",
+ "libc",
+ "log",
+ "portable-pty",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "trunkr_core",
+ "trunkr_pulse",
+ "unicode-width",
+ "windows-sys 0.59.0",
+ "zeroize",
+]
+
+[[package]]
+name = "trunkr_ui"
+version = "0.0.0"
+dependencies = [
+ "gpui-pre",
+ "log",
+ "serde_json",
+ "trunkr_core",
+ "unicode-segmentation",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "trunkr_update"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "regex",
+ "ring",
+ "serde_json",
+ "tempfile",
+ "trunkr_core",
+ "trunkr_secrets",
+ "ureq",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

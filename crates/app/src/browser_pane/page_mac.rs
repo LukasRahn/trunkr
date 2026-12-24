@@ -30,7 +30,6 @@ use std::ptr::null_mut;
 use async_channel::Sender;
 use block2::DynBlock;
 use gpui::{Bounds, Pixels};
-use manifold_core::browser_pane::{Kept, Zone, host_of, subframe_allowed, top_frame_url};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -47,6 +46,7 @@ use objc2_web_kit::{
     WKNavigationResponsePolicy, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
+use trunkr_core::browser_pane::{Kept, Zone, host_of, subframe_allowed, top_frame_url};
 
 /// What the page tells its pane.
 pub enum PageEvent {
@@ -172,7 +172,7 @@ impl Page {
         self.kept
     }
 
-    /// Loads `url`, which the caller has judged ([`manifold_core::browser_pane`]); the guard
+    /// Loads `url`, which the caller has judged ([`trunkr_core::browser_pane`]); the guard
     /// judges every navigation again, and keeps the page in `url`'s zone.
     pub fn navigate(&self, url: &str, zone: Zone) {
         self.delegate.ivars().local.set(zone);
@@ -372,7 +372,7 @@ pub struct PageViewIvars {
 define_class!(
     #[unsafe(super(WKWebView, NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ManifoldBrowserPage"]
+    #[name = "TrunkrBrowserPage"]
     #[ivars = PageViewIvars]
     pub struct PageView;
 
@@ -431,7 +431,7 @@ impl DelegateIvars {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ManifoldBrowserPageDelegate"]
+    #[name = "TrunkrBrowserPageDelegate"]
     #[ivars = DelegateIvars]
     pub struct Delegate;
 

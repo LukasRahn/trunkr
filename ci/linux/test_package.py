@@ -29,7 +29,7 @@ class PackageTests(unittest.TestCase):
         )
         result = run("cc", str(source), "-o", str(self.bins / "manifold-native"))
         self.assertEqual(result.returncode, 0, result.stderr)
-        for helper in ["manifold-askpass", "manifold-holder"]:
+        for helper in ["trunkr-askpass", "trunkr-holder"]:
             shutil.copy2(self.bins / "manifold-native", self.bins / helper)
         (self.bins / ".env").write_text("must never ship")
         (self.bins / "unrelated.txt").write_text("must never ship")
@@ -37,7 +37,7 @@ class PackageTests(unittest.TestCase):
     def package(self, version="0.0.0"):
         return run("bash", str(SCRIPT), version, str(self.bins), str(self.out))
 
-    @unittest.skipUnless(os.environ.get("MANIFOLD_APPIMAGE"), "downloads the AppImage tools")
+    @unittest.skipUnless(os.environ.get("TRUNKR_APPIMAGE"), "downloads the AppImage tools")
     def test_appimage_runs_with_the_helper_beside_the_app(self):
         result = run("bash", str(ROOT / "ci/linux/appimage.sh"), "0.0.0",
                      str(self.bins), str(self.out))
@@ -51,11 +51,11 @@ class PackageTests(unittest.TestCase):
         result = run(str(image), "--appimage-extract", cwd=self.root)
         self.assertEqual(result.returncode, 0, result.stderr)
         tree = self.root / "squashfs-root"
-        for name in ["usr/bin/manifold-native", "usr/bin/manifold-askpass",
-                     "usr/bin/manifold-holder"]:
+        for name in ["usr/bin/manifold-native", "usr/bin/trunkr-askpass",
+                     "usr/bin/trunkr-holder"]:
             self.assertTrue(os.access(tree / name, os.X_OK), name)
         self.assertEqual(os.readlink(tree / "AppRun"), "usr/bin/manifold-native")
-        self.assertIn("Name=Manifold Native", (tree / "manifold-native.desktop").read_text())
+        self.assertIn("Name=Trunkr Native", (tree / "manifold-native.desktop").read_text())
         self.assertEqual({path.name for path in tree.rglob(".env")}, set())
 
     def test_package_metadata_payload_and_executables(self):
@@ -71,14 +71,14 @@ class PackageTests(unittest.TestCase):
             f"Architecture: {arch}\n", "libc6 (>=", "libvulkan1", "libegl1",
             "libxkbcommon-x11-0", "openssh-client", "fonts-dejavu-core", "bubblewrap",
             "xdg-dbus-proxy",
-            "Recommends: gnome-keyring\n", "Maintainer: Manifold <",
+            "Recommends: gnome-keyring\n", "Maintainer: Trunkr <",
         ]:
             self.assertIn(expected, fields)
         extracted = self.root / "extracted"
         result = run("dpkg-deb", "-x", str(deb), str(extracted))
         self.assertEqual(result.returncode, 0, result.stderr)
         expected_files = {
-            "usr/bin/manifold-native", "usr/bin/manifold-askpass", "usr/bin/manifold-holder",
+            "usr/bin/manifold-native", "usr/bin/trunkr-askpass", "usr/bin/trunkr-holder",
             "usr/share/applications/manifold-native.desktop",
             "usr/share/icons/hicolor/scalable/apps/manifold-native.svg",
             "usr/share/doc/manifold-native/copyright",
@@ -87,7 +87,7 @@ class PackageTests(unittest.TestCase):
         }
         actual_files = {str(p.relative_to(extracted)) for p in extracted.rglob("*") if p.is_file()}
         self.assertEqual(actual_files, expected_files)
-        for name in ["manifold-native", "manifold-askpass", "manifold-holder"]:
+        for name in ["manifold-native", "trunkr-askpass", "trunkr-holder"]:
             binary = extracted / "usr/bin" / name
             self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
             self.assertEqual(run(str(binary)).stdout, "native package fixture\n")
@@ -112,7 +112,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(keep.read_text(), "keep")
 
     def test_missing_helper_is_refused(self):
-        for helper in ["manifold-askpass", "manifold-holder"]:
+        for helper in ["trunkr-askpass", "trunkr-holder"]:
             with self.subTest(helper=helper):
                 (self.bins / helper).unlink()
                 result = self.package()
@@ -136,7 +136,7 @@ class PackageTests(unittest.TestCase):
         self.assertIn("ELF", result.stderr)
 
     def test_wrong_helper_architecture_is_refused(self):
-        helper = self.bins / "manifold-askpass"
+        helper = self.bins / "trunkr-askpass"
         data = bytearray(helper.read_bytes())
         # e_machine is independent of dpkg architecture naming. Change it to AArch64 or x86-64.
         current = int.from_bytes(data[18:20], "little")

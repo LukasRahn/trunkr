@@ -3,7 +3,7 @@
 //! account tag, the model chip and the queue tag, shown right to left, so as the header narrows
 //! the readouts go first and the queue last. Then the model menu (`/model` typed into the pane), the queue menu, and "Queue a
 //! follow-up…" in the header menu's Session section. A queued prompt is delivered by the Pulse
-//! hook at the agent's Stop, never typed into the pty (`manifold_pulse::queue`). An agent other
+//! hook at the agent's Stop, never typed into the pty (`trunkr_pulse::queue`). An agent other
 //! than Claude Code (#283) gets its name instead of those, which are Claude Code's alone.
 
 use std::rc::Rc;
@@ -12,18 +12,18 @@ use gpui::{
     AnyElement, Context, Div, MouseButton, MouseDownEvent, Pixels, Point, Window, div, prelude::*,
     px,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba};
-use manifold_core::claude_models::{
+use trunkr_core::chrome::{ChromeTheme, Rgba};
+use trunkr_core::claude_models::{
     MODEL_CHOICES, READOUT_CRITICAL, READOUT_WARN, ReadoutLevel, label_for_model, plan_readout,
 };
-use manifold_core::clock::epoch_now_ms;
-use manifold_core::frame_size::FrameMetrics;
-use manifold_core::layout::{self, PaneId};
-use manifold_pulse::agent_session::next_agent_session;
-use manifold_pulse::context::ContextSchedule;
-use manifold_pulse::usage::plan::{PLAN_FRESH_MS, plan_reading_fresh};
-use manifold_pulse::{Agent, PulseInfo, Status, queue};
-use manifold_ui::{
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::frame_size::FrameMetrics;
+use trunkr_core::layout::{self, PaneId};
+use trunkr_pulse::agent_session::next_agent_session;
+use trunkr_pulse::context::ContextSchedule;
+use trunkr_pulse::usage::plan::{PLAN_FRESH_MS, plan_reading_fresh};
+use trunkr_pulse::{Agent, PulseInfo, Status, queue};
+use trunkr_ui::{
     CheckText, MenuFamily, MenuItem, PromptOptions, Tip, hsla, open_dropdown, prompt,
     toast_refused, toast_result,
 };
@@ -93,13 +93,13 @@ pub(super) fn menu_tag(
         .id(id)
         .debug_selector(move || format!("{name}-tag-{pane}"))
         .relative()
-        .child(manifold_ui::menu_anchor(manifold_ui::Align::Left))
+        .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
         .flex()
         .items_center()
         .gap(px(4.0))
         .h(px(frame.header_h - 12.0))
         .px(px(6.0))
-        .rounded(manifold_ui::rpx(5.0))
+        .rounded(trunkr_ui::rpx(5.0))
         .bg(hsla(t.hover))
         .hover(move |s| s.bg(hsla(fill)).text_color(hsla(hover)))
         .text_size(px(frame.status_font))
@@ -150,7 +150,7 @@ impl Workspace {
             let tip = match agent {
                 Agent::Codex => "Codex, read from its window title: working or ready only",
                 Agent::Program => "A program, reporting its status itself (OSC 7501)",
-                _ => "OpenCode, reported by Manifold\u{2019}s plugin",
+                _ => "OpenCode, reported by Trunkr\u{2019}s plugin",
             };
             let name = header_part(frame)
                 .text_size(px(frame.status_font))
@@ -466,10 +466,10 @@ mod tests {
         cx.executor().allow_parking();
         cx.update(|window, cx| {
             cx.set_global(crate::theme::ActiveTheme::builtin(
-                manifold_core::palette::ThemeId::default(),
+                trunkr_core::palette::ThemeId::default(),
             ));
             view.update(cx, |ws, cx| {
-                let launch = manifold_core::shell::PaneLaunch::default();
+                let launch = trunkr_core::shell::PaneLaunch::default();
                 ws.new_pane(1, crate::pane::Shell::idle(), launch, window, cx);
             });
         });
@@ -508,7 +508,7 @@ mod tests {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
         let report = |sid: &str, cx: &mut gpui::VisualTestContext| {
             let info = PulseInfo {
-                status: manifold_pulse::Status::Done,
+                status: trunkr_pulse::Status::Done,
                 sid: Some(sid.into()),
                 ..PulseInfo::default()
             };
@@ -528,7 +528,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 let shell = crate::pane::Shell::idle().resumed(Some("resumed-session".into()));
-                let launch = manifold_core::shell::PaneLaunch::default();
+                let launch = trunkr_core::shell::PaneLaunch::default();
                 ws.new_pane(1, shell, launch, window, cx);
             })
         });

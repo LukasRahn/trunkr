@@ -1,9 +1,9 @@
 {
   "name": "manifold",
-  "productName": "Manifold",
+  "productName": "Trunkr",
   "version": "0.0.0",
   "description": "A local-first terminal workspace for running many shell and AI-agent sessions side by side.",
-  "author": "Manifold",
+  "author": "Trunkr",
   "license": "AGPL-3.0-only",
   "homepage": "https://manifold.rahnlab.de",
   "private": true,

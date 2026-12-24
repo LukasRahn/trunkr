@@ -34,10 +34,6 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
-/// The name of the keystore entry on Linux and macOS.
-#[cfg(not(windows))]
-const ELECTRON_APP: &str = "manifold";
-
 /// The key one platform encrypts with.
 #[derive(Clone, PartialEq, Eq)]
 enum Key {
@@ -140,8 +136,10 @@ impl fmt::Debug for SafeStorage {
 /// The OS keystore off Windows: one password for every data folder.
 #[cfg(not(windows))]
 mod os_keystore {
-    use super::{ELECTRON_APP, Key, SafeStorage, SecretsError, Zeroizing, cbc};
+    use super::{Key, SafeStorage, SecretsError, Zeroizing, cbc};
     use std::sync::{Mutex, PoisonError};
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use trunkr_core::names;
 
     /// The key for the rest of the process once the keystore gave it: every read is a new D-Bus
     /// connection or Keychain call, and a locked keyring prompts on the UI thread.
@@ -181,19 +179,19 @@ mod os_keystore {
         assert!(cached(&slot, || panic!("read a second time")).unwrap() == key());
     }
 
-    /// The entry's name, then the bundle's: `manifold Safe Storage`, account `manifold Key` (#35).
+    /// The entry's name ("<it> Safe Storage", account "<it> Key"), then the bundle's (#35).
     /// The bundle's name costs one lookup and stays as the fallback. A new entry gets the first.
     #[cfg(target_os = "macos")]
-    const MAC_APPS: [&str; 2] = [ELECTRON_APP, "Manifold"];
+    const MAC_APPS: [&str; 2] = [names::KEYSTORE_APP, names::KEYCHAIN_BUNDLE];
 
     #[allow(unreachable_code)]
     fn password(create: bool) -> Result<(Zeroizing<String>, cbc::Scheme), SecretsError> {
         #[cfg(target_os = "linux")]
         {
             let found = if create {
-                super::keyring::read_or_create(ELECTRON_APP, fresh()).map(Some)
+                super::keyring::read_or_create(names::KEYSTORE_APP, fresh()).map(Some)
             } else {
-                super::keyring::read(ELECTRON_APP)
+                super::keyring::read(names::KEYSTORE_APP)
             };
             return found?.map(|p| (p, cbc::LINUX)).ok_or(SecretsError::NoKey);
         }

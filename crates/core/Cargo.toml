@@ -1,5 +1,5 @@
 [package]
-name = "manifold_core"
+name = "trunkr_core"
 version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
@@ -14,9 +14,9 @@ unicode-segmentation = "1"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 # NFD for sorting file names without their accents. Already built for idna (same features).
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
-# The stored SSH password an ssh pane's autofill holds. Already built for manifold_secrets.
+# The stored SSH password an ssh pane's autofill holds. Already built for trunkr_secrets.
 zeroize = "1"
-# A pasted image's file name: random. Already built (manifold_askpass, manifold_sftp).
+# A pasted image's file name: random. Already built (trunkr_askpass, trunkr_sftp).
 getrandom = "0.2"
 # The browser pane's address rules on WHATWG's parser, as Electron's `new URL()` judges them.
 # Already built for gpui.
@@ -27,11 +27,11 @@ toml_edit = "0.22"
 
 [target.'cfg(unix)'.dependencies]
 # `O_NOFOLLOW` and `ELOOP` for the Files editor's save, `setsid` for an ssh without a terminal.
-# Already locked (manifold_config uses it).
+# Already locked (trunkr_config uses it).
 libc = "0.2"
 
 [dev-dependencies]
 # The config file's own JSON text, to compare trees and answers as JavaScript writes them.
-manifold_config = { path = "../config" }
+trunkr_config = { path = "../config" }
 sha2 = "0.10"
 tempfile = "3"

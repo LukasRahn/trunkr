@@ -9,17 +9,17 @@ mod common;
 use common::{Rng, digest};
 use std::path::{Path, PathBuf};
 
-use manifold_config::format::to_pretty;
-use manifold_core::contrast::{
+use serde_json::{Value, json};
+use trunkr_config::format::to_pretty;
+use trunkr_core::contrast::{
     contrast_ratio, ensure_contrast_ratio, relative_luminance, treat_glyph_as_background_color,
 };
-use manifold_core::osc::{
+use trunkr_core::osc::{
     decode_osc52_payload, is_local_osc7_host, parse_osc7_cwd, should_confirm_osc52,
 };
-use manifold_core::palette::Rgb;
-use manifold_core::paste::{needs_multiline_paste_warning, paste_line_count, paste_preview_lines};
-use manifold_core::zoom::{ZoomIntent, clamp_font_size, zoom_intent};
-use serde_json::{Value, json};
+use trunkr_core::palette::Rgb;
+use trunkr_core::paste::{needs_multiline_paste_warning, paste_line_count, paste_preview_lines};
+use trunkr_core::zoom::{ZoomIntent, clamp_font_size, zoom_intent};
 
 impl Rng {
     /// Text from pieces that matter to the rules: line breaks, spaces of every kind, emoji,

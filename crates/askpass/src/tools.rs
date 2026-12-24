@@ -1,7 +1,7 @@
 //! The agent tools' two ends on askpass's kind of pipe (#401, flag `AGENT_TOOLS`): the app's
 //! [`ToolServer`], which knows each pane's token and hands a call to the app, and the helper's
-//! [`serve_stdio`], the MCP server Claude Code starts in a pane (`manifold-askpass --mcp stdio`).
-//! What a call means is decided in [`manifold_core::agent_tools`]; this carries it.
+//! [`serve_stdio`], the MCP server Claude Code starts in a pane (`trunkr-askpass --mcp stdio`).
+//! What a call means is decided in [`trunkr_core::agent_tools`]; this carries it.
 //!
 //! A token is a pane's while the pane is open (a restart gets a new one, but for a shell that ran
 //! on in its holder, #765: [`Tools::restore`]), and the app learns the
@@ -18,12 +18,12 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use manifold_core::agent_tools::{
+use serde_json::Value;
+use trunkr_core::agent_tools::{
     HELPER_VAR, OUTSIDE_PANE, Outcome, SOCK_VAR, TOKEN_VAR, TOOLS_ON, UNKNOWN_PANE, UNREACHABLE,
     handle_about, handle_in, parse_reply, parse_request, reply_line, request_line,
 };
-use manifold_core::workspace_about::START;
-use serde_json::Value;
+use trunkr_core::workspace_about::START;
 
 use crate::net::{Respond, Server, ask, listen, listen_named};
 use crate::service::HelperAt;
@@ -105,7 +105,7 @@ impl Tools {
         }
         // A handler that panics fails this call; the listener goes on.
         catch_unwind(AssertUnwindSafe(|| (self.handler)(pane, &tool, &args)))
-            .unwrap_or_else(|_| Outcome::error("Manifold could not do that."))
+            .unwrap_or_else(|_| Outcome::error("Trunkr could not do that."))
     }
 }
 
@@ -207,8 +207,8 @@ pub fn serve_stdio() -> ExitCode {
         let reply = ask(sock, &request_line(token, tool, args), CALL_TIMEOUT);
         reply.and_then(|r| parse_reply(&r)).unwrap_or_else(|| Outcome::error(UNREACHABLE))
     };
-    // Started outside a Manifold pane (an agent's own config names it), or in one while the user
-    // has Manifold's own tools switched off (asked once, here): no tools to offer.
+    // Started outside a Trunkr pane (an agent's own config names it), or in one while the user
+    // has Trunkr's own tools switched off (asked once, here): no tools to offer.
     let in_pane = match (&sock, &token) {
         (Some(sock), Some(token)) => {
             let line = request_line(token, TOOLS_ON, &Value::Object(Default::default()));
@@ -231,7 +231,7 @@ pub fn serve_stdio() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The About server (#1091, `manifold-askpass --mcp about`): what the app tells it at its start
+/// The About server (#1091, `trunkr-askpass --mcp about`): what the app tells it at its start
 /// for this pane's saved workspace ([`START`]) is its instructions, and `update_workspace_about`
 /// goes to the app as a call of the pane. Outside a pane, in a tab that is no saved workspace, with
 /// the tools off or an app that does not answer, it offers nothing.
@@ -277,7 +277,7 @@ fn told(answer: Option<Outcome>) -> Option<String> {
 /// How long the server waits at its start for the app's word on [`TOOLS_ON`].
 const ASK_ON: Duration = Duration::from_secs(5);
 
-/// Whether the app's `answer` to [`TOOLS_ON`] says Manifold's own tools are switched off. No
+/// Whether the app's `answer` to [`TOOLS_ON`] says Trunkr's own tools are switched off. No
 /// answer, or an app too old to know the question, offers them as before: the app refuses a call
 /// while they are off anyway.
 fn switched_off(answer: Option<Outcome>) -> bool {
@@ -294,14 +294,14 @@ mod tests {
     fn the_about_server_tells_only_what_the_app_said() {
         assert_eq!(told(Some(Outcome::ok("About"))), Some("About".into()));
         assert_eq!(told(Some(Outcome::ok(""))), Some(String::new()), "a plain tab");
-        assert_eq!(told(Some(Outcome::error("Manifold's tools are switched off."))), None);
+        assert_eq!(told(Some(Outcome::error("Trunkr's tools are switched off."))), None);
         assert_eq!(told(None), None);
     }
 
-    /// #629: a pane keeps the way to the app for the library's servers with Manifold's own tools
+    /// #629: a pane keeps the way to the app for the library's servers with Trunkr's own tools
     /// switched off; its own server then lists nothing, Codex's included, once the app says so.
     #[test]
-    fn manifolds_own_server_offers_nothing_once_the_app_says_off() {
+    fn the_apps_own_server_offers_nothing_once_the_app_says_off() {
         assert!(switched_off(Some(Outcome::ok("off"))));
         assert!(!switched_off(Some(Outcome::ok("on"))));
         assert!(!switched_off(Some(Outcome::error("Unknown tool: tools/on"))), "an older app");

@@ -1,7 +1,7 @@
 //! What the window shows of a pane's status, UI-free: the header's status line and its frame blink,
 //! the sidebar's words and dots, and the notices a status gives.
 
-use manifold_config::format::js_number;
+use trunkr_config::format::js_number;
 
 use crate::wait::{WaitKind, wait_kind_of, waited_label};
 use crate::{APPROVAL_COLOR, APPROVAL_LABEL, INPUT_LABEL, PulseInfo, Status};
@@ -367,9 +367,9 @@ mod tests {
 
     #[test]
     fn status_words_are_readable_on_every_theme() {
-        use manifold_core::chrome::Rgba;
-        use manifold_core::contrast::{contrast_ratio, relative_luminance};
-        use manifold_core::palette::{Rgb, ThemeId};
+        use trunkr_core::chrome::Rgba;
+        use trunkr_core::contrast::{contrast_ratio, relative_luminance};
+        use trunkr_core::palette::{Rgb, ThemeId};
         let lum = |c: Rgba| relative_luminance(Rgb { r: c.r, g: c.g, b: c.b });
         let words = [Status::Working, Status::Waiting, Status::Done, Status::Exited]
             .map(Status::color)
@@ -608,7 +608,7 @@ mod tests {
         assert!(!s.expire(u64::MAX - 1), "a message went by itself");
         let card = s.visible()[0].clone();
         assert_eq!((card.title.as_str(), card.notice.kind), ("Port forwards", NoticeKind::Message));
-        assert!(manifold_core::layout::pane_of(&card.pane).is_none(), "it points at a pane");
+        assert!(trunkr_core::layout::pane_of(&card.pane).is_none(), "it points at a pane");
         // The same message again is still one card; a click takes it.
         s.message("Port forwards", "Port forward Dev is off: Port in use", true);
         assert_eq!(s.visible().len(), 1);

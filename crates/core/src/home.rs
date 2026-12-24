@@ -265,7 +265,7 @@ fn fold(s: &str) -> String {
 }
 
 /// Whether every whitespace-separated word of `query` occurs, ignoring case, in some field: `mani
-/// src` finds a workspace named "Manifold" in `…\src`. A blank query matches everything.
+/// src` finds a workspace named "Trunkr" in `…\src`. A blank query matches everything.
 pub fn matches_query(query: &str, fields: &[&str]) -> bool {
     let hay: Vec<String> = fields.iter().map(|f| fold(f)).collect();
     fold(query).split_whitespace().all(|t| hay.iter().any(|f| f.contains(t)))
@@ -460,26 +460,26 @@ mod tests {
     fn a_query_needs_every_word_in_some_field() {
         let m = matches_query;
         assert!(m("", &["x"]) && m("   \t", &["x"]) && m("", &[]));
-        assert!(m("MANI", &["Manifold"]) && m("fold", &["MANIFOLD"]));
-        assert!(!m("nope", &["Manifold"]));
-        let ws = ["Manifold", "C:\\dev\\src"];
-        assert!(m("src", &ws) && m("mani src", &ws) && !m("mani lib", &ws));
-        assert!(!m("src", &["Manifold", "C:\\dev"]));
+        assert!(m("TRUN", &["Trunkr"]) && m("unkr", &["TRUNKR"]));
+        assert!(!m("nope", &["Trunkr"]));
+        let ws = ["Trunkr", "C:\\dev\\src"];
+        assert!(m("src", &ws) && m("trun src", &ws) && !m("trun lib", &ws));
+        assert!(!m("src", &["Trunkr", "C:\\dev"]));
         assert!(m("dev/src", &["C:\\dev\\src"]) && m("dev\\src", &["/home/u/dev/src"]));
-        assert!(m("  mani  ", &["Manifold"]));
+        assert!(m("  trun  ", &["Trunkr"]));
     }
 
     #[test]
     fn filters_rows_by_their_two_fields_in_order() {
         let rows = [
-            ("a", "Manifold", "C:\\Users\\l\\Manifold"),
+            ("a", "Trunkr", "C:\\Users\\l\\Trunkr"),
             ("b", "Website", "C:\\sites\\x"),
-            ("c", "Notes", "D:\\manifold-notes"),
+            ("c", "Notes", "D:\\trunkr-notes"),
         ];
         let ids = |q: &str| -> Vec<&str> {
             rows.iter().filter(|r| matches_query(q, &[r.1, r.2])).map(|r| r.0).collect()
         };
-        assert_eq!(ids("manifold"), ["a", "c"]);
+        assert_eq!(ids("trunkr"), ["a", "c"]);
         assert_eq!(ids("sites"), ["b"]);
         assert_eq!(ids(""), ["a", "b", "c"]);
         assert!(ids("zzz").is_empty());
@@ -553,8 +553,8 @@ mod tests {
 
     #[test]
     fn recent_folders_drop_home_and_workspace_folders() {
-        let (home, roots) = ("C:\\Users\\me", ["C:\\Users\\me\\Manifold"]);
-        let list = strings(&["C:\\Users\\me\\manifold\\", "c:\\users\\me", "C:\\Users\\me\\Down"]);
+        let (home, roots) = ("C:\\Users\\me", ["C:\\Users\\me\\Trunkr"]);
+        let list = strings(&["C:\\Users\\me\\trunkr\\", "c:\\users\\me", "C:\\Users\\me\\Down"]);
         let rows = recent_folders(&list, home, &roots, &HashSet::new(), true);
         assert_eq!(rows, [RecentFolder { path: "C:\\Users\\me\\Down".into(), missing: false }]);
         let unknown_home = recent_folders(&strings(&["C:\\x"]), "", &[], &HashSet::new(), true);

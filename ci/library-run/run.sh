@@ -16,7 +16,7 @@
 # Exit 1: the pane's Claude Code did not get the skill and the plugin, or the control did.
 #
 # shortcut: the manifests are copies; once the app's lists move to other commits, copy them again
-# from the website's /library (or point MANIFOLD_LIBRARY_URL at the website).
+# from the website's /library (or point TRUNKR_LIBRARY_URL at the website).
 set -uo pipefail
 CLAUDE_CODE=2.1.325
 app=$(realpath "$1")
@@ -44,7 +44,7 @@ python3 -m http.server 8787 --bind 127.0.0.1 --directory "$site" > "$out/site.lo
 node "$here/api.mjs" 8788 "$out" > "$out/api.log" 2>&1 &
 sleep 2
 
-export MANIFOLD_LIBRARY_URL=http://127.0.0.1:8787 MANIFOLD_DISCORD_OFF=1 CI=1
+export TRUNKR_LIBRARY_URL=http://127.0.0.1:8787 TRUNKR_DISCORD_OFF=1 CI=1
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8788 ANTHROPIC_API_KEY=not-a-key
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1
 export DISABLE_ERROR_REPORTING=1
@@ -77,7 +77,7 @@ shot 30 --actions "$open,settings::InstallLibraryItem={\"kind\":\"plugin\",\"id\
 } > "$out/installed.txt"
 cat "$out/installed.txt"
 
-# The control: the same claude outside Manifold.
+# The control: the same claude outside Trunkr.
 (cd "$HOME" && claude -p hello --output-format json --no-session-persistence > "$out/control-claude.json" 2>&1)
 mkdir -p "$out/control"
 mv "$out"/request-*.json "$out/control/" 2>/dev/null

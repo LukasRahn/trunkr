@@ -6,7 +6,7 @@
 //
 //   node scripts/usage-probe.mjs [<Claude config folder>] [--save <folder>]
 //
-// The folder defaults to CLAUDE_CONFIG_DIR, else ~/.claude; a login account of Manifold is
+// The folder defaults to CLAUDE_CONFIG_DIR, else ~/.claude; a login account of Trunkr is
 // ~/.manifold/claude-profiles/<id>. The token goes only to api.anthropic.com and is never
 // printed. `--save` writes each answer as `<variant>.json` there (usage figures, no secret), to
 // become a test's recorded answer: look for account ids in it first, `scripts/` goes public.

@@ -287,7 +287,7 @@ fn absent_means_on_only_an_explicit_false_turns_it_off() {
 struct Machine {
     _tmp: tempfile::TempDir,
     system: PathBuf,
-    manifold: PathBuf,
+    trunkr: PathBuf,
     project: PathBuf,
     other: PathBuf,
     home: PathBuf,
@@ -300,7 +300,7 @@ impl Machine {
         let p = tmp.path();
         let m = Machine {
             system: p.join("dot-claude"),
-            manifold: p.join("manifold-home"),
+            trunkr: p.join("trunkr-home"),
             project: p.join("work").join("my-project"),
             other: p.join("work").join("other"),
             home: p.join("home"),
@@ -323,7 +323,7 @@ impl Machine {
     fn check_at(&self, now: SystemTime) -> TranscriptCheck<'_> {
         TranscriptCheck {
             accounts: &self.accounts,
-            manifold_home: &self.manifold,
+            trunkr_home: &self.trunkr,
             system_dir: &self.system,
             home: &self.home,
             now,
@@ -331,7 +331,7 @@ impl Machine {
     }
 
     fn account_root(&self, id: &str) -> PathBuf {
-        self.manifold.join("claude-profiles").join(id)
+        self.trunkr.join("claude-profiles").join(id)
     }
 
     /// `<root>/projects/<mangled cwd>/<name>` on disk.

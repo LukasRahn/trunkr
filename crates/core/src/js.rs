@@ -6,8 +6,8 @@
 const JS_SPACES: &str =
     " \t\n\u{b}\u{c}\r\u{a0}\u{1680}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
 
-/// JavaScript's whitespace (`\s`, what `trim()` strips). `manifold_secrets::is_js_whitespace` and
-/// `manifold_update`'s `js_trim` hold the same set: neither crate can depend on this one, and
+/// JavaScript's whitespace (`\s`, what `trim()` strips). `trunkr_secrets::is_js_whitespace` and
+/// `trunkr_update`'s `js_trim` hold the same set: neither crate can depend on this one, and
 /// update's tests check all three agree.
 pub fn js_space(c: char) -> bool {
     JS_SPACES.contains(c) || ('\u{2000}'..='\u{200a}').contains(&c)

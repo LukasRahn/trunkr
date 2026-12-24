@@ -1,5 +1,5 @@
 //! The wall clock, for anything saved or synced (`lastOpenedAt`, a sync's time): ms since the
-//! epoch, as Electron's `Date.now()`. Timers use `manifold_ui::mono_ms` instead, which counts
+//! epoch, as Electron's `Date.now()`. Timers use `trunkr_ui::mono_ms` instead, which counts
 //! from the app's start and must never be saved (#167).
 
 use std::time::{SystemTime, UNIX_EPOCH};

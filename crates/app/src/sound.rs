@@ -1,9 +1,9 @@
-//! Plays the agents' sounds (#758, `manifold_core::sound`) with what the system has, no audio
+//! Plays the agents' sounds (#758, `trunkr_core::sound`) with what the system has, no audio
 //! library: `PlaySoundW` on Windows, `afplay` on macOS, on Linux `paplay`, `pw-play` or `aplay`,
 //! the first one there is (none: no sound, and nothing said).
 
 use gpui::App;
-use manifold_core::sound::{self, Sound};
+use trunkr_core::sound::{self, Sound};
 
 /// Whether the sounds are on: `settings.sounds`, absent means on.
 pub fn on(cx: &App) -> bool {
@@ -35,7 +35,7 @@ pub fn play(sound: Sound, cx: &mut App) {
 mod system {
     use std::path::PathBuf;
 
-    use manifold_core::sound::Sound;
+    use trunkr_core::sound::Sound;
     use windows::Win32::Media::Audio::{
         PlaySoundW, SND_FILENAME, SND_MEMORY, SND_NODEFAULT, SND_NOSTOP,
     };
@@ -68,7 +68,7 @@ mod system {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
-    use manifold_core::sound::Sound;
+    use trunkr_core::sound::Sound;
 
     /// The players tried, in turn: the first one there plays.
     #[cfg(target_os = "macos")]
@@ -104,7 +104,7 @@ mod system {
     fn built_in(sound: Sound, dir: &Path) -> Option<PathBuf> {
         let (wav, file) = (sound.wav(), dir.join(format!("sound-{}.wav", sound.id())));
         if std::fs::read(&file).ok().as_deref() != Some(wav.as_slice()) {
-            let written = manifold_config::atomic::write_atomic(&file, &wav);
+            let written = trunkr_config::atomic::write_atomic(&file, &wav);
             written.map_err(|e| log::debug!("{}: {e}", file.display())).ok()?;
         }
         Some(file)

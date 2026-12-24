@@ -13,15 +13,15 @@ use gpui::{
     FontWeight, HighlightStyle, KeyBinding, SharedString, Stateful, Subscription, Window, actions,
     div, prelude::*, px, relative,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::file_stamp::{FileStamp, SaveExpect};
-use manifold_core::find_text;
-use manifold_core::syntax::{Kind, Lang, highlight};
-use manifold_core::terminal_paths::text_position;
-use manifold_core::text_edit::utf16_to_byte;
-use manifold_core::text_eol::Eol;
-use manifold_core::workspace_files::{BOM, FileError, FileText, read_file, write_file};
-use manifold_ui::{
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::file_stamp::{FileStamp, SaveExpect};
+use trunkr_core::find_text;
+use trunkr_core::syntax::{Kind, Lang, highlight};
+use trunkr_core::terminal_paths::text_position;
+use trunkr_core::text_edit::utf16_to_byte;
+use trunkr_core::text_eol::Eol;
+use trunkr_core::workspace_files::{BOM, FileError, FileText, read_file, write_file};
+use trunkr_ui::{
     FieldLook, IconButton, IconKind, Size as UiSize, TextField, TextFieldEvent, TextFieldOptions,
     TextInput, Tip, chrome, hsla, toast, toast_refused,
 };
@@ -585,9 +585,9 @@ impl FileDoc {
                 .bg(hsla(t.bg_elev))
                 .border_1()
                 .border_color(hsla(t.border))
-                .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
-                .shadow(vec![manifold_ui::shadow(tokens::SHADOW_POPOVER)])
-                .font_family(manifold_ui::ui_font())
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+                .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_POPOVER)])
+                .font_family(trunkr_ui::ui_font())
                 // Clicks on the bar stay on it, never reach the text under it.
                 .occlude()
                 .child(div().w(px(200.0)).min_w(px(0.0)).child(bar.field.clone()))
@@ -649,7 +649,7 @@ pub(crate) fn save_button(id: &'static str, dirty: bool, t: &ChromeTheme) -> Sta
         .flex_none()
         .px(px(12.0))
         .py(px(3.0))
-        .rounded(manifold_ui::rpx(6.0))
+        .rounded(trunkr_ui::rpx(6.0))
         .bg(hsla(t.accent))
         .border_1()
         .border_color(hsla(t.accent))
@@ -699,7 +699,7 @@ impl Render for FileDoc {
                     .opacity(if dirty { 1.0 } else { 0.0 }),
             )
             .child(
-                manifold_ui::cut_text("file-path", path)
+                trunkr_ui::cut_text("file-path", path)
                     .flex_1()
                     .text_ellipsis_start()
                     .text_size(px(tokens::UI_FONT_XS))
@@ -718,7 +718,7 @@ impl Render for FileDoc {
                     .size_full()
                     .px(px(10.0))
                     .py(px(8.0))
-                    .font_family(manifold_ui::mono_font())
+                    .font_family(trunkr_ui::mono_font())
                     .text_size(px(tokens::UI_FONT_SM))
                     .line_height(relative(1.5))
                     .text_color(hsla(t.text))
@@ -759,8 +759,8 @@ mod doc_tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), text).unwrap();
         cx.update(|cx| {
-            let platform = manifold_config::repair::Platform::current();
-            cx.set_global(AppConfig(manifold_config::store::ConfigFile::detached(platform)));
+            let platform = trunkr_config::repair::Platform::current();
+            cx.set_global(AppConfig(trunkr_config::store::ConfigFile::detached(platform)));
             crate::bind_all_keys(cx);
         });
         let (doc, cx) = cx.add_window_view(FileDoc::new);
@@ -805,8 +805,8 @@ mod doc_tests {
     fn the_find_chord_searches_the_open_file_and_esc_closes_only_the_bar(cx: &mut TestAppContext) {
         let (doc, cx, _dir) = doc_showing("one Two two\nTWO", cx);
         let chord = crate::resolved_bindings(None)
-            .chord(manifold_core::keybindings::Action::Find)
-            .and_then(|c| manifold_core::keybindings::keystroke_of(c, cfg!(windows)))
+            .chord(trunkr_core::keybindings::Action::Find)
+            .and_then(|c| trunkr_core::keybindings::keystroke_of(c, cfg!(windows)))
             .expect("find has a chord");
         press(cx, &chord);
         assert_eq!(state(&doc, cx).1.as_deref(), Some(""), "the bar is not up");

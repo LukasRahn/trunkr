@@ -90,8 +90,8 @@ const TRIVIAL: [&str; 25] = [
     "abcdefghij",
     "aaaaaaaaaa",
     "0000000000",
-    "manifoldapp",
-    "manifold123",
+    "trunkrapp",
+    "trunkr123",
     "passphrase",
     "passphrase1",
     "secretsecret",
@@ -203,9 +203,9 @@ mod tests {
         assert_eq!(passphrase_error("\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}xxxx"), short);
         assert_eq!(passphrase_error("password123"), common);
         assert_eq!(passphrase_error("PassWord123"), common);
-        assert_eq!(passphrase_error("Manifold123"), common);
+        assert_eq!(passphrase_error("Trunkr123"), common);
         assert_eq!(passphrase_error("correct-horse-password-42"), None);
-        assert_eq!(passphrase_error("my-manifold-vault-key"), None);
+        assert_eq!(passphrase_error("my-trunkr-vault-key"), None);
         // Too short wins when both apply.
         assert_eq!(passphrase_error("password"), short);
     }

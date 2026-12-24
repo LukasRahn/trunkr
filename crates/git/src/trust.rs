@@ -13,11 +13,11 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use manifold_config::atomic::write_atomic;
-use manifold_config::format::{parse, to_pretty};
-use manifold_config::repair::Platform;
-use manifold_config::store::backup_path;
 use serde_json::{Value, json};
+use trunkr_config::atomic::write_atomic;
+use trunkr_config::format::{parse, to_pretty};
+use trunkr_config::repair::Platform;
+use trunkr_config::store::backup_path;
 
 /// What a menu action answers in a repository that is not trusted yet.
 pub const UNTRUSTED_ACTION_MESSAGE: &str =

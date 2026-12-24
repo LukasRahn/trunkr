@@ -1,6 +1,6 @@
 //! The library's skills and Claude Code plugins on its page (#637): the ones installed here, with
 //! Remove, and the list to install from, with its search, where it is from and Refresh. The rules
-//! are `manifold_core::library_items`', the lists and the install `crate::library_items`'.
+//! are `trunkr_core::library_items`', the lists and the install `crate::library_items`'.
 //!
 //! An install is the click on a dialog that shows where the files come from (the repository and
 //! the commit), how many there are, and for a plugin what it brings and that it runs code here.
@@ -8,9 +8,9 @@
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Window, div, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::library_items::{Installed, Item, Kind, github_page};
-use manifold_ui::{
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::library_items::{Installed, Item, Kind, github_page};
+use trunkr_ui::{
     Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, Size, TextField, chrome, confirm,
     hsla, info_tip, mono_font, open_dialog,
 };
@@ -141,12 +141,12 @@ fn capitalized(caption: &str) -> String {
 
 /// What the skills' list is, in its ⓘ.
 const SKILL_LIST: &str = "Skills from their publishers' repositories on GitHub, each at the \
-                          commit the list names. The list ships with Manifold, and every file is \
+                          commit the list names. The list ships with Trunkr, and every file is \
                           checked against it.";
 
 /// What the plugins' list is, in its ⓘ.
 const PLUGIN_LIST: &str = "The plugins of the official Claude Code marketplace, each at the \
-                           commit the list names. The list ships with Manifold, and every file is \
+                           commit the list names. The list ships with Trunkr, and every file is \
                            checked against it.";
 
 /// The part of `kind`: what agents get, then the list to add from under its search.
@@ -161,7 +161,7 @@ pub(super) fn part(kind: Kind, search: &Entity<TextField>, t: &ChromeTheme, cx: 
         let row = div().debug_selector(move || tag.clone()).px(px(14.0)).py(px(12.0));
         mine.push(row.child(dim(format!("No {plural} installed"), t)).into_any_element());
     }
-    let refresh = manifold_core::mcp_library::FETCH_LISTS.then(|| {
+    let refresh = trunkr_core::mcp_library::FETCH_LISTS.then(|| {
         Button::new(SharedString::from(format!("lib-{plural}-refresh")), "Refresh")
             .size(Size::Compact)
             .variant(ButtonVariant::Ghost)
@@ -231,7 +231,7 @@ impl Render for InstallItem {
             .bg(hsla(t.bg))
             .border_1()
             .border_color(hsla(t.border))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .font_family(mono_font())
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text))
@@ -263,8 +263,8 @@ impl Render for InstallItem {
             .text_color(hsla(t.warning))
             .child("It runs code on this computer, with your rights.");
         let said = match plugin {
-            true => "Every Claude Code started in Manifold from now on loads it.",
-            false => "Every Claude Code started in Manifold from now on has it.",
+            true => "Every Claude Code started in Trunkr from now on loads it.",
+            false => "Every Claude Code started in Trunkr from now on has it.",
         };
         let note = div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint));
         div()

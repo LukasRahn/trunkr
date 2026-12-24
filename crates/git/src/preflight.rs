@@ -23,7 +23,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-use manifold_core::path_links::is_network_path;
+use trunkr_core::path_links::is_network_path;
 
 /// Larger than any config, `.git` file or `commondir` git writes; a larger one is refused unread.
 const MAX_FILE: u64 = 1 << 20;

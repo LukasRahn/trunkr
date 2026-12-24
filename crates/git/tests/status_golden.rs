@@ -2,9 +2,9 @@
 //! its characterization pin (`src/shared/__golden__`, 1d9af70f), copied unchanged. Never re-bless
 //! it to make a change pass: the badge and its menu are what a user reads.
 
-use manifold_git::status::{RepoStatus, badge_text, parse_status_v2, status_detail};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use trunkr_git::status::{RepoStatus, badge_text, parse_status_v2, status_detail};
 
 /// The porcelain each answer in the fixture belongs to (`git-status.golden.test.ts`), a case per
 /// line: `name=record|record|…`, each record NUL-terminated as `git status -z` writes it.

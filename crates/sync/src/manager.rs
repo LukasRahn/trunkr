@@ -38,19 +38,19 @@ use crate::themes::{self, Failed, KeptHere, Offer, ThemeDisk};
 use crate::vault::{self, VaultError, Vmk};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use manifold_account::manager::{MemoryBlob, MemoryPut, SyncBlob, SyncError};
-use manifold_account::{AuthManager, Reproof as Proof};
-use manifold_config::format::to_compact;
-use manifold_core::path_links::{effective_path, fav_link_key, ws_link_key};
-use manifold_core::picker::label_from_cwd;
-use manifold_core::ssh::{identity_file_on_disk, with_device_key};
-use manifold_secrets::{SafeStorage, Zeroizing, decode_stored_key};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use trunkr_account::manager::{MemoryBlob, MemoryPut, SyncBlob, SyncError};
+use trunkr_account::{AuthManager, Reproof as Proof};
+use trunkr_config::format::to_compact;
+use trunkr_core::path_links::{effective_path, fav_link_key, ws_link_key};
+use trunkr_core::picker::label_from_cwd;
+use trunkr_core::ssh::{identity_file_on_disk, with_device_key};
+use trunkr_secrets::{SafeStorage, Zeroizing, decode_stored_key};
 
 type Config = Map<String, Value>;
 
@@ -64,7 +64,7 @@ pub const FOCUS_COALESCE_MS: u64 = 60_000;
 /// How long a round waits, after its PUT, for the app to save the config it wrote.
 const SAVE_WAIT: Duration = Duration::from_secs(2);
 
-/// The vault on the server. `manifold_account::AuthManager` is the real one.
+/// The vault on the server. `trunkr_account::AuthManager` is the real one.
 pub trait SyncApi: Send + Sync {
     fn get(&self) -> SyncGet;
     fn put(&self, base_rev: u64, envelope: &str) -> SyncPut;
@@ -129,7 +129,7 @@ impl SyncApi for AuthManager {
         }
     }
     fn put(&self, base_rev: u64, envelope: &str) -> SyncPut {
-        use manifold_account::manager::SyncPut as Put;
+        use trunkr_account::manager::SyncPut as Put;
         match self.sync_put(base_rev, envelope) {
             Ok(Put::Stored { rev }) => SyncPut::Stored { rev },
             Ok(Put::Conflict(SyncBlob { envelope, rev })) => SyncPut::Conflict { envelope, rev },
@@ -497,7 +497,7 @@ struct Inner {
     memory: Option<MemoryState>,
     /// The memory folders the last memory round synced, each as it was when that round read it
     /// ([`MemoryDisk::signature`]): what [`SyncManager::memory_tick`] compares.
-    notes_seen: Vec<(PathBuf, manifold_pulse::memory::sync::Signature)>,
+    notes_seen: Vec<(PathBuf, trunkr_pulse::memory::sync::Signature)>,
     /// The theme files whose write failed (#943): a round offers them as written until they are.
     theme_failed: Failed,
 }
@@ -1132,7 +1132,7 @@ impl SyncManager {
             };
             check(Area::Favorites, path, fav_link_key(path.unwrap_or_default()), name);
         }
-        let home = manifold_config::paths::home_dir().unwrap_or_default();
+        let home = trunkr_config::paths::home_dir().unwrap_or_default();
         let ssh: &[Value] = if off.contains(&Area::SshProfiles) {
             &[]
         } else {

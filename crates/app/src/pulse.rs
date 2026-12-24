@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use manifold_config::paths::{folder_var, home_dir, manifold_home};
-use manifold_config::repair::Config;
-use manifold_core::shell::scrub_claude_dir;
-use manifold_pulse::accounts::{exclude_home_instructions, profile_dir};
-use manifold_pulse::hooks;
 use serde_json::Value;
+use trunkr_config::paths::{folder_var, home_dir, trunkr_home};
+use trunkr_config::repair::Config;
+use trunkr_core::shell::scrub_claude_dir;
+use trunkr_pulse::accounts::{exclude_home_instructions, profile_dir};
+use trunkr_pulse::hooks;
 
 /// One change of the hook at a time (the switch and the self-heal rewrite the same files), and
 /// the state the switch's last click that ran put in place: a failed click goes back to it.
@@ -63,7 +63,7 @@ pub fn heal_profiles(config: &Config) -> Option<std::thread::JoinHandle<()>> {
         #[cfg(unix)]
         {
             tighten(&profiles);
-            if let Some(dir) = manifold_home() {
+            if let Some(dir) = trunkr_home() {
                 tighten_home(&dir);
             }
         }
@@ -103,7 +103,7 @@ impl Failed {
 /// cannot leave the hook registered with Pulse off.
 pub fn set_hook(config: &Config, on: bool, cx: &gpui::App) -> gpui::Task<Result<(), Failed>> {
     let click = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
-    let (Some((main, profiles)), Some(home)) = (claude_dirs(config), manifold_home()) else {
+    let (Some((main, profiles)), Some(home)) = (claude_dirs(config), trunkr_home()) else {
         return gpui::Task::ready(Ok(()));
     };
     cx.background_executor().spawn(async move {
@@ -152,20 +152,21 @@ fn tighten(profiles: &[PathBuf]) {
     }
 }
 
-/// `~/.manifold` (`manifold_home`, the prompt queues' and the accounts' root) the user's alone
+/// The app's folder in the home folder (`trunkr_home`, the prompt queues' and the accounts'
+/// root) the user's alone
 /// again, where an earlier version or the other app made it with the umask's mode (#510). Never
 /// made here: without a queue or an account nothing needs it.
 #[cfg(unix)]
 fn tighten_home(dir: &Path) {
     if dir.is_dir() {
-        let _ = manifold_config::paths::create_private_dir(dir);
+        let _ = trunkr_config::paths::create_private_dir(dir);
     }
 }
 
 /// Claude Code's own folder as Electron's `claudeDir` finds it: `CLAUDE_CONFIG_DIR`, unless that
-/// is one of Manifold's account profiles, else `~/.claude`.
+/// is one of Trunkr's account profiles, else `~/.claude`.
 pub fn claude_dir() -> Option<PathBuf> {
-    let home = manifold_home()?;
+    let home = trunkr_home()?;
     let inherited = inherited_claude_config_dir();
     let own = inherited.as_ref().map(|(_, absolute)| absolute.as_str());
     Some(match inherited {
@@ -190,7 +191,7 @@ pub fn inherited_claude_config_dir() -> Option<(String, String)> {
 /// [`claude_dir`] and the folders of the login accounts (`loginProfileDirs`; an account with a
 /// bad id is left out).
 pub(crate) fn claude_dirs(config: &Config) -> Option<(PathBuf, Vec<PathBuf>)> {
-    let home = manifold_home()?;
+    let home = trunkr_home()?;
     let main = claude_dir()?;
     let accounts = config.get("claudeAccounts").and_then(Value::as_array);
     let profiles = accounts
@@ -204,20 +205,20 @@ pub(crate) fn claude_dirs(config: &Config) -> Option<(PathBuf, Vec<PathBuf>)> {
 
 /// The Claude profiles whose memory `config` has here: System, in Claude Code's own folder, then
 /// every Claude account. One list for the memory panel and for the notes' sync (#280).
-pub(crate) fn memory_profiles(config: &Config) -> Vec<manifold_pulse::memory::Profile> {
-    let (Some(system), Some(home)) = (claude_dir(), manifold_home()) else { return Vec::new() };
+pub(crate) fn memory_profiles(config: &Config) -> Vec<trunkr_pulse::memory::Profile> {
+    let (Some(system), Some(home)) = (claude_dir(), trunkr_home()) else { return Vec::new() };
     let accounts = config.get("claudeAccounts").and_then(Value::as_array);
-    manifold_pulse::memory::memory_profiles(accounts.map_or(&[][..], Vec::as_slice), &system, &home)
+    trunkr_pulse::memory::memory_profiles(accounts.map_or(&[][..], Vec::as_slice), &system, &home)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{LATEST, Ordering, PulseSettings, heal, run_click};
-    use manifold_config::repair::Config;
-    use manifold_pulse::accounts::home_excludes;
-    use manifold_pulse::hooks::{MARKER, read_settings};
     use serde_json::{Value, json};
     use std::path::Path;
+    use trunkr_config::repair::Config;
+    use trunkr_pulse::accounts::home_excludes;
+    use trunkr_pulse::hooks::{MARKER, read_settings};
 
     fn config(v: Value) -> Config {
         v.as_object().cloned().unwrap()
@@ -243,13 +244,14 @@ mod tests {
         assert_eq!(excludes(), json!(home_excludes(home, cfg!(windows))));
     }
 
-    /// #510: a `~/.manifold` made wider is narrowed at the start; a missing one is not made.
+    /// #510: the app's folder in the home folder, made wider, is narrowed at the start; a missing
+    /// one is not made.
     #[cfg(unix)]
     #[test]
-    fn the_manifold_home_is_narrowed_never_made() {
+    fn the_trunkr_home_is_narrowed_never_made() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join(".manifold");
+        let home = dir.path().join(trunkr_core::names::HOME_DIR);
         super::tighten_home(&home);
         assert!(!home.exists());
         std::fs::create_dir(&home).unwrap();

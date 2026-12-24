@@ -31,6 +31,11 @@ fn claude_made(profile: &Profile, checkout: &Path) -> PathBuf {
     dir
 }
 
+/// A file's name while it is being written.
+fn part(name: &str) -> String {
+    format!("{PART_PREFIX}{name}")
+}
+
 fn repo(at: &Path) -> PathBuf {
     fs::create_dir_all(at.join(".git").join("worktrees")).unwrap();
     at.to_path_buf()
@@ -355,7 +360,7 @@ fn only_notes_every_system_can_hold_are_read() {
     fs::write(dir.join("bin.md"), [0xff, 0xfe, b'x']).unwrap();
     fs::write(dir.join("My Note.md"), "spaces").unwrap();
     fs::write(dir.join("notes.txt"), "no note").unwrap();
-    fs::write(dir.join(".manifold-part-1"), "a write's").unwrap();
+    fs::write(dir.join(part("1")), "a write's").unwrap();
     let mut unseen = vec!["My Note.md", "big.md", "bin.md"];
     if case_sensitive(&dir) {
         fs::write(dir.join("Dup.md"), "one").unwrap();
@@ -535,18 +540,18 @@ fn parts_older_than_a_day_are_swept_and_younger_ones_kept() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = real(&tmp);
     let old = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
-    let names = [".manifold-part-old", ".manifold-part-new", "old.md", ".manifold-part-x.md"];
-    for name in names {
+    let [stale, fresh, note] = ["old", "new", "x.md"].map(part);
+    for name in ["old.md", &stale, &fresh, &note] {
         fs::write(dir.join(name), "x").unwrap();
     }
-    for name in [".manifold-part-old", "old.md", ".manifold-part-x.md"] {
+    for name in ["old.md", &stale, &note] {
         set_mtime(&dir.join(name), old);
     }
     sweep_parts(&dir);
-    assert!(!dir.join(".manifold-part-old").exists());
-    assert!(dir.join(".manifold-part-new").exists());
+    assert!(!dir.join(&stale).exists());
+    assert!(dir.join(&fresh).exists());
     assert!(dir.join("old.md").exists());
-    assert!(dir.join(".manifold-part-x.md").exists(), "a note, whatever its name starts with");
+    assert!(dir.join(&note).exists(), "a note, whatever its name starts with");
 }
 
 #[test]

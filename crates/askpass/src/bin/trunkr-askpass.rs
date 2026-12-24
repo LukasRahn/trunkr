@@ -1,22 +1,22 @@
-//! Manifold's `SSH_ASKPASS` helper (#20). ssh runs it for EVERY prompt
+//! Trunkr's `SSH_ASKPASS` helper (#20). ssh runs it for EVERY prompt
 //! (`SSH_ASKPASS_REQUIRE=force`), with the prompt as its one argument and `SSH_ASKPASS_PROMPT` as a
 //! hint (`confirm` for a yes/no, `none` for a notification).
 //!
-//! Deliberately DUMB: it asks the app's broker (`MANIFOLD_ASKPASS_SOCK` + `MANIFOLD_ASKPASS_TOKEN`)
+//! Deliberately DUMB: it asks the app's broker (`names::ASKPASS_SOCK_VAR`, `names::ASKPASS_TOKEN_VAR`)
 //! what to do, then prints the secret it is given, or RELAYS the prompt to the terminal ssh runs in
 //! and prints what the user types there. Which prompt is the password is never decided here. Any
 //! failure to reach the broker is a relay, by the broker's own rule.
 //!
 //! stdout carries the answer and NOTHING else: ssh reads it as the reply. No logging anywhere.
 //!
-//! Its second job is the SSH exit relay (`manifold_askpass::relay`): run as
+//! Its second job is the SSH exit relay (`trunkr_askpass::relay`): run as
 //! `--ssh-relay <capture> <ssh> <args…>`, it runs ssh and copies ssh's stderr into the pane and
 //! the capture. ssh never runs it with more than one argument, so the two never meet.
 //!
-//! Its third job is the agent tools' MCP server (`manifold_askpass::tools`, flag `AGENT_TOOLS`):
-//! Claude Code runs it as `--mcp stdio` in a Manifold pane. Two arguments, so ssh never starts it.
+//! Its third job is the agent tools' MCP server (`trunkr_askpass::tools`, flag `AGENT_TOOLS`):
+//! Claude Code runs it as `--mcp stdio` in a Trunkr pane. Two arguments, so ssh never starts it.
 //!
-//! Its fourth job is a library server's launcher (`manifold_askpass::library`, flag
+//! Its fourth job is a library server's launcher (`trunkr_askpass::library`, flag
 //! `MCP_LIBRARY`): an agent runs it as `--mcp-run <id>` and it becomes that server of the MCP
 //! library, once the app has said what it runs. Two arguments again.
 
@@ -24,15 +24,16 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 use std::time::Duration;
+use trunkr_core::names;
 
-use manifold_askpass::net::ask;
-use manifold_askpass::parse_reply;
-use manifold_askpass::relay::{self, RELAY_ARG};
-use manifold_core::agent_tools::{ABOUT_ARGS, SERVER_ARGS};
-use manifold_core::askpass::{Reply, relay_reply};
-use manifold_core::flags::Flags;
-use manifold_core::mcp_library::RUN_ARG;
 use serde_json::json;
+use trunkr_askpass::net::ask;
+use trunkr_askpass::parse_reply;
+use trunkr_askpass::relay::{self, RELAY_ARG};
+use trunkr_core::agent_tools::{ABOUT_ARGS, SERVER_ARGS};
+use trunkr_core::askpass::{Reply, relay_reply};
+use trunkr_core::flags::Flags;
+use trunkr_core::mcp_library::RUN_ARG;
 use zeroize::Zeroizing;
 
 /// How long the broker may take: its wait for `ssh -G`, or for the user's answer to a question
@@ -49,20 +50,20 @@ fn main() -> ExitCode {
         && mode.as_os_str() == SERVER_ARGS[0]
         && how.as_os_str() == SERVER_ARGS[1]
     {
-        return manifold_askpass::tools::serve_stdio();
+        return trunkr_askpass::tools::serve_stdio();
     }
     if let [_, mode, how] = args.as_slice()
-        && manifold_core::agent_tools::about_on()
+        && trunkr_core::agent_tools::about_on()
         && mode.as_os_str() == ABOUT_ARGS[0]
         && how.as_os_str() == ABOUT_ARGS[1]
     {
-        return manifold_askpass::tools::serve_about();
+        return trunkr_askpass::tools::serve_about();
     }
     if let [_, mode, id] = args.as_slice()
         && Flags::this_build().mcp_library
         && mode.as_os_str() == RUN_ARG
     {
-        return manifold_askpass::library::run(&id.to_string_lossy());
+        return trunkr_askpass::library::run(&id.to_string_lossy());
     }
     if let [_, mode, capture, ssh, rest @ ..] = args.as_slice()
         && mode.as_os_str() == RELAY_ARG
@@ -89,8 +90,8 @@ fn main() -> ExitCode {
 }
 
 fn ask_broker(prompt: &str, hint: &str) -> Option<Reply> {
-    let sock = std::env::var("MANIFOLD_ASKPASS_SOCK").ok().filter(|s| !s.is_empty())?;
-    let token = std::env::var("MANIFOLD_ASKPASS_TOKEN").ok().filter(|t| !t.is_empty())?;
+    let sock = std::env::var(names::ASKPASS_SOCK_VAR).ok().filter(|s| !s.is_empty())?;
+    let token = std::env::var(names::ASKPASS_TOKEN_VAR).ok().filter(|t| !t.is_empty())?;
     let line = json!({"token": token, "prompt": prompt, "hint": hint}).to_string();
     parse_reply(&ask(&sock, &line, BROKER_TIMEOUT)?)
 }

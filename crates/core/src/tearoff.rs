@@ -188,10 +188,10 @@ mod tests {
 
     #[test]
     fn the_origin_is_the_workspace_else_the_tab() {
-        let c = json!({"workspaces": [{"id": "w1", "name": "Manifold"},
+        let c = json!({"workspaces": [{"id": "w1", "name": "Trunkr"},
             {"id": "w2", "name": "Blog"}]});
         let c = c.as_object().unwrap();
-        assert_eq!(origin(c, "Manifold", Some("w1")), named("Manifold", OriginKind::Workspace));
+        assert_eq!(origin(c, "Trunkr", Some("w1")), named("Trunkr", OriginKind::Workspace));
         assert_eq!(origin(c, "Terminal 2", None), named("Terminal 2", OriginKind::Tab));
         // A workspace deleted while its tab stayed open: the tab runs on as a plain tab.
         assert_eq!(origin(c, "Old", Some("gone")), named("Old", OriginKind::Tab));
@@ -200,8 +200,8 @@ mod tests {
 
     #[test]
     fn the_window_title_names_the_pane_and_where_it_came_from() {
-        let o = named("Manifold", OriginKind::Workspace);
-        assert_eq!(window_title("claude", Some(&o)), "claude · Manifold");
+        let o = named("Trunkr", OriginKind::Workspace);
+        assert_eq!(window_title("claude", Some(&o)), "claude · Trunkr");
         assert_eq!(window_title("claude", None), "claude");
     }
 

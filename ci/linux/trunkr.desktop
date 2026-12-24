@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Manifold Native
+Name=Trunkr Native
 Comment=Native terminal workspace
 Exec=manifold-native
 TryExec=manifold-native

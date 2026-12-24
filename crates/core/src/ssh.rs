@@ -4,6 +4,7 @@
 //! spawns ssh applies, the argv, the tmux keep-alive wrapper, `~/.ssh/config` aliases and groups.
 
 use crate::js::{js_space, js_truthy};
+use crate::names::TMUX_PREFIX;
 use crate::picker::ssh_key;
 use crate::ssh_options;
 use serde_json::{Map, Value, json};
@@ -332,7 +333,7 @@ pub const CONNECT_TIMEOUT: [&str; 2] = ["-o", "ConnectTimeout=15"];
 
 /// The argv for the system ssh (without the program), destination last. A profile's own options
 /// come first, since OpenSSH keeps the first value it gets (a user's ServerAliveInterval beats
-/// Manifold's), then `defaults`, then what the fields say. `IdentitiesOnly` only with a key file
+/// Trunkr's), then `defaults`, then what the fields say. `IdentitiesOnly` only with a key file
 /// that is on this device (`key_exists`): without it ssh offers every agent key first and a server
 /// at MaxAuthTries cuts the connection; with the file missing here it would offer none at all. A
 /// key file known not to be here ([`key_checkable`], a profile synced from another device) gets
@@ -388,7 +389,7 @@ pub fn profile_destination(p: &Value) -> String {
 /// An ssh the app starts without a terminal (or a test's stand-in), one builder for all of them
 /// (#866): `program` with `args` and `env` (`None`: removed), no console window on Windows, a
 /// session of its own elsewhere (`own_session`). Its stdio is the caller's; one that must not
-/// outlive the app is spawned through `manifold_askpass::tether::spawn`.
+/// outlive the app is spawned through `trunkr_askpass::tether::spawn`.
 pub fn hidden_command(
     program: &std::path::Path,
     args: &[String],
@@ -434,7 +435,7 @@ pub fn is_valid_session_id(id: &str) -> bool {
 
 /// What the keep-alive wrapper prints when it re-attaches to a running session (#1185): the init
 /// guard then types nothing, since whatever the commands were for already runs there.
-pub const REATTACH_MARKER: &str = "[Manifold] Re-attached";
+pub const REATTACH_MARKER: &str = "[Trunkr] Re-attached";
 
 /// The remote command of a keep-alive pane, as one argv element: `tmux new-session -A` creates or
 /// attaches, after `has-session` said which (echoed as two words, so the command line itself never
@@ -445,14 +446,14 @@ pub fn keep_alive_command(session_id: &str) -> Option<String> {
     if !is_valid_session_id(session_id) {
         return None;
     }
-    let s = format!("manifold-{session_id}");
+    let s = format!("{TMUX_PREFIX}{session_id}");
     Some(format!(
         concat!(
             "sh -c 'command -v tmux >/dev/null 2>&1 && ",
             "{{ tmux has-session -t {s} 2>/dev/null && ",
-            "echo \"[Manifold]\" \"Re-attached to the running tmux session.\"; ",
+            "echo \"[Trunkr]\" \"Re-attached to the running tmux session.\"; ",
             "exec tmux new-session -A -s {s}; }}",
-            " || {{ echo \"[Manifold] tmux not found on this host - session will NOT persist.\"; ",
+            " || {{ echo \"[Trunkr] tmux not found on this host - session will NOT persist.\"; ",
             "exec \"${{SHELL:-sh}}\" -l; }}'"
         ),
         s = s
@@ -515,7 +516,7 @@ fn copy_name(base: &str, existing: &[&str]) -> String {
 
 /// On a profile without a stored password: the user removed it by hand. Without this a device that
 /// merely lost its `passwordEnc` looks the same in Settings Sync, which must heal that one and let
-/// this one go (`manifold_sync::payload::apply`). It names what it removed by the [`SECRET_ID`]
+/// this one go (`trunkr_sync::payload::apply`). It names what it removed by the [`SECRET_ID`]
 /// beside it, so it takes that copy and no newer one, whatever order the devices sync in.
 pub const SECRET_REMOVED: &str = "secretRemoved";
 
@@ -934,7 +935,7 @@ pub fn spawn_refusal(reference: &SshRef, profiles: &[Value]) -> String {
         return NO_PROFILE.into();
     };
     if let Some(problem) = ssh_options::list_problem(p.get("extraOptions")) {
-        return format!("This SSH profile has an option Manifold does not run ({problem}). {EDIT}");
+        return format!("This SSH profile has an option Trunkr does not run ({problem}). {EDIT}");
     }
     if field(p, "identityFile").is_some_and(network_key) {
         return format!("This SSH profile's key is on a network share. {EDIT}");
@@ -1454,7 +1455,9 @@ mod profile_tests {
         assert!(tmux.args.join(" ").contains("-o ConnectTimeout=15"));
         let n = tmux.args.len();
         assert_eq!(tmux.args[n - 2], "example.com");
-        assert!(tmux.args[n - 1].contains("tmux new-session -A -s manifold-abc12345"));
+        assert!(
+            tmux.args[n - 1].contains(&format!("tmux new-session -A -s {TMUX_PREFIX}abc12345"))
+        );
         for (p, id) in [(base(), Some("abc12345")), (ka.clone(), None), (ka, Some("BAD ID"))] {
             let args = resolve_spawn(&profile("p1"), &[p], id, &no_key).unwrap().args;
             assert_eq!(args.last().unwrap(), "example.com");
@@ -1467,12 +1470,13 @@ mod profile_tests {
     fn the_keep_alive_wrapper_is_exactly_this_one_liner() {
         let want = concat!(
             "sh -c 'command -v tmux >/dev/null 2>&1 && ",
-            "{ tmux has-session -t manifold-abc12345 2>/dev/null && ",
-            "echo \"[Manifold]\" \"Re-attached to the running tmux session.\"; ",
-            "exec tmux new-session -A -s manifold-abc12345; }",
-            " || { echo \"[Manifold] tmux not found on this host - session will NOT persist.\"; ",
+            "{ tmux has-session -t <session> 2>/dev/null && ",
+            "echo \"[Trunkr]\" \"Re-attached to the running tmux session.\"; ",
+            "exec tmux new-session -A -s <session>; }",
+            " || { echo \"[Trunkr] tmux not found on this host - session will NOT persist.\"; ",
             "exec \"${SHELL:-sh}\" -l; }'"
-        );
+        )
+        .replace("<session>", &format!("{TMUX_PREFIX}abc12345"));
         let cmd = keep_alive_command("abc12345").unwrap();
         assert_eq!(cmd, want);
         assert_eq!(cmd.matches('\'').count(), 2);
@@ -1720,7 +1724,7 @@ mod profile_tests {
         assert_eq!(gone, "SSH profile no longer exists. Pick another target for this pane");
         let bad_option = with(base(), "extraOptions", json!(["-o ProxyCommand=sh"]));
         let option = spawn_refusal(&profile("p1"), &[bad_option]);
-        let want = "This SSH profile has an option Manifold does not run (SSH option not allowed: \
+        let want = "This SSH profile has an option Trunkr does not run (SSH option not allowed: \
                     ProxyCommand). Edit it in Settings";
         assert_eq!(option, want);
         let fields = spawn_refusal(&profile("p1"), &[with(base(), "host", json!("-x"))]);

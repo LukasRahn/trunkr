@@ -31,19 +31,19 @@ use gpui::{
     Stateful, Subscription, Window, canvas, container_query, div, fill, linear_color_stop,
     linear_gradient, outline, point, prelude::*, px, size,
 };
-use manifold_core::browser_pane::{
+use serde_json::Value;
+use trunkr_core::browser_pane::{
     DEV_PORTS, Device, FEEDS, Kept, LeafState, PageBox, Refusal, Zone, around, dev_url, file_input,
     is_local_page, is_local_url, normalize_input, parse_recent, preview_viewport, zoom_step,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::flags::Flags;
-use manifold_core::layout::Rect;
-use manifold_core::page_files::{FileServer, html_file};
-use manifold_ui::{
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::flags::Flags;
+use trunkr_core::layout::Rect;
+use trunkr_core::page_files::{FileServer, html_file};
+use trunkr_ui::{
     Button, MenuFamily, MenuItem, Size, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome,
     hsla, info_tip, mono_font, open_dropdown,
 };
-use serde_json::Value;
 
 use crate::icons::{self, icon};
 
@@ -59,11 +59,11 @@ pub const FOLLOW_AGENT: &str = "feedsFollowAgent";
 
 /// The folders an HTML file's page never reads the whole of (#691): the home folder, those a
 /// download lands in, and the temp folders, which hold every program's files: this user's, and
-/// `/tmp` where that is another one (macOS) ([`manifold_core::page_files::html_file`]).
+/// `/tmp` where that is another one (macOS) ([`trunkr_core::page_files::html_file`]).
 pub fn wide_folders() -> Vec<std::path::PathBuf> {
     let unix = |path: &str| cfg!(unix).then(|| std::path::PathBuf::from(path));
     let folders = [
-        manifold_config::paths::home_dir(),
+        trunkr_config::paths::home_dir(),
         dirs::download_dir(),
         dirs::desktop_dir(),
         dirs::document_dir(),
@@ -102,7 +102,7 @@ fn recent(cx: &mut App) -> Vec<(String, String)> {
 /// A local page loaded: it leads the recent list, here and in its file.
 #[cfg(page)]
 fn remember(url: &str, title: &str, cx: &mut App) {
-    use manifold_core::browser_pane::{push_recent, recent_json};
+    use trunkr_core::browser_pane::{push_recent, recent_json};
     let mut list = recent(cx);
     let before = list.clone();
     push_recent(&mut list, url, title);
@@ -111,7 +111,7 @@ fn remember(url: &str, title: &str, cx: &mut App) {
     }
     if let Some(file) = recent_file(cx)
         && let Err(e) =
-            manifold_config::atomic::write_atomic(&file, recent_json(&list).to_string().as_bytes())
+            trunkr_config::atomic::write_atomic(&file, recent_json(&list).to_string().as_bytes())
     {
         log::error!("browser pane: recent pages not saved: {e}");
     }
@@ -537,7 +537,7 @@ impl BrowserPane {
                 }
             }
             PageEvent::Blocked(host) => {
-                manifold_ui::toast_refused(window, cx, format!("Blocked: {host}"))
+                trunkr_ui::toast_refused(window, cx, format!("Blocked: {host}"))
             }
             PageEvent::Focus(true) => cx.emit(BrowserEvent::Activate),
             PageEvent::Focus(false) => {}
@@ -571,7 +571,7 @@ impl BrowserPane {
     /// list holds that one's token.
     #[cfg_attr(not(page), allow(dead_code))]
     fn address_of(&self, url: &str) -> Option<String> {
-        use manifold_core::browser_pane::{allowed_url, top_frame_url};
+        use trunkr_core::browser_pane::{allowed_url, top_frame_url};
         match &self.files {
             Some(server) => server.file_of(url),
             None => allowed_url(url).or_else(|| top_frame_url(Zone::Feed, url)),
@@ -763,7 +763,7 @@ impl BrowserPane {
                 });
             }
         };
-        manifold_ui::confirm(window, cx, "Sign out of feeds?", body, "Sign out", "Cancel", asked);
+        trunkr_ui::confirm(window, cx, "Sign out of feeds?", body, "Sign out", "Cancel", asked);
     }
 
     /// The bar's last button: what has no button of its own, after those of `bar_acts` past the
@@ -874,7 +874,7 @@ impl BrowserPane {
                 // From a local page to a feed in the same page: a stopped pane's feed is silent.
                 self.sound();
             }
-            Err(refusal) => manifold_ui::toast_refused(window, cx, refusal.text()),
+            Err(refusal) => trunkr_ui::toast_refused(window, cx, refusal.text()),
         }
         cx.notify();
     }
@@ -1192,7 +1192,7 @@ impl BrowserPane {
             cx.listener(|this, _: &ClickEvent, window, cx| {
                 if !this.shown.url.is_empty() {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(this.shown.url.clone()));
-                    manifold_ui::toast(window, cx, "Address copied");
+                    trunkr_ui::toast(window, cx, "Address copied");
                 }
             }),
         );
@@ -1239,7 +1239,7 @@ impl BrowserPane {
         let more = bar_button("bp-more", icons::MORE, "More", opens, t)
             .w(px(room.more))
             .relative()
-            .child(manifold_ui::menu_anchor(manifold_ui::Align::Right))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -1266,7 +1266,7 @@ impl BrowserPane {
                     .text_color(hsla(t.text_faint))
                     // One line: the bar is as tall as a button, and a second would lie over the
                     // header.
-                    .child(manifold_ui::cut_text("bp-address-off", "localhost:5173")),
+                    .child(trunkr_ui::cut_text("bp-address-off", "localhost:5173")),
             )
         } else {
             field
@@ -1293,7 +1293,7 @@ impl BrowserPane {
             .debug_selector(|| "bp-device".into())
             .relative()
             // Over the tag's border, as `tag` gives it one.
-            .child(manifold_ui::menu_anchor(manifold_ui::Align::Left).inset(px(-1.0)))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left).inset(px(-1.0)))
             .map(|chip| match room.cut {
                 Some(w) => chip
                     .w(px(w))
@@ -1394,7 +1394,7 @@ impl BrowserPane {
         let rotated = self.state.rotated;
         let (holes, page_at) = (self.holes.clone(), self.page_at.clone());
         let (ground, line) = (hsla(t.bg), hsla(t.border_soft()));
-        let radius = manifold_ui::inner_rpx(tokens::RADIUS_MD);
+        let radius = trunkr_ui::inner_rpx(tokens::RADIUS_MD);
         #[cfg(page)]
         let page = self.page.clone();
         let empty = self.ready() && self.is_empty();
@@ -1423,7 +1423,7 @@ impl BrowserPane {
                         .gap(px(4.0))
                         .text_size(px(tokens::UI_FONT_SM))
                         .text_color(hsla(t.text_faint))
-                        .child(manifold_ui::cut_text("bp-note-text", text))
+                        .child(trunkr_ui::cut_text("bp-note-text", text))
                         .child(div().flex_none().child(info_tip("bp-note", tip))),
                 )
                 .children(tiles)
@@ -1557,7 +1557,7 @@ fn render_quick_start(
                 .gap(px(12.0))
                 .px(px(8.0))
                 .py(px(4.0))
-                .rounded(manifold_ui::rpx(tokens::CTL_RADIUS_SM))
+                .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
                 .text_size(px(tokens::UI_FONT_SM))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
@@ -1586,7 +1586,7 @@ fn render_quick_start(
             .items_center()
             .w(px(68.0))
             .py(px(6.0))
-            .rounded(manifold_ui::rpx(tokens::CTL_RADIUS_SM))
+            .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
             .border_1()
             .border_color(hsla(if up { t.accent } else { t.border }))
             .cursor_pointer()
@@ -1625,7 +1625,7 @@ fn render_quick_start(
             .w(px(96.0))
             .h(px(160.0))
             .p(px(10.0))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .bg(wash)
             .border_1()
             .border_color(hsla(white.with_alpha(0.08)))
@@ -1681,7 +1681,7 @@ fn bar_button(
         .justify_center()
         .w_full()
         .h(px(BAR_BUTTON))
-        .rounded(manifold_ui::rpx(5.0))
+        .rounded(trunkr_ui::rpx(5.0))
         .child(
             icon(glyph, 14.0)
                 .debug_selector(move || format!("{id}-icon"))
@@ -1706,7 +1706,7 @@ fn bar_button(
 fn tag(d: Stateful<Div>, t: &ChromeTheme) -> Stateful<Div> {
     d.flex_none()
         .px(px(6.0))
-        .rounded(manifold_ui::rpx(8.0))
+        .rounded(trunkr_ui::rpx(8.0))
         .text_size(px(tokens::UI_FONT_SM))
         .text_color(hsla(t.text_faint))
         .border_1()
@@ -1756,7 +1756,7 @@ pub fn note_page_support(window: Option<&Window>) {
         let _ = window;
         cfg!(page)
     };
-    manifold_core::flags::set_page_support(yes);
+    trunkr_core::flags::set_page_support(yes);
 }
 
 /// The page's box in the window, from its place in the stage.
@@ -1826,7 +1826,7 @@ fn physical(b: Bounds<Pixels>, scale: f32) -> windows::Win32::Foundation::RECT {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
-    use manifold_core::page_files::HtmlFile;
+    use trunkr_core::page_files::HtmlFile;
 
     /// A folder `mockups` with `a.html` in it.
     fn mockups() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -1842,7 +1842,7 @@ mod tests {
         url: &str,
         cx: &'a mut TestAppContext,
     ) -> (Entity<BrowserPane>, &'a mut VisualTestContext) {
-        cx.update(manifold_ui::init);
+        cx.update(trunkr_ui::init);
         let raw = serde_json::json!({"url": url});
         cx.add_window_view(|window, cx| {
             BrowserPane::new(&raw, Some(1), Holes::default(), window, cx)
@@ -1881,7 +1881,7 @@ mod tests {
 
     /// The pane in a wide window, `width` wide, as a split makes it.
     struct Narrow {
-        overlay: Entity<manifold_ui::OverlayHost>,
+        overlay: Entity<trunkr_ui::OverlayHost>,
         pane: Entity<BrowserPane>,
         width: f32,
     }
@@ -1889,7 +1889,7 @@ mod tests {
     impl Render for Narrow {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let pane = div().w(px(self.width)).h(px(400.0)).child(self.pane.clone());
-            manifold_ui::window_root(pane, &self.overlay)
+            trunkr_ui::window_root(pane, &self.overlay)
         }
     }
 
@@ -1898,10 +1898,10 @@ mod tests {
         device: Device,
         cx: &mut TestAppContext,
     ) -> (Entity<Narrow>, &mut VisualTestContext) {
-        cx.update(manifold_ui::init);
+        cx.update(trunkr_ui::init);
         let local = "http://localhost:5173/";
         let (host, cx) = cx.add_window_view(|window, cx| Narrow {
-            overlay: manifold_ui::OverlayHost::install(window, cx),
+            overlay: trunkr_ui::OverlayHost::install(window, cx),
             pane: cx.new(|cx| {
                 let raw = serde_json::json!({"url": local});
                 let mut pane = BrowserPane::new(&raw, Some(1), Holes::default(), window, cx);
@@ -1945,9 +1945,8 @@ mod tests {
             cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
             cx.run_until_parked();
             // The tooltip's clock is the real one (`mono_ms`), its timer the test executor's.
-            let delay = std::time::Duration::from_millis(
-                manifold_core::timers::TooltipClock::DELAY_MS + 20,
-            );
+            let delay =
+                std::time::Duration::from_millis(trunkr_core::timers::TooltipClock::DELAY_MS + 20);
             std::thread::sleep(delay);
             cx.executor().advance_clock(delay);
             cx.run_until_parked();

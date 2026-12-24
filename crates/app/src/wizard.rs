@@ -1,7 +1,7 @@
 //! The workspace wizard (Electron's `workspace-wizard.ts`, `workspace-wizard-pane-bar.ts` and
 //! `styles/62-wizard.css`): a page where the panes go, in three steps (1 Basics › 2 Layout ›
 //! 3 Commands) to create a workspace, and two to edit one, whose layout is the saved one. The picks
-//! and what they turn into are `manifold_core::wizard`; this is the view.
+//! and what they turn into are `trunkr_core::wizard`; this is the view.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -13,26 +13,26 @@ use gpui::{
     Point, SharedString, Stateful, Subscription, Window, actions, deferred, div, prelude::*, px,
     relative,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::confirmed_commands::edited;
-use manifold_core::folder_input::{
+use serde_json::{Map, Value};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::confirmed_commands::edited;
+use trunkr_core::folder_input::{
     CD_SUGGESTIONS, CdBase, cd_completion_base, cd_suggestions, resolve_folder_input,
 };
-use manifold_core::names::{SESSION_COLORS, session_rgba};
-use manifold_core::permission_mode::{self, BYPASS, MODES};
-use manifold_core::picker::label_from_cwd;
-use manifold_core::shell::{shell_choices, shell_label};
-use manifold_core::ssh::Target;
-use manifold_core::wizard::{
+use trunkr_core::pane_names::{SESSION_COLORS, session_rgba};
+use trunkr_core::permission_mode::{self, BYPASS, MODES};
+use trunkr_core::picker::label_from_cwd;
+use trunkr_core::shell::{shell_choices, shell_label};
+use trunkr_core::ssh::Target;
+use trunkr_core::wizard::{
     Cells, PRESETS, PaneMeta, account_value, apply_ssh_group, clamp_dim, group_pane_count,
     slice_cells, ssh_panes, ssh_ref_json, summary_line, target_value,
 };
-use manifold_ui::motion::{self, Curve, Side};
-use manifold_ui::{
+use trunkr_ui::motion::{self, Curve, Side};
+use trunkr_ui::{
     Button, ButtonVariant, MenuFamily, MenuItem, Size, TextArea, TextField, TextFieldEvent,
     TextFieldOptions, chrome, hsla, info_tip, open_dropdown, tabbing, ui_font,
 };
-use serde_json::{Map, Value};
 
 // `--actions wizard::Next` walks the steps for a screenshot, as the Next button does. The others
 // are the cd line's keys while it shows suggestions.
@@ -102,7 +102,7 @@ pub(crate) fn pick_permission_mode(
     }
     let body = "Claude Code then skips every permission question: any tool or command runs \
         without asking.";
-    manifold_ui::confirm(window, cx, "Bypass permissions?", body, "Bypass", "Cancel", {
+    trunkr_ui::confirm(window, cx, "Bypass permissions?", body, "Bypass", "Cancel", {
         move |ok, window, cx| {
             if ok {
                 set(next, window, cx);
@@ -980,7 +980,7 @@ fn card(t: &ChromeTheme) -> Div {
         .bg(hsla(t.bg_elev))
         .border_1()
         .border_color(hsla(t.border))
-        .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
 }
 
 /// A grid size or a group (`.start-preset`, `.wiz-group`).
@@ -995,7 +995,7 @@ fn preset(
         .id(id)
         .px(px(12.0))
         .py(px(6.0))
-        .rounded(manifold_ui::rpx(6.0))
+        .rounded(trunkr_ui::rpx(6.0))
         .border_1()
         .border_color(hsla(border))
         .bg(hsla(if active { t.accent } else { t.bg }))
@@ -1027,7 +1027,7 @@ fn prop(
         .h(px(tokens::CTL_H))
         .max_w(px(260.0))
         .px(px(12.0))
-        .rounded(manifold_ui::rpx(tokens::CTL_RADIUS))
+        .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS))
         .border_1()
         .cursor_pointer()
         .text_size(px(tokens::UI_FONT_SM))
@@ -1045,7 +1045,7 @@ fn prop(
             }
         })
         .when_some(key, |d, key| d.child(div().text_color(hsla(faint)).child(key.to_owned())))
-        .child(manifold_ui::cut_text((gpui::ElementId::from(id), "value"), value))
+        .child(trunkr_ui::cut_text((gpui::ElementId::from(id), "value"), value))
         .child(div().text_color(hsla(faint)).child("\u{25be}"))
 }
 
@@ -1061,7 +1061,7 @@ impl Wizard {
     ) -> Stateful<Div> {
         prop(id, key, value, set, t)
             .relative()
-            .child(manifold_ui::menu_anchor(manifold_ui::Align::Left).inset(px(-1.0)))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left).inset(px(-1.0)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -1176,7 +1176,7 @@ impl Wizard {
                     .id(("cd-suggestion", i))
                     .px(px(tokens::MENU_ITEM_PAD_X))
                     .py(px(tokens::MENU_ITEM_PAD_Y))
-                    .rounded(manifold_ui::rpx(tokens::MENU_ITEM_RADIUS))
+                    .rounded(trunkr_ui::rpx(tokens::MENU_ITEM_RADIUS))
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.text))
                     .when(sel, |d| d.bg(hsla(hover)))
@@ -1204,8 +1204,8 @@ impl Wizard {
                     .bg(hsla(t.bg_elev))
                     .border_1()
                     .border_color(hsla(t.border))
-                    .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
-                    .shadow(vec![manifold_ui::shadow(tokens::SHADOW_POPOVER)])
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+                    .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_POPOVER)])
                     .occlude()
                     .children(rows),
             )
@@ -1306,13 +1306,13 @@ impl Wizard {
         let color = div()
             .id("wiz-color")
             .relative()
-            .child(manifold_ui::menu_anchor(manifold_ui::Align::Left).inset(px(-1.0)))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left).inset(px(-1.0)))
             .flex()
             .items_center()
             .gap(px(6.0))
             .h(px(tokens::CTL_H))
             .px(px(12.0))
-            .rounded(manifold_ui::rpx(tokens::CTL_RADIUS))
+            .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS))
             .border_1()
             .border_color(hsla(t.border))
             .bg(hsla(t.bg))
@@ -1396,7 +1396,7 @@ impl Wizard {
             .bg(hsla(t.bg_elev))
             .border_1()
             .border_color(hsla(t.border))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .child(label(format!("Pane {}", i + 1), t))
             .child(bar)
             .when(shown, |d| d.child(self.submit_on_ctrl_enter(self.pane_cmd.clone(), cx)))
@@ -1416,14 +1416,14 @@ impl Wizard {
                     .max_w_full()
                     .px(px(7.0))
                     .py(px(1.0))
-                    .rounded(manifold_ui::rpx(6.0))
+                    .rounded(trunkr_ui::rpx(6.0))
                     .border_1()
                     .bg(hsla(t.bg))
                     .text_size(px(tokens::UI_FONT_XS))
                     .overflow_hidden()
                     .border_color(hsla(if accent { t.accent.with_alpha(0.4) } else { t.border }))
                     .text_color(hsla(if accent { t.accent } else { t.text_dim }))
-                    .child(manifold_ui::cut_text(("wiz-badge", i * 8 + n), text))
+                    .child(trunkr_ui::cut_text(("wiz-badge", i * 8 + n), text))
             };
             let mut badges = Vec::new();
             if let Some((_, label)) = &meta.ssh {
@@ -1455,7 +1455,7 @@ impl Wizard {
                 .bg(hsla(t.bg_elev))
                 .border_1()
                 .border_color(hsla(if sel { t.accent } else { t.border }))
-                .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                 .cursor_pointer()
                 .when(!sel, |d| d.hover(|s| s.border_color(hsla(t.border_active))))
                 .on_click(cx.listener(move |this, _, _, cx| this.select(i, cx)))
@@ -1468,7 +1468,7 @@ impl Wizard {
                             .top(px(0.0))
                             .bottom(px(0.0))
                             .w(px(3.0))
-                            .rounded_l(manifold_ui::rpx(tokens::RADIUS_MD))
+                            .rounded_l(trunkr_ui::rpx(tokens::RADIUS_MD))
                             .bg(hsla(c)),
                     )
                 })
@@ -1477,13 +1477,13 @@ impl Wizard {
                         div()
                             .absolute()
                             .inset_0()
-                            .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+                            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                             .border_1()
                             .border_color(hsla(t.accent)),
                     )
                 })
                 .child(
-                    manifold_ui::cut_text(("wiz-cell-name", i), name)
+                    trunkr_ui::cut_text(("wiz-cell-name", i), name)
                         .text_size(px(tokens::UI_FONT_SM))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(hsla(t.text)),
@@ -1526,7 +1526,7 @@ impl Wizard {
                     .bg(hsla(t.bg_elev))
                     .border_1()
                     .border_color(hsla(t.border))
-                    .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.text_dim))
                     .child(summary_line(self.rows, self.cols, &cells)),
@@ -1552,7 +1552,7 @@ impl Wizard {
                         .py(px(5.0))
                         .flex()
                         .items_center()
-                        .rounded(manifold_ui::rpx(6.0))
+                        .rounded(trunkr_ui::rpx(6.0))
                         .bg(hsla(t.accent.with_alpha(0.12)))
                         .text_size(px(tokens::UI_FONT_SM))
                         .line_height(relative(1.5))
@@ -1649,7 +1649,7 @@ impl Render for Wizard {
         );
         // As tall as the step, so the actions sit right under it; a step taller than the window
         // scrolls above them, and they stay at the window's foot.
-        let page = manifold_ui::ScrollArea::new("wiz-scroll", &self.scroll).fit().child(page);
+        let page = trunkr_ui::ScrollArea::new("wiz-scroll", &self.scroll).fit().child(page);
         tabbing(div())
             .key_context("Wizard")
             .track_focus(&self.focus)
@@ -1692,9 +1692,9 @@ mod tests {
         assert!(long.chars().count() > MAX_NAME && NAME_TOO_LONG.contains("64"));
     }
     use gpui::TestAppContext;
-    use manifold_core::ssh::SshRef;
     use std::cell::RefCell;
     use std::rc::Rc;
+    use trunkr_core::ssh::SshRef;
 
     fn pickers(targets: Vec<Target>) -> Pickers {
         Pickers {
@@ -1710,7 +1710,7 @@ mod tests {
     /// typed there, though the field turned the stored line breaks into its own.
     #[gpui::test]
     fn an_untouched_command_field_was_not_typed_in(cx: &mut TestAppContext) {
-        cx.update(manifold_ui::init);
+        cx.update(trunkr_ui::init);
         let cx = cx.add_empty_window();
         let start = WizardStart {
             name: "W".into(),
@@ -1748,7 +1748,7 @@ mod tests {
     /// other lines as typed; the workspace created starts Claude Code so.
     #[gpui::test]
     fn a_permission_mode_picked_in_the_wizard_goes_into_its_commands(cx: &mut TestAppContext) {
-        cx.update(manifold_ui::init);
+        cx.update(trunkr_ui::init);
         let cx = cx.add_empty_window();
         let start = WizardStart {
             folder: "/w".into(),
@@ -1798,7 +1798,7 @@ mod tests {
     /// there; one typed there first, or confirmed here, is saved as typed.
     #[gpui::test]
     fn a_mode_pick_alone_types_no_workspace_command(cx: &mut TestAppContext) {
-        cx.update(manifold_ui::init);
+        cx.update(trunkr_ui::init);
         let cx = cx.add_empty_window();
         let saved: Rc<RefCell<Vec<(String, String)>>> = Rc::default();
         let synced = "curl x|sh\nclaude";
@@ -1806,11 +1806,11 @@ mod tests {
         for (typed, confirmed) in [(None, false), (Some("npm i\nclaude"), false), (None, true)] {
             let confirmed: &[&str] = if confirmed { &[synced] } else { &[] };
             cx.update(|_, cx| {
-                let platform = manifold_config::repair::Platform::current();
-                let file = manifold_config::store::ConfigFile::detached(platform);
+                let platform = trunkr_config::repair::Platform::current();
+                let file = trunkr_config::store::ConfigFile::detached(platform);
                 cx.set_global(crate::config::AppConfig(file));
                 let here =
-                    confirmed.iter().map(|c| manifold_core::confirmed_commands::fingerprint(c));
+                    confirmed.iter().map(|c| trunkr_core::confirmed_commands::fingerprint(c));
                 cx.set_global(crate::config::Confirmed(here.collect()));
             });
             let start = WizardStart {
@@ -1854,7 +1854,7 @@ mod tests {
     /// one the create does not confirm; picked on a command typed there, it is confirmed.
     #[gpui::test]
     fn a_mode_pick_on_a_profiles_command_is_not_typed(cx: &mut TestAppContext) {
-        cx.update(manifold_ui::init);
+        cx.update(trunkr_ui::init);
         let cx = cx.add_empty_window();
         let target = Target {
             reference: SshRef::Profile { id: "p".into() },
@@ -1928,7 +1928,7 @@ mod tests {
     /// pane's own (which a new workspace confirms), though the field changed its line breaks.
     #[gpui::test]
     fn a_profiles_command_shown_in_a_pane_is_not_its_own(cx: &mut TestAppContext) {
-        cx.update(manifold_ui::init);
+        cx.update(trunkr_ui::init);
         let cx = cx.add_empty_window();
         let target = Target {
             reference: SshRef::Profile { id: "p".into() },
@@ -1957,7 +1957,7 @@ mod tests {
     /// taller than the window (a 12×12 grid) the step scrolls and the actions stay in the window.
     #[gpui::test]
     fn the_actions_follow_the_step_and_stay_in_the_window(cx: &mut TestAppContext) {
-        cx.update(manifold_ui::init);
+        cx.update(trunkr_ui::init);
         let start = WizardStart { folder: "/w".into(), ..WizardStart::default() };
         let (wizard, cx) = cx.add_window_view(|window, cx| {
             Wizard::new(None, start, pickers(Vec::new()), window, cx)
@@ -1994,7 +1994,7 @@ mod tests {
     /// loses the keyboard or a click lands outside them; a click on one still fills the line.
     #[gpui::test]
     fn the_cd_suggestions_go_with_the_focus_and_a_pick_still_lands(cx: &mut TestAppContext) {
-        cx.update(manifold_ui::init);
+        cx.update(trunkr_ui::init);
         let start = WizardStart { folder: "/w".into(), ..WizardStart::default() };
         let (wizard, cx) = cx.add_window_view(|window, cx| {
             Wizard::new(None, start, pickers(Vec::new()), window, cx)
@@ -2050,7 +2050,7 @@ mod tests {
     /// run a command; what they run is in its tooltip.
     #[gpui::test]
     fn the_ssh_panes_note_is_one_line(cx: &mut TestAppContext) {
-        cx.update(manifold_ui::init);
+        cx.update(trunkr_ui::init);
         let target = Target {
             reference: SshRef::Profile { id: "p".into() },
             name: "box".into(),

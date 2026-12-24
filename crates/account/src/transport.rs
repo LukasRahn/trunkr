@@ -2,9 +2,9 @@
 //! another, never an error. Status 0 = no answer. Behind a trait, so the manager's tests run
 //! without a network.
 
-use manifold_secrets::Zeroizing;
 use serde_json::{Map, Value};
 use std::time::Duration;
+use trunkr_secrets::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Method {
@@ -62,7 +62,7 @@ pub struct HttpTransport {
 }
 
 impl HttpTransport {
-    /// HTTPS only, redirects too (#511), but in a debug build, whose `MANIFOLD_API_URL` may name
+    /// HTTPS only, redirects too (#511), but in a debug build, whose `TRUNKR_API_URL` may name
     /// a local `http://` server.
     pub fn new() -> HttpTransport {
         HttpTransport::with_https_only(!cfg!(debug_assertions))

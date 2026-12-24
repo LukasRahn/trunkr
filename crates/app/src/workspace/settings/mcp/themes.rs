@@ -7,10 +7,10 @@
 use gpui::{
     AnyElement, App, Context, Div, Entity, SharedString, WeakEntity, Window, div, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::gallery::{Entry, InstalledTheme, Preview};
-use manifold_core::library_items::github_page;
-use manifold_ui::{
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::gallery::{Entry, InstalledTheme, Preview};
+use trunkr_core::library_items::github_page;
+use trunkr_ui::{
     Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, Size, TextField, chrome, confirm,
     hsla, mono_font, open_dialog, toast, toast_refused,
 };
@@ -38,7 +38,7 @@ pub(super) fn picture(p: &Preview, width: f32) -> Div {
     };
     let dot = move |x: f32, y: f32, colour: Rgba| block(x, y, 4.0, 4.0, colour).rounded_full();
     let bar = move |x: f32, y: f32, w: f32, h: f32, colour: Rgba| {
-        block(x, y, w, h, colour).rounded(manifold_ui::rpx(u))
+        block(x, y, w, h, colour).rounded(trunkr_ui::rpx(u))
     };
     let states = p.states.into_iter().enumerate().flat_map(|(i, colour)| {
         let y = 13.0 + i as f32 * 7.0;
@@ -46,14 +46,14 @@ pub(super) fn picture(p: &Preview, width: f32) -> Div {
     });
     let ansi = [red, green, yellow, blue].into_iter().enumerate();
     let ansi = ansi.map(|(i, colour)| dot(29.0 + i as f32 * 6.0, 45.0, colour));
-    let card = block(25.0, 12.0, 66.0, 18.0, elev).rounded(manifold_ui::rpx(2.0 * u));
+    let card = block(25.0, 12.0, 66.0, 18.0, elev).rounded(trunkr_ui::rpx(2.0 * u));
     div()
         .relative()
         .flex_none()
         .w(px(96.0 * u))
         .h(px(60.0 * u))
         .overflow_hidden()
-        .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .border_1()
         .border_color(hsla(border))
         .bg(hsla(ground))
@@ -63,8 +63,8 @@ pub(super) fn picture(p: &Preview, width: f32) -> Div {
         .child(card.border_1().border_color(hsla(border)))
         .child(bar(29.0, 16.0, 30.0, 3.0, text))
         .child(bar(29.0, 22.0, 22.0, 2.0, faint))
-        .child(block(72.0, 17.0, 14.0, 6.0, accent).rounded(manifold_ui::rpx(1.5 * u)))
-        .child(block(25.0, 34.0, 66.0, 22.0, back).rounded(manifold_ui::rpx(2.0 * u)))
+        .child(block(72.0, 17.0, 14.0, 6.0, accent).rounded(trunkr_ui::rpx(1.5 * u)))
+        .child(block(25.0, 34.0, 66.0, 22.0, back).rounded(trunkr_ui::rpx(2.0 * u)))
         .child(bar(29.0, 38.0, 34.0, 2.0, fore))
         .children(ansi)
 }
@@ -306,13 +306,13 @@ fn trial_bar(
         .bg(hsla(t.accent.with_alpha(0.08)))
         .border_1()
         .border_color(hsla(t.accent.with_alpha(0.45)))
-        .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
         .child(said)
         .child(ctrl.child(tagged("lib-theme-trial-back", back)).children(install))
 }
 
 /// What the gallery's list is, in its ⓘ.
-const THEME_LIST: &str = "Themes from the Manifold gallery on GitHub, each at the commit the \
+const THEME_LIST: &str = "Themes from the Trunkr gallery on GitHub, each at the commit the \
                           list names. The list is signed, and every file is checked against it.";
 
 /// The Themes part: what is installed, then the gallery's list under its search.
@@ -415,7 +415,7 @@ impl Render for InstallTheme {
             .bg(hsla(t.bg))
             .border_1()
             .border_color(hsla(t.border))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .font_family(mono_font())
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text))

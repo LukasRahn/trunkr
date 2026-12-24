@@ -11,7 +11,7 @@ param(
 # 2. A plain start on a throwaway data folder, so the run owns it and holds Bring to front: a
 #    picture of the window and of the whole screen (the frameless title bar on the desktop).
 # 3. Another app comes to the front (an Alt tap and SetForegroundWindow), then a real
-#    Ctrl+Alt+1: Manifold must be the foreground window within 10 s (hotkey.txt, before-hotkey.png, after-hotkey.png).
+#    Ctrl+Alt+1: Trunkr must be the foreground window within 10 s (hotkey.txt, before-hotkey.png, after-hotkey.png).
 # Exits 1 when the scenario or the key check failed.
 $ErrorActionPreference = 'Stop'
 # Real clicks and keys go to whatever window is in front: never on a desktop somebody works at.
@@ -154,7 +154,7 @@ try {
   $otherWindow = Wait-Titled 'Another app' 30
   if ($otherWindow -eq [IntPtr]::Zero) { throw 'the other app showed no window within 30 s' }
   Start-Sleep -Seconds 1
-  # Not a click: the form lies inside Manifold's window and may open behind it. Windows lets a
+  # Not a click: the form lies inside Trunkr's window and may open behind it. Windows lets a
   # process take the foreground once it sent the last input: an Alt tap first.
   [Look]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
   [Look]::keybd_event(0x12, 0, 0x0002, [UIntPtr]::Zero)
@@ -175,17 +175,17 @@ try {
   $front = Wait-Foreground $app.Id 10
   Start-Sleep -Milliseconds 500
   Save-Screen (Join-Path $Out 'after-hotkey.png')
-  $line = if ($front) { "PASS Ctrl+Alt+1 brought Manifold (pid $($app.Id)) to the front" }
-    else { "FAIL Ctrl+Alt+1: the foreground window is pid $([Look]::ForegroundPid()), not Manifold's $($app.Id)" }
+  $line = if ($front) { "PASS Ctrl+Alt+1 brought Trunkr (pid $($app.Id)) to the front" }
+    else { "FAIL Ctrl+Alt+1: the foreground window is pid $([Look]::ForegroundPid()), not Trunkr's $($app.Id)" }
   $line
   Set-Content (Join-Path $Out 'hotkey.txt') $line
-  if (-not $front) { $failed += 'Ctrl+Alt+1 did not bring Manifold to the front' }
+  if (-not $front) { $failed += 'Ctrl+Alt+1 did not bring Trunkr to the front' }
 } catch {
   $failed += $_.Exception.Message
 } finally {
   foreach ($p in $started) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
   # What a plain start kept running (KEEP_TERMINALS): the runner is thrown away, but the job waits.
-  Get-Process manifold-holder -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Get-Process trunkr-holder -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   if ($data) { Save-Logs $data 'app' }
 }
 

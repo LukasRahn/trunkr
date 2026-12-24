@@ -5,8 +5,8 @@
 //!
 //! SAFETY RULES, in the order a transfer meets them:
 //! 1. Every name that becomes a DESTINATION path segment is checked for the destination first
-//!    ([`manifold_core::sftp::safe_local_name`] on this device,
-//!    [`manifold_core::sftp::safe_remote_name`] on a host). One that fails is
+//!    ([`trunkr_core::sftp::safe_local_name`] on this device,
+//!    [`trunkr_core::sftp::safe_remote_name`] on a host). One that fails is
 //!    SKIPPED and counted, never repaired: a repaired name can alias a file that is already there.
 //!    On a download a server chose these names.
 //! 2. Every destination path is checked again to sit strictly inside the destination folder after
@@ -16,7 +16,7 @@
 //!    loop never ends, and `README -> ~/.ssh/id_ed25519` in a cloned folder would upload the key.
 //!    Only a link the user selected by name is followed, and only to a file.
 //! 4. A folder is never copied into itself, and a file never onto itself.
-//! 5. Bytes go to a hidden `.manifold-part-…` file first (opened only where nothing is, so never
+//! 5. Bytes go to a hidden [`names::PART_PREFIX`]`…` file first (opened only where nothing is, so never
 //!    through a planted link) and are renamed into place once complete, under one engine-wide lock
 //!    that checks the name again. The user's file is never opened for writing, so a failed read, a
 //!    cancel or a crash cannot empty or delete it, and two writers can never both take one free
@@ -31,9 +31,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Instant;
+use trunkr_core::names;
 
 use icu_normalizer::ComposingNormalizerBorrowed;
-use manifold_core::sftp::{Kind, LinkTo, keep_both_name};
+use trunkr_core::sftp::{Kind, LinkTo, keep_both_name};
 
 use crate::fs::{Fs, WriteFile, is_inside};
 use crate::session::{Error, ErrorKind, Result};
@@ -1320,7 +1321,7 @@ fn create_part(
     mode: Option<u32>,
 ) -> Result<(String, Box<dyn WriteFile>)> {
     for _ in 0..ROUNDS {
-        let temp = to.join(parent, &format!(".manifold-part-{}", random_tag()));
+        let temp = to.join(parent, &format!("{}{}", names::PART_PREFIX, random_tag()));
         match to.create_new(&temp, mode) {
             Ok(write) => return Ok((temp, write)),
             // SFTP v3 has no status for a taken name, so the look tells.

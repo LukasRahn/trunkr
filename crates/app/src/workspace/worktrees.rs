@@ -1,6 +1,6 @@
 //! "Manage worktrees…" in the git badge's menu (Electron's `worktree-dialog.ts`, #743): every
 //! worktree of the pane's repository, one row each, with a ✕ on the rows that may go. What may go and what a
-//! removal takes along is `manifold_git`'s, decided again from a fresh `git worktree list` on every
+//! removal takes along is `trunkr_git`'s, decided again from a fresh `git worktree list` on every
 //! removal; this only hides the ✕ where git would refuse anyway. Nothing goes without a click and a
 //! confirm, and `--force` only after git itself refused for uncommitted changes and the user said
 //! yes to losing exactly those.
@@ -12,10 +12,10 @@ use gpui::{
     App, Context, ElementId, Entity, ScrollHandle, SharedString, WeakEntity, Window, div,
     prelude::*, px,
 };
-use manifold_core::chrome::tokens;
-use manifold_git::service::{Git, RemoveFailed, Removed};
-use manifold_git::worktrees::{Row, removal_confirm_body, row_meta};
-use manifold_ui::{
+use trunkr_core::chrome::tokens;
+use trunkr_git::service::{Git, RemoveFailed, Removed};
+use trunkr_git::worktrees::{Row, removal_confirm_body, row_meta};
+use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, IconButton, IconKind, ListRow, Pressed, ScrollArea, Tip,
     chrome, confirm, hsla, open_dialog,
 };
@@ -203,7 +203,7 @@ impl Render for WorktreeList {
                 .mb(px(10.0))
                 .border_1()
                 .border_color(hsla(t.border))
-                .rounded(manifold_ui::rpx(10.0))
+                .rounded(trunkr_ui::rpx(10.0))
                 .overflow_hidden()
                 .child(ScrollArea::new("wt-list", &self.scroll).fit().children(rows))
         });
@@ -233,7 +233,7 @@ impl Workspace {
     }
 
     /// A pane's name and its tab's; a torn-off pane's tab is the one it came from.
-    pub(super) fn worktree_label(&self, id: manifold_core::layout::PaneId) -> String {
+    pub(super) fn worktree_label(&self, id: trunkr_core::layout::PaneId) -> String {
         let name = self.pane_label(id);
         let name = if name.is_empty() { "Pane" } else { name.as_ref() };
         match self.tab_index_of_pane(id) {

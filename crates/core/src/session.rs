@@ -67,7 +67,7 @@ pub struct Restored {
     /// The Claude Code session each local pane was running (#1224), by pane: what a resume would
     /// continue. The trees themselves carry none. A pane id the session names twice has none, so
     /// a session never lands on another pane than its own. Not checked here: the id's shape, and
-    /// whether Claude Code still has it (`manifold_pulse::agent_session`).
+    /// whether Claude Code still has it (`trunkr_pulse::agent_session`).
     pub sessions: HashMap<PaneId, String>,
 }
 

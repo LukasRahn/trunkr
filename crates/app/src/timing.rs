@@ -1,4 +1,4 @@
-//! Startup timing for the measurements in Manifold#1370: with `--timing <file>`, appends
+//! Startup timing for the measurements in `bench/`: with `--timing <file>`, appends
 //! `<label> <ms since main started>` lines to that file. Without the flag every call is a no-op.
 //! Apart from that, every boot writes its phases to the data folder's `boot.log`.
 
@@ -10,7 +10,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use manifold_config::log::{BootPhase, BootTimings, append_rotating_log};
+use trunkr_config::log::{BootPhase, BootTimings, append_rotating_log};
 
 static START: OnceLock<Instant> = OnceLock::new();
 static FILE: OnceLock<PathBuf> = OnceLock::new();
@@ -55,7 +55,7 @@ pub fn boot(phase: BootPhase) {
     write_boot(|t| t.mark(phase, ms));
 }
 
-/// The line without a first frame, [`manifold_config::log::BOOT_PAINT_DEADLINE_MS`] after the
+/// The line without a first frame, [`trunkr_config::log::BOOT_PAINT_DEADLINE_MS`] after the
 /// window: `reason` stands beside the missing `paint`.
 pub fn boot_flush(reason: &str) {
     write_boot(|t| t.flush(reason));

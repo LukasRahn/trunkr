@@ -2,7 +2,7 @@
 //! view over the notes Claude Code keeps for itself, `<profile>/projects/<cwd>/memory/*.md`. One
 //! bucket (profile × project) at a time, the active pane's unless the user picked another from the
 //! header, or All of them merged. The list is the panel; the open note is a document over the panes
-//! (#1215), [`NoteDoc`]. Where a note lives and what may be written is `manifold_pulse::memory`
+//! (#1215), [`NoteDoc`]. Where a note lives and what may be written is `trunkr_pulse::memory`
 //! and `notes` (gotcha 15); this module addresses buckets by [`BucketRef`], never by a path.
 
 use std::borrow::Cow;
@@ -17,20 +17,20 @@ use gpui::{
     SharedString, Stateful, StyledText, Subscription, Task, TextRun, WeakEntity, Window, actions,
     div, prelude::*, px, relative,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::layout::PaneId;
-use manifold_core::markdown::{self, Block, Link, Rich};
-use manifold_pulse::memory::sync::signature;
-use manifold_pulse::memory::{
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::layout::PaneId;
+use trunkr_core::markdown::{self, Block, Link, Rich};
+use trunkr_pulse::memory::sync::signature;
+use trunkr_pulse::memory::{
     Bucket, BucketRef, Profile, create_memory_note, delete_memory_note, group_buckets,
     list_memory_buckets, mangle_project_dir, memory_dir_for, move_memory_note,
 };
-use manifold_pulse::notes::{
+use trunkr_pulse::notes::{
     Expect, Graph, Note, NoteError, Stamp, normalize_slug, note_path_in, read_graph_from_dir,
     read_note_from_dir, search_notes_in_dir, slug_refusal, strip_frontmatter, write_note_in_dir,
 };
-use manifold_pulse::send::note_line;
-use manifold_ui::{
+use trunkr_pulse::send::note_line;
+use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, IconButton, IconKind, MenuFamily, MenuItem, Pressed,
     ScrollArea, TextField, TextFieldEvent, TextFieldOptions, TextInput, Tip, chrome, confirm, hsla,
     open_dialog, open_menu, toast, toast_refused, toast_result,
@@ -151,7 +151,7 @@ impl MemoryPanel {
             workspace,
             profiles: Vec::new(),
             buckets: Vec::new(),
-            home: manifold_config::paths::home_dir().map(|h| h.to_string_lossy().into_owned()),
+            home: trunkr_config::paths::home_dir().map(|h| h.to_string_lossy().into_owned()),
             bucket: None,
             pane_bucket: None,
             pane_cwd: None,
@@ -1022,7 +1022,7 @@ impl MemoryPanel {
         if let Some(switch) = switch {
             items.extend([MenuItem::Separator, switch]);
         }
-        manifold_ui::open_dropdown(window, cx, MenuFamily::Wide, at, items);
+        trunkr_ui::open_dropdown(window, cx, MenuFamily::Wide, at, items);
     }
 
     /// A note's right click (#583): which note and where it lives, Send to pane, Copy to and
@@ -1200,7 +1200,7 @@ impl MemoryPanel {
         items
     }
 
-    /// "System · Manifold · this pane": a bucket the way the note menu names it.
+    /// "System · Trunkr · this pane": a bucket the way the note menu names it.
     fn place_of(&self, r: &BucketRef) -> String {
         for group in group_buckets(&self.buckets, self.home.as_deref()) {
             if let Some(row) = group.rows.iter().find(|row| row.id == *r) {
@@ -1239,14 +1239,14 @@ impl MemoryPanel {
         let picker = div()
             .id("memory-picker")
             .relative()
-            .child(manifold_ui::menu_anchor(manifold_ui::Align::Left))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
             .flex_1()
             .min_w(px(0.0))
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
             .px(px(4.0))
-            .rounded(manifold_ui::rpx(4.0))
+            .rounded(trunkr_ui::rpx(4.0))
             .text_size(px(tokens::UI_FONT_MD))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(t.text))
@@ -1353,7 +1353,7 @@ impl MemoryPanel {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let line = |key: &'static str, text: String, size: f32, colour| {
-            manifold_ui::cut_text((gpui::ElementId::from(("memory-row", i)), key), text)
+            trunkr_ui::cut_text((gpui::ElementId::from(("memory-row", i)), key), text)
                 .text_size(px(size))
                 .text_color(hsla(colour))
         };
@@ -1414,7 +1414,7 @@ impl MemoryPanel {
         let warning = div()
             .px(px(8.0))
             .py(px(4.0))
-            .rounded(manifold_ui::rpx(4.0))
+            .rounded(trunkr_ui::rpx(4.0))
             .bg(hsla(t.bg_elev))
             .border_1()
             .border_color(hsla(t.border))
@@ -1477,7 +1477,7 @@ impl Render for MemoryPanel {
             .bg(hsla(t.bg_active))
             .border_1()
             .border_color(hsla(if focused { t.border_active } else { t.border }))
-            .rounded(manifold_ui::rpx(5.0))
+            .rounded(trunkr_ui::rpx(5.0))
             .text_size(px(tokens::UI_FONT_MD))
             .text_color(hsla(t.text))
             .child(self.search.clone());
@@ -1569,7 +1569,7 @@ impl Render for NoteDoc {
                 .id(id)
                 .flex_none()
                 .px(px(5.0))
-                .rounded(manifold_ui::rpx(4.0))
+                .rounded(trunkr_ui::rpx(4.0))
                 .cursor_pointer()
                 .text_size(px(14.0))
                 .text_color(hsla(t.text_dim))
@@ -1581,7 +1581,7 @@ impl Render for NoteDoc {
             .flex_none()
             .px(px(12.0))
             .py(px(3.0))
-            .rounded(manifold_ui::rpx(6.0))
+            .rounded(trunkr_ui::rpx(6.0))
             .bg(hsla(t.accent))
             .text_color(hsla(t.accent_contrast))
             .text_size(px(tokens::UI_FONT_XS))
@@ -1610,7 +1610,7 @@ impl Render for NoteDoc {
                     .when(!dirty, |d| d.invisible()),
             )
             .child(
-                manifold_ui::cut_text("memory-doc-title", title)
+                trunkr_ui::cut_text("memory-doc-title", title)
                     .flex_1()
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(t.text_dim)),
@@ -1636,7 +1636,7 @@ impl Render for NoteDoc {
                 .min_h(px(0.0))
                 .py(px(8.0))
                 .px(px(10.0))
-                .font_family(manifold_ui::mono_font())
+                .font_family(trunkr_ui::mono_font())
                 .text_size(px(tokens::UI_FONT_SM))
                 .line_height(relative(1.5))
                 .child(p.editor.clone())
@@ -1723,9 +1723,9 @@ fn note_body(
                 .id(("md-code", i))
                 .overflow_x_scroll()
                 .p(px(8.0))
-                .rounded(manifold_ui::rpx(4.0))
+                .rounded(trunkr_ui::rpx(4.0))
                 .bg(hsla(t.bg_elev))
-                .font_family(manifold_ui::mono_font())
+                .font_family(trunkr_ui::mono_font())
                 .whitespace_nowrap()
                 .child(code.clone())
                 .into_any_element(),
@@ -1748,7 +1748,7 @@ fn rich_text(
         .runs
         .iter()
         .map(|run| {
-            let family = if run.code { manifold_ui::mono_font() } else { manifold_ui::ui_font() };
+            let family = if run.code { trunkr_ui::mono_font() } else { trunkr_ui::ui_font() };
             let mut font = gpui::font(family);
             if run.bold || heading {
                 font.weight = FontWeight::BOLD;
@@ -1794,7 +1794,7 @@ fn rich_text(
         Link::Note(_) => None,
     };
     let links = clicks.iter().map(|(range, link, _)| (range.clone(), tip(link))).collect();
-    manifold_ui::link_text(id, styled, links, move |i, window, cx| {
+    trunkr_ui::link_text(id, styled, links, move |i, window, cx| {
         let Some((_, link, label)) = clicks.get(i) else { return };
         match link {
             Link::Note(target) => {
@@ -1903,7 +1903,7 @@ mod tests {
         let profile =
             Profile { id: "default".into(), label: "System".into(), root: root.path().into() };
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(FixedProfiles(vec![profile]));
         });
         let (panel, cx) =

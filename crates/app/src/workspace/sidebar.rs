@@ -13,25 +13,25 @@ use gpui::{
     Action, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, MouseButton,
     MouseDownEvent, Pixels, Point, SharedString, Stateful, Window, div, prelude::*, px,
 };
-use manifold_account::AuthStatus;
-use manifold_account::copy::SyncShown;
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::doc_tabs::{DocKind, DocRow};
-use manifold_core::home::{MenuRow, pin_row};
-use manifold_core::keybindings::Action as KeyAction;
-use manifold_core::layout::{self, Dir, PaneId, TabKey};
-use manifold_core::onboarding::COMMUNITY_DISCORD_URL;
-use manifold_core::path_links::ws_link_key;
-use manifold_core::sidebar::{SidebarDrag, clamp_sidebar_width};
-use manifold_core::window_layout::Block;
-use manifold_core::workspaces;
-use manifold_pulse::PulseInfo;
-use manifold_pulse::display::{self, RowStatus};
-use manifold_ui::{
+use serde_json::Value;
+use trunkr_account::AuthStatus;
+use trunkr_account::copy::SyncShown;
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::doc_tabs::{DocKind, DocRow};
+use trunkr_core::home::{MenuRow, pin_row};
+use trunkr_core::keybindings::Action as KeyAction;
+use trunkr_core::layout::{self, Dir, PaneId, TabKey};
+use trunkr_core::onboarding::COMMUNITY_DISCORD_URL;
+use trunkr_core::path_links::ws_link_key;
+use trunkr_core::sidebar::{SidebarDrag, clamp_sidebar_width};
+use trunkr_core::window_layout::Block;
+use trunkr_core::workspaces;
+use trunkr_pulse::PulseInfo;
+use trunkr_pulse::display::{self, RowStatus};
+use trunkr_ui::{
     Align, HoverLook, MenuFamily, MenuItem, Tip, chrome, hovering, hsla, menu_anchor,
     open_dropdown_above, open_menu, turn, ui_font,
 };
-use serde_json::Value;
 
 use super::home::{set_hidden, set_pinned};
 use super::{CARD_RADIUS, Drag, GUTTER, PaneDrag, Rename, Renamed, Workspace};
@@ -64,7 +64,7 @@ pub(super) struct SidebarState {
     /// config keeps and a wide window gets back.
     wide: Option<bool>,
     /// The width as the user set it; a narrow window draws it narrower
-    /// ([`fit_side_columns`](manifold_core::sidebar::fit_side_columns)) and gives this back
+    /// ([`fit_side_columns`](trunkr_core::sidebar::fit_side_columns)) and gives this back
     /// when it grows.
     pub(super) width: f32,
     /// Where the list is scrolled to.
@@ -142,7 +142,7 @@ impl Render for DraggedTab {
             .items_center()
             .h(px(26.0))
             .px(px(8.0))
-            .rounded(manifold_ui::rpx(7.0))
+            .rounded(trunkr_ui::rpx(7.0))
             .bg(hsla(tab_fill(true, &t, cx).unwrap_or(t.bg_active)))
             .border_1()
             .border_color(hsla(t.border))
@@ -208,7 +208,7 @@ impl Workspace {
             rows = rows.children(self.workspace_rows(&tabs, &t, cx));
         }
         self.keep_active_tab_in_view(cx);
-        let list = manifold_ui::ScrollArea::new("sidebar-list", &self.sidebar.scroll).child(rows);
+        let list = trunkr_ui::ScrollArea::new("sidebar-list", &self.sidebar.scroll).child(rows);
         let account = div()
             .relative()
             .flex_none()
@@ -228,7 +228,7 @@ impl Workspace {
         let t = *chrome(cx);
         let rows = rail_list().children(self.workspace_rows(&self.panes_by_tab(), &t, cx));
         let scroll = &self.block_panes.scroll;
-        let list = manifold_ui::ScrollArea::new("block-workspaces", scroll).child(rows);
+        let list = trunkr_ui::ScrollArea::new("block-workspaces", scroll).child(rows);
         rail_card(&t, cx).child(div().flex_1().min_h(px(0.0)).child(list))
     }
 
@@ -412,7 +412,7 @@ impl Workspace {
                 self.tabs.tab_key(index).filter(|_| self.renaming.is_none() && workspace.is_none()),
                 |d, key| {
                     d.on_drag(DraggedTab { key, title: title.clone() }, |tab, grab, _, cx| {
-                        manifold_ui::drag_chip(tab.clone(), grab, cx)
+                        trunkr_ui::drag_chip(tab.clone(), grab, cx)
                     })
                 },
             )
@@ -433,7 +433,7 @@ impl Workspace {
                     .h_full()
                     .pl(px(6.0))
                     .pr(px(4.0))
-                    .rounded(manifold_ui::rpx(7.0))
+                    .rounded(trunkr_ui::rpx(7.0))
                     .text_size(px(tokens::UI_FONT_SM))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(hsla(t.text))
@@ -498,7 +498,7 @@ impl Workspace {
         // How long its agent's state has held (#753): the first to give way, whole or not at all
         // (#838), never a shorter number; hidden with the word while the mouse is on the row.
         let age_text = display::is_agent(info.as_ref())
-            .then(|| self.state_age(id, manifold_ui::mono_ms()))
+            .then(|| self.state_age(id, trunkr_ui::mono_ms()))
             .flatten();
         let age = age_text.clone().map(|age| {
             div()
@@ -596,7 +596,7 @@ impl Workspace {
                     .h_full()
                     .pl(px(6.0))
                     .pr(px(4.0))
-                    .rounded(manifold_ui::rpx(6.0))
+                    .rounded(trunkr_ui::rpx(6.0))
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(if active { t.text } else { t.text_dim }))
                     .when_some(fill, |d, fill| d.bg(hsla(fill)))
@@ -662,7 +662,7 @@ impl Workspace {
                         .h_full()
                         .pl(px(6.0))
                         .pr(px(4.0))
-                        .rounded(manifold_ui::rpx(7.0))
+                        .rounded(trunkr_ui::rpx(7.0))
                         .text_size(px(tokens::UI_FONT_SM))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(hsla(t.text))
@@ -872,7 +872,7 @@ impl Workspace {
                     .h_full()
                     .pl(px(6.0))
                     .pr(px(4.0))
-                    .rounded(manifold_ui::rpx(7.0))
+                    .rounded(trunkr_ui::rpx(7.0))
                     .cursor_pointer()
                     .text_size(px(tokens::UI_FONT_SM))
                     .font_weight(FontWeight::MEDIUM)
@@ -1087,7 +1087,7 @@ impl Workspace {
     /// "MCP servers…" of a saved workspace's menu (#631, with the MCP library): which of the
     /// installed servers its agents get. Its value says how many it chose, or "All".
     fn mcp_servers_row(&self, id: &str, cx: &mut Context<Self>) -> Option<MenuItem> {
-        if !manifold_core::flags::Flags::this_build().mcp_library {
+        if !trunkr_core::flags::Flags::this_build().mcp_library {
             return None;
         }
         let chosen = crate::mcp_library::workspace_choice(cx, id);
@@ -1130,7 +1130,7 @@ fn relink_tag(t: &ChromeTheme, compact: bool) -> Stateful<Div> {
         .flex_none()
         // The ⚠ alone sits tighter (`.nav-relink-compact`).
         .px(px(if compact { 4.0 } else { 5.0 }))
-        .rounded(manifold_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .border_1()
         .border_color(hsla(t.danger.with_alpha(0.45)))
         .bg(hsla(t.danger.with_alpha(0.14)))
@@ -1167,7 +1167,7 @@ fn group_heading(label: &'static str, rows: usize, folded: bool, t: &ChromeTheme
         .mt(px(4.0))
         .pl(px(8.0))
         .pr(px(6.0))
-        .rounded(manifold_ui::rpx(7.0))
+        .rounded(trunkr_ui::rpx(7.0))
         .cursor_pointer()
         .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(t.text_faint))
@@ -1187,7 +1187,7 @@ fn pointed_ring(radius: f32, id: (&'static str, usize), t: &ChromeTheme) -> Div 
         .top_0()
         .left_0()
         .size_full()
-        .rounded(manifold_ui::rpx(radius))
+        .rounded(trunkr_ui::rpx(radius))
         .border_1()
         .border_color(hsla(t.accent))
 }
@@ -1214,7 +1214,7 @@ fn section(label: &'static str, t: &ChromeTheme) -> Div {
 
 /// [`name`] for a row without a tooltip of its own: the whole name on hover while it is cut.
 fn cut_name(id: impl Into<gpui::ElementId>, text: SharedString) -> Tip {
-    manifold_ui::cut_text(id, text).flex_1()
+    trunkr_ui::cut_text(id, text).flex_1()
 }
 
 fn name(text: SharedString) -> Div {
@@ -1243,7 +1243,7 @@ fn on_fill(colour: Rgba, on: Rgba, t: &ChromeTheme) -> Rgba {
 /// quiet, so the marks of a list line up. `on`: the row's ground.
 fn dot(status: Option<RowStatus>, on: Rgba, t: &ChromeTheme) -> Div {
     let colour = on_fill(status.map_or(t.text_faint, |s| t.state(s.dot_color())), on, t);
-    div().flex_none().child(manifold_ui::mark(super::pulse::mark_shape(status), colour, on, MARK))
+    div().flex_none().child(trunkr_ui::mark(super::pulse::mark_shape(status), colour, on, MARK))
 }
 
 /// A row's mark: big enough that its shape reads.
@@ -1268,20 +1268,20 @@ fn word(
     // Readable on the row's own ground: an active row's is darker on the light themes.
     if let Some((words, c)) = status.and_then(RowStatus::badge) {
         // Cut first, as the word is: the name keeps its 40 px.
-        return manifold_ui::badge(t.state(c), on)
+        return trunkr_ui::badge(t.state(c), on)
             .debug_selector(move || format!("pane-row-badge-{pane}"))
             .flex_shrink(1.0)
             .min_w(px(0.0))
             // The word's 96 px and the badge's padding.
             .max_w(px(106.0))
             .overflow_hidden()
-            .child(manifold_ui::cut_text(("pane-row-word", pane), words))
+            .child(trunkr_ui::cut_text(("pane-row-word", pane), words))
             .into_any_element();
     }
     let colour =
         status.and_then(RowStatus::word_color).map_or(t.text_faint, |c| t.state(c).readable_on(on));
     // Room for "Needs approval" whole; the name gives way first.
-    manifold_ui::cut_text(("pane-row-word", pane), text)
+    trunkr_ui::cut_text(("pane-row-word", pane), text)
         .max_w(px(96.0))
         .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(colour))
@@ -1329,7 +1329,7 @@ fn nav_button(
         .items_center()
         .justify_center()
         .size(px(side))
-        .rounded(manifold_ui::rpx(5.0))
+        .rounded(trunkr_ui::rpx(5.0))
         .cursor_pointer()
         .hover(|s| s.bg(hsla(t.bg_active)))
         .child(
@@ -1355,7 +1355,7 @@ fn twisty(index: usize, folded: bool, t: &ChromeTheme) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .size(px(16.0))
-        .rounded(manifold_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .cursor_pointer()
         .child(chevron)
 }
@@ -1374,13 +1374,13 @@ fn rail_card(t: &ChromeTheme, cx: &App) -> Div {
         .min_h(px(0.0))
         .overflow_hidden()
         .bg(hsla(t.bg))
-        .border(manifold_ui::line())
+        .border(trunkr_ui::line())
         .border_color(hsla(t.border))
-        .rounded(manifold_ui::rpx(CARD_RADIUS))
+        .rounded(trunkr_ui::rpx(CARD_RADIUS))
         .children(crate::theme::style(cx).sidebar.as_ref().map(|fill| {
             // Inside the card's line: its radius less the line.
-            let corners = gpui::Corners::all(manifold_ui::inner_rpx(CARD_RADIUS));
-            manifold_ui::fill_layer(fill, corners).debug_selector(|| "sidebar-fill".into())
+            let corners = gpui::Corners::all(trunkr_ui::inner_rpx(CARD_RADIUS));
+            trunkr_ui::fill_layer(fill, corners).debug_selector(|| "sidebar-fill".into())
         }))
 }
 
@@ -1406,7 +1406,7 @@ pub(super) fn account_button(home: bool, t: &ChromeTheme, cx: &App) -> Tip {
         .min_w(px(0.0))
         .px(px(9.0))
         .py(px(7.0))
-        .rounded(manifold_ui::rpx(6.0))
+        .rounded(trunkr_ui::rpx(6.0))
         .cursor_pointer()
         .text_size(px(tokens::UI_FONT_MD))
         .on_click(|e: &ClickEvent, window, cx| account_menu(e.position(), window, cx))
@@ -1469,7 +1469,7 @@ fn account_menu_items(cx: &App) -> Vec<MenuItem> {
     };
     let mut help = Vec::new();
     // No notes bundled: no row that shows nothing.
-    if !manifold_core::onboarding::CHANGELOG.is_empty() {
+    if !trunkr_core::onboarding::CHANGELOG.is_empty() {
         help.push(MenuItem::item(
             "What's new",
             dispatch(Box::new(super::onboarding::ShowWhatsNew)),
@@ -1570,7 +1570,7 @@ mod account_menu_tests {
     #[gpui::test]
     fn signed_out_the_account_menu_offers_the_ways_in(cx: &mut gpui::TestAppContext) {
         let mut want = vec!["Sign in\u{2026}", "Create account\u{2026}", "Settings"];
-        if !manifold_core::onboarding::CHANGELOG.is_empty() {
+        if !trunkr_core::onboarding::CHANGELOG.is_empty() {
             want.push("What's new");
         }
         want.push("Report a bug");
@@ -1589,7 +1589,7 @@ mod account_menu_tests {
     fn signed_in_the_account_menu_ends_with_log_out(cx: &mut gpui::TestAppContext) {
         cx.update(crate::account::testing::signed_in_without_server);
         let mut want = vec!["Account settings", "Settings"];
-        if !manifold_core::onboarding::CHANGELOG.is_empty() {
+        if !trunkr_core::onboarding::CHANGELOG.is_empty() {
             want.push("What's new");
         }
         want.extend(["Report a bug", "Log out\u{2026}"]);
@@ -1640,7 +1640,7 @@ mod account_button_tests {
 #[cfg(test)]
 mod premium_ring_tests {
     use crate::account::testing::{ann, premium, set_state};
-    use manifold_account::state::Premium;
+    use trunkr_account::state::Premium;
 
     /// #695: the avatar of the account button has the Premium ring, in the sidebar and on Home,
     /// exactly while the server says the account has Premium: not without it, not once it
@@ -1713,10 +1713,10 @@ mod row_menu_tests {
             })
         };
         // #631: with the MCP library, which servers its agents get.
-        let library = manifold_core::flags::Flags::this_build().mcp_library;
+        let library = trunkr_core::flags::Flags::this_build().mcp_library;
         let mcp = if library { "|MCP servers\u{2026} [All]" } else { "" };
         // #1091: its About.
-        let about = if manifold_core::flags::Flags::this_build().workspace_about {
+        let about = if trunkr_core::flags::Flags::this_build().workspace_about {
             "|About\u{2026}"
         } else {
             ""
@@ -1843,7 +1843,7 @@ mod row_menu_tests {
             let id = ws.saved_workspace_of(0, cx).expect("the tab is no workspace");
             let saved = workspaces::find(&cx.global::<AppConfig>().0.config, &id).unwrap();
             assert_eq!(saved["name"], "Solo");
-            let leaves = manifold_core::tree::all_leaf_ids(&saved["tree"]);
+            let leaves = trunkr_core::tree::all_leaf_ids(&saved["tree"]);
             assert_eq!(leaves, ["pane-1"], "the workspace holds the pane");
             assert_eq!(ws.panes_in_tab(0), vec![1], "the pane stayed in its tab");
             id
@@ -1880,11 +1880,11 @@ mod scroll_tests {
     use super::super::areas::tests::draw;
     use super::*;
     use gpui::{TestAppContext, size};
-    use manifold_config::repair::Platform;
-    use manifold_config::store::ConfigFile;
-    use manifold_core::layout::Tabs;
-    use manifold_core::session::Tab;
     use serde_json::json;
+    use trunkr_config::repair::Platform;
+    use trunkr_config::store::ConfigFile;
+    use trunkr_core::layout::Tabs;
+    use trunkr_core::session::Tab;
 
     /// #1187: WHEN the active tab is out of the sidebar's view THEN the sidebar
     /// scrolls to it.
@@ -1893,7 +1893,7 @@ mod scroll_tests {
         let file = ConfigFile::detached(Platform::current());
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
         let tab = |n: usize| Tab {
@@ -1932,7 +1932,7 @@ mod scroll_tests {
 #[cfg(test)]
 mod mark_tests {
     use gpui::TestAppContext;
-    use manifold_pulse::{Agent, PulseInfo, Status};
+    use trunkr_pulse::{Agent, PulseInfo, Status};
 
     /// #990: Ctrl+K's list of open panes shows each pane's mark as the sidebar does: Claude Code's
     /// and Codex's own, a shell's for a shell.

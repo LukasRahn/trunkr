@@ -1,5 +1,5 @@
 //! Font zoom (Electron's `src/shared/zoom.ts`): Ctrl +, Ctrl -, Ctrl 0, one point per step. The
-//! range itself is the config's (`manifold_config::repair` clamps a stored size the same way).
+//! range itself is the config's (`trunkr_config::repair` clamps a stored size the same way).
 
 pub const DEFAULT_FONT_SIZE: f64 = 13.0;
 pub const MIN_FONT_SIZE: f64 = 6.0;

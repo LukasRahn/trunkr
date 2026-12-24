@@ -1,4 +1,4 @@
-//! `manifold-holder`: one pane's program in a pty of its own, running on while the app is closed,
+//! `trunkr-holder`: one pane's program in a pty of its own, running on while the app is closed,
 //! crashed or updated (#765). The app starts it with a [`Spec`] as JSON on stdin and reads one line
 //! back: `{"pid":…}` once it listens and the program runs, `{"error":…}` if not.
 //!
@@ -17,11 +17,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use manifold_core::palette::ThemeId;
-use manifold_holder::transport::{self, Closer, Conn, Listener, Reader, Writer};
-use manifold_holder::wire::{self, AppHello, HolderHello, MAX_FRAME, MAX_HELLO, State};
-use manifold_holder::{Spec, same, token_ok};
-use manifold_term::{SpawnSpec, Tap, Terminal, WindowSize};
+use trunkr_core::palette::ThemeId;
+use trunkr_holder::transport::{self, Closer, Conn, Listener, Reader, Writer};
+use trunkr_holder::wire::{self, AppHello, HolderHello, MAX_FRAME, MAX_HELLO, State};
+use trunkr_holder::{Spec, same, token_ok};
+use trunkr_term::{SpawnSpec, Tap, Terminal, WindowSize};
 use zeroize::Zeroizing;
 
 /// How long a connection has to say hello.
@@ -213,7 +213,7 @@ fn end_with_holder(pid: u32) {
 fn first_attach() -> Duration {
     #[cfg(debug_assertions)]
     if let Some(ms) =
-        std::env::var("MANIFOLD_HOLDER_FIRST_ATTACH_MS").ok().and_then(|ms| ms.parse().ok())
+        std::env::var("TRUNKR_HOLDER_FIRST_ATTACH_MS").ok().and_then(|ms| ms.parse().ok())
     {
         return Duration::from_millis(ms);
     }
@@ -456,7 +456,7 @@ fn watch_program(holder: &Holder) {
             return;
         };
         // Unlocked: a list of the processes takes a while.
-        let busy = running.is_some() && manifold_askpass::peer::has_children(holder.pid);
+        let busy = running.is_some() && trunkr_askpass::peer::has_children(holder.pid);
         match lock(&holder.term).as_ref() {
             Some(term) => look(term, running, busy, &mut seen),
             None => return,
@@ -498,8 +498,8 @@ fn watch_exit(holder: &Holder, woken: &async_channel::Receiver<()>) {
 
 #[cfg(test)]
 mod tests {
-    use manifold_core::palette::ThemeId;
-    use manifold_term::Terminal;
+    use trunkr_core::palette::ThemeId;
+    use trunkr_term::Terminal;
 
     use super::look;
 

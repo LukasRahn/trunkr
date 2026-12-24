@@ -1,6 +1,6 @@
 //! The sign-in card (Electron's `auth-screen.ts`, its dialog variant): Sign in | Register, a
 //! sign-in's second factor and a forgotten password (#632), as one card over the window that stays
-//! up while a request runs. The wording and the checks are `manifold_account::copy`.
+//! up while a request runs. The wording and the checks are `trunkr_account::copy`.
 //!
 //! While a request is in flight the card is the request's: Esc, the ✕, the tabs and Back do
 //! nothing, so nothing signs in behind the user's back. A sign-in that arrives without a submit
@@ -14,18 +14,18 @@ use gpui::{
     AnimationExt, App, Context, Entity, FocusHandle, Focusable, SharedString, Subscription,
     WeakEntity, Window, div, prelude::*, px,
 };
-use manifold_account::contract::Code;
-use manifold_account::copy::{
+use trunkr_account::contract::Code;
+use trunkr_account::copy::{
     self, Mode, RESET_CODE_FAILED, Stage, display_name, error_text, login_error_text, precheck,
     provider_error_text, reset_precheck, reset_sent, submit_label, totp_value,
 };
-use manifold_account::manager::link_kept;
-use manifold_account::oauth::provider_name;
-use manifold_account::{LoginOk, LoginResult};
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::motion::shake_x;
-use manifold_ui::motion::{self, Curve};
-use manifold_ui::{
+use trunkr_account::manager::link_kept;
+use trunkr_account::oauth::provider_name;
+use trunkr_account::{LoginOk, LoginResult};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::motion::shake_x;
+use trunkr_ui::motion::{self, Curve};
+use trunkr_ui::{
     Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Size, TextField, TextFieldEvent,
     TextFieldOptions, chrome, hsla, open_card, toast,
 };
@@ -61,7 +61,7 @@ pub fn open_then(
     cx: &mut App,
     signed_in: impl FnOnce(Mode, &mut Window, &mut App) + 'static,
 ) {
-    if account::state(cx).status != manifold_account::AuthStatus::LoggedOut {
+    if account::state(cx).status != trunkr_account::AuthStatus::LoggedOut {
         return;
     }
     if open_card_view(cx).is_some() {
@@ -75,7 +75,7 @@ pub fn open_then(
         window,
         cx,
         CardOptions {
-            title: "Manifold".into(),
+            title: "Trunkr".into(),
             content: card.clone().into(),
             focus,
             width: WIDTH,
@@ -174,7 +174,7 @@ impl AccountCard {
                 .collect();
         // A sign-in without a submit (the boot refresh renewed the session): nothing to ask.
         subscriptions.push(cx.observe_global_in::<Account>(window, |this, window, cx| {
-            let signed_in = account::state(cx).status != manifold_account::AuthStatus::LoggedOut;
+            let signed_in = account::state(cx).status != trunkr_account::AuthStatus::LoggedOut;
             if signed_in && !this.settled && this.busy.is_none() {
                 this.abandon_totp(cx);
                 let name = account::state(cx).email.map(|e| display_name(&e));
@@ -298,7 +298,7 @@ impl AccountCard {
 
     fn fresh_greeting(&self, name: &str, cx: &mut Context<Self>) -> String {
         let last = cx.try_global::<Account>().map(|a| a.last_greeting.clone()).unwrap_or_default();
-        let seed = manifold_ui::mono_ms();
+        let seed = trunkr_ui::mono_ms();
         let line = copy::greeting(name, account::local_hour(), seed, &last);
         if cx.has_global::<Account>() {
             cx.update_global::<Account, _>(|a, _| a.last_greeting = line.clone());
@@ -488,7 +488,7 @@ impl AccountCard {
 
     fn submit_forgot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let email = Self::text(&self.email, cx).trim().to_owned();
-        if !manifold_account::contract::is_valid_email(&email) {
+        if !trunkr_account::contract::is_valid_email(&email) {
             let focus = self.email.focus_handle(cx);
             return self.fail("Enter a valid email address.", Some(focus), window, cx);
         }
@@ -713,7 +713,7 @@ impl Render for AccountCard {
                 .py(px(6.0))
                 .flex()
                 .justify_center()
-                .rounded(manifold_ui::rpx(6.0))
+                .rounded(trunkr_ui::rpx(6.0))
                 .cursor_pointer()
                 .text_size(px(tokens::UI_FONT_SM))
                 .when(active, |d| d.bg(hsla(t.bg_active)).text_color(hsla(t.text)))
@@ -910,9 +910,9 @@ mod tests {
     use super::*;
     use crate::account::testing::{resp, session, settle, setup};
     use gpui::{TestAppContext, VisualTestContext};
-    use manifold_account::AuthStatus;
     use serde_json::json;
     use std::cell::Cell;
+    use trunkr_account::AuthStatus;
 
     fn card(cx: &mut VisualTestContext) -> Entity<AccountCard> {
         cx.update(|_, cx| open_card_view(cx)).expect("the card is up")
@@ -1063,10 +1063,7 @@ mod tests {
     }
 
     fn link_failed(code: Code) -> Option<(LoginResult, Option<String>)> {
-        Some((
-            Err(manifold_account::LoginError { code, retry: false, providers: Vec::new() }),
-            None,
-        ))
+        Some((Err(trunkr_account::LoginError { code, retry: false, providers: Vec::new() }), None))
     }
 
     fn stage(cx: &mut VisualTestContext) -> Stage {

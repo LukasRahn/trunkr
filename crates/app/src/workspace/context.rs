@@ -1,7 +1,7 @@
 //! The context readout of a pane (Electron #1227): how full the context
 //! window of its Claude session is, `Ctx 232.3K` in the agent's box of its header, the rest in its
 //! tooltip. This is only the wiring (Electron's `renderer/pane-context.ts`): when to read and what
-//! may be shown is `manifold_pulse::context::ContextSchedule`, the reading itself its
+//! may be shown is `trunkr_pulse::context::ContextSchedule`, the reading itself its
 //! `ContextReader`, which runs off the UI thread.
 
 use std::path::PathBuf;
@@ -9,15 +9,15 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{AnyElement, App, Context, Global, prelude::*, px};
-use manifold_core::agent_tools::title_pane_name;
-use manifold_core::chrome::ChromeTheme;
-use manifold_core::claude_models::label_for_model;
-use manifold_core::frame_size::FrameMetrics;
-use manifold_core::layout::PaneId;
-use manifold_pulse::context::{ContextReader, ContextReading, ContextStep, context_readout};
-use manifold_pulse::usage::usage_roots;
-use manifold_pulse::{Agent, PulseInfo};
-use manifold_ui::{Tip, hsla};
+use trunkr_core::agent_tools::title_pane_name;
+use trunkr_core::chrome::ChromeTheme;
+use trunkr_core::claude_models::label_for_model;
+use trunkr_core::frame_size::FrameMetrics;
+use trunkr_core::layout::PaneId;
+use trunkr_pulse::context::{ContextReader, ContextReading, ContextStep, context_readout};
+use trunkr_pulse::usage::usage_roots;
+use trunkr_pulse::{Agent, PulseInfo};
+use trunkr_ui::{Tip, hsla};
 
 use super::Workspace;
 use super::agent::readout_colour;
@@ -33,7 +33,7 @@ impl Global for Transcripts {}
 /// exactly the ones the 30-day total walks (`usage_roots`), asked again at every scan.
 fn transcript_roots() -> Vec<PathBuf> {
     let (Some(home), Some(claude)) =
-        (manifold_config::paths::manifold_home(), crate::pulse::claude_dir())
+        (trunkr_config::paths::trunkr_home(), crate::pulse::claude_dir())
     else {
         return Vec::new();
     };
@@ -163,7 +163,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_pulse::Status;
+    use trunkr_pulse::Status;
 
     fn status() -> PulseInfo {
         PulseInfo { status: Status::Done, sid: Some("a".into()), ..PulseInfo::default() }
@@ -205,7 +205,7 @@ mod tests {
         cx.executor().allow_parking();
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
-                let launch = manifold_core::shell::PaneLaunch::default();
+                let launch = trunkr_core::shell::PaneLaunch::default();
                 ws.new_pane(1, crate::pane::Shell::idle(), launch, window, cx);
             })
         });

@@ -24,7 +24,7 @@
 //!   send the pane to a local server nor frame one by a loopback name or address. A public name
 //!   that resolves to 127.0.0.1 (`*.nip.io`) is beyond what a host check can see.
 //! - A local HTML file (#691) is a third zone ([`Zone::File`]): typed as a path or a `file:`
-//!   address ([`file_input`]), it is served from its folder by Manifold on loopback
+//!   address ([`file_input`]), it is served from its folder by Trunkr on loopback
 //!   ([`crate::page_files`]), and its top frame never leaves that folder's address. No `file:`
 //!   address ever loads in the pane itself, in any zone or frame.
 //! - claude.ai (#691: an artifact beside the agent) is a zone like the feeds ([`Zone::Claude`]):
@@ -100,7 +100,7 @@ pub enum Zone {
     Feed,
     /// claude.ai and its sign-in pages (#691).
     Claude,
-    /// One local HTML file's folder, as Manifold serves it on loopback `port` under `token`
+    /// One local HTML file's folder, as Trunkr serves it on loopback `port` under `token`
     /// ([`crate::page_files`], #691): the top frame stays below `/<token>/`.
     File { port: u16, token: u128 },
 }
@@ -786,14 +786,14 @@ mod tests {
             "about:blank",
             "ws://localhost:3000",
             "chrome://settings",
-            "manifold-pane:x",
+            "trunkr-pane:x",
             "mailto:a@localhost",
         ] {
             assert_eq!(normalize_input(raw), Err(Refusal::Scheme), "{raw}");
         }
         // `word:digits` reads as host:port (what makes `localhost:5173` work): refused all the
         // same.
-        assert_eq!(normalize_input("manifold-pane:1"), Err(Refusal::Host));
+        assert_eq!(normalize_input("trunkr-pane:1"), Err(Refusal::Host));
     }
 
     #[test]
@@ -1153,7 +1153,7 @@ mod tests {
         }
     }
 
-    /// #691: a file's page stays below its folder's address on Manifold's server; no other zone
+    /// #691: a file's page stays below its folder's address on Trunkr's server; no other zone
     /// goes there, and no zone or frame loads a `file:` address.
     #[test]
     fn a_files_page_stays_below_its_folders_address() {

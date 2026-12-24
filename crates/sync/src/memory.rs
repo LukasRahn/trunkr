@@ -10,14 +10,14 @@
 //!
 //! Reading the folder, writing into it and the round itself are the callers' (spec steps 3 and 4).
 
-use manifold_core::memory_index::index_line_matches;
-// The note rules the bucket's reader and writer (`manifold_pulse::memory::sync`) hold too: one rule.
-pub use manifold_core::memory_note::{
-    MAX_NAME_BYTES, MAX_NOTE_BYTES, MAX_ROW_BYTES, is_note_name, note_key, row_ok,
-};
+use trunkr_core::memory_index::index_line_matches;
+// The note rules the bucket's reader and writer (`trunkr_pulse::memory::sync`) hold too: one rule.
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+pub use trunkr_core::memory_note::{
+    MAX_NAME_BYTES, MAX_NOTE_BYTES, MAX_ROW_BYTES, is_note_name, note_key, row_ok,
+};
 
 /// The payload's format this build reads and writes; a higher one stops the round.
 pub const SCHEMA: u64 = 1;
@@ -235,7 +235,7 @@ impl Payload {
 }
 
 /// What this device and the server last agreed on for one bucket and profile: per note what was
-/// read or written here, and the deletes the user made in Manifold's memory panel (`meant`), which
+/// read or written here, and the deletes the user made in Trunkr's memory panel (`meant`), which
 /// never wait for the user's answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Base {

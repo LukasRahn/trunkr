@@ -5,7 +5,7 @@
 # Electron app's own updater can take it as its next update (#36). The NSIS settings below and
 # `build/installer.nsh` are the Electron app's, at 1d9af70f.
 appId: com.manifold.app
-productName: Manifold
+productName: Trunkr
 # Never used (the app is prepackaged and holds no Electron); electron-builder wants a value
 # instead of looking for an `electron` package.
 electronVersion: 43.7.11

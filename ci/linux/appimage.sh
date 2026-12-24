@@ -22,7 +22,7 @@ case $arch in
 esac
 bins=$(realpath -e -- "$2")
 resources=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-for name in manifold-native manifold-askpass manifold-holder; do
+for name in manifold-native trunkr-askpass trunkr-holder; do
   [[ -f $bins/$name && -x $bins/$name ]] || fail "missing executable: $name"
 done
 
@@ -47,8 +47,8 @@ chmod +x "$stage/appimagetool"
 # reach every pane's shell.
 app=$stage/AppDir
 install -Dm755 -- "$bins/manifold-native" "$app/usr/bin/manifold-native"
-install -Dm755 -- "$bins/manifold-askpass" "$app/usr/bin/manifold-askpass"
-install -Dm755 -- "$bins/manifold-holder" "$app/usr/bin/manifold-holder"
+install -Dm755 -- "$bins/trunkr-askpass" "$app/usr/bin/trunkr-askpass"
+install -Dm755 -- "$bins/trunkr-holder" "$app/usr/bin/trunkr-holder"
 install -Dm644 -- "$resources/manifold-native.desktop" "$app/manifold-native.desktop"
 install -Dm644 -- "$resources/manifold-native.svg" "$app/manifold-native.svg"
 install -Dm644 -- "$resources/copyright" "$app/usr/share/doc/manifold-native/copyright"

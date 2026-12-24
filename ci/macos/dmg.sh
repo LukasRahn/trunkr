@@ -4,7 +4,7 @@
 # binary is the arm64 and the x86_64 build joined by lipo, so one dmg runs on Apple Silicon and Intel.
 # Usage: bash ci/macos/dmg.sh VERSION TARGET_DIR OUT_DIR
 #   TARGET_DIR: cargo's target folder after `cargo build --release --target aarch64-apple-darwin
-#   --target x86_64-apple-darwin -p manifold -p manifold_askpass -p manifold_holder`.
+#   --target x86_64-apple-darwin -p manifold -p trunkr_askpass -p trunkr_holder`.
 set -euo pipefail
 
 fail() { echo "dmg: $*" >&2; exit 1; }
@@ -14,7 +14,7 @@ target=$2
 out=$3
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'invalid version'
 triples=(aarch64-apple-darwin x86_64-apple-darwin)
-for name in manifold-native manifold-askpass manifold-holder; do
+for name in manifold-native trunkr-askpass trunkr-holder; do
   for triple in "${triples[@]}"; do
     bin=$target/$triple/release/$name
     [[ -f $bin && -x $bin ]] || fail "missing executable: $bin"
@@ -25,7 +25,7 @@ resources=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 stage=$(mktemp -d)
 app=$stage/Manifold.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out"
-for name in manifold-native manifold-askpass manifold-holder; do
+for name in manifold-native trunkr-askpass trunkr-holder; do
   lipo -create -output "$app/Contents/MacOS/$name" \
     "$target/aarch64-apple-darwin/release/$name" "$target/x86_64-apple-darwin/release/$name"
   lipo "$app/Contents/MacOS/$name" -verify_arch arm64 x86_64 || fail "$name is not arm64 + x86_64"
@@ -51,5 +51,5 @@ codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 
 ln -s /Applications "$stage/Applications"
-hdiutil create -quiet -volname Manifold -srcfolder "$stage" -format UDZO -ov \
+hdiutil create -quiet -volname Trunkr -srcfolder "$stage" -format UDZO -ov \
   "$out/Manifold-$version-universal.dmg"

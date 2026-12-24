@@ -1,18 +1,18 @@
 //! A pane whose shell or ssh ended (Electron's exit overlay in `terminal-pane.ts`): it stays and
 //! says so over its last screen. A local pane offers Restart. An SSH pane says why and offers
 //! Reconnect; a keep-alive one reconnects by itself after a backoff
-//! (`manifold_core::ssh_reconnect`), and tmux makes that lossless.
+//! (`trunkr_core::ssh_reconnect`), and tmux makes that lossless.
 
 use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, App, Context, Task, WeakEntity, Window, div, prelude::*, px, relative};
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::layout::PaneId;
-use manifold_core::ssh::SshRef;
-use manifold_core::ssh_reconnect::{Decision, Evidence, Reconnect, Stopped, ended_message};
-use manifold_pulse::{PulseInfo, Status};
-use manifold_ui::{Button, hsla};
 use serde_json::Value;
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::layout::PaneId;
+use trunkr_core::ssh::SshRef;
+use trunkr_core::ssh_reconnect::{Decision, Evidence, Reconnect, Stopped, ended_message};
+use trunkr_pulse::{PulseInfo, Status};
+use trunkr_ui::{Button, hsla};
 
 use super::Workspace;
 
@@ -309,13 +309,13 @@ pub(super) fn render_ssh_ended(
                 div()
                     .max_w(relative(0.9))
                     .text_center()
-                    .font_family(manifold_ui::term_font())
+                    .font_family(trunkr_ui::term_font())
                     .text_size(px(tokens::UI_FONT_SM))
                     .child(detail),
             )
         })
         .child(div().flex().gap(px(10.0)).children(buttons));
-    manifold_ui::motion::fade_in(overlay, ("ssh-ended-in", id as usize), cx).into_any_element()
+    trunkr_ui::motion::fade_in(overlay, ("ssh-ended-in", id as usize), cx).into_any_element()
 }
 
 /// For the window tests: a pane whose shell never started ends from a thread of its own
@@ -343,7 +343,7 @@ pub(super) fn wait_until_ended(view: &gpui::Entity<Workspace>, cx: &mut gpui::Vi
 pub(super) fn keeps_alive(ssh: Option<&Value>, profiles: &[Value]) -> bool {
     let Some(SshRef::Profile { id }) = ssh.and_then(SshRef::from_json) else { return false };
     let profile = profiles.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(&id));
-    profile.is_some_and(manifold_core::ssh_tmux::keep_alive)
+    profile.is_some_and(trunkr_core::ssh_tmux::keep_alive)
 }
 
 #[cfg(test)]
@@ -437,18 +437,17 @@ mod tests {
     ) -> (gpui::Entity<super::Workspace>, &mut gpui::VisualTestContext) {
         use crate::config::AppConfig;
         use crate::pane::Shell;
-        use manifold_core::layout::Tabs;
-        use manifold_core::palette::ThemeId;
-        use manifold_core::shell::PaneLaunch;
-        let file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        use trunkr_core::layout::Tabs;
+        use trunkr_core::palette::ThemeId;
+        use trunkr_core::shell::PaneLaunch;
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
             crate::theme::activate(
-                manifold_core::theme_file::Palette::builtin(ThemeId::default()),
+                trunkr_core::theme_file::Palette::builtin(ThemeId::default()),
                 None,
                 cx,
             );
@@ -461,7 +460,7 @@ mod tests {
             let shell = Shell::start_pane(
                 Err(none()),
                 Some(none()),
-                manifold_core::theme_file::Palette::builtin(ThemeId::default()),
+                trunkr_core::theme_file::Palette::builtin(ThemeId::default()),
             )
             .unwrap();
             let mut ws = super::Workspace::new(
@@ -485,7 +484,7 @@ mod tests {
     /// a reply.
     #[gpui::test]
     fn a_shell_that_exits_ends_its_agents_status(cx: &mut gpui::TestAppContext) {
-        use manifold_pulse::{PulseInfo, Status};
+        use trunkr_pulse::{PulseInfo, Status};
         let (view, cx) = setup(cx);
         let asking =
             PulseInfo { status: Status::Waiting, needs_approval: true, ..PulseInfo::default() };

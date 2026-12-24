@@ -11,8 +11,8 @@ use gpui::{
     StyleRefinement, TestAppContext, TouchPhase, VisualTestContext, Window, div, point, prelude::*,
     px,
 };
-use manifold_core::timers::TooltipClock;
-use manifold_ui::{OverlayHost, ScrollArea, Tip, window_root};
+use trunkr_core::timers::TooltipClock;
+use trunkr_ui::{OverlayHost, ScrollArea, Tip, window_root};
 
 /// A view gpui draws from its cache, as the app draws a terminal pane: it counts its renders. A
 /// label with a tooltip at its top (0–20 px down).
@@ -69,7 +69,7 @@ const IN_PANE: (f32, f32) = (220.0, 10.0);
 fn setup(
     cx: &mut TestAppContext,
 ) -> (Entity<Root>, ScrollHandle, Rc<Cell<u32>>, &mut VisualTestContext) {
-    cx.update(manifold_ui::init);
+    cx.update(trunkr_ui::init);
     let renders = Rc::new(Cell::new(0));
     let handle = ScrollHandle::new();
     let (root, cx) = cx.add_window_view({

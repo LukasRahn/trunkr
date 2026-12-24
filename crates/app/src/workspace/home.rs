@@ -2,7 +2,7 @@
 //! the title bar that covers the sidebar and the panes. Actions on the left with the account
 //! button at their foot; on the right the search, the pinned workspaces, the activity calendar
 //! (`calendar`, #677: a picked day narrows both lists), and Workspaces | Recent folders side by
-//! side. The lists, the search and the keys are `manifold_core::home`; this file
+//! side. The lists, the search and the keys are `trunkr_core::home`; this file
 //! draws them and does what a row asks. Opening, creating and editing a workspace and the picker
 //! belong to other views (#15, #16): Home asks for them with their actions.
 //!
@@ -21,25 +21,25 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, Subscription, Task, WeakEntity, Window, div,
     linear_color_stop, linear_gradient, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::home::{self as lists, Column, ColumnKeys, NavKey, Selection, Sizes};
-use manifold_core::path_links::{effective_path, fav_link_key, is_network_path, ws_link_key};
-use manifold_core::picker::label_from_cwd;
-use manifold_core::shell::PaneLaunch;
-use manifold_core::workspaces::{self, MAX_PINNED, Refused};
-use manifold_ui::text_input_actions::{Down, Left, Paste, Right, Up};
-use manifold_ui::{
+use serde_json::{Map, Value};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::home::{self as lists, Column, ColumnKeys, NavKey, Selection, Sizes};
+use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path, ws_link_key};
+use trunkr_core::picker::label_from_cwd;
+use trunkr_core::shell::PaneLaunch;
+use trunkr_core::workspaces::{self, MAX_PINNED, Refused};
+use trunkr_ui::text_input_actions::{Down, Left, Paste, Right, Up};
+use trunkr_ui::{
     HoverLook, MenuFamily, ScrollArea, TextFieldEvent, TextInput, Tip, chrome, focus_ring,
     hovering, hsla, open_menu, toast, toast_refused, ui_font,
 };
-use serde_json::{Map, Value};
 
 use super::{
     EditWorkspace, NewTab, NewWorkspace, OpenFolder, OpenHome, OpenPicker, OpenWorkspace, Workspace,
 };
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
-use manifold_core::clock::epoch_now_ms;
+use trunkr_core::clock::epoch_now_ms;
 
 mod calendar;
 
@@ -162,7 +162,7 @@ impl Home {
             open: HashSet::new(),
             tabs: 0,
             picked: None,
-            home_dir: manifold_config::paths::home_dir()
+            home_dir: trunkr_config::paths::home_dir()
                 .map_or(String::new(), |h| h.to_string_lossy().into_owned()),
             ws_scroll: ScrollHandle::new(),
             folder_scroll: ScrollHandle::new(),
@@ -470,7 +470,7 @@ impl Home {
             .id(id)
             .flex_none()
             .px(px(5.0))
-            .rounded(manifold_ui::rpx(4.0))
+            .rounded(trunkr_ui::rpx(4.0))
             .border_1()
             .border_color(hsla(t.border_active))
             .hover(move |s| s.bg(hsla(hover)).text_color(hsla(text)))
@@ -713,7 +713,7 @@ impl Home {
                     .p(px(3.0))
                     .border_1()
                     .border_color(hsla(t.border))
-                    .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                     .bg(hsla(t.bg_elev.mix(CLEAR, 0.7)))
                     .child(super::sidebar::account_button(true, t, cx)),
             );
@@ -729,7 +729,7 @@ impl Home {
         let focused = self.search.read(cx).is_focused(window);
         // The launcher's chord as bound now (`renderHint`); no hint while it is unbound.
         let bindings = crate::resolved_bindings(config_of(cx));
-        let chord = bindings.chord(manifold_core::keybindings::Action::Launcher).map(str::to_owned);
+        let chord = bindings.chord(trunkr_core::keybindings::Action::Launcher).map(str::to_owned);
         div()
             .relative()
             .flex()
@@ -742,7 +742,7 @@ impl Home {
             .bg(hsla(t.bg_elev))
             .border_1()
             .border_color(hsla(if focused { t.accent } else { t.border_active }))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_LG))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
             .cursor(CursorStyle::IBeam)
             .when(focused, |d| d.child(focus_ring(tokens::RADIUS_LG, 1.0, t)))
             .on_mouse_down(
@@ -780,7 +780,7 @@ impl Home {
                 div()
                     .flex_none()
                     .opacity(0.7)
-                    .font_family(manifold_ui::mono_font())
+                    .font_family(trunkr_ui::mono_font())
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(t.text_faint))
                     .whitespace_nowrap()
@@ -828,7 +828,7 @@ impl Home {
             .bg(hsla(t.bg_elev))
             .border_1()
             .border_color(hsla(t.border))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .when(missing, |d| d.opacity(0.55).hover(|s| s.opacity(1.0)))
             .when(r.open, |d| d.child(open_stripe(t)))
             .on_click(ask(OpenWorkspace { id: r.id.clone() }))
@@ -980,7 +980,7 @@ impl Home {
                     .flex_none()
                     .size(px(26.0))
                     .mr(px(26.0))
-                    .rounded(manifold_ui::rpx(6.0))
+                    .rounded(trunkr_ui::rpx(6.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1043,12 +1043,12 @@ fn action_row(
         .py(px(9.0))
         .border_1()
         .border_color(hsla(CLEAR))
-        .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
         .child(
             div()
                 .flex_none()
                 .size(px(32.0))
-                .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1065,12 +1065,12 @@ fn action_row(
                 .flex_col()
                 .min_w(px(0.0))
                 .child(
-                    manifold_ui::cut_text((gpui::ElementId::from(id), "label"), label)
+                    trunkr_ui::cut_text((gpui::ElementId::from(id), "label"), label)
                         .text_size(px(tokens::UI_FONT_MD))
                         .text_color(hsla(t.text)),
                 )
                 .child(
-                    manifold_ui::cut_text((gpui::ElementId::from(id), "sub"), sub)
+                    trunkr_ui::cut_text((gpui::ElementId::from(id), "sub"), sub)
                         .text_size(px(tokens::UI_FONT_XS))
                         .text_color(hsla(t.text_faint)),
                 ),
@@ -1098,7 +1098,7 @@ fn item(
         .bg(hsla(if selected { t.bg_active } else { t.bg_elev }))
         .border_1()
         .border_color(hsla(if selected { t.accent } else { t.border }))
-        .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
         .when(missing && !selected, |d| d.opacity(0.55).hover(|s| s.opacity(1.0)))
 }
 
@@ -1138,7 +1138,7 @@ fn open_stripe(t: &ChromeTheme) -> Div {
         .border_l(px(3.0))
         .border_color(hsla(t.accent))
         // Inside the card's 1 px border.
-        .rounded(manifold_ui::rpx(tokens::RADIUS_MD) - px(1.0))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD) - px(1.0))
 }
 
 /// The layout preview: a cell per pane, an SSH pane's in the accent; lit while `group` is under
@@ -1168,7 +1168,7 @@ fn thumb(w: &Value, group: &'static str, lit: bool, t: &ChromeTheme) -> Div {
         .flex_none()
         .w(px(W))
         .h(px(H))
-        .rounded(manifold_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .overflow_hidden()
         .bg(hsla(t.border))
         .children(cells)
@@ -1217,7 +1217,7 @@ fn tag(text: &'static str, muted: bool, t: &ChromeTheme) -> Div {
         .self_start()
         .mt(px(1.0))
         .px(px(5.0))
-        .rounded(manifold_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .border_1()
         .border_color(hsla(edge))
         .opacity(0.9)
@@ -1240,7 +1240,7 @@ fn row_button(
         .id(id)
         .flex_none()
         .size(px(20.0))
-        .rounded(manifold_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .flex()
         .items_center()
         .justify_center()
@@ -1291,7 +1291,7 @@ mod tests {
 
     fn setup(cx: &mut TestAppContext) -> (Entity<Home>, &mut VisualTestContext) {
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.bind_keys(crate::key_bindings(None));
         });
         let (home, cx) =
@@ -1304,8 +1304,8 @@ mod tests {
     #[gpui::test]
     fn paste_on_the_page_focuses_search_and_replaces_its_selection(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let mut file = manifold_config::store::ConfigFile::detached(
-                manifold_config::repair::Platform::current(),
+            let mut file = trunkr_config::store::ConfigFile::detached(
+                trunkr_config::repair::Platform::current(),
             );
             file.config.insert(
                 "recents".into(),
@@ -1339,8 +1339,8 @@ mod tests {
     #[gpui::test]
     fn an_ime_keeps_the_arrows_from_homes_list(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let mut file = manifold_config::store::ConfigFile::detached(
-                manifold_config::repair::Platform::current(),
+            let mut file = trunkr_config::store::ConfigFile::detached(
+                trunkr_config::repair::Platform::current(),
             );
             file.config.insert("recents".into(), serde_json::json!(["/one", "/two"]));
             cx.set_global(AppConfig(file));

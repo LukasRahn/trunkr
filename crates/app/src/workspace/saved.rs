@@ -11,26 +11,26 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{App, Context, Entity, PathPromptOptions, Subscription, Window, prelude::*};
-use manifold_core::home::add_recent;
-use manifold_core::layout::{PaneId, Tab, leaf_id};
-use manifold_core::path_links::{
+use serde_json::{Map, Value};
+use trunkr_core::home::add_recent;
+use trunkr_core::layout::{PaneId, Tab, leaf_id};
+use trunkr_core::path_links::{
     commit_tree_cwds, effective_path, is_network_path, missing_keys, remap_tree_cwds,
     set_path_link, ws_link_key,
 };
-use manifold_core::shell::PaneLaunch;
-use manifold_core::ssh::{SshRef, parse_config_hosts, resolve_group, target_list};
-use manifold_core::tree::{Node, all_leaf_ids, first_leaves, normalize_tree, set_leaf_meta};
-use manifold_core::wizard::ssh_ref_json;
-use manifold_core::workspaces::{self, MAX_PANES, MAX_WORKSPACES};
-use manifold_ui::{CheckText, PromptOptions, confirm, prompt, toast_refused};
-use serde_json::{Map, Value};
+use trunkr_core::shell::PaneLaunch;
+use trunkr_core::ssh::{SshRef, parse_config_hosts, resolve_group, target_list};
+use trunkr_core::tree::{Node, all_leaf_ids, first_leaves, normalize_tree, set_leaf_meta};
+use trunkr_core::wizard::ssh_ref_json;
+use trunkr_core::workspaces::{self, MAX_PANES, MAX_WORKSPACES};
+use trunkr_ui::{CheckText, PromptOptions, confirm, prompt, toast_refused};
 
 use super::{EditWorkspace, NewWorkspace, NewWorkspacePane, OpenWorkspace, Workspace};
 use crate::config::{self, AppConfig};
 use crate::launch::Launcher;
 use crate::wizard::{Pickers, Wizard, WizardEvent, WizardStart};
-use manifold_core::clock::epoch_now_ms;
-use manifold_core::confirmed_commands;
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::confirmed_commands;
 
 /// How many recent folders the config keeps (`addRecent`).
 const RECENTS_MAX: usize = 20;
@@ -80,7 +80,7 @@ impl Workspace {
             return;
         };
         self.select_tab_of(pane, window, cx);
-        self.split(manifold_core::layout::Dir::Row, window, cx);
+        self.split(trunkr_core::layout::Dir::Row, window, cx);
     }
 
     /// Validate against the current config at commit time, including workspaces added while
@@ -330,7 +330,7 @@ impl Workspace {
             let out = self.tabs.tab_key(i).is_some_and(|key| !self.detached_in_tab(key).is_empty());
             let same_panes = |saved: &Node| {
                 let mut now = self.panes_in_tab(i);
-                let mut was = manifold_core::layout::panes(saved);
+                let mut was = trunkr_core::layout::panes(saved);
                 now.sort_unstable();
                 was.sort_unstable();
                 now == was
@@ -343,7 +343,7 @@ impl Workspace {
                 },
                 _ => tab.tree.clone(),
             };
-            if manifold_core::layout::panes(&tree).is_empty() {
+            if trunkr_core::layout::panes(&tree).is_empty() {
                 continue;
             }
             let now = (tree, tab.title.clone());
@@ -734,7 +734,7 @@ impl Workspace {
         let body = format!(
             "\u{201c}{}\u{201d} is open, and its panes are still running in the old folder. \
              Restarting them ends whatever runs there, scrollback included. Later leaves them \
-             there until you close and reopen the workspace, or restart Manifold.",
+             there until you close and reopen the workspace, or restart Trunkr.",
             self.tabs.title(index)
         );
         let this = cx.weak_entity();
@@ -827,7 +827,7 @@ fn pickers(launcher: &Launcher, cx: &App) -> Pickers {
     let config = saved_config(cx).unwrap_or_default();
     let list = |key: &str| config.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
     let profiles = list("sshProfiles");
-    let home = manifold_config::paths::home_dir().unwrap_or_default();
+    let home = trunkr_config::paths::home_dir().unwrap_or_default();
     let hosts = std::fs::read_to_string(home.join(".ssh").join("config"))
         .map(|c| parse_config_hosts(&c))
         .unwrap_or_default();
@@ -864,8 +864,8 @@ fn pickers(launcher: &Launcher, cx: &App) -> Pickers {
 pub(super) mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
-    use manifold_core::layout::Tabs;
     use serde_json::json;
+    use trunkr_core::layout::Tabs;
 
     pub(in crate::workspace) fn setup(
         cx: &mut TestAppContext,
@@ -879,9 +879,8 @@ pub(super) mod tests {
         linked: bool,
         edit: bool,
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
-        let mut file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let mut file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         file.config.insert(
             "workspaces".into(),
             json!([
@@ -891,7 +890,7 @@ pub(super) mod tests {
         );
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.bind_keys(crate::key_bindings(None));
             cx.set_global(AppConfig(file));
         });
@@ -961,7 +960,7 @@ pub(super) mod tests {
             cx.update(|_, cx| {
                 let field = view.read(cx).renaming.as_ref().map(|r| r.field.clone()).unwrap();
                 field.update(cx, |_, cx| {
-                    cx.emit(manifold_ui::InlineEditEvent::Commit(text.to_owned()))
+                    cx.emit(trunkr_ui::InlineEditEvent::Commit(text.to_owned()))
                 });
             });
             cx.run_until_parked();
@@ -1044,7 +1043,7 @@ pub(super) mod tests {
         let shell = if cfg!(windows) { "cmd" } else { "sh" };
         cx.update(|_, cx| {
             cx.set_global(crate::theme::ActiveTheme::builtin(
-                manifold_core::palette::ThemeId::default(),
+                trunkr_core::palette::ThemeId::default(),
             ));
             let beta = &mut cx.global_mut::<AppConfig>().0.config["workspaces"][1];
             beta["rootCwd"] = json!(folder.path().to_string_lossy().into_owned());
@@ -1056,7 +1055,7 @@ pub(super) mod tests {
         let pane = cx.update(|_, cx| {
             let ws = view.read(cx);
             let index = ws.tabs.tab_of_workspace("b").expect("not opened");
-            let panes = manifold_core::layout::panes(&ws.tabs.tab(index).unwrap().tree);
+            let panes = trunkr_core::layout::panes(&ws.tabs.tab(index).unwrap().tree);
             assert_eq!(panes.len(), 1, "a blank tab");
             panes[0]
         });
@@ -1077,7 +1076,7 @@ pub(super) mod tests {
                 {"type": "leaf", "id": "pane-2", "acp": {"agent": "claude"}}]});
         cx.update(|window, cx| {
             cx.set_global(crate::theme::ActiveTheme::builtin(
-                manifold_core::palette::ThemeId::default(),
+                trunkr_core::palette::ThemeId::default(),
             ));
             cx.global_mut::<AppConfig>().0.config["workspaces"][1]["tree"] = tree;
             view.update(cx, |ws, cx| ws.open_or_focus("b", window, cx));
@@ -1086,7 +1085,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             let ws = view.read(cx);
             let index = ws.tabs.tab_of_workspace("b").expect("not opened");
-            let panes = manifold_core::layout::panes(&ws.tabs.tab(index).unwrap().tree);
+            let panes = trunkr_core::layout::panes(&ws.tabs.tab(index).unwrap().tree);
             assert_eq!(panes.len(), 1, "the pane is still there");
             assert!(ws.tabs.leaf(panes[0]).unwrap().get("ssh").is_some(), "the wrong pane went");
         });
@@ -1156,9 +1155,9 @@ pub(super) mod tests {
     }
     fn attach_file(cx: &mut VisualTestContext, path: &Path) {
         cx.update(|_, cx| {
-            let mut file = manifold_config::store::ConfigFile::open(
+            let mut file = trunkr_config::store::ConfigFile::open(
                 path,
-                manifold_config::repair::Platform::current(),
+                trunkr_config::repair::Platform::current(),
             );
             file.config = cx.global::<AppConfig>().0.config.clone();
             assert!(file.save(&file.config).unwrap());
@@ -1189,7 +1188,7 @@ pub(super) mod tests {
                 ws.remember_layout("a");
                 let launch =
                     PaneLaunch { cwd: Some(PathBuf::from("/local/sub")), ..PaneLaunch::default() };
-                assert!(ws.tabs.split(1, manifold_core::layout::Dir::Row, 2, &launch));
+                assert!(ws.tabs.split(1, trunkr_core::layout::Dir::Row, 2, &launch));
                 ws.tabs.rename(2, "Child");
                 cx.notify();
             })
@@ -1200,7 +1199,7 @@ pub(super) mod tests {
         let a = workspaces::find(saved.as_object().unwrap(), "a").unwrap();
         assert_eq!(a["rootCwd"], "/alpha");
         assert_eq!(workspaces::saved_panes(a), 2);
-        let child = manifold_core::tree::find_leaf(&a["tree"], "pane-2").unwrap();
+        let child = trunkr_core::tree::find_leaf(&a["tree"], "pane-2").unwrap();
         assert_eq!(child["cwd"], "/alpha/sub");
         assert_eq!(child["name"], "Child");
     }
@@ -1316,7 +1315,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
                 let launch = PaneLaunch::default();
-                assert!(ws.tabs.split(1, manifold_core::layout::Dir::Row, 2, &launch));
+                assert!(ws.tabs.split(1, trunkr_core::layout::Dir::Row, 2, &launch));
                 cx.notify();
             })
         });
@@ -1349,7 +1348,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_held_divider_saves_its_layout_once_when_let_go(cx: &mut TestAppContext) {
         use gpui::{Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, point, px};
-        use manifold_core::layout::{Dir, shares};
+        use trunkr_core::layout::{Dir, shares};
         let (view, cx) = setup(cx, true);
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
@@ -1361,7 +1360,7 @@ pub(super) mod tests {
         let split = cx.update(|_, cx| view.read(cx).tabs.active().clone());
         let start = shares(&split);
         let drag = super::super::Drag::Split {
-            split: manifold_core::tree::id_of(&split).to_owned(),
+            split: trunkr_core::tree::id_of(&split).to_owned(),
             index: 0,
             dir: Dir::Row,
             from: 500.0,
@@ -1403,7 +1402,7 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn held_zoom_keys_save_the_font_size_once_they_rest(cx: &mut TestAppContext) {
-        use manifold_core::zoom::ZoomIntent;
+        use trunkr_core::zoom::ZoomIntent;
         let saved_size = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| config::setting_value(cx, "fontSize").and_then(Value::as_f64))
         };
@@ -1431,7 +1430,7 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn a_close_saves_a_zoom_still_waiting(cx: &mut TestAppContext) {
-        use manifold_core::zoom::ZoomIntent;
+        use trunkr_core::zoom::ZoomIntent;
         let (view, cx) = setup(cx, false);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
@@ -1450,13 +1449,13 @@ pub(super) mod tests {
     /// workspace, a session from Electron) and the workspace saves; a global zoom clears it.
     #[gpui::test]
     fn a_panes_own_zoom_is_kept_in_its_leaf_until_a_global_zoom(cx: &mut TestAppContext) {
-        use manifold_core::zoom::ZoomIntent;
+        use trunkr_core::zoom::ZoomIntent;
         let (view, cx) = setup(cx, true);
         // Even a terminal that runs nothing has a thread of its own.
         cx.executor().allow_parking();
         cx.update(|window, cx| {
             cx.set_global(crate::theme::ActiveTheme::builtin(
-                manifold_core::palette::ThemeId::default(),
+                trunkr_core::palette::ThemeId::default(),
             ));
             config::set_setting(cx, "zoomScope", json!("pane"));
             view.update(cx, |ws, cx| {
@@ -1520,7 +1519,7 @@ pub(super) mod tests {
             .collect();
         cx.update(|_, cx| {
             cx.set_global(crate::theme::ActiveTheme::builtin(
-                manifold_core::palette::ThemeId::default(),
+                trunkr_core::palette::ThemeId::default(),
             ));
             cx.global_mut::<AppConfig>().0.config["workspaces"][1]["tree"] =
                 json!({"type": "split", "id": "s", "direction": "row", "children": leaves});
@@ -1530,7 +1529,7 @@ pub(super) mod tests {
             view.update(cx, |ws, cx| ws.open_at_most("b", 3, window, cx));
             let ws = view.read(cx);
             let tab = ws.tabs.tab(ws.tabs.tab_of_workspace("b").expect("not opened")).unwrap();
-            assert_eq!(manifold_core::layout::panes(&tab.tree).len(), 3);
+            assert_eq!(trunkr_core::layout::panes(&tab.tree).len(), 3);
             assert!(ws.overlay.read(cx).toast_showing(), "nothing said");
         });
         cx.run_until_parked();
@@ -1581,7 +1580,7 @@ pub(super) mod tests {
         // No shell starts: nothing of this runs.
         cx.update(|_, cx| {
             cx.set_global(crate::theme::ActiveTheme::builtin(
-                manifold_core::palette::ThemeId::default(),
+                trunkr_core::palette::ThemeId::default(),
             ));
             let config = cx.global::<AppConfig>().0.config.clone();
             view.update(cx, |ws, _| ws.launcher = crate::launch::Launcher::without_shells(&config));
@@ -1620,7 +1619,7 @@ pub(super) mod tests {
         let folder = tempfile::tempdir().unwrap();
         cx.update(|window, cx| {
             cx.set_global(crate::theme::ActiveTheme::builtin(
-                manifold_core::palette::ThemeId::default(),
+                trunkr_core::palette::ThemeId::default(),
             ));
             let beta = &mut cx.global_mut::<AppConfig>().0.config["workspaces"][1];
             beta["rootCwd"] = json!(folder.path().to_string_lossy().into_owned());
@@ -1640,7 +1639,7 @@ pub(super) mod tests {
             let ws = view.read(cx);
             assert!(ws.page.is_none(), "Home should give way to the tab");
             let tab = ws.tabs.tab(ws.tabs.tab_of_workspace("b").expect("not opened")).unwrap();
-            let panes = manifold_core::layout::panes(&tab.tree);
+            let panes = trunkr_core::layout::panes(&tab.tree);
             assert_eq!(panes.len(), 2, "a pane whose shell did not start was cut");
             for p in &panes {
                 let why = ws.panes[p].refusal.as_deref().unwrap_or_default();
@@ -1658,7 +1657,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| {
             let tree = &view.read(cx).tabs.tab(0).unwrap().tree;
-            assert_eq!(manifold_core::layout::panes(tree), panes, "Retry closed the pane");
+            assert_eq!(trunkr_core::layout::panes(tree), panes, "Retry closed the pane");
             let b = workspaces::find(&cx.global::<AppConfig>().0.config, "b").unwrap();
             assert_eq!(workspaces::saved_panes(b), 2);
             assert_eq!(b["tree"]["children"][0]["name"], "Ada");

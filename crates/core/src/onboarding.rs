@@ -138,7 +138,7 @@ pub const CHANGELOG: &[Release] = &[
             ReleaseNote {
                 kind: NoteKind::Feature,
                 title: "Terminals keep running",
-                body: Some("Quit or update Manifold and keep your panes and agents running."),
+                body: Some("Quit or update Trunkr and keep your panes and agents running."),
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
@@ -188,7 +188,7 @@ pub const CHANGELOG: &[Release] = &[
         notes: &[
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "Your Manifold account, open to all",
+                title: "Your Trunkr account, open to all",
                 body: Some(
                     "Sign up with Google & co. Reset a forgotten password, or delete the account.",
                 ),
@@ -208,7 +208,7 @@ pub const CHANGELOG: &[Release] = &[
             ReleaseNote {
                 kind: NoteKind::Feature,
                 title: "Bring to front",
-                body: Some("Ctrl+Alt+1 brings Manifold forward from any app. Windows for now."),
+                body: Some("Ctrl+Alt+1 brings Trunkr forward from any app. Windows for now."),
             },
             ReleaseNote {
                 kind: NoteKind::Improvement,
@@ -222,7 +222,7 @@ pub const CHANGELOG: &[Release] = &[
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "Manifold for Intel Macs",
+                title: "Trunkr for Intel Macs",
                 body: Some("One download for Apple Silicon and Intel."),
             },
         ],
@@ -233,7 +233,7 @@ pub const CHANGELOG: &[Release] = &[
         notes: &[
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "Agents can use Manifold",
+                title: "Agents can use Trunkr",
                 body: Some(
                     "Claude Code, OpenCode and Codex can open panes, files and folders. Most actions ask you first.",
                 ),
@@ -265,7 +265,7 @@ pub const CHANGELOG: &[Release] = &[
         notes: &[
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "Manifold for Mac",
+                title: "Trunkr for Mac",
                 body: Some("Apple Silicon. First start: Privacy & Security, then Open Anyway."),
             },
             ReleaseNote {
@@ -298,7 +298,7 @@ pub const CHANGELOG: &[Release] = &[
         notes: &[
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "Manifold is now a native app",
+                title: "Trunkr is now a native app",
                 body: Some("Rebuilt without Electron, drawn on the GPU."),
             },
             ReleaseNote {
@@ -477,7 +477,7 @@ pub fn tour_steps(
     vec![
         step(
             "welcome",
-            "Welcome to Manifold",
+            "Welcome to Trunkr",
             "Terminals and agents, side by side. A quick tour in a scratch tab.",
             vec![],
             Center,
@@ -595,7 +595,7 @@ pub struct SecureStorageNotice {
     pub action: &'static str,
 }
 
-const SECURE_STORAGE_SUMMARY: &str = "This system has no secure storage available, so Manifold \
+const SECURE_STORAGE_SUMMARY: &str = "This system has no secure storage available, so Trunkr \
      will not remember your sign-in, cannot sync settings, and cannot save SSH passwords or API \
      keys. It refuses to store them in the clear instead.";
 
@@ -611,7 +611,7 @@ pub fn secure_storage_notice(available: bool, os: &str) -> Option<SecureStorageN
         // session is what starts them, which is why a bare SSH or headless run has none.
         "linux" => {
             "Linux needs a keyring service: install and run GNOME Keyring (gnome-keyring) or \
-             KWallet (kwalletmanager), then start Manifold from a desktop session. Most desktop \
+             KWallet (kwalletmanager), then start Trunkr from a desktop session. Most desktop \
              installs already have one; a minimal, headless or SSH session usually does not."
         }
         "macos" => {

@@ -1357,7 +1357,7 @@ fn a_provider_sign_in_redeems_with_the_verifier_and_remembers_the_provider() {
     let flow = provider_flow();
     let browser = flow.come_back("code=one-time");
     assert_eq!(h.m.oauth_sign_in(&flow, true, &AtomicBool::new(false)), Ok(LoginOk::SignedIn));
-    assert!(browser.join().unwrap().contains("Go back to Manifold"));
+    assert!(browser.join().unwrap().contains("Go back to Trunkr"));
     let call = &h.calls()[0];
     assert_eq!(call.path, "/v1/oauth/redeem");
     assert_eq!(call.body, Some(json!({ "code": "one-time", "verifier": flow.verifier.as_str() })));
@@ -1603,7 +1603,7 @@ fn a_provider_account_proves_itself_in_the_browser_then_deletes() {
 
 #[test]
 fn sign_ins_and_refreshes_name_this_device() {
-    let setup = Setup { device: "Linux \u{b7} Manifold 1.0".into(), ..Setup::default() };
+    let setup = Setup { device: "Linux \u{b7} Trunkr 1.0".into(), ..Setup::default() };
     let h = harness_with(setup, |c| match c.path.as_str() {
         "/v1/login" if c.json()["password"] == "two-step" => challenge("P"),
         _ => ok_session(T0),
@@ -1614,7 +1614,7 @@ fn sign_ins_and_refreshes_name_this_device() {
     h.m.submit_totp("123456").unwrap();
     let named: Vec<_> =
         h.calls().iter().map(|c| (c.path.clone(), c.json()["device"].clone())).collect();
-    let name = json!("Linux \u{b7} Manifold 1.0");
+    let name = json!("Linux \u{b7} Trunkr 1.0");
     for path in ["/v1/login", "/v1/refresh", "/v1/login/totp"] {
         assert!(named.iter().any(|(p, d)| p == path && *d == name), "{path}: {named:?}");
     }

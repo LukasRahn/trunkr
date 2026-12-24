@@ -7,8 +7,8 @@ mod common;
 use common::{Rng, digest};
 use std::path::{Path, PathBuf};
 
-use manifold_core::links::find_urls;
 use serde_json::json;
+use trunkr_core::links::find_urls;
 
 /// Pieces a link and the text around it are made of: schemes in every spelling, hosts of every
 /// kind the URL parser rewrites, ports, users, the characters the regex stops or ends at, spaces

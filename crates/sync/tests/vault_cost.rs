@@ -2,10 +2,10 @@
 //! scrypt cost; this file is built without `cfg(test)`, as the app is, so here the cost is the real
 //! one: a frozen vault (`fixtures/vault-electron.json`, N = 2^17) opens only at that cost.
 
-use manifold_sync::vault::{
+use serde_json::Value;
+use trunkr_sync::vault::{
     VaultError, decrypt_payload, unlock_with_passphrase, unlock_with_recovery,
 };
-use serde_json::Value;
 
 /// Frozen.
 fn frozen() -> Value {

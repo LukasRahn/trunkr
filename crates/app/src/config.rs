@@ -4,10 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use manifold_config::paths::{CONFIG_FILE, native_dir};
-use manifold_config::repair::{Config, Platform};
-use manifold_config::store::{ConfigFile, Fallback};
-use manifold_secrets::SafeStorage;
+use trunkr_config::paths::{CONFIG_FILE, native_dir};
+use trunkr_config::repair::{Config, Platform};
+use trunkr_config::store::{ConfigFile, Fallback};
+use trunkr_secrets::SafeStorage;
 
 /// The loaded config as a gpui global, set before the window opens. The features with settings
 /// read it from here.
@@ -38,9 +38,9 @@ pub fn list(cx: &gpui::App, key: &str) -> Vec<serde_json::Value> {
 }
 
 /// Profile `p` as this device connects with it: its own key file in place of the synced one where
-/// it picked one (#569, `manifold_core::ssh::with_device_key`).
+/// it picked one (#569, `trunkr_core::ssh::with_device_key`).
 pub fn on_this_device(cx: &gpui::App, p: &serde_json::Value) -> serde_json::Value {
-    manifold_core::ssh::with_device_key(p, settings(cx))
+    trunkr_core::ssh::with_device_key(p, settings(cx))
 }
 
 /// `sshProfiles` as this device connects with them ([`on_this_device`]): what every ssh started
@@ -49,7 +49,7 @@ pub fn ssh_profiles(cx: &gpui::App) -> Vec<serde_json::Value> {
     list(cx, "sshProfiles").iter().map(|p| on_this_device(cx, p)).collect()
 }
 
-/// Sets `settings.<key>` and saves the config, as Electron's `updateConfig` does. A config that
+/// Sets `settings.<key>` and saves the config, as the older app's `updateConfig` does. A config that
 /// could not be read at startup is never written over (see `ConfigFile::save`).
 pub fn set_setting(cx: &mut gpui::App, key: &str, value: serde_json::Value) {
     if !cx.has_global::<AppConfig>() {
@@ -155,7 +155,7 @@ pub fn confirmed_at_start(
     let keystore = keystore.filter(|k| k.is_available());
     let open = keystore.map(|k| move |enc: &str| Some(k.decrypt_string(enc).ok()?.to_string()));
     let open = open.as_ref().map(|f| f as &dyn Fn(&str) -> Option<String>);
-    manifold_core::confirmed_commands::at_start(config, open)
+    trunkr_core::confirmed_commands::at_start(config, open)
 }
 
 /// [`Confirmed`]'s commands (fingerprints).
@@ -169,7 +169,7 @@ pub fn confirmed_here(cx: &gpui::App) -> &[String] {
 /// shortcut: without an OS keystore nothing is written, so each start asks once per command
 /// again; keep them some other way if a system without one turns up.
 pub fn confirm_commands<'a>(cx: &mut gpui::App, commands: impl IntoIterator<Item = &'a str>) {
-    let new = manifold_core::confirmed_commands::unconfirmed(confirmed_here(cx), commands);
+    let new = trunkr_core::confirmed_commands::unconfirmed(confirmed_here(cx), commands);
     if new.is_empty() {
         return;
     }
@@ -177,7 +177,7 @@ pub fn confirm_commands<'a>(cx: &mut gpui::App, commands: impl IntoIterator<Item
     let key = keystore(true, cx);
     let Some(config) = cx.try_global::<AppConfig>().map(|c| &c.0.config) else { return };
     let seal = |plain: &str| key.as_ref()?.encrypt_string(plain).ok();
-    let next = manifold_core::confirmed_commands::confirm(config, &new, seal);
+    let next = trunkr_core::confirmed_commands::confirm(config, &new, seal);
     if next != *config {
         update(cx, |_| next);
     }
@@ -185,7 +185,7 @@ pub fn confirm_commands<'a>(cx: &mut gpui::App, commands: impl IntoIterator<Item
 
 /// Whether `command` runs on this device without a question (#500): blank, or confirmed here.
 pub fn confirmed(cx: &gpui::App, command: &str) -> bool {
-    manifold_core::confirmed_commands::runs(confirmed_here(cx), command)
+    trunkr_core::confirmed_commands::runs(confirmed_here(cx), command)
 }
 
 /// The keystore of this run's data folder (`--data-dir` too), as a password is stored with.
@@ -215,12 +215,12 @@ impl gpui::Global for TestKeystore {}
 /// it was filled. `shown` is read back from the field, which changes line breaks, never the stored
 /// value: a synced command saved untouched (or after a sync changed it meanwhile) still waits.
 pub fn confirm_typed(cx: &mut gpui::App, shown: &str, typed: &str) {
-    if manifold_core::confirmed_commands::edited(shown, typed) {
+    if trunkr_core::confirmed_commands::edited(shown, typed) {
         confirm_commands(cx, [typed]);
     }
 }
 
-/// Changes the config and saves it right away (Electron's `updateConfig`). A failed save is
+/// Changes the config and saves it right away (the older app's `updateConfig`). A failed save is
 /// logged; the change stays in memory, so the session goes on with it, and the autosave writes
 /// it again on its next tick (`Saver::failed`).
 pub fn update(cx: &mut gpui::App, change: impl FnOnce(&Config) -> Config) {
@@ -244,26 +244,27 @@ pub fn update_saved(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{load_from, startup_warning};
-    use manifold_config::paths::{CONFIG_FILE, TRUST_FILE};
-    use manifold_config::repair::{Platform, default_config};
-    use manifold_config::store::{ConfigFile, Fallback};
     use std::fs;
     use std::path::{Path, PathBuf};
+    use trunkr_config::paths::{CONFIG_FILE, TRUST_FILE};
+    use trunkr_config::repair::{Platform, default_config};
+    use trunkr_config::store::{ConfigFile, Fallback};
+    use trunkr_core::names;
 
     const WIN: Platform = Platform::Windows;
 
-    /// The Electron app's data folder beside the native one, as a computer it ran on has it: a
-    /// config, a key, a trust list and a sync vault.
-    pub(crate) fn electrons_folder(root: &Path) -> PathBuf {
-        let electron = root.join("manifold");
-        fs::create_dir_all(electron.join("sync-vaults")).unwrap();
-        fs::write(electron.join(CONFIG_FILE), r#"{"settings": {"theme": "nord"}}"#).unwrap();
-        fs::write(electron.join(TRUST_FILE), r#"{"version": 1, "trusted": ["/x"]}"#).unwrap();
+    /// The data folder of the app before this one beside this app's, as a computer it ran on has
+    /// it: a config, a key, a trust list and a sync vault.
+    pub(crate) fn predecessors_folder(root: &Path) -> PathBuf {
+        let before = root.join(names::PREDECESSOR_DIR);
+        fs::create_dir_all(before.join("sync-vaults")).unwrap();
+        fs::write(before.join(CONFIG_FILE), r#"{"settings": {"theme": "nord"}}"#).unwrap();
+        fs::write(before.join(TRUST_FILE), r#"{"version": 1, "trusted": ["/x"]}"#).unwrap();
         let state = r#"{"os_crypt": {"encrypted_key": "RFBBUEkAAAA="}}"#;
-        fs::write(electron.join("Local State"), state).unwrap();
-        let vault = electron.join("sync-vaults").join("0123456789abcdef0123456789abcdef.json");
+        fs::write(before.join("Local State"), state).unwrap();
+        let vault = before.join("sync-vaults").join("0123456789abcdef0123456789abcdef.json");
         fs::write(vault, "{}").unwrap();
-        electron
+        before
     }
 
     /// Every file under `dir` with its bytes, by path.
@@ -294,15 +295,15 @@ pub(crate) mod tests {
         assert!(moved.ends_with(&format!("kept as {CONFIG_FILE}.bak")), "{moved}");
     }
 
-    /// #1127: WHEN the app starts on a computer that has an old Electron data folder THEN it
+    /// #1127: WHEN the app starts on a computer that has the data folder of the app before this one THEN it
     /// does not read that folder: nothing of it comes over, and it stays as it was. Also where an
     /// earlier version left an import pending (`electron-import-pending`, the user's Import).
     #[test]
-    fn a_start_beside_an_old_electron_folder_reads_nothing_of_it() {
+    fn a_start_beside_an_older_apps_folder_reads_nothing_of_it() {
         let root = tempfile::tempdir().unwrap();
-        let electron = electrons_folder(root.path());
-        let before = snapshot(&electron);
-        let native = root.path().join("manifold-native");
+        let older = predecessors_folder(root.path());
+        let before = snapshot(&older);
+        let native = root.path().join(names::DATA_DIR);
         let file = load_from(&native, WIN);
         assert_eq!(file.fallback, Fallback::Missing);
         assert_eq!(file.config, default_config(WIN));
@@ -312,7 +313,7 @@ pub(crate) mod tests {
         let file = load_from(&native, WIN);
         assert_eq!(file.config["settings"]["theme"], "ocean");
         assert!(!native.join(TRUST_FILE).exists() && !native.join("sync-vaults").exists());
-        assert_eq!(snapshot(&electron), before, "Electron's folder is as it was");
+        assert_eq!(snapshot(&older), before, "the older app's folder is as it was");
     }
 
     /// #1127: WHEN the app starts on a new computer THEN it starts with empty settings, and says
@@ -320,7 +321,7 @@ pub(crate) mod tests {
     #[test]
     fn a_first_start_on_a_new_computer_runs_on_empty_settings() {
         let root = tempfile::tempdir().unwrap();
-        let native = root.path().join("manifold-native");
+        let native = root.path().join(names::DATA_DIR);
         let file = load_from(&native, WIN);
         assert_eq!(file.fallback, Fallback::Missing);
         assert_eq!(file.config, default_config(WIN));
@@ -336,7 +337,7 @@ pub(crate) mod tests {
         // A file where a parent folder should be: creating the native folder fails.
         let blocker = root.path().join("blocker");
         fs::write(&blocker, "").unwrap();
-        let file = load_from(&blocker.join("manifold-native"), WIN);
+        let file = load_from(&blocker.join(names::DATA_DIR), WIN);
         assert_eq!(file.config, default_config(WIN));
         assert!(file.save(&file.config).is_err());
     }

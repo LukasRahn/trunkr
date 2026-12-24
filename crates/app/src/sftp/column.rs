@@ -19,16 +19,16 @@ use gpui::{
     Focusable, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollHandle,
     SharedString, Stateful, Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::sftp::{
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::sftp::{
     Entry, HostSection, Kind, LinkTo, Selection, SortKey, can_chmod, click_select, format_size,
     host_sections, is_dir_like, is_hidden, kind_label, mode_string, move_focus, parse_octal_mode,
     prune_selection, select_all, sort_entries, visible_name,
 };
-use manifold_core::ssh::SshRef;
-use manifold_sftp::fs::{MAX_LIST_ENTRIES, is_inside, name_allowed, remove_tree};
-use manifold_sftp::{Fs, Listing, LocalFs, RemoteFs, Session};
-use manifold_ui::{
+use trunkr_core::ssh::SshRef;
+use trunkr_sftp::fs::{MAX_LIST_ENTRIES, is_inside, name_allowed, remove_tree};
+use trunkr_sftp::{Fs, Listing, LocalFs, RemoteFs, Session};
+use trunkr_ui::{
     MenuFamily, MenuItem, PromptOptions, ScrollArea, TextFieldEvent, TextInput, Tip, chrome,
     confirm, hsla, open_menu, prompt, toast_refused,
 };
@@ -161,7 +161,7 @@ fn field(placeholder: &str, cx: &mut Context<Column>) -> Entity<TextInput> {
 /// The hosts of the user's `~/.ssh/config` (never the workspace's: a view must not read the
 /// workspace while drawing, it may be the one being updated).
 fn read_config_hosts() -> Vec<String> {
-    manifold_config::paths::home_dir()
+    trunkr_config::paths::home_dir()
         .map(|home| crate::launch::config_hosts(&home))
         .unwrap_or_default()
 }
@@ -267,7 +267,7 @@ impl Column {
     pub fn show_test_server(&mut self, path: Option<String>, cx: &mut Context<Self>) {
         self.drop_connection();
         let server = std::path::Path::new(r"C:\Windows\System32\OpenSSH\sftp-server.exe");
-        match manifold_sftp::connect::start(server, &[], &[]) {
+        match trunkr_sftp::connect::start(server, &[], &[]) {
             Ok(session) => {
                 let home = session.realpath(".").unwrap_or_else(|_| "/".into());
                 let fs = RemoteFs::with_home(session.clone(), &home);
@@ -324,7 +324,7 @@ impl Column {
         let stop = Arc::new(AtomicBool::new(false));
         // Cancel on one of ssh's questions ends the connect: OpenSSH reads it as an empty
         // password and asks again, a failed login on the host each time.
-        let prompter: manifold_askpass::Prompter = {
+        let prompter: trunkr_askpass::Prompter = {
             let (inner, stop) =
                 (super::prompter_for(self.ask_tx.clone(), label.clone()), stop.clone());
             Arc::new(move |prompt: &str, hint: &str| {
@@ -354,7 +354,7 @@ impl Column {
         let opened = cx.background_executor().spawn(async move {
             // Held until the connection is made or failed, also when the connect was given up.
             let lease = start.lease();
-            let session = manifold_sftp::connect::start_until(
+            let session = trunkr_sftp::connect::start_until(
                 &start.program,
                 &start.args,
                 &start.env,
@@ -366,7 +366,7 @@ impl Column {
                 },
             )?;
             let home = session.realpath(".").unwrap_or_else(|_| "/".into());
-            Ok::<_, manifold_sftp::Error>((session, home))
+            Ok::<_, trunkr_sftp::Error>((session, home))
         });
         self._connect = Some(cx.spawn(async move |this, cx| {
             let opened = opened.await;
@@ -438,7 +438,7 @@ impl Column {
                         this.show_path(cx);
                     }
                     Err(e) => {
-                        if e.kind == manifold_sftp::ErrorKind::Disconnected {
+                        if e.kind == trunkr_sftp::ErrorKind::Disconnected {
                             this.lost(e.message, cx);
                         } else {
                             // It may name what the server sent (#921).
@@ -468,7 +468,7 @@ impl Column {
     fn show_path(&mut self, cx: &mut Context<Self>) {
         let shown = match &self.place {
             Some(place) => {
-                manifold_core::sftp::display_path(place.fs.style(), &self.path).to_string()
+                trunkr_core::sftp::display_path(place.fs.style(), &self.path).to_string()
             }
             None => String::new(),
         };
@@ -582,7 +582,7 @@ impl Column {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        op: impl FnOnce(&dyn Fs) -> manifold_sftp::Result<()> + Send + 'static,
+        op: impl FnOnce(&dyn Fs) -> trunkr_sftp::Result<()> + Send + 'static,
     ) {
         let Some(place) = self.place.clone() else { return };
         let task = cx.background_executor().spawn(async move { op(place.fs.as_ref()) });
@@ -889,7 +889,7 @@ impl Column {
             items.push(MenuItem::Separator);
             items.push(MenuItem::item("Disconnect", disconnect));
         }
-        manifold_ui::open_dropdown(window, cx, MenuFamily::Floating, at, items);
+        trunkr_ui::open_dropdown(window, cx, MenuFamily::Floating, at, items);
     }
 
     // ---- keys and clicks ----------------------------------------------------------------------
@@ -1016,14 +1016,14 @@ impl Column {
         let chip = div()
             .id(("sftp-source", self.side))
             .relative()
-            .child(manifold_ui::menu_anchor(manifold_ui::Align::Left))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
             .min_w(px(0.0))
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
             .px(px(8.0))
             .py(px(3.0))
-            .rounded(manifold_ui::rpx(5.0))
+            .rounded(trunkr_ui::rpx(5.0))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_SM))
             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1048,7 +1048,7 @@ impl Column {
                 .id((id, self.side))
                 .flex_none()
                 .px(px(5.0))
-                .rounded(manifold_ui::rpx(4.0))
+                .rounded(trunkr_ui::rpx(4.0))
                 .cursor_pointer()
                 .text_size(px(14.0))
                 .text_color(hsla(t.text_dim))
@@ -1076,7 +1076,7 @@ impl Column {
                 .when(w.is_none(), |d| d.flex_1().min_w(px(0.0)))
                 .px(px(6.0))
                 .py(px(2.0))
-                .rounded(manifold_ui::rpx(4.0))
+                .rounded(trunkr_ui::rpx(4.0))
                 .bg(hsla(t.bg_elev))
                 .border_1()
                 .border_color(hsla(t.border))
@@ -1266,7 +1266,7 @@ impl Column {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(icon(glyph, 14.0).text_color(hsla(t.text_dim)))
-                    .child(manifold_ui::cut_text(("sftp-row-name", side * 1_000_000 + ix), name)),
+                    .child(trunkr_ui::cut_text(("sftp-row-name", side * 1_000_000 + ix), name)),
             )
             .child(
                 div()
@@ -1290,7 +1290,7 @@ impl Column {
                     .w(px(82.0))
                     .flex_none()
                     .text_color(hsla(t.text_dim))
-                    .font_family(manifold_ui::term_font())
+                    .font_family(trunkr_ui::term_font())
                     .child(mode_string(e.mode, e.kind)),
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -1303,7 +1303,7 @@ impl Column {
                     this.row_menu(menu.clone(), ev.position, window, cx);
                 }),
             )
-            .on_drag(drag, |d, grab, _, cx| manifold_ui::drag_chip(d.clone(), grab, cx))
+            .on_drag(drag, |d, grab, _, cx| trunkr_ui::drag_chip(d.clone(), grab, cx))
             .when(dir, |d| {
                 d.drag_over::<DraggedFiles>(|s, _, _, cx| s.bg(hsla(chrome(cx).bg_active)))
                     .on_drop(cx.listener(move |this, d: &DraggedFiles, window, cx| {
@@ -1362,7 +1362,7 @@ impl Column {
             .my(px(6.0))
             .px(px(8.0))
             .py(px(4.0))
-            .rounded(manifold_ui::rpx(5.0))
+            .rounded(trunkr_ui::rpx(5.0))
             .bg(hsla(t.bg_elev))
             .border_1()
             .border_color(hsla(t.border))
@@ -1431,7 +1431,7 @@ impl Column {
                 .id((id, self.side))
                 .px(px(10.0))
                 .py(px(4.0))
-                .rounded(manifold_ui::rpx(5.0))
+                .rounded(trunkr_ui::rpx(5.0))
                 .border_1()
                 .border_color(hsla(t.border))
                 .cursor_pointer()
@@ -1509,7 +1509,7 @@ impl Column {
                 .debug_selector(|| "sftp-stop-delete".into())
                 .flex_none()
                 .px(px(5.0))
-                .rounded(manifold_ui::rpx(4.0))
+                .rounded(trunkr_ui::rpx(4.0))
                 .cursor_pointer()
                 .text_color(hsla(t.text_dim))
                 .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
@@ -1533,7 +1533,7 @@ impl Column {
             .border_color(hsla(t.border_soft()))
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(if danger { t.danger } else { t.text_faint }))
-            .child(manifold_ui::cut_text(("sftp-foot", self.side), text).flex_1())
+            .child(trunkr_ui::cut_text(("sftp-foot", self.side), text).flex_1())
             .children(stop)
     }
 }
@@ -1619,9 +1619,9 @@ mod tests {
         std::fs::create_dir(dirs[0].path().join("src")).unwrap();
         std::fs::write(dirs[0].path().join("src").join("b.txt"), "two\n").unwrap();
         cx.update(|cx| {
-            manifold_ui::init(cx);
-            let platform = manifold_config::repair::Platform::current();
-            let file = manifold_config::store::ConfigFile::detached(platform);
+            trunkr_ui::init(cx);
+            let platform = trunkr_config::repair::Platform::current();
+            let file = trunkr_config::store::ConfigFile::detached(platform);
             cx.set_global(crate::config::AppConfig(file));
         });
         let (win, cx) = cx.add_window_view(|window, cx| {
@@ -1830,7 +1830,7 @@ mod tests {
 
     fn last_toast(cx: &mut VisualTestContext) -> String {
         let said = cx.update(|window, cx| {
-            manifold_ui::OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).last_toast())
+            trunkr_ui::OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).last_toast())
         });
         said.expect("a toast").to_string()
     }
@@ -1867,7 +1867,7 @@ mod tests {
         cx.run_until_parked();
         let editor = cx.update(|_, cx| win.read(cx).editor.clone()).expect("the file opened");
         std::fs::remove_dir_all(&folder).unwrap();
-        let overwrite = Some(manifold_core::file_stamp::SaveExpect::Overwrite);
+        let overwrite = Some(trunkr_core::file_stamp::SaveExpect::Overwrite);
         cx.update(|window, cx| editor.update(cx, |e, cx| e.save(overwrite, window, cx)));
         cx.run_until_parked();
         let said = last_toast(cx);

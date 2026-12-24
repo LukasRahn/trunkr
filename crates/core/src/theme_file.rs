@@ -25,7 +25,7 @@ pub const MAX_WARNINGS: usize = 20;
 pub const MIN_CONTRAST: f64 = 2.0;
 
 /// The agents' state colours of every built-in theme, in [`STATE_KEYS`]' order: Pulse's
-/// (`manifold_pulse::Status::color`, `APPROVAL_COLOR`), which a theme file can change.
+/// (`trunkr_pulse::Status::color`, `APPROVAL_COLOR`), which a theme file can change.
 pub const STATE_DEFAULTS: [u32; 6] = [0x5fa3a3, 0xd9b06c, 0x6c9ed9, 0x6e6e6e, 0xc96e6e, 0xe0863a];
 
 /// The chrome's colours a file can set, in `ChromeTheme`'s order, with where each shows.
@@ -515,9 +515,9 @@ fn guide_with(gallery: bool) -> String {
     };
     let ids: Vec<String> = ThemeId::ALL.iter().map(|t| format!("`{}`", t.id())).collect();
     format!(
-        "# Manifold themes\n\n\
-        This folder holds the user's themes for Manifold. Every `*.json` file in it is one theme; \
-        its id is the file name without `.json` (`forest.json` is `forest`). Manifold writes this \
+        "# Trunkr themes\n\n\
+        This folder holds the user's themes for Trunkr. Every `*.json` file in it is one theme; \
+        its id is the file name without `.json` (`forest.json` is `forest`). Trunkr writes this \
         guide again whenever it changes, so edits to it do not stay.\n\n\
         ## A theme file\n\n\
         One JSON object:\n\n\
@@ -542,17 +542,17 @@ fn guide_with(gallery: bool) -> String {
         {style}\n\
         ## Checking your work\n\n\
         After a save, wait about two seconds, then read `PROBLEMS.txt` in this folder. Its first \
-        line is the time Manifold last read the folder, then one line per file: `ok`, or what is \
+        line is the time Trunkr last read the folder, then one line per file: `ok`, or what is \
         wrong. A file with a problem does not apply, and its last good version stays; a key \
-        Manifold does not know is listed, and the rest applies.\n\n\
+        Trunkr does not know is listed, and the rest applies.\n\n\
         ## Using a theme\n\n\
-        Call the `set_theme` tool with the file's id (Manifold asks the user on a card), or ask \
+        Call the `set_theme` tool with the file's id (Trunkr asks the user on a card), or ask \
         the user to pick it in Settings, Appearance, Theme. `set_theme` with an empty `theme` goes \
-        back to the user's built-in theme. An id that starts with `:` is a theme Manifold brings \
+        back to the user's built-in theme. An id that starts with `:` is a theme Trunkr brings \
         itself: it has no file here. Cards that ask the user something keep the colours of the \
         theme's base.\n\n\
         ## Earlier versions\n\n\
-        Manifold keeps every earlier version of each theme in `../history/themes/<id>/`, and \
+        Trunkr keeps every earlier version of each theme in `../history/themes/<id>/`, and \
         the user goes back to one with a click in Settings, so make no backup copies here.\n\n\
         ## The way back\n\n\
         Ctrl+Shift+R (Shift+Cmd+R on macOS) always shows Graphite, whatever theme is in \
@@ -599,7 +599,7 @@ mod tests {
     /// #1097: `theme_bases.json` is every colour of the ten built-in themes, as a theme file
     /// names them; the gallery's build keeps a copy to resolve a theme's picture over its base.
     /// After a built-in colour changed, write it again with
-    /// `MANIFOLD_WRITE_THEME_BASES=1 cargo test -p manifold_core theme_bases` and copy it over.
+    /// `TRUNKR_WRITE_THEME_BASES=1 cargo test -p trunkr_core theme_bases` and copy it over.
     #[test]
     fn theme_bases_json_is_the_built_in_themes() {
         let mut all = Map::new();
@@ -608,7 +608,7 @@ mod tests {
         }
         let want = Value::Object(all);
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/theme_bases.json");
-        if std::env::var_os("MANIFOLD_WRITE_THEME_BASES").is_some() {
+        if std::env::var_os("TRUNKR_WRITE_THEME_BASES").is_some() {
             let text = serde_json::to_string_pretty(&want).expect("a JSON value prints") + "\n";
             std::fs::write(path, text).expect("theme_bases.json is written");
         }
@@ -617,7 +617,7 @@ mod tests {
         assert!(
             have == want,
             "theme_bases.json differs from the built-in themes: write it again with \
-             MANIFOLD_WRITE_THEME_BASES=1 cargo test -p manifold_core theme_bases"
+             TRUNKR_WRITE_THEME_BASES=1 cargo test -p trunkr_core theme_bases"
         );
         // Each base reads as a theme file over Graphite with no warning, and gives its colours
         // back exactly (a transparency as the file holds it, in 1/255 steps).

@@ -1,9 +1,9 @@
-//! Tools for the agent in a pane (#401, flag `AGENT_TOOLS`): what an agent asks of Manifold
-//! through the MCP server Manifold gives Claude Code in its panes. UI-free: the server's side of
+//! Tools for the agent in a pane (#401, flag `AGENT_TOOLS`): what an agent asks of Trunkr
+//! through the MCP server Trunkr gives Claude Code in its panes. UI-free: the server's side of
 //! MCP ([`handle`]: JSON-RPC 2.0, one message per line on stdio), the wire between that server and
 //! the app ([`request_line`], [`parse_request`], [`reply_line`], [`parse_reply`]), each tool's
 //! check of what it was given, the plugin's files, and a pane's `CLAUDE_CODE_PLUGIN_DIRS`.
-//! `manifold_askpass::tools` carries them out: its helper is the server, its broker the app's end.
+//! `trunkr_askpass::tools` carries them out: its helper is the server, its broker the app's end.
 //!
 //! The agent never names its pane: the app knows it from the token the pane's environment holds.
 
@@ -16,9 +16,9 @@ use crate::browser_pane::{
 };
 use crate::flags::Flags;
 use crate::js::js_space;
-use crate::names::clamp_agent_pane_name;
 use crate::osc::{decode_uri_component, osc7_path_plausible};
 use crate::page_files::html_file;
+use crate::pane_names::clamp_agent_pane_name;
 use crate::port_forward::PortForward;
 use crate::ssh::{CONNECT_TIMEOUT, build_args, field_error, parse_destination, port_arg};
 use crate::ssh_form::{PasswordChange, ProfileDraft, save_profile};
@@ -26,21 +26,21 @@ use crate::ssh_guard::strip_terminal_noise;
 use crate::ssh_tmux::{HOST_KEY_HINT, host_key_refusal};
 
 /// The plugin's name and its server's: Claude Code calls a tool here
-/// `mcp__plugin_manifold_manifold__<tool>`.
-pub const PLUGIN: &str = "manifold";
+/// `mcp__plugin_<plugin>_<server>__<tool>`.
+pub use crate::names::TOOLS_PLUGIN as PLUGIN;
 
 /// The plugin's folder in the data folder. One of this name inherited in `CLAUDE_CODE_PLUGIN_DIRS`
-/// belongs to the Manifold this app was started from: [`plugin_dirs`] drops it.
-pub const PLUGIN_DIR: &str = "manifold-agent-tools";
+/// belongs to the Trunkr this app was started from: [`plugin_dirs`] drops it.
+pub use crate::names::TOOLS_DIR as PLUGIN_DIR;
 
 /// Claude Code (v2.1.280+) loads each folder named here as a plugin, for that session only.
 pub const PLUGIN_DIRS_VAR: &str = "CLAUDE_CODE_PLUGIN_DIRS";
 /// The pane's way to the app: the pipe's name (the socket's path elsewhere), its token, and the
 /// helper that is the server.
-pub const SOCK_VAR: &str = "MANIFOLD_TOOLS_SOCK";
-pub const TOKEN_VAR: &str = "MANIFOLD_TOOLS_TOKEN";
-pub const HELPER_VAR: &str = "MANIFOLD_TOOLS_HELPER";
-/// The server's question to the app at its start: whether Manifold's own tools are switched on
+pub use crate::names::{
+    TOOLS_HELPER_VAR as HELPER_VAR, TOOLS_SOCK_VAR as SOCK_VAR, TOOLS_TOKEN_VAR as TOKEN_VAR,
+};
+/// The server's question to the app at its start: whether Trunkr's own tools are switched on
 /// (#629). A pane has the way to the app for the MCP library's servers alone too, and Codex
 /// hands its servers only the variables its entry names, so the server asks rather than reads a
 /// variable. No tool is named so (a `/` is in none); the app answers it whatever the switch says.
@@ -53,11 +53,11 @@ pub const SERVER_ARGS: [&str; 2] = ["--mcp", "stdio"];
 /// The helper's arguments that make it the About server (#1091, flag `WORKSPACE_ABOUT`): the
 /// workspace's About as its instructions, and `update_workspace_about` its one tool. A server of
 /// its own: Claude Code cuts each server's instructions at about 4 KB (measured on 2.1), and
-/// Manifold's own take most of that.
+/// Trunkr's own take most of that.
 pub const ABOUT_ARGS: [&str; 2] = ["--mcp", "about"];
 
 /// The About server's name in an agent's config.
-pub const ABOUT_SERVER: &str = "manifold-about";
+pub use crate::names::ABOUT_SERVER;
 
 /// Whether agents get the About server: the tools and the About both in this build.
 pub fn about_on() -> bool {
@@ -66,28 +66,36 @@ pub fn about_on() -> bool {
 }
 
 /// The plugin's manifest, `.claude-plugin/plugin.json`.
-pub const PLUGIN_JSON: &str = r#"{
-  "name": "manifold",
-  "description": "Manifold's tools for the agent in this pane"
+pub fn plugin_json() -> String {
+    format!(
+        r#"{{
+  "name": "{PLUGIN}",
+  "description": "Trunkr's tools for the agent in this pane"
+}}
+"#
+    )
 }
-"#;
 
 /// The plugin's server, `.mcp.json`: everything it needs comes from the pane's variables, so the
 /// file is the same on every install. `env` names them again for a Claude Code that starts its
 /// servers without the shell's environment (`CLAUDE_CODE_MCP_ALLOWLIST_ENV`).
-pub const MCP_JSON: &str = r#"{
-  "mcpServers": {
-    "manifold": {
-      "command": "${MANIFOLD_TOOLS_HELPER}",
+pub fn mcp_json() -> String {
+    format!(
+        r#"{{
+  "mcpServers": {{
+    "{PLUGIN}": {{
+      "command": "${{{HELPER_VAR}}}",
       "args": ["--mcp", "stdio"],
-      "env": {
-        "MANIFOLD_TOOLS_SOCK": "${MANIFOLD_TOOLS_SOCK}",
-        "MANIFOLD_TOOLS_TOKEN": "${MANIFOLD_TOOLS_TOKEN}"
-      }
-    }
-  }
+      "env": {{
+        "{SOCK_VAR}": "${{{SOCK_VAR}}}",
+        "{TOKEN_VAR}": "${{{TOKEN_VAR}}}"
+      }}
+    }}
+  }}
+}}
+"#
+    )
 }
-"#;
 
 /// OpenCode (1.18+) reads config from this variable on top of its files: a pane's way for OpenCode
 /// to the server (#445), with nothing written to disk.
@@ -106,8 +114,8 @@ pub fn opencode_config(helper: &str) -> String {
     json!({"mcp": {PLUGIN: server}}).to_string()
 }
 
-/// Whether `content` is a config a Manifold wrote for its panes, of whatever helper: a parent
-/// Manifold's. Nothing but `mcp`, each entry the helper as Manifold's own server or as a library
+/// Whether `content` is a config a Trunkr wrote for its panes, of whatever helper: a parent
+/// Trunkr's. Nothing but `mcp`, each entry the helper as Trunkr's own server or as a library
 /// server's launcher (#629), or a library server's address, and at least one of them the helper
 /// (only addresses could as well be the user's own).
 fn is_opencode_config(content: &str) -> bool {
@@ -137,7 +145,7 @@ fn is_opencode_config(content: &str) -> bool {
 
 /// `OPENCODE_CONFIG_CONTENT` for a pane, as [`plugin_dirs`] answers: `inherited` from the app's own
 /// environment, `helper` the pane's server (`None`: no tools in this pane). A config the user set
-/// is theirs: OpenCode then gets no tools there. One a parent Manifold set is replaced, or goes.
+/// is theirs: OpenCode then gets no tools there. One a parent Trunkr set is replaced, or goes.
 pub fn opencode_content(inherited: Option<&str>, helper: Option<&str>) -> Option<Option<String>> {
     opencode_content_of(inherited, helper.map(opencode_config))
 }
@@ -156,20 +164,20 @@ pub fn opencode_content_of(
     }
 }
 
-/// Codex's `config.toml` with Manifold's server in it (#445): `config` is its text (empty when
+/// Codex's `config.toml` with Trunkr's server in it (#445): `config` is its text (empty when
 /// there is none), `helper` the server's program (an entry naming another one, of a build that
 /// moved, gets this one). Codex finds MCP servers only in that file, and starts them with a short list of
 /// variables, so the entry names the pane's socket and token to pass on (`env_vars`). Outside a
-/// Manifold pane they are not there, and the server lists no tools ([`handle_in`]).
+/// Trunkr pane they are not there, and the server lists no tools ([`handle_in`]).
 /// `Ok(None)`: an entry of that name is there already, left as it is. `Err`: the file does not
 /// parse, or `mcp_servers` is no table, and it is not touched. Comments and order stay.
 pub fn codex_config(config: &str, helper: &str) -> Result<Option<String>, String> {
     use toml_edit::{Array, DocumentMut, Item, Table, value};
-    let refused = || "Codex's config.toml could not be read: Manifold left it as it is.".to_owned();
+    let refused = || "Codex's config.toml could not be read: Trunkr left it as it is.".to_owned();
     let mut doc: DocumentMut = config.parse().map_err(|_| refused())?;
     // (`get_mut` would add the key it looks for.)
     if let Some(entry) = doc.get("mcp_servers").and_then(|s| s.get(PLUGIN)) {
-        // There already. Only Manifold's own (a stdio server with our arguments) whose helper moved
+        // There already. Only Trunkr's own (a stdio server with our arguments) whose helper moved
         // (another build, an update) is put right, the user's own keys in it kept; a server of
         // that name that is someone else's is left alone.
         if entry.get("command").and_then(|c| c.as_str()) == Some(helper) {
@@ -180,9 +188,9 @@ pub fn codex_config(config: &str, helper: &str) -> Result<Option<String>, String
             .and_then(|a| a.as_array())
             .map(|a| a.iter().filter_map(|v| v.as_str()).collect());
         if entry.get("url").is_some() || args.as_deref() != Some(&SERVER_ARGS[..]) {
-            return Err(
-                "Codex has another server named \"manifold\": Manifold left it alone.".into()
-            );
+            return Err(format!(
+                "Codex has another server named \"{PLUGIN}\": Trunkr left it alone."
+            ));
         }
         // In place: the key keeps its own comment and spacing.
         if let Some(command) = doc["mcp_servers"][PLUGIN].get_mut("command") {
@@ -214,7 +222,7 @@ pub fn codex_config(config: &str, helper: &str) -> Result<Option<String>, String
     Ok(Some(doc.to_string()))
 }
 
-/// Whether Codex's `config` names Manifold's server with `helper` already (an unreadable file
+/// Whether Codex's `config` names Trunkr's server with `helper` already (an unreadable file
 /// counts as not).
 pub fn codex_config_has(config: &str, helper: &str) -> bool {
     config.parse::<toml_edit::DocumentMut>().is_ok_and(|doc| {
@@ -224,10 +232,11 @@ pub fn codex_config_has(config: &str, helper: &str) -> bool {
 }
 
 /// The plugin's files: their place in the plugin folder, and what they hold.
-pub const PLUGIN_FILES: [(&str, &str); 2] =
-    [(".claude-plugin/plugin.json", PLUGIN_JSON), (".mcp.json", MCP_JSON)];
+pub fn plugin_files() -> [(&'static str, String); 2] {
+    [(".claude-plugin/plugin.json", plugin_json()), (".mcp.json", mcp_json())]
+}
 
-/// `CLAUDE_CODE_PLUGIN_DIRS` for a pane: `inherited` without another Manifold's plugin folder,
+/// `CLAUDE_CODE_PLUGIN_DIRS` for a pane: `inherited` without another Trunkr's plugin folder,
 /// then `ours` (`None`: no tools in this pane). `None`: leave the variable as inherited;
 /// `Some(None)`: remove it; `Some(Some(v))`: set it to `v`.
 pub fn plugin_dirs(
@@ -239,8 +248,8 @@ pub fn plugin_dirs(
     plugin_dirs_of(inherited, &ours, windows)
 }
 
-/// [`plugin_dirs`] for every folder a pane's Claude Code gets from Manifold (`ours`): the
-/// tools' plugin, and the library's skills and plugins (#637). What a Manifold this app was
+/// [`plugin_dirs`] for every folder a pane's Claude Code gets from Trunkr (`ours`): the
+/// tools' plugin, and the library's skills and plugins (#637). What a Trunkr this app was
 /// started from named of its own goes: its tools' plugin and its library's folders.
 pub fn plugin_dirs_of(
     inherited: Option<&str>,
@@ -248,7 +257,7 @@ pub fn plugin_dirs_of(
     windows: bool,
 ) -> Option<Option<String>> {
     let sep = if windows { ';' } else { ':' };
-    let manifold = |entry: &str| {
+    let of_trunkr = |entry: &str| {
         let trimmed = entry.trim_end_matches(['/', '\\']);
         trimmed.rsplit(['/', '\\']).next() == Some(PLUGIN_DIR)
             || crate::library_items::is_library_folder(entry)
@@ -256,7 +265,7 @@ pub fn plugin_dirs_of(
     let mut dirs: Vec<String> = inherited
         .unwrap_or_default()
         .split(sep)
-        .filter(|d| !d.trim().is_empty() && !manifold(d))
+        .filter(|d| !d.trim().is_empty() && !of_trunkr(d))
         .map(str::to_owned)
         .collect();
     dirs.extend(ours.iter().map(|d| d.to_string_lossy().into_owned()));
@@ -348,23 +357,23 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// What a call answers when the app cannot be reached (no variables: not a Manifold pane, or the
+/// What a call answers when the app cannot be reached (no variables: not a Trunkr pane, or the
 /// app has ended).
-pub const UNREACHABLE: &str = "Manifold is not reachable from here.";
+pub const UNREACHABLE: &str = "Trunkr is not reachable from here.";
 /// What a call answers whose token the app does not know (the pane has been closed).
-pub const UNKNOWN_PANE: &str = "This pane's link to Manifold has ended.";
+pub const UNKNOWN_PANE: &str = "This pane's link to Trunkr has ended.";
 /// What a call answers whose token is known but whose process is not the pane's or one it started
 /// (#503): tmux, screen and the like run it outside the pane.
 pub const OUTSIDE_PANE: &str =
-    "Manifold's tools answer only processes started in this pane (not tmux or screen).";
+    "Trunkr's tools answer only processes started in this pane (not tmux or screen).";
 
 /// The tools, as `tools/list` gives them.
 pub fn tools() -> Value {
     let mut list = json!([{
         "name": OPEN_FOLDER,
-        "description": "Offer the user to open a folder in a new Manifold tab, with a shell in \
+        "description": "Offer the user to open a folder in a new Trunkr tab, with a shell in \
             it. Use it after creating a project folder or repository the user will work in. \
-            Manifold asks the user first; this waits for their answer (up to about a minute) and says what came of it.",
+            Trunkr asks the user first; this waits for their answer (up to about a minute) and says what came of it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -379,11 +388,11 @@ pub fn tools() -> Value {
     }, {
         "name": RUN_IN_PANE,
         "description": "Offer the user to run a long-running command (a dev server, a test \
-            watcher, a log tail) in a new Manifold pane beside this one, where they can watch \
+            watcher, a log tail) in a new Trunkr pane beside this one, where they can watch \
             it. It is typed into a new shell of the same kind as this pane's, or with `ssh` \
             into a new SSH pane on that server (a build or a log tail there, which ssh_run's \
             time limit ends). With `replace` it runs in a pane you started this way instead, \
-            which starts again in its place (a dev server after a config change). Manifold \
+            which starts again in its place (a dev server after a config change). Trunkr \
             asks the user first; this waits for their answer (up to about a minute) and says \
             what came of it. read_output then shows you its output.",
         "inputSchema": {
@@ -428,10 +437,10 @@ pub fn tools() -> Value {
         }
     }, {
         "name": CREATE_WORKSPACE,
-        "description": "Offer the user to create a new Manifold workspace (it stays in their \
+        "description": "Offer the user to create a new Trunkr workspace (it stays in their \
             Workspaces list) on a folder, with a number of panes. A pane can connect to one of \
             the user's SSH profiles, given by its name, can run a command at the start, and can \
-            have a name of its own. Manifold asks the user first; this waits for their answer (up to about a minute) and says what came of it. An unknown \
+            have a name of its own. Trunkr asks the user first; this waits for their answer (up to about a minute) and says what came of it. An unknown \
             SSH profile name is refused: list_ssh_profiles has their names. A name a saved \
             workspace has is refused too: open_workspace opens that one.",
         "inputSchema": {
@@ -474,9 +483,9 @@ pub fn tools() -> Value {
         }
     }, {
         "name": NAME_PANE,
-        "description": "Give this Manifold pane a short name that says what you are working on \
+        "description": "Give this Trunkr pane a short name that says what you are working on \
             (\"fixing login\"). It shows in the pane's header and the sidebar. Done at once; \
-            only a name the user gave the pane themselves is theirs to give up, and Manifold \
+            only a name the user gave the pane themselves is theirs to give up, and Trunkr \
             asks them.",
         "inputSchema": {
             "type": "object",
@@ -492,8 +501,8 @@ pub fn tools() -> Value {
     }, {
         "name": OPEN_FILE,
         "description": "Offer the user to show a file of this tab's workspace folder in \
-            Manifold's Files panel, at a line, so they read it there instead of you pasting it. \
-            Manifold checks the file and asks the user; this waits for their answer (up to about a minute) and says what came of it.",
+            Trunkr's Files panel, at a line, so they read it there instead of you pasting it. \
+            Trunkr checks the file and asks the user; this waits for their answer (up to about a minute) and says what came of it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -534,11 +543,11 @@ pub fn tools() -> Value {
 fn window_picture_tool() -> Value {
     json!({
         "name": WINDOW_PICTURE,
-        "description": "A PNG picture of Manifold's window as it is now, at its size in \
+        "description": "A PNG picture of Trunkr's window as it is now, at its size in \
             pixels: look at it once a change to a theme is done. It shows \
-            all of the window, the user's other panes too, so Manifold asks the user first; \
+            all of the window, the user's other panes too, so Trunkr asks the user first; \
             this waits for their answer (up to about a minute) and says what came of it. The \
-            answer names the file and carries the picture. A build of Manifold that cannot draw \
+            answer names the file and carries the picture. A build of Trunkr that cannot draw \
             one says so at once.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
     })
@@ -550,13 +559,13 @@ fn file_id_ok(id: &str) -> bool {
     id.chars().count() <= 200 && !id.chars().any(char::is_control) && !path
 }
 
-/// `set_theme` (#815): Manifold's theme switched to a theme file of the themes folder, on a card.
+/// `set_theme` (#815): Trunkr's theme switched to a theme file of the themes folder, on a card.
 fn set_theme_tool() -> Value {
     json!({
         "name": SET_THEME,
-        "description": "Switch Manifold's theme to a theme file of the themes folder (get_context \
+        "description": "Switch Trunkr's theme to a theme file of the themes folder (get_context \
             names the folder and its themes; AGENTS.md there says how to write one), or with an \
-            empty theme back to the user's built-in theme. Manifold asks the user first; this \
+            empty theme back to the user's built-in theme. Trunkr asks the user first; this \
             waits for their answer and says what came of it. A theme file with problems is not \
             switched to: the answer says what is wrong.",
         "inputSchema": {
@@ -596,7 +605,7 @@ fn helper_tools() -> [Value; 2] {
                 question, a permission prompt) is refused: that is theirs to answer. While the \
                 user is typing there, the message waits until they stop (up to about 45 \
                 seconds). For a pane you did not start, or one the user gave a task of their own \
-                since, Manifold asks the user first; a queued message is taken back when the user \
+                since, Trunkr asks the user first; a queued message is taken back when the user \
                 gives the pane a task of their own first. \
                 wait_for_pane then waits for its answer, and read_output shows it.",
             "inputSchema": {
@@ -651,7 +660,7 @@ fn place_tools() -> [Value; 5] {
                 on this computer: new panes start there, the open ones stay where they run. Use \
                 it when the user asks for it, or the work has moved to another folder for good. \
                 Refused in a tab that is no saved workspace: get_context says which it is. \
-                Manifold asks the user first; this waits for their answer (up to about a minute) \
+                Trunkr asks the user first; this waits for their answer (up to about a minute) \
                 and says what came of it.",
             "inputSchema": {
                 "type": "object",
@@ -667,14 +676,14 @@ fn place_tools() -> [Value; 5] {
         }),
         json!({
             "name": GET_CONTEXT,
-            "description": format!("Where you are in Manifold, as JSON: this tab's title, its saved \
+            "description": format!("Where you are in Trunkr, as JSON: this tab's title, its saved \
                 workspace (name and folder, null in a plain tab){}, the folder open_file shows \
                 files from, this pane's name and folder, this tab's panes (each with its name, \
                 its kind: terminal, ssh, browser or block, whether its session has ended, \
                 and which one is active; a terminal running an agent \
-                is a terminal, block a part of Manifold's window such as Files), the panes you started with run_in_pane, each with its name, the \
+                is a terminal, block a part of Trunkr's window such as Files), the panes you started with run_in_pane, each with its name, the \
                 user's saved workspaces (name, folder on this computer, whether one is open in a \
-                tab), where Manifold has them, their port forwards (name, kind, port, state), the \
+                tab), where Trunkr has them, their port forwards (name, kind, port, state), the \
                 themes folder (its themes, the one in use), and which tools the user \
                  allowed to run without a card here (tools: without_card, ask, note). \
                  A long list ends with {{\"not_listed\": n}}. No pane of another tab, and no \
@@ -688,9 +697,9 @@ fn place_tools() -> [Value; 5] {
         }),
         json!({
             "name": OPEN_WORKSPACE,
-            "description": "Offer the user to open one of their saved Manifold workspaces, given \
+            "description": "Offer the user to open one of their saved Trunkr workspaces, given \
                 by its name, in a tab of its own, its panes as saved. An unknown name is refused \
-                with the saved names; one open already is not opened again. Manifold asks the \
+                with the saved names; one open already is not opened again. Trunkr asks the \
                 user first; this waits for their answer (up to about a minute) and says what \
                 came of it.",
             "inputSchema": {
@@ -720,7 +729,7 @@ fn place_tools() -> [Value; 5] {
                 an SSH profile that keeps its sessions alive may the command go on running on the \
                 server, and the answer says so. A \
                 name that fits no pane of this tab, or two of them, is refused with the names \
-                there are. Manifold asks the user first; this waits for their answer (up to \
+                there are. Trunkr asks the user first; this waits for their answer (up to \
                 about a minute) and says what came of it.",
             "inputSchema": {
                 "type": "object",
@@ -736,13 +745,13 @@ fn place_tools() -> [Value; 5] {
         }),
         json!({
             "name": CLOSE_TAB,
-            "description": "Offer the user to close a Manifold tab with all its panes: this one \
+            "description": "Offer the user to close a Trunkr tab with all its panes: this one \
                 when no name is given, else the open tab of that title (an open saved \
                 workspace's tab has the workspace's name). Every session in it ends, your own \
                 too when it is your tab; only on an SSH profile that keeps its sessions alive \
                 may a command go on running on the server, and the answer says so. A saved \
                 workspace stays saved, and open_workspace opens it again. Use it when the user \
-                asks for it. An unknown name is refused with the open tabs' titles. Manifold \
+                asks for it. An unknown name is refused with the open tabs' titles. Trunkr \
                 asks the user first; this waits for their answer (up to about a minute) and says \
                 what came of it.",
             "inputSchema": {
@@ -765,14 +774,14 @@ fn ssh_tools() -> [Value; 4] {
     [
         json!({
             "name": LIST_SSH_PROFILES,
-            "description": "List the user's SSH profiles in Manifold: the name, host, user and \
+            "description": "List the user's SSH profiles in Trunkr: the name, host, user and \
                 port of each, nothing secret. Done at once, nothing is asked.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         }),
         json!({
             "name": SSH_RUN,
             "description": "Run a short command on one of the user's SSH servers, given by its \
-                Manifold SSH profile's name, and get its exit code, stdout and stderr. Manifold \
+                Trunkr SSH profile's name, and get its exit code, stdout and stderr. Trunkr \
                 logs in with what it has stored; the password never reaches you. No terminal and \
                 no input; it is ended after 40 seconds (run_in_pane with `ssh` is for what runs \
                 longer). The user is asked first, and allows every command while this pane is \
@@ -800,8 +809,8 @@ fn ssh_tools() -> [Value; 4] {
         // account's startup files may still run on the server).
         json!({
             "name": TEST_SSH,
-            "description": "Test whether Manifold can log in to one of the user's SSH servers, \
-                given by its Manifold SSH profile's name: it logs in with what Manifold has \
+            "description": "Test whether Trunkr can log in to one of the user's SSH servers, \
+                given by its Trunkr SSH profile's name: it logs in with what Trunkr has \
                 stored, runs no command of yours, and says whether that worked or why not (an \
                 unknown host key, a refused login, an unreachable server). The user is asked \
                 first unless they allowed ssh_run on that server in this pane; this waits for \
@@ -821,8 +830,8 @@ fn ssh_tools() -> [Value; 4] {
         // #706: a new profile on a card; what only the user sets has no field.
         json!({
             "name": ADD_SSH,
-            "description": "Offer the user to add an SSH profile to Manifold, when your task \
-                needs a server they have no profile for. Manifold always asks the user first; \
+            "description": "Offer the user to add an SSH profile to Trunkr, when your task \
+                needs a server they have no profile for. Trunkr always asks the user first; \
                 this waits for their answer (up to about a minute). A name that is taken, or a \
                 profile for the same server (host, user and port), is answered with that \
                 profile's name. There is no field for a password, a command to run after the \
@@ -868,12 +877,12 @@ fn ssh_tools() -> [Value; 4] {
 fn hand_off_tool() -> Value {
     json!({
         "name": HAND_OFF,
-        "description": "Offer the user to start another Claude Code session in a new Manifold \
+        "description": "Offer the user to start another Claude Code session in a new Trunkr \
             pane beside this one that continues work from a brief you write. Use it when the \
             user wants another agent to take over or to work on part of the task beside you. \
             The new session reads the brief once it is ready and, in a git repository, works in \
             a worktree of its own, which starts from the last commit: say in the brief what is \
-            not committed yet. Manifold asks the user first; this waits for their answer (up to about a minute) and says what came of it.",
+            not committed yet. Trunkr asks the user first; this waits for their answer (up to about a minute) and says what came of it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -894,8 +903,8 @@ fn hand_off_tool() -> Value {
 fn stop_forward_tool() -> Value {
     json!({
         "name": STOP_FORWARD,
-        "description": "Offer the user to switch off one of their Manifold port forwards by its \
-            name, once your task no longer needs it. Manifold asks the user first; this waits for \
+        "description": "Offer the user to switch off one of their Trunkr port forwards by its \
+            name, once your task no longer needs it. Trunkr asks the user first; this waits for \
             their answer (up to about a minute) and says what came of it. An unknown name is \
             answered with the names there are.",
         "inputSchema": {
@@ -916,8 +925,8 @@ fn stop_forward_tool() -> Value {
 fn port_forward_tool() -> Value {
     json!({
         "name": START_FORWARD,
-        "description": "Offer the user to switch on one of their Manifold port forwards (an SSH \
-            tunnel to a database, say) by its name, when your task needs it. Manifold asks the \
+        "description": "Offer the user to switch on one of their Trunkr port forwards (an SSH \
+            tunnel to a database, say) by its name, when your task needs it. Trunkr asks the \
             user first; this waits for their answer (up to about a minute) and says what came of it, \
             with the address it listens on once it is on. An unknown name is answered with the \
             names there are.",
@@ -939,10 +948,10 @@ fn port_forward_tool() -> Value {
 fn add_forward_tool() -> Value {
     json!({
         "name": ADD_FORWARD,
-        "description": "Offer the user to add a port forward to Manifold (an SSH tunnel through \
+        "description": "Offer the user to add a port forward to Trunkr (an SSH tunnel through \
             one of their SSH profiles) and switch it on, when your task needs a port only the \
             server reaches: a service on the server's own 127.0.0.1, or a host behind it. \
-            Manifold always asks the user first; this waits for their answer (up to about a \
+            Trunkr always asks the user first; this waits for their answer (up to about a \
             minute) and says what came of it, with the address it listens on once it is on. A \
             name that is taken, or a forward of the user's that does the same already, is \
             answered with its name for start_port_forward; an unknown SSH profile with the \
@@ -1008,7 +1017,7 @@ fn open_url_tool() -> Value {
             or make it an artifact, show it here, and always give its path or address in the chat \
             as well. Called again for a page open in a browser pane of this tab \
             already, it reloads that pane without asking: call it after each change. Otherwise \
-            Manifold asks the user first; this waits for their answer (up to about a minute) and \
+            Trunkr asks the user first; this waits for their answer (up to about a minute) and \
             says what came of it.",
         "inputSchema": {
             "type": "object",
@@ -1072,7 +1081,7 @@ pub const ALLOW_ALL: &str = "agentToolsAllowAll";
 /// through.
 pub const ALLOWED: &str = "agentToolsAllowed";
 /// The tools a setting can let through without a card (#621). What else asks always does: it logs
-/// in over SSH with what Manifold keeps (#510: `ssh_run`), it lasts, reaches the user's other
+/// in over SSH with what Trunkr keeps (#510: `ssh_run`), it lasts, reaches the user's other
 /// devices with the next sync and logs in (`add_port_forward`, #690; `add_ssh_profile` names a
 /// server for every later login, #706), or it ends a session that is
 /// not the agent's (`close_pane` on a pane it did not start, #627; `stop_port_forward` on a
@@ -1096,7 +1105,7 @@ pub const ALLOWABLE: [&str; 9] = [
 pub const SSH_ON_SEAL: [&str; 2] = [RUN_IN_PANE, OPEN_WORKSPACE];
 
 /// The tools only an Allow of their own lets through, which the user gives behind a warning
-/// (#641); the choice for all tools never reaches them. They log in over SSH with what Manifold
+/// (#641); the choice for all tools never reaches them. They log in over SSH with what Trunkr
 /// keeps (a port forward, a new workspace's SSH panes), last with nothing on screen to show it (a
 /// new workspace syncs, a workspace's move to another folder), end sessions that are not the
 /// agent's (a tab), or hand the agent what is not its own to read (`window_picture`, #1025: all
@@ -1122,9 +1131,9 @@ pub fn allowed(settings: Option<&Value>, tool: &str) -> bool {
 
 /// What Ask and Allow do not guard (#864), said where the user decides: Agent tools' ⓘ and a
 /// tool's own Allow. A program in a pane runs as the user, who can open the keystore, and with it
-/// every stored secret and seal: the cards guard only the calls of Manifold's tools.
+/// every stored secret and seal: the cards guard only the calls of Trunkr's tools.
 pub const STORED_NOTE: &str = "Programs running in a pane can read the passwords and keys \
-    Manifold stores: Ask and Allow guard only what agents ask Manifold for.";
+    Trunkr stores: Ask and Allow guard only what agents ask Trunkr for.";
 
 /// What a sealed Allow of one of [`ALLOW_ALONE`] or [`SSH_ON_SEAL`] opens to (#641): the tool's
 /// own, so no other sealed value of the config (a password) stands in for it.
@@ -1145,18 +1154,18 @@ pub fn server_seal(id: &str, connection: &Value) -> String {
 /// What `initialize` tells the agent about this server, which Claude Code puts into its system
 /// prompt. Needed: Claude Code defers MCP tools, so the agent sees a tool's name and not its
 /// description until it looks it up; without this, real sessions never offered `open_folder`.
-pub const INSTRUCTIONS: &str = "This session runs in a pane of Manifold. When you \
+pub const INSTRUCTIONS: &str = "This session runs in a pane of Trunkr. When you \
     have created a new project folder or repository that the user is going to work in, call \
-    open_folder with its absolute path: Manifold asks the user whether to open it in a new tab. \
+    open_folder with its absolute path: Trunkr asks the user whether to open it in a new tab. \
     To start a command that keeps running (a dev server, a test watcher, a log tail), call \
-    run_in_pane instead of starting it in the background yourself: Manifold asks the user \
+    run_in_pane instead of starting it in the background yourself: Trunkr asks the user \
     whether to run it in a new pane beside yours, where they see its output and can stop it, and \
     read_output then shows you its last lines. When the user asks for a new workspace (a folder \
     with a layout of panes, some of them on their SSH servers), call create_workspace; to open \
     one they saved, call open_workspace with its name. Once you \
     know your task, call name_pane with a few words for it. To show the user a file of the \
     project, call open_file with its path and line instead of pasting it. To run a command on one \
-    of the user's SSH servers, call list_ssh_profiles for their names, then ssh_run: Manifold \
+    of the user's SSH servers, call list_ssh_profiles for their names, then ssh_run: Trunkr \
     logs in with what it has stored and asks the user once per server; test_ssh_profile checks \
     whether that login works, and add_ssh_profile offers the user to add a server they have no \
     profile for. What runs longer there \
@@ -1177,7 +1186,7 @@ pub fn instructions() -> String {
     let mut text = INSTRUCTIONS.to_owned();
     if Flags::this_build().browser_pane {
         text.push_str(
-            " To show the user a page a local server serves, call open_url: Manifold asks \
+            " To show the user a page a local server serves, call open_url: Trunkr asks \
             whether to open it in a browser pane beside yours. When the user wants a mockup, a \
             sketch of a UI or a page to look at, write it as a self-contained HTML file in a \
             folder of its own, or make it a claude.ai artifact, and show it in a browser pane \
@@ -1190,7 +1199,7 @@ pub fn instructions() -> String {
     if Flags::this_build().port_forwards {
         text.push_str(
             " When your task needs one of the user's port forwards (a tunnel to a database), \
-            call start_port_forward with its name: Manifold asks whether to switch it on. \
+            call start_port_forward with its name: Trunkr asks whether to switch it on. \
             Once your task no longer needs it, stop_port_forward switches it off again. When \
             there is none for a port only the server reaches (a service on its own 127.0.0.1), \
             add_port_forward offers the user to add one.",
@@ -1201,9 +1210,9 @@ pub fn instructions() -> String {
         you, call hand_off with a brief for it.",
     );
     text.push_str(
-        " To make or change a Manifold theme, call get_context for the themes folder and read \
+        " To make or change a Trunkr theme, call get_context for the themes folder and read \
         AGENTS.md there; set_theme switches to it. window_picture shows \
-        you Manifold's window as it is now, once the user agreed on a card: look at it when a \
+        you Trunkr's window as it is now, once the user agreed on a card: look at it when a \
         change of the look is done.",
     );
     text
@@ -1214,8 +1223,8 @@ pub fn instructions() -> String {
 const PROTOCOLS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const NEWEST: &str = PROTOCOLS[PROTOCOLS.len() - 1];
 
-/// What the server says outside a Manifold pane, where it lists no tools.
-pub const OUTSIDE: &str = "Manifold's tools work only in a pane of Manifold.";
+/// What the server says outside a Trunkr pane, where it lists no tools.
+pub const OUTSIDE: &str = "Trunkr's tools work only in a pane of Trunkr.";
 
 /// The JSON-RPC message `line` answered: the line to write back (no newline), `None` for a
 /// notification or a response. `call` runs a known tool with its arguments, through the app.
@@ -1223,7 +1232,7 @@ pub fn handle(line: &str, call: impl FnOnce(&str, &Value) -> Outcome) -> Option<
     handle_in(line, true, call)
 }
 
-/// [`handle`] for a server that may run outside a Manifold pane (`in_pane` false: no socket or
+/// [`handle`] for a server that may run outside a Trunkr pane (`in_pane` false: no socket or
 /// token, as when an agent's own config names it, #445): it lists no tools then.
 pub fn handle_in(
     line: &str,
@@ -1273,7 +1282,7 @@ fn error(id: &Value, code: i64, message: &str) -> String {
 }
 
 /// The About server's answer to the JSON-RPC message `line` (#1091), as [`handle_in`] answers for
-/// Manifold's own: `told` is what the app said at its start ([`crate::workspace_about::START`]),
+/// Trunkr's own: `told` is what the app said at its start ([`crate::workspace_about::START`]),
 /// its instructions when there is any (empty in a plain tab, which still gets the tool: the app's
 /// refusal says to save the tab as a workspace); `None` (the tools off, no app) offers nothing.
 /// `call` carries `update_workspace_about` to the app.
@@ -2166,7 +2175,7 @@ const MAX_PROFILE_LIST: usize = 32 * 1024;
 /// password, key or options.
 pub fn ssh_profiles_text(profiles: &[Value]) -> String {
     if profiles.is_empty() {
-        return "The user has no SSH profiles in Manifold.".into();
+        return "The user has no SSH profiles in Trunkr.".into();
     }
     let (mut list, mut size) = (Vec::new(), 0);
     for p in profiles {
@@ -2287,7 +2296,7 @@ pub fn ssh_test_result(ran: &SshRan) -> Result<(), String> {
 /// What `test_ssh_profile` answers for profile `name`.
 pub fn ssh_test_outcome(name: &str, ran: &SshRan) -> Outcome {
     match ssh_test_result(ran) {
-        Ok(()) => Outcome::ok(format!("Connected: Manifold can log in to {name}.")),
+        Ok(()) => Outcome::ok(format!("Connected: Trunkr can log in to {name}.")),
         Err(why) => Outcome::error(format!("Not connected: {why}")),
     }
 }
@@ -2393,10 +2402,10 @@ mod tests {
         assert_eq!(is_tool(UPDATE_ABOUT), Flags::this_build().workspace_about);
     }
 
-    /// #1091: the About server reaches OpenCode as Manifold's own server does, and an OpenCode
-    /// config with it is still one a Manifold wrote.
+    /// #1091: the About server reaches OpenCode as Trunkr's own server does, and an OpenCode
+    /// config with it is still one a Trunkr wrote.
     #[test]
-    fn the_about_server_is_named_where_manifolds_own_is() {
+    fn the_about_server_is_named_where_trunkrs_own_is() {
         let config: Value = serde_json::from_str(&opencode_config("/h")).unwrap();
         assert_eq!(config["mcp"].get(ABOUT_SERVER).is_some(), about_on());
         assert!(is_opencode_config(&opencode_config("/h")));
@@ -2408,7 +2417,7 @@ mod tests {
         let r = reply(&rpc(json!(1), "initialize", asked));
         assert_eq!(r["id"], 1);
         assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(r["result"]["serverInfo"]["name"], "manifold");
+        assert_eq!(r["result"]["serverInfo"]["name"], PLUGIN);
         assert!(r["result"]["capabilities"]["tools"].is_object());
         // The agent learns when to use the tool here, its name included.
         let told = r["result"]["instructions"].as_str().unwrap();
@@ -2731,8 +2740,8 @@ mod tests {
             name("  Fix login,  add \"tests\" \u{1F600} ").as_deref(),
             Some("Fix login add tests")
         );
-        let long = name("Manifold MCP-Tool Features und L\u{fc}cken").unwrap();
-        assert_eq!(long, "Manifold MCP-Tool Features und");
+        let long = name("Trunkr MCP-Tool Features und L\u{fc}cken").unwrap();
+        assert_eq!(long, "Trunkr MCP-Tool Features und");
         assert_eq!(name(&"x".repeat(50)).map(|n| n.len()), Some(32), "one long word is cut");
         assert_eq!(name("\u{202E}\u{65e5}\u{672c}"), None, "nothing plain in it");
         for title in ["Fix login, add tests", "a\u{200B}b  c", "Caf\u{e9} #12 (draft)"] {
@@ -2764,7 +2773,7 @@ mod tests {
 
     #[test]
     fn list_ssh_profiles_says_where_and_as_whom_and_nothing_secret() {
-        assert_eq!(ssh_profiles_text(&[]), "The user has no SSH profiles in Manifold.");
+        assert_eq!(ssh_profiles_text(&[]), "The user has no SSH profiles in Trunkr.");
         let boxed = json!({"id": "p1", "name": "box", "host": "example.com", "user": "me",
             "port": 2222, "passwordEnc": "v10-secret", "identityFile": "~/.ssh/k"});
         let db = json!({"id": "p2", "name": "db", "host": "10.0.0.5", "port": ""});
@@ -2846,7 +2855,7 @@ mod tests {
         assert_eq!(ssh_test_result(&stalled), Err("ssh timed out".into()), "not the banner");
         assert_eq!(ssh_test_result(&ran(Some(1), "", "")), Ok(()), "a login without a shell");
         let out = ssh_test_outcome("box", &ran(Some(0), "", ""));
-        assert_eq!(out, Outcome::ok("Connected: Manifold can log in to box."));
+        assert_eq!(out, Outcome::ok("Connected: Trunkr can log in to box."));
         let out = ssh_test_outcome("box", &denied);
         assert_eq!(out, Outcome::error(format!("Not connected: {why}")));
         // #938: a key file ssh did not use says why, not only "Permission denied".
@@ -3346,7 +3355,7 @@ mod tests {
     /// to put in from a variable.
     #[test]
     fn opencodes_config_names_the_helper_as_json() {
-        let helper = r"C:\Users\a b\AppData\Local\Manifold\manifold-askpass.exe";
+        let helper = r"C:\Users\a b\AppData\Local\Trunkr\trunkr-askpass.exe";
         let text = opencode_config(helper);
         assert!(!text.contains("{env:") && !text.contains("{file:"), "{text}");
         let config: Value = serde_json::from_str(&text).unwrap();
@@ -3358,27 +3367,28 @@ mod tests {
 
     #[test]
     fn opencode_gets_the_server_unless_the_user_set_its_config() {
-        let ours = Some(opencode_config("/app/manifold-askpass"));
-        assert_eq!(opencode_content(None, Some("/app/manifold-askpass")), Some(ours.clone()));
+        let ours = Some(opencode_config("/app/trunkr-askpass"));
+        assert_eq!(opencode_content(None, Some("/app/trunkr-askpass")), Some(ours.clone()));
         assert_eq!(opencode_content(None, None), None, "nothing to set, nothing to drop");
-        // A parent Manifold's: replaced by this pane's, or gone without tools.
-        let parent = opencode_config("/old/manifold-askpass");
-        assert_eq!(opencode_content(Some(&parent), Some("/app/manifold-askpass")), Some(ours));
+        // A parent Trunkr's: replaced by this pane's, or gone without tools.
+        let parent = opencode_config("/old/trunkr-askpass");
+        assert_eq!(opencode_content(Some(&parent), Some("/app/trunkr-askpass")), Some(ours));
         assert_eq!(opencode_content(Some(&parent), None), Some(None));
         assert_eq!(opencode_content(Some(" "), None), Some(None));
         // The user's own stays as it is.
-        let mine = r#"{"model":"anthropic/x","mcp":{"manifold":{"type":"local","command":["x"]}}}"#;
-        let remote = r#"{"mcp":{"manifold":{"type":"local","command":["/x/srv","--port","1"]}}}"#;
-        // Only addresses: nothing says a Manifold wrote it.
+        let server = |command: Value| json!({PLUGIN: {"type": "local", "command": command}});
+        let mine = json!({"model": "anthropic/x", "mcp": server(json!(["x"]))}).to_string();
+        let remote = json!({"mcp": server(json!(["/x/srv", "--port", "1"]))}).to_string();
+        // Only addresses: nothing says a Trunkr wrote it.
         let addresses =
             r#"{"mcp":{"linear":{"type":"remote","url":"https://mcp.linear.app/mcp"}}}"#;
-        for user in [mine, remote, addresses, r#"{"mcp":{"other":{}}}"#, "not json"] {
-            assert_eq!(opencode_content(Some(user), Some("/app/manifold-askpass")), None, "{user}");
+        for user in [mine.as_str(), &remote, addresses, r#"{"mcp":{"other":{}}}"#, "not json"] {
+            assert_eq!(opencode_content(Some(user), Some("/app/trunkr-askpass")), None, "{user}");
             assert_eq!(opencode_content(Some(user), None), None, "{user}");
         }
-        // #629: a parent Manifold's with its library's servers in it is still the parent's.
+        // #629: a parent Trunkr's with its library's servers in it is still the parent's.
         let library = json!({"mcp": {
-            "obsidian": {"type": "local", "command": ["/old/manifold-askpass", "--mcp-run", "obsidian"]},
+            "obsidian": {"type": "local", "command": ["/old/trunkr-askpass", "--mcp-run", "obsidian"]},
             "linear": {"type": "remote", "url": "https://mcp.linear.app/mcp"}
         }})
         .to_string();
@@ -3391,7 +3401,7 @@ mod tests {
     /// written as TOML; an entry there already, or a file that does not parse, is left alone.
     #[test]
     fn codex_gets_one_server_entry_and_keeps_the_rest() {
-        let helper = r"C:\Users\a b\AppData\Local\Manifold\manifold-askpass.exe";
+        let helper = r"C:\Users\a b\AppData\Local\Trunkr\trunkr-askpass.exe";
         let mine = "# my settings\nmodel = \"gpt-6\"\n\n[mcp_servers.docs]\ncommand = \"npx\"\n";
         let text = codex_config(mine, helper).unwrap().unwrap();
         assert!(text.starts_with(mine), "the user's part is unchanged:\n{text}");
@@ -3409,7 +3419,7 @@ mod tests {
         assert_eq!(codex_config(&text, helper), Ok(None), "there already");
         // Another build's helper (gone with its folder): put right, the user's own keys kept.
         let old = text
-            .replace(helper, r"D:\old\manifold-askpass.exe")
+            .replace(helper, r"D:\old\trunkr-askpass.exe")
             .replace("command =", "# the helper\ncommand =")
             + "startup_timeout_sec = 30\n";
         assert!(!codex_config_has(&old, helper), "offered again");
@@ -3421,14 +3431,12 @@ mod tests {
         assert!(!codex_config("", helper).unwrap().unwrap().starts_with('\n'), "a new file");
         // Dotted keys and comments at the end: the entry is a table of its own, the comment stays
         // above it.
+        let header = format!("[mcp_servers.{PLUGIN}]");
         let dotted = "mcp_servers.docs.command = \"npx\"\n\n# args = [\"old\"]\n";
         let text = codex_config(dotted, helper).unwrap().unwrap();
         let doc: toml_edit::DocumentMut = text.parse().unwrap();
         assert_eq!(doc["mcp_servers"]["docs"]["command"].as_str(), Some("npx"));
-        assert!(
-            text.find("# args").unwrap() < text.find("[mcp_servers.manifold]").unwrap(),
-            "{text}"
-        );
+        assert!(text.find("# args").unwrap() < text.find(&header).unwrap(), "{text}");
         assert!(codex_config("mcp_servers = { docs = { command = \"npx\" } }", helper).is_err());
         // A last comment without a line break after it (Notepad): the header stays a header.
         let open_end = "[mcp_servers.docs]\ncommand = \"npx\"\n# end";
@@ -3437,14 +3445,14 @@ mod tests {
         assert_eq!(doc["mcp_servers"]["docs"]["command"].as_str(), Some("npx"));
         assert_eq!(doc["mcp_servers"][PLUGIN]["command"].as_str(), Some(helper));
         // Someone else's server of that name is not touched.
-        let theirs = "[mcp_servers.manifold]\nurl = \"https://example.invalid/mcp\"\n";
-        assert!(codex_config(theirs, helper).is_err());
-        assert!(codex_config("", helper).unwrap().unwrap().contains("[mcp_servers.manifold]"));
+        let theirs = format!("{header}\nurl = \"https://example.invalid/mcp\"\n");
+        assert!(codex_config(&theirs, helper).is_err());
+        assert!(codex_config("", helper).unwrap().unwrap().contains(&header));
         assert!(codex_config("model = [", helper).is_err(), "unreadable: not touched");
         assert!(codex_config("mcp_servers = 3", helper).is_err());
     }
 
-    /// Outside a Manifold pane (no socket or token) the server lists no tools: an agent's own
+    /// Outside a Trunkr pane (no socket or token) the server lists no tools: an agent's own
     /// config may name it everywhere.
     #[test]
     fn outside_a_pane_the_server_lists_nothing() {
@@ -3462,9 +3470,9 @@ mod tests {
 
     #[test]
     fn the_plugin_files_name_the_variables_and_arguments_of_this_module() {
-        let manifest: Value = serde_json::from_str(PLUGIN_JSON).unwrap();
+        let manifest: Value = serde_json::from_str(&plugin_json()).unwrap();
         assert_eq!(manifest["name"], PLUGIN);
-        let mcp: Value = serde_json::from_str(MCP_JSON).unwrap();
+        let mcp: Value = serde_json::from_str(&mcp_json()).unwrap();
         let server = &mcp["mcpServers"][PLUGIN];
         assert_eq!(server["command"], format!("${{{HELPER_VAR}}}"));
         assert_eq!(server["args"], json!(SERVER_ARGS));
@@ -3473,43 +3481,49 @@ mod tests {
     }
 
     #[test]
-    fn plugin_dirs_keeps_the_users_folders_and_drops_another_manifolds() {
-        let ours = Path::new("/data/manifold-agent-tools");
+    fn plugin_dirs_keeps_the_users_folders_and_drops_another_trunkrs() {
+        let data = format!("/data/{PLUGIN_DIR}");
+        let ours = Path::new(&data);
         let alone = Some(Some(ours.display().to_string()));
         // Nothing inherited: ours alone; no tools: left alone.
         assert_eq!(plugin_dirs(None, Some(ours), false), alone);
         assert_eq!(plugin_dirs(None, None, false), None);
         // The user's own folder stays, ours goes after it.
-        let both = Some(Some("/mine:/data/manifold-agent-tools".to_owned()));
+        let both = Some(Some(format!("/mine:{data}")));
         assert_eq!(plugin_dirs(Some("/mine"), Some(ours), false), both);
         assert_eq!(plugin_dirs(Some("/mine"), None, false), None);
-        // The Manifold this one was started from: its folder goes, and ours is not named twice.
-        let parent = r"C:\other\manifold-agent-tools\;D:\mine";
-        assert_eq!(plugin_dirs(Some(parent), None, true), Some(Some(r"D:\mine".into())));
-        assert_eq!(plugin_dirs(Some(r"C:\other\manifold-agent-tools"), None, true), Some(None));
-        let again = "/mine:/data/manifold-agent-tools";
-        assert_eq!(plugin_dirs(Some(again), Some(ours), false), None);
+        // The Trunkr this one was started from: its folder goes, and ours is not named twice.
+        let parent = format!(r"C:\other\{PLUGIN_DIR}");
+        let both = format!(r"{parent}\;D:\mine");
+        assert_eq!(plugin_dirs(Some(&both), None, true), Some(Some(r"D:\mine".into())));
+        assert_eq!(plugin_dirs(Some(&parent), None, true), Some(None));
+        let again = format!("/mine:{data}");
+        assert_eq!(plugin_dirs(Some(&again), Some(ours), false), None);
     }
 
     /// #637: a pane's Claude Code gets the library's folders after the tools' plugin, and a
-    /// Manifold started from a pane drops the parent's ones.
+    /// Trunkr started from a pane drops the parent's ones.
     #[test]
     fn the_librarys_folders_join_the_plugin_dirs_and_a_parents_go() {
-        let tools = Path::new("/data/manifold-agent-tools");
-        let skills = Path::new("/data/manifold-skills");
-        let acme = Path::new("/data/manifold-plugins/acme");
-        let all = "/data/manifold-agent-tools:/data/manifold-skills:/data/manifold-plugins/acme";
-        assert_eq!(plugin_dirs_of(None, &[tools, skills, acme], false), Some(Some(all.to_owned())));
+        use crate::names::{PLUGINS_DIR, SKILLS_DIR};
+        let of = |data: &str| {
+            [PLUGIN_DIR.into(), SKILLS_DIR.into(), format!("{PLUGINS_DIR}/acme")]
+                .map(|dir: String| format!("{data}/{dir}"))
+        };
+        let dirs = of("/data");
+        let [tools, skills, acme] = dirs.each_ref().map(Path::new);
+        let all = dirs.join(":");
+        assert_eq!(plugin_dirs_of(None, &[tools, skills, acme], false), Some(Some(all.clone())));
         // Without the tools the library's folders still come.
-        let library = Some(Some("/data/manifold-skills".to_owned()));
+        let library = Some(Some(dirs[1].clone()));
         assert_eq!(plugin_dirs_of(None, &[skills], false), library);
-        // A parent Manifold's folders go, the user's own stays first.
-        let parent = "/mine:/up/manifold-agent-tools:/up/manifold-skills:/up/manifold-plugins/x";
+        // A parent Trunkr's folders go, the user's own stays first.
+        let parent = format!("/mine:{}", of("/up").join(":"));
         let mine = Some(Some(format!("/mine:{all}")));
-        assert_eq!(plugin_dirs_of(Some(parent), &[tools, skills, acme], false), mine);
-        assert_eq!(plugin_dirs_of(Some(parent), &[], false), Some(Some("/mine".to_owned())));
-        let windows = r"C:\up\manifold-plugins\x;C:\up\manifold-skills\";
-        assert_eq!(plugin_dirs_of(Some(windows), &[], true), Some(None));
+        assert_eq!(plugin_dirs_of(Some(&parent), &[tools, skills, acme], false), mine);
+        assert_eq!(plugin_dirs_of(Some(&parent), &[], false), Some(Some("/mine".to_owned())));
+        let windows = format!(r"C:\up\{PLUGINS_DIR}\x;C:\up\{SKILLS_DIR}\");
+        assert_eq!(plugin_dirs_of(Some(&windows), &[], true), Some(None));
         assert_eq!(plugin_dirs_of(None, &[], false), None);
     }
 
@@ -3645,7 +3659,7 @@ mod look_tests {
         let listed = tools();
         let tool = listed.as_array().unwrap().iter().find(|t| t["name"] == WINDOW_PICTURE);
         let says = tool.expect("it is listed")["description"].as_str().unwrap();
-        assert!(says.contains("Manifold asks the user first"), "{says}");
+        assert!(says.contains("Trunkr asks the user first"), "{says}");
         assert!(!says.contains("nothing is asked"), "{says}");
     }
 }

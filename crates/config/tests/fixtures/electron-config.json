@@ -91,7 +91,7 @@
                   "kind": "profile",
                   "id": "ssh-1"
                 },
-                "sshSession": "manifold-p3"
+                "sshSession": "trunkr-p3"
               }
             ],
             "sizes": [

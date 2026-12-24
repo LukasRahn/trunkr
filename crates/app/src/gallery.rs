@@ -6,8 +6,8 @@ use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, ScrollHandle, SharedString, Window,
     actions, div, prelude::*, px,
 };
-use manifold_core::chrome::tokens;
-use manifold_ui::{
+use trunkr_core::chrome::tokens;
+use trunkr_ui::{
     Button, ButtonVariant, Checkbox, Choice, ChoiceKind, DialogOptions, ForcedState, IconButton,
     IconKind, ListRow, MenuFamily, MenuItem, OverlayHost, PickerRow, ScrollArea, Select,
     SelectEvent, Size, Switch, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome,
@@ -162,7 +162,7 @@ impl Gallery {
         toast(
             window,
             cx,
-            "Workspace “manifold-native” saved. Its panes start in the same folder with the same \
+            "Workspace “trunkr” saved. Its panes start in the same folder with the same \
              command the next time it opens.",
         );
     }
@@ -215,7 +215,7 @@ impl Gallery {
     /// ready, one that loads, one that fails), a red row.
     fn grammar_menu(window: &mut Window, cx: &mut Context<Self>) {
         let later = |answer: Result<&'static [&'static str], &'static str>| {
-            move |sub: manifold_ui::SubmenuHandle, window: &mut Window, cx: &mut gpui::App| {
+            move |sub: trunkr_ui::SubmenuHandle, window: &mut Window, cx: &mut gpui::App| {
                 window
                     .spawn(cx, async move |cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
@@ -279,7 +279,7 @@ impl Gallery {
         cx: &mut Context<Self>,
     ) {
         Self::grammar_menu(window, cx);
-        if let Some(host) = manifold_ui::OverlayHost::for_window(window, cx) {
+        if let Some(host) = trunkr_ui::OverlayHost::for_window(window, cx) {
             // Row 6 is "Hand off".
             host.update(cx, |h, cx| h.open_submenu(6, window, cx));
         }
@@ -312,12 +312,12 @@ impl Gallery {
 
     fn open_prompt(&mut self, _: &OpenPrompt, window: &mut Window, cx: &mut Context<Self>) {
         let report = self.report(cx);
-        let validate: manifold_ui::CheckText = std::rc::Rc::new(|text: &str| {
+        let validate: trunkr_ui::CheckText = std::rc::Rc::new(|text: &str| {
             if text.trim().is_empty() { Err("A name is required".into()) } else { Ok(()) }
         });
-        let opts = manifold_ui::PromptOptions {
+        let opts = trunkr_ui::PromptOptions {
             title: "Rename workspace".into(),
-            initial: "manifold-native".into(),
+            initial: "trunkr".into(),
             placeholder: SharedString::default(),
             ok_label: "OK".into(),
             cancel_label: "Cancel".into(),
@@ -390,9 +390,9 @@ impl Gallery {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match manifold_core::palette::ThemeId::from_id(&action.id) {
+        match trunkr_core::palette::ThemeId::from_id(&action.id) {
             Some(theme) => {
-                crate::theme::activate(manifold_core::theme_file::Palette::builtin(theme), None, cx)
+                crate::theme::activate(trunkr_core::theme_file::Palette::builtin(theme), None, cx)
             }
             None => log::error!("workspace::SetTheme: there is no theme {:?}", action.id),
         }
@@ -419,7 +419,7 @@ impl Gallery {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let premium = manifold_account::state::Premium {
+        let premium = trunkr_account::state::Premium {
             active: true,
             until: None,
             source: Some("alpha".into()),
@@ -453,7 +453,7 @@ impl Gallery {
 
     fn open_select(&mut self, _: &OpenSelect, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.selects[0].focus_handle(cx), cx);
-        window.dispatch_action(Box::new(manifold_ui::select_actions::Open), cx);
+        window.dispatch_action(Box::new(trunkr_ui::select_actions::Open), cx);
     }
 
     fn focus_info(&mut self, _: &FocusInfo, window: &mut Window, cx: &mut Context<Self>) {
@@ -482,7 +482,7 @@ impl Gallery {
                     .bg(hsla(t.bg))
                     .border_1()
                     .border_color(hsla(t.border))
-                    .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                     .overflow_hidden()
                     .child(ScrollArea::new("list", &self.list).children(rows)),
             )
@@ -491,13 +491,13 @@ impl Gallery {
                     .w(px(200.0))
                     .p(px(4.0))
                     .bg(hsla(t.bg_elev))
-                    .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
                     .child(
-                        PickerRow::new("p1", "manifold-native")
-                            .path("C:\\Users\\alex\\manifold-native")
+                        PickerRow::new("p1", "trunkr")
+                            .path("C:\\Users\\alex\\trunkr")
                             .selected(true),
                     )
-                    .child(PickerRow::new("p2", "Manifold").path("C:\\Users\\alex\\Manifold")),
+                    .child(PickerRow::new("p2", "Trunkr").path("C:\\Users\\alex\\Trunkr")),
             )
             .into_any_element()
     }
@@ -552,15 +552,14 @@ impl Gallery {
     /// one with the focus and one disabled.
     fn providers(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = *chrome(cx);
-        let plain =
-            manifold_account::oauth::PROVIDERS.map(|(id, _)| (id, ForcedState::None, false));
+        let plain = trunkr_account::oauth::PROVIDERS.map(|(id, _)| (id, ForcedState::None, false));
         let states = [
             ("google", ForcedState::Hover, false),
             ("github", ForcedState::Focus, false),
             ("apple", ForcedState::None, true),
         ];
         let buttons = plain.into_iter().chain(states).enumerate().map(|(i, (id, force, off))| {
-            let label = manifold_account::copy::continue_with(id).unwrap_or_default();
+            let label = trunkr_account::copy::continue_with(id).unwrap_or_default();
             Button::new(("provider", i), label.clone())
                 .variant(ButtonVariant::Provider)
                 .leading(crate::icons::provider_logo(id, &t))
@@ -613,7 +612,7 @@ impl Gallery {
             .bg(hsla(t.bg))
             .border_1()
             .border_color(hsla(t.border))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_MD));
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD));
         for (i, (title, sub, with_info, force)) in rows.into_iter().enumerate() {
             let checked = self.checks[i];
             let mut cb = Checkbox::new(("chk", i), checked).title(title).force(force).on_toggle(
@@ -646,8 +645,8 @@ impl Gallery {
     /// A state's marks and the wait's badges (#752), in the states' colours and the order of the
     /// app's rows: working, needs you, done, idle, ended.
     fn marks(&self, cx: &mut Context<Self>) -> AnyElement {
-        use manifold_pulse::{APPROVAL_COLOR, INPUT_LABEL, Status};
-        use manifold_ui::MarkShape::{Arc, Dot, Ring, Square, Target};
+        use trunkr_pulse::{APPROVAL_COLOR, INPUT_LABEL, Status};
+        use trunkr_ui::MarkShape::{Arc, Dot, Ring, Square, Target};
         let t = *chrome(cx);
         let ink = |colour| t.state(colour);
         let shapes = [
@@ -659,15 +658,15 @@ impl Gallery {
         ];
         let row = |size: f32| {
             let marks =
-                shapes.map(|(shape, s)| manifold_ui::mark(shape, ink(s.color()), t.ground, size));
+                shapes.map(|(shape, s)| trunkr_ui::mark(shape, ink(s.color()), t.ground, size));
             div().flex().items_center().gap(px(12.0)).children(marks)
         };
         let badges = div()
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(manifold_ui::badge(ink(Status::Waiting.color()), t.ground).child(INPUT_LABEL))
-            .child(manifold_ui::badge(ink(APPROVAL_COLOR), t.ground).child("Needs approval"));
+            .child(trunkr_ui::badge(ink(Status::Waiting.color()), t.ground).child(INPUT_LABEL))
+            .child(trunkr_ui::badge(ink(APPROVAL_COLOR), t.ground).child("Needs approval"));
         div()
             .flex()
             .flex_col()
@@ -740,7 +739,7 @@ impl Render for Gallery {
             .children(self.fields.iter().cloned())
             .child(self.area.clone())
             .into_any_element();
-        let content = manifold_ui::tabbing(div().id("gallery"))
+        let content = trunkr_ui::tabbing(div().id("gallery"))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::focus_field))
             .on_action(cx.listener(Self::focus_area))
@@ -807,6 +806,6 @@ impl Render for Gallery {
                     )
                     .child(section("SIGN-IN", providers, cx)),
             );
-        manifold_ui::window_root(content, &self.overlay)
+        trunkr_ui::window_root(content, &self.overlay)
     }
 }

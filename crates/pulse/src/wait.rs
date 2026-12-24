@@ -15,7 +15,7 @@ pub enum WaitKind {
     Input,
 }
 
-/// How long a pane may sit blocked before Manifold says something a second time.
+/// How long a pane may sit blocked before Trunkr says something a second time.
 pub const DEFAULT_STUCK_AFTER_MS: i64 = 10 * 60 * 1000;
 
 /// Whether this report means the pane is blocked ON THE USER, and how: the one definition the

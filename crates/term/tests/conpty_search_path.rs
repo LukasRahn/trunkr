@@ -6,13 +6,13 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use manifold_core::palette::ThemeId;
-use manifold_term::{SpawnSpec, Terminal, WindowSize};
+use trunkr_core::palette::ThemeId;
+use trunkr_term::{SpawnSpec, Terminal, WindowSize};
 
-/// The folder with the pinned pseudoconsole: `MANIFOLD_CONPTY_DIR` (CI), else the build folder's
+/// The folder with the pinned pseudoconsole: `TRUNKR_CONPTY_DIR` (CI), else the build folder's
 /// `debug` (`node scripts/conpty.mjs target/debug`).
 fn bundled_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("MANIFOLD_CONPTY_DIR") {
+    if let Some(dir) = std::env::var_os("TRUNKR_CONPTY_DIR") {
         return dir.into();
     }
     let exe = std::env::current_exe().unwrap();
@@ -67,7 +67,7 @@ fn a_conpty_dll_on_path_or_in_the_current_folder_is_not_loaded() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(loaded_conpty(), None, "a conpty.dll was loaded");
-    assert!(!manifold_term::conpty::bundled(), "the folder of this test holds no pseudoconsole");
+    assert!(!trunkr_term::conpty::bundled(), "the folder of this test holds no pseudoconsole");
 
     // The counter-check: by its bare name the planted one is found, so the app kept it out.
     let name: Vec<u16> = "conpty.dll".encode_utf16().chain(Some(0)).collect();

@@ -3,15 +3,15 @@
 //! and shells; a pick restarts the pane in place on the new one, after a question.
 
 use gpui::{AnyElement, Context, Pixels, Point, Window, prelude::*};
-use manifold_core::chrome::ChromeTheme;
-use manifold_core::frame_size::FrameMetrics;
-use manifold_core::layout::PaneId;
-use manifold_core::shell::{PaneLaunch, shell_choices, shell_switch_confirm};
-use manifold_core::ssh::{
+use serde_json::Value;
+use trunkr_core::chrome::ChromeTheme;
+use trunkr_core::frame_size::FrameMetrics;
+use trunkr_core::layout::PaneId;
+use trunkr_core::shell::{PaneLaunch, shell_choices, shell_switch_confirm};
+use trunkr_core::ssh::{
     MenuChoice, is_own_target, menu_choices, menu_targets, switch_confirm, target_list,
 };
-use manifold_ui::{MenuFamily, MenuItem, Tip, confirm, open_dropdown};
-use serde_json::Value;
+use trunkr_ui::{MenuFamily, MenuItem, Tip, confirm, open_dropdown};
 
 use super::card::header_part;
 use super::{SwitchPaneSsh, Workspace};
@@ -35,7 +35,7 @@ impl Workspace {
     fn ssh_choices(&self, pane: PaneId, cx: &Context<Self>) -> Option<(Vec<MenuChoice>, bool)> {
         let p = self.panes.get(&pane)?;
         let profiles = crate::config::list(cx, "sshProfiles");
-        let home = manifold_config::paths::home_dir().unwrap_or_default();
+        let home = trunkr_config::paths::home_dir().unwrap_or_default();
         let targets = target_list(&profiles, &config_hosts(&home));
         // The picker lies over the main window: a pane in its own window lists every target.
         if self.detached.panes.contains_key(&pane) {
@@ -76,7 +76,7 @@ impl Workspace {
             cx,
             Self::open_connection_menu,
         )
-        .child(format!("{} \u{25be}", manifold_git::status::tag_text(&value)));
+        .child(format!("{} \u{25be}", trunkr_git::status::tag_text(&value)));
         let tip = connection_tip(&value);
         Some(
             header_part(frame)
@@ -152,8 +152,8 @@ impl Workspace {
             .launch
             .ssh
             .as_ref()
-            .and_then(manifold_core::ssh::SshRef::from_json)
-            .filter(|r| !matches!(r, manifold_core::ssh::SshRef::Adhoc(_)));
+            .and_then(trunkr_core::ssh::SshRef::from_json)
+            .filter(|r| !matches!(r, trunkr_core::ssh::SshRef::Adhoc(_)));
         if let Some(reference) = reference {
             let label = p.ssh_label.clone().unwrap_or_else(|| "ssh".into());
             let browse = move |window: &mut Window, cx: &mut gpui::App| {
@@ -222,7 +222,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(p) = self.panes.get(&action.pane) else {
-            manifold_ui::toast_refused(window, cx, "Pane closed");
+            trunkr_ui::toast_refused(window, cx, "Pane closed");
             return;
         };
         if is_own_target(p.launch.ssh.as_ref(), &action.target) {

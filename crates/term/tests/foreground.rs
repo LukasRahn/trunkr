@@ -5,9 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use manifold_core::palette::ThemeId;
-use manifold_term::foreground::foreground_cwd;
-use manifold_term::{SpawnSpec, Terminal, WindowSize};
+use trunkr_core::palette::ThemeId;
+use trunkr_term::foreground::foreground_cwd;
+use trunkr_term::{SpawnSpec, Terminal, WindowSize};
 
 /// Waits until the pane's foreground folder is `want`.
 fn wait_for_folder(terminal: &Terminal, want: &Path) {

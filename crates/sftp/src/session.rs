@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::wire::{self, Attrs, NameEntry, Packet, Reply, fxp, status};
-use manifold_core::sftp::visible_name;
+use trunkr_core::sftp::visible_name;
 
 /// Why an operation failed, as the browser tells it apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

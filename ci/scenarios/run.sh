@@ -30,7 +30,7 @@ play() {
     cp "$config" "$home/.config/manifold-native/manifold.config.json"
   fi
   # The app's own watchdog ends a run that hangs; `timeout` is the last resort.
-  HOME=$home TRUNKR_TEST_HOME=$home SHELL=/bin/bash MANIFOLD_DISCORD_OFF=1 RUST_LOG=info XDG_CONFIG_HOME= \
+  HOME=$home TRUNKR_TEST_HOME=$home SHELL=/bin/bash TRUNKR_DISCORD_OFF=1 RUST_LOG=info XDG_CONFIG_HOME= \
     timeout 900 "$app" --script "$file" --script-out "$dir" 2>"$dir/app.log"
 }
 

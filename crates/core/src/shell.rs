@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::js::js_truthy;
+use crate::names;
 
 /// The shells a setting can name (`ShellKind` in Electron's config).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +120,7 @@ fn resolve_unix(kind: ShellKind, env: &ShellEnv) -> ShellSpec {
     ShellSpec { file, args: login, env: Vec::new() }
 }
 
-/// Windows shells always run by absolute path, never by bare name (Manifold #761): the search for
+/// Windows shells always run by absolute path, never by bare name (Trunkr #761): the search for
 /// a bare name starts in our own working directory, where anything could sit. cmd, powershell and
 /// wsl ship with Windows at one fixed place under `%SystemRoot%`, so they are taken from there,
 /// not from `PATH` (which anything earlier on it could outrank). pwsh has no fixed place: it is a
@@ -157,13 +158,13 @@ fn resolve_windows(kind: ShellKind, env: &ShellEnv) -> ShellSpec {
 /// OSC 7 of the folder in front while the location is one on disk (a `%` escaped, `\` as `/`).
 /// The profile's prompt runs first, so it still reads the last command's `$?` and sees none of
 /// these variables; its text stays as it was.
-pub const POWERSHELL_REPORT: &str = r#"$global:__manifoldPrompt = $function:prompt
+pub const POWERSHELL_REPORT: &str = r#"$global:__trunkrPrompt = $function:prompt
 function global:prompt {
-  $__manifoldOwn = & $global:__manifoldPrompt
-  $__manifoldAt = $executionContext.SessionState.Path.CurrentLocation
-  if ($__manifoldAt.Provider.Name -ne 'FileSystem') { return $__manifoldOwn }
-  $__manifoldPath = $__manifoldAt.ProviderPath -replace '%', '%25' -replace '\\', '/'
-  [string][char]27 + ']7;file:///' + $__manifoldPath + [char]27 + '\' + $__manifoldOwn
+  $__trunkrOwn = & $global:__trunkrPrompt
+  $__trunkrAt = $executionContext.SessionState.Path.CurrentLocation
+  if ($__trunkrAt.Provider.Name -ne 'FileSystem') { return $__trunkrOwn }
+  $__trunkrPath = $__trunkrAt.ProviderPath -replace '%', '%25' -replace '\\', '/'
+  [string][char]27 + ']7;file:///' + $__trunkrPath + [char]27 + '\' + $__trunkrOwn
 }"#;
 
 /// cmd's folder report in front of a prompt: `$P` is the folder, which cmd cannot escape. A `%`
@@ -360,7 +361,7 @@ pub struct Pulse {
 
 /// The environment a pane's shell gets on top of the app's own: `Some` sets a variable, `None`
 /// removes it. Electron's `pty:spawn`, with one addition: the pane variables this pane does not
-/// set are removed — the app itself may have been started from a Manifold pane, and that pane's
+/// set are removed — the app itself may have been started from a Trunkr pane, and that pane's
 /// id and queue folder must not reach a pane here (the hook would take that pane's queued
 /// prompts). `queue_dir` gives the pane's prompt-queue folder, asked only while Pulse is on.
 pub fn pane_env(
@@ -383,19 +384,19 @@ pub fn pane_env(
         // An AppImage's runtime exports the image's path here, and zsh hands that to every
         // command as its argv[0]: `xzcat` stops decompressing, a rustup proxy loses its name.
         ("ARGV0".into(), None),
-        ("MANIFOLD".into(), Some("1".into())),
-        ("MANIFOLD_PANE_ID".into(), Some(pane_id.into())),
+        (names::PANE_VAR.into(), Some("1".into())),
+        (names::PANE_ID_VAR.into(), Some(pane_id.into())),
         // Pulse's usage readout, only while Pulse is on.
-        ("MANIFOLD_USAGE".into(), on(pulse.enabled && pulse.usage)),
+        (names::USAGE_VAR.into(), on(pulse.enabled && pulse.usage)),
         // Only ever removed: an Electron pane sets it, and nothing here reads the paths the hook
         // would then report.
-        ("MANIFOLD_FILE_MENTIONS".into(), None),
-        ("MANIFOLD_QUEUE_DIR".into(), queue.map(|dir| dir.to_string_lossy().into_owned())),
+        (names::FILE_MENTIONS_VAR.into(), None),
+        (names::QUEUE_DIR_VAR.into(), queue.map(|dir| dir.to_string_lossy().into_owned())),
     ]
 }
 
 /// Whether an inherited `CLAUDE_CONFIG_DIR` must be dropped (Electron's
-/// `scrubInheritedClaudeConfigDir`, #749): when it lies inside Manifold's own `claude-profiles`
+/// `scrubInheritedClaudeConfigDir`, #749): when it lies inside Trunkr's own `claude-profiles`
 /// folder (the folder itself included), it is one pane's Claude account, handed down because the
 /// app was started from that pane — every pane here would log in as it. A folder of the user's
 /// own, anywhere else, stays. `dir` is taken as absolute (the caller makes it so); `..` counts.
@@ -848,10 +849,10 @@ mod tests {
         assert_eq!(get(&env, "COLORTERM"), Some("truecolor"));
         assert_eq!(get(&env, "NoDefaultCurrentDirectoryInExePath"), Some("1"));
         assert_eq!(get(&env, "ARGV0"), None);
-        assert_eq!(get(&env, "MANIFOLD"), Some("1"));
-        assert_eq!(get(&env, "MANIFOLD_PANE_ID"), Some("pane-3"));
+        assert_eq!(get(&env, names::PANE_VAR), Some("1"));
+        assert_eq!(get(&env, names::PANE_ID_VAR), Some("pane-3"));
         // Pulse off: none of its variables, even if the app inherited them.
-        for key in ["MANIFOLD_USAGE", "MANIFOLD_FILE_MENTIONS", "MANIFOLD_QUEUE_DIR"] {
+        for key in [names::USAGE_VAR, names::FILE_MENTIONS_VAR, names::QUEUE_DIR_VAR] {
             assert_eq!(get(&env, key), None, "{key}");
         }
     }
@@ -861,34 +862,34 @@ mod tests {
         let queue = |id: &str| Some(PathBuf::from(format!("/q/{id}")));
         let usage_only = Pulse { enabled: true, usage: true };
         let env = pane_env("pane-1", usage_only, queue);
-        assert_eq!(get(&env, "MANIFOLD_USAGE"), Some("1"));
-        assert_eq!(get(&env, "MANIFOLD_QUEUE_DIR"), Some("/q/pane-1"));
+        assert_eq!(get(&env, names::USAGE_VAR), Some("1"));
+        assert_eq!(get(&env, names::QUEUE_DIR_VAR), Some("/q/pane-1"));
         let without = Pulse { enabled: true, usage: false };
         let env = pane_env("pane-1", without, queue);
-        assert_eq!(get(&env, "MANIFOLD_USAGE"), None);
+        assert_eq!(get(&env, names::USAGE_VAR), None);
         // Sub-settings without Pulse do nothing.
         let off = Pulse { enabled: false, usage: true };
         let env = pane_env("pane-1", off, queue);
-        assert_eq!(get(&env, "MANIFOLD_USAGE"), None);
-        assert_eq!(get(&env, "MANIFOLD_QUEUE_DIR"), None);
+        assert_eq!(get(&env, names::USAGE_VAR), None);
+        assert_eq!(get(&env, names::QUEUE_DIR_VAR), None);
         // A queue folder that cannot be had: none.
         let env = pane_env("pane-1", usage_only, |_| None);
-        assert_eq!(get(&env, "MANIFOLD_QUEUE_DIR"), None);
+        assert_eq!(get(&env, names::QUEUE_DIR_VAR), None);
     }
 
     #[test]
     fn only_a_claude_dir_inside_the_profiles_is_dropped() {
-        let root = Path::new("/h/.manifold/claude-profiles");
+        let root = Path::new("/h/.trunkr/claude-profiles");
         for inside in [
-            "/h/.manifold/claude-profiles/acc-1",
-            "/h/.manifold/claude-profiles",
-            " /h/.manifold/claude-profiles/a/./b ",
+            "/h/.trunkr/claude-profiles/acc-1",
+            "/h/.trunkr/claude-profiles",
+            " /h/.trunkr/claude-profiles/a/./b ",
         ] {
             assert!(scrub_claude_dir(Some(inside), root), "{inside:?}");
         }
         for outside in [
-            "/h/.manifold/claude-profiles-backup/x",
-            "/h/.manifold/claude-profiles/../other",
+            "/h/.trunkr/claude-profiles-backup/x",
+            "/h/.trunkr/claude-profiles/../other",
             "/h/.claude",
             "",
             "  ",
