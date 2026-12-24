@@ -35,12 +35,15 @@ pub enum MenuFamily {
     /// Memory's bucket lists: floating, but up to 520 px (90 % of the window at most), and a long
     /// row wraps instead of ending in "…".
     Wide,
-    /// The bell's list: floating, but up to 420 px, its labels at most [`LABEL_MAX`].
+    /// The bell's list: floating, but up to 420 px, its labels at most [`LABEL_MAX`]. What does not
+    /// fit a line goes on in the next: nothing in it is cut.
     List,
 }
 
 /// The widest the labels of a [`MenuFamily::List`] get before what stands after them.
 const LABEL_MAX: f32 = 150.0;
+/// A row's line.
+const ROW_LINE: f32 = tokens::UI_FONT_SM * tokens::LINE_HEIGHT;
 
 pub type OnSelect = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -475,6 +478,11 @@ fn label_col(items: &[MenuItem], window: &Window) -> Option<Pixels> {
 }
 
 impl Look {
+    /// Whether a long row goes on in the next line instead of ending in "…".
+    fn wraps(&self) -> bool {
+        self.wide || self.list
+    }
+
     /// Left padding of a row's content: room for the gutter when the box has one.
     fn inset(&self) -> f32 {
         if self.gutter {
@@ -485,8 +493,8 @@ impl Look {
     }
 }
 
-/// The label, cut with "…" (whole on hover) or wrapped in a wide menu; `meta` faint after it, or
-/// in a column of its own (`col`, the label's width there).
+/// The label, cut with "…" (whole on hover) or wrapped in a wide menu and a list; `meta` faint after
+/// it, or in a column of its own (`col`, the label's width there).
 fn label_text(
     look: Look,
     i: usize,
@@ -507,12 +515,12 @@ fn label_text(
             .ml(px(12.0))
             .text_color(hsla(t.text_faint))
             .font_weight(FontWeight::NORMAL)
-            .when(look.wide, |d| d.whitespace_normal())
-            .when(!look.wide, |d| d.overflow_hidden().whitespace_nowrap().text_ellipsis())
+            .when(look.wraps(), |d| d.whitespace_normal())
+            .when(!look.wraps(), |d| d.overflow_hidden().whitespace_nowrap().text_ellipsis())
             .child(meta.clone());
-        // A pixel over the measured width: a label is never cut by its own column, but in a list.
-        let name = div().flex_none().w(col + px(1.0)).whitespace_nowrap();
-        let name = name.overflow_hidden().text_ellipsis().child(label.clone());
+        // A pixel over the measured width: a label is never cut by its own column.
+        let name = div().flex_none().w(col + px(1.0)).child(label.clone());
+        let name = if look.list { name.whitespace_normal() } else { name.whitespace_nowrap() };
         let row = div().flex().flex_1().min_w(px(0.0)).debug_selector(sel).child(name).child(about);
         return match tip {
             Some(tip) => Tip::new(id, tip, row).flex_1().into_any_element(),
@@ -567,7 +575,8 @@ fn row_shell(
         .debug_selector(move || format!("{prefix}-row-{i}"))
         .relative()
         .flex()
-        .items_center()
+        // Beside a row of several lines the mark and the age stand at its first.
+        .map(|d| if look.list { d.items_start() } else { d.items_center() })
         .py(px(tokens::MENU_ITEM_PAD_Y))
         .pl(px(if look.gutter { tokens::MENU_ITEM_PAD_X - 4.0 } else { tokens::MENU_ITEM_PAD_X }))
         .pr(px(tokens::MENU_ITEM_PAD_X))
@@ -593,6 +602,7 @@ fn row_shell(
                     .flex_none()
                     .ml(px(tokens::MENU_RIGHT_GAP))
                     .whitespace_nowrap()
+                    .when(look.list, |d| d.line_height(px(ROW_LINE)))
                     .debug_selector(move || format!("{prefix}-right-{i}"))
                     .child(right),
             )
@@ -652,10 +662,16 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
                 .flex()
                 .flex_1()
                 .min_w(px(0.0))
-                .items_center()
+                .map(|d| if look.list { d.items_start() } else { d.items_center() })
                 .when_some(*dot, |d, (shape, c)| {
                     d.child(
-                        div().flex_none().mr(px(8.0)).child(crate::mark(shape, c, t.bg_elev, 6.0)),
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .h(px(ROW_LINE))
+                            .mr(px(8.0))
+                            .child(crate::mark(shape, c, t.bg_elev, 6.0)),
                     )
                 })
                 .child(label_text(

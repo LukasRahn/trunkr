@@ -56,6 +56,8 @@ impl RenderOnce for Segmented {
             let fade = HoverFade::new(&id, window, cx);
             let a = if active { 0.0 } else { fade.amount(window, cx) };
             let (click, press) = (self.pick.clone(), self.pick.clone());
+            // The active one shows by its fill alone, not a bolder weight: no text moves when the
+            // choice changes.
             seg =
                 seg.child(
                     div()
@@ -69,7 +71,6 @@ impl RenderOnce for Segmented {
                         .rounded(crate::rpx(radius))
                         .cursor_pointer()
                         .text_size(px(tokens::CTL_FONT_SM))
-                        // By its fill alone, not a bolder weight: no text moves when the choice changes.
                         .map(|d| {
                             if active {
                                 d.bg(hsla(t.button())).text_color(hsla(t.text))

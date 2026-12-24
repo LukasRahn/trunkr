@@ -162,7 +162,6 @@ fn keep_terminal_rows(
     });
     let end = Button::new("set-end-terminals-button", "End all\u{2026}")
         .size(Size::Compact)
-        .variant(ButtonVariant::Danger)
         .on_press(move |_, window, cx| ask_end_terminals(&workspace, window, cx));
     [irow("set-keep-terminals", keep, t), irow("set-end-terminals", end, t)]
 }
@@ -1709,7 +1708,6 @@ impl SettingsPanel {
                 .on_press(|_, window, cx| crate::account::ask_logout(window, cx));
             let delete = Button::new("set-account-delete", "Delete\u{2026}")
                 .size(Size::Compact)
-                .variant(ButtonVariant::Danger)
                 .on_press(|_, window, cx| crate::account_dialogs::delete_account(window, cx));
             // Unknown profile (offline, an older server): a placeholder, and nothing to change,
             // as the server cannot take a change now anyway.

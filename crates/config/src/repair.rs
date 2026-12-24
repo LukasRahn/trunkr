@@ -73,7 +73,7 @@ pub fn default_config(p: Platform) -> Config {
             "scrollback": 10000,
             "pulse": {
                 // On from the first start (#1033): a new install shows its agents' status, logo
-                // and Activity without a trip to Settings. A config that has a value keeps it.
+                // and the bell without a trip to Settings. A config that has a value keeps it.
                 "enabled": true,
                 "notifications": true,
                 "inAppNotifications": true,

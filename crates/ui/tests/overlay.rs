@@ -1481,3 +1481,29 @@ fn the_sentences_of_a_list_start_in_one_column(cx: &mut TestAppContext) {
     open_at(cx, at, vec![MenuItem::item("Local", |_, _| {}).meta("work")]);
     assert!(cx.debug_bounds("menu-about-0").is_none(), "a column for a plain meta");
 }
+
+/// The bell's rows are news: a name or a line too long for the menu goes on in the next line, and
+/// the menu stays as wide as it may be.
+#[gpui::test]
+fn a_long_row_of_the_bells_list_wraps(cx: &mut TestAppContext) {
+    let (_, cx) = setup(cx);
+    let row = |label: &str, about: &str| {
+        MenuItem::item(label.to_owned(), |_, _| {}).about(about.to_owned()).right("4m")
+    };
+    let long = "db: ssh: connect to host db.example.com port 22: Connection timed out";
+    let rows = vec![
+        row("api", "Done"),
+        row("api", long),
+        row("Fix the login page on small phones and tablets", "Done"),
+    ];
+    cx.update(|window, cx| {
+        open_menu(window, cx, MenuFamily::List, point(px(100.0), px(100.0)), rows)
+    });
+    frame(cx);
+    let high = ["menu-row-0", "menu-row-1", "menu-row-2"].map(|s| bounds(cx, s).size.height);
+    assert!(high[1] > high[0] && high[2] > high[0], "a row was cut: {high:?}");
+    assert!(bounds(cx, "menu").size.width <= px(420.0));
+    // The age stands beside the first line.
+    let age = bounds(cx, "menu-right-1");
+    assert!(age.center().y < bounds(cx, "menu-row-1").center().y, "{age:?}");
+}

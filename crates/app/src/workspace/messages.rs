@@ -731,6 +731,10 @@ impl Workspace {
             items.push(MenuItem::Note("Nothing new".into()));
         }
         self.messages.bell.read_all();
+        // The list says what the messages said, right over them.
+        if self.messages.stack.listed(now) {
+            self.message_gone();
+        }
         open_dropdown(window, cx, MenuFamily::List, at, items);
         cx.notify();
     }
@@ -942,6 +946,18 @@ mod tests {
         let news = cx.update(|_, cx| view.read(cx).messages.bell.news().len());
         assert_eq!(news, 0, "Clear left them");
         assert!(at("tool-bell-count", cx).is_some());
+    }
+
+    /// The open list says what the messages said, so none lies half under it.
+    #[gpui::test]
+    fn the_open_bell_takes_the_messages_it_lists(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        tell(&view, Message::news("Account", "Switched to work"), cx);
+        tell(&view, Message::news("login", "Tab closed").action("Undo", |_, _, _| {}), cx);
+        assert_eq!(lines(&view, cx), ["Tab closed", "Switched to work"]);
+        click_on("tool-bell", cx);
+        assert!(menu_open(&view, cx), "no list");
+        assert_eq!(lines(&view, cx), ["Tab closed"], "its Undo is nowhere else");
     }
 
     #[gpui::test]

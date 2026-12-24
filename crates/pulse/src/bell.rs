@@ -283,6 +283,15 @@ impl<A> Stack<A> {
         self.cards.len() != before
     }
 
+    /// The bell's list is open and says the same: what it lists goes, and what only a card has (a
+    /// button, a state that holds) stays. Whether a card went.
+    pub fn listed(&mut self, now: u64) -> bool {
+        let before = self.cards.len();
+        self.cards.retain(|c| c.key.is_some() || c.action.is_some());
+        self.settle(now);
+        self.cards.len() != before
+    }
+
     /// The pointer came on a card or left it: its time stands meanwhile and starts anew.
     pub fn hover(&mut self, id: u64, inside: bool, now: u64) {
         if let Some(card) = self.cards.iter_mut().find(|c| c.id == id) {
@@ -529,5 +538,22 @@ mod tests {
         assert!(stack.seen_pane("c", 1) && !stack.seen_pane("b", 1));
         assert!(stack.forget_pane("a", 1) && !stack.forget_pane("b", 1));
         assert_eq!((shown(&stack), &stack.visible()[0].target), (vec!["b"], &Target::None));
+    }
+
+    #[test]
+    fn what_the_open_list_shows_needs_no_card() {
+        let mut stack: Stack<()> = Stack::default();
+        stack.show(Card::new(Kind::NeedsYou, Target::Pane("leaf-1".into()), "api", "Asks"), 0);
+        stack.show(Card::new(Kind::News, Target::None, "Account", "Switched to work"), 0);
+        let mut undo = Card::new(Kind::News, Target::None, "login", "Tab closed");
+        undo.action = Some(("Undo".into(), ()));
+        stack.show(undo, 0);
+        let mut holds = Card::new(Kind::Failed, Target::None, "Settings", "Not saved");
+        holds.key = Some("save".into());
+        stack.show(holds, 0);
+        assert!(stack.listed(10));
+        let left: Vec<&str> = stack.visible().iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(left, ["Settings", "login"]);
+        assert!(!stack.listed(20));
     }
 }
