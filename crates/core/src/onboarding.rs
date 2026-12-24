@@ -502,8 +502,8 @@ pub fn tour_steps(
         ),
         step(
             "workspaces",
-            "Save workspaces",
-            "Split a fresh tab and name it to save it as a workspace.",
+            "Projects",
+            "Add a folder as a project: its tabs and worktrees line up here.",
             [app_key("home", "home screen"), app_key("sidebar", "toggle sidebar")].concat(),
             Sidebar,
         ),

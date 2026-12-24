@@ -659,8 +659,8 @@ impl Workspace {
         let this = cx.entity().downgrade();
         let opts = PromptOptions {
             title: "New worktree".into(),
-            initial: format!("mani/{}", worktree_slug(&name)).into(),
-            placeholder: "branch name (e.g. mani/feature)".into(),
+            initial: worktree_slug(&name).into(),
+            placeholder: "Branch name".into(),
             ok_label: "Create".into(),
             cancel_label: "Cancel".into(),
             validate: Some(branch_check()),
