@@ -1,6 +1,7 @@
-//! How full the context window of ONE Claude Code session is, for `Ctx 232.3K` in its pane's
-//! header. What a transcript line says, which window a count proves, what the header shows, finding
-//! and reading the transcript, and when a pane reads. Claude Code only: Codex writes another file.
+//! How full the context window of ONE Claude Code session is, for "Context 62%" in the tooltip of
+//! its pane's header. What a transcript line says, which window a count proves, what the tooltip
+//! says, finding and reading the transcript, and when a pane reads. Claude Code only: Codex writes
+//! another file.
 //!
 //! The rules of the reading:
 //! - Transcripts are large (one of 114 MB was measured), and a read runs at every turn end of
@@ -20,8 +21,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 use trunkr_config::format::parse_overflow_as_array;
-use trunkr_core::claude_models::{ReadoutLevel, label_for_model};
-use trunkr_core::token_format::{format_tokens, group_thousands};
+use trunkr_core::token_format::format_tokens;
 
 use crate::{Key, PulseInfo, Status, clamp_model, is_session_id};
 
@@ -32,8 +32,6 @@ pub struct ContextReading {
     pub tokens: u64,
     /// The model that answered it, as the transcript names it. `None` on a compaction reading.
     pub model: Option<String>,
-    /// The count is what a compaction left, and nothing has been answered since.
-    pub compacted: bool,
 }
 
 /// What a line that decides says (`ContextVerdict`): a reading, or that there is none.
@@ -46,7 +44,7 @@ pub enum Verdict {
 }
 
 // The API-error placeholder Claude Code writes into the main chain: an assistant line with this
-// model and an all-zero usage. Counted, it would put "Ctx 0" in the header of a full session.
+// model and an all-zero usage. Counted, it would say "0 tokens" of a full session.
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 // One usage field. Missing counts as 0 (a response without cache activity has no such key);
@@ -79,7 +77,7 @@ fn from_assistant(o: &Map<String, Value>) -> Option<Verdict> {
         + count(u.get("cache_creation_input_tokens"))?;
     let model = clamp_model(message.get("model").unwrap_or(&Value::Null));
     let model = (!model.is_empty()).then_some(model);
-    Some(Verdict::Reading(ContextReading { tokens: whole(tokens), model, compacted: false }))
+    Some(Verdict::Reading(ContextReading { tokens: whole(tokens), model }))
 }
 
 // A compaction marker ends the walk either way: with what it left (`postTokens`), or with no
@@ -88,9 +86,7 @@ fn from_boundary(o: &Map<String, Value>) -> Verdict {
     let meta = o.get("compactMetadata").and_then(Value::as_object);
     let post = meta.and_then(|m| m.get("postTokens")).and_then(Value::as_f64);
     match post.filter(|p| p.is_finite() && *p >= 0.0) {
-        Some(p) => {
-            Verdict::Reading(ContextReading { tokens: whole(p), model: None, compacted: true })
-        }
+        Some(p) => Verdict::Reading(ContextReading { tokens: whole(p), model: None }),
         None => Verdict::Unknown,
     }
 }
@@ -114,9 +110,8 @@ pub fn context_from_line(line: &str) -> Option<Verdict> {
 
 /// The window every model has at least.
 pub const STANDARD_WINDOW: u64 = 200_000;
-/// The one larger window Claude Code has today, and how the tooltip names it.
+/// The one larger window Claude Code has today, as far as is known.
 pub const LARGE_WINDOW: u64 = 1_000_000;
-const LARGE_WINDOW_LABEL: &str = "1M";
 
 /// The context window a token count PROVES, or `None` when it proves none.
 ///
@@ -126,51 +121,17 @@ const LARGE_WINDOW_LABEL: &str = "1M";
 /// assumption: the only window above 200k is the 1M one, so a count above 1M proves none either.
 ///
 /// Not covered: a session on a 200k window never exceeds 200,000, which is exactly what a 1M
-/// session below 200k looks like, so it never gets a percentage and never a tint. A 1M session
-/// gets both in time: its thresholds lie above 200k.
+/// session below 200k looks like, so it never gets a percentage. A 1M session gets one past 200k.
 pub fn context_window(tokens: u64) -> Option<u64> {
     (tokens > STANDARD_WINDOW && tokens <= LARGE_WINDOW).then_some(LARGE_WINDOW)
 }
 
-/// From this share of a proven window, in percent, the readout is amber.
-pub const CONTEXT_WARN_PERCENT: u64 = 75;
-/// From this share it is red.
-pub const CONTEXT_CRITICAL_PERCENT: u64 = 90;
-
-/// What the header shows for a reading: one short value, the rest in its tooltip.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ContextReadout {
-    /// `Ctx 232.3K`.
-    pub text: String,
-    /// One fact per line.
-    pub title: String,
-    pub level: ReadoutLevel,
-}
-
-/// The header's readout for a reading. The percentage and the tint appear only with a proven
-/// window, and the percentage is rounded DOWN, so "75%" never stands there untinted. Integer
-/// arithmetic throughout: 0.57 * 100 is 56.99999999999999 in floating point.
-pub fn context_readout(r: &ContextReading) -> ContextReadout {
-    let proven = context_window(r.tokens);
-    let mut lines = vec![format!("Context: {} tokens", group_thousands(r.tokens))];
-    if let Some(window) = proven {
-        lines.push(format!("{}% of {LARGE_WINDOW_LABEL}", r.tokens * 100 / window));
-    }
-    if let Some(model) = r.model.as_deref().and_then(label_for_model) {
-        lines.push(format!("Model: {model}"));
-    }
-    if r.compacted {
-        lines.push("Just compacted".to_owned());
-    }
-    let level = match proven {
-        Some(w) if r.tokens * 100 >= CONTEXT_CRITICAL_PERCENT * w => ReadoutLevel::Critical,
-        Some(w) if r.tokens * 100 >= CONTEXT_WARN_PERCENT * w => ReadoutLevel::Warn,
-        _ => ReadoutLevel::Normal,
-    };
-    ContextReadout {
-        text: format!("Ctx {}", format_tokens(r.tokens as f64)),
-        title: lines.join("\n"),
-        level,
+/// What the tooltip says for a reading: `62%` of a proven window, else its size, `136.1K tokens`.
+/// The percentage is rounded DOWN, in integers: 0.57 * 100 is 56.99999999999999 in floating point.
+pub fn context_readout(r: &ContextReading) -> String {
+    match context_window(r.tokens) {
+        Some(window) => format!("{}%", r.tokens * 100 / window),
+        None => format!("{} tokens", format_tokens(r.tokens as f64)),
     }
 }
 

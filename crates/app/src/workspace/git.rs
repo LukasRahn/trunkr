@@ -1,9 +1,8 @@
-//! The git badge in a pane's header and its menus: the branch tag after the pane's name, asked
-//! again every 10 s, and the menu a press on it opens. Every git call goes through [`Git`] on a
-//! background thread; in a repository the user has not trusted, the tag asks for that and nothing
-//! but the root probe runs. The badge follows the folder the shell reports after a `cd` (OSC 7); a
-//! repository a pane reached only that way is trusted after a confirm that names it, not on one
-//! click (#1139).
+//! What git says of each pane's folder, asked again every 10 s, and the git menu the pane's menu
+//! opens. Every git call goes through [`Git`] on a background thread; in a repository the user has
+//! not trusted, the menu offers to trust it and nothing but the root probe runs. It follows the
+//! folder the shell reports after a `cd` (OSC 7). A repository is trusted only after a question
+//! that names it, and says so when a pane reached it only by such a report (#1139).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,14 +10,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{
-    AnyElement, App, Context, MouseButton, MouseDownEvent, Pixels, Point, Task, Window, div,
-    prelude::*, px,
-};
+use gpui::{App, Context, Pixels, Point, Task, Window};
 use trunkr_config::paths::TRUST_FILE;
 use trunkr_config::repair::Platform;
-use trunkr_core::chrome::ChromeTheme;
-use trunkr_core::frame_size::FrameMetrics;
 use trunkr_core::git_names::{validate_branch_name, worktree_slug};
 use trunkr_core::home::same_path;
 use trunkr_core::layout::{Dir, PaneId};
@@ -26,22 +20,20 @@ use trunkr_core::pane_names::pick_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_git::run::run_git;
 use trunkr_git::service::{Git, NoRoot, PaneRoot, Trust};
-use trunkr_git::status::{GitStatus, RepoStatus, badge_text, menu_head, status_detail, tag_text};
+use trunkr_git::status::{GitStatus, RepoStatus, menu_head, tag_text};
 use trunkr_git::trust::TrustStore;
 use trunkr_ui::{
-    CheckText, MenuFamily, MenuItem, PromptOptions, Tip, confirm, hsla, open_dropdown, prompt,
+    CheckText, MenuFamily, MenuItem, PromptOptions, confirm, flash_refused, open_dropdown, prompt,
     toast, toast_refused,
 };
 
 use super::Workspace;
-use super::card::{ASKING_GIVES_WAY, GIT_GIVES_WAY, header_group, header_part};
-use crate::icons::{self, icon};
 use crate::name_seed;
 
 /// How often every pane's repository is asked again.
 const POLL: Duration = Duration::from_secs(10);
 
-/// What the badge knows about one pane, whose folder decides the repository: the one its shell
+/// What git's answers say about one pane, whose folder decides the repository: the one its shell
 /// reported last, else its start folder.
 #[derive(Default)]
 pub(super) struct PaneGit {
@@ -136,7 +128,7 @@ struct Ask {
     last: Option<GitStatus>,
 }
 
-/// What a poll round found for one pane: its root (or why it has none) and the badge's status,
+/// What a poll round found for one pane: its root (or why it has none) and its status,
 /// with the folder it asked about.
 #[derive(Debug, PartialEq)]
 struct Answer {
@@ -153,7 +145,7 @@ pub(super) const AT_ONCE: usize = 4;
 /// One poll round, off the main thread: the root of each pane without a verdict yet (the probe,
 /// the one call before trust), then one `git status` per repository, however many panes sit in it.
 /// The statuses run [`AT_ONCE`] at a time, one thread each: a slow repository (its status may take
-/// 20 s) must not hold up every other badge, which show when the round ends.
+/// 20 s) must not hold up every other one, which show when the round ends.
 fn probe(git: &Git, asks: Vec<Ask>) -> Vec<Answer> {
     let roots: Vec<Result<String, NoRoot>> = asks
         .iter()
@@ -191,7 +183,7 @@ fn probe(git: &Git, asks: Vec<Ask>) -> Vec<Answer> {
         .collect()
 }
 
-/// Takes `answer` into the pane's badge state; whether the badge changed. What the start folder
+/// Takes `answer` into the pane's git state; whether that changed. What the start folder
 /// resolves to is kept even when a report moved the pane meanwhile; any other answer about a
 /// folder the pane has left since is dropped (the next round asks about the new one).
 fn take_answer(git: &mut PaneGit, start: &Path, answer: Answer) -> bool {
@@ -214,6 +206,9 @@ fn branch_check() -> CheckText {
     Rc::new(|name: &str| validate_branch_name(name).map_or(Ok(()), |why| Err(why.into())))
 }
 
+/// Said when the pane went to another folder while the question was up.
+const TRUST_CHANGED: &str = "The folder changed. Try again";
+
 /// What a menu entry asks of the workspace.
 #[derive(Clone, Copy)]
 enum Job {
@@ -224,7 +219,7 @@ enum Job {
     Refresh,
 }
 
-// The active pane's git menu, and its "Trust this folder", without a mouse, for screenshots
+// The active pane's git menu, and its "Trust this folder…", without a mouse, for screenshots
 // (`--actions workspace::OpenGitMenu`, `workspace::TrustRepoHere`). Debug builds only.
 #[cfg(debug_assertions)]
 gpui::actions!(workspace, [OpenGitMenu, TrustRepoHere]);
@@ -251,7 +246,7 @@ impl Workspace {
     ) {
         let pane = self.panes.get(&self.active);
         let Some(at) = pane.and_then(|p| p.git.pane_root()) else { return };
-        self.trust_repo(self.active, &at.root, None, window, cx);
+        self.ask_trust(self.active, &at.root, window, cx);
     }
 
     /// Asks every pane's repository now, and [`POLL`] after each round has answered: slow repos
@@ -284,7 +279,7 @@ impl Workspace {
             .panes
             .iter()
             .filter(|(id, _)| only.is_none_or(|only| only == **id))
-            // An SSH pane's folder is on this machine, its shell is not: no badge.
+            // An SSH pane's folder is on this machine, its shell is not: git says nothing of it.
             .filter(|(_, p)| p.launch.ssh.is_none())
             .map(|(&pane, p)| {
                 let (cwd, reported) = p.git.folder(&p.cwd);
@@ -323,11 +318,11 @@ impl Workspace {
         Some(p.git.reported.clone().unwrap_or_else(|| p.cwd.clone()))
     }
 
-    /// The shell of `pane` reported folder `dir`: the badge asks there now. Its menu offers nothing
+    /// The shell of `pane` reported folder `dir`: git is asked there now. The pane's menu offers nothing
     /// until git answered.
     pub(super) fn pane_reported_cwd(&mut self, pane: PaneId, dir: &Path, cx: &mut Context<Self>) {
         let Some(p) = self.panes.get_mut(&pane) else { return };
-        // The report of an SSH pane's shell names no folder of this machine's badge.
+        // The report of an SSH pane's shell names no folder of this machine.
         if p.launch.ssh.is_some() {
             return;
         }
@@ -367,74 +362,43 @@ impl Workspace {
         .detach();
     }
 
-    /// The branch tag after the pane's name: the badge, or "Trust repo?" in a repository not
-    /// trusted yet, in the danger colour while it asks for something, and then it outlasts the
-    /// name. A press opens the menu and never starts a header drag. Nothing outside a repository.
-    pub(super) fn render_git_tag(
+    /// The pane menu's row for its repository: the branch, which opens the git menu, or, in one not
+    /// trusted yet, the question whether to trust it. Nothing outside a repository. It says what
+    /// the last poll found and runs no git.
+    pub(super) fn git_item(
         &self,
         pane: PaneId,
-        frame: &FrameMetrics,
-        t: &ChromeTheme,
+        at: Point<Pixels>,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<MenuItem> {
         let git = &self.panes.get(&pane)?.git;
-        let (text, tip, loud) = match git.status.as_ref()? {
-            GitStatus::Untrusted { root } => (
-                "Trust repo?".to_owned(),
-                format!("Git is off here until you trust this folder: {root}"),
-                true,
-            ),
-            GitStatus::Repo(s) => {
-                let detail = status_detail(s).join(" · ");
-                let folder = if git.reported.is_some() {
-                    "the folder this pane reported"
-                } else {
-                    "this pane's start folder"
+        let this = cx.entity().downgrade();
+        match git.status.as_ref()? {
+            GitStatus::Untrusted { root } => {
+                let named = root.clone();
+                let ask = move |window: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |ws, cx| ws.ask_trust(pane, &named, window, cx));
                 };
-                let tip = format!("{detail} · reflects {folder}");
-                (tag_text(&badge_text(s)), tip, s.conflicts > 0)
+                let tip = format!("Git is off here until you trust {root}");
+                Some(MenuItem::item("Trust this folder\u{2026}", ask).tip(tip))
             }
-            GitStatus::NotRepo | GitStatus::NoGit => return None,
-        };
-        let colour = if loud { t.danger } else { t.text_dim };
-        let hover = if loud { t.danger } else { t.text };
-        let tag = div()
-            .id(("git", pane))
-            .group("git-tag")
-            .relative()
-            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
-            .flex()
-            .items_center()
-            .h(px(frame.header_h - 12.0))
-            .px(px(6.0))
-            .rounded(trunkr_ui::rpx(5.0))
-            .bg(hsla(t.hover))
-            .hover(|s| s.bg(hsla(t.bg_active)).text_color(hsla(hover)))
-            .text_size(px(frame.status_font))
-            .text_color(hsla(colour))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |ws, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    ws.press_tag(pane, event.position, Self::open_git_menu, window, cx);
-                }),
-            )
-            .child(
-                icon(icons::BRANCH, 12.0)
-                    .text_color(hsla(colour))
-                    .group_hover("git-tag", |s| s.text_color(hsla(hover))),
-            )
-            .child(div().ml(px(4.0)).child(text));
-        let gives_way = if loud { ASKING_GIVES_WAY } else { GIT_GIVES_WAY };
-        let tag = header_part(frame).child(Tip::new(("git-tip", pane), tip, tag));
-        Some(header_group(gives_way, frame).child(tag).into_any_element())
+            GitStatus::Repo(s) => {
+                git.root()?;
+                let open = move |window: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |ws, cx| ws.open_git_menu(pane, at, window, cx));
+                };
+                let row = MenuItem::item("Git", open);
+                // A detached HEAD goes by its commit.
+                let head = s.branch.clone().unwrap_or_else(|| s.oid.chars().take(7).collect());
+                Some(if head.is_empty() { row } else { row.right(tag_text(&head)) })
+            }
+            GitStatus::NotRepo | GitStatus::NoGit => None,
+        }
     }
 
-    /// The badge's menu (`PaneGitMenu.show`): in a repository not trusted yet only the trust
-    /// prompt, else the head, Switch branch and Pull, Worktrees and Refresh (#583).
-    pub(super) fn open_git_menu(
+    /// The git menu of a trusted repository (`PaneGitMenu.show`): the head, Switch branch and Pull,
+    /// Worktrees and Refresh (#583).
+    fn open_git_menu(
         &mut self,
         pane: PaneId,
         at: Point<Pixels>,
@@ -442,25 +406,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(p) = self.panes.get(&pane) else { return };
-        let items = match (&p.git.status, &p.git.root) {
-            (Some(GitStatus::Untrusted { root }), _) => {
-                let this = cx.entity().downgrade();
-                let named = root.clone();
-                vec![
-                    MenuItem::Caption("Untrusted repository".into()),
-                    MenuItem::Head(root.clone().into()),
-                    MenuItem::Note("A repo can make git run its own commands.".into()),
-                    MenuItem::Separator,
-                    MenuItem::item("Trust this folder", move |window, cx| {
-                        let _ = this.update(cx, |ws, cx| {
-                            ws.trust_repo(pane, &named, None, window, cx);
-                        });
-                    }),
-                ]
-            }
-            (Some(GitStatus::Repo(s)), Some(Ok(root))) => self.repo_menu(pane, root, s, cx),
-            _ => return,
-        };
+        let (Some(GitStatus::Repo(s)), Some(root)) = (&p.git.status, p.git.root()) else { return };
+        let items = self.repo_menu(pane, root, s, cx);
         open_dropdown(window, cx, MenuFamily::Floating, at, items);
     }
 
@@ -478,8 +425,7 @@ impl Workspace {
                 let _ = this.update(cx, |ws, cx| ws.git_job(pane, &root, job, window, cx));
             }
         };
-        // The head (#583): the branch, what changed and what it tracks; the badge's tooltip says
-        // what each count means.
+        // The head (#583): the branch, what changed and what it tracks.
         let mut head = menu_head(s).into_iter();
         let mut items: Vec<MenuItem> =
             head.next().map(|h| MenuItem::Head(h.into())).into_iter().collect();
@@ -560,41 +506,41 @@ impl Workspace {
         }
     }
 
-    /// The user vouched for the pane's repository `named` (`trustRepo`), the one the menu showed:
-    /// a `cd` since then trusts nothing. One the pane reached only through a folder its shell
-    /// reported is asked about by name first; the yes trusts it only while it is still the pane's
-    /// root (a report meanwhile makes it ask again).
+    /// Asks whether the user vouches for the pane's repository `root`, by name: git runs what a
+    /// repository tells it to. A folder that only the pane's own output named says so.
+    fn ask_trust(&mut self, pane: PaneId, root: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.panes.get(&pane).and_then(|p| p.git.pane_root());
+        let Some(at) = at.filter(|at| at.root == root) else {
+            return flash_refused(window, cx, TRUST_CHANGED);
+        };
+        let from = if at.reported { "The program in this pane reported " } else { "" };
+        let body = format!("{from}{root}\nA repository can make git run its own commands.");
+        let (this, root) = (cx.entity().downgrade(), root.to_owned());
+        confirm(window, cx, "Trust this folder?", body, "Trust", "Cancel", {
+            move |yes, window, cx| {
+                if yes {
+                    let _ = this.update(cx, |ws, cx| ws.trust_repo(pane, &root, window, cx));
+                }
+            }
+        });
+    }
+
+    /// The user vouched for the pane's repository `named` (`trustRepo`), the one the question
+    /// named: a `cd` since then trusts nothing.
     fn trust_repo(
         &mut self,
         pane: PaneId,
         named: &str,
-        confirmed: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        const CHANGED: &str = "Trust: the folder changed. Try again";
         let at = self.panes.get(&pane).and_then(|p| p.git.pane_root());
-        let Some(at) = at.filter(|at| at.root == named) else {
-            toast_refused(window, cx, CHANGED);
-            return;
-        };
-        match service(cx).trust(&at, confirmed.as_deref()) {
-            Trust::Trusted(_) => self.refresh_git(cx),
-            Trust::Refused(why) => toast_refused(window, cx, format!("Trust: {why}")),
-            Trust::Confirm(root) if confirmed.is_none() => {
-                let this = cx.entity().downgrade();
-                let body = format!("The program in this pane reported {root}");
-                confirm(window, cx, "Trust a reported folder?", body, "Trust", "Cancel", {
-                    move |yes, window, cx| {
-                        if yes {
-                            let _ = this.update(cx, |ws, cx| {
-                                ws.trust_repo(pane, &root.clone(), Some(root), window, cx);
-                            });
-                        }
-                    }
-                });
-            }
-            Trust::Confirm(_) => toast_refused(window, cx, CHANGED),
+        let trust = at.map(|at| service(cx).trust(&at, Some(named)));
+        match trust {
+            Some(Trust::Trusted(_)) => self.refresh_git(cx),
+            Some(Trust::Refused(why)) => flash_refused(window, cx, why),
+            // The pane is at another repository by now, or at none.
+            Some(Trust::Confirm(_)) | None => flash_refused(window, cx, TRUST_CHANGED),
         }
     }
 

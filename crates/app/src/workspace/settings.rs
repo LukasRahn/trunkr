@@ -4914,7 +4914,7 @@ mod tests {
         assert!(click_workspace(cx), "it did not take the click");
     }
 
-    /// #610: a link to a page (the account menu, a chip's list) while a search is typed shows
+    /// #610: a link to a page (the account menu, a pane's menu) while a search is typed shows
     /// that page with the search cleared, not the old results over it.
     #[gpui::test]
     fn a_link_to_a_page_clears_the_search(cx: &mut gpui::TestAppContext) {

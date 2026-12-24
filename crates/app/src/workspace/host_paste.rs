@@ -43,7 +43,7 @@ pub(super) fn profile_connection(ssh: Option<&Value>, profiles: &[Value]) -> Opt
     Some(connection_of(p))
 }
 
-/// The toast's one line when the copy failed.
+/// The one line when the copy failed.
 fn copy_failed(kind: ErrorKind) -> Cow<'static, str> {
     match kind {
         ErrorKind::Permission => "No permission to copy the image there".into(),
@@ -57,7 +57,7 @@ fn copy_failed(kind: ErrorKind) -> Cow<'static, str> {
 
 impl Workspace {
     /// Pane `id` runs ssh and got `image` pasted: copied to its profile's host and its path
-    /// pasted there, or a toast says why not. Nothing is pasted unless the copy is whole.
+    /// pasted there, or its header says why not. Nothing is pasted unless the copy is whole.
     pub(super) fn paste_image_on_host(
         &mut self,
         id: PaneId,
@@ -69,22 +69,22 @@ impl Workspace {
         let ssh = pane.launch.ssh.as_ref().and_then(SshRef::from_json);
         let reference = match host_of(ssh.as_ref()) {
             Ok(reference) => reference,
-            Err(why) => return trunkr_ui::toast_refused(window, cx, why.text()),
+            Err(why) => return self.hint(id, why.text(), true, cx),
         };
         let view = pane.view.downgrade();
         // As this device connects (its own key file, #569), and still as the pane connected.
         let profiles = crate::config::ssh_profiles(cx);
         let now = profile_connection(pane.launch.ssh.as_ref(), &profiles);
         if now.is_none() || now != pane.ssh_connection {
-            return trunkr_ui::toast_refused(window, cx, PROFILE_CHANGED);
+            return self.hint(id, PROFILE_CHANGED, true, cx);
         }
         let asked = Arc::new(AtomicBool::new(false));
         let start = match self.sftp_start(&reference, &profiles, ask_nothing(&asked)) {
             Ok(start) => start,
-            Err(why) => return trunkr_ui::toast_refused(window, cx, why),
+            Err(why) => return self.hint(id, why, true, cx),
         };
         let Ok(name) = new_pasted_image_name() else {
-            return trunkr_ui::toast_refused(window, cx, ImagePasteRefusal::Failed.text());
+            return self.hint(id, ImagePasteRefusal::Failed.text(), true, cx);
         };
         // A login that takes too long gives up, as one that asks for more than the password.
         let (timer, stop) = (cx.background_executor().timer(LOGIN_WAIT), asked.clone());
@@ -93,21 +93,30 @@ impl Workspace {
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
         };
         cx.background_executor().spawn(give_up).detach();
-        trunkr_ui::toast(window, cx, "Copying the image to the host\u{2026}");
-        cx.spawn_in(window, async move |_, cx| {
+        self.hint_while(id, "Copying image\u{2026}", cx);
+        cx.spawn_in(window, async move |this, cx| {
             let job = async move { copy(start, &image, &name, asked) };
             let copied = cx.background_executor().spawn(job);
             let copied = copied.await;
-            let _ = view.update_in(cx, |view, window, cx| match copied {
+            let said = view.update_in(cx, |view, window, cx| match copied {
                 // The connection may have ended meanwhile: nothing to paste into then.
                 Ok(_) if view.paste_target() != Ok(PasteTarget::Remote) => {
-                    trunkr_ui::toast_refused(window, cx, PathPasteRefusal::NoPane.text())
+                    Err(PathPasteRefusal::NoPane.text().into())
                 }
                 Ok(text) => {
-                    trunkr_ui::toast(window, cx, "Image copied to the host \u{b7} path pasted");
                     view.paste_text(text, window, cx);
+                    Ok(())
                 }
-                Err(why) => trunkr_ui::toast_refused(window, cx, why),
+                Err(why) => Err(why),
+            });
+            let _ = this.update(cx, |ws, cx| {
+                ws.drop_hint(id, cx);
+                match said {
+                    Ok(Ok(())) => ws.hint(id, "Image pasted", false, cx),
+                    Ok(Err(why)) => ws.hint(id, why, true, cx),
+                    // Its pane is gone.
+                    Err(_) => {}
+                }
             });
         })
         .detach();
@@ -115,7 +124,7 @@ impl Workspace {
 }
 
 /// Off the UI thread: the PNG, the login, the copy and the text the pane gets for it; else the
-/// toast's line. The connection ends with it. A path the host's shell could not read back is
+/// line that says why not. The connection ends with it. A path the host's shell could not read back is
 /// refused before anything is written.
 fn copy(
     mut start: SftpStart,

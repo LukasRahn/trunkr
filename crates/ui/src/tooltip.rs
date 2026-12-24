@@ -14,6 +14,7 @@
 //! build its frame again (#201).
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -49,9 +50,23 @@ fn repaint_after_delay(view: EntityId, cx: &mut App) {
     .detach();
 }
 
+/// The widest a tooltip gets, in px, and one with a line for each of many facts ([`Tip::made`]).
+const TIP_WIDTH: f32 = 280.0;
+const FACTS_WIDTH: f32 = 360.0;
+
+/// Makes a tooltip's text from the box its element has.
+type MakeText = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App) -> SharedString>;
+
+/// What a tooltip says.
+#[derive(Clone)]
+enum Said {
+    Text(SharedString),
+    Made(MakeText),
+}
+
 /// Whether `text`'s first line is wider than `bounds` in the text style drawn there: a box that
 /// cuts it shows "…".
-fn overflows(text: &str, bounds: Bounds<Pixels>, window: &Window) -> bool {
+pub fn overflows(text: &str, bounds: Bounds<Pixels>, window: &Window) -> bool {
     let line = text.lines().next().unwrap_or_default();
     let style = window.text_style();
     let size = style.font_size.to_pixels(window.rem_size());
@@ -63,10 +78,10 @@ fn overflows(text: &str, bounds: Bounds<Pixels>, window: &Window) -> bool {
 /// Reports to the overlay layer, after layout, whether this tooltip shows and where. Pinned to the
 /// element's corner: without insets it would sit below the element's content (its static
 /// position), and the tooltip placed above that would cover the element. `cut`: only while the
-/// text does not fit.
+/// text does not fit. One with nothing to say does not show.
 fn reporter(
     owner: ElementId,
-    text: SharedString,
+    said: Said,
     state: Entity<TipState>,
     keyboard_focus: bool,
     cut: bool,
@@ -82,12 +97,16 @@ fn reporter(
                 }
                 s.clock.visible(mono_ms())
             });
-            let visible = visible && (!cut || overflows(&text, bounds, window));
+            let (text, width) = match &said {
+                Said::Text(text) => (text.clone(), TIP_WIDTH),
+                Said::Made(make) if visible => (make(bounds, window, cx), FACTS_WIDTH),
+                Said::Made(_) => (SharedString::default(), FACTS_WIDTH),
+            };
+            let visible = visible && !text.is_empty() && (!cut || overflows(&text, bounds, window));
             let view = window.current_view();
+            let tip = visible.then_some((text, width));
             if let Some(host) = OverlayHost::for_window(window, cx)
-                && host.update(cx, |h, cx| {
-                    h.report_tip(&owner, visible, &text, bounds, view, chrome, cx)
-                })
+                && host.update(cx, |h, cx| h.report_tip(&owner, tip, bounds, view, chrome, cx))
             {
                 // A notify while drawing does not draw again by itself. The next frame draws the
                 // layer, and this view, whose report keeps the tooltip in that frame.
@@ -172,7 +191,7 @@ impl RenderOnce for InfoTip {
                 }
             })
             .child(icon)
-            .child(reporter(self.id, self.text, state, keyboard, false, self.chrome))
+            .child(reporter(self.id, Said::Text(self.text), state, keyboard, false, self.chrome))
     }
 }
 
@@ -184,7 +203,7 @@ const INFO_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 #[derive(IntoElement)]
 pub struct Tip {
     id: ElementId,
-    text: SharedString,
+    said: Said,
     child: AnyElement,
     style: StyleRefinement,
     cut: bool,
@@ -210,14 +229,22 @@ impl Tip {
         text: impl Into<SharedString>,
         child: impl IntoElement,
     ) -> Self {
-        Tip {
-            id: id.into(),
-            text: text.into(),
-            child: child.into_any_element(),
-            style: StyleRefinement::default(),
-            cut: false,
-            chrome: None,
-        }
+        Tip::says(id.into(), Said::Text(text.into()), child.into_any_element())
+    }
+
+    /// A tooltip whose text is made only while it shows, from the box its element then has: for one
+    /// with many facts, which nobody should gather for every element in every frame. It is wider,
+    /// a line for each.
+    pub fn made(
+        id: impl Into<ElementId>,
+        child: impl IntoElement,
+        text: impl Fn(Bounds<Pixels>, &mut Window, &mut App) -> SharedString + 'static,
+    ) -> Self {
+        Tip::says(id.into(), Said::Made(Rc::new(text)), child.into_any_element())
+    }
+
+    fn says(id: ElementId, said: Said, child: AnyElement) -> Self {
+        Tip { id, said, child, style: StyleRefinement::default(), cut: false, chrome: None }
     }
 
     /// Draws the tooltip in `t`, not the window's chrome (#815, as [`InfoTip::chrome`]).
@@ -266,7 +293,7 @@ impl RenderOnce for Tip {
                 click_state.update(cx, |s, _| s.clock.escape());
                 cx.notify(view);
             })
-            .child(reporter(self.id.clone(), self.text, state, false, self.cut, self.chrome));
+            .child(reporter(self.id.clone(), self.said, state, false, self.cut, self.chrome));
         let mut wrapper = div();
         *wrapper.style() = self.style;
         wrapper.id(self.id.clone()).relative().child(self.child).child(over)

@@ -14,9 +14,7 @@ use trunkr_config::format::to_pretty;
 use trunkr_core::contrast::{
     contrast_ratio, ensure_contrast_ratio, relative_luminance, treat_glyph_as_background_color,
 };
-use trunkr_core::osc::{
-    decode_osc52_payload, is_local_osc7_host, parse_osc7_cwd, should_confirm_osc52,
-};
+use trunkr_core::osc::{decode_osc52_payload, is_local_osc7_host, parse_osc7_cwd};
 use trunkr_core::palette::Rgb;
 use trunkr_core::paste::{needs_multiline_paste_warning, paste_line_count, paste_preview_lines};
 use trunkr_core::zoom::{ZoomIntent, clamp_font_size, zoom_intent};
@@ -106,8 +104,9 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn random_case(r: &mut Rng) -> Value {
-    match r.below(13) {
+/// `None` where a rule was drawn that is gone: its draws stay, so the frozen answers of the rest hold.
+fn random_case(r: &mut Rng) -> Option<Value> {
+    Some(match r.below(13) {
         0 => {
             json!({"fn": "clampFontSize", "current": r.below(50) as f64 + r.pick(&[0.0, 0.5]), "delta": r.pick(&[-1.0, 1.0, 0.0, -10.0, 30.0])})
         }
@@ -159,14 +158,13 @@ fn random_case(r: &mut Rng) -> Value {
             json!({"fn": "osc52", "data": data})
         }
         6 => {
-            let now = r.below(500) as f64 + 200.0;
-            // Around the window's edge as often as anywhere else.
-            let last = match r.below(5) {
-                0 => Value::Null,
-                1 | 2 => json!(now - r.pick(&[119.0, 120.0, 120.5, 121.0, 119.999])),
-                _ => json!(r.below(700) as f64),
-            };
-            json!({"fn": "confirm52", "now": now, "last": last})
+            r.below(500);
+            match r.below(5) {
+                0 => {}
+                1 | 2 => _ = r.below(5),
+                _ => _ = r.below(700),
+            }
+            return None;
         }
         7 => json!({"fn": "pasteWarn", "text": r.text(PASTE, 8)}),
         8 => json!({"fn": "pasteCount", "text": r.text(PASTE, 8)}),
@@ -180,7 +178,7 @@ fn random_case(r: &mut Rng) -> Value {
         _ => {
             json!({"fn": "glyphBg", "cp": r.pick(&[0x2500u32, 0x259f, 0x25a0, 0x24ff, 0xe0a4, 0xe0d6, 0xe0d7, 0xe0a3, 0x41, 0x1f600])})
         }
-    }
+    })
 }
 
 /// Corners the generator rarely reaches.
@@ -199,7 +197,7 @@ fn fixed_cases() -> Vec<Value> {
 
 fn cases(seed: u64, count: usize) -> Vec<Value> {
     let mut r = Rng(seed | 1);
-    let random = (0..count).map(|_| random_case(&mut r));
+    let random = (0..count).filter_map(|_| random_case(&mut r));
     fixed_cases().into_iter().chain(random).collect()
 }
 
@@ -225,7 +223,6 @@ fn run(c: &Value) -> String {
             .map_or(Value::Null, |c| json!({"host": c.host, "path": c.path})),
         "localHost" => json!(is_local_osc7_host(s("host"), s("hostname"))),
         "osc52" => json!(decode_osc52_payload(s("data"))),
-        "confirm52" => json!(should_confirm_osc52(f("now"), c["last"].as_f64())),
         "pasteWarn" => json!(needs_multiline_paste_warning(s("text"))),
         "pasteCount" => json!(paste_line_count(s("text"))),
         "pastePreview" => {

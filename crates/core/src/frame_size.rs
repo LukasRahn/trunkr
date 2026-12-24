@@ -17,9 +17,7 @@ pub struct FrameMetrics {
     pub header_h: f32,
     /// `--frame-font`: the name.
     pub font: f32,
-    /// `--frame-status-font`: the status and the header's hint pills.
-    pub status_font: f32,
-    /// `--frame-status-dot` (the status dot comes with Pulse, #17).
+    /// `--frame-status-dot`: the mark of its agent's state.
     pub status_dot: f32,
     /// `--frame-pad`: between the terminal and the frame.
     pub pad: f32,
@@ -44,17 +42,11 @@ impl FrameSize {
     }
 
     pub fn metrics(self) -> FrameMetrics {
-        let m = |header_h, font, status_font, status_dot, pad| FrameMetrics {
-            header_h,
-            font,
-            status_font,
-            status_dot,
-            pad,
-        };
+        let m = |header_h, font, status_dot, pad| FrameMetrics { header_h, font, status_dot, pad };
         match self {
-            FrameSize::Compact => m(24.0, 10.0, 9.0, 6.0, 4.0),
-            FrameSize::Normal => m(32.0, 13.0, 12.0, 9.0, 8.0),
-            FrameSize::Large => m(36.0, 14.0, 13.0, 10.0, 11.0),
+            FrameSize::Compact => m(24.0, 12.0, 8.0, 4.0),
+            FrameSize::Normal => m(32.0, 13.0, 9.0, 8.0),
+            FrameSize::Large => m(36.0, 14.0, 10.0, 11.0),
         }
     }
 }
@@ -65,16 +57,14 @@ mod tests {
 
     #[test]
     fn the_sizes_are_pinned() {
-        let normal = FrameSize::Normal.metrics();
-        assert_eq!((normal.header_h, normal.font, normal.pad), (32.0, 13.0, 8.0));
-        let compact = FrameSize::Compact.metrics();
-        assert_eq!((compact.header_h, compact.font, compact.status_font), (24.0, 10.0, 9.0));
-        assert_eq!((compact.status_dot, compact.pad), (6.0, 4.0));
-        let large = FrameSize::Large.metrics();
-        assert_eq!((large.header_h, large.font, large.status_font), (36.0, 14.0, 13.0));
-        assert_eq!((large.status_dot, large.pad), (10.0, 11.0));
-        // A 16 px button still fits the compact header.
-        assert_eq!(compact.header_h - 8.0, 16.0);
+        let of = |size: FrameSize| {
+            let m = size.metrics();
+            (m.header_h, m.font, m.status_dot, m.pad)
+        };
+        // No text below 12 px, the compact header's 16 px buttons still in it.
+        assert_eq!(of(FrameSize::Compact), (24.0, 12.0, 8.0, 4.0));
+        assert_eq!(of(FrameSize::Normal), (32.0, 13.0, 9.0, 8.0));
+        assert_eq!(of(FrameSize::Large), (36.0, 14.0, 10.0, 11.0));
     }
 
     #[test]

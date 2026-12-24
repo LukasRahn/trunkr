@@ -314,7 +314,7 @@ fn path_key(p: &str) -> String {
 // shortcut: cut at the home's length in bytes, so a home spelled with doubled separators (or a
 // case fold that changes the length) keeps the full path: it loses the `~`, never shows a wrong
 // one.
-fn tildify(dir: &str, home: Option<&str>) -> String {
+pub fn tildify(dir: &str, home: Option<&str>) -> String {
     let Some(home) = home else { return dir.to_string() };
     let (d, h) = (path_key(dir), path_key(home));
     if d == h {

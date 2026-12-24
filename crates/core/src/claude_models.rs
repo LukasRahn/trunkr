@@ -1,8 +1,9 @@
-//! A Claude session's model and plan in a pane header: the model chip's label and choices, the
-//! `/model` switch typed into the pane (the user's draft stashed, #286), the watch for Claude
-//! Code's "Switch model?" question it can answer, and the plan readout ("Week 61% · 5h 80%").
+//! A Claude session's model and plan, as its pane's menu and its header's tooltip show them: the
+//! model's label and choices, the `/model` switch typed into the pane (the user's draft stashed,
+//! #286), the watch for Claude Code's "Switch model?" question it can answer, and the plan readout
+//! ("week 61% · 5 h 80%").
 
-/// One pick of the model chip's menu: what is typed after `/model `, and the short label.
+/// One pick of the pane menu's Model list: what is typed after `/model `, and the short label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModelChoice {
     pub alias: &'static str,
@@ -253,7 +254,7 @@ const FAMILIES: [(&str, &str); 5] = [
     ("fable", "Fable"),
 ];
 
-/// The chip's label for a model the hook reported (`labelForModel`): the family, `(1M)` for the
+/// The label of a model the hook reported (`labelForModel`): the family, `(1M)` for the
 /// long-context variant, else the id as it came. `None` for nothing.
 pub fn label_for_model(reported: &str) -> Option<String> {
     let s = reported.trim();
@@ -269,38 +270,12 @@ pub fn label_for_model(reported: &str) -> Option<String> {
     })
 }
 
-/// How near a readout is to its limit: its tint. Where a level starts is the readout's own rule
-/// (the plan readout from 80 % and 95 %, the context readout from 75 % and 90 %).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadoutLevel {
-    Normal,
-    /// Near the limit: amber.
-    Warn,
-    /// At it: red.
-    Critical,
-}
-
-/// The tints of a readout near its limit (`READOUT_WARN`, `READOUT_CRITICAL`).
-pub const READOUT_WARN: u32 = 0xd9b06c;
-pub const READOUT_CRITICAL: u32 = 0xc96e6e;
-
-/// The plan readout of a pane's Claude account (`planReadout`): "Week 61% · 5h 80%", either part
-/// alone, tinted by the higher of the two. `None` when the status carries neither.
-pub fn plan_readout(wk: Option<u8>, s5: Option<u8>) -> Option<(String, ReadoutLevel)> {
-    let parts: Vec<String> = [wk.map(|w| format!("Week {w}%")), s5.map(|s| format!("5h {s}%"))]
-        .into_iter()
-        .flatten()
-        .collect();
-    if parts.is_empty() {
-        return None;
-    }
-    let peak = wk.unwrap_or(0).max(s5.unwrap_or(0));
-    let level = match peak {
-        95.. => ReadoutLevel::Critical,
-        80.. => ReadoutLevel::Warn,
-        _ => ReadoutLevel::Normal,
-    };
-    Some((parts.join(" \u{b7} "), level))
+/// What a pane's Claude account has used of its plan, the week's and the five hours' share, either
+/// alone: "week 61% · 5 h 80%". `None` when the status carries neither.
+pub fn plan_readout(wk: Option<u8>, s5: Option<u8>) -> Option<String> {
+    let parts = [wk.map(|w| format!("week {w}%")), s5.map(|s| format!("5 h {s}%"))];
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
 }
 
 #[cfg(test)]
@@ -574,14 +549,10 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_readout_names_both_limits_and_tints_by_the_higher() {
+    fn the_plan_readout_names_the_limits_it_knows() {
         assert_eq!(plan_readout(None, None), None);
-        assert_eq!(
-            plan_readout(Some(61), Some(80)),
-            Some(("Week 61% · 5h 80%".into(), ReadoutLevel::Warn))
-        );
-        assert_eq!(plan_readout(Some(61), None), Some(("Week 61%".into(), ReadoutLevel::Normal)));
-        assert_eq!(plan_readout(None, Some(95)), Some(("5h 95%".into(), ReadoutLevel::Critical)));
-        assert_eq!(plan_readout(Some(79), Some(0)).unwrap().1, ReadoutLevel::Normal);
+        assert_eq!(plan_readout(Some(61), Some(80)).as_deref(), Some("week 61% · 5 h 80%"));
+        assert_eq!(plan_readout(Some(61), None).as_deref(), Some("week 61%"));
+        assert_eq!(plan_readout(None, Some(95)).as_deref(), Some("5 h 95%"));
     }
 }

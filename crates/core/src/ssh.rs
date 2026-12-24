@@ -750,15 +750,15 @@ pub struct MenuChoice {
     pub current: bool,
 }
 
-/// A pane's target menu: the local terminal, the pane's own ad-hoc destination (in no list, so
+/// This device as a place a pane runs on, beside the SSH targets.
+pub const THIS_PC: &str = "This PC";
+
+/// A pane's target menu: this device, the pane's own ad-hoc destination (in no list, so
 /// listed as itself), then every target. `current`: the leaf's `ssh`.
 pub fn menu_choices(current: Option<&Value>, targets: &[Target]) -> Vec<MenuChoice> {
     let own = current.and_then(SshRef::from_json);
-    let mut choices = vec![MenuChoice {
-        target: None,
-        name: "Local terminal".into(),
-        current: current.is_none(),
-    }];
+    let mut choices =
+        vec![MenuChoice { target: None, name: THIS_PC.into(), current: current.is_none() }];
     // Also one this app cannot read (a port 0 from a hand-edited layout): the pane is on it.
     let adhoc = current.filter(|c| c.get("kind").and_then(Value::as_str) == Some("adhoc"));
     if let Some(raw) = adhoc {
@@ -1902,11 +1902,11 @@ mod ref_tests {
         let local = menu_choices(None, &targets);
         assert_eq!(
             names(&local),
-            [("Local terminal".into(), true), ("web".into(), false), ("box".into(), false)]
+            [("This PC".into(), true), ("web".into(), false), ("box".into(), false)]
         );
         assert_eq!(local[1].target, Some(json!({"kind": "profile", "id": "p1"})));
         let on_web = menu_choices(Some(&json!({"kind": "profile", "id": "p1"})), &targets);
-        assert_eq!(names(&on_web)[..2], [("Local terminal".into(), false), ("web".into(), true)]);
+        assert_eq!(names(&on_web)[..2], [("This PC".into(), false), ("web".into(), true)]);
         let adhoc = json!({"kind": "adhoc", "host": "h", "user": "u"});
         let typed = menu_choices(Some(&adhoc), &targets);
         assert_eq!(typed[1], MenuChoice { target: Some(adhoc), name: "u@h".into(), current: true });

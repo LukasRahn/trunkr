@@ -14,7 +14,7 @@ use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, Dir, PaneId};
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::window_layout::{Block, is_block_leaf, pane_block};
-use trunkr_ui::{Button, ButtonVariant, MenuItem, Pressed, chrome, cut_text, hsla, toast_refused};
+use trunkr_ui::{Button, ButtonVariant, Pressed, chrome, cut_text, hsla, toast_refused};
 
 use super::Workspace;
 use super::side_panel::SideTab;
@@ -196,7 +196,7 @@ impl Workspace {
         self.restore();
         let id = self.tabs.next_pane_id();
         if !self.tabs.split(self.active, Dir::Row, id, &PaneLaunch::default()) {
-            return trunkr_ui::toast_refused(window, cx, super::NO_ROOM);
+            return trunkr_ui::flash_refused(window, cx, super::NO_ROOM);
         }
         self.tabs.set_block(id, block);
         self.activate(id, window, cx);
@@ -231,26 +231,6 @@ impl Workspace {
         }
         self.close_pane(pane, window, cx);
         self.open_sftp_window(None, window, cx);
-    }
-
-    /// The pane menu's "Open as pane" rows: every block this build can show in a pane, beside
-    /// the menu's pane `pane`.
-    pub(super) fn block_pane_items(&self, pane: PaneId, cx: &Context<Self>) -> Vec<MenuItem> {
-        let this = cx.weak_entity();
-        pane_blocks()
-            .into_iter()
-            .map(|block| {
-                let this = this.clone();
-                MenuItem::item(block.name(), move |window, cx| {
-                    let _ = this.update(cx, |ws, cx| {
-                        if layout::contains(ws.tabs.active(), pane) {
-                            ws.activate(pane, window, cx);
-                            ws.open_block_pane(block, window, cx);
-                        }
-                    });
-                })
-            })
-            .collect()
     }
 }
 
@@ -438,21 +418,13 @@ mod tests {
         })
     }
 
-    /// The pane menu's "Open in new window" row of `pane`: whether it is off, and its tip.
-    fn window_row(
-        view: &Entity<Workspace>,
-        pane: PaneId,
-        cx: &mut VisualTestContext,
-    ) -> Option<(bool, Option<String>)> {
+    /// Whether `pane`'s menu offers a window of its own.
+    fn window_row(view: &Entity<Workspace>, pane: PaneId, cx: &mut VisualTestContext) -> bool {
         let at = gpui::point(gpui::px(0.0), gpui::px(0.0));
         let items = cx.update(|_, cx| view.update(cx, |ws, cx| ws.header_menu_items(pane, at, cx)));
-        items.into_iter().find_map(|item| match item {
-            MenuItem::Item { label, disabled, tip, .. }
-                if label.as_ref() == "Open in new window" =>
-            {
-                Some((disabled, tip.map(|tip| tip.to_string())))
-            }
-            _ => None,
+        items.iter().any(|item| match item {
+            MenuItem::Item { label, .. } => label.as_ref() == "Move to new window",
+            _ => false,
         })
     }
 
@@ -469,7 +441,7 @@ mod tests {
         let (view, cx) = window(cx);
         let windows = cx.update(|_, cx| cx.windows().len());
         let pane = open_block(&view, Block::Sftp, cx);
-        assert_eq!(window_row(&view, pane, cx), Some((false, None)));
+        assert!(window_row(&view, pane, cx));
         tear_off(&view, pane, cx);
         assert_eq!(cx.update(|_, cx| cx.windows().len()), windows + 1, "no window");
         assert!(cx.update(|_, cx| view.read(cx).block_of(pane).is_none()), "the pane stays");
@@ -488,8 +460,7 @@ mod tests {
         assert!(staying.iter().any(|(b, _)| *b == Block::Prompts), "no list block stays");
         for (block, why) in staying {
             let pane = open_block(&view, block, cx);
-            // The menu's row, the only way in a release build: off, its tip the line.
-            assert_eq!(window_row(&view, pane, cx), Some((true, Some(why.into()))), "{block:?}");
+            assert!(!window_row(&view, pane, cx), "{block:?}: a row that does nothing");
             tear_off(&view, pane, cx);
             assert_eq!(last_toast(cx).as_deref(), Some(why), "{block:?}");
             assert_eq!(cx.update(|_, cx| view.read(cx).block_of(pane)), Some(block));

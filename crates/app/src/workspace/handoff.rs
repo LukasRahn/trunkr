@@ -17,7 +17,7 @@ use trunkr_pulse::handoff::{
 };
 use trunkr_pulse::queue;
 use trunkr_pulse::send::{Route, agent_line};
-use trunkr_ui::{MenuItem, mono_ms, toast, toast_refused};
+use trunkr_ui::{MenuItem, flash_refused, mono_ms};
 use uuid::Uuid;
 
 use super::send::{Sent, send_line};
@@ -97,40 +97,41 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self.handoffs.insert(pane) {
-            return toast_refused(window, cx, "Handoff already running");
+            return flash_refused(window, cx, "Already handing off");
         }
         let dir = crate::config::data_dir(cx).map(|d| d.join(HANDOFFS_DIR));
         let dir = dir.filter(|dir| fs::create_dir_all(dir).is_ok());
         let main = self.main_window.downcast::<Workspace>();
         let Some((dir, main)) = dir.zip(main) else {
             self.handoffs.remove(&pane);
-            return toast_refused(window, cx, failed("no folder for the brief"));
+            let why = failed("no folder for the brief");
+            return self.say(Message::failed("Hand off", why).pane(pane), cx);
         };
         // Eight digits: the path is read in the agent's input, and a data folder keeps few briefs.
         let id = Uuid::new_v4().simple().to_string();
         let path = dir.join(format!("{}.md", &id[..8]));
-        toast(window, cx, "Writing brief\u{2026}");
+        // Its header says so until the brief is there.
+        self.redraw_header(pane, cx);
         cx.spawn_in(window, async move |this, cx| {
             let written = await_brief(this.clone(), main, pane, &path, cx).await;
-            let _ = this.update_in(cx, |ws, window, cx| {
+            let over = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
                 ws.handoffs.remove(&pane);
-                match written {
-                    Ok(()) => {
-                        let follow = follow_up_line(&path);
-                        // Long after the click, once the brief is written: on its own (#394).
-                        if let Err(why) =
-                            ws.open_successor(pane, account, None, &who, &follow, window, cx)
-                        {
-                            ws.say(Message::failed("Hand off", failed(why)).pane(pane), cx);
-                        }
-                    }
-                    Err(NoBrief::AtOnce(why)) => toast_refused(window, cx, failed(why)),
-                    // The agent took its time over the brief: this comes on its own (#394).
-                    Err(NoBrief::Later(why)) => {
-                        ws.say(Message::failed("Hand off", failed(why)).pane(pane), cx);
-                    }
+                ws.redraw_header(pane, cx);
+            };
+            let told = this.update_in(cx, |ws, window, cx| {
+                over(ws, cx);
+                let opened = written.and_then(|()| {
+                    let follow = follow_up_line(&path);
+                    ws.open_successor(pane, account, None, &who, &follow, window, cx).map(|_| ())
+                });
+                if let Err(why) = opened {
+                    ws.say(Message::failed("Hand off", failed(why)).pane(pane), cx);
                 }
             });
+            // Its window closed meanwhile: the header says no longer that a brief is written.
+            if told.is_err() {
+                let _ = this.update(cx, over);
+            }
         })
         .detach();
     }
@@ -138,7 +139,7 @@ impl Workspace {
     /// The new pane beside `pane`, wherever that is now, in `cwd` (the agent's own folder, when it
     /// is known and there) or else `pane`'s, and `follow` for its agent once it is ready. It takes
     /// neither the tab on screen nor the keyboard: a handoff can end long after the click. Why it
-    /// did not open, for the caller to say: a notice after the brief's wait, the card's own toast.
+    /// did not open, for the caller to say.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open_successor(
         &mut self,
@@ -170,7 +171,6 @@ impl Workspace {
             new.launch.start_command = None;
         }
         self.unmaximize_tab_of(pane);
-        toast(window, cx, format!("Opening {who}\u{2026}"));
         self.arm_brief(id, name, line, format!("Handed off to {who}"), window, cx);
         cx.notify();
         Ok(id)
@@ -193,12 +193,6 @@ impl Workspace {
     }
 }
 
-/// Why no brief came: at once, right after the click, or after the wait for it.
-enum NoBrief {
-    AtOnce(&'static str),
-    Later(&'static str),
-}
-
 /// Asks `pane`'s agent for the brief and waits for it, one look a tick. `Err` says why not.
 async fn await_brief(
     this: WeakEntity<Workspace>,
@@ -206,16 +200,16 @@ async fn await_brief(
     pane: PaneId,
     path: &Path,
     cx: &mut AsyncWindowContext,
-) -> Result<(), NoBrief> {
-    let line = agent_line(&brief_request_line(path)).ok_or(NoBrief::AtOnce(GONE))?;
+) -> Result<(), &'static str> {
+    let line = agent_line(&brief_request_line(path)).ok_or(GONE)?;
     let queued = match send_line(main, pane, &line, false, cx).await {
         Sent::Typed => None,
         Sent::Queued(entry) => Some(entry),
-        Sent::NoAgent => return Err(NoBrief::AtOnce("no agent")),
-        Sent::NoPrompt => return Err(NoBrief::AtOnce("Claude's prompt is not on screen")),
-        Sent::NotQueued => return Err(NoBrief::AtOnce("the queue refused it")),
+        Sent::NoAgent => return Err("no agent"),
+        Sent::NoPrompt => return Err("Claude's prompt is not on screen"),
+        Sent::NotQueued => return Err("the queue refused it"),
         Sent::NotSubmitted => {
-            return Err(NoBrief::AtOnce("the agent moved on, the line is in its input"));
+            return Err("the agent moved on, the line is in its input");
         }
     };
     let since = mono_ms();
@@ -226,7 +220,7 @@ async fn await_brief(
         let at_prompt = this.update(cx, |ws, cx| {
             ws.panes.contains_key(&pane).then(|| ws.send_route(pane, cx) == Some(Route::Type))
         });
-        let Ok(Some(at_prompt)) = at_prompt else { return Err(NoBrief::Later(GONE)) };
+        let Ok(Some(at_prompt)) = at_prompt else { return Err(GONE) };
         let now = mono_ms();
         turn = next_turn(turn, at_prompt, now);
         let written = brief_written(path);
@@ -239,9 +233,9 @@ async fn await_brief(
                 if let Some(entry) = &queued {
                     let _ = this.update(cx, |ws, cx| ws.withdraw(pane, entry, cx));
                 }
-                return Err(NoBrief::Later("the brief was not written in time"));
+                return Err("the brief was not written in time");
             }
-            Wait::Stopped => return Err(NoBrief::Later("the agent stopped without a brief")),
+            Wait::Stopped => return Err("the agent stopped without a brief"),
         }
     }
 }

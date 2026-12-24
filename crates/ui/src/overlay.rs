@@ -83,6 +83,8 @@ struct ToastState {
 pub(crate) struct TipShown {
     pub owner: ElementId,
     pub text: SharedString,
+    /// The widest it gets, in px.
+    pub width: f32,
     pub anchor: Bounds<Pixels>,
     /// The frame its element last reported it visible in. An element that is no longer drawn
     /// reports nothing, so its tooltip goes with it.
@@ -384,6 +386,11 @@ impl OverlayHost {
         self.menu.is_some()
     }
 
+    /// Which menu is open, if one is: each has a number of its own.
+    pub fn open_menu_id(&self) -> Option<usize> {
+        self.menu.as_ref().map(|_| self.menu_seq)
+    }
+
     /// Whether the toast is up (not while it fades out).
     pub fn toast_showing(&self) -> bool {
         self.toast.as_ref().is_some_and(|t| t.clock.visible(mono_ms()))
@@ -533,14 +540,13 @@ impl OverlayHost {
         .detach();
     }
 
-    /// An element with a tooltip reports each frame whether its tooltip shows. Returns whether
-    /// that changed what the layer shows; the caller, still drawing, then asks for a new frame.
-    #[allow(clippy::too_many_arguments)]
+    /// An element with a tooltip reports each frame what its tooltip shows, and how wide that may
+    /// get; `None`: it does not show. Returns whether that changed what the layer shows; the
+    /// caller, still drawing, then asks for a new frame.
     pub(crate) fn report_tip(
         &mut self,
         owner: &ElementId,
-        visible: bool,
-        text: &SharedString,
+        says: Option<(SharedString, f32)>,
         anchor: Bounds<Pixels>,
         view: EntityId,
         chrome: Option<ChromeTheme>,
@@ -550,14 +556,15 @@ impl OverlayHost {
         // Of tips inside each other the innermost wins: it reports first in a frame (a name cut
         // with "…" inside a card with a tooltip of its own).
         let taken = self.tip.as_ref().is_some_and(|t| t.frame == self.frame && !mine);
-        if visible && taken {
+        if says.is_some() && taken {
             return false;
         }
-        let changed = if visible {
-            let changed = !mine || self.tip.as_ref().is_some_and(|t| t.anchor != anchor);
+        let changed = if let Some((text, width)) = says {
+            let same = |t: &TipShown| t.anchor == anchor && t.text == text;
+            let changed = !mine || !self.tip.as_ref().is_some_and(same);
             let frame = self.frame;
             let owner = owner.clone();
-            self.tip = Some(TipShown { owner, text: text.clone(), anchor, frame, view, chrome });
+            self.tip = Some(TipShown { owner, text, width, anchor, frame, view, chrome });
             changed
         } else if mine {
             self.tip = None;
@@ -673,7 +680,7 @@ impl OverlayHost {
         Some(
             Popup::new(Place::Beside(tip.anchor, 6.0)).paint_if(reported).child(
                 div()
-                    .max_w(px(280.0))
+                    .max_w(px(tip.width))
                     .px(px(10.0))
                     .py(px(6.0))
                     .bg(hsla(t.bg_elev))

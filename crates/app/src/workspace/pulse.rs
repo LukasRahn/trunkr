@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use gpui::{AnyElement, App, Context, Window, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, Rgba};
-use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::frame_size::FrameMetrics;
 use trunkr_core::layout::{self, PaneId};
 use trunkr_core::picker::OpenPane;
@@ -85,6 +84,12 @@ fn mark_shape(state: AgentState) -> MarkShape {
         AgentState::Working => MarkShape::Arc,
         AgentState::Done => MarkShape::Dot,
     }
+}
+
+/// The room a state's mark takes at a header's right end, some of it before the mark so the pointer
+/// finds it.
+pub(super) fn mark_room(frame: &FrameMetrics) -> f32 {
+    frame.status_dot + 10.0
 }
 
 /// The mark of `state`, `size` px square, the same in the sidebar, the pane header and Ctrl+K, on
@@ -214,27 +219,19 @@ impl Workspace {
         state_line(state, doing.as_deref(), self.held_ms(id, mono_ms()).unwrap_or(0))
     }
 
-    /// Asks again every [`SWEEP`] whether a pane has been blocked on the user for too long, and
-    /// whether a plan readout went stale since the last round.
+    /// Asks again every [`SWEEP`] whether a pane has been blocked on the user for too long.
     pub(super) fn start_wait_sweep(window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            let mut since = epoch_now_ms();
             loop {
                 cx.background_executor().timer(SWEEP).await;
-                let now = epoch_now_ms();
                 let swept = this.update_in(cx, |ws, window, cx| {
                     ws.sweep_waits(window, cx);
-                    ws.expire_plans(since, now, cx);
                     ws.tick_ages(cx);
                 });
                 // A torn-off pane's window that drew the workspace last closed: gpui knows no
                 // window for it until the next frame. The next sweep looks again (#417).
                 if swept.is_err() && this.upgrade().is_none() {
                     return;
-                }
-                // A round that did not run leaves its time to the next one.
-                if swept.is_ok() {
-                    since = now;
                 }
             }
         })
@@ -558,8 +555,8 @@ impl Workspace {
         self.blink.map(|b| b.swell())
     }
 
-    /// The mark at the header's right while pane `id`'s agent has a state: it never gives way, and
-    /// says on hover what the state is about.
+    /// The mark at the header's right end while pane `id`'s agent has a state: it never gives way,
+    /// and says on hover what the state is about.
     pub(super) fn render_mark(
         &self,
         id: PaneId,
@@ -568,16 +565,16 @@ impl Workspace {
         cx: &App,
     ) -> Option<AnyElement> {
         let state = self.pane_state(id, cx)?;
-        // Room around it, so the pointer finds it.
         let mark = div()
             .debug_selector(move || format!("pane-mark-{id}"))
             .flex()
             .items_center()
+            .justify_end()
             .h_full()
-            .px(px(4.0))
+            .w(px(mark_room(frame)))
             .child(state_mark(state, t.bg, frame.status_dot, t));
         let tip = Tip::new(("pane-mark", id), self.state_tip(id, state, cx), mark);
-        Some(tip.flex_none().ml(px(2.0)).into_any_element())
+        Some(tip.flex_none().h_full().into_any_element())
     }
 
     /// Every shell pane for the Ctrl+K picker, tab by tab (#276), named as the sidebar names it. A
@@ -964,7 +961,10 @@ pub(super) mod tests {
         cx.update(|_, cx| cx.set_global(PulseSettings(serde_json::json!({"enabled": true}))));
         let state = r#"{"k":"input","label":"Needs input"}"#;
         let asks = format!("\x1b]777;{}{state}\x1b\\", trunkr_pulse::PULSE_PREFIX);
-        let before = trunkr_term::Before { cwd: None, since: Some(epoch_now_ms() - 12 * 60_000) };
+        let before = trunkr_term::Before {
+            cwd: None,
+            since: Some(trunkr_core::clock::epoch_now_ms() - 12 * 60_000),
+        };
         let (wake, woken) = async_channel::bounded(1);
         let theme = *trunkr_core::palette::ThemeId::default().terminal();
         let terminal = trunkr_term::Terminal::printed_on(before, asks.into(), theme, wake).unwrap();

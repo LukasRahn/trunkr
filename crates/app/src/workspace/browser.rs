@@ -25,7 +25,7 @@ use trunkr_core::shell::PaneLaunch;
 use super::{Boot, Workspace};
 use crate::browser_pane::{BrowserEvent, BrowserPane, Holes};
 
-// The picker's "Browser pane" and the pane menu's: one beside the active pane.
+// The picker's "Browser pane" and the pane menu's "Browser beside": one beside the active pane.
 actions!(workspace, [SplitBrowser]);
 
 /// The window's browser panes, and the holes their pages leave in its ground.
@@ -256,7 +256,7 @@ impl Workspace {
         self.restore();
         let id = self.tabs.next_pane_id();
         if !self.tabs.split(self.active, Dir::Row, id, &PaneLaunch::default()) {
-            return trunkr_ui::toast_refused(window, cx, super::NO_ROOM);
+            return trunkr_ui::flash_refused(window, cx, super::NO_ROOM);
         }
         self.tabs.set_browser(id, json!({"url": ""}));
         self.activate(id, window, cx);
