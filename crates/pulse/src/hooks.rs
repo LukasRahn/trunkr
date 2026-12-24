@@ -331,6 +331,28 @@ mod tests {
     use std::path::{Path, PathBuf};
     use trunkr_core::names;
 
+    /// The hook and OpenCode's plugin run in the agents and write the stored names out: the same
+    /// ones as `names.rs`, or a pane goes silent.
+    #[test]
+    fn the_scripts_say_the_names_of_names_rs() {
+        let osc = format!("'\\x1b]777;{}'", names::PULSE_OSC);
+        let var = |name: &str| format!("env.{name}");
+        let hook = [
+            osc.clone(),
+            format!("path.join(BASE, '{}')", names::PULSE_DIR),
+            var(names::PANE_ID_VAR),
+            var(names::USAGE_VAR),
+            var(names::QUEUE_DIR_VAR),
+            var(names::FILE_MENTIONS_VAR),
+        ];
+        for word in &hook {
+            assert!(HOOK_JS.contains(word), "hook.cjs has no {word}");
+        }
+        for word in [osc, var(names::PANE_ID_VAR)] {
+            assert!(crate::opencode::PLUGIN_JS.contains(&word), "opencode-plugin.js has no {word}");
+        }
+    }
+
     /// Where the hook is in these tests.
     fn hook() -> String {
         format!("/x/{}/hook.cjs", names::PULSE_DIR)
