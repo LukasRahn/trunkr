@@ -163,7 +163,7 @@ impl Workspace {
             return;
         }
         let all: Vec<PaneId> =
-            (0..project.checkouts.len()).flat_map(|c| panes_in(c)).copied().collect();
+            (0..project.checkouts.len()).flat_map(panes_in).copied().collect();
         let line = Line {
             folds: Some(folded),
             chosen: folded && chosen.is_some(),

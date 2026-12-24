@@ -1,7 +1,6 @@
 //! The window's content: the title bar, the sidebar with the projects, the strip with the tabs of
 //! the checkout the user is in, and the active tab's panes as cards on the darker ground, laid out
-//! from
-//! `trunkr_core::layout`. Owns the panes and decides which one is active.
+//! from `trunkr_core::layout`. Owns the panes and decides which one is active.
 
 mod about;
 mod accounts;

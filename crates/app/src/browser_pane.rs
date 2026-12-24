@@ -1749,7 +1749,7 @@ impl BrowserPane {
         let rows = self.render_rows(t, cx);
         let error = self.render_error(t, cx);
         let starting = matches!(self.made, Made::Pending) && self.slow_start && self.rows.is_none();
-        let starting = starting.then(|| ("Starting the browser\u{2026}", None));
+        let starting = starting.then_some(("Starting the browser\u{2026}", None));
         let note = self.note().map(|(text, tip)| (text, Some(tip))).or(starting);
         let note = note.map(|(text, tip)| {
             div()

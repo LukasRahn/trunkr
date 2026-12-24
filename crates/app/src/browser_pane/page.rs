@@ -187,7 +187,7 @@ impl Page {
         let live = self.live.borrow();
         let webview = &live.as_ref()?.webview;
         let text = |read: &dyn Fn(*mut PWSTR) -> windows::core::Result<()>| {
-            text_of(|value| read(value)).unwrap_or_default()
+            text_of(read).unwrap_or_default()
         };
         let mut back = BOOL::default();
         let mut forward = BOOL::default();

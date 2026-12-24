@@ -710,7 +710,7 @@ pub(super) mod tests {
     fn a_new_worktree_opens_in_its_project(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let [shop, new] = &folders(&root, ["shop", "new"]);
-        repository(&[shop.clone()], true, cx);
+        repository(std::slice::from_ref(shop), true, cx);
         let mut entries = entries();
         entries[0]["rootCwd"] = shop.as_str().into();
         let (view, cx) = window(entries, vec![tab(1, "1", "/elsewhere", None)], cx);
