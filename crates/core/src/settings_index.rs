@@ -34,6 +34,11 @@ pub const ALLOW_ALL_INFO: &str = "Allow: what an agent asks for runs at once, wi
     new SSH profile or port forward, closing a pane the agent did not start, a message to one \
     and switching off a port forward it did not switch on. On this device only.";
 
+/// Settings › Agents: what tells the user of an agent that waits.
+pub const NEEDS_YOU: &str = "When an agent needs you";
+const PERMISSIONS: Option<&str> =
+    Some("How much it does without asking, in panes that start from now on.");
+
 pub const ROWS: &[Row] = &[
     // Terminal
     row(
@@ -179,7 +184,7 @@ pub const ROWS: &[Row] = &[
         "set-cat-sound",
         "Cat sounds",
         Some("A short meow, rarely."),
-        Some("Quiet too while Agent status' sounds are off."),
+        Some("Quiet too while the agents' sounds are off."),
     ),
     // Keyboard
     row(
@@ -214,36 +219,77 @@ pub const ROWS: &[Row] = &[
              bottom. Keys Trunkr does not use go to the pane and show nothing.",
         ),
     ),
-    // Claude accounts
+    // Agents: the default and the limit, each agent's own part, the others.
     row(
-        "Claude accounts",
+        "Agents",
         "",
-        "set-default-account",
-        "Default account",
-        Some("For new terminals."),
-        Some("Unless a workspace sets its own account."),
-    ),
-    row("Claude accounts", "Accounts", "set-account-add", "+ Add account\u{2026}", None, None),
-    // Agent status: Live status first, the others under it.
-    row(
-        "Agent status",
-        "",
-        "set-pulse-0",
-        "Live status per pane",
-        Some("Shows what each pane's Claude agent is doing (adds a hook)."),
+        "set-default-agent",
+        "Default agent",
         None,
+        Some("What a new agent pane runs, unless you pick another."),
     ),
     row(
-        "Agent status",
+        "Agents",
         "",
+        "set-failover",
+        "Switch at a limit",
+        None,
+        Some(
+            "When an account is full, the pane goes on with the same conversation on your next \
+             account.",
+        ),
+    ),
+    row("Agents", "Claude Code", "set-permissions-claude", "Permissions", None, PERMISSIONS),
+    row(
+        "Agents",
+        "Claude Code",
+        "set-new-panes-claude",
+        "New panes use",
+        None,
+        Some("One of your Claude accounts. A saved workspace can set its own."),
+    ),
+    row("Agents", "Claude Code", "set-account-add-claude", "Add account", None, None),
+    row("Agents", "Codex", "set-permissions-codex", "Permissions", None, PERMISSIONS),
+    row(
+        "Agents",
+        "Codex",
+        "set-new-panes-codex",
+        "New panes use",
+        None,
+        Some("One of your Codex accounts. They stay on this device."),
+    ),
+    row("Agents", "Codex", "set-account-add-codex", "Add account", None, None),
+    row("Agents", "OpenCode", "set-permissions-opencode", "Permissions", None, PERMISSIONS),
+    row(
+        "Agents",
+        "OpenCode",
+        "set-new-panes-opencode",
+        "New panes use",
+        None,
+        Some("One of your OpenCode accounts. They stay on this device."),
+    ),
+    row("Agents", "OpenCode", "set-account-add-opencode", "Add account", None, None),
+    row("Agents", "Other agents", "set-agents-look", "Check again", None, None),
+    // Agent status first, the others under it.
+    row(
+        "Agents",
+        NEEDS_YOU,
+        "set-pulse-0",
+        "Agent status",
+        Some("Shows what each pane's agent is doing."),
+        Some("Adds a hook to Claude Code's settings. Off takes it out again."),
+    ),
+    row(
+        "Agents",
+        NEEDS_YOU,
         "set-pulse-1",
         "OS notification when unfocused",
         Some("needs you / done"),
         None,
     ),
     row(
-        "Agent status",
-        "",
+        "Agents",
+        NEEDS_YOU,
         "set-pulse-2",
         "Messages for agents",
         Some("needs you / done"),
@@ -254,8 +300,8 @@ pub const ROWS: &[Row] = &[
     ),
     // Sounds (#758): the switch, then each sound's own file.
     row(
-        "Agent status",
-        "",
+        "Agents",
+        NEEDS_YOU,
         "set-sounds",
         "Sounds",
         Some("needs you / done"),
@@ -265,30 +311,30 @@ pub const ROWS: &[Row] = &[
         ),
     ),
     row(
-        "Agent status",
-        "",
+        "Agents",
+        NEEDS_YOU,
         "set-sound-needs",
         "Needs you sound",
         None,
         Some("Built-in, or a WAV file of your own (on this device only)."),
     ),
     row(
-        "Agent status",
-        "",
+        "Agents",
+        NEEDS_YOU,
         "set-sound-done",
         "Done sound",
         None,
         Some("Built-in, or a WAV file of your own (on this device only)."),
     ),
     row(
-        "Agent status",
-        "",
+        "Agents",
+        NEEDS_YOU,
         "set-resume-sessions",
         "Resume agent sessions",
         None,
         Some(
             "At start, each restored pane continues the Claude Code session it was running, \
-             instead of starting fresh. Needs Live status per pane. Local panes only.",
+             instead of starting fresh. Needs agent status. Local panes only.",
         ),
     ),
     // Agent tools

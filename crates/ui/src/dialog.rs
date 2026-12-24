@@ -521,6 +521,16 @@ impl CardHandle {
     pub fn is_open(&self, cx: &App) -> bool {
         self.0.upgrade().is_some_and(|v| v.read(cx).on_close.is_some())
     }
+
+    /// Choice `index` reads `label` from now on: what it does follows a pick in the content.
+    pub fn relabel(&self, index: usize, label: impl Into<SharedString>, cx: &mut App) {
+        let _ = self.0.update(cx, |d, cx| {
+            if let Some(choice) = d.choices.get_mut(index) {
+                choice.label = label.into();
+                cx.notify();
+            }
+        });
+    }
 }
 
 /// A dialog without buttons of its own: Esc, the backdrop and the ✕ (when it has one) close it

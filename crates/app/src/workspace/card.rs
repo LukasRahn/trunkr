@@ -1210,7 +1210,7 @@ mod tests {
             view.update(cx, |ws, cx| {
                 assert_eq!(ws.account_value(1).as_deref(), Some("System"));
                 let list = ws.account_list(1, cx);
-                assert_eq!(labels(&list), ["System", "Work", "Claude account settings"]);
+                assert_eq!(labels(&list), ["System", "Work", "Agent settings"]);
                 assert_eq!(checked(&list), ["System"]);
                 assert_eq!(ws.connection_value(1).as_deref(), Some("This PC"));
                 ws.panes.get_mut(&1).unwrap().launch.shell = Some("pwsh".into());

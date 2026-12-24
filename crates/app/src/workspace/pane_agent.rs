@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use gpui::{Action, App, Context, Window};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use trunkr_core::agents::{AgentDef, Home, find, of_line};
+use trunkr_core::agents::{AgentDef, find, of_line};
 use trunkr_core::layout::PaneId;
 use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
@@ -123,8 +123,7 @@ impl Workspace {
         };
         let folder = place.as_ref().map(|at| PathBuf::from(&at.folder));
         let folder = folder.or_else(|| Some(self.panes.get(&self.active)?.cwd.clone()));
-        let default = || self.launcher.fresh().account.filter(|_| def.home == Some(Home::Claude));
-        let account = action.account.clone().or_else(default);
+        let account = action.account.clone().or_else(|| self.launcher.default_account(def.id));
         let folder = folder.unwrap_or_default();
         let launch = self.launcher.agent_launch(def, account.as_deref(), &folder);
         self.open_tab_at(launch, place, window, cx);

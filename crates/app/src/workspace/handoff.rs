@@ -71,7 +71,7 @@ impl Workspace {
         let current = self.running_account(self.panes.get(&pane)?).map(str::to_owned);
         let this = cx.entity().downgrade();
         let choices = std::iter::once((None, "System".to_owned()))
-            .chain(self.launcher.accounts().into_iter().map(|(id, name)| (Some(id), name)));
+            .chain(self.launcher.accounts("claude").into_iter().map(|(id, name)| (Some(id), name)));
         let items = choices
             .map(|(id, name)| {
                 let is = id == current;

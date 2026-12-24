@@ -169,7 +169,7 @@ fn repair_lists(m: &mut Config) {
     }
     let recents = strings_only(&m["recents"]);
     m.insert("recents".into(), recents);
-    for key in ["claudeAccounts", "sshProfiles"] {
+    for key in ["claudeAccounts", "agentAccounts", "sshProfiles"] {
         if let Some(v) = m.get(key) {
             let list = objects_only(v);
             m.insert(key.into(), list);
@@ -542,6 +542,7 @@ mod tests {
             "recents": ["C:/r", null, 7, {"junk": true}],
             "workspaces": [null, {"id": "w1", "name": "W", "rootCwd": "C:/W"}],
             "claudeAccounts": [null, {"id": "a1", "kind": "login", "name": "X"}, "bad"],
+            "agentAccounts": ["bad", {"id": "c1", "agent": "codex", "kind": "login"}, 3],
             "sshProfiles": [{"id": "s1", "name": "S"}, null],
             "lastLayout": {"tabs": [null, {"title": "T", "tree": {}}, 3], "activeTab": 0}
         }));
@@ -550,6 +551,7 @@ mod tests {
         assert_eq!(c["recents"], json!(["C:/r"]));
         assert_eq!(c["workspaces"], json!([{"id": "w1", "name": "W", "rootCwd": "C:/W"}]));
         assert_eq!(c["claudeAccounts"], json!([{"id": "a1", "kind": "login", "name": "X"}]));
+        assert_eq!(c["agentAccounts"], json!([{"id": "c1", "agent": "codex", "kind": "login"}]));
         assert_eq!(c["sshProfiles"], json!([{"id": "s1", "name": "S"}]));
         assert_eq!(c["lastLayout"], json!({"tabs": [{"title": "T", "tree": {}}], "activeTab": 0}));
     }

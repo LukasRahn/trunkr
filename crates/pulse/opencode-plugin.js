@@ -11,6 +11,10 @@
 // variable, and gets the former line, which both apps read. Unless the former plugin still lies
 // beside this one: OpenCode loads both, and that one answers there.
 //
+// A pane on one of Trunkr's OpenCode accounts has the account's folder as `XDG_DATA_HOME` and the
+// shared database as `OPENCODE_DB`. Both are for OpenCode alone: a shell it starts gets back what
+// the pane had before (`TRUNKR_XDG_DATA_HOME`), as other programs keep their data there too.
+//
 // OpenCode loads every exported function of a plugin file as a plugin: export nothing else.
 
 import { existsSync } from 'node:fs'
@@ -56,6 +60,13 @@ function detailFor(tool, args) {
     case 'webfetch': try { return new URL(args.url).host } catch { return '' }
     default: return ''
   }
+}
+
+// What the shells of an OpenCode with `env` get in place of an account's variables; nothing for one
+// that runs on no account. An empty value counts as unset.
+function shellEnv(env) {
+  const account = /[\\/]opencode-accounts[\\/]/.test((env && env.XDG_DATA_HOME) || '')
+  return account ? { XDG_DATA_HOME: env.TRUNKR_XDG_DATA_HOME || '', OPENCODE_DB: '' } : {}
 }
 
 // The hooks for one OpenCode process, writing to `out` (its stdout) with `env` (its environment);
@@ -139,6 +150,9 @@ function pulseHooks(env, out, proc, formerBeside) {
   if (proc && typeof proc.on === 'function') proc.on('exit', () => send('idle'))
   return {
     event: async ({ event }) => onEvent(event),
+    'shell.env': async (input, output) => {
+      if (output && output.env) Object.assign(output.env, shellEnv(env))
+    },
     'tool.execute.before': async (input, output) => {
       const tool = input && typeof input.tool === 'string' ? input.tool : ''
       const sid = input && typeof input.sessionID === 'string' ? input.sessionID : ''

@@ -122,13 +122,6 @@ fn local_data_below(home: &Path) -> PathBuf {
     }
 }
 
-/// The folder the environment names in `var` (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`): never one of the
-/// user's in a run with a home of its own.
-pub fn folder_var(var: &str) -> Option<PathBuf> {
-    let set = std::env::var_os(var).filter(|dir| !dir.is_empty())?;
-    replaced_home().is_none().then(|| PathBuf::from(set))
-}
-
 /// What the programs of a run with a home of its own find in their environment, so a shell, git
 /// or an agent's login in it is not the user's: `Some` sets a variable, `None` removes it. Empty
 /// in a run on the user's home.
@@ -156,6 +149,8 @@ fn env_below(home: &Path) -> Vec<(String, Option<String>)> {
         ("CODEX_HOME".to_owned(), None),
         ("OPENCODE_CONFIG".to_owned(), None),
         ("OPENCODE_CONFIG_DIR".to_owned(), None),
+        ("OPENCODE_DB".to_owned(), None),
+        ("OPENCODE_AUTH_CONTENT".to_owned(), None),
     ];
     if cfg!(windows) {
         env.push(("USERPROFILE".to_owned(), text(home.to_path_buf())));

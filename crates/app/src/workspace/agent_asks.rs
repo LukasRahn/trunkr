@@ -4547,6 +4547,7 @@ pub(super) mod tests {
                 },
                 lines: Vec::new(),
                 account_error: None,
+                ready: None,
                 guards: Some(SshGuards::new(None, init_steps(None, Some(command)), 0)),
                 ssh_label: Some("Box".into()),
                 held: None,

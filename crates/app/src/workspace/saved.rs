@@ -789,7 +789,7 @@ fn pickers(launcher: &Launcher, cx: &App) -> Pickers {
             (!picks.is_empty()).then(|| (text(g, "name").to_owned(), picks))
         })
         .collect();
-    let accounts = launcher.accounts();
+    let accounts = launcher.accounts("claude");
     let default_account = launcher.default_account_name().to_owned();
     Pickers {
         targets,

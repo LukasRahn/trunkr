@@ -147,6 +147,29 @@ test('an idle without a turn says nothing; junk events are ignored', async () =>
   assert.deepEqual(lines(out).map((l) => l.k), ['ready', 'tool'])
 })
 
+test("a shell OpenCode starts gets the user's data folder back, only on an account", async () => {
+  const given = async (env) => {
+    const output = { env: { OTHER: 'x' } }
+    await plugin({ ...PANE, ...env }).hooks['shell.env']({ cwd: '/' }, output)
+    return output.env
+  }
+  const db = '/home/u/.local/share/opencode/opencode.db'
+  for (const home of ['/home/u/.trunkr/opencode-accounts/a-1', 'C:\\u\\.trunkr\\opencode-accounts\\a-1']) {
+    const account = { XDG_DATA_HOME: home, OPENCODE_DB: db }
+    assert.deepEqual(await given({ ...account, TRUNKR_XDG_DATA_HOME: '/data' }),
+      { OTHER: 'x', XDG_DATA_HOME: '/data', OPENCODE_DB: '' })
+    // It was not set: empty counts as that.
+    for (const before of [{}, { TRUNKR_XDG_DATA_HOME: '' }]) {
+      assert.deepEqual(await given({ ...account, ...before }),
+        { OTHER: 'x', XDG_DATA_HOME: '', OPENCODE_DB: '' })
+    }
+  }
+  for (const own of [{}, { XDG_DATA_HOME: '/data', OPENCODE_DB: 'my.db' }]) {
+    assert.deepEqual(await given(own), { OTHER: 'x' })
+  }
+  await plugin().hooks['shell.env'](undefined, undefined)
+})
+
 test('a terminal that throws on write does not break OpenCode', async () => {
   const out = { isTTY: true, write: () => { throw new Error('EPIPE') } }
   const hooks = mod.TrunkrPulse.pulseHooks(PANE, out)

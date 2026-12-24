@@ -126,6 +126,7 @@ mod tests {
             },
             lines: lines.iter().map(|l| (*l).to_owned()).collect(),
             account_error: None,
+            ready: None,
             guards: None,
             ssh_label: None,
             held: None,

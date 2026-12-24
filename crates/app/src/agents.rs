@@ -1,13 +1,14 @@
 //! Which coding agents are installed here (`trunkr_core::agents`). They are looked for on the
 //! background executor, at the start and again when a list of them opens; nothing is ever run to
-//! find out.
+//! find out. And where they keep the user's own logins ([`system_homes`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, Global};
-use trunkr_config::paths::{home_dir, home_env};
+use trunkr_config::paths::{home_dir, home_env, trunkr_homes};
 use trunkr_core::agents::{AgentDef, installed};
+use trunkr_pulse::accounts::SystemHomes;
 use trunkr_ui::mono_ms;
 
 /// How old the last look may be when a list of the agents opens.
@@ -55,6 +56,16 @@ pub fn default_agent(cx: &App) -> Option<&'static AgentDef> {
     let set = crate::config::setting_value(cx, "defaultAgent");
     let set = set.and_then(|id| found.iter().find(|(def, _)| id.as_str() == Some(def.id)));
     set.or(found.first()).map(|(def, _)| *def)
+}
+
+/// Where the agents keep what is no account's ("System"), as a pane of this run finds it.
+pub fn system_homes() -> SystemHomes {
+    let own = home_env();
+    let var = |key: &str| match own.iter().find(|(name, _)| name == key) {
+        Some((_, value)) => value.clone(),
+        None => std::env::var(key).ok(),
+    };
+    SystemHomes::of(&home_dir().unwrap_or_default(), &trunkr_homes(), var)
 }
 
 /// The agents on the `PATH` a pane's shell gets.

@@ -562,6 +562,7 @@ mod tests {
             },
             lines: Vec::new(),
             account_error: None,
+            ready: None,
             guards: None,
             ssh_label: None,
             held: None,

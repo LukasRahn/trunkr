@@ -8,6 +8,11 @@
 //! those panes reports nothing. OpenCode puts a `package.json`, `node_modules` and a `.gitignore`
 //! into the folder at its start (measured), which is why the folder is one of its own.
 //!
+//! An OpenCode account has a data folder of its own (`XDG_DATA_HOME`), so its login is its own,
+//! while `OPENCODE_DB` names System's database: every account sees every conversation, and nothing
+//! has to be copied between them. The plugin gives the shells OpenCode starts the user's
+//! `XDG_DATA_HOME` back, where other programs keep their data.
+//!
 //! The data folder can come from the app under its former name, with that app's plugin beside ours:
 //! it goes, but not while the folder is still that app's own, which may run on it again. There the
 //! plugin itself sees to it that one of the two answers.
@@ -15,6 +20,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+use serde_json::Value;
 use trunkr_core::names;
 
 use trunkr_config::atomic::write_atomic;
@@ -24,6 +31,45 @@ pub const PLUGIN_JS: &str = include_str!("../opencode-plugin.js");
 
 /// The pane variable that points OpenCode at the plugin's folder.
 pub const CONFIG_DIR_VAR: &str = "OPENCODE_CONFIG_DIR";
+
+/// The variable that names the folder programs keep their data in; OpenCode's own is
+/// [`DATA_FOLDER`] in it.
+pub const DATA_HOME_VAR: &str = "XDG_DATA_HOME";
+/// Names OpenCode's database, the conversations.
+pub const DB_VAR: &str = "OPENCODE_DB";
+/// Logins given in the environment, over the ones in the file.
+pub const AUTH_VAR: &str = "OPENCODE_AUTH_CONTENT";
+pub const DATA_FOLDER: &str = "opencode";
+/// The logins' file in OpenCode's data folder.
+pub const AUTH_FILE: &str = "auth.json";
+const DB_FILE: &str = "opencode.db";
+
+/// Whether `auth` (an `auth.json`) holds a login with any provider.
+pub fn signed_in(auth: &Value) -> bool {
+    auth.as_object().is_some_and(|logins| !logins.is_empty())
+}
+
+/// System's database: the one the user names (`OPENCODE_DB`, a relative one below the data
+/// folder), else the one in OpenCode's `data` folder.
+pub fn system_db(data: &Path, named: Option<&str>) -> PathBuf {
+    data.join(named.filter(|db| !db.is_empty()).unwrap_or(DB_FILE))
+}
+
+/// The database `db` made ready for an account's start: its folder is there (OpenCode makes only
+/// the account's). `Err` when this OpenCode, one of another release channel, keeps its
+/// conversations in a file of another name, which an account would not find.
+pub fn prepare_db(db: &Path) -> Result<(), String> {
+    let Some(folder) = db.parent().filter(|_| db.is_absolute()) else { return Ok(()) };
+    let channels = |name: &str| name.starts_with("opencode-") && name.ends_with(".db");
+    let elsewhere = || {
+        let mut files = fs::read_dir(folder).into_iter().flatten().flatten();
+        files.any(|file| file.file_name().to_str().is_some_and(channels))
+    };
+    if db.ends_with(DB_FILE) && !db.exists() && elsewhere() {
+        return Err("This OpenCode keeps its data elsewhere".to_owned());
+    }
+    fs::create_dir_all(folder).map_err(|e| format!("Could not create OpenCode's data folder: {e}"))
+}
 
 /// The folder `OPENCODE_CONFIG_DIR` names: `opencode` in the data folder.
 pub fn config_dir(data_dir: &Path) -> PathBuf {
@@ -58,7 +104,8 @@ pub fn may_set(inherited: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{PLUGIN_JS, config_dir, install, may_set};
+    use super::{PLUGIN_JS, config_dir, install, may_set, prepare_db, signed_in, system_db};
+    use serde_json::{Value, json};
     use std::fs;
     use trunkr_core::names;
 
@@ -100,6 +147,39 @@ mod tests {
         assert!(PLUGIN_JS.contains(names::PANE_ID_VAR));
         assert!(PLUGIN_JS.contains("isTTY"));
         assert!(PLUGIN_JS.contains("agent: 'opencode'"));
+    }
+
+    #[test]
+    fn the_plugin_gives_the_shells_the_users_data_folder_back() {
+        assert!(PLUGIN_JS.contains("'shell.env'"));
+        assert!(PLUGIN_JS.contains(names::XDG_DATA_HOME_VAR));
+        assert!(PLUGIN_JS.contains(super::DB_VAR));
+    }
+
+    #[test]
+    fn accounts_share_systems_database_but_not_one_of_another_channel() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("opencode");
+        let db = system_db(&data, None);
+        assert_eq!(db, data.join("opencode.db"));
+        assert_eq!(system_db(&data, Some("")), db);
+        assert_eq!(system_db(&data, Some("work.db")), data.join("work.db"));
+        let own = root.path().join("elsewhere").join("my.db");
+        assert_eq!(system_db(&data, own.to_str()), own);
+
+        assert_eq!(prepare_db(&db), Ok(()));
+        assert!(data.is_dir(), "a first start on an account finds the folder");
+        fs::write(data.join("opencode-local.db"), "").unwrap();
+        assert!(prepare_db(&db).is_err());
+        assert_eq!(prepare_db(&own), Ok(()), "the one the user names is meant");
+        fs::write(&db, "").unwrap();
+        assert_eq!(prepare_db(&db), Ok(()));
+    }
+
+    #[test]
+    fn signed_in_is_a_login_with_any_provider() {
+        assert!(signed_in(&json!({"openrouter": {"type": "api"}})));
+        assert!(!signed_in(&json!({})) && !signed_in(&json!([1])) && !signed_in(&Value::Null));
     }
 
     /// Decision 4 of the spec: a folder the user set is respected.

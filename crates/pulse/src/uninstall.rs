@@ -44,8 +44,9 @@ pub struct Targets {
     pub data_dirs: Vec<PathBuf>,
     /// The updater's folder (in `%LOCALAPPDATA%` on Windows).
     pub updater_dirs: Vec<PathBuf>,
-    /// The app's folder in the home folder: the Claude login profiles (logins, transcripts,
-    /// memory) and the prompt queues.
+    /// The app's folder in the home folder: the accounts' folders of Claude Code
+    /// (`claude-profiles`), Codex (`codex-accounts`) and OpenCode (`opencode-accounts`) with their
+    /// logins and conversations, and the prompt queues.
     pub homes: Vec<PathBuf>,
     /// The Claude folder the hook is registered in (`~/.claude`, or the inherited
     /// `CLAUDE_CONFIG_DIR`). Only our registration and our hook folder go, the folder stays.
@@ -279,6 +280,9 @@ mod tests {
         for p in &profiles {
             put(&p.join(".credentials.json"), "{\"login\": 1}");
             put(&p.join("projects").join("x").join("t.jsonl"), "{}\n");
+        }
+        for folder in ["codex-accounts", "opencode-accounts"] {
+            put(&home.join(folder).join("work").join("auth.json"), "{\"login\": 1}");
         }
         hooks::enable(&claude, &profiles).unwrap();
         put(&claude.join(names::PULSE_DIR).join("usage-cache.json"), "{}");

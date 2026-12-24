@@ -87,6 +87,9 @@ pub const QUEUE_DIR_VAR: &str = "TRUNKR_QUEUE_DIR";
 pub const TOOLS_SOCK_VAR: &str = "TRUNKR_TOOLS_SOCK";
 pub const TOOLS_TOKEN_VAR: &str = "TRUNKR_TOOLS_TOKEN";
 pub const TOOLS_HELPER_VAR: &str = "TRUNKR_TOOLS_HELPER";
+/// In a pane on an OpenCode account, whose `XDG_DATA_HOME` is the account's folder: what that
+/// variable was before, empty for not set. The shells OpenCode starts get it back.
+pub const XDG_DATA_HOME_VAR: &str = "TRUNKR_XDG_DATA_HOME";
 pub const ASKPASS_SOCK_VAR: &str = "TRUNKR_ASKPASS_SOCK";
 pub const ASKPASS_TOKEN_VAR: &str = "TRUNKR_ASKPASS_TOKEN";
 
