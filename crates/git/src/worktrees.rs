@@ -28,8 +28,9 @@ pub struct Entry {
     pub branch: Option<String>,
     pub bare: bool,
     pub detached: bool,
-    pub locked: bool,
-    /// The folder is gone; `git worktree prune` is its cleanup.
+    /// The reason its owner gave, maybe empty.
+    pub locked: Option<String>,
+    /// git would prune it: its folder, or the `.git` file in it, is gone.
     pub prunable: bool,
 }
 
@@ -43,6 +44,8 @@ pub struct Row {
     pub merged: bool,
     /// The panes in this worktree's folder or below it. Any = locked.
     pub in_use: Vec<String>,
+    /// Its folder is gone. git says so itself (`prunable`) since 2.31; the service looks too.
+    pub gone: bool,
 }
 
 /// Records of `key [value]` lines, an empty line after each: NUL-ended with `-z`, newline-ended
@@ -73,8 +76,8 @@ pub fn parse_list(stdout: &str) -> Vec<Entry> {
             "branch" => e.branch = Some(val.strip_prefix("refs/heads/").unwrap_or(val).into()),
             "bare" => e.bare = true,
             "detached" => e.detached = true,
-            // `locked` and `prunable` may carry a reason; the flag is what counts.
-            "locked" => e.locked = true,
+            "locked" => e.locked = Some(val.into()),
+            // It carries a reason; the flag is what counts.
             "prunable" => e.prunable = true,
             _ => {}
         }
@@ -112,6 +115,7 @@ pub fn build_rows(entries: Vec<Entry>, merged: &[String], panes: &[(&str, &str)]
             main: i == 0,
             merged: entry.branch.as_ref().is_some_and(|b| merged.contains(b)),
             in_use: in_use.map(|(id, _)| id.to_string()).collect(),
+            gone: entry.prunable,
             entry,
         }
     });
@@ -184,9 +188,9 @@ pub fn row_meta(row: &Row, pane: Option<&str>) -> String {
         "main worktree".into()
     } else if !row.in_use.is_empty() {
         format!("in use · {}", pane.unwrap_or("a pane"))
-    } else if e.prunable {
+    } else if row.gone {
         "folder is gone".into()
-    } else if e.locked {
+    } else if e.locked.is_some() {
         "locked".into()
     } else if e.branch.is_none() {
         "detached".into()
@@ -261,12 +265,13 @@ mod tests {
              worktree /wt/b\nHEAD def\nbranch refs/heads/b\nlocked because I said so\n\n\
              worktree /wt/c\nHEAD ghi\nbranch refs/heads/c\nprunable gitdir points elsewhere\n",
         );
-        let flags: Vec<_> = e.iter().map(|x| (x.bare, x.detached, x.locked, x.prunable)).collect();
+        let flags: Vec<_> =
+            e.iter().map(|x| (x.bare, x.detached, x.locked.as_deref(), x.prunable)).collect();
         let expected = [
-            (true, false, false, false),
-            (false, true, false, false),
-            (false, false, true, false),
-            (false, false, false, true),
+            (true, false, None, false),
+            (false, true, None, false),
+            (false, false, Some("because I said so"), false),
+            (false, false, None, true),
         ];
         assert_eq!(flags, expected);
         assert_eq!((e[0].branch.as_deref(), e[1].branch.as_deref()), (None, None));

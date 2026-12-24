@@ -18,10 +18,11 @@ use trunkr_config::atomic::write_atomic;
 use trunkr_config::format::{parse, to_pretty};
 use trunkr_config::repair::Platform;
 use trunkr_config::store::backup_path;
+use trunkr_core::git_names::worktrees_folder;
 
 /// What a menu action answers in a repository that is not trusted yet.
 pub const UNTRUSTED_ACTION_MESSAGE: &str =
-    "This repository is not trusted yet. Trust it from the git badge first";
+    "This folder is not trusted yet. Trust it in the Git tab";
 
 /// The key for a repository root: two spellings of one folder give the same key, two folders
 /// never do. Case is folded on Windows only: elsewhere `/Repo` and `/repo` can be two folders,
@@ -118,11 +119,13 @@ pub struct PendingWrite {
 impl PendingWrite {
     /// A trust that cannot be written stays for this session: the user clicked, and asking again
     /// on every poll would be worse than one lost decision. A corrupt file goes aside first; when
-    /// that fails it stays, and so does every later decision only in memory.
-    pub fn write(self) {
+    /// that fails it stays, and so does every later decision only in memory. False when the file
+    /// did not take the decision.
+    pub fn write(self) -> bool {
         let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        // A newer list, which holds this decision too, was here first.
         if self.seq <= written.seq {
-            return;
+            return true;
         }
         written.seq = self.seq;
         if written.file == FileState::Corrupt {
@@ -133,9 +136,7 @@ impl PendingWrite {
                 Err(_) => FileState::ReadOnly,
             };
         }
-        if written.file == FileState::Ok {
-            let _ = write_atomic(&self.path, self.text.as_bytes());
-        }
+        written.file == FileState::Ok && write_atomic(&self.path, self.text.as_bytes()).is_ok()
     }
 }
 
@@ -212,6 +213,25 @@ impl TrustStore {
         let before = self.keys.len();
         self.keys.retain(|k| *k != key);
         if self.keys.len() < before { self.pending() } else { None }
+    }
+
+    /// Takes the trust of a whole repository back: of each of `folders` (its checkouts) and of what
+    /// was trusted in the folder that keeps the app's own worktrees of one ([`worktrees_folder`]).
+    pub fn forget_all(&mut self, folders: &[String]) -> Option<PendingWrite> {
+        let gone: Vec<String> = folders.iter().map(|f| trust_key(f, self.platform)).collect();
+        let below: Vec<String> = folders
+            .iter()
+            .map(|f| trust_key(&worktrees_folder(Path::new(f)).to_string_lossy(), self.platform))
+            .map(|folder| format!("{folder}/"))
+            .collect();
+        let before = self.keys.len();
+        self.keys.retain(|k| !gone.contains(k) && !below.iter().any(|b| k.starts_with(b)));
+        if self.keys.len() < before { self.pending() } else { None }
+    }
+
+    /// The key `root` is kept under; `None` for a path that could never be one.
+    pub fn key(&self, root: &str) -> Option<String> {
+        is_usable_trust_path(root).then(|| trust_key(root, self.platform))
     }
 
     /// Every trusted key, in the order trusted.
@@ -322,6 +342,23 @@ mod tests {
         assert!(!s.is_trusted(r"C:\Work\App"));
         assert_eq!(store(&dir, WIN).list(), ["c:/work/other"]);
         assert!(s.forget("c:/work/app").is_none());
+    }
+
+    #[test]
+    fn a_repository_s_trust_goes_with_its_worktrees_and_leaves_its_neighbours() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(&dir, LINUX);
+        for root in ["/w/app", "/w/app.worktrees/x", "/w/far", "/w/app-two", "/w/app/sub"] {
+            s.trust(root);
+        }
+        assert!(s.forget_all(&["/w/app".into(), "/w/far".into()]).unwrap().write());
+        assert_eq!(store(&dir, LINUX).list(), ["/w/app-two", "/w/app/sub"]);
+        assert!(s.forget_all(&["/w/app".into()]).is_none());
+        // A list that cannot be saved says so: after a restart the folder would be trusted again.
+        let file = dir.path().join("repo-trust.json");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(!s.forget_all(&["/w/app-two".into()]).unwrap().write());
     }
 
     #[test]
