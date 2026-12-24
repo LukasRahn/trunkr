@@ -74,10 +74,10 @@ pub mod select_actions {
     pub use crate::select::{Cancel, Choose, Down, Open, Up};
 }
 /// A text field's actions, for a view that takes one before its field does (the picker's
-/// Backspace, Home's arrows and paste).
+/// Backspace, Home's arrows and paste, the browser pane's Delete).
 pub mod text_input_actions {
     pub use crate::text_input::{
-        Backspace, Copy, Cut, Down, Left, Newline, Paste, Redo, Right, SelectAll, Undo, Up,
+        Backspace, Copy, Cut, Delete, Down, Left, Newline, Paste, Redo, Right, SelectAll, Undo, Up,
     };
 }
 pub use style::{

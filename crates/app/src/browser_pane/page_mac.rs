@@ -1,33 +1,33 @@
 //! A browser pane's page on macOS: a WKWebView (the system's WebKit) beside gpui's view in the
 //! app's window, locked down as the Windows page ([`super::page`] there):
-//! - a local page: a data store of its own that nothing keeps (`nonPersistentDataStore`), new for
-//!   every page, so nothing of a page survives it or mixes with another pane's. A feed page: the
-//!   one persistent store every feed pane shares, one per data folder ([`kept_store`]), so a login
-//!   to a feed stays (#299); claude.ai's likewise in a store of its own (#691);
+//! - its data store is the pane's [`Store`]: the shared one keeps its logins, one per data folder;
+//!   a file's page has one that nothing keeps (`nonPersistentDataStore`), new for every page;
 //! - no bridge into the page (no script message handlers, no injected scripts), no inspector, no
 //!   context menu, no JavaScript dialogs (no UI delegate method for them: WebKit answers them
 //!   itself), no file dropped onto it;
-//! - camera and microphone refused, downloads cancelled, new windows refused (no popup, no system
-//!   browser), no credential prompt, no external program for a link;
-//! - the top frame stays on loopback, a feed or a file's folder (#691), whichever the address bar picked ([`top_frame_url`]),
-//!   through every navigation and redirect; a subframe may load http(s) and about:blank only (no
-//!   loopback one under a feed), so no frame hands off to an OS program. A navigation whose address
-//!   cannot be read is refused.
+//! - camera and microphone refused, downloads cancelled, new windows refused (one a click asks for
+//!   loads in the pane), no credential prompt, no external program for a link;
+//! - the top frame and every frame inside it go where [`Guard`] lets them, through every redirect;
+//!   every other request is judged by the rule list WebKit compiles ([`webkit_rules`]): nothing
+//!   nearer to this computer than the page itself. A page without that list is no page. A
+//!   navigation whose address cannot be read is refused.
 //!
 //! What it does NOT protect against: a bug in the browser engine exploitable from web content (its
-//! sandbox has to hold then, as in Safari), and what the page fetches for itself.
+//! sandbox has to hold then, as in Safari), and what [`trunkr_core::browser_pane`] names as known
+//! limits.
 //!
 //! Unlike the Windows page this view lies OVER gpui's drawing, so it shows wherever it is placed;
 //! the pane hides it whenever anything of the app lies over it, as on Windows. Every call and
 //! callback runs on the main thread; a callback only sends a [`PageEvent`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::Path;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
+use std::rc::Rc;
 
 use async_channel::Sender;
-use block2::DynBlock;
+use block2::{DynBlock, RcBlock};
 use gpui::{Bounds, Pixels};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
@@ -40,50 +40,29 @@ use objc2_foundation::{
     NSURLCredential, NSURLErrorDomain, NSURLRequest, NSURLSessionAuthChallengeDisposition, NSUUID,
 };
 use objc2_web_kit::{
-    WKAudiovisualMediaTypes, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
-    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebView,
+    WKAudiovisualMediaTypes, WKContentRuleList, WKContentRuleListStore, WKFrameInfo,
+    WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType,
+    WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
-use trunkr_core::browser_pane::{Kept, Zone, host_of, subframe_allowed, top_frame_url};
+use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, webkit_rules};
 
-/// What the page tells its pane.
-pub enum PageEvent {
-    /// The page exists: what was asked of it before can happen now.
-    Ready,
-    /// It could not be made. WebKit makes its view at once; kept for the Windows page's shape.
-    #[allow(dead_code)]
-    Failed(String),
-    /// Its address, title or history changed: read them again.
-    Changed,
-    /// A top-frame load started.
-    Loading,
-    /// A top-frame load ended; with why, when it failed (its web process ended, too).
-    Loaded(Option<String>),
-    /// A navigation to this host was refused.
-    Blocked(String),
-    /// The page took the keyboard, or gave it up.
-    Focus(bool),
-    /// Its browser ended. WebKit only loses a page's web process, which a reload brings back.
-    #[allow(dead_code)]
-    Gone,
-}
-
-/// What the pane shows of its page.
-pub struct PageState {
-    pub url: String,
-    pub title: String,
-    pub can_back: bool,
-    pub can_forward: bool,
-}
+use super::guard::{Guard, Known, NO_RULES, PageEvent, PageState, Redirect};
 
 /// The properties whose change the pane reads again.
 const OBSERVED: [&str; 4] = ["URL", "title", "canGoBack", "canGoForward"];
 
-/// The id file of the feeds' persistent data store, in the data folder's `browser-panes`.
-const FEED_STORE_ID: &str = "feed-store-id";
-/// The id file of claude.ai's persistent data store (#691), beside the feeds' one.
+/// The id file of the data store claude.ai had for itself in older versions (#691).
 const CLAUDE_STORE_ID: &str = "claude-store-id";
+
+/// The name the rule list is compiled under.
+const RULES: &str = "trunkr-near";
+
+thread_local! {
+    /// The rule list, compiled at the first page of a run.
+    static COMPILED: RefCell<Option<Retained<WKContentRuleList>>> = const { RefCell::new(None) };
+}
 
 /// One pane's page. Dropping it closes the page.
 pub struct Page {
@@ -91,8 +70,7 @@ pub struct Page {
     host: Retained<NSView>,
     view: Retained<PageView>,
     delegate: Retained<Delegate>,
-    /// Made in a kept store ([`kept_store`]), not one of its own.
-    kept: Option<Kept>,
+    store: Store,
     /// Where it was put last, in the window's points, its zoom and gpui's view's height (AppKit
     /// counts from the bottom); `None` while hidden.
     placed: Cell<Option<(Bounds<Pixels>, f64, f64)>>,
@@ -100,29 +78,50 @@ pub struct Page {
     muted: Cell<bool>,
 }
 
-/// WebKit opens its inspector from its own menu only, and the feeds' store is not cleared from
+/// WebKit opens its inspector from its own menu only, and the shared store is not cleared from
 /// here yet: the pane's menu offers neither.
 pub const DEV_TOOLS: bool = false;
 pub const SIGN_OUT: bool = false;
+/// A failed load leaves the page before it as it was.
+pub const ERROR_IS_A_PAGE: bool = false;
+
+/// Deletes the store claude.ai had for itself in older versions: its pages are in the shared one
+/// now. Its id goes once the store is gone.
+pub fn forget_claude(folder: &Path) {
+    let file = folder.join(CLAUDE_STORE_ID);
+    let id = std::fs::read_to_string(&file).ok();
+    let id = id.and_then(|text| uuid::Uuid::parse_str(text.trim()).ok());
+    let (Some(id), Some(mtm)) = (id, MainThreadMarker::new()) else { return };
+    if !store_class_has(sel!(removeDataStoreForIdentifier:completionHandler:)) {
+        return;
+    }
+    let done = RcBlock::new(move |error: *mut NSError| {
+        if error.is_null() {
+            let _ = std::fs::remove_file(&file);
+        }
+    });
+    let id = NSUUID::from_bytes(*id.as_bytes());
+    unsafe {
+        WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(&id, &done, mtm);
+    }
+}
 
 impl Page {
-    /// Makes a page beside `host` (gpui's view), in the kept store of `kept` and else in a
-    /// store of its own, the kept stores' ids in `folder`; [`PageEvent::Ready`] follows.
+    /// Makes a page beside `host` (gpui's view), in the data store of `store`, the stores' ids in
+    /// `folder`; [`PageEvent::Ready`] follows once the rule list is on it.
     pub fn open(
         host: Retained<NSView>,
         folder: &Path,
-        kept: Option<Kept>,
+        store: Store,
+        known: Known,
         events: Sender<PageEvent>,
     ) -> Result<Page, String> {
         let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
         let superview = unsafe { host.superview() }.ok_or("gpui's view has no superview")?;
-        let store = match kept {
-            Some(kept) => kept_store(folder, kept, mtm)?,
-            None => unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) },
-        };
+        let data = data_store(folder, &store, mtm)?;
         let config = unsafe { WKWebViewConfiguration::new(mtm) };
         unsafe {
-            config.setWebsiteDataStore(&store);
+            config.setWebsiteDataStore(&data);
             // Autoplay alone is allowed: a feed starts the next video on a swipe, no gesture.
             config.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::None);
             // No AirPlay picker on a video: it would hand the page to another device.
@@ -135,10 +134,11 @@ impl Page {
                 let _: () = msg_send![&*prefs, setElementFullscreenEnabled: false];
             }
         }
-        let zone = Cell::new(Zone::first(kept));
-        let delegate = Delegate::new(mtm, DelegateIvars { events: events.clone(), local: zone });
+        let guard = Guard::new(known, events.clone());
+        let ivars = DelegateIvars { guard: guard.clone(), load: Cell::new(null()) };
+        let delegate = Delegate::new(mtm, ivars);
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
-        let view = PageView::new(mtm, frame, &config, events.clone());
+        let view = PageView::new(mtm, frame, &config, events);
         unsafe {
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -162,19 +162,20 @@ impl Page {
             }
             superview.addSubview(&view);
         }
-        let _ = events.try_send(PageEvent::Ready);
-        Ok(Page { host, view, delegate, kept, placed: Cell::new(None), muted: Cell::new(false) })
+        // Nothing is loaded before: a rule must not be missing.
+        rule_then_ready(folder, unsafe { config.userContentController() }, guard, mtm)?;
+        Ok(Page { host, view, delegate, store, placed: Cell::new(None), muted: Cell::new(false) })
     }
 
-    /// The kept store it was made in: a page of another zone's needs another page.
-    pub fn holds(&self) -> Option<Kept> {
-        self.kept
+    /// The store it was made in: a page of another one needs another `Page`.
+    pub fn store(&self) -> &Store {
+        &self.store
     }
 
-    /// Loads `url`, which the caller has judged ([`trunkr_core::browser_pane`]); the guard
-    /// judges every navigation again, and keeps the page in `url`'s zone.
+    /// Loads `url`, which the user typed or picked and the caller has judged
+    /// ([`trunkr_core::browser_pane`]); the guard judges every navigation again.
     pub fn navigate(&self, url: &str, zone: Zone) {
-        self.delegate.ivars().local.set(zone);
+        self.delegate.ivars().guard.ask(url, zone);
         let Some(address) = NSURL::URLWithString(&NSString::from_str(url)) else {
             log::error!("browser pane: no URL in {url:?}");
             return;
@@ -278,6 +279,13 @@ impl Page {
         responder.downcast_ref::<NSView>().is_some_and(|v| v.isDescendantOf(&self.view))
     }
 
+    /// The keyboard to the page.
+    pub fn take_keys(&self) {
+        if let Some(window) = self.view.window() {
+            window.makeFirstResponder(Some(&self.view));
+        }
+    }
+
     /// The keyboard back to gpui's view, if the page has it: a click on the app never reaches the
     /// page, so the app takes it back itself.
     pub fn release_keys(&self) {
@@ -304,26 +312,66 @@ impl Drop for Page {
     }
 }
 
-/// The persistent store `kept` lives in (the feeds', claude.ai's): one each per data folder, its
-/// id kept in `folder` (made on first use). Before macOS 14 there are no stores by id: a store
-/// that nothing keeps then, so a login lasts as long as its pane.
-fn kept_store(
+/// Puts the rule list on a page's `rules`, compiled at the first one of a run; only then is the
+/// page ready.
+fn rule_then_ready(
     folder: &Path,
-    kept: Kept,
+    rules: Retained<WKUserContentController>,
+    guard: Rc<Guard>,
+    mtm: MainThreadMarker,
+) -> Result<(), String> {
+    if let Some(list) = COMPILED.with(|c| c.borrow().clone()) {
+        unsafe { rules.addContentRuleList(&list) };
+        guard.send(PageEvent::Ready);
+        return Ok(());
+    }
+    let folder = folder.join("rules");
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let at = NSURL::fileURLWithPath(&NSString::from_str(&folder.to_string_lossy()));
+    let store = unsafe { WKContentRuleListStore::storeWithURL(Some(&at), mtm) }
+        .ok_or("WebKit has no place for the rule list")?;
+    let done = RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
+        // SAFETY: WebKit hands over a live list or null.
+        let Some(list) = (unsafe { Retained::retain(list) }) else {
+            // SAFETY: likewise for its error.
+            let why = unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string());
+            log::error!("browser pane: the rule list: {}", why.unwrap_or_default());
+            return guard.send(PageEvent::Failed(NO_RULES.into()));
+        };
+        unsafe { rules.addContentRuleList(&list) };
+        COMPILED.with(|c| *c.borrow_mut() = Some(list));
+        guard.send(PageEvent::Ready);
+    });
+    unsafe {
+        store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+            Some(&NSString::from_str(RULES)),
+            Some(&NSString::from_str(&webkit_rules())),
+            Some(&done),
+        );
+    }
+    Ok(())
+}
+
+/// Whether this macOS has a method of `WKWebsiteDataStore`'s class.
+fn store_class_has(method: objc2::runtime::Sel) -> bool {
+    let class = <WKWebsiteDataStore as objc2::ClassType>::class();
+    unsafe { msg_send![class, respondsToSelector: method] }
+}
+
+/// The data store of `store`: a persistent one has its id in `folder` (made on first use). Before
+/// macOS 14 there are no stores by id: the app's own one is the shared one then.
+fn data_store(
+    folder: &Path,
+    store: &Store,
     mtm: MainThreadMarker,
 ) -> Result<Retained<WKWebsiteDataStore>, String> {
-    let class = <WKWebsiteDataStore as objc2::ClassType>::class();
-    let by_id: bool =
-        unsafe { msg_send![class, respondsToSelector: sel!(dataStoreForIdentifier:)] };
-    if !by_id {
+    let Some(file) = store.mac_id_file() else {
         return Ok(unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) });
-    }
-    let file = match kept {
-        Kept::Feeds => FEED_STORE_ID,
-        Kept::Claude => CLAUDE_STORE_ID,
     };
-    let id = store_id(folder, file)?;
-    let uuid = NSUUID::from_bytes(*id.as_bytes());
+    if !store_class_has(sel!(dataStoreForIdentifier:)) {
+        return Ok(unsafe { WKWebsiteDataStore::defaultDataStore(mtm) });
+    }
+    let uuid = NSUUID::from_bytes(*store_id(folder, &file)?.as_bytes());
     Ok(unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) })
 }
 
@@ -342,25 +390,28 @@ fn store_id(folder: &Path, name: &str) -> Result<uuid::Uuid, String> {
     Ok(id)
 }
 
-/// A failed load in one short line; `None` for one that was only replaced by another or that
-/// the guard stopped.
-fn load_error(error: &NSError) -> Option<String> {
+/// Why a load failed; `None` for one that was only stopped, replaced by another or refused by the
+/// guard.
+fn load_error(error: &NSError) -> Option<LoadError> {
     let code = error.code();
-    if error.domain().isEqualToString(unsafe { NSURLErrorDomain }) {
-        return Some(match code {
-            -999 => return None,
-            -1004 => "Connection refused".into(),
-            -1001 => "Timed out".into(),
-            -1003 => "Host not found".into(),
-            -1009 | -1005 => "Server unreachable".into(),
-            other => format!("Load error {other}"),
-        });
+    let other = LoadError::Other(i32::try_from(code).unwrap_or_default());
+    if !error.domain().isEqualToString(unsafe { NSURLErrorDomain }) {
+        // WebKit's own: 102 is a load the guard (or a download) interrupted.
+        return (code != 102).then_some(other);
     }
-    // WebKit's own: 102 is a load the guard (or a download) interrupted.
-    match code {
-        102 => None,
-        other => Some(format!("Load error {other}")),
-    }
+    Some(match code {
+        -999 => return None,
+        -1004 => LoadError::Refused,
+        -1001 => LoadError::Timeout,
+        -1003 | -1006 => LoadError::NoHost,
+        -1009 => LoadError::Offline,
+        -1005 => LoadError::Reset,
+        -1007 | -1010 => LoadError::Redirects,
+        -1201 => LoadError::Certificate(CertificateWhy::Expired),
+        -1202 | -1203 => LoadError::Certificate(CertificateWhy::Untrusted),
+        -1204 => LoadError::Certificate(CertificateWhy::Invalid),
+        _ => other,
+    })
 }
 
 /// The view, so the pane hears when it takes the keyboard, and the context menu stays empty.
@@ -416,14 +467,24 @@ impl PageView {
 
 /// The guard and what the pane hears of the page.
 pub struct DelegateIvars {
-    events: Sender<PageEvent>,
-    /// The zone the last [`Page::navigate`] picked: loopback, a feed, or a file's folder (#691).
-    local: Cell<Zone>,
+    guard: Rc<Guard>,
+    /// The load under way, null once its page is there or it ended: another load's end is not
+    /// this one's. Only ever compared.
+    load: Cell<*const WKNavigation>,
 }
 
 impl DelegateIvars {
-    fn send(&self, event: PageEvent) {
-        let _ = self.events.try_send(event);
+    /// Whether `navigation` is the load under way.
+    fn is_under_way(&self, navigation: Option<&WKNavigation>) -> bool {
+        navigation.map_or(null(), |n| n as *const WKNavigation) == self.load.get()
+    }
+
+    /// The load ended with `error`.
+    fn failed(&self, error: &NSError) {
+        match load_error(error) {
+            Some(error) => self.guard.send(PageEvent::Loaded(Err(error))),
+            None => self.guard.stopped(),
+        }
     }
 }
 
@@ -437,33 +498,40 @@ define_class!(
     unsafe impl NSObjectProtocol for Delegate {}
 
     unsafe impl WKNavigationDelegate for Delegate {
-        /// The top frame stays on loopback or a feed, whichever the address bar picked, redirects
-        /// included (they ask again). No target frame is a new window: refused.
+        /// Every frame's moves, redirects included (they ask again). No target frame is a new
+        /// window, which WebKit asks for only on a click: refused, its address loads here.
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide_action(
             &self,
-            _view: &WKWebView,
+            view: &WKWebView,
             action: &WKNavigationAction,
             decide: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
-            let ivars = self.ivars();
-            let url = unsafe { action.request().URL().and_then(|u| u.absoluteString()) }
-                .map(|u| u.to_string());
+            let guard = &self.ivars().guard;
+            let request = unsafe { action.request() };
+            let url = request.URL().and_then(|u| u.absoluteString()).map(|u| u.to_string());
             let frame: Option<Retained<WKFrameInfo>> = unsafe { action.targetFrame() };
+            let kind = unsafe { action.navigationType() };
+            let clicked =
+                kind == WKNavigationType::LinkActivated || kind == WKNavigationType::FormSubmitted;
+            let redirect =
+                if self.ivars().load.get().is_null() { Redirect::No } else { Redirect::Maybe };
             let allowed = match (&url, &frame) {
                 (Some(url), Some(frame)) if unsafe { frame.isMainFrame() } => {
-                    top_frame_url(ivars.local.get(), url).is_some()
+                    guard.top(url, redirect, clicked)
                 }
-                (Some(url), Some(_)) => subframe_allowed(ivars.local.get(), url),
+                (Some(url), Some(_)) => guard.frame(url),
                 _ => false,
             };
-            if allowed {
-                decide.call((WKNavigationActionPolicy::Allow,));
-                return;
-            }
-            decide.call((WKNavigationActionPolicy::Cancel,));
-            if let Some(url) = url {
-                ivars.send(PageEvent::Blocked(host_of(&url)));
+            decide.call((if allowed {
+                WKNavigationActionPolicy::Allow
+            } else {
+                WKNavigationActionPolicy::Cancel
+            },));
+            if let (Some(url), None) = (&url, &frame)
+                && guard.new_window(url, true)
+            {
+                unsafe { view.loadRequest(&request) };
             }
         }
 
@@ -484,23 +552,48 @@ define_class!(
         }
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
-        fn started(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
-            self.ivars().send(PageEvent::Loading);
+        fn started(&self, _view: &WKWebView, navigation: Option<&WKNavigation>) {
+            self.ivars().load.set(navigation.map_or(null(), |n| n as *const WKNavigation));
+            self.ivars().guard.started();
+        }
+
+        #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
+        fn redirected(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            self.ivars().guard.started();
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
-        fn failed_early(&self, _view: &WKWebView, _nav: Option<&WKNavigation>, error: &NSError) {
-            self.ivars().send(PageEvent::Loaded(load_error(error)));
+        fn failed_early(
+            &self,
+            _view: &WKWebView,
+            navigation: Option<&WKNavigation>,
+            error: &NSError,
+        ) {
+            if self.ivars().is_under_way(navigation) {
+                self.ivars().load.set(null());
+                self.ivars().failed(error);
+            }
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn committed(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            self.ivars().load.set(null());
+            self.ivars().guard.committed(true);
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
         fn finished(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
-            self.ivars().send(PageEvent::Loaded(None));
+            // Not while the next one is under way: that one's end is told.
+            if self.ivars().load.get().is_null() {
+                self.ivars().guard.send(PageEvent::Loaded(Ok(())));
+            }
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn failed(&self, _view: &WKWebView, _nav: Option<&WKNavigation>, error: &NSError) {
-            self.ivars().send(PageEvent::Loaded(load_error(error)));
+            if self.ivars().load.get().is_null() {
+                self.ivars().failed(error);
+            }
         }
 
         /// No credential prompt (an https iframe answering 401); the server's certificate and a
@@ -527,7 +620,8 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn crashed(&self, _view: &WKWebView) {
-            self.ivars().send(PageEvent::Loaded(Some("Page crashed".into())));
+            self.ivars().load.set(null());
+            self.ivars().guard.send(PageEvent::Loaded(Err(LoadError::Crashed)));
         }
     }
 
@@ -568,7 +662,7 @@ define_class!(
             _change: Option<&NSDictionary>,
             _context: *mut c_void,
         ) {
-            self.ivars().send(PageEvent::Changed);
+            self.ivars().guard.send(PageEvent::Changed);
         }
     }
 );
@@ -597,17 +691,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_feed_store_keeps_its_id_and_replaces_a_broken_one() {
+    fn a_store_keeps_its_id_and_replaces_a_broken_one() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("browser-panes");
-        let first = store_id(&folder, FEED_STORE_ID).unwrap();
-        assert_eq!(store_id(&folder, FEED_STORE_ID).unwrap(), first);
-        std::fs::write(folder.join(FEED_STORE_ID), "not a uuid").unwrap();
-        let second = store_id(&folder, FEED_STORE_ID).unwrap();
+        let shared = Store::Shared.mac_id_file().unwrap();
+        let first = store_id(&folder, &shared).unwrap();
+        assert_eq!(store_id(&folder, &shared).unwrap(), first);
+        std::fs::write(folder.join(&shared), "not a uuid").unwrap();
+        let second = store_id(&folder, &shared).unwrap();
         assert_ne!(second, first);
         assert!(!second.is_nil());
-        assert_eq!(store_id(&folder, FEED_STORE_ID).unwrap(), second);
-        let claude = store_id(&folder, CLAUDE_STORE_ID).unwrap();
-        assert_ne!(claude, second, "claude.ai's store is apart from the feeds'");
+        assert_eq!(store_id(&folder, &shared).unwrap(), second);
+    }
+
+    #[test]
+    fn a_failed_load_says_why() {
+        let error = |code: isize| NSError::new(code, unsafe { NSURLErrorDomain });
+        assert_eq!(load_error(&error(-999)), None);
+        assert_eq!(load_error(&error(-1004)), Some(LoadError::Refused));
+        let untrusted = LoadError::Certificate(CertificateWhy::Untrusted);
+        assert_eq!(load_error(&error(-1202)), Some(untrusted));
+        assert_eq!(load_error(&error(-1022)), Some(LoadError::Other(-1022)));
     }
 }

@@ -1,22 +1,21 @@
 //! A browser pane's page on Windows: a WebView2 (the system's Edge runtime) in a child window of
 //! the app's window, locked down:
-//! - a local page: an InPrivate profile of its own per slot (`browser-pane-<n>`) in our data
-//!   folder, cleared before each new page loads, so nothing of a page survives it or mixes with
-//!   another pane's. A feed page: the one persistent profile every feed pane shares
-//!   ([`FEED_PROFILE`]), so a login to a feed stays (#299);
-//! - no bridge into the page (no host objects, no web messages), no dev tools but a local page's, no context menu, no
-//!   browser shortcuts, no autofill or saved passwords but in the feed profile (#513);
-//! - every permission request but autoplay refused, downloads cancelled, new windows refused (no popup, no
-//!   system browser; a feed's loads in the pane), no credential prompt, no external program for a link, no screen capture
-//!   (a runtime without these hooks makes no page);
-//! - the top frame stays on loopback, a feed or a file's folder (#691), whichever the address bar picked ([`top_frame_url`]),
-//!   through every navigation and redirect; a subframe may load http(s) and about:blank only (no
-//!   loopback one under a feed), so no frame hands off to an OS program. A navigation whose address
-//!   cannot be read is refused;
+//! - its profile is the pane's [`Store`]: the shared one keeps its logins, so it may offer to save
+//!   and fill them (#513); a file's page has an InPrivate one of its slot, cleared before each new
+//!   page loads, so nothing of a page survives it or mixes with another pane's;
+//! - no bridge into the page (no host objects, no web messages), no context menu, no browser
+//!   shortcuts; its dev tools are the user's, in a window of their own;
+//! - every permission request but autoplay refused, downloads cancelled, new windows refused (one
+//!   a click asks for loads in the pane), no credential prompt, no external program for a link, no
+//!   screen capture (a runtime without these hooks makes no page);
+//! - the top frame, every frame inside it and every request go where [`Guard`] lets them, through
+//!   every redirect: nothing nearer to this computer than the page itself. A navigation whose
+//!   address cannot be read is refused;
 //! - no JavaScript dialogs, no file dropped onto the page, no way past a certificate error.
 //!
 //! What it does NOT protect against: a bug in the browser engine exploitable from web content (the
-//! runtime's sandbox has to hold then, as in any browser), and what the page fetches for itself.
+//! runtime's sandbox has to hold then, as in any browser), and what [`trunkr_core::browser_pane`]
+//! names as known limits.
 //!
 //! The app's own drawing lies over this window (gpui's composition is topmost), so the page shows
 //! only where the window paints nothing ([`super::BrowserPane`] leaves that hole). Every call and
@@ -27,52 +26,26 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use async_channel::Sender;
-use trunkr_core::browser_pane::{
-    Kept, Zone, host_of, sign_in_url, subframe_allowed, top_frame_url,
-};
+use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, request_allowed};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     BasicAuthenticationRequestedEventHandler, ClearBrowsingDataCompletedHandler,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    DownloadStartingEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
-    LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, ScreenCaptureStartingEventHandler,
-    ScriptDialogOpeningEventHandler, ServerCertificateErrorDetectedEventHandler,
-    SourceChangedEventHandler, take_pwstr,
+    ContentLoadingEventHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FocusChangedEventHandler,
+    HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    ScreenCaptureStartingEventHandler, ScriptDialogOpeningEventHandler,
+    ServerCertificateErrorDetectedEventHandler, SourceChangedEventHandler,
+    WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
+use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-/// What the page tells its pane.
-pub enum PageEvent {
-    /// The page exists: what was asked of it before can happen now.
-    Ready,
-    /// It could not be made (no WebView2 runtime, a folder it cannot use).
-    Failed(String),
-    /// Its address, title or history changed: read them again.
-    Changed,
-    /// A top-frame load started.
-    Loading,
-    /// A top-frame load ended; with why, when it failed (its renderer crashed or hangs, too).
-    Loaded(Option<String>),
-    /// A navigation to this host was refused.
-    Blocked(String),
-    /// The page took the keyboard, or gave it up.
-    Focus(bool),
-    /// Its browser process ended: this page is dead, only a new one shows anything.
-    Gone,
-}
-
-/// What the pane shows of its page.
-pub struct PageState {
-    pub url: String,
-    pub title: String,
-    pub can_back: bool,
-    pub can_forward: bool,
-}
+use super::guard::{Guard, Known, PageEvent, PageState, Redirect};
 
 struct Live {
     controller: ICoreWebView2Controller,
@@ -84,58 +57,48 @@ pub struct Page {
     parent: HWND,
     live: Rc<RefCell<Option<Live>>>,
     focused: Rc<Cell<bool>>,
-    /// The zone the last [`Page::navigate`] picked: loopback, a feed, or a file's folder (#691).
-    local: Rc<Cell<Zone>>,
-    /// Made in a kept profile ([`FEED_PROFILE`], [`CLAUDE_PROFILE`]), not its slot's.
-    kept: Option<Kept>,
+    guard: Rc<Guard>,
+    store: Store,
     /// Where it was put last, in the window's pixels, and its zoom; `None` while hidden.
     placed: Cell<Option<(RECT, f64)>>,
 }
 
-/// A local page has the engine's dev tools, and a feed's login can be forgotten.
+/// The engine has dev tools, and the shared profile's logins can be forgotten.
 pub const DEV_TOOLS: bool = true;
 pub const SIGN_OUT: bool = true;
+/// A failed load leaves a document of its own, so Back leads to the page before it.
+pub const ERROR_IS_A_PAGE: bool = true;
 
-/// The persistent profile every feed page shares.
-pub const FEED_PROFILE: &str = "browser-feeds";
-/// The persistent profile every claude.ai page shares (#691), apart from the feeds'.
-pub const CLAUDE_PROFILE: &str = "browser-claude";
-
-/// The profile a page is made in: its slot's InPrivate one, or a kept one by its name.
-#[derive(Clone, Copy)]
-enum Profile {
-    Private(usize),
-    Kept(&'static str),
+/// Deletes the profile claude.ai had for itself in older versions: its pages are in the shared one
+/// now. A folder that is in use or gone stays as it is.
+pub fn forget_claude(folder: &Path) {
+    let old = folder.join("EBWebView").join("browser-claude");
+    std::thread::spawn(move || std::fs::remove_dir_all(old));
 }
 
 impl Page {
-    /// Starts making a page in `parent`, in the kept profile of `kept` and else in its profile
-    /// `slot`, the runtime's files in `folder`; [`PageEvent::Ready`] says when it is there.
+    /// Starts making a page in `parent`, in the profile of `store`, the runtime's files in
+    /// `folder`; [`PageEvent::Ready`] says when it is there.
     pub fn open(
         parent: HWND,
         folder: &Path,
-        slot: usize,
-        kept: Option<Kept>,
+        store: Store,
+        known: Known,
         events: Sender<PageEvent>,
     ) -> Result<Page, String> {
         let live = Rc::new(RefCell::new(None));
         let focused = Rc::new(Cell::new(false));
-        let local = Rc::new(Cell::new(Zone::first(kept)));
-        let profile = match kept {
-            None => Profile::Private(slot),
-            Some(Kept::Feeds) => Profile::Kept(FEED_PROFILE),
-            Some(Kept::Claude) => Profile::Kept(CLAUDE_PROFILE),
-        };
+        let guard = Guard::new(known, events);
         let weak = Rc::downgrade(&live);
-        let (marked, zone) = (focused.clone(), local.clone());
+        let (marked, judge, profile) = (focused.clone(), guard.clone(), store.clone());
         let handler =
             CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env| {
                 let made = result.and_then(|()| {
                     let env = env.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
-                    controller(env, parent, profile, events.clone(), weak, marked, zone)
+                    controller(env, parent, &profile, judge.clone(), weak, marked)
                 });
                 if let Err(e) = made {
-                    let _ = events.try_send(PageEvent::Failed(e.message()));
+                    judge.send(PageEvent::Failed(e.message()));
                 }
                 Ok(())
             }));
@@ -146,12 +109,12 @@ impl Page {
             CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &handler)
         };
         made.map_err(|e| e.message())?;
-        Ok(Page { parent, live, focused, local, kept, placed: Cell::new(None) })
+        Ok(Page { parent, live, focused, guard, store, placed: Cell::new(None) })
     }
 
-    /// The kept profile it was made in: a page of another zone's needs another page.
-    pub fn holds(&self) -> Option<Kept> {
-        self.kept
+    /// The store it was made in: a page of another one needs another `Page`.
+    pub fn store(&self) -> &Store {
+        &self.store
     }
 
     fn with(&self, f: impl FnOnce(&Live) -> windows::core::Result<()>) {
@@ -162,10 +125,10 @@ impl Page {
         }
     }
 
-    /// Loads `url`, which the caller has judged ([`trunkr_core::browser_pane`]); the guard
-    /// judges every navigation again, and keeps the page in `url`'s zone.
+    /// Loads `url`, which the user typed or picked and the caller has judged
+    /// ([`trunkr_core::browser_pane`]); the guard judges every navigation again.
     pub fn navigate(&self, url: &str, zone: Zone) {
-        self.local.set(zone);
+        self.guard.ask(url, zone);
         let url = HSTRING::from(url);
         self.with(|l| unsafe { l.webview.Navigate(&url) });
     }
@@ -201,12 +164,12 @@ impl Page {
         self.with(|l| unsafe { l.webview.ExecuteScript(&js, done) });
     }
 
-    /// The engine's dev tools, in a window of their own; a feed's page has none ([`lock_down`]).
+    /// The engine's dev tools, in a window of their own.
     pub fn dev_tools(&self) {
         self.with(|l| unsafe { l.webview.OpenDevToolsWindow() });
     }
 
-    /// Forgets the profile's cookies (every feed's login), then loads the page again. Saved
+    /// Forgets the profile's cookies, so every site's login, then loads the page again. Saved
     /// passwords stay.
     pub fn sign_out(&self) {
         self.with(|l| unsafe {
@@ -224,8 +187,7 @@ impl Page {
         let live = self.live.borrow();
         let webview = &live.as_ref()?.webview;
         let text = |read: &dyn Fn(*mut PWSTR) -> windows::core::Result<()>| {
-            let mut value = PWSTR::null();
-            read(&mut value).map(|()| take_pwstr(value)).unwrap_or_default()
+            text_of(|value| read(value)).unwrap_or_default()
         };
         let mut back = BOOL::default();
         let mut forward = BOOL::default();
@@ -278,6 +240,13 @@ impl Page {
         self.focused.get()
     }
 
+    /// The keyboard to the page.
+    pub fn take_keys(&self) {
+        self.with(|l| unsafe {
+            l.controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+        });
+    }
+
     /// The keyboard back to the app's window, if the page has it: a click on the app never
     /// reaches the page's window, so the app takes it back itself.
     pub fn release_keys(&self) {
@@ -296,27 +265,21 @@ impl Drop for Page {
     }
 }
 
-/// The environment is there: make the page's window, in the InPrivate profile of its slot, or
-/// in a kept one ([`FEED_PROFILE`], [`CLAUDE_PROFILE`]).
+/// The environment is there: make the page's window, in the profile of `store`.
 fn controller(
     env: ICoreWebView2Environment,
     parent: HWND,
-    profile: Profile,
-    events: Sender<PageEvent>,
+    store: &Store,
+    guard: Rc<Guard>,
     live: Weak<RefCell<Option<Live>>>,
     focused: Rc<Cell<bool>>,
-    local: Rc<Cell<Zone>>,
 ) -> windows::core::Result<()> {
-    let env: ICoreWebView2Environment10 = env.cast()?;
-    let options = unsafe { env.CreateCoreWebView2ControllerOptions()? };
+    let kept = store.is_kept();
+    let maker: ICoreWebView2Environment10 = env.cast()?;
+    let options = unsafe { maker.CreateCoreWebView2ControllerOptions()? };
     unsafe {
-        match profile {
-            Profile::Private(slot) => {
-                options.SetProfileName(&HSTRING::from(format!("browser-pane-{slot}")))?;
-                options.SetIsInPrivateModeEnabled(true)?;
-            }
-            Profile::Kept(name) => options.SetProfileName(&HSTRING::from(name))?,
-        }
+        options.SetProfileName(&HSTRING::from(store.windows_profile()))?;
+        options.SetIsInPrivateModeEnabled(!kept)?;
     }
     let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
         move |result, controller| {
@@ -330,11 +293,11 @@ fn controller(
                 };
                 // A kept profile keeps what it holds: that is its point.
                 let set_up =
-                    lock_down(&controller, &events, &focused, &local).and_then(|webview| {
-                        if let Profile::Private(_) = profile {
-                            clear_then_ready(&webview, &events)?;
+                    lock_down(&controller, &env, kept, &guard, &focused).and_then(|webview| {
+                        if kept {
+                            guard.send(PageEvent::Ready);
                         } else {
-                            let _ = events.try_send(PageEvent::Ready);
+                            clear_then_ready(&webview, &guard)?;
                         }
                         Ok(webview)
                     });
@@ -351,23 +314,20 @@ fn controller(
                 }
             });
             if let Err(e) = made {
-                let _ = events.try_send(PageEvent::Failed(e.message()));
+                guard.send(PageEvent::Failed(e.message()));
             }
             Ok(())
         },
     ));
-    unsafe { env.CreateCoreWebView2ControllerWithOptions(parent, &options, &done) }
+    unsafe { maker.CreateCoreWebView2ControllerWithOptions(parent, &options, &done) }
 }
 
 /// The slot's profile may still hold a closed page's cookies and storage (its `Close()` does not
 /// wait): cleared before this page loads anything. Only then is the page ready.
-fn clear_then_ready(
-    webview: &ICoreWebView2,
-    events: &Sender<PageEvent>,
-) -> windows::core::Result<()> {
-    let tx = events.clone();
+fn clear_then_ready(webview: &ICoreWebView2, guard: &Rc<Guard>) -> windows::core::Result<()> {
+    let guard = guard.clone();
     let cleared = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
-        let _ = tx.try_send(match result {
+        guard.send(match result {
             Ok(()) => PageEvent::Ready,
             Err(e) => PageEvent::Failed(e.message()),
         });
@@ -380,36 +340,164 @@ fn clear_then_ready(
     }
 }
 
-/// The page's URL as a navigation reports it.
-fn uri_of(args: &ICoreWebView2NavigationStartingEventArgs) -> windows::core::Result<String> {
-    let mut uri = PWSTR::null();
-    unsafe { args.Uri(&mut uri)? };
-    Ok(take_pwstr(uri))
+/// A text an object of the runtime hands out.
+fn text_of(
+    read: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>,
+) -> windows::core::Result<String> {
+    let mut value = PWSTR::null();
+    read(&mut value).map(|()| take_pwstr(value))
 }
 
-/// A failed load in one short line; `None` for one that was only replaced by another.
-fn load_error(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<String> {
+/// A yes or no an object of the runtime hands out; no when it does not say.
+fn says(read: impl FnOnce(*mut BOOL) -> windows::core::Result<()>) -> bool {
+    let mut value = BOOL::default();
+    read(&mut value).is_ok() && value.as_bool()
+}
+
+/// Why a certificate was not taken, if that is what `status` says.
+fn certificate_why(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<CertificateWhy> {
+    Some(match status {
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT => CertificateWhy::Name,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED => CertificateWhy::Expired,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED => CertificateWhy::Revoked,
+        // The runtime names an authority it does not know so.
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID => CertificateWhy::Untrusted,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS => CertificateWhy::Invalid,
+        _ => return None,
+    })
+}
+
+/// Why a load failed; `None` for one that was only stopped or replaced by another.
+fn load_error(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<LoadError> {
+    if let Some(why) = certificate_why(status) {
+        return Some(LoadError::Certificate(why));
+    }
     Some(match status {
         COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED => return None,
-        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT => "Connection refused".into(),
-        COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE => "Server unreachable".into(),
-        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => "Timed out".into(),
-        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => "Host not found".into(),
-        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
-        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED
-        | COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS
-        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED
-        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID => "Certificate error".into(),
-        other => format!("Load error {}", other.0),
+        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT => LoadError::Refused,
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => LoadError::NoHost,
+        COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE
+        | COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => LoadError::Timeout,
+        COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => LoadError::Offline,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET => LoadError::Reset,
+        COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED => LoadError::Redirects,
+        other => LoadError::Other(other.0),
     })
+}
+
+/// What is known of the load under way until it ends.
+#[derive(Default)]
+struct Load {
+    /// The runtime's number for it: another load's end is not this one's.
+    id: Cell<u64>,
+    /// Its page is there.
+    shows: Cell<bool>,
+    /// It turned into a download, which goes nowhere.
+    download: Cell<bool>,
+    /// Its address has a certificate that was not taken. The runtime then calls the load
+    /// cancelled.
+    certificate: Cell<Option<CertificateWhy>>,
+}
+
+impl Load {
+    fn begins(&self, id: u64) {
+        self.id.set(id);
+        self.shows.set(false);
+        self.download.set(false);
+        self.certificate.set(None);
+    }
+
+    /// What its end means, by the runtime's `ok` and `status` and the server's `answer` (its HTTP
+    /// status, 0 without one): `None` where neither a page nor an error is there.
+    fn end(
+        &self,
+        ok: bool,
+        status: COREWEBVIEW2_WEB_ERROR_STATUS,
+        answer: i32,
+    ) -> Option<Result<(), LoadError>> {
+        // A server's own page for "not found" is a page, though the runtime calls it a failure.
+        if ok || (self.shows.get() && answer != 0) {
+            return Some(Ok(()));
+        }
+        if let Some(why) = self.certificate.get() {
+            return Some(Err(LoadError::Certificate(why)));
+        }
+        if self.download.get() {
+            return None;
+        }
+        match answer {
+            0 => load_error(status).map(Err),
+            // An answer with nothing to show: the page before stays.
+            200..400 => None,
+            _ => Some(Err(LoadError::Other(answer))),
+        }
+    }
+}
+
+/// The addresses whose requests come to the app, all that [`trunkr_core::browser_pane::reach`]
+/// calls near: the pattern language has `*` and `?` only, so it is wider and the handler judges
+/// the address itself. A host of one label has no pattern.
+fn near_patterns() -> Vec<String> {
+    const STARTS: [&str; 9] =
+        ["localhost", "127.", "0.", "[", "10.", "172.", "192.168.", "169.254.", "100."];
+    const ENDS: [&str; 5] = [".localhost", ".local", ".lan", ".internal", ".home.arpa"];
+    let mut patterns = Vec::new();
+    for scheme in ["http", "https"] {
+        for start in STARTS {
+            patterns.push(format!("{scheme}://{start}*"));
+        }
+        for end in ENDS {
+            for after in ["/", ":", "./", ".:"] {
+                patterns.push(format!("{scheme}://*{end}{after}*"));
+            }
+        }
+    }
+    patterns
+}
+
+/// The page (or worker) `args` comes from asks for something near this computer: whether it may.
+/// A document is not judged here but by the guards of the top frame and of frames.
+fn request_may(
+    guard: &Guard,
+    args: &ICoreWebView2WebResourceRequestedEventArgs,
+) -> windows::core::Result<bool> {
+    unsafe {
+        let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+        args.ResourceContext(&mut context)?;
+        if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+            return Ok(true);
+        }
+        let request = args.Request()?;
+        let to = text_of(|v| request.Uri(v))?;
+        let headers = request.Headers()?;
+        let header = |name: PCWSTR| {
+            let value = text_of(|v| headers.GetHeader(name, v)).ok();
+            value.filter(|v| v.starts_with("http"))
+        };
+        let origin = header(w!("Origin"));
+        let mut kind = COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS::default();
+        args.cast::<ICoreWebView2WebResourceRequestedEventArgs2>()?
+            .RequestedSourceKind(&mut kind)?;
+        if kind != COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT {
+            // A worker belongs to no page of this pane for sure: it is judged by what it says of
+            // itself, and as a public one when it says nothing.
+            let owner = origin.or_else(|| header(w!("Referer"))).unwrap_or_default();
+            return Ok(request_allowed(&owner, &to));
+        }
+        // A request a page sends as it goes may come once the next one is there: it still names
+        // its own origin.
+        Ok(guard.request(&to) && origin.is_none_or(|origin| request_allowed(&origin, &to)))
+    }
 }
 
 /// The settings and the handlers that make the page harmless and tell the pane what it does.
 fn lock_down(
     controller: &ICoreWebView2Controller,
-    events: &Sender<PageEvent>,
+    env: &ICoreWebView2Environment,
+    kept: bool,
+    guard: &Rc<Guard>,
     focused: &Rc<Cell<bool>>,
-    local: &Rc<Cell<Zone>>,
 ) -> windows::core::Result<ICoreWebView2> {
     let mut token = 0i64;
     unsafe {
@@ -418,57 +506,73 @@ fn lock_down(
         controller.cast::<ICoreWebView2Controller4>()?.SetAllowExternalDrop(false)?;
         let webview = controller.CoreWebView2()?;
         let settings = webview.Settings()?;
-        // Dev tools for a local page alone (#515), opened from the pane's menu: it is the
-        // user's own app.
-        let kept = local.get().kept().is_some();
-        settings.SetAreDevToolsEnabled(!kept)?;
+        settings.SetAreDevToolsEnabled(true)?;
         settings.SetAreDefaultContextMenusEnabled(false)?;
         // No alert, confirm or prompt: WebView2 answers them as cancelled (but a page may leave).
         settings.SetAreDefaultScriptDialogsEnabled(false)?;
         settings.SetAreHostObjectsAllowed(false)?;
         settings.SetIsWebMessageEnabled(false)?;
         settings.SetIsStatusBarEnabled(false)?;
+        // The pane says what went wrong.
+        settings.SetIsBuiltInErrorPageEnabled(false)?;
         // The preview sets the zoom; Ctrl+wheel would undo it.
         settings.SetIsZoomControlEnabled(false)?;
         settings.cast::<ICoreWebView2Settings3>()?.SetAreBrowserAcceleratorKeysEnabled(false)?;
         let autofill = settings.cast::<ICoreWebView2Settings4>()?;
-        // A kept profile (a feed's, claude.ai's) keeps its logins, so it may offer to save and fill
-        // them (#513); a local page saves nothing.
+        // A kept profile keeps its logins, so it may offer to save and fill them (#513); a file's
+        // page saves nothing.
         autofill.SetIsPasswordAutosaveEnabled(kept)?;
         autofill.SetIsGeneralAutofillEnabled(kept)?;
 
-        // The top frame stays on loopback or a feed, whichever the address bar picked, redirects
-        // included (they start a navigation too). A navigation whose address cannot be read is
-        // refused.
-        let (tx, zone) = (events.clone(), local.clone());
+        // The top frame, redirects included (they start a navigation too, under the same number).
+        // A navigation whose address cannot be read is refused.
+        let load = Rc::new(Load::default());
+        let (judge, begun) = (guard.clone(), load.clone());
         let top = NavigationStartingEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
-            let uri = uri_of(&args);
-            if uri.as_deref().is_ok_and(|u| top_frame_url(zone.get(), u).is_some()) {
-                let _ = tx.try_send(PageEvent::Loading);
+            let redirected = says(|v| args.IsRedirected(v));
+            let clicked = says(|v| args.IsUserInitiated(v));
+            let redirect = if redirected { Redirect::Yes } else { Redirect::No };
+            if text_of(|v| args.Uri(v)).is_ok_and(|to| judge.top(&to, redirect, clicked)) {
+                let mut id = 0;
+                args.NavigationId(&mut id)?;
+                begun.begins(id);
+                judge.started();
                 return Ok(());
             }
-            args.SetCancel(true)?;
-            if let Ok(uri) = uri {
-                let _ = tx.try_send(PageEvent::Blocked(host_of(&uri)));
-            }
-            Ok(())
+            args.SetCancel(true)
         }));
         webview.add_NavigationStarting(&top, &mut token)?;
-        let (tx, zone) = (events.clone(), local.clone());
+        let judge = guard.clone();
         let frame = NavigationStartingEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
-            let uri = uri_of(&args);
-            if uri.as_deref().is_ok_and(|u| subframe_allowed(zone.get(), u)) {
+            if text_of(|v| args.Uri(v)).is_ok_and(|to| judge.frame(&to)) {
                 return Ok(());
             }
-            args.SetCancel(true)?;
-            if let Ok(uri) = uri {
-                let _ = tx.try_send(PageEvent::Blocked(host_of(&uri)));
-            }
-            Ok(())
+            args.SetCancel(true)
         }));
         webview.add_FrameNavigationStarting(&frame, &mut token)?;
+        // Everything else a page asks for: what it may not have is answered in the server's place.
+        let near = webview.cast::<ICoreWebView2_22>()?;
+        for pattern in near_patterns() {
+            near.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                &HSTRING::from(pattern),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )?;
+        }
+        let (judge, env) = (guard.clone(), env.clone());
+        let requests = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            // One that cannot be read is refused.
+            if request_may(&judge, &args).unwrap_or(false) {
+                return Ok(());
+            }
+            let nothing = None::<&IStream>;
+            let refused = env.CreateWebResourceResponse(nothing, 403, w!("Forbidden"), w!(""))?;
+            args.SetResponse(&refused)
+        }));
+        webview.add_WebResourceRequested(&requests, &mut token)?;
         // No credential prompt (an https iframe answering 401), no handing a link to another
         // program, no screen capture: all refused.
         let login = BasicAuthenticationRequestedEventHandler::create(Box::new(|_, args| {
@@ -492,25 +596,18 @@ fn lock_down(
             Ok(())
         }));
         webview.cast::<ICoreWebView2_27>()?.add_ScreenCaptureStarting(&capture, &mut token)?;
-        // Handled without a window of its own: nothing opens. A feed's sign-in popup, asked for
-        // by a click, loads in the pane itself, judged by the guard like any navigation (#513).
+        // Handled without a window of its own: nothing opens. The one a click asks for loads in
+        // the pane itself, judged by the guard like any navigation (#513).
         // shortcut: a sign-in that answers its opener has none here, a real popup window if one does
-        let zone = local.clone();
+        let judge = guard.clone();
         let popup = NewWindowRequestedEventHandler::create(Box::new(move |view, args| {
             let Some(args) = args else { return Ok(()) };
             args.SetHandled(true)?;
-            if zone.get().kept().is_some()
+            let to = text_of(|v| args.Uri(v))?;
+            if judge.new_window(&to, says(|v| args.IsUserInitiated(v)))
                 && let Some(view) = view
             {
-                let mut uri = PWSTR::null();
-                args.Uri(&mut uri)?;
-                let mut clicked = BOOL::default();
-                args.IsUserInitiated(&mut clicked)?;
-                // Any other popup (an ad's, a script's) goes nowhere, and without a toast.
-                let uri = take_pwstr(uri);
-                if clicked.as_bool() && sign_in_url(&uri) {
-                    view.Navigate(&HSTRING::from(uri))?;
-                }
+                view.Navigate(&HSTRING::from(to))?;
             }
             Ok(())
         }));
@@ -528,8 +625,10 @@ fn lock_down(
             Ok(())
         }));
         webview.add_PermissionRequested(&refuse, &mut token)?;
-        let download = DownloadStartingEventHandler::create(Box::new(|_, args| {
+        let begun = load.clone();
+        let download = DownloadStartingEventHandler::create(Box::new(move |_, args| {
             if let Some(args) = args {
+                begun.download.set(true);
                 args.SetCancel(true)?;
                 args.SetHandled(true)?;
             }
@@ -537,10 +636,17 @@ fn lock_down(
         }));
         webview.cast::<ICoreWebView2_4>()?.add_DownloadStarting(&download, &mut token)?;
         // A certificate error fails the load, as in WebKit: Edge's page would offer a way past it.
+        // The page's own certificate, not a picture's, is why the load failed.
+        let (judge, begun) = (guard.clone(), load.clone());
         let certificate =
-            ServerCertificateErrorDetectedEventHandler::create(Box::new(|_, args| {
-                if let Some(args) = args {
-                    args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL)?;
+            ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL)?;
+                let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                args.ErrorStatus(&mut status)?;
+                if text_of(|v| args.RequestUri(v))? == judge.under_way() && !begun.shows.get() {
+                    let why = certificate_why(status).unwrap_or(CertificateWhy::Invalid);
+                    begun.certificate.set(Some(why));
                 }
                 Ok(())
             }));
@@ -562,37 +668,59 @@ fn lock_down(
         webview.add_ScriptDialogOpening(&dialog, &mut token)?;
 
         // What the pane shows of it.
-        let tx = events.clone();
+        let tell = guard.clone();
         let source = SourceChangedEventHandler::create(Box::new(move |_, _| {
-            let _ = tx.try_send(PageEvent::Changed);
+            tell.send(PageEvent::Changed);
             Ok(())
         }));
         webview.add_SourceChanged(&source, &mut token)?;
-        let tx = events.clone();
+        let tell = guard.clone();
         let history = HistoryChangedEventHandler::create(Box::new(move |_, _| {
-            let _ = tx.try_send(PageEvent::Changed);
+            tell.send(PageEvent::Changed);
             Ok(())
         }));
         webview.add_HistoryChanged(&history, &mut token)?;
-        let tx = events.clone();
+        let tell = guard.clone();
         let title = DocumentTitleChangedEventHandler::create(Box::new(move |_, _| {
-            let _ = tx.try_send(PageEvent::Changed);
+            tell.send(PageEvent::Changed);
             Ok(())
         }));
         webview.add_DocumentTitleChanged(&title, &mut token)?;
-        let tx = events.clone();
+        let (tell, begun) = (guard.clone(), load.clone());
+        let content = ContentLoadingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut id = 0;
+            args.NavigationId(&mut id)?;
+            if id == begun.id.get() {
+                let shows = !says(|v| args.IsErrorPage(v));
+                begun.shows.set(shows);
+                tell.committed(shows);
+            }
+            Ok(())
+        }));
+        webview.add_ContentLoading(&content, &mut token)?;
+        let (tell, ended) = (guard.clone(), load);
         let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
-            let mut ok = BOOL::default();
+            let (mut id, mut answer) = (0, 0);
+            args.NavigationId(&mut id)?;
+            // One that another load replaced, or that the guard refused.
+            if id != ended.id.get() {
+                return Ok(());
+            }
+            let ok = says(|v| args.IsSuccess(v));
             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
-            args.IsSuccess(&mut ok)?;
             args.WebErrorStatus(&mut status)?;
-            let error = if ok.as_bool() { None } else { load_error(status) };
-            let _ = tx.try_send(PageEvent::Loaded(error));
+            args.cast::<ICoreWebView2NavigationCompletedEventArgs2>()?
+                .HttpStatusCode(&mut answer)?;
+            match ended.end(ok, status, answer) {
+                Some(end) => tell.send(PageEvent::Loaded(end)),
+                None => tell.stopped(),
+            }
             Ok(())
         }));
         webview.add_NavigationCompleted(&completed, &mut token)?;
-        let tx = events.clone();
+        let tell = guard.clone();
         let crashed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
@@ -600,23 +728,23 @@ fn lock_down(
             let event = match kind {
                 COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => PageEvent::Gone,
                 COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
-                    PageEvent::Loaded(Some("Page crashed".into()))
+                    PageEvent::Loaded(Err(LoadError::Crashed))
                 }
                 COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
-                    PageEvent::Loaded(Some("Page not responding".into()))
+                    PageEvent::Loaded(Err(LoadError::Hangs))
                 }
                 // An iframe's renderer, the GPU or a helper: the page goes on.
                 _ => return Ok(()),
             };
-            let _ = tx.try_send(event);
+            tell.send(event);
             Ok(())
         }));
         webview.add_ProcessFailed(&crashed, &mut token)?;
         for got in [true, false] {
-            let (tx, focused) = (events.clone(), focused.clone());
+            let (tell, focused) = (guard.clone(), focused.clone());
             let changed = FocusChangedEventHandler::create(Box::new(move |_, _| {
                 focused.set(got);
-                let _ = tx.try_send(PageEvent::Focus(got));
+                tell.send(PageEvent::Focus(got));
                 Ok(())
             }));
             if got {
@@ -634,9 +762,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_certificate_error_says_so() {
-        let bad = load_error(COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID);
-        assert_eq!(bad.as_deref(), Some("Certificate error"));
-        assert_eq!(load_error(COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED), None);
+    fn a_loads_end_is_a_page_an_error_or_neither() {
+        const CANCELED: COREWEBVIEW2_WEB_ERROR_STATUS =
+            COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED;
+        const ABORTED: COREWEBVIEW2_WEB_ERROR_STATUS =
+            COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED;
+        let load = Load::default();
+        load.begins(7);
+        assert_eq!(load.end(false, CANCELED, 0), None);
+        assert_eq!(load.end(false, ABORTED, 0), Some(Err(LoadError::Reset)));
+        assert_eq!(load.end(false, ABORTED, 204), None, "an answer without a page");
+        assert_eq!(load.end(false, ABORTED, 502), Some(Err(LoadError::Other(502))));
+        load.shows.set(true);
+        assert_eq!(load.end(false, ABORTED, 404), Some(Ok(())), "the server's own page");
+        load.begins(8);
+        load.certificate.set(Some(CertificateWhy::Expired));
+        let expired = Some(Err(LoadError::Certificate(CertificateWhy::Expired)));
+        assert_eq!(load.end(false, CANCELED, 0), expired);
+        load.begins(9);
+        load.download.set(true);
+        assert_eq!(load.end(false, ABORTED, 200), None);
+        assert_eq!(load.end(false, ABORTED, 0), None);
+        let refused = load_error(COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT);
+        assert_eq!(refused, Some(LoadError::Refused));
+    }
+
+    /// Whether the runtime's pattern `p` takes `text`: `*` is any run of characters.
+    fn takes(p: &str, text: &str) -> bool {
+        let mut parts = p.split('*');
+        let Some(mut rest) = text.strip_prefix(parts.next().unwrap()) else { return false };
+        for part in parts {
+            match rest.find(part) {
+                Some(at) => rest = &rest[at + part.len()..],
+                None => return false,
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn every_near_address_comes_to_the_app() {
+        let patterns = near_patterns();
+        for url in [
+            "http://localhost/",
+            "https://localhost:3000/x",
+            "http://a.localhost:5173/",
+            "http://127.0.0.1:8080/",
+            "http://0.0.0.0/",
+            "http://[::1]:3000/",
+            "http://10.0.0.1/",
+            "http://172.16.0.1/",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/latest",
+            "http://100.64.0.1/",
+            "http://printer.local/",
+            "http://box.lan:8080/",
+            "http://x.internal./",
+            "https://tv.home.arpa.:8443/",
+        ] {
+            assert!(patterns.iter().any(|p| takes(p, url)), "{url}");
+        }
+        assert!(!patterns.iter().any(|p| takes(p, "https://cdn.example.com/a.js")));
     }
 }

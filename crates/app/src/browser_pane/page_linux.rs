@@ -1,26 +1,24 @@
 //! A browser pane's page on Linux under X11: WebKitGTK (the system's WebKit) in a borderless GTK
 //! window that is reparented into gpui's X11 window, locked down as the Windows and macOS pages:
-//! - a local page: a web context that nothing keeps (`WebContext::new_ephemeral`), new for every
-//!   page, so nothing of a page survives it or mixes with another pane's. A feed page: the one
-//!   persistent context every feed pane shares, its files in the data folder's
-//!   `browser-panes/feeds` ([`kept_context`]), so a login to a feed stays (#299); claude.ai's
-//!   likewise in `browser-panes/claude` (#691);
+//! - its web context is the pane's [`Store`]: the shared one keeps its logins, its files in the
+//!   data folder's `browser-panes/feeds` ([`kept_context`]); a file's page has one that nothing
+//!   keeps (`WebContext::new_ephemeral`), new for every page;
 //! - no bridge into the page (no script message handlers, no injected scripts, no web extension),
 //!   no inspector, no context menu, no JavaScript dialogs, no printing, no file chooser, no file
 //!   dropped onto it;
 //! - every permission request refused (autoplay is a website policy, allowed), downloads
-//!   cancelled, new windows refused (no popup, no system browser), no credential prompt, no full
-//!   screen;
-//! - the top frame stays on loopback, a feed or a file's folder (#691), whichever the address bar picked ([`top_frame_url`]),
-//!   through every navigation and redirect; a subframe may load http(s) and about:blank only (no
-//!   loopback one under a feed), so no frame hands off to an OS program. WebKitGTK's policy
-//!   decision does not say which frame navigates, so it lets through what either rule allows and
-//!   the top frame is checked again as its load starts, is redirected and commits
-//!   ([`guard_top_frame`]); a top-frame load that fails the check is stopped.
+//!   cancelled, new windows refused (one a click asks for loads in the pane), no credential prompt,
+//!   no full screen;
+//! - the top frame and every frame inside it go where [`Guard`] lets them, through every redirect.
+//!   WebKitGTK's policy decision does not say which frame navigates, so it lets through what either
+//!   rule allows and the top frame is judged again as its load starts, is redirected and commits
+//!   ([`guard_top_frame`]); a top-frame load that fails the check is stopped. Every other request
+//!   is judged by the rule list WebKit compiles ([`webkit_rules`]): nothing nearer to this computer
+//!   than the page itself. A page without that list is no page.
 //!
 //! What it does NOT protect against: a bug in the browser engine exploitable from web content (its
 //! sandbox has to hold then: WebKit's bubblewrap one, which every context here switches on, #502),
-//! and what the page fetches for itself.
+//! and what [`trunkr_core::browser_pane`] names as known limits.
 //!
 //! Wayland has no way to put another program's surface into gpui's window, and without `bwrap` and
 //! `xdg-dbus-proxy` the sandbox cannot run: there the pane says why, and the ways in are hidden
@@ -31,61 +29,34 @@
 //! [`PageEvent`].
 
 use std::cell::{Cell, RefCell};
-use std::ffi::c_ulong;
+use std::ffi::{CString, c_ulong, c_void};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use gpui::{App, Bounds, Pixels, Window};
-use gtk::glib::translate::ToGlibPtr;
-use gtk::glib::{self, Propagation};
+use gtk::gio::{self, TlsCertificateFlags};
+use gtk::glib::translate::{ToGlibPtr, from_glib_full};
+use gtk::glib::{self, Propagation, gobject_ffi};
 use gtk::prelude::*;
-use trunkr_core::browser_pane::{
-    Kept, Zone, host_of, sign_in_url, subframe_allowed, top_frame_url,
-};
+use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, webkit_rules};
 use webkit2gtk::{
     AuthenticationRequestExt, AutoplayPolicy, DownloadExt, FileChooserRequestExt, LoadEvent,
     NavigationPolicyDecision, NavigationPolicyDecisionExt, NetworkError, PermissionRequestExt,
     PolicyDecisionExt, PolicyDecisionType, PolicyError, ResponsePolicyDecision,
-    ResponsePolicyDecisionExt, ScriptDialogType, SettingsExt, URIRequestExt, WebContext,
-    WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsitePolicies,
+    ResponsePolicyDecisionExt, ScriptDialogType, SettingsExt, URIRequestExt, UserContentManager,
+    WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsitePolicies,
+    ffi as webkit,
 };
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
 use x11rb::rust_connection::RustConnection;
 
-/// What the page tells its pane.
-pub enum PageEvent {
-    /// The page exists: what was asked of it before can happen now.
-    Ready,
-    /// It could not be made. WebKitGTK makes its view at once; kept for the Windows page's shape.
-    #[allow(dead_code)]
-    Failed(String),
-    /// Its address, title or history changed: read them again.
-    Changed,
-    /// A top-frame load started.
-    Loading,
-    /// A top-frame load ended; with why, when it failed (its web process ended, too).
-    Loaded(Option<String>),
-    /// A navigation to this host was refused.
-    Blocked(String),
-    /// The page took the keyboard, or gave it up.
-    Focus(bool),
-    /// Its browser ended. WebKitGTK only loses a page's web process, which a reload brings back.
-    #[allow(dead_code)]
-    Gone,
-}
-
-/// What the pane shows of its page.
-pub struct PageState {
-    pub url: String,
-    pub title: String,
-    pub can_back: bool,
-    pub can_forward: bool,
-}
+use super::guard::{Guard, Known, NO_RULES, PageEvent, PageState, Redirect};
 
 // Exported by libgdk-3, which gtk links already: the X window behind a GDK window.
 unsafe extern "C" {
@@ -159,8 +130,10 @@ pub fn sandbox_works() -> bool {
 thread_local! {
     /// GTK started (or failed to), and the app's timer runs its events.
     static GTK: RefCell<Option<Result<(), String>>> = const { RefCell::new(None) };
-    /// The kept persistent contexts (the feeds', claude.ai's), each made on first use.
-    static KEPT: RefCell<Vec<(Kept, WebContext)>> = const { RefCell::new(Vec::new()) };
+    /// The persistent contexts by their folders, each made on first use.
+    static KEPT: RefCell<Vec<(String, WebContext)>> = const { RefCell::new(Vec::new()) };
+    /// The rule list, compiled at the first page of a run and never given back.
+    static COMPILED: Cell<*mut webkit::WebKitUserContentFilter> = const { Cell::new(null_mut()) };
     /// The connection the pages are reparented and focused through.
     static X11: RefCell<Option<Rc<RustConnection>>> = const { RefCell::new(None) };
 }
@@ -206,25 +179,87 @@ fn x11() -> Result<Rc<RustConnection>, String> {
     })
 }
 
-/// The context `kept` lives in: persistent, its files in `folder`'s `feeds` or `claude` (#691).
-fn kept_context(folder: &Path, kept: Kept) -> Result<WebContext, String> {
+/// The persistent context whose files are in `folder`'s `name`.
+fn kept_context(folder: &Path, name: String) -> Result<WebContext, String> {
     KEPT.with(|made| {
-        if let Some((_, ctx)) = made.borrow().iter().find(|(k, _)| *k == kept) {
+        if let Some((_, ctx)) = made.borrow().iter().find(|(n, _)| *n == name) {
             return Ok(ctx.clone());
         }
-        let base = folder.join(match kept {
-            Kept::Feeds => "feeds",
-            Kept::Claude => "claude",
-        });
+        let base = folder.join(&name);
         let manager = WebsiteDataManager::builder()
             .base_data_directory(base.join("data").to_string_lossy().into_owned())
             .base_cache_directory(base.join("cache").to_string_lossy().into_owned())
             .build();
         let ctx = WebContext::with_website_data_manager(&manager);
         lock_context(&ctx)?;
-        made.borrow_mut().push((kept, ctx.clone()));
+        made.borrow_mut().push((name, ctx.clone()));
         Ok(ctx)
     })
+}
+
+/// Puts the rule list on a page's `rules`, compiled at the first one of a run; only then is the
+/// page ready. The safe binding leaves the list's store out, so it is called as in C.
+fn rule_then_ready(
+    folder: &Path,
+    rules: UserContentManager,
+    guard: Rc<Guard>,
+) -> Result<(), String> {
+    /// The list is compiled, or not: `data` is the box [`rule_then_ready`] made for this call.
+    unsafe extern "C" fn compiled(
+        store: *mut gobject_ffi::GObject,
+        result: *mut gio::ffi::GAsyncResult,
+        data: *mut c_void,
+    ) {
+        // SAFETY: GIO calls this once with the pointer it was given, and `store` and `result` live
+        // for the call. The list is ours from here on; `COMPILED` keeps it.
+        unsafe {
+            let (rules, guard) = *Box::from_raw(data.cast::<(UserContentManager, Rc<Guard>)>());
+            let mut error = null_mut();
+            let list = webkit::webkit_user_content_filter_store_save_finish(
+                store.cast(),
+                result,
+                &mut error,
+            );
+            if list.is_null() {
+                if !error.is_null() {
+                    let error: glib::Error = from_glib_full(error);
+                    log::error!("browser pane: the rule list: {error}");
+                }
+                return guard.send(PageEvent::Failed(NO_RULES.into()));
+            }
+            webkit::webkit_user_content_manager_add_filter(rules.to_glib_none().0, list);
+            COMPILED.set(list);
+            guard.send(PageEvent::Ready);
+        }
+    }
+
+    let list = COMPILED.get();
+    if !list.is_null() {
+        // SAFETY: the list lives as long as the app; the manager takes a reference of its own.
+        unsafe { webkit::webkit_user_content_manager_add_filter(rules.to_glib_none().0, list) };
+        guard.send(PageEvent::Ready);
+        return Ok(());
+    }
+    let folder = folder.join("rules");
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let at = CString::new(folder.to_string_lossy().into_owned()).map_err(|e| e.to_string())?;
+    let text = glib::Bytes::from_owned(webkit_rules());
+    let data = Box::into_raw(Box::new((rules, guard)));
+    // SAFETY: every pointer lives through the call; WebKit takes references of its own to the store
+    // and the text, and gives `data` to `compiled`.
+    unsafe {
+        let store = webkit::webkit_user_content_filter_store_new(at.as_ptr());
+        webkit::webkit_user_content_filter_store_save(
+            store,
+            c"trunkr-near".as_ptr(),
+            text.to_glib_none().0,
+            null_mut(),
+            Some(compiled),
+            data.cast(),
+        );
+        gobject_ffi::g_object_unref(store.cast());
+    }
+    Ok(())
 }
 
 /// Locks `ctx` down before it has a page: its web processes run in WebKit's bubblewrap sandbox,
@@ -239,10 +274,19 @@ fn lock_context(ctx: &WebContext) -> Result<(), String> {
     Ok(())
 }
 
-/// The inspector of a page in an unmanaged window and the clearing of the feeds' context are
+/// The inspector of a page in an unmanaged window and the clearing of the shared context are
 /// not built here yet: the pane's menu offers neither.
 pub const DEV_TOOLS: bool = false;
 pub const SIGN_OUT: bool = false;
+/// A failed load leaves the page before it as it was.
+pub const ERROR_IS_A_PAGE: bool = false;
+
+/// Deletes the context claude.ai had for itself in older versions (#691): its pages are in the
+/// shared one now.
+pub fn forget_claude(folder: &Path) {
+    let old = folder.join("claude");
+    std::thread::spawn(move || std::fs::remove_dir_all(old));
+}
 
 /// Where a page goes: the window's logical pixels and gpui's scale, and its zoom.
 pub type Placement = ((Bounds<Pixels>, f32), f64);
@@ -254,29 +298,28 @@ pub struct Page {
     window: gtk::Window,
     view: WebView,
     x11: Rc<RustConnection>,
-    /// The zone the last [`Page::navigate`] picked: loopback, a feed, or a file's folder (#691).
-    local: Rc<Cell<Zone>>,
+    guard: Rc<Guard>,
     focused: Rc<Cell<bool>>,
-    /// Made in a kept context ([`kept_context`]), not one of its own.
-    kept: Option<Kept>,
+    store: Store,
     /// Where it was put last, in the window's pixels, and its zoom; `None` while hidden.
     placed: Cell<Option<Placement>>,
 }
 
 impl Page {
-    /// Makes a page in gpui's X11 window `parent`, in the kept context of `kept` (its files
-    /// in `folder`) and else in one of its own; [`PageEvent::Ready`] follows.
+    /// Makes a page in gpui's X11 window `parent`, in the context of `store` (its files in
+    /// `folder`); [`PageEvent::Ready`] follows once the rule list is on it.
     pub fn open(
         parent: u32,
         folder: &Path,
-        kept: Option<Kept>,
+        store: Store,
+        known: Known,
         events: Sender<PageEvent>,
         cx: &mut App,
     ) -> Result<Page, String> {
         start_gtk(cx)?;
         let x11 = x11()?;
-        let context = match kept {
-            Some(kept) => kept_context(folder, kept)?,
+        let context = match store.linux_folder() {
+            Some(name) => kept_context(folder, name)?,
             None => {
                 let ctx = WebContext::new_ephemeral();
                 lock_context(&ctx)?;
@@ -294,14 +337,16 @@ impl Page {
         // Autoplay alone is allowed: a feed starts the next video on a wheel swipe, no gesture.
         settings.set_media_playback_requires_user_gesture(false);
         let policies = WebsitePolicies::builder().autoplay(AutoplayPolicy::Allow).build();
+        let rules = UserContentManager::new();
         let view = WebView::builder()
             .web_context(&context)
+            .user_content_manager(&rules)
             .settings(&settings)
             .website_policies(&policies)
             .build();
-        let local = Rc::new(Cell::new(Zone::first(kept)));
+        let guard = Guard::new(known, events.clone());
         let focused = Rc::new(Cell::new(false));
-        lock_down(&view, &events, &local);
+        lock_down(&view, &guard);
         // A file dropped on the page goes nowhere: one meant for a terminal must not reach it.
         view.drag_dest_unset();
 
@@ -348,19 +393,30 @@ impl Page {
             Propagation::Proceed
         });
 
-        let _ = events.try_send(PageEvent::Ready);
-        Ok(Page { parent, window, view, x11, local, focused, kept, placed: Cell::new(None) })
+        let page = Page {
+            parent,
+            window,
+            view,
+            x11,
+            guard: guard.clone(),
+            focused,
+            store,
+            placed: Cell::new(None),
+        };
+        // Nothing is loaded before: a rule must not be missing.
+        rule_then_ready(folder, rules, guard)?;
+        Ok(page)
     }
 
-    /// The kept context it was made in: a page of another zone's needs another page.
-    pub fn holds(&self) -> Option<Kept> {
-        self.kept
+    /// The store it was made in: a page of another one needs another `Page`.
+    pub fn store(&self) -> &Store {
+        &self.store
     }
 
-    /// Loads `url`, which the caller has judged ([`trunkr_core::browser_pane`]); the guard
-    /// judges every navigation again, and keeps the page in `url`'s zone.
+    /// Loads `url`, which the user typed or picked and the caller has judged
+    /// ([`trunkr_core::browser_pane`]); the guard judges every navigation again.
     pub fn navigate(&self, url: &str, zone: Zone) {
-        self.local.set(zone);
+        self.guard.ask(url, zone);
         self.view.load_uri(url);
     }
 
@@ -443,6 +499,21 @@ impl Page {
         self.focused.get()
     }
 
+    /// The keyboard to the page, as a click on it gives it.
+    pub fn take_keys(&self) {
+        let xid = self
+            .window
+            .window()
+            // SAFETY: as in [`Page::open`]: the window is realized as long as the page lives.
+            .map(|w| unsafe { gdk_x11_window_get_xid(w.to_glib_none().0) } as u32);
+        if let Some(xid) = xid.filter(|_| !self.focused.replace(true)) {
+            let _ = self.x11.set_input_focus(InputFocus::PARENT, xid, x11rb::CURRENT_TIME);
+            let _ = self.x11.flush();
+            self.view.grab_focus();
+            self.guard.send(PageEvent::Focus(true));
+        }
+    }
+
     /// The keyboard back to gpui's window, if the page has it: a click on the app never reaches the
     /// page, so the app takes it back itself.
     pub fn release_keys(&self) {
@@ -462,64 +533,88 @@ impl Drop for Page {
     }
 }
 
-/// The top frame stays in its zone: a load that left it is stopped, and the pane hears of it.
-fn guard_top_frame(view: &WebView, local: &Cell<Zone>, events: &Sender<PageEvent>) -> bool {
-    let Some(uri) = view.uri().map(|u| u.to_string()) else { return true };
-    if uri == "about:blank" || top_frame_url(local.get(), &uri).is_some() {
-        return true;
+/// Judges the top frame's load as it is now: one that may not go there is stopped, and the pane
+/// hears of it. Whether it may go on.
+fn guard_top_frame(view: &WebView, guard: &Guard, redirect: Redirect, clicked: bool) -> bool {
+    let to = view.uri().map(|u| u.to_string()).unwrap_or_default();
+    let may = guard.top(&to, redirect, clicked);
+    if !may {
+        view.stop_loading();
     }
-    view.stop_loading();
-    let _ = events.try_send(PageEvent::Blocked(host_of(&uri)));
-    false
+    may
 }
 
-/// A failed load in one short line; `None` for one that was only replaced by another or that
-/// the guard stopped.
-fn load_error(error: &glib::Error) -> Option<String> {
+/// Why a load failed; `None` for one that was only stopped, replaced by another or refused by the
+/// guard.
+fn load_error(error: &glib::Error) -> Option<LoadError> {
     if error.matches(NetworkError::Cancelled)
         || error.matches(PolicyError::FrameLoadInterruptedByPolicyChange)
     {
         return None;
     }
-    let text = error.message();
-    Some(if text.contains("Connection refused") {
-        "Connection refused".into()
-    } else if text.contains("resolve") {
-        "Host not found".into()
-    } else if text.contains("timed out") || text.contains("Timeout") {
-        "Timed out".into()
+    // WebKit hands on what its network library said, in words.
+    let text = error.message().to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    Some(if says(&["refused"]) {
+        LoadError::Refused
+    } else if says(&["resolv", "name or service not known"]) {
+        LoadError::NoHost
+    } else if says(&["timed out", "timeout"]) {
+        LoadError::Timeout
+    } else if says(&["network is unreachable", "network unreachable"]) {
+        LoadError::Offline
+    } else if says(&["reset", "terminated unexpectedly", "closed"]) {
+        LoadError::Reset
+    } else if says(&["too many redirects"]) {
+        LoadError::Redirects
     } else {
-        text.chars().take(80).collect()
+        let raw: *const glib::ffi::GError = error.to_glib_none().0;
+        // SAFETY: the pointer is `error`'s own.
+        LoadError::Other(unsafe { (*raw).code })
     })
 }
 
+/// The first reason of those GIO gives for not taking a certificate.
+fn certificate_why(why: TlsCertificateFlags) -> CertificateWhy {
+    if why.contains(TlsCertificateFlags::REVOKED) {
+        CertificateWhy::Revoked
+    } else if why.contains(TlsCertificateFlags::EXPIRED) {
+        CertificateWhy::Expired
+    } else if why.contains(TlsCertificateFlags::BAD_IDENTITY) {
+        CertificateWhy::Name
+    } else if why.contains(TlsCertificateFlags::UNKNOWN_CA) {
+        CertificateWhy::Untrusted
+    } else {
+        CertificateWhy::Invalid
+    }
+}
+
 /// The handlers that make the page harmless and tell the pane what it does.
-fn lock_down(view: &WebView, events: &Sender<PageEvent>, local: &Rc<Cell<Zone>>) {
-    // Navigations: what either the top-frame or the subframe rule allows (WebKitGTK does not say
-    // which frame); the top frame is checked again by `guard_top_frame`. New windows: none, a
-    // feed's sign-in loads in the pane (#513).
-    let (tx, zone) = (events.clone(), local.clone());
+fn lock_down(view: &WebView, guard: &Rc<Guard>) {
+    // Navigations: what either the top-frame or the frame rule allows (WebKitGTK does not say
+    // which frame); the top frame is judged again by `guard_top_frame`. New windows: none, the one
+    // a click asks for loads in the pane (#513).
+    let clicked = Rc::new(Cell::new(false));
+    let (judge, click) = (guard.clone(), clicked.clone());
     view.connect_decide_policy(move |view, decision, kind| {
+        let mut action = decision
+            .downcast_ref::<NavigationPolicyDecision>()
+            .and_then(|nav| nav.navigation_action());
+        let redirected = action.as_mut().is_some_and(|a| a.is_redirect());
+        let to = action.as_ref().and_then(|a| a.request()).and_then(|r| r.uri());
+        let to = to.map(|u| u.to_string()).unwrap_or_default();
+        let by_user = action.as_ref().is_some_and(|a| a.is_user_gesture());
         match kind {
             PolicyDecisionType::NavigationAction => {
-                let Some(nav) = decision.downcast_ref::<NavigationPolicyDecision>() else {
-                    decision.ignore();
-                    return true;
-                };
-                let uri = nav
-                    .navigation_action()
-                    .and_then(|a| a.request())
-                    .and_then(|r| r.uri())
-                    .map(|u| u.to_string());
-                let allowed = uri.as_deref().is_some_and(|u| {
-                    top_frame_url(zone.get(), u).is_some() || subframe_allowed(zone.get(), u)
-                });
-                if allowed {
+                click.set(by_user);
+                let redirect = if redirected { Redirect::Yes } else { Redirect::No };
+                if judge.any_frame(&to, redirect) {
                     decision.use_();
                 } else {
                     decision.ignore();
-                    if let Some(uri) = uri {
-                        let _ = tx.try_send(PageEvent::Blocked(host_of(&uri)));
+                    // Refused again, and with a word or a page of its own: the user clicked.
+                    if by_user {
+                        judge.top(&to, redirect, true);
                     }
                 }
             }
@@ -532,32 +627,22 @@ fn lock_down(view: &WebView, events: &Sender<PageEvent>, local: &Rc<Cell<Zone>>)
             }
             // A link that asks for a new window never reaches `create`.
             PolicyDecisionType::NewWindowAction => {
-                let uri = decision
-                    .downcast_ref::<NavigationPolicyDecision>()
-                    .and_then(|nav| nav.navigation_action())
-                    .and_then(|a| a.request())
-                    .and_then(|r| r.uri());
-                if zone.get().kept().is_some()
-                    && let Some(uri) = uri
-                    && sign_in_url(&uri)
-                {
-                    view.load_uri(&uri);
-                }
                 decision.ignore();
+                if judge.new_window(&to, by_user) {
+                    view.load_uri(&to);
+                }
             }
             _ => decision.ignore(),
         }
         true
     });
-    // A feed's sign-in popup loads in the pane itself, judged like any navigation (#513).
-    let zone = local.clone();
+    // A script's popup, asked for by a click, loads in the pane itself likewise; any other goes
+    // nowhere, and without a word.
+    let judge = guard.clone();
     view.connect_create(move |view, action| {
-        // Any other popup (an ad's, a script's) goes nowhere, and without a toast.
-        if zone.get().kept().is_some()
-            && let Some(uri) = action.clone().request().and_then(|r| r.uri())
-            && sign_in_url(&uri)
-        {
-            view.load_uri(&uri);
+        let to = action.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
+        if judge.new_window(&to, action.is_user_gesture()) {
+            view.load_uri(&to);
         }
         None
     });
@@ -586,49 +671,67 @@ fn lock_down(view: &WebView, events: &Sender<PageEvent>, local: &Rc<Cell<Zone>>)
     });
     view.connect_enter_fullscreen(|_| true);
 
-    // What the pane shows of it, and the top frame's guard as a load goes on.
-    let failed: Rc<RefCell<Option<String>>> = Rc::default();
-    let (tx, zone, error) = (events.clone(), local.clone(), failed.clone());
-    view.connect_load_changed(move |view, event| match event {
-        LoadEvent::Started => {
-            error.borrow_mut().take();
-            if guard_top_frame(view, &zone, &tx) {
-                let _ = tx.try_send(PageEvent::Loading);
+    // What the pane shows of it, and the top frame's guard as a load goes on. How the load under
+    // way failed, until WebKit says it ended; `Some(None)` for one that was only stopped.
+    let failed: Rc<Cell<Option<Option<LoadError>>>> = Rc::default();
+    let (judge, end) = (guard.clone(), failed.clone());
+    view.connect_load_changed(move |view, event| {
+        // The empty page a refused one is replaced with.
+        if view.uri().is_some_and(|uri| uri == "about:blank") {
+            return;
+        }
+        match event {
+            LoadEvent::Started => {
+                end.set(None);
+                if guard_top_frame(view, &judge, Redirect::No, clicked.replace(false)) {
+                    judge.started();
+                }
             }
-        }
-        LoadEvent::Redirected => {
-            guard_top_frame(view, &zone, &tx);
-        }
-        LoadEvent::Committed => {
-            // A commit off the zone is the guard's backstop: nothing of it stays shown.
-            if !guard_top_frame(view, &zone, &tx) {
-                view.load_uri("about:blank");
+            LoadEvent::Redirected => {
+                if guard_top_frame(view, &judge, Redirect::Yes, false) {
+                    judge.started();
+                }
             }
-            let _ = tx.try_send(PageEvent::Changed);
+            LoadEvent::Committed => {
+                // A commit at an address nobody judged is the guard's backstop: nothing of it
+                // stays shown.
+                let judged = view.uri().is_some_and(|uri| uri == judge.under_way());
+                if judged || guard_top_frame(view, &judge, Redirect::Yes, false) {
+                    judge.committed(true);
+                } else {
+                    view.load_uri("about:blank");
+                }
+            }
+            LoadEvent::Finished => match end.take() {
+                None => judge.send(PageEvent::Loaded(Ok(()))),
+                Some(Some(error)) => judge.send(PageEvent::Loaded(Err(error))),
+                Some(None) => judge.stopped(),
+            },
+            _ => {}
         }
-        LoadEvent::Finished => {
-            let _ = tx.try_send(PageEvent::Loaded(error.borrow_mut().take()));
-            let _ = tx.try_send(PageEvent::Changed);
-        }
-        _ => {}
     });
-    let error = failed;
-    view.connect_load_failed(move |_, _, _, e| {
-        *error.borrow_mut() = load_error(e);
+    let end = failed.clone();
+    view.connect_load_failed_with_tls_errors(move |_, _, _, why| {
+        end.set(Some(Some(LoadError::Certificate(certificate_why(why)))));
+        // WebKit goes on to `load-failed`, which then keeps this.
         false
     });
-    let tx = events.clone();
+    let end = failed;
+    view.connect_load_failed(move |_, _, _, e| {
+        if !matches!(end.get(), Some(Some(LoadError::Certificate(_)))) {
+            end.set(Some(load_error(e)));
+        }
+        // Handled: the pane says what went wrong, not a page of WebKit's.
+        true
+    });
+    let tell = guard.clone();
     view.connect_web_process_terminated(move |_, _| {
-        let _ = tx.try_send(PageEvent::Loaded(Some("Page crashed".into())));
+        tell.send(PageEvent::Loaded(Err(LoadError::Crashed)));
     });
-    let tx = events.clone();
-    view.connect_uri_notify(move |_| {
-        let _ = tx.try_send(PageEvent::Changed);
-    });
-    let tx = events.clone();
-    view.connect_title_notify(move |_| {
-        let _ = tx.try_send(PageEvent::Changed);
-    });
+    let tell = guard.clone();
+    view.connect_uri_notify(move |_| tell.send(PageEvent::Changed));
+    let tell = guard.clone();
+    view.connect_title_notify(move |_| tell.send(PageEvent::Changed));
 }
 
 #[cfg(test)]
@@ -636,13 +739,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cancelled_load_is_no_error_and_a_refused_one_is_short() {
+    fn a_failed_load_says_why_and_a_cancelled_one_nothing() {
         let cancelled = glib::Error::new(NetworkError::Cancelled, "Load request cancelled");
         assert_eq!(load_error(&cancelled), None);
         let refused = glib::Error::new(
             NetworkError::Transport,
             "Could not connect to localhost: Connection refused",
         );
-        assert_eq!(load_error(&refused).as_deref(), Some("Connection refused"));
+        assert_eq!(load_error(&refused), Some(LoadError::Refused));
+        let both = TlsCertificateFlags::EXPIRED | TlsCertificateFlags::UNKNOWN_CA;
+        assert_eq!(certificate_why(both), CertificateWhy::Expired);
     }
 }

@@ -1,4 +1,4 @@
-//! Browser panes in the workspace: a leaf that carries `browser` shows a local web page or a feed
+//! Browser panes in the workspace: a leaf that carries `browser` shows a web page
 //! ([`BrowserPane`]) instead of a terminal. It never gets a shell, in any build; where this build
 //! cannot show the page, the pane says so in its place.
 //!
@@ -35,8 +35,8 @@ pub(super) struct Browsers {
     pub(super) holes: Holes,
     /// The window lets show what it does not paint: a page is up.
     pub(super) see_through: bool,
-    /// The whole address an agent's `open_url` gave a pane not made yet: its leaf keeps only
-    /// origin and path ([`trunkr_core::browser_pane::stored_url`]).
+    /// The whole address an agent's `open_url` gave a pane not made yet: its leaf keeps none of
+    /// its secrets ([`trunkr_core::browser_pane::stored_url`]).
     pub(super) first_url: HashMap<PaneId, String>,
 }
 
@@ -382,31 +382,30 @@ mod tests {
         });
     }
 
-    /// #310: where a local page goes is the leaf's new address; a feed's next video is not.
+    /// Where a page goes is the leaf's new address, without what could be a secret (#509); a
+    /// feed's next video is not (#310).
     #[gpui::test]
-    fn only_a_local_page_moves_the_leafs_address(cx: &mut TestAppContext) {
+    fn a_page_takes_its_leafs_address_along(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
         let pane = cx.update(|_, cx| view.read(cx).browsers.panes[&1].view.clone());
-        let stored = |cx: &mut VisualTestContext| {
+        let goes = |to: &str, cx: &mut VisualTestContext| {
+            pane.update(cx, |pane, cx| pane.page_went(to.into(), cx));
+            cx.run_until_parked();
             cx.update(|_, cx| {
                 let tree = &view.read(cx).session_state().0["tabs"][0]["tree"];
                 tree["browser"]["url"].as_str().unwrap().to_owned()
             })
         };
-        let local = "http://localhost:5173/next";
-        pane.update(cx, |pane, cx| pane.page_went(local.into(), cx));
-        cx.run_until_parked();
-        assert_eq!(stored(cx), local);
-        let video = "https://www.youtube.com/shorts/abc";
-        pane.update(cx, |pane, cx| pane.page_went(video.into(), cx));
-        cx.run_until_parked();
-        assert_eq!(stored(cx), local);
-        // #509: a query or fragment (a token) stays with the page, out of the config.
+        let site = "https://example.com/docs?page=2";
+        assert_eq!(goes(site, cx), site);
+        assert_eq!(goes("http://localhost:5173/next", cx), "http://localhost:5173/next");
         let token = "http://localhost:8888/lab?token=abc#cell";
-        pane.update(cx, |pane, cx| pane.page_went(token.into(), cx));
-        cx.run_until_parked();
-        assert_eq!(stored(cx), "http://localhost:8888/lab");
+        assert_eq!(goes(token, cx), "http://localhost:8888/lab");
         assert_eq!(cx.update(|_, cx| pane.read(cx).url().to_owned()), token);
+        assert_eq!(goes("https://example.com/in?code=abc", cx), "https://example.com/in");
+        let feed = "https://www.youtube.com/shorts/abc";
+        assert_eq!(goes(feed, cx), feed);
+        assert_eq!(goes("https://www.youtube.com/shorts/next", cx), feed);
     }
 
     /// #513: a local page is what the agent built, so the agents finishing never stops it.
