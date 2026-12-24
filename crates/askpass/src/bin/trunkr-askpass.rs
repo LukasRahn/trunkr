@@ -90,8 +90,9 @@ fn main() -> ExitCode {
 }
 
 fn ask_broker(prompt: &str, hint: &str) -> Option<Reply> {
-    let sock = std::env::var(names::ASKPASS_SOCK_VAR).ok().filter(|s| !s.is_empty())?;
-    let token = std::env::var(names::ASKPASS_TOKEN_VAR).ok().filter(|t| !t.is_empty())?;
+    let now = (names::ASKPASS_SOCK_VAR, names::ASKPASS_TOKEN_VAR);
+    let former = (names::FORMER_ASKPASS_SOCK_VAR, names::FORMER_ASKPASS_TOKEN_VAR);
+    let (sock, token) = names::first_pair([now, former], |var| std::env::var(var).ok())?;
     let line = json!({"token": token, "prompt": prompt, "hint": hint}).to_string();
     parse_reply(&ask(&sock, &line, BROKER_TIMEOUT)?)
 }

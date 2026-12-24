@@ -818,6 +818,7 @@ impl Workspace {
             if let Some(warning) = crate::config::load_warning(cx) {
                 this.notice("Settings", warning, cx);
             }
+            this.look_at_claudes_rules(cx);
         }
         let ws = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {

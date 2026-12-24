@@ -84,7 +84,13 @@ fn a_single_argument_is_still_a_prompt() {
     // one, never taken for the relay. Without a broker or a console it answers nothing.
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_trunkr-askpass"));
     cmd.arg(RELAY_ARG).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    for var in [names::ASKPASS_SOCK_VAR, names::ASKPASS_TOKEN_VAR, "SSH_ASKPASS_PROMPT"] {
+    for var in [
+        names::ASKPASS_SOCK_VAR,
+        names::ASKPASS_TOKEN_VAR,
+        names::FORMER_ASKPASS_SOCK_VAR,
+        names::FORMER_ASKPASS_TOKEN_VAR,
+        "SSH_ASKPASS_PROMPT",
+    ] {
         cmd.env_remove(var);
     }
     #[cfg(windows)]

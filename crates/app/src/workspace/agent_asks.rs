@@ -31,6 +31,7 @@ use trunkr_core::confirmed_commands::fingerprint;
 use trunkr_core::dialog::close_tab_question;
 use trunkr_core::home::same_path;
 use trunkr_core::layout::{self, Dir, PaneId, TabKey};
+use trunkr_core::path_links::{is_network_path, path_issues};
 use trunkr_core::seen_text::SeenText;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::{PaneLaunch, ShellKind, start_command_lines};
@@ -53,6 +54,30 @@ const ASK_GUARD: Duration = Duration::from_millis(500);
 
 /// The device's note (`ui`, never synced) that Codex was offered Trunkr's tools once.
 const CODEX_OFFERED: &str = "codexToolsOffered";
+
+/// The device's note (`ui`, never synced) that Claude Code's rules were looked at for the tools'
+/// former name.
+const RULES_LOOKED_AT: &str = "claudeToolRulesLookedAt";
+
+/// What the user hears once where such a rule was found.
+const CLAUDE_ASKS_AGAIN: &str = "Claude will ask again for Trunkr's tools";
+
+/// The device's note `key` (`ui`, never synced) is set.
+fn note_on_device(key: &str, cx: &mut App) {
+    crate::config::update(cx, |config| {
+        let mut next = config.clone();
+        let ui = next.entry("ui").or_insert_with(|| serde_json::json!({}));
+        if let Some(ui) = ui.as_object_mut() {
+            ui.insert(key.into(), true.into());
+        }
+        next
+    });
+}
+
+fn noted_on_device(key: &str, cx: &App) -> bool {
+    let config = cx.try_global::<crate::config::AppConfig>().map(|c| &c.0.config);
+    config.and_then(|c| c.get("ui")?.get(key)?.as_bool()) == Some(true)
+}
 
 /// Codex gets Trunkr's tools (#445): the card's Add and Settings' buttons, and what came of
 /// it. With the MCP library (#631) its servers go along: the programs that are switched on are
@@ -1307,12 +1332,46 @@ impl Workspace {
             return;
         }
         self.codex_offered = true;
-        let config = cx.try_global::<crate::config::AppConfig>().map(|c| &c.0.config);
-        let asked = config.and_then(|c| c.get("ui")?.get(CODEX_OFFERED)?.as_bool());
-        if asked == Some(true) || crate::agent_tools::codex_has_tools() {
+        if noted_on_device(CODEX_OFFERED, cx) || crate::agent_tools::codex_has_tools() {
             return;
         }
         self.put_card(id, Card::CodexTools, None, cx);
+    }
+
+    /// Claude Code's rules name a tool with its plugin, so one that allowed Trunkr's by the former
+    /// name lets nothing through any more, and Claude asks. The rules are the user's: they are read
+    /// once on this device, while the tools are on, and a notice says so where there is one.
+    /// "Don't ask again" is kept in the project's folder, so those are looked at too.
+    pub(super) fn look_at_claudes_rules(&mut self, cx: &mut Context<Self>) {
+        let on = self.launcher.agent_tools().is_some_and(|t| t.is_on());
+        if !on || noted_on_device(RULES_LOOKED_AT, cx) {
+            return;
+        }
+        let Some(config) = cx.try_global::<crate::config::AppConfig>().map(|c| &c.0.config) else {
+            return;
+        };
+        let Some((main, accounts)) = crate::pulse::claude_dirs(config) else { return };
+        let saved = path_issues(config, |_| true).into_iter().map(|entry| entry.path);
+        let cwd = |id: &PaneId| Some(self.tabs.leaf(*id)?.get("cwd")?.as_str()?.to_owned());
+        let projects = saved.chain(self.panes.keys().filter_map(cwd));
+        let projects = projects.filter(|path| !path.is_empty() && !is_network_path(path));
+        let folders: Vec<PathBuf> = std::iter::once(main)
+            .chain(accounts)
+            .chain(projects.map(|path| Path::new(&path).join(".claude")))
+            .collect();
+        let look = cx.background_spawn(async move {
+            folders.iter().any(|folder| crate::agent_tools::claude_allows_former(folder))
+        });
+        cx.spawn(async move |this, cx| {
+            let found = look.await;
+            let _ = this.update(cx, |ws, cx| {
+                note_on_device(RULES_LOOKED_AT, cx);
+                if found {
+                    ws.good_notice("Agent tools", CLAUDE_ASKS_AGAIN, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// A pane started without a command that is not confirmed on this device (#500): its card
@@ -1742,14 +1801,7 @@ impl Workspace {
         cx.notify();
         if matches!(ask.card, Card::CodexTools) {
             // Asked once, whatever the answer: Settings has the button for later.
-            crate::config::update(cx, |cfg| {
-                let mut cfg = cfg.clone();
-                let ui = cfg.entry("ui").or_insert_with(|| serde_json::json!({}));
-                if let Some(ui) = ui.as_object_mut() {
-                    ui.insert(CODEX_OFFERED.into(), true.into());
-                }
-                cfg
-            });
+            note_on_device(CODEX_OFFERED, cx);
         }
         if let Card::Held(command) = &ask.card {
             // One answer for every pane that holds the same command now, its card up or not.
@@ -9174,12 +9226,8 @@ pub(super) mod tests {
     fn codex_is_offered_the_tools_once(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, here.path());
-        let offered = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                let config = &cx.global::<AppConfig>().0.config;
-                config.get("ui").and_then(|u| u.get(CODEX_OFFERED)) == Some(&true.into())
-            })
-        };
+        let offered =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| noted_on_device(CODEX_OFFERED, cx));
         cx.update(|_, cx| view.update(cx, |ws, cx| ws.put_card(1, Card::CodexTools, None, cx)));
         assert_eq!(cards(&view, cx), 1);
         // An agent's ask while that card is up hears that the pane has a question open.
@@ -9191,6 +9239,37 @@ pub(super) mod tests {
         assert!(offered(cx), "Not now is remembered");
         cx.update(|_, cx| view.update(cx, |ws, cx| ws.offer_codex_tools(1, cx)));
         assert_eq!(cards(&view, cx), 0, "asked on this device already");
+    }
+
+    /// A project's rule for the tools' former name is told of once on this device; without one
+    /// nothing is said, and the look is not taken again.
+    #[gpui::test]
+    fn claudes_former_rules_are_told_of_once(cx: &mut TestAppContext) {
+        let plugin = trunkr_core::names::FORMER_TOOLS_PLUGIN;
+        for (rule, says) in
+            [(format!("mcp__plugin_{plugin}_{plugin}__open_url"), 1), ("x".into(), 0)]
+        {
+            let project = tempfile::tempdir().unwrap();
+            let claude = project.path().join(".claude");
+            std::fs::create_dir(&claude).unwrap();
+            let rules = serde_json::json!({"permissions": {"allow": [rule]}}).to_string();
+            std::fs::write(claude.join("settings.local.json"), &rules).unwrap();
+            let (view, cx) = setup_with(cx, project.path(), 1, Some(project.path()));
+            let said = |cx: &mut VisualTestContext| {
+                cx.update(|_, cx| view.update(cx, |ws, cx| ws.look_at_claudes_rules(cx)));
+                cx.run_until_parked();
+                cx.update(|_, cx| {
+                    assert!(noted_on_device(RULES_LOOKED_AT, cx));
+                    let visible = view.read(cx).notices.visible();
+                    visible.iter().filter(|n| n.notice.body == CLAUDE_ASKS_AGAIN).count()
+                })
+            };
+            assert_eq!(said(cx), says);
+            cx.update(|_, cx| view.update(cx, |ws, _| ws.notices = Default::default()));
+            assert_eq!(said(cx), 0, "once");
+            let file = std::fs::read_to_string(claude.join("settings.local.json")).unwrap();
+            assert_eq!(file, rules, "only read");
+        }
     }
 
     /// #500: a new pane starts without a start command a sync brought, and one card asks for all

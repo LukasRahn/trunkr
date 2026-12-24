@@ -709,8 +709,13 @@ fn read_registry(dir: &Path) -> io::Result<BTreeMap<String, Entry>> {
 /// own in this user's `short` folder of the system (`launch::short_root`), named by its instance
 /// key so two data folders never share one.
 fn socket_folders(dir: &Path, short: Option<&Path>) -> Vec<PathBuf> {
-    let own = short.map(|short| short.join(format!("{}{}", names::SOCKET_DIR, instance_key(dir))));
+    let own = short.map(|short| short_folder(short, names::SOCKET_DIR, dir));
     std::iter::once(dir.join(FOLDER)).chain(own).collect()
+}
+
+/// Data folder `dir`'s own folder in this user's `short` folder of the system.
+fn short_folder(short: &Path, prefix: &str, dir: &Path) -> PathBuf {
+    short.join(format!("{prefix}{}", instance_key(dir)))
 }
 
 /// [`Holders::tools_folder`]: `dir`'s own folder in `short` ([`socket_folders`]) where the
@@ -742,8 +747,10 @@ fn end_and_sweep(dir: &Path, short: Option<&Path>) {
         }
         Err(e) => log::error!("the kept terminals could not be read: {e}"),
     }
-    for folder in socket_folders(dir, short).iter().skip(1) {
-        remove_sockets(folder);
+    // The former one too: a holder from before the rename has its socket there.
+    let former = short.map(|short| short_folder(short, names::FORMER_SOCKET_DIR, dir));
+    for folder in socket_folders(dir, short).into_iter().skip(1).chain(former) {
+        remove_sockets(&folder);
     }
 }
 
@@ -808,13 +815,16 @@ fn end_holder(pid: u32, _bins: &Path) {
     end_process(pid);
 }
 
-/// Whether `image` is a holder in a folder of `bins` (canonical): both as the file system has
+/// Whether `image` is a holder in a folder of `bins` (canonical), by its former name too (a pane
+/// that ran on since): both as the file system has
 /// them, so another spelling of one path (case, 8.3 names, a link) matches.
 #[cfg(windows)]
 fn is_holder_in(image: &Path, bins: &Path) -> bool {
     let Ok(image) = std::fs::canonicalize(image) else { return false };
     let named = |p: &Path, name: &str| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name));
-    named(&image, BINARY) && image.parent().and_then(Path::parent) == Some(bins)
+    let former = format!("{}.exe", names::FORMER_HOLDER_BINARY);
+    (named(&image, BINARY) || named(&image, &former))
+        && image.parent().and_then(Path::parent) == Some(bins)
 }
 
 /// The `bin/` folder a copy `holder` is in.
@@ -1632,6 +1642,23 @@ pub(crate) mod tests {
         assert!(soon(|| !entry.runs()), "the pane's close ends it");
     }
 
+    /// "Delete my data" ends the holders of either name, and nothing else in their folder.
+    #[cfg(windows)]
+    #[test]
+    fn a_holder_is_known_by_its_former_name_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let bins = std::fs::canonicalize(dir.path()).unwrap();
+        let build = bins.join("0.1.0-ab");
+        std::fs::create_dir(&build).unwrap();
+        let former = format!("{}.exe", names::FORMER_HOLDER_BINARY);
+        for (file, holder) in [(BINARY, true), (&former, true), (HELPER, false)] {
+            std::fs::write(build.join(file), b"x").unwrap();
+            assert_eq!(super::is_holder_in(&build.join(file), &bins), holder, "{file}");
+        }
+        std::fs::write(bins.join(&former), b"x").unwrap();
+        assert!(!super::is_holder_in(&bins.join(&former), &bins), "not in a build's folder");
+    }
+
     /// This test's process, as a holder's: it runs.
     fn me() -> (u32, u64) {
         let me = std::process::id();
@@ -2155,10 +2182,13 @@ pub(crate) mod tests {
         assert!(soon(|| shows(&terminal, ANSWER)), "{:?}", terminal.screen_rows());
         drop(terminal);
         drop(holders);
-        // Delete my data.
+        // Delete my data, with a socket from before the rename.
+        let former = super::short_folder(&short, names::FORMER_SOCKET_DIR, &dir);
+        std::fs::create_dir(&former).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(former.join("a.sock")).unwrap());
         super::end_and_sweep(&dir, Some(short.as_path()));
         assert!(soon(|| !entry.runs()), "the kept terminal ended");
-        assert!(!own.exists(), "nothing of it left in the short folder");
+        assert!(!own.exists() && !former.exists(), "nothing of it left in the short folder");
         assert!(short.is_dir(), "the system's folder stays");
     }
 

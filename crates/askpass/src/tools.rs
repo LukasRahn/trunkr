@@ -21,11 +21,11 @@ use std::time::Duration;
 use serde_json::Value;
 use trunkr_core::agent_tools::{
     HELPER_VAR, OUTSIDE_PANE, Outcome, SOCK_VAR, TOKEN_VAR, TOOLS_ON, UNKNOWN_PANE, UNREACHABLE,
-    handle_about, handle_in, parse_reply, parse_request, reply_line, request_line,
+    handle_about, handle_in, parse_reply, parse_request, reply_line, request_line, way_to_app,
 };
 use trunkr_core::workspace_about::START;
 
-use crate::net::{Respond, Server, ask, listen, listen_named};
+use crate::net::{Respond, Server, ask, listen, listen_former, listen_named};
 use crate::service::HelperAt;
 use crate::{Opts, new_token};
 
@@ -130,6 +130,10 @@ pub struct ToolServer {
     tools: Arc<Tools>,
     server: Server,
     helper: HelperAt,
+    /// The name it asked for ([`ToolServer::start_at`]).
+    name: Option<String>,
+    /// The listener at that name's former address, once a pane that kept running needs it.
+    former: Mutex<Option<Server>>,
 }
 
 impl ToolServer {
@@ -155,7 +159,8 @@ impl ToolServer {
         let tools = Arc::new(Tools::new(handler));
         let named = name.and_then(|name| listen_named(tools.clone(), dir, name).ok());
         let server = named.or_else(|| listen(tools.clone(), dir).ok())?;
-        Some(ToolServer { tools, server, helper: Box::new(helper) })
+        let name = name.map(str::to_owned);
+        Some(ToolServer { tools, server, helper: Box::new(helper), name, former: Mutex::default() })
     }
 
     /// Where it listens.
@@ -163,11 +168,22 @@ impl ToolServer {
         self.server.address()
     }
 
-    /// [`Tools::restore`], for a pane whose shell was told this listener's address.
+    /// [`Tools::restore`], for a pane whose shell was told this listener's address, or the one it
+    /// had under the app's former name: that one is then served too.
     pub fn restore(&self, pane: u64, address: &str, token: &str, root: (u32, u64)) -> bool {
-        self.server.is_alive()
-            && self.server.address() == address
-            && self.tools.restore(pane, token, root)
+        self.listens_at(address) && self.tools.restore(pane, token, root)
+    }
+
+    fn listens_at(&self, address: &str) -> bool {
+        if self.server.address() == address {
+            return self.server.is_alive();
+        }
+        let Some(name) = &self.name else { return false };
+        let mut former = self.former.lock().unwrap_or_else(PoisonError::into_inner);
+        if former.is_none() {
+            *former = listen_former(self.tools.clone(), address, name).ok();
+        }
+        former.as_ref().is_some_and(|server| server.address() == address && server.is_alive())
     }
 
     /// Pane `pane`'s variables, with a fresh token; `None` when there is none to give (no helper,
@@ -198,24 +214,18 @@ impl ToolServer {
 /// The helper's end: MCP on stdin and stdout until stdin ends. A call goes to the app the
 /// variables name; without them, or without an answer, it says the app is not reachable.
 pub fn serve_stdio() -> ExitCode {
-    let sock = std::env::var(SOCK_VAR).ok().filter(|s| !s.is_empty());
-    let token = std::env::var(TOKEN_VAR).ok().filter(|t| !t.is_empty());
+    let way = way_to_app(|var| std::env::var(var).ok());
     let forward = |tool: &str, args: &Value| -> Outcome {
-        let (Some(sock), Some(token)) = (&sock, &token) else {
-            return Outcome::error(UNREACHABLE);
-        };
+        let Some((sock, token)) = &way else { return Outcome::error(UNREACHABLE) };
         let reply = ask(sock, &request_line(token, tool, args), CALL_TIMEOUT);
         reply.and_then(|r| parse_reply(&r)).unwrap_or_else(|| Outcome::error(UNREACHABLE))
     };
     // Started outside a Trunkr pane (an agent's own config names it), or in one while the user
     // has Trunkr's own tools switched off (asked once, here): no tools to offer.
-    let in_pane = match (&sock, &token) {
-        (Some(sock), Some(token)) => {
-            let line = request_line(token, TOOLS_ON, &Value::Object(Default::default()));
-            !switched_off(ask(sock, &line, ASK_ON).and_then(|r| parse_reply(&r)))
-        }
-        _ => false,
-    };
+    let in_pane = way.as_ref().is_some_and(|(sock, token)| {
+        let line = request_line(token, TOOLS_ON, &Value::Object(Default::default()));
+        !switched_off(ask(sock, &line, ASK_ON).and_then(|r| parse_reply(&r)))
+    });
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -236,19 +246,13 @@ pub fn serve_stdio() -> ExitCode {
 /// goes to the app as a call of the pane. Outside a pane, in a tab that is no saved workspace, with
 /// the tools off or an app that does not answer, it offers nothing.
 pub fn serve_about() -> ExitCode {
-    let sock = std::env::var(SOCK_VAR).ok().filter(|s| !s.is_empty());
-    let token = std::env::var(TOKEN_VAR).ok().filter(|t| !t.is_empty());
-    let told = match (&sock, &token) {
-        (Some(sock), Some(token)) => {
-            let line = request_line(token, START, &Value::Object(Default::default()));
-            told(ask(sock, &line, ASK_ON).and_then(|r| parse_reply(&r)))
-        }
-        _ => None,
-    };
+    let way = way_to_app(|var| std::env::var(var).ok());
+    let told = way.as_ref().and_then(|(sock, token)| {
+        let line = request_line(token, START, &Value::Object(Default::default()));
+        told(ask(sock, &line, ASK_ON).and_then(|r| parse_reply(&r)))
+    });
     let forward = |tool: &str, args: &Value| -> Outcome {
-        let (Some(sock), Some(token)) = (&sock, &token) else {
-            return Outcome::error(UNREACHABLE);
-        };
+        let Some((sock, token)) = &way else { return Outcome::error(UNREACHABLE) };
         let reply = ask(sock, &request_line(token, tool, args), CALL_TIMEOUT);
         reply.and_then(|r| parse_reply(&r)).unwrap_or_else(|| Outcome::error(UNREACHABLE))
     };
@@ -457,6 +461,44 @@ mod tests {
             .is_some_and(|fresh| fresh.address() != address),
             "a bad name gets a fresh address"
         );
+    }
+
+    /// A pane that kept running since before the rename was told the former address: it is served
+    /// beside today's, from the first such pane on, and nothing but that very address is.
+    #[test]
+    fn a_kept_panes_former_address_is_served_too() {
+        use trunkr_core::names::{
+            ASKPASS_PIPE, FORMER_ASKPASS_PIPE, FORMER_SOCKET_DIR, SOCKET_DIR,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let name = crate::random_hex(16).unwrap();
+        let handler: Handler = Box::new(|pane, tool, _| Outcome::ok(format!("{pane}:{tool}")));
+        let short = dir.path().join(format!("{SOCKET_DIR}key"));
+        let helper = || Some(PathBuf::from("helper"));
+        let server = ToolServer::start_at(&short, Some(&name), helper, handler).unwrap();
+        let (now, before) = match cfg!(windows) {
+            true => (ASKPASS_PIPE, FORMER_ASKPASS_PIPE),
+            false => (SOCKET_DIR, FORMER_SOCKET_DIR),
+        };
+        let former = server.address().replace(now, before);
+        assert_ne!(former, server.address());
+        let root = crate::peer::root(std::process::id()).unwrap();
+        let (one, two) = ("ab".repeat(32), "cd".repeat(32));
+        let other = former.replace(&name[..8], "00000000");
+        assert!(!server.restore(1, &other, &one, root), "another listener's");
+        assert!(server.former.lock().unwrap().is_none());
+        assert!(server.restore(1, &former, &one, root) && server.restore(2, &former, &two, root));
+        let call = |address: &str, token: &str| {
+            let line = request_line(token, "open_folder", &json!({}));
+            parse_reply(&ask(address, &line, Duration::from_secs(10)).unwrap())
+        };
+        assert_eq!(call(&former, &one), Some(Outcome::ok("1:open_folder")));
+        assert_eq!(call(&former, &two), Some(Outcome::ok("2:open_folder")));
+        // A new pane is told today's names and address only.
+        let env = server.pane_env(3).unwrap();
+        assert_eq!(env[1], (SOCK_VAR, server.address().to_owned()));
+        server.bind(3, std::process::id());
+        assert_eq!(call(server.address(), &env[2].1), Some(Outcome::ok("3:open_folder")));
     }
 
     /// #844: the start and a kept pane's tools coming back ask nothing about the helper, which may

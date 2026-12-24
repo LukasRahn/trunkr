@@ -24,7 +24,7 @@ use trunkr_config::paths::{
 };
 use trunkr_config::repair::Config;
 use trunkr_core::agent_tools::{
-    HELPER_VAR, OPENCODE_CONTENT_VAR, PLUGIN_DIR, PLUGIN_DIRS_VAR, SOCK_VAR, TOKEN_VAR,
+    HELPER_VAR, OPENCODE_CONTENT_VAR, PLUGIN_DIR, PLUGIN_DIRS_VAR, TOOL_VARS,
 };
 use trunkr_core::confirmed_commands;
 use trunkr_core::flags::Flags;
@@ -785,15 +785,13 @@ fn given_env(
     if let Some(content) = opencode_content_of(content.as_deref(), config) {
         env.push((OPENCODE_CONTENT_VAR.to_owned(), content));
     }
-    match given {
-        Some(given) => env.extend(given.vars.map(|(k, v)| (k.to_owned(), Some(v)))),
-        None => env.extend(TOOL_VARS.map(|k| (k.to_owned(), None))),
-    }
+    let vars = given.map(|given| given.vars.to_vec()).unwrap_or_default();
+    // Of the former names none, tools or not: the helper would take the parent's app by them.
+    let gone = TOOL_VARS.iter().filter(|var| !vars.iter().any(|(k, _)| k == *var));
+    env.extend(gone.map(|k| ((*k).to_owned(), None)));
+    env.extend(vars.into_iter().map(|(k, v)| (k.to_owned(), Some(v))));
     env
 }
-
-/// The variables that give a pane's agent its way to the app.
-const TOOL_VARS: [&str; 3] = [HELPER_VAR, SOCK_VAR, TOKEN_VAR];
 
 /// Whether `pane` is an SSH pane on a profile with a stored password.
 fn has_stored_password(pane: &PaneLaunch, profiles: &[Value]) -> bool {
@@ -1309,7 +1307,8 @@ mod tests {
     fn a_pane_without_tools_drops_a_parent_panes_way_in() {
         let launch = launcher(json!({}), None).launch(1, &PaneLaunch::default());
         for key in super::TOOL_VARS {
-            assert_eq!(var(&launch, key), None, "{key}");
+            // Removed, not only left out: the app may have it from a pane it was started in.
+            assert!(launch.spec.env.contains(&(key.to_owned(), None)), "{key}");
         }
         let (up, sep, mine) =
             if cfg!(windows) { (r"C:\up\", ';', r"D:\mine") } else { ("/up/", ':', "/mine") };
@@ -1331,6 +1330,7 @@ mod tests {
     /// Trunkr's own tools removed the library's servers still come.
     #[test]
     fn a_pane_is_given_the_librarys_servers() {
+        use trunkr_core::agent_tools::{SOCK_VAR, TOKEN_VAR};
         use trunkr_core::mcp_library::{Run, Server};
         let obsidian = Server {
             id: "obsidian".into(),
@@ -1356,8 +1356,8 @@ mod tests {
             plugin: plugin.clone(),
             vars: [
                 (super::HELPER_VAR, "/app/trunkr-askpass".to_owned()),
-                (super::SOCK_VAR, "/run/sock".to_owned()),
-                (super::TOKEN_VAR, "token".to_owned()),
+                (SOCK_VAR, "/run/sock".to_owned()),
+                (TOKEN_VAR, "token".to_owned()),
             ],
             own,
             library: vec![obsidian.clone(), linear.clone()],
@@ -1366,7 +1366,11 @@ mod tests {
             let env = super::given_env(Some(given(own)), &[], |_| None);
             let var = |key: &str| env.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.clone());
             assert_eq!(var(super::PLUGIN_DIRS_VAR), Some(plugin.to_string_lossy().into_owned()));
-            assert_eq!(var(super::TOKEN_VAR).as_deref(), Some("token"));
+            assert_eq!(var(TOKEN_VAR).as_deref(), Some("token"));
+            // Set by today's names alone; an inherited one of a former name goes.
+            for former in &super::TOOL_VARS[3..] {
+                assert!(env.contains(&((*former).to_owned(), None)), "{former}");
+            }
             let opencode: serde_json::Value =
                 serde_json::from_str(&var(super::OPENCODE_CONTENT_VAR).unwrap()).unwrap();
             let servers = opencode["mcp"].as_object().unwrap();
