@@ -1,25 +1,47 @@
 //! The names this app stores on disk or says to another program: folders and files, keystore
-//! items, a pane's variables, pipes, tmux sessions, addresses. They still carry the app's former
+//! items, a pane's variables, pipes, tmux sessions, addresses. Some still carry the app's former
 //! name, because an existing install's files, a shell that kept running and a server know them by
-//! it: a new name is written only by what also takes the old one over. Every other place names
-//! them from here, and a test (`tests/product_name.rs`) holds the sources to that.
+//! it: a new name is written only by what also takes the old one over, and the old one stays here
+//! as `OLD_…` for as long as anything reads it. Every other place names them from here, and a test
+//! (`tests/product_name.rs`) holds the sources to that.
 
 // --- On disk ---
 
-/// The data folder, in the OS's config folder.
-pub const DATA_DIR: &str = "manifold-native";
+/// The data folder, in the OS's config folder (`trunkr_config::paths::native_dir`): on Linux,
+/// where such names are lower case, [`LINUX_DATA_DIR`].
+pub const DATA_DIR: &str = "Trunkr";
+pub const LINUX_DATA_DIR: &str = "trunkr";
+/// The config file in the data folder.
+pub const CONFIG_FILE: &str = "trunkr.config.json";
+/// The app's folder in the user's home: the accounts' Claude folders and the prompt queues.
+pub const HOME_DIR: &str = ".trunkr";
+/// The updater's folder, in the OS's folder for local data.
+pub const UPDATER_DIR: &str = "trunkr-updater";
+/// The data folder's plugin that holds the installed skills: the folder's name and the plugin's.
+pub const SKILLS_DIR: &str = "trunkr-skills";
+/// The data folder's folder of installed plugins.
+pub const PLUGINS_DIR: &str = "trunkr-plugins";
+
+/// The data and home folder of a debug build that works in the user's own home: a build being
+/// worked on never opens what the installed app keeps, nor takes an older install over.
+pub const DEV_DATA_DIR: &str = "Trunkr-dev";
+pub const DEV_HOME_DIR: &str = ".trunkr-dev";
+
+/// The same places under the app's former name: a start moves them (`trunkr_config::rename`), and
+/// reads them where it cannot yet.
+pub const OLD_DATA_DIR: &str = "manifold-native";
+pub const OLD_CONFIG_FILE: &str = "manifold.config.json";
+pub const OLD_HOME_DIR: &str = ".manifold";
+pub const OLD_SKILLS_DIR: &str = "manifold-skills";
+pub const OLD_PLUGINS_DIR: &str = "manifold-plugins";
+/// Left alone, but for "Delete my data".
+pub const OLD_UPDATER_DIR: &str = "manifold-native-updater";
+/// The holder's file name in an older install's data folder, without `.exe`.
+pub const OLD_HOLDER: &str = "manifold-holder";
+/// The macOS bundle's id before, whose web pages' stores move.
+pub const OLD_BUNDLE_ID: &str = "com.manifold.app";
 /// The data folder of the app before this one, only to keep out of.
 pub const PREDECESSOR_DIR: &str = "manifold";
-/// The config file in the data folder.
-pub const CONFIG_FILE: &str = "manifold.config.json";
-/// The app's folder in the user's home: the accounts' Claude folders and the prompt queues.
-pub const HOME_DIR: &str = ".manifold";
-/// The updater's folder, in the OS's folder for local data.
-pub const UPDATER_DIR: &str = "manifold-native-updater";
-/// The data folder's plugin that holds the installed skills: the folder's name and the plugin's.
-pub const SKILLS_DIR: &str = "manifold-skills";
-/// The data folder's folder of installed plugins.
-pub const PLUGINS_DIR: &str = "manifold-plugins";
 /// Claude Code's `settings.json` as it was before the app's first edit of it.
 pub const CLAUDE_SETTINGS_BACKUP: &str = "settings.json.manifold.bak";
 /// The start of a file's name while it is being written, here and on an SSH host.
@@ -27,11 +49,16 @@ pub const PART_PREFIX: &str = ".manifold-part-";
 
 // --- In the keystore ---
 
-/// The app's name in the Secret Service and KWallet; the Keychain's service is this and
-/// "Safe Storage".
-pub const KEYSTORE_APP: &str = "manifold";
-/// The Keychain item's other name, the bundle's, looked for when there is none under the first.
-pub const KEYCHAIN_BUNDLE: &str = "Manifold";
+/// The app's name in the Secret Service and KWallet.
+pub const KEYSTORE_APP: &str = "trunkr";
+/// The Secret Service item's label, as a keyring's window shows it.
+pub const KEYRING_LABEL: &str = "Trunkr Safe Storage";
+/// The Keychain's service is this and "Safe Storage", its account this and "Key".
+pub const KEYCHAIN_APP: &str = "Trunkr";
+/// The item before: read for as long as an install may still have only that one, never changed.
+pub const OLD_KEYSTORE_APP: &str = "manifold";
+/// The Keychain's item before, then the one named after the bundle.
+pub const OLD_KEYCHAIN_APPS: [&str; 2] = ["manifold", "Manifold"];
 
 /// What sealed values start with, so one kind never opens as another. For good: a changed tag
 /// opens nothing that was sealed before.
@@ -47,6 +74,8 @@ pub const MEMORY_KEY_INFO: &str = "manifold-memory-v1";
 pub const PULSE_OSC: &str = "manifold;";
 /// The hook's folder in a Claude folder; a hook command that names it is ours.
 pub const PULSE_DIR: &str = "manifold-pulse";
+/// The hook's folder of an older install, which "Delete my data" takes too.
+pub const OLD_PULSE_DIR: &str = "manifold-pulse";
 /// OpenCode's plugin, a file in the data folder.
 pub const OPENCODE_PLUGIN: &str = "manifold-pulse.js";
 
