@@ -106,7 +106,7 @@ pub fn agent_mark(id: &str, size: f32, colour: Rgba) -> AnyElement {
         .border_color(hsla(colour))
         .text_size(px(size * 0.5))
         .line_height(px(size - 2.0))
-        .font_weight(gpui::FontWeight::BOLD)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(hsla(colour))
         .whitespace_nowrap()
         .child(def.mark)
@@ -318,11 +318,11 @@ pub const NAV_ADMIN: &[u8] = nav_icon!(
 );
 
 /// A category's icon in a Settings-style nav: 15px, the row's colour at 75% (it follows the row's
-/// hover through `group`), the accent in full on the active row.
+/// hover through `group`), the text colour in full on the active row.
 pub fn nav(data: &'static [u8], active: bool, group: SharedString, t: &ChromeTheme) -> Svg {
     let svg = icon(data, 15.0);
     if active {
-        return svg.text_color(hsla(t.accent));
+        return svg.text_color(hsla(t.text));
     }
     let dim = |c: Rgba| hsla(c.with_alpha(c.a * 0.75));
     svg.text_color(dim(t.text_dim)).group_hover(group, |s| s.text_color(dim(t.text)))

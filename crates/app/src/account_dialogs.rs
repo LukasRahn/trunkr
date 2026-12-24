@@ -100,7 +100,7 @@ pub fn username(cancelable: bool, initial: &str, window: &mut Window, cx: &mut A
             title: title.into(),
             content: form.clone().into(),
             focus,
-            width: 380.0,
+            width: 440.0,
             close_button: cancelable,
             can_dismiss: Some(Rc::new(move |cx| {
                 cancelable && idle.upgrade().is_none_or(|f| !f.read(cx).busy)
@@ -565,7 +565,7 @@ fn backup_codes(codes: &[String], window: &mut Window, cx: &mut App) {
             title: "Save your backup codes".into(),
             content: view.clone().into(),
             focus,
-            width: 380.0,
+            width: 440.0,
             close_button: false,
             can_dismiss: Some(Rc::new(|_| false)),
         },
@@ -1022,7 +1022,7 @@ fn browser_card(
             title: title.into(),
             content: view.into(),
             focus,
-            width: 340.0,
+            width: 440.0,
             close_button: true,
             can_dismiss: None,
         },

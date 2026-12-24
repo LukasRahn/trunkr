@@ -110,7 +110,7 @@ const CARD_WIDTH: f32 = 268.0;
 /// column.
 const LABEL_WIDTH: f32 = 60.0;
 /// Room left of and below the cards for their shadow (`SHADOW_POPOVER`), inside the scroll area.
-const SHADOW_ROOM: f32 = 32.0;
+const SHADOW_ROOM: f32 = 72.0;
 /// How far the stack at the top right reaches into the window, without its shadow's room.
 const STACK_WIDTH: f32 = CARD_WIDTH + 12.0 + GUTTER;
 /// Between a card at its pane (#557) and the pane's frame.
@@ -1590,7 +1590,7 @@ impl Workspace {
         let _ = reply.try_send(Outcome::error(why));
     }
 
-    /// Whether pane `id` has a card up (#557): its frame wears the accent meanwhile, so the user
+    /// Whether pane `id` has a card up (#557): its frame wears a ring meanwhile, so the user
     /// sees which pane a card at the top right belongs to.
     pub(super) fn asking_pane(&self, id: PaneId) -> bool {
         self.asks.iter().any(|a| a.pane == id)
@@ -5031,10 +5031,10 @@ pub(super) mod tests {
     fn a_card_marks_its_pane_and_its_hover_dims_the_others(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
-        // What the last frame drew on pane `id`: its accent ring, its dim.
+        // What the last frame drew on pane `id`: its ring, its dim.
         let drawn = |id: u64, cx: &mut VisualTestContext| {
             let mut seen = |what: &str| cx.debug_bounds(format!("{what}-{id}").leak()).is_some();
-            (seen("accent-ring"), seen("ask-dim"))
+            (seen("ask-ring"), seen("ask-dim"))
         };
         let marks = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {

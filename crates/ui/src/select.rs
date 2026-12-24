@@ -11,7 +11,7 @@ use trunkr_core::typeahead::TypeAhead;
 
 use crate::overlay::mono_ms;
 use crate::popup::{Place, Popup};
-use crate::{ScrollArea, Size, chrome, focus_ring, hsla, shadow, ui_font};
+use crate::{ScrollArea, Size, chrome, focus_ring, focus_visible, hsla, shadow, ui_font};
 
 actions!(select, [Open, Up, Down, First, Last, PageUp, PageDown, Choose, Cancel]);
 
@@ -240,7 +240,7 @@ impl Select {
                 .flex()
                 .min_w(px(0.0))
                 .debug_selector(move || format!("select-option-{i}"))
-                .text_color(hsla(if current { t.accent } else { t.text }))
+                .text_color(hsla(t.text))
                 .when(current, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                 .when(i == self.highlighted, |d| d.bg(hsla(t.bg_active)))
                 .cursor_pointer()
@@ -302,9 +302,13 @@ impl Focusable for Select {
 impl Render for Select {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
-        let (h, radius, font) = match self.size {
-            Size::Regular => (tokens::CTL_H, tokens::CTL_RADIUS, tokens::CTL_FONT),
-            Size::Compact => (tokens::CTL_H_SM, tokens::CTL_RADIUS_SM, tokens::CTL_FONT_SM),
+        let (h, radius, font, pad) = match self.size {
+            Size::Regular => {
+                (tokens::CTL_H, tokens::CTL_RADIUS, tokens::CTL_FONT, tokens::SPACE_MD)
+            }
+            Size::Compact => {
+                (tokens::CTL_H_SM, tokens::CTL_RADIUS_SM, tokens::CTL_FONT_SM, tokens::SPACE_SM)
+            }
         };
         let focused = self.focus.is_focused(window);
         // Lose the focus, send the window to the back or resize it: lose the list. A window
@@ -345,17 +349,17 @@ impl Render for Select {
             .h(px(h))
             .when(self.size == Size::Compact, |d| d.min_w(px(150.0)).max_w(px(240.0)))
             .when(self.size == Size::Regular, |d| d.w_full())
-            .pl(px(10.0))
+            .pl(px(pad))
             .pr(px(28.0))
-            .bg(hsla(t.bg_active))
+            .bg(hsla(t.bg_elev))
             .border_1()
-            .border_color(hsla(if focused { t.accent } else { t.border_active }))
+            .border_color(hsla(if focused { t.field_focus() } else { t.field_line() }))
             .rounded(crate::rpx(radius))
             .font_family(ui_font())
             .text_size(px(font))
             .text_color(hsla(t.text))
             .cursor_pointer()
-            .when(focused, |d| d.child(focus_ring(radius, 1.0, &t)))
+            .when(focus_visible(&self.focus, window), |d| d.child(focus_ring(radius, 1.0, &t)))
             .child(crate::cut_text("select-label", label).flex_1())
             .child(
                 // `polyline 6 9 12 15 18 9` in 24 units, 12 px, 2.5 wide.
@@ -373,7 +377,7 @@ impl Render for Select {
                     },
                 )
                 .absolute()
-                .right(px(9.0))
+                .right(px(8.0))
                 .size(px(12.0)),
             )
             .child(

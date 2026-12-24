@@ -1262,7 +1262,7 @@ impl MemoryPanel {
             .flex_none()
             .size(px(7.0))
             .rounded_full()
-            .bg(hsla(t.accent))
+            .bg(hsla(t.text_dim))
             .when(!own, |d| d.invisible());
         let (new_tip, reveal_tip) = ("New note", "Reveal in file manager");
         let new = IconButton::new("memory-new", IconKind::Header, "+")
@@ -1276,8 +1276,6 @@ impl MemoryPanel {
             .gap(px(6.0))
             .py(px(8.0))
             .px(px(10.0))
-            .border_b_1()
-            .border_color(hsla(t.border_soft()))
             .child(Tip::new("memory-scope", "This pane's folder", scope))
             .child(Tip::new("memory-title", tip, picker).into_any_element())
             .child(
@@ -1368,14 +1366,10 @@ impl MemoryPanel {
             .py(px(8.0))
             .px(px(10.0))
             .cursor_pointer()
-            .when(active, |d| {
-                d.bg(hsla(t.bg_active)).child(
-                    div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(hsla(t.accent)),
-                )
-            })
+            .when(active, |d| d.bg(hsla(t.bg_active)))
             .when(!active, |d| d.hover(|s| s.bg(hsla(t.hover))))
             .child(line("title", n.title.clone(), tokens::UI_FONT_MD, t.text))
-            .children(badge.map(|b| line("badge", b, tokens::UI_FONT_XS, t.accent)))
+            .children(badge.map(|b| line("badge", b, tokens::UI_FONT_XS, t.text_dim)))
             .when(!meta.is_empty(), |d| d.child(line("meta", meta, tokens::UI_FONT_SM, t.text_dim)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(at) = at_open.clone() {
@@ -1469,16 +1463,15 @@ impl Render for MemoryPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let focused = self.search.read(cx).is_focused(window);
-        // `.kb-search.find-box-input`: the find field's box, on `--ctl-bg`.
         let search = div()
             .m(px(8.0))
-            .px(px(9.0))
+            .px(px(8.0))
             .py(px(6.0))
-            .bg(hsla(t.bg_active))
+            .bg(hsla(t.bg_elev))
             .border_1()
-            .border_color(hsla(if focused { t.border_active } else { t.border }))
-            .rounded(trunkr_ui::rpx(5.0))
-            .text_size(px(tokens::UI_FONT_MD))
+            .border_color(hsla(if focused { t.field_focus() } else { t.field_line() }))
+            .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
+            .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text))
             .child(self.search.clone());
         let rows = self.render_rows(&t, cx);
@@ -1580,10 +1573,10 @@ impl Render for NoteDoc {
             .id("note-save")
             .flex_none()
             .px(px(12.0))
-            .py(px(3.0))
-            .rounded(trunkr_ui::rpx(6.0))
-            .bg(hsla(t.accent))
-            .text_color(hsla(t.accent_contrast))
+            .py(px(4.0))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+            .bg(hsla(if dirty { t.accent } else { t.button() }))
+            .text_color(hsla(if dirty { t.accent_contrast } else { t.text }))
             .text_size(px(tokens::UI_FONT_XS))
             .font_weight(FontWeight::SEMIBOLD)
             .when(!dirty, |d| d.opacity(0.45))
@@ -1599,14 +1592,12 @@ impl Render for NoteDoc {
             .gap(px(8.0))
             .py(px(6.0))
             .px(px(10.0))
-            .border_b_1()
-            .border_color(hsla(t.border_soft()))
             .child(
                 div()
                     .flex_none()
                     .size(px(7.0))
                     .rounded_full()
-                    .bg(hsla(t.accent))
+                    .bg(hsla(t.text_dim))
                     .when(!dirty, |d| d.invisible()),
             )
             .child(
@@ -1733,7 +1724,7 @@ fn note_body(
     }))
 }
 
-/// One block's styled text: bold, italic, code in the monospace font, and links in the accent
+/// One block's styled text: bold, italic, code in the monospace font, and underlined links
 /// that act on a click (`a.wikilink`, `a[href]`). A heading's is bold all through.
 fn rich_text(
     id: impl Into<gpui::ElementId>,
@@ -1751,7 +1742,7 @@ fn rich_text(
             let family = if run.code { trunkr_ui::mono_font() } else { trunkr_ui::ui_font() };
             let mut font = gpui::font(family);
             if run.bold || heading {
-                font.weight = FontWeight::BOLD;
+                font.weight = FontWeight::SEMIBOLD;
             }
             if run.italic {
                 font.style = gpui::FontStyle::Italic;
@@ -1761,7 +1752,7 @@ fn rich_text(
                 Some(Link::Note(target)) if !real.contains(&normalize_slug(target)) => {
                     t.text_dim.with_alpha(t.text_dim.a * 0.65)
                 }
-                Some(_) => t.accent,
+                Some(_) => t.text,
             };
             if let Some(link) = &run.link {
                 let label = r.text[run.range.clone()].to_owned();

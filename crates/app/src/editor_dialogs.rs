@@ -46,7 +46,7 @@ pub fn ask_conflict(
     opts.body = Some(format!("“{name}” changed on disk since you opened it.").into());
     opts.dismiss = 1;
     opts.focus = 1;
-    opts.width = 460.0;
+    opts.width = 500.0;
     open_dialog(window, cx, opts, then);
 }
 

@@ -38,7 +38,7 @@ pub fn inner_rpx(r: f32) -> Pixels {
     (rpx(r) - line()).max(px(0.0))
 }
 
-/// The width of the lines between parts and around cards (`style.borderWidth`, else 1).
+/// The width of the lines around panes, cards and dialogs (`style.borderWidth`, else 1).
 pub fn line() -> Pixels {
     px(LINE.get())
 }

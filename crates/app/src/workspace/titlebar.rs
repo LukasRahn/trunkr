@@ -607,7 +607,7 @@ impl Workspace {
             return None;
         }
         let (left, top, arrow) = notice_place(pill, f32::from(window.viewport_size().width));
-        let (fill, line) = (hsla(t.bg_elev), hsla(t.border_active));
+        let (fill, line) = (hsla(t.bg_elev), hsla(t.border));
         let close = IconButton::new("update-notice-close", IconKind::Close, "✕").on_press(
             cx.listener(|ws, _, _, cx| {
                 ws.update_notice.closed = true;
@@ -785,7 +785,7 @@ fn update_pill(
         .cursor_pointer()
         .text_size(px(19.0))
         .line_height(px(19.0))
-        .text_color(hsla(t.accent))
+        .text_color(hsla(t.text))
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.restart_to_update(&RestartToUpdate, window, cx)
         }))
@@ -799,19 +799,19 @@ pub(super) fn count_badge(id: &'static str, count: usize, fill: Rgba, text: Rgba
     div()
         .debug_selector(move || format!("{id}-count"))
         .absolute()
-        .top(px(1.0))
-        .right(px(0.0))
-        .min_w(px(13.0))
-        .h(px(13.0))
-        .px(px(3.0))
+        .top(px(-1.0))
+        .right(px(-3.0))
+        .min_w(px(16.0))
+        .h(px(16.0))
+        .px(px(4.0))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
         .bg(hsla(fill))
         .text_color(hsla(text))
-        .text_size(px(9.0))
-        .font_weight(FontWeight::BOLD)
+        .text_size(px(tokens::UI_FONT_XS))
+        .font_weight(FontWeight::SEMIBOLD)
         .child(count.to_string())
 }
 
@@ -835,7 +835,7 @@ fn item_width(item: BarItem, cx: &App) -> f32 {
     }
 }
 
-/// A tool's button in the title bar: its icon, and a small accent count while something runs.
+/// A tool's button in the title bar: its icon, and a small count while something runs.
 fn tool_button(
     id: &'static str,
     glyph: &'static [u8],
@@ -847,7 +847,7 @@ fn tool_button(
     let glyph = icons::icon(glyph, 16.0)
         .text_color(hsla(t.text_dim))
         .group_hover(id, |s| s.text_color(hsla(t.text)));
-    let badge = (count > 0).then(|| count_badge(id, count, t.accent, t.accent_contrast));
+    let badge = (count > 0).then(|| count_badge(id, count, t.text, t.bg));
     let button = div()
         .id(id)
         .group(id)

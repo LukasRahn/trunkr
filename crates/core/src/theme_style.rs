@@ -109,7 +109,7 @@ pub const KEYS: [(&str, &str); 10] = [
         "the corner radius of cards in pixels, 0 to 24 (today 10); buttons, menus and dialogs \
         scale with it, so `0` makes every corner square.",
     ),
-    ("borderWidth", "the width of the lines between parts and around cards in pixels, 1 to 4."),
+    ("borderWidth", "the width of the lines around panes, cards and dialogs in pixels, 1 to 4."),
     ("titleBar", "the title bar's fill."),
     ("sidebar", "the sidebar's fill."),
     (

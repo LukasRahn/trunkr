@@ -44,12 +44,6 @@ impl Rgba {
         Rgba { r: ch(self.r, other.r), g: ch(self.g, other.g), b: ch(self.b, other.b), a }
     }
 
-    /// CSS `filter: brightness(f)` on an sRGB colour.
-    pub fn brightness(self, f: f32) -> Rgba {
-        let ch = |c: u8| (f32::from(c) * f).round().min(255.0) as u8;
-        Rgba { r: ch(self.r), g: ch(self.g), b: ch(self.b), a: self.a }
-    }
-
     /// A fixed colour (Pulse's, the same in every theme) as text on the opaque `bg`: moved only
     /// as far as 4.5:1 needs, so the light themes get readable words while dots keep the colour.
     pub fn readable_on(self, bg: Rgba) -> Rgba {
@@ -127,7 +121,7 @@ impl ChromeTheme {
     pub const GRAPHITE: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0x101114),
         bg_elev: Rgba::hex(0x1d2026),
-        bg_active: Rgba::hex(0x24272e),
+        bg_active: Rgba::hex(0x2a2d35),
         ground: Rgba::hex(0x131518),
         // `#ffffff17`, as a theme file writes it: white at 9 %.
         border: Rgba::hexa(0xffffff, 23.0 / 255.0),
@@ -138,9 +132,9 @@ impl ChromeTheme {
         hover: Rgba::hexa(0xffffff, 0.06),
         scroll: Rgba::hex(0x3a3a3a),
         scroll_hover: Rgba::hex(0x4d4d4d),
-        accent: Rgba::hex(0x5fa3a3),
-        accent_contrast: Rgba::hex(0x0f1717),
-        danger: Rgba::hex(0xc96e6e),
+        accent: Rgba::hex(0xff5a36),
+        accent_contrast: Rgba::hex(0x1c1210),
+        danger: Rgba::hex(0xe0607a),
         warning: Rgba::hex(0xd9b06c),
         added: ADDED,
         states: STATES,
@@ -160,9 +154,9 @@ impl ChromeTheme {
         hover: Rgba::hexa(0x000000, 0.05),
         scroll: Rgba::hex(0xc9c9c7),
         scroll_hover: Rgba::hex(0xb0b0ae),
-        accent: Rgba::hex(0x2f7d7d),
-        accent_contrast: Rgba::hex(0xf2f8f8),
-        danger: Rgba::hex(0xb34a4a),
+        accent: Rgba::hex(0xd92a12),
+        accent_contrast: Rgba::hex(0xfff6f1),
+        danger: Rgba::hex(0xa8324f),
         warning: Rgba::hex(0x8a6410),
         added: ADDED,
         states: STATES,
@@ -322,7 +316,8 @@ impl ChromeTheme {
         states: STATES,
     };
 
-    /// Solarized (light), in Graphite's three levels (#1039).
+    /// Solarized (light), in Graphite's three levels (#1039). Its accent is Solarized's cyan, darker:
+    /// as picked it has 2.5:1 on `bg`, and its text 3:1 on it.
     pub const SOLARIZED_LIGHT: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0xede6d4),
         bg_elev: Rgba::hex(0xfefaed),
@@ -336,7 +331,7 @@ impl ChromeTheme {
         hover: Rgba::hexa(0x000000, 0.05),
         scroll: Rgba::hex(0xd5cdb4),
         scroll_hover: Rgba::hex(0xc0b8a0),
-        accent: Rgba::hex(0x2aa198),
+        accent: Rgba::hex(0x1d7a73),
         accent_contrast: Rgba::hex(0xf4fbfa),
         danger: Rgba::hex(0xdc322f),
         warning: Rgba::hex(0x8a6708),
@@ -353,41 +348,70 @@ impl ChromeTheme {
             .map_or(Rgba::hex(colour), |i| self.states[i])
     }
 
-    /// `.confirm-btn:hover`: `color-mix(in srgb, var(--bg-active) 86%, var(--text))`.
+    /// The fill of a button that is not the primary one, and of the picked choice of a segmented
+    /// control: a little of the text over whatever is under it, so it is one step above a page, a
+    /// raised card and a chosen row alike.
+    pub fn button(&self) -> Rgba {
+        self.text.with_alpha(0.11)
+    }
+
+    /// [`ChromeTheme::button`] under the pointer.
     pub fn button_hover(&self) -> Rgba {
-        self.bg_active.mix(self.text, 0.86)
+        self.text.with_alpha(0.19)
     }
 
-    /// `.confirm-btn.primary:hover`: `filter: brightness(1.08)`.
+    /// The primary button under the pointer: towards the text, so its label only gets clearer.
     pub fn primary_hover(&self) -> Rgba {
-        self.accent.brightness(1.08)
+        self.accent.mix(self.text, 0.9)
     }
 
-    /// `.confirm-btn.danger:hover`: `filter: brightness(1.08)`.
+    /// A delete button under the pointer.
     pub fn danger_hover(&self) -> Rgba {
-        self.danger.brightness(1.08)
+        self.danger.mix(self.text, 0.9)
     }
 
-    /// `.settings-btn:hover`: `filter: brightness(1.1)`.
-    pub fn compact_primary_hover(&self) -> Rgba {
-        self.accent.brightness(1.1)
-    }
-
-    /// The focus ring's colour: `color-mix(in srgb, var(--accent) 28%, transparent)`.
+    /// The focus ring, and the frame of what something is dragged over: the text at 56 %, just
+    /// enough for 3:1 on every theme's darkest row.
     pub fn ring(&self) -> Rgba {
-        self.accent.mix(Rgba::hexa(0, 0.0), 0.28)
+        self.text.mix(Rgba::hexa(0, 0.0), 0.56)
     }
 
-    /// `--border-soft`, the lines inside a card (a pane header's underline, the sidebar's tree
-    /// lines): `color-mix(in srgb, var(--text) 6%, transparent)`.
+    /// Behind selected text in a field: the text at 22 %, so the words on it stay readable.
+    pub fn selection(&self) -> Rgba {
+        self.text.mix(Rgba::hexa(0, 0.0), 0.22)
+    }
+
+    /// A text link: its words in the text's colour, and the line under them at 40 %, which is
+    /// whole under the pointer.
+    pub fn link(&self) -> (Rgba, Rgba) {
+        (self.text, self.text.mix(Rgba::hexa(0, 0.0), 0.4))
+    }
+
+    /// The active pane's frame.
+    pub fn active_frame(&self) -> Rgba {
+        self.border_active.over(self.ground).visible_on(self.ground)
+    }
+
+    /// The line round a field or a select.
+    pub fn field_line(&self) -> Rgba {
+        self.text.mix(Rgba::hexa(0, 0.0), 0.16)
+    }
+
+    /// The line round the field or select that has the keyboard.
+    pub fn field_focus(&self) -> Rgba {
+        self.border_active.over(self.bg_elev).visible_on(self.bg_elev)
+    }
+
+    /// The faint lines inside a card (the sidebar's tree lines): the text at 6 %.
     pub fn border_soft(&self) -> Rgba {
         self.text.mix(Rgba::hexa(0, 0.0), 0.06)
     }
 
-    /// A switch's track and knob (`trunkr_ui::Switch`, #580): on, the accent with its contrast
-    /// colour; off, a `text_faint` track with a knob in the raised background.
+    /// A switch's track and knob (`trunkr_ui::Switch`, #580): on, the text with a knob in the
+    /// ground's colour, as a checked box and its tick; off, a `text_faint` track with a knob in the
+    /// raised background.
     pub fn switch_colors(&self, on: bool) -> (Rgba, Rgba) {
-        if on { (self.accent, self.accent_contrast) } else { (self.text_faint, self.bg_elev) }
+        if on { (self.text, self.bg) } else { (self.text_faint, self.bg_elev) }
     }
 
     /// The Premium ring's gold (#695), its light end and its deep end. Gold is no theme colour:
@@ -434,9 +458,29 @@ pub mod tokens {
     pub const UI_FONT_SM: f32 = 13.0;
     pub const UI_FONT_MD: f32 = 14.0;
     pub const UI_FONT_LG: f32 = 16.0;
+    /// Between an icon and its text in a tight place.
+    pub const SPACE_XS: f32 = 4.0;
+    /// Between things in a row, and at a row's sides.
+    pub const SPACE_SM: f32 = 8.0;
+    /// Inside cards, and between the rows of a form.
+    pub const SPACE_MD: f32 = 12.0;
+    /// Between groups.
+    pub const SPACE_LG: f32 = 16.0;
+    /// Around a page and inside a dialog.
+    pub const SPACE_XL: f32 = 24.0;
+    /// Dialogs.
     pub const RADIUS_LG: f32 = 14.0;
+    /// Pane cards, and cards on a page.
     pub const RADIUS_MD: f32 = 10.0;
+    /// Menus and messages.
     pub const RADIUS_SM: f32 = 8.0;
+    /// Rows, icon buttons and tooltips.
+    pub const RADIUS_XS: f32 = 6.0;
+    /// A row of a list, and one with a second line.
+    pub const ROW_H: f32 = 28.0;
+    pub const ROW_H_TWO: f32 = 44.0;
+    /// An icon in a row or a button.
+    pub const ICON: f32 = 16.0;
     pub const CTL_H: f32 = 34.0;
     pub const CTL_RADIUS: f32 = 8.0;
     pub const CTL_FONT: f32 = 14.0;
@@ -452,7 +496,9 @@ pub mod tokens {
     pub const MENU_GUTTER: f32 = 18.0;
     /// Space between a menu row's label and its right column (shortcut, value, state).
     pub const MENU_RIGHT_GAP: f32 = 16.0;
-    pub const RING_WIDTH: f32 = 3.0;
+    pub const RING_WIDTH: f32 = 2.0;
+    /// Between a control and its focus ring.
+    pub const RING_GAP: f32 = 1.0;
     /// Chromium's `line-height: normal` for Segoe UI.
     pub const LINE_HEIGHT: f32 = 1.33;
     pub const FADE_MS: u64 = 150;
@@ -468,8 +514,6 @@ pub mod tokens {
 
     pub const SHADOW_MODAL: Shadow = Shadow { y: 24.0, blur: 64.0, alpha: 0.6 };
     pub const SHADOW_POPOVER: Shadow = Shadow { y: 10.0, blur: 30.0, alpha: 0.5 };
-    /// Under a key cap (`kbd`): `0 1px 0 rgba(0,0,0,.4)`.
-    pub const SHADOW_KEY: Shadow = Shadow { y: 1.0, blur: 0.0, alpha: 0.4 };
 }
 
 #[cfg(test)]
@@ -480,31 +524,70 @@ mod tests {
 
     #[test]
     fn derived_colours_are_mixed_as_named() {
-        // Mixed from #754's `bg_active`.
-        assert_eq!(G.button_hover(), Rgba::hex(0x3f4248));
-        assert_eq!(G.primary_hover(), Rgba::hex(0x67b0b0));
-        assert_eq!(G.danger_hover(), Rgba::hex(0xd97777));
-        assert_eq!(G.compact_primary_hover(), Rgba::hex(0x69b3b3));
-        assert_eq!(G.ring(), Rgba::hexa(0x5fa3a3, 0.28));
+        assert_eq!(G.button().over(G.bg_elev), Rgba::hex(0x33363b));
+        assert_eq!(G.primary_hover(), Rgba::hex(0xfd6848));
+        assert_eq!(G.danger_hover(), Rgba::hex(0xe16d85));
+        assert_eq!(G.ring(), Rgba::hexa(0xe6e6e6, 0.56));
+        assert_eq!(G.selection(), Rgba::hexa(0xe6e6e6, 0.22));
+        assert_eq!(G.link(), (G.text, Rgba::hexa(0xe6e6e6, 0.4)));
+        assert_eq!(G.field_line(), Rgba::hexa(0xe6e6e6, 0.16));
         assert_eq!(G.border_soft(), Rgba::hexa(0xe6e6e6, 0.06));
+    }
+
+    /// The contrast of two colours, `a` laid over `b` first.
+    fn ratio(a: Rgba, b: Rgba) -> f64 {
+        use crate::contrast::{contrast_ratio, relative_luminance};
+        let lum = |c: Rgba| relative_luminance(crate::palette::Rgb { r: c.r, g: c.g, b: c.b });
+        contrast_ratio(lum(a.over(b)), lum(b))
+    }
+
+    /// The accent is for what matters now: its button must read and stand out, and what carries no
+    /// accent (the ring, the frames, a field's line in use) must still show, in every theme.
+    #[test]
+    fn the_accent_and_the_quiet_frames_read_in_every_theme() {
+        for id in crate::palette::ThemeId::ALL {
+            let t = id.chrome();
+            let name = id.id();
+            for accent in [t.accent, t.primary_hover()] {
+                let text = ratio(t.accent_contrast, accent);
+                assert!(text >= 4.5, "{name}: a primary button's text at {text:.2}");
+            }
+            let bar = ratio(t.accent, t.bg);
+            assert!(bar >= 3.0, "{name}: the accent on bg at {bar:.2}");
+            for (on, bg) in [
+                ("bg", t.bg),
+                ("ground", t.ground),
+                ("bg_elev", t.bg_elev),
+                ("bg_active", t.bg_active),
+            ] {
+                let ring = ratio(t.ring(), bg);
+                assert!(ring >= 3.0, "{name}: the ring on {on} at {ring:.2}");
+            }
+            let frame = ratio(t.active_frame(), t.ground);
+            assert!(frame >= 3.0, "{name}: the active pane's frame at {frame:.2}");
+            let field = ratio(t.field_focus(), t.bg_elev);
+            assert!(field >= 3.0, "{name}: a field in use at {field:.2}");
+            let selected = ratio(t.text, t.selection().over(t.bg_elev));
+            assert!(selected >= 4.5, "{name}: selected text at {selected:.2}");
+            for fill in [t.button(), t.button_hover()] {
+                for under in [t.bg, t.bg_elev] {
+                    let label = ratio(t.text, fill.over(under));
+                    assert!(label >= 4.5, "{name}: a button's text at {label:.2}");
+                }
+            }
+        }
     }
 
     #[test]
     fn a_switch_reads_in_every_theme() {
-        use crate::contrast::{contrast_ratio, relative_luminance};
-        use crate::palette::{Rgb, ThemeId};
-        let lum = |c: Rgba| relative_luminance(Rgb { r: c.r, g: c.g, b: c.b });
-        let ratio = |a: Rgba, b: Rgba| contrast_ratio(lum(a), lum(b));
-        for id in ThemeId::ALL {
+        for id in crate::palette::ThemeId::ALL {
             let t = id.chrome();
             for on in [true, false] {
                 let (track, knob) = t.switch_colors(on);
                 assert!(ratio(knob, track) >= 3.0, "{} knob, on {on}", id.id());
-            }
-            // Off has no accent to stand out with: its track must read on the card.
-            let (off, _) = t.switch_colors(false);
-            for bg in [t.bg, t.bg_elev] {
-                assert!(ratio(off, bg) >= 3.0, "{} off track", id.id());
+                for bg in [t.bg, t.bg_elev] {
+                    assert!(ratio(track, bg) >= 3.0, "{} track, on {on}", id.id());
+                }
             }
         }
     }
@@ -512,27 +595,21 @@ mod tests {
     /// #695: the Premium ring is clearly visible wherever an avatar sits, light theme or dark.
     #[test]
     fn the_premium_gold_reads_in_every_theme() {
-        use crate::contrast::{contrast_ratio, relative_luminance};
-        use crate::palette::{Rgb, ThemeId};
-        let lum = |c: Rgba| relative_luminance(Rgb { r: c.r, g: c.g, b: c.b });
-        for id in ThemeId::ALL {
+        for id in crate::palette::ThemeId::ALL {
             let t = id.chrome();
             let (light, deep) = t.premium_gold();
             for (gold, end) in [(light, "light"), (deep, "deep")] {
                 for bg in [t.bg, t.bg_elev, t.ground] {
-                    let ratio = contrast_ratio(lum(gold), lum(bg));
-                    assert!(ratio >= 3.0, "{}: the {end} end at {ratio:.2}", id.id());
+                    let read = ratio(gold, bg);
+                    assert!(read >= 3.0, "{}: the {end} end at {read:.2}", id.id());
                 }
             }
         }
     }
 
     #[test]
-    fn mix_and_brightness_round_like_chromium() {
+    fn a_mix_rounds_like_chromium() {
         assert_eq!(Rgba::hex(0x2c2c2c).mix(Rgba::hex(0xe6e6e6), 0.86), Rgba::hex(0x464646));
-        assert_eq!(Rgba::hex(0xffffff).brightness(1.5), Rgba::hex(0xffffff));
-        // 95 * 1.1 = 104.5 rounds up to 105.
-        assert_eq!(Rgba::hex(0x5f5f5f).brightness(1.1), Rgba::hex(0x696969));
         // Mixing with transparent keeps the colour and scales the alpha (premultiplied).
         assert_eq!(Rgba::hex(0x5fa3a3).mix(Rgba::hexa(0, 0.0), 0.28), Rgba::hexa(0x5fa3a3, 0.28));
     }
@@ -569,7 +646,7 @@ mod tests {
         assert_eq!((G.bg, G.ground), (Rgba::hex(0x101114), Rgba::hex(0x131518)));
         assert_eq!(G.border, Rgba::hexa(0xffffff, 23.0 / 255.0), "a hairline, white at 9 %");
         assert_eq!(G.hover, Rgba::hexa(0xffffff, 0.06));
-        assert_eq!(G.accent_contrast, Rgba::hex(0x0f1717));
+        assert_eq!((G.accent, G.accent_contrast), (Rgba::hex(0xff5a36), Rgba::hex(0x1c1210)));
         assert_eq!(G.border_active, Rgba::hex(0x5a5a5a));
     }
 }

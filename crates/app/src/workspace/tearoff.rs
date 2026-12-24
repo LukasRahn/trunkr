@@ -238,7 +238,7 @@ impl PaneWindow {
                 (shell, None, Some(self.place.clone()), Vec::new(), None)
             }
         };
-        let line = colour.unwrap_or(t.accent);
+        let line = colour.unwrap_or(t.text_faint);
         let origin = div()
             .flex()
             .flex_none()

@@ -1067,7 +1067,7 @@ impl Column {
             cx.listener(|this, _: &ClickEvent, window, cx| this.new_item(true, window, cx)),
         );
         let hidden = hidden
-            .when(self.hidden, |d| d.text_color(hsla(t.accent)))
+            .when(self.hidden, |d| d.bg(hsla(t.bg_active)).text_color(hsla(t.text)))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_hidden(cx)));
         let boxed = |child: Entity<TextInput>, w: Option<f32>| {
             div()
@@ -1139,8 +1139,6 @@ impl Column {
             .gap(px(8.0))
             .px(px(10.0))
             .py(px(4.0))
-            .border_b_1()
-            .border_color(hsla(t.border_soft()))
             .child(
                 self.header_cell("Name", Some(SortKey::Name), t, cx).flex_1().min_w(px(NAME_MIN)),
             )
@@ -1239,16 +1237,14 @@ impl Column {
             .py(px(3.0))
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(if e.link_to == Some(LinkTo::Broken) { t.text_faint } else { t.text }))
-            // The side with the keyboard tints its selection with the accent: the one place that
-            // says where Delete, F2 and the arrows go.
-            .when(selected, |d| {
-                d.bg(hsla(if active { t.accent.mix(t.bg_active, 0.22) } else { t.bg_active }))
-            })
+            // The side with the keyboard has the brighter selection: the one place that says where
+            // Delete, F2 and the arrows go.
+            .when(selected, |d| d.bg(hsla(if active { t.button_hover() } else { t.bg_active })))
             .when(!selected, |d| d.hover(|s| s.bg(hsla(t.hover))))
             // An inset bar, not a border: the focused row's content stays where it was.
             .when(focused, |d| {
                 d.shadow(vec![gpui::BoxShadow {
-                    color: hsla(t.accent),
+                    color: hsla(t.ring()),
                     offset: gpui::point(px(2.0), px(0.0)),
                     blur_radius: px(0.0),
                     spread_radius: px(0.0),
@@ -1528,8 +1524,6 @@ impl Column {
             .gap(px(8.0))
             .px(px(10.0))
             .py(px(4.0))
-            .border_t_1()
-            .border_color(hsla(t.border_soft()))
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(if danger { t.danger } else { t.text_faint }))
             .child(trunkr_ui::cut_text(("sftp-foot", self.side), text).flex_1())
@@ -1763,7 +1757,7 @@ mod tests {
             gpui::size(px(3.0 * WINDOW_BUTTON_WIDTH), px(TITLE_BAR_HEIGHT)),
         );
         assert!(!head.intersects(&buttons), "the head lies under the window's buttons");
-        assert!(head.top() >= px(TITLE_BAR_HEIGHT + 1.0), "the head lies in the title bar");
+        assert!(head.top() >= px(TITLE_BAR_HEIGHT), "the head lies in the title bar");
     }
 
     #[gpui::test]

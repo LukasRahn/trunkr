@@ -290,7 +290,7 @@ impl AdminPage {
                 cx.notify();
             }))
             .child(if open { "\u{25be}" } else { "\u{25b8}" })
-            .child(title.to_uppercase())
+            .child(title.to_owned())
             .when(!count.is_empty(), |d| {
                 d.child(div().font_weight(gpui::FontWeight::NORMAL).child(count))
             })
@@ -451,7 +451,11 @@ impl Render for AdminPage {
                 .child(
                     Button::new("set-admin-invite-create", "Create")
                         .size(Size::Compact)
-                        .variant(ButtonVariant::Primary)
+                        .variant(if self.reauth {
+                            ButtonVariant::Standard
+                        } else {
+                            ButtonVariant::Primary
+                        })
                         .disabled(self.creating)
                         .on_press(cx.listener(|p, _, _, cx| p.create_invites(cx))),
                 );

@@ -6,30 +6,15 @@ use gpui::{
     AnyElement, App, ElementId, PathBuilder, SharedString, Window, canvas, div, point, prelude::*,
     px,
 };
-use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::chrome::tokens;
 
 use crate::button::{is_press_key, own_focus};
 use crate::{ForcedState, chrome, focus_ring, focus_visible, hsla, ui_font};
 
 type Toggle = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
-/// Chromium's unchecked box on a page without `color-scheme`: white with a grey border.
-const BOX_FILL: Rgba = Rgba::hex(0xffffff);
-const BOX_BORDER: Rgba = Rgba::hex(0x767676);
-const BOX_BORDER_HOVER: Rgba = Rgba::hex(0x4f4f4f);
 const BOX_SIDE: f32 = 15.0;
-
-/// An unchecked box's fill, border and border under the pointer. Chromium's white box in a light
-/// theme; in a dark one it was the brightest thing on its row, louder than a checked box (#531),
-/// so there it is see-through with a border in `text_dim` (3:1 or more on `bg` and `bg_elev`).
-fn unchecked_look(t: &ChromeTheme) -> (Rgba, Rgba, Rgba) {
-    let sum = |c: Rgba| u32::from(c.r) + u32::from(c.g) + u32::from(c.b);
-    if sum(t.bg) < sum(t.text) {
-        (Rgba::hexa(0, 0.0), t.text_dim, t.text)
-    } else {
-        (BOX_FILL, BOX_BORDER, BOX_BORDER_HOVER)
-    }
-}
+const BOX_RADIUS: f32 = 4.0;
 
 #[derive(IntoElement)]
 pub struct Checkbox {
@@ -98,8 +83,10 @@ impl RenderOnce for Checkbox {
         let focus = own_focus(&self.id, window, cx);
         let checked = self.checked;
         let hovered = self.force == ForcedState::Hover;
-        let (fill, edge, edge_hover) = unchecked_look(&t);
-        let tick = t.accent_contrast;
+        // Unchecked it is an outline, quieter than a checked one (#531); checked it is filled as a
+        // switch that is on.
+        let (edge, edge_hover) = (t.text_faint, t.text);
+        let (fill, tick) = t.switch_colors(true);
         let ringed = self.force == ForcedState::Focus || focus_visible(&focus, window);
         let click = self.on_toggle.clone();
         let key = self.on_toggle.clone();
@@ -108,14 +95,12 @@ impl RenderOnce for Checkbox {
             .flex_none()
             .mt(px(2.0))
             .size(px(BOX_SIDE))
-            .rounded(crate::rpx(2.0))
+            .rounded(crate::rpx(BOX_RADIUS))
             .border_1()
-            .when(checked, |d| d.bg(hsla(t.accent)).border_color(hsla(t.accent)))
-            .when(!checked, |d| {
-                d.bg(hsla(fill)).border_color(hsla(if hovered { edge_hover } else { edge }))
-            })
+            .when(checked, |d| d.bg(hsla(fill)).border_color(hsla(fill)))
+            .when(!checked, |d| d.border_color(hsla(if hovered { edge_hover } else { edge })))
             .relative()
-            .when(ringed, |d| d.child(focus_ring(2.0, 1.0, &t)))
+            .when(ringed, |d| d.child(focus_ring(BOX_RADIUS, 1.0, &t)))
             .when(checked, |d| {
                 d.child(
                     canvas(
@@ -162,8 +147,8 @@ impl RenderOnce for Checkbox {
             .track_focus(&focus)
             .flex()
             .items_start()
-            .gap(px(10.0))
-            .when(!self.dense, |d| d.py(px(10.0)).px(px(14.0)))
+            .gap(px(tokens::SPACE_SM))
+            .when(!self.dense, |d| d.py(px(tokens::SPACE_SM)).px(px(tokens::SPACE_MD)))
             .font_family(ui_font())
             .line_height(gpui::relative(tokens::LINE_HEIGHT))
             .cursor_pointer()
@@ -186,31 +171,5 @@ impl RenderOnce for Checkbox {
                 if checked { s } else { s.border_color(hsla(edge_hover)) }
             }))
             .child(text)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use trunkr_core::contrast::{contrast_ratio, relative_luminance};
-    use trunkr_core::palette::{Rgb, ThemeId};
-
-    use super::{BOX_FILL, unchecked_look};
-
-    #[test]
-    fn an_unchecked_box_is_quiet_in_dark_themes_and_white_in_light_ones() {
-        let lum = |c: trunkr_core::chrome::Rgba| relative_luminance(Rgb { r: c.r, g: c.g, b: c.b });
-        for id in ThemeId::ALL {
-            let t = id.chrome();
-            let (fill, edge, _) = unchecked_look(t);
-            let light = matches!(id, ThemeId::Light | ThemeId::SolarizedLight);
-            assert_eq!(fill == BOX_FILL, light, "{}", id.id());
-            if !light {
-                assert_eq!(fill.a, 0.0, "{}", id.id());
-                for bg in [t.bg, t.bg_elev] {
-                    let ratio = contrast_ratio(lum(edge), lum(bg));
-                    assert!(ratio >= 3.0, "{} border {ratio:.2}", id.id());
-                }
-            }
-        }
     }
 }

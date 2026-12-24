@@ -168,9 +168,7 @@ impl WorktreeList {
         let pane = row.in_use.iter().find_map(|id| self.labels.get(id)).map(String::as_str);
         let line = ListRow::new(("wt-row", at), folder_name(&row.entry.path).to_owned())
             .name_tip(row.entry.path.clone())
-            .meta(row_meta(row, pane))
-            .first(at == 0)
-            .compact(true);
+            .meta(row_meta(row, pane));
         // The main checkout and a worktree a pane runs in get no ✕: git refuses both, and an
         // action that can only fail is worse than none.
         if row.main || !row.in_use.is_empty() {
@@ -194,16 +192,14 @@ impl Render for WorktreeList {
             Some(rows) => rows.iter().enumerate().map(|(at, row)| self.row(at, row, cx)).collect(),
             None => Vec::new(),
         };
-        // A bordered box of rows, scrolling past 320 px.
+        // The rows, scrolling past 320 px, their names in line with the dialog's text.
         let list = (!rows.is_empty()).then(|| {
             div()
                 .flex()
                 .flex_col()
                 .max_h(px(320.0))
-                .mb(px(10.0))
-                .border_1()
-                .border_color(hsla(t.border))
-                .rounded(trunkr_ui::rpx(10.0))
+                .mb(px(12.0))
+                .mx(px(-tokens::SPACE_SM))
                 .overflow_hidden()
                 .child(ScrollArea::new("wt-list", &self.scroll).fit().children(rows))
         });
@@ -269,7 +265,7 @@ impl Workspace {
         opts.body = Some(BODY.into());
         opts.content = Some(list.into());
         // The card.
-        opts.width = 520.0;
+        opts.width = 560.0;
         open_dialog(window, cx, opts, |_, _, _| {});
     }
 

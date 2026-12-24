@@ -94,7 +94,7 @@ pub fn ask(
         opts.body = Some(question_body(&prompt).into());
         opts.dismiss = 0;
         opts.focus = 0;
-        opts.width = 520.0;
+        opts.width = 560.0;
         // #815: ssh's question keeps the base theme's colours under a theme file.
         opts.chrome = Some(crate::theme::asking_chrome(cx));
         // #926: it may come while the window is behind another app: Continue takes no click

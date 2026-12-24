@@ -29,8 +29,8 @@ use trunkr_core::shell::PaneLaunch;
 use trunkr_core::workspaces::{self, MAX_PINNED, Refused};
 use trunkr_ui::text_input_actions::{Down, Left, Paste, Right, Up};
 use trunkr_ui::{
-    HoverLook, MenuFamily, ScrollArea, TextFieldEvent, TextInput, Tip, chrome, focus_ring,
-    hovering, hsla, open_menu, toast, toast_refused, ui_font,
+    HoverLook, MenuFamily, ScrollArea, TextFieldEvent, TextInput, Tip, chrome, hovering, hsla,
+    open_menu, toast, toast_refused, ui_font,
 };
 
 use super::{
@@ -468,15 +468,14 @@ impl Home {
         div()
             .id(id)
             .flex_none()
-            .px(px(5.0))
+            .px(px(4.0))
             .rounded(trunkr_ui::rpx(4.0))
-            .border_1()
-            .border_color(hsla(t.border_active))
+            .bg(hsla(t.button()))
             .hover(move |s| s.bg(hsla(hover)).text_color(hsla(text)))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_dim))
-            .child("re-link")
+            .child("Re-link")
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 let home = cx.weak_entity();
@@ -707,9 +706,7 @@ impl Home {
             .child(
                 div()
                     .flex_none()
-                    .p(px(3.0))
-                    .border_1()
-                    .border_color(hsla(t.border))
+                    .p(px(tokens::SPACE_XS))
                     .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                     .bg(hsla(t.bg_elev.mix(CLEAR, 0.7)))
                     .child(super::sidebar::account_button(true, t, cx)),
@@ -738,10 +735,9 @@ impl Home {
             .mb(px(22.0))
             .bg(hsla(t.bg_elev))
             .border_1()
-            .border_color(hsla(if focused { t.accent } else { t.border_active }))
+            .border_color(hsla(if focused { t.field_focus() } else { t.field_line() }))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
             .cursor(CursorStyle::IBeam)
-            .when(focused, |d| d.child(focus_ring(tokens::RADIUS_LG, 1.0, t)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
@@ -823,11 +819,8 @@ impl Home {
             .px(px(12.0))
             .py(px(10.0))
             .bg(hsla(t.bg_elev))
-            .border_1()
-            .border_color(hsla(t.border))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .when(missing, |d| d.opacity(0.55).hover(|s| s.opacity(1.0)))
-            .when(r.open, |d| d.child(open_stripe(t)))
             .on_click(ask(OpenWorkspace { id: r.id.clone() }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -858,7 +851,7 @@ impl Home {
                     .child(line(detail, tokens::UI_FONT_XS, t.text_dim)),
             );
         // `.start-pin:hover`, eased.
-        let look = HoverLook::bg(t.bg_elev, t.bg_active).border(t.border, t.border_active);
+        let look = HoverLook::bg(t.bg_elev, t.bg_active);
         Tip::new(("home-pin-tip", ix), tip, hovering(("home-pin", ix), card, look))
             .into_any_element()
     }
@@ -942,7 +935,6 @@ impl Home {
             .map(|age| age_label(age, t));
         let row = item(("home-ws", ix), selected, r.missing, t)
             .debug_selector(move || format!("home-ws-row-{ix}"))
-            .when(r.open, |d| d.child(open_stripe(t)))
             .on_click(ask(OpenWorkspace { id: r.id.clone() }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -1020,14 +1012,10 @@ fn action_row(
     glyph: &'static [u8],
     label: &'static str,
     sub: impl Into<SharedString>,
-    accent: bool,
+    main: bool,
     t: &ChromeTheme,
 ) -> Stateful<Div> {
-    let (fg, bg) = if accent {
-        (t.accent, t.accent.mix(CLEAR, 0.16))
-    } else {
-        (t.text_dim, t.text.mix(CLEAR, 0.05))
-    };
+    let (fg, bg) = if main { (t.text, t.button()) } else { (t.text_dim, t.text.mix(CLEAR, 0.05)) };
     div()
         .id(id)
         .group(id)
@@ -1052,7 +1040,7 @@ fn action_row(
                 .child(
                     icon(glyph, 16.0)
                         .text_color(hsla(fg))
-                        .when(!accent, |d| d.group_hover(id, |s| s.text_color(hsla(t.text)))),
+                        .when(!main, |d| d.group_hover(id, |s| s.text_color(hsla(t.text)))),
                 ),
         )
         .child(
@@ -1073,7 +1061,7 @@ fn action_row(
         )
 }
 
-/// A list row's box: the hover fill, the keyboard selection's accent edge, and set back while
+/// A list row's box: the hover fill, the keyboard selection's fill and line, and set back while
 /// its folder is missing here (full strength again under the pointer or the selection).
 fn item(
     id: impl Into<gpui::ElementId>,
@@ -1093,18 +1081,14 @@ fn item(
         .mb(px(4.0))
         .bg(hsla(if selected { t.bg_active } else { t.bg_elev }))
         .border_1()
-        .border_color(hsla(if selected { t.accent } else { t.border }))
+        .border_color(hsla(if selected { t.active_frame() } else { CLEAR }))
         .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
         .when(missing && !selected, |d| d.opacity(0.55).hover(|s| s.opacity(1.0)))
 }
 
 /// A list row's colours under the pointer (`.start-item:hover`), eased; none on the selected one.
 fn item_look(selected: bool, t: &ChromeTheme) -> HoverLook {
-    if selected {
-        HoverLook::default()
-    } else {
-        HoverLook::bg(t.bg_elev, t.bg_active).border(t.border, t.border_active)
-    }
+    if selected { HoverLook::default() } else { HoverLook::bg(t.bg_elev, t.bg_active) }
 }
 
 /// A left-column action's card under the pointer (`.start-action:hover`), eased.
@@ -1125,26 +1109,14 @@ fn column(title: &'static str, count: usize, list: ScrollArea, t: &ChromeTheme) 
         .child(div().flex_1().min_h(px(0.0)).child(list))
 }
 
-/// A workspace open in a tab: the accent stripe along the left edge, the full height and round
-/// with the card's corners (`box-shadow: inset 3px 0 0 var(--accent)`).
-fn open_stripe(t: &ChromeTheme) -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .border_l(px(3.0))
-        .border_color(hsla(t.accent))
-        // Inside the card's 1 px border.
-        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD) - px(1.0))
-}
-
-/// The layout preview: a cell per pane, an SSH pane's in the accent; lit while `group` is under
+/// The layout preview: a cell per pane, an SSH pane's brighter; lit while `group` is under
 /// the pointer or the row is selected.
 fn thumb(w: &Value, group: &'static str, lit: bool, t: &ChromeTheme) -> Div {
     const W: f32 = 46.0;
     const H: f32 = 32.0;
     let cells = lists::thumb_rects(w).into_iter().map(|c| {
         let (base, bright) = if c.ssh {
-            (t.accent.mix(t.bg_active, 0.3), t.accent.mix(t.bg, 0.4))
+            (t.text.mix(t.bg_active, 0.3), t.text.mix(t.bg, 0.4))
         } else {
             (t.bg_active, t.bg)
         };
@@ -1205,20 +1177,14 @@ fn age_label(age: String, t: &ChromeTheme) -> Div {
         .child(age)
 }
 
-/// The "open" tag, or its muted twin "hidden".
+/// "open", or its fainter twin "hidden".
 fn tag(text: &'static str, muted: bool, t: &ChromeTheme) -> Div {
-    let (fg, edge) = if muted { (t.text_dim, t.text_faint) } else { (t.accent, t.accent) };
     div()
         .flex_none()
         .self_start()
         .mt(px(1.0))
-        .px(px(5.0))
-        .rounded(trunkr_ui::rpx(4.0))
-        .border_1()
-        .border_color(hsla(edge))
-        .opacity(0.9)
         .text_size(px(tokens::UI_FONT_XS))
-        .text_color(hsla(fg))
+        .text_color(hsla(if muted { t.text_faint } else { t.text }))
         .child(text)
 }
 
@@ -1263,10 +1229,8 @@ fn section_title(title: &'static str, count: Option<usize>, t: &ChromeTheme) -> 
         .text_size(px(tokens::UI_FONT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(t.text_faint))
-        .child(title.to_uppercase())
-        .children(count.map(|n| {
-            div().ml(px(8.0)).font_weight(FontWeight::MEDIUM).opacity(0.8).child(n.to_string())
-        }))
+        .child(title)
+        .children(count.map(|n| div().ml(px(8.0)).opacity(0.8).child(n.to_string())))
 }
 
 fn empty_note(text: &'static str, t: &ChromeTheme) -> AnyElement {

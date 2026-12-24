@@ -964,7 +964,7 @@ impl FilesPanel {
                 .flex_none()
                 .justify_center()
                 .w(px(12.0))
-                .text_size(px(10.0))
+                .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_faint))
                 .child(if expanded { "▾" } else { "▸" })
         });
@@ -982,11 +982,7 @@ impl FilesPanel {
             .text_color(hsla(t.text))
             .whitespace_nowrap()
             .overflow_hidden()
-            .when(active, |d| {
-                d.bg(hsla(t.bg_active)).child(
-                    div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(hsla(t.accent)),
-                )
-            })
+            .when(active, |d| d.bg(hsla(t.bg_active)))
             .when(!active, |d| d.hover(|s| s.bg(hsla(t.hover))))
             .children(chevron)
             .child(trunkr_ui::cut_text(("files-row-name", ix), name.clone()))
@@ -1131,8 +1127,6 @@ impl Render for FilesPanel {
             .justify_between()
             .px(px(10.0))
             .py(px(8.0))
-            .border_b_1()
-            .border_color(hsla(t.border_soft()))
             .child(
                 trunkr_ui::cut_text("files-title", title)
                     .text_size(px(tokens::UI_FONT_MD))
@@ -1188,8 +1182,6 @@ impl Render for FilesPanel {
                 .gap(px(6.0))
                 .px(px(10.0))
                 .py(px(3.0))
-                .border_b_1()
-                .border_color(hsla(t.border_soft()))
                 .child(Tip::new("files-root-tip", tip, folder).flex_1().min_w(px(0.0)))
                 .when(picked, |d| {
                     d.child(Tip::new("files-home-tip", "Back to the workspace folder", home))

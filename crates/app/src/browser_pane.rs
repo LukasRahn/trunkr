@@ -1156,13 +1156,7 @@ impl BrowserPane {
         let row = container_query(move |room, window, cx| {
             this.update(cx, |this, cx| this.bar_row(room.width.into(), &theme, window, cx))
         });
-        div()
-            .flex_none()
-            .h(px(tallest + 9.0))
-            .bg(hsla(t.bg))
-            .border_b_1()
-            .border_color(hsla(t.border_soft()))
-            .child(row)
+        div().flex_none().h(px(tallest + 8.0)).bg(hsla(t.bg)).child(row)
     }
 
     /// The bar's row in a bar `width` wide.
@@ -1282,8 +1276,9 @@ impl BrowserPane {
                 .child(self.field.clone())
         };
         // The load line, under the address while a page loads.
-        let line = loading
-            .then(|| div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(hsla(t.accent)));
+        let line = loading.then(|| {
+            div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(hsla(t.text_dim))
+        });
         let field = field.children(line);
         let local = (ready && is_local_url(&self.shown.url)).then(|| {
             let badge = tag(div().id("bp-local-tag"), t).child("Local");
@@ -1366,8 +1361,6 @@ impl BrowserPane {
                 .px(px(8.0))
                 .py(px(4.0))
                 .bg(hsla(t.bg))
-                .border_b_1()
-                .border_color(hsla(t.border_soft()))
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" {
                         this.close_find(window, cx);
@@ -1578,7 +1571,7 @@ fn render_quick_start(
     let recents = div().flex().flex_col().w_full().max_w(px(360.0)).children(recents);
     let recents = any_recent.then_some(recents);
     let ports = DEV_PORTS.iter().map(|&(port, server)| {
-        // A server answers on it right now: the chip says so in the accent.
+        // A server answers on it right now: the chip is brighter.
         let up = listening.contains(&port);
         div()
             .id(("bp-port", usize::from(port)))
@@ -1589,7 +1582,7 @@ fn render_quick_start(
             .py(px(6.0))
             .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
             .border_1()
-            .border_color(hsla(if up { t.accent } else { t.border }))
+            .border_color(hsla(if up { t.ring() } else { t.border }))
             .cursor_pointer()
             .hover(move |s| s.bg(hover).border_color(edge))
             .child(
@@ -1602,7 +1595,7 @@ fn render_quick_start(
             .child(
                 div()
                     .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(if up { t.accent } else { t.text_faint }))
+                    .text_color(hsla(if up { t.text } else { t.text_faint }))
                     .child(server),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {

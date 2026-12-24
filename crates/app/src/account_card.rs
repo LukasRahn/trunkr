@@ -682,13 +682,13 @@ fn label(text: &'static str, t: &ChromeTheme) -> gpui::Div {
     div().mb(px(4.0)).text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child(text)
 }
 
-/// Accent text, underlined under the mouse.
+/// A text link (`trunkr_ui::link`).
 pub(crate) fn link(
     id: &'static str,
     text: &'static str,
     t: &ChromeTheme,
 ) -> gpui::Stateful<gpui::Div> {
-    div().id(id).cursor_pointer().text_color(hsla(t.accent)).hover(|s| s.underline()).child(text)
+    trunkr_ui::link(div().id(id), t).child(text)
 }
 
 impl Render for AccountCard {

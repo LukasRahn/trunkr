@@ -459,7 +459,7 @@ impl Workspace {
         let id = card.id;
         let group = SharedString::from(format!("message-{id}"));
         let goes = card.target != Target::None;
-        let accent = hsla(t.accent);
+        let pointed = hsla(t.active_frame());
         let mark = mark_of(card.kind, t)
             .map(|(shape, colour)| trunkr_ui::mark(shape, colour, t.bg_elev, 9.0));
         let title = cut_text(("message-title", id), card.title.clone())
@@ -522,7 +522,7 @@ impl Workspace {
             .border_color(hsla(t.border_active))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
-            .when(goes, |d| d.cursor_pointer().hover(move |s| s.border_color(accent)))
+            .when(goes, |d| d.cursor_pointer().hover(move |s| s.border_color(pointed)))
             .on_hover(cx.listener(move |ws, on: &bool, _, cx| ws.hover_message(id, *on, cx)))
             .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
                 if let Some(card) = ws.take_message(id, cx) {
@@ -655,7 +655,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .size(px(28.0))
-            .rounded(trunkr_ui::rpx(7.0))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
             .cursor_pointer()
             .on_click(cx.listener(move |ws, event: &ClickEvent, window, cx| {
                 ws.open_bell(event.position(), window, cx)

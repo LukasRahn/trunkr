@@ -53,7 +53,7 @@ impl CardLook {
 }
 
 impl Workspace {
-    /// A pane as a card: the header on top, the terminal under it, one line around it in the accent
+    /// A pane as a card: the header on top, the terminal under it, one brighter line around it
     /// while it is the active pane (#754: never its session colour, which shows on the header's
     /// icon only).
     pub(super) fn render_card(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
@@ -185,7 +185,7 @@ impl Workspace {
             .bg(hsla(t.bg))
             .rounded_t(trunkr_ui::inner_rpx(CARD_RADIUS))
             .border_b(trunkr_ui::line())
-            .border_color(hsla(if look.armed { t.danger } else { t.border_soft() }))
+            .border_color(hsla(if look.armed { t.danger } else { Rgba::hexa(0, 0.0) }))
             // A theme's fill (#997) under the header's parts.
             .relative()
             .children(header_fill(cx))
@@ -222,16 +222,18 @@ impl Workspace {
         // active one too.
         let blink = self.blink_color_of(id, cx).filter(|_| !armed && !swap_target);
         let asking = self.asking_pane(id) && !armed;
-        // The active pane shows by its frame alone, always in the accent (#754): its session
-        // colour stays on its header's icon.
+        // The active pane shows by its frame alone, whatever its session colour (#754): that stays
+        // on its header's icon.
         let border = if armed {
             t.danger
         } else if swap_target {
-            t.accent
+            t.ring()
         } else if let Some(colour) = blink {
             colour
-        } else if asking || active {
-            t.accent
+        } else if asking {
+            t.ring()
+        } else if active {
+            t.active_frame()
         } else {
             t.border
         };
@@ -247,7 +249,7 @@ impl Workspace {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let accent = hsla(t.accent);
+        let over = hsla(t.ring());
         card.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _: &MouseDownEvent, window, cx| {
@@ -272,10 +274,10 @@ impl Workspace {
         .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
             this.drop_on_pane(drag.pane, id, window, cx)
         }))
-        // Files from the OS: the frame wears the swap target's accent while they are over it, and
+        // Files from the OS: the frame wears the swap target's look while they are over it, and
         // a drop types their paths. A pane drag is another type, so a file drop can neither swap
         // nor split, and a pane drag never types a path.
-        .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(accent))
+        .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(over))
         .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
             this.drop_files(id, paths, window, cx)
         }))
@@ -285,11 +287,11 @@ impl Workspace {
     fn card_lines(&self, card: Stateful<Div>, look: CardLook, t: &ChromeTheme) -> Stateful<Div> {
         let pane = look.pane;
         card
-            // The swap target's 2 px accent line inside its frame. A pane whose card is up wears it
+            // The swap target's 2 px line inside its frame. A pane whose card is up wears it
             // too (#557): the active pane's 1 px frame is not mistaken for it.
             .when(look.swap_target() || look.asking, |d| {
-                let ring = inset_line(2.0, t.accent);
-                d.child(ring.debug_selector(move || format!("accent-ring-{pane}")))
+                let ring = inset_line(2.0, t.ring());
+                d.child(ring.debug_selector(move || format!("ask-ring-{pane}")))
             })
             // The blink: a line inside the frame swelling from 1 to 2 px and back (`needs-you`);
             // while it does not run (nothing may move), a still 1 px line in its colour.
@@ -360,9 +362,9 @@ impl Workspace {
         let line = if look.armed {
             t.danger
         } else if look.swap_target() {
-            t.accent
+            t.ring()
         } else {
-            t.border_soft()
+            Rgba::hexa(0, 0.0)
         };
         div()
             .id(("header", id))
@@ -401,7 +403,7 @@ impl Workspace {
             .children(self.render_mark(id, &frame, t, cx))
             .child(
                 header_group(HINTS_GIVE_WAY, &frame)
-                    .when(look.swap_target(), |d| d.child(hint_pill("Swap", t.accent, &frame)))
+                    .when(look.swap_target(), |d| d.child(hint_pill("Swap", t.text, &frame)))
                     .when(look.armed, |d| {
                         d.child(hint_pill("Press again to close", t.danger, &frame))
                     }),
@@ -905,15 +907,15 @@ fn inset_line(width: f32, colour: Rgba) -> Div {
         .border_color(hsla(colour))
 }
 
-/// The half of a pane an edge drop gives the dragged pane: accent at 30 %, a 2 px accent line,
-/// the card's radius on the corners it shares with it.
+/// The half of a pane an edge drop gives the dragged pane: tinted, a 2 px line round it, the
+/// card's radius on the corners it shares with it.
 fn edge_preview(edge: Edge, t: &ChromeTheme) -> Div {
     let r = trunkr_ui::inner_rpx(CARD_RADIUS);
     let half = div()
         .absolute()
-        .bg(hsla(t.accent.with_alpha(0.3)))
+        .bg(hsla(t.text.with_alpha(0.14)))
         .border(px(2.0))
-        .border_color(hsla(t.accent));
+        .border_color(hsla(t.ring()));
     match edge {
         Edge::Left => half.left_0().top_0().bottom_0().w(relative(0.5)).rounded_l(r),
         Edge::Right => half.right_0().top_0().bottom_0().w(relative(0.5)).rounded_r(r),
@@ -1032,10 +1034,10 @@ mod tests {
         cx.debug_bounds(format!("{what}-{pane}").leak()).expect("it is drawn")
     }
 
-    /// #754: the active pane shows by its frame alone, in the accent even when it has a session
+    /// #754: the active pane shows by its frame alone, in the same colour when it has a session
     /// colour; the other pane's frame is the plain border. Its session colour stays on its icon.
     #[gpui::test]
-    fn the_active_pane_shows_by_an_accent_frame_alone(cx: &mut TestAppContext) {
+    fn the_active_pane_shows_by_its_frame_alone(cx: &mut TestAppContext) {
         let (view, cx) = two_panes(cx);
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
@@ -1044,7 +1046,7 @@ mod tests {
                 ws.tabs.set_color(active, Some("#d98a8a"));
                 let t = *chrome(cx);
                 assert!(ws.session_colour(active).is_some(), "the colour is set");
-                assert_eq!(ws.card_look(active, &t, cx).border, t.accent);
+                assert_eq!(ws.card_look(active, &t, cx).border, t.active_frame());
                 assert_eq!(ws.card_look(other, &t, cx).border, t.border);
             })
         });

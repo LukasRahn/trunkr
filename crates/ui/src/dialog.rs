@@ -66,7 +66,7 @@ pub struct DialogOptions<T> {
     /// What gets the focus on opening instead of a button (a form's first field).
     pub focus_view: Option<FocusHandle>,
     pub close_button: bool,
-    /// The card's content width; padding and border come on top.
+    /// The card's whole width: 440 for a question, up to 560 for a form.
     pub width: f32,
     /// Its colours instead of the window's: a question that asks for a yes keeps the base theme's
     /// under a theme file (#815).
@@ -77,6 +77,9 @@ pub struct DialogOptions<T> {
     /// on the backdrop then. Esc and the ✕ still close it.
     pub guarded: bool,
 }
+
+/// How wide a question is.
+pub const WIDTH: f32 = 440.0;
 
 /// How long a guarded dialog takes no choice after it, or its window, came up.
 pub const GUARD: Duration = Duration::from_millis(500);
@@ -93,7 +96,7 @@ impl<T> DialogOptions<T> {
             focus: 0,
             focus_view: None,
             close_button: false,
-            width: 380.0,
+            width: WIDTH,
             chrome: None,
             guarded: false,
         }
@@ -261,9 +264,8 @@ impl Render for DialogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.chrome.unwrap_or(*chrome(cx));
         let view = window.viewport_size();
-        // `width` plus 2 × 20 px padding and 2 × 1 px border. Never wider than the window less 40
-        // px.
-        let width = px(self.width + 2.0 * 20.0 + 2.0).min(view.width - px(40.0));
+        // Never wider than the window less 40 px.
+        let width = px(self.width).min(view.width - px(40.0));
         // Never taller than the window less 2 × 40 px: the title, the text and the buttons keep
         // their height, and only the content scrolls.
         let max_height = (view.height - px(80.0)).max(px(0.0));
@@ -295,10 +297,10 @@ impl Render for DialogView {
             .flex_col()
             .w(width)
             .max_h(max_height)
-            .p(px(20.0))
+            .p(px(tokens::SPACE_XL))
             .bg(hsla(t.bg_elev))
             .border(crate::line())
-            .border_color(hsla(t.border_active))
+            .border_color(hsla(t.border))
             .rounded(crate::rpx(tokens::RADIUS_LG))
             .shadow(vec![shadow(tokens::SHADOW_MODAL)])
             .font_family(ui_font())
@@ -309,8 +311,9 @@ impl Render for DialogView {
             .child(
                 div()
                     .flex_none()
-                    .mb(px(8.0))
-                    .when(self.close.is_some(), |d| d.pr(px(24.0)))
+                    // Closer to its text than to a field's label.
+                    .mb(px(if self.body.is_some() { tokens::SPACE_SM } else { tokens::SPACE_LG }))
+                    .when(self.close.is_some(), |d| d.pr(px(tokens::SPACE_XL)))
                     .min_w(px(0.0))
                     .text_size(px(tokens::UI_FONT_LG))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -320,7 +323,7 @@ impl Render for DialogView {
             .children(self.body.clone().map(|body| {
                 div()
                     .flex_none()
-                    .mb(px(18.0))
+                    .mb(px(tokens::SPACE_LG))
                     .text_size(px(tokens::UI_FONT_MD))
                     .line_height(relative(1.5))
                     .text_color(hsla(t.text_dim))
@@ -334,7 +337,13 @@ impl Render for DialogView {
             }))
             .children(self.footer.clone().map(|footer| div().flex_none().child(footer)))
             .child(
-                div().flex().flex_none().flex_wrap().justify_end().gap(px(10.0)).children(buttons),
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(tokens::SPACE_SM))
+                    .children(buttons),
             )
             // Where the card is, for a flash under it.
             .child(
@@ -350,7 +359,8 @@ impl Render for DialogView {
                 .inset_0(),
             )
             .children(self.close.clone().map(|handle| {
-                div().absolute().top(px(10.0)).right(px(10.0)).child(
+                // Level with the title, its glyph above the last button's edge.
+                div().absolute().top(px(20.0)).right(px(tokens::SPACE_LG)).child(
                     IconButton::new("dialog-close", IconKind::Close, "✕")
                         .chrome(t)
                         .focus_handle(&handle)
@@ -486,6 +496,7 @@ pub struct CardOptions {
     pub content: AnyView,
     /// What gets the focus on opening (the form's first field).
     pub focus: FocusHandle,
+    /// The card's whole width, as [`DialogOptions::width`].
     pub width: f32,
     pub can_dismiss: Option<CanDismiss>,
     /// The ✕; without it, and with `can_dismiss` saying no, only the content closes the card.

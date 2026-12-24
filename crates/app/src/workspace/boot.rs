@@ -21,7 +21,7 @@ const FADE_MS: u64 = 220;
 
 pub(super) fn screen(t: &ChromeTheme, fading: bool, cx: &App) -> AnyElement {
     let slider =
-        div().absolute().top(px(0.0)).h_full().rounded(trunkr_ui::rpx(2.0)).bg(hsla(t.accent));
+        div().absolute().top(px(0.0)).h_full().rounded(trunkr_ui::rpx(2.0)).bg(hsla(t.text_dim));
     let slider = if motion::moving(cx) {
         slider
             .w(px(SLIDER_WIDTH))

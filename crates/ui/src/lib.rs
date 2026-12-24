@@ -86,7 +86,7 @@ pub use style::{
 pub use text_field::{AreaLook, FieldLook, TextArea, TextField, TextFieldOptions};
 pub use text_input::{TextFieldEvent, TextInput, submit_on_enter};
 pub use theme::{
-    Chrome, chrome, focus_ring, focus_visible, has_font, hsla, init_fonts, installed_font,
+    Chrome, chrome, focus_ring, focus_visible, has_font, hsla, init_fonts, installed_font, link,
     mono_font, shadow, term_font, ui_font,
 };
 pub use tooltip::{InfoTip, LinkText, Tip, cut_text, info_tip, link_text};

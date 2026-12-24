@@ -1,7 +1,10 @@
 //! The chrome theme as a gpui global, and the conversions from `trunkr_core::chrome`.
 
 use gpui::{App, BoxShadow, Div, FocusHandle, Global, Hsla, Window, div, point, prelude::*, px};
-use trunkr_core::chrome::{ChromeTheme, Rgba, tokens::Shadow};
+use trunkr_core::chrome::{
+    ChromeTheme, Rgba,
+    tokens::{self, Shadow},
+};
 
 /// The active chrome theme. Set by `trunkr_ui::init`; the theme switch (#8) replaces it.
 pub struct Chrome(pub ChromeTheme);
@@ -18,26 +21,36 @@ pub fn hsla(c: Rgba) -> Hsla {
     gpui::Rgba { r: ch(c.r), g: ch(c.g), b: ch(c.b), a: c.a }.into()
 }
 
-/// The focus ring, 3 px, outside the element only. A gpui shadow would also fill a transparent
-/// element's inside, so the ring is a frame around it. `radius` and `border` are the element's own;
-/// the ring starts where its border ends.
+/// The focus ring, 2 px wide and 1 px off the element, outside it only. A gpui shadow would also
+/// fill a transparent element's inside, so the ring is a frame around it. `radius` and `border` are
+/// the element's own.
 pub fn focus_ring(radius: f32, border: f32, t: &ChromeTheme) -> Div {
-    let width = trunkr_core::chrome::tokens::RING_WIDTH;
-    let out = px(-(border + width));
+    let reach = tokens::RING_GAP + tokens::RING_WIDTH;
+    let out = px(-(border + reach));
     div()
         .absolute()
         .top(out)
         .left(out)
         .right(out)
         .bottom(out)
-        // Around the corner: its radius grows by the ring's width, unless it is square.
+        // Around the corner: its radius grows by the ring's reach, unless it is square.
         .rounded(if crate::style::rpx(radius) > px(0.0) {
-            crate::style::rpx(radius) + px(width)
+            crate::style::rpx(radius) + px(reach)
         } else {
             px(0.0)
         })
-        .border_3()
+        .border(px(tokens::RING_WIDTH))
         .border_color(hsla(t.ring()))
+}
+
+/// `el` as a text link: the text's colour with a line under it at 40 %, whole under the pointer.
+pub fn link<E: Styled + InteractiveElement>(el: E, t: &ChromeTheme) -> E {
+    let (text, line) = t.link();
+    el.cursor_pointer()
+        .text_color(hsla(text))
+        .underline()
+        .text_decoration_color(hsla(line))
+        .hover(move |s| s.underline().text_decoration_color(hsla(text)))
 }
 
 /// Focused, and the last input came from the keyboard.

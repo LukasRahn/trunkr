@@ -164,11 +164,10 @@ impl Workspace {
             } else {
                 format!("{n} queued prompts. Run one after another as this agent finishes")
             };
-            let accent = t.accent;
-            let tag =
-                menu_tag(("queue", pane), accent, accent, frame, t, cx, Self::open_queue_menu)
-                    .child(icon(icons::QUEUE, 12.0).text_color(hsla(accent)))
-                    .child(n.to_string());
+            let (dim, lit) = (t.text_dim, t.text);
+            let tag = menu_tag(("queue", pane), dim, lit, frame, t, cx, Self::open_queue_menu)
+                .child(icon(icons::QUEUE, 12.0).text_color(hsla(dim)))
+                .child(n.to_string());
             let tag = Tip::new(("queue-tip", pane), tip, tag);
             parts.push(header_part(frame).child(tag).into_any());
         }

@@ -142,8 +142,6 @@ impl SettingsPanel {
                 rows.iter().map(|(live, s)| session_row(profile, s, *live, t, cx)).collect()
             }
         };
-        let line = |i: usize| div().when(i > 0, |d| d.border_t_1().border_color(hsla(t.border)));
-        let rows = rows.into_iter().enumerate().map(|(i, row)| line(i).child(row));
         Some(div().pl(px(14.0)).flex().flex_col().children(rows).into_any_element())
     }
 }

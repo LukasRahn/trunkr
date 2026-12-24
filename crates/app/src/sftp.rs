@@ -568,7 +568,7 @@ impl SftpWindow {
         opts.content = Some(all.clone().into());
         opts.dismiss = 3;
         opts.focus = 3;
-        opts.width = 520.0;
+        opts.width = 560.0;
         // #926: it comes mid-transfer, also behind another app; Replace overwrites.
         opts.guarded = true;
         let this = cx.weak_entity();
@@ -679,7 +679,7 @@ impl SftpWindow {
         let colour = match s.state {
             State::Failed => t.danger,
             State::Done => t.text_dim,
-            _ => t.accent,
+            _ => t.text,
         };
         let bar = div()
             .w(px(140.0))
@@ -785,10 +785,8 @@ impl Render for SftpWindow {
         let t = *chrome(cx);
         let transfers = self.render_transfers(&t, cx);
         // The window's title bar (`body.sftp-window .settings-header`): it moves the window.
-        let header = window_chrome::drag_bar(&t, window_chrome::TITLE_BAR_HEIGHT + 1.0, 14.0)
+        let header = window_chrome::drag_bar(&t, window_chrome::TITLE_BAR_HEIGHT, 14.0)
             .gap(px(10.0))
-            .border_b_1()
-            .border_color(hsla(t.border_soft()))
             .text_size(px(tokens::UI_FONT_LG))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(crate::icons::mark(16.0))

@@ -256,7 +256,7 @@ fn recovery_key(key: &str, done_toast: &'static str, window: &mut Window, cx: &m
             title: "Save your recovery key".into(),
             content: view.clone().into(),
             focus,
-            width: 380.0,
+            width: 440.0,
             close_button: false,
             can_dismiss: Some(Rc::new(|_| false)),
         },

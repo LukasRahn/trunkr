@@ -343,7 +343,7 @@ impl PromptList {
         match &self.asking {
             // Which prompt the gaps are for, as a section's heading.
             Some(asking) => {
-                let title = cut_text("prompt-asking-title", asking.title.to_uppercase());
+                let title = cut_text("prompt-asking-title", asking.title.clone());
                 vec![heading("", true, t.text_faint).child(title).into_any_element(), line]
             }
             None => vec![line],

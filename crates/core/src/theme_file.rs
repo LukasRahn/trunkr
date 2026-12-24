@@ -31,21 +31,24 @@ pub const STATE_DEFAULTS: [u32; 6] = [0x5fa3a3, 0xd9b06c, 0x6c9ed9, 0x6e6e6e, 0x
 /// The chrome's colours a file can set, in `ChromeTheme`'s order, with where each shows.
 pub const CHROME_KEYS: [(&str, &str); 17] = [
     ("bg", "the window's background: title bar, tabs, sidebar, pane headers"),
-    ("bgElev", "what is raised over it: cards, menus, dialogs, tooltips"),
+    ("bgElev", "what is raised over it: cards, menus, dialogs, tooltips, text fields"),
     (
         "bgActive",
-        "a selected row, a button's and a text field's fill, and the current tab without `style.activeTab`",
+        "the chosen row, a button's fill (one step lighter), and the current tab without `style.activeTab`",
     ),
     ("ground", "behind the panes, between bg and bgElev"),
-    ("border", "lines between parts and around controls"),
-    ("borderActive", "the active pane's frame, a focused control's border"),
-    ("text", "the main text"),
+    ("border", "the lines around panes, cards, menus, messages and dialogs"),
+    ("borderActive", "the active pane's frame and the line around the field in use"),
+    (
+        "text",
+        "the main text, and what is neutral: links, a switch that is on, a check mark, the focus ring",
+    ),
     ("textDim", "secondary text: details, hints"),
     ("textFaint", "the faintest text: counts, captions"),
     ("hover", "the tint under the mouse (transparent: #rrggbbaa)"),
     ("scroll", "a scroll bar's thumb"),
     ("scrollHover", "a scroll bar's thumb under the mouse"),
-    ("accent", "primary buttons, switches, the focus ring, links"),
+    ("accent", "the primary button and the bar beside the chosen worktree, nothing else"),
     ("accentContrast", "text on the accent"),
     ("danger", "errors, Delete and End buttons, removed diff lines"),
     ("warning", "warnings"),
@@ -95,7 +98,7 @@ pub const SYNTAX_KEYS: [(&str, &str); 11] = [
     ("meta", "meta and preprocessor lines"),
 ];
 
-/// The agents' state colours (sidebar, tabs, pane headers, Activity), in [`STATE_DEFAULTS`]' order.
+/// The agents' state colours (sidebar, tabs, pane headers), in [`STATE_DEFAULTS`]' order.
 /// The last three colour nothing any more: a file that sets them stays good.
 pub const STATE_KEYS: [(&str, &str); 6] = [
     ("working", "an agent at work"),
@@ -535,10 +538,9 @@ fn guide_with(gallery: bool) -> String {
         ### `chrome`: the window\n\n{chrome}\n\
         ### `terminal`: every terminal pane\n\n{terminal}\n\
         ### `syntax`: code in Files and the SFTP editor\n\n{syntax}\n\
-        ### `states`: the agents' states (sidebar dots, tabs, pane headers, Activity)\n\n{states}\n\
-        Keeps its colours in every theme: the title bar cat's pixel art, the \
-        account's dot, the check box, \
-        Windows' close button, the dialogs' backdrop and the browser start page's tiles.\n\n\
+        ### `states`: the agents' states (their marks, and the frame of a pane that needs the user)\n\n{states}\n\
+        Keeps its colours in every theme: the logo, the title bar cat's pixel art, Windows' close \
+        button, the dialogs' backdrop and the browser start page's tiles.\n\n\
         {style}\n\
         ## Checking your work\n\n\
         After a save, wait about two seconds, then read `PROBLEMS.txt` in this folder. Its first \

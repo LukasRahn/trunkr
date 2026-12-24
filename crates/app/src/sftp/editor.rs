@@ -251,13 +251,11 @@ impl Render for Editor {
             .gap(px(8.0))
             .px(px(10.0))
             .py(px(6.0))
-            .border_b_1()
-            .border_color(hsla(t.border_soft()))
             .child(
                 div()
                     .size(px(7.0))
                     .rounded_full()
-                    .bg(hsla(t.accent))
+                    .bg(hsla(t.text_dim))
                     .when(!self.dirty, |d| d.invisible()),
             )
             .child(
