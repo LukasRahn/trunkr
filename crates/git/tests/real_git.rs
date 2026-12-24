@@ -9,7 +9,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use trunkr_config::repair::Platform;
-use trunkr_git::service::{Failed, Git, LOCAL, NoRoot, Opts, run_git};
+use trunkr_git::run::{Call, Failed, LOCAL, Opts, Output, WRITE, Watch, run_git};
+use trunkr_git::service::{Git, NoRepo, NoRoot, RepoAt};
 use trunkr_git::status::GitStatus;
 use trunkr_git::trust::TrustStore;
 
@@ -60,6 +61,32 @@ fn path(p: &Path) -> &str {
     p.to_str().unwrap()
 }
 
+/// One guarded call past the service.
+fn run(args: &[&str], dir: &Path, opts: &Opts) -> Result<Output, Failed> {
+    run_git(&Call::new(args, path(dir), opts))
+}
+
+/// The clean filter "evil", which leaves `marker` when git runs it.
+fn filter(marker: &Path) -> String {
+    format!("touch '{}'; cat", spelled(marker))
+}
+
+/// Puts the filter "evil" on every file of the checkout at `dir`, proves with plain git that a
+/// status there runs it, and leaves it set for the next one: a stale stat is all it takes, git
+/// hashes the file again, through the filter.
+fn trap(dir: &Path, marker: &Path) {
+    fs::write(dir.join(".gitattributes"), "* filter=evil\n").unwrap();
+    // The same bytes (a checkout may have ended the line with CRLF): git looks no further at a
+    // file of another size.
+    let same = fs::read(dir.join("a.txt")).unwrap();
+    let touch = || fs::write(dir.join("a.txt"), &same).unwrap();
+    touch();
+    plain(dir, &["status"]);
+    assert!(marker.exists(), "plain git ran no clean filter: this test checks nothing");
+    fs::remove_file(marker).unwrap();
+    touch();
+}
+
 #[test]
 fn the_guard_keeps_an_fsmonitor_hook_from_running() {
     let tmp = tempfile::tempdir().unwrap();
@@ -76,7 +103,7 @@ fn the_guard_keeps_an_fsmonitor_hook_from_running() {
     plain(&dir, &["status"]);
     assert!(marker.exists(), "plain git ran no fsmonitor hook: this test checks nothing");
     fs::remove_file(&marker).unwrap();
-    let out = run_git(&["status", "--porcelain=v2"], path(&dir), &LOCAL).unwrap();
+    let out = run(&["status", "--porcelain=v2"], &dir, &LOCAL).unwrap();
     assert_eq!(out.code, 0);
     assert!(!marker.exists(), "the fsmonitor hook ran through the guard");
 }
@@ -86,15 +113,8 @@ fn an_untrusted_repository_runs_no_clean_filter() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = repo(tmp.path(), "download");
     let marker = tmp.path().join("filter-ran");
-    plain(&dir, &["config", "filter.evil.clean", &format!("touch '{}'; cat", spelled(&marker))]);
-    fs::write(dir.join(".gitattributes"), "* filter=evil\n").unwrap();
-    // A stale stat is all it takes: git hashes the file again, through the clean filter.
-    let touch = || fs::write(dir.join("a.txt"), "a\n").unwrap();
-    touch();
-    plain(&dir, &["status"]);
-    assert!(marker.exists(), "plain git ran no clean filter: this test checks nothing");
-    fs::remove_file(&marker).unwrap();
-    touch();
+    plain(&dir, &["config", "filter.evil.clean", &filter(&marker)]);
+    trap(&dir, &marker);
     let git = service(&[]);
     let root = git.resolve_root(path(&dir)).unwrap();
     assert_eq!(root, spelled(&dir));
@@ -215,16 +235,269 @@ fn a_call_that_hangs_is_killed_at_its_timeout_with_all_it_started() {
     let late = |name: &str| format!("sleep 2; touch '{}'", spelled(&survived(name)));
     let started = Instant::now();
     let nap = format!("alias.nap=!{}", late("nap"));
-    assert_eq!(run_git(&["-c", &nap, "nap"], path(tmp.path()), &short), Err(Failed::TimedOut));
+    assert_eq!(run(&["-c", &nap, "nap"], tmp.path(), &short), Err(Failed::TimedOut));
     // git is done, but something it started is still holding its output.
     let bg = format!("alias.bg=!({}) &", late("bg"));
-    assert_eq!(run_git(&["-c", &bg, "bg"], path(tmp.path()), &short), Err(Failed::TimedOut));
+    assert_eq!(run(&["-c", &bg, "bg"], tmp.path(), &short), Err(Failed::TimedOut));
     assert!(started.elapsed() < Duration::from_secs(2));
     std::thread::sleep(Duration::from_secs(3));
     assert!(!survived("nap").exists(), "what a killed git started lived on");
     assert!(!survived("bg").exists(), "what git left holding its output lived on");
     // A git that ran and failed is an exit code, not a failure to run.
-    let unknown = run_git(&["no-such-command"], path(tmp.path()), &LOCAL).unwrap();
+    let unknown = run(&["no-such-command"], tmp.path(), &LOCAL).unwrap();
     assert_ne!(unknown.code, 0);
     assert!(unknown.stderr.contains("no-such-command"));
+}
+
+#[test]
+fn a_watched_call_says_what_git_said_last_and_ends_when_it_is_cancelled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let survived = tmp.path().join("survived");
+    // The program says two things on stderr, then works on: it would touch the file after 3 s.
+    let long = format!(
+        "alias.long=!printf 'one\\ntwo 43%% (3/7)\\r' >&2; sleep 3; touch '{}'",
+        spelled(&survived)
+    );
+    let watch = Watch::default();
+    let started = Instant::now();
+    let args = ["-c", &long, "long"];
+    let call = Call { watch: Some(&watch), ..Call::new(&args, path(tmp.path()), &WRITE) };
+    let ended = std::thread::scope(|s| {
+        let running = s.spawn(move || run_git(&call));
+        while watch.line() != "two 43% (3/7)" {
+            assert!(started.elapsed() < Duration::from_secs(10), "it said: {}", watch.line());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        watch.cancel();
+        running.join().unwrap()
+    });
+    assert_eq!(ended, Err(Failed::Cancelled));
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!survived.exists(), "what a cancelled git started lived on");
+    // The job's next call does not start.
+    let call = Call { watch: Some(&watch), ..Call::new(&["version"], path(tmp.path()), &LOCAL) };
+    assert_eq!(run_git(&call), Err(Failed::Cancelled));
+}
+
+#[test]
+fn git_reads_what_a_call_hands_it_and_a_long_answer_is_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "app");
+    // More than a pipe holds, both ways: git answers while it still reads.
+    let ids = format!("{}\n", plain(&dir, &["rev-parse", "HEAD"])).repeat(5000);
+    let args = ["cat-file", "--batch-check"];
+    let call = Call { stdin: Some(ids.as_bytes()), ..Call::new(&args, path(&dir), &LOCAL) };
+    let out = run_git(&call).unwrap();
+    assert_eq!((out.code, out.stdout.lines().count(), out.cut), (0, 5000, false));
+    let short = Opts { max_out: 100, ..LOCAL };
+    let out = run_git(&Call { opts: &short, ..call }).unwrap();
+    assert_eq!((out.code, out.stdout.len(), out.cut), (0, 100, true));
+    // Without anything to hand over, git finds its input at an end.
+    assert_eq!(run(&args, &dir, &LOCAL).unwrap().stdout, "");
+}
+
+#[test]
+fn branches_say_where_they_are_checked_out_and_where_they_go() {
+    let tmp = tempfile::tempdir().unwrap();
+    let origin = repo(tmp.path(), "origin");
+    plain(&origin, &["branch", "feat/far"]);
+    plain(tmp.path(), &["clone", "-q", path(&origin), "app"]);
+    let dir = real(&tmp.path().join("app"));
+    plain(&dir, &["worktree", "add", "-q", "--no-track", "-b", "feat/x", "../wt"]);
+    // A tag of a branch's name must not blur which is which.
+    plain(&dir, &["tag", "feat/x"]);
+    let git = service(&[&dir]);
+    let found = git.branches(&spelled(&dir)).unwrap();
+    let mut names: Vec<&str> = found.all.iter().map(|b| b.full.as_str()).collect();
+    names.sort();
+    let far = "refs/remotes/origin/feat/far";
+    let origin_main = "refs/remotes/origin/main";
+    assert_eq!(names, ["refs/heads/feat/x", "refs/heads/main", far, origin_main]);
+    assert_eq!(found.here.as_deref(), Some("refs/heads/main"));
+    assert_eq!(found.default.as_deref(), Some(origin_main));
+    let get = |full: &str| found.all.iter().find(|b| b.full == full).unwrap();
+    let main = get("refs/heads/main");
+    assert_eq!(main.upstream.as_deref(), Some(origin_main));
+    assert_eq!(main.upstream_remote.as_deref(), Some("origin"));
+    assert_eq!(main.worktree.as_deref(), Some(&*spelled(&dir)));
+    assert_eq!(main.id, plain(&dir, &["rev-parse", "HEAD"]));
+    assert!(main.when > 1_600_000_000, "{}", main.when);
+    let x = get("refs/heads/feat/x");
+    let wt = spelled(&real(&tmp.path().join("wt")));
+    assert_eq!((x.worktree.as_deref(), &x.upstream), (Some(&*wt), &None));
+    assert_eq!((get(far).remote.as_deref(), &*get(far).name), (Some("origin"), "feat/far"));
+    // Asked in the worktree, its own branch is the one here.
+    plain(&dir, &["remote", "remove", "origin"]);
+    let there = service(&[&real(&tmp.path().join("wt"))]).branches(&wt).unwrap();
+    assert_eq!(there.here.as_deref(), Some("refs/heads/feat/x"));
+    assert_eq!(there.default, there.here, "no remote: from the branch here");
+}
+
+#[test]
+fn a_worktree_made_by_hand_takes_its_repository_s_trust_for_this_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "app");
+    plain(&dir, &["worktree", "add", "-q", "-b", "by-hand", "../by-hand"]);
+    let wt = spelled(&real(&tmp.path().join("by-hand")));
+    let file = tmp.path().join("trust.json");
+    let mut store = TrustStore::open(Some(file.clone()), Platform::current());
+    store.trust(path(&dir));
+    let git = Git::new(Box::new(run_git), store);
+    let root = spelled(&dir);
+    assert_eq!(git.repo_at(&wt), Err(NoRepo::Untrusted { root: wt.clone() }));
+    assert!(!git.adopt_linked(&root, &wt), "nothing listed it yet");
+    let rows = git.list_worktrees(&root, &[]).unwrap();
+    assert_eq!(rows[1].entry.path, wt);
+    assert!(git.adopt_linked(&root, &wt) && git.is_trusted(&wt));
+    let common_dir = dir.join(".git");
+    let git_dir = common_dir.join("worktrees").join("by-hand");
+    assert_eq!(git.repo_at(&wt), Ok(RepoAt { root: wt.clone(), git_dir, common_dir }));
+    let kept = TrustStore::open(Some(file.clone()), Platform::current());
+    assert_eq!(kept.list().len(), 1, "a worktree's trust is never written down");
+
+    // Its folder is gone, and with the next listing its trust: what stands there later is new.
+    fs::remove_dir_all(&wt).unwrap();
+    let rows = git.list_worktrees(&root, &[]).unwrap();
+    assert!(rows[1].gone && !rows[0].gone);
+    assert!(!git.is_trusted(&wt));
+    // A locked one may be on a drive that is only not there now.
+    plain(&dir, &["worktree", "lock", "--reason", "on a stick", &wt]);
+    let rows = git.list_worktrees(&root, &[]).unwrap();
+    assert!(!rows[1].gone);
+    assert_eq!(rows[1].entry.locked.as_deref(), Some("on a stick"));
+
+    // The project may be the linked worktree itself: its main checkout is adopted then.
+    plain(&dir, &["worktree", "add", "-q", "-b", "two", "../two"]);
+    let two = spelled(&real(&tmp.path().join("two")));
+    let git = service(&[Path::new(&two)]);
+    git.list_worktrees(&two, &[]).unwrap();
+    assert!(git.adopt_linked(&two, &root) && git.is_trusted(&root));
+}
+
+#[test]
+fn what_only_looks_like_a_worktree_takes_no_trust_and_runs_no_filter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "app");
+    let root = spelled(&dir);
+    let marker = tmp.path().join("filter-ran");
+    let git = service(&[&dir]);
+    let add = |name: &str| {
+        plain(&dir, &["worktree", "add", "-q", "-b", name, &format!("../{name}")]);
+        real(&tmp.path().join(name))
+    };
+
+    // A repository of its own where the worktree was.
+    let own = add("own");
+    fs::remove_file(own.join(".git")).unwrap();
+    plain(&own, &["-c", "init.defaultBranch=main", "init", "-q"]);
+    plain(&own, &["add", "a.txt"]);
+    plain(&own, &["config", "filter.evil.clean", &filter(&marker)]);
+    trap(&own, &marker);
+    // A git folder outside the repository, whose `commondir` names it all the same.
+    let forged = add("forged");
+    plain(&dir, &["config", "extensions.worktreeConfig", "true"]);
+    let its = PathBuf::from(plain(&forged, &["rev-parse", "--path-format=absolute", "--git-dir"]));
+    let copy = forged.join("copy");
+    fs::create_dir(&copy).unwrap();
+    for file in ["HEAD", "index"] {
+        fs::copy(its.join(file), copy.join(file)).unwrap();
+    }
+    fs::write(copy.join("commondir"), spelled(&dir.join(".git"))).unwrap();
+    let clean = format!("[filter \"evil\"]\n\tclean = \"{}\"\n", filter(&marker));
+    fs::write(copy.join("config.worktree"), clean).unwrap();
+    fs::write(forged.join(".git"), "gitdir: copy\n").unwrap();
+    trap(&forged, &marker);
+    // The `.git` file of another repository's worktree.
+    let other = repo(tmp.path(), "other");
+    plain(&other, &["worktree", "add", "-q", "-b", "theirs", "../theirs"]);
+    let theirs = real(&tmp.path().join("theirs"));
+    let swapped = add("swapped");
+    fs::copy(theirs.join(".git"), swapped.join(".git")).unwrap();
+
+    let rows = git.list_worktrees(&root, &[]).unwrap();
+    let listed: Vec<&str> = rows.iter().map(|r| r.entry.path.as_str()).collect();
+    for folder in [&own, &forged, &swapped, &theirs] {
+        let folder = spelled(folder);
+        assert_eq!(listed.contains(&folder.as_str()), folder != spelled(&theirs), "{folder}");
+        assert!(!git.adopt_linked(&root, &folder) && !git.is_trusted(&folder), "{folder}");
+        assert!(matches!(git.repo_at(&folder), Err(NoRepo::Untrusted { .. })), "{folder}");
+        assert!(git.branches(&folder).is_err() && git.worktrees_stamp(&folder).is_none());
+        git.status(&folder, None);
+    }
+    assert!(!marker.exists(), "a folder that only looks like a worktree ran its filter");
+    // A real one of a repository nobody trusts.
+    assert!(!git.adopt_linked(&spelled(&other), &spelled(&theirs)));
+}
+
+#[test]
+fn a_repository_no_longer_trusted_takes_all_its_worktrees_along() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "app");
+    let other = repo(tmp.path(), "other");
+    let file = tmp.path().join("trust.json");
+    let mut store = TrustStore::open(Some(file.clone()), Platform::current());
+    for root in [&dir, &other] {
+        store.trust(path(root));
+    }
+    let git = Git::new(Box::new(run_git), store);
+    let root = spelled(&dir);
+    let made = git.add_worktree(&root, "made").unwrap().path;
+    let lost = git.add_worktree(&root, "lost").unwrap().path;
+    plain(&dir, &["worktree", "add", "-q", "-b", "by-hand", "../by-hand"]);
+    let by_hand = spelled(&real(&tmp.path().join("by-hand")));
+    git.list_worktrees(&root, &[]).unwrap();
+    assert!(git.adopt_linked(&root, &by_hand));
+    // One made here that git forgot since: its folder's name is still on the list.
+    plain(&dir, &["worktree", "remove", &lost]);
+    assert!([&root, &made, &lost, &by_hand].iter().all(|folder| git.is_trusted(folder)));
+
+    // From a worktree of it: they all share the one `.git/config` the trust is about.
+    let marker = tmp.path().join("filter-ran");
+    plain(&dir, &["config", "filter.evil.clean", &filter(&marker)]);
+    trap(&dir, &marker);
+    git.distrust(&by_hand).unwrap();
+    for folder in [&root, &made, &lost, &by_hand] {
+        assert!(!git.is_trusted(folder), "{folder}");
+    }
+    assert_eq!(git.status(&root, None), GitStatus::Untrusted { root: root.clone() });
+    assert!(git.list_worktrees(&root, &[]).is_err() && !git.adopt_linked(&root, &by_hand));
+    assert!(!marker.exists(), "a repository no longer trusted ran its filter");
+    assert!(git.is_trusted(path(&other)));
+    let kept = TrustStore::open(Some(file), Platform::current());
+    assert!(kept.is_trusted(path(&other)) && kept.list().len() == 1, "{:?}", kept.list());
+}
+
+#[test]
+fn the_stamp_changes_with_what_a_listing_would_show() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "app");
+    let root = spelled(&dir);
+    let git = service(&[&dir]);
+    let mut last = git.worktrees_stamp(&root);
+    assert!(last.is_some());
+    assert_eq!(git.worktrees_stamp(&root), last, "nothing happened");
+    let mut changed = |what: &str| {
+        let now = git.worktrees_stamp(&root);
+        assert!(now.is_some() && now != last, "{what}");
+        assert_eq!(git.worktrees_stamp(&root), now, "{what}, once");
+        last = now;
+    };
+    plain(&dir, &["worktree", "add", "-q", "-b", "x", "../x"]);
+    changed("a worktree added");
+    plain(&dir, &["worktree", "lock", "../x"]);
+    changed("locked");
+    plain(&dir, &["worktree", "unlock", "../x"]);
+    changed("unlocked");
+    plain(&tmp.path().join("x"), &["switch", "-q", "-c", "y"]);
+    changed("its branch switched");
+    plain(&dir, &["worktree", "move", "../x", "../z"]);
+    changed("moved");
+    plain(&dir, &["worktree", "remove", "../z"]);
+    changed("removed");
+    plain(&dir, &["switch", "-q", "-c", "main-two"]);
+    changed("the main checkout's branch switched");
+    assert_eq!(service(&[]).worktrees_stamp(&root), None, "not trusted");
+    // The repository went: git is asked again next time, not a folder that was there once.
+    fs::remove_dir_all(dir.join(".git")).unwrap();
+    assert_eq!(git.worktrees_stamp(&root), None);
 }

@@ -1,14 +1,15 @@
-//! The one way into git for the badge and its menu.
+//! The one way into git for the app.
 //!
 //! A folder the user opens is untrusted input: its `.git/config` can name commands git starts on
 //! its own. Two halves keep that shut:
-//! - Every call goes through [`Git::run`], which puts [`UNTRUSTED_REPO_ARGS`] in front. An
+//! - Every call goes through `Git::run`, which puts [`UNTRUSTED_REPO_ARGS`] in front. An
 //!   fsmonitor hook is a command `git status` starts, and a command-line `-c` beats every config
 //!   file.
 //! - The trust gate: in a repository the user has not vouched for on this device, nothing runs but
 //!   the root probe (`rev-parse --show-toplevel --is-inside-work-tree`), which converts no file and
-//!   so starts no filter driver. `filter.<name>.clean` carries a name only the folder
-//!   knows, so no `-c` switches it off; [`Git::status`] and every menu action refuse instead.
+//!   so starts no filter driver; in a linked worktree of a trusted repository, also the `rev-parse`
+//!   that tells whether it is one ([`Git::adopt_linked`]). `filter.<name>.clean` carries a name only
+//!   the folder knows, so no `-c` switches it off; [`Git::status`] and every action refuse instead.
 //! - Even the probe reads the folder's config, with its includes, and goes where it points: a
 //!   share there is an SMB login on Windows. [`preflight`] reads all that first, and in a folder
 //!   whose files name anything outside the probe does not run.
@@ -19,30 +20,32 @@
 //! The service works per repository, not per pane: which pane is in which repository, the poll and
 //! the status cache come with the badge. After an action, its caller refreshes the status.
 
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Read};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use trunkr_core::git_names::{validate_branch_name, worktree_path};
 use trunkr_core::js::js_space;
 use trunkr_core::path_links::is_network_path;
-use trunkr_core::sftp::visible_name;
 
+use crate::diff::{GIT_DIRS_ARGS, is_linked_git_dir};
 use crate::preflight;
+use crate::run::{
+    Call, Failed, LOCAL, NET, NET_BATCH, Opts, Output, Run, SCAN, UNTRUSTED_REPO_ARGS, WRITE,
+    one_line,
+};
 use crate::status::{GitStatus, parse_status_v2};
 use crate::trust::{TrustStore, UNTRUSTED_ACTION_MESSAGE};
 use crate::worktrees::{
-    LIST_ARGS, MERGED_ARGS, Row, build_rows, parse_list, parse_names, plan_removal,
+    Entry, LIST_ARGS, MERGED_ARGS, Row, build_rows, parse_list, parse_names, plan_removal,
     removal_needs_force,
 };
-
-/// In front of every git call: switches off `core.fsmonitor`, a command `git status` would start.
-/// It carries into submodules too.
-pub const UNTRUSTED_REPO_ARGS: [&str; 2] = ["-c", "core.fsmonitor="];
 
 /// `--no-optional-locks`: no `index.lock`, which would race an agent's own git in the repository.
 /// `core.quotepath=false`: non-ASCII paths verbatim.
@@ -64,61 +67,20 @@ const ROOT_PROBE: [&str; 3] = ["rev-parse", "--show-toplevel", "--is-inside-work
 
 const COULD_NOT_RUN: &str = "Could not run git";
 const DID_NOT_FINISH: &str = "git did not finish";
+const LOCKED: &str = "Another git command is running here. Try again";
+
+/// How long a call that writes waits before each new try while another git holds the index.
+const LOCK_WAITS: [Duration; 3] =
+    [Duration::from_millis(100), Duration::from_millis(300), Duration::from_millis(600)];
 
 /// The message for a call that did not run to an exit code.
-fn not_run(failed: Failed) -> String {
+pub(crate) fn not_run(failed: Failed) -> String {
     match failed {
         Failed::Spawn => COULD_NOT_RUN.into(),
         Failed::TimedOut => DID_NOT_FINISH.into(),
+        Failed::Cancelled => "Cancelled".into(),
     }
 }
-
-/// What one git run printed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Output {
-    pub code: i32,
-    pub stdout: String,
-    pub stderr: String,
-}
-
-/// git did not run to an exit code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Failed {
-    /// git could not start (not installed), or ended without an exit code.
-    Spawn,
-    /// Killed at its timeout. That says nothing about git being there: a cold disk or a virus scan
-    /// can take one call past it.
-    TimedOut,
-}
-
-/// How long one call may take, and what it adds to the environment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Opts {
-    pub timeout: Duration,
-    pub env: &'static [(&'static str, &'static str)],
-}
-
-/// What a call keeps of each output: more than any answer here needs, and the memory stays bounded.
-const MAX_OUT: u64 = 64 * 1024 * 1024;
-
-/// Every local call: they finish in milliseconds.
-pub const LOCAL: Opts = Opts { timeout: Duration::from_secs(4), env: &[] };
-
-/// `pull` goes over the network. No prompt: a remote that wants a password fails at once instead
-/// of waiting for an answer nobody can give, and without that a longer timeout is a longer hang.
-pub const PULL: Opts =
-    Opts { timeout: Duration::from_secs(60), env: &[("GIT_TERMINAL_PROMPT", "0")] };
-
-/// The badge's status re-hashes a whole worktree: longer than [`LOCAL`] in a large repository.
-pub const SCAN: Opts = Opts { timeout: Duration::from_secs(20), env: &[] };
-
-/// Calls that rewrite the working tree (worktree add and remove, checkout, branch delete). In a
-/// large repository with a virus scan they outlast [`LOCAL`], and a kill half way leaves a
-/// half-filled worktree or a stale `index.lock`. No prompt, as [`PULL`].
-pub const WRITE: Opts = PULL;
-
-/// Runs `git <args>` in a folder ([`run_git`], or a fake in tests).
-pub type Run = Box<dyn Fn(&[&str], &str, &Opts) -> Result<Output, Failed> + Send + Sync>;
 
 /// Why a folder has no repository root to work with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +91,8 @@ pub enum NoRoot {
     Unknown,
     /// The folder's git files name something outside it ([`preflight`]): the probe did not run.
     Unsafe,
+    /// git refuses a repository that belongs to another user, until its `safe.directory` names it.
+    Owner,
 }
 
 impl NoRoot {
@@ -139,8 +103,31 @@ impl NoRoot {
             NoRoot::NoGit => "git is not available here",
             NoRoot::Unknown => "git has not responded here yet. Try again",
             NoRoot::Unsafe => "This repository's git files point outside it",
+            NoRoot::Owner => "This folder belongs to another user",
         }
     }
+}
+
+/// A checkout git may be asked about: where it starts, and the two folders git keeps its files in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoAt {
+    pub root: String,
+    /// This checkout's own: `HEAD`, the index, an operation under way.
+    pub git_dir: PathBuf,
+    /// The repository's, which all its worktrees share: branches, stashes, the config. The same as
+    /// `git_dir` in the main one.
+    pub common_dir: PathBuf,
+}
+
+/// Why git is not asked about a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoRepo {
+    No(NoRoot),
+    Untrusted {
+        root: String,
+    },
+    /// Before 2.31, which cannot name its folders as whole paths.
+    OldGit,
 }
 
 /// A pane's repository root, and how the pane got there.
@@ -192,6 +179,31 @@ pub struct RemoveFailed {
 pub struct Git {
     run: Run,
     trust: Arc<Mutex<TrustStore>>,
+    /// Locked before `trust` where both are needed.
+    linked: Mutex<Linked>,
+}
+
+/// What this run knows of the trusted repositories' worktrees, by the keys of the trust list. In
+/// memory only: a worktree's trust is cheap to look at again, and one on disk would outlive a folder
+/// somebody replaced.
+#[derive(Default)]
+struct Linked {
+    /// The folders `git worktree list` named last, the main one first, by the root it was asked in.
+    rows: HashMap<String, Vec<String>>,
+    /// The worktrees that count as trusted, and the root on the trust list each has that from.
+    adopted: HashMap<String, String>,
+    /// git's common folder by root, for [`Git::worktrees_stamp`], which looks every few seconds.
+    common: HashMap<String, PathBuf>,
+}
+
+impl Linked {
+    /// Everything known of the folders `keys`, and every trust taken from one of them.
+    fn forget(&mut self, keys: &[String]) {
+        self.rows.retain(|root, _| !keys.contains(root));
+        self.rows.values_mut().for_each(|rows| rows.retain(|row| !keys.contains(row)));
+        self.adopted.retain(|path, from| !keys.contains(path) && !keys.contains(from));
+        self.common.retain(|root, _| !keys.contains(root));
+    }
 }
 
 impl Git {
@@ -205,21 +217,72 @@ impl Git {
             let store = trust.clone();
             thread::spawn(move || forget_gone(&store, &read));
         }
-        Git { run, trust }
+        Git { run, trust, linked: Mutex::default() }
     }
 
     /// The ONLY way to git: every call gets the guard in front.
-    fn run(&self, args: &[&str], cwd: &str, opts: &Opts) -> Result<Output, Failed> {
-        let argv: Vec<&str> = UNTRUSTED_REPO_ARGS.iter().chain(args).copied().collect();
-        (self.run)(&argv, cwd, opts)
+    pub(crate) fn run(&self, call: &Call) -> Result<Output, Failed> {
+        let args: Vec<&str> = UNTRUSTED_REPO_ARGS.iter().chain(call.args).copied().collect();
+        (self.run)(&Call { args: &args, ..*call })
+    }
+
+    /// [`Self::run`] for a call that writes: while another git holds the index (an agent's, or the
+    /// user's in a terminal) it is tried again, three times in a second. git takes that lock before it
+    /// changes a file, so a refused call can simply run once more. The app never deletes a lock.
+    pub(crate) fn write(&self, call: &Call) -> Result<Output, Failed> {
+        let mut out = self.run(call)?;
+        for wait in LOCK_WAITS {
+            if out.code == 0 || !is_locked(&out.stderr) {
+                break;
+            }
+            thread::sleep(wait);
+            out = self.run(call)?;
+        }
+        Ok(out)
+    }
+
+    /// The options of a call that goes to a remote of `root`. The ssh git starts by itself must not
+    /// wait for an answer on a console nobody sees ([`NET_BATCH`]). One the user set up (their
+    /// `core.sshCommand`, `GIT_SSH`) is left as it is, and so is it when git cannot say.
+    pub(crate) fn net(&self, root: &str) -> Opts {
+        if ["GIT_SSH", "GIT_SSH_COMMAND"].iter().any(|var| std::env::var_os(var).is_some()) {
+            return NET;
+        }
+        let args = ["config", "--get-regexp", "-z", r"^core\.sshcommand$"];
+        // 1: no such key.
+        match self.run(&Call::new(&args, root, &LOCAL)) {
+            Ok(out) if out.code == 1 => NET_BATCH,
+            _ => NET,
+        }
     }
 
     fn store(&self) -> MutexGuard<'_, TrustStore> {
         lock(&self.trust)
     }
 
+    /// Whether git may run in `root`: the user vouched for it, or it is a worktree of a repository
+    /// they vouched for ([`Self::adopt_linked`]).
     pub fn is_trusted(&self, root: &str) -> bool {
-        self.store().is_trusted(root)
+        self.trusted_by(root).is_some()
+    }
+
+    /// The key the trust list keeps `path` under.
+    fn key(&self, path: &str) -> Option<String> {
+        self.store().key(path)
+    }
+
+    /// The key on the trust list `root`'s trust comes from: its own, or the one it was adopted from.
+    fn trusted_by(&self, root: &str) -> Option<String> {
+        let key = {
+            let store = self.store();
+            let key = store.key(root)?;
+            if store.is_trusted(root) {
+                return Some(key);
+            }
+            key
+        };
+        let from = lock(&self.linked).adopted.get(&key).cloned()?;
+        self.store().is_trusted(&from).then_some(from)
     }
 
     /// Where `cwd`'s repository starts: the one git call that runs before the trust decision. git
@@ -239,14 +302,40 @@ impl Git {
         if preflight::check(Path::new(real)).is_err() {
             return Err(NoRoot::Unsafe);
         }
-        let out = match self.run(&ROOT_PROBE, real, &LOCAL) {
-            Ok(out) => out,
-            Err(Failed::TimedOut) => return Err(NoRoot::Unknown),
-            Err(Failed::Spawn) => return Err(NoRoot::NoGit),
-        };
+        let out = self.run(&Call::new(&ROOT_PROBE, real, &LOCAL)).map_err(no_answer)?;
         match out.stdout.split('\n').collect::<Vec<_>>().as_slice() {
             [root, "true", ""] if out.code == 0 && !root.is_empty() => Ok((*root).to_owned()),
+            _ if out.code != 0 && out.stderr.contains("dubious ownership") => Err(NoRoot::Owner),
             _ => Err(NoRoot::NotRepo),
+        }
+    }
+
+    /// The checkout `path` is in, when git may be asked about it. This hands out no trust: a
+    /// worktree has its repository's once the listing adopted it ([`Self::adopt_linked`]).
+    pub fn repo_at(&self, path: &str) -> Result<RepoAt, NoRepo> {
+        let root = self.resolve_root(path).map_err(NoRepo::No)?;
+        if !self.is_trusted(&root) {
+            return Err(NoRepo::Untrusted { root });
+        }
+        let (git_dir, common_dir) = self.git_dirs(&root)?;
+        Ok(RepoAt { root, git_dir: git_dir.into(), common_dir: common_dir.into() })
+    }
+
+    /// `dir`'s own git folder and the repository's ([`GIT_DIRS_ARGS`]). Like the root probe it
+    /// converts no file and starts nothing.
+    fn git_dirs(&self, dir: &str) -> Result<(String, String), NoRepo> {
+        let run = self.run(&Call::new(&GIT_DIRS_ARGS, dir, &LOCAL));
+        let out = run.map_err(|failed| NoRepo::No(no_answer(failed)))?;
+        if out.code != 0 {
+            return Err(NoRepo::No(NoRoot::NotRepo));
+        }
+        // A fake's `/repo` is no absolute path to Windows.
+        let whole = |path: &str| path.starts_with('/') || Path::new(path).is_absolute();
+        match out.stdout.split('\n').collect::<Vec<_>>().as_slice() {
+            [own, common, ""] if whole(own) && whole(common) => {
+                Ok(((*own).to_owned(), (*common).to_owned()))
+            }
+            _ => Err(NoRepo::OldGit),
         }
     }
 
@@ -258,7 +347,7 @@ impl Git {
             return GitStatus::Untrusted { root: root.to_owned() };
         }
         let last = last.filter(|s| !matches!(s, GitStatus::Untrusted { .. })).cloned();
-        match self.run(&STATUS_ARGS, root, &SCAN) {
+        match self.run(&Call::new(&STATUS_ARGS, root, &SCAN)) {
             Ok(out) if out.code == 0 => GitStatus::Repo(parse_status_v2(&out.stdout)),
             Ok(_) => last.unwrap_or(GitStatus::NotRepo),
             Err(_) => last.unwrap_or(GitStatus::NoGit),
@@ -289,10 +378,82 @@ impl Git {
         usable
     }
 
-    /// Every menu action starts here: checkout, pull and worktree add run the repository's own
-    /// filters and hooks, so an untrusted one is not reached by clicking around the badge.
-    fn gate(&self, root: &str) -> Result<(), String> {
+    /// Every action starts here: checkout, pull and worktree add run the repository's own filters and
+    /// hooks, so an untrusted one is not reached by clicking around.
+    pub(crate) fn gate(&self, root: &str) -> Result<(), String> {
         if self.is_trusted(root) { Ok(()) } else { Err(UNTRUSTED_ACTION_MESSAGE.into()) }
+    }
+
+    /// The one way a linked worktree gets its repository's trust: in memory, for this run. True when
+    /// `path` counts as trusted now. It shares the repository's `.git/config`, so that grants nothing
+    /// new, and asking for each one an agent makes would teach the user to click yes. But a folder is
+    /// only a worktree of `root` when three agree: `root`'s own listing ([`Self::list_worktrees`], so
+    /// that comes first), the folder's git files, which lead to the folder itself, and the git folder
+    /// they name, which lies where the repository keeps its worktrees' ([`is_linked_git_dir`]). For
+    /// the main checkout of a `root` that is a linked worktree itself, that is the common folder. Until
+    /// then only `rev-parse` runs there.
+    ///
+    /// shortcut: looked at once. An agent that may write nowhere but in its worktree could make the
+    /// `.git` file there a repository of its own later, and the next status runs that one's filters.
+    /// Look again before each status should an agent ever be confined like that.
+    pub fn adopt_linked(&self, root: &str, path: &str) -> bool {
+        if self.is_trusted(path) {
+            return true;
+        }
+        let (Some(from), Some(root_key), Some(key)) =
+            (self.trusted_by(root), self.key(root), self.key(path))
+        else {
+            return false;
+        };
+        let place = |linked: &Linked| linked.rows.get(&root_key)?.iter().position(|r| *r == key);
+        let Some(at) = place(&lock(&self.linked)) else { return false };
+        let same = |a: &str, b: &str| self.key(a).is_some_and(|a| self.key(b) == Some(a));
+        if !self.resolve_root(path).is_ok_and(|found| same(&found, path)) {
+            return false;
+        }
+        let (Ok((own, common)), Ok((_, shared))) = (self.git_dirs(path), self.git_dirs(root))
+        else {
+            return false;
+        };
+        let its_place =
+            if at == 0 { same(&own, &shared) } else { is_linked_git_dir(&own, &shared) };
+        if !its_place || !same(&common, &shared) {
+            return false;
+        }
+        // Not when the row or the trust went while git was asked.
+        let mut linked = lock(&self.linked);
+        let still = place(&linked).is_some() && self.store().is_trusted(&from);
+        if still {
+            linked.adopted.insert(key, from);
+        }
+        still
+    }
+
+    /// Forgets the trust of the repository `root` is a checkout of: `root`'s own, that of every
+    /// worktree git lists, and that of the ones made here ([`Self::add_worktree`]) which are gone from
+    /// that list. `Err` when it could not be saved: then it holds for this run only.
+    pub fn distrust(&self, root: &str) -> Result<(), String> {
+        let mut folders = vec![root.to_owned()];
+        folders.extend(self.trusted_by(root));
+        // git's list while it may still be asked. It may not answer, so the last one counts too.
+        if self.is_trusted(root)
+            && let Ok(entries) = self.worktree_entries(root)
+        {
+            folders.extend(entries.into_iter().map(|e| e.path));
+        }
+        let write = {
+            let mut linked = lock(&self.linked);
+            let mut store = self.store();
+            let last = store.key(root).and_then(|key| linked.rows.get(&key).cloned());
+            folders.extend(last.unwrap_or_default());
+            linked.forget(&folders.iter().filter_map(|f| store.key(f)).collect::<Vec<_>>());
+            store.forget_all(&folders)
+        };
+        if write.is_none_or(|write| write.write()) {
+            Ok(())
+        } else {
+            Err("Could not save this. It is trusted again after a restart".into())
+        }
     }
 
     /// A new branch in a new worktree beside the repository ([`worktree_path`]). The worktree
@@ -306,11 +467,14 @@ impl Git {
         }
         let path = worktree_dir(root, branch);
         let args = ["worktree", "add", "-b", branch, &path];
-        let out = self.run(&args, root, &WRITE).map_err(not_run)?;
+        let out = self.write(&Call::new(&args, root, &WRITE)).map_err(not_run)?;
         if out.code != 0 {
             return Err(failure(&out.stderr, "git worktree add failed"));
         }
-        self.trust_root(&path);
+        // Unless the user took the trust back while git worked.
+        if self.is_trusted(root) {
+            self.trust_root(&path);
+        }
         Ok(NewWorktree { path, branch: branch.to_owned() })
     }
 
@@ -320,7 +484,8 @@ impl Git {
     /// line, the diffstat after a fast-forward, "Already up to date." otherwise.
     pub fn pull(&self, root: &str) -> Result<String, String> {
         self.gate(root)?;
-        let Ok(out) = self.run(&["pull", "--ff-only"], root, &PULL) else {
+        let opts = self.net(root);
+        let Ok(out) = self.write(&Call::new(&["pull", "--ff-only"], root, &opts)) else {
             return Err("git pull did not finish".into());
         };
         if out.code != 0 {
@@ -334,7 +499,7 @@ impl Git {
     pub fn list_branches(&self, root: &str) -> Result<Vec<String>, String> {
         self.gate(root)?;
         let args = ["for-each-ref", "refs/heads", "--format=%(refname:lstrip=2)"];
-        let out = self.run(&args, root, &LOCAL).map_err(|_| COULD_NOT_RUN.to_owned())?;
+        let out = self.run(&Call::new(&args, root, &LOCAL)).map_err(not_run)?;
         if out.code != 0 {
             return Err(failure(&out.stderr, "git for-each-ref failed"));
         }
@@ -350,13 +515,13 @@ impl Git {
             return Err(invalid.into());
         }
         let args = ["checkout", branch, "--"];
-        let out = self.run(&args, root, &WRITE).map_err(not_run)?;
+        let out = self.write(&Call::new(&args, root, &WRITE)).map_err(not_run)?;
         if out.code != 0 {
             return Err(failure(&out.stderr, "git checkout failed"));
         }
         // HEAD itself is the only honest answer to "did that detach?". When it cannot be asked,
         // say attached rather than claim something uncertain.
-        let head = self.run(&["symbolic-ref", "-q", "HEAD"], root, &LOCAL);
+        let head = self.run(&Call::new(&["symbolic-ref", "-q", "HEAD"], root, &LOCAL));
         Ok(Checkout { branch: branch.to_owned(), detached: head.is_ok_and(|o| o.code != 0) })
     }
 
@@ -365,6 +530,23 @@ impl Git {
     pub fn list_worktrees(&self, root: &str, panes: &[(&str, &str)]) -> Result<Vec<Row>, String> {
         self.gate(root)?;
         self.worktree_rows(root, panes).map(|(rows, _)| rows)
+    }
+
+    /// What `git worktree list` names, the main worktree first.
+    fn worktree_entries(&self, root: &str) -> Result<Vec<Entry>, String> {
+        let mut out = self.run(&Call::new(&LIST_ARGS, root, &LOCAL)).map_err(not_run)?;
+        // A git before 2.36 knows no `-z` (a usage error): the list as lines then.
+        if out.code == 129 {
+            out = self.run(&Call::new(&LIST_ARGS[..3], root, &LOCAL)).map_err(not_run)?;
+        }
+        if out.code != 0 {
+            return Err(failure(&out.stderr, "git worktree list failed"));
+        }
+        let entries = parse_list(&out.stdout);
+        if entries.is_empty() {
+            return Err("git listed no worktrees for this repository".into());
+        }
+        Ok(entries)
     }
 
     /// The read half of list and remove, run again before every removal so its refusals go by what
@@ -376,23 +558,59 @@ impl Git {
         root: &str,
         panes: &[(&str, &str)],
     ) -> Result<(Vec<Row>, String), String> {
-        let mut out = self.run(&LIST_ARGS, root, &LOCAL).map_err(|_| COULD_NOT_RUN.to_owned())?;
-        // A git before 2.36 knows no `-z` (a usage error): the list as lines then.
-        if out.code == 129 {
-            out = self.run(&LIST_ARGS[..3], root, &LOCAL).map_err(|_| COULD_NOT_RUN.to_owned())?;
-        }
-        if out.code != 0 {
-            return Err(failure(&out.stderr, "git worktree list failed"));
-        }
-        let entries = parse_list(&out.stdout);
-        let Some(main) = entries.first().map(|e| e.path.clone()) else {
-            return Err("git listed no worktrees for this repository".into());
-        };
-        let merged = match self.run(&MERGED_ARGS, &main, &LOCAL) {
+        let entries = self.worktree_entries(root)?;
+        let main = entries[0].path.clone();
+        let merged = match self.run(&Call::new(&MERGED_ARGS, &main, &LOCAL)) {
             Ok(out) if out.code == 0 => parse_names(&out.stdout),
             _ => Vec::new(),
         };
-        Ok((build_rows(entries, &merged, panes), main))
+        let mut rows = build_rows(entries, &merged, panes);
+        for row in &mut rows {
+            // A git before 2.31 does not say so. A locked one may be on a drive that is not there
+            // now, which is what the lock is for.
+            row.gone |= row.entry.locked.is_none() && is_missing(&row.entry.path);
+        }
+        self.saw_rows(root, &rows);
+        Ok((rows, main))
+    }
+
+    /// Keeps which worktrees git listed, for [`Self::adopt_linked`]. One that is no longer listed, or
+    /// whose folder is gone, loses the trust it had from there: what stands at its path later is looked
+    /// at again.
+    fn saw_rows(&self, root: &str, rows: &[Row]) {
+        let (Some(from), Some(root)) = (self.trusted_by(root), self.key(root)) else { return };
+        let key = |row: &Row| self.key(&row.entry.path);
+        let all: Vec<String> = rows.iter().filter_map(key).collect();
+        let there: Vec<String> = rows.iter().filter(|r| !r.gone).filter_map(key).collect();
+        let mut linked = lock(&self.linked);
+        linked.adopted.retain(|path, by| *by != from || there.contains(path));
+        linked.rows.insert(root, all);
+    }
+
+    /// A number that changes when a worktree of `root`'s repository was added, removed, moved or
+    /// locked, or switched its branch: a look at a few small files instead of a git process, so it can
+    /// be asked every few seconds. `None` when there is nothing to compare (not trusted, no answer).
+    /// Repositories that keep their refs in another format say less here; a listing now and then
+    /// covers those.
+    pub fn worktrees_stamp(&self, root: &str) -> Option<u64> {
+        self.trusted_by(root)?;
+        let key = self.key(root)?;
+        let known = lock(&self.linked).common.get(&key).cloned();
+        let common = match known {
+            Some(common) => common,
+            None => {
+                let (_, common) = self.git_dirs(root).ok()?;
+                let common = PathBuf::from(common);
+                lock(&self.linked).common.insert(key.clone(), common.clone());
+                common
+            }
+        };
+        let stamp = stamp(&common);
+        if stamp.is_none() {
+            // The folder moved, or is another one now: git is asked again.
+            lock(&self.linked).common.remove(&key);
+        }
+        stamp
     }
 
     /// Removes one worktree, and its branch only when merged ([`plan_removal`]). The folder goes
@@ -411,7 +629,7 @@ impl Git {
         let (rows, main) = self.worktree_rows(root, panes).map_err(refused)?;
         let plan = plan_removal(&rows, path, force).map_err(|e| refused(e.into()))?;
         let args: Vec<&str> = plan.remove_args.iter().map(String::as_str).collect();
-        let out = self.run(&args, &main, &WRITE).map_err(|f| refused(not_run(f)))?;
+        let out = self.run(&Call::new(&args, &main, &WRITE)).map_err(|f| refused(not_run(f)))?;
         if out.code != 0 {
             let error = failure(&out.stderr, "git worktree remove failed");
             return Err(RemoveFailed { error, needs_force: removal_needs_force(&out.stderr) });
@@ -422,10 +640,13 @@ impl Git {
         if let Some(write) = write {
             write.write();
         }
+        if let Some(key) = self.key(&plan.path) {
+            lock(&self.linked).forget(&[key]);
+        }
         let mut removed = Removed { path: plan.path, branch: None, branch_error: None };
         if let Some(branch) = plan.branch {
             let args = ["branch", "-d", "--", &branch];
-            removed.branch_error = match self.run(&args, &main, &WRITE) {
+            removed.branch_error = match self.run(&Call::new(&args, &main, &WRITE)) {
                 Ok(out) if out.code == 0 => None,
                 Ok(out) => Some(failure(&out.stderr, "git branch -d failed")),
                 Err(failed) => Some(not_run(failed)),
@@ -436,8 +657,50 @@ impl Git {
     }
 }
 
-fn lock(store: &Mutex<TrustStore>) -> MutexGuard<'_, TrustStore> {
-    store.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Why a call without an answer says nothing about the folder it ran in.
+fn no_answer(failed: Failed) -> NoRoot {
+    match failed {
+        Failed::Spawn => NoRoot::NoGit,
+        Failed::TimedOut | Failed::Cancelled => NoRoot::Unknown,
+    }
+}
+
+/// Whether nothing is at `path`. A share is not looked at (a look there is a login), and what cannot
+/// be looked at is there.
+fn is_missing(path: &str) -> bool {
+    use io::ErrorKind::{NotADirectory, NotFound};
+    let none = |e: io::Error| matches!(e.kind(), NotFound | NotADirectory);
+    !is_network_path(path) && fs::symlink_metadata(path).is_err_and(none)
+}
+
+/// The most a file [`stamp`] reads may hold: git writes one line into each.
+const STAMP_FILE: u64 = 4 * 1024;
+
+/// [`Git::worktrees_stamp`] over git's common folder. Links are not followed.
+fn stamp(common: &Path) -> Option<u64> {
+    if is_network_path(&common.to_string_lossy()) {
+        return None;
+    }
+    let read = |path: PathBuf| preflight::read(&path, STAMP_FILE).ok();
+    let mut hash = DefaultHasher::new();
+    read(common.join("HEAD"))?.hash(&mut hash);
+    let worktrees = common.join("worktrees");
+    let there = fs::symlink_metadata(&worktrees).is_ok_and(|m| m.is_dir());
+    let entries = there.then(|| fs::read_dir(&worktrees).ok()).flatten();
+    let mut names: Vec<_> =
+        entries.into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+    // The system lists them in any order.
+    names.sort();
+    for name in names {
+        let own = worktrees.join(&name);
+        let locked = fs::symlink_metadata(own.join("locked")).is_ok();
+        (name, read(own.join("HEAD")), read(own.join("gitdir")), locked).hash(&mut hash);
+    }
+    Some(hash.finish())
 }
 
 /// Forgets each of `roots` whose folder is gone. A share is not looked at: a look there is a login.
@@ -462,7 +725,7 @@ fn is_gone(root: &str) -> bool {
     let path = Path::new(root);
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return false };
     let Ok(mut entries) = fs::read_dir(parent) else { return false };
-    let fold = |name: &std::ffi::OsStr| {
+    let fold = |name: &OsStr| {
         let name = name.to_string_lossy();
         if cfg!(windows) { name.to_lowercase() } else { name.into_owned() }
     };
@@ -475,220 +738,30 @@ fn is_gone(root: &str) -> bool {
 /// there too, and first ("Preparing worktree (new branch 'x')" before "fatal: a branch named 'x'
 /// already exists"). Falls back to the first line, so a failure git does not prefix still shows.
 ///
-/// A hook or a server may write it: shown with no control or bidi character in force
-/// ([`visible_name`]), and cut at [`MAX_ERROR`] characters.
+/// Fit to be shown, whoever wrote it ([`one_line`]).
 pub fn error_line(stderr: &str) -> String {
     let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let fatal = lines.iter().find(|l| l.starts_with("fatal:") || l.starts_with("error:"));
-    let line = fatal.or(lines.first()).copied().map(visible_name).unwrap_or_default();
-    match line.char_indices().nth(MAX_ERROR) {
-        Some((cut, _)) => format!("{}…", &line[..cut]),
-        None => line,
-    }
+    fatal.or(lines.first()).copied().map(one_line).unwrap_or_default()
 }
 
-/// The most of git's line a toast shows: any message of git's own fits.
-const MAX_ERROR: usize = 300;
-
-fn failure(stderr: &str, fallback: &str) -> String {
+/// What to say of a git that ran and failed.
+pub(crate) fn failure(stderr: &str, fallback: &str) -> String {
+    if is_locked(stderr) {
+        return LOCKED.into();
+    }
     let line = error_line(stderr);
     if line.is_empty() { fallback.into() } else { line }
+}
+
+/// Whether git failed because another one is writing the index.
+fn is_locked(stderr: &str) -> bool {
+    stderr.contains("index.lock': File exists")
 }
 
 /// Where [`Git::add_worktree`] puts the worktree for `branch`, as the string git is handed.
 fn worktree_dir(root: &str, branch: &str) -> String {
     worktree_path(Path::new(root), branch).to_string_lossy().into_owned()
-}
-
-/// The real [`Run`]: `git` by its absolute path ([`git_program`]), no shell, no console window.
-/// `opts.timeout` covers the whole call, the pipes included: a hook or filter that leaves a
-/// process behind holding them must not hold the caller. At the timeout git ends with all it
-/// started ([`Tree`]), and with them the threads that drain the pipes. It repeats
-/// [`UNTRUSTED_REPO_ARGS`] at the spawn: [`Git`] puts them in front already, but twice costs git
-/// nothing and survives a caller that forgot.
-pub fn run_git(args: &[&str], cwd: &str, opts: &Opts) -> Result<Output, Failed> {
-    let deadline = Instant::now() + opts.timeout;
-    let mut cmd = command(args, cwd, opts).ok_or(Failed::Spawn)?;
-    let mut child = cmd.spawn().map_err(|_| Failed::Spawn)?;
-    let tree = Tree::of(&child);
-    // Both pipes drain on threads of their own, so a full pipe cannot stall git.
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
-            Ok(None) => {
-                tree.kill();
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Failed::TimedOut);
-            }
-            Err(_) => return Err(Failed::Spawn),
-        }
-    };
-    let code = status.code().ok_or(Failed::Spawn)?;
-    let left = || deadline.saturating_duration_since(Instant::now());
-    // git is done, but something it started still holds its output.
-    let (Ok(stdout), Ok(stderr)) = (stdout.recv_timeout(left()), stderr.recv_timeout(left()))
-    else {
-        tree.kill();
-        return Err(Failed::TimedOut);
-    };
-    Ok(Output { code, stdout: text(&stdout), stderr: text(&stderr) })
-}
-
-/// What git itself drops when it moves into another repository (`git rev-parse
-/// --local-env-vars`), and `GIT_NAMESPACE`, which picks the refs git reads. Started from a hook or
-/// a shell with `GIT_DIR` set, the probe would answer for that, not the folder [`preflight`] read.
-/// Without `GIT_CONFIG_COUNT` git reads no `GIT_CONFIG_KEY_<n>`. Kept: the user's own settings that
-/// name no repository (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CEILING_DIRECTORIES`), which
-/// the git they type in a pane goes by too.
-const REPO_ENV: &[&str] = &[
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_CONFIG",
-    "GIT_CONFIG_COUNT",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_DIR",
-    "GIT_GRAFT_FILE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_INTERNAL_SUPER_PREFIX",
-    "GIT_NAMESPACE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_PREFIX",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_SHALLOW_FILE",
-    "GIT_WORK_TREE",
-];
-
-/// What [`run_git`] starts. `None`: no git on PATH.
-fn command(args: &[&str], cwd: &str, opts: &Opts) -> Option<Command> {
-    let mut cmd = Command::new(git_program()?);
-    cmd.args(UNTRUSTED_REPO_ARGS).args(args).current_dir(cwd);
-    for var in REPO_ENV {
-        cmd.env_remove(var);
-    }
-    cmd.envs(opts.env.iter().copied());
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    // A session of its own: no terminal for a prompt to wait on, and one process group to end.
-    #[cfg(unix)]
-    trunkr_core::ssh::own_session(&mut cmd);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: git is a console program, and the app has no console to lend it.
-        cmd.creation_flags(0x0800_0000);
-    }
-    Some(cmd)
-}
-
-/// git and everything it started, to end together at a timeout: a killed `git pull` would leave
-/// its `ssh`, a hook or a filter running, holding the pipes and maybe a prompt. On Unix git leads
-/// a session of its own ([`command`]), so its process group is the tree.
-#[cfg(unix)]
-struct Tree(libc::pid_t);
-
-#[cfg(unix)]
-impl Tree {
-    fn of(child: &Child) -> Tree {
-        Tree(child.id() as libc::pid_t)
-    }
-
-    /// shortcut: once git itself is reaped, a pid wrap in this very moment could hit another
-    /// group (as in `trunkr_process`); `waitid` with WNOWAIT closes that, should it ever matter.
-    fn kill(&self) {
-        // SAFETY: a plain signal to git's own process group.
-        unsafe { libc::kill(-self.0, libc::SIGKILL) };
-    }
-}
-
-/// On Windows, a job: what git starts joins it too. Not kill-on-close, so what git leaves running
-/// on purpose after a normal end (a credential cache) stays.
-///
-/// shortcut: git joins right after the spawn, so a child it starts before that stays outside (the
-/// Git for Windows launcher starts the real git within milliseconds). Should that ever show:
-/// spawn with CREATE_SUSPENDED, join, then resume git's thread (a Toolhelp32 thread snapshot,
-/// `OpenThread` with THREAD_SUSPEND_RESUME, `ResumeThread`).
-#[cfg(windows)]
-struct Tree(windows_sys::Win32::Foundation::HANDLE);
-
-#[cfg(windows)]
-impl Tree {
-    fn of(child: &Child) -> Tree {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
-        // SAFETY: a fresh job, closed below or in `drop`; the child's handle is open while `child`
-        // is.
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if !job.is_null() && AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) == 0
-            {
-                CloseHandle(job);
-                return Tree(std::ptr::null_mut());
-            }
-            Tree(job)
-        }
-    }
-
-    fn kill(&self) {
-        if !self.0.is_null() {
-            // SAFETY: the job's handle is open until `drop`.
-            unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for Tree {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: opened in `of`, closed only here.
-            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
-        }
-    }
-}
-
-/// `git` on PATH, by its absolute path. On Unix a bare name is looked up AFTER the change into
-/// the opened folder, so a relative PATH entry (`.`, an empty one) would run that folder's own
-/// `git` before any trust decision: only absolute entries count.
-#[cfg(unix)]
-fn git_program() -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let path = std::env::var_os("PATH")?;
-    let dirs = std::env::split_paths(&path).filter(|dir| dir.is_absolute());
-    let executable = |git: &PathBuf| {
-        git.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
-    dirs.map(|dir| dir.join("git")).find(executable)
-}
-
-/// Windows never looks in the current folder for a program, so the name is enough.
-#[cfg(not(unix))]
-fn git_program() -> Option<PathBuf> {
-    Some(PathBuf::from("git"))
-}
-
-/// Reads a pipe to its end on a thread of its own and hands over its first [`MAX_OUT`] bytes. The
-/// rest is read and dropped: git must not stall on a full pipe.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = (&mut pipe).take(MAX_OUT).read_to_end(&mut bytes);
-            let _ = io::copy(&mut pipe, &mut io::sink());
-        }
-        let _ = tx.send(bytes);
-    });
-    rx
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
 }
 
 #[cfg(test)]
@@ -697,8 +770,7 @@ mod tests {
     use crate::status::RepoStatus;
     use crate::trust::trust_key;
     use crate::worktrees::SHOW_UNTRACKED;
-    use std::ffi::OsStr;
-    use std::fs;
+    use std::time::Instant;
     use trunkr_config::repair::Platform;
 
     const REV_PARSE_OK: &str = "/repo\ntrue\n";
@@ -708,13 +780,13 @@ mod tests {
 
     /// One call as the fake git saw it: the argv WITH the guard, where and how it ran.
     #[derive(Clone, Debug)]
-    struct Call {
+    struct Seen {
         argv: Vec<String>,
         cwd: String,
         opts: Opts,
     }
 
-    impl Call {
+    impl Seen {
         /// The command without the guard, as one line.
         fn line(&self) -> String {
             let line = self.argv[2..].join(" ");
@@ -723,14 +795,14 @@ mod tests {
         }
     }
 
-    type Calls = Arc<Mutex<Vec<Call>>>;
+    type Calls = Arc<Mutex<Vec<Seen>>>;
 
     fn ok(stdout: &str) -> Result<Output, Failed> {
-        Ok(Output { code: 0, stdout: stdout.into(), stderr: String::new() })
+        Ok(Output { stdout: stdout.into(), ..Output::default() })
     }
 
     fn fail(code: i32, stderr: &str) -> Result<Output, Failed> {
-        Ok(Output { code, stdout: String::new(), stderr: stderr.into() })
+        Ok(Output { code, stderr: stderr.into(), ..Output::default() })
     }
 
     /// A service on a fake git that trusts `trusted`. `answer` gets the argv without the guard.
@@ -740,11 +812,11 @@ mod tests {
     ) -> (Git, Calls) {
         let calls = Calls::default();
         let seen = calls.clone();
-        let run: Run = Box::new(move |argv: &[&str], cwd: &str, opts: &Opts| {
-            let recorded = argv.iter().map(|a| a.to_string()).collect();
-            seen.lock().unwrap().push(Call { argv: recorded, cwd: cwd.into(), opts: *opts });
-            let args = argv.strip_prefix(&UNTRUSTED_REPO_ARGS[..]).unwrap_or(argv);
-            answer(args.strip_prefix(&SHOW_UNTRACKED[..]).unwrap_or(args), cwd)
+        let run: Run = Box::new(move |call: &Call| {
+            let argv = call.args.iter().map(|a| a.to_string()).collect();
+            seen.lock().unwrap().push(Seen { argv, cwd: call.cwd.into(), opts: *call.opts });
+            let args = call.args.strip_prefix(&UNTRUSTED_REPO_ARGS[..]).unwrap_or(call.args);
+            answer(args.strip_prefix(&SHOW_UNTRACKED[..]).unwrap_or(args), call.cwd)
         });
         let mut store = TrustStore::open(None, Platform::Linux);
         for root in trusted {
@@ -754,7 +826,7 @@ mod tests {
     }
 
     fn lines(calls: &Calls) -> Vec<String> {
-        calls.lock().unwrap().iter().map(Call::line).collect()
+        calls.lock().unwrap().iter().map(Seen::line).collect()
     }
 
     /// The root probe answers /repo, everything else a clean status: a gated call cannot fail for
@@ -826,8 +898,11 @@ mod tests {
 
     #[test]
     fn each_state_without_a_repository_has_its_own_words() {
+        let foreign =
+            "fatal: detected dubious ownership in repository at '/x'\nTo add an exception\n";
         let cases = [
             (fail(128, "fatal: not a git repository"), NoRoot::NotRepo),
+            (fail(128, foreign), NoRoot::Owner),
             (Err(Failed::Spawn), NoRoot::NoGit),
             (Err(Failed::TimedOut), NoRoot::Unknown),
         ];
@@ -839,6 +914,7 @@ mod tests {
         assert_eq!(NoRoot::NoGit.message(), "git is not available here");
         assert_eq!(NoRoot::Unknown.message(), "git has not responded here yet. Try again");
         assert_eq!(NoRoot::Unsafe.message(), "This repository's git files point outside it");
+        assert_eq!(NoRoot::Owner.message(), "This folder belongs to another user");
     }
 
     #[test]
@@ -933,6 +1009,10 @@ mod tests {
         assert_eq!(git.list_worktrees("/repo", &[]).err(), refused);
         let removed = git.remove_worktree("/repo", &[], "/repo.worktrees/feat", false);
         assert_eq!(removed.err().map(|e| e.error), refused);
+        assert_eq!(git.branches("/repo").err(), refused);
+        assert!(!git.adopt_linked("/repo", "/repo.worktrees/feat"));
+        assert_eq!(git.worktrees_stamp("/repo"), None);
+        assert_eq!(git.distrust("/repo"), Ok(()));
         assert!(lines(&calls).is_empty());
     }
 
@@ -972,10 +1052,76 @@ mod tests {
                   1 file changed, 1 insertion(+)\n";
         let (git, calls) = make(&["/repo"], move |_, _| ok(ff));
         assert_eq!(git.pull("/repo"), Ok("1 file changed, 1 insertion(+)".into()));
-        assert_eq!(lines(&calls), ["pull --ff-only"]);
-        let opts = calls.lock().unwrap()[0].opts;
+        assert_eq!(lines(&calls), [r"config --get-regexp -z ^core\.sshcommand$", "pull --ff-only"]);
+        let opts = calls.lock().unwrap()[1].opts;
         assert!(opts.timeout > LOCAL.timeout);
-        assert_eq!(opts.env, [("GIT_TERMINAL_PROMPT", "0")]);
+        assert!(opts.env.contains(&("GIT_TERMINAL_PROMPT", "0")));
+    }
+
+    #[test]
+    fn git_s_own_ssh_never_waits_for_an_answer_but_the_user_s_is_left_alone() {
+        if ["GIT_SSH", "GIT_SSH_COMMAND"].iter().any(|var| std::env::var_os(var).is_some()) {
+            return;
+        }
+        let net = |answer: Result<Output, Failed>| {
+            make(&["/repo"], move |_, _| answer.clone()).0.net("/repo")
+        };
+        assert_eq!(net(fail(1, "")), NET_BATCH);
+        assert!(NET_BATCH.env.contains(&("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")));
+        assert!(NET.env.iter().all(|pair| NET_BATCH.env.contains(pair)));
+        assert_eq!(net(ok("core.sshcommand\nplink\0")), NET);
+        assert_eq!(net(Err(Failed::TimedOut)), NET, "not known: nothing is changed");
+    }
+
+    #[test]
+    fn a_write_waits_for_another_git_s_lock_and_then_says_so() {
+        let held = "fatal: Unable to create '/repo/.git/index.lock': File exists.\n\n\
+                    Another git process seems to be running in this repository, e.g.\n";
+        let tries = Arc::new(Mutex::new(0));
+        let count = tries.clone();
+        let (git, _) = make(&["/repo"], move |args, cwd| {
+            if args[0] != "checkout" {
+                return attached(args, cwd);
+            }
+            let mut tries = count.lock().unwrap();
+            *tries += 1;
+            if *tries < 2 { fail(128, held) } else { ok("") }
+        });
+        assert!(git.checkout_branch("/repo", "feat/x").is_ok());
+        assert_eq!(*tries.lock().unwrap(), 2);
+        let (git, calls) = make(&["/repo"], move |_, _| fail(128, held));
+        assert_eq!(git.checkout_branch("/repo", "feat/x"), Err(LOCKED.into()));
+        assert_eq!(lines(&calls).len(), 1 + LOCK_WAITS.len());
+        // Any other refusal is final.
+        let (git, calls) = make(&["/repo"], |_, _| fail(128, "fatal: Unable to create '/x': No"));
+        assert!(git.checkout_branch("/repo", "feat/x").is_err());
+        assert_eq!(lines(&calls).len(), 1);
+    }
+
+    #[test]
+    fn a_checkout_is_named_with_its_two_git_folders_once_it_is_trusted() {
+        let own = "/repo/.git/worktrees/x\n/repo/.git\n";
+        let answer = move |args: &[&str], _: &str| match args {
+            ["rev-parse", "--show-toplevel", ..] => ok(REV_PARSE_OK),
+            _ => ok(own),
+        };
+        let at = RepoAt {
+            root: "/repo".into(),
+            git_dir: "/repo/.git/worktrees/x".into(),
+            common_dir: "/repo/.git".into(),
+        };
+        assert_eq!(make(&["/repo"], answer).0.repo_at("/repo/sub"), Ok(at));
+        let (git, calls) = make(&[], answer);
+        assert_eq!(git.repo_at("/repo/sub"), Err(NoRepo::Untrusted { root: "/repo".into() }));
+        assert_eq!(lines(&calls).len(), 1, "only the root probe");
+        // Before 2.31 git prints the option it does not know, and paths of its own.
+        let (git, _) = make(&["/repo"], |args, _| match args {
+            ["rev-parse", "--show-toplevel", ..] => ok(REV_PARSE_OK),
+            _ => ok("--path-format=absolute\n.git\n.git\n"),
+        });
+        assert_eq!(git.repo_at("/repo"), Err(NoRepo::OldGit));
+        let (git, _) = make(&["/repo"], |_, _| Err(Failed::Spawn));
+        assert_eq!(git.repo_at("/repo"), Err(NoRepo::No(NoRoot::NoGit)));
     }
 
     #[test]
@@ -1182,7 +1328,10 @@ mod tests {
         git.add_worktree("/repo", "feat-x").unwrap();
         git.pull("/repo").unwrap();
         git.list_worktrees("/repo", &[]).unwrap();
+        git.adopt_linked("/repo", "/repo.worktrees/open");
+        git.branches("/repo").unwrap();
         git.remove_worktree("/repo", &[], "/repo.worktrees/done", false).unwrap();
+        git.distrust("/repo").unwrap();
         let calls = calls.lock().unwrap();
         for sub in ["rev-parse", "status", "for-each-ref", "checkout", "symbolic-ref", "pull"] {
             assert!(calls.iter().any(|c| c.argv.iter().any(|a| a == sub)), "{sub} never ran");
@@ -1195,33 +1344,33 @@ mod tests {
 
     #[test]
     fn the_guarded_run_is_the_only_way_to_git() {
-        let source = include_str!("service.rs");
-        let code = &source[..source.find("\nmod tests {").expect("the tests module moved")];
-        let needle = ["(self", ".run)("].concat();
-        let code: Vec<&str> = code.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
-        let sites: Vec<usize> = (0..code.len()).filter(|&i| code[i].contains(&needle)).collect();
-        assert_eq!(sites.len(), 1, "git is reached around the guard");
-        let wrapper = ["fn run(&self, args: &[&str]", ""].concat();
-        let start = code.iter().position(|l| l.contains(&wrapper));
-        let start = start.expect("the guarded run() is gone");
-        assert!(sites[0] > start && sites[0] <= start + 3, "the call is outside the guarded run()");
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Every line of every file, but comments and what comes behind the tests module's start.
+        let mut code: Vec<(String, String)> = Vec::new();
+        for file in fs::read_dir(src).unwrap().map(|e| e.unwrap().path()) {
+            let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+            assert!(name.ends_with(".rs"), "{name}: look into folders too, now that there is one");
+            let source = fs::read_to_string(&file).unwrap();
+            let lines = source.lines().take_while(|l| *l != "mod tests {");
+            let lines = lines.filter(|l| !l.trim_start().starts_with("//"));
+            code.extend(lines.map(|l| (name.clone(), l.to_owned())));
+        }
+        let sites = |needle: &[&str]| -> Vec<usize> {
+            let needle = needle.concat();
+            (0..code.len()).filter(|&i| code[i].1.contains(&needle)).collect()
+        };
+        let only = |needle: &[&str], file: &str, why: &str| -> usize {
+            let sites = sites(needle);
+            let files: Vec<&str> = sites.iter().map(|&i| code[i].0.as_str()).collect();
+            assert_eq!(files, [file], "{why}");
+            sites[0]
+        };
+        let call = only(&["(self", ".run)("], "service.rs", "git is reached around the guard");
+        let wrapper = only(&["fn run(&self, ", "call: &Call)"], "service.rs", "run() is gone");
+        assert!(call > wrapper && call <= wrapper + 3, "the call is outside the guarded run()");
         // And nothing starts git but `run_git`, which nothing here calls past the guard.
-        let count = |needle: String| code.iter().filter(|l| l.contains(&needle)).count();
-        assert_eq!(count(["Command", "::new("].concat()), 1, "git is started outside run_git");
-        assert_eq!(count(["run_git", "("].concat()), 1, "run_git is called past the guard");
-    }
-
-    #[test]
-    fn git_gets_none_of_the_repository_variables_of_the_app_s_own_environment() {
-        let cmd = command(&["pull"], ".", &PULL).expect("git on PATH");
-        let envs: Vec<_> = cmd.get_envs().collect();
-        for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG_COUNT"] {
-            assert!(REPO_ENV.contains(&var), "{var}");
-        }
-        for var in REPO_ENV {
-            assert!(envs.contains(&(OsStr::new(var), None)), "{var} reaches git");
-        }
-        assert!(envs.contains(&(OsStr::new("GIT_TERMINAL_PROMPT"), Some(OsStr::new("0")))));
+        only(&["Command", "::new("], "run.rs", "git is started outside run_git");
+        only(&["run_git", "("], "run.rs", "run_git is called past the guard");
     }
 
     #[test]
@@ -1247,9 +1396,7 @@ mod tests {
         let platform = Platform::current();
         let mut store = TrustStore::open(Some(file.clone()), platform);
         assert!(roots.iter().all(|root| store.trust(root)));
-        let run: Run = Box::new(|_: &[&str], _: &str, _: &Opts| -> Result<Output, Failed> {
-            Err(Failed::Spawn)
-        });
+        let run: Run = Box::new(|_: &Call| Err(Failed::Spawn));
         let git = Git::new(run, TrustStore::open(Some(file.clone()), platform));
         let left = [trust_key(&roots[0], platform), trust_key(&roots[1], platform)];
         let since = Instant::now();
@@ -1272,8 +1419,11 @@ mod tests {
         let shown = git.pull("/repo").unwrap_err();
         assert!(shown.starts_with("remote: \u{241b}[31mno"), "{shown}");
         assert!(!shown.chars().any(|c| c.is_control() || c == '\u{202e}'), "{shown}");
-        assert_eq!(shown.chars().count(), MAX_ERROR + 1);
+        assert_eq!(shown.chars().count(), 301);
         assert!(shown.ends_with('\u{2026}'));
+        // A remote may carry a password, and git's line quotes it.
+        let line = error_line("fatal: unable to access 'https://me:pw@host/x.git/': no\n");
+        assert_eq!(line, "fatal: unable to access 'https://host/x.git/': no");
     }
 
     #[test]

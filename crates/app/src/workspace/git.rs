@@ -24,7 +24,8 @@ use trunkr_core::home::same_path;
 use trunkr_core::layout::{Dir, PaneId};
 use trunkr_core::pane_names::pick_name;
 use trunkr_core::shell::PaneLaunch;
-use trunkr_git::service::{Git, NoRoot, PaneRoot, Trust, run_git};
+use trunkr_git::run::run_git;
+use trunkr_git::service::{Git, NoRoot, PaneRoot, Trust};
 use trunkr_git::status::{GitStatus, RepoStatus, badge_text, menu_head, status_detail, tag_text};
 use trunkr_git::trust::TrustStore;
 use trunkr_ui::{
@@ -51,7 +52,7 @@ pub(super) struct PaneGit {
     /// trust it.
     spawn_root: Option<String>,
     /// The repository root once the probe answered. A verdict stays; only `Unknown` (git did not
-    /// answer in time) is asked again.
+    /// answer in time) and `Owner` (the user can name the folder safe) are asked again.
     root: Option<Result<String, NoRoot>>,
     status: Option<GitStatus>,
 }
@@ -142,8 +143,8 @@ fn probe(git: &Git, asks: Vec<Ask>) -> Vec<Answer> {
     let roots: Vec<Result<String, NoRoot>> = asks
         .iter()
         .map(|ask| match &ask.root {
-            Some(root) if *root != Err(NoRoot::Unknown) => root.clone(),
-            _ => git.resolve_root(&ask.cwd),
+            None | Some(Err(NoRoot::Unknown | NoRoot::Owner)) => git.resolve_root(&ask.cwd),
+            Some(root) => root.clone(),
         })
         .collect();
     let mut wanted: HashMap<&str, Option<&GitStatus>> = HashMap::new();
@@ -735,21 +736,21 @@ impl Workspace {
 mod tests {
     use super::*;
     use std::sync::Mutex;
-    use trunkr_git::service::{Failed, Opts, Output};
+    use trunkr_git::run::{Call, Failed, Output};
 
     type Calls = Arc<Mutex<Vec<String>>>;
 
     /// A fake git: `/repo` and below is a repository, anything else is none.
     fn fake(trusted: &[&str], calls: Calls) -> Git {
-        let run = Box::new(move |argv: &[&str], cwd: &str, _: &Opts| {
-            let args = &argv[2..]; // past the guard
+        let run = Box::new(move |call: &Call| {
+            let (args, cwd) = (&call.args[2..], call.cwd); // past the guard
             calls.lock().unwrap().push(format!("{cwd}: {}", args.join(" ")));
             let (code, stdout) = match args[0] {
                 "rev-parse" if cwd.starts_with("/repo") => (0, "/repo\ntrue\n"),
                 "rev-parse" => (128, ""),
                 _ => (0, "# branch.oid a\0# branch.head main\0"),
             };
-            Ok::<_, Failed>(Output { code, stdout: stdout.into(), stderr: String::new() })
+            Ok::<_, Failed>(Output { code, stdout: stdout.into(), ..Output::default() })
         });
         let mut store = TrustStore::open(None, Platform::Linux);
         for root in trusted {
@@ -818,9 +819,9 @@ mod tests {
         let running = Arc::new((Mutex::new(0usize), std::sync::Condvar::new()));
         let at_once = Arc::new(Mutex::new(Vec::new()));
         let noted = at_once.clone();
-        let run = Box::new(move |argv: &[&str], cwd: &str, _: &Opts| {
-            let stdout = if argv[2] == "rev-parse" {
-                format!("{cwd}\ntrue\n")
+        let run = Box::new(move |call: &Call| {
+            let stdout = if call.args[2] == "rev-parse" {
+                format!("{}\ntrue\n", call.cwd)
             } else {
                 let (count, cv) = &*running;
                 let mut n = count.lock().unwrap();
@@ -832,7 +833,7 @@ mod tests {
                 *n -= 1;
                 "# branch.oid a\0# branch.head main\0".to_owned()
             };
-            Ok::<_, Failed>(Output { code: 0, stdout, stderr: String::new() })
+            Ok::<_, Failed>(Output { stdout, ..Output::default() })
         });
         let mut store = TrustStore::open(None, Platform::Linux);
         for i in 1..=5 {

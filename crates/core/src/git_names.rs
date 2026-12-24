@@ -61,9 +61,14 @@ pub fn worktree_slug(branch: &str) -> String {
 /// Rebuilt from its components, as Node's `join` does: git prints the top level with `/` on
 /// Windows, and a path compared as text against a stored one must not mix `/` and `\`.
 pub fn worktree_path(root: &Path, branch: &str) -> PathBuf {
+    worktrees_folder(root).join(worktree_slug(branch)).components().collect()
+}
+
+/// The folder beside the repo at `root` that keeps the worktrees made here.
+pub fn worktrees_folder(root: &Path) -> PathBuf {
     let mut dir = root.file_name().unwrap_or_default().to_os_string();
     dir.push(".worktrees");
-    root.with_file_name(dir).join(worktree_slug(branch)).components().collect()
+    root.with_file_name(dir)
 }
 
 #[cfg(test)]

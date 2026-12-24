@@ -130,7 +130,7 @@ fn check_config(cwd: &Path, git_dir: &Path, file: &Path) -> Result<(), Unsafe> {
         Kind::Dir => return Err(Unsafe::Unreadable),
         Kind::File => {}
     }
-    let text = read(file)?;
+    let text = read(file, MAX_FILE)?;
     parse_config(&text, &mut |entry| {
         let section = entry.section.split('.').next().unwrap_or_default();
         if section == "include" || section == "includeif" {
@@ -170,8 +170,8 @@ fn look(path: &Path) -> Result<Kind, Unsafe> {
 
 /// A file [`look`] found, opened again without following a link and without waiting, and read
 /// only when the handle shows a plain file: it may have been swapped since (a FIFO would hold the
-/// open, and with it every badge).
-fn read(path: &Path) -> Result<Vec<u8>, Unsafe> {
+/// open, and with it every badge). One longer than `max` is refused.
+pub(crate) fn read(path: &Path, max: u64) -> Result<Vec<u8>, Unsafe> {
     let mut open = fs::OpenOptions::new();
     open.read(true);
     #[cfg(unix)]
@@ -204,8 +204,8 @@ fn read(path: &Path) -> Result<Vec<u8>, Unsafe> {
         }
     };
     let mut bytes = Vec::new();
-    match file.take(MAX_FILE + 1).read_to_end(&mut bytes) {
-        Ok(n) if n as u64 <= MAX_FILE => Ok(bytes),
+    match file.take(max + 1).read_to_end(&mut bytes) {
+        Ok(n) if n as u64 <= max => Ok(bytes),
         _ => Err(Unsafe::Unreadable),
     }
 }
@@ -213,7 +213,7 @@ fn read(path: &Path) -> Result<Vec<u8>, Unsafe> {
 /// The path in a `.git` file (after `gitdir: `) or `commondir`, as git reads it: line ends off
 /// the end.
 pub(crate) fn pointer(file: &Path, prefix: &str) -> Result<String, Unsafe> {
-    let text = String::from_utf8(read(file)?).map_err(|_| Unsafe::Unreadable)?;
+    let text = String::from_utf8(read(file, MAX_FILE)?).map_err(|_| Unsafe::Unreadable)?;
     let path = text.strip_prefix(prefix).ok_or(Unsafe::Unreadable)?;
     let path = path.trim_end_matches(['\n', '\r']);
     if path.is_empty() { Err(Unsafe::Unreadable) } else { Ok(path.to_owned()) }
@@ -658,7 +658,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
         fs::write(&config, PLAIN).unwrap();
-        assert_eq!(read(&config), Ok(PLAIN.as_bytes().to_vec()));
+        assert_eq!(read(&config, MAX_FILE), Ok(PLAIN.as_bytes().to_vec()));
         let link = tmp.path().join("link");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&config, &link).unwrap();
@@ -669,7 +669,7 @@ mod tests {
                 return;
             }
         }
-        assert_eq!(read(&link), Err(Unsafe::Unreadable));
+        assert_eq!(read(&link, MAX_FILE), Err(Unsafe::Unreadable));
     }
 
     #[cfg(unix)]
@@ -681,7 +681,7 @@ mod tests {
         // SAFETY: a valid C string; mkfifo only makes the node.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(read(&fifo)));
+        std::thread::spawn(move || tx.send(read(&fifo, MAX_FILE)));
         let got = rx.recv_timeout(std::time::Duration::from_secs(5));
         assert_eq!(got.expect("the open waits for a writer"), Err(Unsafe::Unreadable));
     }
