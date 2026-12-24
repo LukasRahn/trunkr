@@ -25,6 +25,7 @@ use trunkr_core::picker::{
 use trunkr_core::ssh::{Destination, SshRef, parse_destination};
 use trunkr_core::wizard::ssh_ref_json;
 use trunkr_core::{ssh, workspaces};
+use trunkr_pulse::state::AgentState;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::text_input_actions::Backspace;
 use trunkr_ui::{
@@ -68,6 +69,9 @@ pub fn bindings(close: Option<&str>) -> Vec<KeyBinding> {
     keys
 }
 
+/// What each open pane is, by its icon, and its agent's state.
+type PaneMarks = HashMap<PaneId, (&'static [u8], Option<AgentState>)>;
+
 pub enum PickerEvent {
     /// The picker is done: Esc, Ctrl+K or a click outside (`None`), or a choice and the action
     /// that opens it.
@@ -89,8 +93,8 @@ pub struct Picker {
     restore: Option<WeakFocusHandle>,
     /// A pane's "All SSH targets…" (#606): SSH targets only, and a pick switches this pane.
     switch: Option<PaneId>,
-    /// Each open pane's mark, as its sidebar row shows it (#990).
-    marks: HashMap<PaneId, &'static [u8]>,
+    /// As the panes' sidebar rows show them (#990).
+    marks: PaneMarks,
     _events: Subscription,
 }
 
@@ -282,13 +286,14 @@ impl Picker {
             row = row.path(detail);
         }
         if let Target::Pane { id, .. } = entry.target
-            && let Some(mark) = self.marks.get(&id)
+            && let Some(&(mark, state)) = self.marks.get(&id)
         {
-            let colour = hsla(chrome(cx).text_faint);
-            row = row.lead(crate::icons::icon(mark, 14.0).text_color(colour).into_any_element());
-        }
-        if let Some((word, colour)) = &entry.badge {
-            row = row.badge(word.clone(), hsla(crate::theme::state(*colour, cx)));
+            let t = *chrome(cx);
+            let icon = crate::icons::icon(mark, 14.0).text_color(hsla(t.text_faint));
+            row = row.lead(icon.into_any_element());
+            if let Some(state) = state {
+                row = row.end(crate::workspace::state_mark(state, t.bg_elev, 7.0, &t));
+            }
         }
         // Both lines are cut off with …: the tooltip has the whole of it.
         let row = div()
@@ -302,15 +307,15 @@ impl Picker {
         Tip::new(("picker-tip", at), tip, row).into_any_element()
     }
 
-    /// Each open pane's mark, which its row in the list shows (#990).
-    pub fn set_marks(&mut self, marks: HashMap<PaneId, &'static [u8]>, cx: &mut Context<Self>) {
+    /// Each open pane's icon and its agent's state, which its row in the list shows (#990).
+    pub fn set_marks(&mut self, marks: PaneMarks, cx: &mut Context<Self>) {
         self.marks = marks;
         cx.notify();
     }
 
-    /// The mark `pane`'s row shows.
+    /// What `pane`'s row shows of it.
     #[cfg(test)]
-    pub(crate) fn mark_of(&self, pane: PaneId) -> Option<&'static [u8]> {
+    pub(crate) fn mark_of(&self, pane: PaneId) -> Option<(&'static [u8], Option<AgentState>)> {
         self.marks.get(&pane).copied()
     }
 }
@@ -325,8 +330,7 @@ impl Render for Picker {
             .enumerate()
             .map(|(at, row)| match row {
                 Row::Heading(title) => {
-                    let colour =
-                        blocked_colour(&self.rows, at).map_or(t.text_faint, |c| t.state(c));
+                    let colour = blocked_colour(title).map_or(t.text_faint, |c| t.state(c));
                     heading(title, at == 0, colour).into_any_element()
                 }
                 Row::Entry(entry) => self.entry_row(at, entry, cx),
@@ -430,14 +434,9 @@ pub(crate) fn place_card(
         .child(card)
 }
 
-/// The colour of the heading at `at` when it is the one over the blocked panes: its first pane's.
-fn blocked_colour(rows: &[Row], at: usize) -> Option<u32> {
-    match (rows.get(at), rows.get(at + 1)) {
-        (Some(Row::Heading(NEEDS_YOU)), Some(Row::Entry(entry))) => {
-            entry.badge.as_ref().map(|(_, colour)| *colour)
-        }
-        _ => None,
-    }
+/// The colour of the heading `title` when it is the one over the blocked panes.
+fn blocked_colour(title: &str) -> Option<u32> {
+    (title == NEEDS_YOU).then(|| AgentState::NeedsYou.color())
 }
 
 /// A section's heading.
@@ -639,7 +638,7 @@ mod tests {
     fn a_pane_row_goes_to_that_pane() {
         let target = Target::Pane { id: 7, needs_you: false };
         let (key, label) = ("pane:7".into(), "x".into());
-        let entry = Entry { key, label, detail: String::new(), target, badge: None };
+        let entry = Entry { key, label, detail: String::new(), target };
         assert!(entry_action(&entry, None).unwrap().partial_eq(&ShowPane { id: 7 }));
     }
 
@@ -648,7 +647,7 @@ mod tests {
     fn a_block_pane_row_opens_that_block_beside() {
         let target = Target::BlockPane { block: "files".into() };
         let (key, label) = ("block-pane:files".into(), "Open Files as a pane".into());
-        let entry = Entry { key, label, detail: String::new(), target, badge: None };
+        let entry = Entry { key, label, detail: String::new(), target };
         let want = crate::workspace::OpenBlockPane { block: "files".into() };
         assert!(entry_action(&entry, None).unwrap().partial_eq(&want));
     }
@@ -656,18 +655,8 @@ mod tests {
     /// Only "Needs you" takes the colour (#373): with text typed, a blocked pane leads "Panes".
     #[test]
     fn the_blocked_panes_heading_takes_their_colour() {
-        let target = Target::Pane { id: 7, needs_you: true };
-        let row = Row::Entry(Entry {
-            key: "pane:7".into(),
-            label: "x".into(),
-            detail: String::new(),
-            target,
-            badge: Some(("Needs approval".into(), 0xff8800)),
-        });
-        let list = [Row::Heading(NEEDS_YOU), row.clone(), Row::Heading("Panes"), row];
-        assert_eq!(blocked_colour(&list, 0), Some(0xff8800));
-        assert_eq!(blocked_colour(&list, 2), None);
-        assert_eq!(blocked_colour(&list, 3), None);
+        assert_eq!(blocked_colour(NEEDS_YOU), Some(AgentState::NeedsYou.color()));
+        assert_eq!(blocked_colour("Panes"), None);
     }
 
     #[test]

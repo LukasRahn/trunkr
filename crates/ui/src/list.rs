@@ -1,6 +1,6 @@
 //! List rows: the settings' account rows and the picker's rows.
 
-use gpui::{AnyElement, App, ElementId, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, ElementId, SharedString, Window, div, prelude::*, px};
 use trunkr_core::chrome::tokens;
 
 use crate::{Tip, chrome, cut_text, hsla, mono_font, ui_font};
@@ -108,23 +108,24 @@ impl RenderOnce for ListRow {
     }
 }
 
-/// A row of the Ctrl+K picker: a label and a faint path under it, and at the end what wants a look
-/// (a word and a dot in its colour, as the sidebar's pane rows); the marked one has a fill.
+/// A row of the Ctrl+K picker: a label and a faint path under it, and at the end a state's mark, as
+/// the sidebar's pane rows have it; the marked one has a fill.
 #[derive(IntoElement)]
 pub struct PickerRow {
     id: ElementId,
     label: SharedString,
     path: Option<SharedString>,
-    badge: Option<(SharedString, Hsla)>,
     /// A mark in front of the lines: what an open pane is.
     lead: Option<AnyElement>,
+    /// Its agent's state.
+    end: Option<AnyElement>,
     selected: bool,
 }
 
 impl PickerRow {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         let (id, label) = (id.into(), label.into());
-        PickerRow { id, label, path: None, badge: None, lead: None, selected: false }
+        PickerRow { id, label, path: None, lead: None, end: None, selected: false }
     }
 
     pub fn lead(mut self, mark: AnyElement) -> Self {
@@ -137,8 +138,8 @@ impl PickerRow {
         self
     }
 
-    pub fn badge(mut self, word: impl Into<SharedString>, colour: Hsla) -> Self {
-        self.badge = Some((word.into(), colour));
+    pub fn end(mut self, mark: AnyElement) -> Self {
+        self.end = Some(mark);
         self
     }
 
@@ -180,16 +181,6 @@ impl RenderOnce for PickerRow {
             .when(self.selected, |d| d.bg(hsla(t.bg_active)))
             .children(self.lead.map(|mark| div().flex_none().child(mark)))
             .child(text)
-            .children(self.badge.map(|(word, colour)| {
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(colour)
-                    .child(word)
-                    .child(div().flex_none().size(px(6.0)).rounded_full().bg(colour))
-            }))
+            .children(self.end.map(|mark| div().flex_none().child(mark)))
     }
 }

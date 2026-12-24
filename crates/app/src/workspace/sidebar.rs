@@ -1,7 +1,7 @@
 //! The sidebar: one line per tab, its panes under it joined by tree lines while it has more than
 //! one, the saved workspaces, and the account button at its foot. Nothing moves when the mouse
-//! crosses a row: a row's dot and count trade places with its buttons. A dot is the most urgent
-//! agent status of its panes, and a pane row says its state in a word too. An open workspace is
+//! crosses a row: a row's mark and count trade places with its buttons. A tab's mark is the most
+//! urgent state of its panes; a pane that needs the user says how long, too. An open workspace is
 //! listed once, under Workspaces.
 
 use std::cell::Cell;
@@ -26,13 +26,14 @@ use trunkr_core::sidebar::{SidebarDrag, clamp_sidebar_width};
 use trunkr_core::window_layout::Block;
 use trunkr_core::workspaces;
 use trunkr_pulse::PulseInfo;
-use trunkr_pulse::display::{self, RowStatus};
+use trunkr_pulse::state::{AgentState, roll_up};
 use trunkr_ui::{
     Align, HoverLook, MenuFamily, MenuItem, Tip, chrome, hovering, hsla, menu_anchor,
     open_dropdown_above, open_menu, turn, ui_font,
 };
 
 use super::home::{set_hidden, set_pinned};
+use super::pulse::state_mark;
 use super::{CARD_RADIUS, Drag, GUTTER, PaneDrag, Rename, Renamed, Workspace};
 use crate::config::AppConfig;
 use crate::icons::{self, icon};
@@ -383,17 +384,11 @@ impl Workspace {
                 )
             }))
             .child(close);
-        let pulses: Vec<Option<PulseInfo>> =
-            panes.iter().map(|&id| self.pulse_of(id, cx)).collect();
-        let status = display::row_status(pulses.iter().map(Option::as_ref));
-        let rest = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            // A dot per tab, its panes' most urgent status. Hidden, not gone, while each pane has
-            // its own: the count keeps its place.
-            .child(dot(status, ground, t).when(listing, |d| d.invisible()))
-            .child(count(panes.len(), t));
+        // Its panes' most urgent state, while they are not listed with their own.
+        let state = roll_up(panes.iter().map(|&id| self.pane_state(id, cx)));
+        let mark = state.filter(|_| !listing).map(|state| state_mark(state, ground, MARK, t));
+        let rest =
+            div().flex().items_center().gap(px(6.0)).children(mark).child(count(panes.len(), t));
         let row = div()
             .id(("tab-row", index))
             .debug_selector(move || format!("tab-row-{index}"))
@@ -483,42 +478,24 @@ impl Workspace {
         let close =
             nav_button(("close-pane", id), PANE_CLOSE, icons::CLOSE, t).on_click(close_pane);
         let info = self.pulse_of(id, cx);
-        let status = display::row_status([info.as_ref()]);
+        let state = self.pane_state(id, cx);
         let kind = self.pane_mark(id, info.as_ref());
         let detached = self.detached.panes.contains_key(&id);
-        let shown_word = display::status_word(info.as_ref());
         // Only the active pane's row carries the tab's fill; the others are no tabs.
         let fill = active.then(|| tab_fill(true, t, cx)).flatten();
         let ground = fill.unwrap_or(t.bg);
-        // A docked row with only its mark in the tail keeps the rest of the ×'s room free at the
-        // name's end, and its time takes that room (both hide on hover): so the time sits beside
-        // the mark as it does beside a word (#838).
-        let spare = if shown_word.is_none() && !detached { PANE_CLOSE - MARK } else { 0.0 };
-        // How long its agent's state has held (#753): the first to give way, whole or not at all
-        // (#838), never a shorter number; hidden with the word while the mouse is on the row.
-        let age_text = display::is_agent(info.as_ref())
-            .then(|| self.state_age(id, trunkr_ui::mono_ms()))
-            .flatten();
-        let age = age_text.clone().map(|age| {
-            div()
-                .debug_selector(move || format!("pane-row-age-{id}"))
-                .flex_none()
-                .whitespace_nowrap()
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_faint))
-                .ml(px(-spare))
-                .when(!detached, |d| d.group_hover("nav-pane", |s| s.invisible()))
-                .child(age)
-        });
         let label = self.pane_label(id);
-        // A torn-off row's hover hides nothing, so its name's tooltip says the time too, always:
-        // the row cannot tell when its time went to the hidden line (#838).
-        let name = match age_text.filter(|_| detached) {
-            Some(age) => Tip::new(("pane-row-name", id), format!("{label} · {age}"), label)
-                .flex_1()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis(),
+        // The mark hides while the mouse is on the row, so its name says the state then.
+        let name = match state {
+            Some(state) => {
+                let tip = format!("{label} \u{b7} {}", self.state_tip(id, state, cx));
+                Tip::new(("pane-row-name", id), tip, label)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+            }
             None => cut_name(("pane-row-name", id), label),
         };
         let own_window = detached.then(|| {
@@ -526,35 +503,22 @@ impl Workspace {
                 .debug_selector(move || format!("pane-row-window-{id}"))
                 .text_color(hsla(t.text_faint))
         });
-        // The name, its window icon and the time on one line that wraps: a time with no room
-        // beside the name's first 40 px goes to a second line, out of sight, and the name takes
-        // its room (#838). The line is the row's height, so nothing moves when the time goes.
-        let lead = div()
-            .debug_selector(move || format!("pane-row-lead-{id}"))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .flex_1()
-            .min_w(px(if detached { 40.0 + 6.0 + 12.0 } else { 40.0 + spare }))
-            .h(px(ROW_LINE))
-            .line_height(px(ROW_LINE))
-            .overflow_hidden()
-            .gap_x(px(6.0))
-            .child(name.min_w(px(40.0)).mr(px(spare)))
-            .children(own_window)
-            .children(age);
-        let rest = div()
-            .flex()
-            .min_w(px(0.0))
-            .items_center()
-            .gap(px(6.0))
-            .children(shown_word.map(|w| word(id, w, status, ground, t)))
-            // A badge stands in for the mark: "Needs approval" keeps its room (#752).
-            .when(status.and_then(RowStatus::badge).is_none(), |d| d.child(dot(status, ground, t)));
-        let tail = if detached { rest } else { swap("nav-pane", PANE_CLOSE - spare, rest, close) };
-        // In a narrow sidebar the word gives way (cut, whole in its tip) before the name's first
-        // 40 px: the row that wants a look still says which pane it is.
-        let tail = tail.flex_shrink(1.0).debug_selector(move || format!("pane-row-tail-{id}"));
+        // How long it has waited, only for one that needs the user (#753).
+        let waits = state == Some(AgentState::NeedsYou);
+        let age = waits.then(|| self.state_age(id, trunkr_ui::mono_ms())).flatten().map(|age| {
+            div()
+                .debug_selector(move || format!("pane-row-age-{id}"))
+                .whitespace_nowrap()
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.text_faint))
+                .child(age)
+        });
+        let mark = state.map(|state| {
+            let mark = state_mark(state, ground, MARK, t);
+            div().flex_none().debug_selector(move || format!("pane-row-mark-{id}")).child(mark)
+        });
+        let rest = div().flex().items_center().gap(px(6.0)).children(age).children(mark);
+        let tail = if detached { rest } else { swap("nav-pane", PANE_CLOSE, rest, close) };
         div()
             .id(("pane-row", id))
             // The pane's own menu (#578), on the pane: its tab comes up and it is the active one.
@@ -604,8 +568,9 @@ impl Workspace {
                         d.child(pointed_ring(6.0, ("pane-row-lit", id as usize), t))
                     })
                     .child(icon(kind, 14.0).text_color(hsla(t.text_faint)))
-                    .child(lead)
-                    .child(tail),
+                    .child(name)
+                    .children(own_window)
+                    .child(tail.flex_none()),
             )
     }
 }
@@ -1229,60 +1194,11 @@ fn hover_on(fill: Option<Rgba>, t: &ChromeTheme) -> Rgba {
     fill.map_or(t.hover, |fill| t.hover.with_alpha(1.0).mix(fill, t.hover.a))
 }
 
-/// A mark's `colour` on the row's ground: on a theme's own tab colour it stands out, filled marks
-/// too (#1199); on the window's own colours it stays as it is.
-fn on_fill(colour: Rgba, on: Rgba, t: &ChromeTheme) -> Rgba {
-    if on == t.bg || on == t.bg_active { colour } else { colour.visible_on(on) }
-}
-
-/// A status mark: its state's shape in its colour (#752), a hollow ring while quiet, so the marks
-/// of a list line up. `on`: the row's ground.
-fn dot(status: Option<RowStatus>, on: Rgba, t: &ChromeTheme) -> Div {
-    let colour = on_fill(status.map_or(t.text_faint, |s| t.state(s.dot_color())), on, t);
-    div().flex_none().child(trunkr_ui::mark(super::pulse::mark_shape(status), colour, on, MARK))
-}
-
 /// A row's mark: big enough that its shape reads.
 const MARK: f32 = 7.0;
 
-/// A pane row's line: its 28 px less its padding.
-const ROW_LINE: f32 = 22.0;
-
 /// A pane row's ×: what its tail keeps room for.
 const PANE_CLOSE: f32 = 20.0;
-
-/// A pane row's word for its state: faint while its agent works, in the status's colour for what
-/// wants a look, the badge the header and Activity show while it waits on the user (#752); capped
-/// so a long label cannot push the row.
-fn word(
-    pane: PaneId,
-    text: String,
-    status: Option<RowStatus>,
-    on: Rgba,
-    t: &ChromeTheme,
-) -> AnyElement {
-    // Readable on the row's own ground: an active row's is darker on the light themes.
-    if let Some((words, c)) = status.and_then(RowStatus::badge) {
-        // Cut first, as the word is: the name keeps its 40 px.
-        return trunkr_ui::badge(t.state(c), on)
-            .debug_selector(move || format!("pane-row-badge-{pane}"))
-            .flex_shrink(1.0)
-            .min_w(px(0.0))
-            // The word's 96 px and the badge's padding.
-            .max_w(px(106.0))
-            .overflow_hidden()
-            .child(trunkr_ui::cut_text(("pane-row-word", pane), words))
-            .into_any_element();
-    }
-    let colour =
-        status.and_then(RowStatus::word_color).map_or(t.text_faint, |c| t.state(c).readable_on(on));
-    // Room for "Needs approval" whole; the name gives way first.
-    trunkr_ui::cut_text(("pane-row-word", pane), text)
-        .max_w(px(96.0))
-        .text_size(px(tokens::UI_FONT_XS))
-        .text_color(hsla(colour))
-        .into_any_element()
-}
 
 /// A row's tail: what it shows at rest, and its buttons in the same place while the mouse is on
 /// the row (`group`), so the name keeps its box. `min` is the wider of the two.
@@ -1928,10 +1844,11 @@ mod scroll_tests {
 #[cfg(test)]
 mod mark_tests {
     use gpui::TestAppContext;
+    use trunkr_pulse::state::AgentState;
     use trunkr_pulse::{Agent, PulseInfo, Status};
 
-    /// #990: Ctrl+K's list of open panes shows each pane's mark as the sidebar does: Claude Code's
-    /// and Codex's own, a shell's for a shell.
+    /// #990: Ctrl+K's list of open panes shows what each pane is as the sidebar does (Claude Code's
+    /// and Codex's own mark, a shell's for a shell) and its agent's state.
     #[gpui::test]
     fn ctrl_k_shows_each_panes_mark(cx: &mut TestAppContext) {
         let (view, cx) = super::super::tearoff::tests::setup(cx);
@@ -1946,28 +1863,10 @@ mod mark_tests {
         cx.update(|_, cx| {
             let ws = view.read(cx);
             let picker = ws.open.picker.as_ref().expect("Ctrl+K is open").0.read(cx);
-            assert_eq!(picker.mark_of(1), Some(crate::icons::CLAUDE));
-            assert_eq!(picker.mark_of(2), Some(crate::icons::SHELL));
+            assert_eq!(picker.mark_of(1), Some((crate::icons::CLAUDE, Some(AgentState::Working))));
+            assert_eq!(picker.mark_of(2), Some((crate::icons::SHELL, None)));
             let codex = working(Agent::Codex);
             assert_eq!(ws.pane_mark(2, Some(&codex)), crate::icons::CODEX);
         });
-    }
-}
-
-#[cfg(test)]
-mod tab_fill_tests {
-    use super::*;
-
-    /// #1199: a state's filled dot does not vanish on a tab of its own colour; on the window's
-    /// own colours it stays the state's.
-    #[test]
-    fn a_state_mark_stands_out_on_a_tab_of_its_colour() {
-        for t in [ChromeTheme::GRAPHITE, ChromeTheme::LIGHT] {
-            for state in t.states {
-                assert_eq!(on_fill(state, t.bg, &t), state);
-                assert_eq!(on_fill(state, t.bg_active, &t), state);
-                assert_ne!(on_fill(state, state, &t), state, "{state:?} on itself");
-            }
-        }
     }
 }

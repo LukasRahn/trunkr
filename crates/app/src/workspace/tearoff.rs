@@ -79,8 +79,8 @@ pub(super) struct DetachedHeader {
     place: Option<String>,
     /// The git tag, the agent's box and the status, as the pane's header has them.
     parts: Vec<AnyElement>,
-    /// The status's dot, which never goes.
-    dot: Option<AnyElement>,
+    /// The state's mark, which never goes.
+    mark: Option<AnyElement>,
 }
 
 struct PaneWindowInit {
@@ -231,8 +231,8 @@ impl PaneWindow {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let frame = crate::theme::frame(cx);
-        let (kind, colour, place, parts, dot) = match shared {
-            Some(h) => (h.kind, h.colour, h.place, h.parts, h.dot),
+        let (kind, colour, place, parts, mark) = match shared {
+            Some(h) => (h.kind, h.colour, h.place, h.parts, h.mark),
             None => (icons::SHELL, None, Some(self.place.clone()), Vec::new(), None),
         };
         let line = colour.unwrap_or(t.accent);
@@ -290,9 +290,8 @@ impl PaneWindow {
                     ),
             )
             // Everything right of the name in one box, so it gives way in the pane header's order
-            // (#835): the status's words to their start, the folder, the agent's box, the words,
-            // the state, the git tag; then the name. It blocks the window's move, as its parts
-            // are clicked, but for the folder and the room before the status.
+            // (#835): the folder, the agent's box, the git tag; then the name. It blocks the
+            // window's move, as its parts are clicked, but for the folder and the room after it.
             .child(
                 div()
                     .flex()
@@ -324,8 +323,8 @@ impl PaneWindow {
                     )
                     .children(parts),
             )
-            // The status's dot and ⋯ never give way.
-            .children(dot.map(|dot| div().flex_none().child(dot)))
+            // The state's mark and ⋯ never give way.
+            .children(mark)
             .child(more)
     }
 }
@@ -345,17 +344,15 @@ impl Workspace {
         let mut parts: Vec<AnyElement> = Vec::new();
         parts.extend(self.render_git_tag(pane, &frame, t, cx));
         parts.extend(self.render_agent(pane, info.as_ref(), &frame, t, cx));
-        let mut status = self.render_status(pane, info.as_ref(), &frame, t, cx);
-        // Its last is the dot, which stays out of what gives way.
-        let dot = status.pop();
-        parts.extend(status);
+        // Out of what gives way.
+        let mark = self.render_mark(pane, &frame, t, cx);
         Some(DetachedHeader {
             kind: icons::agent_icon(info.as_ref()).unwrap_or(icons::SHELL),
             colour: self.session_colour(pane),
             // An SSH pane's target is on its connection chip.
             place: self.header_folder(pane),
             parts,
-            dot,
+            mark,
         })
     }
 
@@ -1060,8 +1057,7 @@ pub(super) mod tests {
     }
 
     /// #835: WHEN a torn-off pane's window narrows THEN its bar gives way as the pane's own header
-    /// does: the status's words are cut first, then the folder goes, and the state outlasts them;
-    /// the name stays whole while the state shows. With room all of it shows.
+    /// does: the folder goes, the state's mark never.
     #[gpui::test]
     fn a_narrow_torn_off_window_keeps_the_state_longest(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
@@ -1088,43 +1084,21 @@ pub(super) mod tests {
             });
             win.run_until_parked();
         };
-        let width = |what: &str, win: &mut VisualTestContext| {
-            win.debug_bounds(what.to_owned().leak()).map_or(px(0.0), |b| b.size.width)
-        };
         // On the bar's line: a part that gave way wrapped onto the line its box hides.
         let shown = |what: &str, win: &mut VisualTestContext| {
             let line = win.debug_bounds("tearoff-name").expect("the name").center().y;
             let at = win.debug_bounds(what.to_owned().leak());
             at.is_some_and(|b| b.size.width > px(0.5) && (b.center().y - line).abs() < px(3.0))
         };
-        let (state, rest, folder) = ("pane-status-badge-2", "pane-status-rest-2", "tearoff-folder");
-
         at_width(3000.0, &mut win);
-        let whole = width(rest, &mut win);
-        let name = width("tearoff-name", &mut win);
-        assert!(whole > px(120.0), "the status's words are not whole: {whole:?}");
-        assert!(shown(state, &mut win) && shown(folder, &mut win), "wide: not all of it");
-
-        let floor = px(super::super::pulse::STATUS_REST_MIN);
-        let (mut cut, mut without_folder) = (false, false);
-        for w in (200..3000).rev().step_by(20) {
+        assert!(shown("pane-mark-2", &mut win) && shown("tearoff-folder", &mut win), "wide");
+        let mut without_folder = false;
+        for w in (200..3000).rev().step_by(100) {
             at_width(w as f32, &mut win);
-            let now = width(rest, &mut win);
-            if !shown(state, &mut win) {
-                assert!(!shown(folder, &mut win), "at {w} px the state went before the folder");
-                assert!(now < px(0.5), "at {w} px the state went before the words: {now:?}");
-                continue;
-            }
-            let named = width("tearoff-name", &mut win);
-            assert!((named - name).abs() < px(0.5), "at {w} px the name is cut: {named:?}");
-            if shown(folder, &mut win) {
-                cut |= now > floor + px(1.0) && now < whole - px(2.0);
-            } else {
-                without_folder = true;
-            }
+            assert!(shown("pane-mark-2", &mut win), "at {w} px the state went");
+            without_folder |= !shown("tearoff-folder", &mut win);
         }
-        assert!(cut, "the words were never cut while the folder showed");
-        assert!(without_folder, "the state never showed without the folder");
+        assert!(without_folder, "the folder never gave way");
     }
 
     /// #965: WHEN a torn-off pane's window is so narrow that its folder and spare room are gone
@@ -1583,7 +1557,7 @@ pub(super) mod tests {
             let open = view.read(cx).open_panes(cx);
             let listed: Vec<(PaneId, &str)> = open.iter().map(|p| (p.id, p.tab.as_str())).collect();
             assert_eq!(listed, [(1, "Web"), (2, "Web")]);
-            assert!(open[0].needs_you.is_none());
+            assert!(!open[0].needs_you);
         });
         let root = cx.update(|_, cx| view.read(cx).focus.clone());
         cx.update(|window, cx| {

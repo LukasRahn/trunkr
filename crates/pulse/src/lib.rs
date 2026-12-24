@@ -6,11 +6,11 @@
 //! Beside it, what else ties a pane to Claude Code: the hook's registration ([`hooks`]), the
 //! accounts a pane runs under ([`accounts`]), the prompt queue the hook delivers ([`queue`]), and
 //! Claude Code's own memory notes across those accounts ([`memory`], on [`notes`]). For the user:
-//! who is blocked on them and for how long ([`wait`]), the inbox Activity lists them by
-//! ([`inbox`]), what the window shows and announces of a status ([`display`]), and the agent
-//! start a pane hears from a file instead ([`start`]). From Claude Code's own transcripts: the tokens used in the last 30 days
-//! ([`usage`]), and how full a session's context window is ([`context`]). Other agents than
-//! Claude Code (#283): OpenCode reports through a bundled plugin
+//! the three states they read ([`state`]), who is blocked on them and for how long ([`wait`]), the
+//! inbox Activity lists them by ([`inbox`]), the notices a status gives ([`display`]), and the
+//! agent start a pane hears from a file instead ([`start`]). From Claude Code's own transcripts:
+//! the tokens used in the last 30 days ([`usage`]), and how full a session's context window is
+//! ([`context`]). Other agents than Claude Code (#283): OpenCode reports through a bundled plugin
 //! ([`opencode`]), Codex only working or not, read off its window title ([`title`]), and any
 //! program that speaks OSC 7501 itself ([`program`], #759).
 
@@ -32,6 +32,7 @@ pub mod queue;
 pub mod scan;
 pub mod send;
 pub mod start;
+pub mod state;
 pub mod title;
 pub mod uninstall;
 pub mod usage;
@@ -40,7 +41,6 @@ pub mod wait;
 use serde_json::Value;
 use trunkr_config::format::parse;
 use trunkr_core::names;
-use trunkr_core::theme_file::STATE_DEFAULTS;
 
 /// What follows `777;` in a line of ours; a stray OSC 777 of another program lacks it.
 pub const PULSE_PREFIX: &str = names::PULSE_OSC;
@@ -144,8 +144,9 @@ impl Agent {
     }
 }
 
-/// The coarse status. `Exited` the app sets itself when the shell ends, and a program's OSC 7501
-/// `error` ([`program`]); no Pulse line carries it.
+/// The coarse status; what the user reads of it is [`state::AgentState`]. `Exited` the app sets
+/// itself when the shell ends, and a program's OSC 7501 `error` ([`program`]); no Pulse line
+/// carries it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Status {
     Working,
@@ -156,28 +157,7 @@ pub enum Status {
     Exited,
 }
 
-impl Status {
-    /// The colour of the header, the sidebar dot and the tab.
-    /// In the built-in themes; a theme file can change each (#815, `theme_file::STATE_KEYS`).
-    pub fn color(self) -> u32 {
-        STATE_DEFAULTS[match self {
-            Status::Working => 0, // teal: at work
-            Status::Waiting => 1, // amber: needs you
-            Status::Done => 2,    // blue: finished
-            Status::Idle => 3,    // grey
-            Status::Exited => 4,  // red: the shell exited
-        }]
-    }
-}
-
-/// A pane blocked on a permission prompt rides on `waiting`, but needs the user to act: it gets
-/// its own strong orange, apart from `waiting` and `exited`, and its own label.
-pub const APPROVAL_COLOR: u32 = STATE_DEFAULTS[5];
-pub const APPROVAL_LABEL: &str = "Needs approval";
-/// A pane that waits for the user's answer, on its badge (#752).
-pub const INPUT_LABEL: &str = "Needs input";
-
-/// What a pane holds after a line: the coarse status and the telemetry the UI shows.
+/// What a pane holds after a line: the coarse status and the facts that came with it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PulseInfo {
     /// Who reported it.
@@ -205,13 +185,6 @@ pub struct PulseInfo {
     pub sid: Option<String>,
     /// The folder the agent works in (#398), shape-checked ([`is_folder_text`]).
     pub cwd: Option<String>,
-}
-
-impl PulseInfo {
-    /// The header and dot colour: the approval colour while it needs approval, else the status's.
-    pub fn color(&self) -> u32 {
-        if self.needs_approval { APPROVAL_COLOR } else { self.status.color() }
-    }
 }
 
 // The caps sit above anything the hook emits, so no real line is ever cut: `detail` is a
@@ -426,25 +399,10 @@ pub(crate) fn clamp_pct(v: &Value) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        APPROVAL_COLOR, Agent, Channel, Key, MAX_CWD, OLD_PULSE_PREFIX, PULSE_PREFIX, PulseInfo,
-        SessionFolder, Status, clamp_model, is_session_id, notify_channel, parse_pulse_osc,
-        status_after_key,
+        Agent, Channel, Key, MAX_CWD, OLD_PULSE_PREFIX, PULSE_PREFIX, PulseInfo, SessionFolder,
+        Status, clamp_model, is_session_id, notify_channel, parse_pulse_osc, status_after_key,
     };
     use serde_json::{Value, json};
-
-    /// #815: the colours theme files change are Pulse's own.
-    #[test]
-    fn the_state_colours_are_the_theme_files_defaults() {
-        use trunkr_core::theme_file::STATE_DEFAULTS;
-        let states = [Status::Working, Status::Waiting, Status::Done, Status::Idle, Status::Exited];
-        assert_eq!(states.map(Status::color)[..], STATE_DEFAULTS[..5]);
-        assert_eq!(APPROVAL_COLOR, STATE_DEFAULTS[5]);
-        assert_eq!(
-            [0x5fa3a3, 0xd9b06c, 0x6c9ed9, 0x6e6e6e, 0xc96e6e, 0xe0863a],
-            STATE_DEFAULTS,
-            "the built-in themes' state colours stay as they were"
-        );
-    }
 
     // Control characters as escapes, never as raw bytes in the source.
     const ESC: &str = "\x1b";
@@ -485,29 +443,6 @@ mod tests {
         for k in ["done", "input", "ready", "idle"] {
             assert_eq!(parsed(json!({"k": k})).key.unwrap().name(), k);
         }
-    }
-
-    #[test]
-    fn every_status_has_its_own_colour_and_approval_another() {
-        let all = [Status::Working, Status::Waiting, Status::Done, Status::Idle, Status::Exited];
-        let mut colors: Vec<u32> = all.iter().map(|s| s.color()).collect();
-        colors.push(APPROVAL_COLOR);
-        colors.sort();
-        colors.dedup();
-        assert_eq!(colors.len(), 6);
-    }
-
-    #[test]
-    fn needing_approval_wins_the_colour_whatever_the_status() {
-        let info = |status: Status, needs_approval: bool| PulseInfo {
-            status,
-            needs_approval,
-            ..PulseInfo::default()
-        };
-        assert_eq!(info(Status::Waiting, true).color(), APPROVAL_COLOR);
-        assert_eq!(info(Status::Working, true).color(), APPROVAL_COLOR);
-        assert_eq!(info(Status::Waiting, false).color(), Status::Waiting.color());
-        assert_eq!(info(Status::Done, false).color(), Status::Done.color());
     }
 
     #[test]

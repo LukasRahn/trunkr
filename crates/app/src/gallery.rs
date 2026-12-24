@@ -9,9 +9,9 @@ use gpui::{
 use trunkr_core::chrome::tokens;
 use trunkr_ui::{
     Button, ButtonVariant, Checkbox, Choice, ChoiceKind, DialogOptions, ForcedState, IconButton,
-    IconKind, ListRow, MenuFamily, MenuItem, OverlayHost, PickerRow, ScrollArea, Select,
+    IconKind, ListRow, MenuFamily, MenuItem, OverlayHost, PickerRow, Problem, ScrollArea, Select,
     SelectEvent, Size, Switch, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome,
-    confirm, hsla, info_tip, open_dialog, open_menu, prompt, toast, ui_font,
+    confirm, flash, flash_refused, hsla, info_tip, open_dialog, open_menu, prompt, toast, ui_font,
 };
 
 actions!(
@@ -22,6 +22,7 @@ actions!(
         ScrollListToEnd,
         ShowToast,
         ShowLongToast,
+        ShowFlash,
         FocusInfo,
         OpenContextMenu,
         OpenFloatingMenu,
@@ -76,6 +77,7 @@ pub struct Gallery {
     overlay: Entity<OverlayHost>,
     info_focus: FocusHandle,
     selects: Vec<Entity<Select>>,
+    problem: Problem,
 }
 
 impl Gallery {
@@ -133,6 +135,8 @@ impl Gallery {
             })
             .detach();
         }
+        let mut problem = Problem::default();
+        problem.set(PROBLEM);
         let gallery = Gallery {
             focus,
             checks: [false, true, false, true],
@@ -144,6 +148,7 @@ impl Gallery {
             overlay: OverlayHost::install(window, cx),
             info_focus: cx.focus_handle().tab_stop(true),
             selects,
+            problem,
         };
         let root = gallery.focus.clone();
         gallery.overlay.update(cx, |h, _| h.set_root_focus(root));
@@ -156,6 +161,10 @@ impl Gallery {
 
     fn show_toast(&mut self, _: &ShowToast, window: &mut Window, cx: &mut Context<Self>) {
         toast(window, cx, "Copied 12 chars");
+    }
+
+    fn show_flash(&mut self, _: &ShowFlash, window: &mut Window, cx: &mut Context<Self>) {
+        flash_refused(window, cx, "No room for another pane here");
     }
 
     fn show_long_toast(&mut self, _: &ShowLongToast, window: &mut Window, cx: &mut Context<Self>) {
@@ -641,40 +650,52 @@ impl Gallery {
     }
 }
 
+/// What the gallery's problem line says.
+const PROBLEM: &str = "Could not reach the server. Check the connection and try again.";
+
 impl Gallery {
-    /// A state's marks and the wait's badges (#752), in the states' colours and the order of the
-    /// app's rows: working, needs you, done, idle, ended.
-    fn marks(&self, cx: &mut Context<Self>) -> AnyElement {
-        use trunkr_pulse::{APPROVAL_COLOR, INPUT_LABEL, Status};
-        use trunkr_ui::MarkShape::{Arc, Dot, Ring, Square, Target};
+    /// What a click is answered with, and what a dialog and a panel say when a try failed.
+    fn answers(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = *chrome(cx);
-        let ink = |colour| t.state(colour);
-        let shapes = [
-            (Arc, Status::Working),
-            (Target, Status::Waiting),
-            (Dot, Status::Done),
-            (Ring, Status::Idle),
-            (Square, Status::Exited),
-        ];
-        let row = |size: f32| {
-            let marks =
-                shapes.map(|(shape, s)| trunkr_ui::mark(shape, ink(s.color()), t.ground, size));
-            div().flex().items_center().gap(px(12.0)).children(marks)
-        };
-        let badges = div()
+        let close = cx.listener(|this, _: &_, _, cx| {
+            this.problem.clear();
+            cx.notify();
+        });
+        let fail = cx.listener(|this, _: &_, _, cx| {
+            this.problem.set(PROBLEM);
+            cx.notify();
+        });
+        let button =
+            |id: &'static str, label: &'static str| Button::new(id, label).size(Size::Compact);
+        let buttons = div()
             .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(trunkr_ui::badge(ink(Status::Waiting.color()), t.ground).child(INPUT_LABEL))
-            .child(trunkr_ui::badge(ink(APPROVAL_COLOR), t.ground).child("Needs approval"));
+            .gap(px(10.0))
+            .child(button("flash", "Flash").on_press(|_, window, cx| flash(window, cx, "Copied")))
+            .child(button("flash-refused", "Refused").on_press(|_, window, cx| {
+                flash_refused(window, cx, "That pane is closed");
+            }))
+            .child(button("fail", "Fail").on_press(fail));
         div()
+            .w(px(420.0))
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(row(7.0))
-            .child(row(12.0))
-            .child(badges)
+            .child(buttons)
+            .child(self.problem.line(&t))
+            .children(self.problem.row("problem", &t, close))
             .into_any_element()
+    }
+
+    /// The states' marks in the order of their words: working, needs you, done.
+    fn marks(&self, cx: &mut Context<Self>) -> AnyElement {
+        use trunkr_pulse::state::AgentState;
+        let t = *chrome(cx);
+        let row = |size: f32| {
+            let marks = [AgentState::Working, AgentState::NeedsYou, AgentState::Done]
+                .map(|state| crate::workspace::state_mark(state, t.ground, size, &t));
+            div().flex().items_center().gap(px(12.0)).children(marks)
+        };
+        div().flex().flex_col().gap(px(10.0)).child(row(7.0)).child(row(12.0)).into_any_element()
     }
 
     /// The switch (#580): on, off, focused, and greyed out under a switch that is off.
@@ -721,6 +742,7 @@ impl Render for Gallery {
         let checks = self.checkboxes(cx);
         let switches = self.switches(cx);
         let marks = self.marks(cx);
+        let answers = self.answers(cx);
         let premium = self.premium(cx);
         let providers = self.providers(cx);
         let list = self.list(cx);
@@ -746,6 +768,7 @@ impl Render for Gallery {
             .on_action(cx.listener(Self::scroll_list_to_end))
             .on_action(cx.listener(Self::show_toast))
             .on_action(cx.listener(Self::show_long_toast))
+            .on_action(cx.listener(Self::show_flash))
             .on_action(cx.listener(Self::focus_info))
             .on_action(cx.listener(Self::open_context_menu))
             .on_action(cx.listener(Self::open_floating_menu))
@@ -790,7 +813,9 @@ impl Render for Gallery {
                             .gap(px(26.0))
                             .child(section("BUTTONS", buttons, cx))
                             .child(section("ICON-BUTTONS", icons, cx))
-                            .child(section("LISTS", list, cx)),
+                            .child(section("LISTS", list, cx))
+                            .child(section("STATE MARKS", marks, cx))
+                            .child(section("FLASHES AND PROBLEMS", answers, cx)),
                     )
                     .child(
                         div()
@@ -801,8 +826,7 @@ impl Render for Gallery {
                             .child(section("SELECTS", selects, cx))
                             .child(section("TEXT FIELDS", fields, cx))
                             .child(section("CHECKBOXES", checks, cx))
-                            .child(section("SWITCHES", switches, cx))
-                            .child(section("STATUS MARKS", marks, cx)),
+                            .child(section("SWITCHES", switches, cx)),
                     )
                     .child(section("SIGN-IN", providers, cx)),
             );

@@ -9,7 +9,6 @@ mod drag;
 mod flash;
 mod hover;
 mod inline_edit;
-mod leftover;
 mod list;
 mod mark;
 mod menu;
@@ -54,9 +53,8 @@ pub use drag::{AtPointer, drag_chip};
 pub use flash::{flash, flash_refused, flash_result};
 pub use hover::{Grow, HoverFade, HoverLook, Hovering, Turn, between, grow, hovering, turn};
 pub use inline_edit::{InlineEdit, InlineEditEvent};
-pub use leftover::{Leftover, leftover};
 pub use list::{ListRow, PickerRow};
-pub use mark::{MarkShape, badge, badge_colours, mark};
+pub use mark::{MarkShape, mark};
 pub use menu::{
     MenuFamily, MenuItem, OnPick, SubmenuHandle, menu_anchor, open_dropdown, open_dropdown_above,
     open_menu,

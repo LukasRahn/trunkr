@@ -61,8 +61,6 @@ pub enum MenuItem {
         checkable: bool,
         /// A state's mark before the label (#752): a coloured dot, or another shape.
         dot: Option<(MarkShape, Rgba)>,
-        /// `right` as a state's badge in this colour (#752).
-        badge: Option<Rgba>,
         /// Said on hover, in place of the cut label.
         tip: Option<SharedString>,
         /// An × at the row's right end that removes what the row stands for (#583).
@@ -177,7 +175,6 @@ impl MenuItem {
             current: false,
             checkable: false,
             dot: None,
-            badge: None,
             tip: None,
             remove: None,
             on_select: Rc::new(on_select),
@@ -257,14 +254,6 @@ impl MenuItem {
     pub fn mark(mut self, shape: MarkShape, colour: Rgba) -> Self {
         if let MenuItem::Item { dot, .. } = &mut self {
             *dot = Some((shape, colour));
-        }
-        self
-    }
-
-    /// The `right` text as a state's badge in `colour` (#752): "Needs input".
-    pub fn badge(mut self, colour: Rgba) -> Self {
-        if let MenuItem::Item { badge, .. } = &mut self {
-            *badge = Some(colour);
         }
         self
     }
@@ -562,7 +551,6 @@ fn row_shell(
     current: bool,
     body: impl IntoElement,
     right: Option<&SharedString>,
-    badge: Option<Rgba>,
     chevron: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let t = look.t;
@@ -591,21 +579,15 @@ fn row_shell(
         })
         .child(body)
         .when_some(right.cloned(), |d, right| {
-            let right = match badge {
-                Some(c) => crate::badge(c, t.bg_elev).child(
-                    div().debug_selector(move || format!("{prefix}-badge-{i}")).child(right),
-                ),
-                None => div()
+            d.child(
+                div()
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(t.text_faint))
-                    .child(right),
-            };
-            d.child(
-                right
                     .flex_none()
                     .ml(px(tokens::MENU_RIGHT_GAP))
                     .whitespace_nowrap()
-                    .debug_selector(move || format!("{prefix}-right-{i}")),
+                    .debug_selector(move || format!("{prefix}-right-{i}"))
+                    .child(right),
             )
         })
         .when(chevron, |d| {
@@ -646,7 +628,6 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
             current,
             checkable: _,
             dot,
-            badge,
             tip,
             remove,
             on_select,
@@ -698,7 +679,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
                     })
                     .child("\u{d7}")
             });
-            row_shell(look, i, *current, body, right.as_ref(), *badge, false)
+            row_shell(look, i, *current, body, right.as_ref(), false)
                 .children(remove)
                 .text_color(hsla(colour))
                 .when(menu.is_some(), |d| d.on_hover(over_row))
@@ -720,7 +701,7 @@ fn row(look: Look, i: usize, item: &MenuItem, menu: Option<&MenuState>) -> AnyEl
                 .min_w(px(0.0))
                 .child(label_text(look, i, label, None, None, None));
             let hover_bg = look.hover_bg;
-            let shell = row_shell(look, i, *current, body, right.as_ref(), None, true)
+            let shell = row_shell(look, i, *current, body, right.as_ref(), true)
                 .text_color(hsla(t.text))
                 .when(open, |d| d.bg(hsla(hover_bg)));
             match menu {

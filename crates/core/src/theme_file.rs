@@ -24,8 +24,8 @@ pub const MAX_WARNINGS: usize = 20;
 /// there.
 pub const MIN_CONTRAST: f64 = 2.0;
 
-/// The agents' state colours of every built-in theme, in [`STATE_KEYS`]' order: Pulse's
-/// (`trunkr_pulse::Status::color`, `APPROVAL_COLOR`), which a theme file can change.
+/// The agents' state colours of every built-in theme, in [`STATE_KEYS`]' order, which a theme file
+/// can change. The first three are drawn (`trunkr_pulse::state::AgentState::color`).
 pub const STATE_DEFAULTS: [u32; 6] = [0x5fa3a3, 0xd9b06c, 0x6c9ed9, 0x6e6e6e, 0xc96e6e, 0xe0863a];
 
 /// The chrome's colours a file can set, in `ChromeTheme`'s order, with where each shows.

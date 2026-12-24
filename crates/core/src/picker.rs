@@ -51,8 +51,6 @@ pub struct Entry {
     /// The second line: a path, `user@host:port`, …; searched along with the label.
     pub detail: String,
     pub target: Target,
-    /// A blocked pane's state at the end of its row: its word and that word's colour.
-    pub badge: Option<(String, u32)>,
 }
 
 impl Entry {
@@ -83,12 +81,9 @@ impl Entry {
         let keywords = match self.target {
             Target::Action { keywords, .. } => keywords,
             Target::BlockPane { .. } => BLOCK_PANE_KEYWORDS,
-            Target::Pane { needs_you: true, .. } => NEEDS_YOU,
             _ => "",
         };
-        let word = self.badge.as_ref().map_or("", |(word, _)| word.as_str());
-        // In the order a row reads, the word first: a query matches its letters in order.
-        let parts = [self.label.as_str(), word, self.detail.as_str(), keywords];
+        let parts = [self.label.as_str(), self.detail.as_str(), keywords];
         parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ")
     }
 }
@@ -145,10 +140,10 @@ pub struct OpenPane {
     pub name: String,
     pub tab: String,
     pub folder: String,
-    /// Its Pulse word; empty for a plain shell.
-    pub status: String,
-    /// Blocked on the user: the colour of that state.
-    pub needs_you: Option<u32>,
+    /// Its agent's state in a word; empty for none.
+    pub state: &'static str,
+    /// Blocked on the user.
+    pub needs_you: bool,
 }
 
 /// What the list is built from, read off the config by the caller.
@@ -169,7 +164,7 @@ pub struct Sources<'a> {
     pub panes: &'a [OpenPane],
 }
 
-/// The heading over blocked panes, and what finds them.
+/// The heading over blocked panes.
 pub const NEEDS_YOU: &str = "Needs you";
 
 /// How many recently used entries lead the list before anything is typed.
@@ -196,7 +191,7 @@ pub fn ssh_key(reference: &SshRef) -> String {
 }
 
 fn entry(key: String, label: String, detail: String, target: Target) -> Entry {
-    Entry { key, label, detail, target, badge: None }
+    Entry { key, label, detail, target }
 }
 
 /// Every entry the picker can show, by kind in a fixed order: favorites, the recents that are no
@@ -271,14 +266,10 @@ pub fn build_entries(src: &Sources) -> Vec<Entry> {
         out.push(entry(format!("action:{}", a.id), a.name.into(), String::new(), target));
     }
     for p in src.panes {
-        // A blocked pane's word stands in its badge, so the row does not say it twice.
-        let word = if p.needs_you.is_some() { "" } else { p.status.as_str() };
-        let parts = [word, p.tab.as_str(), p.folder.as_str()];
+        let parts = [p.state, p.tab.as_str(), p.folder.as_str()];
         let detail = parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-        let target = Target::Pane { id: p.id, needs_you: p.needs_you.is_some() };
-        let mut row = entry(format!("pane:{}", p.id), p.name.clone(), detail, target);
-        row.badge = p.needs_you.map(|colour| (p.status.clone(), colour));
-        out.push(row);
+        let target = Target::Pane { id: p.id, needs_you: p.needs_you };
+        out.push(entry(format!("pane:{}", p.id), p.name.clone(), detail, target));
     }
     out
 }
@@ -705,12 +696,9 @@ mod tests {
         }
     }
 
-    const BLOCKED: u32 = 0xff8800;
-
-    fn pane(id: PaneId, name: &str, status: &str, blocked: bool) -> OpenPane {
+    fn pane(id: PaneId, name: &str, state: &'static str) -> OpenPane {
         let (name, tab, folder) = (name.into(), "Backend".into(), "api".into());
-        let needs_you = blocked.then_some(BLOCKED);
-        OpenPane { id, name, tab, folder, status: status.into(), needs_you }
+        OpenPane { id, name, tab, folder, state, needs_you: state == NEEDS_YOU }
     }
 
     impl Fixture {
@@ -964,7 +952,7 @@ mod tests {
     fn the_selection_starts_past_a_blocked_pane() {
         let mut f = fixture();
         // Named so that no action matches what is typed for it.
-        f.panes = vec![pane(2, "Reviewer", "Needs approval", true)];
+        f.panes = vec![pane(2, "Reviewer", NEEDS_YOU)];
         let entries = f.entries();
         let list = rows(&entries, "", &mru(&["ws:w1"]));
         let start = start_selection(&list, "").unwrap();
@@ -984,7 +972,7 @@ mod tests {
     #[test]
     fn a_pane_that_needs_you_leads_the_empty_list() {
         let mut f = fixture();
-        f.panes = vec![pane(1, "Quiet", "", false), pane(2, "Agent", "Needs approval", true)];
+        f.panes = vec![pane(1, "Quiet", ""), pane(2, "Agent", NEEDS_YOU)];
         let shown = shape(&rows(&f.entries(), "", &mru(&["ws:w1"])));
         assert_eq!(shown[..4], ["# Needs you", "pane:Agent", "# Recent", "workspace:Backend"]);
         assert_eq!(shown[shown.len() - 2..], ["# Panes", "pane:Quiet"]);
@@ -994,30 +982,12 @@ mod tests {
         assert_eq!(shown[shown.len() - 2..], ["# Panes", "pane:Quiet"]);
     }
 
-    /// A blocked pane says so on its row (#373), once, and the word still finds it.
-    #[test]
-    fn a_blocked_pane_shows_its_state_as_a_badge() {
-        let mut f = fixture();
-        f.panes =
-            vec![pane(1, "Quiet", "Done", false), pane(2, "Reviewer", "Needs approval", true)];
-        let entries = f.entries();
-        let quiet = labelled(&entries, "Quiet");
-        assert_eq!((quiet.detail.as_str(), quiet.badge.clone()), ("Done · Backend · api", None));
-        let blocked = labelled(&entries, "Reviewer");
-        assert_eq!(blocked.detail, "Backend · api");
-        assert_eq!(blocked.badge, Some(("Needs approval".to_owned(), BLOCKED)));
-        let hits = entries_of(&rows(&entries, "approval", &[]));
-        let panes: Vec<&Entry> = hits.iter().filter(|e| kind(e) == "pane").collect();
-        assert_eq!(panes[0].label, "Reviewer");
-    }
-
     #[test]
     fn panes_are_found_by_name_tab_folder_and_status_the_blocked_first() {
         let mut f = fixture();
-        f.panes =
-            vec![pane(1, "worker a", "Done", false), pane(2, "worker b", "Needs input", true)];
+        f.panes = vec![pane(1, "worker a", "Done"), pane(2, "worker b", NEEDS_YOU)];
         let entries = f.entries();
-        for query in ["worker", "worker Backend", "api", "input", "input api", "needs you"] {
+        for query in ["worker", "worker Backend", "api", "needs you", "needs api"] {
             let hits = entries_of(&rows(&entries, query, &[]));
             let panes: Vec<&Entry> = hits.iter().filter(|e| kind(e) == "pane").collect();
             assert_eq!(panes[0].label, "worker b", "{query}");

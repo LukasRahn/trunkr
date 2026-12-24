@@ -1,45 +1,9 @@
-//! What the window shows of a pane's status, UI-free: the header's status line and its frame blink,
-//! the sidebar's words and dots, and the notices a status gives.
+//! What the window tells of a pane's status beside its state ([`crate::state`]), UI-free: how long
+//! it has held, whether a pane is an agent's, and the notices a status gives.
 
-use trunkr_config::format::js_number;
-
+use crate::state::AgentState;
 use crate::wait::{WaitKind, wait_kind_of, waited_label};
-use crate::{APPROVAL_COLOR, APPROVAL_LABEL, INPUT_LABEL, PulseInfo, Status};
-
-/// The header's status line, its parts in order: the label (approval's own while a prompt is
-/// up), the detail, then with `telemetry` (`settings.pulse.telemetry`) the mode, `⚙<subagents>`
-/// and the turn's duration. The header keeps the label apart and joins the rest with ` · `.
-pub fn status_parts(info: &PulseInfo, telemetry: bool) -> Vec<String> {
-    let label = if info.needs_approval { APPROVAL_LABEL } else { info.label.as_str() };
-    let mut parts = vec![label.to_owned()];
-    parts.extend(info.detail.iter().filter(|d| !d.is_empty()).cloned());
-    if telemetry {
-        parts.extend(info.mode.iter().filter(|m| !m.is_empty()).cloned());
-        // JavaScript's `if (sub)`: 0 and NaN say nothing.
-        if let Some(sub) = info.sub.filter(|s| *s != 0.0 && !s.is_nan()) {
-            parts.push(format!("\u{2699}{}", js_number(sub)));
-        }
-        parts.extend(info.dur.iter().filter(|d| !d.is_empty()).cloned());
-    }
-    parts
-}
-
-/// A status that waits on the user or reports a finished turn: its text takes the Pulse colour
-/// instead of the dim one.
-pub fn loud(info: &PulseInfo) -> bool {
-    info.needs_approval || matches!(info.status, Status::Waiting | Status::Done)
-}
-
-/// The colour a pane's frame blinks in, or `None` for a still frame: blocked on the user (the
-/// approval orange, or the waiting amber for input) or finished (the done blue). Done goes past
-/// [`wait_kind_of`] on purpose: it blocks nothing, so it stays out of the escalation.
-pub fn blink_color(info: Option<&PulseInfo>) -> Option<u32> {
-    match wait_kind_of(info) {
-        Some(WaitKind::Approval) => Some(APPROVAL_COLOR),
-        Some(WaitKind::Input) => Some(Status::Waiting.color()),
-        None => info.filter(|i| i.status == Status::Done).map(|_| Status::Done.color()),
-    }
-}
+use crate::{PulseInfo, Status};
 
 /// How long a state has held (#753), as a row says it beside the state: `<1m`, `4m`, `2h`, `3d`.
 pub fn age(ms: u64) -> String {
@@ -56,91 +20,6 @@ pub fn age(ms: u64) -> String {
 /// program's OSC 7501 `error` (#759) does not: its shell still runs.
 pub fn is_agent(info: Option<&PulseInfo>) -> bool {
     info.is_some_and(|i| i.status != Status::Exited || i.agent == crate::Agent::Program)
-}
-
-/// A pane's word in the sidebar: the state that wants the user, the working label, and nothing for
-/// an idle pane or none at all, whose dot says it. Approval, input and work in the header's own
-/// words ([`status_parts`]), so both name a state the same.
-pub fn status_word(info: Option<&PulseInfo>) -> Option<String> {
-    let info = info?;
-    if info.needs_approval {
-        return Some(APPROVAL_LABEL.into());
-    }
-    // An empty label is no word: the row lays out as for none (#838).
-    let label = || Some(info.label.clone()).filter(|l| !l.is_empty());
-    match info.status {
-        Status::Done => Some("Done".into()),
-        // A program's OSC 7501 `error` (#759) says so, its shell still runs.
-        Status::Exited if info.agent == crate::Agent::Program => label(),
-        Status::Exited => Some("Exited".into()),
-        Status::Working | Status::Waiting => label(),
-        Status::Idle => None,
-    }
-}
-
-/// What a sidebar row's dot stands for: one pane's status, or a tab's most urgent one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RowStatus {
-    Approval,
-    Pulse(Status),
-}
-
-/// Attention first.
-const PRIORITY: [Status; 5] =
-    [Status::Waiting, Status::Working, Status::Done, Status::Exited, Status::Idle];
-
-/// The dot of a row over `panes` (a tab's, or one pane's): a pane waiting for a permission wins
-/// outright, else the most urgent status; `None` for a row where no pane has one (a hollow ring).
-pub fn row_status<'a>(panes: impl IntoIterator<Item = Option<&'a PulseInfo>>) -> Option<RowStatus> {
-    let mut best: Option<usize> = None;
-    for info in panes.into_iter().flatten() {
-        if info.needs_approval {
-            return Some(RowStatus::Approval);
-        }
-        let rank = PRIORITY.iter().position(|s| *s == info.status);
-        best = match (best, rank) {
-            (Some(b), Some(r)) => Some(b.min(r)),
-            (b, r) => b.or(r),
-        };
-    }
-    best.map(|b| RowStatus::Pulse(PRIORITY[b]))
-}
-
-impl RowStatus {
-    /// One pane's: a permission prompt over its status.
-    pub fn of(info: &PulseInfo) -> RowStatus {
-        if info.needs_approval { RowStatus::Approval } else { RowStatus::Pulse(info.status) }
-    }
-
-    /// The dot's fill.
-    pub fn dot_color(self) -> u32 {
-        match self {
-            RowStatus::Approval => APPROVAL_COLOR,
-            RowStatus::Pulse(s) => s.color(),
-        }
-    }
-
-    /// The badge of a state that waits on the user (#752), its words and colour: the same in the
-    /// sidebar, the pane header and Activity.
-    pub fn badge(self) -> Option<(&'static str, u32)> {
-        match self {
-            RowStatus::Approval => Some((APPROVAL_LABEL, APPROVAL_COLOR)),
-            RowStatus::Pulse(Status::Waiting) => Some((INPUT_LABEL, Status::Waiting.color())),
-            RowStatus::Pulse(_) => None,
-        }
-    }
-
-    /// The colour of a pane row's word: the four states that want a look; the others keep the row's
-    /// own.
-    pub fn word_color(self) -> Option<u32> {
-        match self {
-            RowStatus::Approval => Some(APPROVAL_COLOR),
-            RowStatus::Pulse(s @ (Status::Waiting | Status::Done | Status::Exited)) => {
-                Some(s.color())
-            }
-            RowStatus::Pulse(_) => None,
-        }
-    }
 }
 
 /// Which come-back state a notice is about: with the pane, what makes two notices the same.
@@ -190,15 +69,11 @@ pub fn next_notice(info: Option<&PulseInfo>, last: &mut Option<&'static str>) ->
         return None;
     }
     *last = Some(sig);
-    let (kind, body) = if info.needs_approval {
-        (NoticeKind::Approval, APPROVAL_LABEL.to_owned())
-    } else if waiting {
-        (NoticeKind::Input, "Needs your input".to_owned())
-    } else {
-        let done = info.dur.as_deref().map_or("Done".to_owned(), |d| format!("Done ({d})"));
-        (NoticeKind::Done, done)
-    };
-    Some(Notice { kind, body, color: info.color() })
+    if let Some(kind) = wait_kind_of(Some(info)) {
+        return Some(wait_notice(kind, kind.text().to_owned()));
+    }
+    let body = info.dur.as_deref().map_or("Done".to_owned(), |d| format!("Done ({d})"));
+    Some(Notice { kind: NoticeKind::Done, body, color: AgentState::Done.color() })
 }
 
 /// The least time between two notices about one pane: a status is a line the pane's output
@@ -222,14 +97,18 @@ pub fn notice_due(last: &mut Option<(u64, NoticeKind)>, kind: NoticeKind, now: u
     true
 }
 
-/// The second word about a pane blocked for too long ([`crate::wait::due_escalations`]): it
-/// leads with how long it has waited.
+/// The second word about a pane blocked for too long ([`crate::wait::due_escalations`]): how long
+/// it has waited.
 pub fn escalation_notice(kind: WaitKind, waited_ms: i64) -> Notice {
-    let (kind, what, color) = match kind {
-        WaitKind::Approval => (NoticeKind::Approval, APPROVAL_LABEL, APPROVAL_COLOR),
-        WaitKind::Input => (NoticeKind::Input, "Needs your input", Status::Waiting.color()),
+    wait_notice(kind, format!("Still needs you, {}", waited_label(waited_ms)))
+}
+
+fn wait_notice(kind: WaitKind, body: String) -> Notice {
+    let kind = match kind {
+        WaitKind::Approval => NoticeKind::Approval,
+        WaitKind::Input => NoticeKind::Input,
     };
-    Notice { kind, body: format!("{what}, waiting {}", waited_label(waited_ms)), color }
+    Notice { kind, body, color: AgentState::NeedsYou.color() }
 }
 
 fn message_key(title: &str, body: &str) -> String {
@@ -323,7 +202,6 @@ impl NoticeStack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Key;
 
     fn info(status: Status) -> PulseInfo {
         PulseInfo { status, label: "Editing".into(), ..PulseInfo::default() }
@@ -334,137 +212,12 @@ mod tests {
     }
 
     #[test]
-    fn the_status_line_is_label_detail_then_telemetry() {
-        let p = PulseInfo {
-            key: Some(Key::Editing),
-            detail: Some("badge.ts".into()),
-            mode: Some("PLAN".into()),
-            sub: Some(2.0),
-            dur: Some("1m4s".into()),
-            ..info(Status::Working)
-        };
-        assert_eq!(status_parts(&p, true), ["Editing", "badge.ts", "PLAN", "\u{2699}2", "1m4s"]);
-        assert_eq!(status_parts(&p, false), ["Editing", "badge.ts"]);
-        // Approval names itself, whatever the label says.
-        let a = PulseInfo { detail: None, ..approval(Status::Waiting) };
-        assert_eq!(status_parts(&a, true), [APPROVAL_LABEL]);
-        // No subagents, a fractional count as JavaScript writes it.
-        let none = PulseInfo { sub: Some(0.0), ..info(Status::Working) };
-        assert_eq!(status_parts(&none, true).len(), 1);
-        let half = PulseInfo { sub: Some(1.5), ..info(Status::Working) };
-        assert_eq!(status_parts(&half, true)[1], "\u{2699}1.5");
-    }
-
-    #[test]
-    fn loud_is_what_wants_the_user() {
-        assert!(loud(&info(Status::Waiting)));
-        assert!(loud(&info(Status::Done)));
-        assert!(loud(&approval(Status::Working)));
-        for s in [Status::Working, Status::Idle, Status::Exited] {
-            assert!(!loud(&info(s)), "{s:?}");
-        }
-    }
-
-    #[test]
-    fn status_words_are_readable_on_every_theme() {
-        use trunkr_core::chrome::Rgba;
-        use trunkr_core::contrast::{contrast_ratio, relative_luminance};
-        use trunkr_core::palette::{Rgb, ThemeId};
-        let lum = |c: Rgba| relative_luminance(Rgb { r: c.r, g: c.g, b: c.b });
-        let words = [Status::Working, Status::Waiting, Status::Done, Status::Exited]
-            .map(Status::color)
-            .into_iter()
-            .chain([APPROVAL_COLOR]);
-        for id in ThemeId::ALL {
-            let t = id.chrome();
-            // The pane header's ground, and an active sidebar row's.
-            for bg in [t.bg, t.bg_active] {
-                for c in words.clone() {
-                    let text = Rgba::hex(c).readable_on(bg);
-                    let ratio = contrast_ratio(lum(bg), lum(text));
-                    assert!(ratio >= 4.5, "{id:?} {c:06x} on {bg:?}: {text:?} at {ratio:.2}");
-                }
-            }
-        }
-        // Light was at 1.8 to 3.2; Graphite already reads them, so its words keep the colours.
-        let done = Rgba::hex(Status::Done.color());
-        assert_ne!(done.readable_on(ThemeId::Light.chrome().bg), done);
-        let graphite = ThemeId::Graphite.chrome();
-        for c in words {
-            assert_eq!(Rgba::hex(c).readable_on(graphite.bg), Rgba::hex(c));
-        }
-    }
-
-    #[test]
-    fn the_frame_blinks_while_blocked_or_done() {
-        assert_eq!(blink_color(Some(&approval(Status::Working))), Some(APPROVAL_COLOR));
-        assert_eq!(blink_color(Some(&info(Status::Waiting))), Some(Status::Waiting.color()));
-        assert_eq!(blink_color(Some(&info(Status::Done))), Some(Status::Done.color()));
-        for s in [Status::Working, Status::Idle, Status::Exited] {
-            assert_eq!(blink_color(Some(&info(s))), None, "{s:?}");
-        }
-        assert_eq!(blink_color(None), None);
-    }
-
-    #[test]
     fn a_pane_is_an_agent_from_its_first_status_until_it_exits() {
         assert!(!is_agent(None));
         assert!(is_agent(Some(&info(Status::Idle))));
         assert!(!is_agent(Some(&info(Status::Exited))));
         let error = PulseInfo { agent: crate::Agent::Program, ..info(Status::Exited) };
         assert!(is_agent(Some(&error)), "#759: a program's error, its shell alive");
-    }
-
-    #[test]
-    fn the_sidebar_word_names_what_wants_a_look() {
-        assert_eq!(status_word(Some(&approval(Status::Done))).as_deref(), Some("Needs approval"));
-        let input = PulseInfo { label: "Needs input".into(), ..info(Status::Waiting) };
-        assert_eq!(status_word(Some(&input)).as_deref(), Some("Needs input"));
-        // The header's first word for the same state.
-        for p in [approval(Status::Waiting), input, info(Status::Working)] {
-            assert_eq!(status_word(Some(&p)), Some(status_parts(&p, false).swap_remove(0)));
-        }
-        assert_eq!(status_word(Some(&info(Status::Done))).as_deref(), Some("Done"));
-        assert_eq!(status_word(Some(&info(Status::Exited))).as_deref(), Some("Exited"));
-        // #759: a program's OSC 7501 error in its own word.
-        let error = PulseInfo {
-            agent: crate::Agent::Program,
-            label: "Error".into(),
-            ..info(Status::Exited)
-        };
-        assert_eq!(status_word(Some(&error)).as_deref(), Some("Error"));
-        assert_eq!(status_word(Some(&info(Status::Working))).as_deref(), Some("Editing"));
-        assert_eq!(status_word(Some(&info(Status::Idle))), None);
-        assert_eq!(status_word(None), None);
-        let blank = PulseInfo { label: String::new(), ..info(Status::Working) };
-        assert_eq!(status_word(Some(&blank)), None, "#838: an empty label is no word");
-    }
-
-    #[test]
-    fn a_row_shows_its_most_urgent_pane() {
-        let (work, wait, done, idle) =
-            (info(Status::Working), info(Status::Waiting), info(Status::Done), info(Status::Idle));
-        let row = |ps: &[Option<&PulseInfo>]| row_status(ps.iter().copied());
-        assert_eq!(row(&[Some(&done), Some(&work)]), Some(RowStatus::Pulse(Status::Working)));
-        assert_eq!(row(&[Some(&work), Some(&wait)]), Some(RowStatus::Pulse(Status::Waiting)));
-        assert_eq!(row(&[None, Some(&idle)]), Some(RowStatus::Pulse(Status::Idle)));
-        let appr = approval(Status::Idle);
-        assert_eq!(row(&[Some(&wait), Some(&appr)]), Some(RowStatus::Approval));
-        assert_eq!(row(&[None, None]), None);
-        assert_eq!(row(&[]), None);
-    }
-
-    /// #752: only a wait on the user has a badge, in its own words and colour; a permission
-    /// prompt is that wait whatever the turn reads.
-    #[test]
-    fn only_a_wait_on_the_user_has_a_badge() {
-        let waiting = Status::Waiting.color();
-        assert_eq!(RowStatus::of(&approval(Status::Working)), RowStatus::Approval);
-        assert_eq!(RowStatus::Approval.badge(), Some(("Needs approval", APPROVAL_COLOR)));
-        assert_eq!(RowStatus::of(&info(Status::Waiting)).badge(), Some(("Needs input", waiting)));
-        for quiet in [Status::Working, Status::Done, Status::Idle, Status::Exited] {
-            assert_eq!(RowStatus::Pulse(quiet).badge(), None, "{quiet:?}");
-        }
     }
 
     /// #753: minutes up to an hour, then hours up to two days, then days; never a second.
@@ -487,30 +240,17 @@ mod tests {
     }
 
     #[test]
-    fn dots_and_words_take_the_status_colours() {
-        assert_eq!(RowStatus::Approval.dot_color(), APPROVAL_COLOR);
-        assert_eq!(RowStatus::Pulse(Status::Idle).dot_color(), Status::Idle.color());
-        assert_eq!(RowStatus::Approval.word_color(), Some(APPROVAL_COLOR));
-        for s in [Status::Waiting, Status::Done, Status::Exited] {
-            assert_eq!(RowStatus::Pulse(s).word_color(), Some(s.color()));
-        }
-        for s in [Status::Working, Status::Idle] {
-            assert_eq!(RowStatus::Pulse(s).word_color(), None);
-        }
-    }
-
-    #[test]
     fn a_come_back_state_is_announced_once_until_the_pane_moves_on() {
         let mut last = None;
         let n = next_notice(Some(&info(Status::Waiting)), &mut last).unwrap();
-        assert_eq!((n.kind, n.body.as_str()), (NoticeKind::Input, "Needs your input"));
-        assert_eq!(n.color, Status::Waiting.color());
+        assert_eq!((n.kind, n.body.as_str()), (NoticeKind::Input, "Waits for your answer"));
+        assert_eq!(n.color, AgentState::NeedsYou.color());
         // The same line again is no transition.
         assert_eq!(next_notice(Some(&info(Status::Waiting)), &mut last), None);
         // Waiting turning into approval is a new thing to answer.
         let n = next_notice(Some(&approval(Status::Waiting)), &mut last).unwrap();
-        assert_eq!((n.kind, n.color), (NoticeKind::Approval, APPROVAL_COLOR));
-        assert_eq!(n.body, APPROVAL_LABEL);
+        assert_eq!((n.kind, n.color), (NoticeKind::Approval, AgentState::NeedsYou.color()));
+        assert_eq!(n.body, "Wants your approval");
         // Working re-arms; done then speaks, with the turn's duration.
         assert_eq!(next_notice(Some(&info(Status::Working)), &mut last), None);
         assert_eq!(last, None);
@@ -551,14 +291,13 @@ mod tests {
     }
 
     #[test]
-    fn an_escalation_leads_with_the_wait() {
+    fn an_escalation_says_how_long_it_waits() {
         let n = escalation_notice(WaitKind::Input, 12 * 60_000);
         assert_eq!(n.kind, NoticeKind::Input);
-        assert_eq!(n.body, "Needs your input, waiting 12 min");
-        assert_eq!(n.color, Status::Waiting.color());
+        assert_eq!(n.body, "Still needs you, 12 min");
+        assert_eq!(n.color, AgentState::NeedsYou.color());
         let n = escalation_notice(WaitKind::Approval, 10 * 60_000);
-        assert_eq!(n.kind, NoticeKind::Approval);
-        assert_eq!(n.body, "Needs approval, waiting 10 min");
+        assert_eq!((n.kind, n.body.as_str()), (NoticeKind::Approval, "Still needs you, 10 min"));
     }
 
     fn notice(kind: NoticeKind) -> Notice {

@@ -234,7 +234,7 @@ const SCROLLBACK: [(&str, u64); 4] =
 const FRAMES: [(&str, FrameSize); 3] =
     [("Compact", FrameSize::Compact), ("Normal", FrameSize::Normal), ("Large", FrameSize::Large)];
 /// `settings.pulse`'s switches; their words are the index's `set-pulse-<n>`.
-const PULSE: [&str; 5] = ["enabled", "notifications", "inAppNotifications", "telemetry", "usage"];
+const PULSE: [&str; 4] = ["enabled", "notifications", "inAppNotifications", "usage"];
 
 /// Settings' list of the agent tools (#472): each tool, its plain name, and under it the tool's own
 /// name and, short, what it does; "asks" where a card asks the user first whatever the setting
@@ -1268,8 +1268,7 @@ impl SettingsPanel {
         let pulse = setting_value(cx, "pulse").cloned().unwrap_or(Value::Null);
         // The rest only works with Live status per pane (`PULSE[0]`): indented under it.
         let live = pulse[PULSE[0]] == true;
-        let ids: [&str; PULSE.len()] =
-            ["set-pulse-0", "set-pulse-1", "set-pulse-2", "set-pulse-3", "set-pulse-4"];
+        let ids: [&str; PULSE.len()] = ["set-pulse-0", "set-pulse-1", "set-pulse-2", "set-pulse-4"];
         let mut switches: Vec<AnyElement> = PULSE
             .iter()
             .zip(ids)

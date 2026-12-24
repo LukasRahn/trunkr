@@ -238,7 +238,7 @@ pub const ROWS: &[Row] = &[
         "",
         "set-pulse-1",
         "OS notification when unfocused",
-        Some("needs input / done"),
+        Some("needs you / done"),
         None,
     ),
     row(
@@ -248,7 +248,7 @@ pub const ROWS: &[Row] = &[
         "In-app notifications",
         Some("where they show, or Off"),
         Some(
-            "A card when another pane needs input or is done, while Trunkr is focused. Off shows \
+            "A card when another pane needs you or is done, while Trunkr is focused. Off shows \
              none; the OS notifications are not affected.",
         ),
     ),
@@ -279,14 +279,6 @@ pub const ROWS: &[Row] = &[
         "Done sound",
         None,
         Some("Built-in, or a WAV file of your own (on this device only)."),
-    ),
-    row(
-        "Agent status",
-        "",
-        "set-pulse-3",
-        "Show mode \u{b7} subagents \u{b7} duration in the header",
-        None,
-        None,
     ),
     row(
         "Agent status",

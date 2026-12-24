@@ -51,7 +51,7 @@ pub use block_pane::OpenBlockPane;
 pub(crate) use block_pane::pane_blocks;
 pub use browser::SplitBrowser;
 pub use prompts::{OpenPrompts, UsePrompt};
-pub(crate) use pulse::notice;
+pub(crate) use pulse::{notice, state_mark};
 pub(crate) use saved::pick_relink;
 
 use std::cell::Cell;
@@ -87,9 +87,9 @@ use trunkr_core::timers::{EscPair, EscPress};
 use trunkr_core::tree::{self, Node};
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, ZoomIntent, clamp_font_size, clamp_to_range};
 use trunkr_discord::View;
-use trunkr_pulse::Status;
 use trunkr_pulse::agent_session::with_agent_sessions;
 use trunkr_pulse::display::NoticeStack;
+use trunkr_pulse::state::AgentState;
 use trunkr_ui::motion;
 use trunkr_ui::{InlineEdit, InlineEditEvent, OverlayHost, chrome, hsla, ui_font};
 
@@ -2063,7 +2063,10 @@ impl Workspace {
         let picker = cx.new(|cx| Picker::new(query, &state, &panes, switch, window, cx));
         let marks = panes
             .iter()
-            .map(|p| (p.id, self.pane_mark(p.id, self.pulse_of(p.id, cx).as_ref())))
+            .map(|p| {
+                let mark = self.pane_mark(p.id, self.pulse_of(p.id, cx).as_ref());
+                (p.id, (mark, self.pane_state(p.id, cx)))
+            })
             .collect();
         picker.update(cx, |picker, cx| picker.set_marks(marks, cx));
         let events = cx.subscribe_in(&picker, window, Self::picker_closed);
@@ -2554,6 +2557,23 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// What answers a key is said under the active pane's header, while that pane is among the
+    /// `drawn`.
+    fn set_flash_home(&mut self, drawn: &[PaneId], cx: &mut Context<Self>) {
+        let shown = drawn.contains(&self.active);
+        let spot = shown.then(|| self.drags.pane_bounds.entry(self.active).or_default().clone());
+        let high = px(crate::theme::frame(cx).header_h);
+        self.overlay.update(cx, |host, _| {
+            host.set_home(move || {
+                let card = spot.as_ref()?.bounds.get();
+                let header = Bounds::new(card.origin, gpui::size(card.size.width, high));
+                (!card.is_empty()).then_some(header)
+            })
+        });
+    }
+}
+
 /// A cover in the ground colour over the panes that fades away, so they seem to fade in. The
 /// panes themselves are not faded: their views are cached, and a cached view is drawn again as it
 /// was painted, at the opacity of that frame. It takes no mouse.
@@ -2585,11 +2605,8 @@ impl Render for Workspace {
         if cx.has_global::<crate::Discord>() {
             let panes = self.tabs.iter().map(|tab| tree::all_leaf_ids(tab).len()).sum::<usize>()
                 + self.detached.panes.len();
-            let working = self
-                .panes
-                .values()
-                .filter(|p| p.view.read(cx).pulse().is_some_and(|i| i.status == Status::Working))
-                .count();
+            let works = |id: &&PaneId| self.pane_state(**id, cx) == Some(AgentState::Working);
+            let working = self.panes.keys().filter(works).count();
             let workspace = self.workspace_name(self.tabs.active_index(), cx);
             let view = View { tabs: self.tabs.count(), panes, working, workspace };
             cx.global_mut::<crate::Discord>().0.push(view);
@@ -2605,6 +2622,7 @@ impl Render for Workspace {
         self.prepare_browsers(&drawn, window, cx);
         self.prepare_block_panes(&drawn);
         self.retain_parts();
+        self.set_flash_home(&drawn, cx);
         // Only the splits drawn now keep their bounds; an id is never used twice.
         let drawn: HashSet<&str> = tree::all_node_ids(&tab).into_iter().collect();
         self.drags.split_bounds.retain(|id, _| drawn.contains(id.as_str()));

@@ -37,7 +37,7 @@ struct CardLook {
     armed: bool,
     /// What a pane header dragged over it would do there.
     hint: Option<DropZone>,
-    /// The colour its frame blinks in while its agent is blocked on the user or done.
+    /// The colour its frame blinks in while its agent needs the user.
     blink: Option<Rgba>,
     /// A card of its agent's waits for the user's click (#557).
     asking: bool,
@@ -326,11 +326,10 @@ impl Workspace {
     }
 
     /// `[icon] Name [branch] (folder) ……… (usage [context] [account] [model] [queue] [connection])
-    /// status ● (hints) ⋯ ⤢ ×`. What may leave sits in a box of its own ([`header_group`]), and as
-    /// the header narrows what the status says after its state is cut first (it takes only the room
-    /// left over, #803), then they go in this order: the folder, the agent's box, the hint pills,
-    /// the status's state, the branch tag, then the name shrinks; a branch tag that asks for
-    /// something outlasts the name, and the status dot never goes. The buttons go right after the
+    /// ● (hints) ⋯ ⤢ ×`. What may leave sits in a box of its own ([`header_group`]), and as the
+    /// header narrows they go in this order: the folder, the agent's box, the hint pills, the
+    /// branch tag, then the name shrinks; a branch tag that asks for something outlasts the name,
+    /// and the state's mark never goes. The buttons go right after the
     /// folder, unless the pane is active or under the pointer ([`button_box`], #532). The agent's
     /// box ([`Workspace::render_agent`]) gives way part by part: the plan readout, the context, the
     /// account, the model, the queue, where the pane runs.
@@ -402,7 +401,7 @@ impl Workspace {
             .child(header_group(FOLDER_GIVES_WAY, &frame).children(folder))
             .child(div().flex_1().min_w(px(0.0)))
             .children(self.render_agent(id, info.as_ref(), &frame, t, cx))
-            .children(self.render_status(id, info.as_ref(), &frame, t, cx))
+            .children(self.render_mark(id, &frame, t, cx))
             .child(self.render_activity(id, t, cx))
             .child(
                 header_group(HINTS_GIVE_WAY, &frame)
@@ -1079,96 +1078,34 @@ mod tests {
         assert_eq!(bounds("pane-btns", other, cx).size.width, all, "back under the pointer");
     }
 
-    /// #803: a status too long for its header (a program asking for approval, and what for) is
-    /// cut with "…" before the folder or the account chip give way, down to its start, which
-    /// stays when they go; it is whole on hover; with room, it is whole.
+    /// The header shows a state as one mark, never a word, at every width; nothing while there is
+    /// none.
     #[gpui::test]
-    fn a_long_status_is_cut_before_the_folder_and_the_account_go(cx: &mut TestAppContext) {
-        let work = serde_json::json!([{"id": "w", "name": "Work", "kind": "login"}]);
-        let (view, cx) = two_panes_with(cx, work);
+    fn the_header_keeps_the_mark_at_every_width(cx: &mut TestAppContext) {
+        let (view, cx) = two_panes(cx);
         let id = cx.update(|_, cx| view.read(cx).active);
-        let asking = trunkr_pulse::PulseInfo {
-            status: trunkr_pulse::Status::Waiting,
-            needs_approval: true,
-            label: "x".into(),
-            // Shorter than the words' 240 px at most, so that with room they are whole.
-            detail: Some("Delete 3 files?".into()),
+        let mark = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.debug_bounds(format!("pane-mark-{id}").leak())
+        };
+        assert!(mark(cx).is_none(), "a mark for a plain shell");
+        let works = trunkr_pulse::PulseInfo {
+            status: trunkr_pulse::Status::Working,
+            label: "Editing".into(),
+            detail: Some("main.rs".into()),
             ..Default::default()
         };
         cx.update(|_, cx| {
             let pane = view.read(cx).panes[&id].view.clone();
-            pane.update(cx, |pane, cx| pane.set_status(asking, cx));
+            pane.update(cx, |pane, cx| pane.set_status(works, cx));
         });
         cx.run_until_parked();
-        let width_at = |w: f32, cx: &mut VisualTestContext| {
-            cx.simulate_resize(gpui::size(px(w), px(400.0)));
-            draw(cx);
-        };
-        let rest = |cx: &mut VisualTestContext| {
-            let at = cx.debug_bounds(format!("pane-status-rest-{id}").leak());
-            at.map_or(px(0.0), |b| b.size.width)
-        };
-        // On the header's line: a part that gave way wrapped onto the line its box hides.
-        let shown = |what: &str, cx: &mut VisualTestContext| {
-            let line = bounds("pane-title", id, cx).center().y;
-            let at = cx.debug_bounds(format!("{what}-{id}").leak());
-            at.is_some_and(|b| (b.center().y - line).abs() < px(3.0))
-        };
-        let overlay = cx.update(|_, cx| view.read(cx).overlay.clone());
-        let tip_on_rest = |cx: &mut VisualTestContext| {
-            let at = cx.debug_bounds(format!("pane-status-rest-{id}").leak()).expect("drawn");
-            cx.simulate_mouse_move(at.center(), None, Modifiers::none());
-            cx.run_until_parked();
-            // The tooltip's clock is the real one (`mono_ms`), its timer the test executor's.
-            let delay =
-                std::time::Duration::from_millis(trunkr_core::timers::TooltipClock::DELAY_MS + 20);
-            std::thread::sleep(delay);
-            cx.executor().advance_clock(delay);
-            cx.run_until_parked();
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
-            let owner = cx.update(|_, cx| overlay.read(cx).tip_owner().cloned());
-            cx.simulate_mouse_move(gpui::point(px(1.0), px(399.0)), None, Modifiers::none());
-            cx.run_until_parked();
-            owner
-        };
-        let tip = gpui::ElementId::from(("pane-status-rest", id));
-
-        width_at(3000.0, cx);
-        let whole = rest(cx);
-        assert!(whole > px(40.0), "the status's words are not drawn: {whole:?}");
-        assert!(shown("pane-folder", cx) && shown("account-tag", cx), "wide: not all of it");
-        assert_eq!(tip_on_rest(cx), None, "a whole status shows a tooltip");
-
-        let floor = px(super::super::pulse::STATUS_REST_MIN);
-        assert!(whole > floor + px(20.0), "the test's status is too short to be cut: {whole:?}");
-        let (mut cut_at, mut gone, mut below) = (None, false, false);
-        for w in (100..3000).rev().step_by(20) {
-            width_at(w as f32, cx);
-            let now = rest(cx);
-            if shown("pane-folder", cx) && shown("account-tag", cx) {
-                // Cut by more than the half pixel the tooltip lets pass (`overflows`).
-                if now > floor + px(1.0) && now < whole - px(2.0) {
-                    cut_at.get_or_insert(w);
-                }
-            } else if !gone {
-                // They went only once the words were cut to their start, which stays.
-                let at_floor = (now - floor).abs() < px(1.0);
-                assert!(at_floor, "at {w} px the folder or the account went first: {now:?}");
-                gone = true;
-            }
-            // Cut below their start, the words still follow the state: it outlasts them.
-            if now > px(0.5) && now < floor - px(1.0) {
-                let state = shown("pane-status-badge", cx);
-                assert!(state, "at {w} px the state went before the words: {now:?}");
-                below = true;
-            }
+        let wide = mark(cx).expect("no mark").size;
+        assert!(wide.width < px(20.0), "more than a mark: {wide:?}");
+        for w in (200..1000).step_by(100) {
+            cx.simulate_resize(gpui::size(px(w as f32), px(400.0)));
+            assert_eq!(mark(cx).expect("no mark").size, wide, "at {w} px");
         }
-        assert!(gone, "nothing gave way down to 100 px");
-        assert!(below, "the words were never cut below their start");
-        let cut_at = cut_at.expect("the words were never cut while the folder and account show");
-        width_at(cut_at as f32, cx);
-        assert_eq!(tip_on_rest(cx), Some(tip), "the cut words are not whole on hover");
     }
 
     fn labels(items: &[MenuItem]) -> Vec<String> {

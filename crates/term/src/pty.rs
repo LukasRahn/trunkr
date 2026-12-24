@@ -24,9 +24,9 @@ use portable_pty::{
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::palette::Theme;
 use trunkr_core::shell::find_in_path;
-use trunkr_pulse::display::RowStatus;
 use trunkr_pulse::program::{self, Report, program_status};
 use trunkr_pulse::scan::{CAN, Osc, OscScanner};
+use trunkr_pulse::state::{AgentState, shown_state};
 use trunkr_pulse::{Key, PulseInfo, parse_pulse_osc, status_after_key};
 
 use crate::answer::{Fed, OnceAnswer, Watch};
@@ -262,16 +262,19 @@ impl Replay {
         self.moved(was);
     }
 
-    /// The state a pane shows.
-    fn state(&self) -> Option<RowStatus> {
-        self.shown().as_ref().map(RowStatus::of)
+    /// The state a pane shows until the user looked at it.
+    fn state(&self) -> Option<AgentState> {
+        shown_state(self.shown().as_ref(), false)
     }
 
     /// Times the state a pane shows now, if it is another than `was`.
-    fn moved(&mut self, was: Option<RowStatus>) {
+    fn moved(&mut self, was: Option<AgentState>) {
         let now = self.state();
+        // What the holder timed is the first status's alone, even one that shows no state (an
+        // older holder times an idle agent too).
+        let before = if self.shown().is_some() { self.before.take() } else { None };
         if now.is_some() && now != was {
-            self.since = self.before.take().unwrap_or_else(epoch_now_ms);
+            self.since = before.unwrap_or_else(epoch_now_ms);
         }
     }
 
@@ -925,7 +928,7 @@ impl Terminal {
 
     /// The state a pane on this terminal shows and when it began (ms since the epoch), over every
     /// app that attached (#1185): as the output said it, not what a pane says itself (an Esc).
-    pub fn state_since(&self) -> Option<(RowStatus, u64)> {
+    pub fn state_since(&self) -> Option<(AgentState, u64)> {
         let replay = self.shared.replay.lock().unwrap();
         Some((replay.state()?, replay.since))
     }
@@ -1397,10 +1400,11 @@ fn tail_text<T: EventListener>(term: &Term<T>, lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Arc, Before, Listener, MAX_PULSE_LINES, MAX_QUEUED_REPLIES, MarkCap, NamedColor, NeverRan,
-        Osc, OscScanner, Processor, Remote, Replay, RowStatus, Shared, Term, Terminal, WindowSize,
-        advance, clamp_scroll, focus_report, mouse_bytes, mpsc, parser_bytes, paste_bytes,
-        resize_term, retheme, scroll_page, tail_text, term_config, term_size, wheel_key,
+        AgentState, Arc, Before, Listener, MAX_PULSE_LINES, MAX_QUEUED_REPLIES, MarkCap,
+        NamedColor, NeverRan, Osc, OscScanner, Processor, Remote, Replay, Shared, Term, Terminal,
+        WindowSize, advance, clamp_scroll, focus_report, mouse_bytes, mpsc, parser_bytes,
+        paste_bytes, resize_term, retheme, scroll_page, tail_text, term_config, term_size,
+        wheel_key,
     };
     use crate::frame::frame;
     use crate::marks::MAX_MARKS;
@@ -2032,7 +2036,7 @@ mod tests {
         }
         assert!(kept.take_cwd_change(), "the pane hears of the folder");
         assert_eq!(kept.reported_cwd(), Some("/proj".into()));
-        assert_eq!(kept.state_since(), Some((RowStatus::Pulse(trunkr_pulse::Status::Done), 1_000)));
+        assert_eq!(kept.state_since(), Some((AgentState::Done, 1_000)));
         let mut replay = Replay { before: Some(1_000), ..Replay::default() };
         replay.note(Replay::read(&[pulse(DONE)]));
         replay.note(Replay::read(&[pulse(ASKS)]));

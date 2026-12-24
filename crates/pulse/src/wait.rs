@@ -1,10 +1,11 @@
 //! A pane blocked on the user for too long, said a second time. Pulse notifies on the TRANSITION
 //! only, once, so a pane blocked for 25 minutes looks like one blocked for two seconds, and whoever
-//! missed that one toast missed it for good.
+//! missed that one notice missed it for good.
 //!
 //! The escalation fires ONCE per stretch of waiting (a repeat every few minutes is noise); the
-//! blinking frame is what keeps signalling while the pane is blocked. Do not make the toast repeat:
-//! the frame already is the repetition. No clock here: the caller ticks and passes `now` (ms).
+//! breathing frame is what keeps signalling while the pane is blocked. Do not make the notice
+//! repeat: the frame already is the repetition. No clock here: the caller ticks and passes `now`
+//! (ms).
 
 use crate::{PulseInfo, Status};
 
@@ -13,6 +14,17 @@ use crate::{PulseInfo, Status};
 pub enum WaitKind {
     Approval,
     Input,
+}
+
+impl WaitKind {
+    /// What the user reads of it. Both kinds are one state ([`crate::state::AgentState::NeedsYou`]);
+    /// which of the two it is stands in tooltips and messages.
+    pub fn text(self) -> &'static str {
+        match self {
+            WaitKind::Approval => "Wants your approval",
+            WaitKind::Input => "Waits for your answer",
+        }
+    }
 }
 
 /// How long a pane may sit blocked before Trunkr says something a second time.
@@ -156,7 +168,7 @@ mod tests {
         let due = due_escalations([("p1", &w)], AFTER, AFTER);
         let want = DueEscalation { leaf_id: "p1".into(), kind: WaitKind::Input, waited_ms: AFTER };
         assert_eq!(due, [want]);
-        // Once per stretch: the blinking frame is the repeating signal, not the toast.
+        // Once per stretch: the breathing frame is the repeating signal, not the notice.
         assert!(due_escalations([("p1", &input(0, 1))], AFTER * 5, AFTER).is_empty());
     }
 
