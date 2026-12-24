@@ -18,13 +18,16 @@ workspace build compiles gpui's shaders with Xcode's `metal`.
 
 Settings live in the app's data folder in the OS config folder (`%APPDATA%` on Windows,
 `~/Library/Application Support` on macOS, `~/.config` on Linux). The names of that folder and of
-everything else the app stores are in `crates/core/src/names.rs`. Pass `--data-dir <folder>` to
-keep a test run away from your real config.
+everything else the app stores are in `crates/core/src/names.rs`. A debug build has folders of its
+own there and in your home folder (`Trunkr-dev`, `~/.trunkr-dev`), so it never opens what an
+installed Trunkr keeps. Pass `--data-dir <folder>` to keep a test run away from those too.
 
 A debug build then works in `<folder>/home` instead of your home folder too: its panes' shells,
 git and agents find that one, without your logins and dotfiles. `TRUNKR_TEST_HOME=<folder>` names
 another home, for a run and for the tests (which otherwise take one in the temp folder), and
-`--real-home` keeps yours. A release build knows neither.
+`--real-home` keeps yours. A release build knows neither. In such a home the folders have an
+installed Trunkr's names, and an older version's folders put there are taken over at the start as
+an installed one takes them (`crates/config/src/rename.rs`).
 
 ## Options for testing
 

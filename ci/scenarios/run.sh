@@ -15,7 +15,7 @@ shift
 here=$(cd "$(dirname "$0")" && pwd)
 out=$PWD/scenarios
 . "$here/../names.sh"
-config_file=.config/$(stored DATA_DIR)/$(stored CONFIG_FILE)
+config_file=.config/$(stored LINUX_DATA_DIR)/$(stored CONFIG_FILE)
 mkdir -p "$out"
 failed=0
 
