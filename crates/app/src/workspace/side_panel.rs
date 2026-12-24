@@ -115,8 +115,9 @@ pub struct SideContext {
     /// The panel is open on this tab. A tab that is not shown and has no document open stops
     /// watching.
     pub shown: bool,
-    /// The active tab's saved workspace (`None`: a plain tab, or none), its name, and its
-    /// folder on this device. Files is rooted there, never at a folder the UI hands in.
+    /// The saved workspace the active tab shows, in any other tab of a project its first one
+    /// (`None`: a loose tab, or none), and its folder on this device. The name only of the one the
+    /// tab shows itself.
     pub workspace: Option<String>,
     pub workspace_name: Option<String>,
     pub workspace_cwd: Option<String>,
@@ -499,7 +500,10 @@ impl Workspace {
         let shown = self.side.drawn.contains(&tab) && self.page.is_none();
         let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
         let open = self.tabs.tab(self.tabs.active_index());
-        let workspace = open.and_then(|t| t.workspace_id.clone());
+        let level = self.level_of_tab(self.tabs.active_index());
+        // Only a tab that shows a saved entry goes by its name.
+        let name = open.filter(|_| level.own.is_some()).map(|t| t.title.clone());
+        let workspace = level.own.or(level.ids.into_iter().next());
         let saved = workspace.as_deref().zip(config).and_then(|(id, c)| {
             let w = workspaces::find(c, id)?;
             let root = w.get("rootCwd").and_then(Value::as_str).unwrap_or_default();
@@ -512,7 +516,7 @@ impl Workspace {
         let leaf_cwd = leaf.and_then(|l| l.get("cwd")).and_then(Value::as_str);
         SideContext {
             shown,
-            workspace_name: workspace.as_ref().and(open).map(|t| t.title.clone()),
+            workspace_name: name,
             workspace_cwd: saved,
             workspace,
             pane_cwd: match leaf_cwd.filter(|c| !c.is_empty()) {

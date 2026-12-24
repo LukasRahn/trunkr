@@ -25,6 +25,7 @@ mod host_paste;
 mod memory;
 pub(crate) mod onboarding;
 mod parts;
+pub(crate) mod projects;
 mod prompts;
 mod pulse;
 mod quit;
@@ -349,6 +350,8 @@ pub struct Workspace {
     signed_in: Option<bool>,
     /// The open workspaces' saved layouts, and which synced folders this device lacks.
     saved: saved::Saved,
+    /// The projects of those workspaces, and where the open tabs belong.
+    projects: projects::Projects,
     /// A page drawn where the panes go, instead of them: Home (#14), the workspace wizard (#15).
     page: Option<AnyView>,
     /// The in-app cards about panes that want the user, where Settings puts them (#688).
@@ -747,6 +750,7 @@ impl Workspace {
             quit: Quit::default(),
             signed_in: None,
             saved: saved::Saved::default(),
+            projects: projects::Projects::default(),
             page: None,
             notices: NoticeStack::default(),
             notices_at: Rc::default(),
@@ -798,6 +802,8 @@ impl Workspace {
         Self::start_wait_sweep(window, cx);
         this.start_report_poll(cx);
         this.observe_workspace_layouts(cx);
+        this.refresh_projects(cx);
+        Self::follow_tabs(cx);
         // Whatever changed in the workspace, every chrome part draws it ([`parts`]).
         cx.observe_self(|this, cx| this.notify_parts(cx)).detach();
         this.mount_side_tabs(window, cx);
@@ -848,6 +854,7 @@ impl Workspace {
         // Every save (a pin on Home, a re-link, a sync) can change what the sidebar lists.
         cx.observe_global::<AppConfig>(|this, cx| {
             this.refresh_missing(cx);
+            this.refresh_projects(cx);
             cx.notify();
         })
         .detach();
@@ -1574,7 +1581,10 @@ impl Workspace {
         if let Some(home) = trunkr_config::paths::home_dir() {
             cell.insert("cwd".into(), home.to_string_lossy().into_owned().into());
         }
+        // It belongs where the user is; its folder is the server's.
+        let place = self.place_of_tab(before);
         let Some(ids) = self.tabs.open_grid_tab(&action.name, 1, 1, &[Some(cell)]) else { return };
+        self.tabs.set_place(self.tabs.active_index(), place);
         self.start_tab(ids, None, before, window, cx);
     }
 
@@ -1609,10 +1619,8 @@ impl Workspace {
     }
 
     fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        let launch = self.launcher.fresh();
-        let id = self.open_pane(launch.clone(), window, cx);
-        self.tabs.open_tab(id, &launch);
-        self.activate(id, window, cx);
+        let place = self.place_of_tab(self.tabs.active_index());
+        self.open_tab_at(self.launcher.fresh(), place, window, cx);
     }
 
     /// Alt+T: the tab closed last comes back with its layout, names and folders, each pane with a
@@ -1807,12 +1815,12 @@ impl Workspace {
     }
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.next();
+        self.tabs.next(|_| true);
         self.activate_in_tab(window, cx);
     }
 
     fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.prev();
+        self.tabs.prev(|_| true);
         self.activate_in_tab(window, cx);
     }
 
@@ -2782,7 +2790,13 @@ mod close_tests {
             trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
-        let tab = |tree| Tab { title: "Agents".into(), tree, workspace_id: None, open_root: None };
+        let tab = |tree| Tab {
+            title: "Agents".into(),
+            tree,
+            workspace_id: None,
+            open_root: None,
+            place: None,
+        };
         let split = json!({"type": "split", "id": "split-1", "direction": "row",
             "sizes": [0.3, 0.7], "children": [
                 {"type": "leaf", "id": "pane-2", "browser": {"url": ""}},

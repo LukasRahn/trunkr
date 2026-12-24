@@ -76,7 +76,6 @@ use trunkr_core::pasted_images;
 use trunkr_core::session;
 use trunkr_core::shell::{PaneLaunch, ShellKind};
 use trunkr_core::theme_file::Palette;
-use trunkr_core::workspaces;
 use trunkr_discord::{
     discord_paths, presence_enabled, resolve_client_id, service, show_tokens, show_workspace,
 };
@@ -784,7 +783,7 @@ fn start_panes(
 }
 
 /// A shell for every pane of `tabs`, in its leaf's folder with its shell and command, else its
-/// workspace's (an SSH leaf's ssh); one that does not start says why in its place, and only a
+/// project's (an SSH leaf's ssh); one that does not start says why in its place, and only a
 /// pane without even that (no pty) is left out (logged). A browser pane gets none.
 fn start_shells(
     mut tabs: Tabs,
@@ -796,6 +795,7 @@ fn start_shells(
     let leaves: Vec<PaneLaunch> =
         ids.iter().filter_map(|id| tabs.leaf(*id).map(PaneLaunch::of_leaf)).collect();
     launcher.settle_askpass(&leaves, profiles);
+    let levels = workspace::projects::launches(config, &tabs);
     let mut ready = Vec::new();
     let mut shells = Vec::new();
     for id in ids {
@@ -803,8 +803,7 @@ fn start_shells(
         if let Some(session) = launch::give_ssh_session(&mut launch) {
             tabs.set_ssh_session(id, &session);
         }
-        let workspace = tabs.tab_of(id).and_then(|i| tabs.tab(i)?.workspace_id.as_deref());
-        let workspace = workspace.map(|ws| workspaces::launch_of(config, ws)).unwrap_or_default();
+        let workspace = tabs.tab_of(id).and_then(|i| levels.get(i)).cloned().unwrap_or_default();
         // #765: a pane whose program ran on in its holder shows it again, started and resumed
         // nothing; it still runs its Claude session, and its agents' tools answer again.
         // shortcut: an SSH pane's askpass lease was spent at its login; the attaches go one after

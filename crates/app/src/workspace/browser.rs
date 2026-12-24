@@ -305,7 +305,7 @@ mod tests {
             .map(|n| {
                 let id = layout::leaf_id(n as PaneId);
                 let tree = json!({"type": "leaf", "id": id, "browser": {"url": url}});
-                Tab { title: "Web".into(), tree, workspace_id: None, open_root: None }
+                Tab { title: "Web".into(), tree, workspace_id: None, open_root: None, place: None }
             })
             .collect();
         let tabs = Tabs::from_session(tabs, 0, 1).unwrap();
@@ -470,7 +470,8 @@ mod tests {
         let leaf = |id: &str| json!({"type": "leaf", "id": id, "browser": {"url": url}});
         let tree = json!({"type": "split", "id": "split-1", "direction": "row",
             "sizes": [0.5, 0.5], "children": [leaf("pane-1"), leaf("pane-2")]});
-        let tab = Tab { title: "Web".into(), tree, workspace_id: None, open_root: None };
+        let tab =
+            Tab { title: "Web".into(), tree, workspace_id: None, open_root: None, place: None };
         let tabs = Tabs::from_session(vec![tab], 0, 1).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut ws = Workspace::new(tabs, vec![], launcher, false, window, cx);

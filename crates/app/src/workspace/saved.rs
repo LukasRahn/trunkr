@@ -18,6 +18,7 @@ use trunkr_core::path_links::{
     commit_tree_cwds, effective_path, is_network_path, missing_keys, remap_tree_cwds,
     set_path_link, ws_link_key,
 };
+use trunkr_core::projects;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::ssh::{SshRef, parse_config_hosts, resolve_group, target_list};
 use trunkr_core::tree::{Node, all_leaf_ids, first_leaves, normalize_tree, set_leaf_meta};
@@ -140,6 +141,7 @@ impl Workspace {
             tree: Value::Null,
             workspace_id: Some(id.into()),
             open_root: Some(root.clone()),
+            place: None,
         };
         let before = self.tabs.active_index();
         // A tree without a leaf would open a blank tab, which every later open selects.
@@ -202,6 +204,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<PaneId> {
+        // The shells take their picks from the tab's project.
+        self.refresh_projects(cx);
         for &id in &ids {
             let mut launch = self.tabs.leaf(id).map(PaneLaunch::of_leaf).unwrap_or_default();
             if let Some(root) = root {
@@ -234,14 +238,16 @@ impl Workspace {
         }
     }
 
-    /// The shell and run-on-open command of the workspace whose tab holds pane `id` (or, torn
-    /// off, the tab it comes back to): the level between the pane's own picks and the settings.
-    /// Nothing outside a workspace.
+    /// What pane `id` takes from its tab's project (torn off, from the tab it comes back to): the
+    /// level between the pane's own picks and the settings. A saved entry's own shell and
+    /// run-on-open command, in any other tab of the project its lead's shell. Nothing in a loose
+    /// tab.
     pub(super) fn workspace_launch(&self, id: PaneId, cx: &App) -> PaneLaunch {
-        let tab = self.tab_index_of_pane(id).and_then(|i| self.tabs.tab(i));
-        let ws_id = tab.and_then(|t| t.workspace_id.as_deref());
         let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
-        let launch = ws_id.zip(config).map(|(ws_id, config)| workspaces::launch_of(config, ws_id));
+        let level = self.tab_index_of_pane(id).map(|index| self.level_of_tab(index));
+        let launch = level
+            .zip(config)
+            .map(|(level, config)| projects::launch_of(config, level.own.as_deref(), &level.ids));
         launch.unwrap_or_default()
     }
 
@@ -295,6 +301,7 @@ impl Workspace {
             let Some(id) = tab.workspace_id.clone() else { continue };
             // Removed meanwhile (on Home, or by a sync): the tab runs on as a plain one.
             let Some(name) = self.workspace_name(i, cx) else {
+                self.refresh_projects(cx);
                 self.tabs.set_workspace(i, None);
                 self.saved.committed.remove(&id);
                 cx.notify();
@@ -523,6 +530,8 @@ impl Workspace {
 
     fn remove_workspace(&mut self, id: &str, cx: &mut Context<Self>) {
         config::update(cx, |c| workspaces::remove(c, id));
+        // Its tab stays in the project while another entry has it.
+        self.refresh_projects(cx);
         if let Some(index) = self.tabs.tab_of_workspace(id) {
             self.tabs.set_workspace(index, None);
         }
@@ -635,6 +644,7 @@ impl Workspace {
             tree: Value::Null,
             workspace_id: Some(id.clone()),
             open_root: Some(c.folder.clone()),
+            place: None,
         };
         let before = self.tabs.active_index();
         let opened = self.tabs.open_grid(c.grid, &cells, tab);

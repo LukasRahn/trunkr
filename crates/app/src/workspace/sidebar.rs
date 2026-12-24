@@ -1897,6 +1897,7 @@ mod scroll_tests {
             tree: json!({"type": "leaf", "id": format!("pane-{n}"), "browser": {"url": ""}}),
             workspace_id: None,
             open_root: None,
+            place: None,
         };
         let tabs = Tabs::from_session((1..=30).map(tab).collect(), 29, 1).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {

@@ -610,9 +610,7 @@ impl Workspace {
             None => action.path.clone(),
         };
         let launch = PaneLaunch { cwd: Some(PathBuf::from(&target)), ..self.launcher.fresh() };
-        let id = self.open_pane(launch.clone(), window, cx);
-        self.tabs.open_tab(id, &launch);
-        self.activate(id, window, cx);
+        self.open_tab_at(launch, None, window, cx);
         config::update(cx, |c| lists::add_recent(c, &target, RECENTS));
     }
 }

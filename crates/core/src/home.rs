@@ -46,7 +46,8 @@ pub fn same_path(a: &str, b: &str, windows: bool) -> bool {
     path_key(a, windows) == path_key(b, windows)
 }
 
-fn path_key(p: &str, windows: bool) -> String {
+/// One text for every spelling of a folder ([`same_path`]): a map's key, never shown or opened.
+pub fn path_key(p: &str, windows: bool) -> String {
     let trimmed = p.trim_end_matches(['/', '\\']);
     if windows { trimmed.replace('/', "\\").to_lowercase() } else { trimmed.to_string() }
 }

@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
 use crate::pane_names::{clamp_pane_name, is_first_name, name_note, pick_name};
+use crate::projects::Place;
 use crate::shell::PaneLaunch;
 use crate::tree::{self, Edge, Ids, Node};
 
@@ -218,7 +219,7 @@ fn carried_meta(leaf: &Node, skip_null: bool) -> Map<String, Value> {
 
 /// A plain tab (no workspace) with this title and tree.
 fn plain_tab(title: String, tree: Node) -> Tab {
-    Tab { title, tree, workspace_id: None, open_root: None }
+    Tab { title, tree, workspace_id: None, open_root: None, place: None }
 }
 
 /// How many closed tabs Alt+T can bring back (`MAX_CLOSED_TABS`).
@@ -746,19 +747,33 @@ impl Tabs {
         }
     }
 
-    /// The next open tab, past the put-away ones (#763).
-    pub fn next(&mut self) {
-        self.step(1);
+    /// Which checkout tab `index` belongs to, as it was written down.
+    pub fn place(&self, index: usize) -> Option<&Place> {
+        self.tabs.get(index)?.place.as_ref()
     }
 
-    pub fn prev(&mut self) {
-        self.step(self.tabs.len().saturating_sub(1));
+    /// Writes down which checkout tab `index` belongs to; `None` makes it a loose one.
+    pub fn set_place(&mut self, index: usize, place: Option<Place>) {
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.place = place;
+        }
     }
 
-    /// Moves `by` tabs on, wrapping, to the first one that is not put away.
-    fn step(&mut self, by: usize) {
+    /// The next open tab of those `among` takes, past the put-away ones (#763).
+    pub fn next(&mut self, among: impl Fn(usize) -> bool) {
+        self.step(1, among);
+    }
+
+    pub fn prev(&mut self, among: impl Fn(usize) -> bool) {
+        self.step(self.tabs.len().saturating_sub(1), among);
+    }
+
+    /// Moves `by` tabs on, wrapping, to the first one that `among` takes and that is not put away.
+    /// Nothing moves without one.
+    fn step(&mut self, by: usize, among: impl Fn(usize) -> bool) {
         let n = self.tabs.len();
-        let next = (1..=n).map(|i| (self.active + by * i) % n).find(|&i| !self.is_away(i));
+        let mut on = (1..=n).map(|i| (self.active + by * i) % n);
+        let next = on.find(|&i| among(i) && !self.is_away(i));
         if let Some(next) = next {
             self.active = next;
         }
@@ -1419,9 +1434,9 @@ mod tests {
         tabs.open_tab(3, &none());
         assert_eq!(tabs.count(), 3);
         assert_eq!(tabs.active_index(), 2);
-        tabs.next();
+        tabs.next(|_| true);
         assert_eq!(tabs.active_index(), 0); // wraps
-        tabs.prev();
+        tabs.prev(|_| true);
         assert_eq!(tabs.active_index(), 2); // wraps back
         tabs.split(3, Dir::Row, 4, &none());
         assert!(tabs.close_pane(4));
@@ -1431,14 +1446,53 @@ mod tests {
         assert!(!tabs.has_closed());
     }
 
+    /// The keys go through the tabs of one place; a tab keeps its place wherever it moves, and
+    /// when it is closed and opened again.
+    #[test]
+    fn next_and_previous_tab_stay_in_the_place_and_a_tab_keeps_its_own() {
+        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        for pane in 2..=5 {
+            tabs.open_tab(pane, &none());
+        }
+        let (shop, notes) = (Place::here("/shop", "/shop"), Place::here("/notes", "/notes"));
+        for (index, place) in [(0, &shop), (1, &notes), (3, &shop), (4, &notes)] {
+            tabs.set_place(index, Some(place.clone()));
+        }
+        fn step(tabs: &mut Tabs, place: &Place, go: fn(&mut Tabs, &dyn Fn(usize) -> bool)) {
+            let in_place: Vec<bool> = (0..tabs.count())
+                .map(|i| tabs.place(i).is_some_and(|p| p.same(place, false)))
+                .collect();
+            go(tabs, &|i| in_place[i]);
+        }
+        tabs.select(0);
+        step(&mut tabs, &shop, |t, among| t.next(among));
+        assert_eq!(tabs.active_index(), 3);
+        step(&mut tabs, &shop, |t, among| t.next(among));
+        assert_eq!(tabs.active_index(), 0);
+        step(&mut tabs, &shop, |t, among| t.prev(among));
+        assert_eq!(tabs.active_index(), 3);
+        // The only tab of its place stays.
+        tabs.next(|i| i == 3);
+        assert_eq!(tabs.active_index(), 3);
+
+        let at = |tabs: &Tabs, i: usize| tabs.place(i).map(|p| p.folder.clone());
+        tabs.move_tab(3, 1);
+        assert_eq!((at(&tabs, 1), at(&tabs, 3)), (Some("/shop".into()), None));
+        tabs.close_tab(1);
+        tabs.reopen().unwrap();
+        assert_eq!(at(&tabs, tabs.active_index()), Some("/shop".into()));
+        tabs.set_place(0, None);
+        assert_eq!(at(&tabs, 0), None);
+    }
+
     /// Home shows then, and the window's chords still reach the tabs: none may fall over.
     #[test]
     fn closing_every_pane_of_every_tab_leaves_no_tab_and_nothing_to_act_on() {
         let mut tabs = Tabs::new(&plain(&[1]), 0);
         assert!(!tabs.close_pane(1));
         assert_eq!(tabs.count(), 0);
-        tabs.next();
-        tabs.prev();
+        tabs.next(|_| true);
+        tabs.prev(|_| true);
         assert!(panes(tabs.active()).is_empty());
         assert!(!tabs.split(1, Dir::Row, 2, &none()));
         assert!(!tabs.swap(1, 2) && !tabs.flip(1));
@@ -1512,10 +1566,10 @@ mod tests {
         // The nearest open tab takes over the screen; the panes stay in theirs.
         assert_eq!(tabs.active_index(), 1);
         assert_eq!((tabs.tab_of(1), tabs.tab_of(2)), (Some(0), Some(0)));
-        tabs.next();
-        tabs.next();
+        tabs.next(|_| true);
+        tabs.next(|_| true);
         assert_eq!(tabs.active_index(), 1, "the cycle went through the put-away tab");
-        tabs.prev();
+        tabs.prev(|_| true);
         assert_eq!(tabs.active_index(), 2);
         // The last open tab stays open.
         assert!(tabs.put_away(1));
@@ -1672,6 +1726,7 @@ mod tests {
             tree: tree::create_leaf("pane-5", None),
             workspace_id: Some("w".into()),
             open_root: None,
+            place: None,
         };
         tabs.open_saved(saved());
         tabs.close_tab(tabs.tab_of_workspace("w").unwrap());
@@ -1736,6 +1791,7 @@ mod tests {
             tree: tree::create_leaf("pane-2", None),
             workspace_id: Some("w".into()),
             open_root: None,
+            place: None,
         };
         let started = tabs.open_saved(saved);
         assert_eq!(started.len(), 1);
@@ -2128,6 +2184,7 @@ mod tests {
                               "color": "#5fa3a3"}]}),
             workspace_id: Some("ws-1".into()),
             open_root: Some("/w".into()),
+            place: None,
         };
         let plain =
             plain_tab("Tab 2".into(), json!({"type": "leaf", "id": "pane-9", "name": "Hugo"}));
@@ -2178,6 +2235,7 @@ mod tests {
             tree: Value::Null,
             workspace_id: Some("w".into()),
             open_root: Some("/r".into()),
+            place: None,
         };
         let opened = tabs.open_grid((1, 2), &[cell("/r"), cell("/r/x")], tab.clone());
         assert_eq!(opened, [2, 3]);
@@ -2194,7 +2252,8 @@ mod tests {
             "children": [{"type": "leaf", "id": "pane-1", "cwd": "/w", "name": "Otto"},
                          {"type": "leaf", "id": "pane-7", "cwd": "/w/x"}]});
         let link = (Some("ws-1".to_string()), Some("/w".to_string()));
-        let tab = Tab { title: "Web".into(), tree, workspace_id: link.0, open_root: link.1 };
+        let tab =
+            Tab { title: "Web".into(), tree, workspace_id: link.0, open_root: link.1, place: None };
         // pane-1 is open already: that leaf gets a fresh id, its name stays.
         let opened = tabs.open_saved(tab);
         assert_eq!(opened, [10, 7]);
@@ -2224,6 +2283,7 @@ mod tests {
             tree,
             workspace_id: Some("ws-1".into()),
             open_root: Some("/w".into()),
+            place: None,
         };
         let opened = tabs.open_saved(tab);
         tabs.select(0);
