@@ -1,5 +1,6 @@
-//! A library prompt into a pane (#355): [`trunkr_pulse::prompts`] holds the library and says
-//! which way a prompt goes, this reads what only the window knows and does it. The list to pick
+//! A library prompt into a pane (#355): [`trunkr_pulse::prompts`] holds the library, this fills in
+//! what only the window knows; it goes to the pane's agent as every text of ours does
+//! ([`Workspace::deliver`]), and into a shell as a paste of the user's. The list to pick
 //! from (`crate::prompt_list`) opens from a pane's menu ("Prompts…") and by its key
 //! (`OpenPrompts`); `UsePrompt` (`--actions`) goes without it.
 
@@ -15,14 +16,14 @@ use serde::Deserialize;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::{self, PaneId};
 use trunkr_pulse::prompts::{
-    CLIPBOARD, Delivery, Prompt, SELECTION, agent_text, delivery, fill, library_dir, list,
-    mark_used, recent, search, text_of, unfilled,
+    CLIPBOARD, Prompt, SELECTION, agent_text, fill, library_dir, list, mark_used, recent, search,
+    text_of, unfilled,
 };
-use trunkr_pulse::queue;
-use trunkr_ui::{PickerRow, ScrollArea, hsla, toast, toast_refused, toast_result};
+use trunkr_pulse::send::Route;
+use trunkr_ui::{PickerRow, ScrollArea, flash, flash_refused, hsla};
 
 use super::Workspace;
-use super::send::{Sent, press_enter};
+use super::send::{Delivered, Put};
 use crate::pane::clipboard_text;
 use crate::prompt_list::{PromptList, PromptListEvent};
 
@@ -34,7 +35,7 @@ actions!(workspace, [OpenPrompts]);
 #[action(namespace = workspace)]
 pub struct UsePrompt {
     pub id: String,
-    /// Press Enter too. Only ever reaches an agent at its own prompt.
+    /// Press Enter too. Only ever reaches Claude Code at its own prompt.
     #[serde(default)]
     pub send: bool,
     /// What the user typed for the prompt's gaps.
@@ -57,53 +58,37 @@ impl Workspace {
         if !self.prompt_pane(pane) {
             // The list's pane closed or left the screen while it was open.
             if action.pane.is_some() {
-                toast_refused(window, cx, "Pane not on screen");
+                flash_refused(window, cx, "Pane not on screen");
             }
             return;
         }
         let Some(view) = self.panes.get(&pane).map(|p| p.view.clone()) else { return };
         let Some(data_dir) = crate::config::data_dir(cx) else { return };
         let Some(body) = text_of(&library_dir(&data_dir), &action.id) else {
-            return toast_refused(window, cx, "No such prompt");
+            return flash_refused(window, cx, "No such prompt");
         };
         let values = self.prompt_values(pane, &body, &action.values, cx);
         let open = unfilled(&body, &values);
         if !open.is_empty() {
-            return toast_refused(window, cx, format!("Fill in {}", open.join(", ")));
+            return flash_refused(window, cx, format!("Fill in {}", open.join(", ")));
         }
         let Some(text) = agent_text(&fill(&body, &values)) else {
-            return toast_refused(window, cx, "Nothing to send");
+            return flash_refused(window, cx, "Nothing to send");
         };
-        let whole = view.read(cx).takes_whole(&text);
-        match delivery(self.send_route(pane, cx), action.send, whole) {
-            Delivery::Paste => view.update(cx, |view, cx| view.paste_text(text, window, cx)),
-            Delivery::Insert => view.read(cx).paste_whole(&text),
-            Delivery::Send => {
-                let Some(main) = window.window_handle().downcast::<Workspace>() else {
-                    return toast_refused(window, cx, "Not sent");
-                };
-                // Only where the screen shows Claude's composer too: a Pulse line is output (#510).
-                if !view.read(cx).shows_claude_composer() {
-                    return toast_refused(window, cx, Sent::NoPrompt.words());
-                }
-                view.read(cx).paste_whole(&text);
-                cx.spawn_in(window, async move |_, cx| {
-                    let said = press_enter(main, pane, None, cx).await.said();
-                    let _ = cx.update(|window, cx| toast_result(window, cx, said));
-                })
-                .detach();
+        if self.runs_agent(pane, cx) {
+            // A working Claude gets it through its queue, wished Enter or not.
+            let queue = self.send_route(pane, cx) == Some(Route::Queue);
+            let put = if action.send || queue { Put::Send } else { Put::Insert };
+            match self.deliver(pane, &text, put, window, cx) {
+                Ok(Delivered::Queued) => flash(window, cx, "Queued"),
+                // It stands in the pane.
+                Ok(Delivered::Inserted | Delivered::Sent) => {}
+                Err(why) => return flash_refused(window, cx, why),
             }
-            Delivery::Queue => {
-                let Some(root) = self.launcher.queue_root() else {
-                    return toast_refused(window, cx, "Queue not available");
-                };
-                let added = queue::enqueue(&root, &layout::leaf_id(pane), &text);
-                self.refresh_queue(pane, cx);
-                if let Err(e) = added {
-                    return toast_refused(window, cx, e);
-                }
-                toast(window, cx, "Queued");
-            }
+        } else {
+            // The user's own prompt may go into a shell, as a paste of theirs: several lines ask
+            // first, and no Enter follows.
+            view.update(cx, |view, cx| view.paste_text(text, window, cx));
         }
         // Only now: a prompt that went nowhere must not climb the recent list.
         mark_used(&data_dir, &action.id);
@@ -293,7 +278,7 @@ impl Workspace {
     /// A row of the prompts column: the prompt list for the active pane, on that prompt.
     fn pick_prompt(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.prompt_pane(self.context_pane()) {
-            return toast_refused(window, cx, "Pane not on screen");
+            return flash_refused(window, cx, "Pane not on screen");
         }
         self.show_prompts(self.context_pane(), window, cx);
         if let Some((list, _)) = &self.open.prompts {
@@ -319,7 +304,7 @@ mod tests {
     use trunkr_core::shell::PaneLaunch;
     use trunkr_pulse::prompts::create;
     use trunkr_pulse::send::SUBMIT_GAP_MS;
-    use trunkr_pulse::{Key, PulseInfo, Status};
+    use trunkr_pulse::{Key, PulseInfo, Status, queue};
 
     const PANE: PaneId = 1;
 
@@ -388,8 +373,13 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn toast_of(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
-        cx.update(|_, cx| view.read(cx).overlay.read(cx).last_toast().map(|t| t.to_string()))
+    fn flash_of(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|_, cx| view.read(cx).overlay.read(cx).last_flash().map(|t| t.to_string()))
+    }
+
+    /// What reached the pane's program since the last call.
+    fn sent(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| view.read(cx).panes[&PANE].view.read(cx).take_sent())
     }
 
     fn dialogs(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
@@ -402,7 +392,7 @@ mod tests {
         save(dir.path(), "Fix {{what}} in {{selection}}");
         let (view, cx) = setup(dir.path(), cx);
         use_it(&view, &fix(false, &[]), cx);
-        assert_eq!(toast_of(&view, cx).as_deref(), Some("Fill in what, selection"));
+        assert_eq!(flash_of(&view, cx).as_deref(), Some("Fill in what, selection"));
         assert!(recent(dir.path()).is_empty(), "nothing was used");
     }
 
@@ -412,7 +402,7 @@ mod tests {
         save(dir.path(), "Fix {{what}}");
         let (view, cx) = setup(dir.path(), cx);
         use_it(&view, &fix(false, &[("what", "the tests")]), cx);
-        assert_eq!(toast_of(&view, cx), None);
+        assert_eq!(flash_of(&view, cx), None);
         assert_eq!(recent(dir.path()), ["fix"]);
     }
 
@@ -438,7 +428,7 @@ mod tests {
         let files = ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(paths)] };
         cx.update(|_, cx| cx.write_to_clipboard(files));
         use_it(&view, &fix(false, &[]), cx);
-        assert_eq!(toast_of(&view, cx).as_deref(), Some("Fill in clipboard"));
+        assert_eq!(flash_of(&view, cx).as_deref(), Some("Fill in clipboard"));
     }
 
     #[gpui::test]
@@ -446,7 +436,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let (view, cx) = setup(dir.path(), cx);
         use_it(&view, &fix(false, &[]), cx);
-        assert_eq!(toast_of(&view, cx).as_deref(), Some("No such prompt"));
+        assert_eq!(flash_of(&view, cx).as_deref(), Some("No such prompt"));
     }
 
     #[gpui::test]
@@ -457,9 +447,11 @@ mod tests {
         set_status(&view, Status::Idle, Key::Ready, cx);
         show_composer(&view, cx);
         use_it(&view, &fix(true, &[]), cx);
-        assert_eq!(toast_of(&view, cx), None, "not before the gap");
+        assert!(!sent(&view, cx).ends_with('\r'), "not before the gap");
         after_the_gap(cx);
-        assert_eq!(toast_of(&view, cx).as_deref(), Some("Sent to the agent"));
+        assert_eq!(sent(&view, cx), "\r");
+        assert_eq!(flash_of(&view, cx), None, "it stands in the pane");
+        assert_eq!(recent(dir.path()), ["fix"]);
     }
 
     #[gpui::test]
@@ -470,7 +462,8 @@ mod tests {
         set_status(&view, Status::Idle, Key::Ready, cx);
         use_it(&view, &fix(true, &[]), cx);
         after_the_gap(cx);
-        assert_eq!(toast_of(&view, cx).as_deref(), Some(Sent::NoPrompt.words()));
+        let said = flash_of(&view, cx).unwrap();
+        assert!(said.contains("prompt is not on screen"), "{said}");
         assert!(recent(dir.path()).is_empty(), "a prompt that went nowhere");
     }
 
@@ -484,7 +477,7 @@ mod tests {
         use_it(&view, &fix(true, &[]), cx);
         set_status(&view, Status::Working, Key::Tool, cx);
         after_the_gap(cx);
-        let said = toast_of(&view, cx).unwrap();
+        let said = flash_of(&view, cx).unwrap();
         assert!(said.starts_with("Not submitted"), "{said}");
     }
 
@@ -494,24 +487,24 @@ mod tests {
         save(dir.path(), "Fix it");
         let (view, cx) = setup(dir.path(), cx);
         set_status(&view, Status::Idle, Key::Ready, cx);
+        show_composer(&view, cx);
         use_it(&view, &fix(false, &[]), cx);
         after_the_gap(cx);
-        assert_eq!(toast_of(&view, cx), None);
+        assert_eq!(flash_of(&view, cx), None);
+        assert_eq!(sent(&view, cx), "Fix it");
         assert_eq!(recent(dir.path()), ["fix"]);
     }
 
-    /// This pane's program never asked for bracketed paste: each line would be a prompt of its
-    /// own, so it asks like any paste, and no Enter follows.
+    /// Into a shell it goes as a paste of the user's: several lines ask, and no Enter follows.
     #[gpui::test]
-    fn several_lines_without_bracketed_paste_ask_and_get_no_enter(cx: &mut TestAppContext) {
+    fn several_lines_for_a_shell_ask_and_get_no_enter(cx: &mut TestAppContext) {
         let dir = TempDir::new().unwrap();
         save(dir.path(), "one\ntwo");
         let (view, cx) = setup(dir.path(), cx);
-        set_status(&view, Status::Idle, Key::Ready, cx);
         use_it(&view, &fix(true, &[]), cx);
         after_the_gap(cx);
         assert_eq!(dialogs(&view, cx), 1);
-        assert_eq!(toast_of(&view, cx), None);
+        assert_eq!((flash_of(&view, cx), sent(&view, cx)), (None, String::new()));
     }
 
     #[gpui::test]
@@ -525,9 +518,10 @@ mod tests {
                 ws.panes.get_mut(&PANE).unwrap().launch.ssh = Some(json!({"host": "h"}));
             })
         });
+        show_composer(&view, cx);
         use_it(&view, &fix(true, &[]), cx);
         after_the_gap(cx);
-        assert_eq!(toast_of(&view, cx), None, "pasted, nothing sent");
+        assert_eq!((flash_of(&view, cx), sent(&view, cx)), (None, "Fix it".into()));
         assert_eq!(recent(dir.path()), ["fix"]);
     }
 
@@ -547,7 +541,7 @@ mod tests {
         set_status(&view, Status::Working, Key::Tool, cx);
         use_it(&view, &fix(false, &[]), cx);
         cx.run_until_parked();
-        assert_eq!(toast_of(&view, cx).as_deref(), Some("Queued"));
+        assert_eq!(flash_of(&view, cx).as_deref(), Some("Queued"));
         let queued = queue::list(&root, &layout::leaf_id(PANE));
         assert_eq!(queued.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["one\ntwo"]);
         assert_eq!(recent(dir.path()), ["fix"]);
@@ -560,7 +554,7 @@ mod tests {
         let (view, cx) = setup(dir.path(), cx);
         set_status(&view, Status::Working, Key::Tool, cx);
         use_it(&view, &fix(false, &[]), cx);
-        assert_eq!(toast_of(&view, cx).as_deref(), Some("Queue not available"));
+        assert_eq!(flash_of(&view, cx).as_deref(), Some("Queue not available"));
         assert!(recent(dir.path()).is_empty(), "nothing was used");
     }
 
@@ -702,7 +696,7 @@ mod tests {
         draw(cx);
         cx.run_until_parked();
         assert!(list_of(&view, cx).is_none(), "the list closed");
-        assert_eq!(toast_of(&view, cx), None, "nothing refused");
+        assert_eq!(flash_of(&view, cx), None, "nothing refused");
         assert_eq!(recent(dir.path()), ["fix"], "the prompt went into the pane");
     }
 
@@ -759,7 +753,7 @@ mod tests {
         enter(&list, cx);
         draw(cx);
         cx.run_until_parked();
-        assert_eq!(toast_of(&view, cx), None, "nothing asked again");
+        assert_eq!(flash_of(&view, cx), None, "nothing asked again");
         assert_eq!(recent(dir.path()), ["fix"]);
     }
 
@@ -772,7 +766,7 @@ mod tests {
         let gone =
             UsePrompt { id: "fix".into(), send: false, values: HashMap::new(), pane: Some(9) };
         use_it(&view, &gone, cx);
-        assert_eq!(toast_of(&view, cx).as_deref(), Some("Pane not on screen"));
+        assert_eq!(flash_of(&view, cx).as_deref(), Some("Pane not on screen"));
         assert!(recent(dir.path()).is_empty());
     }
 
@@ -814,13 +808,13 @@ mod tests {
         let row = cx.debug_bounds("prompts-column-row-0").expect("the prompt is in the pane");
         cx.simulate_click(row.center(), gpui::Modifiers::none());
         draw(cx);
-        assert_eq!(toast_of(&view, cx), None, "the click was refused");
+        assert_eq!(flash_of(&view, cx), None, "the click was refused");
         let list = list_of(&view, cx).expect("the list opened");
         assert_eq!(asking(&list, cx).as_deref(), Some("what"));
         type_in(&list, "the tests", cx);
         enter(&list, cx);
         draw(cx);
-        assert_eq!(toast_of(&view, cx), None, "nothing refused");
+        assert_eq!(flash_of(&view, cx), None, "nothing refused");
         assert_eq!(recent(dir.path()), ["fix"], "the prompt went nowhere");
     }
 
@@ -841,7 +835,7 @@ mod tests {
         view.update_in(cx, |ws, window, cx| ws.pick_prompt("fix", window, cx));
         draw(cx);
         assert!(list_of(&view, cx).is_none(), "the list opened");
-        assert_eq!(toast_of(&view, cx).as_deref(), Some("Pane not on screen"));
+        assert_eq!(flash_of(&view, cx).as_deref(), Some("Pane not on screen"));
         assert!(recent(dir.path()).is_empty());
     }
 

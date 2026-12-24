@@ -8,14 +8,14 @@
 //! their server in `OPENCODE_CONFIG_CONTENT` (#445). A command not confirmed on this device (one
 //! that came through Settings Sync or from outside Trunkr, `trunkr_core::confirmed_commands`,
 //! #500, #864) is not typed: the pane starts without it and says which one waits
-//! ([`Launch::held`]).
+//! ([`Launch::held`]). An agent's pane is made by [`Launcher::agent_launch`].
 
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use trunkr_askpass::relay::SshRelay;
 use trunkr_askpass::service::{Askpass, HelperAt, app_helper, installed_helper, probe_ssh_version};
 use trunkr_config::paths::{
@@ -25,6 +25,7 @@ use trunkr_config::repair::Config;
 use trunkr_core::agent_tools::{
     HELPER_VAR, OPENCODE_CONTENT_VAR, PLUGIN_DIR, PLUGIN_DIRS_VAR, TOOL_VARS,
 };
+use trunkr_core::agents::{AgentDef, start_line_as_set};
 use trunkr_core::confirmed_commands;
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, PaneId};
@@ -157,6 +158,11 @@ pub struct Launcher {
     /// [`Launcher::set_confirmed`]. Never read from the config, whose entries only the start can
     /// open (#864).
     confirmed: Vec<String>,
+    /// The agents that are installed, each with its command: the app's [`crate::agents::Agents`],
+    /// handed in with [`Launcher::set_agents`].
+    agents: Vec<(&'static AgentDef, &'static str)>,
+    /// `settings.agentModes`: how much an agent may do without asking, by its id.
+    agent_modes: Map<String, Value>,
     /// The data folder of the library's skills and plugins ([`Machine::library`]), and the
     /// plugin folders of what is installed there (#637): a local pane's Claude Code loads them.
     library: Option<PathBuf>,
@@ -270,6 +276,8 @@ impl Launcher {
             opencode_ready: OnceCell::new(),
             tools: tools.map(|(plugin, socks)| AgentTools::new(plugin, socks, open)),
             confirmed: Vec::new(),
+            agents: Vec::new(),
+            agent_modes: Map::new(),
             library: machine.library,
             library_dirs: Vec::new(),
             holders: None,
@@ -295,6 +303,8 @@ impl Launcher {
             .clone()
             .or_else(|| setting("startCommand").and_then(Value::as_str).map(Into::into));
         self.pulse = Pulse { enabled: pulse("enabled"), usage: pulse("usage") };
+        self.agent_modes =
+            setting("agentModes").and_then(Value::as_object).cloned().unwrap_or_default();
         // Settings' switch for the agent tools (#472), on unless switched off.
         if let Some(tools) = &self.tools {
             tools.set_on(setting("agentTools").and_then(Value::as_bool).unwrap_or(true));
@@ -364,6 +374,36 @@ impl Launcher {
     /// panes started from here on type them.
     pub fn set_confirmed(&mut self, confirmed: &[String]) {
         self.confirmed = confirmed.to_vec();
+    }
+
+    /// The agents a look found ([`crate::agents::Agents`]), whose commands the panes type.
+    pub fn set_agents(&mut self, agents: &[(&'static AgentDef, &'static str)]) {
+        self.agents = agents.to_vec();
+    }
+
+    /// A pane that starts the agent `def` in `cwd`, under `account` where it can have several
+    /// (`None`: the one it uses by itself). It types the command's bare name, so the shell's own
+    /// `PATH` decides, as if the user had typed it. In the mode the settings name; its line then
+    /// waits until it is confirmed on this device ([`Launcher::held`]), a bare one does not.
+    pub fn agent_launch(&self, def: &AgentDef, account: Option<&str>, cwd: &Path) -> PaneLaunch {
+        let found = self.agents.iter().find(|(agent, _)| agent.id == def.id);
+        let command = found.map_or(def.commands[0], |(_, command)| command);
+        let mode = self.agent_modes.get(def.id).and_then(Value::as_str);
+        PaneLaunch {
+            start_command: Some(start_line_as_set(def, command, mode)),
+            cwd: Some(cwd.to_path_buf()),
+            account: account.filter(|_| def.home.is_some()).map(str::to_owned),
+            ..PaneLaunch::default()
+        }
+    }
+
+    /// The start command of a pane with its own picks `pane` in a project with `workspace`'s.
+    pub fn start_command(&self, pane: &PaneLaunch, workspace: &PaneLaunch) -> Option<String> {
+        resolve_start_command(
+            pane.start_command.as_deref(),
+            workspace.start_command.as_deref(),
+            self.start_command.as_deref(),
+        )
     }
 
     /// Whether a pane under account `id` in `folder` gets `~/.claude`'s settings over its
@@ -436,11 +476,7 @@ impl Launcher {
         let choice = workspace.mcp_servers.as_deref();
         let tools = self.tools.as_ref().filter(|t| t.serves_for(choice));
         env.extend(tools_env(tools, id, choice, &self.library_dirs(), inherited));
-        let command = resolve_start_command(
-            pane.start_command.as_deref(),
-            workspace.start_command.as_deref(),
-            self.start_command.as_deref(),
-        );
+        let command = self.start_command(pane, workspace);
         // Without its account it types nothing anyway.
         let held = self.held(command.as_deref()).filter(|_| account_error.is_none());
         let lines = if account_error.is_some() || held.is_some() {
@@ -1159,17 +1195,17 @@ mod tests {
     #[test]
     fn a_reload_takes_the_new_settings_and_keeps_run() {
         let mut l = confirmed(launcher(json!({"settings": {"startCommand": "ls"}}), None), &["ls"]);
-        let changed = json!({"settings": {"startCommand": "claude", "defaultClaudeAccountId": "w",
-            "confirmedCommands": ["claude"]},
+        let changed = json!({"settings": {"startCommand": "make", "defaultClaudeAccountId": "w",
+            "confirmedCommands": ["make"]},
             "claudeAccounts": [{"id": "w", "name": "Work", "kind": "login"}]});
         let serde_json::Value::Object(changed) = changed else { unreachable!() };
         l.reload(&changed);
         let launch = l.launch(1, &PaneLaunch::default());
-        assert_eq!(launch.held.as_deref(), Some("claude"), "the config's plain list counted");
+        assert_eq!(launch.held.as_deref(), Some("make"), "the config's plain list counted");
         let own = PaneLaunch { start_command: Some("ls".into()), ..PaneLaunch::default() };
         assert_eq!(l.launch(1, &own).lines, ["ls"], "the reload dropped what was confirmed");
-        l.set_confirmed(&["claude".to_owned()]);
-        assert_eq!(l.launch(1, &PaneLaunch::default()).lines, ["claude"]);
+        l.set_confirmed(&["make".to_owned()]);
+        assert_eq!(l.launch(1, &PaneLaunch::default()).lines, ["make"]);
         assert_eq!(l.fresh().account.as_deref(), Some("w"));
         assert_eq!(l.account_name("w"), Some("Work"));
         let mut l = launcher(json!({}), Some("echo hi"));
@@ -1193,6 +1229,31 @@ mod tests {
         }
         let own = PaneLaunch { start_command: Some("claude".into()), ..PaneLaunch::default() };
         assert_eq!(l.launch_in(1, &own, &ws).lines, ["claude"]);
+    }
+
+    /// An agent's bare line is the app's own and runs; with a mode, which a sync can bring, it
+    /// waits until this device confirmed it.
+    #[test]
+    fn an_agent_runs_as_it_is_and_waits_with_a_mode() {
+        let agent = |id: &str| trunkr_core::agents::find(id).unwrap();
+        let modes = json!({"settings": {"agentModes": {"codex": "full", "claude": "plan"}}});
+        let mut l = launcher(modes, None);
+        l.set_agents(&[(agent("codex"), "codex"), (agent("kimi"), "kimi-code")]);
+        let cwd = std::env::temp_dir();
+        let kimi = l.agent_launch(agent("kimi"), Some("w"), &cwd);
+        assert_eq!(kimi.account, None, "it has no accounts");
+        assert_eq!(kimi.cwd.as_ref(), Some(&cwd));
+        assert_eq!(l.launch(1, &kimi).lines, ["kimi-code"], "the command that was found");
+
+        let codex = l.agent_launch(agent("codex"), Some("w"), &cwd);
+        assert_eq!(codex.account.as_deref(), Some("w"));
+        let line = "codex --dangerously-bypass-approvals-and-sandbox";
+        let launch = l.launch(1, &codex);
+        assert!(launch.lines.is_empty() && launch.held.as_deref() == Some(line));
+        let l = confirmed(l, &[line]);
+        assert_eq!(l.launch(1, &codex).lines, [line]);
+        let claude = l.agent_launch(agent("claude"), None, &cwd);
+        assert_eq!(claude.start_command.as_deref(), Some("claude --permission-mode plan"));
     }
 
     /// #500: a command never confirmed here (one a sync brought) is not typed, whichever level

@@ -22,7 +22,7 @@ use super::Workspace;
 use super::card::{FOLDER_GIVES_WAY, header_button, header_group, header_part};
 use super::ssh_exit::{EndedLook, render_ssh_ended};
 use crate::config::AppConfig;
-use crate::icons::{self, icon};
+use crate::icons::{self, PaneMark};
 use crate::window_chrome;
 
 /// What a tab says while its every pane is in a window of its own (#1187).
@@ -73,7 +73,7 @@ pub(super) struct PaneWindow {
 
 /// What a torn-off pane's title bar shows of its pane, read from the workspace as it draws.
 pub(super) struct DetachedHeader {
-    kind: &'static [u8],
+    kind: PaneMark,
     colour: Option<Rgba>,
     /// Its folder; none on an SSH pane, whose target is on its connection chip.
     place: Option<String>,
@@ -233,7 +233,10 @@ impl PaneWindow {
         let frame = crate::theme::frame(cx);
         let (kind, colour, place, parts, mark) = match shared {
             Some(h) => (h.kind, h.colour, h.place, h.parts, h.mark),
-            None => (icons::SHELL, None, Some(self.place.clone()), Vec::new(), None),
+            None => {
+                let shell = PaneMark::Icon(icons::SHELL);
+                (shell, None, Some(self.place.clone()), Vec::new(), None)
+            }
         };
         let line = colour.unwrap_or(t.accent);
         let origin = div()
@@ -272,8 +275,9 @@ impl PaneWindow {
             // The kind, the origin and the name move the window themselves (#965): in a narrow
             // window the folder and the spare room are gone, and these are what is left to grab.
             .child(
-                icon(kind, 14.0)
-                    .text_color(hsla(colour.unwrap_or(t.text_faint)))
+                div()
+                    .flex_none()
+                    .child(kind.draw(14.0, colour.unwrap_or(t.text_faint)))
                     .window_control_area(WindowControlArea::Drag),
             )
             .child(origin.window_control_area(WindowControlArea::Drag))
@@ -347,7 +351,7 @@ impl Workspace {
         // Out of what gives way.
         let mark = self.render_mark(pane, &frame, t, cx);
         Some(DetachedHeader {
-            kind: icons::agent_icon(info.as_ref()).unwrap_or(icons::SHELL),
+            kind: self.agent_mark_of(pane, cx).unwrap_or(PaneMark::Icon(icons::SHELL)),
             colour: self.session_colour(pane),
             // An SSH pane's target is on its connection chip.
             place: self.header_folder(pane),
@@ -1818,15 +1822,15 @@ pub(super) mod tests {
         };
         cx.update(|_, cx| {
             let ws = view.read(cx);
-            let (claude, codex) = (ws.panes[&1].view.clone(), ws.panes[&2].view.clone());
+            let (claude, other) = (ws.panes[&1].view.clone(), ws.panes[&2].view.clone());
             claude.update(cx, |pane, cx| pane.set_status(status(Agent::Claude), cx));
-            codex.update(cx, |pane, cx| pane.set_status(status(Agent::Codex), cx));
+            other.update(cx, |pane, cx| pane.set_status(status(Agent::OpenCode), cx));
         });
         let entry = panel.update(cx, |p, cx| p.send_entry("n".into(), bucket.clone(), cx));
         assert!(matches!(entry, MenuItem::Submenu { .. }), "the agents as a list beside it");
         let rows = panel.update(cx, |p, cx| p.send_rows("n", &bucket, cx));
         assert_eq!(rows.iter().map(greyed).collect::<Vec<_>>(), [false, true]);
-        // Nothing reaches Codex: the send says so.
+        // Nothing reaches OpenCode: the send says so.
         panel.update_in(cx, |p, window, cx| p.send_line("x".into(), 2, window, cx));
         cx.run_until_parked();
         cx.update(|_, cx| {

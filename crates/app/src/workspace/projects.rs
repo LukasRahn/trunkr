@@ -210,10 +210,10 @@ impl Workspace {
     pub(super) fn agents_in(&self, place: &Place, cx: &App) -> Vec<PaneId> {
         let here =
             |&index: &usize| self.place_of_tab(index).is_some_and(|at| at.same(place, WINDOWS));
-        let agent =
-            |pane: &PaneId| trunkr_pulse::display::is_agent(self.pulse_of(*pane, cx).as_ref());
         let tabs = (0..self.tabs.count()).filter(here);
-        tabs.flat_map(|index| self.panes_in_tab(index)).filter(agent).collect()
+        tabs.flat_map(|index| self.panes_in_tab(index))
+            .filter(|pane| self.runs_agent(*pane, cx))
+            .collect()
     }
 
     /// A new tab with one pane, in front. It belongs to `place`, or without one to the checkout its

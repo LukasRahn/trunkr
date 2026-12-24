@@ -4935,14 +4935,15 @@ mod tests {
         assert_eq!(saved_start(cx), ("npm i\nclaude --permission-mode plan".into(), true));
     }
 
-    /// #727: Manual and Don't ask are in the menu, and a click writes their flag.
+    /// #727: Manual and Don't ask are in the menu, and a click writes their flag. The bare line runs
+    /// here without a yes, so the pick on it is the user's yes to the mode.
     #[gpui::test]
     fn manual_and_dont_ask_are_picked_from_the_menu(cx: &mut gpui::TestAppContext) {
         let (_view, cx) = synced_start("claude", cx);
         for (row, mode) in [("menu-row-1", "manual"), ("menu-row-5", "dontAsk")] {
             click_on("set-startcmd-mode", cx);
             click_on(row, cx);
-            assert_eq!(saved_start(cx), (format!("claude --permission-mode {mode}"), false));
+            assert_eq!(saved_start(cx), (format!("claude --permission-mode {mode}"), true));
         }
     }
 

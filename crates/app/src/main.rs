@@ -4,6 +4,7 @@ mod account;
 mod account_card;
 mod account_dialogs;
 mod agent_tools;
+mod agents;
 mod browser_pane;
 mod config;
 mod editor_dialogs;
@@ -653,6 +654,7 @@ fn main() {
         if !options.gallery {
             account::start(cx);
             updates::start(options.data_dir, cx);
+            agents::look(cx);
         }
         // Before any window or notification: Windows shows a notification under this identity.
         cx.set_app_identity(APP_ID, "Trunkr");

@@ -1,6 +1,7 @@
 //! The UI-free part of the app, testable with plain `cargo test`.
 
 pub mod agent_tools;
+pub mod agents;
 pub mod askpass;
 pub mod browser_pane;
 pub mod cat;

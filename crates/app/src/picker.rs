@@ -33,6 +33,7 @@ use trunkr_ui::{
 };
 
 use crate::config::AppConfig;
+use crate::icons::PaneMark;
 use crate::workspace::{
     ClosePane, CloseTab, EvenPanes, FindInPane, FlipSplit, NewTab, OpenBlockPane, OpenFolder,
     OpenHome, OpenSettings, OpenSsh, OpenWorkspace, ReopenTab, ShowPane, ShowSideTab, SplitBrowser,
@@ -70,7 +71,7 @@ pub fn bindings(close: Option<&str>) -> Vec<KeyBinding> {
 }
 
 /// What each open pane is, by its icon, and its agent's state.
-type PaneMarks = HashMap<PaneId, (&'static [u8], Option<AgentState>)>;
+type PaneMarks = HashMap<PaneId, (PaneMark, Option<AgentState>)>;
 
 pub enum PickerEvent {
     /// The picker is done: Esc, Ctrl+K or a click outside (`None`), or a choice and the action
@@ -289,8 +290,7 @@ impl Picker {
             && let Some(&(mark, state)) = self.marks.get(&id)
         {
             let t = *chrome(cx);
-            let icon = crate::icons::icon(mark, 14.0).text_color(hsla(t.text_faint));
-            row = row.lead(icon.into_any_element());
+            row = row.lead(mark.draw(14.0, t.text_faint));
             if let Some(state) = state {
                 row = row.end(crate::workspace::state_mark(state, t.bg_elev, 7.0, &t));
             }
@@ -315,7 +315,7 @@ impl Picker {
 
     /// What `pane`'s row shows of it.
     #[cfg(test)]
-    pub(crate) fn mark_of(&self, pane: PaneId) -> Option<(&'static [u8], Option<AgentState>)> {
+    pub(crate) fn mark_of(&self, pane: PaneId) -> Option<(PaneMark, Option<AgentState>)> {
         self.marks.get(&pane).copied()
     }
 }

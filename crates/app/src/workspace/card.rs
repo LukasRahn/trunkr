@@ -25,7 +25,7 @@ use super::{
     onboarding, ssh_exit,
 };
 use crate::config::AppConfig;
-use crate::icons::{self, icon};
+use crate::icons::{self, PaneMark, icon};
 
 /// How a card looks this frame.
 #[derive(Clone, Copy)]
@@ -343,8 +343,7 @@ impl Workspace {
         let renaming = self.renaming.is_some();
         let frame = crate::theme::frame(cx);
         let info = self.pulse_of(id, cx);
-        // A pane is an agent from its first status on (`paneFacts`).
-        let kind = icons::agent_icon(info.as_ref()).unwrap_or(icons::SHELL);
+        let kind = self.agent_mark_of(id, cx).unwrap_or(PaneMark::Icon(icons::SHELL));
         let drag = PaneDrag { pane: id, label: self.pane_label(id) };
         let workspace = cx.weak_entity();
         // Its folder by name (`labelFromCwd`): the one its shell reported after a `cd`, else the
@@ -393,9 +392,7 @@ impl Workspace {
             .text_color(hsla(t.text))
             .on_mouse_down(MouseButton::Right, Self::menu_on_right_click(id, cx))
             // The kind icon wears the session colour when the pane has one.
-            .child(
-                icon(kind, 14.0).text_color(hsla(self.session_colour(id).unwrap_or(t.text_faint))),
-            )
+            .child(kind.draw(14.0, self.session_colour(id).unwrap_or(t.text_faint)))
             .child(self.render_title(id, cx))
             .children(self.render_git_tag(id, &frame, t, cx))
             .child(header_group(FOLDER_GIVES_WAY, &frame).children(folder))

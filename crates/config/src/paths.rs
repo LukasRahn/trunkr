@@ -133,7 +133,14 @@ pub fn folder_var(var: &str) -> Option<PathBuf> {
 /// or an agent's login in it is not the user's: `Some` sets a variable, `None` removes it. Empty
 /// in a run on the user's home.
 pub fn home_env() -> Vec<(String, Option<String>)> {
-    replaced_home().map(env_below).unwrap_or_default()
+    let Some(home) = replaced_home() else { return Vec::new() };
+    let mut env = env_below(home);
+    // The `PATH` this run was started with, so that it can hold stand-ins for the agents: on
+    // Windows a pane takes the user's from the registry otherwise.
+    if let Ok(path) = std::env::var("PATH") {
+        env.push(("PATH".to_owned(), Some(path)));
+    }
+    env
 }
 
 fn env_below(home: &Path) -> Vec<(String, Option<String>)> {

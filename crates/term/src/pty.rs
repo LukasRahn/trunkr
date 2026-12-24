@@ -1241,7 +1241,15 @@ pub fn which(cmd: &str) -> Option<PathBuf> {
     find_in_path(cmd, &path, Some(".exe"), cfg!(windows), is_program)
 }
 
-fn is_program(path: &Path) -> bool {
+/// The `PATH` a pane's program gets: on Windows the registry's, so what was installed after the
+/// app's start is on it, elsewhere this process's.
+pub fn pane_path() -> Option<String> {
+    let base = CommandBuilder::new("");
+    base.get_env("PATH").map(|path| path.to_string_lossy().into_owned())
+}
+
+/// Whether `path` is a file that can be started: executable, where files have such a bit.
+pub fn is_program(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

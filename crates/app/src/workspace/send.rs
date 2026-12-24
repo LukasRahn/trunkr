@@ -1,14 +1,19 @@
-//! A line typed into a pane's agent, for whoever sends one (a memory note, a prompt, a hand-off, an
-//! agent's message): typed at the agent's own prompt, queued while it works (`sendToAgent`), and a
-//! brief for a pane just opened, typed in once its agent reports ready.
+//! A text into a pane's agent. [`Workspace::deliver`] is the way for every text a part of the app
+//! puts there; [`send_line`] types one line for whoever waits for the outcome (a memory note, a
+//! hand-off, an agent's message): at the agent's own prompt, queued while it works. A brief for a
+//! pane just opened is typed in once its agent reports ready.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use gpui::{App, AsyncWindowContext, Context, Window, WindowHandle};
 use trunkr_core::layout::{self, PaneId};
+use trunkr_pulse::prompts::agent_text;
 use trunkr_pulse::send::{Route, SUBMIT_GAP_MS, agent_line, agent_route};
+use trunkr_pulse::state::AgentState;
+use trunkr_pulse::wait::wait_kind_of;
 use trunkr_pulse::{Key, queue};
-use trunkr_ui::{mono_ms, toast};
+use trunkr_ui::{flash_refused, mono_ms, toast};
 
 use super::Workspace;
 
@@ -17,6 +22,29 @@ const NO_AGENT: &str = "Not sent: no agent";
 const NO_PROMPT: &str = "Not sent: Claude's prompt is not on screen";
 /// The agent moved on before the line could be submitted: the text waits in its input.
 const NOT_SUBMITTED: &str = "Not submitted: it's in the agent's input";
+
+/// Text of ours never goes to a shell.
+const NOT_RUNNING: &str = "No agent at its prompt";
+/// It shows something that a paste could answer, or that takes none.
+const TAKES_NONE: &str = "The agent does not take text now";
+
+/// What [`Workspace::deliver`] does with a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Put {
+    /// Into the agent's input, for the user's Enter.
+    Insert,
+    /// Sent, where the app can see that it reaches the agent's prompt; inserted elsewhere.
+    Send,
+}
+
+/// Where a text went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Delivered {
+    Inserted,
+    /// Typed in; its Enter follows a moment later, and a flash says so if it could not.
+    Sent,
+    Queued,
+}
 
 /// A pane with a live agent, as a menu lists it.
 pub(super) struct AgentPane {
@@ -55,6 +83,97 @@ impl Workspace {
         agent_route(self.pulse_of(pane, cx).as_ref())
     }
 
+    /// `text` into the prompt of the agent in `pane`: the only way a text of ours gets there. A
+    /// quoted line of code, a page's text or a server's log must never reach a shell, so a pane
+    /// without a running agent is refused, and only the characters of a plain text go through.
+    ///
+    /// An Enter goes to Claude Code alone, whose prompt can be told on the screen: [`Put::Send`]
+    /// types the text at its composer and presses Enter, puts it in its queue while it works or
+    /// asks, and leaves it without an Enter where the user's own words wait there. Any other agent
+    /// gets it inserted, as one bracketed paste, and none while it needs the user, whose question
+    /// the paste could answer.
+    ///
+    /// The text's first words are to be the app's or the user's own: `!` or `/` in front is a
+    /// command to some agents.
+    pub(super) fn deliver(
+        &mut self,
+        pane: PaneId,
+        text: &str,
+        put: Put,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Delivered, &'static str> {
+        let Some(text) = agent_text(text) else { return Err("Nothing to send") };
+        let running = self.panes.get(&pane).filter(|_| self.runs_agent(pane, cx));
+        let Some(p) = running else { return Err(NOT_RUNNING) };
+        let here = p.launch.ssh.is_none();
+        let view = p.view.read(cx);
+        if self.agent_gone(pane, cx) {
+            return Err(NOT_RUNNING);
+        }
+        let route = self.send_route(pane, cx).filter(|_| put == Put::Send);
+        if route == Some(Route::Queue) {
+            return self.queue_text(pane, &text, cx);
+        }
+        let asks = self.pane_state(pane, cx) == Some(AgentState::NeedsYou)
+            || wait_kind_of(view.pulse()).is_some();
+        if self.agent_of(pane, cx).is_some_and(|def| def.prompt_ready) {
+            // A Pulse line is output any program can print: the screen must show the composer too
+            // (#510).
+            if !view.shows_claude_composer() {
+                return Err(if asks { TAKES_NONE } else { NO_PROMPT });
+            }
+            if asks || !view.takes_whole(&text) {
+                return Err(TAKES_NONE);
+            }
+        } else if asks || !here || !view.bracketed_paste() {
+            // Over SSH nobody here can tell the agent from the shell it was started in.
+            return Err(TAKES_NONE);
+        }
+        let draft = view.has_draft();
+        view.paste_whole(&text);
+        // An Enter would send the user's words with it.
+        let main = self.main_window.downcast::<Workspace>().filter(|_| !draft);
+        let Some(main) = main.filter(|_| route == Some(Route::Type)) else {
+            return Ok(Delivered::Inserted);
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(why) = press_enter(main, pane, None, cx).await.said() {
+                let _ = cx.update(|window, cx| flash_refused(window, cx, why));
+            }
+        })
+        .detach();
+        Ok(Delivered::Sent)
+    }
+
+    /// Whether `pane`'s shell runs nothing any more: an agent that was killed leaves its last report
+    /// behind, and its prompt on the screen, over the shell that would get the text. Asked now, not
+    /// from memory.
+    fn agent_gone(&self, pane: PaneId, cx: &App) -> bool {
+        let here = self.panes.get(&pane).filter(|p| p.launch.ssh.is_none());
+        here.is_some_and(|p| p.view.read(cx).runs_program(0) == Some(false))
+    }
+
+    /// `text` into `pane`'s prompt queue, with its lines, for [`Workspace::deliver`].
+    fn queue_text(
+        &mut self,
+        pane: PaneId,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<Delivered, &'static str> {
+        let root = self.launcher.queue_root().ok_or("Queue not available")?;
+        let added = queue::enqueue(&root, &layout::leaf_id(pane), text);
+        self.refresh_queue(pane, cx);
+        match added {
+            Ok(_) => Ok(Delivered::Queued),
+            Err(Cow::Borrowed(why)) => Err(why),
+            Err(Cow::Owned(e)) => {
+                log::warn!("a text for the agent was not queued: {e}");
+                Err("Not queued")
+            }
+        }
+    }
+
     /// `line` into `pane`'s prompt queue, which Claude Code's Stop hook delivers.
     fn queue_line(&self, pane: PaneId, line: &str) -> Sent {
         let Some(root) = self.launcher.queue_root() else { return Sent::NoAgent };
@@ -73,7 +192,7 @@ impl Workspace {
         let mut agents = Vec::new();
         for index in 0..self.tabs.count() {
             for pane in self.panes_in_tab(index) {
-                if trunkr_pulse::display::is_agent(self.pulse_of(pane, cx).as_ref()) {
+                if self.runs_agent(pane, cx) {
                     agents.push(AgentPane {
                         pane,
                         name: self.pane_label(pane).to_string(),
@@ -147,7 +266,7 @@ impl Workspace {
             let pulse = self.pulse_of(brief.pane, cx);
             let ready = pulse.as_ref().is_some_and(|p| p.key == Some(Key::Ready))
                 && self.at_claudes_prompt(brief.pane, cx);
-            if ready && brief.seen_ready {
+            if ready && brief.seen_ready && !self.agent_gone(brief.pane, cx) {
                 due.push(brief);
             } else {
                 brief.seen_ready = ready;
@@ -266,7 +385,7 @@ pub(super) async fn send_line(
             // Only where the screen shows Claude's composer too: a Pulse line is output, which any
             // program in the pane can print (#510).
             let typed = main.update(cx, |ws, _, cx| {
-                let view = ws.panes.get(&pane)?.view.read(cx);
+                let view = ws.panes.get(&pane).filter(|_| !ws.agent_gone(pane, cx))?.view.read(cx);
                 let shown = view.shows_claude_composer();
                 if shown {
                     view.type_text(line);
@@ -315,12 +434,38 @@ pub(super) async fn press_enter(
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
-    use trunkr_pulse::{PulseInfo, Status};
+    use trunkr_pulse::{Agent, PulseInfo, Status};
 
-    /// #510: a hand-off's brief is typed only once the screen shows Claude's composer too: a shell
-    /// that printed Pulse's "ready" gets nothing typed.
-    #[gpui::test]
-    fn a_brief_waits_for_claudes_composer(cx: &mut TestAppContext) {
+    const CLAUDE: &str = "\x1b[2J\x1b[H\u{25cf} ok\r\n\r\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\r\n\u{276f} \r\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
+
+    /// A text of ours into pane 1, which shows `screen` and reported `info`; what came back, and
+    /// what its program got, before and after the Enter's gap.
+    fn delivered(
+        view: &gpui::Entity<Workspace>,
+        (screen, info): (&str, PulseInfo),
+        (text, put): (&str, Put),
+        cx: &mut VisualTestContext,
+    ) -> (Result<Delivered, &'static str>, String) {
+        cx.update(|_, cx| {
+            let pane = view.read(cx).panes[&1].view.clone();
+            pane.update(cx, |pane, cx| {
+                pane.feed_output(b"\x1b[?2004l");
+                pane.feed_output(screen.as_bytes());
+                pane.set_status(info, cx);
+                pane.take_sent();
+            });
+        });
+        cx.run_until_parked();
+        let said =
+            cx.update(|window, cx| view.update(cx, |ws, cx| ws.deliver(1, text, put, window, cx)));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(SUBMIT_GAP_MS));
+        cx.run_until_parked();
+        let sent = cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).take_sent());
+        (said, sent)
+    }
+
+    fn setup(cx: &mut TestAppContext) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
         let (view, cx) = crate::workspace::saved::tests::setup(cx, false);
         // Even a terminal that runs nothing has a thread of its own.
         cx.executor().allow_parking();
@@ -333,8 +478,149 @@ mod tests {
                 ws.new_pane(1, crate::pane::Shell::idle(), launch, window, cx);
             })
         });
-        // Its shell's end marks it exited (#419): before the status below, not over it.
+        // Its shell's end marks it exited (#419): before a test's status, not over it.
         super::super::ssh_exit::wait_until_ended(&view, cx);
+        (view, cx)
+    }
+
+    fn reports(agent: Agent, status: Status, key: Key) -> PulseInfo {
+        PulseInfo { agent, status, key: Some(key), ..Default::default() }
+    }
+
+    #[gpui::test]
+    fn a_text_of_ours_never_reaches_a_shell(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        for put in [Put::Insert, Put::Send] {
+            let shell = PulseInfo { status: Status::Exited, ..Default::default() };
+            // It takes bracketed pastes too.
+            let (said, sent) = delivered(&view, ("\x1b[?2004h$ ", shell), ("rm x", put), cx);
+            assert_eq!((said, sent.as_str()), (Err(NOT_RUNNING), ""));
+            let ended = reports(Agent::Claude, Status::Idle, Key::Idle);
+            let (said, sent) = delivered(&view, (CLAUDE, ended), ("rm x", put), cx);
+            assert_eq!((said, sent.as_str()), (Err(NOT_RUNNING), ""), "back at the shell");
+            // Its report stands, its prompt does not.
+            let ready = reports(Agent::Claude, Status::Idle, Key::Ready);
+            let (said, sent) = delivered(&view, ("\x1b[2J\x1b[H$ ", ready), ("rm x", put), cx);
+            assert_eq!((said, sent.as_str()), (Err(NO_PROMPT), ""));
+        }
+    }
+
+    #[gpui::test]
+    fn claude_gets_the_enter_only_when_nobody_elses_words_wait(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let ready = || reports(Agent::Claude, Status::Idle, Key::Ready);
+        let note = "look\x1b[31m here";
+        let (said, sent) = delivered(&view, (CLAUDE, ready()), (note, Put::Send), cx);
+        assert_eq!((said, sent.as_str()), (Ok(Delivered::Sent), "look[31m here\r"));
+        let (said, sent) = delivered(&view, (CLAUDE, ready()), ("one", Put::Insert), cx);
+        assert_eq!((said, sent.as_str()), (Ok(Delivered::Inserted), "one"));
+        // That one waits for the user's Enter now: another send does not press it.
+        let (said, sent) = delivered(&view, (CLAUDE, ready()), ("two", Put::Send), cx);
+        assert_eq!((said, sent.as_str()), (Ok(Delivered::Inserted), "two"));
+    }
+
+    #[gpui::test]
+    fn a_working_claude_gets_it_queued_and_a_question_no_paste(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let home = tempfile::TempDir::new().unwrap();
+        let root = cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.launcher.set_queues(home.path().to_path_buf(), "key");
+                ws.launcher.queue_root().unwrap()
+            })
+        });
+        let works = reports(Agent::Claude, Status::Working, Key::Tool);
+        let (said, sent) = delivered(&view, (CLAUDE, works), ("a\nb", Put::Send), cx);
+        assert_eq!((said, sent.as_str()), (Ok(Delivered::Queued), ""));
+        assert_eq!(queue::list(&root, &layout::leaf_id(1))[0].text, "a\nb");
+        let asks = || reports(Agent::Claude, Status::Waiting, Key::Input);
+        let (said, sent) = delivered(&view, (CLAUDE, asks()), ("1", Put::Insert), cx);
+        assert_eq!((said, sent.as_str()), (Err(TAKES_NONE), ""));
+    }
+
+    #[gpui::test]
+    fn another_agent_gets_one_bracketed_paste_and_no_enter(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let ready = || reports(Agent::OpenCode, Status::Idle, Key::Ready);
+        let on = "\x1b[?2004h";
+        let (said, sent) = delivered(&view, (on, ready()), ("a\nb", Put::Send), cx);
+        assert_eq!(said, Ok(Delivered::Inserted));
+        assert_eq!(sent.replace("\r", "\n"), "\x1b[200~a\nb\x1b[201~");
+        let (said, sent) = delivered(&view, ("", ready()), ("a", Put::Send), cx);
+        assert_eq!((said, sent.as_str()), (Err(TAKES_NONE), ""), "it did not ask for pastes");
+        let asks = reports(Agent::OpenCode, Status::Waiting, Key::Input);
+        let (said, sent) = delivered(&view, (on, asks), ("1", Put::Insert), cx);
+        assert_eq!((said, sent.as_str()), (Err(TAKES_NONE), ""), "it could answer a question");
+    }
+
+    /// A real shell that runs `line`, and nothing without one, for a minute at most.
+    fn shell(line: Option<&str>) -> crate::pane::Shell {
+        let (program, flag) = if cfg!(windows) {
+            (std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into()), "/c")
+        } else {
+            ("/bin/sh".into(), "-c")
+        };
+        let args = line.map_or(Vec::new(), |line| vec![flag.to_owned(), line.to_owned()]);
+        let launch = crate::launch::Launch {
+            spec: trunkr_term::SpawnSpec {
+                program: program.into(),
+                args,
+                cwd: std::env::temp_dir(),
+                env: Vec::new(),
+            },
+            lines: Vec::new(),
+            account_error: None,
+            guards: None,
+            ssh_label: None,
+            held: None,
+            keep: None,
+        };
+        let palette =
+            trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());
+        crate::pane::Shell::start(launch, palette).unwrap()
+    }
+
+    /// The shell's own processes decide: a killed Claude left its last word and its prompt on the
+    /// screen over a shell; an agent that reports nothing runs while its process does.
+    #[gpui::test]
+    fn a_killed_agents_prompt_is_a_shell_and_a_silent_agent_runs(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let open = |pane, shell, line: Option<&str>, cx: &mut VisualTestContext| {
+            let start_command = line.map(str::to_owned);
+            cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    let launch =
+                        trunkr_core::shell::PaneLaunch { start_command, ..Default::default() };
+                    ws.new_pane(pane, shell, launch, window, cx);
+                })
+            });
+        };
+        open(1, shell(None), None, cx);
+        let ready = reports(Agent::Claude, Status::Idle, Key::Ready);
+        let (said, _) = delivered(&view, (CLAUDE, ready), ("rm x", Put::Send), cx);
+        assert_eq!(said, Err(NOT_RUNNING));
+
+        let wait = if cfg!(windows) { "ping -n 60 127.0.0.1 >nul" } else { "sleep 60; true" };
+        open(2, shell(Some(wait)), Some("aider"), cx);
+        // Its start takes the system a moment, and an answer is kept for two seconds.
+        let runs = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            cx.update(|_, cx| view.read(cx).runs_agent(2, cx))
+        });
+        assert!(runs, "the agent of the start line was not seen");
+        open(3, shell(None), Some("aider"), cx);
+        cx.update(|_, cx| assert!(!view.read(cx).runs_agent(3, cx), "back at the shell"));
+        for pane in [1, 2, 3] {
+            cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
+        }
+        cx.run_until_parked();
+    }
+
+    /// #510: a hand-off's brief is typed only once the screen shows Claude's composer too: a shell
+    /// that printed Pulse's "ready" gets nothing typed.
+    #[gpui::test]
+    fn a_brief_waits_for_claudes_composer(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
         cx.update(|_, cx| {
             view.update(cx, |ws, cx| {
                 let ready =
