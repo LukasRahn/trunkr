@@ -2,8 +2,9 @@
 //! sealed in both directions, and a password with a value Chromium sealed under it.
 #![allow(dead_code)] // each test file uses part of it
 
-/// The app name the keystore entry carries.
+/// The app name the keystore entry carries, and an older install's.
 pub const APP: &str = trunkr_core::names::KEYSTORE_APP;
+pub const OLD_APP: &str = trunkr_core::names::OLD_KEYSTORE_APP;
 
 /// A password as Chromium stores one, and `encryptString("hunter2")` under it on Linux: Electron
 /// 43's on GNOME Keyring (`cbc.rs` holds the same pair). What an earlier start left in the

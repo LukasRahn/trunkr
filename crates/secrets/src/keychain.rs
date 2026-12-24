@@ -28,16 +28,16 @@ pub(crate) fn read(apps: &[&str]) -> Result<Option<Zeroizing<String>>, SecretsEr
     Ok(None)
 }
 
-/// The password stored for one of `apps`, or `fresh` stored as a new one under `apps[0]`.
-/// Never replaces an item that is there: one added in between wins, and is read.
+/// The password stored for `app`, or `fresh` stored as a new one when there is none, as the
+/// keychain reads it back. Never replaces an item that is there: one added in between wins.
 pub(crate) fn read_or_create(
-    apps: &[&str],
+    app: &str,
     fresh: Zeroizing<String>,
 ) -> Result<Zeroizing<String>, SecretsError> {
-    if let Some(password) = read(apps)? {
+    if let Some(password) = read(&[app])? {
         return Ok(password);
     }
-    let (service, account) = names(apps[0]);
+    let (service, account) = names(app);
     let data = CFData::from_buffer(fresh.as_bytes());
     let added =
         ItemAddOptions::new(ItemAddValue::Data { class: ItemClass::generic_password(), data })
@@ -46,9 +46,8 @@ pub(crate) fn read_or_create(
             .set_label(&service)
             .add();
     match added {
-        Ok(()) => Ok(fresh),
-        Err(e) if e.code() == DUPLICATE => read(apps)?.ok_or(SecretsError::KeyUnreadable),
-        Err(e) => Err(unavailable(e)),
+        Err(e) if e.code() != DUPLICATE => Err(unavailable(e)),
+        _ => read(&[app])?.ok_or(SecretsError::KeyUnreadable),
     }
 }
 

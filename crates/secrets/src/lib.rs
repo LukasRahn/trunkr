@@ -4,7 +4,8 @@
 //!   each secret is base64 of `v10` + nonce + AES-GCM ciphertext + tag.
 //! - **Linux and macOS:** a random password lives in the OS keystore (the Secret Service, or
 //!   KWallet on KDE; the Keychain), one entry for every data folder; each secret is base64 of `v11`
-//!   (Linux) / `v10` (macOS) + AES-128-CBC ciphertext.
+//!   (Linux) / `v10` (macOS) + AES-128-CBC ciphertext. Which entry, where an older install left
+//!   one under the app's former name, is [`takeover`]'s.
 //!
 //! Never a secret in the clear on disk: without a key nothing encrypts, and there is no fallback.
 
@@ -22,6 +23,8 @@ mod kwallet;
 #[cfg(windows)]
 mod local_state;
 mod policy;
+#[cfg(any(test, not(windows)))]
+mod takeover;
 
 pub use policy::{
     decode_stored_key, encrypt_secret, is_js_whitespace, open_store_file, seal_store_file,
@@ -54,16 +57,13 @@ pub struct SafeStorage {
 
 impl SafeStorage {
     /// The data folder's storage. Creates the key if there is none: on Windows in `dir`'s
-    /// `Local State` (`dir` must exist), elsewhere in the OS keystore (`dir` is not used). A key
-    /// created here is kept for good.
+    /// `Local State` (`dir` must exist), elsewhere in the OS keystore, with a check in `dir` of
+    /// which password that is. A key created here is kept for good.
     pub fn open(dir: &Path) -> Result<SafeStorage, SecretsError> {
         #[cfg(windows)]
         return Ok(SafeStorage::with_key(Key::Gcm(local_state::read_or_create_key(dir)?)));
         #[cfg(not(windows))]
-        {
-            let _ = dir;
-            os_keystore::open(true)
-        }
+        os_keystore::open(dir, true)
     }
 
     /// The data folder's storage for reading: reads the key, never writes one.
@@ -74,10 +74,7 @@ impl SafeStorage {
             None => Err(SecretsError::NoKey),
         };
         #[cfg(not(windows))]
-        {
-            let _ = dir;
-            os_keystore::open(false)
-        }
+        os_keystore::open(dir, false)
     }
 
     /// One that refuses everything, for when opening failed.
@@ -136,87 +133,191 @@ impl fmt::Debug for SafeStorage {
 /// The OS keystore off Windows: one password for every data folder.
 #[cfg(not(windows))]
 mod os_keystore {
+    use super::takeover::{CHECK_FILE, CHECK_TEXT, Items, choose};
     use super::{Key, SafeStorage, SecretsError, Zeroizing, cbc};
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use std::path::{Path, PathBuf};
     use std::sync::{Mutex, PoisonError};
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use trunkr_core::names;
 
-    /// The key for the rest of the process once the keystore gave it: every read is a new D-Bus
-    /// connection or Keychain call, and a locked keyring prompts on the UI thread.
-    static OPENED: Mutex<Option<cbc::Key>> = Mutex::new(None);
+    const SCHEME: cbc::Scheme = if cfg!(target_os = "macos") { cbc::MAC } else { cbc::LINUX };
 
-    /// `create`: store a fresh password when there is none (else that is `NoKey`).
-    pub(super) fn open(create: bool) -> Result<SafeStorage, SecretsError> {
-        let key = cached(&OPENED, || {
-            let (password, scheme) = password(create)?;
-            Ok(cbc::Key::derive(password.as_bytes(), scheme))
-        })?;
+    /// A data folder's key, once the keystore gave it.
+    struct Opened {
+        dir: PathBuf,
+        key: cbc::Key,
+        /// Opened to create, too: what an older install's item needed was done.
+        created: bool,
+    }
+
+    /// The keys for the rest of the process: every read is a new D-Bus connection or Keychain
+    /// call, and a locked keyring prompts on the UI thread.
+    static OPENED: Mutex<Vec<Opened>> = Mutex::new(Vec::new());
+
+    /// The key of data folder `dir`. `create`: store a fresh password when there is none (else
+    /// that is `NoKey`), and write the check.
+    pub(super) fn open(dir: &Path, create: bool) -> Result<SafeStorage, SecretsError> {
+        let key = cached(&OPENED, dir, create, || key_of(&Os, dir, create))?;
         Ok(SafeStorage::with_key(Key::Cbc(key)))
     }
 
-    /// `slot`'s key, else `read`'s, kept. A failure is not kept: the keyring may be running or
-    /// unlocked at the next open. The lock spans `read`, so two opens at once prompt only once.
-    fn cached(
-        slot: &Mutex<Option<cbc::Key>>,
-        read: impl FnOnce() -> Result<cbc::Key, SecretsError>,
-    ) -> Result<cbc::Key, SecretsError> {
-        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(key) = slot.as_ref() {
-            return Ok(key.clone());
+    fn key_of(items: &dyn Items, dir: &Path, create: bool) -> Result<cbc::Key, SecretsError> {
+        let file = dir.join(CHECK_FILE);
+        let check = std::fs::read_to_string(&file).ok();
+        let check = check.and_then(|text| STANDARD.decode(text.trim()).ok());
+        let key = |password: &str| cbc::Key::derive(password.as_bytes(), SCHEME);
+        let opens = |password: &str| {
+            let plain = check.as_deref().map(|sealed| cbc::open(&key(password), sealed));
+            matches!(plain, Some(Ok(text)) if *text == CHECK_TEXT.as_bytes())
+        };
+        let password = choose(items, &opens, create, fresh)?;
+        let key = key(&password);
+        if create && !opens(&password) {
+            let sealed = STANDARD.encode(cbc::seal(&key, CHECK_TEXT.as_bytes()));
+            // Without it the next start asks for both items again.
+            if let Err(e) = crate::atomic::write_atomic(&file, sealed.as_bytes()) {
+                log::warn!("{}: {e}", file.display());
+            }
         }
-        let key = read()?;
-        *slot = Some(key.clone());
         Ok(key)
     }
 
-    #[test]
-    fn the_keystore_is_read_once_and_a_failure_is_not_kept() {
-        let slot = Mutex::new(None);
-        let key = || cbc::Key::derive(b"password", cbc::LINUX);
-        let failed = cached(&slot, || Err(SecretsError::NoKeystore));
-        assert!(matches!(failed, Err(SecretsError::NoKeystore)));
-        assert!(cached(&slot, || Ok(key())).unwrap() == key());
-        assert!(cached(&slot, || panic!("read a second time")).unwrap() == key());
+    /// `dir`'s key in `slot`, else `read`'s, kept. A failure is not kept: the keyring may be
+    /// running or unlocked at the next open. One read without `create` is read again to create.
+    /// The lock spans `read`, so two opens at once prompt only once.
+    fn cached(
+        slot: &Mutex<Vec<Opened>>,
+        dir: &Path,
+        create: bool,
+        read: impl FnOnce() -> Result<cbc::Key, SecretsError>,
+    ) -> Result<cbc::Key, SecretsError> {
+        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = slot.iter().position(|o| o.dir == dir);
+        if let Some(opened) = found.map(|at| &slot[at]).filter(|o| o.created || !create) {
+            return Ok(opened.key.clone());
+        }
+        let key = read()?;
+        if let Some(at) = found {
+            slot.remove(at);
+        }
+        slot.push(Opened { dir: dir.to_owned(), key: key.clone(), created: create });
+        Ok(key)
     }
 
-    /// The entry's name ("<it> Safe Storage", account "<it> Key"), then the bundle's (#35).
-    /// The bundle's name costs one lookup and stays as the fallback. A new entry gets the first.
-    #[cfg(target_os = "macos")]
-    const MAC_APPS: [&str; 2] = [names::KEYSTORE_APP, names::KEYCHAIN_BUNDLE];
+    /// This system's keystore.
+    struct Os;
 
-    #[allow(unreachable_code)]
-    fn password(create: bool) -> Result<(Zeroizing<String>, cbc::Scheme), SecretsError> {
-        #[cfg(target_os = "linux")]
-        {
-            let found = if create {
-                super::keyring::read_or_create(names::KEYSTORE_APP, fresh()).map(Some)
-            } else {
-                super::keyring::read(names::KEYSTORE_APP)
-            };
-            return found?.map(|p| (p, cbc::LINUX)).ok_or(SecretsError::NoKey);
+    #[cfg(target_os = "linux")]
+    impl Items for Os {
+        fn new(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+            super::keyring::read(names::KEYSTORE_APP)
         }
-        #[cfg(target_os = "macos")]
-        {
-            let found = if create {
-                super::keychain::read_or_create(&MAC_APPS, fresh()).map(Some)
-            } else {
-                super::keychain::read(&MAC_APPS)
-            };
-            return found?.map(|p| (p, cbc::MAC)).ok_or(SecretsError::NoKey);
+        fn old(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+            super::keyring::read_old(names::OLD_KEYSTORE_APP)
         }
-        let _ = create;
-        Err(SecretsError::NoKeystore)
+        fn unlock(&self) -> Result<(), SecretsError> {
+            super::keyring::unlock_default()
+        }
+        fn create(&self, password: Zeroizing<String>) -> Result<Zeroizing<String>, SecretsError> {
+            super::keyring::read_or_create(names::KEYSTORE_APP, password)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Items for Os {
+        fn new(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+            super::keychain::read(&[names::KEYCHAIN_APP])
+        }
+        fn old(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+            super::keychain::read(&names::OLD_KEYCHAIN_APPS)
+        }
+        /// A locked keychain asks at the read itself.
+        fn unlock(&self) -> Result<(), SecretsError> {
+            Ok(())
+        }
+        fn create(&self, password: Zeroizing<String>) -> Result<Zeroizing<String>, SecretsError> {
+            super::keychain::read_or_create(names::KEYCHAIN_APP, password)
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    impl Items for Os {
+        fn new(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+            Err(SecretsError::NoKeystore)
+        }
+        fn old(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+            Err(SecretsError::NoKeystore)
+        }
+        fn unlock(&self) -> Result<(), SecretsError> {
+            Err(SecretsError::NoKeystore)
+        }
+        fn create(&self, _: Zeroizing<String>) -> Result<Zeroizing<String>, SecretsError> {
+            Err(SecretsError::NoKeystore)
+        }
     }
 
     /// Chromium's new keystore password: 16 random bytes, base64.
-    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     fn fresh() -> Zeroizing<String> {
         use aes_gcm::aead::OsRng;
         use aes_gcm::aead::rand_core::RngCore;
-        use base64::Engine;
         let mut bytes = Zeroizing::new([0u8; 16]);
         OsRng.fill_bytes(bytes.as_mut());
-        Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(bytes.as_ref()))
+        Zeroizing::new(STANDARD.encode(bytes.as_ref()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_keystore_is_read_once_and_a_failure_is_not_kept() {
+            let slot = Mutex::new(Vec::new());
+            let key = |of: &str| cbc::Key::derive(of.as_bytes(), SCHEME);
+            let (dir, other) = (Path::new("/data"), Path::new("/other"));
+            let failed = cached(&slot, dir, true, || Err(SecretsError::NoKeystore));
+            assert!(matches!(failed, Err(SecretsError::NoKeystore)));
+            assert!(cached(&slot, dir, false, || Ok(key("a"))).unwrap() == key("a"));
+            assert!(cached(&slot, dir, false, || panic!("read again")).unwrap() == key("a"));
+            // The first one that may create asks once more, and is the last.
+            assert!(cached(&slot, dir, true, || Ok(key("b"))).unwrap() == key("b"));
+            for create in [true, false] {
+                assert!(cached(&slot, dir, create, || panic!("again")).unwrap() == key("b"));
+            }
+            assert!(cached(&slot, other, false, || Ok(key("c"))).unwrap() == key("c"));
+        }
+
+        /// Two items that differ, as a copy to the new name that another program came before.
+        struct Two;
+        impl Items for Two {
+            fn new(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+                Ok(Some(Zeroizing::new("newer".into())))
+            }
+            fn old(&self) -> Result<Option<Zeroizing<String>>, SecretsError> {
+                Ok(Some(Zeroizing::new("older".into())))
+            }
+            fn unlock(&self) -> Result<(), SecretsError> {
+                Ok(())
+            }
+            fn create(&self, _: Zeroizing<String>) -> Result<Zeroizing<String>, SecretsError> {
+                panic!("an item was written over")
+            }
+        }
+
+        #[test]
+        fn the_check_in_the_folder_says_which_password_it_is_under() {
+            let dir = tempfile::tempdir().unwrap();
+            let key = |of: &str| cbc::Key::derive(of.as_bytes(), SCHEME);
+            assert!(key_of(&Two, dir.path(), false).unwrap() == key("older"));
+            assert!(!dir.path().join(CHECK_FILE).exists(), "a read writes nothing");
+            assert!(key_of(&Two, dir.path(), true).unwrap() == key("older"));
+            assert!(dir.path().join(CHECK_FILE).is_file());
+            assert!(key_of(&Two, dir.path(), false).unwrap() == key("older"));
+            let newer = cbc::seal(&key("newer"), CHECK_TEXT.as_bytes());
+            std::fs::write(dir.path().join(CHECK_FILE), STANDARD.encode(newer)).unwrap();
+            assert!(key_of(&Two, dir.path(), true).unwrap() == key("newer"));
+        }
     }
 }
 

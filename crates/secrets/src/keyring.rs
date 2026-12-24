@@ -2,16 +2,15 @@
 //! Chromium's libsecret item (`key_storage_libsecret.cc`) in the Secret Service (GNOME Keyring, or
 //! anything else speaking `org.freedesktop.secrets`), found by its `application` attribute in any
 //! collection, as libsecret's lookup does, and created in the default collection with Chromium's
-//! label and schema. Which one is Chromium's choice for the desktop ([`store`]).
+//! schema and the app's own label. Which one is Chromium's choice for the desktop ([`store`]).
 
 use crate::kwallet::{self, Daemon};
 use crate::{SecretsError, Zeroizing};
 use futures_lite::future::block_on;
 use oo7::dbus::{Collection, Item, Service};
+use trunkr_core::names;
 
 const SCHEMA: &str = "chrome_libsecret_os_crypt_password_v2";
-/// Chromium's `KeyStorageLinux::kKey`, the same for every app.
-const LABEL: &str = "Chromium Safe Storage";
 
 /// The password stored for `app`, `None` when there is none. Unlocks its collection (opens the
 /// wallet) if needed, which may show the keystore's own prompt.
@@ -22,8 +21,31 @@ pub(crate) fn read(app: &str) -> Result<Option<Zeroizing<String>>, SecretsError>
     }
 }
 
-/// The password stored for `app`, or `fresh` stored as a new one when there is none. Never
-/// replaces one that is there.
+/// The password an older install stored for `app`, `None` when there is none. In KWallet the entry
+/// is the same for every app ([`kwallet`]), so there [`read`] has found it already.
+pub(crate) fn read_old(app: &str) -> Result<Option<Zeroizing<String>>, SecretsError> {
+    match current()? {
+        Store::SecretService => read_secret_service(app),
+        Store::KWallet(_) => Ok(None),
+    }
+}
+
+/// Unlocks the collection a new password goes in, which may prompt. Some keystores show no item of
+/// a locked one. KWallet tells what it has without being opened.
+pub(crate) fn unlock_default() -> Result<(), SecretsError> {
+    match current()? {
+        Store::SecretService => {
+            let service = connect()?;
+            block_on(async {
+                unlock(&service.default_collection().await.map_err(unavailable)?).await
+            })
+        }
+        Store::KWallet(_) => Ok(()),
+    }
+}
+
+/// The password stored for `app`, or `fresh` stored as a new one when there is none, as the
+/// keystore reads it back. Never replaces one that is there.
 pub(crate) fn read_or_create(
     app: &str,
     fresh: Zeroizing<String>,
@@ -54,27 +76,25 @@ fn read_or_create_secret_service(
 ) -> Result<Zeroizing<String>, SecretsError> {
     let service = connect()?;
     block_on(async {
+        let collection = service.default_collection().await.map_err(unavailable)?;
+        unlock(&collection).await?;
         if let Some(item) = find(&service, app).await? {
             return secret_of(&item).await;
         }
-        let collection = service.default_collection().await.map_err(unavailable)?;
-        unlock(&collection).await?;
         let attributes = [("xdg:schema", SCHEMA), ("application", app)];
         let mine = collection
-            .create_item(LABEL, &attributes, fresh.as_str(), false, None)
+            .create_item(names::KEYRING_LABEL, &attributes, fresh.as_str(), false, None)
             .await
             .map_err(unavailable)?;
         // Another first start may have created one at the same moment. Every later lookup takes the
         // first item found, so that one is the password: take it and drop ours, or values sealed
         // now would not open after the next start.
-        match find(&service, app).await.ok().flatten() {
-            Some(first) if first.path().as_str() != mine.path().as_str() => {
-                let theirs = secret_of(&first).await?;
-                let _ = mine.delete(None).await;
-                Ok(theirs)
-            }
-            _ => Ok(fresh),
+        let first = find(&service, app).await?.ok_or(SecretsError::KeyUnreadable)?;
+        let stored = secret_of(&first).await?;
+        if first.path().as_str() != mine.path().as_str() {
+            let _ = mine.delete(None).await;
         }
+        Ok(stored)
     })
 }
 
