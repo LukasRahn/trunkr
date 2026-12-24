@@ -1,5 +1,4 @@
-//! A screenshot pasted into a pane (Electron #1225, `shared/pasted-images.ts` and
-//! `main/pasted-image-store.ts`). When the app's own paste finds NO text on the clipboard but an
+//! A screenshot pasted into a pane. When the app's own paste finds NO text on the clipboard but an
 //! image, the image is saved as a PNG and the pane gets the file's quoted path instead, so an agent
 //! in the pane can pick the picture up as a file.
 //!

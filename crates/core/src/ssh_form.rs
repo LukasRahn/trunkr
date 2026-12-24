@@ -1,12 +1,8 @@
-//! Settings → SSH: what the profile and group lists show and what their Add / Edit dialogs decide
-//! (Electron's `ssh-profile-dialog.ts`, `ssh-group-dialog.ts`, `settings-ssh.ts` and the SSH
-//! callbacks of `app-shell.ts` at 1d9af70f). The field rule and the list edits themselves are
-//! [`crate::ssh`]'s.
+//! Settings → SSH: what the profile and group lists show and what their Add / Edit dialogs decide.
+//! The field rule and the list edits themselves are [`crate::ssh`]'s.
 //!
-//! Electron's dialog only collects, and its caller saves and reopens the dialog on a refusal,
-//! because a save there is a round trip to the main process. Here a save is synchronous, so
-//! [`save_profile`] and [`save_group`] run as the dialog's check: a refusal keeps it open, with
-//! everything typed still in it.
+//! A save is synchronous, so [`save_profile`] and [`save_group`] run as the dialog's check: a
+//! refusal keeps it open, with everything typed still in it.
 
 use serde_json::{Value, json};
 
@@ -146,7 +142,7 @@ fn fields(d: &ProfileDraft) -> Fields {
     }
 }
 
-/// A new profile in Electron's key order (`{id, ...fields, passwordEnc}`), unset fields left out.
+/// A new profile (`{id, ...fields, passwordEnc}`), unset fields left out.
 fn new_profile(id: &str, f: &Fields, password_enc: Option<&str>) -> Value {
     let mut p = serde_json::Map::new();
     p.insert("id".into(), id.into());
@@ -176,11 +172,10 @@ fn new_profile(id: &str, f: &Fields, password_enc: Option<&str>) -> Value {
     Value::Object(p)
 }
 
-/// The profiles after saving the dialog (Electron's `onSshProfileAdd` / `onSshProfileUpdate`):
-/// profile `editing` replaced, or a new one under `new_id` appended. A password saved over
-/// `editing` takes `new_id` as its [`ssh::SECRET_ID`]. `Err`: the reason the dialog
-/// shows, and which field it is about. A name is unique among the other profiles (a case-only
-/// rename of itself passes); the host, user, key path and options pass the field rule
+/// The profiles after saving the dialog: profile `editing` replaced, or a new one under `new_id`
+/// appended. A password saved over `editing` takes `new_id` as its [`ssh::SECRET_ID`]. `Err`: the
+/// reason the dialog shows, and which field it is about. A name is unique among the other profiles
+/// (a case-only rename of itself passes); the host, user, key path and options pass the field rule
 /// every ssh spawn applies.
 pub fn save_profile(
     profiles: &[Value],
@@ -379,10 +374,9 @@ pub fn missing_members_note(missing: usize) -> Option<String> {
     }
 }
 
-/// The groups after saving the group dialog (Electron's `createSshGroup` / `saveGroupEdit` and
-/// `onSshGroupAdd` / `onSshGroupUpdate`). The picks are checked against the profiles as they are
-/// now: one that went since the dialog opened is refused, not dropped quietly. Then the name, unique
-/// among the other groups.
+/// The groups after saving the group dialog. The picks are checked against the profiles as they are
+/// now: one that went since the dialog opened is refused, not dropped quietly. Then the name,
+/// unique among the other groups.
 pub fn save_group(
     groups: &[Value],
     profiles: &[Value],
@@ -553,7 +547,7 @@ mod tests {
             extra_options: "ProxyJump=bastion\nCompression=yes".into(),
         };
         assert!(d == want);
-        // A hand-edited port 0 is no port, as in Electron.
+        // A hand-edited port 0 is no port.
         assert!(draft_from_profile(&json!({"host": "x", "port": 0})).port.is_empty());
         let bare = draft_from_profile(&json!({"id": "p2", "name": "x", "host": "x"}));
         assert!(
@@ -588,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_profile_is_saved_in_electrons_shape_and_order() {
+    fn a_new_profile_is_saved_in_its_shape_and_order() {
         let d = ProfileDraft {
             name: "  ".into(),
             host: " core-sw ".into(),

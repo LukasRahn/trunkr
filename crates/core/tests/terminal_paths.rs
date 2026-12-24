@@ -1,6 +1,6 @@
-//! `terminal_paths` against the Electron app's own `terminal-paths.ts`: the generator's random
-//! lines of output from `FIXTURE_SEED`, compared as JSON text with its answers, frozen as hashes in
-//! `fixtures/terminal-paths-electron.json`.
+//! `terminal_paths` against frozen answers: the generator's random lines of output from
+//! `FIXTURE_SEED`, compared as JSON text with the answers of the app's first version, frozen as
+//! hashes in `fixtures/terminal-paths.json`.
 
 mod common;
 
@@ -184,7 +184,7 @@ fn cases(seed: u64, count: usize) -> Vec<Value> {
     fixed_cases().into_iter().chain(random).collect()
 }
 
-/// A match as Electron's object: `{path, start, end}` and the position after it, where it has one.
+/// A match as the frozen object: `{path, start, end}` and the position after it, where it has one.
 fn matched(m: &TerminalPathMatch) -> Value {
     let mut v = json!({"path": m.path, "start": m.start, "end": m.end});
     if let Some(line) = m.line {
@@ -196,7 +196,7 @@ fn matched(m: &TerminalPathMatch) -> Value {
     v
 }
 
-/// One case through the native code, as JSON.stringify writes the answer.
+/// One case through the code, the answer as JSON.stringify writes it.
 fn run(c: &Value) -> String {
     let s = |key: &str| c[key].as_str().unwrap();
     let n = |key: &str| c[key].as_u64().unwrap();
@@ -233,34 +233,31 @@ fn run(c: &Value) -> String {
     serde_json::to_string(&out).unwrap()
 }
 
-fn compare(cases: &[Value], electron: &[String], hashed: bool) {
-    assert_eq!(cases.len(), electron.len());
+fn compare(cases: &[Value], golden: &[String], hashed: bool) {
+    assert_eq!(cases.len(), golden.len());
     let mut differ = 0;
-    for (case, want) in cases.iter().zip(electron) {
+    for (case, want) in cases.iter().zip(golden) {
         let text = run(case);
         let got = if hashed { digest(&text) } else { text.clone() };
         if &got != want {
             differ += 1;
             if differ <= 5 {
-                eprintln!("{case}\n--- native:\n{text}\n--- electron:\n{want}\n");
+                eprintln!("{case}\n--- now:\n{text}\n--- golden:\n{want}\n");
             }
         }
     }
-    assert_eq!(differ, 0, "{differ} of {} cases differ from Electron", cases.len());
+    assert_eq!(differ, 0, "{differ} of {} cases differ from the frozen answers", cases.len());
 }
 
 const FIXTURE_SEED: u64 = 0x1370_0028;
 const FIXTURE_CASES: usize = 4000;
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("terminal-paths-electron.json")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("terminal-paths.json")
 }
 
 #[test]
-fn every_line_is_read_as_electron_reads_it() {
+fn every_line_is_read_as_frozen() {
     let frozen: Value = serde_json::from_str(&std::fs::read_to_string(fixture()).unwrap()).unwrap();
     let cases = cases(FIXTURE_SEED, FIXTURE_CASES);
     assert_eq!(

@@ -1,6 +1,5 @@
-//! The session (Electron's `snapshot` / `restore` in `src/renderer/app-shell.ts` and the autosave
-//! in `src/renderer/main.ts` at 1d9af70f): `config.lastLayout`, the tabs a restart brings back.
-//! It belongs to this app alone and never syncs.
+//! The session: `config.lastLayout`, the tabs a restart brings back. It belongs to this app alone
+//! and never syncs.
 
 use std::collections::HashMap;
 
@@ -13,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 type Config = Map<String, Value>;
 
-/// One tab as the session records it (Electron's `TabSnapshot`).
+/// One tab as the session records it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tab {
     pub title: String,
@@ -25,8 +24,8 @@ pub struct Tab {
     pub open_root: Option<String>,
 }
 
-/// `lastLayout` for `tabs` with `active` selected:
-/// `{tabs: [{title, tree, workspaceId?, openRoot?}], activeTab}`, in Electron's key order.
+/// `lastLayout` for `tabs` with `active` selected: `{tabs: [{title, tree, workspaceId?,
+/// openRoot?}], activeTab}`, the keys in this order.
 pub fn snapshot(tabs: &[Tab], active: usize) -> Value {
     let tabs: Vec<Value> = tabs
         .iter()
@@ -81,11 +80,10 @@ fn leaf_sessions(tree: &Node) -> impl Iterator<Item = (PaneId, String)> + '_ {
     })
 }
 
-/// The saved session as it opens on this device now. A workspace tab's panes move from the
-/// folder they ran in onto where the workspace is now (`open_root` becomes that; none for a
-/// workspace that is gone). No tree keeps an `agentSession`: the sessions come apart, in
-/// [`Restored::sessions`]. A tab whose tree cannot be loaded is left out, where Electron throws.
-/// `None` without a tab.
+/// The saved session as it opens on this device now. A workspace tab's panes move from the folder
+/// they ran in onto where the workspace is now (`open_root` becomes that; none for a workspace that
+/// is gone). No tree keeps an `agentSession`: the sessions come apart, in [`Restored::sessions`]. A
+/// tab whose tree cannot be loaded is left out. `None` without a tab.
 pub fn restore(config: &Config) -> Option<Restored> {
     let layout = config.get("lastLayout")?;
     let at = layout.get("activeTab").and_then(Value::as_u64).unwrap_or(0);
@@ -121,7 +119,7 @@ pub fn restore(config: &Config) -> Option<Restored> {
     (!tabs.is_empty()).then_some(Restored { tabs, active, sessions })
 }
 
-/// Where workspace `id` is on this device (Electron's `effectiveRootFor`).
+/// Where workspace `id` is on this device.
 fn root_of<'a>(config: &'a Config, id: &str) -> Option<&'a str> {
     let canonical = text(find(config, id)?, "rootCwd").unwrap_or_default();
     Some(effective_path(config, canonical, &ws_link_key(id))).filter(|r| !r.is_empty())
@@ -154,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_has_electrons_keys_in_electrons_order() {
+    fn a_snapshot_has_its_keys_in_order() {
         let tabs = [
             tab("Tab 1", leaf("pane-1", "/a"), None, None),
             tab("ws", leaf("pane-2", "/w"), Some("w1"), Some("/w")),

@@ -1,6 +1,6 @@
-//! The window's content, laid out like Electron's: the title bar, the sidebar with
-//! the tabs and their panes, and the active tab's panes as cards on the darker ground, laid out
-//! from `trunkr_core::layout`. Owns the panes and decides which one is active.
+//! The window's content: the title bar, the sidebar with the tabs and their panes, and the active
+//! tab's panes as cards on the darker ground, laid out from `trunkr_core::layout`. Owns the panes
+//! and decides which one is active.
 
 mod about;
 mod accounts;
@@ -128,9 +128,9 @@ actions!(
     ]
 );
 
-/// Switches every pane to the theme with this id (Electron's, e.g. `"light"`), without saving
-/// it: Electron's `initTheme`. Saving belongs to the picker in Settings (#23), as Electron's
-/// `setTheme` does it there; `--actions` runs on the user's real config and must not change it.
+/// Switches every pane to the theme with this id (e.g. `"light"`), without saving it. Saving
+/// belongs to the picker in Settings (#23); `--actions` runs on the user's real config and must not
+/// change it.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = workspace)]
 pub struct SetTheme {
@@ -197,8 +197,7 @@ pub struct OpenFolder {
 // The picker's "Find": the active pane's find bar, as Ctrl+F there opens it.
 actions!(workspace, [FindInPane]);
 
-/// A new tab with one SSH pane on `target` (a leaf's `ssh`, Electron's `openSshTab`), titled
-/// `name`: the picker's SSH rows.
+/// A new tab with one SSH pane on `target` (a leaf's `ssh`), titled `name`: the picker's SSH rows.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = workspace)]
 pub struct OpenSsh {
@@ -221,7 +220,7 @@ pub struct SwitchPaneSsh {
 const GUTTER: f32 = trunkr_core::window_layout::GAP;
 /// A card's corner (`--radius-md`).
 const CARD_RADIUS: f32 = tokens::RADIUS_MD;
-/// How long a first close press waits for the second (Electron's `CLOSE_ARM_MS`).
+/// How long a first close press waits for the second.
 const CLOSE_ARM: Duration = Duration::from_millis(3000);
 /// How often the session is saved if it changed (`setInterval(persist, 5000)`).
 const AUTOSAVE_EVERY: Duration = Duration::from_secs(5);
@@ -232,8 +231,7 @@ const SIGNED_OUT: &str = "Signed out. Settings Sync is paused.";
 const FONT_SAVE_DELAY: Duration = Duration::from_millis(500);
 /// The boot screen goes at the latest after this, output or not (`BOOT_WATCHDOG_MS`).
 const BOOT_WATCHDOG: Duration = Duration::from_secs(15);
-/// The boot screen's fade (`#boot`'s transition, plus the frame Electron waits to remove it), in ms
-/// at normal speed (`trunkr_ui::motion`).
+/// The boot screen's fade, in ms at normal speed (`trunkr_ui::motion`).
 const BOOT_FADE_MS: u64 = 250;
 
 struct Pane {
@@ -340,7 +338,7 @@ pub struct Workspace {
     /// Home's page, built once and shown again: what it holds lives across shows.
     home: Entity<home::Home>,
     /// The pane whose name is being typed in its header, and the field. While it is up, no
-    /// workspace chord acts (Electron's chords stand down in a field).
+    /// workspace chord acts.
     renaming: Option<Rename>,
     /// The pages, windows and dialogs that are open.
     open: Open,
@@ -466,8 +464,7 @@ struct Drags {
     /// While a pane header is dragged: the pane it would land on and what it would do there, as
     /// the preview shows it (`dropHint`).
     drop_hint: Option<(PaneId, DropZone)>,
-    /// Shift was held at some point of the current header drag: no pane takes it any more
-    /// (Electron's `dragShift` latch; Chromium reports no modifier at the drop either).
+    /// Shift was held at some point of the current header drag: no pane takes it any more.
     shift: bool,
     /// Each split's bounds as of the last frame, keyed by its id, for divider drags.
     split_bounds: HashMap<String, Rc<Cell<Bounds<Pixels>>>>,
@@ -793,7 +790,7 @@ impl Workspace {
         let root = this.focus.clone();
         this.overlay.update(cx, |h, _| h.set_root_focus(root));
         crate::timing::mark("panes-spawned");
-        // The active tab's first pane, as Electron's restore starts every tab.
+        // The active tab's first pane, as in every tab after a restore.
         if let Some(&first) = layout::panes(this.tabs.active()).first() {
             this.activate(first, window, cx);
         }
@@ -942,9 +939,9 @@ impl Workspace {
         file.into_iter().chain(note).chain(sftp).chain(placed).collect()
     }
 
-    /// The window's × or Alt+F4 (Electron's `close` handler): with running sessions or an unsaved
-    /// document ([`Self::unsaved_docs`]) "Quit Trunkr?" first, the window staying until the
-    /// answer; then, or with neither, the session is saved and the window goes.
+    /// The window's × or Alt+F4: with running sessions or an unsaved document
+    /// ([`Self::unsaved_docs`]) "Quit Trunkr?" first, the window staying until the answer; then, or
+    /// with neither, the session is saved and the window goes.
     pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.close_as(None, window, cx)
     }
@@ -1025,9 +1022,9 @@ impl Workspace {
         }
     }
 
-    /// The session autosave (Electron's `persist` in `main.ts`): every 5 s the tabs and the
-    /// sidebar go into the config, written only when they changed and off the UI thread; once
-    /// more, synchronously, when the window closes or the app quits.
+    /// The session autosave: every 5 s the tabs and the sidebar go into the config, written only
+    /// when they changed and off the UI thread; once more, synchronously, when the window closes or
+    /// the app quits.
     fn start_autosave(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
@@ -1126,7 +1123,7 @@ impl Workspace {
             .map(|t| session::Tab { tree: with_agent_sessions(&t.tree, &remembered), ..t.clone() })
             .collect();
         let snap = session::snapshot(&with, all.active_index());
-        // Whole pixels, as Electron's drag (integer pointer positions) leaves them.
+        // Whole pixels.
         let width = f64::from(self.sidebar.width).round();
         let mut ui = json!({"sidebarVisible": self.sidebar.setting(), "sidebarWidth": width});
         for (key, value) in self.side.ui() {
@@ -1159,7 +1156,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PaneId {
-        // A zoom of its own is its leaf's `fontSize` (Electron's, synced with the workspace).
+        // A zoom of its own is its leaf's `fontSize`.
         let leaf = self.tabs.leaf(id).or_else(|| self.detached_leaf(id));
         let own = leaf.and_then(|l| l.get("fontSize")?.as_f64()).map(|s| clamp_to_range(s) as f32);
         let font_size = own.unwrap_or(self.font_size);
@@ -1273,10 +1270,9 @@ impl Workspace {
         }
     }
 
-    /// Ctrl +/-/0 in pane `id`, as Electron's `AppShell.zoom`: with `settings.zoomScope`
-    /// "pane" only that pane changes (reset: back to the global size), and its leaf keeps the
-    /// size; else every pane takes the new global size, losing sizes of their own, and the config
-    /// keeps it.
+    /// Ctrl +/-/0 in pane `id`: with `settings.zoomScope` "pane" only that pane changes (reset:
+    /// back to the global size), and its leaf keeps the size; else every pane takes the new global
+    /// size, losing sizes of their own, and the config keeps it.
     fn zoom(
         &mut self,
         intent: ZoomIntent,
@@ -1322,8 +1318,8 @@ impl Workspace {
     }
 
     /// Every pane at the global size `size` without a size of its own, their leaves too, in every
-    /// tab and window (Electron's `applyGlobalFontSize`): a leaf's `fontSize` left behind would
-    /// come back at the next start, and on the other devices with the workspace.
+    /// tab and window: a leaf's `fontSize` left behind would come back at the next start, and on
+    /// the other devices with the workspace.
     pub(super) fn set_global_font(
         &mut self,
         size: f32,
@@ -1392,8 +1388,8 @@ impl Workspace {
         // Wherever the activation came from (a notice, the picker, the sidebar), a page that
         // holds the keyboard gives it to this pane.
         self.browser_keys_back(Some(id), cx);
-        // A pane taking the keys brings the panes back over any page, as Electron's `select`
-        // closes Home, and in front of an open document, which stays open.
+        // A pane taking the keys brings the panes back over any page and in front of an open
+        // document, which stays open.
         self.page = None;
         self.side.send_back();
         // An armed close belongs to the pane it was armed on.
@@ -1425,7 +1421,7 @@ impl Workspace {
             view.update(cx, |_, cx| cx.notify());
         }
         if let Some(previous) = self.panes.get(&previous).filter(|_| previous != id) {
-            // A find is the searched pane's: leaving the pane ends it (Electron #918).
+            // A find is the searched pane's: leaving the pane ends it.
             previous.view.update(cx, |view, cx| {
                 view.drop_find(cx);
                 cx.notify();
@@ -1482,7 +1478,7 @@ impl Workspace {
         if self.close_arm.pane == Some(id) {
             self.close_arm.pane = None;
         }
-        // The last tab went: Home, as in Electron (the window's × quits).
+        // The last tab went: Home (the window's × quits).
         if !self.tabs.close_pane(id) {
             self.show_home(window, cx);
             return;
@@ -1493,8 +1489,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Electron's two-press close (Alt+W, a pane's ×): the first press arms `id` (a danger frame
-    /// and "Press again to close"), a second press on it within [`CLOSE_ARM`] closes it.
+    /// The two-press close (Alt+W, a pane's ×): the first press arms `id` (a danger frame and
+    /// "Press again to close"), a second press on it within [`CLOSE_ARM`] closes it.
     fn close_press(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_arm.pane == Some(id) {
             self.close_pane(id, window, cx);
@@ -1581,9 +1577,9 @@ impl Workspace {
         self.start_tab(ids, None, before, window, cx);
     }
 
-    /// The picker dispatches on the workspace, which the pane's Ctrl+F binding never reaches, so
-    /// it is handed to the pane here. Not while a page or a document covers the panes (Electron's
-    /// `actionView`): the bar would open in a pane nobody sees.
+    /// The picker dispatches on the workspace, which the pane's Ctrl+F binding never reaches, so it
+    /// is handed to the pane here. Not while a page or a document covers the panes: the bar would
+    /// open in a pane nobody sees.
     fn find_in_pane(&mut self, _: &FindInPane, window: &mut Window, cx: &mut Context<Self>) {
         if !self.panes_in_front() {
             return;
@@ -1619,7 +1615,7 @@ impl Workspace {
     }
 
     /// Alt+T: the tab closed last comes back with its layout, names and folders, each pane with a
-    /// fresh shell (Electron's `reopenClosedTab`).
+    /// fresh shell.
     fn reopen_tab(&mut self, _: &ReopenTab, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.tabs.active_index();
         let Some(ids) = self.tabs.reopen() else { return };
@@ -1847,8 +1843,8 @@ impl Workspace {
         }
         self.start_pane(id, launch, window, cx);
         self.activate(id, window, cx);
-        // A plain tab that grows from one pane to two by a split is offered as a workspace
-        // (Electron's `handleStructureChange`), but not by the tour's demo split.
+        // A plain tab that grows from one pane to two by a split is offered as a workspace, but not
+        // by the tour's demo split.
         if before == 1 && !self.onboarding.touring() {
             self.prompt_save_tab(id, window, cx);
         }
@@ -1976,8 +1972,8 @@ impl Workspace {
         }
     }
 
-    /// Turns the split the active pane sits in: Electron's "Flip split" in the pane header menu,
-    /// which comes with that menu (#10). No default chord, as in Electron.
+    /// Turns the split the active pane sits in, "Flip split" in the pane header menu. No default
+    /// chord.
     fn flip_split(&mut self, _: &FlipSplit, _: &mut Window, cx: &mut Context<Self>) {
         if !self.panes_in_front() {
             return;
@@ -2024,7 +2020,7 @@ impl Workspace {
     }
 
     /// Ctrl+K: the picker over the window, its field filled with `query`. While it is open, the
-    /// same way in closes it (Electron's `toggle`).
+    /// same way in closes it.
     pub(super) fn open_picker(
         &mut self,
         action: &OpenPicker,
@@ -2255,7 +2251,7 @@ impl Workspace {
             if i > 0 {
                 container = container.child(self.render_divider(node, i - 1, &bounds, &t, cx));
             }
-            // `flex: <size>` as Electron sets it: grow by the share, from a basis of nothing.
+            // Grow by the share, from a basis of nothing.
             container = container.child(
                 div()
                     .flex_grow(share as f32)
@@ -2270,7 +2266,7 @@ impl Workspace {
     }
 
     /// The gap after child `index` of `split`, its grip: dragging it moves only the two panes
-    /// beside it (`pane-divider-drag.ts`).
+    /// beside it.
     fn render_divider(
         &self,
         split: &Node,
@@ -2615,8 +2611,7 @@ impl Render for Workspace {
         // new view.
         let view_key = self.shown_tab().map_or(0, |k| k.number() as usize);
         let body = match self.page.clone() {
-            // A page covers the sidebar too, under the title bar, as Electron's `#start` does,
-            // and fades in (`#start`).
+            // A page covers the sidebar too, under the title bar, and fades in.
             Some(page) => {
                 let id = ("page", page.entity_id().as_u64() as usize);
                 motion::fade_in(div().flex_1().min_h(px(0.0)).child(page), id, cx)
@@ -2633,8 +2628,7 @@ impl Render for Workspace {
                     .children(self.render_all_out(&tab, &t, cx))
                     .child(self.track_panes_area(cx))
                     .children(self.render_doc_cover(&t, cx))
-                    // The tab fades in when it comes into view (`.view`), a pane maximized on its
-                    // own (`.leaf.maximized`).
+                    // The tab fades in when it comes into view, a pane maximized on its own.
                     .child(fade_cover(("view-in", view_key), &t, cx))
                     .children(
                         self.maximized_in_tab()
@@ -2705,7 +2699,7 @@ impl Render for Workspace {
             .when(self.boot != Boot::Gone, |d| {
                 d.child(boot::screen(&t, self.boot == Boot::Fading, cx))
             })
-            // Last, so they lie over everything, as the native ones lie over Electron's page.
+            // Last, so they lie over everything.
             .children(crate::window_chrome::window_buttons(window, &t))
             .into_any_element()
     }

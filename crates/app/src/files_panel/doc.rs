@@ -1,9 +1,8 @@
-//! The open file as a document over the panes (Electron's `.fp-editor` in its document tab,
-//! `dirty-editor.ts`): a head with the unsaved dot, the path, rename, Save and close, and the text
-//! with its syntax colours. Its line breaks are the file's own only on disk: the editor holds `\n`
-//! and a save puts back the terminator the read found (#504). A save names the version it
-//! replaces and is refused when the file changed since (#503); the conflict dialog then asks.
-//! Saves and reloads run off the UI thread.
+//! The open file as a document over the panes: a head with the unsaved dot, the path, rename, Save
+//! and close, and the text with its syntax colours. Its line breaks are the file's own only on
+//! disk: the editor holds `\n` and a save puts back the terminator the read found (#504). A save
+//! names the version it replaces and is refused when the file changed since (#503); the conflict
+//! dialog then asks. Saves and reloads run off the UI thread.
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -54,7 +53,7 @@ pub fn bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// The find bar over the text (`.fp-find`): the query's matches and the one selected.
+/// The find bar over the text: the query's matches and the one selected.
 struct FindBar {
     field: Entity<TextField>,
     matches: Vec<Range<usize>>,
@@ -252,8 +251,8 @@ impl FileDoc {
     }
 
     /// A newer version of the open file, read while it had nothing unsaved: shown in place, the
-    /// caret where it was (Electron's `syncOpenFile`). Only over the version `looked` at: a save
-    /// since then wrote a newer one, and a read that raced that write may hold half of it.
+    /// caret where it was. Only over the version `looked` at: a save since then wrote a newer one,
+    /// and a read that raced that write may hold half of it.
     pub fn follow_disk(
         &mut self,
         path: &str,
@@ -495,14 +494,14 @@ impl FileDoc {
                     placeholder: "Find in file\u{2026}".into(),
                     ..TextFieldOptions::default()
                 };
-                // The terminal's find field (`.find-box-input`, shared in Electron).
+                // The terminal's find field.
                 TextField::new(opts, cx).look(FieldLook::Find)
             });
             let typed = cx.subscribe(&field, |this, field, event, cx| {
                 let query = field.read(cx).text(cx).to_string();
                 match event {
-                    // Live, as Electron's `onQuery`; only a real change (Enter also reaches the
-                    // field as a character the single line drops, reported as a change).
+                    // Live; only a real change (Enter also reaches the field as a character the
+                    // single line drops, reported as a change).
                     TextFieldEvent::Changed => {
                         if this.find.as_ref().is_some_and(|f| f.query != query) {
                             this.run_find(query, cx);
@@ -642,7 +641,7 @@ pub(crate) fn highlights(text: &str, lang: Lang, cx: &App) -> Vec<(Range<usize>,
         .collect()
 }
 
-/// The editor head's Save (`.fp-save`): accent, faded while there is nothing to save.
+/// The editor head's Save: accent, faded while there is nothing to save.
 pub(crate) fn save_button(id: &'static str, dirty: bool, t: &ChromeTheme) -> Stateful<Div> {
     div()
         .id(id)

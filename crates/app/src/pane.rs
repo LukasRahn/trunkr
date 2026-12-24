@@ -52,8 +52,8 @@ pub(crate) use file_paste::clipboard_text;
 
 actions!(terminal, [Copy, Paste, Find]);
 
-/// The find bar over a pane (Electron's `SearchBar` in `#search`): the field and the text it
-/// searched last (xterm's cached term). The match it found is the terminal's selection.
+/// The find bar over a pane: the field and the text it searched last (xterm's cached term). The
+/// match it found is the terminal's selection.
 struct FindBar {
     field: Entity<TextField>,
     searched: String,
@@ -87,7 +87,7 @@ pub struct SimulateMouse {
     pub shift: bool,
 }
 
-/// The Electron app's `lineHeight`.
+/// A row's height in font sizes.
 const LINE_HEIGHT: f32 = 1.1;
 /// The card's radius: the pane's corner is the one inside its border.
 const CORNER: f32 = 10.0;
@@ -205,9 +205,8 @@ impl Shell {
 
     /// A pane's shell from what its launch resolved to. A pane that cannot start (a shell this
     /// machine lacks, an SSH target that does not connect) keeps its place in the layout with a
-    /// terminal that runs nothing and says why (Electron's spawn-error overlay), an SSH pane never
-    /// with a local shell, and is never dropped from the session or the workspace. `Err` only
-    /// when not even that terminal opens.
+    /// terminal that runs nothing and says why, an SSH pane never with a local shell, and is never
+    /// dropped from the session or the workspace. `Err` only when not even that terminal opens.
     pub fn start_pane(
         launch: Result<Launch, String>,
         ssh_label: Option<String>,
@@ -373,8 +372,8 @@ pub struct PathContext {
 /// its pane's shell started in (#485).
 pub type PathSource = Rc<dyn Fn(&App) -> Option<PathContext>>;
 
-/// How long an answer about a printed path holds (Electron's `ANSWER_TTL_MS`): output redrawn
-/// under a resting pointer asks again and again, while a file made a moment later still links.
+/// How long an answer about a printed path holds: output redrawn under a resting pointer asks again
+/// and again, while a file made a moment later still links.
 const PATH_ANSWER_TTL: Duration = Duration::from_secs(2);
 /// Answers remembered at once.
 const PATH_ANSWERS_MAX: usize = 256;
@@ -645,8 +644,8 @@ fn forces_local(modifiers: &gpui::Modifiers) -> bool {
 }
 
 /// Whether a press goes to the program that has the mouse. Not the right-click paste of an SSH
-/// pane: a remote program cannot read this clipboard (Electron #495 pastes there too), and one
-/// that heard the click would take the paste as keys for its menu (tmux's: X kills the pane).
+/// pane: a remote program cannot read this clipboard, and one that heard the click would take the
+/// paste as keys for its menu (tmux's: X kills the pane).
 fn press_goes_to_program(
     program_has_mouse: bool,
     pastes: bool,
@@ -673,7 +672,7 @@ impl TerminalView {
 
         let Shell { terminal, program, woken, lines, started, on_holder, .. } = shell;
         let on_a_holder = on_holder.is_some();
-        // `settings.scrollback`; the repair on load keeps it to Electron's choices.
+        // `settings.scrollback`; the repair on load keeps it to the choices Settings has.
         let scrollback = crate::config::setting_value(cx, "scrollback").and_then(|v| v.as_u64());
         terminal.set_scrollback(scrollback.unwrap_or(10_000) as usize);
         if let Some(woken) = woken {
@@ -1180,8 +1179,8 @@ impl TerminalView {
         self.font_size
     }
 
-    /// Only the pane with the keyboard blinks (Electron's `setActiveVisual`), in a window in
-    /// front, and only while no program asked for a steady cursor.
+    /// Only the pane with the keyboard blinks, in a window in front, and only while no program
+    /// asked for a steady cursor.
     fn blinks(&self, window: &Window) -> bool {
         self.has_keyboard(window) && self.terminal.cursor_blinks()
     }
@@ -1235,7 +1234,7 @@ impl TerminalView {
         }
         self.restart_blink();
         let keystroke = &event.keystroke;
-        // Zoom is no binding in Electron either: the printed key with the app modifier.
+        // Zoom is no binding: the printed key with the app modifier.
         let primary = if cfg!(target_os = "macos") {
             keystroke.modifiers.platform
         } else {
@@ -1329,8 +1328,8 @@ impl TerminalView {
         })
     }
 
-    /// Whether a click goes to the program rather than the terminal (Electron's
-    /// `clickStaysLocal`, turned round): it asked for the mouse and the click is not forced local.
+    /// Whether a click goes to the program rather than the terminal: it asked for the mouse and the
+    /// click is not forced local.
     fn program_has_mouse(&self, modifiers: &gpui::Modifiers) -> bool {
         self.terminal.mouse_tracking() != Tracking::None && !forces_local(modifiers)
     }
@@ -1347,7 +1346,7 @@ impl TerminalView {
             self.link_down = self.link.as_ref().map(|l| l.target.clone());
         }
         let Some(button) = report_button(event.button) else { return };
-        // Right-click pastes (Electron's `autoCopyPaste`; Ctrl+Shift+V works regardless).
+        // Right-click pastes (`autoCopyPaste`; Ctrl+Shift+V works regardless).
         let pastes = button == Button::Right && crate::config::setting(cx, "autoCopyPaste", true);
         if press_goes_to_program(!self.press_local, pastes, || self.paste_target()) {
             if self.report(event.position, button, Action::Down, &event.modifiers) {
@@ -1589,8 +1588,8 @@ impl TerminalView {
             return;
         }
         self.end_drag();
-        // Copy on select, as the Electron app does: with `autoCopyPaste`, and on the alternate
-        // screen only while no program has the mouse (Electron's `shouldCopyOnSelect`).
+        // Copy on select: with `autoCopyPaste`, and on the alternate screen only while no program
+        // has the mouse.
         let copies = crate::config::setting(cx, "autoCopyPaste", true)
             && (!self.terminal.alt_screen() || self.terminal.mouse_tracking() == Tracking::None);
         if copies {
@@ -1598,10 +1597,9 @@ impl TerminalView {
         }
     }
 
-    /// A click on a link, a web link or a printed path (Electron's `openPathLink`): opens it
-    /// unless the click went to a program, made a selection or is part of a double-click, which
-    /// copies it (#892: web links too). The open waits out [`PATH_OPEN_DELAY_MS`] for that, and
-    /// a press meanwhile drops it.
+    /// A click on a link, a web link or a printed path: opens it unless the click went to a
+    /// program, made a selection or is part of a double-click, which copies it (#892: web links
+    /// too). The open waits out [`PATH_OPEN_DELAY_MS`] for that, and a press meanwhile drops it.
     fn click_link(&mut self, target: Target, event: &MouseUpEvent, cx: &mut Context<Self>) {
         let selected = self.terminal.selection_text().is_some_and(|s| !s.is_empty());
         let clicks = event.click_count as u32;
@@ -1721,12 +1719,11 @@ impl TerminalView {
     }
 
     /// A program wrote `text` to the clipboard (OSC 52), the last write of a batch of output (the
-    /// earlier ones would be overwritten at once); the toast shows at the start of a burst and
-    /// then about once per 120 ms (Electron's `shouldConfirmOsc52`). Unlike Electron, the last
-    /// write of a burst is always named too, once the window allows: a toast for an earlier write
-    /// must not stand for what is in the clipboard now. Only the pane with the keyboard, in a
-    /// window in front, may write it (#499): output in a pane the user is not at (`cat` of a
-    /// log, a hostile host) would choose what their next paste runs.
+    /// earlier ones would be overwritten at once); the toast shows at the start of a burst and then
+    /// about once per 120 ms. The last write of a burst is always named too, once the window
+    /// allows: a toast for an earlier write must not stand for what is in the clipboard now. Only
+    /// the pane with the keyboard, in a window in front, may write it (#499): output in a pane the
+    /// user is not at (`cat` of a log, a hostile host) would choose what their next paste runs.
     fn program_copied(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if !self.where_drawn(window, cx, Self::has_keyboard) {
             return;
@@ -1783,8 +1780,8 @@ impl TerminalView {
             let typed = cx.subscribe_in(&field, window, |this, field, event, _, cx| {
                 let text = field.read(cx).text(cx).to_string();
                 match event {
-                    // Live, as Electron's `onQuery`; only a real change (Enter also reaches the
-                    // field as a character the single line drops, reported as a change).
+                    // Live; only a real change (Enter also reaches the field as a character the
+                    // single line drops, reported as a change).
                     TextFieldEvent::Changed => {
                         if this.find.as_ref().is_some_and(|f| f.searched != text) {
                             this.find_step(&text, false, cx)
@@ -1899,7 +1896,7 @@ impl TerminalView {
                         .child("\u{21b5} next\u{a0}\u{a0}\u{21e7}\u{21b5} prev\u{a0}\u{a0}esc"),
                 )
             });
-        // It fades in when it opens (`.find-box`).
+        // It fades in when it opens.
         Some(trunkr_ui::motion::fade_in(bar_ui, "find-in", cx))
     }
 
@@ -1907,8 +1904,8 @@ impl TerminalView {
         self.copy_selection(window, cx);
     }
 
-    /// The selection to the clipboard, with Electron's toast; whether there was one. Not gated
-    /// on `autoCopyPaste`: Ctrl+Shift+C is an explicit copy.
+    /// The selection to the clipboard, with a toast; whether there was one. Not gated on
+    /// `autoCopyPaste`: Ctrl+Shift+C is an explicit copy.
     fn copy_selection(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(text) = self.terminal.selection_text() else { return false };
         // JavaScript's `length`: UTF-16 units.
@@ -1919,8 +1916,8 @@ impl TerminalView {
     }
 
     /// Ctrl+Shift+V and the right-click: the clipboard's text, or, when it has none, its image
-    /// saved as a file and pasted as that file's path (`file_paste`). Files
-    /// copied in Explorer are no text: they paste nothing, as in Electron.
+    /// saved as a file and pasted as that file's path (`file_paste`). Files copied in Explorer are
+    /// no text: they paste nothing.
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         let item = cx.read_from_clipboard();
         match item.as_ref().and_then(file_paste::clipboard_text) {
@@ -1929,9 +1926,9 @@ impl TerminalView {
         }
     }
 
-    /// Every paste goes through here (Electron's one funnel): text that would send several
-    /// lines, or holds a control key while bracketed paste is off, asks first
-    /// (`warnMultilinePaste`); "Always paste" pastes and stops asking for good.
+    /// Every paste goes through here: text that would send several lines, or holds a control key
+    /// while bracketed paste is off, asks first (`warnMultilinePaste`); "Always paste" pastes and
+    /// stops asking for good.
     pub fn paste_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if text.is_empty() {
             return;
@@ -1978,8 +1975,8 @@ impl TerminalView {
         // u32::MAX lines, which the Page keys below would send one per five rows.
         let screen = f32::from(self.placement.get().grid.1.max(1));
         let lines = lines.clamp(-screen, screen);
-        // `settings.fullscreenWheel` "page": a full-screen program that did not take the mouse
-        // gets Page Up/Down, one per five rows (Electron's `pageKeysFor`); Shift is left alone.
+        // `settings.fullscreenWheel` "page": a full-screen program that did not take the mouse gets
+        // Page Up/Down, one per five rows; Shift is left alone.
         let page = crate::config::setting_value(cx, "fullscreenWheel").and_then(|v| v.as_str());
         if page == Some("page")
             && self.terminal.alt_screen()
@@ -2184,7 +2181,7 @@ impl Render for TerminalView {
             )
             .children(link_hint)
             // Last: gpui draws a later child over an earlier one, so the cells' text and
-            // backgrounds stay under the bar, as xterm's do under Electron's `.find-box`.
+            // backgrounds stay under the bar.
             .children(find_bar)
     }
 }
@@ -2513,9 +2510,8 @@ fn paint(
     }
 }
 
-/// Opens a web link in the browser: http(s) only, as Electron's preload allows (terminal output
-/// is half trusted). Debug builds with `TRUNKR_LINK_LOG` set only log it, for checks that must
-/// not open a browser.
+/// Opens a web link in the browser: http(s) only (terminal output is half trusted). Debug builds
+/// with `TRUNKR_LINK_LOG` set only log it, for checks that must not open a browser.
 pub(crate) fn open_link(url: &str, cx: &mut App) {
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {

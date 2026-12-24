@@ -1,11 +1,11 @@
-//! The right panel's Files tab (Electron's `files-panel.ts`, gotcha #16): the active workspace's
-//! folder as a tree that reads a folder level when it opens, file operations on its rows' menu,
-//! and the file a click opens, as a document over the panes ([`doc`]). The folder comes from the
-//! workspace id, never from the view: its root on this device, or a folder picked here in the
-//! system's dialog for the session. Every file operation is `trunkr_core::workspace_files`',
-//! behind its guards, and runs off the UI thread: a big folder deleted or a slow share stalls no
-//! window. While the panel shows or a file is open, the folder and the file are looked at again
-//! every two seconds, and an open file with nothing unsaved follows the disk.
+//! The right panel's Files tab: the active workspace's folder as a tree that reads a folder level
+//! when it opens, file operations on its rows' menu, and the file a click opens, as a document over
+//! the panes ([`doc`]). The folder comes from the workspace id, never from the view: its root on
+//! this device, or a folder picked here in the system's dialog for the session. Every file
+//! operation is `trunkr_core::workspace_files`', behind its guards, and runs off the UI thread: a
+//! big folder deleted or a slow share stalls no window. While the panel shows or a file is open,
+//! the folder and the file are looked at again every two seconds, and an open file with nothing
+//! unsaved follows the disk.
 
 pub(crate) mod doc;
 
@@ -37,15 +37,15 @@ use crate::workspace::side_panel::{DocEvent, SideContext, SideTabView};
 use doc::{DocOut, FileDoc};
 
 /// Folders picked with "Change folder", per workspace, for this session: the Files tab browses
-/// them, and a pane's printed paths are files of them (Electron's `effectiveRoot`).
+/// them, and a pane's printed paths are files of them.
 #[derive(Default)]
 pub struct PickedRoots(HashMap<String, PathBuf>);
 
 impl gpui::Global for PickedRoots {}
 
 /// The folder workspace `id`'s files are under on this device: one picked this session, else its
-/// own; `None` for a workspace this device has no folder for. From the id, never from a view
-/// (gotcha #16). A plain tab's [`pane_folder_key`] (#485) is its pane's folder, or one picked.
+/// own; `None` for a workspace this device has no folder for. From the id, never from a view. A
+/// plain tab's [`pane_folder_key`] (#485) is its pane's folder, or one picked.
 pub fn effective_root(id: &str, cx: &App) -> Option<PathBuf> {
     let config = cx.try_global::<AppConfig>().map(|c| &c.0.config)?;
     let none = HashMap::new();
@@ -68,7 +68,7 @@ fn pane_folder(id: &str) -> Option<PathBuf> {
     id.strip_prefix(PANE_FOLDER).map(PathBuf::from)
 }
 
-/// How often the folder and the open file are looked at again (Electron watches the folder).
+/// How often the folder and the open file are looked at again.
 // shortcut: a poll of the open folders, not a file system watcher (none is in Cargo.lock); a
 // watcher once trees get deep enough for the listing to cost.
 const POLL: Duration = Duration::from_secs(2);

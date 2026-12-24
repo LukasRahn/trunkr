@@ -1,8 +1,7 @@
-//! The Files panel's side of the disk (Electron's `src/main/workspace-files.ts` at 1d9af70f,
-//! gotcha #16): one folder level for the tree, a strict read, a save that keeps the line endings
-//! and refuses to replace a newer file, create / rename / move / delete, and which paths printed in
-//! a pane may link here. Everything takes an absolute `root` and a path relative to it; the root
-//! comes from the workspace id ([`files_root`]), never from the view.
+//! The Files panel's side of the disk: one folder level for the tree, a strict read, a save that
+//! keeps the line endings and refuses to replace a newer file, create / rename / move / delete, and
+//! which paths printed in a pane may link here. Everything takes an absolute `root` and a path
+//! relative to it; the root comes from the workspace id ([`files_root`]), never from the view.
 //!
 //! Two guards stand before every file system call: [`safe_resolve`] (lexical: `..` cannot climb
 //! out) and [`safe_resolve_real`] (a symlink inside the root cannot point out). Containment is
@@ -123,9 +122,9 @@ impl From<io::Error> for FileError {
 // ---- the root -----------------------------------------------------------------------------------
 
 /// The folder the Files panel browses for workspace `id`: the session's browse-root override (a
-/// folder picked in the app's own dialog), else this device's re-link of the workspace's `rootCwd`
-/// (gotcha #20). `None` for an unknown id, override or not, so a deleted workspace's folder is no
-/// longer reachable through it.
+/// folder picked in the app's own dialog), else this device's re-link of the workspace's `rootCwd`.
+/// `None` for an unknown id, override or not, so a deleted workspace's folder is no longer
+/// reachable through it.
 pub fn files_root(
     config: &Map<String, Value>,
     id: &str,
@@ -185,9 +184,9 @@ pub fn safe_resolve(root: &Path, rel: &str) -> Option<PathBuf> {
 /// The spelling of the folded, absolute path `p` ([`resolve`]) to hand the file system: every file
 /// system call here goes through it. On Windows a plain path is rewritten before it is opened: a
 /// trailing dot or space goes (`ws\...` is `ws` itself, `notes.` is `notes`), and `nul`, `con`, …
-/// name devices in every folder. Node opens every path namespaced (`\\?\`), so Electron acts on the
-/// very entry the tree shows; so does this. A namespaced path takes each component literally, `/`
-/// included, which is why `p` must already be folded. Elsewhere `p` itself.
+/// name devices in every folder. A namespaced path (`\\?\`) reaches the very entry the tree shows.
+/// It path takes each component literally, `/` included, which is why `p` must already be folded.
+/// Elsewhere `p` itself.
 #[cfg(windows)]
 pub fn on_disk(p: &Path) -> PathBuf {
     use std::ffi::OsString;
@@ -535,8 +534,7 @@ pub fn rename(root: &Path, from_rel: &str, to_rel: &str) -> Result<(), FileError
 }
 
 /// Whether two paths are one entry, for a case-only rename. A link and what it points at are two:
-/// renamed onto its target, the link would replace it (Electron's check follows the link and lets
-/// that through). A failed stat says no.
+/// renamed onto its target, the link would replace it. A failed stat says no.
 fn same_file(a: &Path, b: &Path) -> bool {
     let link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
     !link(a) && !link(b) && same_target(a, b)
@@ -1288,7 +1286,7 @@ mod tests {
         #[test]
         fn a_name_windows_would_trim_never_reaches_the_root_or_its_neighbour() {
             // A plain Win32 path drops trailing dots and spaces: `ws\...` IS `ws`, `notes.` IS
-            // `notes`. Node namespaces its paths (`\\?\`), so Electron deletes nothing here.
+            // `notes`. A namespaced path (`\\?\`) deletes nothing here.
             let (_parent, root) = setup();
             for rel in ["...", " ", ". ", "notes.", "notes "] {
                 assert_eq!(delete(&root, rel), Ok(()), "{rel:?}: nothing there, so done");
@@ -1315,8 +1313,7 @@ mod tests {
 
         #[test]
         fn a_junction_out_of_the_root_is_refused_everywhere() {
-            // Electron runs this one on Windows too: the test that goes red without
-            // safeResolveReal.
+            // The test that goes red without the real path's check.
             let (parent, root) = setup();
             junction(&root.join("linkdir"), &parent.path().join("outside"));
             assert_eq!(list_dir(&root, "linkdir"), None);

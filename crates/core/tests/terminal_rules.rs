@@ -1,8 +1,8 @@
-//! The terminal rules (`zoom`, `osc`, `paste`, `contrast`) against the Electron app's own code and
-//! xterm.js's: the generator's random inputs from `FIXTURE_SEED`, compared as JSON text with their
-//! answers, frozen as hashes in `fixtures/terminal-rules-electron.json`. Electron's
-//! `pastePreview` texts were frozen without their lone surrogate halves, the one documented
-//! difference: `paste_preview_lines` drops a pair the cut would split.
+//! The terminal rules (`zoom`, `osc`, `paste`, `contrast`) against frozen answers of the app's
+//! first version and of xterm.js: the generator's random inputs from `FIXTURE_SEED`, compared as
+//! JSON text with them, as hashes in `fixtures/terminal-rules.json`. The paste preview's texts were
+//! frozen without their lone surrogate halves: `paste_preview_lines` drops a pair the cut would
+//! split.
 
 mod common;
 
@@ -189,7 +189,7 @@ fn fixed_cases() -> Vec<Value> {
         // Length 0: JavaScript's `slice(0, -1)`.
         json!({"fn": "pastePreview", "text": "abc\ndef", "max": 3, "len": 0}),
         json!({"fn": "pastePreview", "text": "abc", "max": 1, "len": 1}),
-        // The cut through an emoji: Electron keeps half of it, taken out before comparing.
+        // The cut through an emoji: the frozen text has none of it.
         json!({"fn": "pastePreview", "text": "ab\u{1f600}cd", "max": 1, "len": 4}),
         json!({"fn": "osc52", "data": "c;?"}),
         json!({"fn": "osc52", "data": "c;\taGk=\r\n"}),
@@ -208,7 +208,7 @@ fn rgb(v: &Value) -> Rgb {
     Rgb { r: c(0), g: c(1), b: c(2) }
 }
 
-/// One case through the native code.
+/// One case through the code.
 fn run(c: &Value) -> String {
     let s = |key: &str| c[key].as_str().unwrap();
     let f = |key: &str| c[key].as_f64().unwrap();
@@ -243,34 +243,31 @@ fn run(c: &Value) -> String {
     to_pretty(&out)
 }
 
-fn compare(cases: &[Value], electron: &[String], hashed: bool) {
-    assert_eq!(cases.len(), electron.len());
+fn compare(cases: &[Value], golden: &[String], hashed: bool) {
+    assert_eq!(cases.len(), golden.len());
     let mut differ = 0;
-    for (case, want) in cases.iter().zip(electron) {
+    for (case, want) in cases.iter().zip(golden) {
         let text = run(case);
         let got = if hashed { digest(&text) } else { text.clone() };
         if &got != want {
             differ += 1;
             if differ <= 5 {
-                eprintln!("{case}\n--- native:\n{text}\n--- electron:\n{want}\n");
+                eprintln!("{case}\n--- now:\n{text}\n--- golden:\n{want}\n");
             }
         }
     }
-    assert_eq!(differ, 0, "{differ} of {} cases differ from Electron", cases.len());
+    assert_eq!(differ, 0, "{differ} of {} cases differ from the frozen answers", cases.len());
 }
 
 const FIXTURE_SEED: u64 = 0x1370_0011;
 const FIXTURE_CASES: usize = 3000;
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("terminal-rules-electron.json")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("terminal-rules.json")
 }
 
 #[test]
-fn every_rule_answers_as_electrons() {
+fn every_rule_answers_as_frozen() {
     let frozen: Value = serde_json::from_str(&std::fs::read_to_string(fixture()).unwrap()).unwrap();
     let cases = cases(FIXTURE_SEED, FIXTURE_CASES);
     assert_eq!(

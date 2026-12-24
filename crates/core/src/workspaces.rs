@@ -1,8 +1,7 @@
-//! Saved workspaces in the config (Electron's `src/shared/workspaces.ts` at 1d9af70f), on the
-//! config's own JSON. An entry is an object kept in its key order with every field this app does
-//! not know, and a change is the spread JavaScript makes: a key keeps its place, a new one goes
-//! last, a dropped one closes the gap. That keeps an entry byte-identical to what Electron would
-//! write, which the sync merge compares.
+//! Saved workspaces in the config, on the config's own JSON. An entry is an object kept in its key
+//! order with every field this app does not know, and a change is the spread JavaScript makes: a
+//! key keeps its place, a new one goes last, a dropped one closes the gap. That keeps an unchanged
+//! entry byte-identical, which the sync merge compares.
 //!
 //! `pinned` and `hidden` are `true` or absent, never `false` (a `false` would read as an edit to
 //! the merge); readers test `== true`, so a malformed value from a peer never counts.
@@ -42,9 +41,7 @@ fn id_of(w: &Value) -> Option<&str> {
     w.get("id").and_then(Value::as_str)
 }
 
-/// `lastOpenedAt`; 0 where a hand-edited entry has none. Deliberately not Electron's answer
-/// there: JavaScript compares `undefined` as neither older nor newer, so such an entry's place in
-/// the list decides; here it is simply the oldest.
+/// `lastOpenedAt`; 0 where a hand-edited entry has none: it is the oldest.
 fn opened_at(w: &Value) -> f64 {
     w.get("lastOpenedAt").and_then(Value::as_f64).unwrap_or(0.0)
 }
@@ -300,9 +297,9 @@ pub fn edit(
     })
 }
 
-/// A new workspace as the wizard creates it (Electron's `createWorkspace`): `{id, name, rootCwd,
-/// grid, lastOpenedAt}`, then `startCommand` and `shell` when given, then the `tree` when a pane
-/// has picks of its own (without one, the grid opens it).
+/// A new workspace as the wizard creates it: `{id, name, rootCwd, grid, lastOpenedAt}`, then
+/// `startCommand` and `shell` when given, then the `tree` when a pane has picks of its own (without
+/// one, the grid opens it).
 #[allow(clippy::too_many_arguments)]
 pub fn new_workspace(
     id: &str,
@@ -332,15 +329,14 @@ pub fn new_workspace(
     Value::Object(w)
 }
 
-/// An open tab saved as a workspace (Electron's `saveTabAsWorkspace`): its tree is the layout, the
-/// grid a harmless 1×1.
+/// An open tab saved as a workspace: its tree is the layout, the grid a harmless 1×1.
 pub fn from_tab(id: &str, name: &str, root_cwd: &str, tree: &Node, now_ms: u64) -> Value {
     serde_json::json!({"id": id, "name": name, "rootCwd": root_cwd, "grid": {"rows": 1, "cols": 1},
         "tree": tree, "lastOpenedAt": now_ms})
 }
 
-/// A name for a new or renamed entry against the existing ones (Electron's `validateUniqueName`):
-/// the message for the form, or `None` when it is fine. `noun` is `workspace`, `profile`, ….
+/// A name for a new or renamed entry against the existing ones: the message for the form, or `None`
+/// when it is fine. `noun` is `workspace`, `profile`, ….
 // shortcut: Rust's `trim`, here and in `edit`, not JavaScript's; they differ only in U+0085 and
 // U+FEFF at the ends of a name or command.
 pub fn validate_unique_name(name: &str, existing: &[&str], noun: &str) -> Option<String> {
@@ -489,8 +485,8 @@ mod tests {
         serde_json::to_string(v).unwrap()
     }
 
-    /// Equal as JSON text, key order included: serde_json's map equality ignores the order, and
-    /// the order is what keeps an entry byte-identical to Electron's.
+    /// Equal as JSON text, key order included: serde_json's map equality ignores the order, and the
+    /// order is part of what the sync merge compares.
     #[track_caller]
     fn same(a: &Value, b: &Value) {
         assert_eq!(text(a), text(b));
@@ -614,10 +610,9 @@ mod tests {
         same(&list(&upsert(&cfg(vec![]), &ws("a", 0), 50))[0], &ws("a", 0));
     }
 
-    /// The wizard's workspace, through the grid and the list, is the JSON Electron writes for the
-    /// same picks, key for key.
+    /// The wizard's workspace, through the grid and the list, is this JSON, key for key.
     #[test]
-    fn a_created_workspace_is_written_as_electron_writes_it() {
+    fn a_created_workspace_is_written_key_for_key() {
         use crate::wizard::{Cells, PaneMeta, slice_cells};
         let mut cells = Cells::new();
         let ssh = json!({"kind": "profile", "id": "p1"});

@@ -1,9 +1,8 @@
-//! The sidebar (Electron's `clean-sidebar.ts` and `styles/80-sidebar.css`): one line
-//! per tab, its panes under it joined by tree lines while it has more than one, the saved
-//! workspaces, and the account button at its foot. Nothing moves when the mouse crosses a row: a
-//! row's dot and count trade places with its buttons. A dot is the most urgent agent status of
-//! its panes, and a pane row says its state in a word too. An open workspace is listed once,
-//! under Workspaces (gotcha #19).
+//! The sidebar: one line per tab, its panes under it joined by tree lines while it has more than
+//! one, the saved workspaces, and the account button at its foot. Nothing moves when the mouse
+//! crosses a row: a row's dot and count trade places with its buttons. A dot is the most urgent
+//! agent status of its panes, and a pane row says its state in a word too. An open workspace is
+//! listed once, under Workspaces.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -687,7 +686,7 @@ impl Workspace {
     }
 
     /// A tab row's title: the inline field while it is being renamed, else the name, which a
-    /// double-click renames (`clean-sidebar.ts`'s `rename`).
+    /// double-click renames.
     fn tab_title(
         &self,
         index: usize,
@@ -698,7 +697,7 @@ impl Workspace {
         if let Some(Rename { field, .. }) =
             self.renaming.as_ref().filter(|r| r.what == Renamed::Tab(first))
         {
-            // `.sb-edit`: as wide as the name was.
+            // As wide as the name was.
             return div().flex_1().min_w(px(0.0)).child(field.clone()).into_any_element();
         }
         div()
@@ -716,7 +715,7 @@ impl Workspace {
     }
 }
 
-/// Which menu a row's right click opens (`sidebar-menus.ts`).
+/// Which menu a row's right click opens.
 #[derive(Clone)]
 enum RowMenu {
     /// A plain tab, named by a pane in it.
@@ -939,10 +938,9 @@ impl Workspace {
         self.row_menu_items(&menu, true, cx)
     }
 
-    /// The row menus of `sidebar-menus.ts`: a plain tab's, an open workspace's, a closed one's and
-    /// a hidden one's (#582), and a put-away tab's (#763). No shortcuts: a chord acts on the
-    /// active tab, not on this row. From Home (`home`), the rows that act on an open workspace's
-    /// tab switch to it first.
+    /// The row menus: a plain tab's, an open workspace's, a closed one's and a hidden one's (#582),
+    /// and a put-away tab's (#763). No shortcuts: a chord acts on the active tab, not on this row.
+    /// From Home (`home`), the rows that act on an open workspace's tab switch to it first.
     fn row_menu_items(&self, menu: &RowMenu, home: bool, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let this = cx.weak_entity();
         let item = |label: &'static str, f: Act| {
@@ -964,9 +962,8 @@ impl Workspace {
         let config = cx.try_global::<AppConfig>().map(|c| c.0.config.clone()).unwrap_or_default();
         match menu.clone() {
             RowMenu::Tab(pane) => {
-                // A plain tab with a pane in it, one too (#642; Electron's `canSaveAsWorkspace`
-                // wanted two). One whose panes are all out in windows of their own has nothing to
-                // save: the click would do nothing.
+                // A plain tab with a pane in it, one too (#642). One whose panes are all out in
+                // windows of their own has nothing to save: the click would do nothing.
                 let tab = self.tab_index_of_pane(pane).and_then(|i| self.tabs.tab(i));
                 let can_save = tab.is_some_and(|t| {
                     t.workspace_id.is_none() && !layout::panes(&t.tree).is_empty()
@@ -1122,13 +1119,13 @@ fn menu_row(row: MenuRow, id: &str, cx: &Context<Workspace>) -> MenuItem {
     }
 }
 
-/// A synced workspace whose folder is missing on this device (gotcha #20): a danger-tinted tag
-/// that re-links on click (`.sb-warn-tag`).
+/// A synced workspace whose folder is missing on this device: a danger-tinted tag that re-links on
+/// click.
 fn relink_tag(t: &ChromeTheme, compact: bool) -> Stateful<Div> {
     div()
         .id("relink")
         .flex_none()
-        // The ⚠ alone sits tighter (`.nav-relink-compact`).
+        // The ⚠ alone sits tighter.
         .px(px(if compact { 4.0 } else { 5.0 }))
         .rounded(trunkr_ui::rpx(4.0))
         .border_1()
@@ -1142,8 +1139,7 @@ fn relink_tag(t: &ChromeTheme, compact: bool) -> Stateful<Div> {
         .child(if compact { "\u{26a0}" } else { "\u{26a0} re-link" })
 }
 
-/// The heading of a group of rows that folds them (`.nav-closed`): chevron, word, count, and a
-/// line to the edge.
+/// The heading of a group of rows that folds them: chevron, word, count, and a line to the edge.
 fn group_heading(label: &'static str, rows: usize, folded: bool, t: &ChromeTheme) -> Stateful<Div> {
     let chevron = icon(icons::CHEVRON, 12.0)
         .text_color(hsla(t.text_faint))
@@ -1192,7 +1188,7 @@ fn pointed_ring(radius: f32, id: (&'static str, usize), t: &ChromeTheme) -> Div 
         .border_color(hsla(t.accent))
 }
 
-/// A row's count (`.nav-count`).
+/// A row's count.
 fn count(n: usize, t: &ChromeTheme) -> Div {
     div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(n.to_string())
 }
@@ -1239,8 +1235,8 @@ fn on_fill(colour: Rgba, on: Rgba, t: &ChromeTheme) -> Rgba {
     if on == t.bg || on == t.bg_active { colour } else { colour.visible_on(on) }
 }
 
-/// A status mark (`.nav-dot`): its state's shape in its colour (#752), a hollow ring while
-/// quiet, so the marks of a list line up. `on`: the row's ground.
+/// A status mark: its state's shape in its colour (#752), a hollow ring while quiet, so the marks
+/// of a list line up. `on`: the row's ground.
 fn dot(status: Option<RowStatus>, on: Rgba, t: &ChromeTheme) -> Div {
     let colour = on_fill(status.map_or(t.text_faint, |s| t.state(s.dot_color())), on, t);
     div().flex_none().child(trunkr_ui::mark(super::pulse::mark_shape(status), colour, on, MARK))
@@ -1255,9 +1251,9 @@ const ROW_LINE: f32 = 22.0;
 /// A pane row's ×: what its tail keeps room for.
 const PANE_CLOSE: f32 = 20.0;
 
-/// A pane row's word for its state (`.nav-word`): faint while its agent works, in the status's
-/// colour for what wants a look, the badge the header and Activity show while it waits on the
-/// user (#752); capped so a long label cannot push the row.
+/// A pane row's word for its state: faint while its agent works, in the status's colour for what
+/// wants a look, the badge the header and Activity show while it waits on the user (#752); capped
+/// so a long label cannot push the row.
 fn word(
     pane: PaneId,
     text: String,
@@ -1314,7 +1310,7 @@ fn swap(group: &'static str, min: f32, rest: Div, acts: impl IntoElement) -> Div
         )
 }
 
-/// A row's × or ＋ (`.nav-btn`).
+/// A row's × or ＋.
 fn nav_button(
     id: impl Into<gpui::ElementId>,
     side: f32,
@@ -1384,9 +1380,9 @@ fn rail_card(t: &ChromeTheme, cx: &App) -> Div {
         }))
 }
 
-/// The account button (`.sb-me`): avatar · name · one status line · ▾, at the foot of the
-/// sidebar and of Home's actions. A click opens its menu (`openAccountMenu`, #579): the account,
-/// its sync, Settings and help, the same at both feet.
+/// The account button: avatar · name · one status line · ▾, at the foot of the sidebar and of
+/// Home's actions. A click opens its menu (`openAccountMenu`, #579): the account, its sync,
+/// Settings and help, the same at both feet.
 pub(super) fn account_button(home: bool, t: &ChromeTheme, cx: &App) -> Tip {
     let m = crate::account::button_model(cx);
     let line = || div().overflow_hidden().whitespace_nowrap().text_ellipsis();
@@ -1410,8 +1406,8 @@ pub(super) fn account_button(home: bool, t: &ChromeTheme, cx: &App) -> Tip {
         .cursor_pointer()
         .text_size(px(tokens::UI_FONT_MD))
         .on_click(|e: &ClickEvent, window, cx| account_menu(e.position(), window, cx))
-        // The menu opens off the button itself, not off the click (Electron's `openAccountMenu`),
-        // and a press on it closes the menu (#860).
+        // The menu opens off the button itself, not off the click, and a press on it closes the
+        // menu (#860).
         .child(menu_anchor(Align::Left))
         .child(avatar)
         .child(
@@ -1436,7 +1432,7 @@ pub(super) fn account_button(home: bool, t: &ChromeTheme, cx: &App) -> Tip {
                 .text_color(hsla(t.text_faint))
                 .child("▾"),
         );
-    // Its fill and text ease in (`.sb-me`'s transition).
+    // Its fill and text ease in.
     let look = HoverLook::bg(Rgba::hexa(0, 0.0), t.hover).fg(t.text_dim, t.text);
     let button = hovering(id, button, look);
     Tip::new(if home { "home-account-tip" } else { "account-tip" }, tip, button)

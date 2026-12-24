@@ -1,6 +1,5 @@
-//! The workspace wizard (Electron's `workspace-wizard.ts`, `workspace-wizard-pane-bar.ts` and
-//! `styles/62-wizard.css`): a page where the panes go, in three steps (1 Basics › 2 Layout ›
-//! 3 Commands) to create a workspace, and two to edit one, whose layout is the saved one. The picks
+//! The workspace wizard: a page where the panes go, in three steps (1 Basics › 2 Layout › 3
+//! Commands) to create a workspace, and two to edit one, whose layout is the saved one. The picks
 //! and what they turn into are `trunkr_core::wizard`; this is the view.
 
 use std::path::Path;
@@ -55,7 +54,7 @@ pub fn bindings() -> Vec<KeyBinding> {
 const FOLDER_HINT: &str =
     "Type cd .., cd src or cd ~ and press Enter. The folder above moves with it.";
 const WINDOWS: bool = cfg!(windows);
-/// `.wiz`'s width and its padding above the head.
+/// The page's width and its padding above the head.
 const WIDTH: f32 = 860.0;
 const PAD_TOP: f32 = 56.0;
 /// How long the Copy button says "Copied".
@@ -737,7 +736,7 @@ impl Wizard {
         let meta = self.cells.get(&self.selected).cloned().unwrap_or_default();
         let on_connect = self.on_connect(self.selected);
         // An SSH pane's command is typed on the host after login, and an emptied field falls back
-        // to its profile's (`workspace-wizard-pane-bar.ts`).
+        // to its profile's.
         let hint = match (&meta.ssh, &on_connect) {
             (None, _) => LOCAL_PANE_HINT.to_owned(),
             (Some(_), Some(c)) => format!("empty = the profile's On connect: {c}"),
@@ -970,7 +969,7 @@ fn hint(text: impl Into<SharedString>, error: bool, t: &ChromeTheme) -> Div {
         .child(text.into())
 }
 
-/// A card of fields (`.wiz-fields`).
+/// A card of fields.
 fn card(t: &ChromeTheme) -> Div {
     div()
         .flex()
@@ -983,7 +982,7 @@ fn card(t: &ChromeTheme) -> Div {
         .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
 }
 
-/// A grid size or a group (`.start-preset`, `.wiz-group`).
+/// A grid size or a group.
 fn preset(
     id: impl Into<gpui::ElementId>,
     text: String,
@@ -1009,7 +1008,7 @@ fn preset(
         .child(text)
 }
 
-/// A chip of the pane bar (`.wiz-prop`): `label value ▾`, tinted when it differs from the default.
+/// A chip of the pane bar: `label value ▾`, tinted when it differs from the default.
 fn prop(
     id: &'static str,
     key: Option<&str>,
@@ -1167,7 +1166,7 @@ impl Wizard {
                 button("choose", "Choose\u{2026}")
                     .on_press(cx.listener(|this, _, _, cx| this.choose(cx))),
             );
-        // The context menu's look (`.ctx-menu`, `.ctx-item`): `--hover` rows, the popover shadow.
+        // The context menu's look: rows in `hover`, the popover shadow.
         let suggestions = (!self.suggestions.is_empty()).then(|| {
             let hover = t.hover;
             let rows = self.suggestions.iter().enumerate().map(|(i, (_, name))| {

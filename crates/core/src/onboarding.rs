@@ -1,12 +1,9 @@
-//! Onboarding's UI-free half (Electron's `src/shared/whats-new.ts`, `changelog.ts`,
-//! `tour-steps.ts`, `secure-storage.ts` and `community.ts`, and the boot decisions of
-//! `src/renderer/main.ts` and `app-shell.ts`, at 1d9af70f): which card a launch puts up, the
-//! release notes it shows, the tour's steps and the keystore notice. An empty answer means no card
-//! at all, never an empty one.
+//! Onboarding's UI-free half: which card a launch puts up, the release notes it shows, the tour's
+//! steps and the keystore notice. An empty answer means no card at all, never an empty one.
 //!
-//! The flags live in the config's `ui`, as Electron keeps them: `welcomeSeen`, `tourDone`,
-//! `lastSeenVersion`. `ui` does not ride sync, so two devices on different versions never
-//! overwrite each other's. Whoever writes `ui` back must keep all three, or the cards return.
+//! The flags live in the config's `ui`: `welcomeSeen`, `tourDone`, `lastSeenVersion`. `ui` does not
+//! ride sync, so two devices on different versions never overwrite each other's. Whoever writes
+//! `ui` back must keep all three, or the cards return.
 
 use crate::js::js_space;
 use crate::keybindings::{Action, PaneRow, ResolvedBindings, chord_tokens, pane_keymap_rows};
@@ -33,8 +30,7 @@ pub struct UiFlags {
 }
 
 impl UiFlags {
-    /// Only a real `true` counts. A hand-edited `"yes"` reads as not yet, where Electron would
-    /// take it as a truthy `tourDone`.
+    /// Only a real `true` counts. A hand-edited `"yes"` reads as not yet.
     pub fn from_ui(ui: &Value) -> UiFlags {
         let flag = |key: &str| ui.get(key).and_then(Value::as_bool) == Some(true);
         UiFlags {
@@ -129,8 +125,8 @@ pub struct Release {
 /// The bundled release notes, newest first; the release bump adds the new entry here. Notes are
 /// about what the app does for the user, 2-5 per release, English like the rest of the UI.
 ///
-/// The native app continues Electron's version line (#36), from 0.60.0. Electron's entries describe
-/// the Electron builds and are not carried over: a user coming from 0.57 sees this app's notes.
+/// The versions go on from the app before this one, whose own notes are not carried over: the list
+/// starts with 0.60.0.
 pub const CHANGELOG: &[Release] = &[
     Release {
         version: "0.64.0",
@@ -427,11 +423,11 @@ const SPLIT_UNBOUND: &str =
     "We just split the tab (header right-click → Split). Drag a divider to resize.";
 
 /// The tour's twelve steps. Chord labels come from the resolved bindings, the ones that fire:
-/// `app_chord` gives the key tokens of an app action (`"new-tab"`, `"launcher"`, ...), `None`
-/// when unbound, and its chip drops out. `pane_row` gives the Settings keymap row of a pane action
-/// (`"split"`, `"focus"`, `"maximize"`, `"even"`, `"close"`); an unbound one points the reader
-/// at the pane header's right-click menu instead. Each card says one short line, shorter than
-/// Electron's paragraphs: the spotlight and the chips under it say the rest (#219).
+/// `app_chord` gives the key tokens of an app action (`"new-tab"`, `"launcher"`, ...), `None` when
+/// unbound, and its chip drops out. `pane_row` gives the Settings keymap row of a pane action
+/// (`"split"`, `"focus"`, `"maximize"`, `"even"`, `"close"`); an unbound one points the reader at
+/// the pane header's right-click menu instead. Each card says one short line: the spotlight and the
+/// chips under it say the rest (#219).
 pub fn tour_steps(
     app_chord: impl Fn(&str) -> Option<Vec<String>>,
     pane_row: impl Fn(&str) -> Option<TourKeys>,
@@ -556,8 +552,8 @@ pub fn tour_steps(
     ]
 }
 
-/// The tour's steps for the chords in force (Electron's `buildTourSteps`): an app action's chip is
-/// its bound chord, a pane step's row is the Settings keymap row.
+/// The tour's steps for the chords in force: an app action's chip is its bound chord, a pane step's
+/// row is the Settings keymap row.
 pub fn tour_steps_for(bindings: &ResolvedBindings) -> Vec<TourStep> {
     let rows = pane_keymap_rows(bindings);
     let app_chord = |id: &str| {
@@ -790,7 +786,7 @@ mod tests {
         s.split('+').map(str::to_owned).collect()
     }
 
-    /// The Windows defaults with the Alt pane modifier, as Electron's resolved bindings give them.
+    /// The Windows defaults with the Alt pane modifier.
     fn app_default(id: &str) -> Option<Vec<String>> {
         let chord = match id {
             "new-tab" => "Ctrl+T",
@@ -846,8 +842,8 @@ mod tests {
         let no_keys = ["welcome", "layout", "git", "agents", "finish"];
         for s in &steps {
             assert!(!s.title.is_empty() && !s.body.is_empty());
-            // One short line, two at most on the 360 px card: the user found Electron's ~200
-            // characters a wall of text (#219).
+            // One short line, two at most on the 360 px card: ~200 characters read as a wall of
+            // text (#219).
             assert!(s.body.encode_utf16().count() <= 70, "{} body is too long", s.id);
             assert_eq!(s.keys.is_empty(), no_keys.contains(&s.id), "{}", s.id);
         }

@@ -169,9 +169,9 @@ pub struct Parsed {
 }
 
 /// The themes the app ships beside the ten (#757), as theme files over one of them: offered in
-/// Settings after the ten, from no folder, so never synced and without a history. Their ids
-/// start with `:`, which no other theme's id does (the app skips a file of that name), so
-/// `settings.theme` stays one of the ten, which Electron and the other devices read.
+/// Settings after the ten, from no folder, so never synced and without a history. Their ids start
+/// with `:`, which no other theme's id does (the app skips a file of that name), so
+/// `settings.theme` stays one of the ten, which the other devices read.
 const BUNDLED: [(&str, &str); 1] = [(":soft", include_str!("themes/soft.json"))];
 
 /// The bundled themes (#757), by id.

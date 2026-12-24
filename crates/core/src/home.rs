@@ -1,5 +1,4 @@
-//! The Home page's lists, search and keyboard (Electron's `src/shared/home-lists.ts`,
-//! `home-nav.ts` and `recents.ts` at 1d9af70f). Two columns side by side, Workspaces and Recent
+//! The Home page's lists, search and keyboard. Two columns side by side, Workspaces and Recent
 //! folders; a selection is a column and an index into what that column shows right now.
 
 use crate::layout::Rect;
@@ -146,7 +145,7 @@ pub fn resume_hint(tabs: usize, sessions: usize) -> String {
     }
 }
 
-/// `config` with `path` at the front of its recents, once, at most `max` (Electron keeps 20).
+/// `config` with `path` at the front of its recents, once, at most `max`.
 pub fn add_recent(config: &Map<String, Value>, path: &str, max: usize) -> Map<String, Value> {
     let recents = config.get("recents").and_then(Value::as_array).map(Vec::as_slice);
     let others = recents.unwrap_or_default().iter().filter(|p| p.as_str() != Some(path));
@@ -167,7 +166,7 @@ pub fn pane_summary(w: &Value) -> String {
     format!("{}\u{d7}{}", n("rows"), n("cols"))
 }
 
-/// One cell of a workspace's layout preview, in fractions of the preview (`layout-thumb.ts`).
+/// One cell of a workspace's layout preview, in fractions of the preview.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Thumb {
     pub rect: Rect,
@@ -178,9 +177,9 @@ pub struct Thumb {
 /// The most cells a preview draws: an absurd grid stays a preview.
 pub const THUMB_CELLS: usize = 24;
 
-/// The preview of workspace `w`: its saved tree (normalized first, as every stored tree is), or
-/// for an entry from before trees its `rows × cols` grid, row by row. Only `direction: "row"`
-/// lays children side by side, as Electron's `thumbRects` reads a split.
+/// The preview of workspace `w`: its saved tree (normalized first, as every stored tree is), or for
+/// an entry from before trees its `rows × cols` grid, row by row. Only `direction: "row"` lays
+/// children side by side.
 pub fn thumb_rects(w: &Value) -> Vec<Thumb> {
     fn walk(node: &Value, area: Rect, out: &mut Vec<Thumb>) {
         if tree::is_leaf(node) {
@@ -225,7 +224,7 @@ pub fn thumb_rects(w: &Value) -> Vec<Thumb> {
     out
 }
 
-/// A row of a workspace's menu (Electron's `pinMenuItem` and `hideMenuItem`).
+/// A row of a workspace's menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuRow {
     Pin,
@@ -757,7 +756,7 @@ mod tests {
         Thumb { rect: Rect { x, y, w, h }, ssh }
     }
 
-    // `layout-thumb.test.ts`.
+    // The preview.
     #[test]
     fn a_preview_divides_the_square_by_the_saved_sizes() {
         let one = json!({"tree": {"type": "leaf", "id": "a"}});
@@ -841,7 +840,7 @@ mod tests {
         json!({ "workspaces": list }).as_object().unwrap().clone()
     }
 
-    // `workspace-actions.test.ts`: pinMenuItem.
+    // The pin row.
     #[test]
     fn the_pin_row_offers_what_the_entry_allows() {
         let null = Value::Null;

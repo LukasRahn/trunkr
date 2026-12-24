@@ -1,5 +1,5 @@
-//! The config the app runs on: loaded once at startup from the native data folder. Whatever goes
-//! wrong there, the app starts — on defaults.
+//! The config the app runs on: loaded once at startup from the data folder. Whatever goes wrong
+//! there, the app starts — on defaults.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -87,8 +87,8 @@ pub fn load_isolated(dir: &Path) -> ConfigFile {
     ConfigFile::open(&dir.join(CONFIG_FILE), p)
 }
 
-/// The config in the app's own data folder. The Electron app's folder is never read (#1127): a
-/// first start runs on defaults and asks nothing.
+/// The config in the app's own data folder. The folder of the app before this one is never read
+/// (#1127): a first start runs on defaults and asks nothing.
 pub fn load() -> ConfigFile {
     let p = Platform::current();
     match native_dir() {
@@ -334,7 +334,7 @@ pub(crate) mod tests {
     #[test]
     fn a_folder_that_cannot_be_created_still_starts_on_defaults() {
         let root = tempfile::tempdir().unwrap();
-        // A file where a parent folder should be: creating the native folder fails.
+        // A file where a parent folder should be: creating the data folder fails.
         let blocker = root.path().join("blocker");
         fs::write(&blocker, "").unwrap();
         let file = load_from(&blocker.join(names::DATA_DIR), WIN);

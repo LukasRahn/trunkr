@@ -1,10 +1,8 @@
-//! The remote tmux sessions of SSH keep-alive profiles (Electron's
-//! `src/shared/ssh-tmux-sessions.ts` at 1d9af70f, #562). Every keep-alive pane starts a
-//! session of ours on its host ([`ssh::keep_alive_command`]) and nothing ends one, so
-//! Settings lists them under the profile and ends the one the user picks. Here: the argv of the
-//! two one-off ssh calls, what their output means, and which sessions a pane of this app still
-//! uses. Never an automatic kill: a session that is only disconnected looks exactly like an
-//! orphaned one from outside.
+//! The remote tmux sessions of SSH keep-alive profiles. Every keep-alive pane starts a session of
+//! ours on its host ([`ssh::keep_alive_command`]) and nothing ends one, so Settings lists them
+//! under the profile and ends the one the user picks. Here: the argv of the two one-off ssh calls,
+//! what their output means, and which sessions a pane of this app still uses. Never an automatic
+//! kill: a session that is only disconnected looks exactly like an orphaned one from outside.
 
 use std::collections::HashSet;
 
@@ -15,12 +13,12 @@ use crate::names::TMUX_PREFIX;
 use crate::ssh::{self, is_valid_session_id};
 use crate::ssh_guard::{last_visible_line, strip_terminal_noise};
 
-/// One-off calls have no terminal: BatchMode makes ssh fail instead of asking (a profile that
-/// logs in by password only cannot be listed, and says so), ConnectTimeout bounds a dead host.
-/// They come first, so a profile's own option cannot turn them off (ssh keeps the first value).
-/// Beyond Electron: no pty and none of the user's `ssh_config` forwards, which a connected pane
-/// holds already (with `ExitOnForwardFailure` the list would fail while it runs), and never a
-/// ControlMaster of its own: a persisting one would outlive the call (a pane's master is used).
+/// One-off calls have no terminal: BatchMode makes ssh fail instead of asking (a profile that logs
+/// in by password only cannot be listed, and says so), ConnectTimeout bounds a dead host. They come
+/// first, so a profile's own option cannot turn them off (ssh keeps the first value). No pty and
+/// none of the user's `ssh_config` forwards, which a connected pane holds already (with
+/// `ExitOnForwardFailure` the list would fail while it runs), and never a ControlMaster of its own:
+/// a persisting one would outlive the call (a pane's master is used).
 const EXEC_ARGS: [&str; 9] = [
     "-T",
     "-o",
@@ -67,8 +65,8 @@ pub fn host_key_refusal(stderr: &str) -> Option<&'static str> {
     Some(if changed { HOST_KEY_CHANGED } else { HOST_KEY_HINT })
 }
 
-/// Whether a profile's panes run in tmux (`keepAlive`, truthy as Electron reads it), so it can
-/// leave sessions behind.
+/// Whether a profile's panes run in tmux (`keepAlive`, any truthy value), so it can leave sessions
+/// behind.
 pub fn keep_alive(p: &Value) -> bool {
     p.get("keepAlive").is_some_and(js_truthy)
 }
@@ -278,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn keep_alive_is_read_as_electron_reads_it() {
+    fn any_truthy_keep_alive_counts() {
         assert!(keep_alive(&profile()));
         assert!(keep_alive(&json!({"keepAlive": 1})));
         assert!(!keep_alive(&json!({"keepAlive": 0})));

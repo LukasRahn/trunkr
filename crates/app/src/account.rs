@@ -21,7 +21,7 @@ use trunkr_core::chrome::ChromeTheme;
 use trunkr_secrets::SafeStorage;
 use trunkr_ui::{hsla, toast_refused};
 
-/// The account's file in the data folder, next to the config (Electron's name).
+/// The account's file in the data folder, next to the config.
 const STORE_FILE: &str = "auth-store.json";
 
 pub struct Account {
@@ -67,9 +67,8 @@ pub fn button_model(cx: &App) -> ButtonModel {
     copy::button_model(&state(cx), crate::sync::shown(cx), clock_label, date_label)
 }
 
-/// The account's avatar, `size` px wide (`.sb-avatar`): the initial in the accent on an accent
-/// tint, hollow with no account. With Premium (#695) the gold ring goes around it, under the
-/// name `ring` gives it.
+/// The account's avatar, `size` px wide: the initial in the accent on an accent tint, hollow with
+/// no account. With Premium (#695) the gold ring goes around it, under the name `ring` gives it.
 pub fn avatar(
     initial: Option<String>,
     ring: Option<&'static str>,

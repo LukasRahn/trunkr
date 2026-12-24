@@ -220,8 +220,8 @@ pub fn frame_from_config(config: &Config) -> FrameSize {
     FrameSize::parse(size)
 }
 
-/// The config's theme. Anything but a known id is Graphite, as Electron's `getTheme` decides
-/// (#5's repair already turns an unknown id into `graphite` on load).
+/// The config's theme. Anything but a known id is Graphite (#5's repair already turns an unknown id
+/// into `graphite` on load).
 pub fn from_config(config: &Config) -> ThemeId {
     config
         .get("settings")

@@ -1,7 +1,6 @@
-//! Settings › Admin (Electron's `settings-admin.ts` at 1d9af70f): the accounts with Disable /
-//! Enable and Sign out, the invite codes, and the step-up cards the server asks for. Only an
-//! admin's panel lists the page, and that is UI gating only: the server authorizes every call,
-//! and the lists are always pulled fresh from it.
+//! Settings › Admin: the accounts with Disable / Enable and Sign out, the invite codes, and the
+//! step-up cards the server asks for. Only an admin's panel lists the page, and that is UI gating
+//! only: the server authorizes every call, and the lists are always pulled fresh from it.
 
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Entity, SharedString, Subscription, Window,
@@ -298,8 +297,8 @@ impl AdminPage {
     }
 }
 
-/// An account or invite row (`.acct-row`): a logo if it has one (#708), the name, a meta line that
-/// gives way first, buttons.
+/// An account or invite row: a logo if it has one (#708), the name, a meta line that gives way
+/// first, buttons.
 pub(super) fn list_row(
     lead: Option<AnyElement>,
     name: String,

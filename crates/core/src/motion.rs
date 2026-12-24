@@ -1,10 +1,9 @@
 //! Motion (#192): whether the UI animates and how fast. UI-free; the `trunkr_ui::motion` global
 //! applies it, and every animation takes its duration from there.
 //!
-//! Two settings of the native app only: `motion` (`system`, `on`, `off`) and `motionSpeed`
-//! (`slow`, `normal`, `fast`). Absent means the default; Electron's repair keeps them as keys it
-//! does not know, so the shared config stays readable by both apps. (A `motionStyle` left from
-//! #192 is such a key now too: nothing reads it.)
+//! Two settings: `motion` (`system`, `on`, `off`) and `motionSpeed` (`slow`, `normal`, `fast`).
+//! Absent means the default. (A `motionStyle` left from
+//! #192 may still be in a config: nothing reads it.)
 
 use serde_json::Value;
 
@@ -14,15 +13,14 @@ pub const SPEED_KEY: &str = "motionSpeed";
 /// Settings › Appearance › Animations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
-    /// Follows the OS's "reduce motion" (Windows: Animation effects), as Electron's
-    /// `prefers-reduced-motion` does.
+    /// Follows the OS's "reduce motion" (Windows: Animation effects).
     #[default]
     System,
     On,
     Off,
 }
 
-/// How long an animation takes, against Electron's own timings.
+/// How long an animation takes, against its time at normal speed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Speed {
     Slow,
@@ -31,8 +29,8 @@ pub enum Speed {
     Fast,
 }
 
-/// Which way Electron moves an element as it comes in: a card drops in from above, a wizard step
-/// and a toast rise from below.
+/// Which way an element moves as it comes in: a card drops in from above, a wizard step and a toast
+/// rise from below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Above,
@@ -267,8 +265,8 @@ impl Tween {
     }
 }
 
-/// How far (px, right is positive) a shaking element is at `t` (0 to 1) of its shake: Electron's
-/// `auth-shake` keyframes, straight lines between them.
+/// How far (px, right is positive) a shaking element is at `t` (0 to 1) of its shake: keyframes,
+/// straight lines between them.
 pub fn shake_x(t: f32) -> f32 {
     const KEYS: [(f32, f32); 7] =
         [(0.0, 0.0), (0.1, -2.0), (0.3, 3.0), (0.5, -4.0), (0.7, 3.0), (0.9, -2.0), (1.0, 0.0)];
@@ -315,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_electrons() {
+    fn the_defaults_are_the_systems_and_normal() {
         let m = Motion::default();
         assert_eq!((m.mode, m.speed), (Mode::System, Speed::Normal));
     }
@@ -392,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shake_hits_electrons_keyframes_and_rests_at_both_ends() {
+    fn the_shake_hits_its_keyframes_and_rests_at_both_ends() {
         for (t, x) in [(0.0, 0.0), (0.1, -2.0), (0.3, 3.0), (0.5, -4.0), (0.7, 3.0), (0.9, -2.0)] {
             assert!((shake_x(t) - x).abs() < 1e-5, "{t}: {}", shake_x(t));
         }

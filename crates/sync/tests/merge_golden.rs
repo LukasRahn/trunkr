@@ -1,4 +1,4 @@
-//! The merge against frozen answers (`fixtures/sync-merge-electron.json`), and their generator:
+//! The merge against frozen answers (`fixtures/sync-merge.json`), and their generator:
 //! - the base x mine x theirs truth table for one entry,
 //! - the same table as one list, in every list field at once (so the order is pinned too),
 //! - the named list shapes,
@@ -16,7 +16,7 @@ const FIELDS: [&str; 5] = ["claudeAccounts", "sshProfiles", "sshGroups", "worksp
 const WINNERS: [&str; 2] = ["mine", "theirs"];
 
 fn golden() -> Value {
-    serde_json::from_str(include_str!("fixtures/sync-merge-electron.json")).unwrap()
+    serde_json::from_str(include_str!("fixtures/sync-merge.json")).unwrap()
 }
 
 /// The stamps that make `winner` the newer side: mine 20 vs theirs 10, or the other way round.

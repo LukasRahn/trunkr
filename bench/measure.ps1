@@ -142,7 +142,7 @@ try {
   # --- Memory ----------------------------------------------------------------------------------
   Say "## Memory (native)"
   Say ""
-  Say "App = the app's own processes; shells (PowerShell + its console host) are listed apart, they cost the same in both apps."
+  Say "App = the app's own processes; shells (PowerShell + its console host) are listed apart, they cost the same in any terminal."
   Say ""
   Say "| panes | app private (MB) | app working set (MB) | app processes | shells | shells private (MB) |"
   Say "|---|---|---|---|---|---|"

@@ -1,13 +1,12 @@
 //! What a pane is started with: its shell, folder, environment and run-on-open lines, from the
 //! pane's own picks and the settings, by the rules of `trunkr_core::shell`, and its Claude
-//! account's variables (`trunkr_pulse::accounts`). An SSH pane starts the system ssh instead
-//! (Electron's `pty:spawn` ssh branch): no shell, no account, its stored password through askpass
-//! or else the screen-reading autofill, and its run-on-open lines typed after login. With Pulse on
-//! a local pane also names the folder of the OpenCode plugin
-//! (`trunkr_pulse::opencode`). With the agent tools (flag `AGENT_TOOLS`) a local pane names
-//! their Claude Code plugin, gets its token (`crate::agent_tools`), and gives OpenCode their
-//! server in `OPENCODE_CONFIG_CONTENT` (#445). A command not confirmed on this device (one that
-//! came through Settings Sync or from outside Trunkr, `trunkr_core::confirmed_commands`,
+//! account's variables (`trunkr_pulse::accounts`). An SSH pane starts the system ssh instead: no
+//! shell, no account, its stored password through askpass or else the screen-reading autofill, and
+//! its run-on-open lines typed after login. With Pulse on a local pane also names the folder of the
+//! OpenCode plugin (`trunkr_pulse::opencode`). With the agent tools (flag `AGENT_TOOLS`) a local
+//! pane names their Claude Code plugin, gets its token (`crate::agent_tools`), and gives OpenCode
+//! their server in `OPENCODE_CONFIG_CONTENT` (#445). A command not confirmed on this device (one
+//! that came through Settings Sync or from outside Trunkr, `trunkr_core::confirmed_commands`,
 //! #500, #864) is not typed: the pane starts without it and says which one waits
 //! ([`Launch::held`]).
 
@@ -176,8 +175,8 @@ fn accounts_of(config: &Config) -> Vec<Value> {
 
 impl Launcher {
     /// `run`: `--run`, the run-on-open command in place of the setting's. `data_dir`: the data
-    /// folder this app runs on (`--data-dir`, else the native one), which keys the prompt queues
-    /// and holds askpass's socket and the SSH exit relay's captures; `None`: none of them.
+    /// folder this app runs on (`--data-dir`, else the user's), which keys the prompt queues and
+    /// holds askpass's socket and the SSH exit relay's captures; `None`: none of them.
     pub fn new(config: &Config, run: Option<String>, data_dir: Option<&Path>) -> Launcher {
         let inherited = crate::pulse::inherited_claude_config_dir().map(|(_, absolute)| absolute);
         let profiles = trunkr_home().map(|home| home.join("claude-profiles"));
@@ -191,8 +190,7 @@ impl Launcher {
             home_env: home_env(),
             which: Box::new(trunkr_term::which),
             scrub_claude_dir: scrub,
-            // The data folder's key: the native one adopted Electron's at the start
-            // (config::load); a `--data-dir` folder has its own, which sealed its secrets.
+            // The data folder's key, which sealed its secrets; a `--data-dir` folder has its own.
             decrypt: {
                 let dir = data_dir.map(Path::to_path_buf);
                 Arc::new(move |enc: &str| {
@@ -226,8 +224,8 @@ impl Launcher {
         // pane's spawn: at the start, the holders' copy of it may still be on its way, and the
         // first window must not wait for it (#844).
         launcher.relay = data_dir.and_then(SshRelay::start);
-        // A stored password: askpass and its `ssh -V` probe start now, so the verdict is in by
-        // the first SSH pane (Electron's `startAppSshAskpass` warms at startup too).
+        // A stored password: askpass and its `ssh -V` probe start now, so the verdict is in by the
+        // first SSH pane.
         let profiles = config.get("sshProfiles").and_then(Value::as_array);
         let stored =
             |p: &Value| p.get("passwordEnc").and_then(Value::as_str).is_some_and(|e| !e.is_empty());
@@ -342,8 +340,8 @@ impl Launcher {
     }
 
     /// The picks of a pane that is made new (a new tab, the first panes): the default account,
-    /// nothing else of its own (Electron's `seedAccount`). A split takes its pane's picks instead
-    /// ([`PaneLaunch::split`]), and a restored pane its leaf's.
+    /// nothing else of its own. A split takes its pane's picks instead ([`PaneLaunch::split`]), and
+    /// a restored pane its leaf's.
     pub fn fresh(&self) -> PaneLaunch {
         PaneLaunch { account: self.default_account.clone(), ..PaneLaunch::default() }
     }
@@ -359,8 +357,8 @@ impl Launcher {
         self.accounts.iter().filter_map(|a| Some((text(a, "id")?, text(a, "name")?))).collect()
     }
 
-    /// The name of account `id`; `None` for an id that names no account (deleted, or from
-    /// another device), which runs as System, as in Electron.
+    /// The name of account `id`; `None` for an id that names no account (deleted, or from another
+    /// device), which runs as System.
     pub fn account_name(&self, id: &str) -> Option<&str> {
         self.account(id)?.get("name")?.as_str()
     }
@@ -991,8 +989,8 @@ impl Launcher {
     }
 }
 
-/// An SSH pane without a tmux session id gets one (Electron's `ensurePane`, for every SSH leaf:
-/// the profile decides at the spawn whether it is used). Returns the new id, for the leaf.
+/// An SSH pane without a tmux session id gets one (every SSH leaf: the profile decides at the spawn
+/// whether it is used). Returns the new id, for the leaf.
 pub fn give_ssh_session(launch: &mut PaneLaunch) -> Option<String> {
     if launch.ssh.is_none() || launch.ssh_session.is_some() {
         return None;
@@ -1522,8 +1520,7 @@ mod tests {
         let launch = l.launch(2, &on("api"));
         assert_eq!(var(&launch, "ANTHROPIC_API_KEY"), Some("sk-1"));
         assert_eq!(var(&launch, "CLAUDE_CONFIG_DIR"), None);
-        // System, and an id no account has (deleted, or another device's): nothing, as in
-        // Electron's spawn.
+        // System, and an id no account has (deleted, or another device's): nothing.
         for pane in [PaneLaunch::default(), on("gone")] {
             let launch = l.launch(3, &pane);
             assert!(!has(&launch, "ANTHROPIC_API_KEY") && !has(&launch, "CLAUDE_CONFIG_DIR"));

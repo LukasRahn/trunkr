@@ -1,8 +1,7 @@
-//! Onboarding (Electron's `auth-screen.ts` welcome variant, `tour.ts`, `whats-new.ts` and the boot
-//! path of `main.ts` and `app-shell.ts`), on `trunkr_core::onboarding`'s decisions: the welcome
-//! card once per device, the tour for a new user, "What's new" after an update. The flags live in
-//! the config's `ui` (`welcomeSeen`, `tourDone`, `lastSeenVersion`), which the session autosave
-//! keeps as it finds them.
+//! Onboarding, on `trunkr_core::onboarding`'s decisions: the welcome card once per device, the tour
+//! for a new user, "What's new" after an update. The flags live in the config's `ui`
+//! (`welcomeSeen`, `tourDone`, `lastSeenVersion`), which the session autosave keeps as it finds
+//! them.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -35,7 +34,7 @@ use crate::account_card::link;
 use crate::config::{self, AppConfig};
 use crate::icons;
 
-// The Settings replays (Electron's "Replay tour" and "What's new", now in Updates & help).
+// The Settings replays.
 actions!(workspace, [StartTour, ShowWhatsNew]);
 actions!(tour, [TourNext, TourBack, TourEnd]);
 // The boot's cards in a scripted run, which skips them otherwise (it does not own the session):
@@ -46,7 +45,7 @@ actions!(workspace, [Onboard]);
 /// The running build, which "What's new" compares with `ui.lastSeenVersion`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TOUR: &str = "Tour";
-/// The tour card's width (`.tour-card`).
+/// The tour card's width.
 const CARD_W: f32 = 360.0;
 /// Its height until it was drawn once.
 const CARD_H: f32 = 220.0;
@@ -54,7 +53,7 @@ const CARD_H: f32 = 220.0;
 const PAD: f32 = 6.0;
 /// The card's distance to the target and to the window's edge.
 const MARGIN: f32 = 14.0;
-/// The spotlight's move to its next place (`.tour-spot`).
+/// The spotlight's move to its next place.
 const SPOT_MS: u64 = 220;
 
 /// The tour's keys: Enter and → go on, ← back, Esc ends it. A focused button presses itself
@@ -93,8 +92,8 @@ pub(super) struct Spots {
     hole: Cell<SpotMove>,
 }
 
-/// The hole moves and resizes to its next place (`.tour-spot`'s transition); `step` counts the
-/// moves, so each new place starts its own.
+/// The hole moves and resizes to its next place; `step` counts the moves, so each new place starts
+/// its own.
 #[derive(Clone, Copy, Default)]
 struct SpotMove {
     from: Option<Area>,
@@ -127,7 +126,7 @@ impl Onboarding {
         Onboarding { welcome: None, tour: None, spots: Spots::default() }
     }
 
-    /// The tour is up: a split it demonstrates offers no workspace (Electron's `tourActive`).
+    /// The tour is up: a split it demonstrates offers no workspace.
     pub(super) fn touring(&self) -> bool {
         self.tour.is_some()
     }
@@ -137,8 +136,8 @@ impl Onboarding {
         self.welcome.is_some() || self.tour.is_some()
     }
 
-    /// The welcome card is up: nothing is saved yet (Electron starts its session saving after the
-    /// card), so a start that ends here stays a fresh install, tour and all.
+    /// The welcome card is up: nothing is saved yet, so a start that ends here stays a fresh
+    /// install, tour and all.
     pub(super) fn welcoming(&self) -> bool {
         self.welcome.is_some()
     }
@@ -186,10 +185,9 @@ fn chords(cx: &App) -> ResolvedBindings {
 }
 
 impl Workspace {
-    /// The boot's cards (Electron's `main.ts`): the welcome card on a device that never saw it,
-    /// then the tour for a new user, then "What's new". The stored session is read off the UI
-    /// thread, so it usually comes back after this: then it takes the card away
-    /// (`signed_in_under_welcome`).
+    /// The boot's cards: the welcome card on a device that never saw it, then the tour for a new
+    /// user, then "What's new". The stored session is read off the UI thread, so it usually comes
+    /// back after this: then it takes the card away (`signed_in_under_welcome`).
     pub(super) fn onboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let signed_in = crate::account::state(cx).status != trunkr_account::AuthStatus::LoggedOut;
         if shows_welcome_card(signed_in, &ui_flags(cx)) {
@@ -227,8 +225,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// On every boot path (Electron's `maybeShowWhatsNew`): records the running version, and puts
-    /// up what landed since this device last ran, unless the tour holds the screen.
+    /// On every boot path: records the running version, and puts up what landed since this device
+    /// last ran, unless the tour holds the screen.
     fn maybe_show_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let flags = ui_flags(cx);
         let tour_up = self.onboarding.touring();
@@ -391,8 +389,8 @@ impl Workspace {
         Some(self.render_tour(tour, t, window, cx))
     }
 
-    /// The welcome card on its own page, as Electron's boot card (`#auth-gate`): "Trunkr",
-    /// "Welcome", the way on without an account, and the links to the sign-in card.
+    /// The welcome card on its own page: "Trunkr", "Welcome", the way on without an account, and
+    /// the links to the sign-in card.
     fn render_welcome(
         &self,
         focus: &FocusHandle,
@@ -476,11 +474,11 @@ impl Workspace {
                     .window_control_area(WindowControlArea::Drag),
             )
             .child(card);
-        // It fades in, as Electron's `#auth-gate`.
+        // It fades in.
         motion::fade_in(gate, "auth-gate", cx).into_any_element()
     }
 
-    /// The dim with a hole around the step's target, and the card beside it (`tour.ts`).
+    /// The dim with a hole around the step's target, and the card beside it.
     fn render_tour(
         &self,
         tour: &Tour,
@@ -524,10 +522,9 @@ impl Workspace {
             move |dim, d| {
                 let h = from.toward(to, d);
                 if rounded {
-                    // `.tour-spot`: the hole has a 10 px radius. One quad around it whose border
-                    // is the dim: a border wider than the window, its outer radius that much more
-                    // than 10, so the inner edge rounds at 10 and the outer one lies beyond every
-                    // corner.
+                    // The hole has a 10 px radius. One quad around it whose border is the dim: a
+                    // border wider than the window, its outer radius that much more than 10, so the
+                    // inner edge rounds at 10 and the outer one lies beyond every corner.
                     let wide = vw + vh;
                     dim.child(
                         div()
@@ -859,7 +856,7 @@ fn tour_count(index: usize, len: usize) -> Option<String> {
     (index > 0).then(|| format!("{index} / {}", len - 1))
 }
 
-/// The hole's corner radius (`.tour-spot`).
+/// The hole's corner radius.
 const SPOT_RADIUS: f32 = 10.0;
 
 /// The hole: the target with [`PAD`] around it, or a 2×2 point mid-window for a step without one

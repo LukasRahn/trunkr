@@ -1,9 +1,9 @@
-//! "Manage worktrees…" in the git badge's menu (Electron's `worktree-dialog.ts`, #743): every
-//! worktree of the pane's repository, one row each, with a ✕ on the rows that may go. What may go and what a
-//! removal takes along is `trunkr_git`'s, decided again from a fresh `git worktree list` on every
-//! removal; this only hides the ✕ where git would refuse anyway. Nothing goes without a click and a
-//! confirm, and `--force` only after git itself refused for uncommitted changes and the user said
-//! yes to losing exactly those.
+//! "Manage worktrees…" in the git badge's menu: every worktree of the pane's repository, one row
+//! each, with a ✕ on the rows that may go. What may go and what a removal takes along is
+//! `trunkr_git`'s, decided again from a fresh `git worktree list` on every removal; this only hides
+//! the ✕ where git would refuse anyway. Nothing goes without a click and a confirm, and `--force`
+//! only after git itself refused for uncommitted changes and the user said yes to losing exactly
+//! those.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -44,7 +44,7 @@ pub(super) struct WorktreeList {
     rows: Option<Vec<Row>>,
     /// What each pane in `Panes` is called: "`<pane>` · `<tab>`".
     labels: HashMap<String, String>,
-    /// A refusal, or a removal's "Branch kept" (`.prompt-error`).
+    /// A refusal, or a removal's "Branch kept".
     note: SharedString,
     scroll: ScrollHandle,
 }
@@ -194,7 +194,7 @@ impl Render for WorktreeList {
             Some(rows) => rows.iter().enumerate().map(|(at, row)| self.row(at, row, cx)).collect(),
             None => Vec::new(),
         };
-        // `.wt-list`: a bordered box of rows, scrolling past 320 px.
+        // A bordered box of rows, scrolling past 320 px.
         let list = (!rows.is_empty()).then(|| {
             div()
                 .flex()
@@ -207,7 +207,7 @@ impl Render for WorktreeList {
                 .overflow_hidden()
                 .child(ScrollArea::new("wt-list", &self.scroll).fit().children(rows))
         });
-        // `.prompt-error`: one line high even when empty, so the buttons do not jump.
+        // One line high even when empty, so the buttons do not jump.
         let note = div()
             .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
             .mb(px(12.0))
@@ -219,8 +219,8 @@ impl Render for WorktreeList {
 }
 
 impl Workspace {
-    /// Every pane in a repository as (pane, root), and what the dialog calls each: its name and
-    /// its tab's (Electron's `paneLabelByPty`).
+    /// Every pane in a repository as (pane, root), and what the dialog calls each: its name and its
+    /// tab's.
     fn panes_in_repos(&self) -> (Panes, HashMap<String, String>) {
         let mut panes = Vec::new();
         let mut labels = HashMap::new();
@@ -268,7 +268,7 @@ impl Workspace {
             DialogOptions::new("Worktrees", vec![Choice::new("Close", ChoiceKind::Normal, ())]);
         opts.body = Some(BODY.into());
         opts.content = Some(list.into());
-        // `.wt-card`.
+        // The card.
         opts.width = 520.0;
         open_dialog(window, cx, opts, |_, _, _| {});
     }

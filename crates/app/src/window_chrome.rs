@@ -1,7 +1,6 @@
-//! A window without the system's frame, as all of Electron's are (`titleBarStyle: 'hidden'`):
-//! the app draws its own title bar, which moves the window, and on Windows the minimize,
-//! maximize and close buttons over its right end. The main window, a torn-off pane and SFTP
-//! share it.
+//! A window without the system's frame: the app draws its own title bar, which moves the window,
+//! and on Windows the minimize, maximize and close buttons over its right end. The main window, a
+//! torn-off pane and SFTP share it.
 
 use gpui::{
     Div, SharedString, TitlebarOptions, Window, WindowControlArea, div, point, prelude::*, px,
@@ -11,7 +10,7 @@ use trunkr_ui::hsla;
 
 use crate::icons::{self, icon};
 
-/// The title bar's height, which is also the native window controls' in Electron.
+/// The title bar's height, the window buttons' too.
 pub const TITLE_BAR_HEIGHT: f32 = trunkr_core::window_layout::HEADER_HEIGHT;
 /// One window button: Windows' caption button width.
 pub const WINDOW_BUTTON_WIDTH: f32 = 46.0;
@@ -41,10 +40,9 @@ pub fn insets(pad: f32) -> (f32, f32) {
     }
 }
 
-/// Minimize, maximize/restore and close, as Windows draws them over Electron's title bar: in the
-/// dim text colour on the ground (`theme.ts` sends that pair). The OS acts on them (gpui answers
-/// its hit test with the area), Snap Layouts on the maximize button included. Drawn last, over
-/// everything, at the window's top right.
+/// Minimize, maximize/restore and close, in the dim text colour on the ground. The OS acts on them
+/// (gpui answers its hit test with the area), Snap Layouts on the maximize button included. Drawn
+/// last, over everything, at the window's top right.
 pub fn window_buttons(window: &Window, t: &ChromeTheme) -> Option<Div> {
     if !cfg!(windows) {
         return None;

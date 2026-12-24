@@ -12,9 +12,8 @@ use trunkr_secrets::{SafeStorage, encrypt_secret};
 use super::{accounts, text};
 use crate::config::data_dir;
 
-/// A new Claude account (Electron's `claudeAccounts:prepare` and the add after it): a login
-/// account gets its private profile folder, an API-key account its key, encrypted with the
-/// keystore and never stored without it. Refused with the reason to show.
+/// A new Claude account: a login account gets its private profile folder, an API-key account its
+/// key, encrypted with the keystore and never stored without it. Refused with the reason to show.
 /// Adds an account; its id.
 pub(super) fn add_account(
     name: &str,
@@ -30,8 +29,8 @@ pub(super) fn add_account(
     let kind = if api_key.is_some() { "api-key" } else { "login" };
     let mut account = json!({"id": &id, "name": name.trim(), "kind": kind});
     match api_key {
-        // Electron's `encryptSecret`: trimmed as JavaScript trims (a BOM goes), empty refused
-        // first, and never stored without the keystore.
+        // Trimmed as JavaScript trims (a BOM goes), empty refused first, and never stored without
+        // the keystore.
         Some(key) => {
             let storage = data_dir(cx).and_then(|dir| SafeStorage::open(&dir).ok());
             let storage = storage.unwrap_or_else(SafeStorage::unavailable);
@@ -60,8 +59,7 @@ fn with_account(config: &Config, account: Value) -> Config {
     next
 }
 
-/// Account `id` gone (Electron's `onAccountRemove`), and the default with it if it was that one.
-/// Its folder stays on disk.
+/// Account `id` gone, and the default with it if it was that one. Its folder stays on disk.
 pub(super) fn without_account(config: &Config, id: &str) -> Config {
     let mut next = config.clone();
     if let Some(list) = next.get_mut("claudeAccounts").and_then(Value::as_array_mut) {

@@ -1,8 +1,7 @@
-//! Settings › Sync (Electron's `settings-sync.ts` and its `#set-sync-*` rows at
-//! 1d9af70f): the status line, the buttons the state offers, the trust switch, the per-area
-//! breakdown behind a toggle, and the synced folders this device lacks, each with Re-link and
-//! "Path is fine", and the entries another account's sync brought in (#285). The flows behind
-//! the buttons are `crate::sync_dialogs`.
+//! Settings › Sync: the status line, the buttons the state offers, the trust switch, the per-area
+//! breakdown behind a toggle, and the synced folders this device lacks, each with Re-link and "Path
+//! is fine", and the entries another account's sync brought in (#285). The flows behind the buttons
+//! are `crate::sync_dialogs`.
 
 use std::collections::HashSet;
 
@@ -42,7 +41,7 @@ fn link(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) ->
     Button::new(id, label).size(Size::Compact).variant(ButtonVariant::Ghost)
 }
 
-/// An accent text link (`.bug-link`): the reset and the details toggle.
+/// An accent text link: the reset and the details toggle.
 fn text_link(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>) -> Button {
     Button::new(id, label).variant(ButtonVariant::Link)
 }
@@ -108,7 +107,7 @@ fn plain(content: impl IntoElement) -> AnyElement {
     div().px(px(14.0)).py(px(10.0)).child(content).into_any_element()
 }
 
-/// A row holding one text link: 8 px above (`.sync-toggle-row`) and under (`.bug-link`'s margin).
+/// A row holding one text link: 8 px above and under.
 fn link_row(content: impl IntoElement) -> AnyElement {
     div().px(px(14.0)).py(px(8.0)).child(content).into_any_element()
 }

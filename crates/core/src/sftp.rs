@@ -1,7 +1,6 @@
-//! The SFTP browser's UI-free half (Electron's `src/shared/sftp-paths.ts`,
-//! `sftp-location-paths.ts`, `sftp-selection.ts` and `sftp-hosts.ts` at 1d9af70f): path
-//! arithmetic, the guards a server-chosen name passes before it becomes a path segment, the table's
-//! sorting and labels, its selection, and the host list. Nothing here asks a disk or a server.
+//! The SFTP browser's UI-free half: path arithmetic, the guards a server-chosen name passes before
+//! it becomes a path segment, the table's sorting and labels, its selection, and the host list.
+//! Nothing here asks a disk or a server.
 //!
 //! Remote paths are POSIX and handled lexically. A local path is joined, and checked to stay inside
 //! its folder, by the caller; what this owns for the local side is whether a remote-chosen string
@@ -238,10 +237,10 @@ pub fn is_hidden(name: &str) -> bool {
     name.starts_with('.')
 }
 
-/// The Kind column. A file shows its extension (`PDF file`); one without, or whose only dot leads
-/// (`.bashrc`), is `File`. The extension is server-chosen, so it goes through [`visible_name`],
-/// after uppercasing, which would otherwise turn the `\u{202E}` marker into `\U{202E}`. A link
-/// nobody resolved is `Link`: calling it broken would be a guess.
+/// The Kind column. A file shows its extension (`PDF file`); one without, or whose only dot leads,
+/// is `File`. The extension is server-chosen, so it goes through [`visible_name`], after
+/// uppercasing, which would otherwise turn the `\u{202E}` marker into `\U{202E}`. A link nobody
+/// resolved is `Link`: calling it broken would be a guess.
 pub fn kind_label(e: &Entry) -> String {
     let label = match (e.kind, e.link_to) {
         (Kind::Dir, _) => "Folder",
@@ -421,8 +420,7 @@ pub fn format_rate(bytes_per_sec: f64) -> String {
     format!("{}/s", format_size(bytes_per_sec))
 }
 
-/// The title bar's SFTP tip (Electron's `sftpLabel`): it carries the count of transfers still
-/// queued or running.
+/// The title bar's SFTP tip: it carries the count of transfers still queued or running.
 pub fn menu_label(running: usize) -> String {
     match running {
         0 => "SFTP browser".into(),

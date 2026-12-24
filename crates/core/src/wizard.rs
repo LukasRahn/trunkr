@@ -1,6 +1,5 @@
-//! The new-workspace wizard's state, UI-free (Electron's `src/renderer/workspace-wizard-state.ts`
-//! at 1d9af70f): each grid cell's picks, an SSH group laid over the grid, and what the picks turn
-//! into for the grid and the review line.
+//! The new-workspace wizard's state, UI-free: each grid cell's picks, an SSH group laid over the
+//! grid, and what the picks turn into for the grid and the review line.
 
 use std::collections::BTreeMap;
 
@@ -94,8 +93,8 @@ pub fn apply_ssh_group(cells: &Cells, targets: &[(Value, String)]) -> (usize, us
     (rows, cols, next)
 }
 
-/// The grid's cells as `build_grid` takes them: trimmed names and commands, blank ones dropped,
-/// in Electron's key order. `None` for a cell without a pick.
+/// The grid's cells as `build_grid` takes them: trimmed names and commands, blank ones dropped, the
+/// keys in their order. `None` for a cell without a pick.
 pub fn slice_cells(cells: &Cells, rows: usize, cols: usize) -> Vec<Option<Map<String, Value>>> {
     (0..rows * cols)
         .map(|i| {
@@ -178,7 +177,7 @@ pub fn ssh_panes(
     out
 }
 
-/// A target as a leaf's `ssh` stores it (Electron's `SshRef`).
+/// A target as a leaf's `ssh` stores it.
 pub fn ssh_ref_json(reference: &SshRef) -> Value {
     match reference {
         SshRef::Profile { id } => json!({"kind": "profile", "id": id}),

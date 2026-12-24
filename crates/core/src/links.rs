@@ -1,6 +1,6 @@
-//! Web links in terminal output, as Electron finds them: `@xterm/addon-web-links` 0.12's
-//! `strictUrlRegex` and its `isUrl` check (`new URL(text)`, and the text must begin with the
-//! parsed scheme, user and host). Only http(s): Electron's preload opens nothing else either.
+//! Web links in terminal output, as xterm.js finds them: `@xterm/addon-web-links` 0.12's
+//! `strictUrlRegex` and its `isUrl` check (`new URL(text)`, and the text must begin with the parsed
+//! scheme, user and host). Only http(s).
 
 use crate::js::js_space;
 

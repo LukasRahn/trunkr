@@ -1,8 +1,7 @@
-//! The Ctrl+K picker (Electron's `launcher.ts`): one field over one list of folders and
-//! favorites, workspaces, SSH targets and actions. What it lists and in which order is
-//! `trunkr_core::picker`; this is the card, the keys and the mouse. It lies over the window
-//! beside the workspace's content, as Electron's `#launcher` lies over the page, so no workspace
-//! chord acts while it has the keys. A choice closes it and hands the workspace an action to run.
+//! The Ctrl+K picker: one field over one list of folders and favorites, workspaces, SSH targets and
+//! actions. What it lists and in which order is `trunkr_core::picker`; this is the card, the keys
+//! and the mouse. It lies over the window beside the workspace's content, so no workspace chord
+//! acts while it has the keys. A choice closes it and hands the workspace an action to run.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -219,9 +218,9 @@ impl Picker {
         cx.emit(PickerEvent::Closed(None));
     }
 
-    /// Electron's #1093: on an SSH row reached with the arrows, Backspace puts the
-    /// row's destination into the field to edit, instead of deleting one character. Taken before
-    /// the field sees it; any other Backspace goes on to the field.
+    /// On an SSH row reached with the arrows, Backspace puts the row's destination into the field
+    /// to edit, instead of deleting one character. Taken before the field sees it; any other
+    /// Backspace goes on to the field.
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         let entry = match self.selected.map(|at| &self.rows[at]) {
             Some(Row::Entry(entry)) => Some(entry),
@@ -354,7 +353,7 @@ impl Render for Picker {
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::dismiss))
             .capture_action(cx.listener(Self::backspace))
-            // A press anywhere else closes it and goes on to what it hit, as in Electron.
+            // A press anywhere else closes it and goes on to what it hit.
             .on_mouse_down_out(
                 cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(PickerEvent::Closed(None))),
             )
@@ -441,7 +440,7 @@ fn blocked_colour(rows: &[Row], at: usize) -> Option<u32> {
     }
 }
 
-/// A section's heading (Electron's `.st-eyebrow.launcher-section`).
+/// A section's heading.
 pub(crate) fn heading(title: &str, first: bool, colour: Rgba) -> Div {
     div()
         .mt(px(if first { 4.0 } else { 12.0 }))
@@ -474,9 +473,8 @@ fn entry_action(entry: &Entry, switch: Option<PaneId>) -> Option<Box<dyn Action>
     }
 }
 
-/// The app's action for a picker action (Electron's `runPickerAction`); `None` for the ones whose
-/// target is not in the app yet, which the picker then does not list: the side panels' tabs
-/// (#27, #28), and the flagged ones.
+/// The app's action for a picker action; `None` for the ones whose target is not in the app yet,
+/// which the picker then does not list: the side panels' tabs (#27, #28), and the flagged ones.
 fn action_for(id: &str) -> Option<Box<dyn Action>> {
     let action: Box<dyn Action> = match id {
         "new-tab" => Box::new(NewTab),
@@ -503,8 +501,8 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
     Some(action)
 }
 
-/// The entries, read off the config as Electron's `load()` hands them to `buildPickerEntries`.
-/// `ssh_only`: a pane's "All SSH targets…" (#606), which lists nothing else.
+/// The entries, read off the config. `ssh_only`: a pane's "All SSH targets…" (#606), which lists
+/// nothing else.
 fn entries(
     config: &Config,
     config_hosts: &[String],

@@ -1,7 +1,6 @@
-//! A browser pane (Electron's `renderer/browser-pane.ts`, flag `BROWSER_PANE`, #1226): a pane that
-//! shows a local web page or a short-video feed (#296) instead of a terminal. This is its toolbar
-//! (back, forward, reload, the address, the "Local" tag, the preview size and rotation) and its
-//! stage, where the page goes.
+//! A browser pane: a pane that shows a local web page or a short-video feed (#296) instead of a
+//! terminal. This is its toolbar (back, forward, reload, the address, the "Local" tag, the preview
+//! size and rotation) and its stage, where the page goes.
 //!
 //! On Windows the page is a native window UNDER the app's drawing ([`page`]): it shows only where
 //! the window paints nothing. So the stage paints its ground around the page and hands the page's
@@ -1249,8 +1248,8 @@ impl BrowserPane {
                     }
                 }),
             );
-        // Esc puts back the address the page is on. A pane that will have no page shows the
-        // field greyed out and takes nothing (Electron disables it).
+        // Esc puts back the address the page is on. A pane that will have no page shows the field
+        // greyed out and takes nothing.
         let field = div().debug_selector(|| "bp-address".into());
         let field = if room.address {
             field.relative().flex_1().min_w(px(ADDRESS_LEAST))
@@ -1666,7 +1665,7 @@ fn chip_width(label: &'static str, window: &Window) -> f32 {
     f32::from(line.width.ceil()) + 14.0
 }
 
-/// A toolbar button (`.pane-btn`): faint while it cannot act.
+/// A toolbar button: faint while it cannot act.
 fn bar_button(
     id: &'static str,
     glyph: &'static [u8],
@@ -1702,7 +1701,7 @@ fn bar_button(
         .child(Tip::new((id, 2usize), label, button))
 }
 
-/// A small tag (`.pane-tag`): the "Local" badge and the preview size.
+/// A small tag: the "Local" badge and the preview size.
 fn tag(d: Stateful<Div>, t: &ChromeTheme) -> Stateful<Div> {
     d.flex_none()
         .px(px(6.0))

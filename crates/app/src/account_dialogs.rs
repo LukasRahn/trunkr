@@ -1,7 +1,7 @@
-//! The account's dialogs beyond the sign-in card (Electron's `username-dialog.ts` and `totp-ui.ts`
-//! at 1d9af70f): the username (the start prompt that cannot be skipped, and Settings' Change…),
-//! two-factor enrollment with its QR code, the one-time backup codes, and the code that turns
-//! two-factor off. The wording and the checks are `trunkr_account::copy`.
+//! The account's dialogs beyond the sign-in card: the username (the start prompt that cannot be
+//! skipped, and Settings' Change…), two-factor enrollment with its QR code, the one-time backup
+//! codes, and the code that turns two-factor off. The wording and the checks are
+//! `trunkr_account::copy`.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -51,7 +51,7 @@ pub(crate) fn field(placeholder: &str, cx: &mut App) -> Entity<TextField> {
 }
 
 pub(crate) fn error_line(error: Option<SharedString>, t: &ChromeTheme) -> gpui::Div {
-    // One line tall even when empty, so the card does not jump (`.prompt-error`).
+    // One line tall even when empty, so the card does not jump.
     div()
         .mb(px(12.0))
         .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))

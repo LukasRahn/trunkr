@@ -1,6 +1,6 @@
-//! A pane's card (Electron's `.pane-frame` and `pane-header.ts`): its frame, which says whether
-//! it is active, armed to close, blinking or a drop target; its header, with the name, the
-//! status parts the other modules draw, and the buttons; what lands on it.
+//! A pane's card: its frame, which says whether it is active, armed to close, blinking or a drop
+//! target; its header, with the name, the status parts the other modules draw, and the buttons;
+//! what lands on it.
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, ElementId, ExternalPaths, FontWeight,
@@ -53,9 +53,9 @@ impl CardLook {
 }
 
 impl Workspace {
-    /// A pane as Electron's card (`.pane-frame`): the header on top, the terminal under it, one
-    /// line around it in the accent while it is the active pane (#754: never its session
-    /// colour, which shows on the header's icon only).
+    /// A pane as a card: the header on top, the terminal under it, one line around it in the accent
+    /// while it is the active pane (#754: never its session colour, which shows on the header's
+    /// icon only).
     pub(super) fn render_card(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
         if self.is_browser(id) {
             return self.render_browser_card(id, cx);
@@ -131,8 +131,7 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// A browser pane's card (`browser-pane.ts`): the globe and the page's title, the page under
-    /// them.
+    /// A browser pane's card: the globe and the page's title, the page under them.
     fn render_browser_card(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
         let title = self.browser_title(id, cx);
         let body = self.render_browser_body(id);
@@ -286,8 +285,8 @@ impl Workspace {
     fn card_lines(&self, card: Stateful<Div>, look: CardLook, t: &ChromeTheme) -> Stateful<Div> {
         let pane = look.pane;
         card
-            // The swap target's 2 px accent line inside its frame (`.is-swap-target`). A pane whose
-            // card is up wears it too (#557): the active pane's 1 px frame is not mistaken for it.
+            // The swap target's 2 px accent line inside its frame. A pane whose card is up wears it
+            // too (#557): the active pane's 1 px frame is not mistaken for it.
             .when(look.swap_target() || look.asking, |d| {
                 let ring = inset_line(2.0, t.accent);
                 d.child(ring.debug_selector(move || format!("accent-ring-{pane}")))
@@ -298,7 +297,7 @@ impl Workspace {
                 Some(amount) => d.child(inset_line(1.0 + amount, colour.with_alpha(amount))),
                 None => d.child(inset_line(1.0, colour)),
             })
-            // The half an edge drop would give the dragged pane, tinted (`.is-split-target`).
+            // The half an edge drop would give the dragged pane, tinted.
             .when_some(
                 look.hint.and_then(|z| match z {
                     DropZone::Edge(edge) => Some(edge),
@@ -326,14 +325,14 @@ impl Workspace {
         pane.view.update(cx, |view, cx| view.drop_paths(paths.paths(), window, cx));
     }
 
-    /// `[icon] Name [branch] (folder) ……… (usage [context] [account] [model] [queue] [connection]) status ● (hints) ⋯ ⤢ ×`
-    /// (`pane-header.ts`). What may leave sits in a box of its own ([`header_group`]), and as the
-    /// header narrows what the status says after its state is cut first (it takes only the room
-    /// left over, #803), then they go in Electron's order: the folder, the agent's box, the hint
-    /// pills, the status's state, the branch tag, then the name shrinks; a branch tag that asks for
-    /// something outlasts the name, and the status dot never goes. The buttons go right after the folder, unless the pane is
-    /// active or under the pointer ([`button_box`], #532). The agent's box
-    /// ([`Workspace::render_agent`]) gives way part by part: the plan readout, the context, the
+    /// `[icon] Name [branch] (folder) ……… (usage [context] [account] [model] [queue] [connection])
+    /// status ● (hints) ⋯ ⤢ ×`. What may leave sits in a box of its own ([`header_group`]), and as
+    /// the header narrows what the status says after its state is cut first (it takes only the room
+    /// left over, #803), then they go in this order: the folder, the agent's box, the hint pills,
+    /// the status's state, the branch tag, then the name shrinks; a branch tag that asks for
+    /// something outlasts the name, and the status dot never goes. The buttons go right after the
+    /// folder, unless the pane is active or under the pointer ([`button_box`], #532). The agent's
+    /// box ([`Workspace::render_agent`]) gives way part by part: the plan readout, the context, the
     /// account, the model, the queue, where the pane runs.
     fn render_header(
         &self,
@@ -350,9 +349,9 @@ impl Workspace {
         let drag = PaneDrag { pane: id, label: self.pane_label(id) };
         let workspace = cx.weak_entity();
         // Its folder by name (`labelFromCwd`): the one its shell reported after a `cd`, else the
-        // one it started in (Electron's `reportedCwd ?? cwd`, #847: the header only, a split
-        // still starts in the start folder). None on an SSH pane: the local folder means nothing
-        // over there, and the target is on its connection chip.
+        // one it started in (#847: the header only, a split still starts in the start folder). None
+        // on an SSH pane: the local folder means nothing over there, and the target is on its
+        // connection chip.
         let folder = self.header_folder(id).map(|place| {
             header_part(&frame)
                 .debug_selector(move || format!("pane-folder-{id}"))
@@ -434,7 +433,7 @@ impl Workspace {
     }
 
     /// The header's ⋯, which opens the menu a right-click on the header opens; its maximize; its
-    /// close, a press of Electron's two-press close.
+    /// close, a press of the two-press close.
     fn header_buttons(
         id: PaneId,
         active: bool,
@@ -477,7 +476,7 @@ impl Workspace {
         if let Some(Rename { field, .. }) =
             self.renaming.as_ref().filter(|r| r.what == Renamed::Pane(id))
         {
-            // `.pane-title-edit`: `flex: 0 1 130px`, semibold.
+            // 130 px that may shrink, semibold.
             return div()
                 .ml(px(6.0))
                 .flex_shrink_1()
@@ -789,11 +788,11 @@ impl Workspace {
     }
 }
 
-/// How readily a header box gives way (`flex-shrink` in `85-pane-header.css`): a thousand or more
-/// apart, so a box only starts to shrink once the one before it is gone. Between these two come the
-/// buttons of a pane neither active nor hovered ([`button_box`]) and the agent's tags (1e24, #18);
-/// after them the status text (1e12, in `pulse`) and the branch tag. A branch tag that asks for
-/// something (trust, conflicts) gives way only after the name.
+/// How readily a header box gives way (its `flex_shrink`): a thousand or more apart, so a box only
+/// starts to shrink once the one before it is gone. Between these two come the buttons of a pane
+/// neither active nor hovered ([`button_box`]) and the agent's tags (1e24, #18); after them the
+/// status text (1e12, in `pulse`) and the branch tag. A branch tag that asks for something (trust,
+/// conflicts) gives way only after the name.
 pub(super) const FOLDER_GIVES_WAY: f32 = 1e30;
 const BUTTONS_GIVE_WAY: f32 = 1e27;
 const HINTS_GIVE_WAY: f32 = 1e18;
@@ -809,9 +808,9 @@ fn without_note(mut list: Vec<MenuItem>) -> Vec<MenuItem> {
     list
 }
 
-/// A box of header parts that may leave (`.pane-group`): one line tall, wrapping what does not
-/// fit onto a second line its overflow hides, so a part is all there or gone, never cut to a
-/// stub. Its first item is nothing wide, so even its last real part can wrap away.
+/// A box of header parts that may leave: one line tall, wrapping what does not fit onto a second
+/// line its overflow hides, so a part is all there or gone, never cut to a stub. Its first item is
+/// nothing wide, so even its last real part can wrap away.
 pub(super) fn header_group(gives_way: f32, frame: &FrameMetrics) -> Div {
     let line = px(frame.header_h - 12.0);
     div()
@@ -874,8 +873,7 @@ fn header_fill(cx: &gpui::App) -> Option<Div> {
     Some(trunkr_ui::fill_layer(fill, corners).debug_selector(|| "pane-header-fill".into()))
 }
 
-/// A hint in the header (`.pane-close-hint`, `.pane-swap-hint`): the colour at 16 % behind its
-/// text, a 40 % line round it.
+/// A hint in the header: the colour at 16 % behind its text, a 40 % line round it.
 fn hint_pill(text: &'static str, colour: Rgba, frame: &FrameMetrics) -> Div {
     header_part(frame)
         .px(px(6.0))
@@ -929,8 +927,8 @@ fn edge_preview(edge: Edge, t: &ChromeTheme) -> Div {
     }
 }
 
-/// A pane header's button (`.pane-btn`): faint until its pane is hovered or active. A press on
-/// it is a click, never the start of a header drag.
+/// A pane header's button: faint until its pane is hovered or active. A press on it is a click,
+/// never the start of a header drag.
 pub(super) fn header_button(
     id: impl Into<ElementId>,
     glyph: &'static [u8],

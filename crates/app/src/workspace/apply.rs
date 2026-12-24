@@ -131,8 +131,8 @@ impl Workspace {
             self.keep_blinking(window, cx);
         }
         if now.ssh_profiles != before.ssh_profiles {
-            // A rename shows in the header of every pane on that profile at once (Electron's
-            // `refreshSshLabels`); a new host or port takes effect at the next connect.
+            // A rename shows in the header of every pane on that profile at once; a new host or
+            // port takes effect at the next connect.
             let profiles = crate::config::list(cx, "sshProfiles");
             for pane in self.panes.values_mut().filter(|p| p.ssh_label.is_some()) {
                 pane.ssh_label = self.launcher.ssh_label(&pane.launch, &profiles);
@@ -291,7 +291,7 @@ impl Workspace {
         }
     }
 
-    /// Every pane takes the new padding, also those in other tabs (Electron's `setFrameSize`).
+    /// Every pane takes the new padding, also those in other tabs.
     pub(super) fn apply_frame(&self, size: FrameSize, cx: &mut Context<Self>) {
         cx.set_global(ActiveFrame(size));
         for pane in self.panes.values() {

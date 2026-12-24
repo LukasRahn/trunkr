@@ -1,13 +1,13 @@
-//! Settings Sync in the app (#25, Electron's wiring in `src/main/index.ts` and `ipc-handlers.ts` at
-//! 1d9af70f): one [`SyncManager`] for the process, its state as a global the views read, and the
-//! triggers: a sign-in, a window that gets the focus, and a config change (debounced).
+//! Settings Sync in the app (#25): one [`SyncManager`] for the process, its state as a global the
+//! views read, and the triggers: a sign-in, a window that gets the focus, and a config change
+//! (debounced).
 //!
 //! The manager runs on threads of its own and never sees the UI: it reads the config from a copy
 //! kept current here ([`SettingsSync::mirror`]) and hands a synced one back through a channel,
 //! which the UI thread lays over the config it has by then. Only the synced fields are taken from
 //! it, so a window's session or sidebar saved meanwhile stays. The views read secrets only as
-//! ciphertext from the config anyway, so nothing needs redacting on the way (Electron redacts what
-//! crosses into its renderer). The VMK never leaves the manager.
+//! ciphertext from the config anyway, so nothing needs redacting on the way. The VMK never leaves
+//! the manager.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -280,10 +280,9 @@ pub(crate) fn install(
     }
 }
 
-/// The manager's `write_config`. Repaired as every config this app loads (Electron's
-/// `normalizeSyncedConfig`), and in the copy at once, where it stays until the UI thread took it:
-/// the manager reads it back, and its base holds what it brought. The UI thread lays it over its
-/// own and answers on the [`Saved`].
+/// The manager's `write_config`. Repaired as every config this app loads, and in the copy at once,
+/// where it stays until the UI thread took it: the manager reads it back, and its base holds what
+/// it brought. The UI thread lays it over its own and answers on the [`Saved`].
 fn config_writer(
     mirror: Arc<Mutex<Config>>,
     queued: Arc<AtomicUsize>,

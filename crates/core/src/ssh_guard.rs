@@ -1,14 +1,12 @@
-//! What reads an SSH pane's output (Electron's `src/shared/ssh-profiles.ts` at 1d9af70f): the
-//! stored-password auto-answer for when `SSH_ASKPASS` cannot be used, the guard that types the
-//! "On connect" / run-on-open command once the remote shell rests at a prompt, and the matchers
-//! both share. Pure state machines: the caller feeds output chunks, the user's writes and the
-//! clock, and does the writing.
+//! What reads an SSH pane's output: the stored-password auto-answer for when `SSH_ASKPASS` cannot
+//! be used, the guard that types the "On connect" / run-on-open command once the remote shell rests
+//! at a prompt, and the matchers both share. Pure state machines: the caller feeds output chunks,
+//! the user's writes and the clock, and does the writing.
 //!
-//! The comments of the Electron file carry the threat model; the short form, for the password:
-//! it is written at most once, and only while the session still looks pre-authentication. Any
-//! sign of a session (too much output, a `Last login:` line, a resting shell prompt, the user
-//! typing, the time) disarms it for good. Every heuristic fails safe: a wrong disarm only means
-//! the user types the password.
+//! The threat model for the password: it is written at most once, and only while the session still
+//! looks pre-authentication. Any sign of a session (too much output, a `Last login:` line, a
+//! resting shell prompt, the user typing, the time) disarms it for good. Every heuristic fails
+//! safe: a wrong disarm only means the user types the password.
 
 use crate::askpass::{matches_password_prompt, passphrase_prompts};
 use crate::js::js_space;
@@ -59,10 +57,10 @@ fn tail(s: &str) -> String {
     js_tail(s, TAIL_KEEP).to_owned()
 }
 
-/// Removes terminal control sequences, so the matchers see only the visible text (Windows'
-/// ConPTY interleaves a prompt with cursor moves and a window title, #45): OSC (`ESC ] … BEL`
-/// or `ESC \`), CSI (`ESC [ params intermediates final`), charset designators (`ESC ( x`) and
-/// the other two-byte escapes, as Electron's `stripTerminalNoise` reads them.
+/// Removes terminal control sequences, so the matchers see only the visible text (Windows' ConPTY
+/// interleaves a prompt with cursor moves and a window title, #45): OSC (`ESC ] … BEL` or `ESC \`),
+/// CSI (`ESC [ params intermediates final`), charset designators (`ESC ( x`) and the other two-byte
+/// escapes.
 pub fn strip_terminal_noise(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
@@ -400,10 +398,9 @@ impl Route {
     }
 }
 
-/// Both guards of one ssh pane with their clocks (Electron's `autofill` map and
-/// `createSshInitSender`). Times are ms of a monotonic clock the caller keeps; it calls
-/// [`SshGuards::tick`] at [`SshGuards::next_deadline`], so the password is let go on time even
-/// while the pane is silent.
+/// Both guards of one ssh pane with their clocks. Times are ms of a monotonic clock the caller
+/// keeps; it calls [`SshGuards::tick`] at [`SshGuards::next_deadline`], so the password is let go
+/// on time even while the pane is silent.
 #[derive(Default)]
 pub struct SshGuards {
     autofill: Option<ArmedAutofill>,
@@ -957,7 +954,7 @@ mod tests {
 
     #[test]
     fn known_gap_a_server_worded_prompt_is_typed_into() {
-        // As in Electron, pinned so the module doc stays honest.
+        // Pinned so the module doc stays honest.
         for prompt in ["Verification code> ", "PIN# ", "Authorized users only. Continue %"] {
             assert_eq!(both().on_output(prompt).as_deref(), Some(PROFILE), "{prompt}");
         }

@@ -40,8 +40,8 @@ pub fn first_text() {
     }
 }
 
-/// The data folder's `boot.log` (Electron's #996): one line per boot, when each phase came in ms
-/// since `main` started. Local only, like `crash.log`.
+/// The data folder's `boot.log`: one line per boot, when each phase came in ms since `main`
+/// started. Local only, like `crash.log`.
 static BOOT: Mutex<Option<(BootTimings, PathBuf)>> = Mutex::new(None);
 
 pub fn boot_log(file: PathBuf) {

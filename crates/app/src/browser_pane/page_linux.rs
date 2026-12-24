@@ -1,6 +1,5 @@
 //! A browser pane's page on Linux under X11: WebKitGTK (the system's WebKit) in a borderless GTK
-//! window that is reparented into gpui's X11 window, locked down as the Windows and macOS pages
-//! (Electron's `main/browser-panes.ts`, #1226, #487):
+//! window that is reparented into gpui's X11 window, locked down as the Windows and macOS pages:
 //! - a local page: a web context that nothing keeps (`WebContext::new_ephemeral`), new for every
 //!   page, so nothing of a page survives it or mixes with another pane's. A feed page: the one
 //!   persistent context every feed pane shares, its files in the data folder's
@@ -562,7 +561,7 @@ fn lock_down(view: &WebView, events: &Sender<PageEvent>, local: &Rc<Cell<Zone>>)
         }
         None
     });
-    // No credential prompt (an https iframe answering 401), as Electron cancels `login`.
+    // No credential prompt (an https iframe answering 401).
     view.connect_authenticate(|_, request| {
         request.cancel();
         true

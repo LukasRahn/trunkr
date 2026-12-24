@@ -1,8 +1,7 @@
-//! The Ctrl+K picker (#16), ported from Electron's `src/shared/picker.ts`, `fuzzy.ts` and
-//! `picker-actions.ts` at 1d9af70f: one list for everything a user opens by name — folders and
-//! favorites, workspaces, SSH profiles and `~/.ssh/config` aliases, actions, and the panes open
-//! now (#276). Pure: which entries exist, which rows a query shows in which order, and how the
-//! keyboard moves over them.
+//! The Ctrl+K picker (#16): one list for everything a user opens by name — folders and favorites,
+//! workspaces, SSH profiles and `~/.ssh/config` aliases, actions, and the panes open now (#276).
+//! Pure: which entries exist, which rows a query shows in which order, and how the keyboard moves
+//! over them.
 //!
 //! An SSH entry carries a reference (a profile id or a config alias) and a display line, never
 //! connection data. The one exception is the ad-hoc entry, `@user@host:port`: it carries that
@@ -178,7 +177,7 @@ pub const RECENT_MAX: usize = 5;
 /// How many keys the recent-use list keeps (more than it shows: some go stale).
 pub const MRU_MAX: usize = 30;
 
-/// The last segment of a path, `session` for none (Electron's `labelFromCwd`).
+/// The last segment of a path, `session` for none.
 pub fn label_from_cwd(cwd: &str) -> String {
     let trimmed = cwd.trim_end_matches(['/', '\\']);
     match trimmed.rsplit(['/', '\\']).next() {
@@ -514,9 +513,8 @@ pub fn push_mru(mru: &[String], key: &str) -> Vec<String> {
     std::iter::once(key.to_string()).chain(rest).take(MRU_MAX).collect()
 }
 
-/// Electron's `fuzzyFilter`: the items whose key holds the query as a subsequence (ignoring
-/// case), best first: the tighter and the earlier the match, the better. An empty query keeps
-/// everything in its order.
+/// The items whose key holds the query as a subsequence (ignoring case), best first: the tighter
+/// and the earlier the match, the better. An empty query keeps everything in its order.
 pub fn fuzzy_filter<T>(items: Vec<T>, query: &str, key: impl Fn(&T) -> String) -> Vec<T> {
     let q = query.trim_matches(js_space);
     if q.is_empty() {

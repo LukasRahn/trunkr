@@ -34,7 +34,7 @@ impl Workspace {
         let panel = self.side.shown_width().filter(|_| !tabs.is_empty());
         let (left, right) = fit_side_columns(Self::row_width(window), sidebar, panel, GUTTER);
         let mut row = div().flex_1().min_h(px(0.0)).flex().px(px(GUTTER)).pb(px(GUTTER));
-        // Both fade in when they are shown (`#sidebar`, `#knowledge-panel`).
+        // Both fade in when they are shown.
         if sidebar.is_some() {
             let area = self.render_sidebar(cx).debug_selector(|| "area-left".into());
             let area = area.flex_none().w(px(left));

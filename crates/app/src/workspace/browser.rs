@@ -1,5 +1,4 @@
-//! Browser panes in the workspace (Electron's `browser-leaves.ts` and its part of
-//! `layout-view.ts`, #1226): a leaf that carries `browser` shows a local web page or a feed
+//! Browser panes in the workspace: a leaf that carries `browser` shows a local web page or a feed
 //! ([`BrowserPane`]) instead of a terminal. It never gets a shell, in any build; where this build
 //! cannot show the page, the pane says so in its place.
 //!

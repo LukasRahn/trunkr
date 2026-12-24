@@ -314,7 +314,7 @@ mod tests {
     fn theme_ids_are_the_apps() {
         assert_eq!(THEMES, trunkr_core::palette::ThemeId::ALL.map(|t| t.id()));
     }
-    const FIXTURE: &str = include_str!("../tests/fixtures/electron-config.json");
+    const FIXTURE: &str = include_str!("../tests/fixtures/config.json");
 
     fn r(v: Value) -> Config {
         repair(&v, WIN)
@@ -796,7 +796,7 @@ mod tests {
     }
 
     #[test]
-    fn a_valid_electron_config_is_unchanged() {
+    fn a_valid_config_is_unchanged() {
         assert_eq!(to_pretty(&Value::Object(repair(&fixture(), WIN))), FIXTURE.trim_end());
     }
 }

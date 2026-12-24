@@ -1,6 +1,5 @@
 //! A browser pane's page on macOS: a WKWebView (the system's WebKit) beside gpui's view in the
-//! app's window, locked down as the Windows page ([`super::page`] there) and Electron's
-//! `main/browser-panes.ts` (#1226, #487):
+//! app's window, locked down as the Windows page ([`super::page`] there):
 //! - a local page: a data store of its own that nothing keeps (`nonPersistentDataStore`), new for
 //!   every page, so nothing of a page survives it or mixes with another pane's. A feed page: the
 //!   one persistent store every feed pane shares, one per data folder ([`kept_store`]), so a login
@@ -504,8 +503,8 @@ define_class!(
             self.ivars().send(PageEvent::Loaded(load_error(error)));
         }
 
-        /// No credential prompt (an https iframe answering 401), as Electron cancels `login`;
-        /// the server's certificate and a client certificate go WebKit's own way.
+        /// No credential prompt (an https iframe answering 401); the server's certificate and a
+        /// client certificate go WebKit's own way.
         #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
         fn challenged(
             &self,

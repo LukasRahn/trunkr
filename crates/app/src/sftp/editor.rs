@@ -1,8 +1,7 @@
-//! The SFTP editor (Electron's `sftp-editor.ts`): one text file of either side, over the two
-//! columns. Read and written with the Files editor's contract (`trunkr_sftp::text`): strict
-//! UTF-8, the line ending put back, a save only over the version that was opened, so a file
-//! changed on the other side asks Reload / Cancel / Overwrite. It looks like the Files editor:
-//! the same head, Save and syntax colours.
+//! The SFTP editor: one text file of either side, over the two columns. Read and written with the
+//! Files editor's contract (`trunkr_sftp::text`): strict UTF-8, the line ending put back, a save
+//! only over the version that was opened, so a file changed on the other side asks Reload / Cancel
+//! / Overwrite. It looks like the Files editor: the same head, Save and syntax colours.
 
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Render,
@@ -274,7 +273,7 @@ impl Render for Editor {
             .key_context(CONTEXT)
             .on_action(cx.listener(|e, _: &SaveFile, window, cx| e.save(None, window, cx)))
             .on_action(cx.listener(|e, _: &CloseFile, window, cx| e.close(window, cx)))
-            // Flush with the columns it covers (`.sf-editor .fp-editor { border-top: none }`).
+            // Flush with the columns it covers.
             .size_full()
             .flex()
             .flex_col()

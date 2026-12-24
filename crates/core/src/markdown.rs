@@ -1,11 +1,9 @@
-//! A note's Markdown as blocks of styled text (Electron's `shared/markdown.ts`, the Memory
-//! preview's renderer): fenced code, ATX headings, lists, blockquotes, rules, bold, italic, inline
-//! code, links and `[[wikilinks]]`. Not CommonMark: the same small, predictable subset, read the
-//! same way, so a note looks alike in both apps. Electron renders it to HTML; here it becomes
-//! [`Block`]s whose text carries [`Run`]s, which the app draws.
+//! A note's Markdown as blocks of styled text: fenced code, ATX headings, lists, blockquotes,
+//! rules, bold, italic, inline code, links and `[[wikilinks]]`. Not CommonMark: the same small,
+//! predictable subset. It becomes [`Block`]s whose text carries [`Run`]s, which the app draws.
 //!
-//! The scanners are Electron's linear ones (#516): a failed bracket attempt resumes after the
-//! terminator it already looked at, so a long paragraph of `[[a` costs one pass.
+//! The scanners are linear (#516): a failed bracket attempt resumes after the terminator it already
+//! looked at, so a long paragraph of `[[a` costs one pass.
 
 use std::ops::Range;
 
@@ -241,7 +239,7 @@ fn is_rule(l: &str) -> bool {
 // ---- inline ------------------------------------------------------------------------------------
 
 /// A piece of a line on its way to runs: a character, a mark emphasis put in, or a piece the
-/// emphasis passes must not look into (Electron's stashed placeholders).
+/// emphasis passes must not look into.
 #[derive(Clone, Debug)]
 enum Tok {
     Char(char),
@@ -348,8 +346,8 @@ fn links(toks: Vec<Tok>) -> Vec<Tok> {
     let mut out = Vec::with_capacity(toks.len());
     let (mut done, mut from) = (0, 0);
     let is_stop = |t: &Tok| matches!(t, Tok::Char(c) if *c == ')' || js_space(*c));
-    // The first `)` or space at or after `stop_from` (`stop_at`): attempts only move forward,
-    // so the url scans add up to one pass (Electron's monotonic `urlStop`).
+    // The first `)` or space at or after `stop_from` (`stop_at`): attempts only move forward, so
+    // the url scans add up to one pass.
     let (mut stop_from, mut stop_at) = (usize::MAX, toks.len());
     while let Some(s) = find(&toks, '[', from) {
         let Some(r) = find(&toks, ']', s + 1) else { break };

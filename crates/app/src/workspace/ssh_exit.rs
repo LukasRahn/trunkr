@@ -1,7 +1,6 @@
-//! A pane whose shell or ssh ended (Electron's exit overlay in `terminal-pane.ts`): it stays and
-//! says so over its last screen. A local pane offers Restart. An SSH pane says why and offers
-//! Reconnect; a keep-alive one reconnects by itself after a backoff
-//! (`trunkr_core::ssh_reconnect`), and tmux makes that lossless.
+//! A pane whose shell or ssh ended: it stays and says so over its last screen. A local pane offers
+//! Restart. An SSH pane says why and offers Reconnect; a keep-alive one reconnects by itself after
+//! a backoff (`trunkr_core::ssh_reconnect`), and tmux makes that lossless.
 
 use std::time::{Duration, Instant};
 
@@ -16,7 +15,7 @@ use trunkr_ui::{Button, hsla};
 
 use super::Workspace;
 
-/// An SSH pane's status once no reconnect follows (Electron's).
+/// An SSH pane's status once no reconnect follows.
 const DISCONNECTED: &str = "Disconnected";
 
 /// What an ended pane shows over its screen.
@@ -29,7 +28,7 @@ pub(super) struct Ended {
 enum EndedState {
     /// A keep-alive pane, connecting again at `at` (`Reconnect now` / `Stop`).
     Waiting { at: Instant, attempt: u32, max: u32, _timer: Task<()> },
-    /// `retry`: it never connected (Electron's spawn-error overlay says Retry).
+    /// `retry`: it never connected.
     Stopped { message: String, retry: bool },
     /// A local shell that exited with `code` (`Restart`); `None`: it ended without one, as one
     /// whose holder ended does (End all, #805).
@@ -65,9 +64,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Pane `id`'s status says its shell ended (Electron's `exited` badge, #419): what its agent
-    /// said last no longer blinks, waits, takes a reply or keeps its session. No agent's: the
-    /// badge is the app's own, as in Electron.
+    /// Pane `id`'s status says its shell ended: what its agent said last no longer blinks, waits,
+    /// takes a reply or keeps its session. No agent's: the badge is the app's own.
     fn mark_ended(&self, id: PaneId, label: &str, cx: &mut Context<Self>) {
         let Some(view) = self.panes.get(&id).map(|p| p.view.clone()) else { return };
         let info = PulseInfo { status: Status::Exited, label: label.into(), ..Default::default() };
@@ -157,7 +155,7 @@ impl Workspace {
                 EndedState::Stopped { message: ended_message(why, code), retry: false }
             }
         };
-        // Electron's labels: the countdown's, then the end's.
+        // The labels: the countdown's, then the end's.
         let waiting = matches!(state, EndedState::Waiting { .. });
         entry.ended = Some(Ended { detail: reason, state });
         self.mark_ended(id, if waiting { "Reconnecting\u{2026}" } else { DISCONNECTED }, cx);
@@ -267,8 +265,8 @@ enum Press {
     Again,
 }
 
-/// The overlay over an ended pane's screen (`.pane-overlay`); its buttons act on `workspace`. It
-/// fades in once when it comes; a countdown that changes its text does not fade it again.
+/// The overlay over an ended pane's screen; its buttons act on `workspace`. It fades in once when
+/// it comes; a countdown that changes its text does not fade it again.
 pub(super) fn render_ssh_ended(
     look: EndedLook,
     id: PaneId,

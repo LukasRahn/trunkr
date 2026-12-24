@@ -1,8 +1,7 @@
-//! The context readout of a pane (Electron #1227): how full the context
-//! window of its Claude session is, `Ctx 232.3K` in the agent's box of its header, the rest in its
-//! tooltip. This is only the wiring (Electron's `renderer/pane-context.ts`): when to read and what
-//! may be shown is `trunkr_pulse::context::ContextSchedule`, the reading itself its
-//! `ContextReader`, which runs off the UI thread.
+//! The context readout of a pane: how full the context window of its Claude session is, `Ctx
+//! 232.3K` in the agent's box of its header, the rest in its tooltip. This is only the wiring: when
+//! to read and what may be shown is `trunkr_pulse::context::ContextSchedule`, the reading itself
+//! its `ContextReader`, which runs off the UI thread.
 
 use std::path::PathBuf;
 use std::sync::Arc;

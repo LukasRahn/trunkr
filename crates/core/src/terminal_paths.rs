@@ -1,7 +1,6 @@
 //! File paths in a line of terminal output, so a pane can link them and a click opens the file in
-//! the Files panel (#848; Electron's `src/shared/terminal-paths.ts` at 1d9af70f). No file system:
-//! whether a candidate is REAL (exists, is a file, inside the workspace) is the resolver's call
-//! (`workspace_files::terminal_path_resolver`).
+//! the Files panel (#848). No file system: whether a candidate is REAL (exists, is a file, inside
+//! the workspace) is the resolver's call (`workspace_files::terminal_path_resolver`).
 //!
 //! Terminal output is untrusted text. Everything here only NARROWS what is checked; the boundary is
 //! the resolver's lexical containment, before any file system call. A candidate is:
@@ -17,9 +16,8 @@
 //!   (`\\server\share\x`, `\\?\C:\x`, `//host/x`): a stat there is an SMB connect, with an NTLM
 //!   handshake, to a host the output chose.
 //!
-//! Offsets and lengths are UTF-16 units, as Electron and its editor count them: the text is scanned
-//! unit by unit like a JavaScript regex without the `u` flag, so every rule answers as Electron's.
-//! A token never ends inside a surrogate pair (only ASCII ends one).
+//! Offsets and lengths are UTF-16 units: the text is scanned unit by unit. A token never ends
+//! inside a surrogate pair (only ASCII ends one).
 
 use crate::js::js_space;
 

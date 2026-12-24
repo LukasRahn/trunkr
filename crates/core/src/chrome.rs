@@ -1,11 +1,9 @@
-//! The colours and sizes of the app's controls (Electron calls them the chrome): each theme's CSS
-//! variables from `src/shared/themes.ts`, the fixed tokens from
-//! `src/renderer/styles/00-tokens.css`, and the colours CSS mixes from them.
+//! The colours and sizes of the app's controls: each theme's colours, the fixed tokens, and the
+//! colours mixed from them.
 //!
-//! One deliberate difference (#529): `text_faint` moved towards `text_dim` only as far as 4.5:1 on
-//! `bg` and `bg_elev` needs (Electron's were 2.5–4.4:1). Where that left no visible step below dim
-//! text (Nord, Gruvbox) or dim text itself was under 4.5:1 (Solarized Light), `text_dim` moved
-//! towards `text` too.
+//! `text_faint` stands as far from `text_dim` as 4.5:1 on `bg` and `bg_elev` allows (#529). Where
+//! that left no visible step below dim text (Nord, Gruvbox) or dim text itself was under 4.5:1
+//! (Solarized Light), `text_dim` is nearer to `text` too.
 
 use crate::contrast::{ensure_contrast_ratio, relative_luminance};
 use crate::palette::{Rgb, ThemeId};
@@ -96,7 +94,7 @@ const STATES: [Rgba; 6] = {
 /// The dialogs' backdrop (`rgba(0,0,0,.5)`), in every theme; a pane dims in it too (#557).
 pub const BACKDROP: Rgba = Rgba::hexa(0, 0.5);
 
-/// The theme's chrome variables, named as in Electron's CSS (`--bg-elev` → `bg_elev`).
+/// The theme's chrome colours.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ChromeTheme {
     pub bg: Rgba,
@@ -115,8 +113,8 @@ pub struct ChromeTheme {
     pub accent_contrast: Rgba,
     pub danger: Rgba,
     pub warning: Rgba,
-    /// A diff's added lines (#815): no colour of Electron's, the same green in every
-    /// built-in theme, which a theme file can change.
+    /// A diff's added lines (#815): the same green in every built-in theme, which a theme file can
+    /// change.
     pub added: Rgba,
     /// The agents' state colours (#815), in `theme_file::STATE_KEYS`' order: Pulse's in every
     /// built-in theme; see [`ChromeTheme::state`].
@@ -124,8 +122,8 @@ pub struct ChromeTheme {
 }
 
 impl ChromeTheme {
-    /// Graphite, Electron's default (`themes.ts:108-123`), in the user's three levels since #754:
-    /// the chrome darkest, the ground behind the panes, the panes lightest, a hairline border.
+    /// Graphite, the default, in three levels (#754): the chrome darkest, the ground behind the
+    /// panes, the panes lightest, a hairline border.
     pub const GRAPHITE: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0x101114),
         bg_elev: Rgba::hex(0x1d2026),
@@ -148,7 +146,7 @@ impl ChromeTheme {
         states: STATES,
     };
 
-    /// Light (`themes.ts`), in Graphite's three levels (#1039).
+    /// Light, in Graphite's three levels (#1039).
     pub const LIGHT: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0xe4e4e3),
         bg_elev: Rgba::hex(0xffffff),
@@ -170,7 +168,7 @@ impl ChromeTheme {
         states: STATES,
     };
 
-    /// Ocean (dark) (`themes.ts`), in Graphite's three levels (#1039).
+    /// Ocean (dark), in Graphite's three levels (#1039).
     pub const OCEAN: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0x0e1116),
         bg_elev: Rgba::hex(0x1b212b),
@@ -192,7 +190,7 @@ impl ChromeTheme {
         states: STATES,
     };
 
-    /// Amber (dark) (`themes.ts`), in Graphite's three levels (#1039).
+    /// Amber (dark), in Graphite's three levels (#1039).
     pub const AMBER: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0x14120f),
         bg_elev: Rgba::hex(0x25211d),
@@ -214,7 +212,7 @@ impl ChromeTheme {
         states: STATES,
     };
 
-    /// Nord (dark) (`themes.ts`), in Graphite's three levels (#1039).
+    /// Nord (dark), in Graphite's three levels (#1039).
     pub const NORD: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0x20242d),
         bg_elev: Rgba::hex(0x353c4a),
@@ -236,7 +234,7 @@ impl ChromeTheme {
         states: STATES,
     };
 
-    /// Dracula (dark) (`themes.ts`), in Graphite's three levels (#1039).
+    /// Dracula (dark), in Graphite's three levels (#1039).
     pub const DRACULA: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0x1c1d26),
         bg_elev: Rgba::hex(0x313445),
@@ -258,7 +256,7 @@ impl ChromeTheme {
         states: STATES,
     };
 
-    /// Gruvbox (dark) (`themes.ts`), in Graphite's three levels (#1039).
+    /// Gruvbox (dark), in Graphite's three levels (#1039).
     pub const GRUVBOX: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0x1c1c1c),
         bg_elev: Rgba::hex(0x32302f),
@@ -280,7 +278,7 @@ impl ChromeTheme {
         states: STATES,
     };
 
-    /// Tokyo Night (dark) (`themes.ts`), in Graphite's three levels (#1039).
+    /// Tokyo Night (dark), in Graphite's three levels (#1039).
     pub const TOKYO: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0x12131b),
         bg_elev: Rgba::hex(0x20222f),
@@ -302,7 +300,7 @@ impl ChromeTheme {
         states: STATES,
     };
 
-    /// Catppuccin Mocha (dark) (`themes.ts`), in Graphite's three levels (#1039).
+    /// Catppuccin Mocha (dark), in Graphite's three levels (#1039).
     pub const CATPPUCCIN: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0x151520),
         bg_elev: Rgba::hex(0x27273a),
@@ -324,7 +322,7 @@ impl ChromeTheme {
         states: STATES,
     };
 
-    /// Solarized (light) (`themes.ts`), in Graphite's three levels (#1039).
+    /// Solarized (light), in Graphite's three levels (#1039).
     pub const SOLARIZED_LIGHT: ChromeTheme = ChromeTheme {
         bg: Rgba::hex(0xede6d4),
         bg_elev: Rgba::hex(0xfefaed),
@@ -430,7 +428,7 @@ impl ThemeId {
     }
 }
 
-/// Electron's fixed tokens (`00-tokens.css`), in CSS pixels.
+/// The fixed tokens, in px.
 pub mod tokens {
     pub const UI_FONT_XS: f32 = 12.0;
     pub const UI_FONT_SM: f32 = 13.0;
@@ -481,8 +479,8 @@ mod tests {
     const G: ChromeTheme = ChromeTheme::GRAPHITE;
 
     #[test]
-    fn derived_colours_match_electron() {
-        // From #754's `bg_active`; the rest as in Electron.
+    fn derived_colours_are_mixed_as_named() {
+        // Mixed from #754's `bg_active`.
         assert_eq!(G.button_hover(), Rgba::hex(0x3f4248));
         assert_eq!(G.primary_hover(), Rgba::hex(0x67b0b0));
         assert_eq!(G.danger_hover(), Rgba::hex(0xd97777));
@@ -565,9 +563,9 @@ mod tests {
         }
     }
 
-    /// Electron's where #754 left them; the three levels the user picked where it moved them.
+    /// The three levels of #754, and the colours around them.
     #[test]
-    fn graphite_values_are_electrons_but_the_three_levels() {
+    fn graphite_has_its_three_levels() {
         assert_eq!((G.bg, G.ground), (Rgba::hex(0x101114), Rgba::hex(0x131518)));
         assert_eq!(G.border, Rgba::hexa(0xffffff, 23.0 / 255.0), "a hairline, white at 9 %");
         assert_eq!(G.hover, Rgba::hexa(0xffffff, 0.06));

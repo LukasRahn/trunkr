@@ -1,7 +1,7 @@
-//! macOS's menu bar (Electron's `menu.ts`). It exists so the system's shortcuts work: Cmd+Q, Cmd+H
-//! and Cmd+M, and Cut, Copy and Paste in the app's own text fields. The terminal's copy and paste
-//! are its own chords, and everything else is the app's chrome. Compiled everywhere, so CI's own
-//! runners check it, and used on macOS only.
+//! macOS's menu bar. It exists so the system's shortcuts work: Cmd+Q, Cmd+H and Cmd+M, and Cut,
+//! Copy and Paste in the app's own text fields. The terminal's copy and paste are its own chords,
+//! and everything else is the app's chrome. Compiled everywhere, so CI's own runners check it, and
+//! used on macOS only.
 
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, Window, actions};
 use trunkr_ui::text_input_actions as text;

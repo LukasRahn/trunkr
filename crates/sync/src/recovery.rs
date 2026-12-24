@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn keys_come_out_in_the_vaults_form() {
-        let fixture = include_str!("../tests/fixtures/vault-electron.json");
+        let fixture = include_str!("../tests/fixtures/vault.json");
         let f: serde_json::Value = serde_json::from_str(fixture).unwrap();
         for v in f["recovery"].as_array().unwrap() {
             let bytes: Vec<u8> =

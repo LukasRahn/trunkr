@@ -1,7 +1,6 @@
-//! A pane's Claude account in its header (Electron's account tag, the header menu's Account
-//! section and `switchPaneAccount` in `layout-view.ts`): which account a pane runs under, and the
-//! switch, which restarts the pane's shell in place. The accounts are the config's
-//! `claudeAccounts` as read at startup; adding and removing them is Settings' (#23).
+//! A pane's Claude account in its header: which account a pane runs under, and the switch, which
+//! restarts the pane's shell in place. The accounts are the config's `claudeAccounts` as read at
+//! startup; adding and removing them is Settings' (#23).
 
 use gpui::{AnyElement, Context, Pixels, Point, Window, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, Rgba};
@@ -42,15 +41,15 @@ impl Workspace {
         self.open_header_menu(self.active, at, window, cx);
     }
 
-    /// The account pane `p` runs: its id, unless that names no account, which runs as System (as
-    /// in Electron). The chip, the list's ✓ and the restart question all go by it.
+    /// The account pane `p` runs: its id, unless that names no account, which runs as System. The
+    /// chip, the list's ✓ and the restart question all go by it.
     pub(super) fn running_account<'a>(&self, p: &'a super::Pane) -> Option<&'a str> {
         p.launch.account.as_deref().filter(|id| self.launcher.account_name(id).is_some())
     }
 
-    /// The account chip's and the Claude account row's value: the pane's account by name, or
-    /// System (also for an id that names no account: it runs as System, as in Electron). `None`
-    /// on an SSH pane, which runs no account, and where there are no accounts to pick from.
+    /// The account chip's and the Claude account row's value: the pane's account by name, or System
+    /// (also for an id that names no account: it runs as System). `None` on an SSH pane, which runs
+    /// no account, and where there are no accounts to pick from.
     pub(super) fn account_value(&self, pane: PaneId) -> Option<String> {
         let p = self.panes.get(&pane)?;
         if p.launch.ssh.is_some() || self.launcher.accounts().is_empty() {
@@ -60,10 +59,10 @@ impl Workspace {
         Some(name.unwrap_or("System").to_owned())
     }
 
-    /// The account chip, `● Name ▾` (#578, was Electron's account tag), on every local pane
-    /// once there are accounts: a press opens the list. In the danger colour when the account
-    /// could not be applied, in the warning colour when the pane sits in the home folder, whose
-    /// `~/.claude` settings Claude Code puts over the account's (#298); the tooltip says why.
+    /// The account chip, `● Name ▾` (#578), on every local pane once there are accounts: a press
+    /// opens the list. In the danger colour when the account could not be applied, in the warning
+    /// colour when the pane sits in the home folder, whose `~/.claude` settings Claude Code puts
+    /// over the account's (#298); the tooltip says why.
     pub(super) fn render_account_chip(
         &self,
         pane: PaneId,

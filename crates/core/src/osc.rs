@@ -1,7 +1,6 @@
-//! Two escapes a program uses to talk to the terminal, parsed as Electron parses them: OSC 7, a
-//! shell reporting its folder (`src/shared/osc7.ts`, the lexical half of `src/main/pty-cwd.ts`),
-//! and OSC 52, a program writing to the clipboard (`src/shared/osc52.ts`). Terminal output is
-//! untrusted text: this is parsing only, whether a folder is real is the caller's question.
+//! Two escapes a program uses to talk to the terminal: OSC 7, a shell reporting its folder, and OSC
+//! 52, a program writing to the clipboard. Terminal output is untrusted text: this is parsing only,
+//! whether a folder is real is the caller's question.
 
 use std::path::{Path, PathBuf};
 

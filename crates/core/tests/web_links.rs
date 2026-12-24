@@ -1,6 +1,6 @@
-//! The web links of terminal output against the Electron app's own rules (`@xterm/addon-web-links`
-//! 0.12.0 inside Electron 43): the random lines from `FIXTURE_SEED`, compared as JSON text with
-//! its answers, frozen as hashes in `fixtures/web-links-electron.json`.
+//! The web links of terminal output against the rules of `@xterm/addon-web-links` 0.12.0: the
+//! random lines from `FIXTURE_SEED`, compared as JSON text with its answers, frozen as hashes in
+//! `fixtures/web-links.json`.
 
 mod common;
 
@@ -127,31 +127,31 @@ fn native(line: &str) -> String {
     serde_json::to_string(&links).unwrap()
 }
 
-fn compare(lines: &[String], electron: &[String], hashed: bool) {
-    assert_eq!(lines.len(), electron.len());
+fn compare(lines: &[String], golden: &[String], hashed: bool) {
+    assert_eq!(lines.len(), golden.len());
     let mut differ = 0;
-    for (line, want) in lines.iter().zip(electron) {
+    for (line, want) in lines.iter().zip(golden) {
         let text = native(line);
         let got = if hashed { digest(&text) } else { text.clone() };
         if &got != want {
             differ += 1;
             if differ <= 8 {
-                eprintln!("{line:?}\n  native:   {text}\n  electron: {want}");
+                eprintln!("{line:?}\n  now:    {text}\n  golden: {want}");
             }
         }
     }
-    assert_eq!(differ, 0, "{differ} of {} lines differ from Electron", lines.len());
+    assert_eq!(differ, 0, "{differ} of {} lines differ from the frozen answers", lines.len());
 }
 
 const FIXTURE_SEED: u64 = 0x1370_0111;
 const FIXTURE_LINES: usize = 3000;
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/web-links-electron.json")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/web-links.json")
 }
 
 #[test]
-fn links_are_found_as_electron_finds_them() {
+fn links_are_found_as_frozen() {
     let frozen: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fixture()).unwrap()).unwrap();
     let lines = lines(FIXTURE_SEED, FIXTURE_LINES);

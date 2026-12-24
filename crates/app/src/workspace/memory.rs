@@ -1,9 +1,9 @@
-//! The right panel's Memory tab (Electron's `memory-panel.ts` at 1d9af70f, #27): a read and write
-//! view over the notes Claude Code keeps for itself, `<profile>/projects/<cwd>/memory/*.md`. One
-//! bucket (profile × project) at a time, the active pane's unless the user picked another from the
-//! header, or All of them merged. The list is the panel; the open note is a document over the panes
-//! (#1215), [`NoteDoc`]. Where a note lives and what may be written is `trunkr_pulse::memory`
-//! and `notes` (gotcha 15); this module addresses buckets by [`BucketRef`], never by a path.
+//! The right panel's Memory tab: a read and write view over the notes Claude Code keeps for itself,
+//! `<profile>/projects/<cwd>/memory/*.md`. One bucket (profile × project) at a time, the active
+//! pane's unless the user picked another from the header, or All of them merged. The list is the
+//! panel; the open note is a document over the panes (#1215), [`NoteDoc`]. Where a note lives and
+//! what may be written is `trunkr_pulse::memory` and `notes`; this module addresses buckets by
+//! [`BucketRef`], never by a path.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -44,7 +44,7 @@ use crate::editor_dialogs::{Conflict, ask_conflict, ask_discard};
 
 actions!(memory, [SaveNote, CloseNote]);
 
-/// How often the watched folder is looked at: Electron's main watches it, this polls.
+/// How often the open folder is looked at.
 // shortcut: a 1 s poll of one small folder; a file watcher if that ever shows in a profile.
 const WATCH_EVERY: Duration = Duration::from_millis(1000);
 /// The full-text search waits for the typing to pause.
@@ -203,9 +203,9 @@ impl MemoryPanel {
 
     // ---- what the panel looks at ----
 
-    /// Follows the active pane (Electron's `setPane`). The same bucket again keeps the open note,
-    /// any edit and the All view, and only refreshes: a context comes again whenever the panel is
-    /// shown or hidden. Another bucket asks about an unsaved edit first.
+    /// Follows the active pane. The same bucket again keeps the open note, any edit and the All
+    /// view, and only refreshes: a context comes again whenever the panel is shown or hidden.
+    /// Another bucket asks about an unsaved edit first.
     fn follow(&mut self, context: &SideContext, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_gen += 1;
         let generation = self.follow_gen;
@@ -408,7 +408,7 @@ impl MemoryPanel {
                 if p.bucket.as_ref() != Some(&r) || p.all.is_some() {
                     return;
                 }
-                // A refused move is said until the list is drawn again (Electron's banner).
+                // A refused move is said until the list is drawn again.
                 p.warning = None;
                 p.graph = graph;
                 p.refresh_open(cx);
@@ -661,8 +661,8 @@ impl MemoryPanel {
         self.reload(cx);
     }
 
-    /// The note changed on disk since it was opened (the Files editor's dialog, as Electron
-    /// reuses it): Cancel leaves both sides as they are and is what Esc and Enter choose.
+    /// The note changed on disk since it was opened (the Files editor's dialog): Cancel leaves both
+    /// sides as they are and is what Esc and Enter choose.
     fn conflict(
         &mut self,
         dir: PathBuf,
@@ -722,8 +722,7 @@ impl MemoryPanel {
     // ---- notes: new, delete, move ----
 
     /// "New note": a title and an optional description, the line Claude Code's recall keys on
-    /// (#667). Opens the note to edit.
-    /// In All it goes into the bucket shown last, as Electron's does.
+    /// (#667). Opens the note to edit. In All it goes into the bucket shown last.
     fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.bucket.clone() else { return };
         self.after_discard(window, cx, move |p, window, cx| {
@@ -1672,9 +1671,9 @@ impl Render for NoteDoc {
     }
 }
 
-/// A note's blocks as the preview shows them (`.kb-preview-body`): headings, paragraphs, lists,
-/// quotes, rules and code, its links clickable. A wikilink to a note that does not exist (not in
-/// `real`) is a dim ghost; clicking it offers to create that note.
+/// A note's blocks as the preview shows them: headings, paragraphs, lists, quotes, rules and code,
+/// its links clickable. A wikilink to a note that does not exist (not in `real`) is a dim ghost;
+/// clicking it offers to create that note.
 fn note_body(
     blocks: &[Block],
     real: &HashSet<String>,
@@ -2090,7 +2089,7 @@ B
     fn a_new_notes_title_needs_a_letter_and_a_free_name() {
         let taken: HashSet<String> = ["deploy-steps".to_owned()].into();
         assert_eq!(title_error("", None, &taken), Some("Enter a title"));
-        // Only punctuation still names a note: `note-<hash>`, as Electron's normalizeSlug does.
+        // Only punctuation still names a note: `note-<hash>`.
         assert_eq!(title_error("!!!", None, &taken), None);
         assert_eq!(
             title_error("Deploy steps", None, &taken),

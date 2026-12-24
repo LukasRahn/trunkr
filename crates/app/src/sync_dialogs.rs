@@ -1,8 +1,7 @@
-//! Settings Sync's flows and their dialogs (Electron's `settings-sync.ts` and
-//! `settings-sync-dialogs.ts` at 1d9af70f): set up, unlock, the reset for a user who lost both
+//! Settings Sync's flows and their dialogs: set up, unlock, the reset for a user who lost both
 //! secrets, sync now, disable and trust, and the question about another account's entries (#285).
-//! One flow at a time; each says how it ended in a toast, a failed setup or reset through one
-//! table (`trunkr_sync::copy::setup_error_text`).
+//! One flow at a time; each says how it ended in a toast, a failed setup or reset through one table
+//! (`trunkr_sync::copy::setup_error_text`).
 
 use std::rc::Rc;
 

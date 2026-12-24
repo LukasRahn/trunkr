@@ -1,8 +1,7 @@
-//! Resume agent sessions at the start (Electron #1224, `session-resume.ts`): a pane the start
-//! restores types `claude --resume <id>` for the Claude Code session it was running, when Claude
-//! Code will find that session. Every other pane, and every
-//! pane whose session is gone, starts exactly as without the feature, with no message.
-//! The rules are `trunkr_pulse::agent_session`.
+//! Resume agent sessions at the start: a pane the start restores types `claude --resume <id>` for
+//! the Claude Code session it was running, when Claude Code will find that session. Every other
+//! pane, and every pane whose session is gone, starts exactly as without the feature, with no
+//! message. The rules are `trunkr_pulse::agent_session`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

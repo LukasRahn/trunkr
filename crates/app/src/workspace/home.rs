@@ -1,14 +1,13 @@
-//! Home (Electron's `start-screen.ts` and `home-view.ts` at 1d9af70f, layout "R"): a page under
-//! the title bar that covers the sidebar and the panes. Actions on the left with the account
-//! button at their foot; on the right the search, the pinned workspaces, the activity calendar
-//! (`calendar`, #677: a picked day narrows both lists), and Workspaces | Recent folders side by
-//! side. The lists, the search and the keys are `trunkr_core::home`; this file
-//! draws them and does what a row asks. Opening, creating and editing a workspace and the picker
-//! belong to other views (#15, #16): Home asks for them with their actions.
+//! Home: a page under the title bar that covers the sidebar and the panes. Actions on the left with
+//! the account button at their foot; on the right the search, the pinned workspaces, the activity
+//! calendar (`calendar`, #677: a picked day narrows both lists), and Workspaces | Recent folders
+//! side by side. The lists, the search and the keys are `trunkr_core::home`; this file draws them
+//! and does what a row asks. Opening, creating and editing a workspace and the picker belong to
+//! other views (#15, #16): Home asks for them with their actions.
 //!
-//! The page holds the keyboard, not the search, as in Electron: the first printable key moves
-//! into the search with its character, the arrows move the selection (←/→ in the search only
-//! once the user has moved it), Enter opens, Esc clears.
+//! The page holds the keyboard, not the search: the first printable key moves into the search with
+//! its character, the arrows move the selection (←/→ in the search only once the user has moved
+//! it), Enter opens, Esc clears.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -50,7 +49,8 @@ const PINS_MIN_HEIGHT: f32 = 600.0;
 const ACTIONS_WIDTH: f32 = 236.0;
 const MAIN_LEFT: f32 = 20.0;
 const MAIN_RIGHT: f32 = 26.0;
-/// Electron's `start-main` container breakpoint, measured after its padding and actions.
+/// The width below which the lists stand under each other, measured without the padding and the
+/// actions.
 const STACKED_COLUMNS_WIDTH: f32 = 680.0;
 const CLEAR: Rgba = Rgba::hexa(0, 0.0);
 /// The hover groups of a list row and of a pin card.
@@ -173,9 +173,8 @@ impl Home {
         }
     }
 
-    /// Home comes up (Electron's `show`): a clean search, nothing selected or picked, the folders
-    /// probed again, the calendar's days read again, and the keyboard taken from the pane behind
-    /// it.
+    /// Home comes up: a clean search, nothing selected or picked, the folders probed again, the
+    /// calendar's days read again, and the keyboard taken from the pane behind it.
     pub(super) fn show(
         &mut self,
         open: HashSet<String>,
@@ -435,7 +434,7 @@ impl Home {
         .detach();
     }
 
-    /// Back to the tabs: Electron's Resume while tabs are open only closes Home.
+    /// Back to the tabs: Resume while tabs are open only closes Home.
     fn resume(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.workspace.update(cx, |ws, cx| ws.activate_in_tab(window, cx));
     }
@@ -464,8 +463,8 @@ impl Home {
     ) -> Stateful<Div> {
         let key = ws_link_key(workspace);
         let (text, hover) = (t.text, t.hover);
-        // Muted on Home (`#start .start-warn`): with several devices most rows can carry it, and
-        // a wall of red read as a fault. The sidebar keeps the danger tint.
+        // Muted on Home: with several devices most rows can carry it, and a wall of red read as a
+        // fault. The sidebar keeps the danger tint.
         div()
             .id(id)
             .flex_none()
@@ -587,8 +586,8 @@ impl Workspace {
         });
     }
 
-    /// Home over the sidebar and the panes (Electron's `showStart`): from the chord, the brand,
-    /// and whenever the last tab goes.
+    /// Home over the sidebar and the panes: from the chord, the brand, and whenever the last tab
+    /// goes.
     pub(super) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.open_workspaces();
         let tabs = self.tabs.count();
@@ -598,7 +597,7 @@ impl Workspace {
     }
 
     /// A new tab with a shell in `path`, a favorite's re-link on this device applied, and the
-    /// folder first in the recents (Electron's `openFolderFromStart`).
+    /// folder first in the recents.
     pub(super) fn open_folder(
         &mut self,
         action: &OpenFolder,
@@ -632,7 +631,7 @@ impl Render for Home {
         let calendar = (!shown.searching && !short)
             .then(|| self.render_calendar(main_width, &t, cx))
             .flatten();
-        // Electron's radial glow from the top, as a fall from the top edge.
+        // A glow from the top, as a fall from the top edge.
         let glow = linear_gradient(
             180.0,
             linear_color_stop(hsla(t.text.mix(t.ground, 0.07)), 0.0),
@@ -689,8 +688,8 @@ impl Home {
         // The launcher's own SSH scope: hosts, profiles and ad-hoc user@host in one place.
         let ssh = row("ssh", icons::SERVER, "SSH", "connect to a host")
             .on_click(ask(OpenPicker { query: "@".into() }));
-        // A short window scrolls the column (`.start-lcol`), with the slim bar, rather than cut the
-        // account button off; a tall one keeps the button at the foot.
+        // A short window scrolls the column, with the slim bar, rather than cut the account button
+        // off; a tall one keeps the button at the foot.
         let column = div()
             .flex()
             .flex_col()
@@ -724,7 +723,7 @@ impl Home {
             .child(ScrollArea::new("home-actions", &self.actions_scroll).child(column))
     }
 
-    /// The search field: Electron's launcher field in a bigger size, with the chord's hint.
+    /// The search field: the picker's in a bigger size, with the chord's hint.
     fn render_search(&self, window: &Window, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let focused = self.search.read(cx).is_focused(window);
         // The launcher's chord as bound now (`renderHint`); no hint while it is unbound.
@@ -903,8 +902,7 @@ impl Home {
             };
             folder_rows.push(empty_note(note, t));
         }
-        // `.start-list`: `padding: 0 4px 20px 0` (a row's own 4 px margin is part of the 20) and a
-        // stable gutter.
+        // 20 px under the list (a row's own 4 px margin is part of them) and a stable gutter.
         let list = |id: &'static str, handle: &ScrollHandle| {
             ScrollArea::new(id, handle).stable_gutter().padding(4.0, 16.0)
         };
@@ -1209,7 +1207,7 @@ fn age_label(age: String, t: &ChromeTheme) -> Div {
         .child(age)
 }
 
-/// The "open" tag (`.sb-open-tag`), or its muted twin "hidden".
+/// The "open" tag, or its muted twin "hidden".
 fn tag(text: &'static str, muted: bool, t: &ChromeTheme) -> Div {
     let (fg, edge) = if muted { (t.text_dim, t.text_faint) } else { (t.accent, t.accent) };
     div()
@@ -1256,7 +1254,7 @@ fn row_button(
         .child(glyph)
 }
 
-/// A section's heading (`.start-sec-title`), with the count of what its column shows.
+/// A section's heading, with the count of what its column shows.
 fn section_title(title: &'static str, count: Option<usize>, t: &ChromeTheme) -> Div {
     div()
         .flex()

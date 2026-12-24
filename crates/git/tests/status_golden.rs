@@ -1,13 +1,12 @@
-//! The badge's parser and texts against what Electron's own code returned: `git-status.json` is
-//! its characterization pin (`src/shared/__golden__`, 1d9af70f), copied unchanged. Never re-bless
-//! it to make a change pass: the badge and its menu are what a user reads.
+//! The badge's parser and texts against frozen answers, `git-status.json`. Never re-bless it to
+//! make a change pass: the badge and its menu are what a user reads.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use trunkr_git::status::{RepoStatus, badge_text, parse_status_v2, status_detail};
 
-/// The porcelain each answer in the fixture belongs to (`git-status.golden.test.ts`), a case per
-/// line: `name=record|record|…`, each record NUL-terminated as `git status -z` writes it.
+/// The porcelain each answer in the fixture belongs to, a case per line: `name=record|record|…`,
+/// each record NUL-terminated as `git status -z` writes it.
 const CASES: &str = "\
 empty=
 clean-tracking=# branch.oid abc1234def|# branch.head main|# branch.upstream origin/main|# branch.ab +0 -0
@@ -39,7 +38,7 @@ fn golden() -> Value {
     serde_json::from_str(include_str!("fixtures/git-status.json")).unwrap()
 }
 
-/// Electron's object for a status.
+/// The frozen object for a status.
 fn to_json(s: &RepoStatus) -> Value {
     json!({
         "kind": "repo",
@@ -56,7 +55,7 @@ fn to_json(s: &RepoStatus) -> Value {
 }
 
 #[test]
-fn the_parser_and_the_texts_answer_as_electron_did() {
+fn the_parser_and_the_texts_answer_as_frozen() {
     let golden = golden();
     let cases = porcelain();
     for (name, raw) in &cases {
@@ -73,10 +72,10 @@ fn the_parser_and_the_texts_answer_as_electron_did() {
     assert_eq!(names, pinned);
 }
 
-/// Every combination the texts branch on, hashed as Electron hashed them: SHA-256 over
-/// `JSON.stringify([badge, detail])` and a NUL per status, the last loop innermost.
+/// Every combination the texts branch on, hashed: SHA-256 over `JSON.stringify([badge, detail])`
+/// and a NUL per status, the last loop innermost.
 #[test]
-fn the_texts_over_every_combination_hash_to_electrons_digest() {
+fn the_texts_over_every_combination_hash_to_the_frozen_digest() {
     let branches = [Some("main"), None];
     let oids = ["0123456789abcdef", ""];
     let (staged, unstaged, untracked, conflicts) = ([0, 1, 2], [0, 1, 3], [0, 1, 4], [0, 1, 2]);

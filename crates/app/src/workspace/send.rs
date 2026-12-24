@@ -1,6 +1,6 @@
 //! A line typed into a pane's agent, for whoever sends one (a memory note, a prompt, a hand-off, an
 //! agent's message): typed at the agent's own prompt, queued while it works (`sendToAgent`), and a
-//! brief for a pane just opened, typed in once its agent reports ready (`task-brief.ts`).
+//! brief for a pane just opened, typed in once its agent reports ready.
 
 use std::time::Duration;
 

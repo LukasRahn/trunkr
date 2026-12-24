@@ -1,6 +1,5 @@
-//! The rules every dialog follows, from Electron's `confirm-dialog.ts` and `focus-trap.ts`: a
-//! dismissal or the default button is never the destructive choice, Tab stays inside the dialog,
-//! and with dialogs stacked only the top one acts.
+//! The rules every dialog follows: a dismissal or the default button is never the destructive
+//! choice, Tab stays inside the dialog, and with dialogs stacked only the top one acts.
 
 use std::fmt;
 
@@ -45,8 +44,8 @@ impl fmt::Display for UnsafeDialog {
     }
 }
 
-/// Electron's `assertSafeDefaults`: `dismiss` (Esc, backdrop, ✕) and `focus` (what Enter takes)
-/// name existing buttons, neither is destructive, and the dismissal cannot be refused.
+/// `dismiss` (Esc, backdrop, ✕) and `focus` (what Enter takes) name existing buttons, neither is
+/// destructive, and the dismissal cannot be refused.
 pub fn check_safe_defaults(
     choices: &[ChoiceSpec],
     dismiss: usize,
@@ -112,7 +111,7 @@ mod tests {
     }
 
     #[test]
-    fn safe_defaults_like_electron() {
+    fn the_defaults_are_safe() {
         let choices = [spec(ChoiceKind::Normal), spec(ChoiceKind::Danger)];
         assert_eq!(check_safe_defaults(&choices, 0, 0), Ok(()));
         assert_eq!(check_safe_defaults(&choices, 1, 0), Err(UnsafeDialog::DismissDestructive));

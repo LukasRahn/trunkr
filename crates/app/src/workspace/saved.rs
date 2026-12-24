@@ -1,10 +1,10 @@
-//! Saved workspaces in the window (Electron's `workspace-controller.ts` and `workspace-actions.ts`):
-//! open one in a tab of its own, create one with the wizard, save a tab as one, edit, remove and
-//! re-link one, and keep an open one's saved layout in step with its tab.
+//! Saved workspaces in the window: open one in a tab of its own, create one with the wizard, save a
+//! tab as one, edit, remove and re-link one, and keep an open one's saved layout in step with its
+//! tab.
 //!
-//! Two rules from there (gotchas #19, #20): a workspace lives in ONE tab, and this device's folder
-//! for it is a re-link override, resolved when it opens and mapped back before a layout is saved,
-//! so no local path reaches the synced config.
+//! Two rules: a workspace lives in ONE tab, and this device's folder for it is a re-link override,
+//! resolved when it opens and mapped back before a layout is saved, so no local path reaches the
+//! synced config.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -225,8 +225,8 @@ impl Workspace {
         ids
     }
 
-    /// A new grid cell without an account pick of its own gets the default account (Electron's
-    /// `seedAccount`); System (`null`) is a pick and stays. A saved tree's panes keep theirs.
+    /// A new grid cell without an account pick of its own gets the default account; System (`null`)
+    /// is a pick and stays. A saved tree's panes keep theirs.
     fn seed_account(&self, cell: &mut Map<String, Value>) {
         let default = self.launcher.fresh().account;
         if let Some(id) = default.filter(|_| !cell.contains_key("accountId")) {
@@ -306,9 +306,9 @@ impl Workspace {
             if self.tabs.tab_of_workspace(&id) != Some(i) {
                 continue;
             }
-            // A rename from elsewhere (a sync) goes onto the tab first (Electron's
-            // `applySyncedConfig`): saved below, the old title would undo it on every device. A
-            // title edited here since the last save stays, and goes out as the newer edit.
+            // A rename from elsewhere (a sync) goes onto the tab first: saved below, the old title
+            // would undo it on every device. A title edited here since the last save stays, and
+            // goes out as the newer edit.
             if let Some((_, title)) = self.saved.committed.get_mut(&id)
                 && *title != name
             {
@@ -319,14 +319,13 @@ impl Workspace {
                 *title = name;
             }
             let Some(tab) = self.tabs.tab(i) else { continue };
-            // While one of its panes is out in a window of its own, the saved tree stays as it
-            // was while the tab has the same panes (Electron's `layout-view.ts` leaves it too
-            // while they all are): the pane is still the workspace's, at its place when the tab
-            // opens again (#836). A pane closed or added meanwhile saves the tree with the ones
-            // out put back, as the session saves it. A new title is saved.
-            // shortcut: an edit that keeps the same panes (a rename, a divider, a swap) waits for
-            // the pane to come back, and is lost if the tab is closed first; compare the tree
-            // against the saved one minus the panes out if that matters.
+            // While one of its panes is out in a window of its own, the saved tree stays as it was
+            // while the tab has the same panes: the pane is still the workspace's, at its place
+            // when the tab opens again (#836). A pane closed or added meanwhile saves the tree with
+            // the ones out put back, as the session saves it. A new title is saved. shortcut: an
+            // edit that keeps the same panes (a rename, a divider, a swap) waits for the pane to
+            // come back, and is lost if the tab is closed first; compare the tree against the saved
+            // one minus the panes out if that matters.
             let out = self.tabs.tab_key(i).is_some_and(|key| !self.detached_in_tab(key).is_empty());
             let same_panes = |saved: &Node| {
                 let mut now = self.panes_in_tab(i);
@@ -379,7 +378,7 @@ impl Workspace {
     /// The override keys of the synced folders that are missing on this device, probed off the UI
     /// thread, for the sidebar's re-link tags. A network path counts as there and is never probed:
     /// on Windows the probe opens an SMB connection, offering the user's NTLM hash to whatever
-    /// server a synced config names (Electron does probe it).
+    /// server a synced config names.
     pub(super) fn refresh_missing(&mut self, cx: &mut Context<Self>) {
         let Some(config) = saved_config(cx) else { return };
         let there = |p: &str| is_network_path(p) || Path::new(p).exists();
@@ -408,8 +407,8 @@ impl Workspace {
         });
     }
 
-    /// Electron's `promptAndSaveWorkspace`: a name, required and unique, and the tab holding
-    /// `pane` becomes a workspace. Cancel leaves it a plain tab.
+    /// A name, required and unique, and the tab holding `pane` becomes a workspace. Cancel leaves
+    /// it a plain tab.
     pub(super) fn prompt_save_tab(
         &mut self,
         pane: PaneId,
@@ -444,7 +443,7 @@ impl Workspace {
         });
     }
 
-    /// Electron's `saveTabAsWorkspace`: its tree is the layout, its active pane's folder the root.
+    /// Its tree is the layout, its active pane's folder the root.
     fn save_tab_as(
         &mut self,
         pane: PaneId,
@@ -580,24 +579,22 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The wizard gone, and Home in its place: Electron's wizard always closes back to Home, which
-    /// shows an edit made in it.
+    /// The wizard gone, and Home in its place, which shows an edit made in it.
     fn close_wizard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.wizard.take().is_some() {
             self.show_home(window, cx);
         }
     }
 
-    /// A tab is shown: the page over the panes goes (Home, the wizard), as Electron's `select`
-    /// closes Home.
+    /// A tab is shown: the page over the panes goes (Home, the wizard).
     fn leave_page(&mut self) {
         self.open.wizard = None;
         self.page = None;
     }
 
-    /// Electron's `createWorkspace`: a unique name, then the grid opens in a tab of its own; the
-    /// workspace keeps the grid, and the tree too when a pane has picks of its own. `clicked`:
-    /// the user's own yes (the wizard, an agent's card), not a setting's.
+    /// A unique name, then the grid opens in a tab of its own; the workspace keeps the grid, and
+    /// the tree too when a pane has picks of its own. `clicked`: the user's own yes (the wizard, an
+    /// agent's card), not a setting's.
     pub(super) fn create_workspace(
         &mut self,
         c: &crate::wizard::Create,
@@ -673,9 +670,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Electron's `editWorkspace`: name, command and shell are the entry's own, synced fields; a
-    /// folder change is this device's re-link, never the synced folder (#1219). An open tab's title
-    /// follows a rename.
+    /// Name, command and shell are the entry's own, synced fields; a folder change is this device's
+    /// re-link, never the synced folder (#1219). An open tab's title follows a rename.
     fn save_workspace(
         &mut self,
         s: &crate::wizard::Save,
@@ -1111,7 +1107,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             let saved = cx.global::<AppConfig>().0.config["workspaces"].as_array().unwrap();
             let gamma = saved.iter().find(|w| w["name"] == "Gamma").unwrap();
-            // Epoch ms (Electron's field), not the app-start clock: after 2020-01-01.
+            // Epoch ms, not the app-start clock: after 2020-01-01.
             assert!(gamma["lastOpenedAt"].as_u64().unwrap() > 1_577_836_800_000);
         });
     }
@@ -1302,8 +1298,8 @@ pub(super) mod tests {
         });
     }
 
-    /// Electron's `applySyncedConfig`: left on the tab, the old title is what the next layout save
-    /// writes, and that undoes the rename on every device.
+    /// Left on the tab, the old title is what the next layout save writes, and that undoes the
+    /// rename on every device.
     #[gpui::test]
     fn a_rename_from_a_sync_reaches_the_open_tab_and_no_later_save_undoes_it(
         cx: &mut TestAppContext,
@@ -1446,7 +1442,7 @@ pub(super) mod tests {
     }
 
     /// #425: a pane's own zoom is its leaf's `fontSize`, which a start reads (a restart, Alt+T, a
-    /// workspace, a session from Electron) and the workspace saves; a global zoom clears it.
+    /// workspace, a session) and the workspace saves; a global zoom clears it.
     #[gpui::test]
     fn a_panes_own_zoom_is_kept_in_its_leaf_until_a_global_zoom(cx: &mut TestAppContext) {
         use trunkr_core::zoom::ZoomIntent;

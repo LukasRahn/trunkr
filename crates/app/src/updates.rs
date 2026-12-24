@@ -1,13 +1,12 @@
 //! Updates in the app (#34): the one [`Updater`] of an installed release, its status as a global
-//! the title bar and Settings read, its clock (a look [`INITIAL_DELAY`] after the start, then
-//! every [`BACKGROUND_POLL`], and on a window's focus), and the install: silently on an ordinary
-//! quit, and with a restart after the user's "Restart & update" (Electron's `index.ts`
-//! `finishDrain`). On macOS the install swaps the app's own bundle (`trunkr_update::mac`).
-//! Every updater call blocks, so each runs on a thread of its own.
+//! the title bar and Settings read, its clock (a look [`INITIAL_DELAY`] after the start, then every
+//! [`BACKGROUND_POLL`], and on a window's focus), and the install: silently on an ordinary quit,
+//! and with a restart after the user's "Restart & update". On macOS the install swaps the app's own
+//! bundle (`trunkr_update::mac`). Every updater call blocks, so each runs on a thread of its own.
 //!
 //! Only a build of the release workflow updates itself (it sets `TRUNKR_RELEASE` for the build):
-//! any other build, at version 0.0.0, would take the newest Electron release for an update. A
-//! debug build still can, against a test feed (`TRUNKR_UPDATE_URL`, [`Endpoint::resolve`]).
+//! any other build, at version 0.0.0, would take the newest release for an update. A debug build
+//! still can, against a test feed (`TRUNKR_UPDATE_URL`, [`Endpoint::resolve`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -25,9 +24,9 @@ use trunkr_update::updater::{
 /// The running build's version (the release workflow writes it into this crate's Cargo.toml).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASE_BUILD: bool = option_env!("TRUNKR_RELEASE").is_some();
-/// The updater's journal in the data folder (Electron's name).
+/// The updater's journal in the data folder.
 const LOG_FILE: &str = "updates.log";
-/// The macOS swap helper's log in the data folder (Electron's name).
+/// The macOS swap helper's log in the data folder.
 const MAC_SWAP_LOG: &str = "mac-swap.log";
 
 pub struct Updates {
@@ -64,8 +63,8 @@ fn plan() -> Result<(Endpoint, PathBuf), Unavailable> {
     Ok((endpoint, root.join("pending")))
 }
 
-/// The updater's own folder, electron-updater's place for it: per user, never roaming, as an
-/// installer is big. Deleted with the user's data (`--delete-user-data`).
+/// The updater's own folder: per user, never roaming, as an installer is big. Deleted with the
+/// user's data (`--delete-user-data`).
 pub fn updater_dir() -> Option<PathBuf> {
     local_data_dir().map(|local| local.join(names::UPDATER_DIR))
 }

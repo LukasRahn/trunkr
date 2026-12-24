@@ -1,9 +1,9 @@
-//! The git badge in a pane's header and its menus (Electron's `renderGit` in `terminal-pane.ts`
-//! and `pane-git-menu.ts`): the branch tag after the pane's name, asked again every 10 s, and the
-//! menu a press on it opens. Every git call goes through [`Git`] on a background thread; in a
-//! repository the user has not trusted, the tag asks for that and nothing but the root probe runs.
-//! The badge follows the folder the shell reports after a `cd` (OSC 7); a repository a pane
-//! reached only that way is trusted after a confirm that names it, not on one click (#1139).
+//! The git badge in a pane's header and its menus: the branch tag after the pane's name, asked
+//! again every 10 s, and the menu a press on it opens. Every git call goes through [`Git`] on a
+//! background thread; in a repository the user has not trusted, the tag asks for that and nothing
+//! but the root probe runs. The badge follows the folder the shell reports after a `cd` (OSC 7); a
+//! repository a pane reached only that way is trusted after a confirm that names it, not on one
+//! click (#1139).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ use super::card::{ASKING_GIVES_WAY, GIT_GIVES_WAY, header_group, header_part};
 use crate::icons::{self, icon};
 use crate::name_seed;
 
-/// How often every pane's repository is asked again (Electron's poll of the focused window).
+/// How often every pane's repository is asked again.
 const POLL: Duration = Duration::from_secs(10);
 
 /// What the badge knows about one pane, whose folder decides the repository: the one its shell
@@ -47,8 +47,8 @@ pub(super) struct PaneGit {
     /// The folder the shell reported (OSC 7), unless that is the start folder: then `None`, so a
     /// shell that reports at every prompt does not make the folder the user opened a reported one.
     reported: Option<PathBuf>,
-    /// The root the start folder resolved to (Electron's `spawnRoot`): a report that leads back
-    /// into it needs no confirm to trust it.
+    /// The root the start folder resolved to: a report that leads back into it needs no confirm to
+    /// trust it.
     spawn_root: Option<String>,
     /// The repository root once the probe answered. A verdict stays; only `Unknown` (git did not
     /// answer in time) is asked again.
@@ -76,9 +76,9 @@ impl PaneGit {
     }
 
     /// The pane's repository root, and whether the pane reached it only through a folder its shell
-    /// reported (Electron's `reported`: a root other than the start folder's). The start folder is
-    /// probed as the pane opens; until that answered (or when it timed out), any reported root
-    /// counts as reported: one question too many, never one too few.
+    /// reported (a root other than the start folder's). The start folder is probed as the pane
+    /// opens; until that answered (or when it timed out), any reported root counts as reported: one
+    /// question too many, never one too few.
     pub(super) fn pane_root(&self) -> Option<PaneRoot> {
         let root = self.root.as_ref()?.as_ref().ok()?.clone();
         let reported = self.reported.is_some() && self.spawn_root.as_ref() != Some(&root);
@@ -86,10 +86,10 @@ impl PaneGit {
     }
 }
 
-/// What a shell's report of `dir` makes the pane's reported folder (Electron's `setCwd`): none when
-/// it is the start folder as the filesystem compares names. Not resolved on disk: this runs on the
-/// UI thread at every `cd`, and resolving a folder on a dead network share blocks for its timeout.
-/// Another spelling (a link, `..`) reads as reported; its root still is the start folder's.
+/// What a shell's report of `dir` makes the pane's reported folder: none when it is the start
+/// folder as the filesystem compares names. Not resolved on disk: this runs on the UI thread at
+/// every `cd`, and resolving a folder on a dead network share blocks for its timeout. Another
+/// spelling (a link, `..`) reads as reported; its root still is the start folder's.
 fn reported_folder(start: &Path, dir: &Path) -> Option<PathBuf> {
     let same = same_path(&start.to_string_lossy(), &dir.to_string_lossy(), cfg!(windows));
     (!same).then(|| dir.to_path_buf())
@@ -305,8 +305,8 @@ impl Workspace {
         Some(p.git.reported.clone().unwrap_or_else(|| p.cwd.clone()))
     }
 
-    /// The shell of `pane` reported folder `dir` (Electron's `ptyReportCwd`, then `unwatch` and
-    /// `watch`): the badge asks there now. Its menu offers nothing until git answered.
+    /// The shell of `pane` reported folder `dir`: the badge asks there now. Its menu offers nothing
+    /// until git answered.
     pub(super) fn pane_reported_cwd(&mut self, pane: PaneId, dir: &Path, cx: &mut Context<Self>) {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         // The report of an SSH pane's shell names no folder of this machine's badge.
@@ -348,10 +348,9 @@ impl Workspace {
         .detach();
     }
 
-    /// The branch tag after the pane's name (`.pane-git` in `.pane-git-box`): the badge, or "Trust
-    /// repo?" in a repository not trusted yet, in the danger colour while it asks for something,
-    /// and then it outlasts the name. A press opens the menu and never starts a header drag.
-    /// Nothing outside a repository.
+    /// The branch tag after the pane's name: the badge, or "Trust repo?" in a repository not
+    /// trusted yet, in the danger colour while it asks for something, and then it outlasts the
+    /// name. A press opens the menu and never starts a header drag. Nothing outside a repository.
     pub(super) fn render_git_tag(
         &self,
         pane: PaneId,

@@ -1,11 +1,10 @@
-//! A token count as the app shows it (Electron's `shared/token-format.ts`): small ones exact,
-//! large ones abbreviated. One implementation for every place that shows such a number and must
-//! read the same: the Discord status line and a pane's context readout.
+//! A token count as the app shows it: small ones exact, large ones abbreviated. One implementation
+//! for every place that shows such a number and must read the same: the Discord status line and a
+//! pane's context readout.
 
 use crate::js::js_to_fixed;
 
-/// A token count as the app writes it (Electron's `formatTokens`): exact below 1000, else to one
-/// decimal with K, M or B.
+/// A token count as the app writes it: exact below 1000, else to one decimal with K, M or B.
 pub fn format_tokens(n: f64) -> String {
     if n < 1000.0 {
         format!("{n}")
@@ -36,9 +35,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tokens_are_written_as_electrons_format_tokens_writes_them() {
-        // Electron 43's own answers, ties included (`toFixed` takes the larger of two tenths).
-        let electron = [
+    fn tokens_are_written_short() {
+        // Ties included (`toFixed` takes the larger of two tenths).
+        let written = [
             (1_u64, "1"),
             (999, "999"),
             (1000, "1.0K"),
@@ -66,14 +65,14 @@ mod tests {
             (1234567890123, "1234.6B"),
             (9007199254740991, "9007199.3B"),
         ];
-        for (n, text) in electron {
+        for (n, text) in written {
             assert_eq!(format_tokens(n as f64), text, "{n}");
         }
     }
 
     #[test]
     fn whole_counts_are_grouped_as_en_us_groups_them() {
-        let electron = [
+        let written = [
             (0_u64, "0"),
             (7, "7"),
             (999, "999"),
@@ -84,7 +83,7 @@ mod tests {
             (1_200_000, "1,200,000"),
             (u64::MAX, "18,446,744,073,709,551,615"),
         ];
-        for (n, text) in electron {
+        for (n, text) in written {
             assert_eq!(group_thousands(n), text, "{n}");
         }
     }

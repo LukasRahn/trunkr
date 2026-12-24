@@ -1,6 +1,6 @@
-//! The SFTP browser (#21; Electron's `src/renderer/sftp/` at 1d9af70f) in a window of its own:
-//! two sides ([`column::Column`]), each this device or a host, the transfers under them, the
-//! editor over them, and the questions (ssh's, and a taken name's) as this window's dialogs.
+//! The SFTP browser (#21) in a window of its own: two sides ([`column::Column`]), each this device
+//! or a host, the transfers under them, the editor over them, and the questions (ssh's, and a taken
+//! name's) as this window's dialogs.
 //!
 //! A host is the system `ssh` (`trunkr_sftp`): every question ssh asks comes through the
 //! askpass broker's asking lease to the window's prompter, one dialog at a time. The transfers
@@ -300,8 +300,8 @@ impl SftpWindow {
             embedded,
             _tick: tick,
         };
-        // Unsaved edits are not lost with the window: Electron's `close()` asks the editor first.
-        // Embedded, the main window's quit names them (`Workspace::unsaved_docs`).
+        // Unsaved edits are not lost with the window: the editor is asked first. Embedded, the main
+        // window's quit names them (`Workspace::unsaved_docs`).
         if !embedded {
             let me = cx.weak_entity();
             window.on_window_should_close(cx, move |window, cx| {
@@ -793,8 +793,8 @@ impl Render for SftpWindow {
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(crate::icons::mark(16.0))
             .child("SFTP browser");
-        // `.sf-panes`: the two sides flush in the window, split by the right side's line. Cached:
-        // a transfer's tick draws the transfer rows again, not every row of both sides (#416).
+        // The two sides flush in the window, split by the right side's line. Cached: a transfer's
+        // tick draws the transfer rows again, not every row of both sides (#416).
         let side = |column: &Entity<Column>| {
             let cached = column.clone().cached(StyleRefinement::default().size_full());
             div().flex_1().min_w(px(0.0)).child(cached)
@@ -806,8 +806,8 @@ impl Render for SftpWindow {
             .bg(hsla(t.bg))
             .child(side(&self.columns[0]))
             .child(side(&self.columns[1]));
-        // `.sf-body`: everything under the title bar. The editor lies over all of it (`.sf-editor`,
-        // inset 0), never over the title bar and the window's buttons in it.
+        // Everything under the title bar. The editor lies over all of it (`.sf-editor`, inset 0),
+        // never over the title bar and the window's buttons in it.
         let body = div()
             .relative()
             .flex()

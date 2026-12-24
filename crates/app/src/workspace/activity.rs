@@ -1,7 +1,7 @@
-//! The pane activity dot (Electron's `.pane-activity` and `activity.ts`): a pane on screen that
-//! prints while another pane has the keys gets a 7 px accent dot in its header, until it is
-//! looked at. The pane with the keys is being watched, and a pane off screen (another tab, under
-//! Home, in its own window) marks nothing. Showing a tab again counts as looking at all of it.
+//! The pane activity dot: a pane on screen that prints while another pane has the keys gets a 7 px
+//! accent dot in its header, until it is looked at. The pane with the keys is being watched, and a
+//! pane off screen (another tab, under Home, in its own window) marks nothing. Showing a tab again
+//! counts as looking at all of it.
 
 use std::collections::HashSet;
 

@@ -47,8 +47,7 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
 
 /// `p` moved from under `source` to under `target`, for the absolute paths the stores keep: either
 /// slash, a trailing one or not, without regard to case (NTFS and APFS), and a sibling whose name
-/// only starts like `source` (`.claude-backup`) is not under it. Anything else comes back as it
-/// was.
+/// only starts like `source` is not under it. Anything else comes back as it was.
 pub fn rewrite_under(p: &str, source: &Path, target: &Path) -> String {
     let slashed = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_owned();
     let (sp, ss) = (slashed(p), slashed(&source.to_string_lossy()));

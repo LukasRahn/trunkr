@@ -1,5 +1,5 @@
-//! The pane frame's size (Electron's `src/shared/frame-size.ts`, `settings.frameSize`): how tall
-//! a pane header is, how big its text is, and the room between the terminal and the frame.
+//! The pane frame's size: how tall a pane header is, how big its text is, and the room between the
+//! terminal and the frame.
 
 /// `compact`, `normal` or `large`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -10,7 +10,7 @@ pub enum FrameSize {
     Large,
 }
 
-/// What a frame size sets (Electron's CSS variables of the same names), in px.
+/// What a frame size sets, in px.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameMetrics {
     /// `--frame-header-h`: the header's height. Its buttons are 8 px less.
@@ -64,7 +64,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_sizes_are_electrons() {
+    fn the_sizes_are_pinned() {
         let normal = FrameSize::Normal.metrics();
         assert_eq!((normal.header_h, normal.font, normal.pad), (32.0, 13.0, 8.0));
         let compact = FrameSize::Compact.metrics();

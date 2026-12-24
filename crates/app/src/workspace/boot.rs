@@ -1,8 +1,7 @@
-//! The boot screen (Electron's `#boot`, `styles/03-boot.css`): the mark, the name, a line and a
-//! bar that slides without pretending to measure anything. It covers the window until the first
-//! shell prints, then fades out. The window can be moved by it meanwhile. While nothing may move
-//! (`trunkr_ui::motion`) the bar is full and still and the screen goes at once, as Electron's
-//! reduced motion has it.
+//! The boot screen: the mark, the name, a line and a bar that slides without pretending to measure
+//! anything. It covers the window until the first shell prints, then fades out. The window can be
+//! moved by it meanwhile. While nothing may move (`trunkr_ui::motion`) the bar is full and still
+//! and the screen goes at once.
 
 use gpui::{AnimationExt, AnyElement, App, FontWeight, WindowControlArea, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -17,7 +16,7 @@ const SLIDER_WIDTH: f32 = BAR_WIDTH * 0.4;
 const SLIDE_FROM: f32 = -1.05 * SLIDER_WIDTH;
 const SLIDE_TO: f32 = 2.55 * SLIDER_WIDTH;
 
-/// How long the screen takes to fade out (`#boot`'s transition).
+/// How long the screen takes to fade out.
 const FADE_MS: u64 = 220;
 
 pub(super) fn screen(t: &ChromeTheme, fading: bool, cx: &App) -> AnyElement {

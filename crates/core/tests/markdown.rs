@@ -1,6 +1,6 @@
-//! A Memory note's Markdown against the Electron app's own renderer (`shared/markdown.ts`): the
-//! random notes from `FIXTURE_SEED`, their blocks and styled runs compared as JSON text with its
-//! answers, frozen as hashes in `fixtures/markdown-electron.json`.
+//! A Memory note's Markdown against frozen answers: the random notes from `FIXTURE_SEED`, their
+//! blocks and styled runs compared as JSON text with the answers of the app's first version, frozen
+//! as hashes in `fixtures/markdown.json`.
 
 use std::path::{Path, PathBuf};
 
@@ -124,7 +124,7 @@ fn runs(r: &Rich) -> serde_json::Value {
     json!(out.into_iter().map(|(t, f)| json!([t, f])).collect::<Vec<_>>())
 }
 
-/// The native answer as the harness writes Electron's: JSON with the keys in its order.
+/// The answer as the frozen ones are written: JSON with the keys in this order.
 fn native(md: &str) -> String {
     let blocks: Vec<String> = parse(md)
         .iter()
@@ -149,11 +149,11 @@ fn digest(text: &str) -> String {
 }
 
 /// Compares, skipping what the harness could not say ("skip": a code span in a link's target).
-fn compare(notes: &[String], electron: &[String], hashed: bool) {
-    assert_eq!(notes.len(), electron.len());
+fn compare(notes: &[String], golden: &[String], hashed: bool) {
+    assert_eq!(notes.len(), golden.len());
     let skip = if hashed { digest("skip") } else { "skip".to_owned() };
     let (mut differ, mut skipped) = (0, 0);
-    for (md, want) in notes.iter().zip(electron) {
+    for (md, want) in notes.iter().zip(golden) {
         if *want == skip {
             skipped += 1;
             continue;
@@ -163,23 +163,23 @@ fn compare(notes: &[String], electron: &[String], hashed: bool) {
         if &got != want {
             differ += 1;
             if differ <= 8 {
-                eprintln!("{md:?}\n  native:   {text}\n  electron: {want}");
+                eprintln!("{md:?}\n  now:    {text}\n  golden: {want}");
             }
         }
     }
     assert!(skipped * 10 < notes.len(), "{skipped} of {} skipped", notes.len());
-    assert_eq!(differ, 0, "{differ} of {} notes differ from Electron", notes.len());
+    assert_eq!(differ, 0, "{differ} of {} notes differ from the frozen answers", notes.len());
 }
 
 const FIXTURE_SEED: u64 = 0x1710_0001;
 const FIXTURE_NOTES: usize = 3000;
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/markdown-electron.json")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/markdown.json")
 }
 
 #[test]
-fn notes_read_as_electron_reads_them() {
+fn notes_read_as_frozen() {
     let frozen: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fixture()).unwrap()).unwrap();
     let notes = notes(FIXTURE_SEED, FIXTURE_NOTES);

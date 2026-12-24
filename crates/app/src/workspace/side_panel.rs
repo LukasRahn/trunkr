@@ -1,6 +1,5 @@
-//! The right side panel (Electron's `#knowledge-panel`, Ctrl+J) with its tabs Memory and Files,
-//! and the document tabs (`doc-tabs.ts`, #1215): a note or a file a tab opened, drawn over the panes while it is in
-//! front. The tab underneath stays active and running, as under Home.
+//! The right side panel with its tabs Memory and Files, and the document tabs (#1215): a note or a file a tab opened, drawn over the panes while it is in front. The tab
+//! underneath stays active and running, as under Home.
 //!
 //! A tab's view is mounted with [`Workspace::mount_side_tab`]; it implements [`SideTabView`] and
 //! reports its document with [`DocEvent`]. What it shows and when its document closes stay with
@@ -114,11 +113,10 @@ pub enum DocEvent {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SideContext {
     /// The panel is open on this tab. A tab that is not shown and has no document open stops
-    /// watching (Electron's `detachSidePanel`).
+    /// watching.
     pub shown: bool,
     /// The active tab's saved workspace (`None`: a plain tab, or none), its name, and its
-    /// folder on this device. Files is rooted there, never at a folder the UI hands in (gotcha
-    /// #16).
+    /// folder on this device. Files is rooted there, never at a folder the UI hands in.
     pub workspace: Option<String>,
     pub workspace_name: Option<String>,
     pub workspace_cwd: Option<String>,
@@ -130,13 +128,12 @@ pub struct SideContext {
     pub files: Option<String>,
 }
 
-/// A side tab's view (Electron's `DocSource` plus the panel itself): it draws the panel's body
-/// and owns its document.
+/// A side tab's view: it draws the panel's body and owns its document.
 pub trait SideTabView: Render + EventEmitter<DocEvent> {
     /// The open document's view, drawn over the panes while it is in front.
     fn doc_view(&self) -> AnyView;
-    /// Where the keyboard goes while the document is in front: the document, not the caret in
-    /// its text (Electron's `focusDoc`).
+    /// Where the keyboard goes while the document is in front: the document, not the caret in its
+    /// text.
     fn doc_focus(&self, cx: &App) -> FocusHandle;
     /// Close the document, asking first about unsaved changes, and emit [`DocEvent::Closed`]
     /// once it is gone. A user who keeps editing keeps it, and nothing is emitted.
@@ -226,7 +223,7 @@ impl SidePanel {
         let (width, shown) = self.as_set();
         [
             ("knowledgePanelVisible", shown.into()),
-            // Whole pixels, as Electron's drag leaves them.
+            // Whole pixels.
             ("knowledgePanelWidth", f64::from(width).round().into()),
             ("sidePanelTab", self.tab.id().into()),
         ]
@@ -348,9 +345,9 @@ impl Workspace {
         crate::files_panel::pane_folder_key(&pane.cwd)
     }
 
-    /// Where pane `id`'s printed paths lead (#848): its files' folder on this device (gotcha #16:
-    /// from the workspace id, [`Workspace::files_id`]), and the folder its shell started in. None
-    /// in an SSH pane, whose paths are on another machine.
+    /// Where pane `id`'s printed paths lead (#848): its files' folder on this device (from the
+    /// workspace id, [`Workspace::files_id`]), and the folder its shell started in. None in an SSH
+    /// pane, whose paths are on another machine.
     pub(super) fn path_context(&self, id: PaneId, cx: &App) -> Option<PathContext> {
         let pane = self.panes.get(&id)?;
         if pane.launch.ssh.is_some() {
@@ -361,9 +358,9 @@ impl Workspace {
         Some(PathContext { workspace, root, base: pane.cwd.clone() })
     }
 
-    /// A printed path was clicked in pane `pane` (Electron's `openPathFromPane`): its tab in
-    /// front, the Files tab shown on that workspace, the file open at its line. Nothing when the
-    /// tab is another workspace by now: the path was checked against that one's folder.
+    /// A printed path was clicked in pane `pane`: its tab in front, the Files tab shown on that
+    /// workspace, the file open at its line. Nothing when the tab is another workspace by now: the
+    /// path was checked against that one's folder.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open_path(
         &mut self,
@@ -440,9 +437,9 @@ impl Workspace {
         }
     }
 
-    /// While a document covers the panes, the pane chords reach nothing (Electron gives them no
-    /// view; the key is still swallowed), and the close-tab chord closes the document, not the
-    /// tab under it. Capture listeners: they come before the chords' own.
+    /// While a document covers the panes, the pane chords reach nothing (the key is still
+    /// swallowed), and the close-tab chord closes the document, not the tab under it. Capture
+    /// listeners: they come before the chords' own.
     pub(super) fn guard_docs(&self, d: Div, cx: &mut Context<Self>) -> Div {
         fn stand_down<A: Action>(d: Div, cx: &mut Context<Workspace>) -> Div {
             d.capture_action(cx.listener(|this, _: &A, _, cx| {
@@ -567,7 +564,7 @@ impl Workspace {
                     this.side.show(tab);
                     cx.notify();
                 }));
-            // Its fill eases in (`.rp-tab`'s transition).
+            // Its fill eases in.
             hovering(tab_id, el, HoverLook::bg(Rgba::hexa(0, 0.0), t.hover))
         });
         let bar: Vec<_> = bar.map(IntoElement::into_any_element).collect();
@@ -589,7 +586,7 @@ impl Workspace {
                     .border_color(hsla(t.border_soft()))
                     .children(bar),
             )
-            // Each tab's page fades in when it is picked (`.rp-pane`).
+            // Each tab's page fades in when it is picked.
             .child(trunkr_ui::motion::fade_in(
                 div().flex_1().min_h(px(0.0)).flex().flex_col().children(body),
                 SharedString::from(format!("rp-pane-{}", shown.id())),

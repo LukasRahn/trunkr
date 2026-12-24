@@ -1,7 +1,7 @@
-//! SSH panes as Electron builds them (`src/shared/ssh-profiles.ts`, `ssh-groups.ts` at 1d9af70f):
-//! the system `ssh` in the pane's pty, no SSH library. Destinations (`[user@]host[:port]`, the one
-//! parser for that text), profiles on the config's own JSON, the one field rule every sink that
-//! spawns ssh applies, the argv, the tmux keep-alive wrapper, `~/.ssh/config` aliases and groups.
+//! SSH panes: the system `ssh` in the pane's pty, no SSH library. Destinations
+//! (`[user@]host[:port]`, the one parser for that text), profiles on the config's own JSON, the one
+//! field rule every sink that spawns ssh applies, the argv, the tmux keep-alive wrapper,
+//! `~/.ssh/config` aliases and groups.
 
 use crate::js::{js_space, js_truthy};
 use crate::names::TMUX_PREFIX;
@@ -19,11 +19,10 @@ pub enum SshRef {
 }
 
 impl SshRef {
-    /// A leaf's `ssh` as Electron stores it (`{kind, id}`, `{kind, host}`, `{kind: "adhoc", host,
-    /// user?, port?}`). `None` for any other shape: the pane then refuses ([`ref_refusal`]), it
-    /// never falls back to a local shell. An ad-hoc one is read as `adhocSshProfile` reads it: a
-    /// set user is a non-empty text, a set port an integer 1-65535; the field rule comes at the
-    /// spawn ([`resolve_spawn`]).
+    /// A leaf's `ssh` as it is stored (`{kind, id}`, `{kind, host}`, `{kind: "adhoc", host, user?,
+    /// port?}`). `None` for any other shape: the pane then refuses ([`ref_refusal`]), it never
+    /// falls back to a local shell. An ad-hoc one: a set user is a non-empty text, a set port an
+    /// integer 1-65535; the field rule comes at the spawn ([`resolve_spawn`]).
     pub fn from_json(v: &Value) -> Option<SshRef> {
         let text = |key: &str| v.get(key)?.as_str().map(str::to_owned);
         match v.get("kind")?.as_str()? {
@@ -46,8 +45,8 @@ impl SshRef {
     }
 }
 
-/// Why a leaf's `ssh` that [`SshRef::from_json`] cannot read does not connect: an ad-hoc one in
-/// the ad-hoc words, anything else as a profile that is gone (what Electron's lookup ends in).
+/// Why a leaf's `ssh` that [`SshRef::from_json`] cannot read does not connect: an ad-hoc one in the
+/// ad-hoc words, anything else as a profile that is gone.
 pub fn ref_refusal(v: &Value) -> String {
     if v.get("kind").and_then(Value::as_str) == Some("adhoc") {
         ADHOC_REFUSAL.into()
@@ -87,7 +86,7 @@ impl Destination {
 /// explicit `:x` that is no port, an unclosed bracket, whitespace or a control character, or a
 /// host or user that ssh would read as an option (`-oProxyCommand=…`).
 pub fn parse_destination(dest: &str) -> Option<Destination> {
-    // A control character is Electron's `hasControlChar`: below 32, or DEL.
+    // A control character is below 32, or DEL.
     if dest.chars().any(|c| js_space(c) || c.is_ascii_control()) {
         return None;
     }
@@ -138,11 +137,11 @@ pub fn shell_host(host: &str) -> bool {
     host.chars().any(|c| HOST_SHELL.contains(c) || js_space(c) || c.is_ascii_control())
 }
 
-/// Whether main would connect to an ad-hoc destination (Electron's `adhocSshProfile`): host and
-/// user within 255 UTF-16 units, and the profile field rule — no leading `-`, no control
-/// character, no whitespace or shell character in the host, a user with plain spaces between
-/// words only and no `"` (Windows' argv flattening splits a quoted element at its spaces). Nothing
-/// is repaired: a repaired destination is a different host than the one typed.
+/// Whether main would connect to an ad-hoc destination: host and user within 255 UTF-16 units, and
+/// the profile field rule — no leading `-`, no control character, no whitespace or shell character
+/// in the host, a user with plain spaces between words only and no `"` (Windows' argv flattening
+/// splits a quoted element at its spaces). Nothing is repaired: a repaired destination is a
+/// different host than the one typed.
 pub fn adhoc_allowed(d: &Destination) -> bool {
     let len = |s: &str| s.encode_utf16().count();
     let host_ok = (1..=ADHOC_FIELD_MAX).contains(&len(&d.host))
@@ -191,7 +190,7 @@ fn field<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
 
-/// A string field that is set: Electron tests them for truthiness, so `""` is unset too.
+/// A string field that is set: `""` is unset too.
 fn set<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     field(p, key).filter(|s| !s.is_empty())
 }
@@ -360,9 +359,9 @@ pub fn build_args(p: &Value, key_exists: &dyn Fn(&str) -> bool, defaults: &[&str
     args
 }
 
-/// The `-p` value as Electron's `String(p.port)` writes any truthy port. A port ssh cannot read
-/// (a hand-edited `"22x"` or `22.5`) makes ssh fail visibly, never quietly connect to 22, where a
-/// stored password would then be offered.
+/// The `-p` value, whatever the port is. A port ssh cannot read (a hand-edited `"22x"` or `22.5`)
+/// makes ssh fail visibly, never quietly connect to 22, where a stored password would then be
+/// offered.
 pub(crate) fn port_arg(p: &Value) -> Option<String> {
     let port = p.get("port").filter(|v| js_truthy(v))?;
     Some(match port {
@@ -376,8 +375,8 @@ pub(crate) fn port_arg(p: &Value) -> Option<String> {
     })
 }
 
-/// A profile's `user@host:port`, parts left out when unset (Electron's `sshDestinationText` on the
-/// profile's own JSON): [`Destination::text`] for a port the profile may hold in any shape.
+/// A profile's `user@host:port`, parts left out when unset: [`Destination::text`] for a port the
+/// profile may hold in any shape.
 pub fn profile_destination(p: &Value) -> String {
     let host = field(p, "host").unwrap_or_default();
     let port = port_arg(p);
@@ -467,7 +466,7 @@ pub fn keep_alive_command(session_id: &str) -> Option<String> {
 pub fn parse_config_hosts(content: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in content.lines().map(|l| l.trim_matches(js_space)) {
-        // Electron's `(.*)$` cannot cross a lone CR or a Unicode line end: such a line is skipped.
+        // A line with a lone CR or a Unicode line end in it is skipped.
         if line.starts_with('#') || line.contains(['\r', '\u{2028}', '\u{2029}']) {
             continue;
         }
@@ -521,8 +520,8 @@ fn copy_name(base: &str, existing: &[&str]) -> String {
 pub const SECRET_REMOVED: &str = "secretRemoved";
 
 /// Which password a profile holds: a password saved over an existing profile gets its own, and it
-/// stays with that password on every device. One saved with a new profile, from before this field
-/// or from Electron has none, and Electron or an older build drops it when it edits the profile.
+/// stays with that password on every device. One saved with a new profile or from before this field
+/// has none, and an older build drops it when it edits the profile.
 pub const SECRET_ID: &str = "secretId";
 
 /// What the profile form saves: the whole truth for these fields, an empty one dropped.
@@ -542,8 +541,8 @@ pub struct ProfilePatch<'a> {
     pub extra_options: &'a [String],
 }
 
-/// The profiles with `id` replaced by `patch`: a fresh object in Electron's key order. The list
-/// as it was for an unknown id or a patch that breaks the field rule.
+/// The profiles with `id` replaced by `patch`: a fresh object, the keys in their order. The list as
+/// it was for an unknown id or a patch that breaks the field rule.
 pub fn update_profile(profiles: &[Value], id: &str, patch: &ProfilePatch) -> Vec<Value> {
     let Some(idx) = profiles.iter().position(|p| field(p, "id") == Some(id)) else {
         return profiles.to_vec();
@@ -599,8 +598,7 @@ pub fn update_profile(profiles: &[Value], id: &str, patch: &ProfilePatch) -> Vec
 }
 
 /// A copy of profile `id` under `new_id` and a free "… (copy)" name, every field kept, the stored
-/// password too (Electron passes a marker instead, since its renderer never holds the ciphertext;
-/// here nothing crosses a process boundary). `None` for an unknown id.
+/// password too. `None` for an unknown id.
 pub fn duplicate_profile(profiles: &[Value], id: &str, new_id: &str) -> Option<Value> {
     let source = profiles.iter().find(|p| field(p, "id") == Some(id))?;
     let names: Vec<&str> = profiles.iter().filter_map(|p| field(p, "name")).collect();
@@ -748,8 +746,8 @@ pub struct MenuChoice {
     pub current: bool,
 }
 
-/// A pane's target menu (Electron's `onSshChoices`): the local terminal, the pane's own ad-hoc
-/// destination (in no list, so listed as itself), then every target. `current`: the leaf's `ssh`.
+/// A pane's target menu: the local terminal, the pane's own ad-hoc destination (in no list, so
+/// listed as itself), then every target. `current`: the leaf's `ssh`.
 pub fn menu_choices(current: Option<&Value>, targets: &[Target]) -> Vec<MenuChoice> {
     let own = current.and_then(SshRef::from_json);
     let mut choices = vec![MenuChoice {
@@ -957,8 +955,7 @@ const ADHOC_REFUSAL: &str = concat!(
 
 /// The profiles a group opens, in pane order, and how many of its members name no profile here: a
 /// normal state (a deleted profile, or one a sync has not brought yet), never an error. Two
-/// profiles with one id (hand-edited) resolve to the first, as [`resolve_spawn`] picks it; Electron
-/// takes the last there.
+/// profiles with one id (hand-edited) resolve to the first, as [`resolve_spawn`] picks it.
 pub fn resolve_group<'a>(group: &Value, profiles: &'a [Value]) -> (Vec<&'a Value>, usize) {
     let ids = group.get("memberIds").and_then(Value::as_array);
     let mut members = Vec::new();
@@ -1183,9 +1180,9 @@ mod profile_tests {
         serde_json::to_string(v).unwrap()
     }
 
-    /// The objects Electron writes, keys in its order.
+    /// The objects as they are stored, the keys in their order.
     #[test]
-    fn update_duplicate_and_group_keep_electrons_key_order() {
+    fn update_duplicate_and_group_keep_the_key_order() {
         let list = [json!({"x": 1, "passwordEnc": "e", "name": "web", "host": "h", "id": "p1"})];
         let options = ["Compression=yes".to_string()];
         let patch = ProfilePatch {
@@ -1248,9 +1245,9 @@ mod profile_tests {
         assert!(off[0].get("keepAlive").is_none() && off[0].get("initCommand").is_none());
     }
 
-    /// As Electron's `String(p.port)`: a port ssh cannot read fails visibly, never becomes 22.
+    /// A port ssh cannot read fails visibly, never becomes 22.
     #[test]
-    fn odd_ports_and_keep_alive_values_behave_as_in_electron() {
+    fn odd_ports_and_keep_alive_values_are_taken_as_they_are() {
         let port = |v: Value| args(&with(base(), "port", v));
         assert_eq!(port(json!("2222")), ["-p", "2222", "example.com"]);
         assert_eq!(port(json!("22x")), ["-p", "22x", "example.com"]);

@@ -1,6 +1,5 @@
-//! A local file's path typed into a pane (Electron #1225; `pane-paste.ts` and
-//! `clipboard-ipc.ts`): a file or folder dropped on the pane, and the screenshot fallback of the
-//! app's own paste. The quoting is `trunkr_core::drop_path_quote`, the image folder
+//! A local file's path typed into a pane: a file or folder dropped on the pane, and the screenshot
+//! fallback of the app's own paste. The quoting is `trunkr_core::drop_path_quote`, the image folder
 //! `trunkr_core::pasted_images`; this decides WHEN, and says in a toast why nothing was pasted.
 //! Both go through the pane's one paste funnel, so an agent in the pane sees a paste.
 
@@ -81,9 +80,8 @@ pub(crate) fn clipboard_png(image: &Image) -> Result<Vec<u8>, ImagePasteRefusal>
     Ok(png)
 }
 
-/// The clipboard's text as Electron's `clipboard.readText()` gives it: its text entries only, or
-/// `None`. gpui's own `text()` falls back to the paths of files copied in Explorer, which would
-/// reach the shell unquoted and run together.
+/// The clipboard's text: its text entries only, or `None`. gpui's own `text()` falls back to the
+/// paths of files copied in Explorer, which would reach the shell unquoted and run together.
 pub(crate) fn clipboard_text(item: &ClipboardItem) -> Option<String> {
     let text: String = item
         .entries()

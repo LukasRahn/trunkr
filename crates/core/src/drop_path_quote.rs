@@ -1,7 +1,6 @@
-//! A local file's path typed into a pane (Electron #1225, `shared/drop-path-quote.ts`): a file or
-//! folder dragged onto it from Explorer or Finder, or a screenshot from the clipboard that was saved
-//! as a file. The text has to arrive as exactly ONE argument of whatever the pane runs, so it is
-//! quoted for that shell here, or refused.
+//! A local file's path typed into a pane: a file or folder dragged onto it from Explorer or Finder,
+//! or a screenshot from the clipboard that was saved as a file. The text has to arrive as exactly
+//! ONE argument of whatever the pane runs, so it is quoted for that shell here, or refused.
 //!
 //! THE RULE: refuse, never repair. A path this module cannot spell safely for the pane's shell is
 //! not pasted at all, and the pane says so in a toast. Escaping a character whose meaning we are
@@ -52,7 +51,7 @@ pub enum PathPasteRefusal {
 }
 
 impl PathPasteRefusal {
-    /// The toast (Electron's `PASTE_REFUSAL_TEXT`): a few words.
+    /// The toast: a few words.
     pub fn text(self) -> &'static str {
         match self {
             PathPasteRefusal::NoPane => "This pane has no live shell yet",

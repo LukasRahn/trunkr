@@ -1,10 +1,8 @@
-//! The title bar (Electron's `#tabs`, `styles/05-titlebar.css`): the brand, +, and on Windows the
-//! window's own buttons, drawn here because the window has no frame. The rest of the bar moves
-//! the window. After +, the update pill (#34); the agent inbox's pill went into Activity (#687).
-//! Electron's offline pill is not here: it counted down to a sign-out this app no longer has
-//! (#547), and offline is the account button's line. At its two ends, over their columns, the
-//! buttons that hide and show the sidebar and the side panel (#437; Electron has none). Under the
-//! update pill, once per start, the card that says an update is ready (#685).
+//! The title bar: the brand, +, and on Windows the window's own buttons, drawn here because the
+//! window has no frame. The rest of the bar moves the window. After +, the update pill (#34); the
+//! agent inbox's pill went into Activity (#687). Being offline is the account button's line. At its
+//! two ends, over their columns, the buttons that hide and show the sidebar and the side panel
+//! (#437). Under the update pill, once per start, the card that says an update is ready (#685).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -45,12 +43,12 @@ fn sftp_running(cx: &App) -> usize {
     engine.map_or(0, |e| e.0.snapshot().iter().filter(|s| !s.state.finished()).count())
 }
 
-/// The update card (Electron's `.un-pop`): its width, the room it keeps from the window's edges,
-/// and how far below the pill it hangs.
+/// The update card: its width, the room it keeps from the window's edges, and how far below the
+/// pill it hangs.
 const NOTICE_WIDTH: f32 = 268.0;
 const NOTICE_EDGE: f32 = 12.0;
 const NOTICE_GAP: f32 = 8.0;
-/// Its arrow (`.un-arrow`, a 12 px square on its corner): half its base, and its height.
+/// Its arrow (a 12 px square on its corner): half its base, and its height.
 const ARROW_HALF: f32 = 9.0;
 const ARROW_H: f32 = 9.0;
 /// What the restart does, under the card's title.
@@ -58,9 +56,9 @@ const NOTICE_BODY: &str = "Trunkr will close every running session, install it, 
 /// The same while terminals run in their holders (#765): an update leaves them running.
 const NOTICE_BODY_KEPT: &str = "Trunkr will install it and reopen. Terminals run on.";
 
-/// The card under the update pill (#685, Electron's update notice): up while an update is staged,
-/// until its ✕ or its button; then only the pill stays, for the rest of the app start. Read from
-/// the status as it is, so an update staged before the window came opens it too.
+/// The card under the update pill (#685): up while an update is staged, until its ✕ or its button;
+/// then only the pill stays, for the rest of the app start. Read from the status as it is, so an
+/// update staged before the window came opens it too.
 #[derive(Default)]
 pub(super) struct UpdateNotice {
     /// Closed or acted on this start.
@@ -365,7 +363,7 @@ impl Workspace {
             "brand-tip",
             // The chords as bound now, as in the menus.
             bindings.labeled("Home: workspaces & recent folders", KeyAction::Home),
-            // The brand opens Home. Its fill eases in (`.brand`'s transition).
+            // The brand opens Home. Its fill eases in.
             hovering(
                 "brand",
                 div()
@@ -523,8 +521,8 @@ impl Workspace {
         .detach();
     }
 
-    /// "Restart & install" (Electron's `promptInstallUpdate`): asked first, since it ends every
-    /// session; then the session is saved, the app quits, and the staged installer starts it again.
+    /// "Restart & install": asked first, since it ends every session; then the session is saved,
+    /// the app quits, and the staged installer starts it again.
     pub(super) fn restart_to_update(
         &mut self,
         _: &RestartToUpdate,
@@ -591,8 +589,8 @@ impl Workspace {
         self.update_notice_title(cx).map(|_| self.update_notice.at.get())
     }
 
-    /// The card under the update pill (Electron's `update-notice.ts`), with an arrow pointing at
-    /// it. Not modal: it takes no focus, and the pill stays when it is gone.
+    /// The card under the update pill, with an arrow pointing at it. Not modal: it takes no focus,
+    /// and the pill stays when it is gone.
     pub(super) fn render_update_notice(
         &self,
         t: &ChromeTheme,
@@ -660,8 +658,8 @@ impl Workspace {
             .child(body)
             .child(div().mt(px(14.0)).flex().justify_end().child(install))
             .child(close);
-        // `.un-arrow`: the tip of a square on its corner, over the card's edge, so the edge
-        // runs on into the arrow's two sides.
+        // The tip of a square on its corner, over the card's edge, so the edge runs on into the
+        // arrow's two sides.
         let tip = canvas(
             |_, _, _| (),
             move |b, _, window, _| {
@@ -729,10 +727,9 @@ impl Workspace {
     }
 }
 
-/// Where the update card goes for a pill at `pill` in a window `width` wide (Electron's
-/// `noticeLayout`): its left and top, and its arrow's middle from the card's left. The card ends
-/// just past the pill where the window has room; the arrow points at the pill's middle, within
-/// the card's straight edge.
+/// Where the update card goes for a pill at `pill` in a window `width` wide: its left and top, and
+/// its arrow's middle from the card's left. The card ends just past the pill where the window has
+/// room; the arrow points at the pill's middle, within the card's straight edge.
 fn notice_place(pill: Bounds<Pixels>, width: f32) -> (f32, f32, f32) {
     let (l, r) = (f32::from(pill.left()), f32::from(pill.right()));
     let max_left = (width - NOTICE_WIDTH - NOTICE_EDGE).max(NOTICE_EDGE);
@@ -760,8 +757,8 @@ fn pill_probe(cell: &Rc<Cell<Bounds<Pixels>>>) -> gpui::Canvas<()> {
     .size_full()
 }
 
-/// The update pill (`#update-btn`), once an update is staged: a click asks to restart and install.
-/// `at` learns where it lies, for its card.
+/// The update pill, once an update is staged: a click asks to restart and install. `at` learns
+/// where it lies, for its card.
 fn update_pill(
     t: &ChromeTheme,
     at: &Rc<Cell<Bounds<Pixels>>>,
@@ -1351,7 +1348,7 @@ mod tests {
     #[test]
     fn the_card_hangs_under_the_pill() {
         let pill = |x: f32| Bounds::new(point(px(x), px(4.0)), gpui::size(px(32.0), px(32.0)));
-        // Near the bar's left end, where the native bar has it.
+        // Near the bar's left end, where the system's bar has it.
         assert_eq!(notice_place(pill(200.0), 1200.0), (12.0, 44.0, 204.0));
         assert_eq!(notice_place(pill(800.0), 1200.0), (568.0, 44.0, 248.0));
         // Past a narrow window's edge: the card stays in it, the arrow at the end of its edge.

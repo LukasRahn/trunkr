@@ -1,9 +1,9 @@
 //! What the panes' agents ask for through their tools (#401, flag `AGENT_TOOLS`): a small card in
-//! the look of Electron's update notice (`update-notice.ts`, `.un-pop`, #410), inside the asking
-//! pane while that is on screen with room for all of it, else in a stack at the top right (#557).
-//! Not modal: it takes no focus, its buttons are no Tab stops, and nothing happens without a click.
-//! A pane's own name (#442) is set at once, and the call hears what came of it. Trunkr asks there
-//! too: Codex's tools (#445), and a start command not confirmed on this device (#500).
+//! the look of the update notice (#410), inside the asking pane while that is on screen with room
+//! for all of it, else in a stack at the top right (#557). Not modal: it takes no focus, its
+//! buttons are no Tab stops, and nothing happens without a click. A pane's own name (#442) is set
+//! at once, and the call hears what came of it. Trunkr asks there too: Codex's tools (#445), and a
+//! start command not confirmed on this device (#500).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -79,7 +79,7 @@ fn codex_said(written: &crate::agent_tools::CodexWritten, library: bool) -> Stri
     }
 }
 
-/// The card's width: the update notice's (`.un-pop`).
+/// The card's width: the update notice's.
 const CARD_WIDTH: f32 = 268.0;
 /// The least room a row's label takes (#740), so the values of Host, User and Key file start in one
 /// column.
@@ -7630,8 +7630,8 @@ pub(super) mod tests {
         let _rekeyed = asked(&view, run("box"), cx);
         assert_eq!(cards(&view, cx), 1, "this device's key changed");
         click("No", cx);
-        // A synced key this device refuses (a share, which Electron takes) stops nothing then:
-        // this device's own key is what is checked.
+        // A synced key this device refuses (a share) stops nothing then: this device's own key is
+        // what is checked.
         cx.update(|_, cx| {
             crate::config::update(cx, |cfg| {
                 let mut cfg = cfg.clone();

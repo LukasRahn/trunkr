@@ -89,9 +89,8 @@ fn option_types(key: &Key<'_>) -> bool {
     key.mac && key.alt && !key.ctrl && key.typed.is_some_and(|t| !t.chars().any(char::is_control))
 }
 
-/// A bare Alt/Option + arrow: xterm.js 5.5's word move (Electron's `altArrowSequence`, #1368).
-/// Shells bind Ctrl+arrow and, on macOS, readline's `ESC b` / `ESC f`, never `ESC[1;3D`; Up and
-/// Down stay as they are on macOS.
+/// A bare Alt/Option + arrow: xterm.js 5.5's word move. Shells bind Ctrl+arrow and, on macOS,
+/// readline's `ESC b` / `ESC f`, never `ESC[1;3D`; Up and Down stay as they are on macOS.
 fn alt_arrow(name: &str, mac: bool) -> Option<&'static str> {
     Some(match (name, mac) {
         ("left", true) => "\x1bb",
@@ -302,7 +301,7 @@ mod tests {
         assert_eq!(bytes(shift("pagedown")), Some(b"\x1b[6;2~".to_vec()));
     }
 
-    /// Electron's `alt-arrow-keys.test.ts` (#1368): xterm.js 5.5's mapping.
+    /// xterm.js 5.5's mapping.
     #[test]
     fn a_bare_alt_arrow_is_a_word_move() {
         assert_eq!(alt_arrow("left", true), Some("\x1bb"));

@@ -1,5 +1,5 @@
 //! The 30-day token total (`trunkr_pulse::usage`) against frozen answers: the random transcript
-//! trees and timestamp strings of `FIXTURE_SEED`, and the answers in `fixtures/usage-electron.json`
+//! trees and timestamp strings of `FIXTURE_SEED`, and the answers in `fixtures/usage.json`
 //! (made in UTC, so it runs anywhere).
 //!
 //! The generator writes what Claude Code writes and what can go wrong around it: copied turns
@@ -311,7 +311,7 @@ fn compare(theirs: &Value, ours: &Value, dates: &[String]) {
 }
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage-electron.json")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json")
 }
 
 #[test]

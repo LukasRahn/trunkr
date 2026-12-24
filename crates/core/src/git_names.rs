@@ -1,6 +1,5 @@
-//! Branch and worktree names, checked before they reach `git` (Electron's
-//! `src/shared/git-status.ts` at 1d9af70f, plus the worktree folder rule from its
-//! `src/main/ipc-handlers.ts`): the checks of the git badge's menu and of `trunkr_git`.
+//! Branch and worktree names, checked before they reach `git`: the checks of the git badge's menu
+//! and of `trunkr_git`.
 
 use crate::js::js_space;
 use std::path::{Path, PathBuf};
@@ -60,7 +59,7 @@ pub fn worktree_slug(branch: &str) -> String {
 /// Outside the repo, so it shows in neither its status nor the Files watcher, yet right beside it.
 ///
 /// Rebuilt from its components, as Node's `join` does: git prints the top level with `/` on
-/// Windows, and a path compared as text against one Electron wrote must not mix `/` and `\`.
+/// Windows, and a path compared as text against a stored one must not mix `/` and `\`.
 pub fn worktree_path(root: &Path, branch: &str) -> PathBuf {
     let mut dir = root.file_name().unwrap_or_default().to_os_string();
     dir.push(".worktrees");

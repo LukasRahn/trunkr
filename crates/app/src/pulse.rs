@@ -50,10 +50,9 @@ pub fn enabled(cx: &gpui::App) -> bool {
 }
 
 /// What the login accounts' folders need, at the start and when an account comes (Settings, a
-/// sync; Electron's `pulseInstaller.refresh` and `accountsPrepare`), on a thread of its own:
-/// `~/.claude`'s instructions kept out of them, and under an enabled Pulse the hook copy and its
-/// registration in them and in Claude Code's folder. Best effort; nothing here may hold up or stop
-/// the start.
+/// sync), on a thread of its own: `~/.claude`'s instructions kept out of them, and under an enabled
+/// Pulse the hook copy and its registration in them and in Claude Code's folder. Best effort;
+/// nothing here may hold up or stop the start.
 pub fn heal_profiles(config: &Config) -> Option<std::thread::JoinHandle<()>> {
     let pulse = PulseSettings::from_config(config).enabled();
     let ((main, profiles), home) = claude_dirs(config).zip(home_dir())?;
@@ -97,10 +96,10 @@ impl Failed {
     }
 }
 
-/// Settings' Pulse switch (Electron's `pulse:set`): the hook goes into Claude Code's folder and
-/// every login account's, or comes out of them and every account folder on disk again
-/// (`hooks::disable`), on a background thread. Only the latest click runs, so a fast on/off
-/// cannot leave the hook registered with Pulse off.
+/// Settings' Pulse switch: the hook goes into Claude Code's folder and every login account's, or
+/// comes out of them and every account folder on disk again (`hooks::disable`), on a background
+/// thread. Only the latest click runs, so a fast on/off cannot leave the hook registered with Pulse
+/// off.
 pub fn set_hook(config: &Config, on: bool, cx: &gpui::App) -> gpui::Task<Result<(), Failed>> {
     let click = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
     let (Some((main, profiles)), Some(home)) = (claude_dirs(config), trunkr_home()) else {
@@ -140,8 +139,8 @@ fn run_click(click: u64, on: bool, apply: impl FnOnce() -> io::Result<()>) -> Re
 }
 
 /// The login accounts' folders private to this user again, which the self-heal may just have
-/// created (Electron's `tightenClaudeProfileDirs`, #470): 0700 on the folder, 0600 on its session
-/// file, where Claude Code keeps a token in clear. Best effort; Windows keeps its ACLs.
+/// created: 0700 on the folder, 0600 on its session file, where Claude Code keeps a token in clear.
+/// Best effort; Windows keeps its ACLs.
 #[cfg(unix)]
 fn tighten(profiles: &[PathBuf]) {
     use std::fs::{Permissions, set_permissions};
@@ -152,9 +151,8 @@ fn tighten(profiles: &[PathBuf]) {
     }
 }
 
-/// The app's folder in the home folder (`trunkr_home`, the prompt queues' and the accounts'
-/// root) the user's alone
-/// again, where an earlier version or the other app made it with the umask's mode (#510). Never
+/// The app's folder in the home folder (`trunkr_home`, the prompt queues' and the accounts' root)
+/// the user's alone again, where an earlier version made it with the umask's mode (#510). Never
 /// made here: without a queue or an account nothing needs it.
 #[cfg(unix)]
 fn tighten_home(dir: &Path) {
@@ -163,8 +161,8 @@ fn tighten_home(dir: &Path) {
     }
 }
 
-/// Claude Code's own folder as Electron's `claudeDir` finds it: `CLAUDE_CONFIG_DIR`, unless that
-/// is one of Trunkr's account profiles, else `~/.claude`.
+/// Claude Code's own folder: `CLAUDE_CONFIG_DIR`, unless that is one of Trunkr's account profiles,
+/// else `~/.claude`.
 pub fn claude_dir() -> Option<PathBuf> {
     let home = trunkr_home()?;
     let inherited = inherited_claude_config_dir();

@@ -1,5 +1,4 @@
-//! Custom keybindings (Electron's `src/shared/keybindings.ts` and `pane-keymap.ts` at 1d9af70f,
-//! #856 there): the actions, the chord string, the platform defaults, the overrides the config
+//! Custom keybindings: the actions, the chord string, the platform defaults, the overrides the config
 //! keeps, what the Settings recorder may store, and the rows the chord HUD, the Settings grid and
 //! the tour show. All of them read [`resolve_bindings`], so a rebinding shows everywhere.
 //!
@@ -9,8 +8,7 @@
 //! `Win` elsewhere, and `Win` is never a stored token, so a Win+… keydown matches no binding.
 //!
 //! `mac` is whether the app runs on macOS: no rule here tells Windows from Linux. Spelling a key
-//! press as a chord (`chordFromEvent`, `chord-key.ts`) and the HUD (`chord-hints.ts`) read the
-//! toolkit's key event and come with the dispatcher.
+//! press as a chord and the HUD read the toolkit's key event and are the app's.
 
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -99,7 +97,7 @@ pub static ACTIONS: [ActionDef; N] = [
     def(Action::CloseTab, "close-tab", "Close tab", Group::App, "close tab"),
     def(Action::Home, "home", "Home", Group::App, "home"),
     def(Action::Launcher, "launcher", "Search", Group::App, "folders"),
-    // The prompt list (#355); Electron has no such action and drops its override.
+    // The prompt list (#355).
     def(Action::Prompts, "prompts", "Prompts", Group::App, "prompts"),
     def(Action::Sidebar, "sidebar", "Toggle sidebar", Group::App, "sidebar"),
     def(Action::SidePanel, "side-panel", "Memory & Files", Group::App, "memory & files"),
@@ -107,8 +105,7 @@ pub static ACTIONS: [ActionDef; N] = [
     def(Action::Find, "find", "Find", Group::App, "find"),
     def(Action::NextSession, "next-session", "Next session", Group::App, "next session"),
     def(Action::PrevSession, "prev-session", "Previous session", Group::App, "previous session"),
-    // The agent that has waited on the user longest, then the next (#753); Electron has no such
-    // action and drops its override.
+    // The agent that has waited on the user longest, then the next (#753).
     def(Action::NextWaiting, "next-waiting", "Next waiting agent", Group::App, "next waiting"),
     def(Action::Copy, "copy", "Copy", Group::App, "copy"),
     def(Action::Paste, "paste", "Paste", Group::App, "paste"),
@@ -354,8 +351,8 @@ impl ResolvedBindings {
         self.overridden[action as usize]
     }
 
-    /// A menu row's or tooltip's text with `action`'s chord, when it has one (Electron's
-    /// `withChord`): "Settings (Ctrl+,)", or "Settings" while unbound.
+    /// A menu row's or tooltip's text with `action`'s chord, when it has one: "Settings (Ctrl+,)",
+    /// or "Settings" while unbound.
     pub fn labeled(&self, text: &str, action: Action) -> String {
         match self.chord(action) {
             Some(chord) => format!("{text} ({chord})"),
@@ -611,8 +608,7 @@ fn pane_row(action: Action) -> Option<PaneRow> {
     })
 }
 
-/// Stores `chord` for `action` in the config's settings, `None` = unbound (Electron's
-/// `setKeybinding`, `app-shell.ts`).
+/// Stores `chord` for `action` in the config's settings, `None` = unbound.
 pub fn set_binding(settings: &mut Map<String, Value>, action: Action, chord: Option<&str>) {
     edit_overrides(settings, |o| {
         o.insert(action.def().id.into(), chord.map_or(Value::Null, Value::from));
@@ -639,10 +635,10 @@ fn edit_overrides(settings: &mut Map<String, Value>, edit: impl FnOnce(&mut Map<
     }
 }
 
-/// The chord a key press spells (Electron's `chordFromEvent`): the modifiers in [`MOD_ORDER`],
-/// then the key's token; `None` for a key without one (a modifier alone, an unknown key). `key` is
-/// the keyboard's name for it, lowercase (`a`, `enter`, `pageup`, `f5`, `,`). The Windows key
-/// comes out as `Win`, which [`record_verdict`] refuses.
+/// The chord a key press spells: the modifiers in [`MOD_ORDER`], then the key's token; `None` for a
+/// key without one (a modifier alone, an unknown key). `key` is the keyboard's name for it,
+/// lowercase (`a`, `enter`, `pageup`, `f5`, `,`). The Windows key comes out as `Win`, which
+/// [`record_verdict`] refuses.
 pub fn chord_from_key(
     key: &str,
     ctrl: bool,
@@ -1224,7 +1220,7 @@ mod tests {
         for c in OS_RESERVED_MAC {
             assert_eq!(verdict(c, &mac(), MAC), system, "{c}");
         }
-        // Word for word, as Electron's test lists them: the loops above pass for any list.
+        // Word for word: the loops above pass for any list.
         let pinned_other =
             ["Alt+F4", "Alt+Tab", "Alt+Shift+Tab", "Alt+Escape", "Ctrl+Escape", "Alt+Space"];
         assert_eq!(OS_RESERVED_OTHER, pinned_other);

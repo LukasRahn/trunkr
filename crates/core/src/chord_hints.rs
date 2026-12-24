@@ -1,8 +1,7 @@
-//! The chord HUD (Electron's `src/shared/chord-hints.ts` and `src/renderer/chord-hints.ts` at
-//! 1d9af70f): hold a modifier alone for a beat and the HUD shows it big (`Alt +`), then the second
-//! key and what the chord did (`Alt + K → folders`). A key Trunkr's own table does not have shows
-//! nothing, the HUD hides (#688 there): that key goes to the pane, and Trunkr cannot know what it
-//! does there. Purely visual. Times are milliseconds on any monotonic clock.
+//! The chord HUD: hold a modifier alone for a beat and the HUD shows it big (`Alt +`), then the
+//! second key and what the chord did (`Alt + K → folders`). A key Trunkr's own table does not have
+//! shows nothing, the HUD hides: that key goes to the pane, and Trunkr cannot know what it does
+//! there. Purely visual. Times are milliseconds on any monotonic clock.
 
 use crate::keybindings::{Action, ResolvedBindings, binding_rows, key_token};
 
@@ -130,7 +129,7 @@ pub struct ChordHud {
     pending: Option<(u64, HudLine)>,
     last_chord: String,
     repeats: u32,
-    /// The key down since its press: its auto-repeat is no new chord (Electron's `e.repeat`).
+    /// The key down since its press: its auto-repeat is no new chord.
     pressed: Option<String>,
 }
 

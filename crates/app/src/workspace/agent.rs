@@ -1,10 +1,10 @@
-//! The agent's box in a pane header (Electron's `.pane-agent` in `pane-header.ts`, and the model
-//! and queue parts of `terminal-pane.ts`): the plan readout, the context readout (`context`), the
-//! account tag, the model chip and the queue tag, shown right to left, so as the header narrows
-//! the readouts go first and the queue last. Then the model menu (`/model` typed into the pane), the queue menu, and "Queue a
-//! follow-up…" in the header menu's Session section. A queued prompt is delivered by the Pulse
-//! hook at the agent's Stop, never typed into the pty (`trunkr_pulse::queue`). An agent other
-//! than Claude Code (#283) gets its name instead of those, which are Claude Code's alone.
+//! The agent's box in a pane header: the plan readout, the context readout (`context`), the account
+//! tag, the model chip and the queue tag, shown right to left, so as the header narrows the
+//! readouts go first and the queue last. Then the model menu (`/model` typed into the pane), the
+//! queue menu, and "Queue a follow-up…" in the header menu's Session section. A queued prompt is
+//! delivered by the Pulse hook at the agent's Stop, never typed into the pty
+//! (`trunkr_pulse::queue`). An agent other than Claude Code (#283) gets its name instead of those,
+//! which are Claude Code's alone.
 
 use std::rc::Rc;
 
@@ -32,7 +32,7 @@ use super::Workspace;
 use super::card::{header_group, header_part};
 use crate::icons::{self, icon};
 
-/// How readily the agent's box gives way (`.pane-agent`): after the folder, before the hints.
+/// How readily the agent's box gives way: after the folder, before the hints.
 const AGENT_GIVES_WAY: f32 = 1e24;
 /// A queued prompt in the queue menu: its first line, cut beyond this.
 const QUEUE_ITEM_CHARS: usize = 60;
@@ -75,9 +75,8 @@ pub(super) fn readout_colour(level: ReadoutLevel, t: &ChromeTheme) -> Rgba {
     }
 }
 
-/// A tag that opens a menu (`.pane-tag`): the header's height less 12 px, the hover fill, its text
-/// in `hover` under the mouse. A press opens its list under it (#674) and never starts a header
-/// drag.
+/// A tag that opens a menu: the header's height less 12 px, the hover fill, its text in `hover`
+/// under the mouse. A press opens its list under it (#674) and never starts a header drag.
 pub(super) fn menu_tag(
     id: (&'static str, PaneId),
     colour: Rgba,
@@ -500,9 +499,9 @@ mod tests {
         assert_eq!(first_line(""), "");
     }
 
-    /// The session snapshot records the Claude session a local pane runs, for a resume at the
-    /// next start; once the quit is decided no status changes it, so the last write before the
-    /// shells end keeps it (Electron's freeze).
+    /// The session snapshot records the Claude session a local pane runs, for a resume at the next
+    /// start; once the quit is decided no status changes it, so the last write before the shells
+    /// end keeps it.
     #[gpui::test]
     fn the_snapshot_records_a_panes_session_until_the_quit(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);

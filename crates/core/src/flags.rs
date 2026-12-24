@@ -1,18 +1,13 @@
-//! Build-time feature flags (Electron's `shared/feature-flags.ts`): constants a human flips at
-//! release time, not user settings and not config. A flag here is not `On` for exactly one
-//! reason: the feature is not ready. Nothing reads one from disk or from the network: flipping one
-//! is a commit.
+//! Build-time feature flags: constants a human flips at release time, not user settings and not
+//! config. A flag here is not `On` for exactly one reason: the feature is not ready. Nothing reads
+//! one from disk or from the network: flipping one is a commit.
 //!
 //! Three states, because "not ready to ship" and "not ready to run" are different questions:
 //! - `On`: everyone gets it.
 //! - `Off`: nobody does, not even a dev run.
-//! - `Dev`: live in a debug build, absent from a release build. A release build is what ships,
-//!   so this is Electron's `app.isPackaged`, and the same single anchor as the other dev-only
-//!   switches here (`Endpoint::resolve`, `TRUNKR_DISCORD_IPC`): no variable a shipped binary can
-//!   be handed changes what it shows.
-//!
-//! The native app carries only the flags of features it has ported (#37). A feature that is `Dev`
-//! in Electron comes over as `Dev`: it reaches a user once it was tried here.
+//! - `Dev`: live in a debug build, absent from a release build. A release build is what ships: the
+//!   same single anchor as the other dev-only switches here (`Endpoint::resolve`,
+//!   `TRUNKR_DISCORD_IPC`): no variable a shipped binary can be handed changes what it shows.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -35,10 +30,10 @@ impl FlagState {
     }
 }
 
-/// The browser pane (Electron #1226): a pane that shows a local web page (localhost, 127.0.0.0/8,
-/// [::1]) or a short-video feed (#296) in an isolated WebView2 instead of a terminal: address bar, back, forward, reload and a
-/// responsive preview (`trunkr_core::browser_pane`). At most four at once, never in a torn-off
-/// window; Windows only for now.
+/// The browser pane: a pane that shows a local web page (localhost, 127.0.0.0/8, [::1]) or a
+/// short-video feed (#296) in an isolated WebView2 instead of a terminal: address bar, back,
+/// forward, reload and a responsive preview (`trunkr_core::browser_pane`). At most four at once,
+/// never in a torn-off window; Windows only for now.
 ///
 /// `On` since #478 (its page is a native
 /// window under the app's own drawing, whose placement only an eye can check). Gated at the ways

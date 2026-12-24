@@ -1,8 +1,7 @@
-//! The settings panel (Electron's `settings-panel.ts`, `styles/35-settings.css` and
-//! `55-settings-controls.css`): Ctrl+, lays a card over the window, the categories on its left and
-//! the chosen one's rows on its right. A change is saved at once (no Save button), and the window
-//! takes it over while it runs ([`Workspace::settings_changed`]). Esc, the ✕, Ctrl+, again or a
-//! press beside the card closes it.
+//! The settings panel: Ctrl+, lays a card over the window, the categories on its left and the
+//! chosen one's rows on its right. A change is saved at once (no Save button), and the window takes
+//! it over while it runs ([`Workspace::settings_changed`]). Esc, the ✕, Ctrl+, again or a press
+//! beside the card closes it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -229,13 +228,12 @@ fn ask_end_terminals(workspace: &WeakEntity<Workspace>, window: &mut Window, cx:
     trunkr_ui::confirm(window, cx, "End all terminals?", body, "End all", "Cancel", end);
 }
 
-/// The scrollback choices (`#set-scrollback`).
+/// The scrollback choices.
 const SCROLLBACK: [(&str, u64); 4] =
     [("1k", 1_000), ("5k", 5_000), ("10k", 10_000), ("25k", 25_000)];
 const FRAMES: [(&str, FrameSize); 3] =
     [("Compact", FrameSize::Compact), ("Normal", FrameSize::Normal), ("Large", FrameSize::Large)];
-/// `settings.pulse`'s switches, as Electron's Claude category lists them; their words are the
-/// index's `set-pulse-<n>`.
+/// `settings.pulse`'s switches; their words are the index's `set-pulse-<n>`.
 const PULSE: [&str; 5] = ["enabled", "notifications", "inAppNotifications", "telemetry", "usage"];
 
 /// Settings' list of the agent tools (#472): each tool, its plain name, and under it the tool's own
@@ -974,8 +972,8 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// The Discord page came up: a connection in its backoff tries once now (Electron's status
-    /// request doubles as "try now"), and the status line follows every change while it shows.
+    /// The Discord page came up: a connection in its backoff tries once now, and the status line
+    /// follows every change while it shows.
     fn follow_discord(&mut self, cx: &mut Context<Self>) {
         if let Some(discord) = cx.try_global::<crate::Discord>() {
             discord.0.poke();
@@ -1215,7 +1213,7 @@ impl SettingsPanel {
                 t,
             ),
         ];
-        // Motion (#192): the native app's own two settings.
+        // Motion (#192): its two settings.
         let now = Motion::from_settings(config_of(cx).and_then(|c| c.get("settings")));
         let modes = motion::Mode::ALL.map(|m| (m.label(), m == now.mode));
         let speeds = motion::Speed::ALL.map(|s| (s.label(), s == now.speed));
@@ -1347,9 +1345,9 @@ impl SettingsPanel {
             .child(div().mt(px(10.0)).flex().child(spot("set-account-add", add)))
     }
 
-    /// One account as a card (Electron's `claude-account-cards.ts`, #1204): a status dot, the name
-    /// with its plan and Default pills over its email, Sign in and ⋯ (#580); the plan limits the
-    /// Pulse hook last measured, with their reset times; and how fresh that is.
+    /// One account as a card: a status dot, the name with its plan and Default pills over its
+    /// email, Sign in and ⋯ (#580); the plan limits the Pulse hook last measured, with their reset
+    /// times; and how fresh that is.
     fn account_card(&self, account: &Value, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let id = text(account, "id").to_owned();
         let name = text(account, "name").to_owned();
@@ -1718,8 +1716,7 @@ impl SettingsPanel {
         div().child(eyebrow("Rich Presence", true, t)).child(card(rows, t)).child(note)
     }
 
-    /// The Trunkr account (`#set-account-signedout` / `-signedin`): an offer while signed out,
-    /// who and how while signed in.
+    /// The Trunkr account: an offer while signed out, who and how while signed in.
     fn trunkr_account(&self, t: &ChromeTheme, cx: &App) -> Div {
         let state = crate::account::state(cx);
         let rows = if state.status == AuthStatus::LoggedOut {
@@ -2211,8 +2208,8 @@ impl SettingsPanel {
                     .text_color(hsla(t.text_faint))
                     .child(self.cat.description()),
             );
-        // Each page fades in when it is picked (`.settings-cat`). Port forwards' list and editor
-        // take the whole width.
+        // Each page fades in when it is picked. Port forwards' list and editor take the whole
+        // width.
         let body = motion::fade_in(
             div()
                 .when(self.cat != Cat::Forwards, |d| d.max_w(px(600.0)))
@@ -2347,7 +2344,7 @@ impl Render for SettingsPanel {
             .text_color(hsla(t.text))
             .child(header)
             .child(div().flex_1().min_h(px(0.0)).flex().flex_row().child(nav).child(content));
-        // The card drops in (`settings-in`) over a backdrop that fades in (`#settings`).
+        // The card drops in (`settings-in`) over a backdrop that fades in.
         let card = motion::card_in(
             card,
             "settings-card-in",
@@ -2413,7 +2410,7 @@ pub(super) fn end_trial_soon(workspace: &WeakEntity<Workspace>, cx: &mut App) {
     });
 }
 
-/// A category's heading (`.st-eyebrow`); the ones after a card stand 26 px under it.
+/// A category's heading; the ones after a card stand 26 px under it.
 pub(super) fn eyebrow(title: &str, first: bool, t: &ChromeTheme) -> Div {
     div()
         .when(!first, |d| d.mt(px(26.0)))
@@ -2425,7 +2422,7 @@ pub(super) fn eyebrow(title: &str, first: bool, t: &ChromeTheme) -> Div {
         .child(title.to_uppercase())
 }
 
-/// Rows with a line between each two (`.st-card`).
+/// Rows with a line between each two.
 pub(super) fn card(rows: Vec<AnyElement>, t: &ChromeTheme) -> Div {
     let card = div()
         .flex()
@@ -2440,7 +2437,7 @@ pub(super) fn card(rows: Vec<AnyElement>, t: &ChromeTheme) -> Div {
     })
 }
 
-/// A label, its description and its ⓘ (`.st-info`).
+/// A label, its description and its ⓘ.
 fn label_block(
     label: &'static str,
     desc: Option<&'static str>,
@@ -2519,7 +2516,7 @@ fn ssh_ran_row(ran: &super::agent_asks::SshLogEntry, now_ms: u64, t: &ChromeThem
         .into_any_element()
 }
 
-/// `label` on the left, `ctrl` on the right (`.st-row`).
+/// `label` on the left, `ctrl` on the right.
 pub(super) fn row(
     label: &'static str,
     desc: Option<&'static str>,
@@ -2954,7 +2951,7 @@ fn seg(
     trunkr_ui::segmented(id, options, t, move |i, _, cx| pick(i, cx))
 }
 
-/// The font size's − value + (`.stepper`).
+/// The font size's − value +.
 fn stepper(size: f64, t: &ChromeTheme) -> Div {
     let button = |id: &'static str, glyph: &'static str, delta: f64| {
         div()
@@ -3007,7 +3004,7 @@ fn stepper(size: f64, t: &ChromeTheme) -> Div {
 }
 
 /// One of `settings.pulse`'s switches. The first one also adds Pulse's hook to Claude Code, or
-/// takes it out again (Electron's `pulse:set`); when that fails, the switch goes back and says so.
+/// takes it out again; when that fails, the switch goes back and says so.
 fn set_pulse(window: &mut Window, cx: &mut App, key: &str, on: bool) {
     save_pulse(cx, key, on);
     if key != "enabled" {
@@ -3124,8 +3121,7 @@ fn set_sound_file(cx: &mut App, which: Sound, path: Option<String>) {
     set_setting(cx, sound::FILES_KEY, Value::Object(files));
 }
 
-/// Agent status' in-app notices (#688): `place`, or Off for none. Electron's switch follows, so
-/// both apps read Off the same.
+/// Agent status' in-app notices (#688): `place`, or Off for none. The on/off switch follows it.
 fn set_notice_place(cx: &mut App, place: Option<NoticePlace>) {
     if let Some(place) = place {
         set_setting(cx, notice_place::KEY, json!(place.id()));
@@ -3170,8 +3166,8 @@ fn resets_link(key: usize, resets: CardResets, t: &ChromeTheme) -> Tip {
     Tip::new(("set-account-resets-tip", key), resets.tip, link).ml_auto().flex_none()
 }
 
-/// One limit of an account card (`.acct-limits`): label, bar, percent, reset time, in columns
-/// that line up from row to row.
+/// One limit of an account card: label, bar, percent, reset time, in columns that line up from row
+/// to row.
 fn limit_row(bar: Bar, t: &ChromeTheme) -> AnyElement {
     let fill = match bar.level {
         Some(BarLevel::Danger) => t.danger,
@@ -3380,8 +3376,8 @@ impl Workspace {
         }
     }
 
-    /// A tab in the home folder running `claude` under login account `id`: Claude Code's first
-    /// run in an empty profile is its sign-in (Electron's `openLoginPane`).
+    /// A tab in the home folder running `claude` under login account `id`: Claude Code's first run
+    /// in an empty profile is its sign-in.
     fn sign_in(&mut self, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let launch = PaneLaunch {
             account: Some(id.to_owned()),
@@ -3396,8 +3392,7 @@ impl Workspace {
         self.activate(pane, window, cx);
     }
 
-    /// The tour's Settings step shows the real panel; every other step and the tour's end close
-    /// it (Electron's `setSettingsOpen`).
+    /// The tour's Settings step shows the real panel; every other step and the tour's end close it.
     pub(super) fn set_settings_open(
         &mut self,
         open: bool,
@@ -3505,8 +3500,8 @@ impl SettingsPanel {
         div().child(card(rows, t)).children(note)
     }
 
-    /// An action's name, its chord as key caps (a click records a new one), and ↺ while it is
-    /// not the default (Electron's `KeybindingEditor`).
+    /// An action's name, its chord as key caps (a click records a new one), and ↺ while it is not
+    /// the default.
     fn key_row(
         &self,
         action: KeyAction,
@@ -3588,8 +3583,8 @@ impl SettingsPanel {
             .into_any_element()
     }
 
-    /// A key press while a row records: Escape cancels, Backspace unbinds, anything else is the
-    /// new chord, as `record_verdict` judges it (Electron's `KeybindingEditor.onKey`).
+    /// A key press while a row records: Escape cancels, Backspace unbinds, anything else is the new
+    /// chord, as `record_verdict` judges it.
     fn record_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(action) = self.recording else { return };
         cx.stop_propagation();
@@ -3696,7 +3691,7 @@ fn way_back_row(t: &ChromeTheme) -> AnyElement {
         .into_any_element()
 }
 
-/// Electron's refusal reasons (`recordVerdict`), shown as a toast.
+/// Why a chord is refused, shown as a toast.
 fn refusal_text(why: Refusal, chord: &str) -> String {
     match why {
         Refusal::WinKey => "The Windows key belongs to the system.".into(),
@@ -3709,7 +3704,7 @@ fn refusal_text(why: Refusal, chord: &str) -> String {
     }
 }
 
-/// Electron's warnings, which ask before binding.
+/// The warnings, which ask before binding.
 fn warning_text(warning: Warning, chord: &str) -> String {
     match warning {
         Warning::AltGr => "Ctrl+Alt is AltGr on many keyboards, which types characters like @ \
@@ -4192,8 +4187,8 @@ mod tests {
         draw_now(cx);
     }
 
-    /// #688: Agent status' In-app notifications is a place or Off. A config with Electron's switch
-    /// off opens on Off; a place switches it on again, Off switches it off, so Electron reads it.
+    /// #688: Agent status' In-app notifications is a place or Off. A config with the switch off
+    /// opens on Off; a place switches it on again, Off switches it off.
     #[gpui::test]
     fn in_app_notifications_take_a_place_or_off(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
@@ -4216,7 +4211,7 @@ mod tests {
         assert_eq!(open(cx), 0, "Top right unless set");
         assert_eq!(read(cx), (Some(NoticePlace::TopRight), json!(true)));
         cx.update(|_, cx| set_notice_place(cx, None));
-        assert_eq!(read(cx), (None, json!(false)), "Off is Electron's switch off");
+        assert_eq!(read(cx), (None, json!(false)), "Off is the switch off");
         // Closed: the next one reads the config again.
         cx.update(|_, cx| view.update(cx, |ws, _| ws.open.settings = None));
         assert_eq!(open(cx), NoticePlace::ALL.len(), "a config with the switch off opens on Off");

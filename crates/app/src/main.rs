@@ -92,7 +92,7 @@ struct Options {
     /// `--run "<command>"`: the run-on-open command of every pane, in place of the setting's.
     run: Option<String>,
     /// `--shell <kind>`: the panes opened at start pick this shell (`cmd`, `wsl`, ...) as their
-    /// own, as a pane picked in Electron's menu: a split passes it on, a new tab takes the setting.
+    /// own, as a pane whose shell was picked: a split passes it on, a new tab takes the setting.
     shell: Option<ShellKind>,
     /// `--timing <file>`: append startup timings to this file.
     timing: Option<PathBuf>,
@@ -103,9 +103,9 @@ struct Options {
     /// `workspace::SetTheme={"id":"light"}` (from Windows PowerShell 5.1, which drops bare
     /// quotes from a native command's arguments: `'workspace::SetTheme={\"id\":\"light\"}'`).
     actions: Vec<String>,
-    /// `--data-dir <folder>`: the config from (and saved to) this folder instead of the user's
-    /// (Electron's `--user-data-dir`): for checks that change settings. In a debug build its home
-    /// folder is this folder's `home` too (`trunkr_config::paths::choose_home`).
+    /// `--data-dir <folder>`: the config from (and saved to) this folder instead of the user's: for
+    /// checks that change settings. In a debug build its home folder is this folder's `home` too
+    /// (`trunkr_config::paths::choose_home`).
     data_dir: Option<PathBuf>,
     /// `--real-home` (debug builds): a run with `--data-dir` that works in the user's home folder
     /// all the same.
@@ -123,7 +123,7 @@ struct Options {
     script: Option<PathBuf>,
     /// `--script-out <folder>`: where a script's lines and pictures go (default `script-out`).
     script_out: Option<PathBuf>,
-    /// `--window-size 600x400`: the first window's size instead of Electron's 1280x800.
+    /// `--window-size 600x400`: the first window's size instead of 1280x800.
     window_size: Option<(f32, f32)>,
     /// `--update-now` (debug builds): the update test's one look and install, no window
     /// (`updates::update_now`).
@@ -320,8 +320,8 @@ fn key_action(
 }
 
 /// The chords as the user has them: `settings.keybindings` over the defaults for
-/// `settings.paneModifier` (Electron's `resolveBindings`), plus Ctrl+PageDown/PageUp between tabs,
-/// which no setting moves. `secondary` is Cmd on macOS and Ctrl elsewhere.
+/// `settings.paneModifier`, plus Ctrl+PageDown/PageUp between tabs, which no setting moves.
+/// `secondary` is Cmd on macOS and Ctrl elsewhere.
 fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
     use pane::{Copy, Paste};
     use trunkr_core::keybindings::Action as A;
@@ -374,8 +374,7 @@ fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
     keys
 }
 
-/// The chords in force: `settings.keybindings` over the defaults for `settings.paneModifier`
-/// (Electron's `resolveBindings`).
+/// The chords in force: `settings.keybindings` over the defaults for `settings.paneModifier`.
 pub(crate) fn resolved_bindings(config: Option<&Config>) -> ResolvedBindings {
     let mac = cfg!(target_os = "macos");
     let settings = config.and_then(|c| c.get("settings"));
@@ -461,11 +460,10 @@ fn start_discord(config: &Config) -> Option<Discord> {
     Some(Discord(service::spawn(setup, std::sync::Arc::new(read))?))
 }
 
-/// `--delete-user-data` (#363): this user's data folder, the updater's folder, the Trunkr home
-/// and the Pulse hook, never Electron's folder (`trunkr_pulse::uninstall`). `--data-dir` does not
-/// move it. Exit code 0 when all of it is gone, 1 when something stayed, 2 when nothing was
-/// deleted (the app runs, or a place is not ours). On Windows a release build has no console:
-/// the uninstaller reads the exit code.
+/// `--delete-user-data` (#363): this user's data folder, the updater's folder, the Trunkr home and
+/// the Pulse hook (`trunkr_pulse::uninstall`). `--data-dir` does not move it. Exit code 0 when all
+/// of it is gone, 1 when something stayed, 2 when nothing was deleted (the app runs, or a place is
+/// not ours). On Windows a release build has no console: the uninstaller reads the exit code.
 fn delete_user_data() -> i32 {
     use trunkr_pulse::uninstall::{Refused, Targets};
     let targets = Targets {
@@ -685,16 +683,16 @@ fn main() {
         .detach();
         let (w, h) = options.window_size.unwrap_or((1280.0, 800.0));
         let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
-        // The main window has no frame: its title bar is ours (`workspace::titlebar`), as in
-        // Electron. The gallery keeps the system's, having none of its own.
+        // The main window has no frame: its title bar is ours (`workspace::titlebar`). The gallery
+        // keeps the system's, having none of its own.
         let window = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 appears_transparent: !options.gallery,
                 ..window_chrome::titlebar("Trunkr")
             }),
-            // Electron's `MAIN_WINDOW_MIN`: everything fits down to there, and Windows Snap
-            // halves of a 1280-wide screen still do.
+            // Everything fits down to there, and Windows Snap halves of a 1280-wide screen still
+            // do.
             window_min_size: Some(size(px(640.0), px(480.0))),
             app_id: linux_app_id(),
             ..Default::default()
@@ -750,10 +748,9 @@ fn main() {
     });
 }
 
-/// The data folder's one instance (Electron's single-instance lock): every instance saves the
-/// whole config it holds, so a second one would undo the first one's changes (#166). A second
-/// start brings the running app forward and ends here. Without a lock to be had (a read-only
-/// folder), the app runs as before.
+/// The data folder's one instance: every instance saves the whole config it holds, so a second one
+/// would undo the first one's changes (#166). A second start brings the running app forward and
+/// ends here. Without a lock to be had (a read-only folder), the app runs as before.
 fn claim_instance(dir: &Path, options: &Options) -> Option<instance::Instance> {
     match instance::claim(dir, options.relaunched) {
         Ok(Some(own)) => Some(own),

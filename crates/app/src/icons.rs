@@ -197,8 +197,7 @@ macro_rules! nav_icon {
     };
 }
 
-// The Settings categories (`index.html`'s `.settings-nav-item`: a 16px grid, a 1.5px round
-// stroke).
+// The Settings categories (a 16px grid, a 1.5px round stroke).
 /// A terminal window with a prompt: Settings' Terminal.
 pub const NAV_TERMINAL: &[u8] = nav_icon!(
     r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2"/>"#,
@@ -254,8 +253,8 @@ pub const NAV_ADMIN: &[u8] = nav_icon!(
     r#"<path d="M8 1.5l5.5 2.2v3.6c0 3.1-2.2 5.6-5.5 7.2-3.3-1.6-5.5-4.1-5.5-7.2V3.7z"/>"#
 );
 
-/// A category's icon in a Settings-style nav (`.settings-nav-item svg`): 15px, the row's colour
-/// at 75% (it follows the row's hover through `group`), the accent in full on the active row.
+/// A category's icon in a Settings-style nav: 15px, the row's colour at 75% (it follows the row's
+/// hover through `group`), the accent in full on the active row.
 pub fn nav(data: &'static [u8], active: bool, group: SharedString, t: &ChromeTheme) -> Svg {
     let svg = icon(data, 15.0);
     if active {

@@ -1,6 +1,6 @@
-//! The sign-in card (Electron's `auth-screen.ts`, its dialog variant): Sign in | Register, a
-//! sign-in's second factor and a forgotten password (#632), as one card over the window that stays
-//! up while a request runs. The wording and the checks are `trunkr_account::copy`.
+//! The sign-in card: Sign in | Register, a sign-in's second factor and a forgotten password (#632),
+//! as one card over the window that stays up while a request runs. The wording and the checks are
+//! `trunkr_account::copy`.
 //!
 //! While a request is in flight the card is the request's: Esc, the ✕, the tabs and Back do
 //! nothing, so nothing signs in behind the user's back. A sign-in that arrives without a submit
@@ -35,7 +35,7 @@ use crate::account::{self, Account};
 // For a script (`--actions account::SignIn`) as much as for a binding.
 gpui::actions!(account, [SignIn, Register]);
 
-/// The card's content width (Electron's `.auth-card`).
+/// The card's content width.
 const WIDTH: f32 = 340.0;
 /// An error's shake (`auth-shake`).
 const SHAKE_MS: u64 = 320;
@@ -682,7 +682,7 @@ fn label(text: &'static str, t: &ChromeTheme) -> gpui::Div {
     div().mb(px(4.0)).text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child(text)
 }
 
-/// Electron's `.bug-link`: accent text, underlined under the mouse.
+/// Accent text, underlined under the mouse.
 pub(crate) fn link(
     id: &'static str,
     text: &'static str,
@@ -703,7 +703,7 @@ impl Render for AccountCard {
         let fld = |name: &'static str, f: &Entity<TextField>| {
             div().flex().flex_col().mb(px(10.0)).child(label(name, &t)).child(f.clone())
         };
-        // `.auth-tab`: filled, not underlined; the active one on `--bg-active`.
+        // Filled, not underlined; the active one on `bg_active`.
         let tab = |id: &'static str, text: &'static str, mode: Mode, cx: &mut Context<Self>| {
             let active = self.mode == mode;
             let (hover, text_colour) = (t.hover, t.text);
@@ -759,7 +759,7 @@ impl Render for AccountCard {
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.danger))
             .children(self.error.clone());
-        // A new error shakes its line once (`.auth-error.shake`).
+        // A new error shakes its line once.
         let error = match (&self.error, self.fails) {
             (Some(_), fails) if fails > 0 => error
                 .with_animation(

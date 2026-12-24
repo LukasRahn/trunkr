@@ -1,9 +1,8 @@
-//! One side of the SFTP window (Electron's `sftp-pane.ts`): this device or a host. The host list
-//! until one is picked, "Connecting…", then the folder as a table: sortable, multi-select,
-//! double-click into folders, a file opens in the editor. Its menu: Open/Edit, Copy to the other
-//! side, Rename, Permissions, Copy path, Delete; the empty area's: New folder, New file, Refresh,
-//! hidden files. Drag rows onto the other side (or a folder row there) to copy, or files from the
-//! system onto a side to upload.
+//! One side of the SFTP window: this device or a host. The host list until one is picked,
+//! "Connecting…", then the folder as a table: sortable, multi-select, double-click into folders, a
+//! file opens in the editor. Its menu: Open/Edit, Copy to the other side, Rename, Permissions, Copy
+//! path, Delete; the empty area's: New folder, New file, Refresh, hidden files. Drag rows onto the
+//! other side (or a folder row there) to copy, or files from the system onto a side to upload.
 //!
 //! Every disk or server operation runs off the UI thread; what the server sends is shown through
 //! `visible_name` only.
@@ -57,7 +56,7 @@ const CONTEXT: &str = "SftpColumn";
 /// The least a row's name keeps of a table narrower than its columns.
 const NAME_MIN: f32 = 96.0;
 
-/// The table's keys (Electron's `onKey`): bound with the app's own.
+/// The table's keys: bound with the app's own.
 pub fn bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
     vec![
@@ -175,7 +174,7 @@ fn time_text(ms: Option<f64>) -> String {
     }
 }
 
-/// A list's empty state (`.fp-empty`).
+/// A list's empty state.
 fn empty_note(text: &str, t: &ChromeTheme) -> AnyElement {
     div()
         .p(px(12.0))
@@ -950,7 +949,7 @@ impl Column {
             return;
         }
         if d.side == self.side {
-            // Onto a folder row of this side: moved there, as in Electron.
+            // Onto a folder row of this side: moved there.
             if let Some(dir) = dir {
                 self.move_into(d.paths.to_vec(), dir, window, cx);
             }
@@ -1012,7 +1011,7 @@ impl Column {
             (None, View::Connecting { label }) => label.clone(),
             _ => "Choose a host".into(),
         };
-        // A long host name ends in "…" (`.sf-source`).
+        // A long host name ends in "…".
         let chip = div()
             .id(("sftp-source", self.side))
             .relative()
@@ -1420,7 +1419,7 @@ impl Column {
             }
             _ => (String::new(), None),
         };
-        // A failed connection's reason in the danger colour (`.sf-error`).
+        // A failed connection's reason in the danger colour.
         let line = div()
             .when(failed.is_some(), |d| {
                 d.max_w(px(440.0)).line_height(gpui::relative(1.5)).text_color(hsla(t.danger))

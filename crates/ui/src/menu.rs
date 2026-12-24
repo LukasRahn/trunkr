@@ -32,8 +32,8 @@ pub enum MenuFamily {
     Context,
     /// The pane, model and git menus: 132–260 px wide, `--bg-active` under the pointer.
     Floating,
-    /// Memory's bucket lists (`.text-menu.mp-bucket-menu`): floating, but up to 520 px (90 % of
-    /// the window at most), and a long row wraps instead of ending in "…".
+    /// Memory's bucket lists: floating, but up to 520 px (90 % of the window at most), and a long
+    /// row wraps instead of ending in "…".
     Wide,
 }
 

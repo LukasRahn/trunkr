@@ -1,10 +1,9 @@
-//! The Files editor's highlighting against Electron's own golden file
-//! (`src/shared/__golden__/syntax-highlight.json` at 1d9af70f, copied to
-//! `fixtures/syntax-highlight-electron.json`): every sample in its own language as Electron's HTML,
-//! every sample in every language and a ~100 KB document per language as SHA-256 of that HTML.
+//! The Files editor's highlighting against the golden file `fixtures/syntax-highlight.json`: every
+//! sample in its own language as HTML, every sample in every language and a ~100 KB document per
+//! language as SHA-256 of that HTML.
 //!
 //! The samples themselves are read back out of the golden HTML: with the spans stripped and `&`,
-//! `<`, `>` unescaped, Electron's output is its input (the overlay's one invariant).
+//! `<`, `>` unescaped, the output is the input (the overlay's one invariant).
 
 use std::path::Path;
 
@@ -27,7 +26,7 @@ const LANGS: [(&str, Lang); 12] = [
     ("plain", Lang::Plain),
 ];
 
-/// Each sample's own language, as Electron's `CORPUS` has it.
+/// Each sample's own language.
 const CORPUS: [(&str, &str); 21] = [
     ("js-all", "js"),
     ("ts-all", "ts"),
@@ -69,8 +68,7 @@ const BIG_SOURCE: [(&str, &str); 12] = [
 ];
 
 fn golden() -> Value {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/syntax-highlight-electron.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/syntax-highlight.json");
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
@@ -82,7 +80,7 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// The tokens as Electron's overlay HTML (`span`, `esc`).
+/// The tokens as the golden file's HTML (`span`, `esc`).
 fn render(code: &str, tokens: &[Token]) -> String {
     let mut out = String::new();
     let mut at = 0;
@@ -100,7 +98,7 @@ fn html(code: &str, lang: Lang) -> String {
     render(code, &highlight(code, lang))
 }
 
-/// Electron's output with the spans taken out and `&amp;`, `&lt;`, `&gt;` read back: its input.
+/// The golden output with the spans taken out and `&amp;`, `&lt;`, `&gt;` read back: its input.
 fn source(html: &str) -> String {
     let mut text = String::new();
     let mut rest = html;
@@ -149,7 +147,7 @@ fn the_pinned_corpus_is_the_one_tested() {
 }
 
 #[test]
-fn every_sample_in_its_own_language_is_electrons_html() {
+fn every_sample_in_its_own_language_is_the_golden_html() {
     let golden = golden();
     for (name, lang_name) in CORPUS {
         let code = sample(&golden, name);
@@ -158,7 +156,7 @@ fn every_sample_in_its_own_language_is_electrons_html() {
 }
 
 #[test]
-fn every_sample_in_every_language_is_electrons_html() {
+fn every_sample_in_every_language_is_the_golden_html() {
     let golden = golden();
     let mut differ = Vec::new();
     for (name, _) in CORPUS {
@@ -174,12 +172,12 @@ fn every_sample_in_every_language_is_electrons_html() {
 }
 
 #[test]
-fn a_100_kb_document_per_language_is_electrons_html() {
+fn a_100_kb_document_per_language_is_the_golden_html() {
     let golden = golden();
     let mut differ = Vec::new();
     for (lang_name, from) in BIG_SOURCE {
         let unit = sample(&golden, from) + "\n";
-        // Electron cuts at 100 000 UTF-16 units; these samples are ASCII, so bytes.
+        // Cut at 100 000 UTF-16 units; these samples are ASCII, so bytes.
         assert!(unit.is_ascii(), "{from}");
         let big = unit.repeat(100_000_usize.div_ceil(unit.len()))[..100_000].to_string();
         if sha(&html(&big, lang(lang_name))) != golden["big"][lang_name].as_str().unwrap() {

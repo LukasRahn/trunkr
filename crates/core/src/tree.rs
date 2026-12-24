@@ -1,12 +1,11 @@
-//! The Electron app's layout tree (`src/shared/layout-tree.ts`), operation for operation, on the
-//! very JSON a workspace or a session snapshot stores. A node is a JSON object, kept in its key
-//! order, and every operation builds the object JavaScript's would: a spread (`{...node, sizes}`)
-//! replaces a key where it stands and appends a new one, `delete` closes the gap. Fields this app
-//! does not know yet (`ssh`, `browser`, `agentSession`) travel along untouched, so a tree written
-//! back is the tree Electron would have written.
+//! The layout tree, on the very JSON a workspace or a session snapshot stores. A node is a JSON
+//! object, kept in its key order, and every operation changes it as JavaScript would: a spread
+//! (`{...node, sizes}`) replaces a key where it stands and appends a new one, `delete` closes the
+//! gap. Fields this app does not know yet (`ssh`, `browser`, `agentSession`) travel along
+//! untouched, so a tree written back differs only in what changed.
 //!
-//! Like Electron's, every operation but [`normalize_tree`] expects a tree `normalize_tree` has
-//! been through: every split with a `children` array and as many finite `sizes`.
+//! Every operation but [`normalize_tree`] expects a tree `normalize_tree` has been through: every
+//! split with a `children` array and as many finite `sizes`.
 
 use serde_json::{Map, Value, json};
 
@@ -111,7 +110,7 @@ fn even(n: usize) -> Vec<f64> {
 
 /// Sizes that sum to 1, or an even split when any of them is not a finite, positive number (a
 /// hand-edited config can carry a string or `null`, a legacy ratio of 1.5 makes a negative one).
-/// Two sizes near `f64::MAX` sum to infinity and come out as `[0, 0]`, in Electron too.
+/// Two sizes near `f64::MAX` sum to infinity and come out as `[0, 0]`.
 fn normalize(sizes: &[f64]) -> Vec<f64> {
     let sum = sizes.iter().fold(0.0, |a, b| a + b);
     if sizes.iter().any(|x| !x.is_finite() || *x <= 0.0) || sum <= 0.0 {
@@ -365,8 +364,8 @@ pub fn set_leaf_meta(tree: &Node, leaf_id: &str, patch: &Map<String, Value>) -> 
 
 /// A stored tree brought up to the current shape, as every tree is on its way in: each split gets
 /// `sizes` (from a legacy binary `ratio`, else even), and nested splits of one direction flatten.
-/// `None` for a tree Electron cannot read either (its `normalizeTree` throws): a node that is not
-/// an object, or a split without a `children` array.
+/// `None` for a tree that cannot be read: a node that is not an object, or a split without a
+/// `children` array.
 ///
 /// A leaf an earlier version saved for a kind of pane that is gone ([`is_gone`]) is dropped, its
 /// siblings take its room; a tree of nothing else becomes one plain leaf.
@@ -511,11 +510,11 @@ pub fn move_leaf_to_edge(
     insert(&rest, moved, target, direction, before, new_split_id)
 }
 
-/// A `rows` x `cols` grid of new leaves, row by row: one flat split when either is 1, else a
-/// column of rows, every divider even. `cells` carries the wizard's picks per cell (`cwd`,
-/// `name`, `color`, `accountId`, `ssh`, `startCommand`, `shell`). `next_split_id` is asked once
-/// per row split, then once for the column. `None` for a size that is not a grid, or a wrong
-/// number of `leaf_ids` (Electron throws).
+/// A `rows` x `cols` grid of new leaves, row by row: one flat split when either is 1, else a column
+/// of rows, every divider even. `cells` carries the wizard's picks per cell (`cwd`, `name`,
+/// `color`, `accountId`, `ssh`, `startCommand`, `shell`). `next_split_id` is asked once per row
+/// split, then once for the column. `None` for a size that is not a grid, or a wrong number of
+/// `leaf_ids`.
 pub fn build_grid(
     rows: usize,
     cols: usize,
@@ -543,15 +542,15 @@ pub fn build_grid(
         if let Some(v) = cell.get("accountId").filter(|v| v.is_string()) {
             leaf.insert("accountId".into(), v.clone());
         }
-        // `sshSession` is ours: Electron's cells never carry one (its `ensurePane` adds it
-        // later), but a pane that has one must not lose it here.
+        // A cell seldom has an `sshSession` yet (it is added later), but a pane that has one must
+        // not lose it here.
         for key in ["ssh", "sshSession", "startCommand", "shell"] {
             if let Some(v) = cell.get(key).filter(|v| js_truthy(v)) {
                 leaf.insert(key.into(), v.clone());
             }
         }
-        // Ours too (#553): who named the pane, when its user did not. Last, so the fields
-        // Electron writes keep their order.
+        // Who named the pane, when its user did not (#553). Last, so the other fields keep their
+        // order.
         if let Some(v) = cell.get("nameBy").filter(|v| v.is_object()) {
             leaf.insert("nameBy".into(), v.clone());
         }
@@ -649,7 +648,7 @@ pub fn set_split_size_pair(tree: &Node, split_id: &str, index: usize, a: f64, b:
     spread(tree, [("children", Value::Array(kids))])
 }
 
-/// Electron's node ids (`renderer/id.ts`): `<prefix>-<n>` from one counter for every prefix.
+/// The node ids: `<prefix>-<n>` from one counter for every prefix.
 #[derive(Clone, Debug, Default)]
 pub struct Ids {
     n: u64,
@@ -752,7 +751,7 @@ mod tests {
     }
 
     #[test]
-    fn normalize_brings_old_trees_up_and_refuses_what_electron_cannot_read() {
+    fn normalize_brings_old_trees_up_and_refuses_what_is_no_tree() {
         let legacy = json!({"type": "split", "id": "s", "direction": "row", "ratio": 0.25, "extra": 1,
             "children": [{"type": "leaf", "id": "a"}, {"type": "leaf", "id": "b"}]});
         assert_eq!(

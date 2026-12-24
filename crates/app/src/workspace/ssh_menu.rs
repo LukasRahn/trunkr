@@ -1,6 +1,5 @@
-//! Where a pane runs (Electron's `appendConnection`, `switchPaneSsh` and `switchPaneShell`):
-//! the list the header's connection chip and the menu's Connection submenu show (#578), targets
-//! and shells; a pick restarts the pane in place on the new one, after a question.
+//! Where a pane runs: the list the header's connection chip and the menu's Connection submenu show
+//! (#578), targets and shells; a pick restarts the pane in place on the new one, after a question.
 
 use gpui::{AnyElement, Context, Pixels, Point, Window, prelude::*};
 use serde_json::Value;

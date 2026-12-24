@@ -1,11 +1,10 @@
-//! Extra ssh options on a profile (#851; Electron's `src/shared/ssh-extra-options.ts` at
-//! 1d9af70f): `-o Key=Value` and `-J <jump>`. A profile syncs to every device, so only an
-//! allowlist of keys is accepted that make ssh run nothing locally (no ProxyCommand,
-//! LocalCommand, PKCS11Provider, …), move no destination or remote command, and weaken no host-key
-//! check; an allowlist fails closed when OpenSSH grows an option. Every accepted option is
-//! normalized to one `Key=Value`, which goes after its own `-o`: it can never be read as a flag or
-//! as the destination. OpenSSH keeps the first value it gets, so these go ahead of Trunkr's own
-//! defaults and a user's value wins.
+//! Extra ssh options on a profile (#851): `-o Key=Value` and `-J <jump>`. A profile syncs to every
+//! device, so only an allowlist of keys is accepted that make ssh run nothing locally (no
+//! ProxyCommand, LocalCommand, PKCS11Provider, …), move no destination or remote command, and
+//! weaken no host-key check; an allowlist fails closed when OpenSSH grows an option. Every accepted
+//! option is normalized to one `Key=Value`, which goes after its own `-o`: it can never be read as
+//! a flag or as the destination. OpenSSH keeps the first value it gets, so these go ahead of
+//! Trunkr's own defaults and a user's value wins.
 
 use crate::js::js_space;
 use crate::ssh::parse_destination;
@@ -212,7 +211,7 @@ pub fn has_proxy_jump(list: Option<&Value>) -> bool {
 /// The form field: one option per line, blank lines ignored, stored canonical. The first refused
 /// line is the error.
 pub fn parse_text(text: &str) -> Result<Vec<String>, String> {
-    // CRLF, LF and a lone CR all end a line, as in Electron.
+    // CRLF, LF and a lone CR all end a line.
     let trimmed = text.split(['\r', '\n']).map(|l| l.trim_matches(js_space));
     let lines: Vec<&str> = trimmed.filter(|l| !l.is_empty()).collect();
     if lines.len() > MAX_OPTIONS {

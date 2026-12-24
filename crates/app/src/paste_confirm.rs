@@ -1,5 +1,4 @@
-//! The question before a paste that would send several lines (Electron's `paste-confirm.ts`,
-//! #1030 there): a shell runs each line, an agent takes each as a prompt of its own, and neither
+//! The question before a paste that would send several lines: a shell runs each line, an agent takes each as a prompt of its own, and neither
 //! can be taken back. A control key in it asks too. Which pastes ask is `trunkr_core::paste`.
 
 use gpui::{
@@ -19,7 +18,7 @@ pub enum Answer {
     Paste,
 }
 
-/// The first lines of the paste (`.paste-pre`) and how many more there are (`.paste-more`).
+/// The first lines of the paste and how many more there are.
 struct Preview {
     lines: SharedString,
     hidden: usize,

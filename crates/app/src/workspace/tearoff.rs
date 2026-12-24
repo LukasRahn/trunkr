@@ -1652,7 +1652,7 @@ pub(super) mod tests {
     }
 
     /// What the header menu of a torn-off pane changes (#262) lands on the leaf its window keeps,
-    /// and comes back with it. Electron's closures ran into a leaf that was gone.
+    /// and comes back with it.
     #[gpui::test]
     fn a_torn_off_panes_menu_changes_its_own_leaf(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the native prototype's AppImage without root, FUSE or a public release.
+# Build the app's AppImage without root, FUSE or a public release.
 # Usage: bash ci/linux/appimage.sh VERSION BIN_DIR OUT_DIR
 set -euo pipefail
 export LC_ALL=C

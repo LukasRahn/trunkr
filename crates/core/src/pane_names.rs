@@ -1,6 +1,6 @@
-//! Pane names (Electron's `src/shared/names.ts`): an old German first name for every new pane, so
-//! panes in a grid are easy to tell apart ("the Gustav terminal"), and the rule for a name the
-//! user types. Plus the session colours of the pane header menu (`renderer/color-menu.ts`).
+//! Pane names: an old German first name for every new pane, so panes in a grid are easy to tell
+//! apart ("the Gustav terminal"), and the rule for a name the user types. Plus the session colours
+//! of the pane header menu.
 
 use std::collections::HashSet;
 
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::chrome::Rgba;
 
-/// Electron's list, in its order. Names with Nazi-era associations are left out on purpose.
+/// Names with Nazi-era associations are left out on purpose.
 pub const PANE_NAMES: [&str; 64] = [
     "Gustav",
     "Friedrich",
@@ -90,9 +90,9 @@ pub fn pick_name(used: &HashSet<String>, rand: impl FnOnce() -> f64) -> String {
 }
 
 /// The note a leaf keeps beside its name (`nameBy`, #553): who gave it (`"user"`: typed it;
-/// `"agent"`: its `name_pane`; `"title"`: Trunkr, from a session's title or a hand-off), the name itself, and for an agent's the
-/// session it was given in. The name is in it so that the note ends with the name: a rename that
-/// knows no note (Electron's) leaves it in the leaf, where it then says nothing.
+/// `"agent"`: its `name_pane`; `"title"`: Trunkr, from a session's title or a hand-off), the name
+/// itself, and for an agent's the session it was given in. The name is in it so that the note ends
+/// with the name: a rename that knows no note leaves it in the leaf, where it then says nothing.
 pub fn name_note(by: &str, name: &str, sid: Option<&str>) -> Value {
     match sid {
         Some(sid) => json!({"by": by, "name": name, "sid": sid}),
@@ -106,9 +106,8 @@ pub fn is_first_name(name: &str) -> bool {
     PANE_NAMES.contains(&numbered.map_or(name, |(base, _)| base))
 }
 
-/// The longest name the user can give a pane (`MAX_PANE_NAME_LEN`), in UTF-16 units as
-/// JavaScript counts. Since #1184 more than Electron's 32: the header cuts it with "…" and shows
-/// it whole on hover.
+/// The longest name the user can give a pane (`MAX_PANE_NAME_LEN`), in UTF-16 units as JavaScript
+/// counts. The header cuts it with "…" and shows it whole on hover.
 pub const MAX_PANE_NAME_LEN: usize = 100;
 
 /// The longest name an agent or a session's title gives a pane: a few words (#1184).
@@ -147,8 +146,7 @@ fn clamp_to(raw: &str, max: usize) -> String {
     cut.trim_end().to_owned()
 }
 
-/// The session colours of the pane header menu (`SESSION_COLORS`), as Electron writes them into
-/// a leaf's `color`.
+/// The session colours of the pane header menu as a leaf's `color` holds them.
 pub const SESSION_COLORS: [&str; 7] = [
     "#5fa3a3", // teal
     "#d98a8a", // coral
@@ -253,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn session_colours_read_as_electron_writes_them() {
+    fn session_colours_read_back() {
         assert_eq!(session_rgba("#5fa3a3"), Some(Rgba::hex(0x5fa3a3)));
         assert_eq!(session_rgba("#ABC"), Some(Rgba::hex(0xaabbcc)));
         for bad in ["red", "#12345", "#gggggg", "5fa3a3", "", "#", "#+1+1+1"] {

@@ -1,6 +1,6 @@
-//! `--gallery`: every building block in every state on the window's background, to compare the
-//! look with the Electron app by screenshot. The states a mouse or keyboard would show are drawn
-//! forced, and the open ones (menus, dialogs, …) come through `--actions "gallery::…"`.
+//! `--gallery`: every building block in every state on the window's background, to look at them in
+//! a screenshot. The states a mouse or keyboard would show are drawn forced, and the open ones
+//! (menus, dialogs, …) come through `--actions "gallery::…"`.
 
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, ScrollHandle, SharedString, Window,
@@ -588,7 +588,7 @@ impl Gallery {
                     )));
             }
         }
-        // The ✕ of a dialog names its key on hover, as Electron's `title="Close (Esc)"` does.
+        // The ✕ of a dialog names its key on hover.
         row.child(Tip::new(
             "tip-close",
             "Close (Esc)",
@@ -694,7 +694,7 @@ impl Gallery {
     }
 }
 
-/// A group heading in Electron's `.st-eyebrow` style.
+/// A group heading.
 fn section(title: &'static str, body: AnyElement, cx: &mut Context<Gallery>) -> AnyElement {
     let t = *chrome(cx);
     div()

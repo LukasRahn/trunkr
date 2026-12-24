@@ -1,8 +1,7 @@
-//! Folders per device (Electron's `src/shared/path-links.ts` at 1d9af70f, gotcha #20). A
-//! workspace's `rootCwd` and its tree's cwds sync to every device; where the folder really is on
-//! this one is a re-link override in `config.pathLinks.links`, keyed `workspace:<id>` or
-//! `favorite:<path>`. Paths are compared without regard to the separator, and without regard to
-//! case where either side is a Windows path.
+//! Folders per device. A workspace's `rootCwd` and its tree's cwds sync to every device; where the
+//! folder really is on this one is a re-link override in `config.pathLinks.links`, keyed
+//! `workspace:<id>` or `favorite:<path>`. Paths are compared without regard to the separator, and
+//! without regard to case where either side is a Windows path.
 
 use crate::tree::{Node, children, is_leaf};
 use serde_json::{Map, Value};
@@ -60,9 +59,9 @@ pub fn set_path_link(
     next
 }
 
-/// The override keys of every synced folder that is missing on this device (Electron's
-/// `computePathIssues`): a workspace's or a favorite's folder, where it is here, for which `exists`
-/// says no. One the user called fine for that very path (`acks`, `<key>|<path>`) is left out.
+/// The override keys of every synced folder that is missing on this device: a workspace's or a
+/// favorite's folder, where it is here, for which `exists` says no. One the user called fine for
+/// that very path (`acks`, `<key>|<path>`) is left out.
 pub fn missing_keys(config: &Map<String, Value>, exists: impl Fn(&str) -> bool) -> Vec<String> {
     let acks = config.get("pathLinks").and_then(|p| p.get("acks")).and_then(Value::as_array);
     let acked = |key: &str, canonical: &str| {
@@ -95,9 +94,9 @@ pub struct PathIssue {
     pub path: String,
 }
 
-/// Electron's `computePathIssues`: the entries whose key `missing` names, with each one's name and
-/// path, in the same order (workspaces, then favorites). `missing` is [`missing_keys`]' answer,
-/// asked of the disk off the UI thread; an entry acked since is left out here.
+/// The entries whose key `missing` names, with each one's name and path, in the same order
+/// (workspaces, then favorites). `missing` is [`missing_keys`]' answer, asked of the disk off the
+/// UI thread; an entry acked since is left out here.
 pub fn path_issues(config: &Map<String, Value>, missing: impl Fn(&str) -> bool) -> Vec<PathIssue> {
     let keys: Vec<String> =
         missing_keys(config, |_| false).into_iter().filter(|k| missing(k)).collect();
@@ -120,8 +119,8 @@ pub fn path_issues(config: &Map<String, Value>, missing: impl Fn(&str) -> bool) 
         .collect()
 }
 
-/// `config` with "the path is fine" for `key` (Electron's `ackPathLink`), bound to the entry's
-/// current synced path so it lapses when that changes. An unknown key changes nothing.
+/// `config` with "the path is fine" for `key`, bound to the entry's current synced path so it
+/// lapses when that changes. An unknown key changes nothing.
 pub fn ack_path_link(config: &Map<String, Value>, key: &str) -> Map<String, Value> {
     let list = |name: &str| config.get(name).and_then(Value::as_array).cloned().unwrap_or_default();
     let field = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);

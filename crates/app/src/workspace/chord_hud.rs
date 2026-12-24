@@ -1,6 +1,6 @@
-//! The chord HUD in the window (Electron's `renderer/chord-hints.ts`): hold Alt, Ctrl or Cmd and it
-//! shows big at the bottom, then the chord typed and what it did. The rules are
-//! `trunkr_core::chord_hints`; this feeds them the window's keys and draws what they say.
+//! The chord HUD in the window: hold Alt, Ctrl or Cmd and it shows big at the bottom, then the
+//! chord typed and what it did. The rules are `trunkr_core::chord_hints`; this feeds them the
+//! window's keys and draws what they say.
 
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use super::Workspace;
 use crate::config::{AppConfig, setting};
 
 const MAC: bool = cfg!(target_os = "macos");
-/// Electron's timings: the HUD's slide, a key cap's colours, the result's and the count's pop.
+/// The HUD's timings: its slide, a key cap's colours, the result's and the count's pop.
 const SLIDE_MS: u64 = 320;
 const KEY_MS: u64 = 250;
 const POP_MS: u64 = 280;
@@ -40,8 +40,8 @@ pub(super) struct HudState {
 }
 
 /// The modifiers of `k`. Shift comes from the window: on Windows gpui folds it into a digit's or
-/// punctuation key's character and clears it (Ctrl+Shift+1 arrives as Ctrl+!), where Electron's
-/// chord keeps it (`Ctrl+Shift+!`).
+/// punctuation key's character and clears it (Ctrl+Shift+1 arrives as Ctrl+!), where the chord
+/// keeps it (`Ctrl+Shift+!`).
 pub(super) fn mods_of(k: &Modifiers, window: &Window) -> Mods {
     let shift = k.shift || window.modifiers().shift;
     Mods { ctrl: k.control, alt: k.alt, shift, meta: k.platform }
@@ -109,8 +109,8 @@ impl Workspace {
     }
 
     /// Every key press of this window, before any binding or listener acts on it (a keystroke
-    /// interceptor, as Electron's capture listener): a chord that opens the picker or Settings is
-    /// judged as the window was when it was typed, and a key the pane takes is seen too.
+    /// interceptor): a chord that opens the picker or Settings is judged as the window was when it
+    /// was typed, and a key the pane takes is seen too.
     pub(super) fn hud_keystroke(
         &mut self,
         k: &Keystroke,
@@ -128,9 +128,8 @@ impl Workspace {
         self.hud_follow(cx);
     }
 
-    /// The setting is off, or the keys are where no chord fires (Electron's `blocked`): Settings,
-    /// the picker, a dialog, a document in front of the panes, the welcome card or the tour, a
-    /// field.
+    /// The setting is off, or the keys are where no chord fires: Settings, the picker, a dialog, a
+    /// document in front of the panes, the welcome card or the tour, a field.
     fn hud_blocked(&self, window: &Window, cx: &mut Context<Self>) -> bool {
         !setting(cx, "chordHints", true)
             || self.open.settings.is_some()
@@ -155,8 +154,8 @@ impl Workspace {
     }
 }
 
-/// Bottom centre, above the toast while one is up (Electron's #929). It slides up into view, a
-/// typed key's cap eases into its look, and the result and the count pop in (`chord-pop`).
+/// Bottom centre, above the toast while one is up. It slides up into view, a typed key's cap eases
+/// into its look, and the result and the count pop in (`chord-pop`).
 fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
     let ok = line.result.is_some();
     let cap = |text: &str| {
@@ -247,7 +246,7 @@ fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
         .child(chord);
     // Beside the card, not in it: gpui draws a border over the children.
     let card = div().relative().child(card).children(count);
-    // It slides up 8 px into view (`#chord-hints.show`).
+    // It slides up 8 px into view.
     let card = motion::card_in(card, "hud-in", SLIDE_MS, Side::Below, Curve::SNAP, cx);
     div()
         .absolute()

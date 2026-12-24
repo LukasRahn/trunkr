@@ -1,6 +1,6 @@
-//! The browser pane (Electron's `shared/browser-pane.ts` at 1d9af70f, #1226): a pane that shows a
-//! web page instead of a terminal, the app the agent next door is building. This is its pure half:
-//! which addresses may load, what a leaf stores, and the responsive preview's math.
+//! The browser pane: a pane that shows a web page instead of a terminal, the app the agent next
+//! door is building. This is its pure half: which addresses may load, what a leaf stores, and the
+//! responsive preview's math.
 //!
 //! It loads loopback, http(s) to `localhost`, `127.0.0.0/8` or `[::1]` on any port, and the
 //! short-video feeds in [`FEED_SITES`] (https only, #296: Shorts, TikTok, Reels beside the agent).
@@ -599,8 +599,7 @@ impl LeafState {
         })
     }
 
-    /// What the leaf stores: `url` ([`stored_url`]), then `device` and `rotated` only when set, as
-    /// Electron writes it.
+    /// What the leaf stores: `url` ([`stored_url`]), then `device` and `rotated` only when set.
     pub fn to_json(&self) -> Value {
         let mut out = Map::new();
         out.insert("url".into(), stored_url(&self.url).into());

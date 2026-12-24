@@ -1,11 +1,10 @@
 //! What the window shows of the panes' agent status (Pulse): the status at a pane header's right
-//! and its blinking frame, the Activity button in the title bar (#687), and the notices when a
-//! pane wants the user: an OS notification while the window is in the background, a card where
-//! Settings puts them (#688) while another pane has the user's eye, and a second word for a pane
-//! blocked for ten minutes (Electron's `renderStatus` in `terminal-pane.ts`, `handlePaneStatus`,
-//! `sweepWaits` and the inbox in `app-shell.ts`, `notify-toast.ts`). The rules are
-//! `trunkr_pulse::display`'s; the sidebar's dots and words are in `sidebar`. A sound goes with a
-//! pane that comes to need the user, or finishes where the user does not look (#758).
+//! and its blinking frame, the Activity button in the title bar (#687), and the notices when a pane
+//! wants the user: an OS notification while the window is in the background, a card where Settings
+//! puts them (#688) while another pane has the user's eye, and a second word for a pane blocked for
+//! ten minutes. The rules are `trunkr_pulse::display`'s; the sidebar's dots and words are in
+//! `sidebar`. A sound goes with a pane that comes to need the user, or finishes where the user does
+//! not look (#758).
 
 use std::path::Path;
 use std::time::Duration;
@@ -39,13 +38,12 @@ use crate::icons;
 use crate::pulse::PulseSettings;
 use crate::window_chrome::TITLE_BAR_HEIGHT;
 
-/// How often the waits are checked for the ten-minute reminder (Electron's sweep).
+/// How often the waits are checked for the ten-minute reminder.
 const SWEEP: Duration = Duration::from_secs(30);
 /// How often a pane that has heard from no agent looks for its agent's start report.
 const START_POLL: Duration = Duration::from_secs(1);
-/// One swell of a blinking frame and one ping of the Activity button's ring, once the inbox dot's
-/// (Electron's `pane-needs-you`, 1.4 s ease-in-out, and `inbox-ping`, 1.8 s ease-out), at the set
-/// speed.
+/// One swell of a blinking frame and one ping of the Activity button's ring, once the inbox dot's,
+/// at the set speed.
 const SWELL_MS: u64 = 1400;
 const PING_MS: u64 = 1800;
 /// How many steps the swell and the ring each move in. The blink looks at every display frame,
@@ -55,22 +53,21 @@ const PING_MS: u64 = 1800;
 /// pixels across.
 const SWELL_STEPS: f32 = 20.0;
 const RING_STEPS: f32 = 12.0;
-/// A notice card's way in (`.notify-card`'s transition).
+/// A notice card's way in.
 pub(super) const NOTICE_IN_MS: u64 = 180;
 /// The Activity button's bell (#687): a swing when a pane comes to need the user.
 const BELL_MS: u64 = 900;
-/// The notices' room from the window's sides and bottom (`.notify-host`), and from the title
-/// bar above them (#688), as the agents' questions there have.
+/// The notices' room from the window's sides and bottom, and from the title bar above them (#688),
+/// as the agents' questions there have.
 const NOTICE_EDGE: f32 = 18.0;
 const NOTICE_UNDER_BAR: f32 = 8.0;
-/// A notice card's widest (`.notify-card`).
+/// A notice card's widest.
 const NOTICE_MAX_W: f32 = 320.0;
 /// How readily the status's state gives way: after the hints, before the branch tag.
 const STATUS_GIVES_WAY: f32 = 1e12;
 /// The status's detail and telemetry, cut with an ellipsis beyond this. Below it they take only
 /// the room the header has left (#803).
-// shortcut: Electron caps it at 40 % of the header (`40cqw`); a fixed width until gpui has
-// container units.
+// shortcut: a fixed width; 40 % of the header once gpui has container units.
 const STATUS_REST_MAX: f32 = 240.0;
 /// What the status's detail keeps while the header can take room from the folder, the buttons or
 /// the agent's box ("· Dele…", whole on hover): so it is cut, not left out, while they go (#803).
@@ -110,8 +107,8 @@ fn settings(cx: &App) -> PulseSettings {
     cx.try_global::<PulseSettings>().cloned().unwrap_or_default()
 }
 
-/// How far a blinking frame has swollen `ms` into its `cycle`, 0 to 1: up over the first half,
-/// down over the second, each eased in and out (Electron's keyframes at 0, 50 and 100 %).
+/// How far a blinking frame has swollen `ms` into its `cycle`, 0 to 1: up over the first half, down
+/// over the second, each eased in and out.
 fn swell(ms: u64, cycle: u64) -> f32 {
     let t = (ms % cycle) as f32 / cycle as f32;
     Curve::EASE_IN_OUT.at(1.0 - (2.0 * t - 1.0).abs())
@@ -263,9 +260,9 @@ impl Workspace {
         .detach();
     }
 
-    /// Looks every [`START_POLL`] for the start reports of the panes no agent has spoken in yet
-    /// (`agent-start-watch.ts` watches the folder; here a poll of those panes does), while Pulse
-    /// is on: a fresh agent then shows Ready before its first prompt.
+    /// Looks every [`START_POLL`] for the start reports of the panes no agent has spoken in yet (a
+    /// poll of those panes), while Pulse is on: a fresh agent then shows Ready before its first
+    /// prompt.
     pub(super) fn start_report_poll(&self, cx: &mut Context<Self>) {
         let Some(root) = self.launcher.queue_root() else { return };
         cx.spawn(async move |this, cx| {
@@ -543,9 +540,8 @@ impl Workspace {
 
     /// Starts the blink, unless it runs already or nothing blinks; it stops itself once nothing
     /// does. It looks at each frame of the main window, not at a timer, and draws again only when
-    /// the look moved on a step ([`SWELL_STEPS`]). While nothing may move (`trunkr_ui::motion`)
-    /// it does not run: the frame stays tinted and the Activity button does not ping, as Electron's
-    /// reduced motion has it.
+    /// the look moved on a step ([`SWELL_STEPS`]). While nothing may move (`trunkr_ui::motion`) it
+    /// does not run: the frame stays tinted and the Activity button does not ping.
     pub(super) fn keep_blinking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A minimized main window takes the frames up again when it comes back; a window of
         // its own could close with the blink still waiting for its next frame.
@@ -605,10 +601,9 @@ impl Workspace {
     }
 
     /// Pane `id` was looked at: a click or a key into it, or it became the active pane while the
-    /// window is active. Done, its frame stops blinking until its next state. On purpose unlike
-    /// Electron, whose Done frame blinks until the agent works again (Electron #652): a finished
-    /// agent the user has seen no longer redraws the window for hours. Blocked on the user, it
-    /// blinks on until answered, as there.
+    /// window is active. Done, its frame stops blinking until its next state. A finished agent the
+    /// user has seen no longer redraws the window for hours. Blocked on the user, it blinks on
+    /// until answered.
     pub(super) fn pulse_seen(&mut self, id: PaneId, cx: &mut Context<Self>) {
         let Some(pane) = self.panes.get_mut(&id) else { return };
         let done = pane.view.read(cx).pulse().is_some_and(|i| i.status == Status::Done);
@@ -623,11 +618,11 @@ impl Workspace {
         self.blink.map(|b| b.swell())
     }
 
-    /// The status at the header's right (`.pane-status`): its state in a box that gives way after
-    /// the hints, then what it is doing, which takes the room left over and so is cut before
-    /// anything else gives way, down to its start ([`STATUS_REST_MIN`]), which gives way after the
-    /// agent's box, before the state (#803); both in the Pulse colour while it wants the user;
-    /// then its dot, which never goes.
+    /// The status at the header's right: its state in a box that gives way after the hints, then
+    /// what it is doing, which takes the room left over and so is cut before anything else gives
+    /// way, down to its start ([`STATUS_REST_MIN`]), which gives way after the agent's box, before
+    /// the state (#803); both in the Pulse colour while it wants the user; then its dot, which
+    /// never goes.
     pub(super) fn render_status(
         &self,
         pane: PaneId,
@@ -892,11 +887,11 @@ impl Workspace {
         }
     }
 
-    /// The in-app cards (`.notify-host`) where Settings puts them (#688, top right unless set):
-    /// the newest three, nearest the window's edge, and a `+N` line for the rest past them. A
-    /// click goes to the pane and takes the card away; the app's own messages carry a ×, a
-    /// failure the warning dot, and a click only closes them. Hovering an agent's card points at
-    /// its pane ([`Self::pointed_pane`]).
+    /// The in-app cards where Settings puts them (#688, top right unless set): the newest three,
+    /// nearest the window's edge, and a `+N` line for the rest past them. A click goes to the pane
+    /// and takes the card away; the app's own messages carry a ×, a failure the warning dot, and a
+    /// click only closes them. Hovering an agent's card points at its pane
+    /// ([`Self::pointed_pane`]).
     pub(super) fn render_notices(
         &self,
         t: &ChromeTheme,
@@ -914,7 +909,7 @@ impl Workspace {
         let side = if place.top() { Side::Above } else { Side::Below };
         let waiting = self.notices.waiting();
         let pages = self.pages_under(|page| self.notices_over(page), cx);
-        // `.notify-more`: a small card of its own around the count.
+        // A small card of its own around the count.
         let more = (waiting > 0).then(|| {
             div()
                 .px(px(10.0))
@@ -928,7 +923,7 @@ impl Workspace {
                 .debug_selector(|| "notices-more".into())
                 .child(format!("+{waiting}"))
         });
-        // `.notify-card`: as wide as its text from 200 to 320 px, which wraps beyond that.
+        // As wide as its text from 200 to 320 px, which wraps beyond that.
         let accent = t.accent;
         let cards = visible.iter().enumerate().map(|(index, card)| {
             let (leaf, kind) = (card.pane.clone(), card.notice.kind);
@@ -939,7 +934,7 @@ impl Workspace {
                 NoticeKind::News => None,
                 _ => Some(t.state(card.notice.color)),
             };
-            // Each card rises in once (`.notify-card.show`); a repeat is a new card.
+            // Each card rises in once; a repeat is a new card.
             let entrance = SharedString::from(format!("notice-in-{}-{}", card.pane, card.until));
             let el = div()
                 .id(("notice", index))
@@ -1494,8 +1489,8 @@ pub(super) mod tests {
         cx.debug_bounds("notice-0").expect("the notice is drawn")
     }
 
-    /// #688: the notices show at the top right unless Settings says otherwise, then where it
-    /// says; Off is Electron's switch off, which raises no agent's notice.
+    /// #688: the notices show at the top right unless Settings says otherwise, then where it says;
+    /// Off is `notifications` off, which raises no agent's notice.
     #[gpui::test]
     fn the_notices_show_where_settings_puts_them(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 2);
@@ -1535,7 +1530,7 @@ pub(super) mod tests {
             let off = (f32::from(card.center().x) - f32::from(mid_x)).abs();
             assert!(off < 1.0 && (card.top() > mid_y) == low, "{place}: {card:?}");
         }
-        // Off: the switch Electron reads is off, so no channel takes an agent's notice.
+        // Off: the switch is off, so no channel takes an agent's notice.
         let pulse = serde_json::json!({"enabled": true, "inAppNotifications": false});
         assert_eq!(notify_channel(&pulse, Status::Done, true, false), None);
     }
@@ -2346,8 +2341,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn a_done_pane_stops_blinking_once_typed_or_clicked_into(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 1);
-        // The active pane when its agent finishes: it blinks, the pane looked at too
-        // (Electron #652).
+        // The active pane when its agent finishes: it blinks, the pane looked at too.
         set_status(&view, 1, Status::Done, cx);
         assert!(blinks(&view, 1, cx));
         // Made active once more (and given the keys): still not seen.

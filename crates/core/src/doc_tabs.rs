@@ -1,7 +1,7 @@
-//! Document tabs (Electron's `src/renderer/doc-tabs.ts` at 1d9af70f, #1215): a file opened in the
-//! Files tab and a note opened in the Memory tab show in the middle of the window, each as a tab
-//! that exists only while its document is open. A document COVERS the panes; the tab underneath
-//! stays active and running, as under Home. At most one document of each kind.
+//! Document tabs: a file opened in the Files tab and a note opened in the Memory tab show in the
+//! middle of the window, each as a tab that exists only while its document is open. A document
+//! COVERS the panes; the tab underneath stays active and running, as under Home. At most one
+//! document of each kind.
 //!
 //! This is which documents are open and which is in front. The document itself (its text, its
 //! unsaved state, when it closes) stays with the panel that opened it.
@@ -30,7 +30,7 @@ pub struct DocRow {
 
 /// What a change asks of the window, in this order: repaint (the rows, the cover), then give the
 /// keyboard to the document `focus`, or back to the terminals (`back`) when the document in front
-/// closed (Electron's `afterBack`, which the window does only while nothing else has the keys).
+/// closed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Effects {
     pub changed: bool,

@@ -1,7 +1,6 @@
-//! Settings → SSH (Electron's `settings-ssh.ts`, `ssh-profile-dialog.ts`, `ssh-group-dialog.ts`):
-//! the profile list and the group list, one Add button each; Edit and Duplicate open the same
-//! dialog. A dialog saves as its check, so a refusal (a taken name, no keystore for the password)
-//! keeps it open with what was typed. The rules are `trunkr_core::ssh_form`.
+//! Settings → SSH: the profile list and the group list, one Add button each; Edit and Duplicate
+//! open the same dialog. A dialog saves as its check, so a refusal (a taken name, no keystore for
+//! the password) keeps it open with what was typed. The rules are `trunkr_core::ssh_form`.
 
 use std::io;
 use std::path::Path;
@@ -223,7 +222,7 @@ impl SettingsPanel {
     }
 }
 
-/// A list entry (`.acct-row`): its name and what it is, its buttons on the right.
+/// A list entry: its name and what it is, its buttons on the right.
 fn entry_row(
     id: impl Into<gpui::ElementId>,
     name: &str,
@@ -548,7 +547,7 @@ impl ProfileForm {
     /// to the field it is about.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut d = self.draft(cx);
-        // What the dialog checks alone comes first, as in Electron; the keystore after it.
+        // What the dialog checks alone comes first; the keystore after it.
         if let Some((field, problem)) = draft_problem(&d) {
             return self.refuse(field, problem, window, cx);
         }
@@ -564,8 +563,8 @@ impl ProfileForm {
             return self.refuse(DraftField::Host, problem, window, cx);
         }
         // The synced profile keeps the key file it names (a new one none), which the device that
-        // set it still uses. One this device refuses (a share, which Electron takes) skips the
-        // check and is put back as it was: every spawn checks again.
+        // set it still uses. One this device refuses (a share) skips the check and is put back as
+        // it was: every spawn checks again.
         let stored = profiles.iter().find(|p| text(p, "id") == id);
         let stored = stored.and_then(|p| p.get("identityFile")).cloned();
         let refused =
@@ -757,8 +756,8 @@ impl ProfileForm {
 }
 
 /// A typed password encrypted with the keystore, trimmed as JavaScript trims, never stored in the
-/// clear (Electron's `encryptSecret`). The key is the run's data folder's (`--data-dir` too), the
-/// one the panes and Settings Sync open it with.
+/// clear. The key is the run's data folder's (`--data-dir` too), the one the panes and Settings
+/// Sync open it with.
 fn encrypt(password: &str, cx: &App) -> Result<String, String> {
     let storage = data_dir(cx).and_then(|dir| SafeStorage::open(&dir).ok());
     let storage = storage.filter(SafeStorage::is_available).ok_or_else(|| {
@@ -767,7 +766,7 @@ fn encrypt(password: &str, cx: &App) -> Result<String, String> {
     encrypt_secret(&storage, password, "Enter a password").map_err(|e| e.to_string())
 }
 
-/// A field's label over it (`.st-fld`), `· optional` after it.
+/// A field's label over it, `· optional` after it.
 fn labelled(
     label: &'static str,
     optional: bool,
@@ -937,7 +936,7 @@ impl Render for ProfileForm {
 }
 
 /// The profile form's error line, under the fields and outside their scroll: a refusal's reason
-/// scrolled out of view reads as a Save button that does nothing (`ssh-profile-dialog.ts`).
+/// scrolled out of view reads as a Save button that does nothing.
 struct FormError(Entity<ProfileForm>);
 
 impl Render for FormError {
@@ -1475,8 +1474,8 @@ mod tests {
         let added = &c["sshProfiles"][1];
         assert_eq!(added.get("identityFile"), None);
         assert_eq!(c["settings"]["sshKeyFiles"][added["id"].as_str().unwrap()], here);
-        // A synced key this device refuses (a share, which Electron takes) is left as it is by a
-        // rename here, where the profile has a key of this device's own.
+        // A synced key this device refuses (a share) is left as it is by a rename here, where the
+        // profile has a key of this device's own.
         let unc = r"\\nas\keys\id";
         cx.update(|_, cx| {
             let config = &mut cx.global_mut::<AppConfig>().0.config;

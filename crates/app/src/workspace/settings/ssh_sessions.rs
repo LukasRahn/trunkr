@@ -1,7 +1,6 @@
-//! Settings → SSH: the remote tmux sessions under a keep-alive profile (Electron's
-//! `settings-ssh.ts` Sessions list and its two `ssh:*TmuxSession*` handlers, #562). Sessions opens
-//! the list under the row and reads it from the host with a one-off ssh; End asks, ends that one
-//! session and reads the list again. The rules are `trunkr_core::ssh_tmux`.
+//! Settings → SSH: the remote tmux sessions under a keep-alive profile. Sessions opens the list
+//! under the row and reads it from the host with a one-off ssh; End asks, ends that one session and
+//! reads the list again. The rules are `trunkr_core::ssh_tmux`.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -257,9 +256,9 @@ fn profile_args(
     make(p, &|file| identity_file_on_disk(file, &home, Path::exists))
 }
 
-/// Runs the system ssh with `args` for one answer (Electron's `sshExec`): no terminal and nothing
-/// that could ask ([`ssh_tmux::EXEC_ENV`]), at most [`EXEC_TIMEOUT`]. Its output when it exits 0,
-/// else why not, in one line.
+/// Runs the system ssh with `args` for one answer: no terminal and nothing that could ask
+/// ([`ssh_tmux::EXEC_ENV`]), at most [`EXEC_TIMEOUT`]. Its output when it exits 0, else why not, in
+/// one line.
 fn ssh_exec(args: &[String]) -> Result<String, String> {
     let program = trunkr_term::which("ssh").ok_or("ssh client not found on this system")?;
     let env = ssh_tmux::EXEC_ENV.map(|(k, v)| (k.to_owned(), v.map(str::to_owned)));
