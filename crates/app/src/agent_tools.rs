@@ -624,9 +624,31 @@ pub fn codex_config_path() -> Option<PathBuf> {
 pub fn codex_has_tools() -> bool {
     let helper = app_helper();
     let helper = helper.as_deref().and_then(Path::to_str);
-    let text = codex_config_path().and_then(|path| fs::read_to_string(path).ok());
-    text.zip(helper)
+    codex_text()
+        .zip(helper)
         .is_some_and(|(text, helper)| trunkr_core::agent_tools::codex_config_has(&text, helper))
+}
+
+/// Whether Codex's config still names Trunkr's server from before the rename, which starts the
+/// app that was here then.
+pub fn codex_uses_former() -> bool {
+    codex_text().is_some_and(|text| trunkr_core::agent_tools::codex_config_is_former(&text))
+}
+
+fn codex_text() -> Option<String> {
+    codex_config_path().and_then(|path| fs::read_to_string(path).ok())
+}
+
+/// Whether Claude Code's rules in `dir` (a Claude folder, or a project's `.claude`) allow Trunkr's
+/// tools by the plugin's former name. Only ever read.
+pub fn claude_allows_former(dir: &Path) -> bool {
+    ["settings.json", "settings.local.json"].iter().any(|name| {
+        let file = dir.join(name);
+        // Never a pipe: a look at one waits for whoever writes it.
+        let text = file.is_file().then(|| fs::read_to_string(&file).ok()).flatten();
+        let settings = text.and_then(|text| serde_json::from_str(&text).ok());
+        settings.is_some_and(|settings| trunkr_core::agent_tools::allows_former_tools(&settings))
+    })
 }
 
 /// Whether Codex's config has the MCP library's `servers` as a click on the button would leave
@@ -634,8 +656,8 @@ pub fn codex_has_tools() -> bool {
 pub fn codex_has_library(servers: &[Server]) -> bool {
     let helper = app_helper();
     let Some(helper) = helper.as_deref().and_then(Path::to_str) else { return true };
-    let text = codex_config_path().and_then(|path| fs::read_to_string(path).ok());
-    trunkr_core::mcp_import::codex_has_library(&text.unwrap_or_default(), helper, servers)
+    let text = codex_text().unwrap_or_default();
+    trunkr_core::mcp_import::codex_has_library(&text, helper, servers)
 }
 
 /// What a click wrote into Codex's config.
@@ -1417,6 +1439,57 @@ mod tests {
         let next = AgentTools::new(plugin.clone(), data.path().join("socks"), opener());
         assert_eq!(next.plugin_for(Some(&[])), Some(none));
         assert_eq!(next.plugin_for(Some(&choice(&["off", "gone", "git"]))), Some(git));
+    }
+
+    /// The entries from before the rename are replaced by the same click: Trunkr's own and the
+    /// library's, and one a server had that now goes by another id.
+    #[test]
+    fn a_click_replaces_codexs_former_entries() {
+        use names::{OLD_TOOLS_PLUGIN, OLD_TOOLS_SOCK_VAR, OLD_TOOLS_TOKEN_VAR};
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("config.toml");
+        let entry = |name: &str, args: &str| {
+            format!(
+                "[mcp_servers.{name}]\ncommand = \"/old/helper\"\nargs = [{args}]\n\
+                 env_vars = [\"{OLD_TOOLS_SOCK_VAR}\", \"{OLD_TOOLS_TOKEN_VAR}\"]\n\n"
+            )
+        };
+        let own = "\"--mcp\", \"stdio\"";
+        let was = "model = \"gpt-6\"\n\n".to_owned()
+            + &entry(OLD_TOOLS_PLUGIN, own)
+            + &entry("trunkr", "\"--mcp-run\", \"trunkr\"")
+            + &entry("git", "\"--mcp-run\", \"git\"");
+        fs::write(&file, &was).unwrap();
+        let helper = "/app/trunkr-askpass";
+        let library = vec![library_server("trunkr-1", true), library_server("git", true)];
+        assert!(write_codex(&file, helper, Some(&library)).unwrap().changed);
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("model = \"gpt-6\"\n"), "{text}");
+        assert_eq!(text.matches("[mcp_servers.").count(), 3, "{text}");
+        assert_eq!(text.matches(helper).count(), 3, "{text}");
+        for gone in [OLD_TOOLS_PLUGIN, OLD_TOOLS_SOCK_VAR, OLD_TOOLS_TOKEN_VAR] {
+            assert!(!text.contains(gone), "{gone}: {text}");
+        }
+        assert!(text.contains("\"--mcp-run\", \"trunkr-1\""), "{text}");
+        assert!(!write_codex(&file, helper, Some(&library)).unwrap().changed, "written twice");
+    }
+
+    /// Claude Code keeps "don't ask again" in the project's own file: both files of a folder
+    /// count, neither is written, and what does not read is no rule.
+    #[test]
+    fn claudes_rules_are_read_from_both_files_of_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join(".claude");
+        assert!(!claude_allows_former(&claude), "no folder");
+        fs::create_dir(&claude).unwrap();
+        fs::write(claude.join("settings.json"), "{ half").unwrap();
+        assert!(!claude_allows_former(&claude));
+        let plugin = names::OLD_TOOLS_PLUGIN;
+        let rule = format!("mcp__plugin_{plugin}_{plugin}__open_folder");
+        let rules = serde_json::json!({"permissions": {"allow": [rule]}}).to_string();
+        fs::write(claude.join("settings.local.json"), &rules).unwrap();
+        assert!(claude_allows_former(&claude));
+        assert_eq!(fs::read_to_string(claude.join("settings.local.json")).unwrap(), rules);
     }
 
     /// #631: a click writes Trunkr's own entry and the library's programs into Codex's config,

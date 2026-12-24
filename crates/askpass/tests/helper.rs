@@ -17,7 +17,13 @@ const PW: &str = "alice@h.example's password: ";
 fn helper(prompt: &str, env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_trunkr-askpass"));
     cmd.arg(prompt).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    for var in [names::ASKPASS_SOCK_VAR, names::ASKPASS_TOKEN_VAR, "SSH_ASKPASS_PROMPT"] {
+    for var in [
+        names::ASKPASS_SOCK_VAR,
+        names::ASKPASS_TOKEN_VAR,
+        names::OLD_ASKPASS_SOCK_VAR,
+        names::OLD_ASKPASS_TOKEN_VAR,
+        "SSH_ASKPASS_PROMPT",
+    ] {
         cmd.env_remove(var);
     }
     cmd.envs(env.iter().copied());
@@ -75,6 +81,22 @@ fn the_answer_is_the_one_line_on_stdout() {
     // Spent: the same prompt again is a relay, which without a terminal fails, printing nothing.
     let again = helper(PW, &env);
     assert!(again.stdout.is_empty() && !again.status.success());
+}
+
+/// The former names' lease is read where today's names are not set.
+#[test]
+fn a_lease_under_the_former_names_is_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let broker = Arc::new(Broker::new(Opts::default()));
+    let server = listen(broker.clone(), &dir.path().join("askpass")).unwrap();
+    let target =
+        Target { user: "alice".into(), hosts: vec!["h.example".into()], key_files: vec![] };
+    let secret = Box::new(|| Some(Zeroizing::new("s3cret".into())));
+    let token = broker.lease(move || Some(target), secret).unwrap();
+    broker.bind(&token, std::process::id());
+    let (sock, key) = (names::OLD_ASKPASS_SOCK_VAR, names::OLD_ASKPASS_TOKEN_VAR);
+    let out = helper(PW, &[(sock, server.address()), (key, &token)]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "s3cret\n");
 }
 
 #[test]

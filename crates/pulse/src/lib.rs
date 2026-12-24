@@ -46,7 +46,7 @@ use trunkr_core::theme_file::STATE_DEFAULTS;
 pub const PULSE_PREFIX: &str = names::PULSE_OSC;
 /// The same in a line from under the app's former name: a pane that has run since, or our hook in
 /// one ([`parse_pulse_osc`] takes both).
-pub const FORMER_PULSE_PREFIX: &str = names::FORMER_PULSE_OSC;
+pub const OLD_PULSE_PREFIX: &str = names::OLD_PULSE_OSC;
 
 /// The hook's fine-grained state keys (kept in sync with `pulse/hook.cjs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,8 +230,7 @@ const MAX_CWD: usize = 4096;
 /// of control, bidi and zero-width characters and capped; `dur`, `sid` and `cwd` are
 /// shape-checked and dropped when they do not fit.
 pub fn parse_pulse_osc(data: &str) -> Option<PulseInfo> {
-    let line =
-        data.strip_prefix(PULSE_PREFIX).or_else(|| data.strip_prefix(FORMER_PULSE_PREFIX))?;
+    let line = data.strip_prefix(PULSE_PREFIX).or_else(|| data.strip_prefix(OLD_PULSE_PREFIX))?;
     let p = parse(line).ok()?;
     let name = p.get("k")?.as_str()?;
     let key = Key::from_name(name)?;
@@ -427,7 +426,7 @@ pub(crate) fn clamp_pct(v: &Value) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        APPROVAL_COLOR, Agent, Channel, FORMER_PULSE_PREFIX, Key, MAX_CWD, PULSE_PREFIX, PulseInfo,
+        APPROVAL_COLOR, Agent, Channel, Key, MAX_CWD, OLD_PULSE_PREFIX, PULSE_PREFIX, PulseInfo,
         SessionFolder, Status, clamp_model, is_session_id, notify_channel, parse_pulse_osc,
         status_after_key,
     };
@@ -554,7 +553,7 @@ mod tests {
     #[test]
     fn a_line_from_under_the_former_name_is_read_alike() {
         let state = json!({"k": "input", "needsApproval": true});
-        let former = format!("{FORMER_PULSE_PREFIX}{state}");
+        let former = format!("{OLD_PULSE_PREFIX}{state}");
         assert_eq!(parse_pulse_osc(&former), Some(parsed(state)));
     }
 

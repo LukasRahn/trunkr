@@ -649,7 +649,7 @@ pub fn sweep_parts(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let ours = [PART_PREFIX, names::FORMER_PART_PREFIX].iter().any(|p| name.starts_with(p));
+        let ours = [PART_PREFIX, names::OLD_PART_PREFIX].iter().any(|p| name.starts_with(p));
         if !ours || has_suffix_ci(&name, ".md") {
             continue;
         }

@@ -3,7 +3,7 @@
 //! is written when nothing changed.
 //!
 //! The app under its former name has a hook of its own in the same file, in a folder of its own
-//! ([`FORMER_MARKER`]). While that app is here, its hook is a foreign one like any other: both are
+//! ([`OLD_MARKER`]). While that app is here, its hook is a foreign one like any other: both are
 //! registered, and `hook.cjs` sees to it that one of them answers in a pane. Once it is gone, its
 //! registration goes too ([`retire_former`]).
 
@@ -20,7 +20,7 @@ use crate::uninstall::subfolders;
 /// Every command of ours contains it: it is the folder the hook is installed in.
 pub const MARKER: &str = names::PULSE_DIR;
 /// Every command of the former app's hook contains it.
-pub const FORMER_MARKER: &str = names::OLD_PULSE_DIR;
+pub const OLD_MARKER: &str = names::OLD_PULSE_DIR;
 
 /// The hook. Subagents' calls repeat the main agent's line (#457).
 pub const HOOK_JS: &str = include_str!("../hook.cjs");
@@ -253,7 +253,7 @@ pub fn write_settings(dir: &Path, settings: &Settings) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let path = dir.join("settings.json");
     let bak = dir.join(SETTINGS_BACKUP);
-    let former = dir.join(names::FORMER_CLAUDE_SETTINGS_BACKUP);
+    let former = dir.join(names::OLD_CLAUDE_SETTINGS_BACKUP);
     if path.exists() && !bak.exists() && !former.exists() {
         fs::copy(&path, &bak)?;
     }
@@ -293,7 +293,7 @@ fn command_safe(hook: &Path) -> io::Result<()> {
 /// deletes both hooks: a registration left without its file fails at every event. A missing file
 /// stays missing.
 pub fn unregister(dir: &Path) -> io::Result<()> {
-    update(dir, |settings| remove_marked(&remove(settings), FORMER_MARKER))
+    update(dir, |settings| remove_marked(&remove(settings), OLD_MARKER))
 }
 
 /// Takes the former app's hook, and no other, out of the settings.json of `claude_dir` and of every
@@ -302,7 +302,7 @@ pub fn unregister(dir: &Path) -> io::Result<()> {
 /// calls it. Best effort, as [`refresh`].
 pub fn retire_former(claude_dir: &Path, profiles: &[PathBuf]) {
     for dir in profiles.iter().map(PathBuf::as_path).chain([claude_dir]) {
-        let _ = update(dir, |settings| remove_marked(settings, FORMER_MARKER));
+        let _ = update(dir, |settings| remove_marked(settings, OLD_MARKER));
     }
 }
 
@@ -368,7 +368,7 @@ pub fn refresh(claude_dir: &Path, profiles: &[PathBuf]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FORMER_MARKER, HOOK_JS, Settings, add, disable, enable, groups, hook_path, install_into,
+        HOOK_JS, OLD_MARKER, Settings, add, disable, enable, groups, hook_path, install_into,
         is_ours, node_normalize, read_settings, refresh, remove, retire_former, unregister,
         write_settings,
     };
@@ -385,27 +385,27 @@ mod tests {
         let var = |name: &str| format!("env.{name}");
         let hook = [
             osc(names::PULSE_OSC),
-            osc(names::FORMER_PULSE_OSC),
+            osc(names::OLD_PULSE_OSC),
             format!("path.join(BASE, '{}')", names::PULSE_DIR),
-            format!("FORMER_DIR = '{}'", names::OLD_PULSE_DIR),
+            format!("OLD_DIR = '{}'", names::OLD_PULSE_DIR),
             var(names::PANE_ID_VAR),
             var(names::USAGE_VAR),
             var(names::QUEUE_DIR_VAR),
             var(names::FILE_MENTIONS_VAR),
-            var(names::FORMER_PANE_ID_VAR),
-            var(names::FORMER_USAGE_VAR),
-            var(names::FORMER_QUEUE_DIR_VAR),
-            var(names::FORMER_FILE_MENTIONS_VAR),
+            var(names::OLD_PANE_ID_VAR),
+            var(names::OLD_USAGE_VAR),
+            var(names::OLD_QUEUE_DIR_VAR),
+            var(names::OLD_FILE_MENTIONS_VAR),
         ];
         for word in &hook {
             assert!(HOOK_JS.contains(word), "hook.cjs has no {word}");
         }
         let plugin = [
             osc(names::PULSE_OSC),
-            osc(names::FORMER_PULSE_OSC),
+            osc(names::OLD_PULSE_OSC),
             var(names::PANE_ID_VAR),
-            var(names::FORMER_PANE_ID_VAR),
-            format!("'./{}'", names::FORMER_OPENCODE_PLUGIN),
+            var(names::OLD_PANE_ID_VAR),
+            format!("'./{}'", names::OLD_OPENCODE_PLUGIN),
         ];
         for word in plugin {
             assert!(crate::opencode::PLUGIN_JS.contains(&word), "opencode-plugin.js has no {word}");
@@ -446,7 +446,7 @@ mod tests {
 
     /// The former app's hook, as that app registers it.
     fn formers(arg: &str) -> Value {
-        group(format!("node \"/x/{FORMER_MARKER}/hook.cjs\" {arg}"))
+        group(format!("node \"/x/{OLD_MARKER}/hook.cjs\" {arg}"))
     }
 
     fn hooks_of(settings: &Map<String, Value>) -> Value {
@@ -621,7 +621,7 @@ mod tests {
             "PreToolUse": [formers("pre")], "Stop": [formers("stop"), foreign("a")],
         }});
         write_settings(&claude, &obj(theirs.clone())).unwrap();
-        let former_hook = claude.join(FORMER_MARKER).join("hook.cjs");
+        let former_hook = claude.join(OLD_MARKER).join("hook.cjs");
         fs::create_dir_all(former_hook.parent().unwrap()).unwrap();
         fs::write(&former_hook, "theirs").unwrap();
 
@@ -632,7 +632,7 @@ mod tests {
         assert_eq!(stop[..2], [formers("stop"), foreign("a")]);
         assert!(stop.len() == 3 && is_ours(&stop[2]));
         assert_eq!(settings["hooks"]["PreToolUse"][0], formers("pre"));
-        assert!(!FORMER_MARKER.contains(super::MARKER) && !super::MARKER.contains(FORMER_MARKER));
+        assert!(!OLD_MARKER.contains(super::MARKER) && !super::MARKER.contains(OLD_MARKER));
 
         disable(&claude, &[], &dir.path().join("claude-profiles")).unwrap();
         assert_eq!(Value::Object(read_settings(&claude).unwrap()), theirs);
@@ -656,7 +656,7 @@ mod tests {
                 json!({"hooks": {"Stop": [formers("stop"), foreign("a")], "Old": [formers("x")]}});
             write_settings(folder, &obj(theirs)).unwrap();
         }
-        let former_hook = claude.join(FORMER_MARKER).join("hook.cjs");
+        let former_hook = claude.join(OLD_MARKER).join("hook.cjs");
         fs::create_dir_all(former_hook.parent().unwrap()).unwrap();
         fs::write(&former_hook, "theirs").unwrap();
         let accounts = std::slice::from_ref(&account);
@@ -664,7 +664,7 @@ mod tests {
         retire_former(&claude, accounts);
         for folder in [&claude, &account] {
             let settings = read_settings(folder).unwrap();
-            assert!(!Value::Object(settings.clone()).to_string().contains(FORMER_MARKER));
+            assert!(!Value::Object(settings.clone()).to_string().contains(OLD_MARKER));
             let stop = settings["hooks"]["Stop"].as_array().unwrap();
             assert!(stop.len() == 2 && stop[0] == foreign("a") && is_ours(&stop[1]));
             assert!(settings["hooks"].get("Old").is_none());
@@ -682,7 +682,7 @@ mod tests {
     fn beside_the_former_apps_backup_none_is_made() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(settings_file(dir.path()), "{}").unwrap();
-        fs::write(dir.path().join(names::FORMER_CLAUDE_SETTINGS_BACKUP), "{\"a\": 1}").unwrap();
+        fs::write(dir.path().join(names::OLD_CLAUDE_SETTINGS_BACKUP), "{\"a\": 1}").unwrap();
         enable(dir.path(), &[]).unwrap();
         assert!(!dir.path().join(names::CLAUDE_SETTINGS_BACKUP).exists());
     }

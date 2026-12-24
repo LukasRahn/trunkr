@@ -95,11 +95,9 @@ fn heal(pulse: bool, former_here: bool, main: &Path, profiles: &[PathBuf], home:
 /// installer puts it. What cannot be looked at counts as there.
 fn former_app_here() -> bool {
     let program = |dir: PathBuf| match () {
-        () if cfg!(windows) => {
-            dir.join(names::FORMER_APP).join(format!("{}.exe", names::FORMER_APP))
-        }
-        () if cfg!(target_os = "macos") => dir.join(format!("{}.app", names::FORMER_APP)),
-        () => dir.join(names::FORMER_APP_BINARY),
+        () if cfg!(windows) => dir.join(names::OLD_APP).join(format!("{}.exe", names::OLD_APP)),
+        () if cfg!(target_os = "macos") => dir.join(format!("{}.app", names::OLD_APP)),
+        () => dir.join(names::OLD_APP_BINARY),
     };
     let own = match () {
         () if cfg!(windows) => local_data_dir().map(|dir| dir.join("Programs")),
@@ -252,7 +250,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use trunkr_config::repair::Config;
     use trunkr_pulse::accounts::home_excludes;
-    use trunkr_pulse::hooks::{FORMER_MARKER, MARKER, read_settings};
+    use trunkr_pulse::hooks::{MARKER, OLD_MARKER, read_settings};
 
     fn config(v: Value) -> Config {
         v.as_object().cloned().unwrap()
@@ -286,7 +284,7 @@ mod tests {
         let (main, account) = (dir.path().join("main"), dir.path().join("account"));
         let accounts: &[PathBuf] = std::slice::from_ref(&account);
         for folder in [&main, &account] {
-            let hook = folder.join(FORMER_MARKER).join("hook.cjs");
+            let hook = folder.join(OLD_MARKER).join("hook.cjs");
             std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
             std::fs::write(&hook, "theirs").unwrap();
             let command = format!("node \"{}\" stop", hook.display());
@@ -300,11 +298,11 @@ mod tests {
         };
         for _ in 0..2 {
             heal(true, true, &main, accounts, Path::new("/h"));
-            assert_eq!((registered(MARKER), registered(FORMER_MARKER)), ([true; 2], [true; 2]));
+            assert_eq!((registered(MARKER), registered(OLD_MARKER)), ([true; 2], [true; 2]));
         }
         heal(true, false, &main, accounts, Path::new("/h"));
-        assert_eq!((registered(MARKER), registered(FORMER_MARKER)), ([true; 2], [false; 2]));
-        assert!(main.join(FORMER_MARKER).join("hook.cjs").exists());
+        assert_eq!((registered(MARKER), registered(OLD_MARKER)), ([true; 2], [false; 2]));
+        assert!(main.join(OLD_MARKER).join("hook.cjs").exists());
     }
 
     /// #510: the app's folder in the home folder, made wider, is narrowed at the start; a missing

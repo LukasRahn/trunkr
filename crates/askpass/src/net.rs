@@ -199,6 +199,12 @@ pub fn listen_named<R: Respond>(
     serve_on(broker, sys::bind(dir, Some(name))?)
 }
 
+/// [`listen_named`] where it put `name` while the app had its former name, for a shell that ran on
+/// since: `address` is what that shell was told, and any other than the one `name` had is refused.
+pub fn listen_former<R: Respond>(broker: Arc<R>, address: &str, name: &str) -> io::Result<Server> {
+    serve_on(broker, sys::bind_former(address, name)?)
+}
+
 /// Whether `name` is one [`listen_named`] takes: 32 lowercase hex digits.
 pub fn is_name(name: &str) -> bool {
     name.len() == 32 && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -462,19 +468,37 @@ mod sys {
         format!(r"\\.\pipe\{}{hex}", names::ASKPASS_PIPE)
     }
 
-    /// Whether `address` is exactly a [`pipe_name`]: nothing else is ever opened by the helper.
-    /// `\\.\pipe\..\C:\x` would be a file to Win32, `\\.\pipe\..\UNC\host\pipe\x` another machine.
+    /// The name [`pipe_name`] gave before the rename.
+    fn former_pipe_name(hex: &str) -> String {
+        format!(r"\\.\pipe\{}{hex}", names::OLD_ASKPASS_PIPE)
+    }
+
+    /// Whether `address` is exactly a [`pipe_name`] or a former one: nothing else is ever opened
+    /// by the helper. `\\.\pipe\..\C:\x` would be a file to Win32, `\\.\pipe\..\UNC\host\pipe\x`
+    /// another machine.
     fn is_broker_name(address: &str) -> bool {
-        let name = address.strip_prefix(r"\\.\pipe\");
-        name.and_then(|name| name.strip_prefix(names::ASKPASS_PIPE)).is_some_and(super::is_name)
+        let name = address.strip_prefix(r"\\.\pipe\").unwrap_or_default();
+        [names::ASKPASS_PIPE, names::OLD_ASKPASS_PIPE]
+            .iter()
+            .any(|prefix| name.strip_prefix(prefix).is_some_and(super::is_name))
     }
 
     pub fn bind(_dir: &Path, name: Option<&str>) -> io::Result<(String, Stop, Listener)> {
-        let address = match name {
-            Some(name) if super::is_name(name) => pipe_name(name),
-            Some(_) => return Err(io::Error::from(io::ErrorKind::InvalidInput)),
-            None => pipe_name(&crate::random_hex(16)?),
-        };
+        match name {
+            Some(name) if super::is_name(name) => bind_at(pipe_name(name)),
+            Some(_) => Err(io::Error::from(io::ErrorKind::InvalidInput)),
+            None => bind_at(pipe_name(&crate::random_hex(16)?)),
+        }
+    }
+
+    pub fn bind_former(address: &str, name: &str) -> io::Result<(String, Stop, Listener)> {
+        if !super::is_name(name) || address != former_pipe_name(name) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        bind_at(address.to_owned())
+    }
+
+    fn bind_at(address: String) -> io::Result<(String, Stop, Listener)> {
         let name = wide(&address);
         let security = Security::new()?;
         let first = instance(&name, true, &security)?;
@@ -569,7 +593,7 @@ mod sys {
 
     #[cfg(test)]
     mod tests {
-        use super::{Conn, Security, instance, is_broker_name, pipe_name, wide};
+        use super::{Conn, Security, former_pipe_name, instance, is_broker_name, pipe_name, wide};
         use std::io::Write;
         use std::time::Instant;
 
@@ -624,12 +648,13 @@ mod sys {
         #[test]
         fn only_the_brokers_own_names_pass() {
             let hex = "0123456789abcdef0123456789abcdef";
-            assert!(is_broker_name(&pipe_name(hex)));
+            assert!(is_broker_name(&pipe_name(hex)) && is_broker_name(&former_pipe_name(hex)));
             for bad in [
                 pipe_name(&hex.to_uppercase()),
                 pipe_name(hex).replace("pipe", "PIPE"),
                 pipe_name(&format!("{hex}0")),
                 pipe_name(&hex[1..]),
+                former_pipe_name(&hex[1..]),
                 pipe_name(&format!(r"{hex}\..\..\C:\x")),
                 r"\\.\pipe\..\C:\x".to_owned(),
                 r"\\.\pipe\..\UNC\host\pipe\x".to_owned(),
@@ -772,6 +797,24 @@ mod sys {
         let address = path.to_string_lossy().into_owned();
         let stop = Stop { wake, requested: requested.clone() };
         Ok((address, stop, Listener { listener, woken, requested, path, temp }))
+    }
+
+    /// The socket's name never changed, so only the short folder it is in where the data folder's
+    /// path is too long for one (#1164) had another name.
+    pub fn bind_former(address: &str, name: &str) -> io::Result<(String, Stop, Listener)> {
+        let path = Path::new(address);
+        let former = |dir: &&Path| {
+            let folder = dir.file_name().and_then(|n| n.to_str());
+            folder.is_some_and(|f| f.starts_with(names::OLD_SOCKET_DIR))
+        };
+        let file = path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+        let dir = path.parent().filter(former).filter(|dir| dir.is_absolute());
+        match dir {
+            Some(dir) if file.is_some() && file == super::named_socket(name) => {
+                bind(dir, Some(name))
+            }
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        }
     }
 
     /// Serves until stopped (`true`); only a poll that fails for good ends it early (`false`). A

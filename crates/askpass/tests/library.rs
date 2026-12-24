@@ -10,9 +10,7 @@ use std::process::{Command, Output, Stdio};
 use trunkr_core::names;
 
 use trunkr_askpass::tools::{Handler, ToolServer};
-use trunkr_core::agent_tools::{
-    HELPER_VAR, OUTSIDE_PANE, Outcome, SOCK_VAR, TOKEN_VAR, UNREACHABLE,
-};
+use trunkr_core::agent_tools::{OUTSIDE_PANE, Outcome, TOOL_VARS, UNREACHABLE};
 use trunkr_core::mcp_library::{RUN_ARG, Run, SEAL_TAG, SPAWN, Server, spawn_reply};
 
 /// A server whose program is the system shell running `script`, with one stored key.
@@ -49,7 +47,7 @@ fn app(dir: &std::path::Path, servers: Vec<Server>) -> ToolServer {
 fn launch(id: &str, env: &[(&'static str, String)], input: &str) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_trunkr-askpass"));
     cmd.args([RUN_ARG, id]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    for var in [HELPER_VAR, SOCK_VAR, TOKEN_VAR] {
+    for var in TOOL_VARS {
         cmd.env_remove(var);
     }
     cmd.envs(env.iter().map(|(k, v)| (*k, v.as_str())));
@@ -85,6 +83,27 @@ fn the_server_runs_on_the_helpers_stdio_with_its_keys_and_without_the_panes_toke
     assert_eq!(text(&out.stdout), format!("sk-test-plain-{no_token}\n{{\"jsonrpc\":\"2.0\"}}"));
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(out.stderr.is_empty(), "the helper wrote to stderr: {}", text(&out.stderr));
+}
+
+/// In a pane that kept running since before the rename the way to the app has the former names:
+/// the helper takes them, and the server gets no variable of either set.
+#[test]
+fn a_kept_panes_server_starts_and_gets_no_variable_of_either_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = if cfg!(windows) { "set" } else { "env" };
+    let server = app(dir.path(), vec![shell("env", script, true)]);
+    let now = pane(&server, 1);
+    let former: Vec<(&'static str, String)> =
+        TOOL_VARS[3..].iter().copied().zip(now.iter().map(|(_, value)| value.clone())).collect();
+    let mut both = former.clone();
+    both.extend(now);
+    for env in [former, both] {
+        let out = launch("env", &env, "");
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let got = text(&out.stdout).to_uppercase();
+        assert!(got.contains("KEY=SK-TEST"), "{got}");
+        assert!(TOOL_VARS.iter().all(|var| !got.contains(var)), "{got}");
+    }
 }
 
 #[test]

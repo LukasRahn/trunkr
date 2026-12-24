@@ -84,25 +84,25 @@ pub const PANE_ID_VAR: &str = "TRUNKR_PANE_ID";
 pub const USAGE_VAR: &str = "TRUNKR_USAGE";
 pub const FILE_MENTIONS_VAR: &str = "TRUNKR_FILE_MENTIONS";
 pub const QUEUE_DIR_VAR: &str = "TRUNKR_QUEUE_DIR";
-pub const TOOLS_SOCK_VAR: &str = "MANIFOLD_TOOLS_SOCK";
-pub const TOOLS_TOKEN_VAR: &str = "MANIFOLD_TOOLS_TOKEN";
-pub const TOOLS_HELPER_VAR: &str = "MANIFOLD_TOOLS_HELPER";
-pub const ASKPASS_SOCK_VAR: &str = "MANIFOLD_ASKPASS_SOCK";
-pub const ASKPASS_TOKEN_VAR: &str = "MANIFOLD_ASKPASS_TOKEN";
+pub const TOOLS_SOCK_VAR: &str = "TRUNKR_TOOLS_SOCK";
+pub const TOOLS_TOKEN_VAR: &str = "TRUNKR_TOOLS_TOKEN";
+pub const TOOLS_HELPER_VAR: &str = "TRUNKR_TOOLS_HELPER";
+pub const ASKPASS_SOCK_VAR: &str = "TRUNKR_ASKPASS_SOCK";
+pub const ASKPASS_TOKEN_VAR: &str = "TRUNKR_ASKPASS_TOKEN";
 
 /// The agent tools' plugin and its server.
-pub const TOOLS_PLUGIN: &str = "manifold";
+pub const TOOLS_PLUGIN: &str = "trunkr";
 /// The server that tells an agent its workspace's About.
-pub const ABOUT_SERVER: &str = "manifold-about";
+pub const ABOUT_SERVER: &str = "trunkr-about";
 /// The agent tools' plugin folder, in the data folder.
-pub const TOOLS_DIR: &str = "manifold-agent-tools";
+pub const TOOLS_DIR: &str = "trunkr-agent-tools";
 
 /// The start of askpass's pipe and of a holder's; a random part follows.
-pub const ASKPASS_PIPE: &str = "manifold-askpass-";
-pub const HOLDER_PIPE: &str = "manifold-holder-";
+pub const ASKPASS_PIPE: &str = "trunkr-askpass-";
+pub const HOLDER_PIPE: &str = "trunkr-holder-";
 /// The start of the short folder a holder's socket is in where the data folder's path is too
 /// long for one; the data folder's key follows.
-pub const SOCKET_DIR: &str = "manifold-";
+pub const SOCKET_DIR: &str = "trunkr-";
 
 // --- On an SSH host and in the network ---
 
@@ -121,37 +121,59 @@ pub const DISCORD_IMAGE: &str = "manifold";
 
 // --- The same under the app's former name, only read, never written ---
 //
-// For good: a shell that kept running, a server and Claude Code's settings know them, and the app
-// under its former name may be installed beside this one and writes them.
+// For good: a shell that kept running, a server, Codex's config and Claude Code's settings know
+// them, and the app under its former name may be installed beside this one and writes them.
 
-/// The former app's own data folder, which is there while that app is in use here.
-pub const OLD_DATA_DIR: &str = "manifold-native";
 /// Its program: `Manifold.exe` in the folder of that name, `Manifold.app` on macOS.
-pub const FORMER_APP: &str = "Manifold";
+pub const OLD_APP: &str = "Manifold";
 /// Its program on Linux.
-pub const FORMER_APP_BINARY: &str = "manifold-native";
-pub const FORMER_CLAUDE_SETTINGS_BACKUP: &str = "settings.json.manifold.bak";
-pub const FORMER_PART_PREFIX: &str = ".manifold-part-";
-pub const FORMER_PULSE_OSC: &str = "manifold;";
+pub const OLD_APP_BINARY: &str = "manifold-native";
+pub const OLD_CLAUDE_SETTINGS_BACKUP: &str = "settings.json.manifold.bak";
+pub const OLD_PART_PREFIX: &str = ".manifold-part-";
+
+pub const OLD_PULSE_OSC: &str = "manifold;";
+/// Its hook's folder, which "Delete my data" takes too.
 pub const OLD_PULSE_DIR: &str = "manifold-pulse";
-pub const FORMER_OPENCODE_PLUGIN: &str = "manifold-pulse.js";
-pub const FORMER_VAR_PREFIX: &str = "MANIFOLD_";
-pub const FORMER_PANE_VAR: &str = "MANIFOLD";
-pub const FORMER_PANE_ID_VAR: &str = "MANIFOLD_PANE_ID";
-pub const FORMER_USAGE_VAR: &str = "MANIFOLD_USAGE";
-pub const FORMER_FILE_MENTIONS_VAR: &str = "MANIFOLD_FILE_MENTIONS";
-pub const FORMER_QUEUE_DIR_VAR: &str = "MANIFOLD_QUEUE_DIR";
+pub const OLD_OPENCODE_PLUGIN: &str = "manifold-pulse.js";
+
+pub const OLD_VAR_PREFIX: &str = "MANIFOLD_";
+pub const OLD_PANE_VAR: &str = "MANIFOLD";
+pub const OLD_PANE_ID_VAR: &str = "MANIFOLD_PANE_ID";
+pub const OLD_USAGE_VAR: &str = "MANIFOLD_USAGE";
+pub const OLD_FILE_MENTIONS_VAR: &str = "MANIFOLD_FILE_MENTIONS";
+pub const OLD_QUEUE_DIR_VAR: &str = "MANIFOLD_QUEUE_DIR";
+pub const OLD_TOOLS_SOCK_VAR: &str = "MANIFOLD_TOOLS_SOCK";
+pub const OLD_TOOLS_TOKEN_VAR: &str = "MANIFOLD_TOOLS_TOKEN";
+pub const OLD_TOOLS_HELPER_VAR: &str = "MANIFOLD_TOOLS_HELPER";
+pub const OLD_ASKPASS_SOCK_VAR: &str = "MANIFOLD_ASKPASS_SOCK";
+pub const OLD_ASKPASS_TOKEN_VAR: &str = "MANIFOLD_ASKPASS_TOKEN";
 /// Every variable a pane of the former app has: none reaches a pane, or a program, of this one.
-pub const FORMER_VARS: [&str; 10] = [
-    FORMER_PANE_VAR,
-    FORMER_PANE_ID_VAR,
-    FORMER_USAGE_VAR,
-    FORMER_FILE_MENTIONS_VAR,
-    FORMER_QUEUE_DIR_VAR,
-    "MANIFOLD_TOOLS_SOCK",
-    "MANIFOLD_TOOLS_TOKEN",
-    "MANIFOLD_TOOLS_HELPER",
-    "MANIFOLD_ASKPASS_SOCK",
-    "MANIFOLD_ASKPASS_TOKEN",
+pub const OLD_VARS: [&str; 10] = [
+    OLD_PANE_VAR,
+    OLD_PANE_ID_VAR,
+    OLD_USAGE_VAR,
+    OLD_FILE_MENTIONS_VAR,
+    OLD_QUEUE_DIR_VAR,
+    OLD_TOOLS_SOCK_VAR,
+    OLD_TOOLS_TOKEN_VAR,
+    OLD_TOOLS_HELPER_VAR,
+    OLD_ASKPASS_SOCK_VAR,
+    OLD_ASKPASS_TOKEN_VAR,
 ];
-pub const FORMER_TMUX_PREFIX: &str = "manifold-";
+
+pub const OLD_TOOLS_PLUGIN: &str = "manifold";
+pub const OLD_TOOLS_DIR: &str = "manifold-agent-tools";
+pub const OLD_ASKPASS_PIPE: &str = "manifold-askpass-";
+pub const OLD_HOLDER_PIPE: &str = "manifold-holder-";
+pub const OLD_SOCKET_DIR: &str = "manifold-";
+pub const OLD_TMUX_PREFIX: &str = "manifold-";
+
+/// The first of two variables' names both of which `var` has a value for: a pair counts only
+/// whole.
+pub fn first_pair<const N: usize>(
+    pairs: [(&str, &str); N],
+    var: impl Fn(&str) -> Option<String>,
+) -> Option<(String, String)> {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty());
+    pairs.into_iter().find_map(|(one, other)| Some((set(one)?, set(other)?)))
+}

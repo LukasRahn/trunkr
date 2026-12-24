@@ -116,8 +116,24 @@ pub fn valid_id(id: &str) -> bool {
         && id.len() <= MAX_ID
         && id.chars().all(shape)
         && !id.starts_with('-')
-        && id != PLUGIN
-        && id != crate::agent_tools::ABOUT_SERVER
+        && !own_id(id)
+}
+
+/// Whether `id` names one of Trunkr's own servers.
+fn own_id(id: &str) -> bool {
+    [PLUGIN, crate::agent_tools::ABOUT_SERVER].contains(&id)
+}
+
+/// The id a server stored in `list` under `id` has: its own, else (one that was installed before
+/// the name was Trunkr's) with `-1` after it, or the next number no other server has. Once the
+/// list was saved with that id, a workspace's choice may still name the first one.
+fn id_beside_own(id: &str, list: &[Value]) -> String {
+    if !own_id(id) {
+        return id.to_owned();
+    }
+    let has = |id: &str| list.iter().any(|s| text(s, "id") == Some(id));
+    let stored = has(id);
+    (1..).map(|n| format!("{id}-{n}")).find(|id| !stored || !has(id)).unwrap_or_default()
 }
 
 /// Text a row shows: something, on one line, without control characters, at most `max` long.
@@ -172,7 +188,7 @@ pub fn env_name_ok(name: &str) -> bool {
         && name.len() <= 64
         && ![HELPER_VAR, SOCK_VAR, TOKEN_VAR]
             .iter()
-            .chain(&names::FORMER_VARS)
+            .chain(&names::OLD_VARS)
             .any(|own| name.eq_ignore_ascii_case(own))
 }
 
@@ -212,7 +228,7 @@ pub(crate) fn catalog_env_ok(name: &str) -> bool {
         "LD_",
         "DYLD_",
         names::VAR_PREFIX,
-        names::FORMER_VAR_PREFIX,
+        names::OLD_VAR_PREFIX,
         "DOCKER_",
         "CONTAINER_",
         "CONTAINERS_",
@@ -300,9 +316,9 @@ pub(crate) fn pairs(v: &Value, key: &str) -> Option<Vec<(String, String)>> {
 }
 
 impl Server {
-    /// A server as the config holds it; `None` for one that is out of shape, which never runs.
-    fn from_json(v: &Value) -> Option<Server> {
-        let id = text(v, "id").filter(|id| valid_id(id))?.to_owned();
+    /// A server as the config holds it in `list`; `None` for one that is out of shape, which never runs.
+    fn from_json(v: &Value, list: &[Value]) -> Option<Server> {
+        let id = Some(id_beside_own(text(v, "id")?, list)).filter(|id| valid_id(id))?;
         let name = text(v, "name").filter(|n| plain(n, MAX_NAME)).unwrap_or(&id).trim().to_owned();
         let run = match text(v, "url") {
             Some(url) => Run::Url(Some(url).filter(|u| url_ok(u))?.to_owned()),
@@ -370,14 +386,17 @@ impl Server {
     }
 }
 
+fn stored(settings: Option<&Value>) -> &[Value] {
+    settings.and_then(|s| s.get(KEY)).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
 /// The servers installed here, as `settings` has them, in its order. One that is out of shape,
 /// or whose id an earlier one has, is left out: it never runs.
 pub fn servers(settings: Option<&Value>) -> Vec<Server> {
-    let list = settings.and_then(|s| s.get(KEY)).and_then(Value::as_array);
+    let list = stored(settings);
     let mut seen = HashSet::new();
-    list.into_iter()
-        .flatten()
-        .filter_map(Server::from_json)
+    list.iter()
+        .filter_map(|v| Server::from_json(v, list))
         .filter(|s| seen.insert(s.id.clone()))
         .collect()
 }
@@ -391,7 +410,8 @@ pub fn to_setting(servers: &[Server]) -> Value {
 /// every server that is switched on.
 pub fn workspace_choice(settings: Option<&Value>, id: &str) -> Option<Vec<String>> {
     let list = settings?.get(WORKSPACES_KEY)?.get(id)?.as_array()?;
-    Some(list.iter().filter_map(Value::as_str).filter(|s| valid_id(s)).map(str::to_owned).collect())
+    let ids = list.iter().filter_map(Value::as_str);
+    Some(ids.map(|id| id_beside_own(id, stored(settings))).filter(|id| valid_id(id)).collect())
 }
 
 /// [`WORKSPACES_KEY`] with workspace `id`'s choice set to `choice` (`None`: no choice any more).
@@ -1231,7 +1251,6 @@ mod tests {
         };
         let list = json!([
             with(|s| s["id"] = json!("Has Blanks")),
-            with(|s| s["id"] = json!(PLUGIN)),
             with(|s| s["command"] = json!("")),
             with(|s| s["args"] = json!(["ok", 7])),
             with(|s| s["env"] = json!({"NOT A NAME": "x"})),
@@ -1244,6 +1263,31 @@ mod tests {
             with(|s| s["command"] = json!("other")),
         ]);
         assert_eq!(servers(Some(&json!({KEY: list}))), [program("a")]);
+    }
+
+    /// A server installed while its id was still free keeps running, beside Trunkr's own, and a
+    /// workspace's choice still means it.
+    #[test]
+    fn a_server_with_an_id_that_became_trunkrs_gets_a_number() {
+        let stored = |ids: &[&str]| {
+            let list: Vec<Value> = ids.iter().map(|id| program(id).to_json()).collect();
+            json!({KEY: list, WORKSPACES_KEY: {"w1": [ids[0], "git"]}})
+        };
+        let ids = |s: &Value| servers(Some(s)).into_iter().map(|s| s.id).collect::<Vec<_>>();
+        let now = stored(&[PLUGIN, ABOUT_SERVER, "git"]);
+        assert_eq!(ids(&now), ["trunkr-1", "trunkr-about-1", "git"]);
+        let choice = |s: &Value| workspace_choice(Some(s), "w1").unwrap();
+        assert_eq!(choice(&now), ["trunkr-1", "git"]);
+        // Saved since, under the new ids.
+        let mut saved = now.clone();
+        saved[KEY] = to_setting(&servers(Some(&now)));
+        assert_eq!((ids(&saved), choice(&saved)), (ids(&now), choice(&now)));
+        // The number is taken: the next one.
+        let taken = stored(&[PLUGIN, "trunkr-1"]);
+        assert_eq!(ids(&taken), ["trunkr-2", "trunkr-1"]);
+        assert_eq!(choice(&taken), ["trunkr-2", "git"]);
+        // The former names are free again.
+        assert!(valid_id(crate::names::OLD_TOOLS_PLUGIN));
     }
 
     #[test]
@@ -1457,11 +1501,11 @@ mod tests {
     /// helper still reads them; a user's own may be named alike, a list's never.
     #[test]
     fn no_server_sets_a_variable_of_a_pane() {
-        for own in [TOKEN_VAR, SOCK_VAR, HELPER_VAR].into_iter().chain(names::FORMER_VARS) {
+        for own in [TOKEN_VAR, SOCK_VAR, HELPER_VAR].into_iter().chain(names::OLD_VARS) {
             assert!(!env_name_ok(own), "{own}");
             assert!(!env_name_ok(&own.to_ascii_lowercase()), "{own}");
         }
-        for prefix in [names::VAR_PREFIX, names::FORMER_VAR_PREFIX] {
+        for prefix in [names::VAR_PREFIX, names::OLD_VAR_PREFIX] {
             let key = format!("{prefix}API_KEY");
             assert!(env_name_ok(&key) && !catalog_env_ok(&key), "{key}");
         }

@@ -4,7 +4,7 @@
 //! `~/.ssh/config` aliases and groups.
 
 use crate::js::{js_space, js_truthy};
-use crate::names::{FORMER_TMUX_PREFIX, TMUX_PREFIX};
+use crate::names::{OLD_TMUX_PREFIX, TMUX_PREFIX};
 use crate::picker::ssh_key;
 use crate::ssh_options;
 use serde_json::{Map, Value, json};
@@ -458,7 +458,7 @@ pub fn keep_alive_command(session_id: &str) -> Option<String> {
             "exec \"${{SHELL:-sh}}\" -l; }}'"
         ),
         new = TMUX_PREFIX,
-        former = FORMER_TMUX_PREFIX,
+        former = OLD_TMUX_PREFIX,
         id = session_id
     ))
 }
@@ -1478,7 +1478,7 @@ mod profile_tests {
             "exec \"${SHELL:-sh}\" -l; }'"
         )
         .replace("<session>", &format!("{TMUX_PREFIX}abc12345"))
-        .replace("<former>", &format!("{FORMER_TMUX_PREFIX}abc12345"));
+        .replace("<former>", &format!("{OLD_TMUX_PREFIX}abc12345"));
         let cmd = keep_alive_command("abc12345").unwrap();
         assert_eq!(cmd, want);
         assert_eq!(cmd.matches('\'').count(), 2);
@@ -1518,7 +1518,7 @@ mod profile_tests {
     #[test]
     fn a_session_of_the_former_name_is_attached_first() {
         let (new, former) =
-            (format!("{TMUX_PREFIX}abc12345"), format!("{FORMER_TMUX_PREFIX}abc12345"));
+            (format!("{TMUX_PREFIX}abc12345"), format!("{OLD_TMUX_PREFIX}abc12345"));
         let ran = |name: &str| format!("ran new-session -A -s {name}");
         assert_eq!(keep_alive_on_a_host("other"), (ran(&new), false));
         assert_eq!(keep_alive_on_a_host(&former), (ran(&former), true));

@@ -9,8 +9,8 @@
 //! Rules:
 //! - stdout is the server's alone: MCP is spoken there. What the helper has to say (the server
 //!   is gone, its runner is not installed) is one line on stderr, where an agent shows it.
-//! - The server never gets the pane's way to the app (the helper, the pipe, the token): it is a
-//!   program of someone else's.
+//! - The server never gets the pane's way to the app (the helper, the pipe, the token), by today's
+//!   names or the former ones: it is a program of someone else's.
 //! - The server ends with the helper. Off Windows the helper becomes it (`exec`). On Windows it
 //!   sits in a job that ends the server (and what it started) when the helper goes, however.
 
@@ -18,9 +18,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
-use trunkr_core::agent_tools::{
-    HELPER_VAR, SOCK_VAR, TOKEN_VAR, UNREACHABLE, parse_reply, request_line,
-};
+use trunkr_core::agent_tools::{TOOL_VARS, UNREACHABLE, parse_reply, request_line, way_to_app};
 use trunkr_core::mcp_library::{SPAWN, Spawn, needs, parse_spawn, program_path, spawn_args};
 
 use crate::net::ask;
@@ -30,10 +28,7 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// What the app says server `id` runs, or the line that says why it does not start.
 fn asked(id: &str) -> Result<Spawn, String> {
-    let var = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
-    let (Some(sock), Some(token)) = (var(SOCK_VAR), var(TOKEN_VAR)) else {
-        return Err(UNREACHABLE.into());
-    };
+    let (sock, token) = way_to_app(|var| std::env::var(var).ok()).ok_or(UNREACHABLE)?;
     let reply = ask(&sock, &request_line(&token, SPAWN, &spawn_args(id)), ASK_TIMEOUT);
     let told = reply.and_then(|r| parse_reply(&r)).ok_or(UNREACHABLE)?;
     if told.is_error {
@@ -66,7 +61,7 @@ fn command(spawn: &Spawn) -> Result<Command, String> {
     )?;
     let mut cmd = Command::new(program);
     cmd.args(&spawn.args).envs(spawn.env.iter().map(|(k, v)| (k, v)));
-    for own in [HELPER_VAR, SOCK_VAR, TOKEN_VAR] {
+    for own in TOOL_VARS {
         cmd.env_remove(own);
     }
     Ok(cmd)

@@ -33,7 +33,7 @@ rm -rf "$out/played"
 # Nothing of the shell that started this run reaches the app or its panes' agents: a session's own
 # Claude Code, Trunkr or model settings.
 . "$here/../names.sh"
-for v in $(compgen -e | grep -E "^(CLAUDE|CCR_|ANTHROPIC|$(stored PANE_VAR)|$(stored FORMER_PANE_VAR)|NO_COLOR\$|OPENAI|CODEX_|OPENCODE_)"); do unset "$v"; done
+for v in $(compgen -e | grep -E "^(CLAUDE|CCR_|ANTHROPIC|$(stored PANE_VAR)|$(stored OLD_PANE_VAR)|NO_COLOR\$|OPENAI|CODEX_|OPENCODE_)"); do unset "$v"; done
 # An empty home: the app's data folder, Claude Code's settings and the shells' dotfiles stay out
 # of the runner's own.
 HOME=$(mktemp -d)

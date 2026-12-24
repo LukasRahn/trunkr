@@ -359,7 +359,7 @@ pub struct Pulse {
 /// The environment a pane's shell gets on top of the app's own: `Some` sets a variable, `None`
 /// removes it. The pane variables this pane does not set are removed: the app itself may have been
 /// started from a Trunkr pane, and that pane's id and queue folder must not reach a pane here (the
-/// hook would take that pane's queued prompts). So are the former app's ([`names::FORMER_VARS`]):
+/// hook would take that pane's queued prompts). So are the former app's ([`names::OLD_VARS`]):
 /// with them its hook and ours would take the pane for one of its own. `queue_dir` gives the pane's
 /// prompt-queue folder, asked only while Pulse is on.
 pub fn pane_env(
@@ -370,7 +370,7 @@ pub fn pane_env(
     let on = |set: bool| set.then(|| "1".to_owned());
     let queue = if pulse.enabled { queue_dir(pane_id) } else { None };
     let mut env: Vec<(String, Option<String>)> =
-        names::FORMER_VARS.map(|key| (key.to_owned(), None)).into();
+        names::OLD_VARS.map(|key| (key.to_owned(), None)).into();
     env.extend([
         // Programs like Claude Code pick their colours and drawing from these.
         ("TERM".into(), Some("xterm-256color".into())),
@@ -861,13 +861,13 @@ mod tests {
     #[test]
     fn a_pane_gets_no_variable_of_the_former_app() {
         let env = pane_env("pane-1", Pulse { enabled: true, usage: true }, |_| Some("/q".into()));
-        let former = env.iter().filter(|(key, _)| key.starts_with(names::FORMER_PANE_VAR));
+        let former = env.iter().filter(|(key, _)| key.starts_with(names::OLD_PANE_VAR));
         let mut removed: Vec<&str> = Vec::new();
         for (key, value) in former {
             assert_eq!(*value, None, "{key}");
             removed.push(key);
         }
-        assert_eq!(removed, names::FORMER_VARS);
+        assert_eq!(removed, names::OLD_VARS);
     }
 
     #[test]

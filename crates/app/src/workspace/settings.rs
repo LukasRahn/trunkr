@@ -495,6 +495,8 @@ pub(super) struct SettingsPanel {
     library: Option<Entity<mcp::LibraryPage>>,
     /// The Trunkr account page's sign-in methods and devices (#634), made when it first shows.
     account_page: Option<Entity<super::settings_account::AccountPage>>,
+    /// Codex's config still names the app from before the rename: read when Agent tools shows.
+    codex_former: bool,
     /// Port forwards' list and editor (#393), made when the page first shows; the workspace keeps
     /// it while the panel is closed, with what was typed there.
     forwards: Option<Entity<forwards::ForwardsEditor>>,
@@ -689,6 +691,7 @@ impl SettingsPanel {
             admin: None,
             library: None,
             account_page: None,
+            codex_former: false,
             forwards: None,
             workspace,
             ssh_sessions: None,
@@ -952,6 +955,9 @@ impl SettingsPanel {
                     self.library = Some(cx.new(|cx| mcp::LibraryPage::new(workspace, cx)));
                 }
             }
+        }
+        if cat == Cat::Tools {
+            self.codex_former = crate::agent_tools::codex_uses_former();
         }
         if cat == Cat::Account {
             match &self.account_page {
@@ -1630,13 +1636,24 @@ impl SettingsPanel {
         let auto = || {
             div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child("Automatic")
         };
-        let codex = Button::new("set-codex-tools", "Add to Codex")
-            .size(Size::Compact)
-            .on_press(|_, window, cx| super::agent_asks::add_to_codex(window, cx));
+        let (label, line) = match self.codex_former {
+            true => ("Update", Some("Codex uses the old app")),
+            false => ("Add to Codex", row_of("set-codex").desc),
+        };
+        let panel = cx.weak_entity();
+        let codex = Button::new("set-codex-tools", label).size(Size::Compact).on_press(
+            move |_, window, cx| {
+                super::agent_asks::add_to_codex(window, cx);
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.codex_former = crate::agent_tools::codex_uses_former();
+                    cx.notify();
+                });
+            },
+        );
         let agents = vec![
             irow("set-tools-claude", auto(), t),
             irow("set-tools-opencode", auto(), t),
-            irow("set-codex", codex, t),
+            irow_with("set-codex", line, codex, t),
         ];
         let listed = TOOL_LINES.iter().filter(|(tool, ..)| tool_listed(tool));
         let tools = listed
@@ -2594,8 +2611,18 @@ fn off_while(on: bool, el: impl IntoElement) -> Div {
 
 /// An indexed row (#581): `row` with the index's words, at its spot. Its ⓘ takes the row's id.
 pub(super) fn irow(id: &'static str, ctrl: impl IntoElement, t: &ChromeTheme) -> AnyElement {
+    irow_with(id, row_of(id).desc, ctrl, t)
+}
+
+/// [`irow`] with `line` under its label in place of the index's.
+fn irow_with(
+    id: &'static str,
+    line: Option<&'static str>,
+    ctrl: impl IntoElement,
+    t: &ChromeTheme,
+) -> AnyElement {
     let r = row_of(id);
-    spot(id, row(r.label, r.desc, r.tip.map(|tip| (id, tip)), ctrl, t))
+    spot(id, row(r.label, line, r.tip.map(|tip| (id, tip)), ctrl, t))
 }
 
 /// Where each Settings row was drawn last, and the row a search just went to (#581).

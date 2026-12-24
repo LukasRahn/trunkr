@@ -35,11 +35,17 @@ pub(crate) fn address(hex: &str) -> String {
     format!(r"\\.\pipe\{}{hex}", names::HOLDER_PIPE)
 }
 
-/// Whether `address` is exactly an [`address`]: nothing else is ever made or opened.
-/// `\\.\pipe\..\C:\x` would be a file to Win32, `\\.\pipe\..\UNC\host\pipe\x` another machine.
+/// Whether `address` is exactly an [`address`], or one a holder from before the rename listens at:
+/// nothing else is ever opened. `\\.\pipe\..\C:\x` would be a file to Win32,
+/// `\\.\pipe\..\UNC\host\pipe\x` another machine.
 pub fn is_address(address: &str) -> bool {
+    [names::HOLDER_PIPE, names::OLD_HOLDER_PIPE].iter().any(|prefix| is_named(address, prefix))
+}
+
+/// Whether `address` is a pipe of `prefix` and 32 lowercase hex digits.
+fn is_named(address: &str, prefix: &str) -> bool {
     let name = address.strip_prefix(r"\\.\pipe\");
-    name.and_then(|name| name.strip_prefix(names::HOLDER_PIPE)).is_some_and(|hex| {
+    name.and_then(|name| name.strip_prefix(prefix)).is_some_and(|hex| {
         hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
 }
@@ -189,7 +195,7 @@ pub struct Listener {
 
 impl Listener {
     pub fn bind(address: &str) -> io::Result<Listener> {
-        if !is_address(address) {
+        if !is_named(address, names::HOLDER_PIPE) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a holder's pipe name"));
         }
         let name = wide(address);
@@ -280,7 +286,7 @@ pub fn remove(_address: &str) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{address, is_address};
+    use super::{Listener, address, is_address};
     use trunkr_core::names;
 
     #[test]
@@ -298,5 +304,15 @@ mod tests {
         ] {
             assert!(!is_address(&bad), "{bad}");
         }
+    }
+
+    /// A holder from before the rename is attached to where it listens; none is made there.
+    #[test]
+    fn a_former_name_is_connected_to_and_never_made() {
+        let former = |hex: &str| format!(r"\\.\pipe\{}{hex}", names::OLD_HOLDER_PIPE);
+        let hex = format!("{:032x}", std::process::id());
+        assert!(is_address(&former(&hex)) && !is_address(&former(&hex[1..])));
+        assert!(Listener::bind(&former(&hex)).is_err());
+        assert!(Listener::bind(&address(&hex)).is_ok());
     }
 }

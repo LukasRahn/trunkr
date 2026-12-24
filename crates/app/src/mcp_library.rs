@@ -366,7 +366,7 @@ fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdi
     let mut env: Vec<(String, Option<String>)> =
         run.env.into_iter().map(|(k, v)| (k, Some(v))).collect();
     // Never the way into a Trunkr this app was started from, of either name.
-    let ways_in = [HELPER_VAR, SOCK_VAR, TOKEN_VAR].into_iter().chain(names::FORMER_VARS);
+    let ways_in = [HELPER_VAR, SOCK_VAR, TOKEN_VAR].into_iter().chain(names::OLD_VARS);
     env.extend(ways_in.map(|key| (key.to_owned(), None)));
     let cwd = trunkr_config::paths::home_dir().unwrap_or_else(std::env::temp_dir);
     let running = match spawn(&Launch { program, args: run.args }, &cwd, &env) {

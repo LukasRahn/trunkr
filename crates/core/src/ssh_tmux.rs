@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value};
 
 use crate::js::{js_space, js_truthy};
-use crate::names::{FORMER_TMUX_PREFIX, TMUX_PREFIX};
+use crate::names::{OLD_TMUX_PREFIX, TMUX_PREFIX};
 use crate::ssh::{self, is_valid_session_id};
 use crate::ssh_guard::{last_visible_line, strip_terminal_noise};
 
@@ -106,7 +106,7 @@ pub fn list_args(p: &Value, key_exists: &dyn Fn(&str) -> bool) -> Result<Vec<Str
 pub struct RemoteSession {
     /// The name without its prefix, checked again on the way in.
     pub id: String,
-    /// Started under the app's former name ([`FORMER_TMUX_PREFIX`]).
+    /// Started under the app's former name ([`OLD_TMUX_PREFIX`]).
     pub former: bool,
     /// When tmux made it, in Unix seconds.
     pub created: u64,
@@ -123,7 +123,7 @@ impl RemoteSession {
 
 /// What tmux calls session `id`.
 fn session_name(id: &str, former: bool) -> String {
-    format!("{}{id}", if former { FORMER_TMUX_PREFIX } else { TMUX_PREFIX })
+    format!("{}{id}", if former { OLD_TMUX_PREFIX } else { TMUX_PREFIX })
 }
 
 /// The list command's output: whether the host has no tmux, and our sessions on it (none: tmux
@@ -141,7 +141,7 @@ pub fn parse_list(output: &str) -> (bool, Vec<RemoteSession>) {
             continue;
         }
         let ours = line.strip_prefix(TMUX_PREFIX).map(|rest| (rest, false));
-        let former = || line.strip_prefix(FORMER_TMUX_PREFIX).map(|rest| (rest, true));
+        let former = || line.strip_prefix(OLD_TMUX_PREFIX).map(|rest| (rest, true));
         let Some((rest, former)) = ours.or_else(former) else { continue };
         let fields: Vec<&str> = rest.split(' ').collect();
         let [id, created, attached] = fields[..] else { continue };
@@ -331,7 +331,7 @@ mod tests {
             "\n"
         )
         .replace("<ours>", TMUX_PREFIX)
-        .replace("<former>", FORMER_TMUX_PREFIX);
+        .replace("<former>", OLD_TMUX_PREFIX);
         let (no_tmux, sessions) = parse_list(&out);
         assert!(!no_tmux);
         let session = |id: &str, former, created, attached| RemoteSession {
@@ -349,7 +349,7 @@ mod tests {
             ]
         );
         assert_eq!(sessions[0].name(), format!("{TMUX_PREFIX}abcd1234"));
-        assert_eq!(sessions[2].name(), format!("{FORMER_TMUX_PREFIX}abcd1234"));
+        assert_eq!(sessions[2].name(), format!("{OLD_TMUX_PREFIX}abcd1234"));
         assert_eq!(parse_list("trunkr:no-tmux\n"), (true, vec![]));
         assert_eq!(parse_list(""), (false, vec![]));
     }
@@ -362,7 +362,7 @@ mod tests {
             kill_args(&p, "x'; rm -rf ~", false, &live, &|_| false).unwrap_err(),
             "Invalid session id"
         );
-        for (former, prefix) in [(false, TMUX_PREFIX), (true, FORMER_TMUX_PREFIX)] {
+        for (former, prefix) in [(false, TMUX_PREFIX), (true, OLD_TMUX_PREFIX)] {
             assert_eq!(
                 kill_args(&p, "inuse123", former, &live, &|_| false).unwrap_err(),
                 "Session is still in use by a pane"

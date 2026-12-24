@@ -33,7 +33,7 @@ const DIR = path.join(BASE, 'trunkr-pulse')
 //    them out of the panes it starts (pane_env), so where both sets are there, the former app was
 //    started from one of our panes, and its own count. There the former hook answers, and this one
 //    only where Claude Code does not run that one, with the former line, which both apps read.
-const FORMER_DIR = 'manifold-pulse'
+const OLD_DIR = 'manifold-pulse'
 
 function paneFrom(env) {
   if (env.MANIFOLD_PANE_ID) {
@@ -59,7 +59,7 @@ const PANE = paneFrom(process.env)
 function formerHookRuns() {
   try {
     const text = fs.readFileSync(path.join(BASE, 'settings.json'), 'utf8').replace(/^\uFEFF/, '')
-    return JSON.stringify(JSON.parse(text).hooks || {}).includes(FORMER_DIR)
+    return JSON.stringify(JSON.parse(text).hooks || {}).includes(OLD_DIR)
   } catch { return false }
 }
 
@@ -71,7 +71,7 @@ function formerHookRuns() {
 // BASE follows CLAUDE_CONFIG_DIR, which login accounts set (resolveAccountEnv).
 const USAGE_CACHE = path.join(DIR, 'usage-cache.json')
 // The former hook's, about the same account (readCache takes the newer one).
-const FORMER_USAGE_CACHE = path.join(BASE, FORMER_DIR, 'usage-cache.json')
+const OLD_USAGE_CACHE = path.join(BASE, OLD_DIR, 'usage-cache.json')
 const USAGE_LOCK = path.join(DIR, 'usage-refresh.lock')
 // `cedar_ember=1` adds the limit resets the account holds (#679), as Claude Code reads them. Not its
 // `skip_spend=1`: that would leave out the `extra_usage` the cards show.
@@ -162,7 +162,7 @@ function usageCacheToWrite(body, now) {
 
 // The account's last reading, whichever hook took it; null for none.
 function readCache() {
-  const [own, former] = [USAGE_CACHE, FORMER_USAGE_CACHE].map(readJsonFile)
+  const [own, former] = [USAGE_CACHE, OLD_USAGE_CACHE].map(readJsonFile)
     .map((c) => (c && typeof c.at === 'number' ? c : null))
   return own && former ? (former.at > own.at ? former : own) : own || former
 }

@@ -37,7 +37,7 @@ pub fn install(config_dir: &Path) -> io::Result<()> {
     let file = dir.join(names::OPENCODE_PLUGIN);
     let data = config_dir.parent().and_then(Path::file_name);
     if data.is_none_or(|name| name != names::OLD_DATA_DIR) {
-        let _ = fs::remove_file(dir.join(names::FORMER_OPENCODE_PLUGIN));
+        let _ = fs::remove_file(dir.join(names::OLD_OPENCODE_PLUGIN));
     }
     if fs::read(&file).is_ok_and(|b| b == PLUGIN_JS.as_bytes()) {
         return Ok(());
@@ -52,7 +52,7 @@ pub fn install(config_dir: &Path) -> io::Result<()> {
 pub fn may_set(inherited: Option<&str>) -> bool {
     let Some(dir) = inherited.map(str::trim).filter(|dir| !dir.is_empty()) else { return true };
     let plugins = Path::new(dir).join("plugins");
-    let ours = [names::OPENCODE_PLUGIN, names::FORMER_OPENCODE_PLUGIN];
+    let ours = [names::OPENCODE_PLUGIN, names::OLD_OPENCODE_PLUGIN];
     ours.iter().any(|plugin| plugins.join(plugin).is_file())
 }
 
@@ -85,7 +85,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         for (data, stays) in [("taken-over", false), (names::OLD_DATA_DIR, true)] {
             let dir = config_dir(&root.path().join(data));
-            let former = dir.join("plugins").join(names::FORMER_OPENCODE_PLUGIN);
+            let former = dir.join("plugins").join(names::OLD_OPENCODE_PLUGIN);
             // In place already, as at every start but the first.
             install(&dir).unwrap();
             fs::write(&former, "theirs").unwrap();
@@ -115,7 +115,7 @@ mod tests {
     /// folder is not the user's.
     #[test]
     fn a_folder_inherited_from_a_pane_is_not_the_users() {
-        for plugin in [names::OPENCODE_PLUGIN, names::FORMER_OPENCODE_PLUGIN] {
+        for plugin in [names::OPENCODE_PLUGIN, names::OLD_OPENCODE_PLUGIN] {
             let dir = tempfile::tempdir().unwrap();
             assert!(!may_set(dir.path().to_str()));
             fs::create_dir(dir.path().join("plugins")).unwrap();

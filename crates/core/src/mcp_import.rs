@@ -15,7 +15,9 @@
 use serde_json::Value;
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
-use crate::agent_tools::{ABOUT_ARGS, PLUGIN, SERVER_ARGS, SOCK_VAR, TOKEN_VAR};
+use crate::agent_tools::{
+    ABOUT_ARGS, PLUGIN, SERVER_ARGS, SOCK_VAR, TOKEN_VAR, put_codex_entry_right,
+};
 use crate::mcp_library::{
     MAX_ARG, MAX_ARGS, MAX_NAME, Planned, RUN_ARG, Run, Server, env_name_ok, pairs, plain, strings,
     text, url_ok, valid_id, value_ok,
@@ -147,7 +149,7 @@ pub struct CodexChange {
 
 /// The arguments of entry `name` when it is a library server's launcher (`--mcp-run <id>`, no
 /// address): the id it launches.
-fn launched(entry: &Item) -> Option<String> {
+pub(crate) fn launched(entry: &Item) -> Option<String> {
     let args = entry.get("args")?.as_array()?;
     let mut words = args.iter().map(|a| a.as_str());
     let ours = words.next()? == Some(RUN_ARG) && entry.get("url").is_none();
@@ -198,13 +200,9 @@ pub fn codex_library(
             // The user's own server of a library server's name.
             (None, true) => taken.push(name.clone()),
             (None, false) => {}
-            // Trunkr's, still wanted: its helper put right where this build's is elsewhere.
-            (Some(_), true) if ours => {
-                if entry.get("command").and_then(Item::as_str) != Some(helper) {
-                    entry["command"] = value(helper);
-                    changed = true;
-                }
-            }
+            // Trunkr's, still wanted: its helper and the variables it gets put right where this
+            // build's are others.
+            (Some(_), true) if ours => changed |= put_codex_entry_right(entry, helper),
             // Trunkr's, for a server that is gone, off, or named otherwise now.
             (Some(_), _) => {
                 if let Some(table) = doc["mcp_servers"].as_table_like_mut() {
@@ -426,6 +424,30 @@ args = ["--mcp-run", "time"]
         assert!(codex_library("not [ toml", "/h", &library).is_err());
         assert!(codex_library("mcp_servers = 3\n", "/h", &library).is_err());
         assert!(!codex_has_library("not [ toml", "/h", &library));
+    }
+
+    /// The launchers from before the rename pass on today's variables after the same click, and a
+    /// server whose id became Trunkr's own is named by its new one.
+    #[test]
+    fn codexs_former_launchers_are_put_right() {
+        use crate::names::{OLD_TOOLS_SOCK_VAR, OLD_TOOLS_TOKEN_VAR};
+        let entry = |id: &str| {
+            format!(
+                "[mcp_servers.{id}]\ncommand = \"/old/helper\"\nargs = [\"--mcp-run\", \"{id}\"]\n\
+                 env_vars = [\"{OLD_TOOLS_SOCK_VAR}\", \"{OLD_TOOLS_TOKEN_VAR}\"]\n"
+            )
+        };
+        let config = entry("git") + &entry("trunkr-about");
+        let library = [program("git", true), program("trunkr-about-1", true)];
+        // The same program, so only the variables tell.
+        assert!(!codex_has_library(&config, "/old/helper", &library[..1]));
+        let text = codex_library(&config, "/new/helper", &library).unwrap().text.unwrap();
+        assert!(!text.contains(OLD_TOOLS_SOCK_VAR) && !text.contains(OLD_TOOLS_TOKEN_VAR));
+        assert!(codex_has_library(&text, "/new/helper", &library));
+        let doc: DocumentMut = text.parse().unwrap();
+        let listed: Vec<&str> =
+            doc["mcp_servers"].as_table().unwrap().iter().map(|(k, _)| k).collect();
+        assert_eq!(listed, ["git", "trunkr-about-1"]);
     }
 
     /// #631: a server of the user's own with a library server's name is left alone, and so is
