@@ -198,9 +198,8 @@ impl Workspace {
         if self.spot_of_place(chosen).is_some() {
             return;
         }
-        let named = |p: &Project| {
-            p.id == chosen.project || same_path(&p.folder, &chosen.project, WINDOWS)
-        };
+        let named =
+            |p: &Project| p.id == chosen.project || same_path(&p.folder, &chosen.project, WINDOWS);
         let project = self.projects.built.iter().position(named);
         self.projects.chosen =
             project.and_then(|p| place_at(&self.projects.built, (p, 0), WINDOWS));
@@ -318,7 +317,12 @@ impl Workspace {
     }
 
     /// `place` without opening anything: its tab that was active last, else its empty view.
-    pub(super) fn go_to_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to_place(
+        &mut self,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.show_tab_in(&place, window, cx) {
             self.show_empty(place, window, cx);
         }
@@ -326,19 +330,13 @@ impl Workspace {
 
     /// The tab of `place` that was active last, one whose panes are not all out in windows of
     /// their own before the others. `false`: it has none.
-    fn show_tab_in(
-        &mut self,
-        place: &Place,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn show_tab_in(&mut self, place: &Place, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let here =
             |index: &usize| self.place_of_tab(*index).is_some_and(|at| at.same(place, WINDOWS));
         let tabs = (0..self.tabs.count()).filter(here);
         let panes: Vec<PaneId> = tabs.flat_map(|index| self.panes_in_tab(index)).collect();
-        let last = |pane: &&PaneId| {
-            (!self.detached.panes.contains_key(pane), self.activated.when(**pane))
-        };
+        let last =
+            |pane: &&PaneId| (!self.detached.panes.contains_key(pane), self.activated.when(**pane));
         // Of panes never active, the first.
         let Some(&pane) = panes.iter().rev().max_by_key(last) else { return false };
         self.select_tab_of(pane, window, cx);
@@ -420,7 +418,8 @@ impl Workspace {
         if place.as_ref().is_some_and(|place| !self.can_start_in(place, window, cx)) {
             return;
         }
-        let folder = place.as_ref().map(|at| at.folder.as_str()).filter(|folder| !folder.is_empty());
+        let folder =
+            place.as_ref().map(|at| at.folder.as_str()).filter(|folder| !folder.is_empty());
         let launch = PaneLaunch { cwd: folder.map(PathBuf::from), ..self.launcher.fresh() };
         self.open_tab_at(launch, place, window, cx);
     }
@@ -708,7 +707,9 @@ pub(super) mod tests {
             let kept = Kept::load(&config);
             let ws = view.read(cx);
             assert_eq!(kept.to_json(), saved);
-            assert!(kept.is_folded(&ws.projects.built[1]) && !kept.is_folded(&ws.projects.built[0]));
+            assert!(
+                kept.is_folded(&ws.projects.built[1]) && !kept.is_folded(&ws.projects.built[0])
+            );
         });
     }
 

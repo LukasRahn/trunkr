@@ -712,7 +712,10 @@ mod tests {
         let three = pins_then(&["a", "b", "c"], vec![ws("d", 0)]);
         assert!(can_pin(&three, "d", MAX_PINNED));
         assert_eq!(set_pinned(&cfg(vec![ws("a", 0)]), "zzz", true, 4), Err(Refused::Missing));
-        assert_eq!(set_hidden(&cfg(vec![ws("a", 0)]), &["zzz".into()], false), Err(Refused::Missing));
+        assert_eq!(
+            set_hidden(&cfg(vec![ws("a", 0)]), &["zzz".into()], false),
+            Err(Refused::Missing)
+        );
         assert!(!can_pin(&cfg(vec![ws("a", 0)]), "zzz", MAX_PINNED));
     }
 
@@ -815,7 +818,10 @@ mod tests {
         assert_eq!(hidden, [true, true, false]);
         // No-ops byte for byte: hiding a hidden one, showing a listed (pinned) one.
         let h = cfg(vec![hidden_ws("a", 5), ws("b", 0)]);
-        assert_eq!(text(&set_hidden(&h, &["a".into()], true).unwrap()["workspaces"]), text(&h["workspaces"]));
+        assert_eq!(
+            text(&set_hidden(&h, &["a".into()], true).unwrap()["workspaces"]),
+            text(&h["workspaces"])
+        );
         let listed = cfg(vec![with(pinned_ws("a", 5), "f", json!(1))]);
         let shown = set_hidden(&listed, &["a".into()], false).unwrap();
         assert_eq!(text(&shown["workspaces"]), text(&listed["workspaces"]));

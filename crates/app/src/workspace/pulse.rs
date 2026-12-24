@@ -790,7 +790,7 @@ pub(super) mod tests {
         ask_approval(&view, 2, cx);
         draw(cx);
         let row = cx.debug_bounds("pane-row-2").expect("its row");
-        let on_name = gpui::point(row.left() + px(40.0), row.center().y);
+        let on_name = gpui::point(row.left() + px(60.0), row.center().y);
         cx.simulate_mouse_move(on_name, None, gpui::Modifiers::none());
         cx.run_until_parked();
         // The tooltip's clock is the real one (`mono_ms`), its timer the test executor's.

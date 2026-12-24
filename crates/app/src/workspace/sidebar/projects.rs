@@ -55,9 +55,11 @@ impl Workspace {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.new_workspace(&NewWorkspace, window, cx);
             }));
-        let heading = section("Projects", t)
-            .child(div().flex_1())
-            .child(Tip::new("add-project-tip", "Add project", add));
+        let heading = section("Projects", t).child(div().flex_1()).child(Tip::new(
+            "add-project-tip",
+            "Add project",
+            add,
+        ));
         let mut rows = vec![heading.into_any_element()];
         if self.projects.built.is_empty() {
             rows.push(self.no_projects(t, cx).into_any_element());
@@ -172,11 +174,9 @@ impl Workspace {
         if folded {
             return;
         }
-        let in_use = |c: usize| {
-            chosen == Some(c) || !panes_in(c).is_empty() || !project.checkouts[c].saved.is_empty()
-        };
+        let in_use = |c: usize| !panes_in(c).is_empty() || !project.checkouts[c].saved.is_empty();
         let every = self.projects.all_shown.contains(&project.id);
-        let (shown, more) = shown_checkouts(project, in_use, every);
+        let (shown, more) = shown_checkouts(project, chosen, in_use, every);
         for c in shown {
             let checkout = &project.checkouts[c];
             let folded = self.projects.kept.is_checkout_folded(&checkout.folder, cfg!(windows));
@@ -195,13 +195,14 @@ impl Workspace {
         }
         if more > 0 {
             let id = project.id.clone();
-            let more = row(SharedString::from(format!("more-{id}")), 2, None, false, t)
+            let more = row(SharedString::from(format!("more-{id}")), 1, None, false, t)
                 .cursor_pointer()
                 .text_color(hsla(t.text_faint))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.projects.all_shown.insert(id.clone());
                     cx.notify();
                 }))
+                .child(div().flex_none().size(px(tokens::ICON)))
                 .child(name(format!("{more} more").into()));
             rows.push(more.into_any_element());
         }
@@ -281,7 +282,9 @@ impl Workspace {
         let trouble = self.trouble((at, 0)).filter(|_| alone);
         let branch = branch_name(own).filter(|_| alone && trouble.is_none());
         let mut tip = vec![title.to_string(), visible_name(&project.folder)];
-        tip.extend(alone.then(|| checkout_tip(own)).flatten());
+        if alone {
+            tip.extend(checkout_tip(own));
+        }
         tip.extend(self.listing_error(project).map(visible_name));
         let tip = self.with_trouble(tip, trouble, &project.folder, (at, 0));
         let menu = RowMenu::Project(id.clone());
@@ -290,15 +293,15 @@ impl Workspace {
         let hover = t.hover;
         let row = self
             .place_row(format!("project-{id}"), (at, 0), 0, &line, menu.clone(), t, cx)
-            .on_drag(drag, |project, grab, _, cx| {
-                trunkr_ui::drag_chip(project.clone(), grab, cx)
-            })
+            .on_drag(drag, |project, grab, _, cx| trunkr_ui::drag_chip(project.clone(), grab, cx))
             .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| {
                 this.move_project(&dragged.id, &onto, cx)
             }))
-            .drag_over::<DraggedProject>(move |s, drag, _, _| {
-                if drag.id == id { s } else { s.bg(hsla(hover)) }
-            })
+            .drag_over::<DraggedProject>(
+                move |s, drag, _, _| {
+                    if drag.id == id { s } else { s.bg(hsla(hover)) }
+                },
+            )
             .child(slot)
             .child(name(title).font_weight(FontWeight::SEMIBOLD))
             .child(self.row_end((at, 0), menu, end, line.panes, t, cx));
@@ -328,12 +331,12 @@ impl Workspace {
                     this.fold_checkout(&folder, cx);
                 }))
                 .into_any_element(),
-            None => icon(icons::BRANCH, tokens::ICON)
-                .text_color(hsla(t.text_faint))
-                .into_any_element(),
+            None => {
+                icon(icons::BRANCH, tokens::ICON).text_color(hsla(t.text_faint)).into_any_element()
+            }
         };
         let mut tip = vec![title.to_string(), visible_name(&checkout.folder)];
-        tip.extend(checkout_tip(checkout).filter(|says| *says != title.as_ref()));
+        tip.extend(checkout_tip(checkout).into_iter().filter(|says| *says != title.as_ref()));
         let tip = self.with_trouble(tip, trouble, &checkout.folder, spot);
         let menu = RowMenu::Checkout(project.id.clone(), checkout.folder.clone());
         let end = End { trouble, text: self.distance(spot) };
@@ -511,9 +514,9 @@ impl Workspace {
     fn distance(&self, spot: (usize, usize)) -> Option<SharedString> {
         let folder = &self.projects.built[spot.0].checkouts[spot.1].folder;
         let here = |p: &&crate::workspace::Pane| {
-            p.git.root().is_some_and(|root| {
-                trunkr_core::home::same_path(root, folder, cfg!(windows))
-            })
+            p.git
+                .root()
+                .is_some_and(|root| trunkr_core::home::same_path(root, folder, cfg!(windows)))
         };
         let (ahead, behind) = self.panes.values().find(here)?.git.ahead_behind();
         let part = |arrow: char, n: i64| (n > 0).then(|| format!("{arrow}{n}"));
@@ -607,7 +610,7 @@ pub(super) enum RowMenu {
 }
 
 /// The branch of a checkout for its tooltip, and why it is locked.
-fn checkout_tip(checkout: &Checkout) -> Option<String> {
+fn checkout_tip(checkout: &Checkout) -> Vec<String> {
     let head = branch_name(checkout).map(|branch| visible_name(&branch));
     let head = match checkout.branch {
         Some(_) => head,
@@ -617,8 +620,7 @@ fn checkout_tip(checkout: &Checkout) -> Option<String> {
         why if why.is_empty() => "Locked".to_owned(),
         why => format!("Locked: {why}"),
     });
-    let lines: Vec<String> = head.into_iter().chain(locked).collect();
-    (!lines.is_empty()).then(|| lines.join("\n"))
+    head.into_iter().chain(locked).collect()
 }
 
 #[cfg(test)]

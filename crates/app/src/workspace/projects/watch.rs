@@ -151,11 +151,12 @@ fn list(git: &Git, folder: &str, now: Option<&Listing>) -> (Listing, Option<Stri
         Ok(rows) => rows,
         Err(error) => return (kept(error), Some(root), stamp),
     };
-    // The project's own row goes by the project's own spelling.
+    // The project's own row goes by the project's own spelling, the others by the system's.
     let checkout = |row: Row| {
         let own = same_path(&row.entry.path, &root, WINDOWS);
+        let path = if WINDOWS { row.entry.path.replace('/', "\\") } else { row.entry.path };
         Checkout {
-            folder: if own { folder.to_owned() } else { row.entry.path },
+            folder: if own { folder.to_owned() } else { path },
             branch: row.entry.branch,
             head: Some(row.entry.head).filter(|head| !head.is_empty()),
             main: row.main,
@@ -357,13 +358,21 @@ impl Workspace {
         if new.is_empty() {
             return;
         }
-        let adopt = cx.background_executor().spawn(async move {
-            // Not `any`, which stops at the first.
-            new.iter().filter(|folder| git.adopt_linked(&root, folder)).count() > 0
-        });
+        let used = |folder: &String| {
+            self.panes.values().any(|p| inside(&p.cwd.to_string_lossy(), folder, WINDOWS))
+        };
+        // Those with a pane first: its header asks for the trust until then.
+        let (used, rest): (Vec<String>, Vec<String>) = new.into_iter().partition(used);
         cx.spawn(async move |this, cx| {
-            if adopt.await {
-                let _ = this.update(cx, |ws, cx| ws.refresh_panes(None, cx).detach());
+            for some in [used, rest] {
+                let (git, root) = (git.clone(), root.clone());
+                let adopt = cx.background_executor().spawn(async move {
+                    // Not `any`, which stops at the first.
+                    some.iter().filter(|folder| git.adopt_linked(&root, folder)).count() > 0
+                });
+                if adopt.await {
+                    let _ = this.update(cx, |ws, cx| ws.refresh_panes(None, cx).detach());
+                }
             }
         })
         .detach();

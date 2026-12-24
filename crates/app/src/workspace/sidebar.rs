@@ -210,16 +210,12 @@ impl Workspace {
         self.keep_active_in_view(cx);
         let list = trunkr_ui::ScrollArea::new("sidebar-list", &self.sidebar.scroll).child(rows);
         let library = Flags::this_build().mcp_library.then(|| library_row(&t, cx));
-        let foot = div()
-            .flex_none()
-            .p(px(LIST_PAD))
-            .children(library)
-            .child(
-                div()
-                    .relative()
-                    .child(super::onboarding::probe(&self.onboarding.spots.account))
-                    .child(account_button(false, &t, cx)),
-            );
+        let foot = div().flex_none().p(px(LIST_PAD)).children(library).child(
+            div()
+                .relative()
+                .child(super::onboarding::probe(&self.onboarding.spots.account))
+                .child(account_button(false, &t, cx)),
+        );
         rail_card(&t, cx)
             .child(super::onboarding::probe(&self.onboarding.spots.sidebar))
             .child(div().flex_1().min_h(px(0.0)).child(list))
@@ -370,9 +366,11 @@ impl Workspace {
             .on_drop(cx.listener(move |this, dragged: &PaneDrag, window, cx| {
                 this.move_pane_to_tab_of(dragged.pane, first, window, cx)
             }))
-            .drag_over::<PaneDrag>(move |s, drag, _, _| {
-                if own.contains(&drag.pane) { s } else { s.bg(hsla(hover)) }
-            })
+            .drag_over::<PaneDrag>(
+                move |s, drag, _, _| {
+                    if own.contains(&drag.pane) { s } else { s.bg(hsla(hover)) }
+                },
+            )
             .when(lit, |d| d.child(pointed_ring(("tab-row-lit", index), t)))
             .child(slot)
             .child(self.tab_title(index, first, title, cx))
@@ -515,9 +513,11 @@ impl Workspace {
             .on_drop(cx.listener(move |this, dragged: &PaneDrag, window, cx| {
                 this.move_pane_to_tab_of(dragged.pane, id, window, cx)
             }))
-            .drag_over::<PaneDrag>(move |s, drag, _, _| {
-                if own.contains(&drag.pane) { s } else { s.bg(hsla(hover)) }
-            })
+            .drag_over::<PaneDrag>(
+                move |s, drag, _, _| {
+                    if own.contains(&drag.pane) { s } else { s.bg(hsla(hover)) }
+                },
+            )
             .text_color(hsla(colour))
             .when(self.pointed_pane() == Some(id), |d| {
                 d.child(pointed_ring(("pane-row-lit", id as usize), t))
@@ -591,13 +591,14 @@ impl Workspace {
                 this.close_doc(kind, window, cx);
             },
         ));
-        let row = row(("doc-row", key), 0, tab_fill(doc.active, t, cx), doc.active, t)
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| this.show_doc(kind, window, cx)),
-            )
-            .child(icon(glyph, tokens::ICON).text_color(hsla(t.text_faint)))
-            .child(name(doc.info.title.clone().into()))
-            .child(swap(BUTTON, div(), close));
+        let row =
+            row(("doc-row", key), 0, tab_fill(doc.active, t, cx), doc.active, t)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.show_doc(kind, window, cx)
+                }))
+                .child(icon(glyph, tokens::ICON).text_color(hsla(t.text_faint)))
+                .child(name(doc.info.title.clone().into()))
+                .child(swap(BUTTON, div(), close));
         // Its path.
         Tip::new(("doc-tip", key), doc.info.tip, row).into_any_element()
     }

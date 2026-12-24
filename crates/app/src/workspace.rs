@@ -2657,8 +2657,7 @@ impl Render for Workspace {
         };
         // The browser panes drawn now, before their cards are.
         let empty = self.on_empty_place();
-        let drawn =
-            if self.page.is_none() && !empty { layout::panes(&tab) } else { Vec::new() };
+        let drawn = if self.page.is_none() && !empty { layout::panes(&tab) } else { Vec::new() };
         self.prepare_browsers(&drawn, window, cx);
         self.prepare_block_panes(&drawn);
         self.retain_parts();

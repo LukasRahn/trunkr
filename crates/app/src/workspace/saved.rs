@@ -932,13 +932,24 @@ pub(super) mod tests {
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = setup(cx, true);
-        rename(&view, cx, "  bEtA  ");
+        // A project's tab has no row that draws the field: it commits as Enter in it does.
+        let rename = |cx: &mut VisualTestContext, name: &str| {
+            cx.update(|window, cx| view.update(cx, |ws, cx| ws.begin_rename_tab(1, window, cx)));
+            cx.update(|_, cx| {
+                let field = view.read(cx).renaming.as_ref().map(|r| r.field.clone()).unwrap();
+                field.update(cx, |_, cx| {
+                    cx.emit(trunkr_ui::InlineEditEvent::Commit(name.to_owned()))
+                });
+            });
+            cx.run_until_parked();
+        };
+        rename(cx, "  bEtA  ");
         cx.update(|_, cx| {
             assert_eq!(view.read(cx).tabs.title(0), "Alpha");
             let config = &cx.global::<AppConfig>().0.config;
             assert_eq!(workspaces::find(config, "a").unwrap()["name"], "Alpha");
         });
-        rename(&view, cx, "  alpha  ");
+        rename(cx, "  alpha  ");
         cx.update(|_, cx| assert_eq!(view.read(cx).tabs.title(0), "alpha"));
     }
 

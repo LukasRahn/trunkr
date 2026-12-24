@@ -35,7 +35,11 @@ fn copy(label: &'static str, text: String) -> MenuItem {
 
 impl Workspace {
     /// The installed agents, each a new tab in `place`.
-    pub(in crate::workspace) fn agent_items(&self, place: &Place, cx: &mut Context<Self>) -> Vec<MenuItem> {
+    pub(in crate::workspace) fn agent_items(
+        &self,
+        place: &Place,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuItem> {
         crate::agents::look_if_old(cx);
         let found: Vec<_> = crate::agents::found(cx).iter().map(|(def, _)| *def).collect();
         let agent = |def: &'static trunkr_core::agents::AgentDef| {
@@ -94,8 +98,7 @@ impl Workspace {
         items.push(MenuItem::Separator);
         items.extend(self.saved_items(&place, cx));
         let folder = place.folder.clone();
-        let act: Act =
-            Box::new(move |ws, window, cx| ws.new_saved_tab(folder.clone(), window, cx));
+        let act: Act = Box::new(move |ws, window, cx| ws.new_saved_tab(folder.clone(), window, cx));
         items.push(item("New saved tab\u{2026}", act, cx));
         if let Some((spot, _)) = self.spot_of_place(&place)
             && let Some(row) = self.new_worktree_item(spot, cx)
@@ -160,8 +163,7 @@ impl Workspace {
             Box::new(move |ws, window, cx| f(ws, &id, window, cx))
         };
         let off = |row: MenuItem| if missing { row.disabled() } else { row };
-        let mut items =
-            vec![off(self.agent_menu(&place, cx)), off(self.terminal_item(&place, cx))];
+        let mut items = vec![off(self.agent_menu(&place, cx)), off(self.terminal_item(&place, cx))];
         items.extend(self.new_worktree_item(at, cx));
         if trouble == Some(Trouble::Untrusted) {
             items.push(item("Trust\u{2026}", on(Workspace::ask_trust), cx));
@@ -298,10 +300,7 @@ impl Workspace {
         if self.addable_folder(pane).is_some() {
             items.push(item("Add as project", on(Workspace::add_as_project), cx));
         }
-        items.extend([
-            MenuItem::Separator,
-            item("Close tab", on(Workspace::close_tab_of), cx),
-        ]);
+        items.extend([MenuItem::Separator, item("Close tab", on(Workspace::close_tab_of), cx)]);
         items
     }
 
@@ -323,8 +322,7 @@ impl Workspace {
 /// never looked at.
 fn folder_items(folder: &str, away: bool, cx: &Context<Workspace>) -> [MenuItem; 2] {
     let path = folder.to_owned();
-    let act: Act =
-        Box::new(move |ws, window, cx| ws.open_in_system(path.clone(), window, cx));
+    let act: Act = Box::new(move |ws, window, cx| ws.open_in_system(path.clone(), window, cx));
     let open = item("Open folder", act, cx);
     let shut = away || folder.is_empty() || is_network_path(folder);
     [if shut { open.disabled() } else { open }, copy("Copy path", folder.to_owned())]

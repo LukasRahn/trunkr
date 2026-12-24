@@ -99,8 +99,8 @@ impl Workspace {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let path = path.to_string_lossy().into_owned();
-            let _ = this
-                .update_in(cx, |ws, window, cx| ws.move_project_folder(&id, &path, window, cx));
+            let _ =
+                this.update_in(cx, |ws, window, cx| ws.move_project_folder(&id, &path, window, cx));
         })
         .detach();
     }
@@ -117,9 +117,7 @@ impl Workspace {
             return flash_refused(window, cx, REMOVED);
         };
         let from = project.folder.as_str();
-        config::update(cx, |c| {
-            projects::relink(c, &project, &self.saved.missing, path, WINDOWS)
-        });
+        config::update(cx, |c| projects::relink(c, &project, &self.saved.missing, path, WINDOWS));
         if !from.is_empty() {
             let moved = |place: &Place| {
                 let there = same_path(&place.project, from, WINDOWS);
@@ -151,12 +149,7 @@ impl Workspace {
 
     /// The open tabs of the saved `entries` that run in another folder than their project has now
     /// restart there once the user says so: that ends what runs in them.
-    fn offer_restart(
-        &mut self,
-        entries: &[String],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn offer_restart(&mut self, entries: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let elsewhere = |id: &&String| {
             let tab = self.tabs.tab_of_workspace(id).and_then(|index| self.tabs.tab(index));
             let root = self.workspace_root(id, cx);
@@ -233,9 +226,7 @@ impl Workspace {
         // Both stay as they are: only the name is asked.
         let pick = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
         let (command, shell) = (pick("startCommand"), pick("shell"));
-        config::update(cx, |c| {
-            workspaces::edit(c, id, name, command.as_deref(), shell.as_deref())
-        });
+        config::update(cx, |c| workspaces::edit(c, id, name, command.as_deref(), shell.as_deref()));
         if let Some(index) = self.tabs.tab_of_workspace(id) {
             self.tabs.rename_tab(index, name);
         }
@@ -284,9 +275,7 @@ impl Workspace {
             return flash_refused(window, cx, REMOVED);
         };
         let ids = project.entries.clone();
-        config::update(cx, |c| {
-            workspaces::set_hidden(c, &ids, hide).unwrap_or_else(|_| c.clone())
-        });
+        config::update(cx, |c| workspaces::set_hidden(c, &ids, hide).unwrap_or_else(|_| c.clone()));
         self.refresh_projects(cx);
         flash(window, cx, if hide { "Moved to Hidden" } else { "Shown again" });
         cx.notify();
@@ -339,12 +328,7 @@ impl Workspace {
         });
     }
 
-    pub(super) fn delete_saved(
-        &mut self,
-        id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn delete_saved(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.projects.built.iter().any(|p| p.id == id) {
             config::update(cx, |c| workspaces::clear_layout(c, &id));
             self.refresh_projects(cx);
@@ -425,8 +409,7 @@ impl Workspace {
         let name = projects::free_name(last.as_deref().unwrap_or(&folder), &taken);
         let id = new_id();
         let now = epoch_now_ms();
-        let entry =
-            workspaces::new_workspace(&id, &name, &folder, (1, 1), now, None, None, None);
+        let entry = workspaces::new_workspace(&id, &name, &folder, (1, 1), now, None, None, None);
         let open = self.open_workspaces();
         config::update(cx, |c| workspaces::upsert(c, &entry, MAX_WORKSPACES, &open));
         self.refresh_projects(cx);

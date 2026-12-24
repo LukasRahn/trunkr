@@ -172,7 +172,8 @@ impl Kept {
             list.filter_map(Value::as_str).map(str::to_owned).collect()
         };
         let names = kept.and_then(|kept| kept.get("names")?.as_object()).into_iter().flatten();
-        let name = |(folder, name): (&String, &Value)| Some((folder.clone(), name.as_str()?.into()));
+        let name =
+            |(folder, name): (&String, &Value)| Some((folder.clone(), name.as_str()?.into()));
         Kept {
             order: list("order"),
             folded: list("folded"),
@@ -182,8 +183,11 @@ impl Kept {
     }
 
     pub fn to_json(&self) -> Value {
-        let names: Map<String, Value> =
-            self.names.iter().map(|(folder, name)| (folder.clone(), name.as_str().into())).collect();
+        let names: Map<String, Value> = self
+            .names
+            .iter()
+            .map(|(folder, name)| (folder.clone(), name.as_str().into()))
+            .collect();
         json!({
             "order": self.order,
             "folded": self.folded,
@@ -543,20 +547,22 @@ impl Trouble {
 const IDLE_SHOWN: usize = 5;
 
 /// The checkouts of `project` the sidebar lists, in their order, and how many it leaves out. Always
-/// the project's own folder and those `kept` in sight (chosen, or with a tab open), of the others
-/// the first few: agents leave dozens of them behind. All of them with `all`, or when the row that
-/// counts them would stand for one.
+/// the project's own folder, the `chosen` one and those `in_use` (with a tab open), of the others the
+/// first few: agents leave dozens of them behind. Choosing one of these brings in no other, so no
+/// row moves under the click. All of them with `all`, or when the row that counts them would stand
+/// for one.
 pub fn shown_checkouts(
     project: &Project,
-    kept: impl Fn(usize) -> bool,
+    chosen: Option<usize>,
+    in_use: impl Fn(usize) -> bool,
     all: bool,
 ) -> (Vec<usize>, usize) {
     let every = 0..project.checkouts.len();
-    let idle: Vec<usize> = every.clone().filter(|&i| i > 0 && !kept(i)).collect();
-    if all || idle.len() <= IDLE_SHOWN + 1 {
+    let idle = every.clone().filter(|&i| i > 0 && !in_use(i));
+    let hidden: Vec<usize> = idle.skip(IDLE_SHOWN).filter(|&i| Some(i) != chosen).collect();
+    if all || hidden.len() <= 1 {
         return (every.collect(), 0);
     }
-    let hidden = &idle[IDLE_SHOWN..];
     (every.filter(|i| !hidden.contains(i)).collect(), hidden.len())
 }
 
@@ -572,7 +578,8 @@ pub fn relink(
 ) -> Config {
     let list = config.get("workspaces").and_then(Value::as_array).into_iter().flatten();
     let root = |w: &Value| text(w, "rootCwd").unwrap_or_default().to_owned();
-    let entries: Vec<(&str, String)> = list.filter_map(|w| Some((text(w, "id")?, root(w)))).collect();
+    let entries: Vec<(&str, String)> =
+        list.filter_map(|w| Some((text(w, "id")?, root(w)))).collect();
     let own = |id: &str| project.checkouts[0].saved.iter().any(|saved| saved.id == id);
     let synced = |root: &str| entries.iter().any(|(id, r)| own(id) && same_path(r, root, windows));
     let moves = |id: &str, root: &str| {
@@ -993,11 +1000,18 @@ mod tests {
         };
         let none = |_| false;
         let twelve = with(12);
-        assert_eq!(shown_checkouts(&twelve, none, false), (vec![0, 1, 2, 3, 4, 5], 7));
+        assert_eq!(shown_checkouts(&twelve, None, none, false), (vec![0, 1, 2, 3, 4, 5], 7));
         let open = |i| i == 2 || i == 11;
-        assert_eq!(shown_checkouts(&twelve, open, false), (vec![0, 1, 2, 3, 4, 5, 6, 11], 5));
-        assert_eq!(shown_checkouts(&twelve, none, true).0.len(), 13);
-        assert_eq!(shown_checkouts(&with(6), none, false), ((0..7).collect(), 0), "not \"1 more\"");
+        assert_eq!(shown_checkouts(&twelve, None, open, false), (vec![0, 1, 2, 3, 4, 5, 6, 11], 5));
+        assert_eq!(shown_checkouts(&twelve, None, none, true).0.len(), 13);
+        assert_eq!(
+            shown_checkouts(&with(6), None, none, false),
+            ((0..7).collect(), 0),
+            "not \"1 more\""
+        );
+        let chosen = |i| shown_checkouts(&twelve, Some(i), none, false);
+        assert_eq!(chosen(2), (vec![0, 1, 2, 3, 4, 5], 7), "a click moved the rows");
+        assert_eq!(chosen(9), (vec![0, 1, 2, 3, 4, 5, 9], 6));
     }
 
     #[test]
