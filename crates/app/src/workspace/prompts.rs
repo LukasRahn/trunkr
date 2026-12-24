@@ -1103,7 +1103,6 @@ mod tests {
         let said = shipped_and_broken_copy(dir.path(), cx);
         let only_there = [
             r#"{"body":{"row":["panes"]},"parts":{"notifications":"mod:prompts-copy"}}"#,
-            r#"{"body":{"row":["panes"]},"parts":{"activity":"mod:prompts-copy"}}"#,
             r#"{"body":{"row":[{"block":"panes","frame":{"header":{"mod":"prompts-copy"}}}]}}"#,
         ];
         for text in only_there {

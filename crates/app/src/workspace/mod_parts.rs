@@ -24,7 +24,6 @@ use manifold_core::chrome::{ChromeTheme, tokens};
 use manifold_core::layout::{self, PaneId};
 use manifold_core::notice_place::NoticePlace;
 use manifold_core::timers::ToastClock;
-use manifold_pulse::activity_log::{AgentRow, sections};
 use manifold_pulse::display::NoticeKind;
 use manifold_ui::{OverlayHost, chrome, hsla, shadow};
 use serde_json::{Value, json};
@@ -48,8 +47,6 @@ const MAX_WINDOWS: usize = 4;
 const MAX_IN_A_ROW: usize = 3;
 /// The slot of the layout's notification mod.
 const NOTIFY_SLOT: &str = "notify";
-/// The slot of the layout's Activity mod (#1064).
-const ACTIVITY_SLOT: &str = "activity";
 
 /// What an overlay of a mod is.
 #[derive(Clone, Debug, PartialEq)]
@@ -251,31 +248,9 @@ impl Workspace {
         Value::Array(cards.chain(toasts).collect())
     }
 
-    /// The side panel's Activity as the layout's Activity mod reads it (`manifold.activity()`,
-    /// #1064): every agent under its state's section, as the panel lists them (`rows`), and the
-    /// newest entries of the log.
-    fn activity(&self, rows: &[AgentRow]) -> Value {
-        let sections = sections(rows).map(|(group, of)| {
-            let agents = of.iter().map(|row| {
-                json!({ "id": row.leaf_id, "name": row.name, "tab": row.tab, "agent": row.agent,
-                    "state": super::mods::state_word(row.status), "detail": row.detail,
-                    "age": row.age })
-            });
-            json!({ "id": group.id(), "title": group.title(), "empty": group.empty(),
-                "agents": agents.collect::<Vec<_>>() })
-        });
-        let today = chrono::Local::now().date_naive();
-        let log = self.shown_log(super::activity_log::LOG_SHOWN).into_iter().map(|e| {
-            json!({ "time": super::activity_log::clock(e.at, today), "pane": e.leaf_id,
-                "label": e.label, "text": e.text })
-        });
-        json!({ "sections": sections.to_vec(), "log": log.collect::<Vec<_>>() })
-    }
-
-    /// The slots the window wants now: each overlay's and window's, the notification mod's and
-    /// the Activity mod's. Those two only for a mod that may stand in (#1136): the slot's props
-    /// are the notifications and the log.
-    pub(super) fn wanted_slots(&self, rows: &[AgentRow], cx: &App) -> Vec<(String, String, Value)> {
+    /// The slots the window wants now: each overlay's and window's, and the notification mod's,
+    /// only for a mod that may stand in (#1136): its slot's props are the notifications.
+    pub(super) fn wanted_slots(&self, cx: &App) -> Vec<(String, String, Value)> {
         let mut want: Vec<(String, String, Value)> = self
             .mod_parts
             .overlays
@@ -288,10 +263,6 @@ impl Workspace {
         if let Some(id) = parts.notifications.as_ref().filter(|id| mods::may_replace_part(cx, id)) {
             let props = json!({ "notifications": self.notifications() });
             want.push((NOTIFY_SLOT.to_owned(), id.clone(), props));
-        }
-        if let Some(id) = parts.activity.as_ref().filter(|id| mods::may_replace_part(cx, id)) {
-            let props = json!({ "activity": self.activity(rows) });
-            want.push((ACTIVITY_SLOT.to_owned(), id.clone(), props));
         }
         want
     }
@@ -697,35 +668,6 @@ impl Workspace {
     }
 }
 
-impl Workspace {
-    /// The layout's Activity mod in the side panel's Activity, while it names one that runs
-    /// (#1064); else Manifold's own list shows.
-    pub(super) fn render_mod_activity(&self, t: &ChromeTheme, cx: &App) -> Option<AnyElement> {
-        let id = self.layout.parts.activity.as_ref()?;
-        if !part_live(id, ACTIVITY_SLOT, cx) {
-            return None;
-        }
-        let body = match mods::slot_view(cx, ACTIVITY_SLOT) {
-            Some((id, Some(view))) => super::mods::node(
-                &view,
-                &mut Ids::drawing(&id, Some(CopyAt::Slot(ACTIVITY_SLOT.to_owned())), &view, cx),
-                t,
-            ),
-            _ => div().into_any_element(),
-        };
-        let panel = manifold_ui::ScrollArea::new("activity-mod", &self.side.activity_scroll)
-            .padding(0.0, 8.0)
-            .child(div().px(px(12.0)).pt(px(12.0)).child(body));
-        Some(
-            div()
-                .debug_selector(|| "activity-mod".into())
-                .size_full()
-                .child(panel)
-                .into_any_element(),
-        )
-    }
-}
-
 /// Whether the layout's notification mod `id` shows the notifications now.
 fn notify_live(id: &str, cx: &App) -> bool {
     part_live(id, NOTIFY_SLOT, cx)
@@ -972,7 +914,7 @@ pub(super) mod tests {
         let said = mods_on(tmp.path(), &[("x", "manifold.show('x');"), ("opener", opener)], cx);
         use_file(&view, r#"{"body": {"row": ["panes"]}, "parts": {"notifications": "mod:x"}}"#, cx);
         let slots = |cx: &mut VisualTestContext| -> Vec<String> {
-            let want = cx.update(|_, cx| view.read(cx).wanted_slots(&[], cx));
+            let want = cx.update(|_, cx| view.read(cx).wanted_slots(cx));
             want.into_iter().map(|(slot, ..)| slot).collect()
         };
         pump(&said, cx, "the three copies", |cx| {

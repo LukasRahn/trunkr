@@ -2073,16 +2073,16 @@ mod tests {
         assert!(!tabs.has_closed());
     }
 
-    /// #940: a block pane moved to another tab still shows its block, in its form.
+    /// #940: a block pane moved to another tab still shows its block.
     #[test]
     fn a_block_pane_moves_with_its_block() {
-        use crate::window_layout::{Block, Form, Place, pane_block};
+        use crate::window_layout::{Block, Place, pane_block};
         let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
         tabs.open_tab(3, &none());
-        let board = Place { form: Some(Form::Board), ..Place::of(Block::Activity) };
-        tabs.set_block(1, &board);
+        let files = Place::of(Block::Files);
+        tabs.set_block(1, &files);
         assert!(tabs.move_pane(1, 1, 3));
-        assert_eq!(pane_block(tree::find_leaf(tabs.active(), "pane-1").unwrap()), Some(board));
+        assert_eq!(pane_block(tree::find_leaf(tabs.active(), "pane-1").unwrap()), Some(files));
     }
 
     #[test]

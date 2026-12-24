@@ -38,7 +38,7 @@ pub const DEFAULT_JSON: &str = r#"{
   "body": {"row": [
     {"id": "left", "stack": ["tabs", "workspaces", "account"], "size": 220, "hideBelow": 800},
     "panes",
-    {"id": "right", "tabs": ["memory", "files", "activity"], "size": 300, "hidden": true,
+    {"id": "right", "tabs": ["memory", "files"], "size": 300, "hidden": true,
      "hideBelow": 800}
   ]}
 }"#;
@@ -110,9 +110,12 @@ impl Block {
         }
     }
 
-    /// Whether a pane can show it (#940): every block but the panes, the tabs and the account.
+    /// Whether a pane can show it (#940).
     pub fn can_be_pane(&self) -> bool {
-        !matches!(self, Block::Panes | Block::Tabs | Block::Account | Block::Editor)
+        !matches!(
+            self,
+            Block::Panes | Block::Tabs | Block::Account | Block::Activity | Block::Editor
+        )
     }
 
     /// As a tip names it: `Show Files & Memory`.
@@ -451,9 +454,9 @@ impl Layout {
     }
 
     /// Where a mod's tab shows in this layout, as its card says it (#993): mods ride in the tabs
-    /// node that holds Activity, after it. A side panel is named by its side of the panes.
+    /// node that holds Files, after it. A side panel is named by its side of the panes.
     pub fn mod_place(&self) -> &'static str {
-        let way = self.way_to(&Block::Activity);
+        let way = self.way_to(&Block::Files);
         if !way.last().is_some_and(|n| matches!(n.kind, Kind::Tabs(_))) {
             return NO_MOD_PLACE;
         }
@@ -472,7 +475,7 @@ impl Layout {
                 };
             }
         }
-        "Tab beside Activity"
+        "Tab beside Files"
     }
 
     /// Whether the node `id` comes before the panes, reading the body left to right and top
@@ -1329,7 +1332,7 @@ const BLOCK_GUIDE: [(&str, &str); 14] = [
     (
         "mod:<id>",
         "a mod's view, by the mod's id; empty while no such mod is installed. Alone, as a float or \
-        in `frame.header`, not in `tabs` or `stack`. A mod placed here has no tab beside Activity; \
+        in `frame.header`, not in `tabs` or `stack`. A mod placed here has no tab beside Files; \
         one the layout does not place has.",
     ),
 ];
@@ -1504,8 +1507,8 @@ pub const IDE_JSON: &str = r#"{
   ]}
 }"#;
 
-/// A mod's card when the layout in use shows no mod (#993): they need Activity in a tab bar.
-pub const NO_MOD_PLACE: &str = "Not shown: no tab bar holds Activity";
+/// A mod's card when the layout in use shows no mod (#993): they need Files in a tab bar.
+pub const NO_MOD_PLACE: &str = "Not shown: no tab bar holds Files";
 
 /// The same for a mod the layout places itself ([`Layout::shows_mod`], #1198).
 pub const PLACED_MOD: &str = "Shown where your layout puts it";
@@ -1644,13 +1647,10 @@ pub fn is_block_leaf(leaf: &Value) -> bool {
     leaf.get("block").is_some_and(|b| !b.is_null())
 }
 
-/// The block a pane's leaf shows (`{"block": "office"}`, `"form": "board"` for Activity); `None`
-/// for a terminal's leaf, a block this version does not know and one no pane can show.
+/// The block a pane's leaf shows (`{"block": "office"}`); `None` for a terminal's leaf, a block
+/// this version does not know and one no pane can show.
 pub fn pane_block(leaf: &Value) -> Option<Place> {
-    let block = Block::from_id(leaf.get("block")?.as_str()?).filter(Block::can_be_pane)?;
-    let board = leaf.get("form").and_then(Value::as_str) == Some("board");
-    let form = (board && block == Block::Activity).then_some(Form::Board);
-    Some(Place { block, form, open: None })
+    Block::from_id(leaf.get("block")?.as_str()?).filter(Block::can_be_pane).map(Place::of)
 }
 
 #[cfg(test)]
@@ -1663,19 +1663,15 @@ mod tests {
         let office = json!({"type": "leaf", "id": "pane-7", "block": "office"});
         assert!(is_block_leaf(&office) && crate::agent_pane::needs_no_shell(&office));
         assert_eq!(pane_block(&office), Some(Place::of(Block::Office)));
-        let board = json!({"type": "leaf", "block": "activity", "form": "board"});
-        assert_eq!(pane_block(&board).and_then(|p| p.form), Some(Form::Board));
-        // A form only Activity has; a block no pane shows; one this version does not know.
-        assert_eq!(pane_block(&json!({"block": "files", "form": "board"})).unwrap().form, None);
-        for id in ["panes", "tabs", "account", "nope"] {
+        // A block no pane shows; one this version does not know.
+        for id in ["panes", "tabs", "account", "activity", "nope"] {
             let leaf = json!({"type": "leaf", "block": id});
             assert_eq!(pane_block(&leaf), None, "{id}");
             assert!(crate::agent_pane::needs_no_shell(&leaf), "{id} gets a shell");
         }
         assert!(!is_block_leaf(&json!({"type": "leaf", "block": null})));
-        let fields = Place { block: Block::Activity, form: Some(Form::Board), open: None };
-        let leaf = Value::Object(fields.leaf_fields());
-        assert_eq!(pane_block(&leaf), Some(fields));
+        let files = Place::of(Block::Files);
+        assert_eq!(pane_block(&Value::Object(files.leaf_fields())), Some(files));
     }
 
     #[test]
@@ -2302,20 +2298,20 @@ mod tests {
     fn a_mods_place_follows_the_layout() {
         let read = |text: &str| parse("t", text).layout.expect("a layout");
         assert_eq!(read(DEFAULT_JSON).mod_place(), "Tab in the right panel");
-        let left = read(r#"{"body":{"row":[{"id":"left","tabs":["activity","files"]},"panes"]}}"#);
+        let left = read(r#"{"body":{"row":[{"id":"left","tabs":["files","memory"]},"panes"]}}"#);
         assert_eq!(left.mod_place(), "Tab in the left panel");
         // Its side, not its name.
-        let named = read(r#"{"body":{"row":[{"id":"right","tabs":["activity"]},"panes"]}}"#);
+        let named = read(r#"{"body":{"row":[{"id":"right","tabs":["files"]},"panes"]}}"#);
         assert_eq!(named.mod_place(), "Tab in the left panel");
-        let under = read(r#"{"body":{"column":["panes",{"tabs":["activity"]}]}}"#);
-        assert_eq!(under.mod_place(), "Tab beside Activity");
+        let under = read(r#"{"body":{"column":["panes",{"tabs":["files"]}]}}"#);
+        assert_eq!(under.mod_place(), "Tab beside Files");
         let nested =
-            read(r#"{"body":{"row":["panes",{"column":[{"tabs":["activity"]},"files"]}]}}"#);
-        assert_eq!(nested.mod_place(), "Tab beside Activity");
-        // A header item of a mod draws nothing, nor Activity alone.
+            read(r#"{"body":{"row":["panes",{"column":[{"tabs":["files"]},"memory"]}]}}"#);
+        assert_eq!(nested.mod_place(), "Tab beside Files");
+        // A header item of a mod draws nothing, nor Files alone.
         let button = read(r#"{"header":["brand","space","mod:ci"],"body":{"row":["panes"]}}"#);
         assert_eq!(button.mod_place(), NO_MOD_PLACE);
-        let alone = read(r#"{"body":{"row":["panes",{"block":"activity"}]}}"#);
+        let alone = read(r#"{"body":{"row":["panes",{"block":"files"}]}}"#);
         assert_eq!(alone.mod_place(), NO_MOD_PLACE);
     }
 

@@ -7,9 +7,8 @@
 //! accounts a pane runs under ([`accounts`]), the prompt queue the hook delivers ([`queue`]), and
 //! Claude Code's own memory notes across those accounts ([`memory`], on [`notes`]). For the user:
 //! who is blocked on them and for how long ([`wait`]), the inbox Activity lists them by
-//! ([`inbox`]), every agent and what it did ([`activity_log`]), what the window shows and
-//! announces of a status ([`display`]), and the agent start a pane hears from a file instead
-//! ([`start`]). From Claude Code's own transcripts: the tokens used in the last 30 days
+//! ([`inbox`]), what the window shows and announces of a status ([`display`]), and the agent
+//! start a pane hears from a file instead ([`start`]). From Claude Code's own transcripts: the tokens used in the last 30 days
 //! ([`usage`]), and how full a session's context window is ([`context`]). Other agents than
 //! Claude Code (#283): OpenCode reports through a bundled plugin
 //! ([`opencode`]), Codex only working or not, read off its window title ([`title`]), and any
@@ -17,7 +16,6 @@
 
 pub mod account_card;
 pub mod accounts;
-pub mod activity_log;
 pub mod agent_session;
 pub mod context;
 pub mod display;

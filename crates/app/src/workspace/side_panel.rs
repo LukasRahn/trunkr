@@ -1,6 +1,5 @@
-//! The right side panel (Electron's `#knowledge-panel`, Ctrl+J) with its tabs Memory, Files and
-//! Activity (#760, drawn by the workspace itself: `render_activity_panel`), and the document tabs
-//! (`doc-tabs.ts`, #1215): a note or a file a tab opened, drawn over the panes while it is in
+//! The right side panel (Electron's `#knowledge-panel`, Ctrl+J) with its tabs Memory and Files,
+//! and the document tabs (`doc-tabs.ts`, #1215): a note or a file a tab opened, drawn over the panes while it is in
 //! front. The tab underneath stays active and running, as under Home.
 //!
 //! A tab's view is mounted with [`Workspace::mount_side_tab`]; it implements [`SideTabView`] and
@@ -15,8 +14,8 @@ use std::rc::Rc;
 
 use gpui::{
     Action, AnyElement, AnyView, App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter,
-    FocusHandle, MouseButton, MouseDownEvent, Pixels, Render, ScrollHandle, SharedString,
-    StyleRefinement, Subscription, Window, actions, canvas, div, point, prelude::*, px, size,
+    FocusHandle, MouseButton, MouseDownEvent, Pixels, Render, SharedString, StyleRefinement,
+    Subscription, Window, actions, canvas, div, point, prelude::*, px, size,
 };
 use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
 use manifold_core::doc_tabs::{DocInfo, DocKind, DocTabs, Effects};
@@ -24,7 +23,7 @@ use manifold_core::flags::Flags;
 use manifold_core::layout::Dir;
 use manifold_core::path_links::{effective_path, ws_link_key};
 use manifold_core::sidebar::{PanelDrag, clamp_panel_width};
-use manifold_core::window_layout::{Block, Form, Node, Place};
+use manifold_core::window_layout::{Block, Node, Place};
 use manifold_core::workspaces;
 use manifold_ui::{HoverLook, Tip, cut_text, hovering, hsla};
 use schemars::JsonSchema;
@@ -83,8 +82,7 @@ fn mod_tabs_in_bar(
     (mods.into_iter().filter(|(id, _)| shown == Some(id.as_str())).collect(), true)
 }
 
-/// Opens the right panel on a tab: `"memory"`, `"files"` or `"activity"` (the picker's Memory and
-/// Files, `--actions`).
+/// Opens the right panel on a tab: `"memory"` or `"files"` (the picker's, `--actions`).
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = workspace)]
 pub struct ShowSideTab {
@@ -97,7 +95,6 @@ pub struct ShowSideTab {
 pub enum SideTab {
     Memory,
     Files,
-    Activity,
     Forwards,
     Smoke,
     Prompts,
@@ -107,15 +104,13 @@ pub enum SideTab {
 
 impl SideTab {
     /// The default panel's, the only ones `ui.sidePanelTab` and `ShowSideTab` name.
-    const ALL: [SideTab; 3] = [SideTab::Memory, SideTab::Files, SideTab::Activity];
+    const ALL: [SideTab; 2] = [SideTab::Memory, SideTab::Files];
 
     /// As `ui.sidePanelTab` keeps it.
     fn id(self) -> &'static str {
         match self {
             SideTab::Memory => "memory",
             SideTab::Files => "files",
-            // Electron reads a tab it does not know as Memory (`sidePanelTabAvailable`).
-            SideTab::Activity => "activity",
             SideTab::Forwards => "forwards",
             SideTab::Smoke => "smoke",
             SideTab::Prompts => "prompts",
@@ -132,7 +127,6 @@ impl SideTab {
         match self {
             SideTab::Memory => "Memory",
             SideTab::Files => "Files",
-            SideTab::Activity => "Activity",
             SideTab::Forwards => "Port forwards",
             SideTab::Smoke => "Smoke tests",
             SideTab::Prompts => "Prompts",
@@ -141,7 +135,7 @@ impl SideTab {
         }
     }
 
-    /// The document a tab opens: a note from Memory, a file from Files; none from Activity.
+    /// The document a tab opens: a note from Memory, a file from Files.
     fn doc(self) -> Option<DocKind> {
         match self {
             SideTab::Memory => Some(DocKind::Note),
@@ -155,7 +149,6 @@ impl SideTab {
         match self {
             SideTab::Memory => Block::Memory,
             SideTab::Files => Block::Files,
-            SideTab::Activity => Block::Activity,
             SideTab::Forwards => Block::Forwards,
             SideTab::Smoke => Block::Smoke,
             SideTab::Prompts => Block::Prompts,
@@ -170,7 +163,6 @@ impl SideTab {
         match block {
             Block::Memory => Some(SideTab::Memory),
             Block::Files => Some(SideTab::Files),
-            Block::Activity => Some(SideTab::Activity),
             Block::Forwards => Flags::this_build().port_forwards.then_some(SideTab::Forwards),
             Block::Smoke => super::smoke_checks_offered().then_some(SideTab::Smoke),
             Block::Prompts => Some(SideTab::Prompts),
@@ -259,15 +251,13 @@ pub(super) struct SidePanel {
     /// ([`fit_side_columns`](manifold_core::sidebar::fit_side_columns)).
     width: f32,
     tab: SideTab,
-    /// A mod's tab (#941) picked over `tab`: drawn after Activity, where Activity is. One that is
+    /// A mod's tab (#941) picked over `tab`: drawn after Files, where Files is. One that is
     /// not on (any more) leaves `tab` shown.
     pub(super) mod_tab: Option<String>,
     docs: DocTabs,
     mounts: Vec<Mount>,
     /// What each tab was last told.
     told: HashMap<SideTab, SideContext>,
-    /// Where Activity's list is scrolled to.
-    pub(super) activity_scroll: ScrollHandle,
     /// The tabs the window drew this frame, wherever the layout put them (#940): a tab that is
     /// not drawn and has no document open stops watching.
     pub(super) drawn: HashSet<SideTab>,
@@ -279,7 +269,7 @@ pub(super) struct SidePanel {
 
 impl SidePanel {
     /// As the config left it (`ui.knowledgePanelVisible`, `knowledgePanelWidth`, `sidePanelTab`;
-    /// a tab this build does not know opens on Memory, a mod's (`mod:<id>`) on it over Activity).
+    /// a tab this build does not know opens on Memory, a mod's (`mod:<id>`) on it over Files).
     pub(super) fn load(cx: &App) -> SidePanel {
         let ui = cx.try_global::<AppConfig>().and_then(|c| c.0.config.get("ui"));
         let get = |key: &str| ui.and_then(|u| u.get(key));
@@ -293,13 +283,12 @@ impl SidePanel {
                 get("knowledgePanelWidth").and_then(Value::as_f64).unwrap_or(300.0) as f32,
             ),
             tab: match mod_tab {
-                Some(_) => SideTab::Activity,
+                Some(_) => SideTab::Files,
                 None => saved.and_then(SideTab::from_id).unwrap_or(SideTab::Memory),
             },
             docs: DocTabs::default(),
             mounts: Vec::new(),
             told: HashMap::new(),
-            activity_scroll: ScrollHandle::new(),
             drawn: HashSet::new(),
             panes_at: Rc::default(),
             cover_at: Rc::default(),
@@ -700,13 +689,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let tabs = places.iter().filter_map(|p| SideTab::of_block(&p.block));
-        // #941: each mod that is on, after Activity, where the layout places Activity: there too
-        // while a pane shows Activity (#940), which takes only Activity's own tab out of `places`.
-        // shortcut: a tabs node with Activity alone goes with it, and its mods; keep it for them
+        // #941: each mod that is on, after Files, where the layout places Files: there too
+        // while a pane shows Files (#940), which takes only Files' own tab out of `places`.
+        // shortcut: a tabs node with Files alone goes with it, and its mods; keep it for them
         // once a layout like that is wanted.
-        let activity = self.layout.way_to(&Block::Activity);
-        let has_activity = activity.last().is_some_and(|n| n.key == node.key);
-        let mods = if has_activity { tab_mods(&self.layout, cx) } else { Vec::new() };
+        let files = self.layout.way_to(&Block::Files);
+        let has_files = files.last().is_some_and(|n| n.key == node.key);
+        let mods = if has_files { tab_mods(&self.layout, cx) } else { Vec::new() };
         let shown_mod = self.side.mod_tab.clone().filter(|id| mods.iter().any(|(m, _)| m == id));
         let bar = tabs.map(|tab| {
             let key = node.key.clone();
@@ -714,7 +703,6 @@ impl Workspace {
             let glyph = match tab {
                 SideTab::Memory => icons::NOTE,
                 SideTab::Files => icons::FILE,
-                SideTab::Activity => icons::ACTIVITY,
                 SideTab::Forwards => icons::NAV_FORWARDS,
                 SideTab::Smoke => icons::CHECKLIST,
                 SideTab::Prompts => icons::PROMPT,
@@ -898,15 +886,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         match tab {
-            // Its board where the layout says so (#940).
-            SideTab::Activity => {
-                let place = self.layout.place(&Block::Activity);
-                Some(if place.is_some_and(|p| p.form == Some(Form::Board)) {
-                    self.render_activity_board(t, cx)
-                } else {
-                    self.render_activity_panel(t, cx)
-                })
-            }
             SideTab::Forwards => Some(self.render_forwards_column(t, cx)),
             SideTab::Smoke => Some(self.render_smoke_column(cx)),
             SideTab::Prompts => Some(self.render_prompts_column(t, cx)),

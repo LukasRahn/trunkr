@@ -190,7 +190,7 @@ impl Workspace {
     }
 
     /// `tab`'s place shown as [`Self::show_tab`] shows it, also while a pane shows `tab`: a mod's
-    /// tab sits in Activity's place (#941).
+    /// tab sits in Files' place (#941).
     pub(super) fn show_place_of(&mut self, tab: SideTab) {
         if self.layout_id.is_none() {
             return self.side.show(tab);
@@ -231,8 +231,8 @@ impl Workspace {
                 && tab.is_some()
             {
                 run.tab = tab;
-                // A mod's tab lies over the node with Activity (#941): the picked tab shows.
-                if places.iter().any(|p| p.block == Block::Activity) {
+                // A mod's tab lies over the node with Files (#941): the picked tab shows.
+                if places.iter().any(|p| p.block == Block::Files) {
                     self.side.mod_tab = None;
                 }
             }
@@ -755,15 +755,15 @@ pub(super) mod tests {
     fn the_previews_boxes_are_where_the_window_draws(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
         let plain = r#"{"body":{"row":[{"id":"side","stack":["tabs"],"size":240},
-            {"column":["panes",{"block":"activity","size":240}]},
+            {"column":["panes",{"block":"prompts","size":240}]},
             {"id":"right","tabs":["files","memory"],"size":320}]}}"#;
         let looked = r##"{"look":{"gap":14,"border":"#202020"},"body":{"row":[
             {"id":"side","stack":["tabs"],"size":240},
-            {"column":["panes",{"block":"activity","size":240}],
+            {"column":["panes",{"block":"prompts","size":240}],
              "look":{"padding":6,"gap":3,"border":{"width":2}}},
             {"id":"right","tabs":["files","memory"],"size":320}]}}"##;
         let body = r##"{"body":{"row":[{"id":"side","stack":["tabs"],"size":240},
-            {"column":["panes",{"block":"activity","size":240}]},
+            {"column":["panes",{"block":"prompts","size":240}]},
             {"id":"right","tabs":["files","memory"],"size":320}],
             "look":{"padding":20,"border":{"width":4},"background":"#101010"}}}"##;
         let wide = Style { border_width: Some(3.0), ..Style::default() };
@@ -777,7 +777,7 @@ pub(super) mod tests {
             let panel = |b: &Block| SideTab::of_block(b).is_some();
             let (placed, aside) = manifold_core::window_layout::boxes(&layout, w, h, &panel, style);
             assert!(aside.is_empty(), "{aside:?}");
-            let areas = ["area-side", "area-panes", "area-activity", "area-right"];
+            let areas = ["area-side", "area-panes", "area-prompts", "area-right"];
             assert_eq!(placed.len(), areas.len(), "{placed:?}");
             for (b, area) in placed.iter().zip(areas) {
                 let at = at(area, cx);
@@ -929,15 +929,15 @@ pub(super) mod tests {
         assert!(at("side-tab-files", cx).left() > at("area-panes", cx).right());
     }
 
-    /// #940: a column puts Activity under the panes, at the height its layout gives it.
+    /// #940: a column puts the prompts under the panes, at the height its layout gives it.
     #[gpui::test]
-    fn activity_can_sit_under_the_panes(cx: &mut TestAppContext) {
+    fn the_prompts_can_sit_under_the_panes(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
-        let text = r#"{"body":{"column":["panes",{"block":"activity","size":300}]}}"#;
+        let text = r#"{"body":{"column":["panes",{"block":"prompts","size":300}]}}"#;
         use_layout(&view, text, cx);
-        let (panes, activity) = (at("area-panes", cx), at("area-activity", cx));
-        assert!(activity.top() > panes.bottom(), "Activity is not under the panes");
-        assert_eq!(f32::from(activity.size.height), 300.0);
+        let (panes, prompts) = (at("area-panes", cx), at("area-prompts", cx));
+        assert!(prompts.top() > panes.bottom(), "the prompts are not under the panes");
+        assert_eq!(f32::from(prompts.size.height), 300.0);
     }
 
     /// Review focus: a saved workspace's open tab is listed under Workspaces while the layout has
@@ -1092,7 +1092,7 @@ pub(super) mod tests {
     fn show_side_tab_finds_files_where_the_layout_put_it(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
         let text = r#"{"body":{"row":["panes",{"id":"side","hidden":true,"size":300,
-            "column":[{"tabs":["memory","files"]},"activity"]}]}}"#;
+            "column":[{"tabs":["memory","files"]},"prompts"]}]}}"#;
         use_file(&view, text, cx);
         assert!(!shown("area-side", cx));
         let show = super::super::ShowSideTab { tab: "files".into() };
@@ -1264,12 +1264,12 @@ pub(super) mod tests {
         });
     }
 
-    /// #941: a mod's tab in front of the node with Activity gives way to what a header button
+    /// #941: a mod's tab in front of the node with Files gives way to what a header button
     /// shows there, and that block reads as hidden while the mod's tab covers it.
     #[gpui::test]
     fn a_mods_tab_gives_way_to_the_office_its_button_shows(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
-        let text = r#"{"body":{"row":["panes",{"id":"right","tabs":["activity","office"]}]}}"#;
+        let text = r#"{"body":{"row":["panes",{"id":"right","tabs":["files","office"]}]}}"#;
         use_file(&view, text, cx);
         cx.update(|_, cx| view.update(cx, |ws, _| ws.side.mod_tab = Some("ci".into())));
         view.update_in(cx, |ws, window, cx| {

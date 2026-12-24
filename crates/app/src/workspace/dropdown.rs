@@ -144,13 +144,13 @@ impl Workspace {
             && way.iter().all(|node| {
                 self.node_shown(node)
                     && match &node.kind {
-                        // A mod's tab lies over the node with Activity (#941): its tabs are not
+                        // A mod's tab lies over the node with Files (#941): its tabs are not
                         // shown while it does. A mod the layout places has none (#1198).
                         Kind::Tabs(places) => {
                             let mod_tab = self.side.mod_tab.as_ref();
                             let under_mod = mod_tab
                                 .is_some_and(|id| !super::side_panel::placed_mod(&layout, id, cx))
-                                && places.iter().any(|p| p.block == Block::Activity);
+                                && places.iter().any(|p| p.block == Block::Files);
                             !under_mod
                                 && self.shown_side_tab(node, places) == SideTab::of_block(block)
                         }
@@ -307,13 +307,13 @@ mod tests {
         assert!(!shown("dropdown-files", cx) && !shown("dropdown-memory", cx), "it dropped down");
     }
 
-    /// #941: a mod's tab lies over the node with Activity: a header button of a block there shows
+    /// #941: a mod's tab lies over the node with Files: a header button of a block there shows
     /// its tab (the mod's tab gives way) instead of hiding the node.
     #[gpui::test]
     fn a_header_button_under_a_mods_tab_shows_its_tab(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
         let text = r#"{"header":["brand","space","files"],
-            "body":{"row":["panes",{"id":"right","tabs":["activity","files"]}]}}"#;
+            "body":{"row":["panes",{"id":"right","tabs":["memory","files"]}]}}"#;
         use_file(&view, text, cx);
         focus_pane(&view, cx);
         click("tool-files", cx);
@@ -419,17 +419,17 @@ mod tests {
         assert!(cx.update(|_, cx| view.read(cx).open.office.is_some()));
     }
 
-    /// #940: an item's `open` wins over the block's own click: Activity set to `place` shows its
-    /// place instead of today's list.
+    /// #940: an item's `open` wins over the block's own click: the port forwards set to `place`
+    /// show their place instead of today's menu.
     #[gpui::test]
     fn an_items_open_wins_over_the_blocks_own(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
-        let text = r#"{"header":["brand","space",{"block":"activity","open":"place"}],
-            "body":{"row":["panes",{"id":"act","block":"activity","hidden":true}]}}"#;
+        let text = r#"{"header":["brand","space",{"block":"forwards","open":"place"}],
+            "body":{"row":["panes",{"id":"fwd","block":"forwards","hidden":true}]}}"#;
         use_file(&view, text, cx);
         focus_pane(&view, cx);
-        click("tool-activity", cx);
-        assert!(shown("area-act", cx), "Activity's button did not show its place");
+        click("tool-forwards", cx);
+        assert!(shown("area-fwd", cx), "the button did not show their place");
     }
 
     /// #940: the account in the header is its avatar button.

@@ -10,7 +10,7 @@ use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use manifold_core::chrome::ChromeTheme;
 use manifold_core::layout::{self, Dir, PaneId};
 use manifold_core::shell::PaneLaunch;
-use manifold_core::window_layout::{Block, Form, Place, is_block_leaf, pane_block};
+use manifold_core::window_layout::{Block, Place, is_block_leaf, pane_block};
 use manifold_ui::{
     Button, ButtonVariant, MenuItem, Pressed, chrome, cut_text, hsla, toast_refused,
 };
@@ -146,14 +146,6 @@ impl Workspace {
                 let scroll = Some(("block-workspaces".into(), &self.block_panes.scroll));
                 Some(self.render_stack(scroll, &workspaces, cx).size_full().into_any_element())
             }
-            // Its own form, whatever the layout gives Activity.
-            Block::Activity => {
-                self.side.drawn.insert(SideTab::Activity);
-                Some(match place.form {
-                    Some(Form::Board) => self.render_activity_board(t, cx),
-                    None => self.render_activity_panel(t, cx),
-                })
-            }
             block => SideTab::of_block(block).and_then(|tab| {
                 self.side.drawn.insert(tab);
                 self.side_body(tab, t, cx)
@@ -264,17 +256,7 @@ pub(super) fn stays(block: &Block) -> Option<&'static str> {
 
 /// The blocks a pane can show in this build, in the layout files' order.
 pub(crate) fn pane_blocks() -> Vec<Block> {
-    let ids = [
-        "memory",
-        "files",
-        "workspaces",
-        "activity",
-        "office",
-        "sftp",
-        "forwards",
-        "smoke",
-        "prompts",
-    ];
+    let ids = ["memory", "files", "workspaces", "office", "sftp", "forwards", "smoke", "prompts"];
     ids.into_iter()
         .filter_map(Block::from_id)
         .filter(|b| *b == Block::Workspaces || SideTab::of_block(b).is_some())

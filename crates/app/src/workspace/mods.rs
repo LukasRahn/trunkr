@@ -18,7 +18,8 @@ use manifold_core::window_layout::Block;
 use manifold_mods::motion::{Motion, Property};
 use manifold_mods::view::{Align, Colour, Look, Node, Role};
 use manifold_pulse::Status;
-use manifold_pulse::display::RowStatus;
+use manifold_pulse::display::{RowStatus, is_agent, status_parts};
+use manifold_pulse::inbox::build_inbox;
 use manifold_ui::{Button, ButtonVariant, MarkShape, Pressed, Size, Tip, cut_text, hsla, shadow};
 use serde_json::json;
 
@@ -33,8 +34,8 @@ use super::side_panel::SideTab;
 use crate::agent_pane::ASK_GUARD;
 use crate::agent_tools::Reply;
 use crate::mods::{self, AgentNow, Card, State};
+use crate::pulse::PulseSettings;
 use manifold_mods::trust::Origin;
-use manifold_pulse::activity_log::AgentRow;
 
 /// A mod's card in the stack at the top right, as wide as an agent's.
 const CARD_WIDTH: f32 = 268.0;
@@ -217,21 +218,11 @@ impl Workspace {
         if !cx.has_global::<mods::Mods>() {
             return;
         }
-        let rows = self.activity_agents(cx);
-        self.feed_pane_copies(&rows, cx);
+        let agents = self.agents_now(cx);
+        self.feed_pane_copies(&agents, cx);
         // The mods' overlays, windows and parts (#1023).
-        let slots = self.wanted_slots(&rows, cx);
+        let slots = self.wanted_slots(cx);
         cx.defer(move |cx| mods::set_slots(cx, slots));
-        let agents = rows.into_iter().map(|row| AgentNow {
-            id: row.leaf_id,
-            name: row.name,
-            tab: row.tab,
-            agent: row.agent.to_owned(),
-            state: state_word(row.status),
-            detail: row.detail,
-            held: row.held,
-        });
-        let agents = agents.collect();
         let folder = self.pane_folder(self.active);
         let branch = self.panes.get(&self.active).and_then(|p| p.git.branch());
         let workspace = json!({
@@ -262,6 +253,36 @@ impl Workspace {
             }
             mods::set_context(cx, agents, workspace, folder);
         });
+    }
+
+    /// Every pane with an agent, as the mods read them: the ones that want the user first, in the
+    /// inbox's order, then the ones at rest.
+    fn agents_now(&self, cx: &Context<Self>) -> Vec<AgentNow> {
+        let telemetry = cx.try_global::<PulseSettings>().is_some_and(PulseSettings::telemetry);
+        let now = manifold_ui::mono_ms();
+        self.with_inbox_panes(cx, |panes| {
+            let rows = build_inbox(panes).map(|inbox| inbox.rows).unwrap_or_default();
+            let agents = panes.iter().filter_map(|pane| {
+                let pulse = pane.pulse.filter(|pulse| is_agent(Some(*pulse)))?;
+                let name = pane.pane_name.unwrap_or("Terminal");
+                let held = layout::pane_of(pane.leaf_id).and_then(|id| self.state_held(id, now));
+                Some(AgentNow {
+                    id: pane.leaf_id.to_owned(),
+                    name: name.to_owned(),
+                    // A tab named as its pane (#976) is not said again.
+                    tab: if pane.tab_title == name { "" } else { pane.tab_title }.to_owned(),
+                    agent: pulse.agent.label().to_owned(),
+                    state: state_word(RowStatus::of(pulse)),
+                    detail: status_parts(pulse, telemetry)[1..].join(" \u{b7} "),
+                    held: held.unwrap_or_default(),
+                })
+            });
+            let mut agents: Vec<_> = agents.collect();
+            // Stable: the tab order stands among the ones at rest.
+            let place = |id: &str| rows.iter().position(|r| r.leaf_id == id);
+            agents.sort_by_key(|agent| place(&agent.id).unwrap_or(usize::MAX));
+            agents
+        })
     }
 
     /// A mod changed: its tab draws again, what went wrong shows once as a toast, and its card
@@ -328,9 +349,9 @@ impl Workspace {
             Ok(())
         };
         match done {
-            // A mod turned on opens its tab, where Activity's place is, unless the layout shows it.
+            // A mod turned on opens its tab, where Files' place is, unless the layout shows it.
             Ok(()) if yes && !super::side_panel::placed_mod(&self.layout, &card.id, cx) => {
-                self.show_place_of(SideTab::Activity);
+                self.show_place_of(SideTab::Files);
                 self.side.mod_tab = Some(card.id);
             }
             Ok(()) => {}
@@ -487,7 +508,7 @@ impl Workspace {
     /// The panes the layout's pane header mod is drawn on (#1022): the active tab's terminal and
     /// agent panes, each with what its copy knows of it (`manifold.props().pane`). Without a
     /// header, or while a page covers the panes, every copy ends.
-    fn feed_pane_copies(&self, rows: &[AgentRow], cx: &mut Context<Self>) {
+    fn feed_pane_copies(&self, agents: &[AgentNow], cx: &mut Context<Self>) {
         let header = self.layout.frame.header.as_ref().filter(|_| self.page.is_none());
         let want = header.map(|header| {
             let panes = match self.maximized_in_tab() {
@@ -499,7 +520,7 @@ impl Workspace {
             let panes = panes.into_iter().filter(|&id| self.draws_pane_mod(id));
             let props = |id: PaneId| {
                 let leaf = layout::leaf_id(id);
-                let state = rows.iter().find(|r| r.leaf_id == leaf).map(|r| state_word(r.status));
+                let state = agents.iter().find(|a| a.id == leaf).map(|a| a.state);
                 let name = self.pane_label(id).to_string();
                 let active = id == self.active;
                 json!({ "pane": { "id": leaf, "name": name, "tab": tab, "active": active,
@@ -1157,14 +1178,14 @@ mod tests {
     const GO: &str = "manifold.show({ row: [{ text: 'tick' },
         { button: 'Go', onClick: () => manifold.show('clicked') }] });";
 
-    /// The window with its panel on Activity, and mod `clock` of `main` switched on.
+    /// The window with its panel on Files, and mod `clock` of `main` switched on.
     fn with_clock<'a>(
         cx: &'a mut TestAppContext,
         data: &std::path::Path,
         main: &str,
     ) -> (Entity<Workspace>, &'a mut VisualTestContext, mpsc::Receiver<Out>) {
         let (view, cx) = window(cx);
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Activity)));
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Files)));
         let said = cx.update(|_, cx| crate::mods::test_mod_on(cx, data, "clock", main));
         draw(cx);
         (view, cx, said)
@@ -1504,12 +1525,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_mod_that_is_on_has_a_tab_after_activity(cx: &mut TestAppContext) {
+    fn a_mod_that_is_on_has_a_tab_after_files(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().unwrap();
         let (_view, cx, _said) = with_clock(cx, tmp.path(), GO);
-        let (activity, clock) = (at("side-tab-activity", cx), at("side-tab-mod-clock", cx));
-        assert!(clock.left() >= activity.right() - gpui::px(1.0), "{activity:?} {clock:?}");
-        assert!(cx.debug_bounds("mod-tab-clock").is_none(), "Activity stays in front");
+        let (files, clock) = (at("side-tab-files", cx), at("side-tab-mod-clock", cx));
+        assert!(clock.left() >= files.right() - gpui::px(1.0), "{files:?} {clock:?}");
+        assert!(cx.debug_bounds("mod-tab-clock").is_none(), "Files stays in front");
     }
 
     /// #1198: WHEN the layout in use places a mod THEN it has no tab in the right panel
@@ -1520,7 +1541,7 @@ mod tests {
         let (view, cx, _said) = with_clock(cx, tmp.path(), GO);
         // In front, as after a click on its tab.
         cx.update(|_, cx| view.update(cx, |ws, _| ws.side.mod_tab = Some("clock".into())));
-        let right = r#"{"id":"right","tabs":["memory","activity"]}"#;
+        let right = r#"{"id":"right","tabs":["memory","files"]}"#;
         let rows = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| view.update(cx, |ws, cx| ws.mod_menu(cx))).len()
         };
@@ -1529,7 +1550,7 @@ mod tests {
             r#"{"block":"panes","float":[{"block":"mod:clock","edge":"top"}]}"#,
         ] {
             use_file(&view, &format!(r#"{{"body":{{"row":[{panes},{right}]}}}}"#), cx);
-            assert!(cx.debug_bounds("side-tab-activity").is_some(), "no panel: {panes}");
+            assert!(cx.debug_bounds("side-tab-files").is_some(), "no panel: {panes}");
             assert!(cx.debug_bounds("side-tab-mod-clock").is_none(), "a tab too: {panes}");
             assert_eq!(rows(cx), 0, "{panes}");
         }
@@ -1671,7 +1692,6 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("side-tab-mod-clock").is_none());
         assert!(cx.debug_bounds("mod-tab-clock").is_none());
-        assert!(cx.debug_bounds("activity-section-needs-you").is_some(), "Activity is back");
     }
 
     /// #1176: WHEN more mods are on than fit as tabs THEN every one can still be
@@ -1680,7 +1700,7 @@ mod tests {
     fn many_mods_are_reached_through_the_more_menu(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().unwrap();
         let (view, cx) = window(cx);
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Activity)));
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Files)));
         let ids: Vec<String> = (0..13).map(|i| format!("m{i:02}")).collect();
         let manifests: Vec<String> =
             ids.iter().map(|id| format!(r#"{{ "name": "Mod {id}" }}"#)).collect();
@@ -1694,9 +1714,9 @@ mod tests {
             said
         });
         draw(cx);
-        let (activity, more) = (at("side-tab-activity", cx), at("side-tab-mods-more", cx));
-        assert!(more.left() >= activity.right() - gpui::px(1.0), "{activity:?} {more:?}");
-        assert!(activity.size.width > gpui::px(24.0), "Activity is squeezed: {activity:?}");
+        let (files, more) = (at("side-tab-files", cx), at("side-tab-mods-more", cx));
+        assert!(more.left() >= files.right() - gpui::px(1.0), "{files:?} {more:?}");
+        assert!(files.size.width > gpui::px(24.0), "Files is squeezed: {files:?}");
         assert!(cx.debug_bounds("side-tab-mod-m00").is_none(), "13 tabs in the bar");
         let menu = cx.update(|_, cx| view.update(cx, |ws, cx| ws.mod_menu(cx)));
         assert_eq!(menu.len(), 13, "a mod is not in the menu");
@@ -1708,7 +1728,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_saved_mod_tab_that_is_gone_falls_back_to_activity(cx: &mut TestAppContext) {
+    fn a_saved_mod_tab_that_is_gone_falls_back_to_files(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
         cx.update(|_, cx| {
             let mut ui = serde_json::Map::new();
@@ -1724,7 +1744,7 @@ mod tests {
         });
         draw(cx);
         assert_eq!(cx.update(|_, cx| view.read(cx).side.mod_tab.clone()).as_deref(), Some("gone"));
-        assert!(cx.debug_bounds("activity-section-needs-you").is_some(), "Activity is not shown");
+        assert!(cx.update(|_, cx| view.read(cx).side.shows(SideTab::Files)), "Files is not shown");
         // Kept as it was: the mod may come back.
         let saved = cx.update(|_, cx| view.read(cx).side.ui()[2].1.clone());
         assert_eq!(saved, "mod:gone");
@@ -1802,29 +1822,29 @@ mod tests {
         assert_eq!(cx.update(|_, cx| view.read(cx).side.mod_tab.clone()), None);
     }
 
-    /// Activity opened as a pane, as the picker opens it (#940).
-    fn open_activity_pane(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
-        let open = super::super::block_pane::OpenBlockPane { block: "activity".into() };
+    /// Files opened as a pane, as the picker opens it (#940).
+    fn open_files_pane(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        let open = super::super::block_pane::OpenBlockPane { block: "files".into() };
         view.update_in(cx, |ws, window, cx| ws.open_block_pane_action(&open, window, cx));
         draw(cx);
     }
 
-    /// #940: while a pane shows Activity, a mod that is on keeps its tab in Activity's place.
+    /// #940: while a pane shows Files, a mod that is on keeps its tab in Files' place.
     #[gpui::test]
-    fn a_mods_tab_stays_while_a_pane_shows_activity(cx: &mut TestAppContext) {
+    fn a_mods_tab_stays_while_a_pane_shows_files(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().unwrap();
         let (view, cx, _said) = with_clock(cx, tmp.path(), GO);
-        open_activity_pane(&view, cx);
-        assert!(cx.debug_bounds("side-tab-activity").is_none(), "Activity is in the panel too");
+        open_files_pane(&view, cx);
+        assert!(cx.debug_bounds("side-tab-files").is_none(), "Files is in the panel too");
         assert!(cx.debug_bounds("side-tab-mod-clock").is_some(), "the mod's tab is gone");
     }
 
-    /// #940: a mod turned on while a pane shows Activity opens its tab in Activity's place.
+    /// #940: a mod turned on while a pane shows Files opens its tab in Files' place.
     #[gpui::test]
-    fn turn_on_opens_its_tab_while_a_pane_shows_activity(cx: &mut TestAppContext) {
+    fn turn_on_opens_its_tab_while_a_pane_shows_files(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().unwrap();
         let (view, cx, _said) = with_mods(cx, tmp.path(), &[("ci", CI, TICK)]);
-        open_activity_pane(&view, cx);
+        open_files_pane(&view, cx);
         click("mod-ask-ci-Turn on", cx);
         assert_eq!(cx.update(|_, cx| view.read(cx).side.mod_tab.clone()).as_deref(), Some("ci"));
         assert!(cx.debug_bounds("mod-tab-ci").is_some(), "its tab is not in front");
@@ -2191,8 +2211,8 @@ mod tests {
         later(300, cx);
         let back = shown("mod-clock-move-mark1", cx).0;
         assert!(back > played && back <= played + 300.0, "{played} -> {back}");
-        // Its tab hidden behind Activity, then shown again: it goes on where it stood.
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Activity)));
+        // Its tab hidden behind Files, then shown again: it goes on where it stood.
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.side.show(SideTab::Files)));
         draw(cx);
         later(5000, cx);
         let point = at("side-tab-mod-clock", cx).center();

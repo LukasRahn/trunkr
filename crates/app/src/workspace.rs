@@ -5,7 +5,6 @@
 mod about;
 mod accounts;
 mod activity;
-mod activity_log;
 mod agent;
 mod agent_asks;
 mod agent_folder;
@@ -64,7 +63,6 @@ pub(crate) use memory::bindings as memory_bindings;
 pub use settings::{OpenSettings, bindings as settings_bindings};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
 
-pub use activity_log::OpenActivity;
 pub use agents::SplitAgent;
 pub use block_pane::OpenBlockPane;
 pub(crate) use block_pane::pane_blocks;
@@ -489,8 +487,6 @@ pub struct Workspace {
     ssh_panes: HashMap<PaneId, ssh_exit::SshPaneState>,
     /// Panes that printed while another had the keys ([`activity`]).
     activity: activity::Activity,
-    /// What the agents did, for the Activity panel ([`activity_log`]).
-    activity_log: manifold_pulse::activity_log::Log,
     /// The browser panes and the holes their pages leave in the ground ([`browser`]).
     browsers: browser::Browsers,
     /// Which pane draws each block a pane shows ([`block_pane`]).
@@ -885,7 +881,6 @@ impl Workspace {
             esc: EscPair::default(),
             ssh_panes: HashMap::new(),
             activity: activity::Activity::default(),
-            activity_log: Default::default(),
             browsers: browser::Browsers::default(),
             block_panes: block_pane::BlockPanes::default(),
             agents: agents::Agents::default(),
@@ -2735,7 +2730,6 @@ impl Workspace {
             .on_action(cx.listener(Self::open_picker))
             .on_action(cx.listener(Self::reopen_tab))
             .on_action(cx.listener(Self::open_office))
-            .on_action(cx.listener(Self::open_activity))
             .on_action(cx.listener(Self::open_smoke_checks))
             .on_action(cx.listener(Self::open_customise))
             .on_action(cx.listener(Self::ask_manifold))

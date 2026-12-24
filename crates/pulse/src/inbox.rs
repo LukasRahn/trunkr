@@ -48,7 +48,7 @@ pub struct Inbox {
 /// The pane's bucket, most urgent first. Working is one bucket whatever the tool, so Activity and
 /// its rows never flap with each tool call. Blocked on the user is [`wait_kind_of`]'s call, the
 /// one definition the agent office counts by too.
-pub(crate) fn bucket(p: &PulseInfo) -> Option<usize> {
+fn bucket(p: &PulseInfo) -> Option<usize> {
     match wait_kind_of(Some(p)) {
         Some(WaitKind::Approval) => Some(0),
         Some(WaitKind::Input) => Some(1),
@@ -60,7 +60,7 @@ pub(crate) fn bucket(p: &PulseInfo) -> Option<usize> {
 
 const GROUP: [&str; 4] = ["Needs you", "Needs you", "Done", "Working"];
 
-/// How a row names its pane, here and in the activity log: `<pane> · <tab>`.
+/// How a row names its pane: `<pane> · <tab>`.
 /// A tab named as its pane (#976) is not said twice.
 pub fn label(p: &InboxPane) -> String {
     let name = p.pane_name.unwrap_or("Terminal");
@@ -239,16 +239,6 @@ mod tests {
         };
         assert_eq!(label(&p("Fix login")), "Fix login");
         assert_eq!(label(&p("Backend")), "Fix login \u{b7} Backend");
-        let rows = crate::activity_log::agents(
-            &[InboxPane { pulse: Some(&info(Status::Working)), ..p("Fix login") }],
-            false,
-        );
-        assert_eq!(rows[0].tab, "");
-        let rows = crate::activity_log::agents(
-            &[InboxPane { pulse: Some(&info(Status::Working)), ..p("Backend") }],
-            false,
-        );
-        assert_eq!(rows[0].tab, "Backend");
     }
 
     #[test]

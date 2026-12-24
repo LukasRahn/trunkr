@@ -689,7 +689,6 @@ pub(crate) fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "settings" => Box::new(OpenSettings),
         "customise" => Box::new(crate::workspace::OpenCustomise),
         "office" => Box::new(OpenOffice),
-        "activity" => Box::new(crate::workspace::OpenActivity),
         "sftp" => Box::new(crate::sftp::OpenSftp),
         "port-forwards" => Box::new(crate::port_forward::OpenPortForwards),
         "smoke-tests" => Box::new(crate::workspace::OpenSmokeChecks),
@@ -818,21 +817,6 @@ mod tests {
         let waiting: Vec<&str> =
             ACTIONS.iter().map(|a| a.id).filter(|id| action_for(id).is_none()).collect();
         assert_eq!(waiting, Vec::<&str>::new());
-    }
-
-    /// #624: Activity is offered with no flag on, and runs what the title bar's button runs.
-    #[test]
-    fn the_picker_offers_activity_in_every_build() {
-        let state = ActionState {
-            flags: Vec::new(),
-            has_tab: false,
-            can_flip: false,
-            has_closed_tab: false,
-        };
-        let offered: Vec<&str> = available_actions(&state).iter().map(|a| a.id).collect();
-        assert!(offered.contains(&"activity"), "{offered:?}");
-        let action = action_for("activity").expect("Activity has its action");
-        assert!(action.partial_eq(&crate::workspace::OpenActivity));
     }
 
     /// #434: Ctrl+K offers SFTP in every build (the title bar does); Usage is gone (#479).

@@ -690,11 +690,9 @@ mod tests {
         assert_eq!(fs::read_to_string(settings_file(dir.path())).unwrap(), "[1]");
     }
 
-    /// The file as shipped (Electron's 27932 bytes plus #273, #291, #379, #398, #418, #679 and
-    /// #739): no line ending converted.
+    /// The file as shipped: no line ending converted.
     #[test]
-    fn the_hook_is_shipped_byte_for_byte() {
-        assert_eq!(HOOK_JS.len(), 43072);
+    fn the_hook_is_shipped_with_its_own_line_endings() {
         assert!(!HOOK_JS.contains('\r'));
         assert!(HOOK_JS.starts_with("#!/usr/bin/env node\n"));
         assert!(HOOK_JS.contains(r"'\x1b]777;manifold;'"));

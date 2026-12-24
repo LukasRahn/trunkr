@@ -902,9 +902,9 @@ mod tests {
         assert!(cx.debug_bounds("area-notes").is_none(), "the toggle did not act");
     }
 
-    /// Activity at the left, Files and Memory as tabs at the right.
+    /// The prompts at the left, Files and Memory as tabs at the right.
     const PARTS: &str = r#"{"name":"Parts","header":["brand","space","layouts"],
-        "body":{"row":[{"id":"act","block":"activity","size":260},"panes",
+        "body":{"row":[{"id":"act","block":"prompts","size":260},"panes",
         {"id":"notes","tabs":["files","memory"],"size":300}]}}"#;
 
     fn arrange(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
@@ -934,14 +934,14 @@ mod tests {
         write(tmp.path(), "parts", PARTS);
         open(tmp.path(), cx);
         set(&view, "parts", cx);
-        assert!(cx.debug_bounds("arrange-head-block-activity").is_none(), "heads without Arrange");
+        assert!(cx.debug_bounds("arrange-head-block-prompts").is_none(), "heads without Arrange");
         arrange(&view, cx);
         assert!(cx.debug_bounds("arrange-done").is_some(), "no bar");
         assert!(cx.debug_bounds("arrange-head-item-0").is_some(), "no head in the header");
         // Onto the lower edge of the notes: beside them, below.
         let notes = at("area-notes", cx);
         let to = point(notes.center().x, notes.bottom() - px(20.0));
-        drag_head("arrange-head-block-activity", to, cx);
+        drag_head("arrange-head-block-prompts", to, cx);
         let preview = at("arrange-preview", cx);
         let near = |a: Pixels, b: Pixels| (a - b).abs() < px(10.0);
         assert!(near(preview.bottom(), notes.bottom()), "{preview:?} in {notes:?}");
@@ -951,7 +951,7 @@ mod tests {
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         draw(cx);
         let want = serde_json::json!(["panes", {"column": [{"tabs": ["files", "memory"]},
-            {"id": "act", "block": "activity"}], "id": "notes", "size": 300}]);
+            {"id": "act", "block": "prompts"}], "id": "notes", "size": 300}]);
         assert_eq!(row(tmp.path()), want);
         assert_eq!(last_toast(cx), None);
         assert!(cx.debug_bounds("arrange-preview").is_none(), "the preview stays");
@@ -1013,7 +1013,7 @@ mod tests {
         arrange(&view, cx);
         let notes = at("area-notes", cx);
         let to = point(notes.center().x, notes.bottom() - px(20.0));
-        drag_head("arrange-head-block-activity", to, cx);
+        drag_head("arrange-head-block-prompts", to, cx);
         assert!(cx.debug_bounds("arrange-preview").is_some(), "no preview");
         let theirs = PARTS.replace("300", "280");
         write(tmp.path(), "parts", &theirs);
@@ -1066,16 +1066,16 @@ mod tests {
         // The left half of the brand's head: before it.
         let brand = at("arrange-head-item-0", cx);
         let to = point(brand.left() + px(3.0), brand.center().y);
-        drag_head("arrange-head-block-activity", to, cx);
+        drag_head("arrange-head-block-prompts", to, cx);
         let mark = at("arrange-mark", cx);
         assert!(mark.right() <= brand.left() + px(1.0), "{mark:?} at {brand:?}");
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         draw(cx);
         let saved = file(tmp.path(), "parts");
-        assert_eq!(saved["header"], serde_json::json!(["activity", "brand", "space", "layouts"]));
+        assert_eq!(saved["header"], serde_json::json!(["prompts", "brand", "space", "layouts"]));
         assert_eq!(saved["body"]["row"].as_array().unwrap().len(), 2);
         assert_eq!(last_toast(cx), None);
-        assert!(cx.debug_bounds("area-act").is_none(), "Activity is still in the body");
+        assert!(cx.debug_bounds("area-act").is_none(), "The prompts are still in the body");
     }
 
     /// #940: WHEN the user arranges the default layout THEN a new layout file is made and the
@@ -1202,7 +1202,7 @@ mod tests {
         open(tmp.path(), cx);
         set(&view, "notes", cx);
         // Saved a moment ago with one more node before the notes: no look has read it yet.
-        let other = NOTES.replace(r#"["panes","#, r#"["panes","activity","#);
+        let other = NOTES.replace(r#"["panes","#, r#"["panes","prompts","#);
         write(tmp.path(), "notes", &other);
         let toggle = at("toggle-notes", cx).center();
         cx.simulate_click(toggle, Modifiers::none());
@@ -1211,7 +1211,7 @@ mod tests {
         assert_eq!(text, other, "written into another's save");
         let said = last_toast(cx);
         assert_eq!(said.as_deref(), Some("Notes not saved: changed on disk, try again"));
-        assert!(cx.debug_bounds("area-activity").is_some(), "that version does not show");
+        assert!(cx.debug_bounds("area-prompts").is_some(), "that version does not show");
     }
 
     /// #940: a layout file picked arranges the window as it says, at once, and stays in use.
