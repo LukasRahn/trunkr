@@ -2,6 +2,9 @@
 //! Windows). And the only place that asks the system for the user's home and config folders
 //! ([`home_dir`], [`config_dir`]): a debug build's test run and every test get others.
 
+// The one place that may ask the system (`clippy.toml`).
+#![allow(clippy::disallowed_methods)]
+
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
