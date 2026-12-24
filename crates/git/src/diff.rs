@@ -1,11 +1,14 @@
-//! What a diff is asked with, and what its answer is before it becomes rows
-//! ([`trunkr_core::diff_lines`]).
+//! One file's diff: what it is asked with, what its answer is before it becomes rows
+//! ([`trunkr_core::diff_lines`]), and one hunk of it staged or taken back.
 
 use std::fs;
 use std::path::Path;
 
-use trunkr_core::diff_lines::{DiffLine, added_lines};
+use trunkr_core::diff_lines::{DiffLine, added_lines, diff_lines};
 use trunkr_core::home::same_path;
+
+use crate::run::{Call, FILE, LOCAL, WRITE, Watch};
+use crate::service::{Git, RepoAt, failure, not_run};
 
 /// In front of every diff. `--no-optional-locks`: no `index.lock`, which would race an agent's own
 /// git in the worktree. The others keep a repository's config from starting a program, from
@@ -38,8 +41,42 @@ pub fn is_linked_git_dir(git_dir: &str, common: &str) -> bool {
     parent.is_some_and(|parent| same_path(parent, &worktrees, cfg!(windows)))
 }
 
-/// Above this a diff is not shown ([`crate::run::FILE`] keeps no more).
-pub const MAX_DIFF_BYTES: usize = crate::run::FILE.max_out;
+/// Above this a diff is not shown ([`FILE`] keeps no more).
+pub const MAX_DIFF_BYTES: usize = FILE.max_out;
+
+/// Behind [`DIFF_ARGS`] for a diff that is read here: the user's own settings change neither what
+/// the parser reads nor what [`Git::stage_hunk`] hands back to git. The whole ids say later whether
+/// the file is still the one that was shown.
+const PATCH_ARGS: [&str; 6] =
+    ["--full-index", "-U3", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", "-M"];
+
+/// Which two versions of a file a diff compares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// A file git does not track: all of it is added.
+    New,
+    /// The file as it is with what is staged.
+    Unstaged,
+    /// What is staged with the last commit.
+    Staged,
+    /// A commit with `parent`, or with nothing when it has none.
+    Commit { id: String, parent: Option<String> },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileDiff {
+    pub rows: Vec<DiffLine>,
+    /// git's own text, where one of its hunks can be staged or taken back. Which one is counted as
+    /// the hunk headers in `rows`.
+    pub patch: Option<String>,
+    /// Said in place of rows.
+    pub note: Option<&'static str>,
+}
+
+const TOO_LARGE: &str = "Too large to show";
+const BINARY: &str = "Binary file";
+const EMPTY: &str = "Empty file";
+const FILE_MOVED: &str = "The file changed. Look again";
 
 /// Whether `text` is a full commit id, as git prints it (SHA-1 or SHA-256). Anything else in front
 /// of `--` could be read as an option or a ref.
@@ -65,13 +102,168 @@ pub fn untracked_lines(root: &str, file: &str) -> Result<Vec<DiffLine>, &'static
         return Err("Not a plain file");
     }
     if meta.len() > MAX_DIFF_BYTES as u64 {
-        return Err("Too large to show");
+        return Err(TOO_LARGE);
     }
     let bytes = fs::read(&path).map_err(unreadable)?;
     if bytes.contains(&0) {
-        return Err("Binary file");
+        return Err(BINARY);
     }
     Ok(added_lines(&String::from_utf8_lossy(&bytes)))
+}
+
+impl Git {
+    /// The diff of one file, and of a renamed one with its old path `from`. A file without rows has a
+    /// note instead.
+    pub fn file_diff(
+        &self,
+        at: &RepoAt,
+        side: &Side,
+        path: &str,
+        from: Option<&str>,
+        watch: &Watch,
+    ) -> Result<FileDiff, String> {
+        self.gate(&at.root)?;
+        let between = match side {
+            Side::New => {
+                return Ok(match untracked_lines(&at.root, path) {
+                    Ok(rows) if rows.is_empty() => noted(EMPTY),
+                    Ok(rows) => FileDiff { rows, ..FileDiff::default() },
+                    Err(note) => noted(note),
+                });
+            }
+            Side::Unstaged => vec![],
+            Side::Staged => vec!["--cached"],
+            Side::Commit { id, parent } => {
+                let parent = parent.as_deref().unwrap_or_else(|| empty_tree(id));
+                if !is_object_id(id) || !is_object_id(parent) {
+                    return Err("This is not a commit".into());
+                }
+                vec![parent, id.as_str()]
+            }
+        };
+        // Both names of a rename, or git shows one file gone and another one new.
+        let args = [
+            &["-c", "diff.suppressBlankEmpty=false", "--literal-pathspecs"],
+            &DIFF_ARGS[..],
+            &PATCH_ARGS,
+            &between,
+            &["--", path],
+            from.as_slice(),
+        ]
+        .concat();
+        let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &FILE) };
+        let out = self.run(&call).map_err(not_run)?;
+        if out.code != 0 {
+            return Err(failure(&out.stderr, "git diff failed"));
+        }
+        Ok(if out.cut { noted(TOO_LARGE) } else { file_diff(out.stdout) })
+    }
+
+    /// Stages the hunk number `hunk` of an unstaged diff, or takes that one of a staged diff back.
+    /// Nothing happens when what is staged is not what the diff was read with.
+    pub fn stage_hunk(
+        &self,
+        at: &RepoAt,
+        side: &Side,
+        path: &str,
+        diff: &FileDiff,
+        hunk: usize,
+    ) -> Result<(), String> {
+        self.gate(&at.root)?;
+        let patch = diff.patch.as_deref();
+        let Some((patch, one)) = patch.and_then(|patch| Some((patch, hunk_patch(patch, hunk)?)))
+        else {
+            return Err("This cannot be staged in parts".into());
+        };
+        let apply = ["apply", "--cached", "--whitespace=nowarn", "--no-ignore-whitespace"];
+        let (reverse, staged): (&[&str], _) = match side {
+            Side::Unstaged => (&["-"], blob_ids(patch).map(|(old, _)| old)),
+            Side::Staged => (&["--reverse", "-"], blob_ids(patch).map(|(_, new)| new)),
+            Side::New | Side::Commit { .. } => {
+                return Err("This cannot be staged in parts".into());
+            }
+        };
+        // git would take the same lines elsewhere in the file for the ones meant.
+        let args = ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path];
+        let now = self.run(&Call::new(&args, &at.root, &LOCAL)).map_err(not_run)?;
+        if staged.is_none() || now.stdout.split(' ').nth(1) != staged {
+            return Err(FILE_MOVED.into());
+        }
+        let args = [&apply[..], reverse].concat();
+        let call = Call { stdin: Some(one.as_bytes()), ..Call::new(&args, &at.root, &WRITE) };
+        let out = self.write(&call).map_err(not_run)?;
+        if out.code == 0 {
+            return Ok(());
+        }
+        let moved = ["does not apply", "does not exist in index", "does not match index"];
+        if moved.iter().any(|said| out.stderr.contains(said)) {
+            return Err(FILE_MOVED.into());
+        }
+        Err(failure(&out.stderr, "git apply failed"))
+    }
+}
+
+fn noted(note: &'static str) -> FileDiff {
+    FileDiff { note: Some(note), ..FileDiff::default() }
+}
+
+/// The tree without a file, which git knows in every repository: in the ids' own length.
+fn empty_tree(id: &str) -> &'static str {
+    match id.len() {
+        64 => "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+        _ => "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    }
+}
+
+/// git's answer as it is shown.
+fn file_diff(text: String) -> FileDiff {
+    if is_binary_diff(&text) {
+        return noted(BINARY);
+    }
+    let rows = diff_lines(&text);
+    let head = || text.lines().take_while(|line| !line.starts_with("@@"));
+    let says = |start: &str| head().any(|line| line.starts_with(start));
+    if rows.is_empty() {
+        return noted(if says("rename from ") {
+            "Renamed without a change"
+        } else if says("new file mode ") || says("deleted file mode ") {
+            EMPTY
+        } else if says("old mode ") {
+            "Only its mode changed"
+        } else {
+            "No changes left"
+        });
+    }
+    // A plain change of a plain file. With a new name or a new mode a hunk would take that along, and
+    // text that was not UTF-8 would go back as something else.
+    let plain = head().skip(1).all(|line| {
+        let index = line.starts_with("index ") && line.contains(" 100");
+        index || line.starts_with("--- a/") || line.starts_with("+++ b/") || is_quoted(line)
+    });
+    let one = text.lines().filter(|line| line.starts_with("diff ")).count() == 1;
+    let patch = (plain && one && !text.contains('\u{fffd}')).then_some(text);
+    FileDiff { rows, patch, note: None }
+}
+
+/// The two lines with the names, where git wrote an odd one as a quoted string.
+fn is_quoted(line: &str) -> bool {
+    line.starts_with("--- \"a/") || line.starts_with("+++ \"b/")
+}
+
+/// The ids of both versions, from `index <old>..<new> <mode>`.
+fn blob_ids(patch: &str) -> Option<(&str, &str)> {
+    let index = patch.lines().find_map(|line| line.strip_prefix("index "))?;
+    index.split(' ').next()?.split_once("..")
+}
+
+/// The file's header and its hunk number `hunk`: a patch of its own.
+pub fn hunk_patch(patch: &str, hunk: usize) -> Option<String> {
+    // Every line of a hunk has a marker in front, so an `@@` there is a header.
+    let mut starts: Vec<usize> = patch.match_indices("\n@@").map(|(at, _)| at + 1).collect();
+    let head = &patch[..*starts.first()?];
+    starts.push(patch.len());
+    let (from, to) = (*starts.get(hunk)?, *starts.get(hunk + 1)?);
+    Some(format!("{head}{}", &patch[from..to]))
 }
 
 #[cfg(test)]
@@ -134,5 +326,57 @@ mod tests {
             std::os::unix::fs::symlink(tmp.path(), root.join("dir")).unwrap();
             assert_eq!(read("dir/outside.txt"), Err("Not a plain file"));
         }
+    }
+    const HEAD: &str = "diff --git a/x b/x\nindex aaa..bbb 100644\n--- a/x\n+++ b/x\n";
+    const HUNKS: [&str; 3] = [
+        "@@ -1,2 +1,2 @@\n-a\n+@@ b\n c\n",
+        "@@ -9 +9 @@ fn x\n-d\n+e\n",
+        "@@ -20,0 +21 @@\n+f\n\\ No newline at end of file\n",
+    ];
+
+    #[test]
+    fn one_hunk_is_cut_out_with_the_header() {
+        let patch = format!("{HEAD}{}", HUNKS.concat());
+        for (n, hunk) in HUNKS.iter().enumerate() {
+            assert_eq!(hunk_patch(&patch, n), Some(format!("{HEAD}{hunk}")));
+        }
+        assert_eq!(hunk_patch(&patch, 3), None);
+        assert_eq!(hunk_patch(HEAD, 0), None);
+        assert_eq!(blob_ids(&patch), Some(("aaa", "bbb")));
+    }
+
+    #[test]
+    fn only_a_plain_change_can_be_staged_in_parts() {
+        let diff = |head: &str| file_diff(format!("diff --git a/x b/x\n{head}{}", HUNKS[0]));
+        let names = "--- a/x\n+++ b/x\n";
+        let plain = diff(&format!("index aaa..bbb 100755\n{names}"));
+        assert_eq!((plain.rows.len(), plain.note), (4, None));
+        assert!(plain.patch.is_some());
+        let odd = "index aaa..bbb 100644\n--- \"a/\\tx\"\n+++ \"b/\\tx\"\n";
+        assert!(diff(odd).patch.is_some());
+        for head in [
+            format!("new file mode 100644\nindex 000..bbb\n--- /dev/null\n+++ b/x\n"),
+            format!("old mode 100644\nnew mode 100755\nindex aaa..bbb\n{names}"),
+            format!("similarity index 90%\nrename from y\nrename to x\nindex a..b 100644\n{names}"),
+            format!("index aaa..bbb 160000\n{names}"),
+            format!("index aaa..bbb 120000\n{names}"),
+        ] {
+            let found = diff(&head);
+            assert_eq!((found.rows.len(), found.patch), (4, None), "{head}");
+        }
+        let lossy = file_diff(format!("{HEAD}@@ -1 +1 @@\n-a\n+\u{fffd}\n"));
+        assert_eq!((lossy.rows.len(), lossy.patch), (3, None));
+    }
+
+    #[test]
+    fn a_diff_without_lines_says_why() {
+        let note = |head: &str| file_diff(format!("diff --git a/x b/x\n{head}")).note;
+        let binary = "index aaa..bbb 100644\nBinary files a/x and b/x differ\n";
+        assert_eq!(note(binary), Some("Binary file"));
+        let renamed = "similarity index 100%\nrename from y\nrename to x\n";
+        assert_eq!(note(renamed), Some("Renamed without a change"));
+        assert_eq!(note("old mode 100644\nnew mode 100755\n"), Some("Only its mode changed"));
+        assert_eq!(note("new file mode 100644\nindex 000..e69\n"), Some("Empty file"));
+        assert_eq!(file_diff(String::new()).note, Some("No changes left"));
     }
 }

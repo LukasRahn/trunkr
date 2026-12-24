@@ -20,7 +20,7 @@
 //! The service works per repository, not per pane: which pane is in which repository, the poll and
 //! the status cache come with the badge. After an action, its caller refreshes the status.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -181,6 +181,8 @@ pub struct Git {
     trust: Arc<Mutex<TrustStore>>,
     /// Locked before `trust` where both are needed.
     linked: Mutex<Linked>,
+    /// The checkouts whose new folders are listed as one row each ([`crate::changes`]).
+    pub(crate) whole_folders: Mutex<HashSet<String>>,
 }
 
 /// What this run knows of the trusted repositories' worktrees, by the keys of the trust list. In
@@ -217,7 +219,7 @@ impl Git {
             let store = trust.clone();
             thread::spawn(move || forget_gone(&store, &read));
         }
-        Git { run, trust, linked: Mutex::default() }
+        Git { run, trust, linked: Mutex::default(), whole_folders: Mutex::default() }
     }
 
     /// The ONLY way to git: every call gets the guard in front.
@@ -657,7 +659,7 @@ impl Git {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
