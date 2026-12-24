@@ -179,7 +179,8 @@ impl Launcher {
     /// holds askpass's socket and the SSH exit relay's captures; `None`: none of them.
     pub fn new(config: &Config, run: Option<String>, data_dir: Option<&Path>) -> Launcher {
         let inherited = crate::pulse::inherited_claude_config_dir().map(|(_, absolute)| absolute);
-        let scrub = scrub_claude_dir(inherited.as_deref(), &crate::pulse::profile_roots());
+        let profiles = trunkr_home().map(|home| home.join("claude-profiles"));
+        let scrub = profiles.is_some_and(|root| scrub_claude_dir(inherited.as_deref(), &root));
         if scrub {
             log::info!("CLAUDE_CONFIG_DIR inherited from a Trunkr pane: the panes go without");
         }

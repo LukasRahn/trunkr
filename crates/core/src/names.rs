@@ -104,12 +104,10 @@ pub const OLD_DATA_DIR: &str = "manifold-native";
 pub const FORMER_APP: &str = "Manifold";
 /// Its program on Linux.
 pub const FORMER_APP_BINARY: &str = "manifold-native";
-/// Its folder in the user's home, with its accounts' Claude folders.
-pub const OLD_HOME_DIR: &str = ".manifold";
 pub const FORMER_CLAUDE_SETTINGS_BACKUP: &str = "settings.json.manifold.bak";
 pub const FORMER_PART_PREFIX: &str = ".manifold-part-";
 pub const FORMER_PULSE_OSC: &str = "manifold;";
-pub const FORMER_PULSE_DIR: &str = "manifold-pulse";
+pub const OLD_PULSE_DIR: &str = "manifold-pulse";
 pub const FORMER_OPENCODE_PLUGIN: &str = "manifold-pulse.js";
 pub const FORMER_VAR_PREFIX: &str = "MANIFOLD_";
 pub const FORMER_PANE_VAR: &str = "MANIFOLD";

@@ -395,16 +395,15 @@ pub fn pane_env(
     env
 }
 
-/// Whether an inherited `CLAUDE_CONFIG_DIR` must be dropped: when it lies inside one of
-/// `profiles_roots`, Trunkr's own `claude-profiles` folder and the former app's (the folders
-/// themselves included), it is one pane's Claude account, handed down because the app was started
-/// from that pane — every pane here would log in as it. A folder of the user's own, anywhere else,
-/// stays. `dir` is taken as absolute (the caller makes it so); `..` counts.
-pub fn scrub_claude_dir(dir: Option<&str>, profiles_roots: &[PathBuf]) -> bool {
+/// Whether an inherited `CLAUDE_CONFIG_DIR` must be dropped: when it lies inside Trunkr's own
+/// `claude-profiles` folder (the folder itself included), it is one pane's Claude account, handed
+/// down because the app was started from that pane — every pane here would log in as it. A folder
+/// of the user's own, anywhere else, stays. `dir` is taken as absolute (the caller makes it so);
+/// `..` counts.
+pub fn scrub_claude_dir(dir: Option<&str>, profiles_root: &Path) -> bool {
     let Some(dir) = dir.map(str::trim).filter(|d| !d.is_empty()) else { return false };
-    let dir = lexical(Path::new(dir));
     // Component-wise: a sibling like `claude-profiles-backup` is not inside.
-    profiles_roots.iter().any(|root| dir.starts_with(lexical(root)))
+    lexical(Path::new(dir)).starts_with(lexical(profiles_root))
 }
 
 /// `path` with `.` and `..` worked out on the text, as Node's `path.resolve` does.
@@ -893,14 +892,13 @@ mod tests {
 
     #[test]
     fn only_a_claude_dir_inside_the_profiles_is_dropped() {
-        let roots = ["/h/.trunkr/claude-profiles", "/h/.former/claude-profiles"].map(PathBuf::from);
+        let root = Path::new("/h/.trunkr/claude-profiles");
         for inside in [
             "/h/.trunkr/claude-profiles/acc-1",
             "/h/.trunkr/claude-profiles",
             " /h/.trunkr/claude-profiles/a/./b ",
-            "/h/.former/claude-profiles/acc-1",
         ] {
-            assert!(scrub_claude_dir(Some(inside), &roots), "{inside:?}");
+            assert!(scrub_claude_dir(Some(inside), root), "{inside:?}");
         }
         for outside in [
             "/h/.trunkr/claude-profiles-backup/x",
@@ -909,9 +907,9 @@ mod tests {
             "",
             "  ",
         ] {
-            assert!(!scrub_claude_dir(Some(outside), &roots), "{outside:?}");
+            assert!(!scrub_claude_dir(Some(outside), root), "{outside:?}");
         }
-        assert!(!scrub_claude_dir(None, &roots));
+        assert!(!scrub_claude_dir(None, root));
     }
 
     #[test]

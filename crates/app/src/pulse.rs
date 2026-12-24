@@ -118,12 +118,6 @@ fn former_app_here() -> bool {
     places.into_iter().any(|place| place.try_exists().unwrap_or(true))
 }
 
-/// The folders whose folders are login accounts' Claude folders: this app's, and the former app's.
-pub(crate) fn profile_roots() -> Vec<PathBuf> {
-    let homes = [trunkr_home(), home_dir().map(|home| home.join(names::OLD_HOME_DIR))];
-    homes.into_iter().flatten().map(|home| home.join("claude-profiles")).collect()
-}
-
 /// A failed click of the Pulse switch, and the state the switch goes back to.
 pub struct Failed {
     click: u64,
@@ -202,15 +196,17 @@ fn tighten_home(dir: &Path) {
     }
 }
 
-/// Claude Code's own folder: `CLAUDE_CONFIG_DIR`, unless that is one of Trunkr's account profiles
-/// (or one from under its former name), else `~/.claude`.
+/// Claude Code's own folder: `CLAUDE_CONFIG_DIR`, unless that is one of Trunkr's account profiles,
+/// else `~/.claude`.
 pub fn claude_dir() -> Option<PathBuf> {
-    let home = home_dir()?;
+    let home = trunkr_home()?;
     let inherited = inherited_claude_config_dir();
     let own = inherited.as_ref().map(|(_, absolute)| absolute.as_str());
     Some(match inherited {
-        Some((dir, _)) if !scrub_claude_dir(own, &profile_roots()) => PathBuf::from(dir),
-        _ => home.join(".claude"),
+        Some((dir, _)) if !scrub_claude_dir(own, &home.join("claude-profiles")) => {
+            PathBuf::from(dir)
+        }
+        _ => home_dir()?.join(".claude"),
     })
 }
 

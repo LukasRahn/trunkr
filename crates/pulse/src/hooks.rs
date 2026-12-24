@@ -20,7 +20,7 @@ use crate::uninstall::subfolders;
 /// Every command of ours contains it: it is the folder the hook is installed in.
 pub const MARKER: &str = names::PULSE_DIR;
 /// Every command of the former app's hook contains it.
-pub const FORMER_MARKER: &str = names::FORMER_PULSE_DIR;
+pub const FORMER_MARKER: &str = names::OLD_PULSE_DIR;
 
 /// The hook. Subagents' calls repeat the main agent's line (#457).
 pub const HOOK_JS: &str = include_str!("../hook.cjs");
@@ -289,22 +289,20 @@ fn command_safe(hook: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Takes our groups out of `dir`'s settings.json; a missing file stays missing.
+/// Takes our groups out of `dir`'s settings.json, and the former app's, for "Delete my data", which
+/// deletes both hooks: a registration left without its file fails at every event. A missing file
+/// stays missing.
 pub fn unregister(dir: &Path) -> io::Result<()> {
-    update(dir, remove)
+    update(dir, |settings| remove_marked(&remove(settings), FORMER_MARKER))
 }
 
-/// Takes the former app's hook out of `dir`'s settings.json: only where that app is gone.
-pub fn unregister_former(dir: &Path) -> io::Result<()> {
-    update(dir, |settings| remove_marked(settings, FORMER_MARKER))
-}
-
-/// [`unregister_former`] in `claude_dir` and in every login profile of `profiles`: with the former
-/// app gone, its hook only costs a start of Node at every event. The hook's file stays: a Claude
-/// Code that has been running since still calls it. Best effort, as [`refresh`].
+/// Takes the former app's hook, and no other, out of the settings.json of `claude_dir` and of every
+/// login profile of `profiles`: only where that app is gone, as its hook then only costs a start of
+/// Node at every event. The hook's file stays: a Claude Code that has been running since still
+/// calls it. Best effort, as [`refresh`].
 pub fn retire_former(claude_dir: &Path, profiles: &[PathBuf]) {
     for dir in profiles.iter().map(PathBuf::as_path).chain([claude_dir]) {
-        let _ = unregister_former(dir);
+        let _ = update(dir, |settings| remove_marked(settings, FORMER_MARKER));
     }
 }
 
@@ -340,11 +338,11 @@ pub fn enable(claude_dir: &Path, profiles: &[PathBuf]) -> io::Result<()> {
 /// profile that cannot be written keeps the hook copy: it may still name it, and Claude Code would
 /// fail on every event there without it.
 pub fn disable(claude_dir: &Path, profiles: &[PathBuf], profiles_root: &Path) -> io::Result<()> {
-    unregister(claude_dir)?;
+    update(claude_dir, remove)?;
     let mut all_out = true;
     let on_disk = subfolders(profiles_root);
     for dir in profiles.iter().chain(&on_disk) {
-        all_out &= unregister(dir).is_ok();
+        all_out &= update(dir, remove).is_ok();
     }
     if all_out {
         let _ = fs::remove_file(hook_path(claude_dir));
@@ -371,7 +369,8 @@ pub fn refresh(claude_dir: &Path, profiles: &[PathBuf]) -> io::Result<()> {
 mod tests {
     use super::{
         FORMER_MARKER, HOOK_JS, Settings, add, disable, enable, groups, hook_path, install_into,
-        is_ours, node_normalize, read_settings, refresh, remove, retire_former, write_settings,
+        is_ours, node_normalize, read_settings, refresh, remove, retire_former, unregister,
+        write_settings,
     };
     use serde_json::{Map, Value, json};
     use std::fs;
@@ -388,7 +387,7 @@ mod tests {
             osc(names::PULSE_OSC),
             osc(names::FORMER_PULSE_OSC),
             format!("path.join(BASE, '{}')", names::PULSE_DIR),
-            format!("FORMER_DIR = '{}'", names::FORMER_PULSE_DIR),
+            format!("FORMER_DIR = '{}'", names::OLD_PULSE_DIR),
             var(names::PANE_ID_VAR),
             var(names::USAGE_VAR),
             var(names::QUEUE_DIR_VAR),
@@ -638,6 +637,12 @@ mod tests {
         disable(&claude, &[], &dir.path().join("claude-profiles")).unwrap();
         assert_eq!(Value::Object(read_settings(&claude).unwrap()), theirs);
         assert_eq!(fs::read_to_string(&former_hook).unwrap(), "theirs");
+
+        // Only the deletion of all data, which deletes both hooks' files, takes both out.
+        enable(&claude, &[]).unwrap();
+        unregister(&claude).unwrap();
+        let rest = json!({"model": "opus", "hooks": {"Stop": [foreign("a")]}});
+        assert_eq!(Value::Object(read_settings(&claude).unwrap()), rest);
     }
 
     /// The former app gone: its hook leaves the settings and ours stays, once in each event. Its

@@ -273,7 +273,7 @@ pub(crate) fn read_json(path: &Path) -> Option<Value> {
 /// The last reading of the account in `profile`: the hook keeps it in its folder there, and so does
 /// the former app's hook, in its own; the newer of the two.
 fn last_usage(profile: &Path) -> Option<Usage> {
-    [names::PULSE_DIR, names::FORMER_PULSE_DIR]
+    [names::PULSE_DIR, names::OLD_PULSE_DIR]
         .into_iter()
         .filter_map(|dir| read_json(&profile.join(dir).join("usage-cache.json")))
         .filter_map(|cache| parse_usage_cache(&cache))
@@ -548,11 +548,11 @@ mod tests {
         };
         let week = || last_usage(profile.path()).map(|usage| usage.limits[0].pct);
         assert_eq!(week(), None);
-        reading(names::FORMER_PULSE_DIR, 5, 40);
+        reading(names::OLD_PULSE_DIR, 5, 40);
         assert_eq!(week(), Some(40));
         reading(names::PULSE_DIR, 9, 41);
         assert_eq!(week(), Some(41));
-        reading(names::FORMER_PULSE_DIR, 12, 42);
+        reading(names::OLD_PULSE_DIR, 12, 42);
         assert_eq!(week(), Some(42));
     }
 
