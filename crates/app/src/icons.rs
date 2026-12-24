@@ -146,6 +146,14 @@ pub const MORE: &[u8] = line_icon!(
     r#"<circle cx="12" cy="12" r="1"/>"#,
     r#"<circle cx="19" cy="12" r="1"/>"#
 );
+/// A trunk with one branch joining it: a checkout.
+pub const BRANCH: &[u8] = line_icon!(
+    r#"<circle cx="6" cy="5" r="2"/>"#,
+    r#"<circle cx="6" cy="19" r="2"/>"#,
+    r#"<circle cx="17" cy="7" r="2"/>"#,
+    r#"<path d="M6 7v10"/>"#,
+    r#"<path d="M17 9v1a4 4 0 0 1-4 4H6"/>"#
+);
 /// A sheet with a folded corner: the Files tab, a file open as a document.
 pub const FILE: &[u8] = line_icon!(
     r#"<path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/>"#,

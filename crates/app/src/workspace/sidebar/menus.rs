@@ -166,7 +166,7 @@ impl Workspace {
         let mut items = vec![off(self.agent_menu(&place, cx)), off(self.terminal_item(&place, cx))];
         items.extend(self.new_worktree_item(at, cx));
         if trouble == Some(Trouble::Untrusted) {
-            items.push(item("Trust\u{2026}", on(Workspace::ask_trust), cx));
+            items.push(item("Trust\u{2026}", on(Workspace::ask_project_trust), cx));
         }
         let find = if missing { "Find folder\u{2026}" } else { "Change folder\u{2026}" };
         let hide = if hidden { "Show again" } else { "Hide" };

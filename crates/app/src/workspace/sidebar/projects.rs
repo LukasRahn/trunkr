@@ -485,7 +485,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 match act {
-                    Trouble::Untrusted => this.ask_trust(&project, window, cx),
+                    Trouble::Untrusted => this.ask_project_trust(&project, window, cx),
                     _ => this.pick_project_folder(&project, window, cx),
                 }
             }))
@@ -513,8 +513,8 @@ impl Workspace {
             .child(word)
     }
 
-    /// How far checkout `spot` is ahead of its upstream and behind it, where an open pane's branch
-    /// chip knows. Nothing is asked for it.
+    /// How far checkout `spot` is ahead of its upstream and behind it, while a pane is open there:
+    /// the panes' poll knows it, and nothing is asked for it here.
     fn distance(&self, spot: (usize, usize)) -> Option<SharedString> {
         let folder = &self.projects.built[spot.0].checkouts[spot.1].folder;
         let here = |p: &&crate::workspace::Pane| {
@@ -739,14 +739,17 @@ mod tests {
         let fix = format!("checkout-shop-{}", all[1]);
         draw(cx);
         assert!(row_of(&fix, cx).is_none());
-        click("trouble-shop", cx);
-        cx.update(|_, cx| {
-            let ws = view.read(cx);
-            assert_eq!(ws.overlay.read(cx).dialog_count(), 1);
-            assert_eq!(ws.trusted_root("shop"), None);
-        });
-        cx.simulate_keystrokes("tab enter");
-        cx.run_until_parked();
+        // An Enter meant for something else trusts nothing.
+        for answer in ["enter", "tab enter"] {
+            click("trouble-shop", cx);
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                assert_eq!(ws.overlay.read(cx).dialog_count(), 1);
+                assert_eq!(ws.trusted_root("shop"), None, "before {answer}");
+            });
+            cx.simulate_keystrokes(answer);
+            cx.run_until_parked();
+        }
         draw(cx);
         assert!(row_of(&fix, cx).is_some(), "its worktree has no row");
         assert!(row_of("trouble-shop", cx).is_none());

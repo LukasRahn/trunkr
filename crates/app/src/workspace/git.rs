@@ -17,13 +17,16 @@ use trunkr_core::git_names::{validate_branch_name, worktree_slug};
 use trunkr_core::home::same_path;
 use trunkr_core::layout::{Dir, PaneId};
 use trunkr_core::pane_names::pick_name;
+use trunkr_core::picker::label_from_cwd;
+use trunkr_core::projects::Trouble;
+use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_git::run::run_git;
 use trunkr_git::service::{Git, NoRoot, PaneRoot, Trust};
 use trunkr_git::status::{GitStatus, RepoStatus, menu_head, tag_text};
 use trunkr_git::trust::TrustStore;
 use trunkr_ui::{
-    CheckText, MenuFamily, MenuItem, PromptOptions, confirm, flash_refused, open_dropdown, prompt,
+    CheckText, MenuFamily, MenuItem, PromptOptions, agree, flash_refused, open_dropdown, prompt,
     toast, toast_refused,
 };
 
@@ -209,6 +212,25 @@ fn branch_check() -> CheckText {
 /// Said when the pane went to another folder while the question was up.
 const TRUST_CHANGED: &str = "The folder changed. Try again";
 
+/// Asks whether the user vouches for the repository called `name`, and runs `yes` if so. `which`:
+/// the folder, where the user did not add it themselves.
+pub(super) fn ask_trust(
+    name: &str,
+    which: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+    yes: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    let title = format!("Trust \u{201c}{}\u{201d}?", visible_name(name));
+    let why = Trouble::Untrusted.tip("", false);
+    let body = which.map_or_else(|| why.clone(), |which| format!("{which}\n{why}"));
+    agree(window, cx, title, body, "Trust", "Not now", move |agreed, window, cx| {
+        if agreed {
+            yes(window, cx);
+        }
+    });
+}
+
 /// What a menu entry asks of the workspace.
 #[derive(Clone, Copy)]
 enum Job {
@@ -246,7 +268,7 @@ impl Workspace {
     ) {
         let pane = self.panes.get(&self.active);
         let Some(at) = pane.and_then(|p| p.git.pane_root()) else { return };
-        self.ask_trust(self.active, &at.root, window, cx);
+        self.ask_pane_trust(self.active, &at.root, window, cx);
     }
 
     /// Asks every pane's repository now, and [`POLL`] after each round has answered: slow repos
@@ -377,9 +399,9 @@ impl Workspace {
             GitStatus::Untrusted { root } => {
                 let named = root.clone();
                 let ask = move |window: &mut Window, cx: &mut App| {
-                    let _ = this.update(cx, |ws, cx| ws.ask_trust(pane, &named, window, cx));
+                    let _ = this.update(cx, |ws, cx| ws.ask_pane_trust(pane, &named, window, cx));
                 };
-                let tip = format!("Git is off here until you trust {root}");
+                let tip = format!("Git is off here until you trust {}", visible_name(root));
                 Some(MenuItem::item("Trust this folder\u{2026}", ask).tip(tip))
             }
             GitStatus::Repo(s) => {
@@ -506,22 +528,24 @@ impl Workspace {
         }
     }
 
-    /// Asks whether the user vouches for the pane's repository `root`, by name: git runs what a
-    /// repository tells it to. A folder that only the pane's own output named says so.
-    fn ask_trust(&mut self, pane: PaneId, root: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks whether the user vouches for the pane's repository `root`, whose folder it names. One
+    /// that only the pane's own output named says so.
+    fn ask_pane_trust(
+        &mut self,
+        pane: PaneId,
+        root: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let at = self.panes.get(&pane).and_then(|p| p.git.pane_root());
         let Some(at) = at.filter(|at| at.root == root) else {
             return flash_refused(window, cx, TRUST_CHANGED);
         };
         let from = if at.reported { "The program in this pane reported " } else { "" };
-        let body = format!("{from}{root}\nA repository can make git run its own commands.");
-        let (this, root) = (cx.entity().downgrade(), root.to_owned());
-        confirm(window, cx, "Trust this folder?", body, "Trust", "Cancel", {
-            move |yes, window, cx| {
-                if yes {
-                    let _ = this.update(cx, |ws, cx| ws.trust_repo(pane, &root, window, cx));
-                }
-            }
+        let which = format!("{from}{}", visible_name(root));
+        let (this, named) = (cx.entity().downgrade(), root.to_owned());
+        ask_trust(&label_from_cwd(root), Some(which), window, cx, move |window, cx| {
+            let _ = this.update(cx, |ws, cx| ws.trust_repo(pane, &named, window, cx));
         });
     }
 

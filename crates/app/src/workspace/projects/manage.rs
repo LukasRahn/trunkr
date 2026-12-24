@@ -9,7 +9,7 @@ use gpui::{Context, PathPromptOptions, Window};
 use serde_json::Value;
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::path_links::{is_network_path, remap_path};
-use trunkr_core::projects::{self, GitState, Place, Project, Trouble, checkout_name};
+use trunkr_core::projects::{self, GitState, Place, Project, checkout_name};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::workspaces::{self, MAX_WORKSPACES};
 use trunkr_core::{home::same_path, layout::PaneId};
@@ -20,6 +20,7 @@ use super::WINDOWS;
 use super::watch::is_whole;
 use crate::config::{self, AppConfig};
 use crate::workspace::Workspace;
+use crate::workspace::git::ask_trust;
 use crate::workspace::saved::{names, new_id};
 
 const REMOVED: &str = "This project was removed";
@@ -30,21 +31,18 @@ impl Workspace {
         self.projects.built.iter().find(|p| p.entries.iter().any(|entry| entry == id))
     }
 
-    pub(in crate::workspace) fn ask_trust(
+    /// "Trust…": whether the user vouches for project `id`'s repository.
+    pub(in crate::workspace) fn ask_project_trust(
         &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(project) = self.project_of_entry(id) else { return };
-        let title = format!("Trust \u{201c}{}\u{201d}?", visible_name(&project.name));
-        let (id, folder) = (id.to_owned(), project.folder.clone());
-        let body = Trouble::Untrusted.tip(&folder, false);
+        let (name, id, folder) = (project.name.clone(), id.to_owned(), project.folder.clone());
         let this = cx.weak_entity();
-        confirm(window, cx, title, body, "Trust", "Not now", move |yes, window, cx| {
-            if yes {
-                let _ = this.update(cx, |ws, cx| ws.trust_project(&id, folder, window, cx));
-            }
+        ask_trust(&name, None, window, cx, move |window, cx| {
+            let _ = this.update(cx, |ws, cx| ws.trust_project(&id, folder, window, cx));
         });
     }
 
