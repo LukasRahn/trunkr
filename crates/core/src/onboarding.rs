@@ -524,7 +524,7 @@ pub fn tour_steps(
         step(
             "agents",
             "Agents at a glance",
-            "Each pane can run its own Claude account. Pulse shows who needs you.",
+            "Each pane runs its own agent and account. A mark shows who needs you.",
             vec![],
             Pane,
         ),
@@ -538,7 +538,7 @@ pub fn tour_steps(
         step(
             "settings",
             "Make it yours",
-            "Themes, shells, keys, Claude accounts and SSH hosts.",
+            "Themes, shells, keys, agents and SSH hosts.",
             app_key("settings", "open settings"),
             SettingsNav,
         ),
