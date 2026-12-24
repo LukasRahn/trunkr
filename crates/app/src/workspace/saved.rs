@@ -419,16 +419,16 @@ impl Workspace {
         let existing = saved_config(cx).map(|c| names(&c, None)).unwrap_or_default();
         let validate: CheckText = Rc::new(move |name: &str| {
             let existing: Vec<&str> = existing.iter().map(String::as_str).collect();
-            match workspaces::validate_unique_name(name, &existing, "workspace") {
+            match workspaces::validate_unique_name(name, &existing, "saved tab") {
                 Some(message) => Err(message.into()),
                 None => Ok(()),
             }
         });
         let opts = PromptOptions {
-            title: "Name this workspace".into(),
+            title: "Save tab".into(),
             initial: "".into(),
             placeholder: "e.g. Frontend, Agents, Server…".into(),
-            ok_label: "Create workspace".into(),
+            ok_label: "Save".into(),
             cancel_label: "Cancel".into(),
             validate: Some(validate),
         };
@@ -455,7 +455,7 @@ impl Workspace {
         // A workspace of that name may have arrived meanwhile (a sync).
         let existing = saved_config(cx).map(|c| names(&c, None)).unwrap_or_default();
         let existing: Vec<&str> = existing.iter().map(String::as_str).collect();
-        if let Some(message) = workspaces::validate_unique_name(name, &existing, "workspace") {
+        if let Some(message) = workspaces::validate_unique_name(name, &existing, "saved tab") {
             toast_refused(window, cx, message);
             return;
         }

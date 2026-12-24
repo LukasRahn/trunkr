@@ -329,3 +329,190 @@ fn folder_items(folder: &str, away: bool, cx: &Context<Workspace>) -> [MenuItem;
     let shut = away || folder.is_empty() || is_network_path(folder);
     [if shut { open.disabled() } else { open }, copy("Copy path", folder.to_owned())]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::projects::tests::{change, folders, repository, tab, window};
+    use gpui::TestAppContext;
+    use serde_json::json;
+
+    /// Each row as it reads: label, [right], (off) when greyed out, (red).
+    fn read(items: Vec<MenuItem>) -> Vec<String> {
+        let row = |i: MenuItem| match i {
+            MenuItem::Item { label, right, disabled, danger, .. } => {
+                let right = right.map(|r| format!(" [{r}]")).unwrap_or_default();
+                let off = if disabled { " (off)" } else { "" };
+                let red = if danger { " (red)" } else { "" };
+                format!("{label}{right}{off}{red}")
+            }
+            MenuItem::Submenu { label, .. } => label.to_string(),
+            MenuItem::Separator => "--".into(),
+            _ => "?".into(),
+        };
+        items.into_iter().map(row).collect()
+    }
+
+    /// The rows named `keep` of `items`: which agents and switches there are is this PC's and the
+    /// build's.
+    fn among(items: Vec<MenuItem>, keep: &[&str]) -> Vec<String> {
+        read(items).into_iter().filter(|row| keep.iter().any(|k| row.starts_with(k))).collect()
+    }
+
+    fn pick(items: Vec<MenuItem>, label: &str, cx: &mut gpui::VisualTestContext) {
+        let row = items.into_iter().find_map(|i| match i {
+            MenuItem::Item { label: l, on_select, .. } if l.as_ref() == label => Some(on_select),
+            _ => None,
+        });
+        let row = row.unwrap_or_else(|| panic!("no {label}"));
+        cx.update(|window, cx| row(window, cx));
+        cx.run_until_parked();
+    }
+
+    /// What can be done to a worktree is only on the rows of those git lists beside the project's
+    /// own folder, and only in a repository the user trusted.
+    #[gpui::test]
+    fn a_menu_offers_what_its_row_can_do(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["shop", "fix"]);
+        for trusted in [false, true] {
+            repository(&all, trusted, cx);
+            let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": all[0],
+                "grid": {"rows": 1, "cols": 1}}]);
+            let (view, cx) = window(entries, vec![tab(1, "1", &all[0], None)], cx);
+            change(&view, cx, |ws, _, cx| {
+                let keep = ["Trust", "New worktree", "Change folder", "Find folder"];
+                let project = among(ws.workspace_menu_items("shop", cx), &keep);
+                let first = if trusted { "New worktree\u{2026}" } else { "Trust\u{2026}" };
+                assert_eq!(project, [first, "Change folder\u{2026}"]);
+                let place = ws.place_at((0, 0)).unwrap();
+                let new = among(ws.new_tab_items(place, cx), &["Terminal", "New worktree"]);
+                assert_eq!(new.len(), if trusted { 2 } else { 1 }, "{new:?}");
+                let checkout = |folder: &String| RowMenu::Checkout("shop".into(), folder.clone());
+                if trusted {
+                    let remove = ["Copy branch", "Remove worktree"];
+                    let of = |ws: &Workspace, folder, cx: &mut _| {
+                        among(ws.place_menu(&checkout(folder), cx), &remove)
+                    };
+                    assert_eq!(of(ws, &all[0], cx), ["Copy branch"]);
+                    let linked = ["Copy branch", "Remove worktree\u{2026} (red)"];
+                    assert_eq!(of(ws, &all[1], cx), linked);
+                }
+            });
+        }
+    }
+
+    /// A project whose folder is not here starts nothing and says where to look for it.
+    #[gpui::test]
+    fn a_missing_projects_menu_finds_its_folder(cx: &mut TestAppContext) {
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": "/no/such/shop",
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", "/elsewhere", None)], cx);
+        change(&view, cx, |ws, _, cx| {
+            let keep = ["Terminal", "Find folder", "Change folder", "Open folder", "Hide"];
+            let menu = among(ws.workspace_menu_items("shop", cx), &keep);
+            let want = ["Terminal (off)", "Hide", "Find folder\u{2026}", "Open folder (off)"];
+            assert_eq!(menu, want);
+        });
+    }
+
+    /// #631: a project's menu has "MCP servers…", which says how many it chose and opens the dialog
+    /// that chooses them.
+    #[gpui::test]
+    fn a_projects_menu_chooses_its_mcp_servers(cx: &mut TestAppContext) {
+        if !Flags::this_build().mcp_library {
+            return;
+        }
+        let entries = json!([{"id": "a", "name": "Net", "rootCwd": "/x"}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", "/elsewhere", None)], cx);
+        let row = |cx: &mut gpui::VisualTestContext| {
+            change(&view, cx, |ws, _, cx| among(ws.workspace_menu_items("a", cx), &["MCP"]))
+        };
+        assert_eq!(row(cx), ["MCP servers\u{2026} [All]"]);
+        cx.update(|_, cx| {
+            let chosen = ["git".to_owned(), "time".to_owned()];
+            crate::mcp_library::set_workspace_choice(cx, "a", Some(&chosen));
+        });
+        assert_eq!(row(cx), ["MCP servers\u{2026} [2]"]);
+        let items = change(&view, cx, |ws, _, cx| ws.workspace_menu_items("a", cx));
+        pick(items, "MCP servers\u{2026}", cx);
+        cx.update(|_, cx| assert_eq!(view.read(cx).overlay.read(cx).dialog_count(), 1));
+    }
+
+    /// A new name reaches the entry and its open tab.
+    #[gpui::test]
+    fn a_projects_menu_renames_it(cx: &mut TestAppContext) {
+        let entries = json!([{"id": "a", "name": "Net", "rootCwd": "/x"}]);
+        let (view, cx) = window(entries, vec![tab(1, "Net", "/x", Some("a"))], cx);
+        let items = change(&view, cx, |ws, _, cx| ws.workspace_menu_items("a", cx));
+        pick(items, "Rename\u{2026}", cx);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("Web");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.projects.built[0].name, "Web");
+            assert_eq!(ws.tabs.shown_title(0), "Web");
+        });
+    }
+
+    /// #642: a tab of no project saves as it is from its row's menu, and is one of a project's then.
+    #[gpui::test]
+    fn a_loose_tab_is_saved_from_its_menu(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [solo] = &folders(&root, ["solo"]);
+        let (view, cx) = window(json!([]), vec![tab(1, "Tab 1", solo, None)], cx);
+        let items = change(&view, cx, |ws, _, cx| ws.tab_menu(1, cx));
+        let save = "Save tab\u{2026}";
+        assert_eq!(read(items.clone()), ["Rename", save, "Add as project", "--", "Close tab"]);
+        pick(items, save, cx);
+        cx.simulate_input("Solo");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let id = ws.tabs.tab(0).unwrap().workspace_id.clone().expect("the tab is not saved");
+            let saved = trunkr_core::workspaces::find(&cx.global::<AppConfig>().0.config, &id);
+            let saved = saved.unwrap();
+            assert_eq!(saved["name"], "Solo");
+            assert_eq!(trunkr_core::tree::all_leaf_ids(&saved["tree"]), ["pane-1"]);
+            assert_eq!(ws.panes_in_tab(0), [1], "the pane left its tab");
+        });
+    }
+
+    /// "Add as project" makes the folder a project under its own name, with the tab in it.
+    #[gpui::test]
+    fn a_loose_tabs_folder_becomes_a_project(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [solo] = &folders(&root, ["solo"]);
+        let (view, cx) = window(json!([]), vec![tab(1, "Tab 1", solo, None)], cx);
+        let items = change(&view, cx, |ws, _, cx| ws.tab_menu(1, cx));
+        pick(items, "Add as project", cx);
+        change(&view, cx, |ws, _, cx| {
+            assert_eq!(ws.projects.built[0].name, "solo");
+            assert_eq!(ws.place_of_tab(0).unwrap().folder, *solo);
+            // The entry is a plain terminal: nothing of the tab was saved with it.
+            assert!(ws.tabs.tab(0).unwrap().workspace_id.is_none());
+            assert_eq!(ws.addable_folder(1), None);
+            cx.notify();
+        });
+    }
+
+    /// #642: a tab whose panes are all out in windows of their own has nothing to save: the row is
+    /// greyed out, not a click that does nothing.
+    #[gpui::test]
+    fn a_tab_with_its_panes_torn_off_saves_nothing(cx: &mut TestAppContext) {
+        use crate::workspace::tearoff::tests::{setup, tear_off};
+        let (view, cx) = setup(cx);
+        cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.set_workspace(0, None)));
+        tear_off(&view, 2, cx);
+        tear_off(&view, 1, cx);
+        let rows = change(&view, cx, |ws, _, cx| {
+            let tab = ws.tabs.tab(0).expect("the tab stays");
+            assert!(panes(&tab.tree).is_empty(), "a pane is left in the tab");
+            read(ws.tab_menu(ws.panes_in_tab(0)[0], cx))
+        });
+        assert!(rows.iter().any(|r| r == "Save tab\u{2026} (off)"), "{rows:?}");
+    }
+}

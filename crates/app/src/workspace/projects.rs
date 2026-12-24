@@ -458,15 +458,62 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::pane::Shell;
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::json;
-    use trunkr_core::home::same_path;
+    use trunkr_config::repair::Platform;
     use trunkr_core::palette::ThemeId;
     use trunkr_core::theme_file::Palette;
+    use trunkr_git::run::{Call, Failed, Output};
+    use trunkr_git::service::Git;
+    use trunkr_git::trust::TrustStore;
     use trunkr_pulse::Status;
+
+    /// A git that knows one repository: `folders`, its main checkout first, the others its
+    /// worktrees on the branches "fix-1", "fix-2" and so on.
+    pub(in crate::workspace) fn repository(
+        folders: &[String],
+        trusted: bool,
+        cx: &mut TestAppContext,
+    ) {
+        let branch = |i: usize| if i == 0 { "main".to_owned() } else { format!("fix-{i}") };
+        let row = |(i, folder): (usize, &String)| {
+            format!("worktree {folder}\0HEAD abc1234\0branch refs/heads/{}\0\0", branch(i))
+        };
+        let listed: String = folders.iter().enumerate().map(row).collect();
+        let main = folders[0].clone();
+        let mut store = TrustStore::open(None, Platform::current());
+        if trusted {
+            store.trust(&main);
+        }
+        let run = move |call: &Call| {
+            let here = same_path(call.cwd, &main, WINDOWS);
+            let (code, stdout) = match call.args[2] {
+                "rev-parse" if here => (0, format!("{}\ntrue\n", call.cwd)),
+                "rev-parse" => (128, String::new()),
+                "worktree" => (0, listed.clone()),
+                _ => (0, String::new()),
+            };
+            Ok::<_, Failed>(Output { code, stdout, ..Output::default() })
+        };
+        let git = Git::new(Box::new(run), store);
+        cx.update(|cx| crate::workspace::git::use_git(git, cx));
+    }
+
+    /// `names` as folders in `root`, as paths.
+    pub(in crate::workspace) fn folders<const N: usize>(
+        root: &tempfile::TempDir,
+        names: [&str; N],
+    ) -> [String; N] {
+        let root = trunkr_git::preflight::real(root.path());
+        names.map(|name| {
+            let folder = root.join(name);
+            std::fs::create_dir(&folder).unwrap();
+            folder.to_string_lossy().into_owned()
+        })
+    }
 
     /// A project "Shop" with a second entry "API" in the same folder, and one "Docs".
     fn entries() -> Value {
@@ -481,7 +528,12 @@ mod tests {
     }
 
     /// One tab of one pane in `cwd`, as a session from before there were places has it.
-    fn tab(pane: PaneId, title: &str, cwd: &str, entry: Option<&str>) -> Tab {
+    pub(in crate::workspace) fn tab(
+        pane: PaneId,
+        title: &str,
+        cwd: &str,
+        entry: Option<&str>,
+    ) -> Tab {
         Tab {
             title: title.into(),
             tree: json!({"type": "leaf", "id": format!("pane-{pane}"), "cwd": cwd}),
@@ -491,18 +543,26 @@ mod tests {
         }
     }
 
-    /// A window on that session, no shell of which started.
     fn setup(
         cx: &mut TestAppContext,
         tabs: Vec<Tab>,
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        window(entries(), tabs, cx)
+    }
+
+    /// A window on `entries` and that session, no shell of which started.
+    pub(in crate::workspace) fn window(
+        entries: Value,
+        tabs: Vec<Tab>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
         let mut file =
             trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
-        file.config.insert("workspaces".into(), entries());
+        file.config.insert("workspaces".into(), entries);
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
+            crate::bind_all_keys(cx);
         });
         // A new pane's shell has threads of its own.
         cx.executor().allow_parking();
@@ -523,7 +583,7 @@ mod tests {
         (view, cx)
     }
 
-    fn change<R>(
+    pub(in crate::workspace) fn change<R>(
         view: &Entity<Workspace>,
         cx: &mut VisualTestContext,
         change: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
@@ -586,17 +646,25 @@ mod tests {
         assert_eq!(places(&view, cx)[3], at("/elsewhere"));
     }
 
-    /// A new tab belongs where the user is, whatever folder it opens in, and takes the project's
-    /// shell but never its command; a folder opened from Home goes by the folder.
+    /// A new tab opens in the folder of the checkout the user is in and belongs there; it takes the
+    /// project's shell but never its command. A folder opened from Home goes by the folder.
     #[gpui::test]
     fn a_new_tab_belongs_to_the_place_the_user_is_in(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, vec![tab(1, "API", "/shop", Some("shop"))]);
+        let root = tempfile::tempdir().unwrap();
+        let [shop, docs] = &folders(&root, ["shop", "docs"]);
+        let mut entries = entries();
+        for (entry, folder) in [(0, shop), (1, shop), (2, docs)] {
+            entries[entry]["rootCwd"] = folder.as_str().into();
+        }
+        let (view, cx) = window(entries, vec![tab(1, "API", shop, Some("shop"))], cx);
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
-        let docs = super::super::OpenFolder { path: "/docs/api".into() };
-        change(&view, cx, |ws, window, cx| ws.open_folder(&docs, window, cx));
-        assert_eq!(places(&view, cx), [at("/shop"), at("/shop"), at("/docs")]);
+        let api = super::super::OpenFolder { path: format!("{docs}/api") };
+        change(&view, cx, |ws, window, cx| ws.open_folder(&api, window, cx));
+        assert_eq!(places(&view, cx), [at(shop), at(shop), at(docs)]);
         cx.update(|_, cx| {
             let ws = view.read(cx);
+            let opened = &ws.panes[&ws.panes_in_tab(1)[0]];
+            assert_eq!(opened.launch.cwd, Some(PathBuf::from(shop)));
             let launches = [0, 1].map(|tab| ws.workspace_launch(ws.panes_in_tab(tab)[0], cx));
             assert_eq!(launches[0].start_command.as_deref(), Some("echo shop"));
             assert!(launches[1].shell.is_some());
@@ -605,9 +673,83 @@ mod tests {
         });
         // Closed and opened again, it is back in its place.
         change(&view, cx, |ws, window, cx| ws.close_tab_at(1, window, cx));
-        assert_eq!(places(&view, cx), [at("/shop"), at("/docs")]);
+        assert_eq!(places(&view, cx), [at(shop), at(docs)]);
         change(&view, cx, |ws, window, cx| ws.reopen_tab(&super::super::ReopenTab, window, cx));
-        assert_eq!(places(&view, cx), [at("/shop"), at("/docs"), at("/shop")]);
+        assert_eq!(places(&view, cx), [at(shop), at(docs), at(shop)]);
+    }
+
+    /// Nothing starts in a folder that is not on this device.
+    #[gpui::test]
+    fn no_tab_opens_in_a_folder_that_is_not_there(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, vec![tab(1, "API", "/shop", Some("shop"))]);
+        change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
+        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.count(), 1));
+    }
+
+    /// Order, folds and names are kept once the user changed one of them, and a start on what was
+    /// saved has them again. Until then a session saves nothing about the projects.
+    #[gpui::test]
+    fn what_the_user_arranged_is_kept(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, vec![tab(1, "API", "/shop", Some("shop"))]);
+        let ids = |ws: &Workspace| -> Vec<String> {
+            ws.projects.built.iter().map(|p| p.id.clone()).collect()
+        };
+        change(&view, cx, |ws, _, cx| {
+            assert_eq!(ids(ws), ["shop", "docs"]);
+            assert!(ws.session_state().1.get("projects").is_none());
+            ws.move_project("docs", "shop", cx);
+            ws.fold_project("shop", cx);
+            assert_eq!(ids(ws), ["docs", "shop"]);
+        });
+        let saved = cx.update(|_, cx| view.read(cx).session_state().1["projects"].clone());
+        cx.update(|_, cx| {
+            let mut config = cx.global::<AppConfig>().0.config.clone();
+            config.insert("ui".into(), json!({"projects": saved}));
+            let kept = Kept::load(&config);
+            let ws = view.read(cx);
+            assert_eq!(kept.to_json(), saved);
+            assert!(kept.is_folded(&ws.projects.built[1]) && !kept.is_folded(&ws.projects.built[0]));
+        });
+    }
+
+    /// Hidden, a project is so with all its entries. Removed, it is gone with them, and its tabs
+    /// run on without one.
+    #[gpui::test]
+    fn a_project_hides_and_goes_whole(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, vec![tab(1, "API", "/shop", Some("api"))]);
+        let hidden = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let entries = &cx.global::<AppConfig>().0.config["workspaces"];
+                let of = |e: &Value| e["hidden"].as_bool().unwrap_or_default();
+                entries.as_array().unwrap().iter().map(of).collect::<Vec<_>>()
+            })
+        };
+        change(&view, cx, |ws, window, cx| ws.hide_project("shop", true, window, cx));
+        assert_eq!(hidden(cx), [true, true, false]);
+        change(&view, cx, |ws, window, cx| ws.hide_project("shop", false, window, cx));
+        assert_eq!(hidden(cx), [false; 3]);
+        change(&view, cx, |ws, window, cx| ws.ask_remove_project("shop", window, cx));
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert_eq!(hidden(cx), [false]);
+        assert_eq!(places(&view, cx), [None]);
+    }
+
+    /// The projects lead a moved repository's tabs along, and find their folder for every entry.
+    #[gpui::test]
+    fn a_projects_tabs_go_with_its_folder(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [new] = &folders(&root, ["new"]);
+        let tabs = vec![tab(1, "1", "/shop/src", None)];
+        let (view, cx) = setup(cx, tabs);
+        cx.update(|_, cx| assert_eq!(view.read(cx).trouble((0, 0)), Some(Trouble::Missing)));
+        change(&view, cx, |ws, window, cx| ws.move_project_folder("shop", new, window, cx));
+        assert_eq!(places(&view, cx), [at(new)]);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.projects.built[0].entries, ["shop", "api"]);
+            assert_eq!(ws.trouble((0, 0)), None);
+        });
     }
 
     /// The entry a tab shows goes (removed here, or by a sync): the tab stays in the project

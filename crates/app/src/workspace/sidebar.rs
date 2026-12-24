@@ -18,7 +18,7 @@ use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::doc_tabs::{DocKind, DocRow};
 use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::Action as KeyAction;
-use trunkr_core::layout::{Dir, PaneId, TabKey};
+use trunkr_core::layout::{Dir, PaneId, TabKey, is_new_title};
 use trunkr_core::onboarding::COMMUNITY_DISCORD_URL;
 use trunkr_core::sidebar::{SidebarDrag, clamp_sidebar_width};
 use trunkr_pulse::state::{AgentState, roll_up};
@@ -312,7 +312,7 @@ impl Workspace {
         // A card points at a pane of this tab, which lists no rows of its own (#688).
         let pointed = self.pointed_pane();
         let lit = !listing && pointed.is_some_and(|p| panes.contains(&p));
-        let title = SharedString::from(self.tabs.shown_title(index).to_owned());
+        let title = self.row_title(index, panes, cx);
         let hover = t.hover;
         let own = panes.to_vec();
         // Clicks name the tab by a pane in it (see `select_tab_of`).
@@ -384,6 +384,17 @@ impl Workspace {
             }
         }
         rows
+    }
+
+    /// The name of tab `index`: that of the block it is, unless somebody gave it one.
+    fn row_title(&self, index: usize, panes: &[PaneId], cx: &App) -> SharedString {
+        let title = self.tabs.shown_title(index);
+        match panes {
+            &[only] if self.block_of(only).is_some() && is_new_title(title) => {
+                self.row_label(only, cx)
+            }
+            _ => title.to_owned().into(),
+        }
     }
 
     /// Whether pane `id` is what the user is in: active, in the tab on screen, with nothing over

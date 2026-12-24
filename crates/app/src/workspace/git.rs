@@ -109,6 +109,12 @@ struct GitService(Arc<Git>);
 
 impl gpui::Global for GitService {}
 
+/// `git` in place of the app's own.
+#[cfg(test)]
+pub(super) fn use_git(git: Git, cx: &mut App) {
+    cx.set_global(GitService(Arc::new(git)));
+}
+
 /// The app's one git service, made at first use. Trust comes from `repo-trust.json` in this
 /// app's own folder (`--data-dir`'s for a check run).
 pub(crate) fn service(cx: &mut App) -> Arc<Git> {

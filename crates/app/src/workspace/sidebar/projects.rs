@@ -620,3 +620,180 @@ fn checkout_tip(checkout: &Checkout) -> Option<String> {
     let lines: Vec<String> = head.into_iter().chain(locked).collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::projects::tests::{change, folders, repository, tab, window};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use serde_json::json;
+    use trunkr_core::window_layout::Block;
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    fn row_of(selector: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+        cx.debug_bounds(selector.to_owned().leak())
+    }
+
+    fn click(selector: &str, cx: &mut VisualTestContext) {
+        draw(cx);
+        let row = row_of(selector, cx).unwrap_or_else(|| panic!("no {selector}"));
+        cx.simulate_click(row.center(), Modifiers::none());
+        draw(cx);
+    }
+
+    fn active(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> PaneId {
+        cx.update(|_, cx| view.read(cx).active)
+    }
+
+    /// A click on a checkout shows its panes. One with nothing open shows that it has none and
+    /// starts nothing, and a new tab there opens in its folder.
+    #[gpui::test]
+    fn a_click_on_a_checkout_switches_to_it(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["shop", "fix", "idle"]);
+        repository(&all, true, cx);
+        let [shop, fix, idle] = &all;
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", shop, None), tab(2, "2", fix, None)], cx);
+        let of = |folder: &str| format!("checkout-shop-{folder}");
+        click(&of(fix), cx);
+        assert_eq!(active(&view, cx), 2);
+        click(&of(shop), cx);
+        assert_eq!(active(&view, cx), 1);
+        // Its panes are listed below their checkout, in git's order.
+        let top = |selector: &str, cx: &mut VisualTestContext| row_of(selector, cx).unwrap().top();
+        let rows = [of(shop), "pane-row-1".into(), of(fix), "pane-row-2".into(), of(idle)];
+        let tops = rows.map(|row| top(&row, cx));
+        assert!(tops.is_sorted(), "{tops:?}");
+
+        click(&of(idle), cx);
+        assert!(row_of("empty-checkout", cx).is_some(), "nothing says it is empty");
+        cx.update(|_, cx| assert_eq!(view.read(cx).tabs.count(), 2, "the click opened a tab"));
+        click("pane-row-1", cx);
+        assert!(row_of("empty-checkout", cx).is_none(), "the empty view stayed over the pane");
+        click(&of(idle), cx);
+        change(&view, cx, |ws, window, cx| ws.new_tab(&crate::workspace::NewTab, window, cx));
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert!(!ws.on_empty_place());
+            assert_eq!(ws.chosen_place().unwrap().folder, *idle);
+            assert_eq!(ws.panes[&ws.active].launch.cwd, Some(idle.into()));
+        });
+    }
+
+    /// The saved workspaces of an older version are three projects, each a row that opens with the
+    /// layout it was saved with. A plain terminal is not one: its row opens nothing.
+    #[gpui::test]
+    fn the_workspaces_of_an_old_config_open_from_their_rows(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop, docs, api] = &folders(&root, ["shop", "docs", "api"]);
+        let leaf = |n: u32| json!({"type": "leaf", "id": format!("pane-{n}")});
+        let split = json!({"type": "split", "dir": "row", "sizes": [50, 50],
+            "children": [leaf(1), leaf(2)]});
+        let entries = json!([
+            {"id": "shop", "name": "Shop", "rootCwd": shop, "tree": split},
+            {"id": "docs", "name": "Docs", "rootCwd": docs, "startCommand": "echo docs",
+                "grid": {"rows": 1, "cols": 1}},
+            {"id": "api", "name": "API", "rootCwd": api, "grid": {"rows": 1, "cols": 1}},
+        ]);
+        let home = tab(1, "Notes", &root.path().to_string_lossy(), None);
+        let (view, cx) = window(entries, vec![home], cx);
+        click("project-shop", cx);
+        click("project-docs", cx);
+        click("project-api", cx);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let panes = |id: &str| Some(ws.panes_in_tab(ws.tabs.tab_of_workspace(id)?).len());
+            assert_eq!([panes("shop"), panes("docs"), panes("api")], [Some(2), Some(1), None]);
+            assert_eq!(ws.chosen_place().unwrap().folder, *api);
+        });
+        assert!(row_of("tab-row-0", cx).is_some(), "the other tab is gone from the list");
+    }
+
+    /// An untrusted repository lists no worktree and offers the trust in its row; trusted, its
+    /// worktrees are there at once.
+    #[gpui::test]
+    fn trust_brings_the_worktrees(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["shop", "fix"]);
+        repository(&all, false, cx);
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": all[0],
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", &all[0], None)], cx);
+        let fix = format!("checkout-shop-{}", all[1]);
+        draw(cx);
+        assert!(row_of(&fix, cx).is_none());
+        click("trouble-shop", cx);
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.overlay.read(cx).dialog_count(), 1);
+            assert_eq!(ws.trusted_root("shop"), None);
+        });
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        draw(cx);
+        assert!(row_of(&fix, cx).is_some(), "its worktree has no row");
+        assert!(row_of("trouble-shop", cx).is_none());
+        cx.update(|_, cx| assert!(view.read(cx).trusted_root("shop").is_some()));
+    }
+
+    /// Folded, a project lists nothing and its row has the state of the panes in it.
+    #[gpui::test]
+    fn a_folded_project_lists_nothing(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (_, cx) = window(entries, vec![tab(1, "1", shop, None)], cx);
+        draw(cx);
+        assert!(row_of("pane-row-1", cx).is_some());
+        click("fold-shop", cx);
+        assert!(row_of("pane-row-1", cx).is_none());
+        click("fold-shop", cx);
+        assert!(row_of("pane-row-1", cx).is_some());
+    }
+
+    /// Hidden projects are at the foot of the list, under a row that opens them.
+    #[gpui::test]
+    fn hidden_projects_wait_under_their_row(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop, docs] = &folders(&root, ["shop", "docs"]);
+        let one = json!({"rows": 1, "cols": 1});
+        let entries = json!([
+            {"id": "shop", "name": "Shop", "rootCwd": shop, "grid": one, "hidden": true},
+            {"id": "docs", "name": "Docs", "rootCwd": docs, "grid": one},
+        ]);
+        let (_, cx) = window(entries, vec![tab(1, "1", docs, None)], cx);
+        draw(cx);
+        assert!(row_of("project-docs", cx).is_some() && row_of("project-shop", cx).is_none());
+        click("hidden-projects", cx);
+        assert!(row_of("project-shop", cx).is_some());
+    }
+
+    /// A block's row has the block's name, as its header does, and never one made for a terminal;
+    /// so has the row of a tab that is nothing but one.
+    #[gpui::test]
+    fn a_blocks_row_has_its_name(cx: &mut TestAppContext) {
+        let (view, cx) = window(json!([]), vec![tab(1, "Tab 1", "/elsewhere", None)], cx);
+        draw(cx);
+        change(&view, cx, |ws, window, cx| ws.open_block_pane(Block::Files, window, cx));
+        change(&view, cx, |ws, window, cx| {
+            assert_eq!(ws.row_label(ws.active, cx), Block::Files.name());
+            ws.close_pane(1, window, cx);
+        });
+        cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.row_title(0, &ws.panes_in_tab(0), cx), Block::Files.name());
+        });
+    }
+}
