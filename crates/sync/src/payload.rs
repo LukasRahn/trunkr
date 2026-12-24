@@ -1598,11 +1598,11 @@ mod tests {
     fn the_accounts_of_codex_and_opencode_stay_on_this_device() {
         let mine = json!([{"id": "c", "agent": "codex", "name": "Team", "kind": "login"}]);
         let mut c = config(json!({}));
-        c["agentAccounts"] = mine.clone();
+        c.insert("agentAccounts".into(), mine.clone());
         c["settings"]["defaultAccounts"] = json!({"codex": "c"});
         c["settings"]["failoverAccounts"] = json!({"codex:system": false});
         let p = pick(&c, 1, unwrap_a, |_| None);
-        assert!(!json!(p).to_string().contains("codex"), "it goes up");
+        assert!(!p.to_string().contains("codex"), "it goes up");
         let mut theirs = with_settings(
             json!({"defaultAccounts": {"codex": "x"}, "failoverAccounts": {"c": false}}),
             2,
