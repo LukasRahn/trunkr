@@ -56,7 +56,7 @@ impl Workspace {
     }
 
     /// `line` into `pane`'s prompt queue, which Claude Code's Stop hook delivers.
-    pub(super) fn queue_line(&self, pane: PaneId, line: &str) -> Sent {
+    fn queue_line(&self, pane: PaneId, line: &str) -> Sent {
         let Some(root) = self.launcher.queue_root() else { return Sent::NoAgent };
         match queue::enqueue(&root, &layout::leaf_id(pane), line) {
             Ok(entry) => Sent::Queued(entry),

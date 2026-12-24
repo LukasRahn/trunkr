@@ -234,7 +234,7 @@ impl SidePanel {
 
     /// The width and whether the panel shows, as the user set them (not as a narrow window
     /// draws them).
-    pub(super) fn as_set(&self) -> (f32, bool) {
+    fn as_set(&self) -> (f32, bool) {
         (self.width, self.wide.unwrap_or(self.visible))
     }
 

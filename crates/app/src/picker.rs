@@ -476,7 +476,7 @@ fn entry_action(entry: &Entry, switch: Option<PaneId>) -> Option<Box<dyn Action>
 /// The app's action for a picker action (Electron's `runPickerAction`); `None` for the ones whose
 /// target is not in the app yet, which the picker then does not list: the side panels' tabs
 /// (#27, #28), and the flagged ones.
-pub(crate) fn action_for(id: &str) -> Option<Box<dyn Action>> {
+fn action_for(id: &str) -> Option<Box<dyn Action>> {
     let action: Box<dyn Action> = match id {
         "new-tab" => Box::new(NewTab),
         "close-tab" => Box::new(CloseTab),

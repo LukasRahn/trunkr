@@ -221,7 +221,7 @@ impl Render for WorktreeList {
 impl Workspace {
     /// Every pane in a repository as (pane, root), and what the dialog calls each: its name and
     /// its tab's (Electron's `paneLabelByPty`).
-    pub(super) fn panes_in_repos(&self) -> (Panes, HashMap<String, String>) {
+    fn panes_in_repos(&self) -> (Panes, HashMap<String, String>) {
         let mut panes = Vec::new();
         let mut labels = HashMap::new();
         let roots = self.panes.iter().filter_map(|(&id, p)| Some((id, p.git.root()?.to_owned())));

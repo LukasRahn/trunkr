@@ -440,13 +440,8 @@ impl Workspace {
 
     /// How long pane `id`'s state has held at `now` (`mono_ms`), as its rows say it (#753).
     pub(super) fn state_age(&self, id: PaneId, now: u64) -> Option<String> {
-        self.state_held(id, now).map(display::age)
-    }
-
-    /// The same in ms.
-    pub(super) fn state_held(&self, id: PaneId, now: u64) -> Option<u64> {
         let (_, since) = self.panes.get(&id)?.pulse.since?;
-        Some((now as i64).saturating_sub(since).max(0) as u64)
+        Some(display::age((now as i64).saturating_sub(since).max(0) as u64))
     }
 
     /// How long the agent that has waited on the user longest has waited at `now`, in ms.
@@ -519,12 +514,12 @@ impl Workspace {
     }
 
     /// The open pane with leaf id `leaf`.
-    pub(super) fn open_pane_of(&self, leaf: &str) -> Option<PaneId> {
+    fn open_pane_of(&self, leaf: &str) -> Option<PaneId> {
         layout::pane_of(leaf).filter(|id| self.panes.contains_key(id))
     }
 
     /// To the pane with leaf id `leaf`, from Activity's list. One closed meanwhile says so.
-    pub(super) fn go_to_leaf(&mut self, leaf: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn go_to_leaf(&mut self, leaf: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_pane_of(leaf).is_none() {
             return toast_refused(window, cx, "Pane closed");
         }

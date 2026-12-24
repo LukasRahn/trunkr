@@ -213,7 +213,7 @@ pub const CHANGELOG: &[Release] = &[
             ReleaseNote {
                 kind: NoteKind::Improvement,
                 title: "Activity",
-                body: Some("Every agent and what it did, from the title bar."),
+                body: Some("Every agent and its state, from the title bar."),
             },
             ReleaseNote {
                 kind: NoteKind::Improvement,
@@ -245,8 +245,8 @@ pub const CHANGELOG: &[Release] = &[
             },
             ReleaseNote {
                 kind: NoteKind::Feature,
-                title: "Hand off and repeat",
-                body: Some("Pass a task to a fresh pane, or rerun a prompt until it is done."),
+                title: "Hand off",
+                body: Some("Pass a task to a fresh pane, with a brief of where it stands."),
             },
             ReleaseNote {
                 kind: NoteKind::Improvement,

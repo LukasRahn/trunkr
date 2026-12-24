@@ -68,7 +68,7 @@ thread_local! {
 }
 
 /// Notes that a window draws `image`.
-pub(crate) fn mark_drawn(image: &gpui::Image) {
+fn mark_drawn(image: &gpui::Image) {
     DRAWN.with_borrow_mut(|drawn| drawn.insert(image.id()));
 }
 

@@ -368,15 +368,22 @@ pub fn set_leaf_meta(tree: &Node, leaf_id: &str, patch: &Map<String, Value>) -> 
 /// `None` for a tree Electron cannot read either (its `normalizeTree` throws): a node that is not
 /// an object, or a split without a `children` array.
 ///
-/// A leaf an earlier version saved for a kind of pane that is gone (`acp`: an agent without a
-/// terminal) is dropped, its siblings take its room; a tree of nothing else becomes one plain
-/// leaf.
+/// A leaf an earlier version saved for a kind of pane that is gone ([`is_gone`]) is dropped, its
+/// siblings take its room; a tree of nothing else becomes one plain leaf.
 pub fn normalize_tree(node: &Node) -> Option<Node> {
     let tree = normalize_node(node)?;
-    let gone = |leaf: &Node| leaf.get("acp").is_some_and(|v| !v.is_null());
-    let Some(first) = all_leaves(&tree).into_iter().find(|l| gone(l)) else { return Some(tree) };
+    let Some(first) = all_leaves(&tree).into_iter().find(|l| is_gone(l)) else { return Some(tree) };
     let plain = create_leaf(id_of(first), first.get("cwd").and_then(Value::as_str));
-    Some(retain_leaves(&tree, &mut |leaf: &Node| !gone(leaf)).unwrap_or(plain))
+    Some(retain_leaves(&tree, &mut |leaf: &Node| !is_gone(leaf)).unwrap_or(plain))
+}
+
+/// Whether `leaf` is of a kind only earlier versions had: an agent without a terminal (`acp`), or
+/// a `block` this version has no part for.
+fn is_gone(leaf: &Node) -> bool {
+    let block = leaf.get("block").and_then(Value::as_str).unwrap_or_default();
+    leaf.get("acp").is_some_and(|v| !v.is_null())
+        || matches!(block, "office" | "smoke" | "activity")
+        || block.starts_with("mod:")
 }
 
 fn normalize_node(node: &Node) -> Option<Node> {
@@ -771,8 +778,8 @@ mod tests {
         assert_eq!(normalize_tree(&odd), Some(odd));
     }
 
-    /// A pane an earlier version saved for an agent without a terminal goes: its sibling takes the
-    /// room, and a tree of nothing else is one plain terminal pane.
+    /// A pane an earlier version saved for a part that is gone goes: its sibling takes the room, and
+    /// a tree of nothing else is one plain terminal pane.
     #[test]
     fn normalize_drops_the_leaves_of_a_kind_that_is_gone() {
         let acp = |id: &str| {
@@ -796,6 +803,12 @@ mod tests {
         assert_eq!(normalize_tree(&split(vec![acp("pane-1"), acp("pane-2")])).unwrap(), plain);
         let empty = json!({"type": "leaf", "id": "pane-1", "acp": {}});
         assert_eq!(normalize_tree(&empty).unwrap(), leaf("pane-1"));
+        for block in ["office", "smoke", "activity", "mod:clock"] {
+            let gone = json!({"type": "leaf", "id": "pane-1", "block": block});
+            assert_eq!(normalize_tree(&gone).unwrap(), leaf("pane-1"), "{block}");
+        }
+        let kept = json!({"type": "leaf", "id": "pane-1", "block": "files"});
+        assert_eq!(normalize_tree(&kept), Some(kept));
     }
 
     #[test]

@@ -42,7 +42,7 @@ mod put_away;
 
 /// Below this window width the sidebar and the right panel step aside on their own: at 220 px
 /// the sidebar left two panes side by side too little room for their names (#532).
-pub(super) const NARROW_WINDOW: f32 = 800.0;
+const NARROW_WINDOW: f32 = 800.0;
 
 /// The sidebar or the right panel shown or not (`visible`) in a window `width` wide: on the way
 /// under [`NARROW_WINDOW`] it goes and its setting waits in `kept`; on the way back the setting

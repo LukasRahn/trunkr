@@ -399,11 +399,9 @@ fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdi
     probe::timed_out(ready)
 }
 
-/// Why a server's process ended, for its row. The process runner words an exit for an agent
-/// ("Agent exited with code 1: …"), and npm's last word on a package it could not get is
-/// where its log is: neither says what happened here.
+/// Why a server's process ended, for its row. npm's last word on a package it could not get is
+/// where its log is, which does not say what happened here.
 fn exit_words(said: &str) -> String {
-    let said = said.strip_prefix("Agent ").unwrap_or(said);
     match said.split_once(": ") {
         Some((exit, last)) if last.contains("A complete log of this run") => {
             format!("{exit}: npm could not get or run the package")
@@ -582,13 +580,13 @@ mod tests {
     #[test]
     fn an_exit_is_worded_for_a_servers_row() {
         assert_eq!(
-            exit_words("Agent exited with code 3: Invalid API key"),
+            exit_words("exited with code 3: Invalid API key"),
             "exited with code 3: Invalid API key"
         );
-        let npm = "Agent exited with code 1: npm error A complete log of this run can be found in: /x/y.log";
+        let npm =
+            "exited with code 1: npm error A complete log of this run can be found in: /x/y.log";
         assert_eq!(exit_words(npm), "exited with code 1: npm could not get or run the package");
-        assert_eq!(exit_words("Agent ended"), "ended");
-        assert_eq!(exit_words("something else"), "something else");
+        assert_eq!(exit_words("ended"), "ended");
     }
 
     /// #631: an import lists what another app's config holds, by the app's name.

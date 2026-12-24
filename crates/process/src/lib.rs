@@ -1,9 +1,9 @@
-//! A program the app talks to line by line over its stdio (an agent, an MCP server): one thread
-//! writes the client's lines, one reads the agent's (bounded, so a line without end cannot fill
-//! the memory), one keeps the last lines of stderr for the reason it ended. Dropping [`Running`]
-//! ends the agent and what it started (an npm shim's node, the model's shell): its process group
-//! on Unix, its tree on Windows. An agent seen to end by itself, its stdout closed, takes its
-//! process group along; one that leaves too many of the client's lines unread is ended.
+//! A program the app talks to line by line over its stdio (an MCP server): one thread writes the
+//! app's lines, one reads the program's (bounded, so a line without end cannot fill the memory),
+//! one keeps the last lines of stderr for the reason it ended. Dropping [`Running`] ends the
+//! program and what it started (an npm shim's node): its process group on Unix, its tree on
+//! Windows. A program seen to end by itself, its stdout closed, takes its process group along; one
+//! that leaves too many of the app's lines unread is ended.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -15,19 +15,17 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-/// A longer line from the agent is dropped.
+/// A longer line from the program is dropped.
 pub const MAX_LINE: usize = 16 * 1024 * 1024;
-/// The agent's lines that wait for the UI, at most: so its reader holds at most this many
-/// [`MAX_LINE`]s before the agent waits too.
+/// The program's lines that wait to be read, at most: so its reader holds at most this many
+/// [`MAX_LINE`]s before the program waits too.
 const QUEUE: usize = 16;
-/// The client's lines that wait for the agent to read them, at most. Past that the agent is ended
-/// and says why: a line dropped would break the protocol's order, and a wait would hold the UI.
+/// The app's lines that wait for the program to read them, at most. Past that the program is ended
+/// and says why: a line dropped would break the protocol's order, and a wait would hold the app.
 const OUT_QUEUE: usize = 1024;
-/// The most lines the UI takes in one go.
-const BATCH: usize = 256;
 /// The stderr lines kept.
 const STDERR_TAIL: usize = 20;
-/// The characters kept of each: the last one is the reason it ended, one line in the pane.
+/// The characters kept of each: the last one is the reason it ended.
 const STDERR_LINE: usize = 300;
 
 /// What to start.
@@ -37,48 +35,39 @@ pub struct Launch {
     pub args: Vec<String>,
 }
 
-/// What the agent's side says.
+/// What the program's side says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Io {
     Line(String),
-    /// It ended; why (its exit, and its last word on stderr).
+    /// Why it ended: its exit, and its last word on stderr ("exited with code 1: …").
     Exited(String),
 }
 
 pub struct Running {
-    /// `None` for a [`scripted`] one, which runs on a thread of this process.
-    pid: Option<u32>,
+    pid: u32,
     stdin: mpsc::SyncSender<String>,
     pub events: async_channel::Receiver<Io>,
     exited: Arc<AtomicBool>,
-    /// The agent left [`OUT_QUEUE`] lines unread and was ended for it.
+    /// The program left [`OUT_QUEUE`] lines unread and was ended for it.
     unread: Arc<AtomicBool>,
 }
 
 impl Running {
-    /// The agent's process id; `None` for a [`scripted`] one.
-    pub fn pid(&self) -> Option<u32> {
-        self.pid
-    }
-
-    /// Writes `line` (one message, no newline) to the agent, never waiting for it.
+    /// Writes `line` (one message, no newline) to the program, never waiting for it.
     pub fn send(&self, line: String) {
         if let Err(mpsc::TrySendError::Full(_)) = self.stdin.try_send(line)
             && !self.unread.swap(true, Ordering::SeqCst)
-            && let Some(pid) = self.pid
             && !self.exited.load(Ordering::SeqCst)
         {
-            end_tree(pid, self.exited.clone());
+            end_tree(self.pid, self.exited.clone());
         }
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Some(pid) = self.pid
-            && !self.exited.load(Ordering::SeqCst)
-        {
-            end_tree(pid, self.exited.clone());
+        if !self.exited.load(Ordering::SeqCst) {
+            end_tree(self.pid, self.exited.clone());
         }
     }
 }
@@ -99,7 +88,7 @@ pub fn spawn(launch: &Launch, cwd: &Path, env: &[(String, Option<String>)]) -> i
         };
     }
     // An npm shim is a `.cmd` that cmd.exe runs, and it calls a bare `node`: cmd looks in the
-    // current folder first, the pane's folder, where a cloned repository's `node.cmd` would run.
+    // current folder first, where a cloned repository's `node.cmd` would run.
     // As for a terminal pane (`manifold_core::shell::pane_env`).
     cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
     #[cfg(unix)]
@@ -108,8 +97,8 @@ pub fn spawn(launch: &Launch, cwd: &Path, env: &[(String, Option<String>)]) -> i
         // A group of its own, so the end reaches what it started.
         cmd.process_group(0);
     }
-    // shortcut: on Windows what a dead agent left behind stays, `taskkill /T` starts at the agent;
-    // a job object closes that, once a real agent is seen to leave something.
+    // shortcut: on Windows what a dead program left behind stays, `taskkill /T` starts at the
+    // program; a job object closes that, once a real one is seen to leave something.
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -142,7 +131,7 @@ pub fn spawn(launch: &Launch, cwd: &Path, env: &[(String, Option<String>)]) -> i
     let (err_done, err_finished) = mpsc::channel::<()>();
     thread::Builder::new().name("process-stderr".into()).spawn(move || {
         let _done = err_done;
-        // Read to its end whatever comes: a closed pipe would fail the agent's next write.
+        // Read to its end whatever comes: a closed pipe would fail the program's next write.
         read_lines(stderr, |line| {
             let mut tail = err_tail.lock().unwrap_or_else(|e| e.into_inner());
             if tail.len() == STDERR_TAIL {
@@ -157,9 +146,9 @@ pub fn spawn(launch: &Launch, cwd: &Path, env: &[(String, Option<String>)]) -> i
     thread::Builder::new().name("process-read".into()).spawn(move || {
         read_lines(stdout, |line| tx.send_blocking(Io::Line(line)).is_ok());
         let status = child.wait();
-        // What it started ends with it. Here and not at the pane's close: by then the group's
-        // number can be another program's.
-        // shortcut: the agent is reaped by now, so a pid wrap in this very moment could hit another
+        // What it started ends with it. Here and not at the drop: by then the group's number can be
+        // another program's.
+        // shortcut: the program is reaped by now, so a pid wrap in this very moment could hit another
         // group; `waitid` with WNOWAIT before the wait closes that, should it ever matter.
         #[cfg(unix)]
         term_group(pid);
@@ -171,15 +160,13 @@ pub fn spawn(launch: &Launch, cwd: &Path, env: &[(String, Option<String>)]) -> i
         let last = tail.iter().rev().find(|l| !l.trim().is_empty()).cloned();
         drop(tail);
         let why = match status {
-            _ if ended_unread.load(Ordering::SeqCst) => {
-                "Agent stopped reading its input".to_owned()
-            }
+            _ if ended_unread.load(Ordering::SeqCst) => "stopped reading its input".to_owned(),
             Ok(s) => match s.code() {
-                Some(0) => "Agent ended".to_owned(),
-                Some(code) => format!("Agent exited with code {code}"),
-                None => "Agent was stopped".to_owned(),
+                Some(0) => "ended".to_owned(),
+                Some(code) => format!("exited with code {code}"),
+                None => "was stopped".to_owned(),
             },
-            Err(e) => format!("Agent ended: {e}"),
+            Err(e) => format!("ended: {e}"),
         };
         let why = match last {
             Some(line) => format!("{why}: {}", line.trim()),
@@ -187,52 +174,7 @@ pub fn spawn(launch: &Launch, cwd: &Path, env: &[(String, Option<String>)]) -> i
         };
         let _ = tx.send_blocking(Io::Exited(why));
     })?;
-    Ok(Running { pid: Some(pid), stdin: stdin_tx, events, exited, unread })
-}
-
-/// An agent on a thread of this process that answers each line it is sent with the lines
-/// `answer` gives for it, and ends when the [`Running`] is dropped: for tests of what runs one.
-pub fn scripted(
-    mut answer: impl FnMut(&str) -> Vec<String> + Send + 'static,
-) -> io::Result<Running> {
-    let (tx, events) = async_channel::bounded(QUEUE);
-    let (stdin_tx, stdin_rx) = mpsc::sync_channel::<String>(OUT_QUEUE);
-    let exited = Arc::new(AtomicBool::new(false));
-    let done = exited.clone();
-    thread::Builder::new().name("process-scripted".into()).spawn(move || {
-        for line in stdin_rx {
-            for out in answer(&line) {
-                if tx.send_blocking(Io::Line(out)).is_err() {
-                    return;
-                }
-            }
-        }
-        done.store(true, Ordering::SeqCst);
-        let _ = tx.send_blocking(Io::Exited("Agent ended".into()));
-    })?;
-    let unread = Arc::new(AtomicBool::new(false));
-    Ok(Running { pid: None, stdin: stdin_tx, events, exited, unread })
-}
-
-/// `first` and what else waits, for one go of the UI: one redraw for a burst of chunks, but at
-/// most [`BATCH`] lines and not much more than [`MAX_LINE`] bytes, so long lines do not hold it.
-pub fn batch(first: Io, events: &async_channel::Receiver<Io>) -> Vec<Io> {
-    let size = |io: &Io| match io {
-        Io::Line(line) => line.len(),
-        Io::Exited(_) => 0,
-    };
-    let mut bytes = size(&first);
-    let mut batch = vec![first];
-    while batch.len() < BATCH && bytes < MAX_LINE {
-        match events.try_recv() {
-            Ok(io) => {
-                bytes += size(&io);
-                batch.push(io);
-            }
-            Err(_) => break,
-        }
-    }
-    batch
+    Ok(Running { pid, stdin: stdin_tx, events, exited, unread })
 }
 
 /// Hands each line of `from` to `each` (without its line end) until the end, an error, or `each`
@@ -270,7 +212,7 @@ pub fn read_lines(from: impl Read, mut each: impl FnMut(String) -> bool) {
 /// Asks the process group of `pid` to end. A group that is gone answers ESRCH, which is fine.
 #[cfg(unix)]
 fn term_group(pid: u32) {
-    // SAFETY: a plain signal to the agent's own process group.
+    // SAFETY: a plain signal to the program's own process group.
     unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
 }
 
@@ -284,7 +226,7 @@ fn end_tree(pid: u32, exited: Arc<AtomicBool>) {
         let _ = thread::Builder::new().name("process-kill".into()).spawn(move || {
             thread::sleep(Duration::from_secs(3));
             if !exited.load(Ordering::SeqCst) {
-                // SAFETY: a plain signal to the agent's own process group.
+                // SAFETY: a plain signal to the program's own process group.
                 unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
             }
         });
@@ -329,32 +271,13 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_ends_at_its_count_or_its_bytes() {
-        let (tx, rx) = async_channel::unbounded();
-        for _ in 0..BATCH + 10 {
-            tx.send_blocking(Io::Line("x".into())).unwrap();
-        }
-        assert_eq!(batch(Io::Line("x".into()), &rx).len(), BATCH);
-        let (tx, rx) = async_channel::unbounded();
-        let half = "x".repeat(MAX_LINE / 2 + 1);
-        for _ in 0..3 {
-            tx.send_blocking(Io::Line(half.clone())).unwrap();
-        }
-        assert_eq!(batch(Io::Line(half), &rx).len(), 2);
-        // What waits is taken whole, its end too.
-        let (tx, rx) = async_channel::unbounded();
-        tx.send_blocking(Io::Exited("Agent ended".into())).unwrap();
-        assert_eq!(batch(Io::Line("x".into()), &rx).len(), 2);
-    }
-
-    #[test]
     fn a_line_past_the_limit_is_skipped_whole() {
         let mut input = vec![b'x'; MAX_LINE + 10];
         input.extend_from_slice(b"\nnext\n");
         assert_eq!(lines(&input), ["next"]);
     }
 
-    /// The next thing the agent's side says.
+    /// The next thing the program's side says.
     fn next(run: &Running) -> Io {
         next_of(run.events.clone())
     }
@@ -405,12 +328,12 @@ mod tests {
         let run = spawn(&launch, Path::new("/"), &[]).unwrap();
         run.send("hello".into());
         assert_eq!(next(&run), Io::Line("got hello".into()));
-        assert_eq!(next(&run), Io::Exited("Agent exited with code 3: bye".into()));
+        assert_eq!(next(&run), Io::Exited("exited with code 3: bye".into()));
     }
 
     #[cfg(unix)]
     #[test]
-    fn the_environment_given_reaches_the_agent() {
+    fn the_environment_given_reaches_the_program() {
         let script = "echo \"[$PROCESS_GIVEN][$HOME][$NoDefaultCurrentDirectoryInExePath]\"";
         let launch = Launch { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()] };
         let env = [("PROCESS_GIVEN".to_owned(), Some("7".to_owned())), ("HOME".to_owned(), None)];
@@ -420,26 +343,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn an_agent_that_leaves_its_input_unread_is_ended_and_says_why() {
+    fn a_program_that_leaves_its_input_unread_is_ended_and_says_why() {
         let launch =
             Launch { program: "/bin/sh".into(), args: vec!["-c".into(), "sleep 60".into()] };
         let run = spawn(&launch, Path::new("/"), &[]).unwrap();
-        // Past the pipe and the queue; never a wait here, whatever the agent does.
+        // Past the pipe and the queue; never a wait here, whatever the program does.
         for _ in 0..OUT_QUEUE * 3 {
             run.send("x".repeat(1024));
         }
-        assert_eq!(next(&run), Io::Exited("Agent stopped reading its input".into()));
+        assert_eq!(next(&run), Io::Exited("stopped reading its input".into()));
     }
 
-    /// An npm shim (a `.cmd`) calls a bare `node`: never one in the agent's folder. A name on no
+    /// An npm shim (a `.cmd`) calls a bare `node`: never one in the folder it runs in. A name on no
     /// `PATH` stands in for `node` here.
     #[cfg(windows)]
     #[test]
-    fn an_npm_shim_never_runs_a_program_from_the_agents_folder() {
+    fn an_npm_shim_never_runs_a_program_from_its_folder() {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("zzprocessprobe.cmd"), "@echo PLANTED\r\n").unwrap();
         let bin = tempfile::tempdir().unwrap();
-        let shim = bin.path().join("agent.cmd");
+        let shim = bin.path().join("server.cmd");
         // A batch that calls another without `call` never comes back: no SHIM-DONE after it.
         std::fs::write(&shim, "@zzprocessprobe --version\r\n@echo SHIM-DONE\r\n").unwrap();
         // The counter-check: without the variable (the test may run in a pane that has it), cmd
@@ -453,7 +376,7 @@ mod tests {
         let run = spawn(&Launch { program: shim, args: vec![] }, folder.path(), &[]).unwrap();
         let mut done = false;
         while let Io::Line(line) = next(&run) {
-            assert_ne!(line.trim(), "PLANTED", "cmd ran node from the agent's folder");
+            assert_ne!(line.trim(), "PLANTED", "cmd ran node from its folder");
             done |= line.trim() == "SHIM-DONE";
         }
         assert!(done, "the shim did not run to its end");
@@ -478,7 +401,7 @@ mod tests {
         let script = "printf '\\377\\n' >&2; head -c 400 /dev/zero | tr '\\0' x >&2; exit 3";
         let launch = Launch { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()] };
         let run = spawn(&launch, Path::new("/"), &[]).unwrap();
-        let why = format!("Agent exited with code 3: {}", "x".repeat(STDERR_LINE));
+        let why = format!("exited with code 3: {}", "x".repeat(STDERR_LINE));
         assert_eq!(next(&run), Io::Exited(why));
     }
 
@@ -492,19 +415,19 @@ mod tests {
         let run = spawn(&launch, dir.path(), &[]).unwrap();
         let pid = child_of(&marker);
         drop(run);
-        assert!(ends(pid), "the agent's child outlived it");
+        assert!(ends(pid), "the program's child outlived it");
     }
 
     #[cfg(unix)]
     #[test]
-    fn an_agent_that_ends_by_itself_takes_its_group_along() {
+    fn a_program_that_ends_by_itself_takes_its_group_along() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("child-pid");
-        // Its own output, so the agent's pipes close with the agent.
+        // Its own output, so the program's pipes close with the program.
         let script = format!("sleep 60 >/dev/null 2>&1 & echo $! > {}", marker.display());
         let launch = Launch { program: "/bin/sh".into(), args: vec!["-c".into(), script] };
         let run = spawn(&launch, dir.path(), &[]).unwrap();
-        assert_eq!(next(&run), Io::Exited("Agent ended".into()));
-        assert!(ends(child_of(&marker)), "the agent's child outlived it");
+        assert_eq!(next(&run), Io::Exited("ended".into()));
+        assert!(ends(child_of(&marker)), "the program's child outlived it");
     }
 }

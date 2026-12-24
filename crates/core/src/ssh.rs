@@ -502,7 +502,7 @@ fn next_alias(list: &str) -> (&str, &str) {
 
 /// "web" → "web (copy)" → "web (copy 2)" … against the names taken, ignoring case, so the result
 /// passes the unique-name check. Shared by profiles and groups.
-pub fn copy_name(base: &str, existing: &[&str]) -> String {
+fn copy_name(base: &str, existing: &[&str]) -> String {
     let fold = |n: &str| n.trim_matches(js_space).to_lowercase();
     let taken: Vec<String> = existing.iter().map(|n| fold(n)).collect();
     let stem = base.trim_matches(js_space);

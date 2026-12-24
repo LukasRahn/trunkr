@@ -15,8 +15,8 @@ Codex or OpenCode session. Written in Rust on [gpui](https://github.com/zed-indu
   it as they are, each Claude Code pane under the account you pick for it.
 - **Status at a glance.** Each agent's state (working, waiting for you, done) shows on its pane,
   in the sidebar and in the title bar, with its context fill and usage.
-- **Workspaces and worktrees.** Save a folder with its layout of panes, give each agent a git
-  worktree of its own and compare what they did.
+- **Workspaces and worktrees.** Save a folder with its layout of panes, and give each agent a git
+  worktree of its own.
 - **SSH and SFTP.** Profiles with stored passwords, keep-alive and reconnect, a file browser, and
   port forwards you switch on with one click.
 - **Tools for the agents.** An agent can open a pane, a file or a page, run a command on one of

@@ -509,7 +509,7 @@ pub fn guide() -> String {
 }
 
 /// [`guide`] with the part on sharing with the gallery only when `gallery` (#942's flag).
-pub fn guide_with(gallery: bool) -> String {
+fn guide_with(gallery: bool) -> String {
     let list = |keys: &[(&str, &str)]| -> String {
         keys.iter().map(|(k, place)| format!("- `{k}`: {place}\n")).collect()
     };

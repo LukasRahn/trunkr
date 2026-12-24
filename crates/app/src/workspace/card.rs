@@ -914,7 +914,7 @@ fn inset_line(width: f32, colour: Rgba) -> Div {
 
 /// The half of a pane an edge drop gives the dragged pane: accent at 30 %, a 2 px accent line,
 /// the card's radius on the corners it shares with it.
-pub(super) fn edge_preview(edge: Edge, t: &ChromeTheme) -> Div {
+fn edge_preview(edge: Edge, t: &ChromeTheme) -> Div {
     let r = manifold_ui::inner_rpx(CARD_RADIUS);
     let half = div()
         .absolute()

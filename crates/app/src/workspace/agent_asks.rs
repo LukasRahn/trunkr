@@ -49,7 +49,7 @@ use crate::window_chrome::TITLE_BAR_HEIGHT;
 
 /// A press on an ask this soon after it was first drawn is not for it: a double click or a held
 /// Enter meant for the one before.
-pub(super) const ASK_GUARD: Duration = Duration::from_millis(500);
+const ASK_GUARD: Duration = Duration::from_millis(500);
 
 /// The device's note (`ui`, never synced) that Codex was offered Manifold's tools once.
 const CODEX_OFFERED: &str = "codexToolsOffered";
@@ -95,7 +95,7 @@ const AT_PANE_MARGIN: f32 = 10.0;
 /// needs more ([`AgentAsk::needs`]).
 const AT_PANE_MIN: (f32, f32) = (CARD_WIDTH + 2.0 * AT_PANE_MARGIN, 240.0);
 /// The yes of a card whose text has not all been on screen yet (#680).
-pub(super) const READ_FIRST: &str = "Read it to the end first";
+const READ_FIRST: &str = "Read it to the end first";
 
 /// How much of a card's text the last frame cut off at its pane (#557), if any.
 fn text_cut(scroll: &gpui::ScrollHandle) -> Option<f32> {
@@ -1711,7 +1711,7 @@ impl Workspace {
 
     /// A card went, so the others may have moved under the pointer: the ones below it up, and,
     /// in a stack scrolled to its end, the ones above it down. Each waits again.
-    pub(super) fn asks_moved(&mut self) {
+    fn asks_moved(&mut self) {
         let now = Instant::now();
         self.asks.iter_mut().for_each(|a| a.shown = now);
         // A card gone from under the pointer sends no hover-out: its pane's next card would dim
