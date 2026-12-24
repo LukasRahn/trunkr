@@ -29,6 +29,22 @@ impl Mode {
             _ => None,
         }
     }
+
+    /// What `settings.agentModes` calls it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Mode::Auto => "auto",
+            Mode::Full => "full",
+        }
+    }
+
+    /// What the user reads.
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Auto => "Auto",
+            Mode::Full => "Full access",
+        }
+    }
 }
 
 /// Whose folder an agent with accounts keeps its login in.

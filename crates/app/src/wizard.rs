@@ -99,15 +99,22 @@ pub(crate) fn pick_permission_mode(
     if mode != BYPASS {
         return set(next, window, cx);
     }
-    let body = "Claude Code then skips every permission question: any tool or command runs \
-        without asking.";
-    trunkr_ui::confirm(window, cx, "Bypass permissions?", body, "Bypass", "Cancel", {
-        move |ok, window, cx| {
-            if ok {
-                set(next, window, cx);
-            }
+    ask_bypass(window, cx, move |ok, window, cx| {
+        if ok {
+            set(next, window, cx);
         }
     });
+}
+
+/// The question before Claude Code's mode that skips every other one.
+pub(crate) fn ask_bypass(
+    window: &mut Window,
+    cx: &mut App,
+    answer: impl FnOnce(bool, &mut Window, &mut App) + 'static,
+) {
+    let body = "Claude Code then skips every permission question: any tool or command runs \
+        without asking.";
+    trunkr_ui::confirm(window, cx, "Bypass permissions?", body, "Bypass", "Cancel", answer);
 }
 
 /// A target as a leaf stores it (`{kind, ...}`), and its name.
