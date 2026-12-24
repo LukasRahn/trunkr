@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-use trunkr_config::paths::{folder_var, home_dir, trunkr_home};
+use trunkr_config::paths::{folder_var, home_dir, trunkr_home, trunkr_homes};
 use trunkr_config::repair::Config;
 use trunkr_core::shell::scrub_claude_dir;
 use trunkr_pulse::accounts::{exclude_home_instructions, profile_dir};
@@ -164,15 +164,16 @@ fn tighten_home(dir: &Path) {
 /// Claude Code's own folder: `CLAUDE_CONFIG_DIR`, unless that is one of Trunkr's account profiles,
 /// else `~/.claude`.
 pub fn claude_dir() -> Option<PathBuf> {
-    let home = trunkr_home()?;
-    let inherited = inherited_claude_config_dir();
-    let own = inherited.as_ref().map(|(_, absolute)| absolute.as_str());
-    Some(match inherited {
-        Some((dir, _)) if !scrub_claude_dir(own, &home.join("claude-profiles")) => {
-            PathBuf::from(dir)
-        }
+    Some(match inherited_claude_config_dir() {
+        Some((dir, absolute)) if !is_accounts(Some(&absolute)) => PathBuf::from(dir),
         _ => home_dir()?.join(".claude"),
     })
+}
+
+/// Whether `dir`, an inherited `CLAUDE_CONFIG_DIR`, is an account's folder, from a pane this app
+/// was started in: one of the older app's too, whose accounts may have moved since.
+pub(crate) fn is_accounts(dir: Option<&str>) -> bool {
+    trunkr_homes().iter().any(|home| scrub_claude_dir(dir, &home.join("claude-profiles")))
 }
 
 /// The inherited `CLAUDE_CONFIG_DIR` as `(trimmed, absolute)`; `None` when unset or blank.

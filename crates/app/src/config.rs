@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use trunkr_config::paths::{CONFIG_FILE, native_dir};
+use trunkr_config::rename::config_path;
 use trunkr_config::repair::{Config, Platform};
 use trunkr_config::store::{ConfigFile, Fallback};
 use trunkr_secrets::SafeStorage;
@@ -84,15 +84,16 @@ pub fn load_isolated(dir: &Path) -> ConfigFile {
     if let Err(e) = std::fs::create_dir_all(dir) {
         log::error!("--data-dir {}: {e}", dir.display());
     }
-    ConfigFile::open(&dir.join(CONFIG_FILE), p)
+    ConfigFile::open(&config_path(dir), p)
 }
 
-/// The config in the app's own data folder. The folder of the app before this one is never read
+/// The config in the app's own data folder `native`, as the start settled it (`crate::rename`);
+/// `None` on a system without a config folder. The folder of the app before this one is never read
 /// (#1127): a first start runs on defaults and asks nothing.
-pub fn load() -> ConfigFile {
+pub fn load(native: Option<&Path>) -> ConfigFile {
     let p = Platform::current();
-    match native_dir() {
-        Some(native) => load_from(&native, p),
+    match native {
+        Some(native) => load_from(native, p),
         None => {
             log::warn!("this system has no config folder: running on defaults, saving nothing");
             ConfigFile::detached(p)
@@ -104,7 +105,7 @@ pub(crate) fn load_from(native: &Path, p: Platform) -> ConfigFile {
     if let Err(e) = std::fs::create_dir_all(native) {
         log::error!("could not set up {}: {e}", native.display());
     }
-    let file = ConfigFile::open(&native.join(CONFIG_FILE), p);
+    let file = ConfigFile::open(&config_path(native), p);
     match file.fallback {
         Fallback::None => {}
         Fallback::Missing => log::warn!("no config yet, running on defaults"),
@@ -258,7 +259,8 @@ pub(crate) mod tests {
     pub(crate) fn predecessors_folder(root: &Path) -> PathBuf {
         let before = root.join(names::PREDECESSOR_DIR);
         fs::create_dir_all(before.join("sync-vaults")).unwrap();
-        fs::write(before.join(CONFIG_FILE), r#"{"settings": {"theme": "nord"}}"#).unwrap();
+        fs::write(before.join(names::OLD_CONFIG_FILE), r#"{"settings": {"theme": "nord"}}"#)
+            .unwrap();
         fs::write(before.join(TRUST_FILE), r#"{"version": 1, "trusted": ["/x"]}"#).unwrap();
         let state = r#"{"os_crypt": {"encrypted_key": "RFBBUEkAAAA="}}"#;
         fs::write(before.join("Local State"), state).unwrap();

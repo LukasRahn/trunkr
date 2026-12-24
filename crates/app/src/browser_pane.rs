@@ -53,6 +53,8 @@ const DEV_TOOLS: bool = false;
 #[cfg(not(page))]
 const SIGN_OUT: bool = false;
 
+/// The browser panes' folder in the data folder: WebView2's profile, macOS' stores' ids.
+pub const FOLDER: &str = "browser-panes";
 /// The switch in the pane's menu (#513, #515): a feed stops with its tab's agents. On by default.
 pub const FOLLOW_AGENT: &str = "feedsFollowAgent";
 
@@ -416,7 +418,7 @@ impl BrowserPane {
     /// new.
     #[cfg(all(target_os = "linux", page))]
     fn open(&mut self, _slot: usize, window: &mut Window, cx: &mut Context<Self>) -> Made {
-        let Some(folder) = crate::config::data_dir(cx).map(|d| d.join("browser-panes")) else {
+        let Some(folder) = crate::config::data_dir(cx).map(|d| d.join(FOLDER)) else {
             return Made::Off("This run has no data folder.".into());
         };
         let Some(parent) = page::x11_window(window) else {
@@ -446,7 +448,7 @@ impl BrowserPane {
     #[cfg(windows)]
     fn open(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) -> Made {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let Some(folder) = crate::config::data_dir(cx).map(|d| d.join("browser-panes")) else {
+        let Some(folder) = crate::config::data_dir(cx).map(|d| d.join(FOLDER)) else {
             return Made::Off("This run has no data folder.".into());
         };
         let parent = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
@@ -477,7 +479,7 @@ impl BrowserPane {
     /// takes in what it reports. macOS needs no profile slot: each local page's store is new.
     #[cfg(target_os = "macos")]
     fn open(&mut self, _slot: usize, window: &mut Window, cx: &mut Context<Self>) -> Made {
-        let Some(folder) = crate::config::data_dir(cx).map(|d| d.join("browser-panes")) else {
+        let Some(folder) = crate::config::data_dir(cx).map(|d| d.join(FOLDER)) else {
             return Made::Off("This run has no data folder.".into());
         };
         let Some(host) = page::host_view(window) else {

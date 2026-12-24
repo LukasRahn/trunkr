@@ -22,6 +22,7 @@ mod picker;
 mod port_forward;
 mod prompt_list;
 mod pulse;
+mod rename;
 mod resume;
 mod script;
 mod sftp;
@@ -54,7 +55,7 @@ pub(crate) fn linux_app_id() -> Option<String> {
 /// which it shows notifications and groups windows; the installer's shortcuts carry the same one.
 pub(crate) const APP_ID: &str = "dev.trunkr.app";
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
@@ -62,9 +63,8 @@ use gpui::{
     ModifiersChangedEvent, PlatformInput, TitlebarOptions, Window, WindowBounds, WindowOptions,
     prelude::*, px, size,
 };
-use trunkr_config::instance;
 use trunkr_config::log::{BOOT_PAINT_DEADLINE_MS, BootPhase, log_panics};
-use trunkr_config::paths::{self, native_dir};
+use trunkr_config::paths;
 use trunkr_config::repair::{Config, Platform};
 use trunkr_core::browser_pane::needs_no_shell;
 use trunkr_core::flags::Flags;
@@ -461,15 +461,16 @@ fn start_discord(config: &Config) -> Option<Discord> {
 }
 
 /// `--delete-user-data` (#363): this user's data folder, the updater's folder, the Trunkr home and
-/// the Pulse hook (`trunkr_pulse::uninstall`). `--data-dir` does not move it. Exit code 0 when all
+/// the Pulse hook, under the app's former name too (`trunkr_pulse::uninstall`). `--data-dir` does not move it. Exit code 0 when all
 /// of it is gone, 1 when something stayed, 2 when nothing was deleted (the app runs, or a place is
 /// not ours). On Windows a release build has no console: the uninstaller reads the exit code.
 fn delete_user_data() -> i32 {
     use trunkr_pulse::uninstall::{Refused, Targets};
+    let (data_dirs, homes) = rename::user_folders();
     let targets = Targets {
-        data_dir: native_dir(),
-        updater_dir: updates::updater_dir(),
-        trunkr_home: paths::trunkr_home(),
+        data_dirs,
+        updater_dirs: updates::updater_dirs(),
+        homes,
         claude_dir: pulse::claude_dir(),
         predecessor_dir: paths::predecessor_dir(),
         // Kept terminals end first: on Windows their copies in the data folder are in use.
@@ -525,23 +526,17 @@ fn main() {
     });
     #[cfg(debug_assertions)]
     if options.update_now {
-        std::process::exit(updates::update_now(options.data_dir.clone().or_else(native_dir)));
+        let data_dir = options.data_dir.clone().or_else(rename::data_dir_in_use);
+        std::process::exit(updates::update_now(data_dir));
     }
     // A measurement or a scripted test runs on panes of its own, and they are not the user's
     // session: it neither comes back for them nor is saved over by them.
     let own_session = own_session(&options);
-    let data_dir = options.data_dir.clone().or_else(native_dir);
-    // Owner-only before anything lands in it; a `--data-dir` keeps the rights it has.
-    if options.data_dir.is_none()
-        && let Some(dir) = &data_dir
-        && let Err(e) = paths::create_private_dir(dir)
-    {
-        log::warn!("{}: {e}", dir.display());
-    }
     // One app per data folder; a scripted run and the gallery save no session and run beside it.
+    // Before anything reads a folder of the app's: an older install's get their new names here.
     let claims = own_session && !options.gallery;
-    let instance = data_dir.as_deref().filter(|_| claims);
-    let instance = instance.and_then(|dir| claim_instance(dir, &options));
+    let mut begun = rename::start(options.data_dir.as_deref(), claims, options.relaunched);
+    let (data_dir, instance) = (begun.data_dir.clone(), begun.instance.take());
     timing::start(options.timing.clone());
     // The data folder's own logs, never sent anywhere: every panic, one timing line per boot.
     if let Some(dir) = &data_dir {
@@ -553,8 +548,16 @@ fn main() {
     }
     let mut config = match &options.data_dir {
         Some(dir) => config::load_isolated(dir),
-        None => config::load(),
+        None => config::load(data_dir.as_deref()),
     };
+    // The last session's folders, where they lay in one that moved.
+    let mut followed = config.config.clone();
+    if begun.move_folders(&mut followed) {
+        if let Err(e) = config.save(&followed) {
+            log::error!("the moved folders were not saved: {e}");
+        }
+        config.config = followed;
+    }
     // #500, #864: the commands this device confirmed, each entry opened with its key; one that
     // does not open (written outside Trunkr, left from before the seal) goes, and its command
     // asks again. The keystore only for a list: off Windows, opening it asks the OS. Saved only
@@ -746,26 +749,6 @@ fn main() {
         }
         timing::boot(BootPhase::Setup);
     });
-}
-
-/// The data folder's one instance: every instance saves the whole config it holds, so a second one
-/// would undo the first one's changes (#166). A second start brings the running app forward and
-/// ends here. Without a lock to be had (a read-only folder), the app runs as before.
-fn claim_instance(dir: &Path, options: &Options) -> Option<instance::Instance> {
-    match instance::claim(dir, options.relaunched) {
-        Ok(Some(own)) => Some(own),
-        Ok(None) => match instance::hand_over(dir) {
-            Ok(()) => std::process::exit(0),
-            Err(e) => {
-                log::error!("another Trunkr runs on {}, no answer: {e}", dir.display());
-                std::process::exit(1)
-            }
-        },
-        Err(e) => {
-            log::warn!("no instance lock in {}: {e}", dir.display());
-            None
-        }
-    }
 }
 
 /// How the start's shells are made: the launcher, `sshProfiles`, what the restore resumes
