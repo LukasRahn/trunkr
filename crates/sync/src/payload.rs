@@ -42,9 +42,11 @@ pub const SCHEMA: u64 = 5;
 /// files on this device), the theme file in use (#815: a file in this device's themes folder),
 /// when the title-bar cat was petted last (#748: a cat on another device keeps her own mood),
 /// the gallery's themes installed here with the newest list's serial seen here (#942: files in
-/// this device's themes folder, and this device's floor), and what only an earlier version read:
-/// its layout file, mods and gallery packages, which a config may still name.
-const LOCAL_SETTINGS: [&str; 26] = [
+/// this device's themes folder, and this device's floor), what only an earlier version read: its
+/// layout file, mods and gallery packages, which a config may still name, and which account of
+/// Codex and OpenCode a new pane gets and which accounts may be switched to (those agents' accounts
+/// are logins of this device).
+const LOCAL_SETTINGS: [&str; 28] = [
     "shell",
     "paneModifier",
     "scrollback",
@@ -71,6 +73,8 @@ const LOCAL_SETTINGS: [&str; 26] = [
     "modsAsk",
     "modsFrom",
     "galleryPackages",
+    "defaultAccounts",
+    "failoverAccounts",
 ];
 /// The list fields, in the order a merged payload holds them.
 pub(crate) const LISTS: [&str; 7] =
@@ -1586,6 +1590,28 @@ mod tests {
         let theirs = with_settings(json!({"sshKeyFiles": {"p1": "/home/them/.ssh/id"}}), 2);
         let out = apply(&c, &theirs, rewrap_b);
         assert_eq!(out["settings"]["sshKeyFiles"], json!({"p1": "C:\\Users\\me\\.ssh\\id"}));
+    }
+
+    /// Codex's and OpenCode's accounts are logins of this device: neither they nor what is set for
+    /// them goes up, and a payload that names some changes nothing here.
+    #[test]
+    fn the_accounts_of_codex_and_opencode_stay_on_this_device() {
+        let mine = json!([{"id": "c", "agent": "codex", "name": "Team", "kind": "login"}]);
+        let mut c = config(json!({}));
+        c["agentAccounts"] = mine.clone();
+        c["settings"]["defaultAccounts"] = json!({"codex": "c"});
+        c["settings"]["failoverAccounts"] = json!({"codex:system": false});
+        let p = pick(&c, 1, unwrap_a, |_| None);
+        assert!(!json!(p).to_string().contains("codex"), "it goes up");
+        let mut theirs = with_settings(
+            json!({"defaultAccounts": {"codex": "x"}, "failoverAccounts": {"c": false}}),
+            2,
+        );
+        theirs["agentAccounts"] = json!([{"id": "x", "agent": "codex"}]);
+        let out = apply(&c, &theirs, rewrap_b);
+        assert_eq!(out["agentAccounts"], mine);
+        assert_eq!(out["settings"]["defaultAccounts"], json!({"codex": "c"}));
+        assert_eq!(out["settings"]["failoverAccounts"], json!({"codex:system": false}));
     }
 
     /// #629: the MCP servers installed here never go up, and a payload naming some changes
