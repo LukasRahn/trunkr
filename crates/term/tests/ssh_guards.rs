@@ -5,9 +5,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use manifold_core::palette::ThemeId;
-use manifold_core::ssh_guard::{SshGuards, init_steps};
-use manifold_term::{SpawnSpec, Terminal, WindowSize};
+use trunkr_core::palette::ThemeId;
+use trunkr_core::ssh_guard::{SshGuards, init_steps};
+use trunkr_term::{SpawnSpec, Terminal, WindowSize};
 
 struct Pane {
     terminal: Terminal,

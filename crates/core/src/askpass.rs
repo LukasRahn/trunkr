@@ -1,5 +1,4 @@
-//! A stored SSH password delivered through `SSH_ASKPASS` (#852 in Electron; its
-//! `src/shared/ssh-askpass.ts` at 1d9af70f), the half that decides. With
+//! A stored SSH password delivered through `SSH_ASKPASS` (#852), the half that decides. With
 //! `SSH_ASKPASS_REQUIRE=force` (OpenSSH 8.5+) ssh asks the helper for every prompt instead of the
 //! tty: the host-key question, the password, each keyboard-interactive prompt, a key passphrase.
 //! The helper is dumb: it hands the prompt to the app's broker and does what it is told, print the
@@ -38,8 +37,7 @@ pub fn parse_openssh_version(output: &str) -> Option<(u32, u32)> {
 /// Whether askpass may be used with this ssh: OpenSSH 8.5 (2021) and later. 8.4 already honours
 /// `SSH_ASKPASS_REQUIRE`, but it hands a server's keyboard-interactive prompt over bare, without
 /// the `(user@host) ` that 8.5 puts first. Then a jump host could ask `alice@target's password: `
-/// and get the target's stored password, and a server prompt could switch the echo on. Electron
-/// takes 8.4; the difference is deliberate.
+/// and get the target's stored password, and a server prompt could switch the echo on.
 pub fn supports_askpass_require(version: Option<(u32, u32)>) -> bool {
     version.is_some_and(|v| v >= (8, 5))
 }
@@ -101,9 +99,9 @@ pub fn target(
 }
 
 /// ssh's own passphrase prompt (sshconnect2.c, `'%.100s'`), so a long path arrives cut. Cut at 100
-/// UTF-16 units, as Electron cuts it. ssh cuts at 100 bytes, so a non-ASCII path that long matches
-/// neither form and is relayed, in both apps: never answered wrongly. A cut through a surrogate
-/// pair leaves Electron a lone surrogate no prompt matches, so there is no cut form then.
+/// UTF-16 units. ssh cuts at 100 bytes, so a non-ASCII path that long matches neither form and is
+/// relayed: never answered wrongly. There is no cut form where the cut would go through a surrogate
+/// pair.
 pub(crate) fn passphrase_prompts(file: &str) -> Vec<String> {
     let full = format!("Enter passphrase for key '{file}': ");
     let mut units = 0;
@@ -167,8 +165,7 @@ pub fn is_stored_password_prompt(prompt: &str, target: &Target) -> bool {
 /// Whether a relayed prompt may show what the user types. Hidden is the safe default; only the
 /// host-key question (and ssh's re-ask after a bad answer) is no secret and miserable to type
 /// blind. A keyboard-interactive prompt is the server's own text, which ssh writes after
-/// `(user@host) `: it may contain the same words, so nothing that starts with `(` is shown. Electron
-/// shows such a prompt; the difference is deliberate.
+/// `(user@host) `: it may contain the same words, so nothing that starts with `(` is shown.
 pub fn relay_echo(prompt: &str) -> bool {
     !prompt.starts_with('(') && (prompt.contains("(yes/no") || prompt.contains("Please type 'yes'"))
 }
@@ -217,8 +214,8 @@ pub fn question_body(prompt: &str) -> String {
     body
 }
 
-/// The longest request line the broker reads, in UTF-16 units as Electron counts `line.length`;
-/// the real host-key prompt is ~300 characters. The socket reader bounds its bytes itself.
+/// The longest request line the broker reads, in UTF-16 units; the real host-key prompt is ~300
+/// characters. The socket reader bounds its bytes itself.
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 
 /// One request from the helper: `{"token", "prompt", "hint"}`, the hint being ssh's
@@ -428,7 +425,7 @@ mod tests {
         assert_eq!(t, Target { user: "u".into(), hosts, key_files: vec![] });
         let aliased = target("u", "h", Some("alias"), &[], None, &posix()).unwrap();
         assert_eq!(aliased.hosts, ["h", "alias"]);
-        // An empty alias is none, as Electron's `if (cfg.hostKeyAlias)` reads it.
+        // An empty alias is none.
         assert_eq!(target("u", "h", Some(""), &[], None, &posix()).unwrap().hosts, ["h"]);
         assert_eq!(target("", "h", None, &[], None, &posix()), None);
         assert_eq!(target("u", "", None, &[], None, &posix()), None);
@@ -484,7 +481,7 @@ mod tests {
         let t = target("alice", "h", None, files, Some(&long), &posix()).unwrap();
         let cut: String = long.chars().take(100).collect();
         assert!(is_stored_password_prompt(&format!("Enter passphrase for key '{cut}': "), &t));
-        // The cut counts UTF-16 units, as Electron's `slice(0, 100)`: an emoji is two of them.
+        // The cut counts UTF-16 units: an emoji is two of them.
         let astral = format!("/\u{1f511}{}", "k".repeat(120));
         let files = std::slice::from_ref(&astral);
         let t = target("alice", "h", None, files, Some(&astral), &posix()).unwrap();
@@ -586,7 +583,7 @@ mod tests {
         }
         // A server's keyboard-interactive prompt is written by the server: it may say anything,
         // "(yes/no" included, and what is typed there can be a secret. ssh puts `(user@host) `
-        // before it; nothing that starts so is shown. (Electron shows it: a deliberate difference.)
+        // before it; nothing that starts so is shown.
         for planted in [
             "(alice@db.example.com) Password (yes/no): ",
             "(alice@db.example.com) Please type 'yes' and then your password: ",
@@ -652,7 +649,7 @@ mod tests {
         assert_eq!(parse_request("{nope"), None);
         let huge = line(json!({"token": TOKEN, "prompt": "x".repeat(MAX_REQUEST_BYTES)}));
         assert_eq!(parse_request(&huge), None);
-        // The limit counts UTF-16 units, as Electron's `line.length`: 18000 bytes, 9000 units.
+        // The limit counts UTF-16 units: 18000 bytes, 9000 units.
         let wide = line(json!({"token": TOKEN, "prompt": "é".repeat(9000)}));
         assert!(wide.len() > MAX_REQUEST_BYTES && parse_request(&wide).is_some());
     }

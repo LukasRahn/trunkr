@@ -1,9 +1,9 @@
 //! The session through the real config file: what the autosave writes, a restart reads back.
 
-use manifold_config::repair::Platform;
-use manifold_config::store::{ConfigFile, Fallback};
-use manifold_core::session::{self, Restored, Tab};
 use serde_json::json;
+use trunkr_config::repair::Platform;
+use trunkr_config::store::{ConfigFile, Fallback};
+use trunkr_core::session::{self, Restored, Tab};
 
 #[test]
 fn a_saved_session_comes_back_after_a_restart_and_stays_the_same() {

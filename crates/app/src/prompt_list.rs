@@ -11,10 +11,10 @@ use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton,
     MouseDownEvent, ScrollHandle, Subscription, WeakFocusHandle, Window, div, prelude::*, px,
 };
-use manifold_core::chrome::tokens;
-use manifold_core::layout::PaneId;
-use manifold_pulse::prompts::{Prompt, agent_text, search, unfilled};
-use manifold_ui::{PickerRow, TextFieldEvent, TextInput, Tip, chrome, cut_text, hsla};
+use trunkr_core::chrome::tokens;
+use trunkr_core::layout::PaneId;
+use trunkr_pulse::prompts::{Prompt, agent_text, search, unfilled};
+use trunkr_ui::{PickerRow, TextFieldEvent, TextInput, Tip, chrome, cut_text, hsla};
 
 use crate::picker::{
     Dismiss, PageDown, PageUp, SelectDown, SelectUp, field_box, heading, list_box, place_card,

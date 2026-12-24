@@ -14,9 +14,9 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use chrono::{Datelike, Duration, NaiveDate, TimeZone};
-use manifold_core::picker::label_from_cwd;
-use manifold_core::token_format::format_tokens;
 use serde_json::{Map, Value, json};
+use trunkr_core::picker::label_from_cwd;
+use trunkr_core::token_format::format_tokens;
 
 use super::{DAY_MS, Transcripts, chronologically, day_of, read_all};
 

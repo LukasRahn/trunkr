@@ -1,6 +1,6 @@
 //! The app's building blocks: buttons, checkboxes, text fields, selects, dialogs, tooltips, menus,
-//! scroll areas and the toast. Colours and sizes come from `manifold_core::chrome`; the logic
-//! behind them lives in `manifold_core` too.
+//! scroll areas and the toast. Colours and sizes come from `trunkr_core::chrome`; the logic
+//! behind them lives in `trunkr_core` too.
 
 mod button;
 mod checkbox;
@@ -26,7 +26,7 @@ mod theme;
 mod tooltip;
 
 use gpui::{App, InteractiveElement, KeyBinding, actions};
-use manifold_core::chrome::ChromeTheme;
+use trunkr_core::chrome::ChromeTheme;
 
 actions!(ui, [FocusNext, FocusPrev]);
 
@@ -53,8 +53,6 @@ pub use hover::{Grow, HoverFade, HoverLook, Hovering, Turn, between, grow, hover
 pub use inline_edit::{InlineEdit, InlineEditEvent};
 pub use leftover::{Leftover, leftover};
 pub use list::{ListRow, PickerRow};
-pub use manifold_core::dialog::ChoiceKind;
-pub use manifold_core::placement::Align;
 pub use mark::{MarkShape, badge, badge_colours, mark};
 pub use menu::{
     MenuFamily, MenuItem, OnPick, SubmenuHandle, menu_anchor, open_dropdown, open_dropdown_above,
@@ -66,6 +64,8 @@ pub use scroll::{GUTTER, ScrollArea, offset_for_thumb, page, thumb_metrics};
 pub use segmented::{Segmented, segmented};
 pub use select::{Select, SelectEvent, step, typeahead_char};
 pub use switch::Switch;
+pub use trunkr_core::dialog::ChoiceKind;
+pub use trunkr_core::placement::Align;
 /// The select's actions, for dispatching them from outside (tests, the gallery).
 pub mod select_actions {
     pub use crate::select::{Cancel, Choose, Down, Open, Up};

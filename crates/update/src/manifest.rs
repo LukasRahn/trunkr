@@ -62,7 +62,7 @@ fn byte_count(n: f64) -> Option<u64> {
 }
 
 /// JavaScript's `trim()`: its whitespace is Unicode's, without NEL and with the BOM. The same set
-/// as `manifold_core::js::js_space` (this crate depends on no other workspace crate; its tests
+/// as `trunkr_core::js::js_space` (this crate depends on no other workspace crate; its tests
 /// check they agree).
 fn js_trim(s: &str) -> &str {
     s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
@@ -355,8 +355,8 @@ MCowBQYDK2VwAyEA6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=
     fn js_trim_strips_what_the_other_crates_call_whitespace() {
         for c in (0..=0x10FFFF).filter_map(char::from_u32) {
             let here = js_trim(c.encode_utf8(&mut [0; 4])).is_empty();
-            assert_eq!(here, manifold_core::js::js_space(c), "{:04X}", c as u32);
-            assert_eq!(here, manifold_secrets::is_js_whitespace(c), "{:04X}", c as u32);
+            assert_eq!(here, trunkr_core::js::js_space(c), "{:04X}", c as u32);
+            assert_eq!(here, trunkr_secrets::is_js_whitespace(c), "{:04X}", c as u32);
         }
     }
 }

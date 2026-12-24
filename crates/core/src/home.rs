@@ -1,5 +1,4 @@
-//! The Home page's lists, search and keyboard (Electron's `src/shared/home-lists.ts`,
-//! `home-nav.ts` and `recents.ts` at 1d9af70f). Two columns side by side, Workspaces and Recent
+//! The Home page's lists, search and keyboard. Two columns side by side, Workspaces and Recent
 //! folders; a selection is a column and an index into what that column shows right now.
 
 use crate::layout::Rect;
@@ -146,7 +145,7 @@ pub fn resume_hint(tabs: usize, sessions: usize) -> String {
     }
 }
 
-/// `config` with `path` at the front of its recents, once, at most `max` (Electron keeps 20).
+/// `config` with `path` at the front of its recents, once, at most `max`.
 pub fn add_recent(config: &Map<String, Value>, path: &str, max: usize) -> Map<String, Value> {
     let recents = config.get("recents").and_then(Value::as_array).map(Vec::as_slice);
     let others = recents.unwrap_or_default().iter().filter(|p| p.as_str() != Some(path));
@@ -167,7 +166,7 @@ pub fn pane_summary(w: &Value) -> String {
     format!("{}\u{d7}{}", n("rows"), n("cols"))
 }
 
-/// One cell of a workspace's layout preview, in fractions of the preview (`layout-thumb.ts`).
+/// One cell of a workspace's layout preview, in fractions of the preview.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Thumb {
     pub rect: Rect,
@@ -178,9 +177,9 @@ pub struct Thumb {
 /// The most cells a preview draws: an absurd grid stays a preview.
 pub const THUMB_CELLS: usize = 24;
 
-/// The preview of workspace `w`: its saved tree (normalized first, as every stored tree is), or
-/// for an entry from before trees its `rows × cols` grid, row by row. Only `direction: "row"`
-/// lays children side by side, as Electron's `thumbRects` reads a split.
+/// The preview of workspace `w`: its saved tree (normalized first, as every stored tree is), or for
+/// an entry from before trees its `rows × cols` grid, row by row. Only `direction: "row"` lays
+/// children side by side.
 pub fn thumb_rects(w: &Value) -> Vec<Thumb> {
     fn walk(node: &Value, area: Rect, out: &mut Vec<Thumb>) {
         if tree::is_leaf(node) {
@@ -225,7 +224,7 @@ pub fn thumb_rects(w: &Value) -> Vec<Thumb> {
     out
 }
 
-/// A row of a workspace's menu (Electron's `pinMenuItem` and `hideMenuItem`).
+/// A row of a workspace's menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuRow {
     Pin,
@@ -265,7 +264,7 @@ fn fold(s: &str) -> String {
 }
 
 /// Whether every whitespace-separated word of `query` occurs, ignoring case, in some field: `mani
-/// src` finds a workspace named "Manifold" in `…\src`. A blank query matches everything.
+/// src` finds a workspace named "Trunkr" in `…\src`. A blank query matches everything.
 pub fn matches_query(query: &str, fields: &[&str]) -> bool {
     let hay: Vec<String> = fields.iter().map(|f| fold(f)).collect();
     fold(query).split_whitespace().all(|t| hay.iter().any(|f| f.contains(t)))
@@ -460,26 +459,26 @@ mod tests {
     fn a_query_needs_every_word_in_some_field() {
         let m = matches_query;
         assert!(m("", &["x"]) && m("   \t", &["x"]) && m("", &[]));
-        assert!(m("MANI", &["Manifold"]) && m("fold", &["MANIFOLD"]));
-        assert!(!m("nope", &["Manifold"]));
-        let ws = ["Manifold", "C:\\dev\\src"];
-        assert!(m("src", &ws) && m("mani src", &ws) && !m("mani lib", &ws));
-        assert!(!m("src", &["Manifold", "C:\\dev"]));
+        assert!(m("TRUN", &["Trunkr"]) && m("unkr", &["TRUNKR"]));
+        assert!(!m("nope", &["Trunkr"]));
+        let ws = ["Trunkr", "C:\\dev\\src"];
+        assert!(m("src", &ws) && m("trun src", &ws) && !m("trun lib", &ws));
+        assert!(!m("src", &["Trunkr", "C:\\dev"]));
         assert!(m("dev/src", &["C:\\dev\\src"]) && m("dev\\src", &["/home/u/dev/src"]));
-        assert!(m("  mani  ", &["Manifold"]));
+        assert!(m("  trun  ", &["Trunkr"]));
     }
 
     #[test]
     fn filters_rows_by_their_two_fields_in_order() {
         let rows = [
-            ("a", "Manifold", "C:\\Users\\l\\Manifold"),
+            ("a", "Trunkr", "C:\\Users\\l\\Trunkr"),
             ("b", "Website", "C:\\sites\\x"),
-            ("c", "Notes", "D:\\manifold-notes"),
+            ("c", "Notes", "D:\\trunkr-notes"),
         ];
         let ids = |q: &str| -> Vec<&str> {
             rows.iter().filter(|r| matches_query(q, &[r.1, r.2])).map(|r| r.0).collect()
         };
-        assert_eq!(ids("manifold"), ["a", "c"]);
+        assert_eq!(ids("trunkr"), ["a", "c"]);
         assert_eq!(ids("sites"), ["b"]);
         assert_eq!(ids(""), ["a", "b", "c"]);
         assert!(ids("zzz").is_empty());
@@ -553,8 +552,8 @@ mod tests {
 
     #[test]
     fn recent_folders_drop_home_and_workspace_folders() {
-        let (home, roots) = ("C:\\Users\\me", ["C:\\Users\\me\\Manifold"]);
-        let list = strings(&["C:\\Users\\me\\manifold\\", "c:\\users\\me", "C:\\Users\\me\\Down"]);
+        let (home, roots) = ("C:\\Users\\me", ["C:\\Users\\me\\Trunkr"]);
+        let list = strings(&["C:\\Users\\me\\trunkr\\", "c:\\users\\me", "C:\\Users\\me\\Down"]);
         let rows = recent_folders(&list, home, &roots, &HashSet::new(), true);
         assert_eq!(rows, [RecentFolder { path: "C:\\Users\\me\\Down".into(), missing: false }]);
         let unknown_home = recent_folders(&strings(&["C:\\x"]), "", &[], &HashSet::new(), true);
@@ -757,7 +756,7 @@ mod tests {
         Thumb { rect: Rect { x, y, w, h }, ssh }
     }
 
-    // `layout-thumb.test.ts`.
+    // The preview.
     #[test]
     fn a_preview_divides_the_square_by_the_saved_sizes() {
         let one = json!({"tree": {"type": "leaf", "id": "a"}});
@@ -841,7 +840,7 @@ mod tests {
         json!({ "workspaces": list }).as_object().unwrap().clone()
     }
 
-    // `workspace-actions.test.ts`: pinMenuItem.
+    // The pin row.
     #[test]
     fn the_pin_row_offers_what_the_entry_allows() {
         let null = Value::Null;

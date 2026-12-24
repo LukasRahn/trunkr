@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the native prototype's Debian package without root or a public release.
+# Build the app's Debian package without root or a public release.
 # Usage: bash ci/linux/package.sh VERSION BIN_DIR OUT_DIR
 set -euo pipefail
 export LC_ALL=C
@@ -16,12 +16,12 @@ case $arch in
   amd64|arm64) ;;
   *) fail "unsupported architecture: $arch" ;;
 esac
-for name in manifold-native manifold-askpass manifold-holder; do
+for name in trunkr trunkr-askpass trunkr-holder; do
   [[ -f $bins/$name && -x $bins/$name ]] || fail "missing executable: $name"
 done
 
 # Refuse a cross-built or non-ELF payload instead of mislabelling it with the host architecture.
-python3 - "$arch" "$bins/manifold-native" "$bins/manifold-askpass" "$bins/manifold-holder" <<'PY'
+python3 - "$arch" "$bins/trunkr" "$bins/trunkr-askpass" "$bins/trunkr-holder" <<'PY'
 import pathlib
 import struct
 import sys
@@ -41,36 +41,36 @@ PY
 
 mkdir -p -- "$3"
 out=$(realpath -e -- "$3")
-stage=$(mktemp -d -t manifold-package.XXXXXXXX)
+stage=$(mktemp -d -t trunkr-package.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 payload=$stage/payload
-install -Dm755 -- "$bins/manifold-native" "$payload/usr/bin/manifold-native"
-install -Dm755 -- "$bins/manifold-askpass" "$payload/usr/bin/manifold-askpass"
-install -Dm755 -- "$bins/manifold-holder" "$payload/usr/bin/manifold-holder"
-install -Dm644 -- "$resources/manifold-native.desktop" \
-  "$payload/usr/share/applications/manifold-native.desktop"
-install -Dm644 -- "$resources/manifold-native.svg" \
-  "$payload/usr/share/icons/hicolor/scalable/apps/manifold-native.svg"
-install -Dm644 -- "$resources/copyright" "$payload/usr/share/doc/manifold-native/copyright"
-install -Dm644 -- "$resources/../../LICENSE" "$payload/usr/share/doc/manifold-native/LICENSE"
+install -Dm755 -- "$bins/trunkr" "$payload/usr/bin/trunkr"
+install -Dm755 -- "$bins/trunkr-askpass" "$payload/usr/bin/trunkr-askpass"
+install -Dm755 -- "$bins/trunkr-holder" "$payload/usr/bin/trunkr-holder"
+install -Dm644 -- "$resources/trunkr.desktop" \
+  "$payload/usr/share/applications/trunkr.desktop"
+install -Dm644 -- "$resources/../../assets/brand/icon.svg" \
+  "$payload/usr/share/icons/hicolor/scalable/apps/trunkr.svg"
+install -Dm644 -- "$resources/copyright" "$payload/usr/share/doc/trunkr/copyright"
+install -Dm644 -- "$resources/../../LICENSE" "$payload/usr/share/doc/trunkr/LICENSE"
 install -Dm644 -- "$resources/../../THIRD-PARTY-NOTICES.txt" \
-  "$payload/usr/share/doc/manifold-native/THIRD-PARTY-NOTICES.txt"
+  "$payload/usr/share/doc/trunkr/THIRD-PARTY-NOTICES.txt"
 
 # dpkg-shlibdeps expects a source control file even for a standalone binary package.
 mkdir -p "$stage/debian"
 cat > "$stage/debian/control" <<'CONTROL'
-Source: manifold-native
+Source: trunkr
 Section: devel
 Priority: optional
-Maintainer: Manifold <noreply@rahnlab.de>
+Maintainer: Trunkr <noreply@trunkr.dev>
 
-Package: manifold-native
+Package: trunkr
 Architecture: any
-Description: Native Manifold terminal workspace prototype
+Description: Trunkr, a terminal workspace for shells and coding agents
 CONTROL
 shlibs=$(cd "$stage" && dpkg-shlibdeps -O \
-  -e"$payload/usr/bin/manifold-native" -e"$payload/usr/bin/manifold-askpass" \
-  -e"$payload/usr/bin/manifold-holder")
+  -e"$payload/usr/bin/trunkr" -e"$payload/usr/bin/trunkr-askpass" \
+  -e"$payload/usr/bin/trunkr-holder")
 depends=${shlibs#shlibs:Depends=}
 [[ $depends != "$shlibs" && -n $depends && $depends != *$'\n'* ]] || fail 'no shared-library dependencies'
 # gpui loads some graphics libraries at runtime; ELF dependency scanning cannot see them.
@@ -81,23 +81,22 @@ runtime='libvulkan1, libegl1, libxkbcommon-x11-0, libwayland-client0, libwayland
 size=$(du -sk "$payload/usr" | cut -f1)
 mkdir -p "$payload/DEBIAN"
 cat > "$payload/DEBIAN/control" <<CONTROL
-Package: manifold-native
+Package: trunkr
 Version: $version
 Section: devel
 Priority: optional
 Architecture: $arch
-Maintainer: Manifold <noreply@rahnlab.de>
+Maintainer: Trunkr <noreply@trunkr.dev>
 Installed-Size: $size
 Depends: $depends, $runtime
 Recommends: gnome-keyring
-Description: Native Manifold terminal workspace prototype
+Description: Trunkr, a terminal workspace for shells and coding agents
  Native Rust terminal workspace with tabs, splits and SSH.
- Uses a separate data folder alongside the Electron app.
 CONTROL
 # Normalize directories too: a restrictive caller umask must not make the install inaccessible.
 find "$payload" -type d -exec chmod 755 {} +
 chmod 644 "$payload/DEBIAN/control"
 dpkg-deb --root-owner-group --build "$payload" "$stage/package.deb"
-artifact=$out/manifold-native_${version}_${arch}.deb
+artifact=$out/trunkr_${version}_${arch}.deb
 mv -f -- "$stage/package.deb" "$artifact"
 printf '%s\n' "$artifact"

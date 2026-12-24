@@ -1,8 +1,7 @@
-//! Onboarding (Electron's `auth-screen.ts` welcome variant, `tour.ts`, `whats-new.ts` and the boot
-//! path of `main.ts` and `app-shell.ts`), on `manifold_core::onboarding`'s decisions: the welcome
-//! card once per device, the tour for a new user, "What's new" after an update. The flags live in
-//! the config's `ui` (`welcomeSeen`, `tourDone`, `lastSeenVersion`), which the session autosave
-//! keeps as it finds them.
+//! Onboarding, on `trunkr_core::onboarding`'s decisions: the welcome card once per device, the tour
+//! for a new user, "What's new" after an update. The flags live in the config's `ui`
+//! (`welcomeSeen`, `tourDone`, `lastSeenVersion`), which the session autosave keeps as it finds
+//! them.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -13,29 +12,29 @@ use gpui::{
     KeyBinding, Pixels, ScrollHandle, Window, WindowControlArea, actions, canvas, div, prelude::*,
     px, relative,
 };
-use manifold_account::copy::Mode;
-use manifold_config::store::Fallback;
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::keybindings::ResolvedBindings;
-use manifold_core::layout::Dir;
-use manifold_core::onboarding::{
+use serde_json::{Value, json};
+use trunkr_account::copy::Mode;
+use trunkr_config::store::Fallback;
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::keybindings::ResolvedBindings;
+use trunkr_core::layout::Dir;
+use trunkr_core::onboarding::{
     CHANGELOG, NoteKind, Release, TourDemo, TourKeys, TourStep, TourTarget, UiFlags, WelcomeResult,
     shows_welcome_card, starts_tour, tour_steps_for, whats_new_on_launch,
 };
-use manifold_ui::mono_ms;
-use manifold_ui::motion::{self, Curve, Side};
-use manifold_ui::{
+use trunkr_ui::mono_ms;
+use trunkr_ui::motion::{self, Curve, Side};
+use trunkr_ui::{
     Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, IconButton, IconKind, ScrollArea,
     chrome, hsla, open_dialog, shadow, ui_font,
 };
-use serde_json::{Value, json};
 
 use super::{NewTab, Workspace};
 use crate::account_card::link;
 use crate::config::{self, AppConfig};
 use crate::icons;
 
-// The Settings replays (Electron's "Replay tour" and "What's new", now in Updates & help).
+// The Settings replays.
 actions!(workspace, [StartTour, ShowWhatsNew]);
 actions!(tour, [TourNext, TourBack, TourEnd]);
 // The boot's cards in a scripted run, which skips them otherwise (it does not own the session):
@@ -46,7 +45,7 @@ actions!(workspace, [Onboard]);
 /// The running build, which "What's new" compares with `ui.lastSeenVersion`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TOUR: &str = "Tour";
-/// The tour card's width (`.tour-card`).
+/// The tour card's width.
 const CARD_W: f32 = 360.0;
 /// Its height until it was drawn once.
 const CARD_H: f32 = 220.0;
@@ -54,7 +53,7 @@ const CARD_H: f32 = 220.0;
 const PAD: f32 = 6.0;
 /// The card's distance to the target and to the window's edge.
 const MARGIN: f32 = 14.0;
-/// The spotlight's move to its next place (`.tour-spot`).
+/// The spotlight's move to its next place.
 const SPOT_MS: u64 = 220;
 
 /// The tour's keys: Enter and → go on, ← back, Esc ends it. A focused button presses itself
@@ -93,14 +92,14 @@ pub(super) struct Spots {
     hole: Cell<SpotMove>,
 }
 
-/// The hole moves and resizes to its next place (`.tour-spot`'s transition); `step` counts the
-/// moves, so each new place starts its own.
+/// The hole moves and resizes to its next place; `step` counts the moves, so each new place starts
+/// its own.
 #[derive(Clone, Copy, Default)]
 struct SpotMove {
     from: Option<Area>,
     to: Option<Area>,
     step: usize,
-    /// When it set out (`manifold_ui::mono_ms`).
+    /// When it set out (`trunkr_ui::mono_ms`).
     at: u64,
 }
 
@@ -127,7 +126,7 @@ impl Onboarding {
         Onboarding { welcome: None, tour: None, spots: Spots::default() }
     }
 
-    /// The tour is up: a split it demonstrates offers no workspace (Electron's `tourActive`).
+    /// The tour is up: a split it demonstrates offers no workspace.
     pub(super) fn touring(&self) -> bool {
         self.tour.is_some()
     }
@@ -137,8 +136,8 @@ impl Onboarding {
         self.welcome.is_some() || self.tour.is_some()
     }
 
-    /// The welcome card is up: nothing is saved yet (Electron starts its session saving after the
-    /// card), so a start that ends here stays a fresh install, tour and all.
+    /// The welcome card is up: nothing is saved yet, so a start that ends here stays a fresh
+    /// install, tour and all.
     pub(super) fn welcoming(&self) -> bool {
         self.welcome.is_some()
     }
@@ -186,12 +185,11 @@ fn chords(cx: &App) -> ResolvedBindings {
 }
 
 impl Workspace {
-    /// The boot's cards (Electron's `main.ts`): the welcome card on a device that never saw it,
-    /// then the tour for a new user, then "What's new". The stored session is read off the UI
-    /// thread, so it usually comes back after this: then it takes the card away
-    /// (`signed_in_under_welcome`).
+    /// The boot's cards: the welcome card on a device that never saw it, then the tour for a new
+    /// user, then "What's new". The stored session is read off the UI thread, so it usually comes
+    /// back after this: then it takes the card away (`signed_in_under_welcome`).
     pub(super) fn onboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let signed_in = crate::account::state(cx).status != manifold_account::AuthStatus::LoggedOut;
+        let signed_in = crate::account::state(cx).status != trunkr_account::AuthStatus::LoggedOut;
         if shows_welcome_card(signed_in, &ui_flags(cx)) {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
@@ -227,8 +225,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// On every boot path (Electron's `maybeShowWhatsNew`): records the running version, and puts
-    /// up what landed since this device last ran, unless the tour holds the screen.
+    /// On every boot path: records the running version, and puts up what landed since this device
+    /// last ran, unless the tour holds the screen.
     fn maybe_show_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let flags = ui_flags(cx);
         let tour_up = self.onboarding.touring();
@@ -391,8 +389,8 @@ impl Workspace {
         Some(self.render_tour(tour, t, window, cx))
     }
 
-    /// The welcome card on its own page, as Electron's boot card (`#auth-gate`): "Manifold",
-    /// "Welcome", the way on without an account, and the links to the sign-in card.
+    /// The welcome card on its own page: "Trunkr", "Welcome", the way on without an account, and
+    /// the links to the sign-in card.
     fn render_welcome(
         &self,
         focus: &FocusHandle,
@@ -405,7 +403,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .bg(hsla(t.bg_elev))
             .border_1()
             .border_color(hsla(t.border))
@@ -414,7 +412,7 @@ impl Workspace {
                 div()
                     .text_size(px(tokens::UI_FONT_LG))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Manifold"),
+                    .child("Trunkr"),
             )
             .child(
                 div()
@@ -476,11 +474,11 @@ impl Workspace {
                     .window_control_area(WindowControlArea::Drag),
             )
             .child(card);
-        // It fades in, as Electron's `#auth-gate`.
+        // It fades in.
         motion::fade_in(gate, "auth-gate", cx).into_any_element()
     }
 
-    /// The dim with a hole around the step's target, and the card beside it (`tour.ts`).
+    /// The dim with a hole around the step's target, and the card beside it.
     fn render_tour(
         &self,
         tour: &Tour,
@@ -524,10 +522,9 @@ impl Workspace {
             move |dim, d| {
                 let h = from.toward(to, d);
                 if rounded {
-                    // `.tour-spot`: the hole has a 10 px radius. One quad around it whose border
-                    // is the dim: a border wider than the window, its outer radius that much more
-                    // than 10, so the inner edge rounds at 10 and the outer one lies beyond every
-                    // corner.
+                    // The hole has a 10 px radius. One quad around it whose border is the dim: a
+                    // border wider than the window, its outer radius that much more than 10, so the
+                    // inner edge rounds at 10 and the outer one lies beyond every corner.
                     let wide = vw + vh;
                     dim.child(
                         div()
@@ -538,7 +535,7 @@ impl Workspace {
                             .h(px(h.h + 2.0 * wide))
                             .border(px(wide))
                             .border_color(shade)
-                            .rounded(manifold_ui::rpx(wide + SPOT_RADIUS)),
+                            .rounded(trunkr_ui::rpx(wide + SPOT_RADIUS)),
                     )
                 } else {
                     dim.children(dim_around(h, vw, vh).into_iter().map(|a| {
@@ -633,7 +630,7 @@ impl Workspace {
             .bg(hsla(t.bg_elev))
             .border_1()
             .border_color(hsla(t.border_active))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_LG))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
             .shadow(vec![shadow(tokens::SHADOW_MODAL)])
             .child(probe(&self.onboarding.spots.card))
             .children(tour_count(tour.index, tour.steps.len()).map(|count| {
@@ -696,8 +693,8 @@ fn chips(combos: &[Vec<String>], t: &ChromeTheme) -> Vec<Div> {
         div()
             .px(px(6.0))
             .py(px(1.0))
-            .rounded(manifold_ui::rpx(4.0))
-            .font_family(manifold_ui::mono_font())
+            .rounded(trunkr_ui::rpx(4.0))
+            .font_family(trunkr_ui::mono_font())
             .text_size(px(11.0))
             .text_color(hsla(t.text))
             .bg(hsla(t.bg_active))
@@ -721,7 +718,7 @@ fn chips(combos: &[Vec<String>], t: &ChromeTheme) -> Vec<Div> {
     out
 }
 
-/// "What's new in Manifold X" (`showWhatsNew`), from `from` when it is an update. Nothing to show
+/// "What's new in Trunkr X" (`showWhatsNew`), from `from` when it is an update. Nothing to show
 /// puts up nothing, never an empty card.
 fn show_whats_new(
     releases: Vec<&'static Release>,
@@ -734,7 +731,7 @@ fn show_whats_new(
     }
     let notes = cx.new(|_| WhatsNew { releases, from, scroll: ScrollHandle::new() });
     let got_it = Choice::new("Got it", ChoiceKind::Primary, ());
-    let mut opts = DialogOptions::new(format!("What's new in Manifold {VERSION}"), vec![got_it]);
+    let mut opts = DialogOptions::new(format!("What's new in Trunkr {VERSION}"), vec![got_it]);
     opts.content = Some(notes.into());
     opts.width = 560.0;
     open_dialog(window, cx, opts, |_, _, _| {});
@@ -859,7 +856,7 @@ fn tour_count(index: usize, len: usize) -> Option<String> {
     (index > 0).then(|| format!("{index} / {}", len - 1))
 }
 
-/// The hole's corner radius (`.tour-spot`).
+/// The hole's corner radius.
 const SPOT_RADIUS: f32 = 10.0;
 
 /// The hole: the target with [`PAD`] around it, or a 2×2 point mid-window for a step without one
@@ -913,7 +910,7 @@ mod tests {
 
     #[test]
     fn the_welcome_card_has_no_count_and_the_steps_after_it_count_from_one() {
-        let steps = manifold_core::onboarding::tour_steps(|_| None, |_| None);
+        let steps = trunkr_core::onboarding::tour_steps(|_| None, |_| None);
         let len = steps.len();
         assert_eq!(steps[0].id, "welcome");
         assert_eq!(tour_count(0, len), None);
@@ -962,7 +959,7 @@ pub(super) fn bare_window(
     cx: &mut gpui::TestAppContext,
 ) -> (gpui::Entity<Workspace>, &mut gpui::VisualTestContext) {
     let file =
-        manifold_config::store::ConfigFile::detached(manifold_config::repair::Platform::current());
+        trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
     window_on(file, false, cx)
 }
 
@@ -970,12 +967,12 @@ pub(super) fn bare_window(
 /// asks what a start does.
 #[cfg(test)]
 fn window_on(
-    file: manifold_config::store::ConfigFile,
+    file: trunkr_config::store::ConfigFile,
     autosave: bool,
     cx: &mut gpui::TestAppContext,
 ) -> (gpui::Entity<Workspace>, &mut gpui::VisualTestContext) {
-    use manifold_core::layout::Tabs;
-    use manifold_core::shell::PaneLaunch;
+    use trunkr_core::layout::Tabs;
+    use trunkr_core::shell::PaneLaunch;
     let launcher = crate::launch::Launcher::new(&file.config, None, None);
     cx.update(|cx| {
         cx.set_global(AppConfig(file));
@@ -1001,6 +998,7 @@ fn window_on(
 mod window_tests {
     use super::*;
     use crate::workspace::settings::{OpenSettings, SettingsEvent};
+    use trunkr_core::names;
 
     fn settings_open(view: &gpui::Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> bool {
         cx.update(|_, cx| view.read(cx).open.settings.is_some())
@@ -1008,7 +1006,7 @@ mod window_tests {
 
     /// The dialogs and notices up once a start on `native`'s config has settled.
     fn asked_at_start(native: &std::path::Path, cx: &mut gpui::TestAppContext) -> (usize, usize) {
-        let file = config::load_from(native, manifold_config::repair::Platform::current());
+        let file = config::load_from(native, trunkr_config::repair::Platform::current());
         let (view, cx) = window_on(file, true, cx);
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -1017,30 +1015,30 @@ mod window_tests {
         })
     }
 
-    /// #1127: WHEN the app starts on a new computer THEN it asks nothing about Electron: what
+    /// #1127: WHEN the app starts on a new computer THEN it asks nothing: what
     /// comes up is the welcome card alone.
     #[gpui::test]
     fn a_first_start_on_a_new_computer_asks_nothing(cx: &mut gpui::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
-        let native = root.path().join("manifold-native");
+        let native = root.path().join(names::DATA_DIR);
         assert_eq!(asked_at_start(&native, cx), (0, 0));
     }
 
-    /// #1127: WHEN the app starts on a computer that has an old Electron data folder THEN it does
+    /// #1127: WHEN the app starts on a computer that has the data folder of the app before this one THEN it does
     /// not ask to import, also where an earlier version left an import pending (it asked then
-    /// whether to import Electron's settings over these).
+    /// whether to import the older app's settings over these).
     #[gpui::test]
-    fn a_start_beside_an_old_electron_folder_does_not_ask_to_import(cx: &mut gpui::TestAppContext) {
-        use manifold_config::paths::CONFIG_FILE;
+    fn a_start_beside_an_older_apps_folder_does_not_ask_to_import(cx: &mut gpui::TestAppContext) {
+        use trunkr_config::paths::CONFIG_FILE;
         let root = tempfile::tempdir().unwrap();
-        let electron = config::tests::electrons_folder(root.path());
-        let before = config::tests::snapshot(&electron);
-        let native = root.path().join("manifold-native");
+        let older = config::tests::predecessors_folder(root.path());
+        let before = config::tests::snapshot(&older);
+        let native = root.path().join(names::DATA_DIR);
         std::fs::create_dir(&native).unwrap();
         std::fs::write(native.join(CONFIG_FILE), r#"{"settings": {"theme": "ocean"}}"#).unwrap();
         std::fs::write(native.join("electron-import-pending"), "1").unwrap();
         assert_eq!(asked_at_start(&native, cx), (0, 0));
-        assert_eq!(config::tests::snapshot(&electron), before);
+        assert_eq!(config::tests::snapshot(&older), before);
     }
 
     #[gpui::test]
@@ -1082,7 +1080,7 @@ mod window_tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::account::testing::{ann, premium, set_state};
-        use manifold_account::AuthState;
+        use trunkr_account::AuthState;
         let (view, cx) = bare_window(cx);
         let dialogs = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();

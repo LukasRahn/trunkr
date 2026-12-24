@@ -3,16 +3,16 @@
 //! `workspace::SetTheme` and `workspace::SetFrameSize` switch through the same helpers.
 
 use gpui::{App, Context, KeyDownEvent, Window};
-use manifold_config::repair::Config;
-use manifold_core::frame_size::FrameSize;
-use manifold_core::keybindings::{chord_from_key, way_back_chord};
-use manifold_core::palette::ThemeId;
-use manifold_core::theme_file::Palette;
-use manifold_core::zoom::{DEFAULT_FONT_SIZE, clamp_to_range};
-use manifold_discord::presence_enabled;
-use manifold_discord::service::Options;
-use manifold_ui::motion::{self, Motion};
 use serde_json::Value;
+use trunkr_config::repair::Config;
+use trunkr_core::frame_size::FrameSize;
+use trunkr_core::keybindings::{chord_from_key, way_back_chord};
+use trunkr_core::palette::ThemeId;
+use trunkr_core::theme_file::Palette;
+use trunkr_core::zoom::{DEFAULT_FONT_SIZE, clamp_to_range};
+use trunkr_discord::presence_enabled;
+use trunkr_discord::service::Options;
+use trunkr_ui::motion::{self, Motion};
 
 use super::Workspace;
 use super::settings::config_of;
@@ -60,8 +60,8 @@ impl Applied {
             pulse: value("pulse").cloned().unwrap_or(Value::Null),
             discord: Options {
                 enabled: presence_enabled(config),
-                show_workspace: manifold_discord::show_workspace(config),
-                show_tokens: manifold_discord::show_tokens(config),
+                show_workspace: trunkr_discord::show_workspace(config),
+                show_tokens: trunkr_discord::show_tokens(config),
             },
             ssh_profiles: config.get("sshProfiles").cloned().unwrap_or(Value::Null),
             motion: Motion::from_settings(settings),
@@ -131,8 +131,8 @@ impl Workspace {
             self.keep_blinking(window, cx);
         }
         if now.ssh_profiles != before.ssh_profiles {
-            // A rename shows in the header of every pane on that profile at once (Electron's
-            // `refreshSshLabels`); a new host or port takes effect at the next connect.
+            // A rename shows in the header of every pane on that profile at once; a new host or
+            // port takes effect at the next connect.
             let profiles = crate::config::list(cx, "sshProfiles");
             for pane in self.panes.values_mut().filter(|p| p.ssh_label.is_some()) {
                 pane.ssh_label = self.launcher.ssh_label(&pane.launch, &profiles);
@@ -190,7 +190,7 @@ impl Workspace {
             }
             Some(Err(problem)) => {
                 let name = good.map_or(id, |file| file.name);
-                manifold_ui::toast_refused(window, cx, format!("{name}: {problem}"));
+                trunkr_ui::toast_refused(window, cx, format!("{name}: {problem}"));
             }
             None => {
                 let shown = cx.try_global::<ActiveTheme>().and_then(|t| t.file.clone());
@@ -286,12 +286,12 @@ impl Workspace {
         let recording = self.open.settings.as_ref().is_some_and(|(p, _)| p.read(cx).is_recording());
         if is_way_back(e) && !recording {
             self.way_back(cx);
-            manifold_ui::toast(window, cx, WAY_BACK_SAID);
+            trunkr_ui::toast(window, cx, WAY_BACK_SAID);
             cx.stop_propagation();
         }
     }
 
-    /// Every pane takes the new padding, also those in other tabs (Electron's `setFrameSize`).
+    /// Every pane takes the new padding, also those in other tabs.
     pub(super) fn apply_frame(&self, size: FrameSize, cx: &mut Context<Self>) {
         cx.set_global(ActiveFrame(size));
         for pane in self.panes.values() {
@@ -307,20 +307,19 @@ mod tests {
     use crate::pane::Shell;
     use crate::theme_files::{self, ThemeFiles};
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use manifold_core::layout::{PaneId, Tabs};
-    use manifold_core::palette::Rgb;
-    use manifold_core::shell::PaneLaunch;
-    use manifold_core::theme_style::Fill;
     use std::path::Path;
+    use trunkr_core::layout::{PaneId, Tabs};
+    use trunkr_core::palette::Rgb;
+    use trunkr_core::shell::PaneLaunch;
+    use trunkr_core::theme_style::Fill;
 
     /// Pane 1 in a tab, pane 2 in a second one, their shells never started.
     fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
-        let file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
         cx.executor().allow_parking();
@@ -363,7 +362,7 @@ mod tests {
             }
             let shown = cx.global::<ActiveTheme>();
             assert_eq!((shown.palette, shown.file.as_deref()), (palette, Some("forest")));
-            assert_eq!(*manifold_ui::chrome(cx), palette.chrome);
+            assert_eq!(*trunkr_ui::chrome(cx), palette.chrome);
         });
     }
 
@@ -373,7 +372,7 @@ mod tests {
     fn a_config_theme_change_leaves_a_theme_file_in_front(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
         let mut palette = Palette::builtin(ThemeId::Nord);
-        palette.chrome.accent = manifold_core::chrome::Rgba::hex(0x4caf7a);
+        palette.chrome.accent = trunkr_core::chrome::Rgba::hex(0x4caf7a);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 ws.apply_theme(palette, Some("forest".into()), cx);
@@ -425,7 +424,7 @@ mod tests {
 
     fn last_toast(cx: &mut VisualTestContext) -> Option<String> {
         cx.update(|window, cx| {
-            let host = manifold_ui::OverlayHost::for_window(window, cx)?;
+            let host = trunkr_ui::OverlayHost::for_window(window, cx)?;
             host.read(cx).last_toast().map(|text| text.to_string())
         })
     }
@@ -548,7 +547,7 @@ mod tests {
         let nord = Palette::builtin(ThemeId::Nord);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| ws.apply_theme(nord, None, cx));
-            manifold_ui::confirm(window, cx, "Close?", "Body", "Close", "Cancel", |_, _, _| {});
+            trunkr_ui::confirm(window, cx, "Close?", "Body", "Close", "Cancel", |_, _, _| {});
         });
         cx.simulate_keystrokes(WAY_BACK);
         let graphite = Palette::builtin(ThemeId::Graphite);
@@ -595,7 +594,7 @@ mod tests {
         };
         cx.update(|window, cx| assert!(crate::ssh_ask::ask(q, window, cx, |_| {})));
         // Up long enough, its fade-in done: only the window holds it back.
-        std::thread::sleep(manifold_ui::GUARD);
+        std::thread::sleep(trunkr_ui::GUARD);
         let draw = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
                 window.refresh();
@@ -615,7 +614,7 @@ mod tests {
         cx.run_until_parked();
         click(cx);
         assert!(heard.try_recv().is_err(), "answered by the click that brought the window forward");
-        std::thread::sleep(manifold_ui::GUARD);
+        std::thread::sleep(trunkr_ui::GUARD);
         click(cx);
         assert_eq!(heard.try_recv(), Ok(Some("yes".to_owned())));
     }
@@ -809,7 +808,7 @@ mod tests {
         // Acceptance (#1199): the tabs' own colours, and only theirs.
         let tabs = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
-                let t = *manifold_ui::chrome(cx);
+                let t = *trunkr_ui::chrome(cx);
                 let fill = |active| crate::workspace::sidebar::tab_fill(active, &t, cx);
                 (fill(false), fill(true), t.bg_active)
             })
@@ -821,13 +820,13 @@ mod tests {
         for part in parts {
             assert!(drawn(cx, part), "{part} with the theme's style");
         }
-        let green = [0xc8e6c9, 0xa5d6a7].map(|c| Some(manifold_core::chrome::Rgba::hex(c)));
+        let green = [0xc8e6c9, 0xa5d6a7].map(|c| Some(trunkr_core::chrome::Rgba::hex(c)));
         assert_eq!(tabs(cx), (green[0], green[1], ThemeId::Light.chrome().bg_active));
         let style = cx.update(|_, cx| crate::theme::style(cx).clone());
         let Some(Fill::Gradient { stops, .. }) = &style.title_bar else { panic!("{style:?}") };
         assert_eq!(stops.len(), 3);
-        let radius = manifold_core::chrome::tokens::RADIUS_LG;
-        assert_eq!((manifold_ui::rpx(radius), manifold_ui::line()), (gpui::px(0.0), gpui::px(2.0)));
+        let radius = trunkr_core::chrome::tokens::RADIUS_LG;
+        assert_eq!((trunkr_ui::rpx(radius), trunkr_ui::line()), (gpui::px(0.0), gpui::px(2.0)));
         let image = cx.update(|_, cx| crate::theme::background(cx).map(|(image, _)| image));
         let image = image.expect("the background as drawn");
         assert!(cx.update(|_, cx| image.is_asset_cached(cx)), "drawn");
@@ -840,9 +839,6 @@ mod tests {
         assert_eq!((rest, current), (None, Some(chosen)), "back on a built-in theme");
         // The image it no longer shows is freed (#997).
         assert!(!cx.update(|_, cx| image.is_asset_cached(cx)), "freed");
-        assert_eq!(
-            (manifold_ui::rpx(radius), manifold_ui::line()),
-            (gpui::px(radius), gpui::px(1.0))
-        );
+        assert_eq!((trunkr_ui::rpx(radius), trunkr_ui::line()), (gpui::px(radius), gpui::px(1.0)));
     }
 }

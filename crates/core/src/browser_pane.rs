@@ -1,6 +1,6 @@
-//! The browser pane (Electron's `shared/browser-pane.ts` at 1d9af70f, #1226): a pane that shows a
-//! web page instead of a terminal, the app the agent next door is building. This is its pure half:
-//! which addresses may load, what a leaf stores, and the responsive preview's math.
+//! The browser pane: a pane that shows a web page instead of a terminal, the app the agent next
+//! door is building. This is its pure half: which addresses may load, what a leaf stores, and the
+//! responsive preview's math.
 //!
 //! It loads loopback, http(s) to `localhost`, `127.0.0.0/8` or `[::1]` on any port, and the
 //! short-video feeds in [`FEED_SITES`] (https only, #296: Shorts, TikTok, Reels beside the agent).
@@ -24,7 +24,7 @@
 //!   send the pane to a local server nor frame one by a loopback name or address. A public name
 //!   that resolves to 127.0.0.1 (`*.nip.io`) is beyond what a host check can see.
 //! - A local HTML file (#691) is a third zone ([`Zone::File`]): typed as a path or a `file:`
-//!   address ([`file_input`]), it is served from its folder by Manifold on loopback
+//!   address ([`file_input`]), it is served from its folder by Trunkr on loopback
 //!   ([`crate::page_files`]), and its top frame never leaves that folder's address. No `file:`
 //!   address ever loads in the pane itself, in any zone or frame.
 //! - claude.ai (#691: an artifact beside the agent) is a zone like the feeds ([`Zone::Claude`]):
@@ -100,7 +100,7 @@ pub enum Zone {
     Feed,
     /// claude.ai and its sign-in pages (#691).
     Claude,
-    /// One local HTML file's folder, as Manifold serves it on loopback `port` under `token`
+    /// One local HTML file's folder, as Trunkr serves it on loopback `port` under `token`
     /// ([`crate::page_files`], #691): the top frame stays below `/<token>/`.
     File { port: u16, token: u128 },
 }
@@ -599,8 +599,7 @@ impl LeafState {
         })
     }
 
-    /// What the leaf stores: `url` ([`stored_url`]), then `device` and `rotated` only when set, as
-    /// Electron writes it.
+    /// What the leaf stores: `url` ([`stored_url`]), then `device` and `rotated` only when set.
     pub fn to_json(&self) -> Value {
         let mut out = Map::new();
         out.insert("url".into(), stored_url(&self.url).into());
@@ -786,14 +785,14 @@ mod tests {
             "about:blank",
             "ws://localhost:3000",
             "chrome://settings",
-            "manifold-pane:x",
+            "trunkr-pane:x",
             "mailto:a@localhost",
         ] {
             assert_eq!(normalize_input(raw), Err(Refusal::Scheme), "{raw}");
         }
         // `word:digits` reads as host:port (what makes `localhost:5173` work): refused all the
         // same.
-        assert_eq!(normalize_input("manifold-pane:1"), Err(Refusal::Host));
+        assert_eq!(normalize_input("trunkr-pane:1"), Err(Refusal::Host));
     }
 
     #[test]
@@ -1153,7 +1152,7 @@ mod tests {
         }
     }
 
-    /// #691: a file's page stays below its folder's address on Manifold's server; no other zone
+    /// #691: a file's page stays below its folder's address on Trunkr's server; no other zone
     /// goes there, and no zone or frame loads a `file:` address.
     #[test]
     fn a_files_page_stays_below_its_folders_address() {

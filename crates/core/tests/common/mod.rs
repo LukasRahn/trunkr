@@ -1,5 +1,5 @@
-//! What the tests against Electron's frozen answers share: the seeded case generator and the
-//! fixture's digest. Each test binary uses a different part of it.
+//! What the tests against frozen answers share: the seeded case generator and the fixture's digest.
+//! Each test binary uses a different part of it.
 #![allow(dead_code)]
 
 use sha2::{Digest, Sha256};

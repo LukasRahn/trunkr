@@ -1,31 +1,32 @@
 //! Updates in the app (#34): the one [`Updater`] of an installed release, its status as a global
-//! the title bar and Settings read, its clock (a look [`INITIAL_DELAY`] after the start, then
-//! every [`BACKGROUND_POLL`], and on a window's focus), and the install: silently on an ordinary
-//! quit, and with a restart after the user's "Restart & update" (Electron's `index.ts`
-//! `finishDrain`). On macOS the install swaps the app's own bundle (`manifold_update::mac`).
-//! Every updater call blocks, so each runs on a thread of its own.
+//! the title bar and Settings read, its clock (a look [`INITIAL_DELAY`] after the start, then every
+//! [`BACKGROUND_POLL`], and on a window's focus), and the install: silently on an ordinary quit,
+//! and with a restart after the user's "Restart & update". On macOS the install swaps the app's own
+//! bundle (`trunkr_update::mac`). Every updater call blocks, so each runs on a thread of its own.
 //!
-//! Only a build of the release workflow updates itself (it sets `MANIFOLD_RELEASE` for the build):
-//! any other build, at version 0.0.0, would take the newest Electron release for an update. A
-//! debug build still can, against a test feed (`MANIFOLD_UPDATE_URL`, [`Endpoint::resolve`]).
+//! Only a build of the release workflow updates itself (it sets `TRUNKR_RELEASE` for the build):
+//! any other build, at version 0.0.0, would take the newest release for an update. A debug build
+//! still can, against a test feed (`TRUNKR_UPDATE_URL`, [`Endpoint::resolve`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use trunkr_core::names;
 
 use gpui::{App, Global, Task};
-use manifold_config::log::append_rotating_log;
-use manifold_update::status::{Unavailable, UpdateStatus};
-use manifold_update::updater::{
+use trunkr_config::log::append_rotating_log;
+use trunkr_config::paths::{home_dir, local_data_dir};
+use trunkr_update::status::{Unavailable, UpdateStatus};
+use trunkr_update::updater::{
     BACKGROUND_POLL, Endpoint, HttpFetch, INITIAL_DELAY, MacTarget, Updater,
 };
 
 /// The running build's version (the release workflow writes it into this crate's Cargo.toml).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const RELEASE_BUILD: bool = option_env!("MANIFOLD_RELEASE").is_some();
-/// The updater's journal in the data folder (Electron's name).
+const RELEASE_BUILD: bool = option_env!("TRUNKR_RELEASE").is_some();
+/// The updater's journal in the data folder.
 const LOG_FILE: &str = "updates.log";
-/// The macOS swap helper's log in the data folder (Electron's name).
+/// The macOS swap helper's log in the data folder.
 const MAC_SWAP_LOG: &str = "mac-swap.log";
 
 pub struct Updates {
@@ -50,7 +51,7 @@ pub fn status(cx: &App) -> UpdateStatus {
 fn plan() -> Result<(Endpoint, PathBuf), Unavailable> {
     let dev = cfg!(debug_assertions);
     let set = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let test_feed = dev && set("MANIFOLD_UPDATE_URL").is_some();
+    let test_feed = dev && set("TRUNKR_UPDATE_URL").is_some();
     // At 0.0.0 (no version written in) any release counts as newer: only a test feed then.
     if !test_feed && (!RELEASE_BUILD || VERSION == "0.0.0") {
         return Err(Unavailable::DevBuild);
@@ -62,10 +63,10 @@ fn plan() -> Result<(Endpoint, PathBuf), Unavailable> {
     Ok((endpoint, root.join("pending")))
 }
 
-/// The updater's own folder, electron-updater's place for it: per user, never roaming, as an
-/// installer is big. Deleted with the user's data (`--delete-user-data`).
+/// The updater's own folder: per user, never roaming, as an installer is big. Deleted with the
+/// user's data (`--delete-user-data`).
 pub fn updater_dir() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|local| local.join("manifold-native-updater"))
+    local_data_dir().map(|local| local.join(names::UPDATER_DIR))
 }
 
 /// The updater's lines: the app's log, and `updates.log` in the data folder `dir`.
@@ -92,7 +93,7 @@ fn updater(
     if !cfg!(target_os = "macos") {
         return updater;
     }
-    let (Ok(exe), Some(home)) = (std::env::current_exe(), dirs::home_dir()) else {
+    let (Ok(exe), Some(home)) = (std::env::current_exe(), home_dir()) else {
         return updater;
     };
     // Without a data folder the helper's lines go nowhere.
@@ -250,7 +251,7 @@ fn restart_args(data_dir_arg: Option<&Path>) -> Vec<OsString> {
 pub(crate) fn staged_for_test(cx: &mut App, version: &str) {
     let idle = UpdateStatus::idle(VERSION, None);
     let status = UpdateStatus {
-        phase: manifold_update::status::Phase::Downloaded,
+        phase: trunkr_update::status::Phase::Downloaded,
         new_version: Some(version.to_owned()),
         ..idle
     };

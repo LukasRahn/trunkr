@@ -1,5 +1,5 @@
 //! Pulse: the per-pane agent status that the bundled Claude Code hook reports through the pane's
-//! pty, as a private `ESC ] 777 ; manifold ; <json> BEL` line. Here are the vocabulary, the parsing
+//! pty, as a private `ESC ] 777 ; <name> ; <json> BEL` line. Here are the vocabulary, the parsing
 //! of an untrusted line, and the decisions the UI asks for. [`scan`] finds the lines in a pane's
 //! raw output.
 //!
@@ -37,12 +37,13 @@ pub mod uninstall;
 pub mod usage;
 pub mod wait;
 
-use manifold_config::format::parse;
-use manifold_core::theme_file::STATE_DEFAULTS;
 use serde_json::Value;
+use trunkr_config::format::parse;
+use trunkr_core::names;
+use trunkr_core::theme_file::STATE_DEFAULTS;
 
 /// What follows `777;` in a line of ours; a stray OSC 777 of another program lacks it.
-pub const PULSE_PREFIX: &str = "manifold;";
+pub const PULSE_PREFIX: &str = names::PULSE_OSC;
 
 /// The hook's fine-grained state keys (kept in sync with `pulse/hook.cjs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -429,7 +430,7 @@ mod tests {
     /// #815: the colours theme files change are Pulse's own.
     #[test]
     fn the_state_colours_are_the_theme_files_defaults() {
-        use manifold_core::theme_file::STATE_DEFAULTS;
+        use trunkr_core::theme_file::STATE_DEFAULTS;
         let states = [Status::Working, Status::Waiting, Status::Done, Status::Idle, Status::Exited];
         assert_eq!(states.map(Status::color)[..], STATE_DEFAULTS[..5]);
         assert_eq!(APPROVAL_COLOR, STATE_DEFAULTS[5]);

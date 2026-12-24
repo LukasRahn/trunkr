@@ -18,10 +18,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use manifold_config::format::parse_overflow_as_array;
-use manifold_core::claude_models::{ReadoutLevel, label_for_model};
-use manifold_core::token_format::{format_tokens, group_thousands};
 use serde_json::{Map, Value};
+use trunkr_config::format::parse_overflow_as_array;
+use trunkr_core::claude_models::{ReadoutLevel, label_for_model};
+use trunkr_core::token_format::{format_tokens, group_thousands};
 
 use crate::{Key, PulseInfo, Status, clamp_model, is_session_id};
 

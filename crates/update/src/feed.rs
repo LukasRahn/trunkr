@@ -18,18 +18,22 @@ use regex::Regex;
 use crate::keys::UpdateKeys;
 use crate::manifest::{decode_release_manifest, is_strictly_newer};
 
-pub const RELEASES_REPO: &str = "manifold-releases";
-pub const RELEASES_URL: &str = "https://github.com/LukasRahn/manifold-releases/releases/";
+/// An address under the releases of the repository, the one place it is named: another repository
+/// is one changed line here.
+macro_rules! releases {
+    ($rest:literal) => {
+        concat!("https://github.com/LukasRahn/manifold-releases/releases/", $rest)
+    };
+}
+
+pub const RELEASES_URL: &str = releases!("");
 /// The manifest each platform's client reads. Windows and macOS update themselves; the three
 /// stay named here because a release must publish each of them (`ci/installer/release.test.mjs`
 /// reads these lines).
-pub const WINDOWS_FEED_URL: &str =
-    "https://github.com/LukasRahn/manifold-releases/releases/latest/download/latest.yml";
-pub const MAC_FEED_URL: &str =
-    "https://github.com/LukasRahn/manifold-releases/releases/latest/download/latest-mac.yml";
+pub const WINDOWS_FEED_URL: &str = releases!("latest/download/latest.yml");
+pub const MAC_FEED_URL: &str = releases!("latest/download/latest-mac.yml");
 /// x64 only: on another architecture the file is `latest-linux-<arch>.yml`.
-pub const LINUX_FEED_URL: &str =
-    "https://github.com/LukasRahn/manifold-releases/releases/latest/download/latest-linux.yml";
+pub const LINUX_FEED_URL: &str = releases!("latest/download/latest-linux.yml");
 
 /// The immutable address of one release asset under a releases address ([`RELEASES_URL`], or a
 /// debug build's test feed), or `None` when `version` is not a plain `X.Y.Z`: it becomes a path
@@ -173,10 +177,10 @@ mod tests {
         [
             "version: 0.47.0",
             "files:",
-            "  - url: Manifold-0.47.0-setup.exe",
+            "  - url: Trunkr-0.47.0-setup.exe",
             "    sha512: aGFzaA==",
             "    size: 7",
-            "path: Manifold-0.47.0-setup.exe",
+            "path: Trunkr-0.47.0-setup.exe",
             "sha512: aGFzaA==",
             "releaseDate: '2026-07-22T00:00:00.000Z'",
             &format!("releaseSignature: {token}"),
@@ -188,10 +192,8 @@ mod tests {
     #[test]
     fn the_artifact_url_takes_only_a_plain_version() {
         assert_eq!(
-            artifact_url_at(RELEASES_URL, "0.47.0", "Manifold-0.47.0-setup.exe").as_deref(),
-            Some(
-                "https://github.com/LukasRahn/manifold-releases/releases/download/v0.47.0/Manifold-0.47.0-setup.exe"
-            )
+            artifact_url_at(RELEASES_URL, "0.47.0", "Trunkr-0.47.0-setup.exe").as_deref(),
+            Some(releases!("download/v0.47.0/Trunkr-0.47.0-setup.exe"))
         );
         for bad in ["0.47", "v0.47.0", "0.47.0-beta", "0.47.0/../x", " 0.47.0", "0.47.0\n"] {
             assert_eq!(artifact_url_at(RELEASES_URL, bad, "x.exe"), None, "{bad:?}");
@@ -209,7 +211,6 @@ mod tests {
 
     #[test]
     fn the_feed_urls_name_one_repository() {
-        assert_eq!(RELEASES_URL, format!("https://github.com/LukasRahn/{RELEASES_REPO}/releases/"));
         for (url, file) in [
             (WINDOWS_FEED_URL, "latest.yml"),
             (MAC_FEED_URL, "latest-mac.yml"),
@@ -228,8 +229,8 @@ mod tests {
             offer,
             Ok(Offer {
                 version: "0.47.0".into(),
-                file_name: "Manifold-0.47.0-setup.exe".into(),
-                download_url: "https://github.com/LukasRahn/manifold-releases/releases/download/v0.47.0/Manifold-0.47.0-setup.exe".into(),
+                file_name: "Trunkr-0.47.0-setup.exe".into(),
+                download_url: format!("{RELEASES_URL}download/v0.47.0/Trunkr-0.47.0-setup.exe"),
                 signed_bytes: SignedBytes { sha512: "aGFzaA==".into(), size: 7 },
             })
         );
@@ -281,7 +282,7 @@ mod tests {
             "x.exe trailing",
         ] {
             let feed = windows_feed(&token)
-                .replace("path: Manifold-0.47.0-setup.exe", &format!("path: {path}"));
+                .replace("path: Trunkr-0.47.0-setup.exe", &format!("path: {path}"));
             assert_eq!(
                 verified_offer_at(RELEASES_URL, &feed, "0.46.0", &signer.keys()),
                 Err(NoOffer::NoArtifact),
@@ -292,21 +293,20 @@ mod tests {
 
     #[test]
     fn the_mac_feed_offers_only_its_dmg() {
-        let mac = "version: 0.47.0\npath: Manifold-0.47.0-universal.dmg\nsha512: x\n";
+        let mac = "version: 0.47.0\npath: Trunkr-0.47.0-universal.dmg\nsha512: x\n";
         assert_eq!(
             artifact_name(Artifact::MacDmg, mac).as_deref(),
-            Some("Manifold-0.47.0-universal.dmg")
+            Some("Trunkr-0.47.0-universal.dmg")
         );
         assert_eq!(artifact_name(Artifact::WindowsInstaller, mac), None);
         // No architecture in the rule: the arm64-only dmg of earlier releases reads the same.
-        let arm64 = "path: Manifold-0.47.0-arm64.dmg\n";
+        let arm64 = "path: Trunkr-0.47.0-arm64.dmg\n";
         assert_eq!(
             artifact_name(Artifact::MacDmg, arm64).as_deref(),
-            Some("Manifold-0.47.0-arm64.dmg")
+            Some("Trunkr-0.47.0-arm64.dmg")
         );
         // A zip in `path:` would put another file under the signature than the one offered.
-        for other in ["path: Manifold-0.47.0-arm64-mac.zip\n", "path: Manifold-0.47.0-setup.exe\n"]
-        {
+        for other in ["path: Trunkr-0.47.0-arm64-mac.zip\n", "path: Trunkr-0.47.0-setup.exe\n"] {
             assert_eq!(artifact_name(Artifact::MacDmg, other), None, "{other:?}");
         }
         assert_eq!(mac_feed_url(RELEASES_URL), MAC_FEED_URL);
@@ -317,15 +317,15 @@ mod tests {
         let signer = Signer::new(1);
         let token = signer.token(&manifest("0.47.0"));
         let feed = format!(
-            "version: 0.47.0\npath: Manifold-0.47.0-universal.dmg\nsha512: aGFzaA==\nreleaseSignature: {token}\n"
+            "version: 0.47.0\npath: Trunkr-0.47.0-universal.dmg\nsha512: aGFzaA==\nreleaseSignature: {token}\n"
         );
         let keys = signer.keys();
         let offer = verified_artifact_at(Artifact::MacDmg, RELEASES_URL, &feed, "0.46.0", &keys)
             .expect("offered");
-        assert_eq!(offer.file_name, "Manifold-0.47.0-universal.dmg");
+        assert_eq!(offer.file_name, "Trunkr-0.47.0-universal.dmg");
         assert_eq!(
             offer.download_url,
-            format!("{RELEASES_URL}download/v0.47.0/Manifold-0.47.0-universal.dmg")
+            format!("{RELEASES_URL}download/v0.47.0/Trunkr-0.47.0-universal.dmg")
         );
         // The Windows reader finds no installer in it.
         assert_eq!(
@@ -336,11 +336,11 @@ mod tests {
 
     #[test]
     fn only_an_installer_path_is_an_installer() {
-        let mac = "version: 0.47.0\npath: Manifold-0.47.0-universal.dmg\nsha512: x\n";
+        let mac = "version: 0.47.0\npath: Trunkr-0.47.0-universal.dmg\nsha512: x\n";
         assert_eq!(installer_name(mac), None);
         // A space electron-builder encoded stays part of the name.
-        let spaced = "path: Manifold%20Setup%200.47.0.exe\n";
-        assert_eq!(installer_name(spaced).as_deref(), Some("Manifold%20Setup%200.47.0.exe"));
+        let spaced = "path: Trunkr%20Setup%200.47.0.exe\n";
+        assert_eq!(installer_name(spaced).as_deref(), Some("Trunkr%20Setup%200.47.0.exe"));
     }
 
     #[test]

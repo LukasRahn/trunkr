@@ -1,7 +1,6 @@
-//! Electron's `drop-path-quote.test.ts` at 1d9af70f, ported. Every refusal below is one where the
-//! alternative (pasting anyway, or escaping on a guess) would make the shell read another argument
-//! than the file the user dropped. No raw special character is written here: the awkward ones are
-//! built from their code points.
+//! Every refusal below is one where the alternative (pasting anyway, or escaping on a guess) would
+//! make the shell read another argument than the file the user dropped. No raw special character is
+//! written here: the awkward ones are built from their code points.
 
 use super::*;
 
@@ -318,8 +317,8 @@ fn ssh_is_remote_on_every_platform() {
     assert_eq!(target("C:\\Windows\\System32\\OpenSSH\\ssh.exe", true), PasteTarget::Remote);
     assert_eq!(target("/usr/bin/ssh", false), PasteTarget::Remote);
     // The SSH exit relay runs ssh behind the askpass helper (#850).
-    assert_eq!(target("C:\\Apps\\Manifold\\manifold-askpass.exe", true), PasteTarget::Remote);
-    assert_eq!(target("/opt/manifold/manifold-askpass", false), PasteTarget::Remote);
+    assert_eq!(target("C:\\Apps\\Trunkr\\trunkr-askpass.exe", true), PasteTarget::Remote);
+    assert_eq!(target("/opt/trunkr/trunkr-askpass", false), PasteTarget::Remote);
 }
 
 #[test]

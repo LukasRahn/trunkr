@@ -1,5 +1,5 @@
 //! A pane's holder (#765, its design in #780):
-//! `manifold-holder` keeps one pane's program running in a pty of its own while the app is closed,
+//! `trunkr-holder` keeps one pane's program running in a pty of its own while the app is closed,
 //! crashed or updated, and an app attaches to it again. This is what both sides share: the
 //! [`Spec`] a holder starts with, the [`wire`] and the [`transport`]; and the app's side, which
 //! starts one ([`launch`]) and attaches to it ([`client`]).
@@ -27,7 +27,7 @@ pub struct Spec {
     pub address: String,
     /// What an app's hello must carry ([`token_ok`]).
     pub token: String,
-    /// The program, as `manifold_term::SpawnSpec` has it.
+    /// The program, as `trunkr_term::SpawnSpec` has it.
     pub program: PathBuf,
     pub args: Vec<String>,
     pub cwd: PathBuf,

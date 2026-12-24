@@ -15,9 +15,9 @@ use gpui::{
     MouseButton, Pixels, Point, SharedString, TestAppContext, VisualTestContext, Window, actions,
     div, point, prelude::*, px,
 };
-use manifold_core::chrome::Rgba;
-use manifold_core::motion::{Mode, Motion, Speed};
-use manifold_ui::{
+use trunkr_core::chrome::Rgba;
+use trunkr_core::motion::{Mode, Motion, Speed};
+use trunkr_ui::{
     Align, Button, CardOptions, Choice, ChoiceKind, DialogOptions, GUARD, MenuFamily, MenuItem,
     OverlayHost, Select, Size, SubmenuHandle, TextInput, confirm, info_tip, menu_anchor, motion,
     open_card, open_dialog, open_dropdown, open_dropdown_above, open_menu, window_root,
@@ -84,7 +84,7 @@ impl Render for Root {
 
 fn setup(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
     cx.update(|cx| {
-        manifold_ui::init(cx);
+        trunkr_ui::init(cx);
         cx.bind_keys([KeyBinding::new("ctrl-w", CloseSomething, Some("TestRoot"))]);
     });
     let (root, vcx) = cx.add_window_view(Root::new);
@@ -543,11 +543,11 @@ fn a_prompt_checks_and_hands_back_the_trimmed_text(cx: &mut TestAppContext) {
         let (checked, results) = (checked.clone(), results.clone());
         let initial = SharedString::from(initial.to_owned());
         cx.update(|window, cx| {
-            let validate: manifold_ui::CheckText = Rc::new(move |text: &str| {
+            let validate: trunkr_ui::CheckText = Rc::new(move |text: &str| {
                 checked.borrow_mut().push(text.to_owned());
                 if text.is_empty() { Err("A name is required".into()) } else { Ok(()) }
             });
-            let opts = manifold_ui::PromptOptions {
+            let opts = trunkr_ui::PromptOptions {
                 title: "Name".into(),
                 initial,
                 placeholder: SharedString::default(),
@@ -555,9 +555,7 @@ fn a_prompt_checks_and_hands_back_the_trimmed_text(cx: &mut TestAppContext) {
                 cancel_label: "Cancel".into(),
                 validate: Some(validate),
             };
-            manifold_ui::prompt(window, cx, opts, move |text, _, _| {
-                results.borrow_mut().push(text)
-            });
+            trunkr_ui::prompt(window, cx, opts, move |text, _, _| results.borrow_mut().push(text));
         });
         frame(cx);
     };
@@ -654,7 +652,7 @@ fn a_button_that_disables_itself_keeps_the_dialogs_keys(cx: &mut TestAppContext)
 fn the_toast_lets_the_mouse_through(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     let right = root.read_with(cx, |r, _| r.right_clicks.clone());
-    cx.update(|window, cx| manifold_ui::toast(window, cx, "Copied"));
+    cx.update(|window, cx| trunkr_ui::toast(window, cx, "Copied"));
     frame(cx);
     // Bottom centre, 22 px above the edge: inside the toast's card (`pointer-events: none`).
     let on_toast = cx.update(|window, _| {
@@ -668,10 +666,10 @@ fn the_toast_lets_the_mouse_through(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_refusal_toast_carries_a_dot_and_a_success_none(cx: &mut TestAppContext) {
     let (_, cx) = setup(cx);
-    cx.update(|window, cx| manifold_ui::toast_refused(window, cx, "Not sent"));
+    cx.update(|window, cx| trunkr_ui::toast_refused(window, cx, "Not sent"));
     frame(cx);
     assert!(cx.debug_bounds("toast-dot").is_some(), "a refusal looks like a success");
-    cx.update(|window, cx| manifold_ui::toast(window, cx, "Copied"));
+    cx.update(|window, cx| trunkr_ui::toast(window, cx, "Copied"));
     frame(cx);
     assert!(cx.debug_bounds("toast-dot").is_none(), "a success carries the refusal's dot");
 }
@@ -821,7 +819,7 @@ impl Render for Around {
 fn an_ime_keeps_its_keys_from_what_is_around_the_field(cx: &mut TestAppContext) {
     const KEYS: [&str; 5] = ["escape", "up", "down", "pageup", "pagedown"];
     cx.update(|cx| {
-        manifold_ui::init(cx);
+        trunkr_ui::init(cx);
         let around = Some("TestAround");
         cx.bind_keys(KEYS.map(|key| KeyBinding::new(key, AroundField, around)));
     });
@@ -868,7 +866,7 @@ fn composing(
     multiline: bool,
     cx: &mut TestAppContext,
 ) -> (Vec<Entity<TextInput>>, &mut VisualTestContext) {
-    cx.update(manifold_ui::init);
+    cx.update(trunkr_ui::init);
     let (root, cx) = cx.add_window_view(|_, cx| {
         let field = |cx: &mut Context<Fields>| cx.new(|cx| TextInput::new(multiline, "", cx));
         Fields((0..count).map(|_| field(cx)).collect())
@@ -1088,7 +1086,7 @@ fn hover(cx: &mut VisualTestContext, selector: &'static str) {
 
 /// Lets the submenu's pause run out on the test clock.
 fn wait_out_the_pause(cx: &mut VisualTestContext) {
-    let pause = Duration::from_millis(manifold_core::submenu::SWITCH_MS + 50);
+    let pause = Duration::from_millis(trunkr_core::submenu::SWITCH_MS + 50);
     cx.executor().advance_clock(pause);
     frame(cx);
 }
@@ -1205,7 +1203,7 @@ impl Render for Buttons {
 }
 
 fn buttons(cx: &mut TestAppContext) -> &mut VisualTestContext {
-    cx.update(manifold_ui::init);
+    cx.update(trunkr_ui::init);
     let (_, vcx) =
         cx.add_window_view(|window, cx| Buttons { overlay: OverlayHost::install(window, cx) });
     vcx.update(|window, _| window.activate_window());

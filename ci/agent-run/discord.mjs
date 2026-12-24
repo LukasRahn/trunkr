@@ -1,5 +1,5 @@
 // A fake Discord for ci/agent-run/run.sh (#1008): the local RPC socket a debug build dials when
-// MANIFOLD_DISCORD_IPC names it. It answers the handshake with READY, answers each SET_ACTIVITY,
+// TRUNKR_DISCORD_IPC names it. It answers the handshake with READY, answers each SET_ACTIVITY,
 // and writes every activity it got to <out>/discord.jsonl, which check.mjs reads.
 //
 //   node ci/agent-run/discord.mjs <socket path> <out>

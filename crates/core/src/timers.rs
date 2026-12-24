@@ -15,7 +15,7 @@ pub struct ToastClock {
 }
 
 impl ToastClock {
-    /// The least a toast stays (Electron's `toast.ts`) and the most.
+    /// The least a toast stays and the most.
     pub const MIN_MS: u64 = 1100;
     pub const MAX_MS: u64 = 8000;
 

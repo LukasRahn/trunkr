@@ -8,8 +8,8 @@ mod common;
 
 use common::{APP, STORED_HUNTER2, STORED_PASSWORD, fixtures};
 use futures_lite::future::block_on;
-use manifold_secrets::{SafeStorage, SecretsError, open_store_file, seal_store_file};
 use std::env;
+use trunkr_secrets::{SafeStorage, SecretsError, open_store_file, seal_store_file};
 
 /// Chromium's libsecret item, as the crate stores it.
 const SCHEMA: &str = "chrome_libsecret_os_crypt_password_v2";
@@ -18,7 +18,7 @@ const LABEL: &str = "Chromium Safe Storage";
 /// Panics unless the script set up the throwaway keyring.
 fn throwaway_keyring() {
     assert_eq!(
-        env::var("MANIFOLD_TEST_KEYRING").as_deref(),
+        env::var("TRUNKR_TEST_KEYRING").as_deref(),
         Ok("throwaway"),
         "run these through scripts/keyring-test.sh: they write into the session's keyring"
     );

@@ -3,8 +3,8 @@
 //! fix lands in both.
 
 use gpui::{App, Window};
-use manifold_core::workspace_files::Unreadable;
-use manifold_ui::{Choice, ChoiceKind, DialogOptions, confirm, open_dialog};
+use trunkr_core::workspace_files::Unreadable;
+use trunkr_ui::{Choice, ChoiceKind, DialogOptions, confirm, open_dialog};
 
 /// Why a file did not open (`readErrorMessage`).
 pub fn unreadable(why: Unreadable) -> &'static str {

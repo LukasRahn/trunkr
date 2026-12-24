@@ -1,13 +1,14 @@
 //! Every Windows shell a pane can pick starts in a real pty, in the folder asked for, with the
-//! pane's environment — built by the app's own rules (`manifold_core::shell`), not by hand.
+//! pane's environment — built by the app's own rules (`trunkr_core::shell`), not by hand.
 #![cfg(windows)]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use trunkr_core::names;
 
-use manifold_core::palette::ThemeId;
-use manifold_core::shell::{Pulse, ShellEnv, ShellKind, ShellSpec, pane_env, resolve_shell};
-use manifold_term::{SpawnSpec, Terminal, WindowSize, which};
+use trunkr_core::palette::ThemeId;
+use trunkr_core::shell::{Pulse, ShellEnv, ShellKind, ShellSpec, pane_env, resolve_shell};
+use trunkr_term::{SpawnSpec, Terminal, WindowSize, which};
 
 /// What a pane would run for `kind`: the app's own resolution against this machine.
 fn shell(kind: ShellKind) -> ShellSpec {
@@ -115,16 +116,18 @@ fn cmd_starts_in_the_folder_with_the_pane_variables_and_never_runs_from_it() {
     assert!(spec.file.ends_with("System32\\cmd.exe"), "{spec:?}");
     let pane = start(spec, dir.path(), Pulse::default());
     // Expanded, so the screen shows it only once cmd has run the line, not as typed.
-    pane.type_line(
-        "echo [%MANIFOLD_PANE_ID%][%MANIFOLD%][%NoDefaultCurrentDirectoryInExePath%][%CD%]",
-    );
+    pane.type_line(&format!(
+        "echo [%{}%][%{}%][%NoDefaultCurrentDirectoryInExePath%][%CD%]",
+        names::PANE_ID_VAR,
+        names::PANE_VAR
+    ));
     pane.wait_for(&format!("[pane-7][1][1][{}]", short(dir.path())));
     pane.type_line("zzprobe");
-    pane.type_line("echo [d%MANIFOLD%ne]");
+    pane.type_line(&format!("echo [d%{}%ne]", names::PANE_VAR));
     let screen = pane.wait_for("[d1ne]");
     assert!(!screen.contains("PROBE-RAN-zzprobe"), "cmd ran a program from the folder:\n{screen}");
 
-    // The counter-check: without the variable (removed: the test may run in a Manifold pane,
+    // The counter-check: without the variable (removed: the test may run in a Trunkr pane,
     // which has it too), the very same line does run the probe.
     let open = start_with(shell(ShellKind::Cmd), dir.path(), Pulse::default(), |env| {
         for (key, value) in env.iter_mut() {
@@ -144,29 +147,36 @@ fn powershell_starts_in_the_folder_with_the_pane_variables() {
     assert!(spec.file.ends_with("System32\\WindowsPowerShell\\v1.0\\powershell.exe"), "{spec:?}");
     let pulse = Pulse { enabled: true, usage: true };
     let pane = start(spec, dir.path(), pulse);
-    pane.type_line(
-        "echo \"[$env:MANIFOLD_PANE_ID][$env:TERM][$env:MANIFOLD_USAGE][f$env:MANIFOLD_FILE_MENTIONS][$env:MANIFOLD_QUEUE_DIR][$((Get-Location).Path)]\"",
-    );
+    pane.type_line(&format!(
+        "echo \"[$env:{}][$env:TERM][$env:{}][f$env:{}][$env:{}][$((Get-Location).Path)]\"",
+        names::PANE_ID_VAR,
+        names::USAGE_VAR,
+        names::FILE_MENTIONS_VAR,
+        names::QUEUE_DIR_VAR
+    ));
     pane.wait_for(&format!(
         "[pane-7][xterm-256color][1][f][Q:\\queue\\pane-7][{}]",
         short(dir.path())
     ));
 }
 
-/// The app may itself run in a Manifold pane (the user's terminal is Manifold): that pane's
+/// The app may itself run in a Trunkr pane (the user's terminal is Trunkr): that pane's
 /// variables must not reach a pane here.
 #[test]
 fn a_pane_never_inherits_another_panes_variables() {
     // SAFETY: Windows guards its environment block itself; the race `set_var` warns of is Unix's.
     unsafe {
-        std::env::set_var("MANIFOLD_QUEUE_DIR", "C:\\other\\queue\\pane-3");
-        std::env::set_var("MANIFOLD_FILE_MENTIONS", "1");
+        std::env::set_var(names::QUEUE_DIR_VAR, "C:\\other\\queue\\pane-3");
+        std::env::set_var(names::FILE_MENTIONS_VAR, "1");
     }
     let dir = tempfile::tempdir().unwrap();
     let pane = start(shell(ShellKind::Powershell), dir.path(), Pulse::default());
-    pane.type_line(
-        "echo \"[q$env:MANIFOLD_QUEUE_DIR][m$env:MANIFOLD_FILE_MENTIONS][$env:MANIFOLD_PANE_ID]\"",
-    );
+    pane.type_line(&format!(
+        "echo \"[q$env:{}][m$env:{}][$env:{}]\"",
+        names::QUEUE_DIR_VAR,
+        names::FILE_MENTIONS_VAR,
+        names::PANE_ID_VAR
+    ));
     pane.wait_for("[q][m][pane-7]");
 }
 
@@ -181,12 +191,13 @@ fn pwsh_starts_when_installed() {
     }
     let dir = tempfile::tempdir().unwrap();
     let pane = start(spec, dir.path(), Pulse::default());
-    pane.type_line("echo \"[$env:MANIFOLD_PANE_ID][$($PSVersionTable.PSVersion.Major -ge 7)]\"");
+    let id = names::PANE_ID_VAR;
+    pane.type_line(&format!("echo \"[$env:{id}][$($PSVersionTable.PSVersion.Major -ge 7)]\""));
     pane.wait_for("[pane-7][True]");
 }
 
 /// Boots the default WSL distribution, so not part of every run:
-/// `cargo test -p manifold_term --test shells -- --ignored`.
+/// `cargo test -p trunkr_term --test shells -- --ignored`.
 #[test]
 #[ignore]
 fn wsl_starts() {
@@ -275,9 +286,9 @@ fn a_profiles_prompt_still_sees_the_last_commands_failure() {
     let dir = two_folders();
     let mut spec = shell(ShellKind::Powershell);
     let profile = "function global:prompt { \"[ok=$?]> \" }\n";
-    spec.args[2] = manifold_core::shell::powershell_encoded(&format!(
+    spec.args[2] = trunkr_core::shell::powershell_encoded(&format!(
         "{profile}{}",
-        manifold_core::shell::POWERSHELL_REPORT
+        trunkr_core::shell::POWERSHELL_REPORT
     ));
     let pane = start(spec, dir.path(), Pulse::default());
     pane.wait_for("[ok=True]>");

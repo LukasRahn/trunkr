@@ -1,6 +1,5 @@
 //! A browser pane's page on macOS: a WKWebView (the system's WebKit) beside gpui's view in the
-//! app's window, locked down as the Windows page ([`super::page`] there) and Electron's
-//! `main/browser-panes.ts` (#1226, #487):
+//! app's window, locked down as the Windows page ([`super::page`] there):
 //! - a local page: a data store of its own that nothing keeps (`nonPersistentDataStore`), new for
 //!   every page, so nothing of a page survives it or mixes with another pane's. A feed page: the
 //!   one persistent store every feed pane shares, one per data folder ([`kept_store`]), so a login
@@ -30,7 +29,6 @@ use std::ptr::null_mut;
 use async_channel::Sender;
 use block2::DynBlock;
 use gpui::{Bounds, Pixels};
-use manifold_core::browser_pane::{Kept, Zone, host_of, subframe_allowed, top_frame_url};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -47,6 +45,7 @@ use objc2_web_kit::{
     WKNavigationResponsePolicy, WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
+use trunkr_core::browser_pane::{Kept, Zone, host_of, subframe_allowed, top_frame_url};
 
 /// What the page tells its pane.
 pub enum PageEvent {
@@ -172,7 +171,7 @@ impl Page {
         self.kept
     }
 
-    /// Loads `url`, which the caller has judged ([`manifold_core::browser_pane`]); the guard
+    /// Loads `url`, which the caller has judged ([`trunkr_core::browser_pane`]); the guard
     /// judges every navigation again, and keeps the page in `url`'s zone.
     pub fn navigate(&self, url: &str, zone: Zone) {
         self.delegate.ivars().local.set(zone);
@@ -372,7 +371,7 @@ pub struct PageViewIvars {
 define_class!(
     #[unsafe(super(WKWebView, NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ManifoldBrowserPage"]
+    #[name = "TrunkrBrowserPage"]
     #[ivars = PageViewIvars]
     pub struct PageView;
 
@@ -431,7 +430,7 @@ impl DelegateIvars {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ManifoldBrowserPageDelegate"]
+    #[name = "TrunkrBrowserPageDelegate"]
     #[ivars = DelegateIvars]
     pub struct Delegate;
 
@@ -504,8 +503,8 @@ define_class!(
             self.ivars().send(PageEvent::Loaded(load_error(error)));
         }
 
-        /// No credential prompt (an https iframe answering 401), as Electron cancels `login`;
-        /// the server's certificate and a client certificate go WebKit's own way.
+        /// No credential prompt (an https iframe answering 401); the server's certificate and a
+        /// client certificate go WebKit's own way.
         #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
         fn challenged(
             &self,

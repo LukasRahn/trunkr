@@ -1,7 +1,7 @@
 //! Tooltips in the app's look instead of the system's grey one: 300 ms after the pointer arrives,
 //! at once when an ⓘ gets the keyboard focus, gone on leaving, on losing focus and on Esc, and a
 //! hover tooltip on a click too (Chromium's `title` does that), until the pointer comes back. The
-//! timing is `manifold_core::timers::TooltipClock`; the tooltip itself is drawn by the window's
+//! timing is `trunkr_core::timers::TooltipClock`; the tooltip itself is drawn by the window's
 //! overlay layer.
 //!
 //! An element with a tooltip reports to that layer in every frame it is drawn, and its tooltip
@@ -21,8 +21,8 @@ use gpui::{
     AnyElement, App, Bounds, ElementId, Entity, EntityId, InteractiveText, KeyDownEvent, Pixels,
     SharedString, StyleRefinement, StyledText, Window, canvas, div, prelude::*, px, svg,
 };
-use manifold_core::chrome::ChromeTheme;
-use manifold_core::timers::TooltipClock;
+use trunkr_core::chrome::ChromeTheme;
+use trunkr_core::timers::TooltipClock;
 
 use crate::button::own_focus;
 use crate::overlay::{OverlayHost, mono_ms};
@@ -334,7 +334,7 @@ impl RenderOnce for LinkText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_core::palette::ThemeId;
+    use trunkr_core::palette::ThemeId;
 
     /// #815: a tooltip given a chrome carries it to the bubble, which the overlay draws.
     #[test]

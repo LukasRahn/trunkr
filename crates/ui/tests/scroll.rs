@@ -5,7 +5,7 @@ use gpui::{
     Context, Modifiers, MouseButton, ScrollHandle, TestAppContext, VisualTestContext, Window, div,
     point, prelude::*, px,
 };
-use manifold_ui::ScrollArea;
+use trunkr_ui::ScrollArea;
 
 /// 50 rows of 20 px in a 300 × 200 box: the thumb is 40 px tall at the box's right edge.
 struct Root {
@@ -32,7 +32,7 @@ fn frame(cx: &mut VisualTestContext) {
 
 #[gpui::test]
 fn the_thumb_follows_the_pointer_from_the_first_move(cx: &mut TestAppContext) {
-    cx.update(manifold_ui::init);
+    cx.update(trunkr_ui::init);
     let handle = ScrollHandle::new();
     let (_, cx) = cx.add_window_view({
         let handle = handle.clone();

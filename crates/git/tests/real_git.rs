@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use manifold_config::repair::Platform;
-use manifold_git::service::{Failed, Git, LOCAL, NoRoot, Opts, run_git};
-use manifold_git::status::GitStatus;
-use manifold_git::trust::TrustStore;
+use trunkr_config::repair::Platform;
+use trunkr_git::service::{Failed, Git, LOCAL, NoRoot, Opts, run_git};
+use trunkr_git::status::GitStatus;
+use trunkr_git::trust::TrustStore;
 
 /// git as a user's shell runs it, without the guard.
 fn plain(dir: &Path, args: &[&str]) -> String {

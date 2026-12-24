@@ -15,9 +15,9 @@ use gpui::{
     Global, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
     Subscription, WeakEntity, Window, WindowId, canvas, deferred, div, prelude::*, px, relative,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::placement::Align;
-use manifold_core::timers::ToastClock;
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::placement::Align;
+use trunkr_core::timers::ToastClock;
 
 use crate::dialog::DialogView;
 use crate::menu::{self, MenuFamily, MenuItem, MenuState};
@@ -51,8 +51,8 @@ pub fn window_root(content: impl IntoElement, overlay: &Entity<OverlayHost>) -> 
 }
 
 /// Milliseconds on one monotonic clock for the whole app, for the timers in
-/// `manifold_core::timers`. It starts near 0 with the app: never save it. A saved time is
-/// `manifold_core::clock::epoch_now_ms`.
+/// `trunkr_core::timers`. It starts near 0 with the app: never save it. A saved time is
+/// `trunkr_core::clock::epoch_now_ms`.
 pub fn mono_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
@@ -218,7 +218,7 @@ impl OverlayHost {
     }
 
     /// The pointer is over `row` of the open menu: its submenu opens, or the open one follows
-    /// after a pause (`manifold_core::submenu`).
+    /// after a pause (`trunkr_core::submenu`).
     pub(crate) fn menu_over_row(
         &mut self,
         row: usize,

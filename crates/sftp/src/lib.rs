@@ -12,7 +12,7 @@
 //! What stays this crate's job: server-chosen names are hostile ([`fs`] leaves out what cannot be
 //! addressed and counts it; the transfer engine checks every destination segment and skips, never
 //! repairs), a walk follows no link inside a folder, and a user's file is never opened for writing:
-//! a transfer writes `.manifold-part-…` and renames it into place.
+//! a transfer writes a `names::PART_PREFIX` file and renames it into place.
 
 pub mod connect;
 pub mod engine;

@@ -1,8 +1,7 @@
-//! The settings panel (Electron's `settings-panel.ts`, `styles/35-settings.css` and
-//! `55-settings-controls.css`): Ctrl+, lays a card over the window, the categories on its left and
-//! the chosen one's rows on its right. A change is saved at once (no Save button), and the window
-//! takes it over while it runs ([`Workspace::settings_changed`]). Esc, the ✕, Ctrl+, again or a
-//! press beside the card closes it.
+//! The settings panel: Ctrl+, lays a card over the window, the categories on its left and the
+//! chosen one's rows on its right. A change is saved at once (no Save button), and the window takes
+//! it over while it runs ([`Workspace::settings_changed`]). Esc, the ✕, Ctrl+, again or a press
+//! beside the card closes it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -16,47 +15,47 @@ use gpui::{
     Point, ScrollHandle, SharedString, Stateful, Subscription, Task, WeakEntity, WeakFocusHandle,
     Window, actions, div, point, prelude::*, px, relative,
 };
-use manifold_account::AuthStatus;
-use manifold_account::copy::{
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use trunkr_account::AuthStatus;
+use trunkr_account::copy::{
     Mode, SyncShown, address_unconfirmed, premium_row, status_line, totp_row,
 };
-use manifold_config::paths::manifold_home;
-use manifold_config::repair::Config;
-use manifold_core::agent_tools;
-use manifold_core::cat as title_cat;
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::flags::Flags;
-use manifold_core::frame_size::FrameSize;
-use manifold_core::keybindings::{
+use trunkr_config::paths::trunkr_home;
+use trunkr_config::repair::Config;
+use trunkr_core::agent_tools;
+use trunkr_core::cat as title_cat;
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::flags::Flags;
+use trunkr_core::frame_size::FrameSize;
+use trunkr_core::keybindings::{
     Action as KeyAction, Group, PaneModifier, Refusal, ResolvedBindings, Verdict, Warning,
     actions_for, chord_from_key, chord_tokens, default_pane_modifier, pane_modifier_options,
     record_verdict, reset_binding, set_binding,
 };
-use manifold_core::library_items::Kind;
-use manifold_core::notice_place::{self, NoticePlace};
-use manifold_core::onboarding::{COMMUNITY_DISCORD_URL, secure_storage_notice};
-use manifold_core::palette::ThemeId;
-use manifold_core::settings_index::{self as index, row_of};
-use manifold_core::shell::{PaneLaunch, shell_options};
-use manifold_core::sound::{self, Sound};
-use manifold_core::theme_file::Palette;
-use manifold_core::zoom::{DEFAULT_FONT_SIZE, clamp_font_size, clamp_to_range};
-use manifold_discord::presence_enabled;
-use manifold_pulse::account_card::{Bar, BarLevel, CardResets, USAGE_PAGE, card_usage, usage_hint};
-use manifold_pulse::accounts::{AccountStatus, account_statuses, profile_dir};
-use manifold_pulse::plugins_copy::CopyResult;
-use manifold_secrets::SafeStorage;
-use manifold_ui::motion::{self, Curve, Motion, Side};
-use manifold_ui::{
+use trunkr_core::library_items::Kind;
+use trunkr_core::notice_place::{self, NoticePlace};
+use trunkr_core::onboarding::{COMMUNITY_DISCORD_URL, secure_storage_notice};
+use trunkr_core::palette::ThemeId;
+use trunkr_core::settings_index::{self as index, row_of};
+use trunkr_core::shell::{PaneLaunch, shell_options};
+use trunkr_core::sound::{self, Sound};
+use trunkr_core::theme_file::Palette;
+use trunkr_core::zoom::{DEFAULT_FONT_SIZE, clamp_font_size, clamp_to_range};
+use trunkr_discord::presence_enabled;
+use trunkr_pulse::account_card::{Bar, BarLevel, CardResets, USAGE_PAGE, card_usage, usage_hint};
+use trunkr_pulse::accounts::{AccountStatus, account_statuses, profile_dir};
+use trunkr_pulse::plugins_copy::CopyResult;
+use trunkr_secrets::SafeStorage;
+use trunkr_ui::motion::{self, Curve, Motion, Side};
+use trunkr_ui::{
     Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, HoverLook, Hovering, MenuFamily,
     MenuItem, Pressed, ScrollArea, Select, SelectEvent, Size, TextArea, TextField, TextFieldEvent,
     TextFieldOptions, Tip, chrome, confirm, hovering, hsla, info_tip, open_dialog, open_dropdown,
     shadow, toast_refused, ui_font,
 };
-use manifold_update::status::Phase;
-use schemars::JsonSchema;
-use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use trunkr_update::status::Phase;
 
 use super::Workspace;
 
@@ -78,8 +77,8 @@ actions!(settings, [OpenAccountSettings, OpenSyncSettings, OpenAdminSettings]);
 // `settings::AddSshProfile` and `settings::AddSshGroup` open the SSH page's dialogs.
 actions!(settings, [Close, NextPage, AddSshProfile, AddSshGroup, ClearSearch]);
 // The MCP library's page and its dialogs (#629), for a script: `settings::OpenMcpLibrary`,
-// then `settings::AddMcpServer` or `settings::RemoveManifoldTools`.
-actions!(settings, [OpenMcpLibrary, AddMcpServer, RemoveManifoldTools, ImportMcpServers]);
+// then `settings::AddMcpServer` or `settings::RemoveOwnTools`.
+actions!(settings, [OpenMcpLibrary, AddMcpServer, RemoveOwnTools, ImportMcpServers]);
 // Its skills and plugins (#637) and the gallery's themes (#942): one of these opens its part.
 actions!(settings, [OpenLibrarySkills, OpenLibraryPlugins, OpenGalleryThemes]);
 
@@ -152,7 +151,7 @@ fn keep_terminal_rows(
     workspace: WeakEntity<Workspace>,
     cx: &App,
 ) -> [AnyElement; 2] {
-    use manifold_core::keep_terminals::{self, KeepTerminals};
+    use trunkr_core::keep_terminals::{self, KeepTerminals};
     const CHOICES: [KeepTerminals; 3] =
         [KeepTerminals::Ask, KeepTerminals::Always, KeepTerminals::Never];
     let now = KeepTerminals::of(crate::config::settings(cx));
@@ -187,7 +186,7 @@ fn theme_rows(cx: &App) -> ThemeRows {
     let files = files.into_iter().flatten().map(|(id, f)| (f.name.clone(), id.clone()));
     let mut files: Vec<(String, String)> = files.collect();
     // The themes the app ships (#757) right after the ten, then the folder's by name.
-    files.sort_by_key(|(name, id)| (!manifold_core::theme_file::is_bundled(id), name.clone()));
+    files.sort_by_key(|(name, id)| (!trunkr_core::theme_file::is_bundled(id), name.clone()));
     let builtin = ThemeId::ALL.iter().map(|t| (t.label().into(), ThemePick::Builtin(*t)));
     let files = files.into_iter().map(|(name, id)| (name.into(), ThemePick::File(id)));
     let rows: Vec<(SharedString, ThemePick)> = builtin.chain(files).collect();
@@ -226,16 +225,15 @@ fn ask_end_terminals(workspace: &WeakEntity<Workspace>, window: &mut Window, cx:
             holders.end_all();
         }
     };
-    manifold_ui::confirm(window, cx, "End all terminals?", body, "End all", "Cancel", end);
+    trunkr_ui::confirm(window, cx, "End all terminals?", body, "End all", "Cancel", end);
 }
 
-/// The scrollback choices (`#set-scrollback`).
+/// The scrollback choices.
 const SCROLLBACK: [(&str, u64); 4] =
     [("1k", 1_000), ("5k", 5_000), ("10k", 10_000), ("25k", 25_000)];
 const FRAMES: [(&str, FrameSize); 3] =
     [("Compact", FrameSize::Compact), ("Normal", FrameSize::Normal), ("Large", FrameSize::Large)];
-/// `settings.pulse`'s switches, as Electron's Claude category lists them; their words are the
-/// index's `set-pulse-<n>`.
+/// `settings.pulse`'s switches; their words are the index's `set-pulse-<n>`.
 const PULSE: [&str; 5] = ["enabled", "notifications", "inAppNotifications", "telemetry", "usage"];
 
 /// Settings' list of the agent tools (#472): each tool, its plain name, and under it the tool's own
@@ -336,7 +334,7 @@ pub(super) enum Cat {
     Keys,
     /// Claude Code accounts: the default, the cards, adding one.
     Claude,
-    /// Manifold Pulse: what each pane's agent is doing.
+    /// Trunkr Pulse: what each pane's agent is doing.
     Pulse,
     /// The agent tools (#472), in a build that has them.
     Tools,
@@ -345,7 +343,7 @@ pub(super) enum Cat {
     Ssh,
     /// Port forward profiles (#387), in a build that has them.
     Forwards,
-    /// The Manifold account.
+    /// The Trunkr account.
     Account,
     /// Settings Sync, where the sync service runs.
     Sync,
@@ -385,7 +383,7 @@ impl Cat {
             Cat::Library => "MCP library",
             Cat::Ssh => "SSH",
             Cat::Forwards => "Port forwards",
-            Cat::Account => "Manifold account",
+            Cat::Account => "Trunkr account",
             Cat::Sync => "Sync",
             Cat::Discord => "Discord",
             Cat::Help => "Updates & help",
@@ -401,7 +399,7 @@ impl Cat {
             Cat::Keys => "Shortcuts for panes and the app.",
             Cat::Claude => "Which Claude Code login a terminal uses.",
             Cat::Pulse => "What each pane's agent is doing.",
-            Cat::Tools => "What agents can ask Manifold for.",
+            Cat::Tools => "What agents can ask Trunkr for.",
             Cat::Library => "MCP servers, skills and plugins for your agents.",
             Cat::Ssh => "Servers and groups of servers.",
             Cat::Forwards => "Tunnels through your SSH servers.",
@@ -495,7 +493,7 @@ pub(super) struct SettingsPanel {
     admin: Option<Entity<super::settings_admin::AdminPage>>,
     /// The MCP library's page (#629), made when it first shows.
     library: Option<Entity<mcp::LibraryPage>>,
-    /// The Manifold account page's sign-in methods and devices (#634), made when it first shows.
+    /// The Trunkr account page's sign-in methods and devices (#634), made when it first shows.
     account_page: Option<Entity<super::settings_account::AccountPage>>,
     /// Port forwards' list and editor (#393), made when the page first shows; the workspace keeps
     /// it while the panel is closed, with what was typed there.
@@ -581,7 +579,7 @@ impl SettingsPanel {
         let start = start.to_owned();
         let start_command = cx.new(|cx| {
             let area = TextArea::new(3, &start, cx);
-            let mut area = area.look(manifold_ui::AreaLook::Settings);
+            let mut area = area.look(trunkr_ui::AreaLook::Settings);
             area.set_placeholder(crate::wizard::COMMANDS_EXAMPLE.into(), cx);
             area
         });
@@ -721,7 +719,7 @@ impl SettingsPanel {
     }
 
     fn statuses(cx: &App) -> Vec<AccountStatus> {
-        manifold_home().map(|home| account_statuses(&accounts(cx), &home)).unwrap_or_default()
+        trunkr_home().map(|home| account_statuses(&accounts(cx), &home)).unwrap_or_default()
     }
 
     /// The default account's picker: System, then every account.
@@ -839,7 +837,7 @@ impl SettingsPanel {
         let area = self.start_command.clone();
         let text = area.read(cx).text(cx).to_string();
         let keep = crate::config::confirmed(cx, &text)
-            || manifold_core::confirmed_commands::edited(&self.shown_start, &text);
+            || trunkr_core::confirmed_commands::edited(&self.shown_start, &text);
         let this = cx.weak_entity();
         crate::wizard::pick_permission_mode(&text, mode, window, cx, move |next, _, cx| {
             if keep {
@@ -974,8 +972,8 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// The Discord page came up: a connection in its backoff tries once now (Electron's status
-    /// request doubles as "try now"), and the status line follows every change while it shows.
+    /// The Discord page came up: a connection in its backoff tries once now, and the status line
+    /// follows every change while it shows.
     fn follow_discord(&mut self, cx: &mut Context<Self>) {
         if let Some(discord) = cx.try_global::<crate::Discord>() {
             discord.0.poke();
@@ -1012,7 +1010,7 @@ impl SettingsPanel {
             .gap(px(10.0))
             .px(px(10.0))
             .py(px(7.0))
-            .rounded(manifold_ui::rpx(6.0))
+            .rounded(trunkr_ui::rpx(6.0))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(if active { t.text } else { t.text_dim }))
@@ -1120,13 +1118,13 @@ impl SettingsPanel {
         }
         // Claude Code's permission mode, while a line starts it (#681).
         let text = self.start_command.read(cx).text(cx);
-        if let Some(mode) = manifold_core::permission_mode::mode_of(&text) {
+        if let Some(mode) = trunkr_core::permission_mode::mode_of(&text) {
             let now = mode.to_owned();
             let chip = div()
                 .id("set-startcmd-mode")
                 .debug_selector(|| "set-startcmd-mode".into())
                 .relative()
-                .child(manifold_ui::menu_anchor(manifold_ui::Align::Left).inset(px(-1.0)))
+                .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left).inset(px(-1.0)))
                 .ml(px(8.0))
                 .max_w(px(260.0))
                 .whitespace_nowrap()
@@ -1156,9 +1154,9 @@ impl SettingsPanel {
                     }),
                 )
                 .child(div().text_color(hsla(t.text_faint)).child("Mode"))
-                .child(manifold_ui::cut_text(
+                .child(trunkr_ui::cut_text(
                     (gpui::ElementId::from("set-startcmd-mode"), "value"),
-                    manifold_core::permission_mode::label(mode).to_owned(),
+                    trunkr_core::permission_mode::label(mode).to_owned(),
                 ))
                 .child(div().text_color(hsla(t.text_faint)).child("\u{25be}"));
             chips = chips.child(Tip::new(
@@ -1215,7 +1213,7 @@ impl SettingsPanel {
                 t,
             ),
         ];
-        // Motion (#192): the native app's own two settings.
+        // Motion (#192): its two settings.
         let now = Motion::from_settings(config_of(cx).and_then(|c| c.get("settings")));
         let modes = motion::Mode::ALL.map(|m| (m.label(), m == now.mode));
         let speeds = motion::Speed::ALL.map(|s| (s.label(), s == now.speed));
@@ -1259,7 +1257,7 @@ impl SettingsPanel {
             })
     }
 
-    /// Agent status: Manifold Pulse's switches and Resume agent sessions.
+    /// Agent status: Trunkr Pulse's switches and Resume agent sessions.
     fn render_pulse(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let pulse = setting_value(cx, "pulse").cloned().unwrap_or(Value::Null);
         // The rest only works with Live status per pane (`PULSE[0]`): indented under it.
@@ -1347,9 +1345,9 @@ impl SettingsPanel {
             .child(div().mt(px(10.0)).flex().child(spot("set-account-add", add)))
     }
 
-    /// One account as a card (Electron's `claude-account-cards.ts`, #1204): a status dot, the name
-    /// with its plan and Default pills over its email, Sign in and ⋯ (#580); the plan limits the
-    /// Pulse hook last measured, with their reset times; and how fresh that is.
+    /// One account as a card: a status dot, the name with its plan and Default pills over its
+    /// email, Sign in and ⋯ (#580); the plan limits the Pulse hook last measured, with their reset
+    /// times; and how fresh that is.
     fn account_card(&self, account: &Value, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
         let id = text(account, "id").to_owned();
         let name = text(account, "name").to_owned();
@@ -1404,7 +1402,7 @@ impl SettingsPanel {
                     .gap(px(8.0))
                     .min_w(px(0.0))
                     .child(
-                        manifold_ui::cut_text(("set-account-name", key), name.clone())
+                        trunkr_ui::cut_text(("set-account-name", key), name.clone())
                             .text_size(px(tokens::UI_FONT_MD))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(hsla(t.text)),
@@ -1421,7 +1419,7 @@ impl SettingsPanel {
                     }),
             )
             .child(
-                manifold_ui::cut_text(("set-account-meta", key), meta)
+                trunkr_ui::cut_text(("set-account-meta", key), meta)
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(t.text_faint)),
             );
@@ -1445,13 +1443,13 @@ impl SettingsPanel {
             let button = div()
                 .id(("set-account-more", key))
                 .relative()
-                .child(manifold_ui::menu_anchor(manifold_ui::Align::Right))
+                .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
                 .size(px(22.0))
-                .rounded(manifold_ui::rpx(5.0))
+                .rounded(trunkr_ui::rpx(5.0))
                 .cursor_pointer()
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_faint))
@@ -1505,7 +1503,7 @@ impl SettingsPanel {
                     pulse["usage"] == true,
                     cfg!(target_os = "macos"),
                 );
-                let view = card_usage(usage, manifold_core::clock::epoch_now_ms() as f64, &hint);
+                let view = card_usage(usage, trunkr_core::clock::epoch_now_ms() as f64, &hint);
                 (view.bars, view.footer, view.hint, false, view.resets)
             }
         };
@@ -1533,7 +1531,7 @@ impl SettingsPanel {
                         .ml(px(36.0))
                         .px(px(12.0))
                         .py(px(10.0))
-                        .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+                        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
                         .bg(hsla(t.hover))
                         .text_color(hsla(t.text_dim))
                 } else {
@@ -1551,7 +1549,7 @@ impl SettingsPanel {
             .bg(hsla(t.bg))
             .border_1()
             .border_color(hsla(t.border))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .overflow_hidden()
             .child(head)
             .children(limits)
@@ -1587,16 +1585,16 @@ impl SettingsPanel {
                 return;
             }
             let dirs = crate::pulse::claude_dir()
-                .zip(manifold_home().and_then(|home| profile_dir(&home, &id)));
+                .zip(trunkr_home().and_then(|home| profile_dir(&home, &id)));
             let Some((source, target)) = dirs else {
-                return manifold_ui::toast_refused(
+                return trunkr_ui::toast_refused(
                     window,
                     cx,
                     "Could not copy plugins: no Claude folder",
                 );
             };
             let copy = cx.background_executor().spawn(async move {
-                manifold_pulse::plugins_copy::copy_system_plugins_into(&source, &target)
+                trunkr_pulse::plugins_copy::copy_system_plugins_into(&source, &target)
             });
             window
                 .spawn(cx, async move |cx| {
@@ -1604,8 +1602,8 @@ impl SettingsPanel {
                     let _ = cx.update(|window, cx| {
                         let said = copy_toast(&result, &name);
                         match result {
-                            Ok(_) => manifold_ui::toast(window, cx, said),
-                            Err(_) => manifold_ui::toast_refused(window, cx, said),
+                            Ok(_) => trunkr_ui::toast(window, cx, said),
+                            Err(_) => trunkr_ui::toast_refused(window, cx, said),
                         }
                     });
                 })
@@ -1645,7 +1643,7 @@ impl SettingsPanel {
             .map(|&(tool, name, line)| {
                 let choice = has_choice(tool).then(|| {
                     let yes = agent_tools::allowed(settings, tool);
-                    manifold_ui::segmented(
+                    trunkr_ui::segmented(
                         tool,
                         &[("Ask", !yes), ("Allow", yes)],
                         t,
@@ -1660,9 +1658,9 @@ impl SettingsPanel {
         // What agents ran on the user's servers (#555): after an Allow nothing else shows it.
         let log = cx.try_global::<super::agent_asks::SshLog>();
         let ran = log.map(|log| log.newest_first()).unwrap_or_default();
-        let now = manifold_core::clock::epoch_now_ms();
+        let now = trunkr_core::clock::epoch_now_ms();
         let ran: Vec<AnyElement> = match ran.is_empty() {
-            true => vec![row("None since Manifold started", None, None, div(), t)],
+            true => vec![row("None since Trunkr started", None, None, div(), t)],
             false => ran.iter().map(|r| ssh_ran_row(r, now, t)).collect(),
         };
         div()
@@ -1677,8 +1675,8 @@ impl SettingsPanel {
 
     fn render_discord(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let on = config_of(cx).is_none_or(presence_enabled);
-        let workspace = config_of(cx).is_some_and(manifold_discord::show_workspace);
-        let tokens = config_of(cx).is_some_and(manifold_discord::show_tokens);
+        let workspace = config_of(cx).is_some_and(trunkr_discord::show_workspace);
+        let tokens = config_of(cx).is_some_and(trunkr_discord::show_tokens);
         let status = cx.try_global::<crate::Discord>().map_or("Off", |d| d.0.status().label());
         let rows = vec![
             icheck("set-discord-presence", on, |on, _, cx| {
@@ -1718,9 +1716,8 @@ impl SettingsPanel {
         div().child(eyebrow("Rich Presence", true, t)).child(card(rows, t)).child(note)
     }
 
-    /// The Manifold account (`#set-account-signedout` / `-signedin`): an offer while signed out,
-    /// who and how while signed in.
-    fn manifold_account(&self, t: &ChromeTheme, cx: &App) -> Div {
+    /// The Trunkr account: an offer while signed out, who and how while signed in.
+    fn trunkr_account(&self, t: &ChromeTheme, cx: &App) -> Div {
         let state = crate::account::state(cx);
         let rows = if state.status == AuthStatus::LoggedOut {
             let buttons = div()
@@ -1959,7 +1956,7 @@ impl SettingsPanel {
             .on_press(cx.listener(|this, _, _, cx| this.leave(SettingsEvent::WhatsNew, cx)));
         let mut help = Vec::new();
         // No notes bundled: no button that shows nothing.
-        if !manifold_core::onboarding::CHANGELOG.is_empty() {
+        if !trunkr_core::onboarding::CHANGELOG.is_empty() {
             help.push(irow("set-whats-new", show, t));
         }
         help.push(irow("set-tour-replay", replay, t));
@@ -2004,7 +2001,7 @@ fn notices_file() -> Option<std::path::PathBuf> {
 /// `usr/share/doc`).
 fn notices_beside(exe: &std::path::Path) -> Option<std::path::PathBuf> {
     let dir = exe.parent()?;
-    ["", "../Resources", "../share/doc/manifold-native"]
+    ["", "../Resources", "../share/doc/trunkr"]
         .into_iter()
         .map(|sub| dir.join(sub).join(NOTICES))
         .find(|file| file.is_file())
@@ -2119,7 +2116,7 @@ impl SettingsPanel {
                     .flex_col()
                     .px(px(10.0))
                     .py(px(5.0))
-                    .rounded(manifold_ui::rpx(6.0))
+                    .rounded(trunkr_ui::rpx(6.0))
                     .cursor_pointer()
                     .on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.go(hit.clone(), cx)),
@@ -2146,7 +2143,7 @@ impl SettingsPanel {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(manifold_ui::rpx(6.0))
+            .rounded(trunkr_ui::rpx(6.0))
             .cursor_pointer()
             .text_size(px(14.0))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close(cx)))
@@ -2172,7 +2169,7 @@ impl SettingsPanel {
                     .gap(px(10.0))
                     .text_size(px(tokens::UI_FONT_LG))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(icons::mark(icons::Mark::Title, t))
+                    .child(icons::mark(16.0))
                     .child("Settings"),
             )
             .child(close)
@@ -2191,7 +2188,7 @@ impl SettingsPanel {
             Cat::Ssh => self.render_ssh(t, cx),
             Cat::Forwards => ssh::forwards_page(t, cx).children(self.forwards.clone()),
             Cat::Discord => self.render_discord(t, cx),
-            Cat::Account => self.manifold_account(t, cx).children(self.account_page.clone()),
+            Cat::Account => self.trunkr_account(t, cx).children(self.account_page.clone()),
             Cat::Sync => self.render_sync(t, cx),
             Cat::Help => self.render_help(t, cx),
             Cat::Admin => div().children(self.admin.clone()),
@@ -2211,8 +2208,8 @@ impl SettingsPanel {
                     .text_color(hsla(t.text_faint))
                     .child(self.cat.description()),
             );
-        // Each page fades in when it is picked (`.settings-cat`). Port forwards' list and editor
-        // take the whole width.
+        // Each page fades in when it is picked. Port forwards' list and editor take the whole
+        // width.
         let body = motion::fade_in(
             div()
                 .when(self.cat != Cat::Forwards, |d| d.max_w(px(600.0)))
@@ -2255,10 +2252,10 @@ impl SettingsPanel {
                     mcp::ask_custom(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &RemoveManifoldTools, window, cx| {
+            .on_action(cx.listener(|this, _: &RemoveOwnTools, window, cx| {
                 if Self::cats(cx).contains(&Cat::Library) {
                     this.show_cat(Cat::Library, cx);
-                    mcp::ask_remove_manifold(window, cx);
+                    mcp::ask_remove_tools(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ImportMcpServers, window, cx| {
@@ -2340,14 +2337,14 @@ impl Render for SettingsPanel {
             .bg(hsla(t.ground))
             .border_1()
             .border_color(hsla(t.border_active))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_LG))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
             .shadow(vec![shadow(tokens::SHADOW_MODAL)])
             .font_family(ui_font())
             .line_height(relative(tokens::LINE_HEIGHT))
             .text_color(hsla(t.text))
             .child(header)
             .child(div().flex_1().min_h(px(0.0)).flex().flex_row().child(nav).child(content));
-        // The card drops in (`settings-in`) over a backdrop that fades in (`#settings`).
+        // The card drops in (`settings-in`) over a backdrop that fades in.
         let card = motion::card_in(
             card,
             "settings-card-in",
@@ -2413,7 +2410,7 @@ pub(super) fn end_trial_soon(workspace: &WeakEntity<Workspace>, cx: &mut App) {
     });
 }
 
-/// A category's heading (`.st-eyebrow`); the ones after a card stand 26 px under it.
+/// A category's heading; the ones after a card stand 26 px under it.
 pub(super) fn eyebrow(title: &str, first: bool, t: &ChromeTheme) -> Div {
     div()
         .when(!first, |d| d.mt(px(26.0)))
@@ -2425,7 +2422,7 @@ pub(super) fn eyebrow(title: &str, first: bool, t: &ChromeTheme) -> Div {
         .child(title.to_uppercase())
 }
 
-/// Rows with a line between each two (`.st-card`).
+/// Rows with a line between each two.
 pub(super) fn card(rows: Vec<AnyElement>, t: &ChromeTheme) -> Div {
     let card = div()
         .flex()
@@ -2433,14 +2430,14 @@ pub(super) fn card(rows: Vec<AnyElement>, t: &ChromeTheme) -> Div {
         .bg(hsla(t.bg))
         .border_1()
         .border_color(hsla(t.border))
-        .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
         .overflow_hidden();
     rows.into_iter().enumerate().fold(card, |card, (i, row)| {
         card.child(div().when(i > 0, |d| d.border_t_1().border_color(hsla(t.border))).child(row))
     })
 }
 
-/// A label, its description and its ⓘ (`.st-info`).
+/// A label, its description and its ⓘ.
 fn label_block(
     label: &'static str,
     desc: Option<&'static str>,
@@ -2466,7 +2463,7 @@ fn label_block(
     let line = div()
         .min_w(px(0.0))
         .debug_selector(move || format!("desc-{label}"))
-        .child(manifold_ui::cut_text(SharedString::from(format!("desc:{desc}")), desc));
+        .child(trunkr_ui::cut_text(SharedString::from(format!("desc:{desc}")), desc));
     div().min_w(px(0.0)).flex().flex_col().child(title).child(
         div()
             .mt(px(2.0))
@@ -2490,7 +2487,7 @@ fn ssh_ran_row(ran: &super::agent_asks::SshLogEntry, now_ms: u64, t: &ChromeThem
             .text_color(hsla(t.text_dim))
             .child(line.replace('\t', "    "))
     });
-    let when = manifold_core::home::age(ran.at_ms, now_ms).unwrap_or_default();
+    let when = trunkr_core::home::age(ran.at_ms, now_ms).unwrap_or_default();
     let who = format!("{} \u{2192} {}", ran.pane, ran.server);
     div()
         .flex()
@@ -2519,7 +2516,7 @@ fn ssh_ran_row(ran: &super::agent_asks::SshLogEntry, now_ms: u64, t: &ChromeThem
         .into_any_element()
 }
 
-/// `label` on the left, `ctrl` on the right (`.st-row`).
+/// `label` on the left, `ctrl` on the right.
 pub(super) fn row(
     label: &'static str,
     desc: Option<&'static str>,
@@ -2653,7 +2650,7 @@ fn row_shown(id: &str, cx: &App) -> bool {
         | "set-account-logout"
         | "set-account-delete" => signed_in,
         "set-keep-terminals" | "set-end-terminals" => crate::holders::of(cx).is_some(),
-        "set-whats-new" => !manifold_core::onboarding::CHANGELOG.is_empty(),
+        "set-whats-new" => !trunkr_core::onboarding::CHANGELOG.is_empty(),
         "set-notices" => notices_file().is_some(),
         "set-account-premium" => crate::account::state(cx).premium.is_some(),
         "set-cat" | "set-cat-sound" => Flags::this_build().title_bar_cat,
@@ -2739,7 +2736,7 @@ impl RenderOnce for SwitchRow {
         let t = *chrome(cx);
         let (toggle, by_label, on) = (self.toggle.clone(), self.toggle, self.on);
         // The switch's id differs from the ⓘ's, which takes the row's own.
-        let switch = manifold_ui::Switch::new((self.id, 0usize), self.on)
+        let switch = trunkr_ui::Switch::new((self.id, 0usize), self.on)
             .disabled(self.disabled)
             .on_toggle(move |on, window, cx| toggle(*on, window, cx));
         let id = self.id;
@@ -2878,19 +2875,19 @@ fn allow_warning(tool: &str) -> Option<(&'static str, &'static str)> {
         agent_tools::RUN_IN_PANE => (
             "Run commands without asking?",
             "An agent's commands start at once in a new pane beside it, on your SSH servers too \
-             (logged in with what Manifold keeps): each once you allowed it on a card, until its \
+             (logged in with what Trunkr keeps): each once you allowed it on a card, until its \
              settings change.",
         ),
         agent_tools::OPEN_WORKSPACE => (
             "Open workspaces without asking?",
             "An agent can open any of your saved workspaces at once, with their SSH panes \
-             (logged in with what Manifold keeps): each server once you allowed it on a card, \
+             (logged in with what Trunkr keeps): each server once you allowed it on a card, \
              until its settings change.",
         ),
         agent_tools::CREATE_WORKSPACE => (
             "Create workspaces without asking?",
             "An agent's workspace is created at once and its panes' commands run, on your SSH \
-             servers too (logged in with what Manifold keeps, each once you allowed it on a \
+             servers too (logged in with what Trunkr keeps, each once you allowed it on a \
              card); it syncs to your other devices.",
         ),
         agent_tools::CLOSE_TAB => (
@@ -2901,7 +2898,7 @@ fn allow_warning(tool: &str) -> Option<(&'static str, &'static str)> {
         agent_tools::START_FORWARD => (
             "Switch on port forwards without asking?",
             "An agent can switch on any of your port forwards at once: it logs in over SSH with \
-             what Manifold keeps, to a server you allowed on a card before.",
+             what Trunkr keeps, to a server you allowed on a card before.",
         ),
         agent_tools::SWITCH_FOLDER => (
             "Move workspaces without asking?",
@@ -2929,7 +2926,7 @@ fn pick_tool(tool: &'static str, allow: bool, window: &mut Window, cx: &mut App)
         return;
     }
     let body = format!("{body} {}", agent_tools::STORED_NOTE);
-    manifold_ui::confirm(window, cx, title, body, "Allow", "Cancel", move |ok, window, cx| {
+    trunkr_ui::confirm(window, cx, title, body, "Allow", "Cancel", move |ok, window, cx| {
         if !ok {
             return;
         }
@@ -2944,17 +2941,17 @@ fn pick_tool(tool: &'static str, allow: bool, window: &mut Window, cx: &mut App)
     });
 }
 
-/// Settings' segmented controls ([`manifold_ui::segmented`]); a press picks that index.
+/// Settings' segmented controls ([`trunkr_ui::segmented`]); a press picks that index.
 fn seg(
     id: &'static str,
     options: &[(&'static str, bool)],
     t: &ChromeTheme,
     pick: impl Fn(usize, &mut App) + 'static,
-) -> manifold_ui::Segmented {
-    manifold_ui::segmented(id, options, t, move |i, _, cx| pick(i, cx))
+) -> trunkr_ui::Segmented {
+    trunkr_ui::segmented(id, options, t, move |i, _, cx| pick(i, cx))
 }
 
-/// The font size's − value + (`.stepper`).
+/// The font size's − value +.
 fn stepper(size: f64, t: &ChromeTheme) -> Div {
     let button = |id: &'static str, glyph: &'static str, delta: f64| {
         div()
@@ -2985,7 +2982,7 @@ fn stepper(size: f64, t: &ChromeTheme) -> Div {
                 .bg(hsla(t.bg_active))
                 .border_1()
                 .border_color(hsla(t.border_active))
-                .rounded(manifold_ui::rpx(tokens::CTL_RADIUS_SM))
+                .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
                 .overflow_hidden()
                 .child(button("set-fontsize-dec", "\u{2212}", -1.0))
                 .child(
@@ -3007,7 +3004,7 @@ fn stepper(size: f64, t: &ChromeTheme) -> Div {
 }
 
 /// One of `settings.pulse`'s switches. The first one also adds Pulse's hook to Claude Code, or
-/// takes it out again (Electron's `pulse:set`); when that fails, the switch goes back and says so.
+/// takes it out again; when that fails, the switch goes back and says so.
 fn set_pulse(window: &mut Window, cx: &mut App, key: &str, on: bool) {
     save_pulse(cx, key, on);
     if key != "enabled" {
@@ -3043,7 +3040,7 @@ fn sound_row(which: Sound, enabled: bool, t: &ChromeTheme, cx: &App) -> AnyEleme
     };
     let r = row_of(id);
     let own = setting_value(cx, sound::FILES_KEY).and_then(|f| f[which.id()].as_str());
-    let name = manifold_ui::cut_text((id, 0usize), own.unwrap_or("Built-in").to_owned())
+    let name = trunkr_ui::cut_text((id, 0usize), own.unwrap_or("Built-in").to_owned())
         .max_w(px(180.0))
         .text_ellipsis_start()
         .text_size(px(tokens::UI_FONT_SM))
@@ -3124,8 +3121,7 @@ fn set_sound_file(cx: &mut App, which: Sound, path: Option<String>) {
     set_setting(cx, sound::FILES_KEY, Value::Object(files));
 }
 
-/// Agent status' in-app notices (#688): `place`, or Off for none. Electron's switch follows, so
-/// both apps read Off the same.
+/// Agent status' in-app notices (#688): `place`, or Off for none. The on/off switch follows it.
 fn set_notice_place(cx: &mut App, place: Option<NoticePlace>) {
     if let Some(place) = place {
         set_setting(cx, notice_place::KEY, json!(place.id()));
@@ -3170,8 +3166,8 @@ fn resets_link(key: usize, resets: CardResets, t: &ChromeTheme) -> Tip {
     Tip::new(("set-account-resets-tip", key), resets.tip, link).ml_auto().flex_none()
 }
 
-/// One limit of an account card (`.acct-limits`): label, bar, percent, reset time, in columns
-/// that line up from row to row.
+/// One limit of an account card: label, bar, percent, reset time, in columns that line up from row
+/// to row.
 fn limit_row(bar: Bar, t: &ChromeTheme) -> AnyElement {
     let fill = match bar.level {
         Some(BarLevel::Danger) => t.danger,
@@ -3197,13 +3193,13 @@ fn limit_row(bar: Bar, t: &ChromeTheme) -> AnyElement {
                 .flex_1()
                 .min_w(px(60.0))
                 .h(px(6.0))
-                .rounded(manifold_ui::rpx(3.0))
+                .rounded(trunkr_ui::rpx(3.0))
                 .bg(hsla(t.bg_active))
                 .overflow_hidden()
                 .child(
                     div()
                         .h_full()
-                        .rounded(manifold_ui::rpx(3.0))
+                        .rounded(trunkr_ui::rpx(3.0))
                         .bg(hsla(fill))
                         .w(relative(f32::from(bar.pct.unwrap_or(0)) / 100.0)),
                 ),
@@ -3297,7 +3293,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = config_of(cx).and_then(|c| manifold_core::workspaces::find(c, id));
+        let name = config_of(cx).and_then(|c| trunkr_core::workspaces::find(c, id));
         let name = name.and_then(|w| w.get("name")?.as_str().map(str::to_owned));
         if let Some(name) = name.filter(|_| Flags::this_build().mcp_library) {
             mcp::ask_workspace_servers(id.to_owned(), &name, window, cx);
@@ -3380,13 +3376,13 @@ impl Workspace {
         }
     }
 
-    /// A tab in the home folder running `claude` under login account `id`: Claude Code's first
-    /// run in an empty profile is its sign-in (Electron's `openLoginPane`).
+    /// A tab in the home folder running `claude` under login account `id`: Claude Code's first run
+    /// in an empty profile is its sign-in.
     fn sign_in(&mut self, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let launch = PaneLaunch {
             account: Some(id.to_owned()),
             start_command: Some("claude".to_owned()),
-            cwd: dirs::home_dir(),
+            cwd: trunkr_config::paths::home_dir(),
             ..PaneLaunch::default()
         };
         let pane = self.open_pane(launch.clone(), window, cx);
@@ -3396,8 +3392,7 @@ impl Workspace {
         self.activate(pane, window, cx);
     }
 
-    /// The tour's Settings step shows the real panel; every other step and the tour's end close
-    /// it (Electron's `setSettingsOpen`).
+    /// The tour's Settings step shows the real panel; every other step and the tour's end close it.
     pub(super) fn set_settings_open(
         &mut self,
         open: bool,
@@ -3505,8 +3500,8 @@ impl SettingsPanel {
         div().child(card(rows, t)).children(note)
     }
 
-    /// An action's name, its chord as key caps (a click records a new one), and ↺ while it is
-    /// not the default (Electron's `KeybindingEditor`).
+    /// An action's name, its chord as key caps (a click records a new one), and ↺ while it is not
+    /// the default.
     fn key_row(
         &self,
         action: KeyAction,
@@ -3537,7 +3532,7 @@ impl SettingsPanel {
             .min_w(px(120.0))
             .px(px(4.0))
             .py(px(2.0))
-            .rounded(manifold_ui::rpx(4.0))
+            .rounded(trunkr_ui::rpx(4.0))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_SM))
             .hover(|s| s.bg(hsla(t.hover)))
@@ -3578,7 +3573,7 @@ impl SettingsPanel {
                     .children((action == KeyAction::BringToFront).then(|| {
                         info_tip(
                             ("set-key-info", i),
-                            "Works from any app. Pressed while Manifold is in front, it \
+                            "Works from any app. Pressed while Trunkr is in front, it \
                              minimizes it.",
                         )
                     })),
@@ -3588,8 +3583,8 @@ impl SettingsPanel {
             .into_any_element()
     }
 
-    /// A key press while a row records: Escape cancels, Backspace unbinds, anything else is the
-    /// new chord, as `record_verdict` judges it (Electron's `KeybindingEditor.onKey`).
+    /// A key press while a row records: Escape cancels, Backspace unbinds, anything else is the new
+    /// chord, as `record_verdict` judges it.
     fn record_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(action) = self.recording else { return };
         cx.stop_propagation();
@@ -3674,7 +3669,7 @@ fn pane_modifier_id(m: PaneModifier) -> &'static str {
 
 /// The way back to Graphite (#815): the key list's last line, fixed, its caps never clicked.
 fn way_back_row(t: &ChromeTheme) -> AnyElement {
-    let chord = manifold_core::keybindings::way_back_chord(MAC);
+    let chord = trunkr_core::keybindings::way_back_chord(MAC);
     let caps = chord_tokens(chord).into_iter().enumerate().fold(
         div().flex().items_center().gap(px(4.0)),
         |d, (n, token)| {
@@ -3696,20 +3691,20 @@ fn way_back_row(t: &ChromeTheme) -> AnyElement {
         .into_any_element()
 }
 
-/// Electron's refusal reasons (`recordVerdict`), shown as a toast.
+/// Why a chord is refused, shown as a toast.
 fn refusal_text(why: Refusal, chord: &str) -> String {
     match why {
         Refusal::WinKey => "The Windows key belongs to the system.".into(),
-        Refusal::Malformed => format!("{chord} is not a chord Manifold can store."),
+        Refusal::Malformed => format!("{chord} is not a chord Trunkr can store."),
         Refusal::NeedsModifier if MAC => "Needs a modifier (Ctrl, Alt or Cmd), or an F-key.".into(),
         Refusal::NeedsModifier => "Needs a modifier (Ctrl or Alt), or an F-key.".into(),
-        Refusal::System => format!("{chord} belongs to the system; Manifold never sees it."),
+        Refusal::System => format!("{chord} belongs to the system; Trunkr never sees it."),
         Refusal::Zoom => format!("{chord} is zoom, which cannot be changed."),
         Refusal::WayBack => format!("{chord} is Back to default, which cannot be changed."),
     }
 }
 
-/// Electron's warnings, which ask before binding.
+/// The warnings, which ask before binding.
 fn warning_text(warning: Warning, chord: &str) -> String {
     match warning {
         Warning::AltGr => "Ctrl+Alt is AltGr on many keyboards, which types characters like @ \
@@ -3739,12 +3734,12 @@ fn key_cap(token: &str, overridden: bool, t: &ChromeTheme) -> Div {
     div()
         .px(px(6.0))
         .py(px(1.0))
-        .rounded(manifold_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .bg(hsla(t.bg_active))
         .border_1()
         .border_color(hsla(if overridden { t.accent } else { t.border }))
-        .shadow(vec![manifold_ui::shadow(tokens::SHADOW_KEY)])
-        .font_family(manifold_ui::mono_font())
+        .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_KEY)])
+        .font_family(trunkr_ui::mono_font())
         .text_size(px(11.0))
         .text_color(hsla(t.text))
         .child(token.to_owned())
@@ -3762,7 +3757,7 @@ mod key_tests {
         assert_eq!(verdict, Verdict::Refuse(Refusal::System));
         assert_eq!(
             refusal_text(Refusal::System, chord),
-            format!("{chord} belongs to the system; Manifold never sees it.")
+            format!("{chord} belongs to the system; Trunkr never sees it.")
         );
         // #675: only the modifiers this platform has.
         let plain = record_verdict("K", KeyAction::NewTab, &bindings, MAC);
@@ -3798,7 +3793,7 @@ mod tests {
             assert!(!name.contains('_') && line.starts_with(&format!("{tool} \u{b7} ")), "{tool}");
         }
         // Every tool this build offers the agents has its row.
-        let offered = manifold_core::agent_tools::tools();
+        let offered = trunkr_core::agent_tools::tools();
         let names: Vec<&str> =
             offered.as_array().expect("a list").iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(!names.is_empty());
@@ -3883,7 +3878,7 @@ mod tests {
         let overlay = cx.update(|_, cx| view.read(cx).overlay.clone());
         cx.simulate_mouse_move(desc.center(), None, gpui::Modifiers::none());
         cx.run_until_parked();
-        let delay = manifold_core::timers::TooltipClock::DELAY_MS + 20;
+        let delay = trunkr_core::timers::TooltipClock::DELAY_MS + 20;
         let delay = std::time::Duration::from_millis(delay);
         std::thread::sleep(delay);
         cx.executor().advance_clock(delay);
@@ -3905,11 +3900,11 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
     ) -> std::path::PathBuf {
         use crate::theme_history as history;
-        use manifold_core::theme_history::Kind;
+        use trunkr_core::theme_history::Kind;
         let themes = tmp.join(crate::theme_files::FOLDER);
         std::fs::create_dir_all(&themes).unwrap();
         let root = history::root(&themes).unwrap();
-        let now = manifold_core::clock::epoch_now_ms();
+        let now = trunkr_core::clock::epoch_now_ms();
         history::record(&root, "forest", HISTORY_V1, Kind::Save, now - 200_000).unwrap();
         history::record(&root, "forest", HISTORY_V2, Kind::Save, now - 100_000).unwrap();
         std::fs::write(themes.join("forest.json"), HISTORY_V2).unwrap();
@@ -3928,7 +3923,7 @@ mod tests {
 
     #[gpui::test]
     fn the_history_menu_restores_an_earlier_version_live(cx: &mut gpui::TestAppContext) {
-        use manifold_core::theme_history::Kind;
+        use trunkr_core::theme_history::Kind;
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
         let tmp = tempfile::tempdir().unwrap();
         let themes = forest_with_history(tmp.path(), cx);
@@ -3941,7 +3936,7 @@ mod tests {
         click_row(items, 1, cx);
         assert_eq!(std::fs::read_to_string(themes.join("forest.json")).unwrap(), HISTORY_V1);
         let shown = cx.update(|_, cx| cx.global::<crate::theme::ActiveTheme>().palette);
-        assert_eq!(shown.chrome.accent, manifold_core::chrome::Rgba::hex(0xeeeeee));
+        assert_eq!(shown.chrome.accent, trunkr_core::chrome::Rgba::hex(0xeeeeee));
         let root = crate::theme_history::root(&themes).unwrap();
         let entries = crate::theme_history::entries(&root, "forest");
         let kinds: Vec<Kind> = entries.into_iter().map(|e| e.kind).collect();
@@ -4070,7 +4065,7 @@ mod tests {
             assert_eq!(setting_value(cx, crate::theme_files::SETTING), Some(&json!(":soft")));
             assert_eq!(setting_value(cx, "theme").cloned(), theme, "the synced theme stays");
             let shown = cx.global::<crate::theme::ActiveTheme>().palette;
-            assert_eq!(shown.terminal.ansi[1], manifold_core::palette::Rgb::hex(0xdc8c95));
+            assert_eq!(shown.terminal.ansi[1], trunkr_core::palette::Rgb::hex(0xdc8c95));
             assert_eq!(shown.chrome.states, Palette::builtin(ThemeId::Graphite).chrome.states);
         });
         assert_eq!(theme_labels(cx).1, ThemeId::ALL.len(), "Soft is the row shown");
@@ -4141,7 +4136,7 @@ mod tests {
         assert_eq!(theme_labels(cx).0.len(), ThemeId::ALL.len() + 1, "the ten and Soft");
         cx.update(open_theme_folder);
         let said = cx.update(|window, cx| {
-            manifold_ui::OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).last_toast())
+            trunkr_ui::OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).last_toast())
         });
         assert_eq!(said.as_deref(), Some("No data folder"));
     }
@@ -4192,8 +4187,8 @@ mod tests {
         draw_now(cx);
     }
 
-    /// #688: Agent status' In-app notifications is a place or Off. A config with Electron's switch
-    /// off opens on Off; a place switches it on again, Off switches it off, so Electron reads it.
+    /// #688: Agent status' In-app notifications is a place or Off. A config with the switch off
+    /// opens on Off; a place switches it on again, Off switches it off.
     #[gpui::test]
     fn in_app_notifications_take_a_place_or_off(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
@@ -4216,7 +4211,7 @@ mod tests {
         assert_eq!(open(cx), 0, "Top right unless set");
         assert_eq!(read(cx), (Some(NoticePlace::TopRight), json!(true)));
         cx.update(|_, cx| set_notice_place(cx, None));
-        assert_eq!(read(cx), (None, json!(false)), "Off is Electron's switch off");
+        assert_eq!(read(cx), (None, json!(false)), "Off is the switch off");
         // Closed: the next one reads the config again.
         cx.update(|_, cx| view.update(cx, |ws, _| ws.open.settings = None));
         assert_eq!(open(cx), NoticePlace::ALL.len(), "a config with the switch off opens on Off");
@@ -4266,7 +4261,7 @@ mod tests {
     }
 
     /// #864: Agent tools' ⓘ and a tool's own Allow say that programs running in a pane can read
-    /// the passwords and keys Manifold stores: Ask and Allow guard only the tools' calls.
+    /// the passwords and keys Trunkr stores: Ask and Allow guard only the tools' calls.
     #[gpui::test]
     fn agent_tools_say_what_ask_and_allow_do_not_guard(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
@@ -4277,7 +4272,7 @@ mod tests {
         cx.simulate_mouse_move(info.center(), None, gpui::Modifiers::none());
         cx.run_until_parked();
         // The tooltip's clock is the real one (`mono_ms`), its timer the test executor's.
-        let delay = manifold_core::timers::TooltipClock::DELAY_MS + 20;
+        let delay = trunkr_core::timers::TooltipClock::DELAY_MS + 20;
         let delay = std::time::Duration::from_millis(delay);
         std::thread::sleep(delay);
         cx.executor().advance_clock(delay);
@@ -4579,7 +4574,7 @@ mod tests {
     /// opens Claude's usage page (the app never uses one); without any it shows nothing of them.
     #[gpui::test]
     fn a_limit_reset_on_an_account_card_opens_claudes_usage_page(cx: &mut gpui::TestAppContext) {
-        use manifold_pulse::accounts::{Limit, Reset, Usage};
+        use trunkr_pulse::accounts::{Limit, Reset, Usage};
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
         cx.update(|_, cx| {
             crate::config::update(cx, |c| {
@@ -4596,7 +4591,7 @@ mod tests {
         // The card as a current reading with `resets` draws it: where its resets are, if shown.
         let card = |resets: Vec<Reset>, cx: &mut gpui::VisualTestContext| {
             let five = Limit { key: "five_hour".into(), pct: 10, resets_at: None };
-            let at = manifold_core::clock::epoch_now_ms() as f64;
+            let at = trunkr_core::clock::epoch_now_ms() as f64;
             let usage = Some(Usage { at, limits: vec![five], resets });
             let (id, email, plan) = ("w".into(), None, None);
             let status = AccountStatus::Login { id, signed_in: true, email, plan, usage };
@@ -4678,7 +4673,7 @@ mod tests {
         cx.update(|window, cx| {
             set_setting(cx, "shell", json!(shell));
             cx.set_global(crate::theme::ActiveTheme::builtin(
-                manifold_core::palette::ThemeId::default(),
+                trunkr_core::palette::ThemeId::default(),
             ));
             view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx));
         });
@@ -4711,7 +4706,7 @@ mod tests {
     /// Bypass permissions is kept only after its warning's Bypass; Cancel keeps the mode it had.
     #[gpui::test]
     fn a_permission_mode_picked_in_settings_is_what_a_new_pane_runs(cx: &mut gpui::TestAppContext) {
-        use manifold_core::permission_mode::BYPASS;
+        use trunkr_core::permission_mode::BYPASS;
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
@@ -4728,7 +4723,7 @@ mod tests {
             cx.update(|_, cx| {
                 let config = &cx.global::<AppConfig>().0.config;
                 let command = config["settings"]["startCommand"].as_str().unwrap_or_default();
-                let mode = manifold_core::permission_mode::mode_of(command).map(String::from);
+                let mode = trunkr_core::permission_mode::mode_of(command).map(String::from);
                 let confirmed = crate::config::confirmed_here(cx).to_vec();
                 (command.to_owned(), mode, confirmed.contains(&command.to_owned()))
             })
@@ -4802,7 +4797,7 @@ mod tests {
             let config = &cx.global::<AppConfig>().0.config;
             let command = config["settings"]["startCommand"].as_str().unwrap_or_default();
             let confirmed = crate::config::confirmed_here(cx).to_vec();
-            (command.to_owned(), manifold_core::confirmed_commands::runs(&confirmed, command))
+            (command.to_owned(), trunkr_core::confirmed_commands::runs(&confirmed, command))
         })
     }
 
@@ -5152,12 +5147,12 @@ mod tests {
     #[test]
     fn the_notices_are_found_where_each_package_puts_them() {
         for (exe, file) in [
-            ("Manifold.exe", NOTICES.to_owned()),
+            ("Trunkr.exe", NOTICES.to_owned()),
             (
-                "Manifold.app/Contents/MacOS/manifold-native",
-                format!("Manifold.app/Contents/Resources/{NOTICES}"),
+                "Trunkr.app/Contents/MacOS/Trunkr",
+                format!("Trunkr.app/Contents/Resources/{NOTICES}"),
             ),
-            ("usr/bin/manifold-native", format!("usr/share/doc/manifold-native/{NOTICES}")),
+            ("usr/bin/trunkr", format!("usr/share/doc/trunkr/{NOTICES}")),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let (exe, file) = (dir.path().join(exe), dir.path().join(file));
@@ -5307,7 +5302,7 @@ mod tests {
     /// Settings open with a menu of it (as History opens one) over it.
     fn settings_with_a_menu(
         cx: &mut gpui::TestAppContext,
-    ) -> (Entity<Workspace>, Entity<manifold_ui::OverlayHost>, &mut gpui::VisualTestContext) {
+    ) -> (Entity<Workspace>, Entity<trunkr_ui::OverlayHost>, &mut gpui::VisualTestContext) {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
@@ -5317,7 +5312,7 @@ mod tests {
         cx.update(|window, cx| {
             let items = vec![MenuItem::item("Version", |_, _| {})];
             let at = point(px(400.0), px(200.0));
-            manifold_ui::open_menu(window, cx, MenuFamily::Floating, at, items);
+            trunkr_ui::open_menu(window, cx, MenuFamily::Floating, at, items);
         });
         draw_now(cx);
         assert!(cx.update(|_, cx| overlay.read(cx).menu_open()), "the menu did not open");

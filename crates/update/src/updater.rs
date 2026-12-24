@@ -41,8 +41,8 @@ const FEED_MAX: u64 = 64 * 1024;
 const PART_IN_USE: Duration = Duration::from_secs(60 * 60);
 
 /// Where releases come from and which keys sign them. A debug build may point both elsewhere
-/// (`MANIFOLD_UPDATE_URL`, the `…/releases/` address of a test feed, and
-/// `MANIFOLD_UPDATE_PUBKEY`, the PEM in base64), so an update can be tried end to end; a release
+/// (`TRUNKR_UPDATE_URL`, the `…/releases/` address of a test feed, and
+/// `TRUNKR_UPDATE_PUBKEY`, the PEM in base64), so an update can be tried end to end; a release
 /// build never reads them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
@@ -56,8 +56,8 @@ impl Endpoint {
     /// its own, or with one that does not parse, leaves no key, so every release is refused.
     pub fn resolve(dev: bool, env: impl Fn(&str) -> Option<String>) -> Endpoint {
         let var = |name: &str| if dev { env(name).filter(|v| !v.is_empty()) } else { None };
-        let url = var("MANIFOLD_UPDATE_URL");
-        let keys = match var("MANIFOLD_UPDATE_PUBKEY") {
+        let url = var("TRUNKR_UPDATE_URL");
+        let keys = match var("TRUNKR_UPDATE_PUBKEY") {
             Some(b64) => {
                 let pem = STANDARD.decode(b64.trim()).ok().and_then(|b| String::from_utf8(b).ok());
                 UpdateKeys::from_pems(pem.as_deref())
@@ -97,7 +97,7 @@ pub struct HttpFetch {
 
 impl HttpFetch {
     /// HTTPS only, redirects too (#511), but in a debug build, whose test feed may be a local
-    /// `http://` one (`MANIFOLD_UPDATE_URL`).
+    /// `http://` one (`TRUNKR_UPDATE_URL`).
     pub fn new() -> HttpFetch {
         HttpFetch::with_https_only(!cfg!(debug_assertions))
     }
@@ -396,8 +396,7 @@ impl Updater {
 
     /// Copies the app bundle out of the verified dmg into the staging folder beside the running
     /// bundle and checks the copy is the signed release; `None` where this run cannot replace its
-    /// bundle ([`crate::mac::OpenDmg`]), or the new name's bundle would go where one stands
-    /// already.
+    /// bundle ([`crate::mac::OpenDmg`]).
     #[cfg(target_os = "macos")]
     fn stage_mac(
         &self,
@@ -424,29 +423,18 @@ impl Updater {
         let paths = staging_paths(&target);
         let expected = BundleInfo { version: version.to_owned(), bundle_id: own.bundle_id };
         let marker = paths.root.join(STAGED_MARKER);
-        // Where the staged copy goes, by its own bundle id: `None` while a bundle of the new name
-        // stands there already (never replaced; the dmg opens instead).
-        let swap = |found: &BundleInfo, staged: &str| {
-            let dest = crate::mac::swap_destination(&target, &expected.bundle_id, &found.bundle_id);
-            if dest != target && fs::symlink_metadata(&dest).is_ok() {
-                (self.log)(&format!(
-                    "{version} {staged}, but Trunkr.app is there already: the dmg opens instead"
-                ));
-                return None;
-            }
-            let when = if dest == target { "quit" } else { "Restart & update" };
-            (self.log)(&format!("{version} {staged}: swaps in on {when}"));
+        let swap = |staged: &str| {
+            (self.log)(&format!("{version} {staged}: swaps in on quit"));
             let (target, paths, expected) = (target.clone(), paths.clone(), expected.clone());
-            Some(MacSwap { target, paths, expected })
+            MacSwap { target, paths, expected }
         };
         // Another run of this bundle (another data folder) staged it already and may swap it in
         // at its quit: taken as it is, never copied over (#414).
         let mark = fs::read_to_string(&marker).ok();
         let found = io::bundle_info(&paths.incoming);
         if finished_copy_verdict(mark.as_deref(), found.as_ref(), &expected, &self.current).is_ok()
-            && let Some(found) = &found
         {
-            return Ok(swap(found, "was staged beside the app already"));
+            return Ok(Some(swap("was staged beside the app already")));
         }
         // An earlier staging lives in this folder: forgotten before the folder is touched.
         self.lock().staged = None;
@@ -465,11 +453,7 @@ impl Updater {
             (self.log)(&format!("stage refused: {why}"));
             return Err(Failure::Stage);
         }
-        let Some(found) = io::bundle_info(&paths.incoming) else {
-            (self.log)("stage refused: the staged bundle cannot be read");
-            return Err(Failure::Stage);
-        };
-        Ok(swap(&found, "staged beside the app"))
+        Ok(Some(swap("staged beside the app")))
     }
 
     /// Elsewhere nothing can be swapped: the dmg is all there is.
@@ -623,32 +607,18 @@ impl Updater {
         let found = io::bundle_info(&swap.paths.incoming);
         let verdict =
             finished_copy_verdict(mark.as_deref(), found.as_ref(), &swap.expected, &self.current);
-        let found = match (verdict, found) {
-            (Ok(_), Some(found)) => found,
-            (verdict, _) => {
-                (self.log)(&format!(
-                    "install refused: the staged bundle no longer checks out ({verdict:?})"
-                ));
-                self.lock().staged = None;
-                return Err(Failure::Verify);
-            }
-        };
-        let Some(dest) = mac_swap_dest(swap, &found, relaunch) else {
-            (self.log)("the new name waits for Restart & update");
-            return Ok(());
-        };
+        if verdict.is_err() {
+            (self.log)(&format!(
+                "install refused: the staged bundle no longer checks out ({verdict:?})"
+            ));
+            self.lock().staged = None;
+            return Err(Failure::Verify);
+        }
         let open = Path::new("/usr/bin/open");
         let pid = std::process::id();
-        let Some((program, args)) = swap_command(
-            pid,
-            &swap.target,
-            &dest,
-            &swap.paths,
-            relaunch,
-            &mac.swap_log,
-            WAIT_TICKS,
-            open,
-        ) else {
+        let Some((program, args)) =
+            swap_command(pid, &swap.target, &swap.paths, relaunch, &mac.swap_log, WAIT_TICKS, open)
+        else {
             (self.log)("install refused: the staging folder is not the app's own");
             return Err(Failure::Stage);
         };
@@ -671,17 +641,6 @@ impl Updater {
     }
 }
 
-/// Where [`Updater::install_mac`] swaps the staged bundle in, worked out again from the bundle it
-/// has just checked. `None` while a bundle of the new name waits for "Restart & update": an
-/// ordinary quit would rename the app with nothing opening, so the Dock's `Manifold` would just be
-/// gone (#1125).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn mac_swap_dest(swap: &MacSwap, found: &BundleInfo, relaunch: bool) -> Option<PathBuf> {
-    let dest =
-        crate::mac::swap_destination(&swap.target, &swap.expected.bundle_id, &found.bundle_id);
-    (dest == swap.target || relaunch).then_some(dest)
-}
-
 /// Whether `entry` was written to within [`PART_IN_USE`], or ahead of a clock set back since.
 fn written_lately(entry: &fs::DirEntry) -> bool {
     let Ok(at) = entry.metadata().and_then(|m| m.modified()) else { return false };
@@ -698,6 +657,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use trunkr_core::names;
 
     const BASE: &str = "https://feed.test/releases/";
     const INSTALLER: &[u8] = b"pretend this is an installer";
@@ -710,7 +670,7 @@ mod tests {
     fn feed(signer: &Signer, version: &str, bytes: &[u8]) -> String {
         let size = bytes.len() as u64;
         let m = ReleaseManifest { version: version.into(), sha512: sha512(bytes), size };
-        let name = format!("Manifold-{version}-setup.exe");
+        let name = format!("Trunkr-{version}-setup.exe");
         let (hash, token) = (m.sha512.clone(), signer.token(&m));
         [
             format!("version: {version}"),
@@ -767,7 +727,7 @@ mod tests {
     fn rig(signer: &Signer, feed_text: String, installer: &[u8]) -> Rig {
         let mut net = FakeNet::default();
         net.bodies.insert(windows_feed_url(BASE), feed_text.into_bytes());
-        let url = format!("{BASE}download/v0.58.0/Manifold-0.58.0-setup.exe");
+        let url = format!("{BASE}download/v0.58.0/Trunkr-0.58.0-setup.exe");
         net.bodies.insert(url, installer.to_vec());
         let downloads = net.downloads.clone();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -786,14 +746,14 @@ mod tests {
     }
 
     fn staged_file(r: &Rig) -> PathBuf {
-        r.dir.path().join("pending").join("Manifold-0.58.0-setup.exe")
+        r.dir.path().join("pending").join("Trunkr-0.58.0-setup.exe")
     }
 
     /// A macOS feed for 0.58.0 and its dmg, signed by `signer`.
     fn mac_feed(signer: &Signer, dmg: &[u8]) -> String {
         let size = dmg.len() as u64;
         let m = ReleaseManifest { version: "0.58.0".into(), sha512: sha512(dmg), size };
-        let name = "Manifold-0.58.0-universal.dmg";
+        let name = "Trunkr-0.58.0-universal.dmg";
         let hash = m.sha512.clone();
         format!(
             "version: 0.58.0\nfiles:\n  - url: {name}\n    sha512: {hash}\n    size: {size}\npath: {name}\nsha512: {hash}\nreleaseSignature: {}\n",
@@ -807,7 +767,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let endpoint = Endpoint { releases_url: BASE.into(), keys: signer.keys() };
         let mac = MacTarget {
-            exe: dir.path().join("manifold-native"),
+            exe: dir.path().join(names::DATA_DIR),
             home: dir.path().into(),
             swap_log: dir.path().join("mac-swap.log"),
         };
@@ -831,7 +791,7 @@ mod tests {
         net.bodies.insert(mac_feed_url(BASE), mac_feed(&signer, dmg).into_bytes());
         // The Windows feed of the same release is not the Mac's.
         net.bodies.insert(windows_feed_url(BASE), feed(&signer, "0.59.0", INSTALLER).into_bytes());
-        let url = format!("{BASE}download/v0.58.0/Manifold-0.58.0-universal.dmg");
+        let url = format!("{BASE}download/v0.58.0/Trunkr-0.58.0-universal.dmg");
         net.bodies.insert(url, dmg.to_vec());
         let downloads = net.downloads.clone();
         let (updater, dir) = mac_rig(net, &signer);
@@ -839,7 +799,7 @@ mod tests {
         let status = updater.status();
         assert_eq!(status.phase, Phase::Downloaded);
         assert_eq!(status.new_version.as_deref(), Some("0.58.0"));
-        let staged = dir.path().join("pending").join("Manifold-0.58.0-universal.dmg");
+        let staged = dir.path().join("pending").join("Trunkr-0.58.0-universal.dmg");
         assert_eq!(fs::read(&staged).unwrap(), dmg);
         // A second look finds it staged: no second download.
         updater.check();
@@ -847,7 +807,7 @@ mod tests {
         assert!(updater.is_downloaded());
     }
 
-    /// The real tools: a dmg holding `Manifold.app` 0.58.0, and the running app 0.57.0 in an
+    /// The real tools: a dmg holding `Trunkr.app` 0.58.0, and the running app 0.57.0 in an
     /// Applications folder of a throwaway home. The new bundle is copied out and stands beside it.
     #[cfg(target_os = "macos")]
     #[test]
@@ -858,21 +818,21 @@ mod tests {
             fs::create_dir_all(at.join("Contents/MacOS")).unwrap();
             let plist = format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
-                 <key>CFBundleIdentifier</key><string>com.manifold.app</string>\
+                 <key>CFBundleIdentifier</key><string>dev.trunkr.app</string>\
                  <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>\n"
             );
             fs::write(at.join("Contents/Info.plist"), plist).unwrap();
-            fs::write(at.join("Contents/MacOS/manifold-native"), version).unwrap();
+            fs::write(at.join("Contents/MacOS/trunkr"), version).unwrap();
         }
 
         let home = tempfile::tempdir().unwrap();
-        let running = home.path().join("Applications/Manifold.app");
+        let running = home.path().join("Applications/Trunkr.app");
         bundle(&running, "0.57.0");
         let source = home.path().join("dmg-source");
-        bundle(&source.join("Manifold.app"), "0.58.0");
+        bundle(&source.join("Trunkr.app"), "0.58.0");
         let dmg_path = home.path().join("built.dmg");
         let made = Command::new("/usr/bin/hdiutil")
-            .args(["create", "-quiet", "-volname", "Manifold", "-format", "UDZO", "-srcfolder"])
+            .args(["create", "-quiet", "-volname", "Trunkr", "-format", "UDZO", "-srcfolder"])
             .arg(&source)
             .arg(&dmg_path)
             .status()
@@ -883,14 +843,14 @@ mod tests {
         let signer = Signer::new(1);
         let mut net = FakeNet::default();
         net.bodies.insert(mac_feed_url(BASE), mac_feed(&signer, &dmg).into_bytes());
-        let url = format!("{BASE}download/v0.58.0/Manifold-0.58.0-universal.dmg");
+        let url = format!("{BASE}download/v0.58.0/Trunkr-0.58.0-universal.dmg");
         net.bodies.insert(url, dmg);
         let bodies = net.bodies.clone();
         let lines = Arc::new(Mutex::new(Vec::<String>::new()));
         let journal = lines.clone();
         let endpoint = Endpoint { releases_url: BASE.into(), keys: signer.keys() };
         let mac = MacTarget {
-            exe: running.join("Contents/MacOS/manifold-native"),
+            exe: running.join("Contents/MacOS/trunkr"),
             home: home.path().into(),
             swap_log: home.path().join("mac-swap.log"),
         };
@@ -905,11 +865,11 @@ mod tests {
         .with_mac(mac.clone());
         updater.check();
         assert_eq!(updater.status().phase, Phase::Downloaded, "{:?}", lines.lock().unwrap());
-        let incoming = home.path().join("Applications/.manifold-update/incoming.app");
-        let staged = fs::read_to_string(incoming.join("Contents/MacOS/manifold-native")).unwrap();
+        let incoming = home.path().join("Applications/.trunkr-update/incoming.app");
+        let staged = fs::read_to_string(incoming.join("Contents/MacOS/trunkr")).unwrap();
         assert_eq!(staged, "0.58.0");
         // The running app is untouched until the swap at quit.
-        let running_now = fs::read_to_string(running.join("Contents/MacOS/manifold-native"));
+        let running_now = fs::read_to_string(running.join("Contents/MacOS/trunkr"));
         assert_eq!(running_now.unwrap(), "0.57.0");
 
         // A second run of this bundle (another data folder) takes that finished copy as it is:
@@ -929,105 +889,6 @@ mod tests {
         second.check();
         assert_eq!(second.status().phase, Phase::Downloaded);
         assert!(left.exists(), "the second run copied over the first one's staged bundle");
-    }
-
-    /// #1125, the real tools: the rename release's dmg holds `Trunkr.app` with the new bundle id.
-    /// It is staged beside the running `Manifold.app` and goes in as `Trunkr.app`; with a
-    /// `Trunkr.app` there already, nothing is swapped and the dmg opens instead.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_mac_update_to_the_new_name_goes_in_as_trunkr_app() {
-        use crate::mac::{SUCCESSOR_BUNDLE_ID, SUCCESSOR_BUNDLE_NAME};
-        use std::process::Command;
-
-        fn bundle(at: &Path, id: &str, version: &str) {
-            fs::create_dir_all(at.join("Contents/MacOS")).unwrap();
-            let plist = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
-                 <key>CFBundleIdentifier</key><string>{id}</string>\
-                 <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>\n"
-            );
-            fs::write(at.join("Contents/Info.plist"), plist).unwrap();
-            fs::write(at.join("Contents/MacOS/trunkr"), version).unwrap();
-        }
-
-        let home = tempfile::tempdir().unwrap();
-        let running = home.path().join("Applications/Manifold.app");
-        bundle(&running, "com.manifold.app", "0.57.0");
-        let source = home.path().join("dmg-source");
-        bundle(&source.join(SUCCESSOR_BUNDLE_NAME), SUCCESSOR_BUNDLE_ID, "0.58.0");
-        let dmg_path = home.path().join("built.dmg");
-        let made = Command::new("/usr/bin/hdiutil")
-            .args(["create", "-quiet", "-volname", "Trunkr", "-format", "UDZO", "-srcfolder"])
-            .arg(&source)
-            .arg(&dmg_path)
-            .status()
-            .unwrap();
-        assert!(made.success(), "hdiutil create");
-        let dmg = fs::read(&dmg_path).unwrap();
-
-        let signer = Signer::new(1);
-        let mut net = FakeNet::default();
-        net.bodies.insert(mac_feed_url(BASE), mac_feed(&signer, &dmg).into_bytes());
-        let url = format!("{BASE}download/v0.58.0/Manifold-0.58.0-universal.dmg");
-        net.bodies.insert(url, dmg);
-        let bodies = net.bodies.clone();
-        let mac = MacTarget {
-            exe: running.join("Contents/MacOS/manifold-native"),
-            home: home.path().into(),
-            swap_log: home.path().join("mac-swap.log"),
-        };
-        let updater = |pending: &str, net: FakeNet| {
-            let endpoint = Endpoint { releases_url: BASE.into(), keys: signer.keys() };
-            Updater::new(
-                "0.57.0",
-                endpoint,
-                home.path().join(pending),
-                Box::new(net),
-                Box::new(|_: &str| {}),
-                Box::new(|_: &UpdateStatus| {}),
-            )
-            .with_mac(mac.clone())
-        };
-        let first = updater("pending", net);
-        first.check();
-        assert_eq!(first.status().phase, Phase::Downloaded);
-        let incoming = home.path().join("Applications/.manifold-update/incoming.app");
-        let staged = fs::read_to_string(incoming.join("Contents/MacOS/trunkr")).unwrap();
-        assert_eq!(staged, "0.58.0");
-        let swap = first.lock().staged.as_ref().and_then(|s| s.swap.clone()).unwrap();
-        let found = crate::mac::io::bundle_info(&incoming).unwrap();
-        let trunkr = home.path().join("Applications").join(SUCCESSOR_BUNDLE_NAME);
-        assert_eq!(mac_swap_dest(&swap, &found, true), Some(trunkr));
-        assert_eq!(mac_swap_dest(&swap, &found, false), None);
-
-        // Somebody's own Trunkr.app beside it is never replaced: the dmg opens instead.
-        fs::create_dir_all(home.path().join("Applications/Trunkr.app")).unwrap();
-        let second = updater("pending-2", FakeNet { bodies, ..FakeNet::default() });
-        second.check();
-        assert_eq!(second.status().phase, Phase::Downloaded);
-        assert!(second.lock().staged.as_ref().is_some_and(|s| s.swap.is_none()));
-    }
-
-    /// #1125: the new name goes in on "Restart & update" only, so Trunkr is what opens; an
-    /// ordinary quit leaves `Manifold.app` as it is and the update staged. An update under the
-    /// running app's own id swaps in on either, as before.
-    #[test]
-    fn a_rename_waits_for_restart_and_update() {
-        use crate::mac::{SUCCESSOR_BUNDLE_ID, SUCCESSOR_BUNDLE_NAME, staging_paths};
-        let target = PathBuf::from("/Applications/Manifold.app");
-        let own = "com.manifold.app";
-        let swap = MacSwap {
-            target: target.clone(),
-            paths: staging_paths(&target),
-            expected: BundleInfo { version: "0.58.0".into(), bundle_id: own.into() },
-        };
-        let found = |id: &str| BundleInfo { version: "0.58.0".into(), bundle_id: id.into() };
-        let trunkr = target.with_file_name(SUCCESSOR_BUNDLE_NAME);
-        assert_eq!(mac_swap_dest(&swap, &found(SUCCESSOR_BUNDLE_ID), true), Some(trunkr));
-        assert_eq!(mac_swap_dest(&swap, &found(SUCCESSOR_BUNDLE_ID), false), None);
-        assert_eq!(mac_swap_dest(&swap, &found(own), true), Some(target.clone()));
-        assert_eq!(mac_swap_dest(&swap, &found(own), false), Some(target));
     }
 
     #[test]
@@ -1070,9 +931,9 @@ mod tests {
         let r = rig(&signer, feed(&signer, "0.58.0", INSTALLER), INSTALLER);
         let pending = r.dir.path().join("pending");
         fs::create_dir_all(&pending).unwrap();
-        let running = pending.join("Manifold-0.58.0-setup.exe.1.part");
-        let crashed = pending.join("Manifold-0.58.0-setup.exe.2.part");
-        let older = pending.join("Manifold-0.57.5-setup.exe");
+        let running = pending.join("Trunkr-0.58.0-setup.exe.1.part");
+        let crashed = pending.join("Trunkr-0.58.0-setup.exe.2.part");
+        let older = pending.join("Trunkr-0.57.5-setup.exe");
         for file in [&running, &crashed, &older] {
             fs::write(file, b"x").unwrap();
         }
@@ -1231,8 +1092,8 @@ mod tests {
         let signer = Signer::new(3);
         let pem = STANDARD.encode(signer.pem());
         let env = |name: &str| match name {
-            "MANIFOLD_UPDATE_URL" => Some("http://127.0.0.1:9/releases".to_string()),
-            "MANIFOLD_UPDATE_PUBKEY" => Some(pem.clone()),
+            "TRUNKR_UPDATE_URL" => Some("http://127.0.0.1:9/releases".to_string()),
+            "TRUNKR_UPDATE_PUBKEY" => Some(pem.clone()),
             _ => None,
         };
         let prod = Endpoint { releases_url: RELEASES_URL.into(), keys: UpdateKeys::production() };
@@ -1240,11 +1101,11 @@ mod tests {
         let dev = Endpoint::resolve(true, env);
         assert_eq!(dev.releases_url, "http://127.0.0.1:9/releases/");
         assert_eq!(dev.keys, signer.keys());
-        let url_only = |n: &str| (n == "MANIFOLD_UPDATE_URL").then_some(BASE.to_string());
+        let url_only = |n: &str| (n == "TRUNKR_UPDATE_URL").then_some(BASE.to_string());
         let mirror = Endpoint::resolve(true, url_only);
         assert_eq!(mirror.releases_url, BASE);
         assert!(mirror.keys.is_empty(), "a test feed never takes the production key");
-        let bad_key = |n: &str| (n == "MANIFOLD_UPDATE_PUBKEY").then_some("!!".to_string());
+        let bad_key = |n: &str| (n == "TRUNKR_UPDATE_PUBKEY").then_some("!!".to_string());
         let broken = Endpoint::resolve(true, bad_key);
         assert!(broken.keys.is_empty());
         assert_eq!(broken.releases_url, RELEASES_URL);

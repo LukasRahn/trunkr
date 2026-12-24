@@ -1,32 +1,32 @@
 [package]
-name = "manifold"
+name = "trunkr"
 version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
-# Not `manifold.exe`: the installed Electron app is `Manifold.exe`, and Windows does not tell the
-# two apart by case — a process list, a kill or a measurement by name would hit both.
+# The installer ships it as `Trunkr.exe`, which Windows takes for the same name: end a test run by
+# its process id, never by name.
 [[bin]]
-name = "manifold-native"
+name = "trunkr"
 path = "src/main.rs"
 
 [dependencies]
-manifold_account = { path = "../account" }
-manifold_askpass = { path = "../askpass" }
-manifold_config = { path = "../config" }
-manifold_core = { path = "../core" }
-manifold_discord = { path = "../discord" }
-manifold_git = { path = "../git" }
-manifold_holder = { path = "../holder" }
-manifold_process = { path = "../process" }
-manifold_pulse = { path = "../pulse" }
-manifold_secrets = { path = "../secrets" }
-manifold_sftp = { path = "../sftp" }
-manifold_sync = { path = "../sync" }
-manifold_term = { path = "../term" }
-manifold_ui = { path = "../ui" }
-manifold_update = { path = "../update" }
+trunkr_account = { path = "../account" }
+trunkr_askpass = { path = "../askpass" }
+trunkr_config = { path = "../config" }
+trunkr_core = { path = "../core" }
+trunkr_discord = { path = "../discord" }
+trunkr_git = { path = "../git" }
+trunkr_holder = { path = "../holder" }
+trunkr_process = { path = "../process" }
+trunkr_pulse = { path = "../pulse" }
+trunkr_secrets = { path = "../secrets" }
+trunkr_sftp = { path = "../sftp" }
+trunkr_sync = { path = "../sync" }
+trunkr_term = { path = "../term" }
+trunkr_ui = { path = "../ui" }
+trunkr_update = { path = "../update" }
 # gpui is pre-1.0: a weekly snapshot of Zed's, pinned exactly and bumped on purpose only.
 # gpui-component (text fields, later) builds on this same snapshot.
 gpui = { package = "gpui-pre", version = "=0.3.9" }
@@ -37,7 +37,7 @@ async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "5"
 env_logger = "0.11"
-# The hash of each file a library install fetches (#637). Already locked (manifold_core's tests).
+# The hash of each file a library install fetches (#637). Already locked (trunkr_core's tests).
 sha2 = "0.10"
 # A pasted clipboard image as PNG (`pane/file_paste.rs`): the formats gpui reads from a clipboard,
 # all of them built for gpui already.
@@ -45,7 +45,7 @@ image = { version = "0.25", default-features = false, features = [
     "png", "jpeg", "webp", "gif", "bmp", "tiff", "ico", "pnm",
 ] }
 log = "0.4"
-# A pane's program on a holder (#765): its end, as `manifold_term::Remote` takes it.
+# A pane's program on a holder (#765): its end, as `trunkr_term::Remote` takes it.
 portable-pty = "0.9"
 # The two-factor enrollment's QR code (pure Rust, no dependencies of its own).
 qrcode = { version = "0.14", default-features = false }
@@ -113,8 +113,8 @@ raw-window-handle = "0.6"
 embed-resource = "3"
 
 [dev-dependencies]
-manifold_account = { path = "../account", features = ["test-support"] }
-manifold_secrets = { path = "../secrets", features = ["test-support"] }
-manifold_term = { path = "../term", features = ["test-support"] }
+trunkr_account = { path = "../account", features = ["test-support"] }
+trunkr_secrets = { path = "../secrets", features = ["test-support"] }
+trunkr_term = { path = "../term", features = ["test-support"] }
 tempfile = "3"
 gpui = { package = "gpui-pre", version = "=0.3.9", features = ["test-support"] }

@@ -5,7 +5,7 @@
 //! a commit of a public repository, its manifest to a SHA-256, its file to a size and a hash, and
 //! fetched and checked by the library's own code. Unlike the library's lists, the gallery's is
 //! taken from the website whenever it is newer, so a new entry shows without an app update. The
-//! app takes it only with a valid signature (`manifold_update::keys::UpdateKeys::gallery`) and a
+//! app takes it only with a valid signature (`trunkr_update::keys::UpdateKeys::gallery`) and a
 //! `serial` no lower than the highest it has seen ([`serial_floor`]), so an old list cannot come
 //! back.
 //!
@@ -66,7 +66,7 @@ fn too_big(files: &[File]) -> bool {
 pub fn theme_undeclared(files: &[File]) -> Option<&'static str> {
     let known = [THEME_FILE, RECIPE, PREVIEW_PNG];
     if too_big(files) {
-        return Some("a file larger than Manifold reads");
+        return Some("a file larger than Trunkr reads");
     }
     files.iter().any(|f| !known.contains(&f.path.as_str())).then_some("files")
 }
@@ -286,7 +286,7 @@ pub fn removal(record: &InstalledTheme, on_disk: Option<&str>) -> Removal {
 }
 
 /// The headings of a `RECIPE.md` (#1026), in order: what an agent with an empty folder needs to
-/// build the entry again, from Manifold's guides alone.
+/// build the entry again, from Trunkr's guides alone.
 pub const RECIPE_SECTIONS: [(&str, &str); 5] = [
     ("What the person sees", "the look and the arrangement, as one would describe a picture of it"),
     ("How it behaves", "what moves, what a click does, what changes on its own"),
@@ -309,11 +309,11 @@ fn sharing_guide() -> String {
     format!(
         "## Sharing it with the gallery\n\n\
         When the user wants to share a theme with others, make a folder \
-        `share/<id>/` in Manifold's data folder (beside this one: `../share/<id>/`), with a \
+        `share/<id>/` in Trunkr's data folder (beside this one: `../share/<id>/`), with a \
         lowercase id of letters, digits and dashes. Copy the theme file into it as \
         `{THEME_FILE}`.\n\n\
         Then write two more files:\n\n\
-        - `{RECIPE}`: a brief from which an agent with an empty folder and Manifold's guides \
+        - `{RECIPE}`: a brief from which an agent with an empty folder and Trunkr's guides \
         builds it again, in case its file no longer reads in a later version. Keep these five \
         headings, in this order, and write plain text: a recipe with HTML (`<…>`), a link \
         `[…](…)`, a `[…]: …`, a `$` or a code block other than json, js, css or text is not \
@@ -340,7 +340,7 @@ mod tests {
 
     fn theme(id: &str) -> Value {
         json!({"kind": "theme", "id": id, "name": "Nord Night", "description": "Dark, cool blue.",
-        "category": "Dark", "author": "Lukas", "repo": "LukasRahn/manifold-gallery",
+        "category": "Dark", "author": "Lukas", "repo": "LukasRahn/trunkr-gallery",
         "sha": SHA, "path": format!("themes/{id}"), "files": 1, "bytes": 812,
         "manifestSha256": "ab".repeat(32), "added": "2026-12-07", "changed": "2026-12-08",
         "preview": {

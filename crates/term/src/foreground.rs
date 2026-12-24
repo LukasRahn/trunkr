@@ -3,7 +3,7 @@
 //! user runs now, or the shell at its prompt), found from the shell's own process: the shell's
 //! folder when that leader cannot be read (ended, another user's after `sudo`). Unix only:
 //! PowerShell's location is no process folder at all, so Windows' shells report through their
-//! prompt (`manifold_core::shell`).
+//! prompt (`trunkr_core::shell`).
 
 use std::path::PathBuf;
 

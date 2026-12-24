@@ -1,14 +1,13 @@
-//! Home (Electron's `start-screen.ts` and `home-view.ts` at 1d9af70f, layout "R"): a page under
-//! the title bar that covers the sidebar and the panes. Actions on the left with the account
-//! button at their foot; on the right the search, the pinned workspaces, the activity calendar
-//! (`calendar`, #677: a picked day narrows both lists), and Workspaces | Recent folders side by
-//! side. The lists, the search and the keys are `manifold_core::home`; this file
-//! draws them and does what a row asks. Opening, creating and editing a workspace and the picker
-//! belong to other views (#15, #16): Home asks for them with their actions.
+//! Home: a page under the title bar that covers the sidebar and the panes. Actions on the left with
+//! the account button at their foot; on the right the search, the pinned workspaces, the activity
+//! calendar (`calendar`, #677: a picked day narrows both lists), and Workspaces | Recent folders
+//! side by side. The lists, the search and the keys are `trunkr_core::home`; this file draws them
+//! and does what a row asks. Opening, creating and editing a workspace and the picker belong to
+//! other views (#15, #16): Home asks for them with their actions.
 //!
-//! The page holds the keyboard, not the search, as in Electron: the first printable key moves
-//! into the search with its character, the arrows move the selection (←/→ in the search only
-//! once the user has moved it), Enter opens, Esc clears.
+//! The page holds the keyboard, not the search: the first printable key moves into the search with
+//! its character, the arrows move the selection (←/→ in the search only once the user has moved
+//! it), Enter opens, Esc clears.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -21,25 +20,25 @@ use gpui::{
     ScrollHandle, SharedString, Stateful, Subscription, Task, WeakEntity, Window, div,
     linear_color_stop, linear_gradient, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::home::{self as lists, Column, ColumnKeys, NavKey, Selection, Sizes};
-use manifold_core::path_links::{effective_path, fav_link_key, is_network_path, ws_link_key};
-use manifold_core::picker::label_from_cwd;
-use manifold_core::shell::PaneLaunch;
-use manifold_core::workspaces::{self, MAX_PINNED, Refused};
-use manifold_ui::text_input_actions::{Down, Left, Paste, Right, Up};
-use manifold_ui::{
+use serde_json::{Map, Value};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::home::{self as lists, Column, ColumnKeys, NavKey, Selection, Sizes};
+use trunkr_core::path_links::{effective_path, fav_link_key, is_network_path, ws_link_key};
+use trunkr_core::picker::label_from_cwd;
+use trunkr_core::shell::PaneLaunch;
+use trunkr_core::workspaces::{self, MAX_PINNED, Refused};
+use trunkr_ui::text_input_actions::{Down, Left, Paste, Right, Up};
+use trunkr_ui::{
     HoverLook, MenuFamily, ScrollArea, TextFieldEvent, TextInput, Tip, chrome, focus_ring,
     hovering, hsla, open_menu, toast, toast_refused, ui_font,
 };
-use serde_json::{Map, Value};
 
 use super::{
     EditWorkspace, NewTab, NewWorkspace, OpenFolder, OpenHome, OpenPicker, OpenWorkspace, Workspace,
 };
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
-use manifold_core::clock::epoch_now_ms;
+use trunkr_core::clock::epoch_now_ms;
 
 mod calendar;
 
@@ -50,7 +49,8 @@ const PINS_MIN_HEIGHT: f32 = 600.0;
 const ACTIONS_WIDTH: f32 = 236.0;
 const MAIN_LEFT: f32 = 20.0;
 const MAIN_RIGHT: f32 = 26.0;
-/// Electron's `start-main` container breakpoint, measured after its padding and actions.
+/// The width below which the lists stand under each other, measured without the padding and the
+/// actions.
 const STACKED_COLUMNS_WIDTH: f32 = 680.0;
 const CLEAR: Rgba = Rgba::hexa(0, 0.0);
 /// The hover groups of a list row and of a pin card.
@@ -162,7 +162,8 @@ impl Home {
             open: HashSet::new(),
             tabs: 0,
             picked: None,
-            home_dir: dirs::home_dir().map_or(String::new(), |h| h.to_string_lossy().into_owned()),
+            home_dir: trunkr_config::paths::home_dir()
+                .map_or(String::new(), |h| h.to_string_lossy().into_owned()),
             ws_scroll: ScrollHandle::new(),
             folder_scroll: ScrollHandle::new(),
             actions_scroll: ScrollHandle::new(),
@@ -172,9 +173,8 @@ impl Home {
         }
     }
 
-    /// Home comes up (Electron's `show`): a clean search, nothing selected or picked, the folders
-    /// probed again, the calendar's days read again, and the keyboard taken from the pane behind
-    /// it.
+    /// Home comes up: a clean search, nothing selected or picked, the folders probed again, the
+    /// calendar's days read again, and the keyboard taken from the pane behind it.
     pub(super) fn show(
         &mut self,
         open: HashSet<String>,
@@ -434,7 +434,7 @@ impl Home {
         .detach();
     }
 
-    /// Back to the tabs: Electron's Resume while tabs are open only closes Home.
+    /// Back to the tabs: Resume while tabs are open only closes Home.
     fn resume(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.workspace.update(cx, |ws, cx| ws.activate_in_tab(window, cx));
     }
@@ -463,13 +463,13 @@ impl Home {
     ) -> Stateful<Div> {
         let key = ws_link_key(workspace);
         let (text, hover) = (t.text, t.hover);
-        // Muted on Home (`#start .start-warn`): with several devices most rows can carry it, and
-        // a wall of red read as a fault. The sidebar keeps the danger tint.
+        // Muted on Home: with several devices most rows can carry it, and a wall of red read as a
+        // fault. The sidebar keeps the danger tint.
         div()
             .id(id)
             .flex_none()
             .px(px(5.0))
-            .rounded(manifold_ui::rpx(4.0))
+            .rounded(trunkr_ui::rpx(4.0))
             .border_1()
             .border_color(hsla(t.border_active))
             .hover(move |s| s.bg(hsla(hover)).text_color(hsla(text)))
@@ -586,8 +586,8 @@ impl Workspace {
         });
     }
 
-    /// Home over the sidebar and the panes (Electron's `showStart`): from the chord, the brand,
-    /// and whenever the last tab goes.
+    /// Home over the sidebar and the panes: from the chord, the brand, and whenever the last tab
+    /// goes.
     pub(super) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.open_workspaces();
         let tabs = self.tabs.count();
@@ -597,7 +597,7 @@ impl Workspace {
     }
 
     /// A new tab with a shell in `path`, a favorite's re-link on this device applied, and the
-    /// folder first in the recents (Electron's `openFolderFromStart`).
+    /// folder first in the recents.
     pub(super) fn open_folder(
         &mut self,
         action: &OpenFolder,
@@ -631,7 +631,7 @@ impl Render for Home {
         let calendar = (!shown.searching && !short)
             .then(|| self.render_calendar(main_width, &t, cx))
             .flatten();
-        // Electron's radial glow from the top, as a fall from the top edge.
+        // A glow from the top, as a fall from the top edge.
         let glow = linear_gradient(
             180.0,
             linear_color_stop(hsla(t.text.mix(t.ground, 0.07)), 0.0),
@@ -688,8 +688,8 @@ impl Home {
         // The launcher's own SSH scope: hosts, profiles and ad-hoc user@host in one place.
         let ssh = row("ssh", icons::SERVER, "SSH", "connect to a host")
             .on_click(ask(OpenPicker { query: "@".into() }));
-        // A short window scrolls the column (`.start-lcol`), with the slim bar, rather than cut the
-        // account button off; a tall one keeps the button at the foot.
+        // A short window scrolls the column, with the slim bar, rather than cut the account button
+        // off; a tall one keeps the button at the foot.
         let column = div()
             .flex()
             .flex_col()
@@ -712,7 +712,7 @@ impl Home {
                     .p(px(3.0))
                     .border_1()
                     .border_color(hsla(t.border))
-                    .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                     .bg(hsla(t.bg_elev.mix(CLEAR, 0.7)))
                     .child(super::sidebar::account_button(true, t, cx)),
             );
@@ -723,12 +723,12 @@ impl Home {
             .child(ScrollArea::new("home-actions", &self.actions_scroll).child(column))
     }
 
-    /// The search field: Electron's launcher field in a bigger size, with the chord's hint.
+    /// The search field: the picker's in a bigger size, with the chord's hint.
     fn render_search(&self, window: &Window, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let focused = self.search.read(cx).is_focused(window);
         // The launcher's chord as bound now (`renderHint`); no hint while it is unbound.
         let bindings = crate::resolved_bindings(config_of(cx));
-        let chord = bindings.chord(manifold_core::keybindings::Action::Launcher).map(str::to_owned);
+        let chord = bindings.chord(trunkr_core::keybindings::Action::Launcher).map(str::to_owned);
         div()
             .relative()
             .flex()
@@ -741,7 +741,7 @@ impl Home {
             .bg(hsla(t.bg_elev))
             .border_1()
             .border_color(hsla(if focused { t.accent } else { t.border_active }))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_LG))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
             .cursor(CursorStyle::IBeam)
             .when(focused, |d| d.child(focus_ring(tokens::RADIUS_LG, 1.0, t)))
             .on_mouse_down(
@@ -779,7 +779,7 @@ impl Home {
                 div()
                     .flex_none()
                     .opacity(0.7)
-                    .font_family(manifold_ui::mono_font())
+                    .font_family(trunkr_ui::mono_font())
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(t.text_faint))
                     .whitespace_nowrap()
@@ -827,7 +827,7 @@ impl Home {
             .bg(hsla(t.bg_elev))
             .border_1()
             .border_color(hsla(t.border))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
             .when(missing, |d| d.opacity(0.55).hover(|s| s.opacity(1.0)))
             .when(r.open, |d| d.child(open_stripe(t)))
             .on_click(ask(OpenWorkspace { id: r.id.clone() }))
@@ -902,8 +902,7 @@ impl Home {
             };
             folder_rows.push(empty_note(note, t));
         }
-        // `.start-list`: `padding: 0 4px 20px 0` (a row's own 4 px margin is part of the 20) and a
-        // stable gutter.
+        // 20 px under the list (a row's own 4 px margin is part of them) and a stable gutter.
         let list = |id: &'static str, handle: &ScrollHandle| {
             ScrollArea::new(id, handle).stable_gutter().padding(4.0, 16.0)
         };
@@ -979,7 +978,7 @@ impl Home {
                     .flex_none()
                     .size(px(26.0))
                     .mr(px(26.0))
-                    .rounded(manifold_ui::rpx(6.0))
+                    .rounded(trunkr_ui::rpx(6.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1042,12 +1041,12 @@ fn action_row(
         .py(px(9.0))
         .border_1()
         .border_color(hsla(CLEAR))
-        .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
         .child(
             div()
                 .flex_none()
                 .size(px(32.0))
-                .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1064,12 +1063,12 @@ fn action_row(
                 .flex_col()
                 .min_w(px(0.0))
                 .child(
-                    manifold_ui::cut_text((gpui::ElementId::from(id), "label"), label)
+                    trunkr_ui::cut_text((gpui::ElementId::from(id), "label"), label)
                         .text_size(px(tokens::UI_FONT_MD))
                         .text_color(hsla(t.text)),
                 )
                 .child(
-                    manifold_ui::cut_text((gpui::ElementId::from(id), "sub"), sub)
+                    trunkr_ui::cut_text((gpui::ElementId::from(id), "sub"), sub)
                         .text_size(px(tokens::UI_FONT_XS))
                         .text_color(hsla(t.text_faint)),
                 ),
@@ -1097,7 +1096,7 @@ fn item(
         .bg(hsla(if selected { t.bg_active } else { t.bg_elev }))
         .border_1()
         .border_color(hsla(if selected { t.accent } else { t.border }))
-        .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
         .when(missing && !selected, |d| d.opacity(0.55).hover(|s| s.opacity(1.0)))
 }
 
@@ -1137,7 +1136,7 @@ fn open_stripe(t: &ChromeTheme) -> Div {
         .border_l(px(3.0))
         .border_color(hsla(t.accent))
         // Inside the card's 1 px border.
-        .rounded(manifold_ui::rpx(tokens::RADIUS_MD) - px(1.0))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD) - px(1.0))
 }
 
 /// The layout preview: a cell per pane, an SSH pane's in the accent; lit while `group` is under
@@ -1167,7 +1166,7 @@ fn thumb(w: &Value, group: &'static str, lit: bool, t: &ChromeTheme) -> Div {
         .flex_none()
         .w(px(W))
         .h(px(H))
-        .rounded(manifold_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .overflow_hidden()
         .bg(hsla(t.border))
         .children(cells)
@@ -1208,7 +1207,7 @@ fn age_label(age: String, t: &ChromeTheme) -> Div {
         .child(age)
 }
 
-/// The "open" tag (`.sb-open-tag`), or its muted twin "hidden".
+/// The "open" tag, or its muted twin "hidden".
 fn tag(text: &'static str, muted: bool, t: &ChromeTheme) -> Div {
     let (fg, edge) = if muted { (t.text_dim, t.text_faint) } else { (t.accent, t.accent) };
     div()
@@ -1216,7 +1215,7 @@ fn tag(text: &'static str, muted: bool, t: &ChromeTheme) -> Div {
         .self_start()
         .mt(px(1.0))
         .px(px(5.0))
-        .rounded(manifold_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .border_1()
         .border_color(hsla(edge))
         .opacity(0.9)
@@ -1239,7 +1238,7 @@ fn row_button(
         .id(id)
         .flex_none()
         .size(px(20.0))
-        .rounded(manifold_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .flex()
         .items_center()
         .justify_center()
@@ -1255,7 +1254,7 @@ fn row_button(
         .child(glyph)
 }
 
-/// A section's heading (`.start-sec-title`), with the count of what its column shows.
+/// A section's heading, with the count of what its column shows.
 fn section_title(title: &'static str, count: Option<usize>, t: &ChromeTheme) -> Div {
     div()
         .flex()
@@ -1290,7 +1289,7 @@ mod tests {
 
     fn setup(cx: &mut TestAppContext) -> (Entity<Home>, &mut VisualTestContext) {
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.bind_keys(crate::key_bindings(None));
         });
         let (home, cx) =
@@ -1303,8 +1302,8 @@ mod tests {
     #[gpui::test]
     fn paste_on_the_page_focuses_search_and_replaces_its_selection(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let mut file = manifold_config::store::ConfigFile::detached(
-                manifold_config::repair::Platform::current(),
+            let mut file = trunkr_config::store::ConfigFile::detached(
+                trunkr_config::repair::Platform::current(),
             );
             file.config.insert(
                 "recents".into(),
@@ -1338,8 +1337,8 @@ mod tests {
     #[gpui::test]
     fn an_ime_keeps_the_arrows_from_homes_list(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let mut file = manifold_config::store::ConfigFile::detached(
-                manifold_config::repair::Platform::current(),
+            let mut file = trunkr_config::store::ConfigFile::detached(
+                trunkr_config::repair::Platform::current(),
             );
             file.config.insert("recents".into(), serde_json::json!(["/one", "/two"]));
             cx.set_global(AppConfig(file));

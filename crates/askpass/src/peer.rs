@@ -1,11 +1,11 @@
 //! Who is asking (#503): a lease or a tools token is answered only for a process that is the one
-//! it was made for or descends from it ([`manifold_core::askpass::descends`]). This reads the
+//! it was made for or descends from it ([`trunkr_core::askpass::descends`]). This reads the
 //! parents and start times off the OS: a Toolhelp snapshot and `GetProcessTimes` on Windows,
 //! `/proc/<pid>/stat` on Linux, `proc_pidinfo` on macOS; elsewhere nothing, so nobody passes.
 //! The same tells whether a pane's shell still runs a program ([`has_children`], #759); on
 //! Windows that reads one list of every process with its parent and start (#1083).
 
-use manifold_core::askpass::descends;
+use trunkr_core::askpass::descends;
 
 /// Process `pid` as a token's root: its id and start. `None` when it cannot be read (it is gone).
 pub fn root(pid: u32) -> Option<(u32, u64)> {
@@ -46,7 +46,7 @@ fn has_child(pid: u32, list: &[Listed]) -> bool {
 mod sys {
     use std::collections::HashMap;
 
-    use manifold_core::askpass::Proc;
+    use trunkr_core::askpass::Proc;
     use windows_sys::Wdk::System::SystemInformation::{
         NtQuerySystemInformation, SystemProcessInformation,
     };
@@ -192,7 +192,7 @@ mod sys {
 
 #[cfg(target_os = "linux")]
 mod sys {
-    use manifold_core::askpass::Proc;
+    use trunkr_core::askpass::Proc;
 
     pub fn start(pid: u32) -> Option<u64> {
         Some(read(pid)?.start)
@@ -219,16 +219,16 @@ mod sys {
 /// `/proc/<pid>/stat`: the parent (field 4) and the start in clock ticks since boot (field 22).
 /// The name (field 2) is in parentheses and may hold anything, `)` and spaces too.
 #[cfg(any(target_os = "linux", test))]
-fn parse_stat(stat: &str) -> Option<manifold_core::askpass::Proc> {
+fn parse_stat(stat: &str) -> Option<trunkr_core::askpass::Proc> {
     let mut fields = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
     let parent = fields.nth(1)?.parse().ok()?;
     let start = fields.nth(17)?.parse().ok()?;
-    Some(manifold_core::askpass::Proc { parent, start })
+    Some(trunkr_core::askpass::Proc { parent, start })
 }
 
 #[cfg(target_os = "macos")]
 mod sys {
-    use manifold_core::askpass::Proc;
+    use trunkr_core::askpass::Proc;
 
     pub fn start(pid: u32) -> Option<u64> {
         Some(read(pid)?.start)
@@ -265,7 +265,7 @@ mod sys {
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod sys {
-    use manifold_core::askpass::Proc;
+    use trunkr_core::askpass::Proc;
 
     pub fn start(_: u32) -> Option<u64> {
         None
@@ -283,8 +283,8 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_core::askpass::Proc;
     use std::process::{Command, Stdio};
+    use trunkr_core::askpass::Proc;
 
     #[test]
     fn a_stat_line_is_read_past_a_name_with_parentheses_and_spaces() {

@@ -19,9 +19,9 @@
 
 use crate::report::Area;
 use crate::themes;
-use manifold_config::format::{js_number, to_compact};
-use manifold_core::ssh::{SECRET_ID, SECRET_REMOVED};
 use serde_json::{Map, Value, json};
+use trunkr_config::format::{js_number, to_compact};
+use trunkr_core::ssh::{SECRET_ID, SECRET_REMOVED};
 
 type Config = Map<String, Value>;
 
@@ -41,9 +41,10 @@ pub const SCHEMA: u64 = 5;
 /// "You're Premium now" (#695: once per account on each device), the own sound files (#758:
 /// files on this device), the theme file in use (#815: a file in this device's themes folder),
 /// when the title-bar cat was petted last (#748: a cat on another device keeps her own mood),
-/// and the gallery's themes installed here with the newest list's serial seen here (#942: files
-/// in this device's themes folder, and this device's floor).
-const LOCAL_SETTINGS: [&str; 21] = [
+/// the gallery's themes installed here with the newest list's serial seen here (#942: files in
+/// this device's themes folder, and this device's floor), and what only an earlier version read:
+/// its layout file, mods and gallery packages, which a config may still name.
+const LOCAL_SETTINGS: [&str; 26] = [
     "shell",
     "paneModifier",
     "scrollback",
@@ -51,20 +52,25 @@ const LOCAL_SETTINGS: [&str; 21] = [
     "portForwardsOn",
     "agentToolsAllowAll",
     "agentToolsAllowed",
-    manifold_core::agent_tools::SERVERS,
-    manifold_core::confirmed_commands::KEY,
-    manifold_core::ssh::DEVICE_KEYS,
-    manifold_core::mcp_library::KEY,
-    manifold_core::mcp_library::WORKSPACES_KEY,
-    manifold_core::library_items::Kind::Skill.key(),
-    manifold_core::library_items::Kind::Plugin.key(),
+    trunkr_core::agent_tools::SERVERS,
+    trunkr_core::confirmed_commands::KEY,
+    trunkr_core::ssh::DEVICE_KEYS,
+    trunkr_core::mcp_library::KEY,
+    trunkr_core::mcp_library::WORKSPACES_KEY,
+    trunkr_core::library_items::Kind::Skill.key(),
+    trunkr_core::library_items::Kind::Plugin.key(),
     "premiumWelcomed",
-    manifold_core::sound::FILES_KEY,
-    manifold_core::keep_terminals::KEY,
+    trunkr_core::sound::FILES_KEY,
+    trunkr_core::keep_terminals::KEY,
     "themeFile",
-    manifold_core::cat::PETTED_KEY,
-    manifold_core::library_items::Kind::Theme.key(),
-    manifold_core::gallery::SERIAL_KEY,
+    trunkr_core::cat::PETTED_KEY,
+    trunkr_core::library_items::Kind::Theme.key(),
+    trunkr_core::gallery::SERIAL_KEY,
+    "layoutFile",
+    "mods",
+    "modsAsk",
+    "modsFrom",
+    "galleryPackages",
 ];
 /// The list fields, in the order a merged payload holds them.
 pub(crate) const LISTS: [&str; 7] =
@@ -72,7 +78,7 @@ pub(crate) const LISTS: [&str; 7] =
 /// The workspaces' Abouts (#1091): a list of its own beside the workspaces, so a text never loses
 /// to another device's open of the same workspace; synced with them (the Workspaces area). A
 /// build that does not know it passes it on as the vault has it.
-pub(crate) const ABOUT: &str = manifold_core::workspace_about::KEY;
+pub(crate) const ABOUT: &str = trunkr_core::workspace_about::KEY;
 /// Every top-level field this build reads. Any other is a later build's: it passes on as the vault
 /// has it, and stays out of a base and an idle check ([`known_only`], #943).
 pub const KNOWN: [&str; 11] = [
@@ -1636,6 +1642,29 @@ mod tests {
             let out = apply(&config(json!({})), &theirs, rewrap_b);
             assert!(out["settings"].get(key).is_none(), "{key}: none arrives from elsewhere");
         }
+    }
+
+    /// A config that still names an earlier version's layout, mods and gallery packages sends them
+    /// to no other device, and another device's never come in.
+    #[test]
+    fn what_only_an_earlier_version_read_stays_on_its_device() {
+        let old = ["layoutFile", "mods", "modsAsk", "modsFrom", "galleryPackages"];
+        let mut c = config(json!({}));
+        for key in old {
+            c["settings"][key] = json!(["mine"]);
+        }
+        let p = pick(&c, 1, no_keystore, no_keystore);
+        let mut incoming = json!({"theme": "nord"});
+        for key in old {
+            assert!(p["settings"].get(key).is_none(), "{key} is sent");
+            incoming[key] = json!(["theirs"]);
+        }
+        let mut settings = incoming.as_object().unwrap().clone();
+        keep_local_settings(&mut settings, c["settings"].as_object());
+        for key in old {
+            assert_eq!(settings[key], json!(["mine"]), "{key} came in");
+        }
+        assert_eq!(settings["theme"], "nord");
     }
 
     /// #695: which accounts saw "You're Premium now" here is this device's; another device's

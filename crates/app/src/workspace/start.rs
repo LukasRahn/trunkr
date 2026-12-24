@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 use gpui::{Context, EntityId, Window};
-use manifold_core::layout::PaneId;
-use manifold_core::theme_file::Palette;
+use trunkr_core::layout::PaneId;
+use trunkr_core::theme_file::Palette;
 
 use super::Workspace;
 use crate::launch::Launch;
@@ -181,11 +181,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px};
-    use manifold_core::layout::{self, PaneId};
-    use manifold_core::palette::ThemeId;
-    use manifold_core::shell::PaneLaunch;
-    use manifold_core::theme_file::Palette;
     use serde_json::{Value, json};
+    use trunkr_core::layout::{self, PaneId};
+    use trunkr_core::palette::ThemeId;
+    use trunkr_core::shell::PaneLaunch;
+    use trunkr_core::theme_file::Palette;
 
     use super::StartFn;
     use crate::config::AppConfig;

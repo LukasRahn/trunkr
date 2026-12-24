@@ -1,6 +1,6 @@
 //! A scripted run's scenario (#1005, the app's `--script <file>`): plain steps the app runs inside
 //! itself, so the same file works under CI's virtual display and on a desktop. What it
-//! finds on screen is what the window painted (gpui's `Window::painted_text`, Manifold's patch), so
+//! finds on screen is what the window painted (gpui's `Window::painted_text`, Trunkr's patch), so
 //! a step can click on a text, hover a cut name, or wait for a line to show.
 //!
 //! One step per line; `#` starts a comment, blank lines are skipped. A text is in double quotes
@@ -347,7 +347,7 @@ impl Painted {
     }
 }
 
-/// The ellipsis a cut text ends in (`manifold_ui::cut_text`).
+/// The ellipsis a cut text ends in (`trunkr_ui::cut_text`).
 const CUT: char = '…';
 
 /// Where a pointer step on `wanted` acts among `painted` (paint order: the last on top): the

@@ -1,18 +1,18 @@
 //! The memory notes' base on this device (#280): per synced bucket, what this device last read from
 //! its memory folder and the server agreed on, with the folder it was read from, and what guards a
-//! round against an older copy. One file per Manifold account beside the vault's store,
+//! round against an older copy. One file per Trunkr account beside the vault's store,
 //! `sync-vaults/<account key>.memory` (not `.json`: every `*.json` there is read as a vault store),
 //! sealed by `safeStorage` as that one is. Without a keystore nothing is written, and there is no
 //! memory sync. Notes may hold secrets: no text of them is ever printed.
 
 use crate::memory::{Base, Note, Row, note_key};
 use crate::store::{DIR, account_key, normalize_email};
-use manifold_config::atomic::{sweep_orphan_tmps, write_atomic};
-use manifold_secrets::{SafeStorage, Zeroizing, open_store_file, seal_store_file};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
+use trunkr_config::atomic::{sweep_orphan_tmps, write_atomic};
+use trunkr_secrets::{SafeStorage, Zeroizing, open_store_file, seal_store_file};
 
 /// The file's ending, beside the vault store's `.json`.
 pub const EXT: &str = "memory";

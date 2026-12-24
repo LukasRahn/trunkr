@@ -1,5 +1,5 @@
 //! Text read and written for the SFTP editor, over either side, with the Files editor's contract
-//! (`manifold_core::workspace_files::read_file`): strict UTF-8 (a latin-1 file refuses to open
+//! (`trunkr_core::workspace_files::read_file`): strict UTF-8 (a latin-1 file refuses to open
 //! instead of becoming U+FFFD that the next save writes back for real), a NUL byte means binary,
 //! line endings are detected and put back on save, the stamp is taken BEFORE the read, and a save
 //! goes only over the version it names.
@@ -11,10 +11,10 @@
 //! cannot replace a file, and a rename would also drop the file's owner and group on a shared host.
 //! A connection lost mid-write leaves the file cut short; the editor keeps the text for a retry.
 
-use manifold_core::file_stamp::{FileStamp, SaveExpect};
-use manifold_core::sftp::Kind;
-use manifold_core::text_eol::{Eol, apply_eol, detect_eol};
-use manifold_core::workspace_files::{FileText, Unreadable};
+use trunkr_core::file_stamp::{FileStamp, SaveExpect};
+use trunkr_core::sftp::Kind;
+use trunkr_core::text_eol::{Eol, apply_eol, detect_eol};
+use trunkr_core::workspace_files::{FileText, Unreadable};
 
 use crate::fs::{Fs, FsStat};
 

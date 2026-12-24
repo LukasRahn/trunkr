@@ -18,11 +18,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, App, Global, WindowHandle, actions};
-use manifold_askpass::Prompter;
-use manifold_core::port_forward::{self as pf, Ended, Next};
-use manifold_core::ssh_reconnect::Reconnect;
-use manifold_core::ssh_tmux::EXEC_ENV;
 use serde_json::{Map, Value};
+use trunkr_askpass::Prompter;
+use trunkr_core::port_forward::{self as pf, Ended, Next};
+use trunkr_core::ssh_reconnect::Reconnect;
+use trunkr_core::ssh_tmux::EXEC_ENV;
 
 use crate::config;
 use crate::launch::SftpLease;
@@ -113,7 +113,7 @@ pub struct PortForwards {
     failed: HashMap<String, String>,
     /// The pane whose agent switched each forward on (#667), until anyone switches it off or on
     /// again: its stop_port_forward may switch it off on its Allow.
-    by_agent: HashMap<String, manifold_core::layout::PaneId>,
+    by_agent: HashMap<String, trunkr_core::layout::PaneId>,
     /// ssh's questions for the forwards switched on by hand, one dialog at a time in the main
     /// window.
     ask_tx: Sender<SshQuestion>,
@@ -270,18 +270,14 @@ impl PortForwards {
     }
 
     /// Forward `id` was switched on on a card of pane `pane`'s agent (#667).
-    pub(crate) fn switched_on_by_agent(
-        id: &str,
-        pane: manifold_core::layout::PaneId,
-        cx: &mut App,
-    ) {
+    pub(crate) fn switched_on_by_agent(id: &str, pane: trunkr_core::layout::PaneId, cx: &mut App) {
         if cx.has_global::<PortForwards>() {
             cx.global_mut::<PortForwards>().by_agent.insert(id.to_owned(), pane);
         }
     }
 
     /// The pane whose agent switched forward `id` on, while nobody switched it since (#667).
-    pub(crate) fn agent_of(&self, id: &str) -> Option<manifold_core::layout::PaneId> {
+    pub(crate) fn agent_of(&self, id: &str) -> Option<trunkr_core::layout::PaneId> {
         self.by_agent.get(id).copied()
     }
 

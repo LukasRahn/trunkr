@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 
-use manifold_core::names::clamp_pane_name;
+use trunkr_core::pane_names::clamp_pane_name;
 
 /// The briefs' folder in the data folder.
 pub const HANDOFFS_DIR: &str = "handoffs";

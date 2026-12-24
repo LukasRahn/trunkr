@@ -17,13 +17,13 @@
 
 use crate::report::Area;
 use crate::store::account_key;
-use manifold_config::atomic::write_atomic;
 use serde_json::{Map, Value};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
+use trunkr_config::atomic::write_atomic;
 
 type Config = Map<String, Value>;
 
@@ -47,7 +47,7 @@ const TRACKED: [&str; 7] =
     ["claudeAccounts", "sshProfiles", "sshGroups", "workspaces", "favorites", FORWARDS, THEMES];
 
 /// The workspaces' Abouts (#1091): never marked themselves, each goes with its workspace.
-const ABOUT: &str = manifold_core::workspace_about::KEY;
+const ABOUT: &str = trunkr_core::workspace_about::KEY;
 
 /// The lists [`without`] and [`put_back`] go through: the marked ones and the Abouts.
 fn held_lists() -> impl Iterator<Item = &'static str> {

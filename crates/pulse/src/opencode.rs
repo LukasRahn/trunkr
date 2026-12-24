@@ -11,8 +11,9 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use trunkr_core::names;
 
-use manifold_config::atomic::write_atomic;
+use trunkr_config::atomic::write_atomic;
 
 /// The plugin, kept in sync with its tests (`opencode-plugin.test.mjs`).
 pub const PLUGIN_JS: &str = include_str!("../opencode-plugin.js");
@@ -29,7 +30,7 @@ pub fn config_dir(data_dir: &Path) -> PathBuf {
 /// so OpenCode never loads half a file.
 pub fn install(config_dir: &Path) -> io::Result<()> {
     let dir = config_dir.join("plugins");
-    let file = dir.join("manifold-pulse.js");
+    let file = dir.join(names::OPENCODE_PLUGIN);
     if fs::read(&file).is_ok_and(|b| b == PLUGIN_JS.as_bytes()) {
         return Ok(());
     }
@@ -47,6 +48,7 @@ pub fn may_set(inherited: Option<&str>) -> bool {
 mod tests {
     use super::{PLUGIN_JS, config_dir, install, may_set};
     use std::fs;
+    use trunkr_core::names;
 
     #[test]
     fn the_plugin_goes_into_a_folder_of_the_data_folder_once() {
@@ -54,7 +56,7 @@ mod tests {
         let dir = config_dir(data.path());
         assert_eq!(dir, data.path().join("opencode"));
         install(&dir).unwrap();
-        let file = dir.join("plugins").join("manifold-pulse.js");
+        let file = dir.join("plugins").join(names::OPENCODE_PLUGIN);
         assert_eq!(fs::read_to_string(&file).unwrap(), PLUGIN_JS);
         // An old copy is put right; the same one is left as it is.
         fs::write(&file, "old").unwrap();
@@ -67,7 +69,7 @@ mod tests {
 
     #[test]
     fn the_plugin_writes_the_line_only_in_a_pane_and_names_opencode() {
-        assert!(PLUGIN_JS.contains("MANIFOLD_PANE_ID"));
+        assert!(PLUGIN_JS.contains(names::PANE_ID_VAR));
         assert!(PLUGIN_JS.contains("isTTY"));
         assert!(PLUGIN_JS.contains("agent: 'opencode'"));
     }

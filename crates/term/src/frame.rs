@@ -8,10 +8,10 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Term, point_to_viewport};
 use alacritty_terminal::vte::ansi::{self, Color, NamedColor};
-use manifold_core::contrast::{
+use trunkr_core::contrast::{
     MINIMUM_CONTRAST_RATIO, ensure_contrast_ratio, treat_glyph_as_background_color,
 };
-use manifold_core::palette::{Rgb, Theme};
+use trunkr_core::palette::{Rgb, Theme};
 
 use crate::search::Match;
 
@@ -372,8 +372,8 @@ mod tests {
     use alacritty_terminal::term::test::TermSize;
     use alacritty_terminal::term::{Config, Term};
     use alacritty_terminal::vte::ansi::Processor;
-    use manifold_core::contrast::ensure_contrast_ratio;
-    use manifold_core::palette::{GRAPHITE, Rgb, Theme, ThemeId};
+    use trunkr_core::contrast::ensure_contrast_ratio;
+    use trunkr_core::palette::{GRAPHITE, Rgb, Theme, ThemeId};
 
     use super::{CursorShape, Frame, frame};
 

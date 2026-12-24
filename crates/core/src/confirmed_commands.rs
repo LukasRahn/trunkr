@@ -14,7 +14,7 @@
 //!
 //! Each entry is sealed with this device's keystore (#864), as the agent tools' Allows are: one
 //! that does not open to a command ([`seal`]) counts as not confirmed, so a command written into
-//! the config outside Manifold waits for its card like a synced one. The app opens the list at the
+//! the config outside Trunkr waits for its card like a synced one. The app opens the list at the
 //! start ([`at_start`]) and keeps what it confirms while it runs in memory; the list only carries
 //! that to the next start.
 
@@ -127,7 +127,7 @@ pub fn confirm(
 /// At each start: the commands confirmed on this device, and the config to save when that drops
 /// an entry (`None`: nothing changes). An entry counts when it opens with this device's key
 /// (`open`) to a command the config still holds. One that opens to nothing goes: written outside
-/// Manifold, sealed with another key, or plain from before the seal (#864: asked again once, as
+/// Trunkr, sealed with another key, or plain from before the seal (#864: asked again once, as
 /// nothing on disk tells the user's entry from a planted one). So does one for a command the
 /// config no longer holds, so the list never outgrows it. Without a keystore (`open` is `None`)
 /// nothing counts and nothing goes. Only at the start: a command confirmed while the app runs (a
@@ -220,7 +220,7 @@ mod tests {
     }
 
     /// #864: an entry counts only when it opens with this device's key to a confirmed command. A
-    /// plain one (written outside Manifold, or left from before the seal), one sealed for
+    /// plain one (written outside Trunkr, or left from before the seal), one sealed for
     /// something else and one sealed elsewhere all go, and the command waits for its card.
     #[test]
     fn a_start_counts_only_the_entries_sealed_here() {

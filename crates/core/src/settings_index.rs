@@ -29,7 +29,7 @@ pub const ALLOW_ALL_INFO: &str = "Allow: what an agent asks for runs at once, wi
     commands in new panes too. Ask: a card asks you first. Each tool below can differ. Only their \
     own Allow lets through a new workspace (its commands and SSH panes too), closing a tab, port \
     forwards, a workspace's move to another folder, a command in a new SSH pane and a saved \
-    workspace with SSH panes (they log in with what Manifold keeps, to a server you allowed on a \
+    workspace with SSH panes (they log in with what Trunkr keeps, to a server you allowed on a \
     card while its settings stay the same). Always asking: other commands on your SSH servers, a \
     new SSH profile or port forward, closing a pane the agent did not start, a message to one \
     and switching off a port forward it did not switch on. On this device only.";
@@ -73,7 +73,7 @@ pub const ROWS: &[Row] = &[
         "Shell & rendering",
         "set-keep-terminals",
         "Keep terminals running",
-        Some("When Manifold quits."),
+        Some("When Trunkr quits."),
         Some(
             "Ask asks at each quit. Kept terminals run on until you close their pane, and the next \
              start shows them again. On this device only.",
@@ -210,8 +210,8 @@ pub const ROWS: &[Row] = &[
         "Shortcut hints while holding a modifier",
         None,
         Some(
-            "Hold Alt / Ctrl (Cmd on macOS) and a Manifold chord you type is shown big at the \
-             bottom. Keys Manifold does not use go to the pane and show nothing.",
+            "Hold Alt / Ctrl (Cmd on macOS) and a Trunkr chord you type is shown big at the \
+             bottom. Keys Trunkr does not use go to the pane and show nothing.",
         ),
     ),
     // Claude accounts
@@ -248,7 +248,7 @@ pub const ROWS: &[Row] = &[
         "In-app notifications",
         Some("where they show, or Off"),
         Some(
-            "A card when another pane needs input or is done, while Manifold is focused. Off shows \
+            "A card when another pane needs input or is done, while Trunkr is focused. Off shows \
              none; the OS notifications are not affected.",
         ),
     ),
@@ -313,13 +313,13 @@ pub const ROWS: &[Row] = &[
         "",
         "set-agent-tools",
         "Agent tools",
-        Some("Agents can ask Manifold for things"),
+        Some("Agents can ask Trunkr for things"),
         Some(
-            "Agents in Manifold's panes can ask Manifold for things through an MCP server. \
+            "Agents in Trunkr's panes can ask Trunkr for things through an MCP server. \
              Whatever changes something asks you on a card first. Off: new panes get no tools, \
              and calls from the open ones are refused. Programs running in a pane can read the \
-             passwords and keys Manifold stores: Ask and Allow guard only what agents ask \
-             Manifold for.",
+             passwords and keys Trunkr stores: Ask and Allow guard only what agents ask \
+             Trunkr for.",
         ),
     ),
     row(
@@ -340,7 +340,7 @@ pub const ROWS: &[Row] = &[
         Some("Once, in its config"),
         Some(
             "Codex finds tools only in its own config: this adds one entry to its config.toml. \
-             In a Manifold pane Codex can then ask Manifold for things; elsewhere the entry offers \
+             In a Trunkr pane Codex can then ask Trunkr for things; elsewhere the entry offers \
              nothing.",
         ),
     ),
@@ -353,7 +353,7 @@ pub const ROWS: &[Row] = &[
         // None: the part switch beside it names them, and a line would run under it.
         None,
         Some(
-            "Skills and plugins are for Claude Code: every Claude Code started in Manifold from \
+            "Skills and plugins are for Claude Code: every Claude Code started in Trunkr from \
              now on has the ones installed here. Their files come from their publishers' \
              repositories on GitHub, at the commit the list names, and each is checked before \
              it is put in place. A plugin can run code on this computer. On this device only, \
@@ -363,11 +363,11 @@ pub const ROWS: &[Row] = &[
     row(
         "MCP library",
         "Active",
-        "set-mcp-manifold",
-        "Manifold",
-        Some("Agents ask Manifold for things."),
+        "set-mcp-tools",
+        "Trunkr",
+        Some("Agents ask Trunkr for things."),
         Some(
-            "Manifold's own tools: open folders, files and pages, run commands in new panes, \
+            "Trunkr's own tools: open folders, files and pages, run commands in new panes, \
              use your SSH profiles. What they may do without asking is set under Agent tools.",
         ),
     ),
@@ -378,7 +378,7 @@ pub const ROWS: &[Row] = &[
         "Agents",
         Some("Claude Code and OpenCode."),
         Some(
-            "Every agent started in Manifold from now on has the servers that are switched on; \
+            "Every agent started in Trunkr from now on has the servers that are switched on; \
              one already running keeps what it started with. Nothing is written into an \
              agent's own settings. A saved workspace can choose its servers in its menu, MCP \
              servers.",
@@ -393,7 +393,7 @@ pub const ROWS: &[Row] = &[
         Some(
             "Codex reads servers only from its own config.toml. Update writes an entry for \
              every program that is switched on and removes the ones that left; only entries \
-             that are Manifold's are touched. A server at an address is not written there, \
+             that are Trunkr's are touched. A server at an address is not written there, \
              and a workspace's choice does not reach Codex.",
         ),
     ),
@@ -425,9 +425,9 @@ pub const ROWS: &[Row] = &[
         "Add",
         "set-mcp-list",
         "Server list",
-        Some("Ships with Manifold."),
+        Some("Ships with Trunkr."),
         Some(
-            "The list ships with Manifold, each package at one version. An install \
+            "The list ships with Trunkr, each package at one version. An install \
              shows what it runs and copies it: a later change of the list changes nothing you \
              installed. A search also asks the MCP Registry with what you type. On this device \
              only, never synced.",
@@ -458,23 +458,23 @@ pub const ROWS: &[Row] = &[
         "Restore port forwards at start",
         None,
         Some(
-            "Forwards that were on when Manifold closed come back on. One that changed on another \
+            "Forwards that were on when Trunkr closed come back on. One that changed on another \
              device stays off.",
         ),
     ),
-    // Manifold account: signed out, then signed in.
-    row("Manifold account", "", "set-account-signedout", "Not signed in", None, None),
+    // Trunkr account: signed out, then signed in.
+    row("Trunkr account", "", "set-account-signedout", "Not signed in", None, None),
     row(
-        "Manifold account",
+        "Trunkr account",
         "",
         "set-account-confirm",
         "Confirm your address",
         Some("Click the link in the mail we sent you."),
         Some("Settings Sync needs a confirmed address."),
     ),
-    row("Manifold account", "", "set-account-username-change", "Change name\u{2026}", None, None),
+    row("Trunkr account", "", "set-account-username-change", "Change name\u{2026}", None, None),
     row(
-        "Manifold account",
+        "Trunkr account",
         "",
         "set-account-leaderboard",
         "Show me on the public leaderboard",
@@ -482,7 +482,7 @@ pub const ROWS: &[Row] = &[
         None,
     ),
     row(
-        "Manifold account",
+        "Trunkr account",
         "",
         "set-account-premium",
         "Premium",
@@ -490,7 +490,7 @@ pub const ROWS: &[Row] = &[
         Some("Every account has it during the alpha. After it, a code gives it."),
     ),
     row(
-        "Manifold account",
+        "Trunkr account",
         "",
         "set-totp",
         "Two-factor authentication",
@@ -498,7 +498,7 @@ pub const ROWS: &[Row] = &[
         Some("A stolen password is then not enough on its own. Backup codes cover a lost phone."),
     ),
     row(
-        "Manifold account",
+        "Trunkr account",
         "",
         "set-account-methods",
         "Sign-in methods",
@@ -506,7 +506,7 @@ pub const ROWS: &[Row] = &[
         Some("Add or remove a way to sign in, set or change the password."),
     ),
     row(
-        "Manifold account",
+        "Trunkr account",
         "",
         "set-account-devices",
         "Devices",
@@ -514,7 +514,7 @@ pub const ROWS: &[Row] = &[
         Some("Sign out a device you no longer use."),
     ),
     row(
-        "Manifold account",
+        "Trunkr account",
         "",
         "set-account-logout",
         "Log out",
@@ -522,7 +522,7 @@ pub const ROWS: &[Row] = &[
         None,
     ),
     row(
-        "Manifold account",
+        "Trunkr account",
         "",
         "set-account-delete",
         "Delete account",
@@ -549,7 +549,7 @@ pub const ROWS: &[Row] = &[
         None,
         Some("Off: this device neither sends nor takes it. Other devices keep syncing it."),
     ),
-    // Its area rows (#395), labelled as `manifold_sync::report::Area::label` names them.
+    // Its area rows (#395), labelled as `trunkr_sync::report::Area::label` names them.
     row("Sync", "", "set-sync-area-settings", "Settings", None, None),
     row("Sync", "", "set-sync-area-workspaces", "Workspaces", None, None),
     row("Sync", "", "set-sync-area-claude-accounts", "Claude accounts", None, None),
@@ -570,10 +570,10 @@ pub const ROWS: &[Row] = &[
         "Discord",
         "Rich Presence",
         "set-discord-presence",
-        "Show Manifold in my Discord status",
+        "Show Trunkr in my Discord status",
         None,
         Some(
-            "Shows the number of tabs, panes and working agents, and how long Manifold has been \
+            "Shows the number of tabs, panes and working agents, and how long Trunkr has been \
              open. Needs the Discord app running on this computer.",
         ),
     ),
@@ -617,7 +617,7 @@ pub const ROWS: &[Row] = &[
         "Help",
         "set-bug-report",
         "Report a bug",
-        Some("In the Manifold community on Discord."),
+        Some("In the Trunkr community on Discord."),
         None,
     ),
     row(

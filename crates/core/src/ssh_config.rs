@@ -1,7 +1,6 @@
-//! A connection resolved the way the pane's own ssh resolves it (Electron's
-//! `src/shared/ssh-config-resolve.ts` at 1d9af70f): `ssh -G <the pane's arguments>` prints the
-//! fully evaluated config, one `keyword value` per line, and this reads it. No process runs here;
-//! the caller runs ssh and hands the text in.
+//! A connection resolved the way the pane's own ssh resolves it: `ssh -G <the pane's arguments>`
+//! prints the fully evaluated config, one `keyword value` per line, and this reads it. No process
+//! runs here; the caller runs ssh and hands the text in.
 //!
 //! What the parser rests on, measured on Windows' and Git's OpenSSH: Git's ssh prints `User` with a
 //! capital U; booleans come as `yes`/`no` or `true`/`false`; several known-hosts files share one
@@ -73,7 +72,7 @@ impl SshConfig {
 }
 
 const PROGRAMDATA_TOKEN: &str = "__PROGRAMDATA__";
-/// JavaScript's largest safe integer, the bound Electron reads numbers to.
+/// JavaScript's largest safe integer, the bound a number is read to.
 const MAX_SAFE: u64 = (1 << 53) - 1;
 
 fn trim_separators(p: &str) -> &str {
@@ -229,7 +228,7 @@ pub fn parse_ssh_g(output: &str, env: &PathEnv) -> Option<SshConfig> {
     let mut single: Vec<(String, &str)> = Vec::new();
     let mut identity_raw: Vec<&str> = Vec::new();
     for line in output.split(['\r', '\n']).map(|l| l.trim_matches(js_space)) {
-        // Electron's `(.*)$` stops at U+2028 and U+2029 as at a line break: such a line is skipped.
+        // A line with U+2028 or U+2029 in it is skipped.
         if line.contains(['\u{2028}', '\u{2029}']) {
             continue;
         }
@@ -467,12 +466,12 @@ proxycommand ssh -W %h:%p gw
     }
 
     #[test]
-    fn a_line_electron_cannot_match_is_skipped() {
+    fn a_line_with_a_unicode_line_end_is_skipped() {
         let user = |line: &str| {
             let output = format!("hostname h\nport 22\n{line}\nuser fallback\n");
             parse_ssh_g(&output, &linux()).unwrap().user
         };
-        // U+2028 ends `.` in Electron's regex, so the whole line goes, and the later one wins.
+        // The line with U+2028 goes whole, and the later one wins.
         assert_eq!(user("user a\u{2028}b"), "fallback");
         assert_eq!(user("user a\u{2029}b"), "fallback");
         // A separator other than a space or a tab, and a keyword without a value.

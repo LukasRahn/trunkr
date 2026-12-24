@@ -1,6 +1,6 @@
-//! A library server's launcher (#629, flag `MCP_LIBRARY`): an agent in a Manifold pane starts
-//! the helper as `manifold-askpass --mcp-run <id>` where its config names a server of the MCP
-//! library ([`manifold_core::mcp_library`]). The helper asks the app, on the tools' pipe and with
+//! A library server's launcher (#629, flag `MCP_LIBRARY`): an agent in a Trunkr pane starts
+//! the helper as `trunkr-askpass --mcp-run <id>` where its config names a server of the MCP
+//! library ([`trunkr_core::mcp_library`]). The helper asks the app, on the tools' pipe and with
 //! the pane's token, what that server runs, and becomes it: the server's program on the helper's
 //! own stdin, stdout and stderr, with the keys the app opened in its environment. So no agent's
 //! config holds a command or a key, and the app decides at every start (a server removed or
@@ -18,10 +18,10 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
-use manifold_core::agent_tools::{
+use trunkr_core::agent_tools::{
     HELPER_VAR, SOCK_VAR, TOKEN_VAR, UNREACHABLE, parse_reply, request_line,
 };
-use manifold_core::mcp_library::{SPAWN, Spawn, needs, parse_spawn, program_path, spawn_args};
+use trunkr_core::mcp_library::{SPAWN, Spawn, needs, parse_spawn, program_path, spawn_args};
 
 use crate::net::ask;
 
@@ -77,7 +77,7 @@ pub fn run(id: &str) -> ExitCode {
     let mut cmd = match asked(id).and_then(|spawn| command(&spawn)) {
         Ok(cmd) => cmd,
         Err(why) => {
-            eprintln!("Manifold: {why}");
+            eprintln!("Trunkr: {why}");
             return ExitCode::FAILURE;
         }
     };
@@ -90,7 +90,7 @@ fn become_it(cmd: &mut Command) -> ExitCode {
     use std::os::unix::process::CommandExt;
     // Only returns when it failed.
     let failed = cmd.exec();
-    eprintln!("Manifold: the server did not start: {failed}");
+    eprintln!("Trunkr: the server did not start: {failed}");
     ExitCode::FAILURE
 }
 
@@ -111,7 +111,7 @@ fn become_it(cmd: &mut Command) -> ExitCode {
     match cmd.status() {
         Ok(status) => ExitCode::from(exit_byte(status.code())),
         Err(e) => {
-            eprintln!("Manifold: the server did not start: {e}");
+            eprintln!("Trunkr: the server did not start: {e}");
             ExitCode::FAILURE
         }
     }

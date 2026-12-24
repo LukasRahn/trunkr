@@ -9,7 +9,7 @@
 // ({to, subject, text}), as the server's own text has it (the confirmation link, the reset code).
 // Every request is a line of `<out>/api.jsonl` ({method, path, status, auth}), never a body.
 // The ticket is signed with a throwaway Ed25519 key made at the start; its public key, as the app's
-// debug build takes it (`MANIFOLD_AUTH_PUBKEY`: the SPKI PEM in base64), goes to `<out>/pubkey.b64`.
+// debug build takes it (`TRUNKR_AUTH_PUBKEY`: the SPKI PEM in base64), goes to `<out>/pubkey.b64`.
 //
 //   node api.mjs <port> <out>
 import { createServer } from 'node:http'
@@ -97,9 +97,9 @@ function sendConfirmation(u, base) {
   const t = token()
   confirms.set(hash(t), { uid: u.id, expiresAt: now() + CONFIRM_TTL_MS })
   // email-confirm.ts confirmMail
-  mail(u.email, 'Confirm your Manifold address',
-    `Confirm the address of your Manifold account:\n\n${base}/v1/email/confirm?t=${t}\n\n` +
-    'The link works for 7 days. If you did not make this account, ignore this mail.\n\nManifold')
+  mail(u.email, 'Confirm your Trunkr address',
+    `Confirm the address of your Trunkr account:\n\n${base}/v1/email/confirm?t=${t}\n\n` +
+    'The link works for 7 days. If you did not make this account, ignore this mail.\n\nTrunkr')
 }
 
 const routes = {
@@ -232,10 +232,10 @@ const routes = {
     if (u) {
       const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
       resets.set(u.id, { code, expiresAt: now() + RESET_CODE_TTL_MS, attempts: 0 })
-      setImmediate(() => mail(u.email, 'Your Manifold password reset code', [
-        'Hi!', '', 'Here is the code to set a new Manifold password:', '', `    ${code}`, '',
-        'Enter it in Manifold. It is valid for 15 minutes.', '',
-        'If you did not ask for this, ignore this mail: your password stays as it is.', '', 'Manifold',
+      setImmediate(() => mail(u.email, 'Your Trunkr password reset code', [
+        'Hi!', '', 'Here is the code to set a new Trunkr password:', '', `    ${code}`, '',
+        'Enter it in Trunkr. It is valid for 15 minutes.', '',
+        'If you did not ask for this, ignore this mail: your password stays as it is.', '', 'Trunkr',
       ].join('\n')))
     }
     return [200, {}]

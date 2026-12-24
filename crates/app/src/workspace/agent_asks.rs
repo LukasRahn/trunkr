@@ -1,9 +1,9 @@
 //! What the panes' agents ask for through their tools (#401, flag `AGENT_TOOLS`): a small card in
-//! the look of Electron's update notice (`update-notice.ts`, `.un-pop`, #410), inside the asking
-//! pane while that is on screen with room for all of it, else in a stack at the top right (#557).
-//! Not modal: it takes no focus, its buttons are no Tab stops, and nothing happens without a click.
-//! A pane's own name (#442) is set at once, and the call hears what came of it. Manifold asks there
-//! too: Codex's tools (#445), and a start command not confirmed on this device (#500).
+//! the look of the update notice (#410), inside the asking pane while that is on screen with room
+//! for all of it, else in a stack at the top right (#557). Not modal: it takes no focus, its
+//! buttons are no Tab stops, and nothing happens without a click. A pane's own name (#442) is set
+//! at once, and the call hears what came of it. Trunkr asks there too: Codex's tools (#445), and a
+//! start command not confirmed on this device (#500).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -17,7 +17,7 @@ use gpui::{
     App, Bounds, Context, Div, FocusHandle, FontWeight, Pixels, Stateful, Window, div, prelude::*,
     px, relative,
 };
-use manifold_core::agent_tools::{
+use trunkr_core::agent_tools::{
     ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, HAND_OFF, NOTHING_STARTED,
     OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, RUN_IN_PANE, SSH_RUN_SECS,
     SSH_TEST_COMMAND, SSH_TEST_SECS, START_FORWARD, STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER,
@@ -25,20 +25,20 @@ use manifold_core::agent_tools::{
     ssh_host_user, ssh_login, ssh_profile_there, ssh_profiles_text, ssh_run_outcome,
     ssh_run_status, ssh_test_outcome,
 };
-use manifold_core::browser_pane::MAX_BROWSER_PANES;
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::confirmed_commands::fingerprint;
-use manifold_core::dialog::close_tab_question;
-use manifold_core::home::same_path;
-use manifold_core::layout::{self, Dir, PaneId, TabKey};
-use manifold_core::seen_text::SeenText;
-use manifold_core::sftp::visible_name;
-use manifold_core::shell::{PaneLaunch, ShellKind, start_command_lines};
-use manifold_core::ssh::{connection_of, field_error, profile_destination};
-use manifold_core::ssh_form::{PasswordChange, save_profile};
-use manifold_core::workspace_about::{self, Verdict};
-use manifold_core::workspace_files::terminal_path_resolver;
-use manifold_ui::{
+use trunkr_core::browser_pane::MAX_BROWSER_PANES;
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::confirmed_commands::fingerprint;
+use trunkr_core::dialog::close_tab_question;
+use trunkr_core::home::same_path;
+use trunkr_core::layout::{self, Dir, PaneId, TabKey};
+use trunkr_core::seen_text::SeenText;
+use trunkr_core::sftp::visible_name;
+use trunkr_core::shell::{PaneLaunch, ShellKind, start_command_lines};
+use trunkr_core::ssh::{connection_of, field_error, profile_destination};
+use trunkr_core::ssh_form::{PasswordChange, save_profile};
+use trunkr_core::workspace_about::{self, Verdict};
+use trunkr_core::workspace_files::terminal_path_resolver;
+use trunkr_ui::{
     Button, ButtonVariant, GUTTER, ScrollArea, Size, Tip, hsla, info_tip, shadow, toast_refused,
     toast_result, ui_font,
 };
@@ -51,14 +51,14 @@ use crate::window_chrome::TITLE_BAR_HEIGHT;
 /// Enter meant for the one before.
 const ASK_GUARD: Duration = Duration::from_millis(500);
 
-/// The device's note (`ui`, never synced) that Codex was offered Manifold's tools once.
+/// The device's note (`ui`, never synced) that Codex was offered Trunkr's tools once.
 const CODEX_OFFERED: &str = "codexToolsOffered";
 
-/// Codex gets Manifold's tools (#445): the card's Add and Settings' buttons, and what came of
+/// Codex gets Trunkr's tools (#445): the card's Add and Settings' buttons, and what came of
 /// it. With the MCP library (#631) its servers go along: the programs that are switched on are
 /// added, the ones that left are removed.
 pub(super) fn add_to_codex(window: &mut Window, cx: &mut App) {
-    let library = manifold_core::flags::Flags::this_build().mcp_library;
+    let library = trunkr_core::flags::Flags::this_build().mcp_library;
     let servers = library.then(|| crate::mcp_library::servers(cx));
     let said = crate::agent_tools::add_tools_to_codex(servers.as_deref());
     toast_result(window, cx, said.map(|written| codex_said(&written, library)));
@@ -69,7 +69,7 @@ fn codex_said(written: &crate::agent_tools::CodexWritten, library: bool) -> Stri
     let file = written.file.display();
     let said = match (written.changed, library) {
         (true, false) => format!("Added to {file}: new Codex sessions get the tools"),
-        (false, false) => format!("{file} has Manifold's tools already"),
+        (false, false) => format!("{file} has Trunkr's tools already"),
         (true, true) => format!("Updated {file}: new Codex sessions get these servers"),
         (false, true) => format!("{file} is up to date"),
     };
@@ -79,7 +79,7 @@ fn codex_said(written: &crate::agent_tools::CodexWritten, library: bool) -> Stri
     }
 }
 
-/// The card's width: the update notice's (`.un-pop`).
+/// The card's width: the update notice's.
 const CARD_WIDTH: f32 = 268.0;
 /// The least room a row's label takes (#740), so the values of Host, User and Key file start in one
 /// column.
@@ -137,7 +137,7 @@ enum Card {
         login: Vec<Line>,
         fingerprint: serde_json::Value,
     },
-    /// Manifold's own offer, when a pane runs Codex (#445): its tools in Codex's config.
+    /// Trunkr's own offer, when a pane runs Codex (#445): its tools in Codex's config.
     CodexTools,
     /// `rel` of workspace `workspace` in the Files panel, at `line` (#441).
     ShowFile {
@@ -219,7 +219,7 @@ enum Card {
     /// (`listens`, `until`). `server`: the SSH profile's name as the card shows it; `via`: where
     /// it logs in.
     AddForward {
-        forward: manifold_core::port_forward::PortForward,
+        forward: trunkr_core::port_forward::PortForward,
         server: String,
         via: Vec<Line>,
         switch_on: bool,
@@ -261,7 +261,7 @@ enum Card {
 
 /// The held command's card, behind its ⓘ.
 const HELD_TIP: &str = "Not confirmed on this device: it came through Settings Sync, from \
-    outside Manifold, or from before an update. Run it trusts it here and restarts the terminals \
+    outside Trunkr, or from before an update. Run it trusts it here and restarts the terminals \
     that started without it.";
 
 /// An `ssh_run` (#402): profile `id` (`name`, logging in as `login` says) as it was when asked
@@ -290,7 +290,7 @@ impl Drop for Running {
 }
 
 /// What `name_pane` hears on a pane the user named themselves (#553): asked, and after their No.
-const ASKS_NAME: &str = "The user named this pane themselves: Manifold asks them whether to \
+const ASKS_NAME: &str = "The user named this pane themselves: Trunkr asks them whether to \
     rename it.";
 const KEEPS_NAME: &str = "The user keeps this pane's name.";
 /// What `update_workspace_about` hears in a plain tab (#1091).
@@ -456,7 +456,7 @@ pub(super) struct Started {
 pub(super) struct AgentAsk {
     pane: PaneId,
     card: Card,
-    /// The call that waits for the answer (#471); none for Manifold's own offer.
+    /// The call that waits for the answer (#471); none for Trunkr's own offer.
     reply: Option<Reply>,
     /// The asking pane's name: with several agents, the card says which one asks.
     from: String,
@@ -525,16 +525,16 @@ fn notice_title(card: &Card, left: Duration) -> String {
 }
 
 /// The palette of the theme file `id` as last read, while it reads good (#815).
-fn good_theme(id: &str, cx: &App) -> Option<manifold_core::theme_file::Palette> {
+fn good_theme(id: &str, cx: &App) -> Option<trunkr_core::theme_file::Palette> {
     let look = &cx.try_global::<crate::theme_files::ThemeFiles>()?.look;
     // A bundled theme (#757) has no file, so no problems of one either.
-    let bundled = manifold_core::theme_file::is_bundled(id);
+    let bundled = trunkr_core::theme_file::is_bundled(id);
     let fine = bundled || matches!(look.problems.get(id), Some((Ok(()), _)));
     fine.then(|| look.good.get(id).map(|file| file.palette)).flatten()
 }
 
 /// The tool card `card` asks for, where a setting can let it through without a click (#621).
-/// None for what always asks: `ssh_run`, which logs in over SSH with what Manifold keeps (#510),
+/// None for what always asks: `ssh_run`, which logs in over SSH with what Trunkr keeps (#510),
 /// a new port forward, which lasts, syncs to the user's other devices and logs in (#690), a new
 /// SSH profile, which lasts and syncs (#706), and a
 /// pane the agent did not start or the user typed into since (#627). What lasts with
@@ -554,9 +554,9 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
         Card::CloseTab { .. } => CLOSE_TAB,
         Card::PortForward { .. } => START_FORWARD,
         Card::StopForward { mine: true, .. } => STOP_FORWARD,
-        Card::SetTheme { .. } => manifold_core::agent_tools::SET_THEME,
+        Card::SetTheme { .. } => trunkr_core::agent_tools::SET_THEME,
         Card::SwitchFolder { .. } => SWITCH_FOLDER,
-        Card::WindowPicture => manifold_core::agent_tools::WINDOW_PICTURE,
+        Card::WindowPicture => trunkr_core::agent_tools::WINDOW_PICTURE,
         Card::ClosePane { command: None, .. }
         | Card::StopForward { mine: false, .. }
         | Card::CodexTools
@@ -574,7 +574,7 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
 /// which ask, read as `put_card` reads them: an Allow of `ALLOW_ALONE` counts only when its seal
 /// opens with this device's key. Read only: no tool writes these settings.
 fn tools_for_agent(cx: &App) -> serde_json::Value {
-    use manifold_core::agent_tools::{ADD_FORWARD, ADD_SSH, ALLOWABLE, SSH_RUN, TEST_SSH, is_tool};
+    use trunkr_core::agent_tools::{ADD_FORWARD, ADD_SSH, ALLOWABLE, SSH_RUN, TEST_SSH, is_tool};
     let settings = crate::config::settings(cx);
     let free = |tool: &&str| {
         allowed(settings, tool)
@@ -612,14 +612,14 @@ fn needs_seal(card: &Card, servers: Option<&[(String, serde_json::Value)]>) -> b
     allowable_tool(card).is_some_and(|t| ALLOW_ALONE.contains(&t) || ssh)
 }
 
-/// The SSH profiles `card` logs in to with what Manifold keeps, each by its id with how it
+/// The SSH profiles `card` logs in to with what Trunkr keeps, each by its id with how it
 /// connects now (#663): a setting lets the card through only while the user agreed to each of
 /// them on a card, as they connect, so an agent that points a profile elsewhere in the config gets
 /// a card. None where it logs in some other way too (a host of ssh_config or one typed in, a
 /// profile that is gone): only a click answers that. Empty for a card that logs in nowhere. Every
 /// card is named, no `_`: a new one cannot say "nowhere" by leaving its login out (#865).
 fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>> {
-    use manifold_core::ssh::SshRef;
+    use trunkr_core::ssh::SshRef;
     let profiles = crate::config::ssh_profiles(cx);
     let server = |ssh: Option<SshRef>| match ssh? {
         SshRef::Profile { id } => {
@@ -633,8 +633,8 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
         Card::OpenWorkspace { id, ssh: true, .. } => {
             let saved = crate::config::list(cx, "workspaces");
             let w = saved.iter().find(|w| text(w, "id") == Some(id.as_str()))?;
-            let tree = w.get("tree").and_then(manifold_core::tree::normalize_tree)?;
-            let leaves = manifold_core::tree::all_leaves(&tree);
+            let tree = w.get("tree").and_then(trunkr_core::tree::normalize_tree)?;
+            let leaves = trunkr_core::tree::all_leaves(&tree);
             let ssh = leaves.iter().filter_map(|l| l.get("ssh"));
             ssh.map(|ssh| server(SshRef::from_json(ssh))).collect()
         }
@@ -644,7 +644,7 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
         Card::PortForward { id, .. } => {
             let forwards = crate::port_forward::forwards(cx);
             let forward = forwards.iter().find(|f| text(f, "id") == Some(id.as_str()))?;
-            let forward = manifold_core::port_forward::parse(forward).ok()?;
+            let forward = trunkr_core::port_forward::parse(forward).ok()?;
             Some(vec![server(Some(forward.ssh))?])
         }
         // Switched on, it logs in there; only saved, it logs in nowhere.
@@ -728,7 +728,7 @@ fn about_of(id: &str, cx: &App) -> Option<String> {
 /// holds it for this run, as every other change.
 fn save_about(id: &str, text: &str, cx: &mut App) -> Result<bool, String> {
     let config = cx.try_global::<crate::config::AppConfig>().map(|c| &c.0.config);
-    if config.and_then(|c| manifold_core::workspaces::find(c, id)).is_none() {
+    if config.and_then(|c| trunkr_core::workspaces::find(c, id)).is_none() {
         return Err("Not saved: its workspace is no longer saved".into());
     }
     Ok(crate::config::update_saved(cx, |c| workspace_about::set(c, id, text)).is_ok())
@@ -767,10 +767,10 @@ fn forward_named<'a>(
 }
 
 /// Whether `key` is a key file on this device (#724): a file or its `.pub`, no folder. A path
-/// Manifold cannot look at (a relative one, a `%` token) is none: what it names is not known.
+/// Trunkr cannot look at (a relative one, a `%` token) is none: what it names is not known.
 fn key_file_here(key: &str) -> bool {
-    let home = dirs::home_dir().unwrap_or_default();
-    let here = |is: fn(&Path) -> bool| manifold_core::ssh::identity_file_on_disk(key, &home, is);
+    let home = trunkr_config::paths::home_dir().unwrap_or_default();
+    let here = |is: fn(&Path) -> bool| trunkr_core::ssh::identity_file_on_disk(key, &home, is);
     here(Path::is_file) && !here(Path::is_dir)
 }
 
@@ -799,7 +799,7 @@ fn named(names: &[String], wanted: &str) -> Result<usize, bool> {
 /// what a tool's own path may be. Never a share (`\\host\share`), where `is_dir` would connect to
 /// that host and offer it the user's Windows login, nor a name the card would show falsely.
 fn pulse_folder(cwd: Option<String>) -> Option<PathBuf> {
-    cwd.filter(|d| manifold_core::agent_tools::path_problem(d).is_none()).map(PathBuf::from)
+    cwd.filter(|d| trunkr_core::agent_tools::path_problem(d).is_none()).map(PathBuf::from)
 }
 
 /// A line of a card. A row of where it logs in (Host, User, Port, Key file, Name) keeps its label
@@ -881,10 +881,10 @@ fn login_lines(p: &serde_json::Value) -> Vec<Line> {
 /// host of ssh_config by the name ssh is given (its config says the rest), a typed one as typed.
 /// `None` for a profile that is gone.
 fn ref_login(
-    reference: &manifold_core::ssh::SshRef,
+    reference: &trunkr_core::ssh::SshRef,
     profiles: &[serde_json::Value],
 ) -> Option<Vec<Line>> {
-    use manifold_core::ssh::SshRef;
+    use trunkr_core::ssh::SshRef;
     match reference {
         SshRef::Profile { id } => {
             profiles.iter().find(|p| text(p, "id") == Some(id.as_str())).map(login_lines)
@@ -934,7 +934,7 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         }
         // An HTML file (#691): its name, and the folder its page may read.
         Card::OpenUrl(url) => {
-            let lines = match manifold_core::browser_pane::file_page_parts(url) {
+            let lines = match trunkr_core::browser_pane::file_page_parts(url) {
                 Some((name, folder)) => vec![name, folder],
                 None => vec![url.clone()],
             };
@@ -942,10 +942,10 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         }
         Card::CodexTools => {
             let lines = vec![
-                "Codex can ask Manifold for things, as Claude Code does.".to_owned(),
+                "Codex can ask Trunkr for things, as Claude Code does.".to_owned(),
                 "Adds one entry to Codex's config.toml.".to_owned(),
             ];
-            ("Add Manifold's tools to Codex?".to_owned(), plain(lines), "Add")
+            ("Add Trunkr's tools to Codex?".to_owned(), plain(lines), "Add")
         }
         Card::CreateWorkspace { create, lines, .. } => {
             (format!("Create workspace {}?", create.name), lines.clone(), "Create")
@@ -990,12 +990,12 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         // The file it is, as a file may take a built-in theme's name; a bundled one has none.
         Card::SetTheme { id, name } => {
             let file = Line::row("File", &visible_name(&format!("{id}.json")));
-            let file = (!manifold_core::theme_file::is_bundled(id)).then_some(file);
+            let file = (!trunkr_core::theme_file::is_bundled(id)).then_some(file);
             (format!("Switch to {}?", visible_name(name)), file.into_iter().collect(), "Switch")
         }
 
         Card::AddForward { forward, server, via, switch_on, .. } => {
-            let said = manifold_core::port_forward::sentence(forward, server);
+            let said = trunkr_core::port_forward::sentence(forward, server);
             let mut lines = plain(vec![said]);
             lines.extend(via.iter().cloned());
             if *switch_on {
@@ -1291,7 +1291,7 @@ impl Workspace {
     }
 
     /// Pane `id` runs Codex (its Pulse says so): the first time, and only when Codex's config does
-    /// not name Manifold's server yet and the device was never asked, a card offers to add it.
+    /// not name Trunkr's server yet and the device was never asked, a card offers to add it.
     pub(super) fn offer_codex_tools(&mut self, id: PaneId, cx: &mut Context<Self>) {
         if self.codex_offered || !self.launcher.agent_tools().is_some_and(|t| t.is_on()) {
             return;
@@ -1303,7 +1303,7 @@ impl Workspace {
             let wsl = self.launcher.shell_kind(&p.launch, &workspace) == ShellKind::Wsl;
             p.launch.ssh.is_some() || wsl
         });
-        if remote || manifold_askpass::service::app_helper().is_none() {
+        if remote || trunkr_askpass::service::app_helper().is_none() {
             return;
         }
         self.codex_offered = true;
@@ -1384,7 +1384,7 @@ impl Workspace {
         let tip = cx.focus_handle().tab_stop(false);
         let once_focus = cx.focus_handle().tab_stop(false);
         // A tool the user allows (#483, each on its own #621): its card is answered yes as a click
-        // would, once this update is done. Manifold's own offer (no call waits) still asks. What
+        // would, once this update is done. Trunkr's own offer (no call waits) still asks. What
         // only its own Allow lets through needs the one Settings sealed (#641, #663), and what
         // logs in over SSH servers the user agreed to (#663).
         let settings = crate::config::settings(cx);
@@ -1976,7 +1976,7 @@ impl Workspace {
                     return Err("Not shown: the file is gone".into());
                 }
                 self.open_path(pane, workspace, rel.clone(), *line, None, window, cx);
-                Ok("the file is open in Manifold's Files panel.".into())
+                Ok("the file is open in Trunkr's Files panel.".into())
             }
             Card::CreateWorkspace { create, profiles, .. } => {
                 // Again at the click: a folder gone since would start its commands in the home
@@ -1985,7 +1985,7 @@ impl Workspace {
                     return Err("Not created: its folder is gone".into());
                 }
                 let saved = crate::config::list(cx, "workspaces").len();
-                if saved >= manifold_core::workspaces::MAX_WORKSPACES {
+                if saved >= trunkr_core::workspaces::MAX_WORKSPACES {
                     return Err("Not created: the Workspaces list is full".into());
                 }
                 let now = crate::config::list(cx, "sshProfiles");
@@ -2061,7 +2061,7 @@ impl Workspace {
                     return Err("Not started: Pulse is off".into());
                 }
                 let account = self.panes.get(&pane).and_then(|p| p.launch.account.clone());
-                let follow = manifold_pulse::handoff::continue_line(path);
+                let follow = trunkr_pulse::handoff::continue_line(path);
                 // The click's answer: the card's own toast says why, nothing stays (#394).
                 let id = self
                     .open_successor(pane, account, cwd.clone(), "a new agent", &follow, window, cx)
@@ -2071,7 +2071,7 @@ impl Workspace {
                 let command = "claude".to_owned();
                 // Named for its task, the brief's first line (#1186): its session's title, which
                 // Claude Code makes of the brief, does not replace an agent's name.
-                if let Some(task) = manifold_core::agent_tools::title_pane_name(title) {
+                if let Some(task) = trunkr_core::agent_tools::title_pane_name(title) {
                     self.tabs.rename_by(id, &task, "agent", None);
                 }
                 let given = self.pane_label(id).to_string();
@@ -2104,13 +2104,13 @@ impl Workspace {
                     return Err(format!("Not added: a port forward named \"{name}\" exists now"));
                 }
                 let profiles = crate::config::ssh_profiles(cx);
-                let known = matches!(&forward.ssh, manifold_core::ssh::SshRef::Profile { id }
+                let known = matches!(&forward.ssh, trunkr_core::ssh::SshRef::Profile { id }
                     if profiles.iter().any(|p| text(p, "id") == Some(id.as_str())));
                 if !known {
                     return Err("Not added: its SSH profile is gone".into());
                 }
                 if !crate::port_forward::save(forward, cx) {
-                    let full = manifold_core::port_forward::full_text();
+                    let full = trunkr_core::port_forward::full_text();
                     return Err(format!("Not added: {full}"));
                 }
                 if !*switch_on {
@@ -2143,7 +2143,7 @@ impl Workspace {
                 crate::config::update(cx, |c| {
                     let mut c = c.clone();
                     c.insert("sshProfiles".into(), serde_json::Value::Array(next));
-                    manifold_core::ssh::set_device_key(&mut c, &id, ask.key_file.as_deref());
+                    trunkr_core::ssh::set_device_key(&mut c, &id, ask.key_file.as_deref());
                     c
                 });
                 Ok(format!("{} is added. test_ssh_profile checks its login.", ask.name))
@@ -2182,7 +2182,7 @@ impl Workspace {
 
     /// `run_in_pane` with `ssh` (#556): the profile named `wanted`, then a card that names the
     /// server and the command. Every time but on run_in_pane's sealed Allow, for a server agreed
-    /// to before (#663): the pane logs in with what Manifold keeps.
+    /// to before (#663): the pane logs in with what Trunkr keeps.
     fn ask_run_on_server(
         &mut self,
         pane: PaneId,
@@ -2314,7 +2314,7 @@ impl Workspace {
                 Ok(ran) => ssh_run_outcome(ran),
                 Err(e) => Outcome::error(format!("Not run: ssh did not start: {e}")),
             };
-            let at_ms = manifold_core::clock::epoch_now_ms();
+            let at_ms = trunkr_core::clock::epoch_now_ms();
             let command = if run.test { "(login test)".to_owned() } else { run.command };
             let _ =
                 list.try_send(SshLogEntry { at_ms, pane: from, server: run.name, command, status });
@@ -2323,7 +2323,7 @@ impl Workspace {
             let text = format!("{said}{}", outcome.text);
             let _ = reply.try_send(Outcome { text, ..outcome });
         });
-        // No thread: the call hears that Manifold is not reachable.
+        // No thread: the call hears that Trunkr is not reachable.
         if let Err(e) = spawned {
             log::warn!("no thread for an agent's ssh_run: {e}");
         }
@@ -2336,7 +2336,7 @@ impl Workspace {
         pane: PaneId,
         name: String,
         folder: PathBuf,
-        panes: &[manifold_core::agent_tools::PaneAsk],
+        panes: &[trunkr_core::agent_tools::PaneAsk],
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
@@ -2350,8 +2350,8 @@ impl Workspace {
             return self.refuse(pane, &reply, why);
         }
         let profiles = crate::config::list(cx, "sshProfiles");
-        let (rows, cols) = manifold_core::wizard::grid_for_panes(panes.len());
-        if workspaces.len() >= manifold_core::workspaces::MAX_WORKSPACES {
+        let (rows, cols) = trunkr_core::wizard::grid_for_panes(panes.len());
+        if workspaces.len() >= trunkr_core::workspaces::MAX_WORKSPACES {
             // Another one would push the oldest out, on every device: the user's call, not a card's.
             return self.refuse(pane, &reply, "The user's Workspaces list is full.");
         }
@@ -2378,7 +2378,7 @@ impl Workspace {
             if let Some(own) = &ask.name {
                 cell.insert("name".into(), own.as_str().into());
                 // The agent's choice (#553): the pane's own agent may change it without a card.
-                let note = manifold_core::names::name_note("agent", own, None);
+                let note = trunkr_core::pane_names::name_note("agent", own, None);
                 cell.insert("nameBy".into(), note);
                 says.push(own.clone());
             }
@@ -2460,14 +2460,14 @@ impl Workspace {
             return self.refuse(pane, &reply, "That workspace is gone.");
         };
         // Every leaf, also past what a huge tree opens of it: asking is never wrong.
-        let tree = w.get("tree").and_then(manifold_core::tree::normalize_tree);
-        let leaves = tree.as_ref().map(manifold_core::tree::all_leaves).unwrap_or_default();
+        let tree = w.get("tree").and_then(trunkr_core::tree::normalize_tree);
+        let leaves = tree.as_ref().map(trunkr_core::tree::all_leaves).unwrap_or_default();
         let ssh = leaves.iter().any(|l| l.get("ssh").is_some());
         // Where its SSH panes log in, as the create card says it (#663).
         let profiles = crate::config::ssh_profiles(cx);
         let (mut logins, mut seen) = (Vec::new(), HashSet::new());
         for ssh in leaves.iter().filter_map(|l| l.get("ssh")) {
-            use manifold_core::ssh::SshRef;
+            use trunkr_core::ssh::SshRef;
             let Some(reference) = SshRef::from_json(ssh) else { continue };
             let Some(rows) = ref_login(&reference, &profiles) else { continue };
             // Each server once: a profile's name, then its rows as ssh reads them (#740).
@@ -2496,7 +2496,7 @@ impl Workspace {
         if id.is_empty() {
             crate::theme_files::set_in_use(cx, None);
             let theme = super::settings::config_of(cx).map(crate::theme::from_config);
-            let theme = manifold_core::theme_file::Palette::builtin(theme.unwrap_or_default());
+            let theme = trunkr_core::theme_file::Palette::builtin(theme.unwrap_or_default());
             self.apply_theme(theme, None, cx);
             return Ok("the built-in theme is back.".into());
         }
@@ -2662,9 +2662,9 @@ impl Workspace {
     /// `hand_off`: the brief goes into the data folder's handoffs (as Handoff's do), then the card.
     /// From a terminal pane in a tab with Pulse on, which tells when the new agent is ready.
     fn ask_hand_off(&mut self, pane: PaneId, brief: &str, reply: Reply, cx: &mut Context<Self>) {
-        use manifold_pulse::handoff::HANDOFFS_DIR;
+        use trunkr_pulse::handoff::HANDOFFS_DIR;
         if !crate::pulse::enabled(cx) {
-            let why = "Manifold's Pulse is off: it could not tell when a new agent is ready.";
+            let why = "Trunkr's Pulse is off: it could not tell when a new agent is ready.";
             return self.refuse(pane, &reply, why);
         }
         if !self.panes.contains_key(&pane) || self.tabs.tab_of(pane).is_none() {
@@ -2678,7 +2678,7 @@ impl Workspace {
                 && std::fs::write(path, format!("{brief}\n")).is_ok()
         });
         let Some(path) = path.filter(|_| written) else {
-            return self.refuse(pane, &reply, "Manifold could not keep the brief.");
+            return self.refuse(pane, &reply, "Trunkr could not keep the brief.");
         };
         let first = brief.lines().next().unwrap_or_default().trim_start_matches('#').trim();
         let title: String = first.chars().take(80).collect();
@@ -2704,7 +2704,7 @@ impl Workspace {
         else {
             return Err("Not switched on: it is gone".into());
         };
-        if manifold_core::port_forward::fingerprint(now, &profiles) != card {
+        if trunkr_core::port_forward::fingerprint(now, &profiles) != card {
             return Err("Not switched on: it changed since".into());
         }
         use crate::port_forward::{PortForwards, Status};
@@ -2767,7 +2767,7 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        use manifold_core::port_forward as pf;
+        use trunkr_core::port_forward as pf;
         let ForwardAsk { ssh, mut forward, switch_on } = ask;
         let forwards = crate::port_forward::forwards(cx);
         if let Ok(taken) = forward_named(&forwards, &forward.name) {
@@ -2805,7 +2805,7 @@ impl Workspace {
         }
         forward.id = uuid::Uuid::new_v4().to_string();
         let id = text(p, "id").unwrap_or_default().to_owned();
-        forward.ssh = manifold_core::ssh::SshRef::Profile { id };
+        forward.ssh = trunkr_core::ssh::SshRef::Profile { id };
         // One the user has does this already (#701): that one, not a second.
         if let Some(same) = pf::same_job(&forwards, &forward) {
             let name = text(same, "name").unwrap_or_default();
@@ -2837,9 +2837,9 @@ impl Workspace {
     ) {
         let args = serde_json::json!({"name": "Dashboard API", "ssh": "web-1", "port": 3000,
             "host": "127.0.0.1", "host_port": 3000});
-        let Ok(ask) = manifold_core::agent_tools::add_forward_args(&args) else { return };
+        let Ok(ask) = trunkr_core::agent_tools::add_forward_args(&args) else { return };
         let card = Card::AddForward {
-            listens: manifold_core::port_forward::listens_at(&ask.forward),
+            listens: trunkr_core::port_forward::listens_at(&ask.forward),
             forward: ask.forward,
             server: "web-1".into(),
             via: login_lines(&serde_json::json!({"host": "web-1.example", "user": "deploy"})),
@@ -2864,7 +2864,7 @@ impl Workspace {
         let args = serde_json::json!({"name": "Build box for the nightly release and the docs",
             "host": "build.example.com", "user": "John Doe of the release team", "port": 2222,
             "key_file": ".ssh/id_ed25519"});
-        let Ok(ask) = manifold_core::agent_tools::add_ssh_args(&args) else { return };
+        let Ok(ask) = trunkr_core::agent_tools::add_ssh_args(&args) else { return };
         self.put_card(self.active, Card::AddSsh(ask), None, cx);
     }
 
@@ -2879,9 +2879,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(key) = ask.key_file.take() {
-            let home = dirs::home_dir().unwrap_or_default();
+            let home = trunkr_config::paths::home_dir().unwrap_or_default();
             // Its public half named by mistake: the private key beside it, which ssh needs (#573).
-            let key = manifold_core::ssh::private_key(&key, &home, Path::is_file).to_owned();
+            let key = trunkr_core::ssh::private_key(&key, &home, Path::is_file).to_owned();
             if !key_file_here(&key) {
                 return self.refuse(
                     pane,
@@ -2902,7 +2902,7 @@ impl Workspace {
     /// card unless it is off already (a failed one is off too). Its Allow lets through only a
     /// forward the asking pane's agent switched on, as `close_pane`'s only a pane it started.
     fn ask_stop_forward(&mut self, pane: PaneId, name: &str, reply: Reply, cx: &mut Context<Self>) {
-        use manifold_core::port_forward as pf;
+        use trunkr_core::port_forward as pf;
         let forwards = crate::port_forward::forwards(cx);
         let found = match forward_named(&forwards, name) {
             Ok(found) => found,
@@ -2936,7 +2936,7 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        use manifold_core::port_forward as pf;
+        use trunkr_core::port_forward as pf;
         let forwards = crate::port_forward::forwards(cx);
         let found = match forward_named(&forwards, name) {
             Ok(found) => found,
@@ -2945,7 +2945,7 @@ impl Workspace {
         let profiles = crate::config::ssh_profiles(cx);
         // As its row: a broken entry, or one whose SSH profile is gone, has no switch.
         let usable = pf::parse(found).ok().filter(|f| match &f.ssh {
-            manifold_core::ssh::SshRef::Profile { id } => {
+            trunkr_core::ssh::SshRef::Profile { id } => {
                 profiles.iter().any(|p| p.get("id").and_then(|i| i.as_str()) == Some(id.as_str()))
             }
             _ => true,
@@ -3020,7 +3020,7 @@ impl Workspace {
         // Its start commands run in the new folder from the next open on, confirmed already
         // (#500): the card says so.
         let tab = index.and_then(|i| self.tabs.tab(i));
-        let leaves = tab.map(|t| manifold_core::tree::all_leaves(&t.tree));
+        let leaves = tab.map(|t| trunkr_core::tree::all_leaves(&t.tree));
         let start = self.workspace_launch(pane, cx).start_command.is_some()
             || leaves.into_iter().flatten().any(|l| PaneLaunch::of_leaf(l).start_command.is_some());
         let asked = folder.to_string_lossy().into_owned();
@@ -3082,8 +3082,8 @@ impl Workspace {
         let workspaces = saved.into_iter().flatten().filter_map(|w| {
             let (id, root) = (text(w, "id")?, text(w, "rootCwd").unwrap_or_default());
             let open = self.tabs.tab_of_workspace(id).is_some();
-            let key = manifold_core::path_links::ws_link_key(id);
-            let folder = config.map(|c| manifold_core::path_links::effective_path(c, root, &key));
+            let key = trunkr_core::path_links::ws_link_key(id);
+            let folder = config.map(|c| trunkr_core::path_links::effective_path(c, root, &key));
             Some(serde_json::json!({"name": text(w, "name"), "folder": folder, "open": open}))
         });
         let folder = self.pane_folder(pane);
@@ -3101,7 +3101,7 @@ impl Workspace {
             "workspaces": context_list(workspaces.collect()),
         });
         // #1091: the saved workspace's About and the version `update_workspace_about` takes.
-        if manifold_core::agent_tools::about_on() {
+        if trunkr_core::agent_tools::about_on() {
             let id = tab.and_then(|t| t.workspace_id.as_deref());
             context["about"] = match id.filter(|id| workspace.is_some() && !about_held(id, cx)) {
                 Some(id) => {
@@ -3112,7 +3112,7 @@ impl Workspace {
                 None => serde_json::Value::Null,
             };
         }
-        if manifold_core::flags::Flags::this_build().port_forwards {
+        if trunkr_core::flags::Flags::this_build().port_forwards {
             context["port_forwards"] = context_list(self.forwards_for_agent(cx));
         }
         // #815: where theme files go (its AGENTS.md says how), those read good, the one in use.
@@ -3132,7 +3132,7 @@ impl Workspace {
     fn forwards_for_agent(&self, cx: &App) -> Vec<serde_json::Value> {
         use crate::port_forward::{PortForwards, Status};
         let forwards = crate::port_forward::forwards(cx);
-        let parsed = forwards.iter().filter_map(|f| manifold_core::port_forward::parse(f).ok());
+        let parsed = forwards.iter().filter_map(|f| trunkr_core::port_forward::parse(f).ok());
         let status =
             |id: &str| cx.try_global::<PortForwards>().map_or(Status::Off, |p| p.status(id));
         parsed
@@ -3210,12 +3210,12 @@ impl Workspace {
             return;
         }
         // When: a message waits while the user types there (#761).
-        self.typed_at.insert(id, manifold_core::clock::epoch_now_ms());
+        self.typed_at.insert(id, trunkr_core::clock::epoch_now_ms());
         // An agent's helper stays its while that agent lives: the user answers it, and the agent
         // that handed off may still give it more work and read what it wrote. Once the helper's
         // Claude ended, the pane is the user's again.
         let ended = self.pulse_of(id, cx).is_some_and(|p| {
-            p.status == manifold_pulse::Status::Exited || p.key == Some(manifold_pulse::Key::Idle)
+            p.status == trunkr_pulse::Status::Exited || p.key == Some(trunkr_pulse::Key::Idle)
         });
         if (ended || self.started.get(&id).is_none_or(|s| !s.helper)) && self.drop_started(id) {
             self.refresh_queue(id, cx);
@@ -3229,7 +3229,7 @@ impl Workspace {
         let Some(gone) = self.started.remove(&id) else { return false };
         let Some(root) = self.launcher.queue_root() else { return false };
         for entry in &gone.queued {
-            let _ = manifold_pulse::queue::remove(&root, &layout::leaf_id(id), entry);
+            let _ = trunkr_pulse::queue::remove(&root, &layout::leaf_id(id), entry);
         }
         !gone.queued.is_empty()
     }
@@ -3296,7 +3296,7 @@ impl Workspace {
         // card shows it: no control, bidi or zero-width character.
         let from = self.pane_label(pane).to_string();
         let lead = format!("From the agent in pane \"{from}\": {text}");
-        let Some(line) = manifold_pulse::send::agent_line(&lead) else {
+        let Some(line) = trunkr_pulse::send::agent_line(&lead) else {
             return self.refuse(pane, &reply, "Nothing to send.");
         };
         // Its own helper's send says itself why it waits or goes not (a brief not yet typed).
@@ -3308,7 +3308,7 @@ impl Workspace {
         if self.send_route(target, cx).is_none() {
             return self.refuse(pane, &reply, super::helpers::NO_AGENT);
         }
-        if manifold_pulse::wait::wait_kind_of(self.pulse_of(target, cx).as_ref()).is_some() {
+        if trunkr_pulse::wait::wait_kind_of(self.pulse_of(target, cx).as_ref()).is_some() {
             return self.refuse(pane, &reply, super::helpers::NEEDS_YOU);
         }
         self.put_card(pane, Card::SendToPane { target, name, line, until }, Some(reply), cx);
@@ -3473,7 +3473,7 @@ impl Workspace {
     pub(super) fn name_taken(&self, pane: PaneId, name: &str) -> bool {
         let (me, name) = (layout::leaf_id(pane), name.to_lowercase());
         let torn_off = self.detached.panes.values().map(|d| &d.leaf);
-        let leaves = self.tabs.iter().flat_map(manifold_core::tree::all_leaves).chain(torn_off);
+        let leaves = self.tabs.iter().flat_map(trunkr_core::tree::all_leaves).chain(torn_off);
         let text = |leaf: &serde_json::Value, key: &str| leaf.get(key)?.as_str().map(str::to_owned);
         leaves
             .filter(|leaf| text(leaf, "id").as_deref() != Some(me.as_str()))
@@ -3568,7 +3568,7 @@ impl Workspace {
         if !self.tabs.split_beside(pane, Dir::Row, id, &PaneLaunch::default()) {
             return Err(self.no_split_why(pane, "Not opened"));
         }
-        let stored = manifold_core::browser_pane::stored_url(&url);
+        let stored = trunkr_core::browser_pane::stored_url(&url);
         self.tabs.set_browser(id, serde_json::json!({"url": stored}));
         self.browsers.first_url.insert(id, url);
         self.unmaximize_tab_of(pane);
@@ -3756,7 +3756,7 @@ impl Workspace {
             .bg(hsla(t.bg_elev))
             .border_1()
             .border_color(hsla(t.border_active))
-            .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .shadow(vec![shadow(tokens::SHADOW_POPOVER)]);
         // A notice counts down only while all of it is on screen (#951): its seconds and Cancel.
         let card = card.when(ask.countdown.is_some(), |card| {
@@ -3979,7 +3979,7 @@ impl Workspace {
             // In the home folder, as the picker's SSH pane; no account of this computer's.
             Some((id, _)) => PaneLaunch {
                 ssh: Some(serde_json::json!({"kind": "profile", "id": id})),
-                cwd: dirs::home_dir(),
+                cwd: trunkr_config::paths::home_dir(),
                 ..PaneLaunch::default()
             },
             None => PaneLaunch { cwd: Some(cwd), ..source },
@@ -4101,10 +4101,10 @@ pub(super) mod tests {
     use crate::config::AppConfig;
     use crate::pane::Shell;
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use manifold_core::agent_tools::{ALLOW_ALL, ALLOWED};
-    use manifold_core::layout::Tabs;
-    use manifold_core::palette::ThemeId;
-    use manifold_core::shell::PaneLaunch;
+    use trunkr_core::agent_tools::{ALLOW_ALL, ALLOWED};
+    use trunkr_core::layout::Tabs;
+    use trunkr_core::palette::ThemeId;
+    use trunkr_core::shell::PaneLaunch;
 
     /// One tab with pane 1, whose shell never started; the agent tools' plugin goes in `data`.
     fn setup<'a>(
@@ -4121,9 +4121,8 @@ pub(super) mod tests {
         count: u64,
         root: Option<&Path>,
     ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
-        let mut file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let mut file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         // A shell every machine has: the system one is $SHELL or zsh, which a CI container lacks.
         let shell = if cfg!(windows) { "cmd" } else { "sh" };
         let settings = file.config.entry("settings").or_insert_with(|| serde_json::json!({}));
@@ -4133,10 +4132,10 @@ pub(super) mod tests {
             file.config.insert("workspaces".into(), w1);
         }
         let launcher = crate::launch::Launcher::new(&file.config, None, Some(data));
-        let flag = manifold_core::flags::Flags::this_build().agent_tools;
+        let flag = trunkr_core::flags::Flags::this_build().agent_tools;
         assert_eq!(launcher.agent_tools().is_some(), flag);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
             cx.set_global(crate::theme::ActiveTheme::builtin(ThemeId::default()));
         });
@@ -4151,7 +4150,7 @@ pub(super) mod tests {
                 let shell = Shell::start_pane(
                     Err(none()),
                     Some(none()),
-                    manifold_core::theme_file::Palette::builtin(ThemeId::default()),
+                    trunkr_core::theme_file::Palette::builtin(ThemeId::default()),
                 )
                 .unwrap();
                 (*id, launch.clone(), shell)
@@ -4160,7 +4159,7 @@ pub(super) mod tests {
             if root.is_some() {
                 let tree = serde_json::json!({"type": "leaf", "id": "pane-1"});
                 let workspace_id = Some("w1".to_owned());
-                let tab = manifold_core::session::Tab {
+                let tab = trunkr_core::session::Tab {
                     title: "W1".into(),
                     tree,
                     workspace_id,
@@ -4459,7 +4458,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn answering_an_ssh_login_keeps_the_read_back(cx: &mut TestAppContext) {
         use gpui::EntityInputHandler;
-        use manifold_core::ssh_guard::{SshGuards, init_steps};
+        use trunkr_core::ssh_guard::{SshGuards, init_steps};
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, here.path());
         let command = "echo agent-ran";
@@ -4469,7 +4468,7 @@ pub(super) mod tests {
         // A pane on the script beside the asking one, as `run_beside` puts it, with the keys.
         let start = |cx: &mut VisualTestContext| {
             let launch = crate::launch::Launch {
-                spec: manifold_term::SpawnSpec {
+                spec: trunkr_term::SpawnSpec {
                     program: "/bin/sh".into(),
                     args: vec!["-c".into(), script.into()],
                     cwd: here.path().to_path_buf(),
@@ -4482,11 +4481,9 @@ pub(super) mod tests {
                 held: None,
                 keep: None,
             };
-            let shell = Shell::start(
-                launch,
-                manifold_core::theme_file::Palette::builtin(ThemeId::default()),
-            )
-            .unwrap();
+            let shell =
+                Shell::start(launch, trunkr_core::theme_file::Palette::builtin(ThemeId::default()))
+                    .unwrap();
             cx.update(|window, cx| {
                 let new = view.update(cx, |ws, cx| {
                     let new = ws.tabs.next_pane_id();
@@ -4593,7 +4590,7 @@ pub(super) mod tests {
             });
             crate::config::set_setting(cx, "portForwards", serde_json::json!([db]));
         });
-        let pane = manifold_core::agent_tools::PaneAsk {
+        let pane = trunkr_core::agent_tools::PaneAsk {
             ssh: Some("Box".into()),
             command: None,
             name: None,
@@ -4683,7 +4680,7 @@ pub(super) mod tests {
     fn a_run_a_setting_allowed_runs_once_and_is_not_confirmed(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, here.path());
-        let key = std::sync::Arc::new(manifold_secrets::SafeStorage::with_random_key());
+        let key = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
         cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(key)));
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOW_ALL, true.into()));
         let cwd = here.path().to_path_buf();
@@ -4700,7 +4697,7 @@ pub(super) mod tests {
                 "confirmed on this device"
             );
             let saved = &cx.global::<AppConfig>().0.config;
-            let entries = manifold_core::confirmed_commands::entries(saved);
+            let entries = trunkr_core::confirmed_commands::entries(saved);
             assert!(entries.is_empty(), "sealed into the config: {entries:?}");
             // Any later start holds it back again.
             let ws = view.read(cx);
@@ -4820,7 +4817,7 @@ pub(super) mod tests {
 
     /// #556: with `ssh` the new pane is an SSH pane on that profile. Asked on a card that names
     /// the server, under Allow all and a plain Allow of run_in_pane too: it logs in with what
-    /// Manifold keeps. Only run_in_pane's sealed Allow lets it through, to a server the user
+    /// Trunkr keeps. Only run_in_pane's sealed Allow lets it through, to a server the user
     /// agreed to on a card as it connects now (#663).
     #[gpui::test]
     fn run_in_pane_with_ssh_opens_an_ssh_pane_on_the_profile(cx: &mut TestAppContext) {
@@ -4884,7 +4881,7 @@ pub(super) mod tests {
         let started =
             serde_json::json!([{"name": name, "command": "tail -f app.log", "ssh": "Box"}]);
         assert_eq!(context["started_panes"], started);
-        let storage = std::sync::Arc::new(manifold_secrets::SafeStorage::with_random_key());
+        let storage = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
         cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(storage)));
         let plain = serde_json::json!({RUN_IN_PANE: true});
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, plain));
@@ -5214,7 +5211,7 @@ pub(super) mod tests {
     /// the notices reached waits again, and no other, whose press would be lost for nothing.
     #[gpui::test]
     fn a_notice_that_goes_makes_the_cards_under_it_wait_again(cx: &mut TestAppContext) {
-        use manifold_pulse::display::{Notice, NoticeKind};
+        use trunkr_pulse::display::{Notice, NoticeKind};
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
@@ -5225,7 +5222,7 @@ pub(super) mod tests {
         assert_eq!(placed(&view, 2, cx), Some(true));
         let notice = Notice { kind: NoticeKind::Done, body: "Done".into(), color: 0 };
         change(&view, cx, |ws, _, _| {
-            ws.notices.show("pane-1", "One", notice, manifold_ui::mono_ms());
+            ws.notices.show("pane-1", "One", notice, trunkr_ui::mono_ms());
         });
         std::thread::sleep(ASK_GUARD);
         draw(cx);
@@ -5245,7 +5242,7 @@ pub(super) mod tests {
     /// and back up once the questions are answered.
     #[gpui::test]
     fn notices_at_the_top_right_go_under_the_questions(cx: &mut TestAppContext) {
-        use manifold_pulse::display::{Notice, NoticeKind};
+        use trunkr_pulse::display::{Notice, NoticeKind};
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
@@ -5257,7 +5254,7 @@ pub(super) mod tests {
         assert_eq!(placed(&view, 1, cx), Some(false), "not in the stack");
         let notice = Notice { kind: NoticeKind::Done, body: "Done".into(), color: 0 };
         change(&view, cx, |ws, _, _| {
-            ws.notices.show("pane-2", "Two", notice, manifold_ui::mono_ms());
+            ws.notices.show("pane-2", "Two", notice, trunkr_ui::mono_ms());
         });
         // The stack's place is the last frame's: the notices take it in the next.
         draw(cx);
@@ -5275,7 +5272,7 @@ pub(super) mod tests {
     /// under it, and no notice lies over its words or buttons.
     #[gpui::test]
     fn notices_at_the_top_right_go_under_a_question_at_its_pane(cx: &mut TestAppContext) {
-        use manifold_pulse::display::{Notice, NoticeKind};
+        use trunkr_pulse::display::{Notice, NoticeKind};
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, here.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
@@ -5284,7 +5281,7 @@ pub(super) mod tests {
         assert_eq!(placed(&view, 2, cx), Some(true), "not at its pane");
         let notice = Notice { kind: NoticeKind::Done, body: "Done".into(), color: 0 };
         change(&view, cx, |ws, _, _| {
-            ws.notices.show("pane-1", "One", notice, manifold_ui::mono_ms());
+            ws.notices.show("pane-1", "One", notice, trunkr_ui::mono_ms());
         });
         // The card's place is the last frame's: the notices take it in the next.
         draw(cx);
@@ -5378,8 +5375,8 @@ pub(super) mod tests {
     fn an_ask_card_passes_the_base_chrome_to_its_tooltips(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, here.path());
-        let mut own = manifold_core::theme_file::Palette::builtin(ThemeId::Nord);
-        own.chrome.accent = manifold_core::chrome::Rgba::hex(0x4caf7a);
+        let mut own = trunkr_core::theme_file::Palette::builtin(ThemeId::Nord);
+        own.chrome.accent = trunkr_core::chrome::Rgba::hex(0x4caf7a);
         cx.update(|_, cx| crate::theme::activate(own, Some("forest".into()), cx));
         change(&view, cx, |ws, _, cx| ws.put_card(2, Card::Held("echo hi".into()), None, cx));
         draw(cx);
@@ -5532,9 +5529,9 @@ pub(super) mod tests {
     ) {
         let claude = cx.update(|_, cx| view.read(cx).panes[&pane].view.clone());
         cx.update(|_, cx| {
-            let ready = manifold_pulse::PulseInfo {
-                status: manifold_pulse::Status::Idle,
-                key: Some(manifold_pulse::Key::Ready),
+            let ready = trunkr_pulse::PulseInfo {
+                status: trunkr_pulse::Status::Idle,
+                key: Some(trunkr_pulse::Key::Ready),
                 ..Default::default()
             };
             claude.update(cx, |pane, cx| pane.set_status(ready, cx));
@@ -5553,11 +5550,11 @@ pub(super) mod tests {
     fn pulse(
         view: &Entity<Workspace>,
         pane: PaneId,
-        status: manifold_pulse::Status,
-        key: manifold_pulse::Key,
+        status: trunkr_pulse::Status,
+        key: trunkr_pulse::Key,
         cx: &mut VisualTestContext,
     ) {
-        let info = manifold_pulse::PulseInfo { status, key: Some(key), ..Default::default() };
+        let info = trunkr_pulse::PulseInfo { status, key: Some(key), ..Default::default() };
         let view = cx.update(|_, cx| view.read(cx).panes[&pane].view.clone());
         cx.update(|_, cx| view.update(cx, |pane, cx| pane.set_status(info, cx)));
     }
@@ -5573,7 +5570,7 @@ pub(super) mod tests {
     /// One look of a send or a wait, and the Enter's pause after a typed line.
     fn tick(cx: &mut VisualTestContext) {
         cx.run_until_parked();
-        let gap = manifold_pulse::send::SUBMIT_GAP_MS;
+        let gap = trunkr_pulse::send::SUBMIT_GAP_MS;
         cx.executor().advance_clock(Duration::from_millis(gap));
         cx.run_until_parked();
     }
@@ -5645,7 +5642,7 @@ pub(super) mod tests {
         let heard = asked(&view, send_2(&name), cx);
         assert_eq!(typed(cx), line);
         change(&view, cx, |ws, _, _| {
-            ws.typed_at.insert(2, manifold_core::clock::epoch_now_ms());
+            ws.typed_at.insert(2, trunkr_core::clock::epoch_now_ms());
         });
         claude_shows(&view, 2, &line, cx);
         tick(cx);
@@ -5678,7 +5675,7 @@ pub(super) mod tests {
         assert_eq!(heard.try_recv().unwrap().text, format!("Sent to pane \"{name}\"."));
         assert_eq!(typed(cx), format!("{line}\r"));
         // It asks the user something: no message, nothing typed into their question.
-        use manifold_pulse::{Key, Status};
+        use trunkr_pulse::{Key, Status};
         pulse(&view, 2, Status::Waiting, Key::Input, cx);
         let said = done(&view, send_2(&name), cx);
         assert!(said.is_error && said.text.contains("waits for the user"), "{}", said.text);
@@ -5697,7 +5694,7 @@ pub(super) mod tests {
     /// own Enter makes it ask first, #778).
     #[gpui::test]
     fn a_message_waits_until_the_user_has_stopped_typing_there(cx: &mut TestAppContext) {
-        use manifold_core::clock::epoch_now_ms;
+        use trunkr_core::clock::epoch_now_ms;
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, data.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
@@ -5757,7 +5754,7 @@ pub(super) mod tests {
     /// user's key makes the pane theirs.
     #[gpui::test]
     fn a_hand_off_helper_stays_the_agents_while_it_lives(cx: &mut TestAppContext) {
-        use manifold_pulse::{Key, Status};
+        use trunkr_pulse::{Key, Status};
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, data.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
@@ -5794,7 +5791,7 @@ pub(super) mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(cx.update(|_, cx| helper.read(cx).take_sent()), "\r", "the key went in");
         change(view, cx, |ws, _, _| {
-            ws.typed_at.insert(2, manifold_core::clock::epoch_now_ms() - 60_000);
+            ws.typed_at.insert(2, trunkr_core::clock::epoch_now_ms() - 60_000);
         });
     }
 
@@ -5868,7 +5865,7 @@ pub(super) mod tests {
     /// dialog is its answer while Pulse still says working.
     #[gpui::test]
     fn an_enter_on_a_dialog_is_an_answer_while_pulse_says_working(cx: &mut TestAppContext) {
-        use manifold_pulse::{Key, Status};
+        use trunkr_pulse::{Key, Status};
         let data = tempfile::tempdir().unwrap();
         let (view, _, name, cx) = with_helper(cx, data.path());
         pulse(&view, 2, Status::Working, Key::Shell, cx);
@@ -5881,7 +5878,7 @@ pub(super) mod tests {
     /// composer meanwhile is a prompt of the user's own.
     #[gpui::test]
     fn an_enter_at_the_composer_is_a_prompt_while_pulse_says_approval(cx: &mut TestAppContext) {
-        use manifold_pulse::{Key, PulseInfo, Status};
+        use trunkr_pulse::{Key, PulseInfo, Status};
         let data = tempfile::tempdir().unwrap();
         let (view, helper, name, cx) = with_helper(cx, data.path());
         let approval = PulseInfo {
@@ -5901,15 +5898,15 @@ pub(super) mod tests {
     /// the user sends a prompt of their own: the Stop hook would deliver it after theirs.
     #[gpui::test]
     fn a_queued_message_is_taken_back_at_the_users_own_prompt(cx: &mut TestAppContext) {
-        use manifold_pulse::{Key, Status, queue};
+        use trunkr_pulse::{Key, Status, queue};
         let data = tempfile::tempdir().unwrap();
         let (view, _, name, cx) = with_helper(cx, data.path());
-        // In the test's folder, never the user's `~/.manifold`.
+        // In the test's folder, never the user's own.
         let home = data.path().join("home");
         change(&view, cx, |ws, _, _| ws.launcher.set_queues(home, "key"));
         let queued = |cx: &mut VisualTestContext| {
             let root = cx.update(|_, cx| view.read(cx).launcher.queue_root()).unwrap();
-            queue::list(&root, &manifold_core::layout::leaf_id(2)).len()
+            queue::list(&root, &trunkr_core::layout::leaf_id(2)).len()
         };
         pulse(&view, 2, Status::Working, Key::Thinking, cx);
         let said = done(&view, send_2(&name), cx);
@@ -5924,14 +5921,14 @@ pub(super) mod tests {
     /// the app quits.
     #[gpui::test]
     fn a_queued_message_is_taken_back_when_the_helper_becomes_the_users(cx: &mut TestAppContext) {
-        use manifold_pulse::{Key, Status, queue};
+        use trunkr_pulse::{Key, Status, queue};
         let data = tempfile::tempdir().unwrap();
         let (view, _, name, cx) = with_helper(cx, data.path());
         let home = data.path().join("home");
         change(&view, cx, |ws, _, _| ws.launcher.set_queues(home, "key"));
         let queued = |cx: &mut VisualTestContext| {
             let root = cx.update(|_, cx| view.read(cx).launcher.queue_root()).unwrap();
-            queue::list(&root, &manifold_core::layout::leaf_id(2)).len()
+            queue::list(&root, &trunkr_core::layout::leaf_id(2)).len()
         };
         pulse(&view, 2, Status::Working, Key::Thinking, cx);
         let said = done(&view, send_2(&name), cx);
@@ -5975,7 +5972,7 @@ pub(super) mod tests {
         let data = tempfile::tempdir().unwrap();
         let (view, helper, name, cx) = with_helper(cx, data.path());
         change(&view, cx, |ws, _, _| {
-            ws.typed_at.insert(2, manifold_core::clock::epoch_now_ms());
+            ws.typed_at.insert(2, trunkr_core::clock::epoch_now_ms());
         });
         let waiting = asked(&view, send_2(&name), cx);
         tick(cx);
@@ -6045,7 +6042,7 @@ pub(super) mod tests {
     /// answers for it, while a message to it would ask first.
     #[gpui::test]
     fn a_wait_still_answers_for_a_helper_with_a_task_of_the_users(cx: &mut TestAppContext) {
-        use manifold_pulse::{Key, Status};
+        use trunkr_pulse::{Key, Status};
         let data = tempfile::tempdir().unwrap();
         let (view, _, name, cx) = with_helper(cx, data.path());
         pulse(&view, 2, Status::Working, Key::Thinking, cx);
@@ -6067,7 +6064,7 @@ pub(super) mod tests {
     /// limit at the latest. A pane the agent did not start is not waited for.
     #[gpui::test]
     fn wait_for_pane_answers_done_needs_you_or_its_limit(cx: &mut TestAppContext) {
-        use manifold_pulse::{Key, Status};
+        use trunkr_pulse::{Key, Status};
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup_with(cx, data.path(), 2, None);
         super::super::ssh_exit::wait_until_ended(&view, cx);
@@ -6363,7 +6360,7 @@ pub(super) mod tests {
             {"name": "Blog", "folder": "/blog", "open": false}
         ]);
         assert_eq!(context["workspaces"], saved);
-        if manifold_core::flags::Flags::this_build().port_forwards {
+        if trunkr_core::flags::Flags::this_build().port_forwards {
             let db = serde_json::json!({"name": "DB prod", "kind": "local", "port": 8080,
                 "state": "off"});
             assert_eq!(context["port_forwards"], serde_json::json!([db]));
@@ -6407,7 +6404,7 @@ pub(super) mod tests {
         click("Show", cx);
         assert_eq!(cards(&view, cx), 0);
         assert!(!focused(cx), "shown on the click: the document has the keyboard");
-        let agreed = "The user agreed: the file is open in Manifold's Files panel.";
+        let agreed = "The user agreed: the file is open in Trunkr's Files panel.";
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(agreed)));
     }
 
@@ -6438,7 +6435,7 @@ pub(super) mod tests {
         let heard = asked(&view, open(&file), cx);
         assert_eq!(cards(&view, cx), 1);
         click("Show", cx);
-        let agreed = "The user agreed: the file is open in Manifold's Files panel.";
+        let agreed = "The user agreed: the file is open in Trunkr's Files panel.";
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(agreed)));
         cx.update(|_, cx| {
             let files = view.read(cx).files.clone().unwrap();
@@ -6450,7 +6447,7 @@ pub(super) mod tests {
     /// #440: a card, and on Open a browser pane on that page beside the asking pane.
     #[gpui::test]
     fn open_url_opens_a_browser_pane_beside_the_agent(cx: &mut TestAppContext) {
-        if !manifold_core::flags::Flags::this_build().browser_pane {
+        if !trunkr_core::flags::Flags::this_build().browser_pane {
             return;
         }
         let here = tempfile::tempdir().unwrap();
@@ -6462,7 +6459,7 @@ pub(super) mod tests {
         assert!(!asking(&view, 1, cx));
         let new = cx.update(|_, cx| {
             let ws = view.read(cx);
-            let panes = manifold_core::layout::panes(ws.tabs.active());
+            let panes = trunkr_core::layout::panes(ws.tabs.active());
             assert_eq!(panes.len(), 2, "beside it, in its tab");
             let new = panes.into_iter().find(|&id| id != 1).unwrap();
             assert!(ws.is_browser(new));
@@ -6494,7 +6491,7 @@ pub(super) mod tests {
     /// agent; called again for that page, it reloads that pane: no card, no second pane.
     #[gpui::test]
     fn open_url_shows_an_html_file_and_reloads_it_when_called_again(cx: &mut TestAppContext) {
-        if !manifold_core::flags::Flags::this_build().browser_pane {
+        if !trunkr_core::flags::Flags::this_build().browser_pane {
             return;
         }
         let here = tempfile::tempdir().unwrap();
@@ -6502,7 +6499,7 @@ pub(super) mod tests {
         std::fs::create_dir_all(&site).unwrap();
         std::fs::write(site.join("a.html"), "<p>a</p>").unwrap();
         let file = serde_json::json!({"url": site.join("a.html")});
-        let url = manifold_core::agent_tools::open_url_arg(&file, &[]).unwrap();
+        let url = trunkr_core::agent_tools::open_url_arg(&file, &[]).unwrap();
         let (view, cx) = setup(cx, here.path());
         let open = |url: &str| {
             let url = url.to_owned();
@@ -6518,7 +6515,7 @@ pub(super) mod tests {
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(agreed)));
         draw(cx);
         let panes = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| manifold_core::layout::panes(view.read(cx).tabs.active()))
+            cx.update(|_, cx| trunkr_core::layout::panes(view.read(cx).tabs.active()))
         };
         let new = panes(cx).into_iter().find(|&id| id != 1).expect("a browser pane beside it");
         let pane = cx.update(|_, cx| view.read(cx).browser_view(new));
@@ -6534,7 +6531,7 @@ pub(super) mod tests {
         // On Allow (#621) another file opens as an address does: without a card.
         std::fs::write(site.join("b.html"), "<p>b</p>").unwrap();
         let other = serde_json::json!({"url": site.join("b.html")});
-        let other = manifold_core::agent_tools::open_url_arg(&other, &[]).unwrap();
+        let other = trunkr_core::agent_tools::open_url_arg(&other, &[]).unwrap();
         let allow = serde_json::json!({OPEN_URL: true});
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, allow));
         let allowed =
@@ -6546,7 +6543,7 @@ pub(super) mod tests {
     /// #691: a claude.ai artifact's card names its address, and Open shows it beside the agent.
     #[gpui::test]
     fn open_url_shows_a_claude_artifact(cx: &mut TestAppContext) {
-        if !manifold_core::flags::Flags::this_build().browser_pane {
+        if !trunkr_core::flags::Flags::this_build().browser_pane {
             return;
         }
         let here = tempfile::tempdir().unwrap();
@@ -6561,7 +6558,7 @@ pub(super) mod tests {
         assert_eq!(heard.try_recv(), Ok(Outcome::ok(agreed)));
         let stored = cx.update(|_, cx| {
             let ws = view.read(cx);
-            let panes = manifold_core::layout::panes(ws.tabs.active());
+            let panes = trunkr_core::layout::panes(ws.tabs.active());
             let new = panes.into_iter().find(|&id| id != 1).expect("a browser pane beside it");
             ws.tabs.leaf(new).unwrap()["browser"]["url"].clone()
         });
@@ -6572,7 +6569,7 @@ pub(super) mod tests {
     /// names there are, and nothing else of them.
     #[gpui::test]
     fn start_port_forward_asks_for_a_forward_found_by_name(cx: &mut TestAppContext) {
-        let flags = manifold_core::flags::Flags::this_build();
+        let flags = trunkr_core::flags::Flags::this_build();
         if !flags.port_forwards || !flags.agent_tools {
             return;
         }
@@ -6646,7 +6643,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn stop_port_forward_switches_off_what_is_on(cx: &mut TestAppContext) {
         use crate::port_forward::{PortForwards, Status};
-        let flags = manifold_core::flags::Flags::this_build();
+        let flags = trunkr_core::flags::Flags::this_build();
         if !flags.port_forwards || !flags.agent_tools {
             return;
         }
@@ -6655,8 +6652,8 @@ pub(super) mod tests {
         let ssh = serde_json::json!({"kind": "config-host", "host": "bastion"});
         let db = serde_json::json!({"id": "f1", "name": "DB prod", "kind": "local", "port": 8080,
             "host": "db", "hostPort": 5432, "ssh": ssh});
-        let summary = manifold_core::port_forward::summary(
-            &manifold_core::port_forward::parse(&db).expect("a usable forward"),
+        let summary = trunkr_core::port_forward::summary(
+            &trunkr_core::port_forward::parse(&db).expect("a usable forward"),
         );
         cx.update(|_, cx| crate::config::set_setting(cx, "portForwards", serde_json::json!([db])));
         let main = cx.update(|window, _| window.window_handle().downcast::<Workspace>().unwrap());
@@ -6745,9 +6742,9 @@ pub(super) mod tests {
     #[gpui::test]
     fn add_port_forward_asks_adds_and_switches_on(cx: &mut TestAppContext) {
         use crate::port_forward::{PortForwards, Status};
-        use manifold_core::port_forward as pf;
         use serde_json::json;
-        let flags = manifold_core::flags::Flags::this_build();
+        use trunkr_core::port_forward as pf;
+        let flags = trunkr_core::flags::Flags::this_build();
         if !flags.port_forwards || !flags.agent_tools {
             return;
         }
@@ -6769,7 +6766,7 @@ pub(super) mod tests {
             PortForwards::fake_starts(Status::On, cx);
         });
         let add = |args: serde_json::Value| {
-            let ask = manifold_core::agent_tools::add_forward_args(&args).expect("usable");
+            let ask = trunkr_core::agent_tools::add_forward_args(&args).expect("usable");
             let until = Instant::now() + Duration::from_secs(47);
             move |reply| ToolRequest::AddForward { pane: 1, ask, until, reply }
         };
@@ -6891,10 +6888,10 @@ pub(super) mod tests {
     /// not added.
     #[gpui::test]
     fn add_ssh_profile_asks_and_saves_as_settings_does(cx: &mut TestAppContext) {
-        use manifold_core::agent_tools::add_ssh_args;
-        use manifold_core::ssh::DEVICE_KEYS;
         use serde_json::json;
-        if !manifold_core::flags::Flags::this_build().agent_tools {
+        use trunkr_core::agent_tools::add_ssh_args;
+        use trunkr_core::ssh::DEVICE_KEYS;
+        if !trunkr_core::flags::Flags::this_build().agent_tools {
             return;
         }
         let here = tempfile::tempdir().unwrap();
@@ -6972,14 +6969,14 @@ pub(super) mod tests {
 
     /// An `add_ssh_profile` of pane 1's agent.
     fn add_ssh(args: serde_json::Value) -> impl FnOnce(crate::agent_tools::Reply) -> ToolRequest {
-        let ask = manifold_core::agent_tools::add_ssh_args(&args).expect("usable");
+        let ask = trunkr_core::agent_tools::add_ssh_args(&args).expect("usable");
         move |reply| ToolRequest::AddSsh { pane: 1, ask, reply }
     }
 
     /// How many SSH profiles there are and this device's key files for them: what an Add saves.
     fn saved_ssh(cx: &mut VisualTestContext) -> (usize, Option<serde_json::Value>) {
         cx.update(|_, cx| {
-            let keys = crate::config::setting_value(cx, manifold_core::ssh::DEVICE_KEYS).cloned();
+            let keys = crate::config::setting_value(cx, trunkr_core::ssh::DEVICE_KEYS).cloned();
             (crate::config::list(cx, "sshProfiles").len(), keys)
         })
     }
@@ -6995,7 +6992,7 @@ pub(super) mod tests {
         });
     }
 
-    /// #724: a folder is no key file: refused with the reason, no card. Nor is a path Manifold
+    /// #724: a folder is no key file: refused with the reason, no card. Nor is a path Trunkr
     /// cannot look at (a relative one), where a folder would pass unseen.
     #[gpui::test]
     fn add_ssh_profile_refuses_a_folder_as_key_file(cx: &mut TestAppContext) {
@@ -7060,7 +7057,7 @@ pub(super) mod tests {
     #[test]
     fn add_ssh_profiles_card_claims_no_port_it_was_not_given() {
         let args = serde_json::json!({"host": "box.lan", "user": "me"});
-        let ask = manifold_core::agent_tools::add_ssh_args(&args).expect("usable");
+        let ask = trunkr_core::agent_tools::add_ssh_args(&args).expect("usable");
         let says = ["Host box.lan", "User me", "Name box.lan"];
         assert_eq!(card_text(&Card::AddSsh(ask)).1, says);
     }
@@ -7074,7 +7071,7 @@ pub(super) mod tests {
             serde_json::json!({"host": "good.lan@evil.lan"}),
             serde_json::json!({"host": "evil.lan", "name": "deploy@good.lan Host good.lan"}),
         ] {
-            let ask = manifold_core::agent_tools::add_ssh_args(&args).expect("usable");
+            let ask = trunkr_core::agent_tools::add_ssh_args(&args).expect("usable");
             let (title, lines, _) = card_text(&Card::AddSsh(ask));
             assert_eq!((title.as_str(), lines[0].as_str()), ("Add SSH profile?", "Host evil.lan"));
         }
@@ -7103,7 +7100,7 @@ pub(super) mod tests {
         set_profiles(serde_json::json!([{"id": "p1", "name": "web", "host": "web.lan"}]), cx);
         let args = serde_json::json!({"name": "API", "ssh": "web", "port": 3000,
             "host": "127.0.0.1", "host_port": 3000});
-        let ask = manifold_core::agent_tools::add_forward_args(&args).expect("usable");
+        let ask = trunkr_core::agent_tools::add_forward_args(&args).expect("usable");
         let until = Instant::now() + Duration::from_secs(47);
         let forward =
             asked(&view, |reply| ToolRequest::AddForward { pane: 1, ask, until, reply }, cx);
@@ -7181,7 +7178,7 @@ pub(super) mod tests {
         let want = ["Host", "Port", "User", "Key file", "Name"].map(Some);
         assert_eq!(labels, want);
         // A server that is no profile has its rows too (#747).
-        use manifold_core::ssh::{Destination, SshRef};
+        use trunkr_core::ssh::{Destination, SshRef};
         let config = SshRef::ConfigHost { host: "bastion".into() };
         assert_eq!(ref_login(&config, &[]).unwrap(), ["Host bastion"]);
         let typed = Destination { host: "h.lan".into(), user: Some("me".into()), port: Some(2222) };
@@ -7194,7 +7191,7 @@ pub(super) mod tests {
     fn a_remote_forwards_card_says_the_server_reaches_this_pc() {
         let args = serde_json::json!({"name": "Dev", "ssh": "web-1", "port": 9000,
             "kind": "remote", "host_port": 3000});
-        let ask = manifold_core::agent_tools::add_forward_args(&args).expect("usable");
+        let ask = trunkr_core::agent_tools::add_forward_args(&args).expect("usable");
         let card = Card::AddForward {
             forward: ask.forward,
             server: "web-1".into(),
@@ -7223,15 +7220,15 @@ pub(super) mod tests {
         assert!(off.is_error && off.text.contains("Pulse is off"), "{off:?}");
         assert!(!asking(&view, 1, cx), "refused: the question is free");
         cx.update(|_, cx| {
-            let config = data.path().join("manifold.config.json");
-            let file = manifold_config::store::ConfigFile::open(
+            let config = data.path().join(trunkr_core::names::CONFIG_FILE);
+            let file = trunkr_config::store::ConfigFile::open(
                 &config,
-                manifold_config::repair::Platform::current(),
+                trunkr_config::repair::Platform::current(),
             );
             cx.set_global(AppConfig(file));
             cx.set_global(crate::pulse::PulseSettings(serde_json::json!({"enabled": true})));
         });
-        let briefs = data.path().join(manifold_pulse::handoff::HANDOFFS_DIR);
+        let briefs = data.path().join(trunkr_pulse::handoff::HANDOFFS_DIR);
         let kept = || std::fs::read_dir(&briefs).map_or(0, |d| d.count());
         assert!(!done(&view, hand("# Fix login\nsteps"), cx).is_error);
         assert_eq!((cards(&view, cx), kept()), (1, 1));
@@ -7246,7 +7243,7 @@ pub(super) mod tests {
         // install is `claude.cmd`).
         let path = std::env::var("PATH").unwrap_or_default();
         let claude =
-            manifold_core::shell::find_in_path("claude", &path, None, cfg!(windows), Path::is_file);
+            trunkr_core::shell::find_in_path("claude", &path, None, cfg!(windows), Path::is_file);
         if claude.is_some() {
             return;
         }
@@ -7292,7 +7289,7 @@ pub(super) mod tests {
             let panes = serde_json::from_value::<Vec<serde_json::Value>>(panes).unwrap();
             let panes = panes
                 .iter()
-                .map(|p| manifold_core::agent_tools::PaneAsk {
+                .map(|p| trunkr_core::agent_tools::PaneAsk {
                     ssh: p.get("ssh").and_then(|s| s.as_str()).map(Into::into),
                     command: p.get("command").and_then(|s| s.as_str()).map(Into::into),
                     name: p.get("name").and_then(|s| s.as_str()).map(Into::into),
@@ -7392,7 +7389,7 @@ pub(super) mod tests {
             assert_eq!(saved.len(), 1);
             assert_eq!(saved[0]["name"], "api");
             let tree = &saved[0]["tree"];
-            let leaves = manifold_core::tree::all_leaves(tree);
+            let leaves = trunkr_core::tree::all_leaves(tree);
             assert_eq!(leaves.len(), 4);
             assert_eq!(leaves[1]["ssh"], serde_json::json!({"kind": "profile", "id": "p1"}));
             assert_eq!(leaves[1]["name"], "prod", "its header's name");
@@ -7418,7 +7415,7 @@ pub(super) mod tests {
                 })
             })
         };
-        let max = manifold_core::workspaces::MAX_WORKSPACES;
+        let max = trunkr_core::workspaces::MAX_WORKSPACES;
         let full = |reply| ToolRequest::CreateWorkspace {
             pane: 1,
             name: "new".into(),
@@ -7442,7 +7439,7 @@ pub(super) mod tests {
     /// command; once `ssh_run` is allowed on that server in the pane, a test asks nothing.
     #[gpui::test]
     fn a_login_test_asks_and_its_yes_allows_nothing_more(cx: &mut TestAppContext) {
-        if !manifold_core::flags::Flags::this_build().agent_tools {
+        if !trunkr_core::flags::Flags::this_build().agent_tools {
             return;
         }
         let here = tempfile::tempdir().unwrap();
@@ -7507,7 +7504,7 @@ pub(super) mod tests {
     /// asks again.
     #[gpui::test]
     fn ssh_run_asks_once_per_pane_and_server(cx: &mut TestAppContext) {
-        if !manifold_core::flags::Flags::this_build().agent_tools {
+        if !trunkr_core::flags::Flags::this_build().agent_tools {
             return;
         }
         let here = tempfile::tempdir().unwrap();
@@ -7624,7 +7621,7 @@ pub(super) mod tests {
             cx.update(|_, cx| {
                 crate::config::update(cx, |cfg| {
                     let mut cfg = cfg.clone();
-                    manifold_core::ssh::set_device_key(&mut cfg, "p1", key);
+                    trunkr_core::ssh::set_device_key(&mut cfg, "p1", key);
                     cfg
                 })
             })
@@ -7633,8 +7630,8 @@ pub(super) mod tests {
         let _rekeyed = asked(&view, run("box"), cx);
         assert_eq!(cards(&view, cx), 1, "this device's key changed");
         click("No", cx);
-        // A synced key this device refuses (a share, which Electron takes) stops nothing then:
-        // this device's own key is what is checked.
+        // A synced key this device refuses (a share) stops nothing then: this device's own key is
+        // what is checked.
         cx.update(|_, cx| {
             crate::config::update(cx, |cfg| {
                 let mut cfg = cfg.clone();
@@ -7700,14 +7697,14 @@ pub(super) mod tests {
         assert!(without.is_empty(), "{without:?}");
         assert!(has(&ask, OPEN_FOLDER) && has(&ask, CREATE_WORKSPACE), "{ask:?}");
         // What no setting lets through asks too.
-        assert!(has(&ask, manifold_core::agent_tools::SSH_RUN), "{ask:?}");
+        assert!(has(&ask, trunkr_core::agent_tools::SSH_RUN), "{ask:?}");
         // Allow all reaches every tool of ALLOWABLE, never one only its own sealed Allow passes.
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOW_ALL, true.into()));
         let (without, ask) = tools(cx);
         assert!(has(&without, RUN_IN_PANE) && has(&ask, CREATE_WORKSPACE), "{without:?}");
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOW_ALL, false.into()));
         // Forged Allows of create_workspace: no seal, one that does not open, another tool's.
-        let storage = std::sync::Arc::new(manifold_secrets::SafeStorage::with_random_key());
+        let storage = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
         cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(storage)));
         let other = cx.update(|_, cx| super::super::settings::seal_allow(CLOSE_TAB, cx));
         let other = serde_json::json!(other.expect("the test's key seals"));
@@ -7740,8 +7737,8 @@ pub(super) mod tests {
     }
 
     /// #483: with Allow all an agent's card is answered at once, as a click would, and the agent
-    /// hears that the setting allowed it. Manifold's own offer still asks, and so does whatever
-    /// logs in over SSH with what Manifold keeps: `ssh_run` and a port forward (#510).
+    /// hears that the setting allowed it. Trunkr's own offer still asks, and so does whatever
+    /// logs in over SSH with what Trunkr keeps: `ssh_run` and a port forward (#510).
     #[gpui::test]
     fn allow_all_answers_an_agents_card_at_once(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
@@ -7788,7 +7785,7 @@ pub(super) mod tests {
         assert_eq!(cards(&view, cx), 0);
         cx.update(|_, cx| view.update(cx, |ws, cx| ws.put_card(1, Card::CodexTools, None, cx)));
         cx.run_until_parked();
-        assert_eq!(cards(&view, cx), 1, "Manifold's own offer still asks");
+        assert_eq!(cards(&view, cx), 1, "Trunkr's own offer still asks");
     }
 
     /// Allow all never creates a workspace without its card: a workspace syncs,
@@ -7804,7 +7801,7 @@ pub(super) mod tests {
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOW_ALL, true.into()));
         let create = |name: &str| {
             let (name, folder) = (name.to_owned(), folder.clone());
-            let pane = manifold_core::agent_tools::PaneAsk {
+            let pane = trunkr_core::agent_tools::PaneAsk {
                 ssh: None,
                 command: Some("npm run dev".into()),
                 name: None,
@@ -7820,7 +7817,7 @@ pub(super) mod tests {
         assert_eq!(done(&view, create("api"), cx), Outcome::ok(CARD_UP));
         assert_eq!(cards(&view, cx), 1, "the card waits for a click");
         click("No", cx);
-        let storage = std::sync::Arc::new(manifold_secrets::SafeStorage::with_random_key());
+        let storage = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
         cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(storage)));
         // Written by an agent: no seal, one that does not open, another tool's.
         let other = cx.update(|_, cx| super::super::settings::seal_allow(CLOSE_TAB, cx));
@@ -7847,7 +7844,7 @@ pub(super) mod tests {
             let here = crate::config::confirmed_here(cx);
             assert!(!here.contains(&command.to_owned()), "confirmed on this device");
             let saved = &cx.global::<AppConfig>().0.config;
-            let entries = manifold_core::confirmed_commands::entries(saved);
+            let entries = trunkr_core::confirmed_commands::entries(saved);
             assert!(entries.is_empty(), "sealed into the config: {entries:?}");
             let ws = view.read(cx);
             assert!(ws.panes.values().all(|p| p.held.is_none()), "held back at this start");
@@ -7886,12 +7883,12 @@ pub(super) mod tests {
     /// card has left the window.
     #[gpui::test]
     fn window_picture_asks_before_the_agent_gets_a_picture(cx: &mut TestAppContext) {
-        use manifold_core::agent_tools::WINDOW_PICTURE;
+        use trunkr_core::agent_tools::WINDOW_PICTURE;
         let data = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, data.path());
         let picture = |reply| ToolRequest::WindowPicture { pane: 1, reply };
         // Nothing would come of a yes without a data folder: said at once, with no card.
-        let none = Outcome::error("No picture: Manifold runs without a data folder.");
+        let none = Outcome::error("No picture: Trunkr runs without a data folder.");
         assert_eq!(done(&view, picture, cx), none);
         assert_eq!(cards(&view, cx), 0, "a card for no picture");
         // A data folder, and a frame for a test's window, which draws none.
@@ -7921,7 +7918,7 @@ pub(super) mod tests {
 
         // No setting an agent could write lets it through, nor the one for all tools.
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOW_ALL, true.into()));
-        let storage = std::sync::Arc::new(manifold_secrets::SafeStorage::with_random_key());
+        let storage = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
         cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(storage)));
         let other = cx.update(|_, cx| super::super::settings::seal_allow(CLOSE_TAB, cx));
         let other = serde_json::json!(other.expect("the test's key seals"));
@@ -7945,7 +7942,7 @@ pub(super) mod tests {
         assert!(heard.try_recv().is_err() && !folder.exists(), "taken of the card's frame");
         one_frame(cx);
         let outcome = heard.try_recv().expect("the yes gave no picture");
-        let said = "The user agreed: Manifold's window as it is now, 640 x 400 pixels: ";
+        let said = "The user agreed: Trunkr's window as it is now, 640 x 400 pixels: ";
         assert!(!outcome.is_error && outcome.text.starts_with(said), "{outcome:?}");
         let file = outcome.picture.expect("the answer carries no picture");
         assert!(file.starts_with(&folder) && file.is_file(), "{}", file.display());
@@ -7957,7 +7954,7 @@ pub(super) mod tests {
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, own));
         let heard = asked(&view, picture, cx);
         let outcome = heard.try_recv().expect("its own Allow still asked");
-        let said = "Allowed by the user's setting: Manifold's window as it is now, 640 x 400";
+        let said = "Allowed by the user's setting: Trunkr's window as it is now, 640 x 400";
         assert!(!outcome.is_error && outcome.text.starts_with(said), "{outcome:?}");
         assert_eq!(cards(&view, cx), 0);
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
@@ -8070,7 +8067,7 @@ pub(super) mod tests {
         let docs = "Allowed by the user's setting: workspace Docs is open in a tab of its own.";
         assert_eq!(done(&view, open("docs"), cx), Outcome::ok(docs));
         assert_eq!((cards(&view, cx), tabs(&view, cx)), (0, 3));
-        // Its panes would log in to a server with what Manifold keeps: no setting answers that.
+        // Its panes would log in to a server with what Trunkr keeps: no setting answers that.
         let ssh = serde_json::json!({"type": "split", "direction": "row", "children": [
             {"type": "leaf", "id": "a"},
             {"type": "leaf", "id": "b", "ssh": {"kind": "profile", "id": "p1"}},
@@ -8094,7 +8091,7 @@ pub(super) mod tests {
         assert_eq!(cards(&view, cx), 1, "the card waits for a click");
         assert_eq!(tabs(&view, cx), 3);
         click("No", cx);
-        let storage = std::sync::Arc::new(manifold_secrets::SafeStorage::with_random_key());
+        let storage = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
         cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(storage)));
         let plain = serde_json::json!({OPEN_WORKSPACE: true});
         cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, plain));
@@ -8497,7 +8494,7 @@ pub(super) mod tests {
         let (new, name) = run_by(&view, 1, here.path(), cx);
         let heard = asked(&view, close_of(1, &name), cx);
         cx.update(|window, cx| {
-            manifold_ui::confirm(window, cx, "Close?", "Body", "Close", "Cancel", |_, _, _| {})
+            trunkr_ui::confirm(window, cx, "Close?", "Body", "Close", "Cancel", |_, _, _| {})
         });
         notice_time(CLOSE_NOTICE * 2, cx);
         assert_eq!(notice_up(&view, cx), Some(format!("Pane {name} closes in 10 s")));
@@ -8574,7 +8571,7 @@ pub(super) mod tests {
         assert!(tab_panes(&view, cx).contains(&new) && heard.try_recv().is_err());
         click("No", cx);
         // A page it opened, whatever the setting.
-        if !manifold_core::flags::Flags::this_build().browser_pane {
+        if !trunkr_core::flags::Flags::this_build().browser_pane {
             return;
         }
         let url = "http://localhost:5173/";
@@ -8903,7 +8900,7 @@ pub(super) mod tests {
         });
     }
 
-    /// #726: quit right away: "Quit Manifold?" has no pane that never started to ask about.
+    /// #726: quit right away: "Quit Trunkr?" has no pane that never started to ask about.
     #[gpui::test]
     fn quit_counts_no_pane_that_never_started(cx: &mut TestAppContext) {
         let data = tempfile::tempdir().unwrap();
@@ -8939,7 +8936,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn get_context_names_a_block_pane_a_block(cx: &mut TestAppContext) {
         let (view, cx) = crate::workspace::areas::tests::window(cx);
-        let block = manifold_core::window_layout::Block::Prompts;
+        let block = trunkr_core::window_layout::Block::Prompts;
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(block, window, cx)));
         let text = cx.update(|_, cx| view.read(cx).context(1, cx).text);
         let context: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -8956,7 +8953,7 @@ pub(super) mod tests {
         let files = super::super::side_panel::SideTab::Files;
         let before = cx.update(|_, cx| view.read(cx).side_context(files, cx).files);
         assert!(before.is_some(), "the terminal's folder is not known");
-        let block = manifold_core::window_layout::Block::Files;
+        let block = trunkr_core::window_layout::Block::Files;
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(block, window, cx)));
         let after = cx.update(|_, cx| {
             let ws = view.read(cx);
@@ -9171,7 +9168,7 @@ pub(super) mod tests {
         assert_eq!(pulse_folder(None), None);
     }
 
-    /// #445: the offer to add Manifold's tools to Codex is asked once on this device, whatever the
+    /// #445: the offer to add Trunkr's tools to Codex is asked once on this device, whatever the
     /// answer, and not again in this run. (Add writes Codex's real config: never in a test.)
     #[gpui::test]
     fn codex_is_offered_the_tools_once(cx: &mut TestAppContext) {
@@ -9204,7 +9201,7 @@ pub(super) mod tests {
     fn a_synced_start_command_runs_after_one_click(cx: &mut TestAppContext) {
         let here = tempfile::tempdir().unwrap();
         let (view, cx) = setup(cx, here.path());
-        let key = std::sync::Arc::new(manifold_secrets::SafeStorage::with_random_key());
+        let key = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
         cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(key.clone())));
         let command = "echo synced-ran";
         cx.update(|_, cx| {
@@ -9248,7 +9245,7 @@ pub(super) mod tests {
         });
         // The next start: what was saved opens with this device's key, and its panes type it.
         let saved = cx.update(|_, cx| cx.global::<AppConfig>().0.config.clone());
-        let entries = manifold_core::confirmed_commands::entries(&saved);
+        let entries = trunkr_core::confirmed_commands::entries(&saved);
         assert!(!entries.contains(&serde_json::json!(command)), "saved plain: {entries:?}");
         let (pruned, next) = crate::config::confirmed_at_start(&saved, Some(&*key));
         assert_eq!((pruned, next.as_slice()), (None, [command.to_owned()].as_slice()));
@@ -9427,7 +9424,7 @@ pub(super) mod tests {
         let folder = root.path().to_string_lossy().into_owned();
         let told = start(cx);
         assert!(!told.is_error, "{told:?}");
-        let want = format!("saved Manifold workspace \"W1\"; its folder on this device: {folder}");
+        let want = format!("saved Trunkr workspace \"W1\"; its folder on this device: {folder}");
         assert!(told.text.contains(&want), "{}", told.text);
         assert!(told.text.contains("no About yet"), "{}", told.text);
         let about = "Lab VPN configs; the inventory is in ./hosts.";
@@ -9492,7 +9489,7 @@ pub(super) mod tests {
         assert!(!asking(&view, 1, cx), "refused: the pane may ask again");
         let context = done(&view, |reply| ToolRequest::GetContext { pane: 1, reply }, cx);
         let context: serde_json::Value = serde_json::from_str(&context.text).unwrap();
-        if manifold_core::agent_tools::about_on() {
+        if trunkr_core::agent_tools::about_on() {
             assert!(context["about"].is_null(), "{context}");
         }
     }
@@ -9526,7 +9523,7 @@ pub(super) mod tests {
         // What the agent reads of it, with the version an update takes.
         let context = done(&view, |reply| ToolRequest::GetContext { pane: 1, reply }, cx);
         let context: serde_json::Value = serde_json::from_str(&context.text).unwrap();
-        if manifold_core::agent_tools::about_on() {
+        if trunkr_core::agent_tools::about_on() {
             assert_eq!(context["about"], serde_json::json!({"text": second, "version": now}));
         }
     }

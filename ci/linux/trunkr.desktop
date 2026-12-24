@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Trunkr
+Comment=Terminal workspace for shells and coding agents
+Exec=trunkr
+TryExec=trunkr
+Icon=trunkr
+Terminal=false
+StartupWMClass=trunkr
+Categories=System;TerminalEmulator;
+Keywords=terminal;ssh;workspace;

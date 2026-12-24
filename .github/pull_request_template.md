@@ -1,6 +1,6 @@
 ## What and why
 
-<!-- The agreed issue this is for (Closes #…), and what changes for someone using Manifold. -->
+<!-- The agreed issue this is for (Closes #…), and what changes for someone using Trunkr. -->
 
 ## How to test
 

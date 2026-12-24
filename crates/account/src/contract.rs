@@ -2,7 +2,7 @@
 //! anything, and the server's error codes. The server stays the authority on every rule here; these
 //! only catch a typo before a round trip.
 
-use manifold_secrets::is_js_whitespace;
+use trunkr_secrets::is_js_whitespace;
 
 pub const PASSWORD_MIN: usize = 10;
 pub const PASSWORD_MAX: usize = 128;

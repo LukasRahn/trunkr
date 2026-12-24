@@ -1,5 +1,5 @@
 [package]
-name = "manifold_process"
+name = "trunkr_process"
 version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 # `system32`: Windows' own taskkill by its place.
-manifold_core = { path = "../core" }
+trunkr_core = { path = "../core" }
 # The program's lines to the UI thread, which awaits them (the app uses the same crate).
 async-channel = "2"
 

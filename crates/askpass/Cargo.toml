@@ -1,5 +1,5 @@
 [package]
-name = "manifold_askpass"
+name = "trunkr_askpass"
 version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
@@ -9,12 +9,12 @@ license.workspace = true
 # first newline, and the host-key question is several lines. Also the SSH exit relay's console
 # program (`--ssh-relay`, src/relay.rs).
 [[bin]]
-name = "manifold-askpass"
-path = "src/bin/manifold-askpass.rs"
+name = "trunkr-askpass"
+path = "src/bin/trunkr-askpass.rs"
 
 [dependencies]
 # The decisions (`should_answer`, `parse_request`, `relay_reply`): the broker only carries them out.
-manifold_core = { path = "../core" }
+trunkr_core = { path = "../core" }
 serde_json = "1"
 # The lease token. Already built for the OS random source of aes-gcm.
 getrandom = "0.2"

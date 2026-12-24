@@ -1,11 +1,11 @@
-//! The right panel's Files tab (Electron's `files-panel.ts`, gotcha #16): the active workspace's
-//! folder as a tree that reads a folder level when it opens, file operations on its rows' menu,
-//! and the file a click opens, as a document over the panes ([`doc`]). The folder comes from the
-//! workspace id, never from the view: its root on this device, or a folder picked here in the
-//! system's dialog for the session. Every file operation is `manifold_core::workspace_files`',
-//! behind its guards, and runs off the UI thread: a big folder deleted or a slow share stalls no
-//! window. While the panel shows or a file is open, the folder and the file are looked at again
-//! every two seconds, and an open file with nothing unsaved follows the disk.
+//! The right panel's Files tab: the active workspace's folder as a tree that reads a folder level
+//! when it opens, file operations on its rows' menu, and the file a click opens, as a document over
+//! the panes ([`doc`]). The folder comes from the workspace id, never from the view: its root on
+//! this device, or a folder picked here in the system's dialog for the session. Every file
+//! operation is `trunkr_core::workspace_files`', behind its guards, and runs off the UI thread: a
+//! big folder deleted or a slow share stalls no window. While the panel shows or a file is open,
+//! the folder and the file are looked at again every two seconds, and an open file with nothing
+//! unsaved follows the disk.
 
 pub(crate) mod doc;
 
@@ -20,13 +20,13 @@ use gpui::{
     FocusHandle, KeyBinding, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point,
     ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::file_stamp::FileStamp;
-use manifold_core::workspace_files::{
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::file_stamp::FileStamp;
+use trunkr_core::workspace_files::{
     FileError, FileList, FileText, create_file, create_folder, delete, files_root, list_dir,
     on_disk, read_file, rename, safe_resolve, safe_resolve_real,
 };
-use manifold_ui::{
+use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, IconButton, IconKind, MenuFamily, MenuItem, PromptOptions,
     ScrollArea, Tip, chrome, confirm, hsla, open_dialog, open_menu, prompt, toast, toast_refused,
 };
@@ -37,15 +37,15 @@ use crate::workspace::side_panel::{DocEvent, SideContext, SideTabView};
 use doc::{DocOut, FileDoc};
 
 /// Folders picked with "Change folder", per workspace, for this session: the Files tab browses
-/// them, and a pane's printed paths are files of them (Electron's `effectiveRoot`).
+/// them, and a pane's printed paths are files of them.
 #[derive(Default)]
 pub struct PickedRoots(HashMap<String, PathBuf>);
 
 impl gpui::Global for PickedRoots {}
 
 /// The folder workspace `id`'s files are under on this device: one picked this session, else its
-/// own; `None` for a workspace this device has no folder for. From the id, never from a view
-/// (gotcha #16). A plain tab's [`pane_folder_key`] (#485) is its pane's folder, or one picked.
+/// own; `None` for a workspace this device has no folder for. From the id, never from a view. A
+/// plain tab's [`pane_folder_key`] (#485) is its pane's folder, or one picked.
 pub fn effective_root(id: &str, cx: &App) -> Option<PathBuf> {
     let config = cx.try_global::<AppConfig>().map(|c| &c.0.config)?;
     let none = HashMap::new();
@@ -68,7 +68,7 @@ fn pane_folder(id: &str) -> Option<PathBuf> {
     id.strip_prefix(PANE_FOLDER).map(PathBuf::from)
 }
 
-/// How often the folder and the open file are looked at again (Electron watches the folder).
+/// How often the folder and the open file are looked at again.
 // shortcut: a poll of the open folders, not a file system watcher (none is in Cargo.lock); a
 // watcher once trees get deep enough for the listing to cost.
 const POLL: Duration = Duration::from_secs(2);
@@ -988,7 +988,7 @@ impl FilesPanel {
             })
             .when(!active, |d| d.hover(|s| s.bg(hsla(t.hover))))
             .children(chevron)
-            .child(manifold_ui::cut_text(("files-row-name", ix), name.clone()))
+            .child(trunkr_ui::cut_text(("files-row-name", ix), name.clone()))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if dir {
                     this.toggle(&click, cx);
@@ -1133,7 +1133,7 @@ impl Render for FilesPanel {
             .border_b_1()
             .border_color(hsla(t.border_soft()))
             .child(
-                manifold_ui::cut_text("files-title", title)
+                trunkr_ui::cut_text("files-title", title)
                     .text_size(px(tokens::UI_FONT_MD))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(hsla(t.text)),
@@ -1215,7 +1215,7 @@ impl Render for FilesPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_core::workspace_files::FileEntry;
+    use trunkr_core::workspace_files::FileEntry;
 
     fn list(entries: &[(&str, bool)]) -> Option<FileList> {
         let entries =
@@ -1278,9 +1278,9 @@ mod tests {
             std::fs::write(d.path().join("a.txt"), "one\n").unwrap();
         }
         cx.update(|cx| {
-            manifold_ui::init(cx);
-            let platform = manifold_config::repair::Platform::current();
-            let mut file = manifold_config::store::ConfigFile::detached(platform);
+            trunkr_ui::init(cx);
+            let platform = trunkr_config::repair::Platform::current();
+            let mut file = trunkr_config::store::ConfigFile::detached(platform);
             let workspaces = serde_json::json!([
                 {"id": "wa", "name": "Alpha", "rootCwd": dirs[0].path()},
                 {"id": "wb", "name": "Beta", "rootCwd": dirs[1].path()},

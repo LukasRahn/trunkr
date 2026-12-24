@@ -10,12 +10,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use trunkr_core::names;
 
-use manifold_core::palette::ThemeId;
-use manifold_holder::transport::{self, Closer, Conn, Writer};
-use manifold_holder::wire::{self, AppHello, HolderHello, State};
-use manifold_holder::{Spec, client, launch};
-use manifold_term::{Remote, Terminal, WindowSize};
+use trunkr_core::palette::ThemeId;
+use trunkr_holder::transport::{self, Closer, Conn, Writer};
+use trunkr_holder::wire::{self, AppHello, HolderHello, State};
+use trunkr_holder::{Spec, client, launch};
+use trunkr_term::{Remote, Terminal, WindowSize};
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -87,7 +88,7 @@ impl Holder {
                 .unwrap();
         }
         let address = if cfg!(windows) {
-            format!(r"\\.\pipe\manifold-holder-{}", hex())
+            format!(r"\\.\pipe\{}{}", names::HOLDER_PIPE, hex())
         } else {
             folder.path().join("h.sock").to_string_lossy().into_owned()
         };
@@ -105,9 +106,9 @@ impl Holder {
             cell_height: 16,
             theme: "graphite".into(),
         };
-        let mut command = Command::new(env!("CARGO_BIN_EXE_manifold-holder"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_trunkr-holder"));
         if let Some(ms) = first_attach_ms {
-            command.env("MANIFOLD_HOLDER_FIRST_ATTACH_MS", ms.to_string());
+            command.env("TRUNKR_HOLDER_FIRST_ATTACH_MS", ms.to_string());
         }
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -357,7 +358,7 @@ fn an_attach_hears_the_folder_and_when_the_state_began() {
     // An address without a host is this computer's on every system.
     let at = folder.path().to_string_lossy().replace('\\', "/");
     let at = format!("file:///{}", at.trim_start_matches('/'));
-    let asks = r#"manifold;{"k":"input","label":"Needs input"}"#;
+    let asks = format!(r#"{}{{"k":"input","label":"Needs input"}}"#, names::PULSE_OSC);
     let line = format!("\x1b]7;{at}\x07\x1b]777;{asks}\x07told\r\n");
     std::fs::write(&said, line).unwrap();
     let print = if cfg!(windows) { "type" } else { "cat" };
@@ -468,7 +469,7 @@ fn a_holder_refuses_a_spec_it_cannot_serve() {
         cell_height: 16,
         theme: "graphite".into(),
     };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_manifold-holder"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_trunkr-holder"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -492,7 +493,7 @@ fn a_holder_refuses_a_spec_it_cannot_serve() {
 fn process(pid: u32) -> Option<(u32, u64)> {
     #[cfg(windows)]
     {
-        manifold_askpass::peer::root(pid)
+        trunkr_askpass::peer::root(pid)
     }
     // SAFETY: signal 0 only asks whether the process is there.
     #[cfg(unix)]
@@ -535,7 +536,7 @@ fn launch_and_kill(read: bool, settle: bool) {
         cell_height: 16,
         theme: "graphite".into(),
     };
-    let binary = PathBuf::from(env!("CARGO_BIN_EXE_manifold-holder"));
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-holder"));
     let started = launch::start(&binary, &spec).expect("it starts");
     let (holder, program) = (started.holder, started.program);
     let (alive, running) = (process(holder), process(program));
@@ -608,7 +609,7 @@ fn a_holder_launched_ends_with_a_kill_before_anything_was_read() {
 /// run: macOS runs that as a script of `/bin/sh` instead.
 #[test]
 fn only_a_holder_answers_the_probe() {
-    let binary = PathBuf::from(env!("CARGO_BIN_EXE_manifold-holder"));
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-holder"));
     launch::probe(&binary).expect("a holder answers");
     let folder = tempfile::tempdir().unwrap();
     let none = folder.path().join(if cfg!(windows) { "none.exe" } else { "none" });

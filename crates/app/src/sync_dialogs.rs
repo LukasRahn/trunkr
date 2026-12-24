@@ -1,8 +1,7 @@
-//! Settings Sync's flows and their dialogs (Electron's `settings-sync.ts` and
-//! `settings-sync-dialogs.ts` at 1d9af70f): set up, unlock, the reset for a user who lost both
+//! Settings Sync's flows and their dialogs: set up, unlock, the reset for a user who lost both
 //! secrets, sync now, disable and trust, and the question about another account's entries (#285).
-//! One flow at a time; each says how it ended in a toast, a failed setup or reset through one
-//! table (`manifold_sync::copy::setup_error_text`).
+//! One flow at a time; each says how it ended in a toast, a failed setup or reset through one table
+//! (`trunkr_sync::copy::setup_error_text`).
 
 use std::rc::Rc;
 
@@ -10,18 +9,18 @@ use gpui::{
     AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, SharedString, Window, div,
     prelude::*, px,
 };
-use manifold_account::AuthStatus;
-use manifold_account::copy::address_unconfirmed;
-use manifold_core::chrome::tokens;
-use manifold_core::dialog::ChoiceKind;
-use manifold_core::onboarding::COMMUNITY_DISCORD_URL;
-use manifold_sync::copy::{
+use trunkr_account::AuthStatus;
+use trunkr_account::copy::address_unconfirmed;
+use trunkr_core::chrome::tokens;
+use trunkr_core::dialog::ChoiceKind;
+use trunkr_core::onboarding::COMMUNITY_DISCORD_URL;
+use trunkr_sync::copy::{
     FOREIGN_NOT_REMOVED, FOREIGN_TIP, Flow, MemoryAction, MovedQuestion, REPLACE_BODY,
     foreign_label, moved_question, passphrase_problem, setup_error_text,
 };
-use manifold_sync::manager::{Moved, Note, Secret, SetupError, SyncManager};
-use manifold_sync::report;
-use manifold_ui::{
+use trunkr_sync::manager::{Moved, Note, Secret, SetupError, SyncManager};
+use trunkr_sync::report;
+use trunkr_ui::{
     Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Choice, DialogOptions, Size,
     TextField, TextFieldOptions, Tip, chrome, confirm, hsla, open_card, open_dialog, toast,
     toast_refused,
@@ -199,8 +198,8 @@ impl Render for RecoveryKey {
                     .bg(hsla(t.bg))
                     .border_1()
                     .border_color(hsla(t.border))
-                    .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
-                    .font_family(manifold_ui::mono_font())
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+                    .font_family(trunkr_ui::mono_font())
                     .text_size(px(tokens::UI_FONT_MD))
                     .text_color(hsla(t.text))
                     .child(self.key.clone()),
@@ -299,7 +298,7 @@ impl Render for UnlockContent {
         let this = cx.weak_entity();
         let pass = self.kind == Secret::Passphrase;
         let options = [("Passphrase", pass), ("Recovery key", !pass)];
-        let kinds = manifold_ui::segmented("unlock-kind", &options, &t, move |i, window, cx| {
+        let kinds = trunkr_ui::segmented("unlock-kind", &options, &t, move |i, window, cx| {
             let kind = if i == 0 { Secret::Passphrase } else { Secret::Recovery };
             let _ = this.update(cx, |this, cx| {
                 this.kind = kind;
@@ -493,7 +492,7 @@ pub fn reset(window: &mut Window, cx: &mut App) {
                 );
             });
         }
-        let body = "Enter your Manifold account password to confirm this reset. This is your \
+        let body = "Enter your Trunkr account password to confirm this reset. This is your \
                     sign-in password, not your sync passphrase.";
         let title = "Confirm your account password";
         crate::account_dialogs::password_dialog(title, body, window, cx, move |pw, window, cx| {
@@ -820,8 +819,8 @@ mod tests {
     use crate::account::testing::Root;
     use crate::sync::tests::signed_in_with_sync;
     use gpui::{Keystroke, TestAppContext, VisualTestContext};
-    use manifold_sync::report::Status;
-    use manifold_ui::OverlayHost;
+    use trunkr_sync::report::Status;
+    use trunkr_ui::OverlayHost;
 
     fn dialogs(cx: &mut VisualTestContext) -> usize {
         cx.update(|window, cx| {
@@ -906,7 +905,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(dialogs(cx), 0);
         assert!(sync(cx, |s| s.unlock_failed && !s.busy()));
-        let shown = sync(cx, |s| manifold_sync::copy::section(&s.state, false, s.unlock_failed));
+        let shown = sync(cx, |s| trunkr_sync::copy::section(&s.state, false, s.unlock_failed));
         assert!(shown.reset);
     }
 
@@ -924,7 +923,7 @@ mod tests {
         cx.update(sync_now);
         cx.run_until_parked();
         assert!(!sync(cx, |s| s.busy()));
-        let shown = sync(cx, |s| manifold_sync::copy::section(&s.state, false, s.unlock_failed));
+        let shown = sync(cx, |s| trunkr_sync::copy::section(&s.state, false, s.unlock_failed));
         assert!(shown.unlock && !shown.reset);
     }
 

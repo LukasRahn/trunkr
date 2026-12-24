@@ -10,10 +10,10 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use manifold_config::paths::is_safe_id;
-use manifold_core::js::{js_space, js_truthy};
-use manifold_core::shell::resolve_spawn_cwd;
 use serde_json::Value;
+use trunkr_config::paths::is_safe_id;
+use trunkr_core::js::{js_space, js_truthy};
+use trunkr_core::shell::resolve_spawn_cwd;
 
 use crate::accounts::profile_dir;
 use crate::memory::mangle_project_dir;
@@ -167,8 +167,8 @@ pub const MAX_TRANSCRIPT_AGE: Duration = Duration::from_secs(29 * 24 * 60 * 60);
 pub struct TranscriptCheck<'a> {
     /// `claudeAccounts` as the config has them now.
     pub accounts: &'a [Value],
-    /// Manifold's home (`~/.manifold`), under which a login account keeps its profile.
-    pub manifold_home: &'a Path,
+    /// Trunkr's folder in the user's home, under which a login account keeps its profile.
+    pub trunkr_home: &'a Path,
     /// The System profile: Claude Code's own folder.
     pub system_dir: &'a Path,
     /// This device's home, where a spawn whose folder is gone starts.
@@ -189,7 +189,7 @@ impl TranscriptCheck<'_> {
         let entry =
             self.accounts.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(id))?;
         match entry.get("kind").and_then(Value::as_str) {
-            Some("login") => profile_dir(self.manifold_home, id),
+            Some("login") => profile_dir(self.trunkr_home, id),
             _ => Some(self.system_dir.to_path_buf()),
         }
     }

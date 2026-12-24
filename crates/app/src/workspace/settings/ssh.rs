@@ -1,7 +1,6 @@
-//! Settings → SSH (Electron's `settings-ssh.ts`, `ssh-profile-dialog.ts`, `ssh-group-dialog.ts`):
-//! the profile list and the group list, one Add button each; Edit and Duplicate open the same
-//! dialog. A dialog saves as its check, so a refusal (a taken name, no keystore for the password)
-//! keeps it open with what was typed. The rules are `manifold_core::ssh_form`.
+//! Settings → SSH: the profile list and the group list, one Add button each; Edit and Duplicate
+//! open the same dialog. A dialog saves as its check, so a refusal (a taken name, no keystore for
+//! the password) keeps it open with what was typed. The rules are `trunkr_core::ssh_form`.
 
 use std::io;
 use std::path::Path;
@@ -15,32 +14,32 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, SharedString,
     Window, div, prelude::*, px, relative,
 };
-use manifold_core::agent_tools::{
+use serde_json::Value;
+use trunkr_core::agent_tools::{
     SSH_TEST_COMMAND, SSH_TEST_SECS, SshRan, host_key_unknown, ssh_test_result,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::ssh;
-use manifold_core::ssh_form::{
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::ssh;
+use trunkr_core::ssh_form::{
     DraftField, PasswordChange, ProfileDraft, advanced_count, draft_from_profile, draft_problem,
     draft_profile, group_meta, missing_members_note, pane_order_line, password_change,
     picked_profiles, profile_meta, remove_profile, remove_profile_text, save_group, save_profile,
     toggle_member,
 };
-use manifold_core::ssh_tmux::{self, HOST_KEY_CHANGED};
-use manifold_secrets::{SafeStorage, encrypt_secret};
-use manifold_ui::{
+use trunkr_core::ssh_tmux::{self, HOST_KEY_CHANGED};
+use trunkr_secrets::{SafeStorage, encrypt_secret};
+use trunkr_ui::{
     Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, Pressed, Size,
     TextArea, TextField, TextFieldOptions, Tip, Validate, chrome, confirm, cut_text, hsla,
     info_tip, open_dialog, open_dialog_handle, toast_refused,
 };
-use serde_json::Value;
 
 use super::{SettingsPanel, card, eyebrow, hash, spot};
 use crate::config::data_dir;
 use crate::workspace::OpenSsh;
 use crate::workspace::Workspace;
 use crate::workspace::saved::new_id;
-use manifold_core::settings_index::row_of;
+use trunkr_core::settings_index::row_of;
 
 fn list(cx: &App, key: &str) -> Vec<Value> {
     crate::config::list(cx, key)
@@ -133,7 +132,7 @@ impl SettingsPanel {
             };
         let duplicate =
             Tip::new(("set-ssh-dup-tip", hash(&id)), "Create a copy of this entry", duplicate);
-        // Keep-alive panes leave `manifold-*` tmux sessions on their host: this lists them.
+        // Keep-alive panes leave the app's tmux sessions on their host: this lists them.
         let sessions = ssh_tmux::keep_alive(p).then(|| {
             let (id, key) = (id.clone(), hash(&id));
             let sessions = Button::new(("set-ssh-sessions", key), "Sessions")
@@ -141,7 +140,7 @@ impl SettingsPanel {
                 .on_press(
                     cx.listener(move |this, _: &Pressed, _, cx| this.toggle_ssh_sessions(&id, cx)),
                 );
-            let tip = "Show the Manifold tmux sessions on this host";
+            let tip = "Show the Trunkr tmux sessions on this host";
             Tip::new(("set-ssh-sessions-tip", key), tip, sessions).into_any_element()
         });
         let in_groups = groups
@@ -223,7 +222,7 @@ impl SettingsPanel {
     }
 }
 
-/// A list entry (`.acct-row`): its name and what it is, its buttons on the right.
+/// A list entry: its name and what it is, its buttons on the right.
 fn entry_row(
     id: impl Into<gpui::ElementId>,
     name: &str,
@@ -245,12 +244,12 @@ fn entry_row(
                 .flex()
                 .flex_col()
                 .child(
-                    manifold_ui::cut_text((id.clone(), "name"), name.to_owned())
+                    trunkr_ui::cut_text((id.clone(), "name"), name.to_owned())
                         .text_size(px(tokens::UI_FONT_MD))
                         .text_color(hsla(t.text)),
                 )
                 .child(
-                    manifold_ui::cut_text((id, "meta"), meta)
+                    trunkr_ui::cut_text((id, "meta"), meta)
                         .mt(px(2.0))
                         .text_size(px(tokens::UI_FONT_XS))
                         .text_color(hsla(t.text_dim)),
@@ -458,7 +457,7 @@ fn ssh_test_run(
 /// Whether key path `file` is known not to be on this device (a profile synced from another one):
 /// its ssh here connects without it (#550).
 fn key_not_here(file: &str) -> bool {
-    let home = dirs::home_dir().unwrap_or_default();
+    let home = trunkr_config::paths::home_dir().unwrap_or_default();
     ssh::key_checkable(file) && !ssh::identity_file_on_disk(file, &home, Path::exists)
 }
 
@@ -487,7 +486,7 @@ impl ProfileForm {
         let init_command = field("e.g. cd /srv/app", &d.init_command, false, cx);
         // As the field shows it: one line, the stored line breaks dropped (#500).
         let shown_init = init_command.read(cx).text(cx).to_string();
-        let dialog = manifold_ui::AreaLook::Dialog;
+        let dialog = trunkr_ui::AreaLook::Dialog;
         let options = cx.new(|cx| TextArea::new(2, &d.extra_options, cx).look(dialog));
         options.update(cx, |a, cx| a.set_placeholder("-J bastion".into(), cx));
         // Only for the synced key: the line says to pick one for this device.
@@ -548,7 +547,7 @@ impl ProfileForm {
     /// to the field it is about.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut d = self.draft(cx);
-        // What the dialog checks alone comes first, as in Electron; the keystore after it.
+        // What the dialog checks alone comes first; the keystore after it.
         if let Some((field, problem)) = draft_problem(&d) {
             return self.refuse(field, problem, window, cx);
         }
@@ -564,8 +563,8 @@ impl ProfileForm {
             return self.refuse(DraftField::Host, problem, window, cx);
         }
         // The synced profile keeps the key file it names (a new one none), which the device that
-        // set it still uses. One this device refuses (a share, which Electron takes) skips the
-        // check and is put back as it was: every spawn checks again.
+        // set it still uses. One this device refuses (a share) skips the check and is put back as
+        // it was: every spawn checks again.
         let stored = profiles.iter().find(|p| text(p, "id") == id);
         let stored = stored.and_then(|p| p.get("identityFile")).cloned();
         let refused =
@@ -599,7 +598,7 @@ impl ProfileForm {
     /// What the password field means for a save or a test: a typed password encrypted as the
     /// keystore stores it. `None`: no keystore, and the reason shows.
     fn password(&mut self, d: &ProfileDraft, cx: &mut Context<Self>) -> Option<PasswordChange> {
-        let enc = if d.password.trim_matches(manifold_core::js::js_space).is_empty() {
+        let enc = if d.password.trim_matches(trunkr_core::js::js_space).is_empty() {
             None
         } else {
             match encrypt(&d.password, cx) {
@@ -618,7 +617,7 @@ impl ProfileForm {
     /// the private key beside it, which ssh needs. The synced key as it is, or a rename alone
     /// would make it this device's own.
     fn key_file(&self, field: Option<String>) -> Option<String> {
-        let home = dirs::home_dir().unwrap_or_default();
+        let home = trunkr_config::paths::home_dir().unwrap_or_default();
         field.filter(|k| !k.is_empty()).map(|k| {
             if Some(&k) == self.synced_key.as_ref() {
                 k
@@ -757,8 +756,8 @@ impl ProfileForm {
 }
 
 /// A typed password encrypted with the keystore, trimmed as JavaScript trims, never stored in the
-/// clear (Electron's `encryptSecret`). The key is the run's data folder's (`--data-dir` too), the
-/// one the panes and Settings Sync open it with.
+/// clear. The key is the run's data folder's (`--data-dir` too), the one the panes and Settings
+/// Sync open it with.
 fn encrypt(password: &str, cx: &App) -> Result<String, String> {
     let storage = data_dir(cx).and_then(|dir| SafeStorage::open(&dir).ok());
     let storage = storage.filter(SafeStorage::is_available).ok_or_else(|| {
@@ -767,7 +766,7 @@ fn encrypt(password: &str, cx: &App) -> Result<String, String> {
     encrypt_secret(&storage, password, "Enter a password").map_err(|e| e.to_string())
 }
 
-/// A field's label over it (`.st-fld`), `· optional` after it.
+/// A field's label over it, `· optional` after it.
 fn labelled(
     label: &'static str,
     optional: bool,
@@ -888,7 +887,7 @@ impl Render for ProfileForm {
             .child(info_tip(
                 "ssh-prof-options-info",
                 "One per line: -o Key=Value or -J jump-host, e.g. -o KexAlgorithms=+diffie-hellman-group14-sha1. \
-                 Yours win over Manifold's defaults. Options that run a command (ProxyCommand, LocalCommand, \u{2026}) \
+                 Yours win over Trunkr's defaults. Options that run a command (ProxyCommand, LocalCommand, \u{2026}) \
                  are refused: profiles sync to your other devices.",
             ));
         let more = div()
@@ -937,7 +936,7 @@ impl Render for ProfileForm {
 }
 
 /// The profile form's error line, under the fields and outside their scroll: a refusal's reason
-/// scrolled out of view reads as a Save button that does nothing (`ssh-profile-dialog.ts`).
+/// scrolled out of view reads as a Save button that does nothing.
 struct FormError(Entity<ProfileForm>);
 
 impl Render for FormError {
@@ -1090,7 +1089,7 @@ impl Render for GroupForm {
                 .max_w(px(200.0))
                 .px(px(10.0))
                 .h(px(28.0))
-                .rounded(manifold_ui::rpx(14.0))
+                .rounded(trunkr_ui::rpx(14.0))
                 .border_1()
                 .cursor_pointer()
                 .text_size(px(tokens::UI_FONT_SM))
@@ -1291,7 +1290,7 @@ mod tests {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
         // "Open in pane" starts a pane: its look, and its shell's threads that wake its tasks.
         cx.executor().allow_parking();
-        let theme = crate::theme::ActiveTheme::builtin(manifold_core::palette::ThemeId::default());
+        let theme = crate::theme::ActiveTheme::builtin(trunkr_core::palette::ThemeId::default());
         cx.update(|_, cx| cx.set_global(theme));
         let form = cx.update(|_, cx| cx.new(|cx| ProfileForm::new(None, cx)));
         cx.update(|_, cx| form.update(cx, |f, _| f.run = stand_in));
@@ -1377,7 +1376,7 @@ mod tests {
     fn the_form_says_when_the_key_file_is_not_on_this_device(cx: &mut TestAppContext) {
         let (_, cx) = crate::workspace::onboarding::bare_window(cx);
         let here = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-        let gone = if cfg!(windows) { r"C:\manifold-550\no\id" } else { "/manifold-550/no/id" };
+        let gone = if cfg!(windows) { r"C:\trunkr-550\no\id" } else { "/trunkr-550/no/id" };
         for (key, missing) in [(here.as_str(), false), (gone, true), ("~/.ssh/%h", false)] {
             let p = json!({"id": "p1", "name": "box", "host": "box.lan", "identityFile": key});
             let form = cx.update(|_, cx| cx.new(|cx| ProfileForm::new(Some(&p), cx)));
@@ -1391,7 +1390,7 @@ mod tests {
     #[gpui::test]
     fn the_key_file_is_saved_for_this_device_only(cx: &mut TestAppContext) {
         let (_, cx) = crate::workspace::onboarding::bare_window(cx);
-        let gone = if cfg!(windows) { r"C:\manifold-569\work\id" } else { "/manifold-569/work/id" };
+        let gone = if cfg!(windows) { r"C:\trunkr-569\work\id" } else { "/trunkr-569/work/id" };
         let here = std::env::current_exe().unwrap().to_string_lossy().into_owned();
         let synced = json!({"id": "p1", "name": "box", "host": "box.lan", "identityFile": gone});
         cx.update(|_, cx| {
@@ -1475,8 +1474,8 @@ mod tests {
         let added = &c["sshProfiles"][1];
         assert_eq!(added.get("identityFile"), None);
         assert_eq!(c["settings"]["sshKeyFiles"][added["id"].as_str().unwrap()], here);
-        // A synced key this device refuses (a share, which Electron takes) is left as it is by a
-        // rename here, where the profile has a key of this device's own.
+        // A synced key this device refuses (a share) is left as it is by a rename here, where the
+        // profile has a key of this device's own.
         let unc = r"\\nas\keys\id";
         cx.update(|_, cx| {
             let config = &mut cx.global_mut::<AppConfig>().0.config;
@@ -1507,12 +1506,11 @@ mod tests {
     /// tooltip.
     #[gpui::test]
     fn the_key_fields_note_is_one_line(cx: &mut TestAppContext) {
-        let file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         cx.update(|cx| {
             cx.set_global(AppConfig(file));
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
         });
         let (form, cx) = cx.add_window_view(|_, cx| ProfileForm::new(None, cx));
         cx.simulate_resize(gpui::size(px(420.0), px(900.0)));

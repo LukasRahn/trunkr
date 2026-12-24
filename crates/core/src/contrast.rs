@@ -1,13 +1,12 @@
-//! The minimum contrast between text and its background (`minimumContrastRatio: 4.5` in Electron's
-//! terminal), as xterm.js computes it (`src/common/Color.ts` and `RendererUtils.ts` of
-//! `@xterm/xterm` 6.0.0, the version Electron ships): WCAG relative luminance, and a foreground
-//! stepped 10% at a time toward black or white until the ratio is met. xterm asks dim text for
-//! half the ratio (`ratio / 2`), so it stays apart from normal text; the pane has to ask the
-//! same.
+//! The minimum contrast between text and its background (4.5:1), as xterm.js computes it
+//! (`src/common/Color.ts` and `RendererUtils.ts` of `@xterm/xterm` 6.0.0): WCAG relative luminance,
+//! and a foreground stepped 10% at a time toward black or white until the ratio is met. xterm asks
+//! dim text for half the ratio (`ratio / 2`), so it stays apart from normal text; the pane has to
+//! ask the same.
 
 use crate::palette::Rgb;
 
-/// The ratio Electron's panes ask for.
+/// The ratio the panes ask for.
 pub const MINIMUM_CONTRAST_RATIO: f64 = 4.5;
 
 /// WCAG relative luminance, as xterm computes it.
@@ -16,13 +15,11 @@ pub fn relative_luminance(c: Rgb) -> f64 {
     channel(c.r) * 0.2126 + channel(c.g) * 0.7152 + channel(c.b) * 0.0722
 }
 
-/// Each channel value in linear light: `v / 255 / 12.92` up to 0.03928, else
-/// `((v / 255 + 0.055) / 1.055) ^ 2.4`, as Electron 43's V8 computes it (bits; made with
-/// `ELECTRON_RUN_AS_NODE=1 electron.exe`). The last bit of `pow` is the engine's: Rust's `powf`
-/// (MSVC) differs from Electron 43 in 1 of the 256 values, Node 22's `Math.pow` in 33. That can
-/// tip a contrast decision only on its threshold, never for 4.5 or 2.25 (checked over every
-/// colour pair), but the table keeps it exact. `linear_table_is_the_formula` checks each entry
-/// against the formula to the last few bits.
+/// Each channel value in linear light: `v / 255 / 12.92` up to 0.03928, else `((v / 255 + 0.055) /
+/// 1.055) ^ 2.4`, as bits. The last bit of `pow` is the platform's: Rust's `powf` (MSVC) differs
+/// from this table in 1 of the 256 values. That can tip a contrast decision only on its threshold,
+/// never for 4.5 or 2.25 (checked over every colour pair), but the table keeps it exact.
+/// `linear_table_is_the_formula` checks each entry against the formula to the last few bits.
 const LINEAR: [u64; 256] = [
     0x0000000000000000,
     0x3f33e45677c176f7,

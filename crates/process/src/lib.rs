@@ -89,7 +89,7 @@ pub fn spawn(launch: &Launch, cwd: &Path, env: &[(String, Option<String>)]) -> i
     }
     // An npm shim is a `.cmd` that cmd.exe runs, and it calls a bare `node`: cmd looks in the
     // current folder first, where a cloned repository's `node.cmd` would run.
-    // As for a terminal pane (`manifold_core::shell::pane_env`).
+    // As for a terminal pane (`trunkr_core::shell::pane_env`).
     cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
     #[cfg(unix)]
     {
@@ -237,10 +237,8 @@ fn end_tree(pid: u32, exited: Arc<AtomicBool>) {
         let _ = exited;
         // By its place, never by a name a search could find elsewhere first.
         let root = std::env::var("SystemRoot").ok().filter(|r| !r.trim().is_empty());
-        let taskkill = manifold_core::shell::system32(
-            root.as_deref().unwrap_or(r"C:\Windows"),
-            "taskkill.exe",
-        );
+        let taskkill =
+            trunkr_core::shell::system32(root.as_deref().unwrap_or(r"C:\Windows"), "taskkill.exe");
         let _ = Command::new(taskkill)
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdin(Stdio::null())
@@ -387,7 +385,7 @@ mod tests {
     fn dropping_it_ends_the_whole_tree() {
         // cmd waits for its ping: the pipes close in time only when both end.
         let root = std::env::var("SystemRoot").unwrap();
-        let cmd = manifold_core::shell::system32(&root, "cmd.exe");
+        let cmd = trunkr_core::shell::system32(&root, "cmd.exe");
         let args = vec!["/d".into(), "/c".into(), "ping -n 60 127.0.0.1 >nul".into()];
         let run = spawn(&Launch { program: cmd, args }, &std::env::temp_dir(), &[]).unwrap();
         let events = run.events.clone();

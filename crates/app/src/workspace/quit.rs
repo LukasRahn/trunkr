@@ -3,10 +3,10 @@
 //! Remember, the answer becomes the setting.
 
 use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
-use manifold_core::keep_terminals::{self, KeepTerminals, keep_question};
-use manifold_core::shell::PaneLaunch;
-use manifold_ui::{Checkbox, Choice, ChoiceKind, DialogOptions, open_dialog};
 use serde_json::json;
+use trunkr_core::keep_terminals::{self, KeepTerminals, keep_question};
+use trunkr_core::shell::PaneLaunch;
+use trunkr_ui::{Checkbox, Choice, ChoiceKind, DialogOptions, open_dialog};
 
 use super::Workspace;
 
@@ -47,7 +47,7 @@ impl Render for Remember {
 
 impl Workspace {
     /// Asks whether the `kept` terminals run on after the quit; `others` (sessions outside a
-    /// holder) and `unsaved` go anyway, as "Quit Manifold?" says. Cancel (Esc, the backdrop)
+    /// holder) and `unsaved` go anyway, as "Quit Trunkr?" says. Cancel (Esc, the backdrop)
     /// keeps the window; Enter keeps the terminals.
     pub(super) fn ask_keep(
         &mut self,
@@ -107,7 +107,7 @@ impl Workspace {
         // shortcut: compared by the names shown, so a second file of a name already named is not
         // asked about again; compare places if two such files ever meet.
         if self.unsaved_docs(cx).iter().any(|doc| !named.contains(doc)) {
-            // The terminals as answered: asked again, only "Quit Manifold?" comes.
+            // The terminals as answered: asked again, only "Quit Trunkr?" comes.
             let keep = if end { KeepTerminals::Never } else { KeepTerminals::Always };
             if self.close_as(Some(keep), window, cx) {
                 window.remove_window();
@@ -124,7 +124,7 @@ impl Workspace {
     pub(super) fn ask_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(holders) = self.launcher.holders().cloned() else { return };
         let leaves: Vec<String> =
-            self.panes.keys().map(|id| manifold_core::layout::leaf_id(*id)).collect();
+            self.panes.keys().map(|id| trunkr_core::layout::leaf_id(*id)).collect();
         let lost = holders.lost(&leaves);
         // Their shells still go by their pane ids: no new pane gets one, whatever the answer.
         self.tabs.reserve_ids(lost.iter().map(String::as_str));
@@ -154,7 +154,7 @@ impl Workspace {
     }
 
     /// Each of the lost holders `keys` in a tab of its own, the last one active: under the pane
-    /// id its shell goes by (`MANIFOLD_PANE_ID`, its prompt queue's folder) unless an open pane
+    /// id its shell goes by (`names::PANE_ID_VAR`, its prompt queue's folder) unless an open pane
     /// has that one (#807).
     fn reopen_lost(&mut self, keys: &[String], window: &mut Window, cx: &mut Context<Self>) {
         let Some(holders) = self.launcher.holders().cloned() else { return };
@@ -162,7 +162,7 @@ impl Workspace {
         let mut last = None;
         for key in keys {
             let id = self.tabs.id_for_kept(key);
-            let Some(mut kept) = holders.adopt(key, &manifold_core::layout::leaf_id(id)) else {
+            let Some(mut kept) = holders.adopt(key, &trunkr_core::layout::leaf_id(id)) else {
                 continue;
             };
             let tools = kept.tools.take();
@@ -225,11 +225,11 @@ fn verb(n: usize, one: &'static str, many: &'static str) -> &'static str {
 #[cfg(test)]
 pub(super) mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext, WindowHandle};
-    use manifold_core::keep_terminals;
-    use manifold_core::layout::{PaneId, Tabs};
-    use manifold_core::shell::PaneLaunch;
-    use manifold_core::window_layout::Block;
     use serde_json::json;
+    use trunkr_core::keep_terminals;
+    use trunkr_core::layout::{PaneId, Tabs};
+    use trunkr_core::shell::PaneLaunch;
+    use trunkr_core::window_layout::Block;
 
     use super::{Answer, lost_body};
     use crate::config::AppConfig;
@@ -245,12 +245,11 @@ pub(super) mod tests {
         setting: Option<&str>,
         kept: &[PaneId],
     ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
-        let file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
             if let Some(setting) = setting {
                 crate::config::set_setting(cx, keep_terminals::KEY, json!(setting));
@@ -286,7 +285,7 @@ pub(super) mod tests {
             ("/bin/sh".into(), vec!["-c".to_owned(), "sleep 120".to_owned()])
         };
         let launch = crate::launch::Launch {
-            spec: manifold_term::SpawnSpec {
+            spec: trunkr_term::SpawnSpec {
                 program,
                 args,
                 cwd: std::env::temp_dir(),
@@ -301,7 +300,7 @@ pub(super) mod tests {
         };
         Shell::start(
             launch,
-            manifold_core::theme_file::Palette::builtin(manifold_core::palette::ThemeId::default()),
+            trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default()),
         )
         .unwrap()
     }
@@ -374,7 +373,7 @@ pub(super) mod tests {
     }
 
     /// #809: Never ends the terminals no tab shows too (the start's "Later"), with none in a tab;
-    /// "Quit Manifold?" counts it among what ends first (#837).
+    /// "Quit Trunkr?" counts it among what ends first (#837).
     #[gpui::test]
     fn a_quit_set_to_never_ends_terminals_without_a_tab(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, Some("never"), &[]);
@@ -562,7 +561,7 @@ pub(super) mod tests {
     fn with_sftp(
         cx: &mut TestAppContext,
     ) -> (Entity<Workspace>, WindowHandle<SftpWindow>, &mut VisualTestContext) {
-        cx.update(manifold_ui::init);
+        cx.update(trunkr_ui::init);
         let (view, cx) = super::super::onboarding::bare_window(cx);
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_sftp_to(None, window, cx)));
         cx.run_until_parked();
@@ -597,7 +596,7 @@ pub(super) mod tests {
             let ws = view.read(cx);
             assert_eq!(ws.unsaved_docs(cx), ["notes.txt"]);
             let asked = ws.overlay.read(cx).top_dialog_title(cx);
-            assert_eq!(asked.as_deref(), Some("Quit Manifold?"));
+            assert_eq!(asked.as_deref(), Some("Quit Trunkr?"));
             assert!(sftp.read(cx).is_ok(), "the SFTP window went before the answer");
         });
     }
@@ -642,7 +641,7 @@ pub(super) mod tests {
         cx.update(|_, cx| assert_eq!(view.read(cx).unsaved_docs(cx), ["notes.txt"]));
     }
 
-    /// #856: the SFTP window stays usable under "Quit Manifold?": a file changed there while it
+    /// #856: the SFTP window stays usable under "Quit Trunkr?": a file changed there while it
     /// is up is asked about before the quit goes ahead.
     #[gpui::test]
     fn a_file_changed_in_the_sftp_window_under_the_question_is_asked_about(
@@ -658,7 +657,7 @@ pub(super) mod tests {
             .unwrap();
         cx.run_until_parked();
         // The question names a document in Files.
-        let file = manifold_core::workspace_files::read_file(dir.path(), "a.md").unwrap();
+        let file = trunkr_core::workspace_files::read_file(dir.path(), "a.md").unwrap();
         let doc = cx.update(|_, cx| view.read(cx).files.as_ref().unwrap().read(cx).doc_for_test());
         doc.update_in(cx, |doc, window, cx| {
             doc.show(dir.path().to_path_buf(), "a.md".into(), file, window, cx);

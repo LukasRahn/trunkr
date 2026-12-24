@@ -6,11 +6,11 @@
 
 ; #1043 - a banner while an UPDATE installs silently.
 ;
-; Every Windows update runs this installer with `--updated /S` (updater-factory.ts passes
-; isSilent=true), and a silent NSIS install has NO window at all: measured 68s from the old app
-; quitting to the new one starting, with no window and no taskbar entry. Meanwhile the installer
-; moves the old $INSTDIR aside and unpacks the new one, so Manifold.exe briefly does not exist.
-; Manifold looks crashed, the user clicks the pinned taskbar shortcut, and Windows answers "the item
+; Every Windows update runs this installer with `--updated /S`, and a silent NSIS install has NO
+; window at all: measured 68s from the old app quitting to the new one starting, with no window and
+; no taskbar entry. Meanwhile the installer moves the old $INSTDIR aside and unpacks the new one, so
+; Trunkr.exe briefly does not exist.
+; Trunkr looks crashed, the user clicks the pinned taskbar shortcut, and Windows answers "the item
 ; has been changed or moved" and offers to DELETE the pin. The banner says what is going on.
 ;
 ; Why not isSilent=false instead: this is the assisted installer (oneClick: false). With --updated it
@@ -27,9 +27,9 @@
 ; without foreground rights - and the ordinary-quit install may well run without them, since the
 ; user has moved on by then. Topmost makes it visible either way. SWP_NOACTIVATE only keeps OUR
 ; SetWindowPos from activating it: the banner dialog activates itself when it is created if the
-; installer holds foreground rights. That is harmless - then the focus was on the Manifold window
+; installer holds foreground rights. That is harmless - then the focus was on the Trunkr window
 ; that just closed.
-!define UPDATE_BANNER_TEXT "Updating Manifold..."
+!define UPDATE_BANNER_TEXT "Updating Trunkr..."
 
 !macro customInit
   ${If} ${Silent}
@@ -47,9 +47,9 @@
 
 ; The banner is taken down in two places, and otherwise dies with the installer process (it runs
 ; on its own thread; measured: gone on exit, exit code 0, $PLUGINSDIR cleaned up):
-;  - customInstall: files, registry and shortcuts are in place, Manifold.exe exists again and the
+;  - customInstall: files, registry and shortcuts are in place, Trunkr.exe exists again and the
 ;    pin works, so the banner's job is done. It must not still sit on top when the template starts
-;    the new Manifold right after (the template HideWindow's its own window there for the same
+;    the new Trunkr right after (the template HideWindow's its own window there for the same
 ;    reason: "otherwise app window will be in background").
 ;  - right before the one error box a silent update can still show (the uninstall check below).
 ; Found BY TITLE instead of Banner::destroy, because on a per-machine update both points run in the
@@ -73,12 +73,11 @@
 ; templates/nsis/include/installUtil.nsh) raises `MessageBox MB_OK "$(uninstallFailed): $R0"` with
 ; NO /SD when the old version's uninstaller keeps failing (e.g. un.atomicRMDir cannot move a busy
 ; file), so it appears even under /S - NOT topmost, i.e. underneath our topmost banner - and the
-; installer then waits on it forever, with "Updating Manifold..." on screen for good. The only hook
+; installer then waits on it forever, with "Updating Trunkr..." on screen for good. The only hook
 ; is customUnInstallCheck / customUnInstallCheckCurrentUser, and defining one REPLACES the default
 ; check (the template inserts it and then Returns). So this macro is that default check VERBATIM
-; plus one hideUpdateBanner before the box. nsis-update-banner.test.ts compares it with the
-; installed template, so an electron-builder change to the default goes red instead of being
-; silently shadowed here.
+; plus one hideUpdateBanner before the box: compare it with the installed template when
+; electron-builder's version changes.
 !macro updateBannerUninstallCheck
   IfErrors 0 +3
   DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
@@ -104,12 +103,12 @@
 ; #363 - "delete my data" at the uninstall.
 ;
 ; electron-builder's own switch (`deleteAppDataOnUninstall`, `--delete-app-data`) is not used: its
-; template deletes $APPDATA\<name> with name `manifold`, which is ELECTRON's folder, and never
-; touches `manifold-native` (app-builder-lib 26.15.3, templates/nsis/uninstaller.nsh). Instead the
-; app itself deletes, as `Manifold.exe --delete-user-data` (manifold_pulse::uninstall, where
-; `cargo test` reaches it): the native data folder, the updater's folder, ~/.manifold and the Pulse
-; hook, the hook's registration first, and never Electron's folder. customUnInstall runs before the
-; template removes the files, so the exe is still there.
+; template deletes $APPDATA\<name> and knows nothing else of ours (app-builder-lib 26.15.3,
+; templates/nsis/uninstaller.nsh). Instead the app itself deletes, as
+; `Trunkr.exe --delete-user-data` (trunkr_pulse::uninstall, where `cargo test` reaches it): the
+; data folder, the updater's folder, the app's folder in the home folder and the Pulse hook, the
+; hook's registration first. customUnInstall runs before the template removes the files, so the exe
+; is still there.
 ;
 ; Deleted only when the user asked:
 ;  - never at an update: every update runs the OLD uninstaller with `--updated /S /KEEP_APP_DATA`
@@ -119,8 +118,8 @@
 ;  - otherwise a Yes/No question, No by default; or `--delete-user-data` on the command line, the
 ;    explicit yes a scripted (silent) uninstall can give. `--updated` wins over it.
 ; Per-machine install: the elevated uninstaller deletes the data of the account it runs as.
-!define DELETE_DATA_PROMPT "Also delete your Manifold data on this PC, including Claude logins and transcripts?"
-!define DELETE_DATA_FAILED "Some Manifold data could not be deleted."
+!define DELETE_DATA_PROMPT "Also delete your Trunkr data on this PC, including Claude logins and transcripts?"
+!define DELETE_DATA_FAILED "Some Trunkr data could not be deleted."
 
 !macro customUnInstall
   StrCpy $R2 "0"
@@ -136,7 +135,7 @@
     ${EndIf}
   ${EndIf}
   ${If} $R2 == "1"
-    DetailPrint "Deleting the user's Manifold data"
+    DetailPrint "Deleting the user's Trunkr data"
     ClearErrors
     ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --delete-user-data' $R0
     ${If} ${Errors}

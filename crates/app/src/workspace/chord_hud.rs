@@ -1,6 +1,6 @@
-//! The chord HUD in the window (Electron's `renderer/chord-hints.ts`): hold Alt, Ctrl or Cmd and it
-//! shows big at the bottom, then the chord typed and what it did. The rules are
-//! `manifold_core::chord_hints`; this feeds them the window's keys and draws what they say.
+//! The chord HUD in the window: hold Alt, Ctrl or Cmd and it shows big at the bottom, then the
+//! chord typed and what it did. The rules are `trunkr_core::chord_hints`; this feeds them the
+//! window's keys and draws what they say.
 
 use std::time::Duration;
 
@@ -8,16 +8,16 @@ use gpui::{
     AnimationExt, AnyElement, App, Context, Div, KeyUpEvent, Keystroke, Modifiers,
     ModifiersChangedEvent, MouseDownEvent, SharedString, Task, Window, div, prelude::*, px,
 };
-use manifold_core::chord_hints::{ChordHud, HudLine, Mods, held_modifier};
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_ui::motion::{self, Curve, Side};
-use manifold_ui::{between, chrome, hsla, mono_ms, shadow};
+use trunkr_core::chord_hints::{ChordHud, HudLine, Mods, held_modifier};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_ui::motion::{self, Curve, Side};
+use trunkr_ui::{between, chrome, hsla, mono_ms, shadow};
 
 use super::Workspace;
 use crate::config::{AppConfig, setting};
 
 const MAC: bool = cfg!(target_os = "macos");
-/// Electron's timings: the HUD's slide, a key cap's colours, the result's and the count's pop.
+/// The HUD's timings: its slide, a key cap's colours, the result's and the count's pop.
 const SLIDE_MS: u64 = 320;
 const KEY_MS: u64 = 250;
 const POP_MS: u64 = 280;
@@ -40,8 +40,8 @@ pub(super) struct HudState {
 }
 
 /// The modifiers of `k`. Shift comes from the window: on Windows gpui folds it into a digit's or
-/// punctuation key's character and clears it (Ctrl+Shift+1 arrives as Ctrl+!), where Electron's
-/// chord keeps it (`Ctrl+Shift+!`).
+/// punctuation key's character and clears it (Ctrl+Shift+1 arrives as Ctrl+!), where the chord
+/// keeps it (`Ctrl+Shift+!`).
 pub(super) fn mods_of(k: &Modifiers, window: &Window) -> Mods {
     let shift = k.shift || window.modifiers().shift;
     Mods { ctrl: k.control, alt: k.alt, shift, meta: k.platform }
@@ -109,8 +109,8 @@ impl Workspace {
     }
 
     /// Every key press of this window, before any binding or listener acts on it (a keystroke
-    /// interceptor, as Electron's capture listener): a chord that opens the picker or Settings is
-    /// judged as the window was when it was typed, and a key the pane takes is seen too.
+    /// interceptor): a chord that opens the picker or Settings is judged as the window was when it
+    /// was typed, and a key the pane takes is seen too.
     pub(super) fn hud_keystroke(
         &mut self,
         k: &Keystroke,
@@ -128,9 +128,8 @@ impl Workspace {
         self.hud_follow(cx);
     }
 
-    /// The setting is off, or the keys are where no chord fires (Electron's `blocked`): Settings,
-    /// the picker, a dialog, a document in front of the panes, the welcome card or the tour, a
-    /// field.
+    /// The setting is off, or the keys are where no chord fires: Settings, the picker, a dialog, a
+    /// document in front of the panes, the welcome card or the tour, a field.
     fn hud_blocked(&self, window: &Window, cx: &mut Context<Self>) -> bool {
         !setting(cx, "chordHints", true)
             || self.open.settings.is_some()
@@ -155,16 +154,16 @@ impl Workspace {
     }
 }
 
-/// Bottom centre, above the toast while one is up (Electron's #929). It slides up into view, a
-/// typed key's cap eases into its look, and the result and the count pop in (`chord-pop`).
+/// Bottom centre, above the toast while one is up. It slides up into view, a typed key's cap eases
+/// into its look, and the result and the count pop in (`chord-pop`).
 fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
     let ok = line.result.is_some();
     let cap = |text: &str| {
         div()
             .px(px(12.0))
             .py(px(4.0))
-            .rounded(manifold_ui::rpx(6.0))
-            .font_family(manifold_ui::mono_font())
+            .rounded(trunkr_ui::rpx(6.0))
+            .font_family(trunkr_ui::mono_font())
             .text_size(px(20.0))
             .text_color(hsla(t.text))
             .bg(hsla(t.bg_active))
@@ -224,7 +223,7 @@ fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
                 .min_w(px(22.0))
                 .h(px(22.0))
                 .px(px(6.0))
-                .rounded(manifold_ui::rpx(11.0))
+                .rounded(trunkr_ui::rpx(11.0))
                 .bg(hsla(t.accent))
                 .text_color(hsla(t.accent_contrast))
                 .text_size(px(12.0))
@@ -242,12 +241,12 @@ fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
         .bg(hsla(t.bg_elev))
         .border_1()
         .border_color(hsla(t.border))
-        .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
         .child(chord);
     // Beside the card, not in it: gpui draws a border over the children.
     let card = div().relative().child(card).children(count);
-    // It slides up 8 px into view (`#chord-hints.show`).
+    // It slides up 8 px into view.
     let card = motion::card_in(card, "hud-in", SLIDE_MS, Side::Below, Curve::SNAP, cx);
     div()
         .absolute()
@@ -264,7 +263,7 @@ mod tests {
     use std::time::Duration;
 
     use gpui::Modifiers;
-    use manifold_ui::mono_ms;
+    use trunkr_ui::mono_ms;
 
     use super::super::onboarding::bare_window;
 

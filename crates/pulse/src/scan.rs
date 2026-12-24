@@ -142,12 +142,20 @@ impl OscScanner {
 #[cfg(test)]
 mod tests {
     use super::{OSC_MAX, Osc, OscScanner, TITLE_MAX, WANTED};
-    use crate::{Key, parse_pulse_osc};
+    use crate::{Key, PULSE_PREFIX, parse_pulse_osc};
 
-    /// What the hook's `buildSequence` writes.
-    const LINE: &[u8] = b"\x1b]777;manifold;{\"k\":\"shell\",\"label\":\"Shell\"}\x07";
-    const PAYLOAD: &str = "manifold;{\"k\":\"shell\",\"label\":\"Shell\"}";
-    const DONE: &str = "manifold;{\"k\":\"done\"}";
+    const SHELL: &str = r#"{"k":"shell","label":"Shell"}"#;
+    const DONE: &str = r#"{"k":"done"}"#;
+
+    /// The payload of a line of ours that says `state`.
+    fn ours(state: &str) -> String {
+        format!("{PULSE_PREFIX}{state}")
+    }
+
+    /// What the hook's `buildSequence` writes for it.
+    fn line(state: &str) -> Vec<u8> {
+        format!("\x1b]777;{}\x07", ours(state)).into_bytes()
+    }
 
     fn osc(number: u16, payload: &str) -> Osc {
         Osc { number, payload: payload.into() }
@@ -165,32 +173,35 @@ mod tests {
 
     #[test]
     fn finds_a_line_between_output() {
-        let parts: [&[u8]; 3] = [b"$ claude\r\n", LINE, b"\x1b[32mok\x1b[0m"];
-        assert_eq!(lines(&[parts.concat().as_slice()]), [PAYLOAD]);
-        assert_eq!(parse_pulse_osc(PAYLOAD).unwrap().key, Some(Key::Shell));
+        let line = line(SHELL);
+        let parts: [&[u8]; 3] = [b"$ claude\r\n", &line, b"\x1b[32mok\x1b[0m"];
+        assert_eq!(lines(&[parts.concat().as_slice()]), [ours(SHELL)]);
+        assert_eq!(parse_pulse_osc(&ours(SHELL)).unwrap().key, Some(Key::Shell));
     }
 
     #[test]
     fn a_line_split_anywhere_is_still_found_once() {
-        for at in 0..=LINE.len() {
-            let (a, b) = LINE.split_at(at);
-            assert_eq!(lines(&[a, b]), [PAYLOAD], "split at {at}");
+        let line = line(SHELL);
+        for at in 0..=line.len() {
+            let (a, b) = line.split_at(at);
+            assert_eq!(lines(&[a, b]), [ours(SHELL)], "split at {at}");
         }
-        let bytes: Vec<&[u8]> = LINE.chunks(1).collect();
-        assert_eq!(lines(&bytes), [PAYLOAD]);
+        let bytes: Vec<&[u8]> = line.chunks(1).collect();
+        assert_eq!(lines(&bytes), [ours(SHELL)]);
     }
 
     #[test]
     fn st_ends_a_line_as_well_as_bel() {
-        assert_eq!(lines(&[b"\x1b]777;manifold;{}\x1b\\after"]), ["manifold;{}"]);
+        let st = format!("\x1b]777;{}\x1b\\after", ours("{}"));
+        assert_eq!(lines(&[st.as_bytes()]), [ours("{}")]);
         // Any ESC ends it in xterm; what follows is a new sequence.
         assert_eq!(lines(&[b"\x1b]777;a\x1b]777;b\x07"]), ["a", "b"]);
     }
 
     #[test]
     fn several_lines_in_one_read_come_out_in_order() {
-        let two: [&[u8]; 2] = [LINE, b"\x1b]777;manifold;{\"k\":\"done\"}\x07"];
-        assert_eq!(lines(&[two.concat().as_slice()]), [PAYLOAD, DONE]);
+        let two = [line(SHELL), line(DONE)].concat();
+        assert_eq!(lines(&[two.as_slice()]), [ours(SHELL), ours(DONE)]);
     }
 
     #[test]
@@ -216,12 +227,12 @@ mod tests {
     fn ignores_other_oscs_and_look_alikes() {
         let other: [&[u8]; 7] = [
             b"\x1b]0;title 777;x\x07",
-            b"\x1b]7777;manifold;{}\x07",
-            b"\x1b]1777;manifold;{}\x07",
+            b"\x1b]7777;x;{}\x07",
+            b"\x1b]1777;x;{}\x07",
             b"\x1b]70;x\x07",
             b"\x1b]8;;https://example.com\x07",
-            b"]777;manifold;{}\x07",
-            b"\x1b[777;manifold;{}\x07",
+            b"]777;x;{}\x07",
+            b"\x1b[777;x;{}\x07",
         ];
         for bytes in other {
             assert!(scan(&[bytes]).is_empty(), "{}", String::from_utf8_lossy(bytes));
@@ -241,18 +252,18 @@ mod tests {
 
     #[test]
     fn can_and_sub_abort_and_other_controls_are_dropped() {
-        assert!(scan(&[b"\x1b]777;manifold;{}\x18\x07"]).is_empty());
+        assert!(scan(&[b"\x1b]777;x;{}\x18\x07"]).is_empty());
         assert!(scan(&[b"\x1b]52;c;aGk=\x1a\x07"]).is_empty());
-        assert_eq!(lines(&[b"\x1b]777;man\r\nifold;{}\x07"]), ["manifold;{}"]);
+        assert_eq!(lines(&[b"\x1b]777;a\r\nb;{}\x07"]), ["ab;{}"]);
         assert_eq!(scan(&[b"\x1b]52;c;a\nG\rk=\x07"]), [osc(52, "c;aGk=")]);
     }
 
     #[test]
     fn an_unterminated_line_waits_for_its_end() {
         let mut s = OscScanner::default();
-        assert!(s.feed(b"\x1b]777;manifold;{\"k\":").is_empty());
+        assert!(s.feed(b"\x1b]777;x;{\"k\":").is_empty());
         assert!(s.feed(b"\"done\"}").is_empty());
-        assert_eq!(s.feed(b"\x07"), [osc(777, DONE)]);
+        assert_eq!(s.feed(b"\x07"), [osc(777, "x;{\"k\":\"done\"}")]);
     }
 
     #[test]
@@ -260,11 +271,11 @@ mod tests {
         // A Pulse line past its 64 KiB; an OSC 52 of the same size is still taken.
         let (_, max) = WANTED[0];
         let mut s = OscScanner::default();
-        let mut long = b"\x1b]777;manifold;".to_vec();
+        let mut long = b"\x1b]777;x;".to_vec();
         long.resize(max + 10, b'x');
         assert!(s.feed(&long).is_empty());
         assert!(s.feed(b"\x07").is_empty());
-        assert_eq!(s.feed(LINE), [osc(777, PAYLOAD)]);
+        assert_eq!(s.feed(&line(SHELL)), [osc(777, &ours(SHELL))]);
         let mut copy = b"\x1b]52;c;".to_vec();
         copy.resize(max + 10, b'A');
         copy.push(0x07);
@@ -332,7 +343,10 @@ mod tests {
 
     #[test]
     fn invalid_utf8_is_replaced_not_refused() {
-        let out = lines(&[b"\x1b]777;manifold;{\"k\":\"shell\",\"detail\":\"a\xffb\"}\x07"]);
+        let mut bytes = line(r#"{"k":"shell","detail":"a?b"}"#);
+        let at = bytes.iter().position(|&b| b == b'?').unwrap();
+        bytes[at] = 0xff;
+        let out = lines(&[&bytes]);
         let info = parse_pulse_osc(&out[0]).unwrap();
         assert_eq!(info.detail, Some(format!("a{}b", char::REPLACEMENT_CHARACTER)));
     }

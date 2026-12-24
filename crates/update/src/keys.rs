@@ -84,7 +84,7 @@ fn key_from_pem(pem: &str) -> Option<[u8; 32]> {
 mod tests {
     use super::*;
 
-    /// What the account's ticket checks against (`manifold_account::ticket::PROD_PUBKEY_PEM`): a
+    /// What the account's ticket checks against (`trunkr_account::ticket::PROD_PUBKEY_PEM`): a
     /// key of the other trust domain, which must never be pasted over the update key.
     const AUTH_PUBKEY_PEM: &str = "-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAKZwYH/4E+9NkqxtlJbczulxzUY+FZVT0XWLn2gHDyZo=

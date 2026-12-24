@@ -1,12 +1,6 @@
-//! Tearing a pane off into its own window (#466, Electron's gotcha #27), UI-free: when a drag
-//! tears off and what the window says (`src/shared/tearoff.ts`), how the pane leaves its tab's
-//! tree (`detachPane` in `src/renderer/layout-view.ts`; the way back is
-//! [`crate::layout::Tabs::attach_pane`]) and the window floors (`src/shared/window-min.ts`), all
-//! at 1d9af70f.
-//!
-//! Electron's window names and its `allowsPaneWindow` gate are not here: they exist because there
-//! a renderer that shows untrusted terminal output asks for the window with `window.open`. This
-//! app opens its windows itself, so there is no name to keep unique and no request to let through.
+//! Tearing a pane off into its own window (#466), UI-free: when a drag tears off and what the
+//! window says, how the pane leaves its tab's tree (the way back is
+//! [`crate::layout::Tabs::attach_pane`]) and the window floors.
 
 use crate::tree::{Node, all_leaf_ids, close_leaf, find_leaf};
 use crate::workspaces::find;
@@ -17,8 +11,7 @@ type Config = Map<String, Value>;
 /// The end of a drag of a pane's header.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DragEnd {
-    /// Shift was held during the drag. Latched while dragging: in Electron the event at the end
-    /// of a drag carries no modifier at all.
+    /// Shift was held during the drag. Latched while dragging.
     pub shift: bool,
     /// Something took the drop, e.g. a tab in the sidebar.
     pub taken: bool,
@@ -33,8 +26,8 @@ pub fn should_tear_off(e: DragEnd) -> Option<(f32, f32)> {
     (e.shift && !e.taken).then_some(e.at)
 }
 
-/// The size a torn-off pane's window opens at, at least (Electron's `openPaneWindow`). Not the
-/// floor for resizing it afterwards: that is [`PANE_WINDOW_MIN`].
+/// The size a torn-off pane's window opens at, at least. Not the floor for resizing it afterwards:
+/// that is [`PANE_WINDOW_MIN`].
 pub const PANE_WINDOW_OPEN_MIN: (f32, f32) = (640.0, 420.0);
 
 /// The window for a pane torn off at `at` ([`should_tear_off`]) whose card measured `size`:
@@ -96,19 +89,17 @@ pub struct Detached {
 }
 
 /// Takes leaf `leaf_id` out of `tree`, in which `active` is selected; `root` is the tab's folder.
-/// The selection stays unless it was this leaf; then the first pane left gets it. `None` for a
-/// leaf the tree does not have and for a pane without a shell, which never leaves its tab. When
-/// the window then fails to open, the pane goes straight back rather than being left in no tree at
-/// all. The
-/// caller ends the tab's maximize first, as Electron's `clearMaximize()` does on both ways out and
-/// in: a hidden pane leaving would otherwise keep the tab maximized.
+/// The selection stays unless it was this leaf; then the first pane left gets it. `None` for a leaf
+/// the tree does not have and for a pane without a shell, which never leaves its tab. When the
+/// window then fails to open, the pane goes straight back rather than being left in no tree at all.
+/// The caller ends the tab's maximize first, on both ways out and in: a hidden pane leaving would
+/// otherwise keep the tab maximized.
 pub fn detach(tree: &Node, active: &str, leaf_id: &str, root: &str) -> Option<Detached> {
     let found = find_leaf(tree, leaf_id)?;
     if crate::browser_pane::needs_no_shell(found) {
         return None;
     }
-    // Electron's pane keeps the folder it was spawned in (`leaf.cwd || rootCwd`), never one a
-    // `cd` reported, and writes that back.
+    // A pane keeps the folder it was started in, never one a `cd` reported, and writes that back.
     let mut leaf = found.clone();
     if leaf.get("cwd").and_then(Value::as_str).is_none_or(str::is_empty) {
         leaf["cwd"] = root.into();
@@ -124,19 +115,18 @@ pub fn detach(tree: &Node, active: &str, leaf_id: &str, root: &str) -> Option<De
     Some(Detached { leaf, rest })
 }
 
-/// A floor for resizing a window (#977), Electron's numbers as measured there. Not a size the
-/// window always has: a maximised window takes the screen's work area, however small.
+/// A floor for resizing a window (#977). Not a size the window always has: a maximised window takes
+/// the screen's work area, however small.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowMin {
     pub width: f32,
     pub height: f32,
 }
 
-/// The main window. In Electron everything in it fit at this size, and Windows Snap keeps working:
-/// half of a 1080p screen at 150 % is 640 wide.
+/// The main window. Everything in it fits at this size, and Windows Snap keeps working: half of a
+/// 1080p screen at 150 % is 640 wide.
 pub const MAIN_WINDOW_MIN: WindowMin = WindowMin { width: 640.0, height: 480.0 };
-/// A torn-off pane. In Electron: its header beside the caption buttons, and 8 rows at the default
-/// font.
+/// A torn-off pane: its header beside the caption buttons, and 8 rows at the default font.
 pub const PANE_WINDOW_MIN: WindowMin = WindowMin { width: 480.0, height: 200.0 };
 
 /// The SFTP window's size as it opens on a screen whose visible area is `area` (#541): 1040×660,
@@ -188,10 +178,10 @@ mod tests {
 
     #[test]
     fn the_origin_is_the_workspace_else_the_tab() {
-        let c = json!({"workspaces": [{"id": "w1", "name": "Manifold"},
+        let c = json!({"workspaces": [{"id": "w1", "name": "Trunkr"},
             {"id": "w2", "name": "Blog"}]});
         let c = c.as_object().unwrap();
-        assert_eq!(origin(c, "Manifold", Some("w1")), named("Manifold", OriginKind::Workspace));
+        assert_eq!(origin(c, "Trunkr", Some("w1")), named("Trunkr", OriginKind::Workspace));
         assert_eq!(origin(c, "Terminal 2", None), named("Terminal 2", OriginKind::Tab));
         // A workspace deleted while its tab stayed open: the tab runs on as a plain tab.
         assert_eq!(origin(c, "Old", Some("gone")), named("Old", OriginKind::Tab));
@@ -200,8 +190,8 @@ mod tests {
 
     #[test]
     fn the_window_title_names_the_pane_and_where_it_came_from() {
-        let o = named("Manifold", OriginKind::Workspace);
-        assert_eq!(window_title("claude", Some(&o)), "claude · Manifold");
+        let o = named("Trunkr", OriginKind::Workspace);
+        assert_eq!(window_title("claude", Some(&o)), "claude · Trunkr");
         assert_eq!(window_title("claude", None), "claude");
     }
 
@@ -233,7 +223,7 @@ mod tests {
             pane_window_bounds((-1920.5, 100.4), (900.5, 700.49)),
             (-1920.0, 100.0, 901.0, 700.0)
         );
-        // A small pane opens at Electron's 640 x 420, not at the resize floor.
+        // A small pane opens at 640 x 420, not at the resize floor.
         assert_eq!(pane_window_bounds((10.0, 20.0), (300.0, 150.0)), (10.0, 20.0, 640.0, 420.0));
         assert!(PANE_WINDOW_OPEN_MIN.1 > PANE_WINDOW_MIN.height);
     }
@@ -254,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_pane_leaving_a_nested_split_collapses_it_and_is_in_one_place_only() {
-        // Electron: column[row[a, b] @ .3/.7, c] @ .4/.6 without the active b is column[a, c].
+        // column[row[a, b] @ .3/.7, c] @ .4/.6 without the active b is column[a, c].
         let tree = json!({"type": "split", "id": "s1", "direction": "column", "children": [
             {"type": "split", "id": "s2", "direction": "row", "children": [
                 {"type": "leaf", "id": "a"}, {"type": "leaf", "id": "b"}], "sizes": [0.3, 0.7]},

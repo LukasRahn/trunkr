@@ -1,5 +1,4 @@
 {
-  "source": "Manifold@1d9af70f src/shared/themes.ts",
   "defaultThemeId": "graphite",
   "themes": [
     {

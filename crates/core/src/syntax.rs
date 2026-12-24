@@ -1,8 +1,6 @@
-//! Syntax highlighting for the Files editor (Electron's `src/shared/syntax-highlight.ts` at
-//! 1d9af70f): which language a path is written in, and a text's tokens as byte ranges. Electron
-//! builds an HTML overlay from sticky regexes, some with lookbehind; here every regex is a small
-//! scanner, tried in Electron's order by the same first-match tokenizer, so the tokens are exactly
-//! Electron's spans (the golden test renders them back into Electron's HTML, byte for byte).
+//! Syntax highlighting for the Files editor: which language a path is written in, and a text's
+//! tokens as byte ranges. Each kind of token is a small scanner, and the first that matches wins
+//! (the golden test renders the tokens as HTML and compares it byte for byte).
 //!
 //! Text that no rule colours is not a token. Every token starts and ends on a char boundary, and
 //! the tokens come in order without overlapping.
@@ -61,8 +59,8 @@ impl Kind {
         Kind::Meta,
     ];
 
-    /// Its colour in `theme` (`--syn-<name>`, `themes.ts`): one set for the dark themes, one for
-    /// Light, and their own for the five that bring one.
+    /// Its colour in `theme` (a theme file's `<name>`): one set for the dark themes, one for Light,
+    /// and their own for the five that bring one.
     pub fn colour(self, theme: ThemeId) -> Rgba {
         // In `ALL`'s order.
         const DARK: [u32; 11] = [
@@ -110,7 +108,7 @@ impl Kind {
         Rgba::hex(set[self as usize])
     }
 
-    /// Electron's name for it (its class `tk-<name>`).
+    /// Its name in the golden file (`tk-<name>`) and in a theme.
     pub fn name(self) -> &'static str {
         match self {
             Kind::Comment => "comment",
@@ -906,7 +904,7 @@ fn yaml_anchor(code: &str, i: usize) -> Option<usize> {
 
 /// A key: first on its line (after blanks and `- ` markers), words with blanks between them, and
 /// `:` after it (across spaces) followed by a space or the end. Its one possible end is the last
-/// word before the `:` (Electron's `YAML_KEY` note), so the scan never goes back.
+/// word before the `:`, so the scan never goes back.
 fn yaml_key(code: &str, i: usize) -> Option<usize> {
     if !word(code.as_bytes()[i]) || !line_lead(code, i, true) {
         return None;
@@ -1175,7 +1173,7 @@ mod tests {
             ("/etc/php/php.INI", Lang::Ini),
             ("Cargo.toml", Lang::Ini),
             ("app.properties", Lang::Ini),
-            ("manifold.desktop", Lang::Ini),
+            ("trunkr.desktop", Lang::Ini),
             (".bashrc", Lang::Shell),
             ("/home/u/.zshrc", Lang::Shell),
             (".profile", Lang::Shell),

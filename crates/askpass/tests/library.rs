@@ -1,5 +1,5 @@
 //! The helper as a library server's launcher (#629), as an agent runs it in a pane:
-//! `manifold-askpass --mcp-run <id>` against a tools listener of the test's own, which answers as
+//! `trunkr-askpass --mcp-run <id>` against a tools listener of the test's own, which answers as
 //! the app does (`mcp_library::spawn_reply`). What the server's process gets (its stdio, its
 //! keys, not the pane's token), and that nothing starts for a server that is gone, switched off,
 //! or asked for from outside the pane.
@@ -7,12 +7,13 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use trunkr_core::names;
 
-use manifold_askpass::tools::{Handler, ToolServer};
-use manifold_core::agent_tools::{
+use trunkr_askpass::tools::{Handler, ToolServer};
+use trunkr_core::agent_tools::{
     HELPER_VAR, OUTSIDE_PANE, Outcome, SOCK_VAR, TOKEN_VAR, UNREACHABLE,
 };
-use manifold_core::mcp_library::{RUN_ARG, Run, SEAL_TAG, SPAWN, Server, spawn_reply};
+use trunkr_core::mcp_library::{RUN_ARG, Run, SEAL_TAG, SPAWN, Server, spawn_reply};
 
 /// A server whose program is the system shell running `script`, with one stored key.
 fn shell(id: &str, script: &str, on: bool) -> Server {
@@ -40,13 +41,13 @@ fn app(dir: &std::path::Path, servers: Vec<Server>) -> ToolServer {
         let open = |sealed: &str| sealed.strip_prefix("sealed:").map(|k| format!("{SEAL_TAG}{k}"));
         spawn_reply(&servers, args, open)
     });
-    let helper = PathBuf::from(env!("CARGO_BIN_EXE_manifold-askpass"));
+    let helper = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-askpass"));
     ToolServer::start(dir, move || Some(helper.clone()), handler).unwrap()
 }
 
 /// The helper run for server `id` with the pane's variables `env`, `input` on its stdin.
 fn launch(id: &str, env: &[(&'static str, String)], input: &str) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_manifold-askpass"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_trunkr-askpass"));
     cmd.args([RUN_ARG, id]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for var in [HELPER_VAR, SOCK_VAR, TOKEN_VAR] {
         cmd.env_remove(var);
@@ -72,14 +73,15 @@ fn pane(server: &ToolServer, id: u64) -> Vec<(&'static str, String)> {
 fn the_server_runs_on_the_helpers_stdio_with_its_keys_and_without_the_panes_token() {
     let dir = tempfile::tempdir().unwrap();
     // The key and what is no secret reach it; the pane's token does not; stdin is its own.
+    let token = names::TOOLS_TOKEN_VAR;
     let script = if cfg!(windows) {
-        "echo %KEY%-%PLAIN%-%MANIFOLD_TOOLS_TOKEN%& findstr /r ."
+        format!("echo %KEY%-%PLAIN%-%{token}%& findstr /r .")
     } else {
-        "echo \"$KEY-$PLAIN-${MANIFOLD_TOOLS_TOKEN:-none}\"; cat"
+        format!("echo \"$KEY-$PLAIN-${{{token}:-none}}\"; cat")
     };
-    let server = app(dir.path(), vec![shell("echo", script, true)]);
+    let server = app(dir.path(), vec![shell("echo", &script, true)]);
     let out = launch("echo", &pane(&server, 1), "{\"jsonrpc\":\"2.0\"}\n");
-    let no_token = if cfg!(windows) { "%MANIFOLD_TOOLS_TOKEN%" } else { "none" };
+    let no_token = if cfg!(windows) { format!("%{token}%") } else { "none".into() };
     assert_eq!(text(&out.stdout), format!("sk-test-plain-{no_token}\n{{\"jsonrpc\":\"2.0\"}}"));
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(out.stderr.is_empty(), "the helper wrote to stderr: {}", text(&out.stderr));
@@ -102,7 +104,7 @@ fn a_server_that_is_gone_or_off_starts_nothing() {
     let script = format!("echo ran > {}", marker.display());
     let server = app(dir.path(), vec![shell("off", &script, false)]);
     let env = pane(&server, 1);
-    for (id, why) in [("off", "switched off"), ("gone", "not in Manifold's MCP library")] {
+    for (id, why) in [("off", "switched off"), ("gone", "not in Trunkr's MCP library")] {
         let out = launch(id, &env, "");
         assert!(!out.status.success(), "{id}");
         assert!(out.stdout.is_empty(), "{id}: {}", text(&out.stdout));
@@ -140,7 +142,7 @@ fn a_caller_outside_the_pane_gets_nothing() {
 }
 
 #[test]
-fn outside_a_manifold_pane_or_without_its_runner_the_helper_says_so() {
+fn outside_a_pane_or_without_its_runner_the_helper_says_so() {
     let out = launch("anything", &[], "");
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());

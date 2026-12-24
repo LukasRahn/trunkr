@@ -1,24 +1,24 @@
-//! A pane's card (Electron's `.pane-frame` and `pane-header.ts`): its frame, which says whether
-//! it is active, armed to close, blinking or a drop target; its header, with the name, the
-//! status parts the other modules draw, and the buttons; what lands on it.
+//! A pane's card: its frame, which says whether it is active, armed to close, blinking or a drop
+//! target; its header, with the name, the status parts the other modules draw, and the buttons;
+//! what lands on it.
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, ElementId, ExternalPaths, FontWeight,
     MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, StyleRefinement, Window, canvas,
     div, prelude::*, px, relative,
 };
-use manifold_core::chrome::{BACKDROP, ChromeTheme, Rgba};
-use manifold_core::flags::Flags;
-use manifold_core::frame_size::FrameMetrics;
-use manifold_core::keybindings::Action as KeyAction;
-use manifold_core::layout::{self, Dir, PaneId, Rect};
-use manifold_core::names::{SESSION_COLORS, session_rgba};
-use manifold_core::pane_drop::{DropZone, accepts_drop, drop_target_for};
-use manifold_core::picker::label_from_cwd;
-use manifold_core::tree::{self, Edge};
-use manifold_git::status::tag_text;
-use manifold_ui::{MenuFamily, MenuItem, Tip, chrome, hsla, open_dropdown};
 use serde_json::Value;
+use trunkr_core::chrome::{BACKDROP, ChromeTheme, Rgba};
+use trunkr_core::flags::Flags;
+use trunkr_core::frame_size::FrameMetrics;
+use trunkr_core::keybindings::Action as KeyAction;
+use trunkr_core::layout::{self, Dir, PaneId, Rect};
+use trunkr_core::pane_drop::{DropZone, accepts_drop, drop_target_for};
+use trunkr_core::pane_names::{SESSION_COLORS, session_rgba};
+use trunkr_core::picker::label_from_cwd;
+use trunkr_core::tree::{self, Edge};
+use trunkr_git::status::tag_text;
+use trunkr_ui::{MenuFamily, MenuItem, Tip, chrome, hsla, open_dropdown};
 
 use super::{
     CARD_RADIUS, EvenPanes, FlipSplit, PaneDrag, Rename, Renamed, SplitBrowser, Workspace,
@@ -53,9 +53,9 @@ impl CardLook {
 }
 
 impl Workspace {
-    /// A pane as Electron's card (`.pane-frame`): the header on top, the terminal under it, one
-    /// line around it in the accent while it is the active pane (#754: never its session
-    /// colour, which shows on the header's icon only).
+    /// A pane as a card: the header on top, the terminal under it, one line around it in the accent
+    /// while it is the active pane (#754: never its session colour, which shows on the header's
+    /// icon only).
     pub(super) fn render_card(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
         if self.is_browser(id) {
             return self.render_browser_card(id, cx);
@@ -81,9 +81,9 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .bg(hsla(t.bg))
-            .border(manifold_ui::line())
+            .border(trunkr_ui::line())
             .border_color(hsla(look.border))
-            .rounded(manifold_ui::rpx(CARD_RADIUS))
+            .rounded(trunkr_ui::rpx(CARD_RADIUS))
             .child(spot)
             // Where the tour frames "the pane".
             .when(look.active, |d| d.child(onboarding::probe(&self.onboarding.spots.pane)));
@@ -101,8 +101,8 @@ impl Workspace {
             .map(|d| self.card_lines(d, look, &t))
             // A question keeps the default font, whatever the theme sets (#997).
             .children(
-                manifold_ui::in_plain_font(|| self.render_ask_at_pane(id, &t, cx))
-                    .map(manifold_ui::plain_font),
+                trunkr_ui::in_plain_font(|| self.render_ask_at_pane(id, &t, cx))
+                    .map(trunkr_ui::plain_font),
             )
             .into_any_element()
     }
@@ -131,8 +131,7 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// A browser pane's card (`browser-pane.ts`): the globe and the page's title, the page under
-    /// them.
+    /// A browser pane's card: the globe and the page's title, the page under them.
     fn render_browser_card(&mut self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
         let title = self.browser_title(id, cx);
         let body = self.render_browser_body(id);
@@ -164,16 +163,16 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .border(manifold_ui::line())
+            .border(trunkr_ui::line())
             .border_color(hsla(look.border))
-            .rounded(manifold_ui::rpx(CARD_RADIUS))
+            .rounded(trunkr_ui::rpx(CARD_RADIUS))
             .child(spot);
         let title = div()
             .ml(px(6.0))
             .min_w(px(0.0))
             .overflow_hidden()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(manifold_ui::cut_text(("pane-title-text", id), title));
+            .child(trunkr_ui::cut_text(("pane-title-text", id), title));
         let hints = header_group(HINTS_GIVE_WAY, &frame)
             .when(look.armed, |d| d.child(hint_pill("Press again to close", t.danger, &frame)));
         let header = div()
@@ -184,8 +183,8 @@ impl Workspace {
             .h(px(frame.header_h))
             .px(px(8.0))
             .bg(hsla(t.bg))
-            .rounded_t(manifold_ui::inner_rpx(CARD_RADIUS))
-            .border_b(manifold_ui::line())
+            .rounded_t(trunkr_ui::inner_rpx(CARD_RADIUS))
+            .border_b(trunkr_ui::line())
             .border_color(hsla(if look.armed { t.danger } else { t.border_soft() }))
             // A theme's fill (#997) under the header's parts.
             .relative()
@@ -286,8 +285,8 @@ impl Workspace {
     fn card_lines(&self, card: Stateful<Div>, look: CardLook, t: &ChromeTheme) -> Stateful<Div> {
         let pane = look.pane;
         card
-            // The swap target's 2 px accent line inside its frame (`.is-swap-target`). A pane whose
-            // card is up wears it too (#557): the active pane's 1 px frame is not mistaken for it.
+            // The swap target's 2 px accent line inside its frame. A pane whose card is up wears it
+            // too (#557): the active pane's 1 px frame is not mistaken for it.
             .when(look.swap_target() || look.asking, |d| {
                 let ring = inset_line(2.0, t.accent);
                 d.child(ring.debug_selector(move || format!("accent-ring-{pane}")))
@@ -298,7 +297,7 @@ impl Workspace {
                 Some(amount) => d.child(inset_line(1.0 + amount, colour.with_alpha(amount))),
                 None => d.child(inset_line(1.0, colour)),
             })
-            // The half an edge drop would give the dragged pane, tinted (`.is-split-target`).
+            // The half an edge drop would give the dragged pane, tinted.
             .when_some(
                 look.hint.and_then(|z| match z {
                     DropZone::Edge(edge) => Some(edge),
@@ -326,14 +325,14 @@ impl Workspace {
         pane.view.update(cx, |view, cx| view.drop_paths(paths.paths(), window, cx));
     }
 
-    /// `[icon] Name [branch] (folder) ……… (usage [context] [account] [model] [queue] [connection]) status ● (hints) ⋯ ⤢ ×`
-    /// (`pane-header.ts`). What may leave sits in a box of its own ([`header_group`]), and as the
-    /// header narrows what the status says after its state is cut first (it takes only the room
-    /// left over, #803), then they go in Electron's order: the folder, the agent's box, the hint
-    /// pills, the status's state, the branch tag, then the name shrinks; a branch tag that asks for
-    /// something outlasts the name, and the status dot never goes. The buttons go right after the folder, unless the pane is
-    /// active or under the pointer ([`button_box`], #532). The agent's box
-    /// ([`Workspace::render_agent`]) gives way part by part: the plan readout, the context, the
+    /// `[icon] Name [branch] (folder) ……… (usage [context] [account] [model] [queue] [connection])
+    /// status ● (hints) ⋯ ⤢ ×`. What may leave sits in a box of its own ([`header_group`]), and as
+    /// the header narrows what the status says after its state is cut first (it takes only the room
+    /// left over, #803), then they go in this order: the folder, the agent's box, the hint pills,
+    /// the status's state, the branch tag, then the name shrinks; a branch tag that asks for
+    /// something outlasts the name, and the status dot never goes. The buttons go right after the
+    /// folder, unless the pane is active or under the pointer ([`button_box`], #532). The agent's
+    /// box ([`Workspace::render_agent`]) gives way part by part: the plan readout, the context, the
     /// account, the model, the queue, where the pane runs.
     fn render_header(
         &self,
@@ -350,9 +349,9 @@ impl Workspace {
         let drag = PaneDrag { pane: id, label: self.pane_label(id) };
         let workspace = cx.weak_entity();
         // Its folder by name (`labelFromCwd`): the one its shell reported after a `cd`, else the
-        // one it started in (Electron's `reportedCwd ?? cwd`, #847: the header only, a split
-        // still starts in the start folder). None on an SSH pane: the local folder means nothing
-        // over there, and the target is on its connection chip.
+        // one it started in (#847: the header only, a split still starts in the start folder). None
+        // on an SSH pane: the local folder means nothing over there, and the target is on its
+        // connection chip.
         let folder = self.header_folder(id).map(|place| {
             header_part(&frame)
                 .debug_selector(move || format!("pane-folder-{id}"))
@@ -375,7 +374,7 @@ impl Workspace {
             .justify_end()
             .h(px(frame.header_h))
             .px(px(8.0))
-            .border_b(manifold_ui::line())
+            .border_b(trunkr_ui::line())
             .border_color(hsla(line))
             // A theme's fill (#997) under the header's parts.
             .relative()
@@ -387,7 +386,7 @@ impl Workspace {
                     let _ = workspace.update(cx, |this, cx| {
                         this.start_header_drag(drag.pane, window, cx);
                     });
-                    manifold_ui::drag_chip(drag.clone(), grab, cx)
+                    trunkr_ui::drag_chip(drag.clone(), grab, cx)
                 })
             })
             .text_size(px(frame.font))
@@ -434,7 +433,7 @@ impl Workspace {
     }
 
     /// The header's ⋯, which opens the menu a right-click on the header opens; its maximize; its
-    /// close, a press of Electron's two-press close.
+    /// close, a press of the two-press close.
     fn header_buttons(
         id: PaneId,
         active: bool,
@@ -463,7 +462,7 @@ impl Workspace {
             header_button(("more", id), icons::MORE, "More", active, frame, t)
                 .debug_selector(move || format!("pane-more-{id}"))
                 .relative()
-                .child(manifold_ui::menu_anchor(manifold_ui::Align::Right))
+                .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
                 .on_click(more),
             header_button(("max", id), icons::MAXIMIZE, maximize_tip, active, frame, t)
                 .on_click(maximize),
@@ -477,7 +476,7 @@ impl Workspace {
         if let Some(Rename { field, .. }) =
             self.renaming.as_ref().filter(|r| r.what == Renamed::Pane(id))
         {
-            // `.pane-title-edit`: `flex: 0 1 130px`, semibold.
+            // 130 px that may shrink, semibold.
             return div()
                 .ml(px(6.0))
                 .flex_shrink_1()
@@ -500,7 +499,7 @@ impl Workspace {
                     this.begin_rename(id, window, cx);
                 }
             }))
-            .child(manifold_ui::cut_text(("pane-title-text", id), self.pane_label(id)))
+            .child(trunkr_ui::cut_text(("pane-title-text", id), self.pane_label(id)))
             .into_any_element()
     }
 
@@ -713,7 +712,7 @@ impl Workspace {
                 ws.close_press(pane, window, cx);
                 // Its arm shows on the card in the main window; out here it says so itself.
                 if ws.detached.panes.contains_key(&pane) && ws.close_arm.pane == Some(pane) {
-                    manifold_ui::toast(window, cx, "Press again to close");
+                    trunkr_ui::toast(window, cx, "Press again to close");
                 }
             }),
         );
@@ -789,11 +788,11 @@ impl Workspace {
     }
 }
 
-/// How readily a header box gives way (`flex-shrink` in `85-pane-header.css`): a thousand or more
-/// apart, so a box only starts to shrink once the one before it is gone. Between these two come the
-/// buttons of a pane neither active nor hovered ([`button_box`]) and the agent's tags (1e24, #18);
-/// after them the status text (1e12, in `pulse`) and the branch tag. A branch tag that asks for
-/// something (trust, conflicts) gives way only after the name.
+/// How readily a header box gives way (its `flex_shrink`): a thousand or more apart, so a box only
+/// starts to shrink once the one before it is gone. Between these two come the buttons of a pane
+/// neither active nor hovered ([`button_box`]) and the agent's tags (1e24, #18); after them the
+/// status text (1e12, in `pulse`) and the branch tag. A branch tag that asks for something (trust,
+/// conflicts) gives way only after the name.
 pub(super) const FOLDER_GIVES_WAY: f32 = 1e30;
 const BUTTONS_GIVE_WAY: f32 = 1e27;
 const HINTS_GIVE_WAY: f32 = 1e18;
@@ -809,9 +808,9 @@ fn without_note(mut list: Vec<MenuItem>) -> Vec<MenuItem> {
     list
 }
 
-/// A box of header parts that may leave (`.pane-group`): one line tall, wrapping what does not
-/// fit onto a second line its overflow hides, so a part is all there or gone, never cut to a
-/// stub. Its first item is nothing wide, so even its last real part can wrap away.
+/// A box of header parts that may leave: one line tall, wrapping what does not fit onto a second
+/// line its overflow hides, so a part is all there or gone, never cut to a stub. Its first item is
+/// nothing wide, so even its last real part can wrap away.
 pub(super) fn header_group(gives_way: f32, frame: &FrameMetrics) -> Div {
     let line = px(frame.header_h - 12.0);
     div()
@@ -869,17 +868,16 @@ fn button_box(
 /// card's inside ones.
 fn header_fill(cx: &gpui::App) -> Option<Div> {
     let fill = crate::theme::style(cx).pane_header.as_ref()?;
-    let top = manifold_ui::inner_rpx(CARD_RADIUS);
+    let top = trunkr_ui::inner_rpx(CARD_RADIUS);
     let corners = gpui::Corners { top_left: top, top_right: top, ..gpui::Corners::default() };
-    Some(manifold_ui::fill_layer(fill, corners).debug_selector(|| "pane-header-fill".into()))
+    Some(trunkr_ui::fill_layer(fill, corners).debug_selector(|| "pane-header-fill".into()))
 }
 
-/// A hint in the header (`.pane-close-hint`, `.pane-swap-hint`): the colour at 16 % behind its
-/// text, a 40 % line round it.
+/// A hint in the header: the colour at 16 % behind its text, a 40 % line round it.
 fn hint_pill(text: &'static str, colour: Rgba, frame: &FrameMetrics) -> Div {
     header_part(frame)
         .px(px(6.0))
-        .rounded(manifold_ui::rpx(8.0))
+        .rounded(trunkr_ui::rpx(8.0))
         .text_size(px(frame.status_font))
         .text_color(hsla(colour))
         .bg(hsla(colour.with_alpha(0.16)))
@@ -896,7 +894,7 @@ fn ask_dim() -> Div {
         .top(px(0.0))
         .left(px(0.0))
         .size_full()
-        .rounded(manifold_ui::inner_rpx(CARD_RADIUS))
+        .rounded(trunkr_ui::inner_rpx(CARD_RADIUS))
         .bg(hsla(BACKDROP))
 }
 
@@ -907,7 +905,7 @@ fn inset_line(width: f32, colour: Rgba) -> Div {
         .top(px(0.0))
         .left(px(0.0))
         .size_full()
-        .rounded(manifold_ui::inner_rpx(CARD_RADIUS))
+        .rounded(trunkr_ui::inner_rpx(CARD_RADIUS))
         .border(px(width))
         .border_color(hsla(colour))
 }
@@ -915,7 +913,7 @@ fn inset_line(width: f32, colour: Rgba) -> Div {
 /// The half of a pane an edge drop gives the dragged pane: accent at 30 %, a 2 px accent line,
 /// the card's radius on the corners it shares with it.
 fn edge_preview(edge: Edge, t: &ChromeTheme) -> Div {
-    let r = manifold_ui::inner_rpx(CARD_RADIUS);
+    let r = trunkr_ui::inner_rpx(CARD_RADIUS);
     let half = div()
         .absolute()
         .bg(hsla(t.accent.with_alpha(0.3)))
@@ -929,8 +927,8 @@ fn edge_preview(edge: Edge, t: &ChromeTheme) -> Div {
     }
 }
 
-/// A pane header's button (`.pane-btn`): faint until its pane is hovered or active. A press on
-/// it is a click, never the start of a header drag.
+/// A pane header's button: faint until its pane is hovered or active. A press on it is a click,
+/// never the start of a header drag.
 pub(super) fn header_button(
     id: impl Into<ElementId>,
     glyph: &'static [u8],
@@ -953,7 +951,7 @@ pub(super) fn header_button(
         .items_center()
         .justify_center()
         .size(px(side))
-        .rounded(manifold_ui::rpx(5.0))
+        .rounded(trunkr_ui::rpx(5.0))
         .cursor_pointer()
         .when(!active, |d| d.opacity(0.5).group_hover("card", |s| s.opacity(1.0)))
         .hover(|s| s.bg(hsla(t.hover)))
@@ -977,8 +975,8 @@ mod tests {
     use crate::config::AppConfig;
     use crate::pane::Shell;
     use gpui::{Bounds, Entity, Modifiers, TestAppContext, VisualTestContext};
-    use manifold_core::layout::Tabs;
-    use manifold_core::shell::PaneLaunch;
+    use trunkr_core::layout::Tabs;
+    use trunkr_core::shell::PaneLaunch;
 
     /// Two panes side by side, both named `abcdefghij`, whose shells never started.
     fn two_panes(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -990,15 +988,14 @@ mod tests {
         cx: &mut TestAppContext,
         accounts: Value,
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
-        let mut file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let mut file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         if !accounts.is_null() {
             file.config.insert("claudeAccounts".into(), accounts);
         }
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
         // The panes' ptys have threads of their own (see the title bar's tests).
@@ -1090,8 +1087,8 @@ mod tests {
         let work = serde_json::json!([{"id": "w", "name": "Work", "kind": "login"}]);
         let (view, cx) = two_panes_with(cx, work);
         let id = cx.update(|_, cx| view.read(cx).active);
-        let asking = manifold_pulse::PulseInfo {
-            status: manifold_pulse::Status::Waiting,
+        let asking = trunkr_pulse::PulseInfo {
+            status: trunkr_pulse::Status::Waiting,
             needs_approval: true,
             label: "x".into(),
             // Shorter than the words' 240 px at most, so that with room they are whole.
@@ -1123,9 +1120,8 @@ mod tests {
             cx.simulate_mouse_move(at.center(), None, Modifiers::none());
             cx.run_until_parked();
             // The tooltip's clock is the real one (`mono_ms`), its timer the test executor's.
-            let delay = std::time::Duration::from_millis(
-                manifold_core::timers::TooltipClock::DELAY_MS + 20,
-            );
+            let delay =
+                std::time::Duration::from_millis(trunkr_core::timers::TooltipClock::DELAY_MS + 20);
             std::thread::sleep(delay);
             cx.executor().advance_clock(delay);
             cx.run_until_parked();
@@ -1232,7 +1228,7 @@ mod tests {
         cx.update(|window, cx| (system.expect("a System row"))(window, cx));
         cx.run_until_parked();
         let asked = cx.update(|window, cx| {
-            manifold_ui::OverlayHost::for_window(window, cx).map(|h| h.read(cx).dialog_count())
+            trunkr_ui::OverlayHost::for_window(window, cx).map(|h| h.read(cx).dialog_count())
         });
         assert_eq!(asked, Some(0), "picking the account it runs asked to restart");
     }
@@ -1258,7 +1254,7 @@ mod tests {
     #[test]
     fn the_connection_chips_tip_names_the_target_whole() {
         let long = "\u{21c5} a-very-long-target-name-in-the-datacenter";
-        assert!(manifold_git::status::tag_text(long).ends_with('\u{2026}'), "the chip cuts it");
+        assert!(trunkr_git::status::tag_text(long).ends_with('\u{2026}'), "the chip cuts it");
         assert!(super::super::ssh_menu::connection_tip(long).contains(long));
     }
 
@@ -1391,7 +1387,7 @@ mod tests {
         for (what, on) in [("More", more), ("the chip", chip), ("the name", name)] {
             // Esc first.
             cx.update(|window, cx| {
-                let host = manifold_ui::OverlayHost::for_window(window, cx).expect("an overlay");
+                let host = trunkr_ui::OverlayHost::for_window(window, cx).expect("an overlay");
                 host.update(cx, |h, cx| h.close_menu(cx));
             });
             draw(cx);

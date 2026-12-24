@@ -161,7 +161,7 @@ fn each_line_goes_to_its_local_day_and_agents_add_up() {
 }
 
 /// #677: WHEN Claude Code has deleted a day's transcripts THEN that day stays on the calendar as
-/// it was. And WHEN transcripts are older than Manifold on this device THEN those days count too:
+/// it was. And WHEN transcripts are older than Trunkr on this device THEN those days count too:
 /// the first read takes every transcript, the later ones only those written since.
 #[test]
 fn the_record_keeps_a_day_whose_transcripts_are_gone() {

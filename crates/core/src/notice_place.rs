@@ -1,14 +1,13 @@
 //! Where the in-app notices show (#688): a corner or the middle of the window's top or bottom, or
 //! nowhere. UI-free.
 //!
-//! The place is `settings.noticePlace`, of the native app only: absent means the default (top
-//! right), and Electron's repair keeps it as a key it does not know. Off is Electron's own switch
-//! `settings.pulse.inAppNotifications` turned off, so both apps read it as off.
+//! The place is `settings.noticePlace`: absent means the default (top right). Off is the switch
+//! `settings.pulse.inAppNotifications` turned off.
 
 use serde_json::Value;
 
 pub const KEY: &str = "noticePlace";
-/// Electron's switch in `settings.pulse`.
+/// The switch in `settings.pulse`.
 pub const SWITCH: &str = "inAppNotifications";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,7 +100,7 @@ mod tests {
         }
         // A value nobody offers is the default.
         assert_eq!(NoticePlace::of(&json!({KEY: "middle"})), Some(NoticePlace::TopRight));
-        // Electron's switch off is Off, whatever the place says.
+        // The switch off is Off, whatever the place says.
         let off = json!({"pulse": {SWITCH: false}, KEY: "bottomLeft"});
         assert_eq!(NoticePlace::of(&off), None);
     }

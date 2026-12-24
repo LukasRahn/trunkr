@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use manifold_core::askpass::{parse_openssh_version, supports_askpass_require};
-use manifold_core::ssh_config::PathEnv;
+use trunkr_core::askpass::{parse_openssh_version, supports_askpass_require};
+use trunkr_core::ssh_config::PathEnv;
 use zeroize::Zeroizing;
 
 use crate::net::{Server, listen};
@@ -27,7 +27,7 @@ use crate::{Broker, LEASE_ENV_REMOVE, Opts, lease_env, resolve_target, run_bound
 pub type Probe = Arc<dyn Fn(&Path) -> String + Send + Sync>;
 
 /// The helper's file name, beside the app and in the holders' copy.
-pub const HELPER: &str = if cfg!(windows) { "manifold-askpass.exe" } else { "manifold-askpass" };
+pub const HELPER: &str = if cfg!(windows) { "trunkr-askpass.exe" } else { "trunkr-askpass" };
 
 /// Where a helper is, asked when a spawn needs it (#844).
 pub type HelperAt = Box<dyn Fn() -> Option<PathBuf> + Send + Sync>;
@@ -239,6 +239,7 @@ impl Askpass {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trunkr_core::names;
 
     fn env() -> PathEnv {
         PathEnv {
@@ -322,7 +323,7 @@ mod tests {
         let get = |k: &str| l.env.iter().find(|(key, _)| *key == k).map(|(_, v)| v.clone());
         assert_eq!(get("SSH_ASKPASS"), Some(h.to_string_lossy().into_owned()));
         assert_eq!(get("SSH_ASKPASS_REQUIRE").as_deref(), Some("force"));
-        assert_eq!(get("MANIFOLD_ASKPASS_TOKEN"), Some(l.token.clone()));
+        assert_eq!(get(names::ASKPASS_TOKEN_VAR), Some(l.token.clone()));
         assert_eq!(l.remove, ["SSH_ASKPASS_PROMPT"]);
         assert_eq!(a.broker().len(), 1);
         a.cancel(&l.token);

@@ -1,10 +1,10 @@
 //! The rows of Claude Code's memory index (`MEMORY.md`), UI-free: shared by the memory panel
-//! (`manifold_pulse::memory`) and memory sync (`manifold_sync::memory`, #280).
+//! (`trunkr_pulse::memory`) and memory sync (`trunkr_sync::memory`, #280).
 
 use crate::js::js_space;
 
 /// Whether `line` is the index row of `file_name`: a list bullet whose FIRST link names exactly
-/// that file. The bullet matters because `manifold_pulse::memory::remove_index_entry` deletes what
+/// that file. The bullet matters because `trunkr_pulse::memory::remove_index_entry` deletes what
 /// matches (a sentence that mentions the link stays); the whole target matters so `alpha.md` is
 /// not `not-alpha.md`. A title containing `](` mis-parses, and its row can then only go stale,
 /// never take another's.

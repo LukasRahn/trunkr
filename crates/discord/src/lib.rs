@@ -1,4 +1,4 @@
-//! Discord Rich Presence: Manifold shows up in the user's Discord as a running app, with its logo,
+//! Discord Rich Presence: Trunkr shows up in the user's Discord as a running app, with its logo,
 //! the time since the start and "3 Tabs · 7 Panes · 2 agents working".
 //!
 //! It talks only to the LOCAL Discord client, over the `discord-ipc-N` named pipe (Windows) or
@@ -17,26 +17,27 @@ pub mod frame;
 pub mod service;
 pub mod tokens;
 
-use manifold_config::repair::{Config, Platform};
-pub use manifold_core::token_format::format_tokens;
 use serde_json::{Value, json};
+use trunkr_config::repair::{Config, Platform};
+use trunkr_core::names;
+pub use trunkr_core::token_format::format_tokens;
 
-/// The public Application ID of the "Manifold" application in the Discord Developer Portal. Not a
+/// The public Application ID of the "Trunkr" application in the Discord Developer Portal. Not a
 /// secret: every client that shows the presence sends it in the clear. The Portal application
-/// supplies the title ("Manifold") and the art asset [`build_activity`] names.
+/// supplies the title ("Trunkr") and the art asset [`build_activity`] names.
 pub const CLIENT_ID: &str = "1548454995534544937";
 
 /// The id this build connects with; empty means "open no socket at all". The two variables count
-/// only in an unpackaged build: a shipped binary always shows itself as Manifold.
-/// `MANIFOLD_DISCORD_OFF=1` keeps a test run off the developer's real Discord status.
+/// only in an unpackaged build: a shipped binary always shows itself as Trunkr.
+/// `TRUNKR_DISCORD_OFF=1` keeps a test run off the developer's real Discord status.
 pub fn resolve_client_id(packaged: bool, env: impl Fn(&str) -> Option<String>) -> String {
     if packaged {
         return CLIENT_ID.into();
     }
-    if env("MANIFOLD_DISCORD_OFF").as_deref() == Some("1") {
+    if env("TRUNKR_DISCORD_OFF").as_deref() == Some("1") {
         return String::new();
     }
-    match env("MANIFOLD_DISCORD_CLIENT_ID") {
+    match env("TRUNKR_DISCORD_CLIENT_ID") {
         Some(id) if is_snowflake(&id) => id,
         _ => CLIENT_ID.into(),
     }
@@ -142,7 +143,7 @@ pub fn build_activity(v: &View, show: Show, started_at: u64, tokens: Option<f64>
     let mut activity = json!({
         "details": presence_text(v),
         "timestamps": {"start": started_at},
-        "assets": {"large_image": "manifold", "large_text": "Manifold"},
+        "assets": {"large_image": names::DISCORD_IMAGE, "large_text": "Trunkr"},
     });
     let name = v.workspace.as_deref().filter(|_| show.workspace).and_then(clean_workspace_name);
     let used = tokens_text(tokens.filter(|_| show.tokens));
@@ -154,14 +155,14 @@ pub fn build_activity(v: &View, show: Show, started_at: u64, tokens: Option<f64>
 }
 
 /// Where to look for Discord: [`ipc_paths`], or, in an unpackaged build only, the one path in
-/// `MANIFOLD_DISCORD_IPC`: a check run's own fake Discord, so the user's real status stays out of
-/// it (the same trust rule as `MANIFOLD_DISCORD_CLIENT_ID`).
+/// `TRUNKR_DISCORD_IPC`: a check run's own fake Discord, so the user's real status stays out of
+/// it (the same trust rule as `TRUNKR_DISCORD_CLIENT_ID`).
 pub fn discord_paths(
     packaged: bool,
     platform: Platform,
     env: impl Fn(&str) -> Option<String>,
 ) -> Vec<String> {
-    match env("MANIFOLD_DISCORD_IPC").filter(|path| !packaged && !path.is_empty()) {
+    match env("TRUNKR_DISCORD_IPC").filter(|path| !packaged && !path.is_empty()) {
         Some(path) => vec![path],
         None => ipc_paths(platform, env),
     }
@@ -250,7 +251,7 @@ mod tests {
         let expected = json!({
             "details": "3 Tabs · 7 Panes",
             "timestamps": {"start": START},
-            "assets": {"large_image": "manifold", "large_text": "Manifold"},
+            "assets": {"large_image": names::DISCORD_IMAGE, "large_text": "Trunkr"},
         });
         assert_eq!(build_activity(&view(3, 7, 0, None), Show::default(), START, None), expected);
     }
@@ -267,12 +268,12 @@ mod tests {
 
     #[test]
     fn only_an_unpackaged_build_can_be_pointed_at_another_discord() {
-        let fake = env(&[("MANIFOLD_DISCORD_IPC", r"\\.\pipe\fake")]);
+        let fake = env(&[("TRUNKR_DISCORD_IPC", r"\\.\pipe\fake")]);
         assert_eq!(discord_paths(false, Platform::Windows, &fake), [r"\\.\pipe\fake"]);
         let real = ipc_paths(Platform::Windows, env(&[]));
         assert_eq!(discord_paths(true, Platform::Windows, &fake), real);
         assert_eq!(
-            discord_paths(false, Platform::Windows, env(&[("MANIFOLD_DISCORD_IPC", "")])),
+            discord_paths(false, Platform::Windows, env(&[("TRUNKR_DISCORD_IPC", "")])),
             real
         );
     }
@@ -389,20 +390,20 @@ mod tests {
 
     #[test]
     fn a_packaged_build_ignores_every_variable() {
-        assert_eq!(resolve_client_id(true, env(&[("MANIFOLD_DISCORD_CLIENT_ID", ID)])), CLIENT_ID);
-        assert_eq!(resolve_client_id(true, env(&[("MANIFOLD_DISCORD_OFF", "1")])), CLIENT_ID);
+        assert_eq!(resolve_client_id(true, env(&[("TRUNKR_DISCORD_CLIENT_ID", ID)])), CLIENT_ID);
+        assert_eq!(resolve_client_id(true, env(&[("TRUNKR_DISCORD_OFF", "1")])), CLIENT_ID);
     }
 
     #[test]
     fn an_unpackaged_build_takes_a_well_formed_id_and_the_off_switch() {
-        let id = |v| resolve_client_id(false, env(&[("MANIFOLD_DISCORD_CLIENT_ID", v)]));
+        let id = |v| resolve_client_id(false, env(&[("TRUNKR_DISCORD_CLIENT_ID", v)]));
         assert_eq!(id(ID), ID);
         assert_eq!(id("abc"), CLIENT_ID);
         assert_eq!(resolve_client_id(false, env(&[])), CLIENT_ID);
-        let off = |v| resolve_client_id(false, env(&[("MANIFOLD_DISCORD_OFF", v)]));
+        let off = |v| resolve_client_id(false, env(&[("TRUNKR_DISCORD_OFF", v)]));
         assert_eq!(off("1"), "");
         assert_eq!(off("0"), CLIENT_ID);
-        let both = env(&[("MANIFOLD_DISCORD_OFF", "1"), ("MANIFOLD_DISCORD_CLIENT_ID", ID)]);
+        let both = env(&[("TRUNKR_DISCORD_OFF", "1"), ("TRUNKR_DISCORD_CLIENT_ID", ID)]);
         assert_eq!(resolve_client_id(false, both), "");
     }
 

@@ -1,5 +1,5 @@
 //! The library's skills and Claude Code plugins in the app (#637, flag `MCP_LIBRARY`; the rules
-//! are `manifold_core::library_items`'): the lists Settings shows, an install, and what is
+//! are `trunkr_core::library_items`'): the lists Settings shows, an install, and what is
 //! installed in the config and in the data folder.
 //!
 //! The lists are the ones this build ships until the first look, which happens when the
@@ -16,13 +16,13 @@ use std::sync::Arc;
 use std::thread;
 
 use gpui::{App, Global};
-use manifold_config::atomic::write_atomic;
-use manifold_core::library_items::{
-    self as items, Catalog, Installed, Item, Kind, MAX_CATALOG, MAX_MANIFEST, PLUGINS_DIR,
-    SKILLS_DIR, SKILLS_PLUGIN_JSON,
-};
-use manifold_update::updater::{Fetch, HttpFetch};
 use sha2::{Digest, Sha256};
+use trunkr_config::atomic::write_atomic;
+use trunkr_core::library_items::{
+    self as items, Catalog, Installed, Item, Kind, MAX_CATALOG, MAX_MANIFEST, PLUGINS_DIR,
+    SKILLS_DIR, skills_plugin_json,
+};
+use trunkr_update::updater::{Fetch, HttpFetch};
 
 /// The lists Settings shows, and the installs under way.
 pub struct Lists {
@@ -74,7 +74,7 @@ impl Lists {
 /// Where the lists and the manifests are fetched from. A debug build takes another site (a test
 /// one, which may be `http://` on this computer); what ships asks the website only.
 pub fn site() -> String {
-    let test = std::env::var("MANIFOLD_LIBRARY_URL").ok().filter(|u| !u.is_empty());
+    let test = std::env::var("TRUNKR_LIBRARY_URL").ok().filter(|u| !u.is_empty());
     test.filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| items::SITE.into())
 }
 
@@ -90,7 +90,7 @@ pub fn open(cx: &mut App) {
     }
     // A list an earlier version fetched is not read either while lists are not fetched.
     let kept = |kind: Kind| {
-        let file = kept_file(cx, kind).filter(|_| manifold_core::mcp_library::FETCH_LISTS);
+        let file = kept_file(cx, kind).filter(|_| trunkr_core::mcp_library::FETCH_LISTS);
         let list = file.and_then(|file| fs::read_to_string(file).ok());
         list.and_then(|list| items::parse_catalog(kind, &list))
     };
@@ -105,7 +105,7 @@ pub fn open(cx: &mut App) {
         busy: HashMap::new(),
     });
     // A test's window never asks the network.
-    if manifold_core::mcp_library::FETCH_LISTS && !cfg!(test) {
+    if trunkr_core::mcp_library::FETCH_LISTS && !cfg!(test) {
         refresh(cx);
     }
 }
@@ -223,7 +223,7 @@ pub fn sweep(data: &Path, skills: &[Installed]) {
 /// defaults): its empty list would take every installed skill away.
 fn sweep_plan(cx: &App) -> Option<(PathBuf, Vec<Installed>)> {
     let config = cx.try_global::<crate::config::AppConfig>()?;
-    if config.0.fallback != manifold_config::store::Fallback::None {
+    if config.0.fallback != trunkr_config::store::Fallback::None {
         return None;
     }
     Some((crate::config::data_dir(cx)?, installed(cx, Kind::Skill)))
@@ -274,7 +274,7 @@ pub fn fetch_into(fetch: &dyn Fetch, site: &str, item: &Item, target: &Path) -> 
     let Some(manifest) = manifest else {
         return Err(match answered {
             true => format!(
-                "The list's manifest for {} is not the one this version of Manifold knows: \
+                "The list's manifest for {} is not the one this version of Trunkr knows: \
                  nothing was installed.",
                 item.name
             ),
@@ -288,7 +288,7 @@ pub fn fetch_into(fetch: &dyn Fetch, site: &str, item: &Item, target: &Path) -> 
     let gathered = (|| {
         for file in &files {
             // The gallery's picture is the website's: never fetched here.
-            if item.kind == Kind::Theme && file.path == manifold_core::gallery::PREVIEW_PNG {
+            if item.kind == Kind::Theme && file.path == trunkr_core::gallery::PREVIEW_PNG {
                 continue;
             }
             let refused = |why: &str| format!("{} {why}: nothing was installed.", file.path);
@@ -349,13 +349,14 @@ pub fn fetch_into(fetch: &dyn Fetch, site: &str, item: &Item, target: &Path) -> 
 /// The manifest of the plugin that holds the skills, written when it is missing or differs.
 fn skills_plugin(data: &Path) -> std::io::Result<()> {
     let file = data.join(SKILLS_DIR).join(".claude-plugin").join("plugin.json");
-    if fs::read(&file).is_ok_and(|b| b == SKILLS_PLUGIN_JSON.as_bytes()) {
+    let manifest = skills_plugin_json();
+    if fs::read(&file).is_ok_and(|b| b == manifest.as_bytes()) {
         return Ok(());
     }
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent)?;
     }
-    write_atomic(&file, SKILLS_PLUGIN_JSON.as_bytes())
+    write_atomic(&file, manifest.as_bytes())
 }
 
 /// Why `item` cannot be installed beside what is: a skill of the same name from elsewhere holds
@@ -470,9 +471,9 @@ pub fn remove(cx: &mut App, kind: Kind, id: &str) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use manifold_core::library_items::File;
     use serde_json::json;
     use std::io::Write;
+    use trunkr_core::library_items::File;
 
     pub const SHA: &str = "1780c5e5a552fd4d1c9d6a7b0cab26b0c2bef064";
     pub const SITE: &str = "https://lists.example";
@@ -612,7 +613,7 @@ pub mod tests {
         let item = skill(&FILES);
         let kept = Installed::of(&item);
         fetch_into(&web(&item, &FILES), SITE, &item, &kept.folder(data.path())).unwrap();
-        let left = data.path().join("manifold-skills/skills/old");
+        let left = data.path().join(SKILLS_DIR).join("skills/old");
         fs::create_dir_all(left.join("scripts")).unwrap();
         fs::write(left.join("SKILL.md"), "---\nname: old\n---\n").unwrap();
         fs::write(left.join("scripts/x.py"), "").unwrap();
@@ -634,7 +635,7 @@ pub mod tests {
                 sweep_plan(cx).map(|(folder, skills)| (folder, skills.len()))
             })
         };
-        use manifold_config::store::Fallback;
+        use trunkr_config::store::Fallback;
         assert_eq!(plan(Fallback::Unreadable, cx), None);
         assert_eq!(plan(Fallback::None, cx), Some((data.path().to_path_buf(), 0)));
     }
@@ -649,11 +650,11 @@ pub mod tests {
         fetch_into(&web(&item, &FILES), SITE, &item, &target).unwrap();
         assert_eq!(tree(&target), ["SKILL.md", "scripts/fill.py"]);
         assert_eq!(fs::read_to_string(target.join("scripts/fill.py")).unwrap(), "print('fill')\n");
-        assert_eq!(target, data.path().join("manifold-skills/skills/pdf"));
+        assert_eq!(target, data.path().join(SKILLS_DIR).join("skills/pdf"));
         // Nothing of the gathering is left beside it.
         assert_eq!(
             tree(data.path()),
-            ["manifold-skills/skills/pdf/SKILL.md", "manifold-skills/skills/pdf/scripts/fill.py"]
+            ["SKILL.md", "scripts/fill.py"].map(|f| format!("{SKILLS_DIR}/skills/pdf/{f}"))
         );
         // Installed again (a newer commit): what was there is replaced whole.
         let newer = [("SKILL.md", "---\nname: pdf\n---\nRead PDFs better.")];
@@ -715,7 +716,7 @@ pub mod tests {
         let kept = manifest_of(&item, &other).into_bytes();
         moved.0.insert(items::pinned_manifest_url(SITE, &item), kept);
         let said = fetch_into(&moved, SITE, &item, &target).unwrap_err();
-        assert!(said.contains("not the one this version of Manifold knows"), "{said}");
+        assert!(said.contains("not the one this version of Trunkr knows"), "{said}");
         // A manifest that names a file outside the folder, even one this build pinned.
         let mut outside = web(&item, &FILES);
         let escaping = json!({"schema": 1, "id": item.id, "repo": item.repo, "sha": item.sha,
@@ -779,7 +780,7 @@ pub mod tests {
         assert_eq!(staging(&target).parent(), Some(data.path()));
         skills_plugin(data.path()).unwrap();
         let manifest = data.path().join(SKILLS_DIR).join(".claude-plugin/plugin.json");
-        assert_eq!(fs::read_to_string(manifest).unwrap(), SKILLS_PLUGIN_JSON);
+        assert_eq!(fs::read_to_string(manifest).unwrap(), skills_plugin_json());
     }
 
     /// #630: a skill whose SKILL.md has hooks, or allows tools the list does not name, is not

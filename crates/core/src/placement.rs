@@ -1,5 +1,5 @@
 //! Where a popup goes: menus, the open select list and tooltips stay inside the window, 8 px from
-//! every edge, as Electron's `clampIntoViewport` (`src/renderer/viewport.ts`) keeps them.
+//! every edge.
 
 /// A box in window pixels: top-left corner and size.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -76,8 +76,8 @@ pub fn dropdown(
 }
 
 /// A menu whose BOTTOM edge is wanted at (`x`, `y`), clamped like any menu: the one opened off a
-/// control at the bottom of the window (the account button), where hanging down would only ever
-/// be clamped back up over the control (Electron's `showContextMenu` with `above: true`).
+/// control at the bottom of the window (the account button), where hanging down would only ever be
+/// clamped back up over the control.
 pub fn above_point(x: f32, y: f32, w: f32, h: f32, vw: f32, vh: f32, edge: f32) -> (f32, f32) {
     clamp_into_viewport(x, y - h, w, h, vw, vh, edge)
 }
@@ -123,7 +123,7 @@ mod tests {
         assert_eq!(dropdown(left, Align::Right, 150.0, 100.0, 800.0, 600.0, 8.0), (8.0, 126.0));
     }
 
-    /// Electron's context-menu.test.ts (#1079 there), its numbers: an 80 px menu in 700 x 500.
+    /// An 80 px menu in 700 x 500.
     #[test]
     fn above_puts_the_bottom_edge_at_the_point() {
         assert_eq!(above_point(20.0, 400.0, 160.0, 80.0, 700.0, 500.0, 8.0), (20.0, 320.0));

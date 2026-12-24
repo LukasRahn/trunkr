@@ -1,6 +1,6 @@
 //! The port forward editor's picture as a scene (#690): This PC, a wall whose one hole is the SSH
 //! port, the SSH server and, past it, the target's machine or the internet. What it shows is
-//! [`manifold_core::port_forward::scene`]; this paints it, the tunnel in the forward's state: its
+//! [`trunkr_core::port_forward::scene`]; this paints it, the tunnel in the forward's state: its
 //! flow line moving while it connects or is on, and packets running along it while it is on.
 
 use std::time::Duration;
@@ -9,9 +9,9 @@ use gpui::{
     Animation, AnimationElement, AnimationExt, AnyElement, App, BoxShadow, Div, ElementId, Hsla,
     SharedString, div, point, prelude::*, px, relative, svg,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::port_forward::{Part, Scene};
-use manifold_ui::{Tip, cut_text, hsla, motion};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::port_forward::{Part, Scene};
+use trunkr_ui::{Tip, cut_text, hsla, motion};
 
 use super::Status;
 use crate::icons;
@@ -225,7 +225,7 @@ pub(crate) fn picture(p: Picture, t: &ChromeTheme, cx: &App) -> Div {
         .pr(px(PAD + (last - RACK_W) / 2.0))
         .pt(px(30.0))
         .pb(px(12.0))
-        .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
         .border_1()
         .border_color(hsla(t.border))
         .bg(hsla(ground(t)))
@@ -255,7 +255,7 @@ pub(crate) fn mini(t: &ChromeTheme, cx: &App) -> Div {
         .py(px(6.0))
         .flex()
         .items_center()
-        .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .border_1()
         .border_color(hsla(t.border))
         .bg(hsla(ground(t)))
@@ -334,7 +334,7 @@ fn tag(id: &'static str, text: &str, hot: bool, on: bool, t: &ChromeTheme) -> Di
         .px(px(8.0))
         .flex()
         .items_center()
-        .rounded(manifold_ui::rpx(6.0))
+        .rounded(trunkr_ui::rpx(6.0))
         .bg(hsla(t.bg_elev))
         .border_1()
         .border_color(hsla(if hot || on { t.accent } else { t.border }))
@@ -354,7 +354,7 @@ fn pc_icon(look: Look, hot: bool, t: &ChromeTheme) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(manifold_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .bg(hsla(t.bg_elev))
         .border_1()
         .border_color(line)
@@ -366,7 +366,7 @@ fn pc_icon(look: Look, hot: bool, t: &ChromeTheme) -> Div {
         .items_center()
         .child(screen)
         .child(div().w(px(4.0)).h(px(6.0)).bg(line))
-        .child(div().w(px(28.0)).h(px(2.0)).rounded(manifold_ui::rpx(1.0)).bg(line))
+        .child(div().w(px(28.0)).h(px(2.0)).rounded(trunkr_ui::rpx(1.0)).bg(line))
 }
 
 /// A server: three units, each with its light in the tunnel's colour.
@@ -381,7 +381,7 @@ fn rack_icon(look: Look, hot: bool, t: &ChromeTheme) -> Div {
             .justify_between()
             .px(px(7.0))
             .when(!last, |d| d.border_b_1().border_color(line))
-            .child(div().w(px(16.0)).h(px(2.0)).rounded(manifold_ui::rpx(1.0)).bg(line))
+            .child(div().w(px(16.0)).h(px(2.0)).rounded(trunkr_ui::rpx(1.0)).bg(line))
             .child(div().size(px(5.0)).rounded_full().bg(light))
     };
     div()
@@ -389,7 +389,7 @@ fn rack_icon(look: Look, hot: bool, t: &ChromeTheme) -> Div {
         .h(px(50.0))
         .flex()
         .flex_col()
-        .rounded(manifold_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(4.0))
         .bg(hsla(t.bg_elev))
         .border_1()
         .border_color(line)

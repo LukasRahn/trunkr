@@ -1,5 +1,5 @@
 //! What a memory note is to memory sync (#280), UI-free: shared by the reader and writer of a
-//! bucket on this device (`manifold_pulse::memory::sync`) and the payload's merge.
+//! bucket on this device (`trunkr_pulse::memory::sync`) and the payload's merge.
 
 use crate::memory_index::index_line_matches;
 use crate::sftp::safe_local_name;

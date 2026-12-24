@@ -1,14 +1,14 @@
 //! An element placed over everything else, kept inside the window: a menu at a point, shifted to
 //! stay 8 px from every edge; a list or tooltip next to the element it belongs to, below it if it
-//! fits there, else above. The rules are `manifold_core::placement`; this element only measures and
+//! fits there, else above. The rules are `trunkr_core::placement`; this element only measures and
 //! moves.
 
 use gpui::{
     AnyElement, App, Bounds, Display, Element, ElementId, GlobalElementId, InspectorElementId,
     IntoElement, LayoutId, ParentElement, Pixels, Point, Position, Style, Window, point, px,
 };
-use manifold_core::chrome::tokens;
-use manifold_core::placement::{
+use trunkr_core::chrome::tokens;
+use trunkr_core::placement::{
     Align, Rect, above_point, below_or_above, beside_menu, clamp_into_viewport, dropdown,
 };
 

@@ -8,12 +8,12 @@
 use crate::contract::Code;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use manifold_secrets::Zeroizing;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use trunkr_secrets::Zeroizing;
 
 /// The providers this build has a button for, in the order shown, with their names. The server
 /// says which of them it offers.
@@ -116,12 +116,12 @@ impl Flow {
         let outcome = callback(head.lines().next().unwrap_or(""), &self.state);
         let (status, text) = match &outcome {
             // Not signed in yet: the app redeems the code after this (#654).
-            Some(Ok(_)) => ("200 OK", "Go back to Manifold to finish. You can close this tab."),
-            Some(Err(_)) => ("200 OK", "Sign-in did not finish. Go back to Manifold."),
+            Some(Ok(_)) => ("200 OK", "Go back to Trunkr to finish. You can close this tab."),
+            Some(Err(_)) => ("200 OK", "Sign-in did not finish. Go back to Trunkr."),
             None => ("404 Not Found", "Nothing here."),
         };
         let body = format!(
-            "<!doctype html><meta charset=\"utf-8\"><title>Manifold</title>\
+            "<!doctype html><meta charset=\"utf-8\"><title>Trunkr</title>\
              <p style=\"font:15px system-ui;margin:3em;text-align:center\">{text}</p>"
         );
         let _ = write!(
@@ -278,7 +278,7 @@ mod tests {
         let page = browser_get(port, &format!("/callback?code=the-code&state={state}"));
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
         // #654: the app has not redeemed the code yet, so the tab claims no sign-in.
-        assert!(page.contains("Go back to Manifold") && !page.contains("Signed in"), "{page}");
+        assert!(page.contains("Go back to Trunkr") && !page.contains("Signed in"), "{page}");
         assert_eq!(waiter.join().unwrap().unwrap().as_str(), "the-code");
     }
 

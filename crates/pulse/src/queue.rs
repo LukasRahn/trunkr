@@ -4,7 +4,7 @@
 //! One file per entry in a per-pane folder: this app appends and the hook (another process) pops,
 //! with no lock between them. Creating and deleting distinct files has no window in which an
 //! append is lost, as a read-modify-write of one list would have. The folder lives under the
-//! instance's `prompt-queue/<key>` root (`MANIFOLD_QUEUE_DIR`), never in the repo or Claude's
+//! instance's `prompt-queue/<key>` root ([`trunkr_core::names::QUEUE_DIR_VAR`]), never in the repo or Claude's
 //! config, so a queue survives an account switch.
 //!
 //! `hook.cjs` carries its own copy of the entries' names (it runs outside the build);
@@ -16,7 +16,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use manifold_config::paths::{create_private_dir, is_safe_id};
+use trunkr_config::paths::{create_private_dir, is_safe_id};
 
 /// Enough for a paragraph of instructions, too little to fill a disk.
 pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
@@ -210,12 +210,13 @@ mod tests {
     #[test]
     fn queued_prompts_are_private() {
         use std::os::unix::fs::PermissionsExt;
+        use trunkr_core::names::HOME_DIR;
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         let home = tempfile::tempdir().unwrap();
-        let root = home.path().join(".manifold").join("prompt-queue").join("key");
+        let root = home.path().join(HOME_DIR).join("prompt-queue").join("key");
         let entry = enqueue(&root, "p1", "run the tests").unwrap();
         let dir = root.join("p1");
-        for folder in [home.path().join(".manifold"), root.clone(), dir.clone()] {
+        for folder in [home.path().join(HOME_DIR), root.clone(), dir.clone()] {
             assert_eq!(mode(&folder), 0o700, "{folder:?}");
         }
         assert_eq!(mode(&dir.join(&entry)), 0o600);

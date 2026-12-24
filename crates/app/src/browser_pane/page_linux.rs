@@ -1,6 +1,5 @@
 //! A browser pane's page on Linux under X11: WebKitGTK (the system's WebKit) in a borderless GTK
-//! window that is reparented into gpui's X11 window, locked down as the Windows and macOS pages
-//! (Electron's `main/browser-panes.ts`, #1226, #487):
+//! window that is reparented into gpui's X11 window, locked down as the Windows and macOS pages:
 //! - a local page: a web context that nothing keeps (`WebContext::new_ephemeral`), new for every
 //!   page, so nothing of a page survives it or mixes with another pane's. A feed page: the one
 //!   persistent context every feed pane shares, its files in the data folder's
@@ -44,7 +43,7 @@ use gpui::{App, Bounds, Pixels, Window};
 use gtk::glib::translate::ToGlibPtr;
 use gtk::glib::{self, Propagation};
 use gtk::prelude::*;
-use manifold_core::browser_pane::{
+use trunkr_core::browser_pane::{
     Kept, Zone, host_of, sign_in_url, subframe_allowed, top_frame_url,
 };
 use webkit2gtk::{
@@ -119,7 +118,7 @@ const SANDBOX_TOOLS: [&str; 2] = ["bwrap", "xdg-dbus-proxy"];
 
 /// Whether WebKit's sandbox programs are installed: a PATH lookup, cheap enough for the start.
 fn sandbox_installed() -> bool {
-    SANDBOX_TOOLS.iter().all(|p| manifold_term::which(p).is_some())
+    SANDBOX_TOOLS.iter().all(|p| trunkr_term::which(p).is_some())
 }
 
 /// Whether WebKit's sandbox really runs here, tried once per run. Installed, `bwrap` may still be
@@ -128,7 +127,7 @@ fn sandbox_installed() -> bool {
 pub fn sandbox_works() -> bool {
     static WORKS: OnceLock<bool> = OnceLock::new();
     *WORKS.get_or_init(|| {
-        let Some(bwrap) = manifold_term::which("bwrap").filter(|_| sandbox_installed()) else {
+        let Some(bwrap) = trunkr_term::which("bwrap").filter(|_| sandbox_installed()) else {
             return false;
         };
         // WebKit unshares pid, ipc, uts and net too: a namespace refused there must fail here.
@@ -358,7 +357,7 @@ impl Page {
         self.kept
     }
 
-    /// Loads `url`, which the caller has judged ([`manifold_core::browser_pane`]); the guard
+    /// Loads `url`, which the caller has judged ([`trunkr_core::browser_pane`]); the guard
     /// judges every navigation again, and keeps the page in `url`'s zone.
     pub fn navigate(&self, url: &str, zone: Zone) {
         self.local.set(zone);
@@ -562,7 +561,7 @@ fn lock_down(view: &WebView, events: &Sender<PageEvent>, local: &Rc<Cell<Zone>>)
         }
         None
     });
-    // No credential prompt (an https iframe answering 401), as Electron cancels `login`.
+    // No credential prompt (an https iframe answering 401).
     view.connect_authenticate(|_, request| {
         request.cancel();
         true

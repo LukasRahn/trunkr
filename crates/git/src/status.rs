@@ -1,6 +1,6 @@
 //! What a repository's state reads as: the parse of `git status --porcelain=v2 --branch -z`, the
 //! badge text and its spelled-out lines. The branch name check and the worktree folder from the
-//! same file are `manifold_core::git_names`.
+//! same file are `trunkr_core::git_names`.
 
 use unicode_segmentation::UnicodeSegmentation;
 

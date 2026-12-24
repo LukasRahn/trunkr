@@ -1,4 +1,4 @@
-//! A theme's shapes (#997, `manifold_core::theme_style`): how much every corner is scaled, the
+//! A theme's shapes (#997, `trunkr_core::theme_style`): how much every corner is scaled, the
 //! width of the main lines and the UI's font, set by the app when a theme is shown, and the
 //! layer that paints a part's fill (a colour or a gradient). Kept per thread: gpui draws on one,
 //! and each test's window has its own.
@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, Bounds, Corners, Div, Element, ElementId, GlobalElementId, InspectorElementId,
     LayoutId, Pixels, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
 };
-use manifold_core::theme_style::{Fill, Style};
+use trunkr_core::theme_style::{Fill, Style};
 
 use crate::theme::hsla;
 
@@ -177,7 +177,7 @@ fn rounded(d: Div, c: Corners<Pixels>) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_core::theme_style::Style;
+    use trunkr_core::theme_style::Style;
 
     #[test]
     fn corners_and_lines_follow_the_style_and_go_back_without_one() {

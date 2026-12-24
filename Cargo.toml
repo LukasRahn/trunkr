@@ -4,10 +4,10 @@ members = ["crates/*"]
 # The patched crates below are dependencies, not ours to test or lint.
 exclude = ["vendor/gpui-pre", "vendor/portable-pty"]
 
-# gpui with Manifold's patch (#1005): it keeps each painted line of text with its place, for a
+# gpui with Trunkr's patch (#1005): it keeps each painted line of text with its place, for a
 # scripted run (`--script`) that clicks on a text or waits for one. `vendor/README.md` says what
 # the patch changes and how a gpui bump carries it over.
-# portable-pty with Manifold's patch (#1152): a pseudoconsole's conpty.dll is only the one the
+# portable-pty with Trunkr's patch (#1152): a pseudoconsole's conpty.dll is only the one the
 # app names by its absolute path (the pinned one beside it), never one found through the DLL
 # search path (the current folder, PATH).
 [patch.crates-io]
@@ -23,20 +23,20 @@ publish = false
 # unoptimized, so a change to them still builds as fast. gpui draws the whole window on every move
 # and resize: unoptimized, one frame took ~20 ms (5 ms optimized, #155), and a debug build stuttered
 # where the release build does not. The vault's scrypt (N = 2^17, 128 MiB) also takes many seconds
-# unoptimized, and the tests outside manifold_sync's own unit tests use the real parameters.
+# unoptimized, and the tests outside trunkr_sync's own unit tests use the real parameters.
 [profile.dev.package."*"]
 opt-level = 3
 
 # The terminal's hot path is optimized in a debug build too, so `cargo run` feels like the build
-# that ships: every pane's reader scans its bytes (`manifold_term::osc`), every redraw walks
-# the whole grid (`frame`, with `manifold_core::contrast` per cell), and link detection and search
-# run on mouse moves and key presses (`link`, `search`, `manifold_core::terminal_paths`), all
+# that ships: every pane's reader scans its bytes (`trunkr_term::osc`), every redraw walks
+# the whole grid (`frame`, with `trunkr_core::contrast` per cell), and link detection and search
+# run on mouse moves and key presses (`link`, `search`, `trunkr_core::terminal_paths`), all
 # several times slower unoptimized (#201). The cost: these two rebuild slower, and step worse in a
 # debugger.
-[profile.dev.package.manifold_term]
+[profile.dev.package.trunkr_term]
 opt-level = 3
 
-[profile.dev.package.manifold_core]
+[profile.dev.package.trunkr_core]
 opt-level = 3
 
 # The exe that ships: one codegen unit and full LTO across all crates, so a smaller exe and a

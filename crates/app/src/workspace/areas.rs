@@ -3,9 +3,9 @@
 //! `SidePanel`), and leave out what a pane shows meanwhile (#940).
 
 use gpui::{AnyElement, Context, Div, Entity, Window, div, prelude::*, px};
-use manifold_core::sidebar::fit_side_columns;
-use manifold_core::window_layout::Block;
-use manifold_ui::{chrome, motion};
+use trunkr_core::sidebar::fit_side_columns;
+use trunkr_core::window_layout::Block;
+use trunkr_ui::{chrome, motion};
 
 use super::side_panel::SideTab;
 use super::{GUTTER, Workspace};
@@ -34,7 +34,7 @@ impl Workspace {
         let panel = self.side.shown_width().filter(|_| !tabs.is_empty());
         let (left, right) = fit_side_columns(Self::row_width(window), sidebar, panel, GUTTER);
         let mut row = div().flex_1().min_h(px(0.0)).flex().px(px(GUTTER)).pb(px(GUTTER));
-        // Both fade in when they are shown (`#sidebar`, `#knowledge-panel`).
+        // Both fade in when they are shown.
         if sidebar.is_some() {
             let area = self.render_sidebar(cx).debug_selector(|| "area-left".into());
             let area = area.flex_none().w(px(left));
@@ -88,23 +88,22 @@ pub(super) mod tests {
     use super::*;
     use crate::config::AppConfig;
     use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, size};
-    use manifold_core::layout::Tabs;
-    use manifold_core::session::Tab;
     use serde_json::json;
+    use trunkr_core::layout::Tabs;
+    use trunkr_core::session::Tab;
 
     /// A window 1400 × 900 of two tabs of browser panes (no shell): a plain one, then one of the
     /// saved workspace `w1`.
     pub(in crate::workspace) fn window(
         cx: &mut TestAppContext,
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
-        let mut file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let mut file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let saved = json!([{"id": "w1", "name": "Proj", "rootCwd": "/x"}]);
         file.config.insert("workspaces".into(), saved);
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
         let tab = |title: &str, leaf: &str, workspace: Option<&str>| Tab {
@@ -164,7 +163,7 @@ pub(super) mod tests {
         draw(cx);
         let row = 900.0 - 2.0 * GUTTER;
         let (sidebar, panel) =
-            manifold_core::sidebar::fit_side_columns(row, Some(400.0), Some(300.0), GUTTER);
+            trunkr_core::sidebar::fit_side_columns(row, Some(400.0), Some(300.0), GUTTER);
         assert!(panel < 300.0, "nothing gave way at 900");
         let (left, right) = (at("area-left", cx), at("area-right", cx));
         assert!((f32::from(left.size.width) - sidebar).abs() < 0.5, "{left:?} vs {sidebar}");

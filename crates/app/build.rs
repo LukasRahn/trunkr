@@ -1,12 +1,12 @@
 //! The Windows exe's icon and version info: what Explorer, the taskbar, Task Manager and the
-//! installer's shortcuts show (Electron's exe gets both from electron-builder). From
-//! `resources/manifold.ico` and this crate's version, which the release workflow sets. Also
+//! installer's shortcuts show. From
+//! `resources/trunkr.ico` and this crate's version, which the release workflow sets. Also
 //! `cfg(page)`, where the browser pane has a page.
 
 use std::path::Path;
 
 fn main() {
-    println!("cargo:rerun-if-changed=resources/manifold.ico");
+    println!("cargo:rerun-if-changed=resources/trunkr.ico");
     // `cfg(page)`: the browser pane has a page here (#487): WebView2, WKWebView, or WebKitGTK
     // with the `webkit` feature.
     println!("cargo::rustc-check-cfg=cfg(page)");
@@ -24,7 +24,7 @@ fn main() {
     let (major, minor, patch) = (next(), next(), next());
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     // A resource script's strings take `\` as an escape.
-    let icon = Path::new(&dir).join("resources").join("manifold.ico");
+    let icon = Path::new(&dir).join("resources").join("trunkr.ico");
     let icon = icon.to_string_lossy().replace('\\', "\\\\");
     let rc = format!(
         r#"1 ICON "{icon}"
@@ -36,9 +36,9 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "FileDescription", "Manifold"
+      VALUE "FileDescription", "Trunkr"
       VALUE "FileVersion", "{version}"
-      VALUE "ProductName", "Manifold"
+      VALUE "ProductName", "Trunkr"
       VALUE "ProductVersion", "{version}"
     END
   END
@@ -50,7 +50,7 @@ END
 "#
     );
     let out = std::env::var("OUT_DIR").unwrap_or_default();
-    let script = Path::new(&out).join("manifold.rc");
+    let script = Path::new(&out).join("trunkr.rc");
     std::fs::write(&script, rc).expect("write the resource script");
     embed_resource::compile(&script, embed_resource::NONE)
         .manifest_optional()

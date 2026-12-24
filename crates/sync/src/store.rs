@@ -1,20 +1,18 @@
-//! The vault's local copy: one file per Manifold account in `<data folder>/sync-vaults/`, named by
+//! The vault's local copy: one file per Trunkr account in `<data folder>/sync-vaults/`, named by
 //! a hash of the account's email, never the email. It holds the envelope, the merge base (the last
 //! synced payload, its secrets in the clear), the server's last revision and, on a trusted device,
 //! the VMK wrapped for this device. So the whole file is `safeStorage`-sealed
 //! ([`seal_store_file`]), and without a keystore nothing is written at all.
 
-use manifold_config::atomic::{sweep_orphan_tmps, write_atomic};
-use manifold_secrets::{
-    SafeStorage, Zeroizing, is_js_whitespace, open_store_file, seal_store_file,
-};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
+use trunkr_config::atomic::{sweep_orphan_tmps, write_atomic};
+use trunkr_secrets::{SafeStorage, Zeroizing, is_js_whitespace, open_store_file, seal_store_file};
 
 /// The folder of the stores, in the data folder.
-pub const DIR: &str = manifold_config::paths::SYNC_VAULTS_DIR;
+pub const DIR: &str = trunkr_config::paths::SYNC_VAULTS_DIR;
 
 /// One account's store.
 #[derive(Clone, PartialEq)]

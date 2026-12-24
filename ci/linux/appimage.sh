@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the native prototype's AppImage without root, FUSE or a public release.
+# Build the app's AppImage without root, FUSE or a public release.
 # Usage: bash ci/linux/appimage.sh VERSION BIN_DIR OUT_DIR
 set -euo pipefail
 export LC_ALL=C
@@ -22,13 +22,13 @@ case $arch in
 esac
 bins=$(realpath -e -- "$2")
 resources=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-for name in manifold-native manifold-askpass manifold-holder; do
+for name in trunkr trunkr-askpass trunkr-holder; do
   [[ -f $bins/$name && -x $bins/$name ]] || fail "missing executable: $name"
 done
 
 mkdir -p -- "$3"
 out=$(realpath -e -- "$3")
-stage=$(mktemp -d -t manifold-appimage.XXXXXXXX)
+stage=$(mktemp -d -t trunkr-appimage.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 
 # Pinned by hash: the runtime ends up inside the file users run.
@@ -46,22 +46,22 @@ chmod +x "$stage/appimagetool"
 # linuxdeploy if a distro without them matters. An LD_LIBRARY_PATH for bundled ones would also
 # reach every pane's shell.
 app=$stage/AppDir
-install -Dm755 -- "$bins/manifold-native" "$app/usr/bin/manifold-native"
-install -Dm755 -- "$bins/manifold-askpass" "$app/usr/bin/manifold-askpass"
-install -Dm755 -- "$bins/manifold-holder" "$app/usr/bin/manifold-holder"
-install -Dm644 -- "$resources/manifold-native.desktop" "$app/manifold-native.desktop"
-install -Dm644 -- "$resources/manifold-native.svg" "$app/manifold-native.svg"
-install -Dm644 -- "$resources/copyright" "$app/usr/share/doc/manifold-native/copyright"
-install -Dm644 -- "$resources/../../LICENSE" "$app/usr/share/doc/manifold-native/LICENSE"
+install -Dm755 -- "$bins/trunkr" "$app/usr/bin/trunkr"
+install -Dm755 -- "$bins/trunkr-askpass" "$app/usr/bin/trunkr-askpass"
+install -Dm755 -- "$bins/trunkr-holder" "$app/usr/bin/trunkr-holder"
+install -Dm644 -- "$resources/trunkr.desktop" "$app/trunkr.desktop"
+install -Dm644 -- "$resources/../../assets/brand/icon.svg" "$app/trunkr.svg"
+install -Dm644 -- "$resources/copyright" "$app/usr/share/doc/trunkr/copyright"
+install -Dm644 -- "$resources/../../LICENSE" "$app/usr/share/doc/trunkr/LICENSE"
 install -Dm644 -- "$resources/../../THIRD-PARTY-NOTICES.txt" \
-  "$app/usr/share/doc/manifold-native/THIRD-PARTY-NOTICES.txt"
+  "$app/usr/share/doc/trunkr/THIRD-PARTY-NOTICES.txt"
 # A link, so the app's own path stays usr/bin/ with its helpers beside it.
-ln -s usr/bin/manifold-native "$app/AppRun"
-ln -s manifold-native.svg "$app/.DirIcon"
+ln -s usr/bin/trunkr "$app/AppRun"
+ln -s trunkr.svg "$app/.DirIcon"
 # A restrictive caller umask must not make the mounted image inaccessible.
 find "$app" -type d -exec chmod 755 {} +
 
-artifact=$out/manifold-native-$version-$arch.AppImage
+artifact=$out/trunkr-$version-$arch.AppImage
 # An AppImage is the runtime with a SquashFS image behind it. Packed here because appimagetool
 # itself will not start without `file`, which the runner image lacks; its own mksquashfs does it.
 (cd "$stage" && ./appimagetool --appimage-extract >/dev/null)

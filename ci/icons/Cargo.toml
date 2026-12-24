@@ -1,0 +1,12 @@
+[package]
+name = "icons"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# On its own: nothing of the app depends on it, and it on nothing of the app's.
+[workspace]
+
+[dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+resvg = { version = "=0.46.0", default-features = false }

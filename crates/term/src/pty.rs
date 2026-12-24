@@ -18,16 +18,16 @@ use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{Handler, NamedColor, Processor, Rgb as AnsiRgb};
 use anyhow::Result;
-use manifold_core::clock::epoch_now_ms;
-use manifold_core::palette::Theme;
-use manifold_core::shell::find_in_path;
-use manifold_pulse::display::RowStatus;
-use manifold_pulse::program::{self, Report, program_status};
-use manifold_pulse::scan::{CAN, Osc, OscScanner};
-use manifold_pulse::{Key, PulseInfo, parse_pulse_osc, status_after_key};
 use portable_pty::{
     Child, ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system,
 };
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::palette::Theme;
+use trunkr_core::shell::find_in_path;
+use trunkr_pulse::display::RowStatus;
+use trunkr_pulse::program::{self, Report, program_status};
+use trunkr_pulse::scan::{CAN, Osc, OscScanner};
+use trunkr_pulse::{Key, PulseInfo, parse_pulse_osc, status_after_key};
 
 use crate::answer::{Fed, OnceAnswer, Watch};
 use crate::frame::{Frame, frame, frame_with};
@@ -36,9 +36,9 @@ use crate::marks::MarkCap;
 use crate::mouse::{Action, MouseEvent, Tracking, encode, wanted};
 use crate::osc::{hostname, resolve_osc7};
 use crate::search;
-use manifold_core::osc::decode_osc52_payload;
-use manifold_core::paste::needs_multiline_paste_warning;
-use manifold_core::ssh_guard::SshGuards;
+use trunkr_core::osc::decode_osc52_payload;
+use trunkr_core::paste::needs_multiline_paste_warning;
+use trunkr_core::ssh_guard::SshGuards;
 
 /// Bytes for the shell, written by a thread of their own: a write blocks while the pty's input
 /// pipe is full (a big paste into a busy program), and neither the UI thread nor the parser —
@@ -1066,13 +1066,13 @@ impl Terminal {
     }
 
     /// The Pulse lines the shell printed since the last call, oldest first: each the payload after
-    /// `777;`, for `manifold_pulse::parse_pulse_osc`. Untrusted, like all output.
+    /// `777;`, for `trunkr_pulse::parse_pulse_osc`. Untrusted, like all output.
     pub fn take_pulse_lines(&self) -> Vec<String> {
         std::mem::take(&mut *self.shared.pulse.lock().unwrap())
     }
 
     /// The status a program last reported (OSC 7501) since the last call, if any: parsed and
-    /// checked (`manifold_pulse::program`), not yet weighed against an agent's own.
+    /// checked (`trunkr_pulse::program`), not yet weighed against an agent's own.
     pub fn take_program_status(&self) -> Option<PulseInfo> {
         self.shared.program.lock().unwrap().take()
     }
@@ -1322,7 +1322,7 @@ impl Child for PrintedProgram {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpawnSpec {
     /// An absolute path: a bare name would be searched for in our own working directory first
-    /// (Manifold #761).
+    /// (Trunkr #761).
     pub program: PathBuf,
     pub args: Vec<String>,
     pub cwd: PathBuf,
@@ -1386,7 +1386,7 @@ mod tests {
     use crate::marks::MAX_MARKS;
     use crate::mouse::{Action, Button, MouseEvent};
     use alacritty_terminal::grid::Dimensions;
-    use manifold_core::palette::{Rgb, Theme, ThemeId};
+    use trunkr_core::palette::{Rgb, Theme, ThemeId};
 
     /// A terminal without a shell: what it answers lands in the returned channel.
     fn term(theme: ThemeId) -> (Term<Listener>, Arc<Shared>, mpsc::Receiver<Vec<u8>>) {
@@ -1597,7 +1597,7 @@ mod tests {
         // A link that never ends, as the reader gets it: 64 KiB at a time.
         read(&mut term, b"\x1b]8;;");
         let link = vec![b'x'; 64 * 1024];
-        let mut left = manifold_pulse::scan::OSC_MAX - 3;
+        let mut left = trunkr_pulse::scan::OSC_MAX - 3;
         while left > 0 {
             let n = left.min(link.len());
             read(&mut term, &link[..n]);
@@ -1622,7 +1622,7 @@ mod tests {
 
     #[test]
     fn a_title_past_its_cap_is_cut_there() {
-        use manifold_pulse::scan::TITLE_MAX;
+        use trunkr_pulse::scan::TITLE_MAX;
         let (mut term, shared, _) = term(ThemeId::Graphite);
         let mut parser: Processor = Processor::new();
         let (mut oscs, mut marks) = (OscScanner::default(), MarkCap::default());
@@ -1878,23 +1878,32 @@ mod tests {
         shared.take_osc(&osc("state=blocked"), "box");
         shared.take_osc(&osc("state=sleeping"), "box");
         let kept = shared.program.lock().unwrap().take().map(|i| i.status);
-        assert_eq!(kept, Some(manifold_pulse::Status::Waiting));
+        assert_eq!(kept, Some(trunkr_pulse::Status::Waiting));
         assert!(replies.try_recv().is_err(), "a report is not answered");
         shared.take_osc(&osc("?"), "box");
         assert_eq!(replies.try_recv().unwrap(), b"\x1b]7501;?\x1b\\");
         assert!(shared.program.lock().unwrap().is_none());
     }
 
-    const WORKING: &str = r#"manifold;{"k":"editing","label":"Editing"}"#;
-    const ASKS: &str = r#"manifold;{"k":"input","label":"Needs input","needsApproval":true}"#;
-    const DONE: &str = r#"manifold;{"k":"done","label":"Done"}"#;
+    const WORKING: &str = r#"{"k":"editing","label":"Editing"}"#;
+    const ASKS: &str = r#"{"k":"input","label":"Needs input","needsApproval":true}"#;
+    const DONE: &str = r#"{"k":"done","label":"Done"}"#;
 
     fn osc(number: u16, payload: &str) -> Osc {
         Osc { number, payload: payload.into() }
     }
 
-    fn line(payload: &str) -> String {
-        format!("\x1b]777;{payload}\x1b\\")
+    /// The payload of a line of ours that says `state`.
+    fn ours(state: &str) -> String {
+        format!("{}{state}", trunkr_pulse::PULSE_PREFIX)
+    }
+
+    fn pulse(state: &str) -> Osc {
+        osc(777, &ours(state))
+    }
+
+    fn line(state: &str) -> String {
+        format!("\x1b]777;{}\x1b\\", ours(state))
     }
 
     fn report(payload: &str) -> String {
@@ -1943,7 +1952,7 @@ mod tests {
         let painted = paint(&held);
         assert!(painted.ends_with(&line(ASKS)), "{painted:?}");
         let pane = read_all(&painted);
-        assert_eq!(pane.take_pulse_lines(), [ASKS]);
+        assert_eq!(pane.take_pulse_lines(), [ours(ASKS)]);
         assert!(pane.screen_rows().iter().any(|row| row.contains("ask")));
         held.input(b"\x1b");
         assert!(!paint(&held).contains("\x1b]777;"), "the Esc ended the turn");
@@ -1967,13 +1976,10 @@ mod tests {
         }
         assert!(kept.take_cwd_change(), "the pane hears of the folder");
         assert_eq!(kept.reported_cwd(), Some("/proj".into()));
-        assert_eq!(
-            kept.state_since(),
-            Some((RowStatus::Pulse(manifold_pulse::Status::Done), 1_000))
-        );
+        assert_eq!(kept.state_since(), Some((RowStatus::Pulse(trunkr_pulse::Status::Done), 1_000)));
         let mut replay = Replay { before: Some(1_000), ..Replay::default() };
-        replay.note(Replay::read(&[osc(777, DONE)]));
-        replay.note(Replay::read(&[osc(777, ASKS)]));
+        replay.note(Replay::read(&[pulse(DONE)]));
+        replay.note(Replay::read(&[pulse(ASKS)]));
         assert!(replay.since > 1_000_000, "a new state kept the old start");
         assert_eq!(attached(String::new()).state_since(), None);
     }
@@ -1982,15 +1988,14 @@ mod tests {
     /// only when it came after that line (a pane weighs it against the line).
     #[test]
     fn the_replay_is_the_last_line_a_pane_takes_and_a_report_after_it() {
-        let after =
-            [osc(777, ASKS), osc(777, "manifold;{"), osc(777, "other;x"), osc(52, "c;aGk=")];
-        let lines = replay(&[&[osc(777, WORKING)], &after]);
+        let after = [pulse(ASKS), pulse("{"), osc(777, "other;x"), osc(52, "c;aGk=")];
+        let lines = replay(&[&[pulse(WORKING)], &after]);
         assert_eq!(written(&lines), line(ASKS), "a line no pane takes changes nothing");
-        let blocked = [osc(777, WORKING), osc(7501, "state=blocked"), osc(7501, "?")];
+        let blocked = [pulse(WORKING), osc(7501, "state=blocked"), osc(7501, "?")];
         assert_eq!(written(&replay(&[&blocked])), line(WORKING) + &report("state=blocked"));
-        let before = replay(&[&[osc(7501, "state=blocked")], &[osc(777, WORKING)]]);
+        let before = replay(&[&[osc(7501, "state=blocked")], &[pulse(WORKING)]]);
         assert_eq!(written(&before), line(WORKING), "a report before the line shows no more");
-        let in_one = replay(&[&[osc(7501, "state=blocked"), osc(777, WORKING)]]);
+        let in_one = replay(&[&[osc(7501, "state=blocked"), pulse(WORKING)]]);
         assert_eq!(written(&in_one), line(WORKING));
         let alone = replay(&[&[osc(7501, "state=working")], &[osc(7501, "state=blocked")]]);
         assert_eq!(written(&alone), report("state=blocked"));
@@ -2000,10 +2005,10 @@ mod tests {
     /// with none: Ready for a new session at its prompt. A report after it still shows.
     #[test]
     fn a_sessions_end_is_replayed_as_no_line() {
-        const IDLE: &str = r#"manifold;{"k":"idle","label":"Idle"}"#;
-        let ended = replay(&[&[osc(777, WORKING), osc(7501, "state=blocked")], &[osc(777, IDLE)]]);
+        const IDLE: &str = r#"{"k":"idle","label":"Idle"}"#;
+        let ended = replay(&[&[pulse(WORKING), osc(7501, "state=blocked")], &[pulse(IDLE)]]);
         assert_eq!(written(&ended), "");
-        let after = replay(&[&[osc(777, WORKING)], &[osc(777, IDLE), osc(7501, "state=done")]]);
+        let after = replay(&[&[pulse(WORKING)], &[pulse(IDLE), osc(7501, "state=done")]]);
         assert_eq!(written(&after), report("state=done"));
     }
 
@@ -2011,7 +2016,7 @@ mod tests {
     /// itself (`status_after_key`); one that changes nothing a pane shows leaves it.
     #[test]
     fn an_esc_that_ends_a_turn_ends_the_replay() {
-        for said in [osc(777, WORKING), osc(777, ASKS)] {
+        for said in [pulse(WORKING), pulse(ASKS)] {
             let mut ended = replay(&[std::slice::from_ref(&said)]);
             ended.escape();
             assert_eq!(written(&ended), "", "{said:?}");
@@ -2020,11 +2025,11 @@ mod tests {
         let mut program = replay(&[&[osc(7501, "state=working")]]);
         program.escape();
         assert_eq!(written(&program), report("state=working"));
-        let mut done = replay(&[&[osc(777, DONE)]]);
+        let mut done = replay(&[&[pulse(DONE)]]);
         done.escape();
         assert_eq!(written(&done), line(DONE));
         // Behind Claude's Done a pane shows no program's report: Done stays, and so does it.
-        let mut behind = replay(&[&[osc(777, DONE), osc(7501, "state=working")]]);
+        let mut behind = replay(&[&[pulse(DONE), osc(7501, "state=working")]]);
         behind.escape();
         assert_eq!(written(&behind), line(DONE) + &report("state=working"));
     }

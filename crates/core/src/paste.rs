@@ -1,6 +1,6 @@
-//! The guard before a paste that cannot be undone (Electron's `src/shared/multiline-paste.ts`):
-//! a line break in a pasted text is Enter, so a multi-line paste is a sequence of submits — each
-//! line run in a shell, or sent as its own prompt to Claude.
+//! The guard before a paste that cannot be undone: a line break in a pasted text is Enter, so a
+//! multi-line paste is a sequence of submits — each line run in a shell, or sent as its own prompt
+//! to Claude.
 //!
 //! The rule: warn when, after the line breaks at the very end are taken off, one is still left —
 //! something gets submitted AND more text follows. One command with a trailing newline, the most
@@ -14,8 +14,7 @@ fn is_break(c: char) -> bool {
     c == '\r' || c == '\n'
 }
 
-/// `text` without the line breaks at its very end. A walk back, not a regex (Electron measured
-/// its regexes going exponential, then quadratic, on long CRLF runs).
+/// `text` without the line breaks at its very end. A walk back, not a regex.
 fn strip_trailing_breaks(text: &str) -> &str {
     text.trim_end_matches(is_break)
 }
@@ -44,8 +43,8 @@ fn is_control_key(c: char) -> bool {
     c.is_control() && !matches!(c, '\t' | '\r' | '\n')
 }
 
-/// Whether `text` holds a control key, which a program outside bracketed paste (a pwsh or cmd
-/// pane, bash 4) reads as typed: one more reason to ask first, beyond Electron's rule.
+/// Whether `text` holds a control key, which a program outside bracketed paste (a pwsh or cmd pane,
+/// bash 4) reads as typed: one more reason to ask first.
 pub fn has_paste_controls(text: &str) -> bool {
     text.contains(is_control_key)
 }
@@ -71,14 +70,13 @@ pub fn paste_line_count(text: &str) -> usize {
     if trimmed.is_empty() { 0 } else { lines(trimmed).len() }
 }
 
-/// How many lines the dialog previews, and how long each may be (Electron's defaults).
+/// How many lines the dialog previews, and how long each may be.
 pub const PREVIEW_LINES: usize = 3;
 pub const PREVIEW_LINE_LENGTH: usize = 70;
 
-/// The first `max` lines for the dialog, each without trailing spaces and cut to
-/// `max_line_length` (counted in UTF-16 units, as JavaScript counts) with an ellipsis. One
-/// difference: where the cut would split a surrogate pair (an emoji), Electron keeps the lone
-/// half; here the whole pair goes.
+/// The first `max` lines for the dialog, each without trailing spaces and cut to `max_line_length`
+/// (counted in UTF-16 units, as JavaScript counts) with an ellipsis. Where the cut would split a
+/// surrogate pair (an emoji), the whole pair goes.
 pub fn paste_preview_lines(text: &str, max: usize, max_line_length: usize) -> Vec<String> {
     lines(strip_trailing_breaks(text))
         .into_iter()

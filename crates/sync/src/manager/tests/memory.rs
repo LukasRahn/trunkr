@@ -1,14 +1,14 @@
 //! The memory notes' round (#280, #846): two devices on one fake server, each with its own Claude
-//! profile folder on a temp disk and the real readers and writers of `manifold_pulse`. One test per
+//! profile folder on a temp disk and the real readers and writers of `trunkr_pulse`. One test per
 //! acceptance line of #846, named after it.
 
 use super::*;
 use crate::memory::{Payload, conflict_name};
-use manifold_core::path_links::{set_path_link, ws_link_key};
-use manifold_pulse::memory::sync::{self as folders, Found, MemoryFolder, ReadBucket, Wait};
-use manifold_pulse::memory::{Profile, mangle_project_dir};
 use std::fs;
 use std::path::{Path, PathBuf};
+use trunkr_core::path_links::{set_path_link, ws_link_key};
+use trunkr_pulse::memory::sync::{self as folders, Found, MemoryFolder, ReadBucket, Wait};
+use trunkr_pulse::memory::{Profile, mangle_project_dir};
 
 /// The memory folders of one device: its own Claude profiles, and Claude Code at work between a
 /// round's read and its write.

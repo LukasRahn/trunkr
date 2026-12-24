@@ -1,5 +1,4 @@
-//! A Claude session's model and plan in a pane header (Electron's `src/shared/claude-models.ts`
-//! and `src/shared/pane-readout.ts` at 1d9af70f): the model chip's label and choices, the
+//! A Claude session's model and plan in a pane header: the model chip's label and choices, the
 //! `/model` switch typed into the pane (the user's draft stashed, #286), the watch for Claude
 //! Code's "Switch model?" question it can answer, and the plan readout ("Week 61% · 5h 80%").
 
@@ -27,12 +26,12 @@ pub const MODEL_CHOICES: [ModelChoice; 9] = [
 ];
 
 /// Empties Claude's composer, so what the user had half typed is not submitted along with the
-/// command (Electron's #42): typed only into a composer read as empty or just stashed, it is the
-/// guard should that read be wrong. Ctrl+E to the end of the cursor's line, then Ctrl+K six times
-/// and Ctrl+U twelve times: each takes the rest of a line or the line break next to it, forwards
-/// and backwards. Claude Code 2.1.319 (#286): a draft of up to six lines, at most three of them
-/// after the cursor's, goes whole. No more keys: Claude Code took a write of 79 bytes for a paste
-/// (62 still were keys).
+/// command: typed only into a composer read as empty or just stashed, it is the guard should that
+/// read be wrong. Ctrl+E to the end of the cursor's line, then Ctrl+K six times and Ctrl+U twelve
+/// times: each takes the rest of a line or the line break next to it, forwards and backwards.
+/// Claude Code 2.1.319 (#286): a draft of up to six lines, at most three of them after the
+/// cursor's, goes whole. No more keys: Claude Code took a write of 79 bytes for a paste (62 still
+/// were keys).
 const CLEAR_COMPOSER: &str = concat!(
     "\u{5}",
     "\u{b}\u{b}\u{b}\u{b}\u{b}\u{b}",
@@ -134,7 +133,7 @@ const CONFIRM_SIGNATURES: [&str; 3] = ["Switch model?", "1. Yes, switch to", "2.
 /// to`: a resize or a short pane prints the transcript again, earlier switches included.
 const DRAFT_BACK: &str = "Draft restored";
 
-/// How much output the watch keeps (UTF-16 units, as Electron's `slice(-8192)`).
+/// How much output the watch keeps (UTF-16 units).
 const CONFIRM_BUFFER_MAX: usize = 8192;
 
 /// Output as plain text: OSC, CSI and other escapes and every control character become a space,
@@ -142,7 +141,7 @@ const CONFIRM_BUFFER_MAX: usize = 8192;
 fn plain_terminal_text(raw: &str) -> String {
     const ESC: char = '\u{1b}';
     let mut s: Vec<char> = raw.chars().collect();
-    // One pass per kind, in Electron's order: OSC (possibly unterminated at the buffer's edge).
+    // One pass per kind, in this order: OSC (possibly unterminated at the buffer's edge).
     let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
@@ -310,8 +309,8 @@ mod tests {
     use SwitchInput::{Clear, Refuse, Stash};
 
     /// Claude Code's "Switch model?" dialog as it renders on the wire, captured verbatim from
-    /// Claude Code 2.1.207 under ConPTY (Electron's #98): words apart by cursor moves (ESC[1C),
-    /// lines by absolute positioning, not by spaces.
+    /// Claude Code 2.1.207 under ConPTY: words apart by cursor moves (ESC[1C), lines by absolute
+    /// positioning, not by spaces.
     const DIALOG_FRAME: &str = concat!(
         "\u{1b}[38;2;136;136;136m────────────────────────────────",
         "\u{1b}[1m\u{1b}[27;3HSwitch\u{1b}[1Cmodel?\u{1b}[38;2;153;153;153m\u{1b}[22m",
@@ -345,8 +344,8 @@ mod tests {
 
     #[test]
     fn a_switch_clears_the_composer_before_the_command() {
-        // Electron's #42: without the clear, `/model …` joined a half-written prompt and the whole
-        // line went out. In every case, so one Enter goes out, after the command.
+        // Without the clear, `/model …` joined a half-written prompt and the whole line went out.
+        // In every case, so one Enter goes out, after the command.
         for input in [Stash, Clear] {
             let typed = model_switch_sequence("opus", input).unwrap();
             assert!(typed.ends_with(&format!("{CLEAR_COMPOSER}/model opus\r")), "{input:?}");
@@ -441,7 +440,7 @@ mod tests {
     fn the_composer_is_the_lowest_marked_row_under_a_rule() {
         assert_eq!(composer_row(&bottom("", &["❯ my draft", "  more"])), Some(4));
         assert_eq!(composer_row(&bottom("› stashed", &["❯"])), Some(4));
-        let shell = ["user@box:~$ printf '\\e]777;manifold;{\"k\":\"ready\"}\\a'", "user@box:~$"];
+        let shell = ["user@box:~$ printf '\\e]777;trunkr;{\"k\":\"ready\"}\\a'", "user@box:~$"];
         assert_eq!(composer_row(&shell), None);
         assert_eq!(composer_row(&["❯ git status", "  ⎿  clean", "❯ "]), None, "no rule");
         assert_eq!(composer_row(&bottom("", &["! ls"])), None, "Bash mode");

@@ -1,4 +1,4 @@
-//! Colours: the ten themes of the Electron app for the terminal, and xterm's 256-colour table.
+//! Colours: the ten themes for the terminal, and xterm's 256-colour table.
 
 /// A colour as the terminal and the theme name it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -24,7 +24,7 @@ impl Rgb {
     }
 }
 
-/// Where the Ctrl+F search marks its hits: the colours Electron hands the xterm search addon.
+/// Where the Ctrl+F search marks its hits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SearchColors {
     /// Every hit.
@@ -35,15 +35,15 @@ pub struct SearchColors {
     pub active_match: Rgb,
 }
 
-/// A theme's terminal colours: Electron's `xterm` palette and `search` colours of that theme, or
-/// a theme file's (#815).
+/// A theme's terminal colours: the palette and the search colours of a built-in theme, or a theme
+/// file's (#815).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Theme {
     pub foreground: Rgb,
     pub background: Rgb,
     pub cursor: Rgb,
-    /// The character under a block cursor, in xterm.js. Not used here yet: the native block
-    /// cursor is a half-transparent fill over the character's own colour.
+    /// The character under a block cursor, in xterm.js. Not used here yet: the block cursor is a
+    /// half-transparent fill over the character's own colour.
     pub cursor_accent: Rgb,
     pub selection: Rgb,
     /// The 16 ANSI colours: 0–7 normal, 8–15 bright.
@@ -51,7 +51,7 @@ pub struct Theme {
     pub search: SearchColors,
 }
 
-/// The Electron app's ten themes, in its order (`THEMES` in `src/shared/themes.ts` there).
+/// The ten built-in themes, in the order Settings lists them.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum ThemeId {
@@ -114,8 +114,8 @@ impl ThemeId {
         }
     }
 
-    /// The theme with this config id. `None` for an id Electron does not know either; it falls
-    /// back to the default then (`getTheme`), which is `ThemeId::default()`.
+    /// The theme with this config id. `None` for an unknown id; the caller falls back to
+    /// `ThemeId::default()` then.
     pub fn from_id(id: &str) -> Option<ThemeId> {
         ThemeId::ALL.into_iter().find(|theme| theme.id() == id)
     }
@@ -146,10 +146,9 @@ impl ThemeId {
     }
 }
 
-// The palettes below are Electron's `xterm` and `search` values of each theme, verbatim;
-// tests/themes.rs checks every one against the output of Electron's own `themes.ts`.
+// tests/themes.rs holds every value below to `fixtures/themes.json`.
 
-/// The low-glare ANSI palette Electron's Graphite, Ocean and Amber share (`DARK_ANSI` there).
+/// The low-glare ANSI palette Graphite, Ocean and Amber share.
 const DARK_ANSI: [Rgb; 16] = [
     Rgb::hex(0x2a2a2a),
     Rgb::hex(0xd16969),
@@ -169,8 +168,7 @@ const DARK_ANSI: [Rgb; 16] = [
     Rgb::hex(0xededed),
 ];
 
-/// The Light theme's dark, saturated ANSI colours, legible on its near-white background
-/// (`LIGHT_ANSI` there).
+/// The Light theme's dark, saturated ANSI colours, legible on its near-white background.
 const LIGHT_ANSI: [Rgb; 16] = [
     Rgb::hex(0x24292e),
     Rgb::hex(0xc0392b),
@@ -190,7 +188,7 @@ const LIGHT_ANSI: [Rgb; 16] = [
     Rgb::hex(0x24292e),
 ];
 
-/// Electron's Graphite, on the panes' level of #754's three (`#17191d`).
+/// Graphite, on the panes' level of #754's three (`#17191d`).
 pub const GRAPHITE: Theme = Theme {
     foreground: Rgb::hex(0xd6d6d6),
     background: Rgb::hex(0x17191d),

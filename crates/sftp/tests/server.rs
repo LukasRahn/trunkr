@@ -3,10 +3,11 @@
 //! with its OpenSSH; elsewhere the test passes with a note when none is installed.
 
 use std::path::{Path, PathBuf};
+use trunkr_core::names;
 
-use manifold_core::sftp::Kind;
-use manifold_sftp::connect::start;
-use manifold_sftp::{ErrorKind, Fs, LocalFs, RemoteFs};
+use trunkr_core::sftp::Kind;
+use trunkr_sftp::connect::start;
+use trunkr_sftp::{ErrorKind, Fs, LocalFs, RemoteFs};
 
 fn server() -> Option<PathBuf> {
     let candidates = [
@@ -37,7 +38,7 @@ fn remote() -> Option<RemoteFs> {
 /// the same folders, never over a name that is taken, owner-only on a POSIX host.
 #[test]
 fn a_pasted_image_lands_on_the_host_through_sftp() {
-    use manifold_sftp::paste::{host_path, upload};
+    use trunkr_sftp::paste::{host_path, upload};
     let Some(server) = server() else {
         eprintln!("no sftp-server on this machine: skipped");
         return;
@@ -50,7 +51,7 @@ fn a_pasted_image_lands_on_the_host_through_sftp() {
     assert_eq!(upload(&fs, &home, two, b"png two").unwrap(), host_path(&fs, &home, two));
     // SFTP v3 has no status for a taken name: some failure, and the image there stays.
     assert!(upload(&fs, &home, one, b"over").is_err());
-    let dir = tmp.path().join(".manifold").join("pasted-images");
+    let dir = tmp.path().join(names::HOST_DIR).join("pasted-images");
     assert_eq!(std::fs::read(dir.join(one)).unwrap(), b"png one");
     assert_eq!(std::fs::read(dir.join(two)).unwrap(), b"png two");
     #[cfg(unix)]

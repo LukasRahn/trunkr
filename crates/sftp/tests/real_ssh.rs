@@ -4,7 +4,7 @@
 //! CHANGED key are both refused, in ssh's own words.
 //!
 //! `#[ignore]`d: it needs Docker and the sshd image (`lscr.io/linuxserver/openssh-server`, pinned below):
-//! `cargo test -p manifold_sftp --test real_ssh -- --ignored`.
+//! `cargo test -p trunkr_sftp --test real_ssh -- --ignored`.
 
 use std::io::Read;
 use std::net::TcpStream;
@@ -14,9 +14,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use manifold_sftp::connect::{SFTP_OPTIONS, start};
-use manifold_sftp::engine::{Ask, ConflictAction, Endpoint, Engine, State};
-use manifold_sftp::{ErrorKind, Fs, LocalFs, RemoteFs};
+use trunkr_sftp::connect::{SFTP_OPTIONS, start};
+use trunkr_sftp::engine::{Ask, ConflictAction, Endpoint, Engine, State};
+use trunkr_sftp::{ErrorKind, Fs, LocalFs, RemoteFs};
 
 // Pinned by digest (#1004): CI pulls it, so a new push to the tag cannot change what runs there.
 const IMAGE: &str = "lscr.io/linuxserver/openssh-server@sha256:ae9a29b4d2cc60991396f770ada9b63bff70dbbdc270975db8abf0d319109dcf";
@@ -277,7 +277,7 @@ fn a_host_opens_over_the_system_ssh_against_this_devices_sshd() {
     let session = start(&ssh(), &args("accept-new"), &[]).unwrap();
     let home = session.realpath(".").unwrap();
     let host = RemoteFs::with_home(session.clone(), &home);
-    assert!(manifold_sftp::fs::windows_home(&home), "{home}");
+    assert!(trunkr_sftp::fs::windows_home(&home), "{home}");
     let up = tempfile::tempdir().unwrap();
     let up_remote = format!("/{}", up.path().display().to_string().replace('\\', "/"));
     let local_dir = tempfile::tempdir().unwrap();
@@ -325,7 +325,7 @@ fn a_host_opens_over_the_system_ssh_against_this_devices_sshd() {
 }
 
 /// What came of one ssh as the login test runs it: closed stdin, ended at `limit`.
-fn run_for(program: &Path, args: &[String], limit: Duration) -> manifold_core::agent_tools::SshRan {
+fn run_for(program: &Path, args: &[String], limit: Duration) -> trunkr_core::agent_tools::SshRan {
     use std::process::Stdio;
     let mut child = Command::new(program)
         .args(args)
@@ -360,7 +360,7 @@ fn run_for(program: &Path, args: &[String], limit: Duration) -> manifold_core::a
         }
         thread::sleep(Duration::from_millis(50));
     };
-    manifold_core::agent_tools::SshRan {
+    trunkr_core::agent_tools::SshRan {
         code,
         stdout: out.join().unwrap(),
         stderr: err.join().unwrap(),
@@ -376,8 +376,8 @@ fn run_for(program: &Path, args: &[String], limit: Duration) -> manifold_core::a
 fn login_test(
     profile: &serde_json::Value,
     known: &Path,
-) -> (Result<(), String>, manifold_core::agent_tools::SshRan, Duration) {
-    use manifold_core::agent_tools::{SSH_TEST_COMMAND, SSH_TEST_SECS, ssh_run_argv};
+) -> (Result<(), String>, trunkr_core::agent_tools::SshRan, Duration) {
+    use trunkr_core::agent_tools::{SSH_TEST_COMMAND, SSH_TEST_SECS, ssh_run_argv};
     let built = ssh_run_argv(profile, SSH_TEST_COMMAND, &|f| Path::new(f).exists()).unwrap();
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let mut args: Vec<String> = vec![
@@ -388,18 +388,18 @@ fn login_test(
         "-o".into(),
         format!("GlobalKnownHostsFile={null}"),
     ];
-    args.extend(manifold_core::port_forward::no_questions(built));
+    args.extend(trunkr_core::port_forward::no_questions(built));
     let started = Instant::now();
     let ran = run_for(&ssh(), &args, Duration::from_secs(SSH_TEST_SECS));
-    let result = manifold_core::agent_tools::ssh_test_result(&ran);
+    let result = trunkr_core::agent_tools::ssh_test_result(&ran);
     (result, ran, started.elapsed())
 }
 
 #[test]
 #[ignore = "needs Docker and the openssh-server image"]
 fn the_login_test_connects_and_names_an_unknown_or_changed_host_key() {
-    use manifold_core::agent_tools::host_key_unknown;
-    use manifold_core::ssh_tmux::{HOST_KEY_CHANGED, HOST_KEY_HINT};
+    use trunkr_core::agent_tools::host_key_unknown;
+    use trunkr_core::ssh_tmux::{HOST_KEY_CHANGED, HOST_KEY_HINT};
     let dir = tempfile::tempdir().unwrap();
     let (key, public) = keygen(dir.path());
     let server = sshd(&public);
@@ -451,7 +451,7 @@ fn the_login_test_connects_and_names_an_unknown_or_changed_host_key() {
 #[test]
 #[ignore = "needs a network that drops packets to TEST-NET-1 (a CI runner)"]
 fn the_login_test_of_an_address_that_never_answers_ends_within_its_limit() {
-    use manifold_core::agent_tools::SSH_TEST_SECS;
+    use trunkr_core::agent_tools::SSH_TEST_SECS;
     let dir = tempfile::tempdir().unwrap();
     let known = dir.path().join("known_hosts");
     std::fs::write(&known, "").unwrap();

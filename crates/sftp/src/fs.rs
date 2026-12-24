@@ -15,8 +15,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use trunkr_core::names;
 
-use manifold_core::sftp::{
+use trunkr_core::sftp::{
     Entry, Kind, LinkTo, PathStyle, base_name, join_path, parent_path, path_style, posix_normalize,
 };
 
@@ -149,7 +150,7 @@ pub trait Fs: Send + Sync {
 /// stops a segment from being one), or a Windows host's (Windows' own: a `\` there is a separator,
 /// a `:` a stream).
 pub fn name_allowed(fs: &dyn Fs, name: &str) -> bool {
-    use manifold_core::sftp::{safe_local_name, safe_remote_name};
+    use trunkr_core::sftp::{safe_local_name, safe_remote_name};
     match (fs.remote(), fs.windows_host()) {
         (true, true) => safe_local_name(name, true),
         (true, false) => safe_remote_name(name),
@@ -550,7 +551,7 @@ impl Fs for LocalFs {
             return self.write_in_place(p, data);
         }
         let mode = old.as_ref().and_then(|m| self.stat_of(m).mode);
-        let temp = self.join(&self.parent(p), &format!(".manifold-part-{}", random_tag()));
+        let temp = self.join(&self.parent(p), &format!("{}{}", names::PART_PREFIX, random_tag()));
         let mut file = match self.create_new(&temp, mode) {
             Err(e) if e.kind == ErrorKind::Permission => return self.write_in_place(p, data),
             made => made.map_err(|e| told_as(e, &temp, p))?,
@@ -750,8 +751,9 @@ impl Fs for LocalFs {
     }
 
     fn home(&self) -> Result<String> {
-        let var = if self.windows { "USERPROFILE" } else { "HOME" };
-        std::env::var(var).map_err(|_| Error::new(ErrorKind::NotFound, "No home folder"))
+        trunkr_config::paths::home_dir()
+            .and_then(|home| home.into_os_string().into_string().ok())
+            .ok_or_else(|| Error::new(ErrorKind::NotFound, "No home folder"))
     }
 
     fn open_read(&self, p: &str) -> Result<Box<dyn ReadFile>> {

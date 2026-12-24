@@ -1,33 +1,165 @@
 //! Where the app keeps its data: a folder of its own in the OS config folder (`%APPDATA%` on
-//! Windows). No environment variable moves it: tests pass their own paths instead.
+//! Windows). And the only place that asks the system for the user's home and config folders
+//! ([`home_dir`], [`config_dir`]): a debug build's test run and every test get others.
+
+// The one place that may ask the system (`clippy.toml`).
+#![allow(clippy::disallowed_methods)]
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
+use trunkr_core::names;
 
 /// The config file in the data folder.
-pub const CONFIG_FILE: &str = "manifold.config.json";
+pub const CONFIG_FILE: &str = names::CONFIG_FILE;
 /// The repos the user trusted, device-local.
 pub const TRUST_FILE: &str = "repo-trust.json";
-/// The folder of the sync vaults' local stores, one sealed file per account (`manifold_sync`).
+/// The folder of the sync vaults' local stores, one sealed file per account (`trunkr_sync`).
 pub const SYNC_VAULTS_DIR: &str = "sync-vaults";
 
 /// The sync reset marker beside the config at `config`, `<config>.sync-reset`
-/// (`manifold_sync::reset` reads and writes it).
+/// (`trunkr_sync::reset` reads and writes it).
 pub fn sync_reset_marker(config: &Path) -> PathBuf {
     let mut name = config.as_os_str().to_owned();
     name.push(".sync-reset");
     PathBuf::from(name)
 }
 
+/// The home folder of a debug build's run or of a test, in place of the user's.
+pub const TEST_HOME_VAR: &str = "TRUNKR_TEST_HOME";
+
+/// This run's home folder where it is not the user's: decided once, by [`choose_home`] or at the
+/// first question.
+static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Decides which home folder this run works in; the first thing `main` does. A debug build takes
+/// [`TEST_HOME_VAR`], else `<data_dir>/home` for a run on a data folder of its own (`--data-dir`),
+/// unless `real_home` (`--real-home`) says it is the user's all the same. A release build always
+/// works in the user's.
+pub fn choose_home(data_dir: Option<&Path>, real_home: bool) {
+    if cfg!(debug_assertions) {
+        let below = data_dir.filter(|_| !real_home).map(|dir| dir.join("home"));
+        let _ = HOME.set(test_home().or(below).and_then(made));
+    }
+}
+
+/// The home folder that stands in for the user's in this run; `None`: the user's own.
+pub fn replaced_home() -> Option<&'static Path> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    HOME.get_or_init(|| test_home().or_else(test_binary_home).and_then(made)).as_deref()
+}
+
+fn test_home() -> Option<PathBuf> {
+    std::env::var_os(TEST_HOME_VAR).filter(|h| !h.is_empty()).map(PathBuf::from)
+}
+
+/// For a test binary (cargo puts it into `deps`) that was given no home: one in the temp folder,
+/// so no test ever works in the user's.
+fn test_binary_home() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let test = exe.parent()?.file_name()? == "deps";
+    test.then(|| std::env::temp_dir().join("trunkr-test-home"))
+}
+
+/// `home` as an absolute path, with the folders the system's programs expect in it.
+fn made(home: PathBuf) -> Option<PathBuf> {
+    let home = std::path::absolute(&home).unwrap_or(home);
+    for dir in [config_below(&home), local_data_below(&home)] {
+        // Without them its programs make their own; the home stays this one either way.
+        let _ = std::fs::create_dir_all(dir);
+    }
+    Some(home)
+}
+
+/// The user's home folder.
+pub fn home_dir() -> Option<PathBuf> {
+    replaced_home().map(Path::to_path_buf).or_else(dirs::home_dir)
+}
+
+/// The OS's folder for settings: `%APPDATA%`, `~/Library/Application Support`, `~/.config`.
+pub fn config_dir() -> Option<PathBuf> {
+    replaced_home().map(config_below).or_else(dirs::config_dir)
+}
+
+/// The OS's folder for data that stays on this device: `%LOCALAPPDATA%`, `~/Library/Application
+/// Support`, `~/.local/share`.
+pub fn local_data_dir() -> Option<PathBuf> {
+    replaced_home().map(local_data_below).or_else(dirs::data_local_dir)
+}
+
+fn config_below(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        home.join("AppData").join("Roaming")
+    } else if cfg!(target_os = "macos") {
+        home.join("Library").join("Application Support")
+    } else {
+        home.join(".config")
+    }
+}
+
+fn local_data_below(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        home.join("AppData").join("Local")
+    } else if cfg!(target_os = "macos") {
+        home.join("Library").join("Application Support")
+    } else {
+        home.join(".local").join("share")
+    }
+}
+
+/// The folder the environment names in `var` (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`): never one of the
+/// user's in a run with a home of its own.
+pub fn folder_var(var: &str) -> Option<PathBuf> {
+    let set = std::env::var_os(var).filter(|dir| !dir.is_empty())?;
+    replaced_home().is_none().then(|| PathBuf::from(set))
+}
+
+/// What the programs of a run with a home of its own find in their environment, so a shell, git
+/// or an agent's login in it is not the user's: `Some` sets a variable, `None` removes it. Empty
+/// in a run on the user's home.
+pub fn home_env() -> Vec<(String, Option<String>)> {
+    replaced_home().map(env_below).unwrap_or_default()
+}
+
+fn env_below(home: &Path) -> Vec<(String, Option<String>)> {
+    let text = |p: PathBuf| Some(p.to_string_lossy().into_owned());
+    let mut env = vec![
+        ("HOME".to_owned(), text(home.to_path_buf())),
+        ("XDG_CONFIG_HOME".to_owned(), text(home.join(".config"))),
+        ("XDG_DATA_HOME".to_owned(), text(home.join(".local").join("share"))),
+        ("XDG_STATE_HOME".to_owned(), text(home.join(".local").join("state"))),
+        ("XDG_CACHE_HOME".to_owned(), text(home.join(".cache"))),
+        // Each would lead an agent out of that home again.
+        ("CLAUDE_CONFIG_DIR".to_owned(), None),
+        ("CODEX_HOME".to_owned(), None),
+        ("OPENCODE_CONFIG".to_owned(), None),
+        ("OPENCODE_CONFIG_DIR".to_owned(), None),
+    ];
+    if cfg!(windows) {
+        env.push(("USERPROFILE".to_owned(), text(home.to_path_buf())));
+        env.push(("APPDATA".to_owned(), text(config_below(home))));
+        env.push(("LOCALAPPDATA".to_owned(), text(local_data_below(home))));
+        // Windows PowerShell makes its `~` of these two.
+        let home = home.to_string_lossy();
+        if let Some((drive, path)) = home.split_at_checked(2).filter(|(d, _)| d.ends_with(':')) {
+            env.push(("HOMEDRIVE".to_owned(), Some(drive.to_owned())));
+            env.push(("HOMEPATH".to_owned(), Some(path.to_owned())));
+        }
+    }
+    env
+}
+
 /// The app's own data folder.
 pub fn native_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("manifold-native"))
+    config_dir().map(|d| d.join(names::DATA_DIR))
 }
 
 /// Creates `dir` owner-only (0700), every folder it makes on the way too, and narrows `dir` to that
 /// if it is wider. For the app's default folder (its config names hosts and paths, and anyone who
-/// can open its lock file can keep the app from starting) and what lies under [`manifold_home`]
+/// can open its lock file can keep the app from starting) and what lies under [`trunkr_home`]
 /// (queued prompts, Claude's sessions). Windows has no mode bits, and the user's own folders are
 /// per user already.
 pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
@@ -46,11 +178,11 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The data folder of the app's predecessor, only to keep out of (#1127): the uninstall
+/// The data folder of the app before this one, only to keep out of (#1127): the uninstall
 /// deletes nothing in it. On Windows its `Local State` can hold the key of this app's secrets,
 /// which the import of earlier versions copied.
-pub fn electron_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("manifold"))
+pub fn predecessor_dir() -> Option<PathBuf> {
+    config_dir().map(|d| d.join(names::PREDECESSOR_DIR))
 }
 
 /// Whether `dir` is `folder` or lies in it, as the file system resolves both (links, `..`, short
@@ -75,14 +207,14 @@ fn resolved(p: &Path) -> PathBuf {
     found.unwrap_or(p)
 }
 
-/// Manifold's private per-user root, `~/.manifold`, shared by every instance of the app: the prompt
+/// Trunkr's private per-user root in the user's home, shared by every instance of the app: the prompt
 /// queues and the Claude profiles live there.
-pub fn manifold_home() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join(".manifold"))
+pub fn trunkr_home() -> Option<PathBuf> {
+    home_dir().map(|home| home.join(names::HOME_DIR))
 }
 
 /// The key of an app instance by its data folder: the first 12 hex digits of the folder's SHA-256.
-/// Every instance numbers its panes from `pane-1`, so what is kept per pane under [`manifold_home`]
+/// Every instance numbers its panes from `pane-1`, so what is kept per pane under [`trunkr_home`]
 /// is kept per instance too: a Claude in one's pane 3 never takes the prompts queued for another's.
 pub fn instance_key(data_dir: &Path) -> String {
     let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
@@ -109,29 +241,60 @@ pub fn pane_queue_dir(home: &Path, instance: &str, pane_id: &str) -> Option<Path
 
 #[cfg(test)]
 mod tests {
-    use super::{electron_dir, instance_key, is_within, native_dir, pane_queue_dir};
+    use super::{instance_key, is_within, native_dir, pane_queue_dir, predecessor_dir};
     use std::path::Path;
+    use trunkr_core::names;
+
+    /// No test works in the user's home, and every folder of the app follows.
+    #[test]
+    fn a_tests_home_is_never_the_users() {
+        let home = super::replaced_home().expect("a home of its own");
+        assert_ne!(Some(home), dirs::home_dir().as_deref());
+        for dir in [super::config_dir(), super::local_data_dir(), native_dir()] {
+            assert!(dir.as_ref().is_some_and(|d| d.starts_with(home)), "{dir:?}");
+        }
+        assert!(super::trunkr_home().unwrap().starts_with(home));
+    }
 
     #[test]
-    fn native_and_electron_folders_are_siblings() {
-        let (native, electron) = (native_dir().unwrap(), electron_dir().unwrap());
-        assert_eq!(native.parent(), electron.parent());
-        assert_eq!(native.file_name().unwrap(), "manifold-native");
-        assert_eq!(electron.file_name().unwrap(), "manifold");
+    fn a_replaced_homes_programs_find_nothing_of_the_users() {
+        let home = std::env::temp_dir().join("h");
+        let env = super::env_below(&home);
+        let var = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+        assert_eq!(var("HOME"), Some(home.to_str().map(Into::into)));
+        for gone in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+            assert_eq!(var(gone), Some(None), "{gone}");
+        }
+        for (key, value) in env.iter().filter(|(k, _)| !k.starts_with("HOME")) {
+            assert!(value.as_ref().is_none_or(|v| Path::new(v).starts_with(&home)), "{key}");
+        }
+        if cfg!(windows) {
+            assert_eq!(var("USERPROFILE"), var("HOME"));
+            let joined = var("HOMEDRIVE").unwrap().unwrap() + &var("HOMEPATH").unwrap().unwrap();
+            assert_eq!(Some(joined), var("HOME").unwrap());
+        }
+    }
+
+    #[test]
+    fn the_data_folder_and_its_predecessors_are_siblings() {
+        let (native, before) = (native_dir().unwrap(), predecessor_dir().unwrap());
+        assert_eq!(native.parent(), before.parent());
+        assert_eq!(native.file_name().unwrap(), names::DATA_DIR);
+        assert_eq!(before.file_name().unwrap(), names::PREDECESSOR_DIR);
     }
 
     #[test]
     fn a_folder_is_within_itself_but_not_its_parent_or_sibling() {
         let root = tempfile::tempdir().unwrap();
-        let electron = root.path().join("manifold");
-        std::fs::create_dir(&electron).unwrap();
+        let folder = root.path().join("app");
+        std::fs::create_dir(&folder).unwrap();
         std::fs::create_dir(root.path().join("x")).unwrap();
-        assert!(is_within(&electron, &electron));
-        assert!(is_within(&electron.join("sub").join("new"), &electron), "not made yet");
-        assert!(is_within(&root.path().join("x").join("..").join("manifold"), &electron));
-        assert!(is_within(&root.path().join("MANIFOLD"), &electron), "another case");
-        assert!(!is_within(&root.path().join("manifold-native"), &electron), "a sibling");
-        assert!(!is_within(root.path(), &electron), "its parent");
+        assert!(is_within(&folder, &folder));
+        assert!(is_within(&folder.join("sub").join("new"), &folder), "not made yet");
+        assert!(is_within(&root.path().join("x").join("..").join("app"), &folder));
+        assert!(is_within(&root.path().join("APP"), &folder), "another case");
+        assert!(!is_within(&root.path().join("app-native"), &folder), "a sibling");
+        assert!(!is_within(root.path(), &folder), "its parent");
     }
 
     #[cfg(unix)]
@@ -139,7 +302,7 @@ mod tests {
     fn the_native_folder_is_the_users_alone() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("config").join("manifold-native");
+        let dir = root.path().join("config").join(names::DATA_DIR);
         let mode = |dir: &Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
         super::create_private_dir(&dir).unwrap();
         assert_eq!(mode(&dir), 0o700);
@@ -159,20 +322,20 @@ mod tests {
     #[test]
     fn the_instance_key_is_the_start_of_the_folders_sha256() {
         // Expected from Node: createHash('sha256').update(dir).digest('hex').slice(0, 12).
-        let windows = ["C:", "Users", "alex", "AppData", "Roaming", "manifold-native"].join("\\");
-        assert_eq!(instance_key(Path::new(&windows)), "ee32c145566a");
+        let windows = ["C:", "Users", "alex", "AppData", "Roaming", "trunkr"].join("\\");
+        assert_eq!(instance_key(Path::new(&windows)), "39b55da72b2b");
         let user = format!("J{}rgen", char::from(0xfc));
-        let umlaut = ["C:", "Users", &user, "AppData", "Roaming", "manifold-native"].join("\\");
-        assert_eq!(instance_key(Path::new(&umlaut)), "a8296d12bd43");
-        assert_eq!(instance_key(Path::new("/home/u/.config/manifold-native")), "69ba0fc1fc32");
+        let umlaut = ["C:", "Users", &user, "AppData", "Roaming", "trunkr"].join("\\");
+        assert_eq!(instance_key(Path::new(&umlaut)), "9ea9c014ba04");
+        assert_eq!(instance_key(Path::new("/home/u/.config/trunkr")), "5c5631e538a4");
     }
 
     #[test]
     fn a_queue_folder_only_for_a_pane_id() {
-        let home = Path::new("/h/.manifold");
+        let home = Path::new("/h/.trunkr");
         assert_eq!(
-            pane_queue_dir(home, "ee32c145566a", "pane-3").unwrap(),
-            home.join("prompt-queue").join("ee32c145566a").join("pane-3")
+            pane_queue_dir(home, "39b55da72b2b", "pane-3").unwrap(),
+            home.join("prompt-queue").join("39b55da72b2b").join("pane-3")
         );
         assert!(pane_queue_dir(home, "k", &"a".repeat(64)).is_some());
         let umlaut = char::from(0xe4).to_string();

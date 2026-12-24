@@ -42,12 +42,12 @@ for (const [n, agent] of [[0, 'OpenCode'], [1, 'Codex']]) {
   check(result('run_in_pane', n) && !result('run_in_pane', n).error, `run_in_pane starts ${agent} in a pane`, result('run_in_pane', n))
 }
 const openContext = of('opencode').find((e) => e.of === 'get_context' && 'result' in e)
-check(openContext && !openContext.error && /"kind"/.test(openContext.result), "Manifold's tools reach OpenCode in its pane (get_context)", openContext)
+check(openContext && !openContext.error && /"kind"/.test(openContext.result), "Trunkr's tools reach OpenCode in its pane (get_context)", openContext)
 check(of('opencode').some((e) => e.say === 'opencode: done'), 'OpenCode ran its scenario to the end')
-// `opencode run` quits after its turn: Manifold's plugin says done, then idle as it ends, so a wait
+// `opencode run` quits after its turn: Trunkr's plugin says done, then idle as it ends, so a wait
 // hears either. A pane that reports nothing would be "No agent reports".
 const openWait = result('wait_for_pane', 2)
-check(openWait && /is done|has ended/.test(openWait.result), "wait_for_pane hears OpenCode's status through Manifold's plugin", openWait)
+check(openWait && /is done|has ended/.test(openWait.result), "wait_for_pane hears OpenCode's status through Trunkr's plugin", openWait)
 // Once only: a Codex that cannot read the stream asks again, and each ask is answered anew.
 check(of('codex').filter((e) => e.say === 'codex: done').length === 1, 'Codex in its pane ran its turn against the fake model', of('codex').filter((e) => e.say))
 // Logged when the model answers, before a byte streams: the panes must show the answers too.

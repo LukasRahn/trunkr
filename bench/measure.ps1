@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  The measurements of Manifold#1370 on the native app.
+  The measurements on the app.
 
 .DESCRIPTION
   Fully automatic: startup (process start -> window, -> first shell text), memory with 1/8/16
@@ -12,7 +12,7 @@
   .\bench\measure.ps1
 #>
 param(
-  [string] $Native = (Join-Path $PSScriptRoot '..\target\release\manifold-native.exe'),
+  [string] $Native = (Join-Path $PSScriptRoot '..\target\release\trunkr.exe'),
   [int[]] $PaneCounts = @(1, 8, 16),
   [int] $Runs = 5,
   [string] $Out = (Join-Path $PSScriptRoot ("results-{0}.md" -f (Get-Date -Format 'yyyyMMdd-HHmm')))
@@ -20,7 +20,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Native = (Resolve-Path $Native).Path
-$work = Join-Path $env:TEMP ("manifold-bench-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$work = Join-Path $env:TEMP ("trunkr-bench-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $work | Out-Null
 $shellNames = @('powershell.exe', 'pwsh.exe', 'cmd.exe', 'conhost.exe', 'OpenConsole.exe')
 
@@ -106,7 +106,7 @@ function Start-Native([string[]] $Arguments) {
 $report = New-Object System.Collections.ArrayList
 function Say([string] $Line) { Write-Host $Line; [void]$report.Add($Line) }
 
-Say "# Manifold#1370 measurements, $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+Say "# Measurements, $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
 Say ""
 Say ("Machine: {0}, {1} logical CPUs, {2} GB RAM, {3}" -f (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim(),
   (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors,
@@ -142,7 +142,7 @@ try {
   # --- Memory ----------------------------------------------------------------------------------
   Say "## Memory (native)"
   Say ""
-  Say "App = the app's own processes; shells (PowerShell + its console host) are listed apart, they cost the same in both apps."
+  Say "App = the app's own processes; shells (PowerShell + its console host) are listed apart, they cost the same in any terminal."
   Say ""
   Say "| panes | app private (MB) | app working set (MB) | app processes | shells | shells private (MB) |"
   Say "|---|---|---|---|---|---|"

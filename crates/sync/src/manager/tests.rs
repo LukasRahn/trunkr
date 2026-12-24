@@ -1224,14 +1224,14 @@ fn ssh_password(d: &Device) -> Value {
 fn save_password(d: &Device, enc: Option<&str>) {
     d.edit(|cfg| {
         let list = cfg["sshProfiles"].as_array().unwrap().clone();
-        let patch = manifold_core::ssh::ProfilePatch {
+        let patch = trunkr_core::ssh::ProfilePatch {
             name: "box",
             host: "h",
             password_enc: Some(enc),
             secret_id: "g2",
             ..Default::default()
         };
-        cfg["sshProfiles"] = manifold_core::ssh::update_profile(&list, "ssh1", &patch).into();
+        cfg["sshProfiles"] = trunkr_core::ssh::update_profile(&list, "ssh1", &patch).into();
     });
 }
 
@@ -2634,7 +2634,7 @@ fn a_key_file_in_the_home_folder_is_looked_for_there() {
     setup(&a, PASS);
     assert_eq!(a.mgr.state().unavailable, Vec::<String>::new());
     // Control: gone from the home folder, it is reported.
-    let home = std::env::home_dir().unwrap().to_string_lossy().into_owned();
+    let home = trunkr_config::paths::home_dir().unwrap().to_string_lossy().into_owned();
     a.missing.lock().unwrap().push(home);
     a.mgr.sync_now();
     assert_eq!(a.mgr.state().unavailable, ["work"]);

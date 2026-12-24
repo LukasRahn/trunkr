@@ -1,5 +1,5 @@
 //! Handoff (#290): a pane's agent writes a brief, and a new pane beside it, under
-//! any account, is told to read it. The rules are `manifold_pulse::handoff`'s. The request is
+//! any account, is told to read it. The rules are `trunkr_pulse::handoff`'s. The request is
 //! typed at its prompt, or queued while the agent works (`send::send_line`); the follow-up is typed
 //! once the new agent is ready, never on a command line. The old pane is never touched after the
 //! request, and no brief is ever deleted.
@@ -9,15 +9,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use gpui::{App, AsyncWindowContext, Context, WeakEntity, Window, WindowHandle};
-use manifold_core::layout::{self, Dir, PaneId};
-use manifold_core::shell::PaneLaunch;
-use manifold_pulse::handoff::{
+use trunkr_core::layout::{self, Dir, PaneId};
+use trunkr_core::shell::PaneLaunch;
+use trunkr_pulse::handoff::{
     HANDOFFS_DIR, TICK_MS, Turn, Wait, brief_request_line, brief_written, follow_up_line, look,
     next_turn, pane_name,
 };
-use manifold_pulse::queue;
-use manifold_pulse::send::{Route, agent_line};
-use manifold_ui::{MenuItem, mono_ms, toast, toast_refused};
+use trunkr_pulse::queue;
+use trunkr_pulse::send::{Route, agent_line};
+use trunkr_ui::{MenuItem, mono_ms, toast, toast_refused};
 use uuid::Uuid;
 
 use super::Workspace;
@@ -158,7 +158,7 @@ impl Workspace {
             // It is in a tab (above): a pane beside it would be too small to use (#1187).
             return Err("there is no room beside it");
         }
-        // Manifold's name for it, which its own session's title may replace (#553).
+        // Trunkr's name for it, which its own session's title may replace (#553).
         self.tabs.rename_by(id, &name, "title", None);
         // Asked for here (#500).
         self.confirm_commands([AGENT_COMMAND], cx);
@@ -249,19 +249,18 @@ mod tests {
     use super::*;
     use crate::config::AppConfig;
     use gpui::TestAppContext;
-    use manifold_core::layout::Tabs;
     use std::path::PathBuf;
+    use trunkr_core::layout::Tabs;
 
     /// A pane maximized in the tab would hide the new one, whichever pane of the tab it is, and
     /// another tab's stays as it is.
     #[gpui::test]
     fn the_new_panes_tab_comes_out_of_maximized(cx: &mut TestAppContext) {
-        let file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
         let (view, cx) = cx.add_window_view(|window, cx| {

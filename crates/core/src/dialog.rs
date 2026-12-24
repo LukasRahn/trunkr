@@ -1,6 +1,5 @@
-//! The rules every dialog follows, from Electron's `confirm-dialog.ts` and `focus-trap.ts`: a
-//! dismissal or the default button is never the destructive choice, Tab stays inside the dialog,
-//! and with dialogs stacked only the top one acts.
+//! The rules every dialog follows: a dismissal or the default button is never the destructive
+//! choice, Tab stays inside the dialog, and with dialogs stacked only the top one acts.
 
 use std::fmt;
 
@@ -45,8 +44,8 @@ impl fmt::Display for UnsafeDialog {
     }
 }
 
-/// Electron's `assertSafeDefaults`: `dismiss` (Esc, backdrop, ✕) and `focus` (what Enter takes)
-/// name existing buttons, neither is destructive, and the dismissal cannot be refused.
+/// `dismiss` (Esc, backdrop, ✕) and `focus` (what Enter takes) name existing buttons, neither is
+/// destructive, and the dismissal cannot be refused.
 pub fn check_safe_defaults(
     choices: &[ChoiceSpec],
     dismiss: usize,
@@ -82,7 +81,7 @@ pub fn close_tab_question(title: &str, live: usize) -> Option<(String, String)> 
     Some((format!("Close \u{201c}{title}\u{201d}?"), body))
 }
 
-/// The body of "Quit Manifold?" (`onConfirmQuit`): the running sessions, and each open document
+/// The body of "Quit Trunkr?" (`onConfirmQuit`): the running sessions, and each open document
 /// with unsaved changes (`unsaved`, their names); `None` with neither, and the window simply
 /// closes.
 pub fn quit_question(live: usize, unsaved: &[String]) -> Option<String> {
@@ -94,7 +93,7 @@ pub fn quit_question(live: usize, unsaved: &[String]) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join(" "))
 }
 
-/// What a quit says of an open file with unsaved changes (`path`): "Quit Manifold?" and
+/// What a quit says of an open file with unsaved changes (`path`): "Quit Trunkr?" and
 /// "Restart to update".
 pub fn unsaved_line(path: &str) -> String {
     format!("Unsaved changes in \u{201c}{path}\u{201d} will be lost.")
@@ -112,7 +111,7 @@ mod tests {
     }
 
     #[test]
-    fn safe_defaults_like_electron() {
+    fn the_defaults_are_safe() {
         let choices = [spec(ChoiceKind::Normal), spec(ChoiceKind::Danger)];
         assert_eq!(check_safe_defaults(&choices, 0, 0), Ok(()));
         assert_eq!(check_safe_defaults(&choices, 1, 0), Err(UnsafeDialog::DismissDestructive));

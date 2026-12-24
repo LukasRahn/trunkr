@@ -1,17 +1,14 @@
-//! Electron's line icons (`src/renderer/icons.ts`: a 24px grid, a 2px round stroke), the window
+//! The line icons (a 24px grid, a 2px round stroke), the window
 //! buttons, the brand mark and the sign-in providers' logos, as SVG. gpui paints an SVG as a mask
 //! in the element's own `text_color`, so every icon needs one set on it.
 
 use std::sync::{Arc, LazyLock};
 
-use gpui::{
-    AnyElement, BoxShadow, Div, Image, ImageFormat, SharedString, Svg, div, img, point, prelude::*,
-    px, svg,
-};
-use manifold_core::chrome::{ChromeTheme, Rgba};
-use manifold_core::contrast::relative_luminance;
-use manifold_core::palette::Rgb;
-use manifold_ui::hsla;
+use gpui::{AnyElement, Div, Image, ImageFormat, SharedString, Svg, div, img, prelude::*, px, svg};
+use trunkr_core::chrome::{ChromeTheme, Rgba};
+use trunkr_core::contrast::relative_luminance;
+use trunkr_core::palette::Rgb;
+use trunkr_ui::hsla;
 
 macro_rules! line_icon {
     ($($shape:literal),*) => {
@@ -60,9 +57,9 @@ pub const OPENCODE: &[u8] = brand_icon!(r#"<path d="M16 6H8v12h8V6zm4 16H4V2h16v
 /// The icon of a pane an agent works in, by what its status says it is (#755): the agent's own
 /// mark, the generic one for a program reporting through OSC 7501 (#759); `None` for a pane no
 /// agent reported in, or whose shell ended.
-pub fn agent_icon(info: Option<&manifold_pulse::PulseInfo>) -> Option<&'static [u8]> {
-    use manifold_pulse::Agent;
-    let info = info.filter(|i| manifold_pulse::display::is_agent(Some(i)))?;
+pub fn agent_icon(info: Option<&trunkr_pulse::PulseInfo>) -> Option<&'static [u8]> {
+    use trunkr_pulse::Agent;
+    let info = info.filter(|i| trunkr_pulse::display::is_agent(Some(i)))?;
     Some(match info.agent {
         Agent::Claude => CLAUDE,
         Agent::Codex => CODEX,
@@ -200,8 +197,7 @@ macro_rules! nav_icon {
     };
 }
 
-// The Settings categories (`index.html`'s `.settings-nav-item`: a 16px grid, a 1.5px round
-// stroke).
+// The Settings categories (a 16px grid, a 1.5px round stroke).
 /// A terminal window with a prompt: Settings' Terminal.
 pub const NAV_TERMINAL: &[u8] = nav_icon!(
     r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2"/>"#,
@@ -257,8 +253,8 @@ pub const NAV_ADMIN: &[u8] = nav_icon!(
     r#"<path d="M8 1.5l5.5 2.2v3.6c0 3.1-2.2 5.6-5.5 7.2-3.3-1.6-5.5-4.1-5.5-7.2V3.7z"/>"#
 );
 
-/// A category's icon in a Settings-style nav (`.settings-nav-item svg`): 15px, the row's colour
-/// at 75% (it follows the row's hover through `group`), the accent in full on the active row.
+/// A category's icon in a Settings-style nav: 15px, the row's colour at 75% (it follows the row's
+/// hover through `group`), the accent in full on the active row.
 pub fn nav(data: &'static [u8], active: bool, group: SharedString, t: &ChromeTheme) -> Svg {
     let svg = icon(data, 15.0);
     if active {
@@ -293,65 +289,39 @@ pub fn icon(data: &'static [u8], size: f32) -> Svg {
     svg().data(data).flex_none().size(px(size))
 }
 
-/// The brand mark: a rounded square turned 45°, in a gradient from the accent to its dark end
-/// (`.brand .dot`, `.boot-mark`). gpui paints an SVG in one colour, so the gradient is two layers:
-/// the square in the dark end, and over it the accent fading out along the same diagonal as CSS's
-/// `linear-gradient(135deg, …)` on a square. The turned square overhangs its box like the CSS one,
-/// whose layout box stays the unturned square.
-#[derive(Clone, Copy)]
-pub enum Mark {
-    /// The title bar's, 14px with a 3px corner.
-    Brand,
-    /// The boot screen's, 34px with a 7px corner.
-    Boot,
-    /// A page's title (`.settings-title .dot`: Settings, SFTP), 12px with a 3px corner
-    /// and a glow in the accent.
-    Title,
+/// One colour of the brand mark (`assets/brand/mark.svg`), in a square around it.
+macro_rules! mark_layer {
+    ($path:literal) => {
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="160 160 704 704"><path fill="black" d=""#,
+            $path,
+            r#""/></svg>"#
+        )
+        .as_bytes()
+    };
 }
 
-const BRAND_SOLID: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2.9 -2.9 19.8 19.8"><rect width="14" height="14" rx="3" fill="black" transform="rotate(45 7 7)"/></svg>"#;
-const BRAND_FADE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2.9 -2.9 19.8 19.8"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="black"/><stop offset="1" stop-color="black" stop-opacity="0"/></linearGradient></defs><rect width="14" height="14" rx="3" fill="url(#g)" transform="rotate(45 7 7)"/></svg>"#;
-const BOOT_SOLID: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-7.04 -7.04 48.08 48.08"><rect width="34" height="34" rx="7" fill="black" transform="rotate(45 17 17)"/></svg>"#;
-const BOOT_FADE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-7.04 -7.04 48.08 48.08"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="black"/><stop offset="1" stop-color="black" stop-opacity="0"/></linearGradient></defs><rect width="34" height="34" rx="7" fill="url(#g)" transform="rotate(45 17 17)"/></svg>"#;
-const TITLE_SOLID: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2.485 -2.485 16.97 16.97"><rect width="12" height="12" rx="3" fill="black" transform="rotate(45 6 6)"/></svg>"#;
-const TITLE_FADE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2.485 -2.485 16.97 16.97"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="black"/><stop offset="1" stop-color="black" stop-opacity="0"/></linearGradient></defs><rect width="12" height="12" rx="3" fill="url(#g)" transform="rotate(45 6 6)"/></svg>"#;
+/// The mark's parts, each with its colour: the arms, the fold's shadow and the stem.
+const MARK: [(&[u8], u32); 3] = [
+    (mark_layer!("M160 192L392 192L392 400L160 400ZM632 192L864 192L864 400L632 400Z"), 0xff5a36),
+    (mark_layer!("M392 192L512 248L392 304Z"), 0xa8200c),
+    (mark_layer!("M632 192L632 832L392 832L392 304Z"), 0xd92a12),
+];
 
-pub fn mark(kind: Mark, t: &ChromeTheme) -> Div {
-    let (side, solid, fade) = match kind {
-        Mark::Brand => (14.0, BRAND_SOLID, BRAND_FADE),
-        Mark::Boot => (34.0, BOOT_SOLID, BOOT_FADE),
-        Mark::Title => (12.0, TITLE_SOLID, TITLE_FADE),
-    };
-    // The turned square's bounding box: the diagonal.
-    let reach = side * std::f32::consts::SQRT_2;
-    let out = px(-(reach - side) / 2.0);
-    let layer =
-        |data: &'static [u8]| svg().data(data).absolute().top(out).left(out).size(px(reach));
-    // `box-shadow: 0 0 10px` in the accent at 35%, under the square. gpui cannot turn a shadow:
-    // it is the unturned square's, which a blur that wide makes look nearly the same.
-    let glow = matches!(kind, Mark::Title).then(|| {
-        div().absolute().size_full().rounded(manifold_ui::rpx(3.0)).shadow(vec![BoxShadow {
-            color: hsla(t.accent.mix(Rgba::hexa(0, 0.0), 0.35)),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(10.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
-    });
-    div()
-        .flex_none()
-        .relative()
-        .size(px(side))
-        .children(glow)
-        .child(layer(solid).text_color(hsla(t.brand_dark())))
-        .child(layer(fade).text_color(hsla(t.accent)))
+/// The brand mark, `size` px wide, in its own colours, the same in every theme. gpui paints an SVG
+/// in one colour, so each part is a layer.
+pub fn mark(size: f32) -> Div {
+    div().flex_none().relative().size(px(size)).children(MARK.map(|(data, colour)| {
+        svg().data(data).absolute().top_0().left_0().size_full().text_color(hsla(Rgba::hex(colour)))
+    }))
 }
 
 const RING_SOLID: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="15" fill="none" stroke="black" stroke-width="2"/></svg>"#;
 const RING_FADE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="black"/><stop offset="1" stop-color="black" stop-opacity="0"/></linearGradient></defs><circle cx="16" cy="16" r="15" fill="none" stroke="url(#g)" stroke-width="2"/></svg>"#;
 
 /// The Premium ring around an avatar `size` px wide (#695): gold, from its light end at the top
-/// left to its deep end, in two layers as [`mark`]'s gradient. It is open in the middle, so it
+/// left to its deep end. gpui paints an SVG in one colour, so the gradient is two layers: the ring in
+/// the deep end, and over it the light one fading out. It is open in the middle, so it
 /// sits on any surface, and it overhangs the avatar (3 px at 26) instead of taking room: the
 /// avatar's box must be `relative`.
 pub fn premium_ring(size: f32, t: &ChromeTheme) -> Div {
@@ -445,9 +415,9 @@ pub fn drawn_in_its_colours(provider: &str, cx: &gpui::App) -> bool {
 mod tests {
     use super::*;
     use gpui::SvgRenderer;
-    use manifold_account::oauth::PROVIDERS;
-    use manifold_core::contrast::contrast_ratio;
-    use manifold_core::palette::ThemeId;
+    use trunkr_account::oauth::PROVIDERS;
+    use trunkr_core::contrast::contrast_ratio;
+    use trunkr_core::palette::ThemeId;
 
     /// The logo as gpui draws it: each pixel's colour and alpha.
     fn pixels(logo: Logo) -> Vec<(Rgba, u8)> {
@@ -467,11 +437,23 @@ mod tests {
         pixels(logo).into_iter().filter(|(_, alpha)| *alpha == 255).map(|(c, _)| c).collect()
     }
 
+    /// The mark's parts are the brand's own drawing.
+    #[test]
+    fn the_mark_is_the_brands() {
+        let brand = include_str!("../../../assets/brand/mark.svg");
+        for (data, _) in MARK {
+            let layer = std::str::from_utf8(data).unwrap();
+            let path = &layer[layer.find("<path").unwrap()..];
+            let path = path.split("d=\"").nth(1).unwrap().split('"').next().unwrap();
+            assert!(brand.contains(&format!("d=\"{path}\"")), "{path}");
+        }
+    }
+
     /// #755: each agent has a mark of its own that draws; a pane no agent reported in, or whose
     /// shell ended, keeps its other icon.
     #[test]
     fn each_agent_has_its_own_icon_that_draws() {
-        use manifold_pulse::{Agent, PulseInfo, Status};
+        use trunkr_pulse::{Agent, PulseInfo, Status};
         let of =
             |agent, status| agent_icon(Some(&PulseInfo { agent, status, ..PulseInfo::default() }));
         let agents = [Agent::Claude, Agent::Codex, Agent::OpenCode];

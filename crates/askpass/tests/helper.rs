@@ -5,18 +5,19 @@
 
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
+use trunkr_core::names;
 
-use manifold_askpass::net::listen;
-use manifold_askpass::{Broker, Opts};
-use manifold_core::askpass::Target;
+use trunkr_askpass::net::listen;
+use trunkr_askpass::{Broker, Opts};
+use trunkr_core::askpass::Target;
 use zeroize::Zeroizing;
 
 const PW: &str = "alice@h.example's password: ";
 
 fn helper(prompt: &str, env: &[(&str, &str)]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_manifold-askpass"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_trunkr-askpass"));
     cmd.arg(prompt).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    for var in ["MANIFOLD_ASKPASS_SOCK", "MANIFOLD_ASKPASS_TOKEN", "SSH_ASKPASS_PROMPT"] {
+    for var in [names::ASKPASS_SOCK_VAR, names::ASKPASS_TOKEN_VAR, "SSH_ASKPASS_PROMPT"] {
         cmd.env_remove(var);
     }
     cmd.envs(env.iter().copied());
@@ -55,7 +56,7 @@ fn the_answer_is_the_one_line_on_stdout() {
     let token = broker
         .lease(move || Some(target), Box::new(|| Some(Zeroizing::new("s3 cr\"et".into()))))
         .unwrap();
-    let env = [("MANIFOLD_ASKPASS_SOCK", server.address()), ("MANIFOLD_ASKPASS_TOKEN", &token)];
+    let env = [(names::ASKPASS_SOCK_VAR, server.address()), (names::ASKPASS_TOKEN_VAR, &token)];
     // A process the lease is not bound to (#503): the helper, with the right token, is no child
     // of it. It gets the relay, and the lease stays for its own process.
     let mut other = sleeper();
@@ -79,13 +80,10 @@ fn the_answer_is_the_one_line_on_stdout() {
 #[test]
 fn without_a_broker_or_a_terminal_nothing_is_answered() {
     // No broker to ask: the helper's own rule relays, and with no terminal that fails closed.
-    for env in [
-        vec![],
-        vec![
-            ("MANIFOLD_ASKPASS_SOCK", r"\\.\pipe\manifold-askpass-none"),
-            ("MANIFOLD_ASKPASS_TOKEN", "x"),
-        ],
-    ] {
+    let gone = format!(r"\\.\pipe\{}none", names::ASKPASS_PIPE);
+    for env in
+        [vec![], vec![(names::ASKPASS_SOCK_VAR, gone.as_str()), (names::ASKPASS_TOKEN_VAR, "x")]]
+    {
         let out = helper(PW, &env);
         assert!(out.stdout.is_empty(), "{env:?}: printed {:?}", out.stdout);
         assert!(!out.status.success());

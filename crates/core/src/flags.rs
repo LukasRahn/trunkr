@@ -1,18 +1,13 @@
-//! Build-time feature flags (Electron's `shared/feature-flags.ts`): constants a human flips at
-//! release time, not user settings and not config. A flag here is not `On` for exactly one
-//! reason: the feature is not ready. Nothing reads one from disk or from the network: flipping one
-//! is a commit.
+//! Build-time feature flags: constants a human flips at release time, not user settings and not
+//! config. A flag here is not `On` for exactly one reason: the feature is not ready. Nothing reads
+//! one from disk or from the network: flipping one is a commit.
 //!
 //! Three states, because "not ready to ship" and "not ready to run" are different questions:
 //! - `On`: everyone gets it.
 //! - `Off`: nobody does, not even a dev run.
-//! - `Dev`: live in a debug build, absent from a release build. A release build is what ships,
-//!   so this is Electron's `app.isPackaged`, and the same single anchor as the other dev-only
-//!   switches here (`Endpoint::resolve`, `MANIFOLD_DISCORD_IPC`): no variable a shipped binary can
-//!   be handed changes what it shows.
-//!
-//! The native app carries only the flags of features it has ported (#37). A feature that is `Dev`
-//! in Electron comes over as `Dev`: it reaches a user once it was tried here.
+//! - `Dev`: live in a debug build, absent from a release build. A release build is what ships: the
+//!   same single anchor as the other dev-only switches here (`Endpoint::resolve`,
+//!   `TRUNKR_DISCORD_IPC`): no variable a shipped binary can be handed changes what it shows.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -35,10 +30,10 @@ impl FlagState {
     }
 }
 
-/// The browser pane (Electron #1226): a pane that shows a local web page (localhost, 127.0.0.0/8,
-/// [::1]) or a short-video feed (#296) in an isolated WebView2 instead of a terminal: address bar, back, forward, reload and a
-/// responsive preview (`manifold_core::browser_pane`). At most four at once, never in a torn-off
-/// window; Windows only for now.
+/// The browser pane: a pane that shows a local web page (localhost, 127.0.0.0/8, [::1]) or a
+/// short-video feed (#296) in an isolated WebView2 instead of a terminal: address bar, back,
+/// forward, reload and a responsive preview (`trunkr_core::browser_pane`). At most four at once,
+/// never in a torn-off window; Windows only for now.
 ///
 /// `On` since #478 (its page is a native
 /// window under the app's own drawing, whose placement only an eye can check). Gated at the ways
@@ -47,22 +42,22 @@ impl FlagState {
 /// Off Windows `Flags::resolve` keeps it off (#487): no page can open there yet, so no way in shows.
 pub const BROWSER_PANE: FlagState = FlagState::On;
 
-/// Port forward profiles (#387, `manifold_core::port_forward`): "Port forwards" in the title
+/// Port forward profiles (#387, `trunkr_core::port_forward`): "Port forwards" in the title
 /// bar, its window, and the restore at start. `On` since 2026-11-17. Without it no forward ever starts; the stored profiles sync along untouched.
 pub const PORT_FORWARDS: FlagState = FlagState::On;
 
-/// Tools for the agent in a pane (#401, `manifold_core::agent_tools`): an MCP server Claude Code
-/// loads as a plugin in Manifold's panes only (`CLAUDE_CODE_PLUGIN_DIRS`; OpenCode through
+/// Tools for the agent in a pane (#401, `trunkr_core::agent_tools`): an MCP server Claude Code
+/// loads as a plugin in Trunkr's panes only (`CLAUDE_CODE_PLUGIN_DIRS`; OpenCode through
 /// `OPENCODE_CONFIG_CONTENT`, #445), through which the agent asks the app for things (open a
 /// folder in a tab). `On` since #478. Gated at both ends: the launcher names the plugin and gives
 /// a pane its token only under it, and the helper starts no server without it. Off, a pane gets
-/// no tools and loses a parent Manifold's.
+/// no tools and loses a parent Trunkr's.
 pub const AGENT_TOOLS: FlagState = FlagState::On;
 
-/// The MCP library (#629, `manifold_core::mcp_library`): MCP servers installed once in Manifold
+/// The MCP library (#629, `trunkr_core::mcp_library`): MCP servers installed once in Trunkr
 /// (Settings, "MCP library"), which every agent started here then has, picked from a catalog that
 /// ships with the app and is fetched from the website; with its skills and Claude Code plugins
-/// (#637, `manifold_core::library_items`).
+/// (#637, `trunkr_core::library_items`).
 ///
 /// `On` since #630. It runs programs a list names, only after the
 /// user's click on a dialog that shows the command with every variable it sets. Gated at every way
@@ -72,7 +67,7 @@ pub const AGENT_TOOLS: FlagState = FlagState::On;
 pub const MCP_LIBRARY: FlagState = FlagState::On;
 
 /// Terminals that outlive the app (#765, `crates/holder`): each pane's program runs in a
-/// `manifold-holder` of its own, and a start attaches to it again (the app's `holders`).
+/// `trunkr-holder` of its own, and a start attaches to it again (the app's `holders`).
 ///
 /// `On` since #765. It changes WHERE EVERY PANE'S PROGRAM RUNS and
 /// can leave processes running after the app ends (the quit asks, `keep_terminals`). Gated at the
@@ -80,7 +75,7 @@ pub const MCP_LIBRARY: FlagState = FlagState::On;
 /// Off, a pane's spawn is byte for byte what it was, and no holder is started or attached.
 pub const KEEP_TERMINALS: FlagState = FlagState::On;
 
-/// The title-bar cat (#748, `manifold_core::cat`): a small white cat in the title bar's free
+/// The title-bar cat (#748, `trunkr_core::cat`): a small white cat in the title bar's free
 /// middle, who walks, can be petted and reacts to the agents and the typing; Appearance has her
 /// switches.
 ///
@@ -88,14 +83,14 @@ pub const KEEP_TERMINALS: FlagState = FlagState::On;
 /// without it, and Settings shows no row.
 pub const TITLE_BAR_CAT: FlagState = FlagState::On;
 
-/// The activity calendar on Home (#677, `manifold_pulse::usage::days`): a year of what Claude
+/// The activity calendar on Home (#677, `trunkr_pulse::usage::days`): a year of what Claude
 /// Code did, day by day, and a click on a day narrows Home's lists to where it worked.
 ///
 /// `On` since 2026-12-06 (#946). Gated at the one
 /// way in: Home reads no transcripts and draws no calendar without it.
 pub const ACTIVITY_CALENDAR: FlagState = FlagState::On;
 
-/// Claude Code's memory notes through Settings Sync (#280, `manifold_sync`'s memory round): "Sync
+/// Claude Code's memory notes through Settings Sync (#280, `trunkr_sync`'s memory round): "Sync
 /// Claude memory" in a saved workspace's menu and the memory panel's, and the Sync page's "Claude
 /// memory" line with its questions.
 ///
@@ -105,7 +100,7 @@ pub const ACTIVITY_CALENDAR: FlagState = FlagState::On;
 /// question shows.
 pub const MEMORY_SYNC: FlagState = FlagState::On;
 
-/// The gallery (#942, `manifold_core::gallery`): themes the user's agents share, offered on the
+/// The gallery (#942, `trunkr_core::gallery`): themes the user's agents share, offered on the
 /// library's page from a signed list, with a picture, Try and Install.
 ///
 /// `Dev` until the gallery's repository and its signed list are there.
@@ -113,7 +108,7 @@ pub const MEMORY_SYNC: FlagState = FlagState::On;
 /// the website for the gallery's list.
 pub const GALLERY: FlagState = FlagState::Dev;
 
-/// A saved workspace's About (#1091, `manifold_core::workspace_about`): a short note for its
+/// A saved workspace's About (#1091, `trunkr_core::workspace_about`): a short note for its
 /// agents, which every agent started there gets and keeps current, whichever Claude account it
 /// runs on; it syncs with the workspaces.
 ///

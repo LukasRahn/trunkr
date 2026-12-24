@@ -1,7 +1,5 @@
 //! What a pane's shell is: which program, in which folder, with which environment, and what is
-//! typed into it once it runs. The rules of the Electron app's `shell.ts`, `shells.ts`,
-//! `spawn-cwd.ts`, `resolveStartCommand` and its `pty:spawn` handler, kept pure: `PATH`, the file
-//! system and the clock are handed in.
+//! typed into it once it runs. Kept pure: `PATH`, the file system and the clock are handed in.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,8 +7,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::js::js_truthy;
+use crate::names;
 
-/// The shells a setting can name (`ShellKind` in Electron's config).
+/// The shells a setting can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellKind {
     System,
@@ -59,9 +58,8 @@ impl ShellKind {
 }
 
 /// The shell a pane spawns. The pane's own pick wins over its workspace's — but whichever of the
-/// two is set at all decides, and only as a kind this app knows: an unknown one (written by a
-/// newer version, arriving through sync) falls to the global setting, not to the next level.
-/// That is Electron's `ownShell ?? workspaceShell` followed by `spawnShellKind`.
+/// two is set at all decides, and only as a kind this app knows: an unknown one (written by a newer
+/// version, arriving through sync) falls to the global setting, not to the next level.
 pub fn spawn_shell_kind(
     pane: Option<&str>,
     workspace: Option<&str>,
@@ -119,7 +117,7 @@ fn resolve_unix(kind: ShellKind, env: &ShellEnv) -> ShellSpec {
     ShellSpec { file, args: login, env: Vec::new() }
 }
 
-/// Windows shells always run by absolute path, never by bare name (Manifold #761): the search for
+/// Windows shells always run by absolute path, never by bare name (Trunkr #761): the search for
 /// a bare name starts in our own working directory, where anything could sit. cmd, powershell and
 /// wsl ship with Windows at one fixed place under `%SystemRoot%`, so they are taken from there,
 /// not from `PATH` (which anything earlier on it could outrank). pwsh has no fixed place: it is a
@@ -157,13 +155,13 @@ fn resolve_windows(kind: ShellKind, env: &ShellEnv) -> ShellSpec {
 /// OSC 7 of the folder in front while the location is one on disk (a `%` escaped, `\` as `/`).
 /// The profile's prompt runs first, so it still reads the last command's `$?` and sees none of
 /// these variables; its text stays as it was.
-pub const POWERSHELL_REPORT: &str = r#"$global:__manifoldPrompt = $function:prompt
+pub const POWERSHELL_REPORT: &str = r#"$global:__trunkrPrompt = $function:prompt
 function global:prompt {
-  $__manifoldOwn = & $global:__manifoldPrompt
-  $__manifoldAt = $executionContext.SessionState.Path.CurrentLocation
-  if ($__manifoldAt.Provider.Name -ne 'FileSystem') { return $__manifoldOwn }
-  $__manifoldPath = $__manifoldAt.ProviderPath -replace '%', '%25' -replace '\\', '/'
-  [string][char]27 + ']7;file:///' + $__manifoldPath + [char]27 + '\' + $__manifoldOwn
+  $__trunkrOwn = & $global:__trunkrPrompt
+  $__trunkrAt = $executionContext.SessionState.Path.CurrentLocation
+  if ($__trunkrAt.Provider.Name -ne 'FileSystem') { return $__trunkrOwn }
+  $__trunkrPath = $__trunkrAt.ProviderPath -replace '%', '%25' -replace '\\', '/'
+  [string][char]27 + ']7;file:///' + $__trunkrPath + [char]27 + '\' + $__trunkrOwn
 }"#;
 
 /// cmd's folder report in front of a prompt: `$P` is the folder, which cmd cannot escape. A `%`
@@ -266,10 +264,10 @@ fn is_absolute(dir: &str, windows: bool) -> bool {
 /// How long a command that was not found stays not found.
 pub const WHICH_MISS_TTL: Duration = Duration::from_secs(60);
 
-/// A command lookup that remembers (Electron's `cachedWhich`): a hit for the session, a miss for
-/// [`WHICH_MISS_TTL`] — long enough that a workspace of panes on a machine without pwsh does not
-/// search `PATH` once per pane (an unreachable network folder on it makes every search slow),
-/// short enough that pwsh installed meanwhile is found without a restart.
+/// A command lookup that remembers: a hit for the session, a miss for [`WHICH_MISS_TTL`] — long
+/// enough that a workspace of panes on a machine without pwsh does not search `PATH` once per pane
+/// (an unreachable network folder on it makes every search slow), short enough that pwsh installed
+/// meanwhile is found without a restart.
 pub struct CachedWhich<F> {
     lookup: F,
     seen: Mutex<Seen>,
@@ -314,7 +312,7 @@ impl<F: Fn(&str) -> Option<PathBuf>> CachedWhich<F> {
 }
 
 /// The run-on-open command of a pane: its own when it has one, else its workspace's, else the
-/// global one (Electron's `layout-view.ts` with `resolveStartCommand`). Blank counts as none.
+/// global one. Blank counts as none.
 pub fn resolve_start_command(
     pane: Option<&str>,
     workspace: Option<&str>,
@@ -338,8 +336,8 @@ pub fn start_command_lines(cmd: Option<&str>) -> Vec<String> {
 }
 
 /// The folder a shell starts in: the asked-for one if it is a folder here, else `home`. A synced
-/// workspace carries another device's paths, and a start in a folder that is not there fails
-/// late and quietly (Electron's `resolveSpawnCwd`).
+/// workspace carries another device's paths, and a start in a folder that is not there fails late
+/// and quietly.
 pub fn resolve_spawn_cwd(
     cwd: Option<&Path>,
     is_dir: impl Fn(&Path) -> bool,
@@ -359,10 +357,10 @@ pub struct Pulse {
 }
 
 /// The environment a pane's shell gets on top of the app's own: `Some` sets a variable, `None`
-/// removes it. Electron's `pty:spawn`, with one addition: the pane variables this pane does not
-/// set are removed — the app itself may have been started from a Manifold pane, and that pane's
-/// id and queue folder must not reach a pane here (the hook would take that pane's queued
-/// prompts). `queue_dir` gives the pane's prompt-queue folder, asked only while Pulse is on.
+/// removes it. The pane variables this pane does not set are removed: the app itself may have been
+/// started from a Trunkr pane, and that pane's id and queue folder must not reach a pane here (the
+/// hook would take that pane's queued prompts). `queue_dir` gives the pane's prompt-queue folder,
+/// asked only while Pulse is on.
 pub fn pane_env(
     pane_id: &str,
     pulse: Pulse,
@@ -375,30 +373,30 @@ pub fn pane_env(
         ("TERM".into(), Some("xterm-256color".into())),
         ("COLORTERM".into(), Some("truecolor".into())),
         // cmd.exe runs a bare command name from the current folder before PATH, and a folder the
-        // user merely opens is untrusted (Electron's gotcha Nr. 23): a `claude.bat` in it would run
-        // instead of the real one — typed by the run-on-open command, no click needed. This turns
-        // that off, for whatever is typed later too. Of the shells only cmd looks in the current
-        // folder; Windows' own lookups (`NeedCurrentDirectoryForExePath`) honour it as well.
+        // user merely opens is untrusted: a `claude.bat` in it would run instead of the real one —
+        // typed by the run-on-open command, no click needed. This turns that off, for whatever is
+        // typed later too. Of the shells only cmd looks in the current folder; Windows' own lookups
+        // (`NeedCurrentDirectoryForExePath`) honour it as well.
         ("NoDefaultCurrentDirectoryInExePath".into(), Some("1".into())),
         // An AppImage's runtime exports the image's path here, and zsh hands that to every
         // command as its argv[0]: `xzcat` stops decompressing, a rustup proxy loses its name.
         ("ARGV0".into(), None),
-        ("MANIFOLD".into(), Some("1".into())),
-        ("MANIFOLD_PANE_ID".into(), Some(pane_id.into())),
+        (names::PANE_VAR.into(), Some("1".into())),
+        (names::PANE_ID_VAR.into(), Some(pane_id.into())),
         // Pulse's usage readout, only while Pulse is on.
-        ("MANIFOLD_USAGE".into(), on(pulse.enabled && pulse.usage)),
-        // Only ever removed: an Electron pane sets it, and nothing here reads the paths the hook
-        // would then report.
-        ("MANIFOLD_FILE_MENTIONS".into(), None),
-        ("MANIFOLD_QUEUE_DIR".into(), queue.map(|dir| dir.to_string_lossy().into_owned())),
+        (names::USAGE_VAR.into(), on(pulse.enabled && pulse.usage)),
+        // Only ever removed: a pane of an earlier app sets it, and nothing here reads the paths the
+        // hook would then report.
+        (names::FILE_MENTIONS_VAR.into(), None),
+        (names::QUEUE_DIR_VAR.into(), queue.map(|dir| dir.to_string_lossy().into_owned())),
     ]
 }
 
-/// Whether an inherited `CLAUDE_CONFIG_DIR` must be dropped (Electron's
-/// `scrubInheritedClaudeConfigDir`, #749): when it lies inside Manifold's own `claude-profiles`
-/// folder (the folder itself included), it is one pane's Claude account, handed down because the
-/// app was started from that pane — every pane here would log in as it. A folder of the user's
-/// own, anywhere else, stays. `dir` is taken as absolute (the caller makes it so); `..` counts.
+/// Whether an inherited `CLAUDE_CONFIG_DIR` must be dropped: when it lies inside Trunkr's own
+/// `claude-profiles` folder (the folder itself included), it is one pane's Claude account, handed
+/// down because the app was started from that pane — every pane here would log in as it. A folder
+/// of the user's own, anywhere else, stays. `dir` is taken as absolute (the caller makes it so);
+/// `..` counts.
 pub fn scrub_claude_dir(dir: Option<&str>, profiles_root: &Path) -> bool {
     let Some(dir) = dir.map(str::trim).filter(|d| !d.is_empty()) else { return false };
     // Component-wise: a sibling like `claude-profiles-backup` is not inside.
@@ -421,8 +419,8 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
-/// A pane's own picks — a leaf's `shell`, `startCommand`, `cwd` and `accountId` in Electron's
-/// layout. An unset shell, command or folder means "as the workspace or the settings say".
+/// A pane's own picks — a leaf's `shell`, `startCommand`, `cwd` and `accountId`. An unset shell,
+/// command or folder means "as the workspace or the settings say".
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PaneLaunch {
     pub shell: Option<String>,
@@ -444,16 +442,15 @@ pub struct PaneLaunch {
 }
 
 impl PaneLaunch {
-    /// The pane a split opens beside this one: in the same folder, with the same shell and
-    /// account. The run-on-open command is this pane's own and stays with it, and so does its
-    /// SSH target: a split never opens a connection the user did not ask for (Electron's
-    /// `splitActive`).
+    /// The pane a split opens beside this one: in the same folder, with the same shell and account.
+    /// The run-on-open command is this pane's own and stays with it, and so does its SSH target: a
+    /// split never opens a connection the user did not ask for.
     pub fn split(&self) -> PaneLaunch {
         PaneLaunch { start_command: None, ssh: None, ssh_session: None, ..self.clone() }
     }
 
-    /// A leaf's own picks, as Electron's `ensurePane` reads them: a blank `startCommand`, an
-    /// empty `shell` or `cwd` and a field that is no string are no pick.
+    /// A leaf's own picks: a blank `startCommand`, an empty `shell` or `cwd` and a field that is no
+    /// string are no pick.
     pub fn of_leaf(leaf: &serde_json::Value) -> PaneLaunch {
         let text = |key: &str| leaf.get(key).and_then(serde_json::Value::as_str);
         PaneLaunch {
@@ -493,7 +490,7 @@ impl PaneLaunch {
     }
 }
 
-/// The shells a picker offers on this platform, with their names (Electron's `shellOptions`).
+/// The shells a picker offers on this platform, with their names.
 pub fn shell_options(windows: bool) -> &'static [(ShellKind, &'static str)] {
     if windows {
         &[
@@ -848,10 +845,10 @@ mod tests {
         assert_eq!(get(&env, "COLORTERM"), Some("truecolor"));
         assert_eq!(get(&env, "NoDefaultCurrentDirectoryInExePath"), Some("1"));
         assert_eq!(get(&env, "ARGV0"), None);
-        assert_eq!(get(&env, "MANIFOLD"), Some("1"));
-        assert_eq!(get(&env, "MANIFOLD_PANE_ID"), Some("pane-3"));
+        assert_eq!(get(&env, names::PANE_VAR), Some("1"));
+        assert_eq!(get(&env, names::PANE_ID_VAR), Some("pane-3"));
         // Pulse off: none of its variables, even if the app inherited them.
-        for key in ["MANIFOLD_USAGE", "MANIFOLD_FILE_MENTIONS", "MANIFOLD_QUEUE_DIR"] {
+        for key in [names::USAGE_VAR, names::FILE_MENTIONS_VAR, names::QUEUE_DIR_VAR] {
             assert_eq!(get(&env, key), None, "{key}");
         }
     }
@@ -861,34 +858,34 @@ mod tests {
         let queue = |id: &str| Some(PathBuf::from(format!("/q/{id}")));
         let usage_only = Pulse { enabled: true, usage: true };
         let env = pane_env("pane-1", usage_only, queue);
-        assert_eq!(get(&env, "MANIFOLD_USAGE"), Some("1"));
-        assert_eq!(get(&env, "MANIFOLD_QUEUE_DIR"), Some("/q/pane-1"));
+        assert_eq!(get(&env, names::USAGE_VAR), Some("1"));
+        assert_eq!(get(&env, names::QUEUE_DIR_VAR), Some("/q/pane-1"));
         let without = Pulse { enabled: true, usage: false };
         let env = pane_env("pane-1", without, queue);
-        assert_eq!(get(&env, "MANIFOLD_USAGE"), None);
+        assert_eq!(get(&env, names::USAGE_VAR), None);
         // Sub-settings without Pulse do nothing.
         let off = Pulse { enabled: false, usage: true };
         let env = pane_env("pane-1", off, queue);
-        assert_eq!(get(&env, "MANIFOLD_USAGE"), None);
-        assert_eq!(get(&env, "MANIFOLD_QUEUE_DIR"), None);
+        assert_eq!(get(&env, names::USAGE_VAR), None);
+        assert_eq!(get(&env, names::QUEUE_DIR_VAR), None);
         // A queue folder that cannot be had: none.
         let env = pane_env("pane-1", usage_only, |_| None);
-        assert_eq!(get(&env, "MANIFOLD_QUEUE_DIR"), None);
+        assert_eq!(get(&env, names::QUEUE_DIR_VAR), None);
     }
 
     #[test]
     fn only_a_claude_dir_inside_the_profiles_is_dropped() {
-        let root = Path::new("/h/.manifold/claude-profiles");
+        let root = Path::new("/h/.trunkr/claude-profiles");
         for inside in [
-            "/h/.manifold/claude-profiles/acc-1",
-            "/h/.manifold/claude-profiles",
-            " /h/.manifold/claude-profiles/a/./b ",
+            "/h/.trunkr/claude-profiles/acc-1",
+            "/h/.trunkr/claude-profiles",
+            " /h/.trunkr/claude-profiles/a/./b ",
         ] {
             assert!(scrub_claude_dir(Some(inside), root), "{inside:?}");
         }
         for outside in [
-            "/h/.manifold/claude-profiles-backup/x",
-            "/h/.manifold/claude-profiles/../other",
+            "/h/.trunkr/claude-profiles-backup/x",
+            "/h/.trunkr/claude-profiles/../other",
             "/h/.claude",
             "",
             "  ",

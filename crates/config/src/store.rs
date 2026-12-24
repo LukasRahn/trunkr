@@ -184,7 +184,7 @@ pub fn backup_path(path: &Path, tag: &str) -> PathBuf {
     if !bak.exists() {
         return bak;
     }
-    let millis = manifold_core::clock::epoch_now_ms();
+    let millis = trunkr_core::clock::epoch_now_ms();
     sibling(path, &format!("{tag}.{millis}.bak"))
 }
 

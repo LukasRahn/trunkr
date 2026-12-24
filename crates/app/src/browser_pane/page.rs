@@ -1,5 +1,5 @@
 //! A browser pane's page on Windows: a WebView2 (the system's Edge runtime) in a child window of
-//! the app's window, locked down as Electron's `main/browser-panes.ts` locks its view (#1226):
+//! the app's window, locked down:
 //! - a local page: an InPrivate profile of its own per slot (`browser-pane-<n>`) in our data
 //!   folder, cleared before each new page loads, so nothing of a page survives it or mixes with
 //!   another pane's. A feed page: the one persistent profile every feed pane shares
@@ -27,7 +27,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use async_channel::Sender;
-use manifold_core::browser_pane::{
+use trunkr_core::browser_pane::{
     Kept, Zone, host_of, sign_in_url, subframe_allowed, top_frame_url,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -162,7 +162,7 @@ impl Page {
         }
     }
 
-    /// Loads `url`, which the caller has judged ([`manifold_core::browser_pane`]); the guard
+    /// Loads `url`, which the caller has judged ([`trunkr_core::browser_pane`]); the guard
     /// judges every navigation again, and keeps the page in `url`'s zone.
     pub fn navigate(&self, url: &str, zone: Zone) {
         self.local.set(zone);
@@ -360,8 +360,7 @@ fn controller(
 }
 
 /// The slot's profile may still hold a closed page's cookies and storage (its `Close()` does not
-/// wait): cleared before this page loads anything, as Electron awaits `clearStorageData()`. Only
-/// then is the page ready.
+/// wait): cleared before this page loads anything. Only then is the page ready.
 fn clear_then_ready(
     webview: &ICoreWebView2,
     events: &Sender<PageEvent>,
@@ -471,7 +470,7 @@ fn lock_down(
         }));
         webview.add_FrameNavigationStarting(&frame, &mut token)?;
         // No credential prompt (an https iframe answering 401), no handing a link to another
-        // program, no screen capture: all refused, as Electron cancels `login`.
+        // program, no screen capture: all refused.
         let login = BasicAuthenticationRequestedEventHandler::create(Box::new(|_, args| {
             if let Some(args) = args {
                 args.SetCancel(true)?;

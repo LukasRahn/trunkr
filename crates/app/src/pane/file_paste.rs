@@ -1,17 +1,16 @@
-//! A local file's path typed into a pane (Electron #1225; `pane-paste.ts` and
-//! `clipboard-ipc.ts`): a file or folder dropped on the pane, and the screenshot fallback of the
-//! app's own paste. The quoting is `manifold_core::drop_path_quote`, the image folder
-//! `manifold_core::pasted_images`; this decides WHEN, and says in a toast why nothing was pasted.
+//! A local file's path typed into a pane: a file or folder dropped on the pane, and the screenshot
+//! fallback of the app's own paste. The quoting is `trunkr_core::drop_path_quote`, the image folder
+//! `trunkr_core::pasted_images`; this decides WHEN, and says in a toast why nothing was pasted.
 //! Both go through the pane's one paste funnel, so an agent in the pane sees a paste.
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, Window};
-use manifold_core::drop_path_quote::{
+use trunkr_core::drop_path_quote::{
     PasteTarget, PathPasteRefusal, paste_paths_text, paste_target_for,
 };
-use manifold_core::pasted_images::{
+use trunkr_core::pasted_images::{
     ImagePasteRefusal, MAX_PASTED_IMAGE_PIXELS, PASTED_IMAGES_DIR, new_pasted_image_name,
     save_pasted_image,
 };
@@ -27,7 +26,7 @@ fn path_text(path: &Path) -> &str {
 /// One short toast; the quiet refusal shows none.
 fn refuse(text: &'static str, window: &mut Window, cx: &mut App) {
     if !text.is_empty() {
-        manifold_ui::toast_refused(window, cx, text);
+        trunkr_ui::toast_refused(window, cx, text);
     }
 }
 
@@ -81,9 +80,8 @@ pub(crate) fn clipboard_png(image: &Image) -> Result<Vec<u8>, ImagePasteRefusal>
     Ok(png)
 }
 
-/// The clipboard's text as Electron's `clipboard.readText()` gives it: its text entries only, or
-/// `None`. gpui's own `text()` falls back to the paths of files copied in Explorer, which would
-/// reach the shell unquoted and run together.
+/// The clipboard's text: its text entries only, or `None`. gpui's own `text()` falls back to the
+/// paths of files copied in Explorer, which would reach the shell unquoted and run together.
 pub(crate) fn clipboard_text(item: &ClipboardItem) -> Option<String> {
     let text: String = item
         .entries()
@@ -158,7 +156,7 @@ impl TerminalView {
                     refuse(PathPasteRefusal::NoPane.text(), window, cx)
                 }
                 Ok(_) => {
-                    manifold_ui::toast(window, cx, "Image saved \u{b7} path pasted");
+                    trunkr_ui::toast(window, cx, "Image saved \u{b7} path pasted");
                     view.paste_text(text, window, cx);
                 }
                 Err(reason) => refuse(reason.text(), window, cx),
@@ -267,7 +265,7 @@ mod tests {
         let unknown = image_destination(PasteTarget::Unknown, data.clone());
         assert_eq!(unknown, Err(ImagePasteRefusal::Path(PathPasteRefusal::UnknownShell)));
         assert!(!tmp.path().join(PASTED_IMAGES_DIR).exists(), "no folder for a refused paste");
-        let shell = PasteTarget::Shell(manifold_core::drop_path_quote::PasteShell::Posix);
+        let shell = PasteTarget::Shell(trunkr_core::drop_path_quote::PasteShell::Posix);
         let (dir, name, text) = image_destination(shell, data).unwrap();
         assert_eq!(dir, tmp.path().join(PASTED_IMAGES_DIR));
         assert_eq!(
@@ -294,7 +292,7 @@ mod tests {
 
     #[test]
     fn a_relative_data_folder_gives_an_absolute_image_path() {
-        let shell = PasteTarget::Shell(manifold_core::drop_path_quote::PasteShell::Posix);
+        let shell = PasteTarget::Shell(trunkr_core::drop_path_quote::PasteShell::Posix);
         let (dir, _, _) = image_destination(shell, Some(PathBuf::from("relative-data"))).unwrap();
         assert!(dir.is_absolute(), "{}", dir.display());
         assert!(dir.ends_with(Path::new("relative-data").join(PASTED_IMAGES_DIR)));
@@ -310,7 +308,7 @@ mod tests {
     fn a_path_that_is_no_text_refuses_the_drop_as_unsupported() {
         use std::os::unix::ffi::OsStrExt;
         let odd = Path::new(std::ffi::OsStr::from_bytes(b"/a\xffb"));
-        let shell = PasteTarget::Shell(manifold_core::drop_path_quote::PasteShell::Posix);
+        let shell = PasteTarget::Shell(trunkr_core::drop_path_quote::PasteShell::Posix);
         let texts = ["/ok", path_text(odd)];
         assert_eq!(paste_paths_text(&texts, shell, None), Err(PathPasteRefusal::Unsupported));
         // …but a remote pane is still said to be remote first, as for any other path.

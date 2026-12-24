@@ -7,7 +7,7 @@
 // environment. Controls prove that what is absent could have been seen. Where the temp folder lies
 // under the real home (Windows), the walk passes that too: what it finds reaches only the fake API,
 // but a real `CLAUDE.md` up there stops `AGENTS.md` loading and fails its checks. Then point `TEMP`
-// elsewhere. Exit 0: as Manifold expects. Exit 1: something changed. Exit 2: this could not run.
+// elsewhere. Exit 0: as Trunkr expects. Exit 1: something changed. Exit 2: this could not run.
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -28,7 +28,7 @@ const put = (file, text) => {
   fs.writeFileSync(file, text)
 }
 
-// The patterns of `manifold_pulse::accounts::home_excludes`; a test there keeps these two lists
+// The patterns of `trunkr_pulse::accounts::home_excludes`; a test there keeps these two lists
 // the same as its own.
 const SYNTAX = '()[{}+?*|'
 const INSTRUCTIONS = ['CLAUDE.md', 'AGENTS.md', 'rules/**']

@@ -1,6 +1,6 @@
-// Manifold Pulse for OpenCode (#283): the status of an OpenCode session in its Manifold pane.
+// Trunkr Pulse for OpenCode (#283): the status of an OpenCode session in its Trunkr pane.
 //
-// Manifold puts this file in a folder of its own and points `OPENCODE_CONFIG_DIR` at that folder,
+// Trunkr puts this file in a folder of its own and points `OPENCODE_CONFIG_DIR` at that folder,
 // only in the environment of its panes, so OpenCode loads it there and nowhere else. Nothing of
 // the user's OpenCode config is touched. It writes the same private line as the Claude Code hook,
 // `ESC ] 777 ; manifold ; <json> BEL`, straight onto OpenCode's own terminal (in the TUI that is
@@ -138,7 +138,7 @@ function pulseHooks(env, out, proc) {
   }
 }
 
-export const ManifoldPulse = async () => pulseHooks(process.env, process.stdout, process)
+export const TrunkrPulse = async () => pulseHooks(process.env, process.stdout, process)
 
 // For the tests: a property, not an export (see above).
-ManifoldPulse.pulseHooks = pulseHooks
+TrunkrPulse.pulseHooks = pulseHooks

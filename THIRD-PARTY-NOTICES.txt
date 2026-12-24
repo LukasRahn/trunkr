@@ -1,10 +1,10 @@
 THIRD-PARTY NOTICES
 
-Manifold is made with the open-source software listed here. Each part comes
+Trunkr is made with the open-source software listed here. Each part comes
 with its license, as its authors ask: the copyright notices and permission
-notices below travel with every copy of Manifold.
+notices below travel with every copy of Trunkr.
 
-Manifold itself is licensed under the GNU Affero General Public License,
+Trunkr itself is licensed under the GNU Affero General Public License,
 version 3 only (LICENSE).
 
 This file is generated from Cargo.lock (ci/notices). Do not edit it by hand.
@@ -13,7 +13,7 @@ This file is generated from Cargo.lock (ci/notices). Do not edit it by hand.
 The Rust standard library
 ========================================================================
 
-Every Manifold program is built with the Rust standard library
+Every Trunkr program is built with the Rust standard library
 (https://github.com/rust-lang/rust), under the MIT License or the Apache
 License 2.0. It links these crates into a program, each under the license
 named:
@@ -138,7 +138,7 @@ of their own in share/doc/rust/COPYRIGHT-library.html.
 Icons
 ========================================================================
 
-The marks of Claude Code, Codex and OpenCode in Manifold are from LobeHub's
+The marks of Claude Code, Codex and OpenCode in Trunkr are from LobeHub's
 lobe-icons
 (https://github.com/lobehub/lobe-icons). The marks themselves belong to their
 vendors.
@@ -238,7 +238,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 WebView2 loader (Windows)
 ========================================================================
 
-Manifold for Windows contains Microsoft's WebView2 loader
+Trunkr for Windows contains Microsoft's WebView2 loader
 (WebView2LoaderStatic.lib of the Microsoft.Web.WebView2 SDK, which the crate
 webview2-com-sys links in), under this license:
 
@@ -274,7 +274,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 Pseudoconsole (Windows)
 ========================================================================
 
-Manifold for Windows contains conpty.dll and OpenConsole.exe of Microsoft's
+Trunkr for Windows contains conpty.dll and OpenConsole.exe of Microsoft's
 NuGet package Microsoft.Windows.Console.ConPTY 1.25.261109001, which is
 built from Windows Terminal (https://github.com/microsoft/terminal, release
 v1.25.3131.0), under this license:
@@ -1345,7 +1345,7 @@ AppImage runtime (Linux AppImage)
 ========================================================================
 
 The Linux AppImage starts with the AppImage runtime, a program of its own
-that mounts the image and starts Manifold: type2-runtime release 20251108
+that mounts the image and starts Trunkr: type2-runtime release 20251108
 (https://github.com/AppImage/type2-runtime/releases/tag/20251108), as
 released there. Its source is that release's tag, commit
 dd6cebedcbddde9c82f89b011e8e1d40b6e43868 of
@@ -1708,7 +1708,7 @@ Rust crates
 ========================================================================
 
 Licenses used:
-  MIT License (612)
+  MIT License (608)
   Apache License 2.0 (34)
   Unicode License v3 (19)
   GNU Lesser General Public License v2.1 or later (18)

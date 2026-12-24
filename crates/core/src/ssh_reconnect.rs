@@ -1,14 +1,13 @@
-//! What a keep-alive SSH pane does when its ssh ends (Electron's `src/shared/ssh-reconnect.ts` at
-//! 1d9af70f): try again after a backoff, or stop and wait for the Reconnect button. Pure: the
-//! caller passes the exit code, why ssh ended ([`Evidence`]) and how long the connection stood.
+//! What a keep-alive SSH pane does when its ssh ends: try again after a backoff, or stop and wait
+//! for the Reconnect button. Pure: the caller passes the exit code, why ssh ended ([`Evidence`])
+//! and how long the connection stood.
 //!
 //! Two ceilings bound it (#515): failed attempts since the last connection that stood a minute,
 //! and reconnects of any kind since the last one that stood half an hour. Without the second a
 //! host that drops every 90 s was reconnected all night, each time with the stored password.
 //!
-//! The evidence is ssh's own stderr when the SSH exit relay (#850) captured
-//! it, mapped onto [`ExitReason`] here (Electron's `ssh-exit-reason.ts`), else the screen's last
-//! line.
+//! The evidence is ssh's own stderr when the SSH exit relay (#850) captured it, mapped onto
+//! [`ExitReason`] here, else the screen's last line.
 
 /// Failed attempts in a row before it gives up.
 pub const MAX_ATTEMPTS: u32 = 10;
@@ -349,8 +348,8 @@ mod tests {
         assert!(matches!(silent, Decision::Retry { .. }));
     }
 
-    /// ssh's own wording (Electron's `ssh-exit-reason.test.ts`: OpenSSH's source strings, some
-    /// measured through the relay on macOS). ssh writes `\r\n` once the terminal is raw.
+    /// ssh's own wording (OpenSSH's source strings, some measured through the relay on macOS). ssh
+    /// writes `\r\n` once the terminal is raw.
     #[test]
     fn a_capture_maps_onto_the_vocabulary() {
         let host_key_changed = [

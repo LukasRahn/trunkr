@@ -10,8 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use manifold_core::theme_history::is_plain_name;
 use serde_json::{Value, json};
+use trunkr_core::theme_history::is_plain_name;
 
 /// The payload's field.
 pub const FIELD: &str = "themes";

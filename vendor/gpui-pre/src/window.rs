@@ -1048,7 +1048,7 @@ pub(crate) struct Frame {
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
-    /// Manifold: the lines of text painted in this frame, while the window records them.
+    /// Trunkr: the lines of text painted in this frame, while the window records them.
     pub(crate) painted_text: Vec<PaintedText>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
@@ -1308,11 +1308,11 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
     pub(crate) a11y: A11y,
-    /// Manifold: whether painted lines of text are kept ([`Window::record_painted_text`]).
+    /// Trunkr: whether painted lines of text are kept ([`Window::record_painted_text`]).
     recording_text: bool,
 }
 
-/// Manifold: a line of text as painted, for a scripted run that clicks on a text or waits for one.
+/// Trunkr: a line of text as painted, for a scripted run that clicks on a text or waits for one.
 #[derive(Clone, Debug)]
 pub struct PaintedText {
     /// The text the line was shaped from.
@@ -4081,7 +4081,7 @@ impl Window {
     }
 
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
-        // Manifold: a cached element's text is still on screen, where it was.
+        // Trunkr: a cached element's text is still on screen, where it was.
         self.next_frame.painted_text.extend_from_slice(
             &self.rendered_frame.painted_text
                 [range.start.painted_text_index..range.end.painted_text_index],
@@ -7034,25 +7034,25 @@ impl Window {
         self.a11y.is_active()
     }
 
-    /// Manifold: keep every line of text painted from the next frame on (or stop), for
+    /// Trunkr: keep every line of text painted from the next frame on (or stop), for
     /// [`Window::painted_text`]. Off by default: it costs a little per line.
     pub fn record_painted_text(&mut self, on: bool) {
         self.recording_text = on;
         self.refresh();
     }
 
-    /// Manifold: the lines of text the last frame painted, in paint order, while
+    /// Trunkr: the lines of text the last frame painted, in paint order, while
     /// [`Window::record_painted_text`] is on.
     pub fn painted_text(&self) -> &[PaintedText] {
         &self.rendered_frame.painted_text
     }
 
-    /// Manifold: whether painted lines of text are kept, so a line works out its bounds only then.
+    /// Trunkr: whether painted lines of text are kept, so a line works out its bounds only then.
     pub(crate) fn records_painted_text(&self) -> bool {
         self.recording_text
     }
 
-    /// Manifold: a line of text is painted at `bounds`, `line_height` a row.
+    /// Trunkr: a line of text is painted at `bounds`, `line_height` a row.
     pub(crate) fn note_painted_text(
         &mut self,
         text: &SharedString,

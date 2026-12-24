@@ -1,21 +1,23 @@
-//! A screenshot pasted into an SSH pane goes to its host (#764, `manifold_sftp::paste`): over the
+//! A screenshot pasted into an SSH pane goes to its host (#764, `trunkr_sftp::paste`): over the
 //! pane's profile's SFTP, logged in as Settings' login test logs in (the stored password through
 //! askpass, no other question answered: nobody may be watching), and the pane gets the path there.
 //! A pane on no saved profile is refused as before. ssh's keep-alive ends a host that stops
 //! answering, so a copy never waits forever.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use gpui::{Context, Image, Window};
-use manifold_core::drop_path_quote::{PasteTarget, PathPasteRefusal};
-use manifold_core::layout::PaneId;
-use manifold_core::pasted_images::{
+use serde_json::Value;
+use trunkr_core::drop_path_quote::{PasteTarget, PathPasteRefusal};
+use trunkr_core::layout::PaneId;
+use trunkr_core::names::HOST_DIR;
+use trunkr_core::pasted_images::{
     ImagePasteRefusal, MAX_PASTED_IMAGE_BYTES, new_pasted_image_name,
 };
-use manifold_core::ssh::{SshRef, connection_of};
-use manifold_sftp::{ErrorKind, RemoteFs, paste};
-use serde_json::Value;
+use trunkr_core::ssh::{SshRef, connection_of};
+use trunkr_sftp::{ErrorKind, RemoteFs, paste};
 
 use super::Workspace;
 use crate::launch::SftpStart;
@@ -42,12 +44,14 @@ pub(super) fn profile_connection(ssh: Option<&Value>, profiles: &[Value]) -> Opt
 }
 
 /// The toast's one line when the copy failed.
-fn copy_failed(kind: ErrorKind) -> &'static str {
+fn copy_failed(kind: ErrorKind) -> Cow<'static, str> {
     match kind {
-        ErrorKind::Permission => "No permission to copy the image there",
-        ErrorKind::Invalid => "Couldn\u{2019}t copy the image: ~/.manifold is not a folder",
-        ErrorKind::Disconnected => "Connection lost while copying the image",
-        _ => "Couldn\u{2019}t copy the image to the host",
+        ErrorKind::Permission => "No permission to copy the image there".into(),
+        ErrorKind::Invalid => {
+            format!("Couldn\u{2019}t copy the image: ~/{HOST_DIR} is not a folder").into()
+        }
+        ErrorKind::Disconnected => "Connection lost while copying the image".into(),
+        _ => "Couldn\u{2019}t copy the image to the host".into(),
     }
 }
 
@@ -65,22 +69,22 @@ impl Workspace {
         let ssh = pane.launch.ssh.as_ref().and_then(SshRef::from_json);
         let reference = match host_of(ssh.as_ref()) {
             Ok(reference) => reference,
-            Err(why) => return manifold_ui::toast_refused(window, cx, why.text()),
+            Err(why) => return trunkr_ui::toast_refused(window, cx, why.text()),
         };
         let view = pane.view.downgrade();
         // As this device connects (its own key file, #569), and still as the pane connected.
         let profiles = crate::config::ssh_profiles(cx);
         let now = profile_connection(pane.launch.ssh.as_ref(), &profiles);
         if now.is_none() || now != pane.ssh_connection {
-            return manifold_ui::toast_refused(window, cx, PROFILE_CHANGED);
+            return trunkr_ui::toast_refused(window, cx, PROFILE_CHANGED);
         }
         let asked = Arc::new(AtomicBool::new(false));
         let start = match self.sftp_start(&reference, &profiles, ask_nothing(&asked)) {
             Ok(start) => start,
-            Err(why) => return manifold_ui::toast_refused(window, cx, why),
+            Err(why) => return trunkr_ui::toast_refused(window, cx, why),
         };
         let Ok(name) = new_pasted_image_name() else {
-            return manifold_ui::toast_refused(window, cx, ImagePasteRefusal::Failed.text());
+            return trunkr_ui::toast_refused(window, cx, ImagePasteRefusal::Failed.text());
         };
         // A login that takes too long gives up, as one that asks for more than the password.
         let (timer, stop) = (cx.background_executor().timer(LOGIN_WAIT), asked.clone());
@@ -89,7 +93,7 @@ impl Workspace {
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
         };
         cx.background_executor().spawn(give_up).detach();
-        manifold_ui::toast(window, cx, "Copying the image to the host\u{2026}");
+        trunkr_ui::toast(window, cx, "Copying the image to the host\u{2026}");
         cx.spawn_in(window, async move |_, cx| {
             let job = async move { copy(start, &image, &name, asked) };
             let copied = cx.background_executor().spawn(job);
@@ -97,13 +101,13 @@ impl Workspace {
             let _ = view.update_in(cx, |view, window, cx| match copied {
                 // The connection may have ended meanwhile: nothing to paste into then.
                 Ok(_) if view.paste_target() != Ok(PasteTarget::Remote) => {
-                    manifold_ui::toast_refused(window, cx, PathPasteRefusal::NoPane.text())
+                    trunkr_ui::toast_refused(window, cx, PathPasteRefusal::NoPane.text())
                 }
                 Ok(text) => {
-                    manifold_ui::toast(window, cx, "Image copied to the host \u{b7} path pasted");
+                    trunkr_ui::toast(window, cx, "Image copied to the host \u{b7} path pasted");
                     view.paste_text(text, window, cx);
                 }
-                Err(why) => manifold_ui::toast_refused(window, cx, why),
+                Err(why) => trunkr_ui::toast_refused(window, cx, why),
             });
         })
         .detach();
@@ -118,10 +122,10 @@ fn copy(
     image: &Image,
     name: &str,
     asked: Arc<AtomicBool>,
-) -> Result<String, &'static str> {
+) -> Result<String, Cow<'static, str>> {
     let png = crate::pane::file_paste::clipboard_png(image).map_err(ImagePasteRefusal::text)?;
     if png.len() > MAX_PASTED_IMAGE_BYTES {
-        return Err(ImagePasteRefusal::TooLarge.text());
+        return Err(ImagePasteRefusal::TooLarge.text().into());
     }
     let lease = lease_or_no_questions(&mut start);
     let bind = |pid| {
@@ -130,12 +134,12 @@ fn copy(
         }
     };
     let (program, args, env) = (&start.program, &start.args, &start.env);
-    let session = manifold_sftp::connect::start_until(program, args, env, Some(asked), bind)
+    let session = trunkr_sftp::connect::start_until(program, args, env, Some(asked), bind)
         .map_err(|_| LOGIN_FAILED)?;
     let copied = session.realpath(".").map_err(|e| copy_failed(e.kind)).and_then(|home| {
         let fs = RemoteFs::with_home(session.clone(), &home);
         let path = paste::host_path(&fs, &home, name);
-        let text = paste::paste_text(&path, manifold_sftp::Fs::windows_host(&fs))
+        let text = paste::paste_text(&path, trunkr_sftp::Fs::windows_host(&fs))
             .map_err(PathPasteRefusal::text)?;
         paste::upload(&fs, &home, name, &png).map_err(|e| copy_failed(e.kind))?;
         Ok(text)
@@ -148,7 +152,7 @@ fn copy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_core::ssh::parse_destination;
+    use trunkr_core::ssh::parse_destination;
 
     /// Acceptance: an SSH pane on no saved profile is refused as before; a profile's pane copies.
     #[test]
@@ -184,9 +188,9 @@ mod tests {
     fn a_failed_copy_says_why_in_one_line() {
         use ErrorKind::*;
         let kinds = [NotFound, Permission, Exists, NotEmpty, Unsupported, Disconnected, Invalid];
-        let mut lines: Vec<&str> = kinds.into_iter().chain([Failed]).map(copy_failed).collect();
-        lines.extend([LOGIN_FAILED, ImagePasteRefusal::TooLarge.text()]);
-        lines.push(PathPasteRefusal::Unsupported.text());
+        let mut lines: Vec<_> = kinds.into_iter().chain([Failed]).map(copy_failed).collect();
+        lines.extend([LOGIN_FAILED, ImagePasteRefusal::TooLarge.text()].map(Cow::from));
+        lines.push(PathPasteRefusal::Unsupported.text().into());
         for line in lines {
             assert!(!line.is_empty() && !line.contains('\n'), "{line:?}");
             assert!(line.chars().count() <= 60, "{line:?}");

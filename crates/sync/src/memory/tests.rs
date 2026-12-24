@@ -230,7 +230,7 @@ fn an_edit_beats_a_delete_both_ways() {
 }
 
 /// WHEN more than three notes, or all of a bucket that had more than one, were deleted at once
-/// THEN the deletes wait for the user; a delete in Manifold's panel does not.
+/// THEN the deletes wait for the user; a delete in Trunkr's panel does not.
 #[test]
 fn many_deletes_at_once_are_held_but_the_users_own_are_not() {
     let notes: Vec<Note> =

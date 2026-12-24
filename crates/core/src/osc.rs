@@ -1,7 +1,6 @@
-//! Two escapes a program uses to talk to the terminal, parsed as Electron parses them: OSC 7, a
-//! shell reporting its folder (`src/shared/osc7.ts`, the lexical half of `src/main/pty-cwd.ts`),
-//! and OSC 52, a program writing to the clipboard (`src/shared/osc52.ts`). Terminal output is
-//! untrusted text: this is parsing only, whether a folder is real is the caller's question.
+//! Two escapes a program uses to talk to the terminal: OSC 7, a shell reporting its folder, and OSC
+//! 52, a program writing to the clipboard. Terminal output is untrusted text: this is parsing only,
+//! whether a folder is real is the caller's question.
 
 use std::path::{Path, PathBuf};
 
@@ -66,7 +65,8 @@ const AUTOMOUNT_ROOTS: [&str; 3] = ["net", "Network", "afs"];
 /// `C:/x`, `C:\x`), and never a UNC or device path (`\\host\share`, `//host/x`) or one below an
 /// automounter's root (`/net/host/x`, #506) — checking one would connect to a host the terminal
 /// output chose. No `..` either, which could climb into one. A path in the user's home stays
-/// fine wherever that is (AFS homes: `/afs/<cell>/user/...`).
+/// fine wherever that is (AFS homes: `/afs/<cell>/user/...`): read from the environment, where a
+/// run with a home of its own has that one too; nothing is opened there.
 pub fn osc7_path_plausible(path: &str) -> bool {
     let home = std::env::var_os("HOME").filter(|_| cfg!(unix)).map(PathBuf::from);
     plausible_below(path, home.as_deref())

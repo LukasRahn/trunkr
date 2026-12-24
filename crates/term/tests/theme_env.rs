@@ -5,8 +5,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use manifold_core::palette::ThemeId;
-use manifold_term::{SpawnSpec, Terminal, WindowSize};
+use trunkr_core::palette::ThemeId;
+use trunkr_term::{SpawnSpec, Terminal, WindowSize};
 
 /// What a program started in `theme` reads from `COLORFGBG`, as the screen shows it.
 fn colorfgbg_in(theme: ThemeId) -> String {

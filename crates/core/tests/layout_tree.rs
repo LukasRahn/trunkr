@@ -1,15 +1,15 @@
-//! `manifold_core::tree` against the Electron app's own `layout-tree.ts`: the generator's random
-//! trees and operations from `FIXTURE_SEED`, compared as the text the config file would hold
-//! with the answers Electron's code gave for them, frozen in `fixtures/layout-tree-electron.json`.
+//! `trunkr_core::tree` against frozen answers: the generator's random trees and operations from
+//! `FIXTURE_SEED`, compared as the text the config file would hold with the answers of the app's
+//! first version, in `fixtures/layout-tree.json`.
 
 mod common;
 
 use common::{Rng, digest};
 use std::path::{Path, PathBuf};
 
-use manifold_config::format::to_pretty;
-use manifold_core::tree::{self, Direction, Edge, Ids, Node};
 use serde_json::{Map, Value, json};
+use trunkr_config::format::to_pretty;
+use trunkr_core::tree::{self, Direction, Edge, Ids, Node};
 
 impl Rng {
     /// A size as a divider drag leaves it: a ragged float, now and then something odd.
@@ -41,7 +41,7 @@ const META: [(&str, Make); 9] = [
     ("browser", |_| json!({"url": "http://localhost:3000", "preview": "mobile"})),
 ];
 
-/// A leaf with some of the fields Electron's leaves carry, in a random order.
+/// A leaf with some of the fields a leaf can carry, in a random order.
 fn random_leaf(r: &mut Rng, id: String) -> Value {
     let mut leaf = Map::new();
     leaf.insert("type".into(), "leaf".into());
@@ -227,7 +227,7 @@ fn str_of<'a>(op: &'a Value, key: &str) -> &'a str {
     op[key].as_str().unwrap_or_default()
 }
 
-/// One case through `manifold_core::tree`, op by op, as the harness runs it through Electron's.
+/// One case through `trunkr_core::tree`, op by op.
 fn run(case: &Value, ids: &mut Ids) -> Vec<String> {
     let mut tree: Node = case["tree"].clone();
     let mut out = Vec::new();
@@ -372,13 +372,13 @@ fn run(case: &Value, ids: &mut Ids) -> Vec<String> {
     out
 }
 
-/// Every case's answers against Electron's (`hashed`: Electron's as [`digest`]s); the first few
+/// Every case's answers against the frozen ones (`hashed`: those as [`digest`]s); the first few
 /// differences in full when `show` (never for the user's own trees).
-fn compare(cases: &[Value], electron: &[Vec<String>], hashed: bool, show: bool) {
-    assert_eq!(cases.len(), electron.len());
+fn compare(cases: &[Value], golden: &[Vec<String>], hashed: bool, show: bool) {
+    assert_eq!(cases.len(), golden.len());
     let mut ids = Ids::default();
     let mut differ = 0;
-    for (i, (case, want)) in cases.iter().zip(electron).enumerate() {
+    for (i, (case, want)) in cases.iter().zip(golden).enumerate() {
         let text = run(case, &mut ids);
         let got: Vec<String> =
             if hashed { text.iter().map(|t| digest(t)).collect() } else { text.clone() };
@@ -393,7 +393,7 @@ fn compare(cases: &[Value], electron: &[Vec<String>], hashed: bool, show: bool) 
                     .position(|(g, w)| g != w)
                     .unwrap_or(got.len().min(want.len()));
                 eprintln!(
-                    "case {i}, op {at}: {}\n--- native:\n{}\n--- electron:\n{}\n",
+                    "case {i}, op {at}: {}\n--- now:\n{}\n--- golden:\n{}\n",
                     case["ops"][at],
                     text.get(at).map(String::as_str).unwrap_or("(none)"),
                     want.get(at).map(String::as_str).unwrap_or("(none)")
@@ -401,23 +401,20 @@ fn compare(cases: &[Value], electron: &[Vec<String>], hashed: bool, show: bool) 
             }
         }
     }
-    assert_eq!(differ, 0, "{differ} of {} cases differ from Electron", cases.len());
+    assert_eq!(differ, 0, "{differ} of {} cases differ from the frozen answers", cases.len());
 }
 
 const FIXTURE_SEED: u64 = 0x1370_0010;
 const FIXTURE_CASES: usize = 400;
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("layout-tree-electron.json")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("layout-tree.json")
 }
 
-/// Electron's answers to the generator's cases from [`FIXTURE_SEED`], frozen, so this runs
-/// without node (and on Linux).
+/// The answers to the generator's cases from [`FIXTURE_SEED`], frozen, so this runs without node
+/// (and on Linux).
 #[test]
-fn every_operation_answers_as_electrons() {
+fn every_operation_answers_as_frozen() {
     let frozen: Value = serde_json::from_str(&std::fs::read_to_string(fixture()).unwrap()).unwrap();
     let cases = cases(FIXTURE_SEED, FIXTURE_CASES);
     // A changed generator makes other cases: then the fixture has to be made anew.

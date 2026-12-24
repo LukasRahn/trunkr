@@ -1,4 +1,4 @@
-//! The themes folder as Settings Sync reads and writes it (#943): `manifold_sync::themes` decides
+//! The themes folder as Settings Sync reads and writes it (#943): `trunkr_sync::themes` decides
 //! what a round offers and writes, this is the disk under it, and the history beside the folder
 //! keeps whatever a sync writes over.
 
@@ -6,11 +6,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use manifold_config::atomic::write_atomic;
-use manifold_core::clock::epoch_now_ms;
-use manifold_core::theme_file;
-use manifold_core::theme_history::{Kind, is_plain_name};
-use manifold_sync::themes::{Offer, ThemeDisk};
+use trunkr_config::atomic::write_atomic;
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::theme_file;
+use trunkr_core::theme_history::{Kind, is_plain_name};
+use trunkr_sync::themes::{Offer, ThemeDisk};
 
 use crate::theme_history;
 

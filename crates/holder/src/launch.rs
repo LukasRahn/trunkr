@@ -1,4 +1,4 @@
-//! An app starts a holder (#765): a new address and token, then `manifold-holder` apart from the
+//! An app starts a holder (#765): a new address and token, then `trunkr-holder` apart from the
 //! app (a session of its own on Unix, which the holder makes; on Windows no console, its own
 //! process group and out of the app's job), so closing, updating or killing the app leaves it
 //! running.
@@ -59,7 +59,7 @@ struct Report {
     error: Option<String>,
 }
 
-/// Starts `binary` (a `manifold-holder`) on `spec`: once it listens and its program runs, or an
+/// Starts `binary` (a `trunkr-holder`) on `spec`: once it listens and its program runs, or an
 /// error (it ended, said why, or did not answer in time and was ended).
 pub fn start(binary: &Path, spec: &Spec) -> io::Result<Started> {
     let text = Zeroizing::new(serde_json::to_vec(spec).map_err(io::Error::other)?);
@@ -176,7 +176,7 @@ pub fn new_token() -> io::Result<String> {
 /// A new holder's address: a pipe name nobody else picks.
 #[cfg(windows)]
 pub fn new_address(_folders: &[PathBuf]) -> io::Result<String> {
-    Ok(format!("{}{}", crate::transport::PREFIX, random_hex(16)?))
+    Ok(crate::transport::address(&random_hex(16)?))
 }
 
 /// `sockaddr_un.sun_path` is 104 bytes on macOS, 108 on Linux.
@@ -308,12 +308,12 @@ mod tests {
     #[test]
     fn a_socket_goes_in_the_first_folder_it_fits_in() {
         let name = "0123456789abcdef.sock";
-        let short = PathBuf::from("/var/folders/7k/c8hx7qrj6wl5bqqx_hgsrdk00000gn/C/manifold-x");
-        let fits = PathBuf::from("/Users/alex/Library/Application Support/manifold-native/holders");
+        let short = PathBuf::from("/var/folders/7k/c8hx7qrj6wl5bqqx_hgsrdk00000gn/C/trunkr-x");
+        let fits = PathBuf::from("/Users/alex/Library/Application Support/trunkr/holders");
         let path = socket_path(&[fits.clone(), short.clone()], name).unwrap();
         assert_eq!(path, fits.join(name));
         let deep = Path::new("/Users").join("a".repeat(32)).join("Library/Application Support");
-        let deep = deep.join("manifold-native/holders");
+        let deep = deep.join("trunkr/holders");
         let path = socket_path(&[deep, short.clone()], name).unwrap();
         assert_eq!(path, short.join(name));
         assert!(path.to_str().unwrap().len() <= MAX_SOCKET_PATH);
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn a_socket_that_fits_nowhere_says_why() {
         let deep = Path::new("/Users").join("a".repeat(32)).join("Library/Application Support");
-        let deep = deep.join("manifold-native/holders");
+        let deep = deep.join("trunkr/holders");
         let short = Path::new("/var/folders").join("b".repeat(80));
         let why = socket_path(&[deep.clone(), short.clone()], "0123456789abcdef.sock")
             .expect_err("too long")

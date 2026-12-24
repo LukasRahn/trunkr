@@ -1,7 +1,7 @@
-//! Where on a pane a dragged pane header was let go (Electron's `src/shared/pane-drop.ts` and
-//! `pane-swap.ts`): the middle swaps the two panes, a band along each edge moves the dragged pane
-//! to that side of the target as a new split. The preview and the drop ask this one function with
-//! the same rectangle and point, so the drop does what the preview showed.
+//! Where on a pane a dragged pane header was let go: the middle swaps the two panes, a band along
+//! each edge moves the dragged pane to that side of the target as a new split. The preview and the
+//! drop ask this one function with the same rectangle and point, so the drop does what the preview
+//! showed.
 
 use crate::layout::{PaneId, Rect};
 use crate::tree::Edge;

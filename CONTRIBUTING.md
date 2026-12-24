@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest. Manifold is maintained by one person, so the rules are short:
+Thanks for your interest. Trunkr is maintained by one person, so the rules are short:
 
 - **Bugs and ideas:** open an issue with its form. Bug reports are always welcome.
 - **Questions:** ask on [Discord](https://discord.gg/cM8n5sAYU3).
@@ -13,7 +13,7 @@ Thanks for your interest. Manifold is maintained by one person, so the rules are
   `cargo test --workspace`.
 - Everything in English: code, comments, UI text, commits.
 
-This repository is published once a day from the one Manifold is developed in, so a pull request
+This repository is published once a day from the one Trunkr is developed in, so a pull request
 is never merged here as it is. An agreed one is taken over by hand, with you as co-author, and
 closed with a link; the change shows up here with the next day's update.
 

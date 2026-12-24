@@ -1,4 +1,4 @@
-//! The merge against frozen answers (`fixtures/sync-merge-electron.json`), and their generator:
+//! The merge against frozen answers (`fixtures/sync-merge.json`), and their generator:
 //! - the base x mine x theirs truth table for one entry,
 //! - the same table as one list, in every list field at once (so the order is pinned too),
 //! - the named list shapes,
@@ -7,16 +7,16 @@
 //! Settings are the same on all three sides, so only list conflicts appear. `u64::MAX` as `now`
 //! caps nothing.
 
-use manifold_config::format::to_compact;
-use manifold_sync::payload::{Conflict, merge};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use trunkr_config::format::to_compact;
+use trunkr_sync::payload::{Conflict, merge};
 
 const FIELDS: [&str; 5] = ["claudeAccounts", "sshProfiles", "sshGroups", "workspaces", "favorites"];
 const WINNERS: [&str; 2] = ["mine", "theirs"];
 
 fn golden() -> Value {
-    serde_json::from_str(include_str!("fixtures/sync-merge-electron.json")).unwrap()
+    serde_json::from_str(include_str!("fixtures/sync-merge.json")).unwrap()
 }
 
 /// The stamps that make `winner` the newer side: mine 20 vs theirs 10, or the other way round.

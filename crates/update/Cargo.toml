@@ -1,5 +1,5 @@
 [package]
-name = "manifold_update"
+name = "trunkr_update"
 version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
@@ -26,5 +26,5 @@ libc = "0.2"
 [dev-dependencies]
 tempfile = "3"
 # Only to check that this crate's copy of JavaScript's whitespace is theirs (`js_trim`).
-manifold_core = { path = "../core" }
-manifold_secrets = { path = "../secrets" }
+trunkr_core = { path = "../core" }
+trunkr_secrets = { path = "../secrets" }

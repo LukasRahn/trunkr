@@ -1,10 +1,8 @@
-//! The title bar (Electron's `#tabs`, `styles/05-titlebar.css`): the brand, +, and on Windows the
-//! window's own buttons, drawn here because the window has no frame. The rest of the bar moves
-//! the window. After +, the update pill (#34); the agent inbox's pill went into Activity (#687).
-//! Electron's offline pill is not here: it counted down to a sign-out this app no longer has
-//! (#547), and offline is the account button's line. At its two ends, over their columns, the
-//! buttons that hide and show the sidebar and the side panel (#437; Electron has none). Under the
-//! update pill, once per start, the card that says an update is ready (#685).
+//! The title bar: the brand, +, and on Windows the window's own buttons, drawn here because the
+//! window has no frame. The rest of the bar moves the window. After +, the update pill (#34); the
+//! agent inbox's pill went into Activity (#687). Being offline is the account button's line. At its
+//! two ends, over their columns, the buttons that hide and show the sidebar and the side panel
+//! (#437). Under the update pill, once per start, the card that says an update is ready (#685).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -15,17 +13,17 @@ use gpui::{
     SharedString, StyleRefinement, Window, WindowControlArea, actions, canvas, div, point,
     prelude::*, px, relative,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::dialog::{quit_question, unsaved_line};
-use manifold_core::flags::Flags;
-use manifold_core::header_fit;
-use manifold_core::keybindings::{Action as KeyAction, ResolvedBindings};
-use manifold_ui::motion::{self, Curve, Side};
-use manifold_ui::{
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::dialog::{quit_question, unsaved_line};
+use trunkr_core::flags::Flags;
+use trunkr_core::header_fit;
+use trunkr_core::keybindings::{Action as KeyAction, ResolvedBindings};
+use trunkr_ui::motion::{self, Curve, Side};
+use trunkr_ui::{
     Button, ButtonVariant, HoverLook, IconButton, IconKind, Tip, confirm, hovering, hsla, shadow,
     ui_font,
 };
-use manifold_update::status::Phase;
+use trunkr_update::status::Phase;
 
 // The update pill's and Settings' "Restart & install".
 actions!(workspace, [RestartToUpdate]);
@@ -33,7 +31,7 @@ actions!(workspace, [RestartToUpdate]);
 use super::parts::Part;
 use super::{NewTab, ToggleSidePanel, ToggleSidebar, Workspace};
 use crate::config::AppConfig;
-use crate::icons::{self, Mark};
+use crate::icons;
 use crate::window_chrome::{self, TITLE_BAR_HEIGHT};
 
 /// How often the SFTP badge looks at the transfers ([`Workspace::watch_sftp`]).
@@ -45,22 +43,22 @@ fn sftp_running(cx: &App) -> usize {
     engine.map_or(0, |e| e.0.snapshot().iter().filter(|s| !s.state.finished()).count())
 }
 
-/// The update card (Electron's `.un-pop`): its width, the room it keeps from the window's edges,
-/// and how far below the pill it hangs.
+/// The update card: its width, the room it keeps from the window's edges, and how far below the
+/// pill it hangs.
 const NOTICE_WIDTH: f32 = 268.0;
 const NOTICE_EDGE: f32 = 12.0;
 const NOTICE_GAP: f32 = 8.0;
-/// Its arrow (`.un-arrow`, a 12 px square on its corner): half its base, and its height.
+/// Its arrow (a 12 px square on its corner): half its base, and its height.
 const ARROW_HALF: f32 = 9.0;
 const ARROW_H: f32 = 9.0;
 /// What the restart does, under the card's title.
-const NOTICE_BODY: &str = "Manifold will close every running session, install it, and reopen.";
+const NOTICE_BODY: &str = "Trunkr will close every running session, install it, and reopen.";
 /// The same while terminals run in their holders (#765): an update leaves them running.
-const NOTICE_BODY_KEPT: &str = "Manifold will install it and reopen. Terminals run on.";
+const NOTICE_BODY_KEPT: &str = "Trunkr will install it and reopen. Terminals run on.";
 
-/// The card under the update pill (#685, Electron's update notice): up while an update is staged,
-/// until its ✕ or its button; then only the pill stays, for the rest of the app start. Read from
-/// the status as it is, so an update staged before the window came opens it too.
+/// The card under the update pill (#685): up while an update is staged, until its ✕ or its button;
+/// then only the pill stays, for the rest of the app start. Read from the status as it is, so an
+/// update staged before the window came opens it too.
 #[derive(Default)]
 pub(super) struct UpdateNotice {
     /// Closed or acted on this start.
@@ -159,7 +157,7 @@ impl Workspace {
             .relative()
             .children(crate::theme::style(cx).title_bar.as_ref().map(|fill| {
                 let square = gpui::Corners::all(px(0.0));
-                manifold_ui::fill_layer(fill, square).debug_selector(|| "title-bar-fill".into())
+                trunkr_ui::fill_layer(fill, square).debug_selector(|| "title-bar-fill".into())
             }))
             .children(items)
     }
@@ -183,7 +181,7 @@ impl Workspace {
             .flex_none()
             .items_center()
             .h(px(24.0))
-            .rounded(manifold_ui::rpx(7.0))
+            .rounded(trunkr_ui::rpx(7.0))
             .cursor_pointer()
             .text_color(hsla(t.text_faint))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -195,7 +193,7 @@ impl Workspace {
                 div()
                     .flex_none()
                     .px(px(5.0))
-                    .rounded(manifold_ui::rpx(4.0))
+                    .rounded(trunkr_ui::rpx(4.0))
                     .border_1()
                     .border_color(hsla(t.border))
                     .text_size(px(tokens::UI_FONT_XS))
@@ -237,21 +235,21 @@ impl Workspace {
             .debug_selector(move || id.into())
             .occlude()
             .relative()
-            .child(manifold_ui::menu_anchor(manifold_ui::Align::Right))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
             .size(px(header_fit::FOLD))
-            .rounded(manifold_ui::rpx(7.0))
+            .rounded(trunkr_ui::rpx(7.0))
             .cursor_pointer()
             .text_color(hsla(t.text_dim))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 let rows = folded.iter().flat_map(|item| this.fold_rows(*item, cx)).collect();
-                manifold_ui::open_dropdown(
+                trunkr_ui::open_dropdown(
                     window,
                     cx,
-                    manifold_ui::MenuFamily::Context,
+                    trunkr_ui::MenuFamily::Context,
                     e.position(),
                     rows,
                 );
@@ -262,11 +260,11 @@ impl Workspace {
     }
 
     /// A folded item's rows in the `…` menu: each does what the item's click does.
-    fn fold_rows(&self, item: BarItem, cx: &mut Context<Self>) -> Vec<manifold_ui::MenuItem> {
+    fn fold_rows(&self, item: BarItem, cx: &mut Context<Self>) -> Vec<trunkr_ui::MenuItem> {
         let this = cx.entity().downgrade();
         let row = |label: &str, run: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
             let this = this.clone();
-            manifold_ui::MenuItem::item(label.to_owned(), move |window, cx| {
+            trunkr_ui::MenuItem::item(label.to_owned(), move |window, cx| {
                 let _ = this.update(cx, |ws, cx| run(ws, window, cx));
             })
         };
@@ -338,14 +336,14 @@ impl Workspace {
             BarItem::Activity => return vec![self.activity_button(t, cx)],
             BarItem::Sftp => {
                 let running = sftp_running(cx);
-                let label = manifold_core::sftp::menu_label(running);
+                let label = trunkr_core::sftp::menu_label(running);
                 let action = Box::new(crate::sftp::OpenSftp);
                 tool_button("tool-sftp", icons::TRANSFER, label, running, action, t)
             }
             BarItem::Forwards if flags.port_forwards => {
                 let forwards = cx.try_global::<crate::port_forward::PortForwards>();
                 let on = forwards.map_or(0, |p| p.on_count());
-                let label = manifold_core::port_forward::menu_label(on);
+                let label = trunkr_core::port_forward::menu_label(on);
                 let action = Box::new(crate::port_forward::PortForwardsMenu);
                 tool_button("tool-forwards", icons::NAV_FORWARDS, label, on, action, t)
             }
@@ -365,7 +363,7 @@ impl Workspace {
             "brand-tip",
             // The chords as bound now, as in the menus.
             bindings.labeled("Home: workspaces & recent folders", KeyAction::Home),
-            // The brand opens Home. Its fill eases in (`.brand`'s transition).
+            // The brand opens Home. Its fill eases in.
             hovering(
                 "brand",
                 div()
@@ -382,14 +380,14 @@ impl Workspace {
                     .px(px(12.0))
                     .py(px(6.0))
                     .mr(px(6.0))
-                    .rounded(manifold_ui::rpx(7.0))
+                    .rounded(trunkr_ui::rpx(7.0))
                     .cursor_pointer()
                     .whitespace_nowrap()
                     .text_size(px(tokens::UI_FONT_MD))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hsla(t.text))
-                    .child(icons::mark(Mark::Brand, t))
-                    .child("Manifold"),
+                    .child(icons::mark(18.0))
+                    .child("Trunkr"),
                 HoverLook::bg(Rgba::hexa(0, 0.0), t.hover),
             ),
         )
@@ -420,7 +418,7 @@ impl Workspace {
                     .justify_center()
                     .size(px(32.0))
                     .ml(px(2.0))
-                    .rounded(manifold_ui::rpx(8.0))
+                    .rounded(trunkr_ui::rpx(8.0))
                     .cursor_pointer()
                     .text_size(px(20.0))
                     .line_height(px(20.0))
@@ -474,7 +472,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .size(px(28.0))
-            .rounded(manifold_ui::rpx(7.0))
+            .rounded(trunkr_ui::rpx(7.0))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if panel {
@@ -523,8 +521,8 @@ impl Workspace {
         .detach();
     }
 
-    /// "Restart & install" (Electron's `promptInstallUpdate`): asked first, since it ends every
-    /// session; then the session is saved, the app quits, and the staged installer starts it again.
+    /// "Restart & install": asked first, since it ends every session; then the session is saved,
+    /// the app quits, and the staged installer starts it again.
     pub(super) fn restart_to_update(
         &mut self,
         _: &RestartToUpdate,
@@ -553,7 +551,7 @@ impl Workspace {
     }
 
     /// What "Restart to update" says while an update is staged: the quit skips `should_close`, so
-    /// an open document with unsaved changes is named here (#414), as "Quit Manifold?" names it.
+    /// an open document with unsaved changes is named here (#414), as "Quit Trunkr?" names it.
     fn restart_question(&self, cx: &App) -> Option<String> {
         let status = crate::updates::status(cx);
         if status.phase != Phase::Downloaded {
@@ -591,8 +589,8 @@ impl Workspace {
         self.update_notice_title(cx).map(|_| self.update_notice.at.get())
     }
 
-    /// The card under the update pill (Electron's `update-notice.ts`), with an arrow pointing at
-    /// it. Not modal: it takes no focus, and the pill stays when it is gone.
+    /// The card under the update pill, with an arrow pointing at it. Not modal: it takes no focus,
+    /// and the pill stays when it is gone.
     pub(super) fn render_update_notice(
         &self,
         t: &ChromeTheme,
@@ -654,14 +652,14 @@ impl Workspace {
             .bg(fill)
             .border_1()
             .border_color(line)
-            .rounded(manifold_ui::rpx(tokens::RADIUS_SM))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .shadow(vec![shadow(tokens::SHADOW_POPOVER)])
             .child(title)
             .child(body)
             .child(div().mt(px(14.0)).flex().justify_end().child(install))
             .child(close);
-        // `.un-arrow`: the tip of a square on its corner, over the card's edge, so the edge
-        // runs on into the arrow's two sides.
+        // The tip of a square on its corner, over the card's edge, so the edge runs on into the
+        // arrow's two sides.
         let tip = canvas(
             |_, _, _| (),
             move |b, _, window, _| {
@@ -729,10 +727,9 @@ impl Workspace {
     }
 }
 
-/// Where the update card goes for a pill at `pill` in a window `width` wide (Electron's
-/// `noticeLayout`): its left and top, and its arrow's middle from the card's left. The card ends
-/// just past the pill where the window has room; the arrow points at the pill's middle, within
-/// the card's straight edge.
+/// Where the update card goes for a pill at `pill` in a window `width` wide: its left and top, and
+/// its arrow's middle from the card's left. The card ends just past the pill where the window has
+/// room; the arrow points at the pill's middle, within the card's straight edge.
 fn notice_place(pill: Bounds<Pixels>, width: f32) -> (f32, f32, f32) {
     let (l, r) = (f32::from(pill.left()), f32::from(pill.right()));
     let max_left = (width - NOTICE_WIDTH - NOTICE_EDGE).max(NOTICE_EDGE);
@@ -760,8 +757,8 @@ fn pill_probe(cell: &Rc<Cell<Bounds<Pixels>>>) -> gpui::Canvas<()> {
     .size_full()
 }
 
-/// The update pill (`#update-btn`), once an update is staged: a click asks to restart and install.
-/// `at` learns where it lies, for its card.
+/// The update pill, once an update is staged: a click asks to restart and install. `at` learns
+/// where it lies, for its card.
 fn update_pill(
     t: &ChromeTheme,
     at: &Rc<Cell<Bounds<Pixels>>>,
@@ -781,7 +778,7 @@ fn update_pill(
         .justify_center()
         .size(px(32.0))
         .ml(px(4.0))
-        .rounded(manifold_ui::rpx(8.0))
+        .rounded(trunkr_ui::rpx(8.0))
         .cursor_pointer()
         .text_size(px(19.0))
         .line_height(px(19.0))
@@ -857,15 +854,13 @@ fn tool_button(
         .relative()
         // The tool with a menu hangs it below the bar, right edges in line. No other tool is
         // marked: its press would stay noted for a menu a key opens later.
-        .when(id == "tool-forwards", |d| {
-            d.child(manifold_ui::menu_anchor(manifold_ui::Align::Right))
-        })
+        .when(id == "tool-forwards", |d| d.child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right)))
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
         .size(px(28.0))
-        .rounded(manifold_ui::rpx(7.0))
+        .rounded(trunkr_ui::rpx(7.0))
         .cursor_pointer()
         .on_click(move |_: &ClickEvent, window, cx| {
             window.dispatch_action(action.boxed_clone(), cx)
@@ -895,18 +890,17 @@ mod tests {
         });
     }
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use manifold_core::layout::{PaneId, Tabs};
-    use manifold_core::palette::ThemeId;
-    use manifold_core::shell::PaneLaunch;
+    use trunkr_core::layout::{PaneId, Tabs};
+    use trunkr_core::palette::ThemeId;
+    use trunkr_core::shell::PaneLaunch;
 
     /// One pane whose shell never started, in a drawn window.
     fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
-        let file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
         // The pane's pty has threads of its own, which wake its tasks from outside the test's
@@ -919,7 +913,7 @@ mod tests {
             let shell = Shell::start_pane(
                 Err(none()),
                 Some(none()),
-                manifold_core::theme_file::Palette::builtin(ThemeId::default()),
+                trunkr_core::theme_file::Palette::builtin(ThemeId::default()),
             )
             .unwrap();
             let shells = vec![(1, PaneLaunch::default(), shell)];
@@ -968,9 +962,8 @@ mod tests {
             cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
             cx.run_until_parked();
             // The tooltip's clock is the real one (`mono_ms`), its timer the test executor's.
-            let delay = std::time::Duration::from_millis(
-                manifold_core::timers::TooltipClock::DELAY_MS + 20,
-            );
+            let delay =
+                std::time::Duration::from_millis(trunkr_core::timers::TooltipClock::DELAY_MS + 20);
             std::thread::sleep(delay);
             cx.executor().advance_clock(delay);
             cx.run_until_parked();
@@ -1024,7 +1017,7 @@ mod tests {
             view.update(cx, |ws, cx| {
                 let rows = folded.iter().flat_map(|item| ws.fold_rows(*item, cx));
                 rows.filter_map(|row| match row {
-                    manifold_ui::MenuItem::Item { label, .. } => Some(label.to_string()),
+                    trunkr_ui::MenuItem::Item { label, .. } => Some(label.to_string()),
                     _ => None,
                 })
                 .collect()
@@ -1045,7 +1038,7 @@ mod tests {
         cx.simulate_click(fold.center(), gpui::Modifiers::none());
         draw(cx);
         let open = cx.update(|window, cx| {
-            manifold_ui::OverlayHost::for_window(window, cx).is_some_and(|o| o.read(cx).menu_open())
+            trunkr_ui::OverlayHost::for_window(window, cx).is_some_and(|o| o.read(cx).menu_open())
         });
         assert!(open, "the … opened no menu");
         // The rows go from the left: the panel's toggle, the bar's last item, is the last one.
@@ -1097,9 +1090,9 @@ mod tests {
     /// quiet look draws nothing.
     #[gpui::test]
     fn the_sftp_badge_follows_the_transfers(cx: &mut TestAppContext) {
-        use manifold_sftp::engine::{Ask, ConflictAction, Endpoint, Question};
-        use manifold_ui::motion::{self, Mode, Motion};
         use std::sync::{Arc, Mutex, mpsc};
+        use trunkr_sftp::engine::{Ask, ConflictAction, Endpoint, Question};
+        use trunkr_ui::motion::{self, Mode, Motion};
         let (view, cx) = setup(cx);
         // Nothing else draws it: the pane's exit is in, and no fade asks for frames (they run
         // on the real clock, the looks on the test's).
@@ -1141,7 +1134,7 @@ mod tests {
             (ConflictAction::Skip, false)
         });
         let end = |id: &str| Endpoint {
-            fs: Arc::new(manifold_sftp::LocalFs::default()),
+            fs: Arc::new(trunkr_sftp::LocalFs::default()),
             label: "Local".into(),
             id: id.into(),
         };
@@ -1251,7 +1244,7 @@ mod tests {
     }
 
     /// "Restart & update" quits past `should_close`: a document in Files with unsaved changes is
-    /// named in its question, as "Quit Manifold?" names it (#414).
+    /// named in its question, as "Quit Trunkr?" names it (#414).
     #[gpui::test]
     fn restart_to_update_names_an_unsaved_document(cx: &mut TestAppContext) {
         let (view, cx) = super::super::onboarding::bare_window(cx);
@@ -1262,7 +1255,7 @@ mod tests {
         assert!(!question(cx).contains("Unsaved"), "nothing is unsaved yet");
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.md"), "one\n").unwrap();
-        let file = manifold_core::workspace_files::read_file(dir.path(), "a.md").unwrap();
+        let file = trunkr_core::workspace_files::read_file(dir.path(), "a.md").unwrap();
         let doc = cx.update(|_, cx| view.read(cx).files.as_ref().unwrap().read(cx).doc_for_test());
         doc.update_in(cx, |doc, window, cx| {
             doc.show(dir.path().to_path_buf(), "a.md".into(), file, window, cx);
@@ -1278,7 +1271,7 @@ mod tests {
 
     /// A window as the update card tests need it: no fades, which would ask for frames.
     fn notice_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
-        use manifold_ui::motion::{Mode, Motion};
+        use trunkr_ui::motion::{Mode, Motion};
         let (view, cx) = super::super::onboarding::bare_window(cx);
         cx.update(|_, cx| motion::set(cx, Motion { mode: Mode::Off, ..Motion::default() }));
         (view, cx)
@@ -1355,7 +1348,7 @@ mod tests {
     #[test]
     fn the_card_hangs_under_the_pill() {
         let pill = |x: f32| Bounds::new(point(px(x), px(4.0)), gpui::size(px(32.0), px(32.0)));
-        // Near the bar's left end, where the native bar has it.
+        // Near the bar's left end, where the system's bar has it.
         assert_eq!(notice_place(pill(200.0), 1200.0), (12.0, 44.0, 204.0));
         assert_eq!(notice_place(pill(800.0), 1200.0), (568.0, 44.0, 248.0));
         // Past a narrow window's edge: the card stays in it, the arrow at the end of its edge.

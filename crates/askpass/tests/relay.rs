@@ -1,4 +1,4 @@
-//! The helper in its SSH exit relay mode (`manifold_askpass::relay`), with a fake ssh: a shell
+//! The helper in its SSH exit relay mode (`trunkr_askpass::relay`), with a fake ssh: a shell
 //! that writes to stdout and stderr and exits with a code of its own. What the pane sees (the
 //! relay's stdout and stderr), what the capture holds, and the exit code. Without a terminal
 //! (setsid) or a visible console (CREATE_NO_WINDOW): nothing may reach the one this test runs in.
@@ -8,16 +8,17 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
+use trunkr_core::names;
 
-use manifold_askpass::relay::RELAY_ARG;
-use manifold_core::ssh_reconnect::{ExitReason, exit_reason_from_log};
+use trunkr_askpass::relay::RELAY_ARG;
+use trunkr_core::ssh_reconnect::{ExitReason, exit_reason_from_log};
 
 fn relay(capture: &Path, ssh: &str, args: &[&str]) -> Output {
     relay_command(capture, ssh, args).output().unwrap()
 }
 
 fn relay_command(capture: &Path, ssh: &str, args: &[&str]) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_manifold-askpass"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_trunkr-askpass"));
     cmd.arg(RELAY_ARG).arg(capture).arg(ssh).args(args);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
@@ -81,9 +82,9 @@ fn an_ssh_that_does_not_start_ends_with_255_and_says_nothing() {
 fn a_single_argument_is_still_a_prompt() {
     // ssh runs the helper with its prompt alone: even `--ssh-relay` as the prompt is relayed as
     // one, never taken for the relay. Without a broker or a console it answers nothing.
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_manifold-askpass"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_trunkr-askpass"));
     cmd.arg(RELAY_ARG).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    for var in ["MANIFOLD_ASKPASS_SOCK", "MANIFOLD_ASKPASS_TOKEN", "SSH_ASKPASS_PROMPT"] {
+    for var in [names::ASKPASS_SOCK_VAR, names::ASKPASS_TOKEN_VAR, "SSH_ASKPASS_PROMPT"] {
         cmd.env_remove(var);
     }
     #[cfg(windows)]

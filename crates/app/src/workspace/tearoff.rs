@@ -10,13 +10,13 @@ use gpui::{
     Pixels, Point, Render, StyleRefinement, WeakEntity, Window, WindowBounds, WindowControlArea,
     WindowHandle, WindowOptions, div, point, prelude::*, px, relative, size,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba};
-use manifold_core::layout::{self, PaneId, TabKey, Tabs};
-use manifold_core::tearoff::{
+use trunkr_core::chrome::{ChromeTheme, Rgba};
+use trunkr_core::layout::{self, PaneId, TabKey, Tabs};
+use trunkr_core::tearoff::{
     DragEnd, Origin, PANE_WINDOW_MIN, origin, pane_window_bounds, should_tear_off, window_title,
 };
-use manifold_core::tree::Node;
-use manifold_ui::{OverlayHost, chrome, hsla, ui_font};
+use trunkr_core::tree::Node;
+use trunkr_ui::{OverlayHost, chrome, hsla, ui_font};
 
 use super::Workspace;
 use super::card::{FOLDER_GIVES_WAY, header_button, header_group, header_part};
@@ -198,13 +198,13 @@ impl Render for PaneWindow {
                     .child(self.terminal.clone().cached(StyleRefinement::default().size_full()))
                     .children(ended),
             );
-        manifold_ui::window_root(content, &self.overlay)
+        trunkr_ui::window_root(content, &self.overlay)
             // The way back to Graphite (#815) works here as in the main window.
             .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 if super::apply::is_way_back(e) {
                     if let Some(ws) = this.workspace.upgrade() {
                         ws.update(cx, |ws, cx| ws.way_back(cx));
-                        manifold_ui::toast(window, cx, super::apply::WAY_BACK_SAID);
+                        trunkr_ui::toast(window, cx, super::apply::WAY_BACK_SAID);
                     }
                     cx.stop_propagation();
                 }
@@ -243,7 +243,7 @@ impl PaneWindow {
             .gap(px(5.0))
             .max_w(relative(0.4))
             .px(px(7.0))
-            .rounded(manifold_ui::rpx(8.0))
+            .rounded(trunkr_ui::rpx(8.0))
             .border_1()
             .border_color(hsla(line))
             .text_size(px(frame.status_font))
@@ -251,14 +251,14 @@ impl PaneWindow {
             .whitespace_nowrap()
             .overflow_hidden()
             .child(div().flex_none().text_color(hsla(line)).child("\u{25a6}"))
-            .child(manifold_ui::cut_text("tearoff-origin", from));
+            .child(trunkr_ui::cut_text("tearoff-origin", from));
         let workspace = self.workspace.clone();
         let pane = self.pane;
         let more = header_button(("more", pane), icons::MORE, "More", true, &frame, t)
             .debug_selector(|| "tearoff-more".into())
             .occlude()
             .relative()
-            .child(manifold_ui::menu_anchor(manifold_ui::Align::Right))
+            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
             .on_click(move |event: &ClickEvent, window, cx| {
                 let at = event.position();
                 let _ = workspace.update(cx, |ws, cx| ws.open_header_menu(pane, at, window, cx));
@@ -284,7 +284,7 @@ impl PaneWindow {
                     .debug_selector(|| "tearoff-name".into())
                     .window_control_area(WindowControlArea::Drag)
                     .child(
-                        manifold_ui::cut_text("tearoff-name", name)
+                        trunkr_ui::cut_text("tearoff-name", name)
                             .font_weight(FontWeight::SEMIBOLD)
                             .max_w(px(180.0)),
                     ),
@@ -484,7 +484,7 @@ impl Workspace {
 
         let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
         let origin = config.map_or_else(
-            || Origin { label: tab.title.clone(), kind: manifold_core::tearoff::OriginKind::Tab },
+            || Origin { label: tab.title.clone(), kind: trunkr_core::tearoff::OriginKind::Tab },
             |config| origin(config, &tab.title, tab.workspace_id.as_deref()),
         );
         let name = detached
@@ -606,13 +606,13 @@ impl Workspace {
         let key = self.tabs.tab_key(self.tabs.active_index())?;
         let out = self.detached_in_tab(key);
         let pane = *out.first()?;
-        let show = manifold_ui::Button::new("all-out-show", "Show").on_press(cx.listener(
-            move |this, _: &manifold_ui::Pressed, _, cx| {
+        let show = trunkr_ui::Button::new("all-out-show", "Show").on_press(cx.listener(
+            move |this, _: &trunkr_ui::Pressed, _, cx| {
                 this.focus_detached(pane, cx);
             },
         ));
-        let back = manifold_ui::Button::new("all-out-back", "Bring back").on_press(
-            cx.listener(move |this, _: &manifold_ui::Pressed, _, cx| this.bring_back(pane, cx)),
+        let back = trunkr_ui::Button::new("all-out-back", "Bring back").on_press(
+            cx.listener(move |this, _: &trunkr_ui::Pressed, _, cx| this.bring_back(pane, cx)),
         );
         let said = if out.len() > 1 { ALL_OUT_MANY } else { ALL_OUT };
         let line = div().text_color(hsla(t.text_dim)).child(said);
@@ -821,10 +821,7 @@ impl Workspace {
             let Some(index) = self.tabs.index_of_key(detached.tab) else { continue };
             let Some(tab) = self.tabs.tab(index) else { continue };
             let next = config.map_or_else(
-                || Origin {
-                    label: tab.title.clone(),
-                    kind: manifold_core::tearoff::OriginKind::Tab,
-                },
+                || Origin { label: tab.title.clone(), kind: trunkr_core::tearoff::OriginKind::Tab },
                 |config| origin(config, &tab.title, tab.workspace_id.as_deref()),
             );
             if detached.origin == next {
@@ -850,14 +847,14 @@ pub(super) mod tests {
     use crate::pane::Shell;
     use crate::workspace::memory::MemoryPanel;
     use gpui::{TestAppContext, VisualTestContext};
-    use manifold_core::palette::ThemeId;
-    use manifold_core::shell::PaneLaunch;
-    use manifold_pulse::memory::BucketRef;
-    use manifold_pulse::{Agent, Key, PulseInfo, Status};
-    use manifold_ui::MenuItem;
     use serde_json::json;
     use std::cell::Cell;
     use std::rc::Rc;
+    use trunkr_core::palette::ThemeId;
+    use trunkr_core::shell::PaneLaunch;
+    use trunkr_pulse::memory::BucketRef;
+    use trunkr_pulse::{Agent, Key, PulseInfo, Status};
+    use trunkr_ui::MenuItem;
 
     /// Panes 1 and 2 side by side in a tab of the workspace "web", whose panes run `npm run dev`.
     pub(in crate::workspace) fn setup(
@@ -871,9 +868,8 @@ pub(super) mod tests {
         cx: &mut TestAppContext,
         accounts: serde_json::Value,
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
-        let mut file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        let mut file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         file.config.insert(
             "workspaces".into(),
             json!([{"id":"web", "name":"Web", "rootCwd":"/web", "startCommand":"npm run dev",
@@ -882,7 +878,7 @@ pub(super) mod tests {
         file.config.insert("claudeAccounts".into(), accounts);
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
         // The pane's pty has threads of its own, which wake its tasks from outside the test's
@@ -902,7 +898,7 @@ pub(super) mod tests {
                     let shell = Shell::start_pane(
                         Err(none()),
                         Some(none()),
-                        manifold_core::theme_file::Palette::builtin(ThemeId::default()),
+                        trunkr_core::theme_file::Palette::builtin(ThemeId::default()),
                     )
                     .unwrap();
                     (id, launch, shell)
@@ -1022,7 +1018,7 @@ pub(super) mod tests {
     /// #815: the way back to Graphite works from a torn-off pane's window too.
     #[gpui::test]
     fn the_way_back_works_in_a_torn_off_window(cx: &mut TestAppContext) {
-        use manifold_core::theme_file::Palette;
+        use trunkr_core::theme_file::Palette;
         let (view, cx) = setup(cx);
         let nord = Palette::builtin(ThemeId::Nord);
         cx.update(|_, cx| view.update(cx, |ws, cx| ws.apply_theme(nord, None, cx)));
@@ -1194,7 +1190,7 @@ pub(super) mod tests {
         let folder = on_line("tearoff-folder", &mut win).expect("wide: no folder");
         assert!(press(folder.center(), &mut win), "wide: a press on the folder was kept");
 
-        let min = manifold_core::tearoff::PANE_WINDOW_MIN.width as u32;
+        let min = trunkr_core::tearoff::PANE_WINDOW_MIN.width as u32;
         let mut narrow = false;
         // Down to the narrowest the user can make it: below that, Windows' window buttons leave
         // the name no room.
@@ -1506,10 +1502,10 @@ pub(super) mod tests {
     fn saved_names(cx: &mut VisualTestContext) -> Vec<String> {
         cx.update(|_, cx| {
             let config = &cx.global::<AppConfig>().0.config;
-            let web = manifold_core::workspaces::find(config, "web").unwrap();
-            let leaves = manifold_core::tree::all_leaf_ids(&web["tree"]);
+            let web = trunkr_core::workspaces::find(config, "web").unwrap();
+            let leaves = trunkr_core::tree::all_leaf_ids(&web["tree"]);
             let name = |id: &&str| {
-                let leaf = manifold_core::tree::find_leaf(&web["tree"], id).unwrap();
+                let leaf = trunkr_core::tree::find_leaf(&web["tree"], id).unwrap();
                 leaf["name"].as_str().unwrap_or_default().to_owned()
             };
             leaves.iter().map(name).collect()
@@ -1553,7 +1549,7 @@ pub(super) mod tests {
             let config = cx.global::<AppConfig>().0.config.clone();
             view.update(cx, |ws, cx| {
                 ws.launcher = crate::launch::Launcher::without_shells(&config);
-                ws.split(manifold_core::layout::Dir::Row, window, cx);
+                ws.split(trunkr_core::layout::Dir::Row, window, cx);
             })
         });
         cx.run_until_parked();
@@ -1656,7 +1652,7 @@ pub(super) mod tests {
     }
 
     /// What the header menu of a torn-off pane changes (#262) lands on the leaf its window keeps,
-    /// and comes back with it. Electron's closures ran into a leaf that was gone.
+    /// and comes back with it.
     #[gpui::test]
     fn a_torn_off_panes_menu_changes_its_own_leaf(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
@@ -1836,7 +1832,7 @@ pub(super) mod tests {
     /// A shell that printed a Pulse line gets nothing, its Enter least of all.
     #[gpui::test]
     fn a_line_is_typed_only_into_claudes_composer(cx: &mut TestAppContext) {
-        use manifold_pulse::send::SUBMIT_GAP_MS;
+        use trunkr_pulse::send::SUBMIT_GAP_MS;
         let (view, cx) = setup(cx);
         let panel = cx.update(|_, cx| {
             let workspace = view.downgrade();
@@ -1860,8 +1856,9 @@ pub(super) mod tests {
             (cx.update(|_, cx| pane.read(cx).take_sent()), said.unwrap_or_default().to_string())
         };
         let refused = (String::new(), "Not sent: Claude's prompt is not on screen".to_owned());
-        let shell = "user@box:~$ printf '\\e]777;manifold;{\"k\":\"ready\"}\\a'\r\nuser@box:~$ ";
-        assert_eq!(send(shell, cx), refused, "typed into a shell");
+        let ready = format!("{}{{\"k\":\"ready\"}}", trunkr_pulse::PULSE_PREFIX);
+        let shell = format!("user@box:~$ printf '\\e]777;{ready}\\a'\r\nuser@box:~$ ");
+        assert_eq!(send(&shell, cx), refused, "typed into a shell");
         let rule = "─".repeat(30);
         let claude = format!("● ok\r\n\r\n{rule}\r\n❯ \r\n{rule}\r\n  ? for shortcuts");
         assert_eq!(send(&claude, cx), ("fix it\r".to_owned(), "Sent to the agent".to_owned()));

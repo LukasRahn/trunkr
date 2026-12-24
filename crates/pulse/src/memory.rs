@@ -1,6 +1,6 @@
 //! Claude Code's own memory notes, across every profile. Claude Code keeps them in
 //! `<profile>/projects/<mangled cwd>/memory/*.md`, with `MEMORY.md` as the index it loads at a
-//! session start. Manifold owns the profiles (System and every Claude account), so it alone can
+//! session start. Trunkr owns the profiles (System and every Claude account), so it alone can
 //! show them side by side and move or copy a note between them. The notes themselves are
 //! [`crate::notes`].
 //!
@@ -14,15 +14,15 @@ use crate::notes::{
     NoteError, create_note_in_dir, delete_note_in_dir, failed, has_suffix_ci, io_failed,
     is_note_file, is_slug, locale_compare, names, note_path_in, read_lossy, slug_refusal, unquote,
 };
-use manifold_config::atomic::write_atomic;
-use manifold_config::format::parse;
-use manifold_core::js::js_space;
-use manifold_core::memory_index::index_line_matches;
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
+use trunkr_config::atomic::write_atomic;
+use trunkr_config::format::parse;
+use trunkr_core::js::js_space;
+use trunkr_core::memory_index::index_line_matches;
 
 pub mod sync;
 
@@ -33,7 +33,7 @@ pub const MEMORY_INDEX: &str = "MEMORY.md";
 /// lines, and a transcript can run to megabytes.
 const JSONL_PREFIX_BYTES: u64 = 64 * 1024;
 
-/// A profile Manifold looks across, with its Claude folder.
+/// A profile Trunkr looks across, with its Claude folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
     /// `default` for System, else the account's id.
@@ -46,17 +46,13 @@ pub struct Profile {
 /// order under its name. ONE rule, for memory and usage alike. `system_dir` is the caller's, which
 /// refuses an inherited `CLAUDE_CONFIG_DIR` inside `claude-profiles/`. An account whose id cannot
 /// be a folder is left out, and so is one called `default`: that ref is System's.
-pub fn memory_profiles(
-    accounts: &[Value],
-    system_dir: &Path,
-    manifold_home: &Path,
-) -> Vec<Profile> {
+pub fn memory_profiles(accounts: &[Value], system_dir: &Path, trunkr_home: &Path) -> Vec<Profile> {
     let system =
         Profile { id: "default".into(), label: "System".into(), root: system_dir.to_path_buf() };
     let account = |a: &Value| {
         let id = a.get("id").and_then(Value::as_str).filter(|id| *id != "default")?;
         let label = a.get("name").and_then(Value::as_str).unwrap_or_default();
-        Some(Profile { id: id.into(), label: label.into(), root: profile_dir(manifold_home, id)? })
+        Some(Profile { id: id.into(), label: label.into(), root: profile_dir(trunkr_home, id)? })
     };
     std::iter::once(system).chain(accounts.iter().filter_map(account)).collect()
 }
@@ -808,8 +804,8 @@ mod tests {
     fn the_mangling_matches_claude_codes_folder_names() {
         // The shapes of three real folder names (#15a), with the names themselves replaced.
         assert_eq!(mangle_project_dir("C:\\Users\\me\\Desktop\\Repo"), "C--Users-me-Desktop-Repo");
-        let worktree = "C:\\Users\\me\\Manifold\\.claude\\worktrees\\cleanup";
-        assert_eq!(mangle_project_dir(worktree), "C--Users-me-Manifold--claude-worktrees-cleanup");
+        let worktree = "C:\\Users\\me\\Trunkr\\.claude\\worktrees\\cleanup";
+        assert_eq!(mangle_project_dir(worktree), "C--Users-me-Trunkr--claude-worktrees-cleanup");
         // A space, a dash and a space are a `-` each.
         let synced = "C:\\Users\\me\\OneDrive - Example\\Desktop\\Repo";
         assert_eq!(mangle_project_dir(synced), "C--Users-me-OneDrive---Example-Desktop-Repo");
@@ -861,14 +857,14 @@ mod tests {
     fn a_row_is_the_folder_name_then_its_parent_shortened_under_home() {
         let buckets = [
             row("default", "System", Some("C:\\Users\\me\\Desktop\\VCS"), "p"),
-            row("default", "System", Some("C:\\Users\\me\\Manifold"), "p"),
+            row("default", "System", Some("C:\\Users\\me\\Trunkr"), "p"),
             row("default", "System", Some("D:\\work\\app"), "p"),
         ];
         let groups = group_buckets(&buckets, HOME);
         let rows = &groups[0].rows;
         let pairs: Vec<(&str, &str)> =
             rows.iter().map(|r| (r.name.as_str(), r.parent.as_str())).collect();
-        assert_eq!(pairs, [("VCS", "~\\Desktop"), ("Manifold", "~"), ("app", "D:\\work")]);
+        assert_eq!(pairs, [("VCS", "~\\Desktop"), ("Trunkr", "~"), ("app", "D:\\work")]);
         assert_eq!(rows[0].full, "C:\\Users\\me\\Desktop\\VCS");
         let at_home = first_row(row("default", "System", Some("C:\\Users\\me"), "p"), HOME);
         assert_eq!((at_home.name.as_str(), at_home.parent.as_str()), ("~", ""));

@@ -1,7 +1,7 @@
-//! Save-conflict detection (Electron's `src/shared/file-stamp.ts` at 1d9af70f, #503). The editor
-//! and the panes point at the same folder by construction, so "open a file, let an agent rewrite
-//! it in a pane, press Ctrl+S" is the normal case. A read stamps the file, the editor keeps the
-//! stamp while the file is open, and a save is refused when the file no longer carries it.
+//! Save-conflict detection. The editor and the panes point at the same folder by construction, so
+//! "open a file, let an agent rewrite it in a pane, press Ctrl+S" is the normal case. A read stamps
+//! the file, the editor keeps the stamp while the file is open, and a save is refused when the file
+//! no longer carries it.
 //!
 //! Not a lock: between the check and the write another writer can still land. It turns the case
 //! the editor actually hits into a question for the user instead of a silent overwrite.
@@ -18,8 +18,8 @@ use std::time::UNIX_EPOCH;
 pub enum FileStamp {
     /// Nothing there: deleted, never created, or not a regular file.
     Absent,
-    /// mtime in microseconds since the epoch (Electron's `mtimeMs.toFixed(3)`), 0 where the
-    /// filesystem reports none, so the comparison degrades to the size alone.
+    /// mtime in microseconds since the epoch, 0 where the filesystem reports none, so the
+    /// comparison degrades to the size alone.
     Seen { mtime_us: i64, size: u64 },
 }
 

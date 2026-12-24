@@ -122,7 +122,7 @@ if [ "$(printf '%s\n' "$spdx" | sha256sum | cut -d' ' -f1)" != 91910072a9730b430
   exit 1
 fi
 mkdir -p "$out"
-# Every feature: the Linux packages build the browser pane's WebKit (`manifold/webkit`).
+# Every feature: the Linux packages build the browser pane's WebKit (`trunkr/webkit`).
 if ! "$tmp/$name/cargo-about" generate --frozen --workspace --all-features --fail \
   -c ci/notices/about.toml -o "$tmp/notices-raw.txt" ci/notices/notices.hbs 2> "$tmp/about.log"; then
   cat "$tmp/about.log" >&2

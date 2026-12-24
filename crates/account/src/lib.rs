@@ -1,4 +1,4 @@
-//! The optional Manifold account, UI-free: the API contract, the offline ticket, the sealed session
+//! The optional Trunkr account, UI-free: the API contract, the offline ticket, the sealed session
 //! store and the account's lifecycle against `/v1`. To the server every data folder is a device of
 //! its own.
 
@@ -16,8 +16,7 @@ pub use manager::{AuthManager, AuthOptions, LoginError, LoginOk, LoginResult, Re
 pub use state::{AuthState, AuthStatus};
 pub use ticket::TicketKey;
 
-/// The live API.
-pub const PROD_API_URL: &str = "https://api.rahnlab.de";
+pub use trunkr_core::names::PROD_API_URL;
 
 /// Where the account talks to and whose tickets it believes.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -29,20 +28,20 @@ pub struct Endpoint {
 
 impl Endpoint {
     /// The live server, unless `dev` (a debug build, never a shipped one) and the environment says
-    /// otherwise: `MANIFOLD_API_URL`, `MANIFOLD_AUTH_PUBKEY` (the PEM in base64) and
-    /// `MANIFOLD_AUTH_BYPASS=1`. `env` reads a variable.
+    /// otherwise: `TRUNKR_API_URL`, `TRUNKR_AUTH_PUBKEY` (the PEM in base64) and
+    /// `TRUNKR_AUTH_BYPASS=1`. `env` reads a variable.
     pub fn resolve(dev: bool, env: impl Fn(&str) -> Option<String>) -> Endpoint {
         let var = |name: &str| if dev { env(name).filter(|v| !v.is_empty()) } else { None };
-        let key = match var("MANIFOLD_AUTH_PUBKEY") {
+        let key = match var("TRUNKR_AUTH_PUBKEY") {
             Some(b64) => decode_pem_b64(&b64),
             None => Some(TicketKey::production()),
         };
         Endpoint {
-            api_url: var("MANIFOLD_API_URL")
+            api_url: var("TRUNKR_API_URL")
                 .map(|u| u.trim_end_matches('/').to_string())
                 .unwrap_or_else(|| PROD_API_URL.into()),
             key,
-            bypass: var("MANIFOLD_AUTH_BYPASS").as_deref() == Some("1"),
+            bypass: var("TRUNKR_AUTH_BYPASS").as_deref() == Some("1"),
         }
     }
 }
@@ -72,9 +71,9 @@ mod tests {
         let signer = ticket::testing::TestSigner::new(4);
         let pem = base64::engine::general_purpose::STANDARD.encode(signer.pem());
         let vars = env(&[
-            ("MANIFOLD_API_URL", "http://127.0.0.1:3001"),
-            ("MANIFOLD_AUTH_PUBKEY", &pem),
-            ("MANIFOLD_AUTH_BYPASS", "1"),
+            ("TRUNKR_API_URL", "http://127.0.0.1:3001"),
+            ("TRUNKR_AUTH_PUBKEY", &pem),
+            ("TRUNKR_AUTH_BYPASS", "1"),
         ]);
         let shipped = Endpoint::resolve(false, &vars);
         assert_eq!(
@@ -111,6 +110,6 @@ mod tests {
 
     #[test]
     fn a_bad_key_override_trusts_no_ticket() {
-        assert_eq!(Endpoint::resolve(true, env(&[("MANIFOLD_AUTH_PUBKEY", "!!")])).key, None);
+        assert_eq!(Endpoint::resolve(true, env(&[("TRUNKR_AUTH_PUBKEY", "!!")])).key, None);
     }
 }

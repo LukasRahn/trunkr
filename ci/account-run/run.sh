@@ -4,7 +4,7 @@
 #
 #   xvfb-run -a -s "-screen 0 1280x800x24" bash ci/account-run/run.sh <app binary>
 #
-# The app (a debug build: it takes MANIFOLD_API_URL and MANIFOLD_AUTH_PUBKEY) against the fake
+# The app (a debug build: it takes TRUNKR_API_URL and TRUNKR_AUTH_PUBKEY) against the fake
 # account API (api.mjs, 127.0.0.1 only, mails into a sink), each start a `--script` scenario
 # (scenarios/) in a D-Bus session with a GNOME Keyring of its own device, as
 # scripts/keyring-test.sh runs one:
@@ -34,9 +34,11 @@ for tool in dbus-run-session gnome-keyring-daemon curl; do
   }
 done
 
-# Nothing of the shell that started this run reaches the app: a session's Claude Code, Manifold or
+# Nothing of the shell that started this run reaches the app: a session's Claude Code, Trunkr or
 # keystore settings.
-for v in $(compgen -e | grep -E '^(CLAUDE|ANTHROPIC|MANIFOLD|OPENAI|DBUS_|GNOME_KEYRING|KDE_)'); do unset "$v"; done
+. "$here/../names.sh"
+config=$(stored CONFIG_FILE)
+for v in $(compgen -e | grep -E "^(CLAUDE|ANTHROPIC|TRUNKR|$(stored PANE_VAR)|OPENAI|DBUS_|GNOME_KEYRING|KDE_)"); do unset "$v"; done
 unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR DESKTOP_SESSION
 root=$(mktemp -d)
 
@@ -56,7 +58,7 @@ mail_value() {
   return 1
 }
 
-export MANIFOLD_API_URL=$base MANIFOLD_AUTH_PUBKEY=$(cat "$out/pubkey.b64") MANIFOLD_DISCORD_OFF=1 CI=1
+export TRUNKR_API_URL=$base TRUNKR_AUTH_PUBKEY=$(cat "$out/pubkey.b64") TRUNKR_DISCORD_OFF=1 CI=1
 for v in HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy; do export "$v=http://127.0.0.1:8792"; done
 export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 
@@ -66,15 +68,15 @@ play() {
   local device=$1 file=$here/scenarios/$2 dir=$out/$3 home=$root/$1 status
   mkdir -p "$dir/values" "$home/data" "$home/r"
   chmod 700 "$home/r"
-  if [ ! -f "$home/data/manifold.config.json" ]; then
-    cat > "$home/data/manifold.config.json" <<'EOF'
+  if [ ! -f "$home/data/$config" ]; then
+    cat > "$home/data/$config" <<'EOF'
 {"settings":{"titleBarCat":false,"discordPresence":false,"sounds":false},"ui":{"welcomeSeen":true,"tourDone":true,"syncOn":["themes"]}}
 EOF
   fi
   # A GNOME desktop, so the keystore is the Secret Service (never KWallet), in a short runtime
   # folder: the keyring's control socket must fit a sockaddr. The same password every start
   # opens the device's keyring again.
-  HOME=$home SHELL=/bin/bash RUST_LOG=info XDG_CURRENT_DESKTOP=GNOME XDG_RUNTIME_DIR=$home/r \
+  HOME=$home TRUNKR_TEST_HOME=$home SHELL=/bin/bash RUST_LOG=info XDG_CURRENT_DESKTOP=GNOME XDG_RUNTIME_DIR=$home/r \
     XDG_DATA_HOME=$home/xdg APP=$app \
     dbus-run-session -- bash -c '
       mkdir -p "$XDG_DATA_HOME/keyrings"
@@ -121,15 +123,15 @@ b=$root/b/data
 change_a() {
   node -e '
     const fs = require("fs")
-    const [dir, size, label] = process.argv.slice(1)
-    const file = dir + "/manifold.config.json"
+    const [dir, name, size, label] = process.argv.slice(1)
+    const file = dir + "/" + name
     const config = JSON.parse(fs.readFileSync(file, "utf8"))
     config.settings = { ...config.settings, fontSize: Number(size) }
     fs.writeFileSync(file, JSON.stringify(config))
     fs.mkdirSync(dir + "/themes", { recursive: true })
     fs.writeFileSync(dir + "/themes/runner.json",
       JSON.stringify({ name: label, base: "graphite", chrome: { bg: "#102030" } }, null, 2) + "\n")
-  ' "$a" "$1" "$2"
+  ' "$a" "$config" "$1" "$2"
 }
 
 play a setup-a.txt a-setup
@@ -138,7 +140,7 @@ change_a 17 "Runner one"
 cp "$a/themes/runner.json" "$out/theme-one.json"
 play a round.txt a-round-1
 play b round-b-off.txt b-round-1
-cp "$b/manifold.config.json" "$out/b-config-1.json"
+cp "$b/$config" "$out/b-config-1.json"
 cp "$b/themes/runner.json" "$out/b-theme-1.json" 2>/dev/null
 change_a 19 "Runner two"
 cp "$a/themes/runner.json" "$out/theme-two.json"
@@ -148,7 +150,7 @@ play a round.txt a-round-2
 play c join-b.txt c-join
 cp "$root/c/data/themes/runner.json" "$out/c-theme.json" 2>/dev/null
 play b round.txt b-round-2
-cp "$b/manifold.config.json" "$out/b-config-2.json"
+cp "$b/$config" "$out/b-config-2.json"
 cp "$b/themes/runner.json" "$out/b-theme-2.json" 2>/dev/null
 
 kill "$api" "$proxy" 2>/dev/null

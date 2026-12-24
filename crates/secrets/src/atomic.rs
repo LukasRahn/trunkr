@@ -4,7 +4,7 @@
 //! The tmp name carries the writer's pid so the sweep at startup can tell a crashed writer's
 //! leftover from the in-flight tmp of another instance that is saving right now.
 //!
-//! Here rather than in `manifold_config` (which re-exports it as `manifold_config::atomic`) so that
+//! Here rather than in `trunkr_config` (which re-exports it as `trunkr_config::atomic`) so that
 //! `Local State` is written the same way.
 
 use std::fs::{self, File};
@@ -178,7 +178,7 @@ mod tests {
     use std::path::Path;
     use std::process::{Child, Command, Stdio};
 
-    const FILE: &str = "manifold.config.json";
+    const FILE: &str = "app.config.json";
 
     fn names(dir: &Path) -> Vec<String> {
         let mut v: Vec<String> = fs::read_dir(dir)
@@ -302,15 +302,15 @@ mod tests {
 
     #[test]
     fn tmp_writer_pid_parses_only_our_pattern() {
-        assert_eq!(tmp_writer_pid("manifold.config.json.123.4.tmp", FILE), Some(123));
-        assert_eq!(tmp_writer_pid("manifold.config.json.bak", FILE), None);
+        assert_eq!(tmp_writer_pid("app.config.json.123.4.tmp", FILE), Some(123));
+        assert_eq!(tmp_writer_pid("app.config.json.bak", FILE), None);
         assert_eq!(tmp_writer_pid("other.json.1.2.tmp", FILE), None);
-        assert_eq!(tmp_writer_pid("manifold.config.json.x.2.tmp", FILE), None);
-        assert_eq!(tmp_writer_pid("manifold.config.json.12.x.tmp", FILE), None);
-        assert_eq!(tmp_writer_pid("manifold.config.json.1.tmp", FILE), None);
-        assert_eq!(tmp_writer_pid("manifold.config.json.1.2.tmp.bak", FILE), None);
+        assert_eq!(tmp_writer_pid("app.config.json.x.2.tmp", FILE), None);
+        assert_eq!(tmp_writer_pid("app.config.json.12.x.tmp", FILE), None);
+        assert_eq!(tmp_writer_pid("app.config.json.1.tmp", FILE), None);
+        assert_eq!(tmp_writer_pid("app.config.json.1.2.tmp.bak", FILE), None);
         // A sibling written through this too (a backup beside the file) is the same file's tmp.
-        let backup = "manifold.config.json.old.bak.4242.3.tmp";
+        let backup = "app.config.json.old.bak.4242.3.tmp";
         assert_eq!(tmp_writer_pid(backup, FILE), Some(4242));
     }
 
@@ -357,7 +357,7 @@ mod tests {
     fn sweep_leaves_unrelated_files() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join(FILE);
-        let keep = ["manifold.config.json.bak", "notes.txt", "other.1.2.tmp"];
+        let keep = ["app.config.json.bak", "notes.txt", "other.1.2.tmp"];
         for name in keep {
             fs::write(dir.path().join(name), b"x").unwrap();
         }

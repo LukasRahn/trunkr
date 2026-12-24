@@ -1,22 +1,21 @@
-//! A pane whose shell or ssh ended (Electron's exit overlay in `terminal-pane.ts`): it stays and
-//! says so over its last screen. A local pane offers Restart. An SSH pane says why and offers
-//! Reconnect; a keep-alive one reconnects by itself after a backoff
-//! (`manifold_core::ssh_reconnect`), and tmux makes that lossless.
+//! A pane whose shell or ssh ended: it stays and says so over its last screen. A local pane offers
+//! Restart. An SSH pane says why and offers Reconnect; a keep-alive one reconnects by itself after
+//! a backoff (`trunkr_core::ssh_reconnect`), and tmux makes that lossless.
 
 use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, App, Context, Task, WeakEntity, Window, div, prelude::*, px, relative};
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::layout::PaneId;
-use manifold_core::ssh::SshRef;
-use manifold_core::ssh_reconnect::{Decision, Evidence, Reconnect, Stopped, ended_message};
-use manifold_pulse::{PulseInfo, Status};
-use manifold_ui::{Button, hsla};
 use serde_json::Value;
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::layout::PaneId;
+use trunkr_core::ssh::SshRef;
+use trunkr_core::ssh_reconnect::{Decision, Evidence, Reconnect, Stopped, ended_message};
+use trunkr_pulse::{PulseInfo, Status};
+use trunkr_ui::{Button, hsla};
 
 use super::Workspace;
 
-/// An SSH pane's status once no reconnect follows (Electron's).
+/// An SSH pane's status once no reconnect follows.
 const DISCONNECTED: &str = "Disconnected";
 
 /// What an ended pane shows over its screen.
@@ -29,7 +28,7 @@ pub(super) struct Ended {
 enum EndedState {
     /// A keep-alive pane, connecting again at `at` (`Reconnect now` / `Stop`).
     Waiting { at: Instant, attempt: u32, max: u32, _timer: Task<()> },
-    /// `retry`: it never connected (Electron's spawn-error overlay says Retry).
+    /// `retry`: it never connected.
     Stopped { message: String, retry: bool },
     /// A local shell that exited with `code` (`Restart`); `None`: it ended without one, as one
     /// whose holder ended does (End all, #805).
@@ -65,9 +64,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Pane `id`'s status says its shell ended (Electron's `exited` badge, #419): what its agent
-    /// said last no longer blinks, waits, takes a reply or keeps its session. No agent's: the
-    /// badge is the app's own, as in Electron.
+    /// Pane `id`'s status says its shell ended: what its agent said last no longer blinks, waits,
+    /// takes a reply or keeps its session. No agent's: the badge is the app's own.
     fn mark_ended(&self, id: PaneId, label: &str, cx: &mut Context<Self>) {
         let Some(view) = self.panes.get(&id).map(|p| p.view.clone()) else { return };
         let info = PulseInfo { status: Status::Exited, label: label.into(), ..Default::default() };
@@ -157,7 +155,7 @@ impl Workspace {
                 EndedState::Stopped { message: ended_message(why, code), retry: false }
             }
         };
-        // Electron's labels: the countdown's, then the end's.
+        // The labels: the countdown's, then the end's.
         let waiting = matches!(state, EndedState::Waiting { .. });
         entry.ended = Some(Ended { detail: reason, state });
         self.mark_ended(id, if waiting { "Reconnecting\u{2026}" } else { DISCONNECTED }, cx);
@@ -267,8 +265,8 @@ enum Press {
     Again,
 }
 
-/// The overlay over an ended pane's screen (`.pane-overlay`); its buttons act on `workspace`. It
-/// fades in once when it comes; a countdown that changes its text does not fade it again.
+/// The overlay over an ended pane's screen; its buttons act on `workspace`. It fades in once when
+/// it comes; a countdown that changes its text does not fade it again.
 pub(super) fn render_ssh_ended(
     look: EndedLook,
     id: PaneId,
@@ -309,13 +307,13 @@ pub(super) fn render_ssh_ended(
                 div()
                     .max_w(relative(0.9))
                     .text_center()
-                    .font_family(manifold_ui::term_font())
+                    .font_family(trunkr_ui::term_font())
                     .text_size(px(tokens::UI_FONT_SM))
                     .child(detail),
             )
         })
         .child(div().flex().gap(px(10.0)).children(buttons));
-    manifold_ui::motion::fade_in(overlay, ("ssh-ended-in", id as usize), cx).into_any_element()
+    trunkr_ui::motion::fade_in(overlay, ("ssh-ended-in", id as usize), cx).into_any_element()
 }
 
 /// For the window tests: a pane whose shell never started ends from a thread of its own
@@ -343,7 +341,7 @@ pub(super) fn wait_until_ended(view: &gpui::Entity<Workspace>, cx: &mut gpui::Vi
 pub(super) fn keeps_alive(ssh: Option<&Value>, profiles: &[Value]) -> bool {
     let Some(SshRef::Profile { id }) = ssh.and_then(SshRef::from_json) else { return false };
     let profile = profiles.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(&id));
-    profile.is_some_and(manifold_core::ssh_tmux::keep_alive)
+    profile.is_some_and(trunkr_core::ssh_tmux::keep_alive)
 }
 
 #[cfg(test)]
@@ -437,18 +435,17 @@ mod tests {
     ) -> (gpui::Entity<super::Workspace>, &mut gpui::VisualTestContext) {
         use crate::config::AppConfig;
         use crate::pane::Shell;
-        use manifold_core::layout::Tabs;
-        use manifold_core::palette::ThemeId;
-        use manifold_core::shell::PaneLaunch;
-        let file = manifold_config::store::ConfigFile::detached(
-            manifold_config::repair::Platform::current(),
-        );
+        use trunkr_core::layout::Tabs;
+        use trunkr_core::palette::ThemeId;
+        use trunkr_core::shell::PaneLaunch;
+        let file =
+            trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
             crate::theme::activate(
-                manifold_core::theme_file::Palette::builtin(ThemeId::default()),
+                trunkr_core::theme_file::Palette::builtin(ThemeId::default()),
                 None,
                 cx,
             );
@@ -461,7 +458,7 @@ mod tests {
             let shell = Shell::start_pane(
                 Err(none()),
                 Some(none()),
-                manifold_core::theme_file::Palette::builtin(ThemeId::default()),
+                trunkr_core::theme_file::Palette::builtin(ThemeId::default()),
             )
             .unwrap();
             let mut ws = super::Workspace::new(
@@ -485,7 +482,7 @@ mod tests {
     /// a reply.
     #[gpui::test]
     fn a_shell_that_exits_ends_its_agents_status(cx: &mut gpui::TestAppContext) {
-        use manifold_pulse::{PulseInfo, Status};
+        use trunkr_pulse::{PulseInfo, Status};
         let (view, cx) = setup(cx);
         let asking =
             PulseInfo { status: Status::Waiting, needs_approval: true, ..PulseInfo::default() };

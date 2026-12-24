@@ -1,4 +1,4 @@
-//! A library prompt into a pane (#355): [`manifold_pulse::prompts`] holds the library and says
+//! A library prompt into a pane (#355): [`trunkr_pulse::prompts`] holds the library and says
 //! which way a prompt goes, this reads what only the window knows and does it. The list to pick
 //! from (`crate::prompt_list`) opens from a pane's menu ("Prompts…") and by its key
 //! (`OpenPrompts`); `UsePrompt` (`--actions`) goes without it.
@@ -10,16 +10,16 @@ use gpui::{
     Action, AnyElement, App, AppContext, ClickEvent, Context, Entity, ScrollHandle, Window,
     actions, div, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::layout::{self, PaneId};
-use manifold_pulse::prompts::{
+use schemars::JsonSchema;
+use serde::Deserialize;
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::layout::{self, PaneId};
+use trunkr_pulse::prompts::{
     CLIPBOARD, Delivery, Prompt, SELECTION, agent_text, delivery, fill, library_dir, list,
     mark_used, recent, search, text_of, unfilled,
 };
-use manifold_pulse::queue;
-use manifold_ui::{PickerRow, ScrollArea, hsla, toast, toast_refused, toast_result};
-use schemars::JsonSchema;
-use serde::Deserialize;
+use trunkr_pulse::queue;
+use trunkr_ui::{PickerRow, ScrollArea, hsla, toast, toast_refused, toast_result};
 
 use super::Workspace;
 use super::send::{Sent, press_enter};
@@ -273,7 +273,7 @@ impl Workspace {
                     .id(("prompts-column-pick", at))
                     .debug_selector(move || format!("prompts-column-row-{at}"))
                     .mx(px(4.0))
-                    .rounded(manifold_ui::rpx(6.0))
+                    .rounded(trunkr_ui::rpx(6.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(hsla(t.hover)))
                     .on_click(cx.listener(move |ws, _: &ClickEvent, window, cx| {
@@ -310,16 +310,16 @@ mod tests {
     use gpui::{
         ClipboardEntry, ClipboardItem, Entity, ExternalPaths, TestAppContext, VisualTestContext,
     };
-    use manifold_core::layout::{PaneId, Tabs};
-    use manifold_core::palette::ThemeId;
-    use manifold_core::shell::PaneLaunch;
-    use manifold_pulse::prompts::create;
-    use manifold_pulse::send::SUBMIT_GAP_MS;
-    use manifold_pulse::{Key, PulseInfo, Status};
     use serde_json::json;
     use std::path::Path;
     use std::time::Duration;
     use tempfile::TempDir;
+    use trunkr_core::layout::{PaneId, Tabs};
+    use trunkr_core::palette::ThemeId;
+    use trunkr_core::shell::PaneLaunch;
+    use trunkr_pulse::prompts::create;
+    use trunkr_pulse::send::SUBMIT_GAP_MS;
+    use trunkr_pulse::{Key, PulseInfo, Status};
 
     const PANE: PaneId = 1;
 
@@ -331,7 +331,7 @@ mod tests {
         let file = load_isolated(dir);
         let launcher = crate::launch::Launcher::new(&file.config, None, None);
         cx.update(|cx| {
-            manifold_ui::init(cx);
+            trunkr_ui::init(cx);
             cx.set_global(AppConfig(file));
         });
         cx.executor().allow_parking();
@@ -341,7 +341,7 @@ mod tests {
             let shell = Shell::start_pane(
                 Err(none()),
                 Some(none()),
-                manifold_core::theme_file::Palette::builtin(ThemeId::default()),
+                trunkr_core::theme_file::Palette::builtin(ThemeId::default()),
             )
             .unwrap();
             let shells = vec![(PANE, PaneLaunch::default(), shell)];
@@ -610,7 +610,7 @@ mod tests {
         let at = gpui::point(gpui::px(0.0), gpui::px(0.0));
         let items = cx.update(|_, cx| view.update(cx, |ws, cx| ws.header_menu_items(PANE, at, cx)));
         let open = items.into_iter().find_map(|item| match item {
-            manifold_ui::MenuItem::Item { label, on_select, .. }
+            trunkr_ui::MenuItem::Item { label, on_select, .. }
                 if label.as_ref() == "Prompts\u{2026}" =>
             {
                 Some(on_select)
@@ -632,7 +632,7 @@ mod tests {
     /// same key closes it again.
     #[gpui::test]
     fn the_prompt_key_opens_the_list_and_closes_it(cx: &mut TestAppContext) {
-        use manifold_core::keybindings::Action as KeyAction;
+        use trunkr_core::keybindings::Action as KeyAction;
         let dir = TempDir::new().unwrap();
         save(dir.path(), "Fix it");
         let (view, cx) = setup(dir.path(), cx);
@@ -798,7 +798,7 @@ mod tests {
     /// The prompts in a pane beside the terminal (#940).
     fn place_prompts(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
         cx.simulate_resize(gpui::size(gpui::px(1200.0), gpui::px(800.0)));
-        let block = manifold_core::window_layout::Block::Prompts;
+        let block = trunkr_core::window_layout::Block::Prompts;
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_block_pane(block, window, cx)));
         draw(cx);
     }

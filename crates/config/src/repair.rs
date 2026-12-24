@@ -5,10 +5,10 @@
 //! when it is set again, a new key goes last), and a key is dropped with `shift_remove` — a plain
 //! `remove` moves the last key into the hole.
 
-use manifold_core::keybindings::sanitize_overrides;
-use manifold_core::motion;
-use manifold_core::notice_place::{self, NoticePlace};
 use serde_json::{Map, Value, json};
+use trunkr_core::keybindings::sanitize_overrides;
+use trunkr_core::motion;
+use trunkr_core::notice_place::{self, NoticePlace};
 
 /// Stamped on every repaired config.
 pub const CONFIG_VERSION: u64 = 1;
@@ -312,9 +312,9 @@ mod tests {
     /// The ids the repair keeps are exactly the themes the app has.
     #[test]
     fn theme_ids_are_the_apps() {
-        assert_eq!(THEMES, manifold_core::palette::ThemeId::ALL.map(|t| t.id()));
+        assert_eq!(THEMES, trunkr_core::palette::ThemeId::ALL.map(|t| t.id()));
     }
-    const FIXTURE: &str = include_str!("../tests/fixtures/electron-config.json");
+    const FIXTURE: &str = include_str!("../tests/fixtures/config.json");
 
     fn r(v: Value) -> Config {
         repair(&v, WIN)
@@ -796,7 +796,7 @@ mod tests {
     }
 
     #[test]
-    fn a_valid_electron_config_is_unchanged() {
+    fn a_valid_config_is_unchanged() {
         assert_eq!(to_pretty(&Value::Object(repair(&fixture(), WIN))), FIXTURE.trim_end());
     }
 }

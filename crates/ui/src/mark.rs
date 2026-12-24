@@ -2,7 +2,7 @@
 //! states read apart without their colours too. Which state takes which shape is the caller's.
 
 use gpui::{AnyElement, Div, FontWeight, div, prelude::*, px, svg};
-use manifold_core::chrome::{Rgba, tokens};
+use trunkr_core::chrome::{Rgba, tokens};
 
 use crate::hsla;
 
@@ -87,12 +87,12 @@ pub fn badge(colour: Rgba, ground: Rgba) -> Div {
 #[cfg(test)]
 mod tests {
     use super::{MarkShape, mark_colour};
-    use manifold_core::chrome::Rgba;
-    use manifold_core::contrast::{contrast_ratio, relative_luminance};
-    use manifold_core::palette::{Rgb, ThemeId};
+    use trunkr_core::chrome::Rgba;
+    use trunkr_core::contrast::{contrast_ratio, relative_luminance};
+    use trunkr_core::palette::{Rgb, ThemeId};
 
     const OUTLINES: [MarkShape; 3] = [MarkShape::Arc, MarkShape::Ring, MarkShape::Target];
-    /// Pulse's state colours (`manifold_pulse::Status::color`, `APPROVAL_COLOR`): working, needs
+    /// Pulse's state colours (`trunkr_pulse::Status::color`, `APPROVAL_COLOR`): working, needs
     /// you, done, idle, ended, needs approval.
     const STATES: [u32; 6] = [0x5fa3a3, 0xd9b06c, 0x6c9ed9, 0x6e6e6e, 0xc96e6e, 0xe0863a];
 

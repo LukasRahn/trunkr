@@ -11,14 +11,20 @@ cargo fmt --check
 ```
 
 These are what CI runs. On a Mac without Xcode, build the helpers alone
-(`-p manifold_askpass -p manifold_holder`) and the app with the features in the README: the
+(`-p trunkr_askpass -p trunkr_holder`) and the app with the features in the README: the
 workspace build compiles gpui's shaders with Xcode's `metal`.
 
 ## Run without touching your own setup
 
-Settings live in `manifold-native/manifold.config.json` in the OS config folder (`%APPDATA%` on
-Windows, `~/Library/Application Support` on macOS, `~/.config` on Linux). Pass
-`--data-dir <folder>` to keep a test run away from your real config.
+Settings live in the app's data folder in the OS config folder (`%APPDATA%` on Windows,
+`~/Library/Application Support` on macOS, `~/.config` on Linux). The names of that folder and of
+everything else the app stores are in `crates/core/src/names.rs`. Pass `--data-dir <folder>` to
+keep a test run away from your real config.
+
+A debug build then works in `<folder>/home` instead of your home folder too: its panes' shells,
+git and agents find that one, without your logins and dotfiles. `TRUNKR_TEST_HOME=<folder>` names
+another home, for a run and for the tests (which otherwise take one in the temp folder), and
+`--real-home` keeps yours. A release build knows neither.
 
 ## Options for testing
 

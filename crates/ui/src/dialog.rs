@@ -1,7 +1,7 @@
 //! Dialogs: a dimmed backdrop, a card with title, text, optional content and buttons on the right.
 //! Esc, a click on the backdrop and the ✕ dismiss; Enter takes the focused button or the default
 //! one; Tab stays inside; only the top dialog acts; the focus goes back where it was. The safety
-//! rule (no destructive dismissal or default) is `manifold_core::dialog::check_safe_defaults`.
+//! rule (no destructive dismissal or default) is `trunkr_core::dialog::check_safe_defaults`.
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -11,8 +11,8 @@ use gpui::{
     ScrollHandle, SharedString, WeakEntity, WeakFocusHandle, Window, actions, div, prelude::*, px,
     relative,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::dialog::{ChoiceKind, ChoiceSpec, check_safe_defaults, enter_target};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::dialog::{ChoiceKind, ChoiceSpec, check_safe_defaults, enter_target};
 
 use crate::motion::{self, Curve, Side};
 use crate::overlay::OverlayHost;
@@ -360,7 +360,7 @@ impl Render for DialogView {
             .flex()
             .items_center()
             .justify_center()
-            .bg(hsla(manifold_core::chrome::BACKDROP))
+            .bg(hsla(trunkr_core::chrome::BACKDROP))
             // Nothing under the backdrop gets the mouse: no click, right-click (the terminal
             // pastes on it), wheel or hover, and of stacked dialogs only the top one.
             .occlude()

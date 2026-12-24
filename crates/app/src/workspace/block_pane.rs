@@ -7,16 +7,14 @@
 use std::collections::HashMap;
 
 use gpui::{AnyElement, Context, StyleRefinement, Window, div, prelude::*, px};
-use manifold_core::chrome::ChromeTheme;
-use manifold_core::flags::Flags;
-use manifold_core::layout::{self, Dir, PaneId};
-use manifold_core::shell::PaneLaunch;
-use manifold_core::window_layout::{Block, is_block_leaf, pane_block};
-use manifold_ui::{
-    Button, ButtonVariant, MenuItem, Pressed, chrome, cut_text, hsla, toast_refused,
-};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use trunkr_core::chrome::ChromeTheme;
+use trunkr_core::flags::Flags;
+use trunkr_core::layout::{self, Dir, PaneId};
+use trunkr_core::shell::PaneLaunch;
+use trunkr_core::window_layout::{Block, is_block_leaf, pane_block};
+use trunkr_ui::{Button, ButtonVariant, MenuItem, Pressed, chrome, cut_text, hsla, toast_refused};
 
 use super::Workspace;
 use super::side_panel::SideTab;
@@ -198,7 +196,7 @@ impl Workspace {
         self.restore();
         let id = self.tabs.next_pane_id();
         if !self.tabs.split(self.active, Dir::Row, id, &PaneLaunch::default()) {
-            return manifold_ui::toast_refused(window, cx, super::NO_ROOM);
+            return trunkr_ui::toast_refused(window, cx, super::NO_ROOM);
         }
         self.tabs.set_block(id, block);
         self.activate(id, window, cx);
@@ -313,16 +311,16 @@ fn note(id: PaneId, text: String, button: Option<AnyElement>, t: &ChromeTheme) -
 #[cfg(test)]
 mod tests {
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
-    use manifold_core::layout::{PaneId, Tabs};
-    use manifold_core::session::Tab;
-    use manifold_core::window_layout::Block;
+    use trunkr_core::layout::{PaneId, Tabs};
+    use trunkr_core::session::Tab;
+    use trunkr_core::window_layout::Block;
 
     use super::super::Workspace;
     use super::super::areas::tests::{draw, window};
     use super::super::side_panel::SideTab;
     use super::{OpenBlockPane, pane_blocks, stays};
-    use manifold_ui::MenuItem;
     use serde_json::json;
+    use trunkr_ui::MenuItem;
 
     fn drawn(selector: String, cx: &mut VisualTestContext) -> bool {
         cx.debug_bounds(Box::leak(selector.into_boxed_str())).is_some()
@@ -435,7 +433,7 @@ mod tests {
 
     fn last_toast(cx: &mut VisualTestContext) -> Option<String> {
         cx.update(|window, cx| {
-            let host = manifold_ui::OverlayHost::for_window(window, cx)?;
+            let host = trunkr_ui::OverlayHost::for_window(window, cx)?;
             host.read(cx).last_toast().map(|text| text.to_string())
         })
     }

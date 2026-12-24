@@ -1,8 +1,7 @@
-//! The Ctrl+K picker (Electron's `launcher.ts`): one field over one list of folders and
-//! favorites, workspaces, SSH targets and actions. What it lists and in which order is
-//! `manifold_core::picker`; this is the card, the keys and the mouse. It lies over the window
-//! beside the workspace's content, as Electron's `#launcher` lies over the page, so no workspace
-//! chord acts while it has the keys. A choice closes it and hands the workspace an action to run.
+//! The Ctrl+K picker: one field over one list of folders and favorites, workspaces, SSH targets and
+//! actions. What it lists and in which order is `trunkr_core::picker`; this is the card, the keys
+//! and the mouse. It lies over the window beside the workspace's content, so no workspace chord
+//! acts while it has the keys. A choice closes it and hands the workspace an action to run.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,24 +12,24 @@ use gpui::{
     ScrollHandle, Stateful, Subscription, WeakFocusHandle, Window, actions, div, prelude::*, px,
     relative,
 };
-use manifold_config::atomic::write_atomic;
-use manifold_config::repair::Config;
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
-use manifold_core::layout::PaneId;
-use manifold_core::picker::{
+use serde_json::{Value, json};
+use trunkr_config::atomic::write_atomic;
+use trunkr_config::repair::Config;
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::layout::PaneId;
+use trunkr_core::picker::{
     ActionDef, ActionState, Entry, Favorite, NEEDS_YOU, OpenPane, Row, SshGroup, SshProfile,
     Target, Workspace, available_actions, build_entries, label_from_cwd, move_selection, push_mru,
     rows, ssh_backspace_fill, start_selection,
 };
-use manifold_core::ssh::{Destination, SshRef, parse_destination};
-use manifold_core::wizard::ssh_ref_json;
-use manifold_core::{ssh, workspaces};
-use manifold_ui::motion::{self, Curve, Side};
-use manifold_ui::text_input_actions::Backspace;
-use manifold_ui::{
+use trunkr_core::ssh::{Destination, SshRef, parse_destination};
+use trunkr_core::wizard::ssh_ref_json;
+use trunkr_core::{ssh, workspaces};
+use trunkr_ui::motion::{self, Curve, Side};
+use trunkr_ui::text_input_actions::Backspace;
+use trunkr_ui::{
     PickerRow, ScrollArea, TextFieldEvent, TextInput, Tip, chrome, hsla, shadow, ui_font,
 };
-use serde_json::{Value, json};
 
 use crate::config::AppConfig;
 use crate::workspace::{
@@ -50,8 +49,8 @@ const PLACEHOLDER: &str = "Search…  (@ SSH, > actions)";
 fn placeholder(switch: Option<PaneId>) -> &'static str {
     if switch.is_some() { "Search SSH targets\u{2026}" } else { PLACEHOLDER }
 }
-/// The recently picked entries, most recent first. Device-local like Electron's localStorage
-/// (`manifold.picker.recent`), not in the config: the config syncs, this is this machine's habit.
+/// The recently picked entries, most recent first. Device-local, not in the
+/// config: the config syncs, this is this machine's habit.
 const MRU_FILE: &str = "picker-recent.json";
 
 /// The picker's keys. Up and Down come here after the field passed them on; `close`, the chord
@@ -110,7 +109,8 @@ impl Picker {
     ) -> Self {
         let actions: Vec<&'static ActionDef> =
             available_actions(state).into_iter().filter(|a| action_for(a.id).is_some()).collect();
-        let hosts = crate::launch::config_hosts(&dirs::home_dir().unwrap_or_default());
+        let hosts =
+            crate::launch::config_hosts(&trunkr_config::paths::home_dir().unwrap_or_default());
         let mut entries = match cx.try_global::<AppConfig>() {
             Some(file) => entries(&file.0.config, &hosts, &actions, panes, switch.is_some()),
             None => entries(&Config::default(), &hosts, &actions, panes, switch.is_some()),
@@ -121,7 +121,7 @@ impl Picker {
                 .iter()
                 .map(|b| (b.id().to_owned(), b.name().to_owned()))
                 .collect();
-            entries.extend(manifold_core::picker::block_pane_entries(&blocks));
+            entries.extend(trunkr_core::picker::block_pane_entries(&blocks));
         }
         let input = cx.new(|cx| {
             let mut input = TextInput::new(false, query, cx);
@@ -218,9 +218,9 @@ impl Picker {
         cx.emit(PickerEvent::Closed(None));
     }
 
-    /// Electron's #1093: on an SSH row reached with the arrows, Backspace puts the
-    /// row's destination into the field to edit, instead of deleting one character. Taken before
-    /// the field sees it; any other Backspace goes on to the field.
+    /// On an SSH row reached with the arrows, Backspace puts the row's destination into the field
+    /// to edit, instead of deleting one character. Taken before the field sees it; any other
+    /// Backspace goes on to the field.
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         let entry = match self.selected.map(|at| &self.rows[at]) {
             Some(Row::Entry(entry)) => Some(entry),
@@ -338,7 +338,7 @@ impl Render for Picker {
             .mt(px(8.0))
             .px(px(10.0))
             .py(px(8.0))
-            .rounded(manifold_ui::rpx(6.0))
+            .rounded(trunkr_ui::rpx(6.0))
             .text_size(px(tokens::UI_FONT_MD))
             .text_color(hsla(t.text_dim))
             .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
@@ -353,7 +353,7 @@ impl Render for Picker {
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::dismiss))
             .capture_action(cx.listener(Self::backspace))
-            // A press anywhere else closes it and goes on to what it hit, as in Electron.
+            // A press anywhere else closes it and goes on to what it hit.
             .on_mouse_down_out(
                 cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(PickerEvent::Closed(None))),
             )
@@ -373,7 +373,7 @@ pub(crate) fn field_box(input: &Entity<TextInput>, focused: bool, t: &ChromeThem
         .bg(hsla(t.bg))
         .border_1()
         .border_color(hsla(if focused { t.border_active } else { t.border }))
-        .rounded(manifold_ui::rpx(6.0))
+        .rounded(trunkr_ui::rpx(6.0))
         .text_size(px(tokens::UI_FONT_LG))
         .text_color(hsla(t.text))
         .child(input.clone())
@@ -413,7 +413,7 @@ pub(crate) fn place_card(
         .bg(hsla(t.bg_elev))
         .border_1()
         .border_color(hsla(t.border))
-        .rounded(manifold_ui::rpx(tokens::RADIUS_LG))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_LG))
         .shadow(vec![shadow(tokens::SHADOW_MODAL)])
         .font_family(ui_font())
         .line_height(relative(tokens::LINE_HEIGHT));
@@ -440,7 +440,7 @@ fn blocked_colour(rows: &[Row], at: usize) -> Option<u32> {
     }
 }
 
-/// A section's heading (Electron's `.st-eyebrow.launcher-section`).
+/// A section's heading.
 pub(crate) fn heading(title: &str, first: bool, colour: Rgba) -> Div {
     div()
         .mt(px(if first { 4.0 } else { 12.0 }))
@@ -473,9 +473,8 @@ fn entry_action(entry: &Entry, switch: Option<PaneId>) -> Option<Box<dyn Action>
     }
 }
 
-/// The app's action for a picker action (Electron's `runPickerAction`); `None` for the ones whose
-/// target is not in the app yet, which the picker then does not list: the side panels' tabs
-/// (#27, #28), and the flagged ones.
+/// The app's action for a picker action; `None` for the ones whose target is not in the app yet,
+/// which the picker then does not list: the side panels' tabs (#27, #28), and the flagged ones.
 fn action_for(id: &str) -> Option<Box<dyn Action>> {
     let action: Box<dyn Action> = match id {
         "new-tab" => Box::new(NewTab),
@@ -502,8 +501,8 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
     Some(action)
 }
 
-/// The entries, read off the config as Electron's `load()` hands them to `buildPickerEntries`.
-/// `ssh_only`: a pane's "All SSH targets…" (#606), which lists nothing else.
+/// The entries, read off the config. `ssh_only`: a pane's "All SSH targets…" (#606), which lists
+/// nothing else.
 fn entries(
     config: &Config,
     config_hosts: &[String],
@@ -562,7 +561,7 @@ fn entries(
                 .unwrap_or_default(),
         })
         .collect();
-    let mut all = build_entries(&manifold_core::picker::Sources {
+    let mut all = build_entries(&trunkr_core::picker::Sources {
         favorites: &favorites,
         recents: &recents,
         workspaces: &workspaces,
@@ -613,7 +612,7 @@ fn save_mru(cx: &App, mru: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_core::picker::ACTIONS;
+    use trunkr_core::picker::ACTIONS;
 
     #[test]
     fn every_action_runs_the_apps_own() {
@@ -734,7 +733,7 @@ mod tests {
         let want = OpenSsh { target: json!({"kind": "profile", "id": "p1"}), name: "core".into() };
         assert!(entry_action(profile, None).unwrap().partial_eq(&want));
         // Typed in, not "Connect to u@127.0.0.1:1".
-        let adhoc = manifold_core::picker::adhoc_entry("u@127.0.0.1:1").unwrap();
+        let adhoc = trunkr_core::picker::adhoc_entry("u@127.0.0.1:1").unwrap();
         let action = entry_action(&adhoc, None).unwrap();
         let open = action.as_any().downcast_ref::<OpenSsh>().unwrap();
         assert_eq!(open.name, "u@127.0.0.1:1");

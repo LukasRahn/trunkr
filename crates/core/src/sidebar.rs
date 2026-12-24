@@ -1,5 +1,4 @@
-//! The two side columns' widths, as Electron bounds and fits them
-//! (`src/shared/side-column-fit.ts`): the sidebar on the left and the right panel (Memory, Files).
+//! The two side columns' widths: the sidebar on the left and the right panel (Memory, Files).
 
 /// The stored widths' bounds: what a drag records and what the config carries.
 pub const SIDEBAR_MIN_WIDTH: f32 = 160.0;
@@ -50,8 +49,8 @@ pub fn fit_side_columns(
 }
 
 /// A drag of the sidebar's divider, beside a panel of stored width `panel` (`None`: hidden). It
-/// starts from the width on screen, as Electron's does (`getBoundingClientRect`), not from the
-/// stored one: a sidebar the window has trimmed moves with the first pixel.
+/// starts from the width on screen, not from the stored one: a sidebar the window has trimmed moves
+/// with the first pixel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SidebarDrag {
     start_x: f32,
@@ -121,7 +120,7 @@ mod tests {
         assert_eq!(fit(0.0, 500.0), 0.0);
     }
 
-    /// `side-column-fit.test.ts`: the panel gives first, the terminal before either minimum.
+    /// The panel gives first, the terminal before either minimum.
     #[test]
     fn with_both_columns_the_panel_gives_first() {
         let fit = |row| fit_side_columns(row, Some(300.0), Some(400.0), 8.0);

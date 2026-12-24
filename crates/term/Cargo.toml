@@ -1,5 +1,5 @@
 [package]
-name = "manifold_term"
+name = "trunkr_term"
 version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
@@ -10,9 +10,9 @@ license.workspace = true
 test-support = []
 
 [dependencies]
-manifold_core = { path = "../core" }
+trunkr_core = { path = "../core" }
 # The Pulse lines' scanner, run on the raw output before alacritty parses it.
-manifold_pulse = { path = "../pulse" }
+trunkr_pulse = { path = "../pulse" }
 alacritty_terminal = "0.26"
 portable-pty = "0.9"
 async-channel = "2"

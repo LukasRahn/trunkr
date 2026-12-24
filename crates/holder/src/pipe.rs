@@ -1,5 +1,5 @@
 //! A holder's address on Windows: a named pipe of this user and SYSTEM only, as the askpass
-//! broker's (`manifold_askpass::winsec`). Both ends are overlapped, so a connection's reader and
+//! broker's (`trunkr_askpass::winsec`). Both ends are overlapped, so a connection's reader and
 //! writer run at once: on a synchronous pipe handle a pending read holds every write back. A
 //! connection is split into a reader, a writer and a [`Closer`] that ends both.
 
@@ -9,8 +9,9 @@ use std::os::windows::io::IntoRawHandle;
 use std::ptr::null_mut;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use trunkr_core::names;
 
-use manifold_askpass::winsec::{Owned, Security, event, owner_sid, user_sid, wide};
+use trunkr_askpass::winsec::{Owned, Security, event, owner_sid, user_sid, wide};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
     ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
@@ -29,13 +30,16 @@ use windows_sys::Win32::System::Threading::{
     INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 
-/// The pipe names of holders: the prefix and 32 lowercase hex digits.
-pub(crate) const PREFIX: &str = r"\\.\pipe\manifold-holder-";
+/// A new holder's pipe name: the prefix and 32 lowercase hex digits.
+pub(crate) fn address(hex: &str) -> String {
+    format!(r"\\.\pipe\{}{hex}", names::HOLDER_PIPE)
+}
 
-/// Whether `address` is exactly such a name: nothing else is ever made or opened.
+/// Whether `address` is exactly an [`address`]: nothing else is ever made or opened.
 /// `\\.\pipe\..\C:\x` would be a file to Win32, `\\.\pipe\..\UNC\host\pipe\x` another machine.
 pub fn is_address(address: &str) -> bool {
-    address.strip_prefix(PREFIX).is_some_and(|hex| {
+    let name = address.strip_prefix(r"\\.\pipe\");
+    name.and_then(|name| name.strip_prefix(names::HOLDER_PIPE)).is_some_and(|hex| {
         hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
 }
@@ -276,17 +280,18 @@ pub fn remove(_address: &str) {}
 
 #[cfg(test)]
 mod tests {
-    use super::is_address;
+    use super::{address, is_address};
+    use trunkr_core::names;
 
     #[test]
     fn only_holder_names_pass() {
         let hex = "0123456789abcdef0123456789abcdef";
-        assert!(is_address(&format!(r"\\.\pipe\manifold-holder-{hex}")));
+        assert!(is_address(&address(hex)));
         for bad in [
-            format!(r"\\.\pipe\manifold-holder-{}", hex.to_uppercase()),
-            format!(r"\\.\pipe\manifold-holder-{hex}0"),
-            format!(r"\\.\pipe\manifold-holder-{hex}\..\..\C:\x"),
-            format!(r"\\.\pipe\manifold-askpass-{hex}"),
+            address(&hex.to_uppercase()),
+            address(&format!("{hex}0")),
+            address(&format!(r"{hex}\..\..\C:\x")),
+            format!(r"\\.\pipe\{}{hex}", names::ASKPASS_PIPE),
             r"\\.\pipe\..\C:\x".to_owned(),
             r"C:\nope.txt".to_owned(),
             String::new(),

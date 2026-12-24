@@ -8,9 +8,9 @@
 
 use crate::manager::{MemoryProblem, MemoryState};
 use crate::payload::{Conflict, Side, js_string, list, truthy};
-use manifold_core::picker::label_from_cwd;
-use manifold_pulse::memory::sync::Wait;
 use serde_json::{Map, Value};
+use trunkr_core::picker::label_from_cwd;
+use trunkr_pulse::memory::sync::Wait;
 
 /// Where the sync stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +67,7 @@ impl Area {
     pub fn fields(self) -> Vec<&'static str> {
         let mut fields = vec![self.key()];
         if self == Area::Workspaces {
-            fields.push(manifold_core::workspace_about::KEY);
+            fields.push(trunkr_core::workspace_about::KEY);
         }
         fields
     }
@@ -326,7 +326,7 @@ fn conflict_target(c: &Conflict, merged: &Value) -> (Area, Option<String>) {
         }
         "workspaces" => Area::Workspaces,
         // An About's clash (#1091) is its workspace's, shown by the workspace's name.
-        manifold_core::workspace_about::KEY => {
+        trunkr_core::workspace_about::KEY => {
             let name = c.id.as_ref().and_then(|id| {
                 list(merged, "workspaces").iter().rev().find(|w| w.get("id") == Some(id))
             });
@@ -454,7 +454,7 @@ pub fn note_label(note: &str) -> &str {
             "this device's sync data cannot be read; if a restart does not help, disable sync here"
         }
         "bad-payload" => {
-            "the synced data is of a newer version or could not be read; update Manifold on \
+            "the synced data is of a newer version or could not be read; update Trunkr on \
              this device"
         }
         "unauthorized" => "the session expired; sign in again",
@@ -616,8 +616,8 @@ pub fn memory_line(m: &MemoryState) -> MemoryLine {
             ),
             MemoryProblem::Newer => line(
                 Level::Error,
-                "Update Manifold",
-                vec!["A newer Manifold synced these notes.".into()],
+                "Update Trunkr",
+                vec!["A newer Trunkr synced these notes.".into()],
             ),
             MemoryProblem::NoKeystore => line(
                 Level::Idle,
@@ -1271,7 +1271,7 @@ mod tests {
         let large = say(MemoryProblem::TooLarge);
         assert!(large.details[0].starts_with("The settings synced."), "{large:?}");
         assert_eq!(say(MemoryProblem::Offline).level, Level::Warn);
-        assert_eq!(say(MemoryProblem::Newer).summary, "Update Manifold");
+        assert_eq!(say(MemoryProblem::Newer).summary, "Update Trunkr");
         assert_eq!(say(MemoryProblem::NoKeystore).level, Level::Idle);
         // One short line each.
         let all = [

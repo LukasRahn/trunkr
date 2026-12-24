@@ -1,7 +1,7 @@
 //! List rows: the settings' account rows and the picker's rows.
 
 use gpui::{AnyElement, App, ElementId, Hsla, SharedString, Window, div, prelude::*, px};
-use manifold_core::chrome::tokens;
+use trunkr_core::chrome::tokens;
 
 use crate::{Tip, chrome, cut_text, hsla, mono_font, ui_font};
 

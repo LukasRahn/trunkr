@@ -4,7 +4,7 @@
              &mut Window,
          ),
      ) -> Result<()> {
-+        // Manifold: a scripted run finds the line here (`Window::painted_text`).
++        // Trunkr: a scripted run finds the line here (`Window::painted_text`).
 +        if window.records_painted_text() {
 +            let bounds = text_bounds(origin, &self.layout, line_height, align, align_width, &[]);
 +            window.note_painted_text(&self.text, bounds, line_height);
@@ -16,7 +16,7 @@
              Some(bounds) => Some(bounds.size.width),
              None => self.layout.wrap_width,
          };
-+        // Manifold: a scripted run finds the line here (`Window::painted_text`).
++        // Trunkr: a scripted run finds the line here (`Window::painted_text`).
 +        if window.records_painted_text() {
 +            let painted = text_bounds(
 +                origin,
@@ -35,7 +35,7 @@
      bounds
  }
  
-+/// Manifold: where a line's glyphs are, the union of its rows as aligned (unlike
++/// Trunkr: where a line's glyphs are, the union of its rows as aligned (unlike
 +/// `line_paint_bounds`, which starts from the unwrapped line's whole width at `origin`).
 +fn text_bounds(
 +    origin: Point<Pixels>,
@@ -78,7 +78,7 @@
      pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
      pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
      pub(crate) cursor_styles: Vec<CursorStyleRequest>,
-+    /// Manifold: the lines of text painted in this frame, while the window records them.
++    /// Trunkr: the lines of text painted in this frame, while the window records them.
 +    pub(crate) painted_text: Vec<PaintedText>,
      #[cfg(any(test, feature = "test-support"))]
      pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
@@ -111,11 +111,11 @@
      #[cfg(feature = "profiler")]
      debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
      pub(crate) a11y: A11y,
-+    /// Manifold: whether painted lines of text are kept ([`Window::record_painted_text`]).
++    /// Trunkr: whether painted lines of text are kept ([`Window::record_painted_text`]).
 +    recording_text: bool,
 +}
 +
-+/// Manifold: a line of text as painted, for a scripted run that clicks on a text or waits for one.
++/// Trunkr: a line of text as painted, for a scripted run that clicks on a text or waits for one.
 +#[derive(Clone, Debug)]
 +pub struct PaintedText {
 +    /// The text the line was shaped from.
@@ -149,7 +149,7 @@
      }
  
      pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
-+        // Manifold: a cached element's text is still on screen, where it was.
++        // Trunkr: a cached element's text is still on screen, where it was.
 +        self.next_frame.painted_text.extend_from_slice(
 +            &self.rendered_frame.painted_text
 +                [range.start.painted_text_index..range.end.painted_text_index],
@@ -161,25 +161,25 @@
          self.a11y.is_active()
      }
  
-+    /// Manifold: keep every line of text painted from the next frame on (or stop), for
++    /// Trunkr: keep every line of text painted from the next frame on (or stop), for
 +    /// [`Window::painted_text`]. Off by default: it costs a little per line.
 +    pub fn record_painted_text(&mut self, on: bool) {
 +        self.recording_text = on;
 +        self.refresh();
 +    }
 +
-+    /// Manifold: the lines of text the last frame painted, in paint order, while
++    /// Trunkr: the lines of text the last frame painted, in paint order, while
 +    /// [`Window::record_painted_text`] is on.
 +    pub fn painted_text(&self) -> &[PaintedText] {
 +        &self.rendered_frame.painted_text
 +    }
 +
-+    /// Manifold: whether painted lines of text are kept, so a line works out its bounds only then.
++    /// Trunkr: whether painted lines of text are kept, so a line works out its bounds only then.
 +    pub(crate) fn records_painted_text(&self) -> bool {
 +        self.recording_text
 +    }
 +
-+    /// Manifold: a line of text is painted at `bounds`, `line_height` a row.
++    /// Trunkr: a line of text is painted at `bounds`, `line_height` a row.
 +    pub(crate) fn note_painted_text(
 +        &mut self,
 +        text: &SharedString,
@@ -206,7 +206,7 @@
          self.simulate_window_visibility_change(self.window, visibility);
      }
  
-+    /// Manifold: an accessibility client connects to the window (see
++    /// Trunkr: an accessibility client connects to the window (see
 +    /// [`TestWindow::simulate_a11y_activation`]); the tree is built from the next frame on.
 +    pub fn simulate_a11y_activation(&mut self) {
 +        self.cx.test_window(self.window).simulate_a11y_activation();
@@ -222,7 +222,7 @@
      appearance: WindowAppearance,
      external_drag_files: Vec<(PathBuf, bool)>,
      start_external_drag_result: bool,
-+    // Manifold: what the window gave its accessibility adapter, for a test to activate it.
++    // Trunkr: what the window gave its accessibility adapter, for a test to activate it.
 +    a11y_callbacks: Option<crate::A11yCallbacks>,
  }
  
@@ -239,7 +239,7 @@
          self.0.lock().external_drag_files.clone()
      }
  
-+    /// Manifold: an accessibility client connects, as a screen reader or a dictation app
++    /// Trunkr: an accessibility client connects, as a screen reader or a dictation app
 +    /// would; from the next frame on the window builds its accessibility tree.
 +    pub fn simulate_a11y_activation(&self) {
 +        let lock = self.0.lock();
@@ -254,7 +254,7 @@
  }
  
  impl PlatformWindow for TestWindow {
-+    // Manifold: kept for `simulate_a11y_activation`.
++    // Trunkr: kept for `simulate_a11y_activation`.
 +    fn a11y_init(&self, callbacks: crate::A11yCallbacks) {
 +        self.0.lock().a11y_callbacks = Some(callbacks);
 +    }

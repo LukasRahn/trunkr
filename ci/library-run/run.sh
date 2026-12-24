@@ -16,17 +16,20 @@
 # Exit 1: the pane's Claude Code did not get the skill and the plugin, or the control did.
 #
 # shortcut: the manifests are copies; once the app's lists move to other commits, copy them again
-# from the website's /library (or point MANIFOLD_LIBRARY_URL at the website).
+# from the website's /library (or point TRUNKR_LIBRARY_URL at the website).
 set -uo pipefail
 CLAUDE_CODE=2.1.325
 app=$(realpath "$1")
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
+. "$here/../names.sh"
+skills=$(stored SKILLS_DIR)
+plugins=$(stored PLUGINS_DIR)
 out=$PWD/library-run
 mkdir -p "$out"
 # An empty home: the app's data folder and the shells' dotfiles stay out of the runner's own.
 HOME=$(mktemp -d)
-export HOME SHELL=/bin/bash
+export HOME TRUNKR_TEST_HOME="$HOME" SHELL=/bin/bash
 unset XDG_CONFIG_HOME
 data=$HOME/data
 site=$HOME/site
@@ -44,7 +47,7 @@ python3 -m http.server 8787 --bind 127.0.0.1 --directory "$site" > "$out/site.lo
 node "$here/api.mjs" 8788 "$out" > "$out/api.log" 2>&1 &
 sleep 2
 
-export MANIFOLD_LIBRARY_URL=http://127.0.0.1:8787 MANIFOLD_DISCORD_OFF=1 CI=1
+export TRUNKR_LIBRARY_URL=http://127.0.0.1:8787 TRUNKR_DISCORD_OFF=1 CI=1
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8788 ANTHROPIC_API_KEY=not-a-key
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1
 export DISABLE_ERROR_REPORTING=1
@@ -73,11 +76,11 @@ shot 30 --actions "$open,settings::InstallLibraryItem={\"kind\":\"skill\",\"id\"
 shot 30 --actions "$open,settings::InstallLibraryItem={\"kind\":\"plugin\",\"id\":\"commit-commands\"}" --keys enter
 {
   echo "== files in the data folder"
-  (cd "$data" && find manifold-skills manifold-plugins -type f 2>&1 | sort)
+  (cd "$data" && find "$skills" "$plugins" -type f 2>&1 | sort)
 } > "$out/installed.txt"
 cat "$out/installed.txt"
 
-# The control: the same claude outside Manifold.
+# The control: the same claude outside Trunkr.
 (cd "$HOME" && claude -p hello --output-format json --no-session-persistence > "$out/control-claude.json" 2>&1)
 mkdir -p "$out/control"
 mv "$out"/request-*.json "$out/control/" 2>/dev/null
@@ -91,12 +94,12 @@ check() {
 pane=$(cat "$out"/request-*.json 2>/dev/null)
 control=$(cat "$out"/control/request-*.json 2>/dev/null)
 {
-  check "$([ -f "$data/manifold-skills/skills/pdf/SKILL.md" ] && echo ok)" "the skill's files are in place"
-  check "$([ -f "$data/manifold-plugins/commit-commands/.claude-plugin/plugin.json" ] && echo ok)" \
+  check "$([ -f "$data/$skills/skills/pdf/SKILL.md" ] && echo ok)" "the skill's files are in place"
+  check "$([ -f "$data/$plugins/commit-commands/.claude-plugin/plugin.json" ] && echo ok)" \
     "the plugin's files are in place"
   check "$([ -n "$control" ] && echo ok)" "the control reached the fake API"
   check "$([ -n "$pane" ] && echo ok)" "the pane's claude reached the fake API"
-  for name in manifold-skills:pdf commit-commands:commit; do
+  for name in "$skills:pdf" commit-commands:commit; do
     check "$(grep -q "$name" <<< "$pane" && echo ok)" "the pane's claude has $name"
     check "$(grep -q "$name" <<< "$control" || echo ok)" "the control has no $name"
   done

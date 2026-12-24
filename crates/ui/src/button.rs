@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, App, ElementId, FocusHandle, FontWeight, KeyBinding, KeyDownEvent, SharedString,
     Window, actions, div, prelude::*, px,
 };
-use manifold_core::chrome::{ChromeTheme, Rgba, tokens};
+use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 
 use crate::hover::{HoverFade, between};
 use crate::{ForcedState, Size, chrome, focus_ring, focus_visible, hsla, ui_font};
@@ -443,7 +443,7 @@ impl RenderOnce for IconButton {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_core::palette::ThemeId;
+    use trunkr_core::palette::ThemeId;
 
     /// #815: a button given a chrome draws in it, not in the window's.
     #[test]

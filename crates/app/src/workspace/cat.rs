@@ -1,4 +1,4 @@
-//! The title-bar cat (#748, `manifold_core::cat`, flag `TITLE_BAR_CAT`): her own view over the
+//! The title-bar cat (#748, `trunkr_core::cat`, flag `TITLE_BAR_CAT`): her own view over the
 //! window's content, under the menus, dialogs and cards, so a frame of hers draws no card again.
 //! She lives in the title bar's free middle (a probe in its spacer) and now and then strolls down
 //! the gap between two side-by-side panes. A loop steps her: every 33 ms while something of her
@@ -15,14 +15,14 @@ use gpui::{
     MouseUpEvent, PathBuilder, PathStyle, Pixels, Point, Render, Stateful, Task, WeakEntity,
     Window, canvas, div, point, prelude::*, px,
 };
-use manifold_core::cat::{self, Agent, AgentState, Cat, Gap, Inputs, Mark, Paint, Picture, Rng};
-use manifold_core::chrome::Rgba;
-use manifold_core::flags::Flags;
-use manifold_core::layout;
-use manifold_core::sound::Sound;
-use manifold_pulse::Status;
-use manifold_ui::{MenuFamily, MenuItem, hsla, motion};
 use serde_json::json;
+use trunkr_core::cat::{self, Agent, AgentState, Cat, Gap, Inputs, Mark, Paint, Picture, Rng};
+use trunkr_core::chrome::Rgba;
+use trunkr_core::flags::Flags;
+use trunkr_core::layout;
+use trunkr_core::sound::Sound;
+use trunkr_pulse::Status;
+use trunkr_ui::{MenuFamily, MenuItem, hsla, motion};
 
 use super::{GUTTER, Workspace};
 use crate::config::set_setting;
@@ -159,7 +159,7 @@ fn gaps_between(cards: &[Bounds<Pixels>], pad: f32) -> Vec<Gap> {
 
 /// When she was petted, on this device: at most once a minute.
 fn save_pet(cx: &mut App) {
-    let now = manifold_core::clock::epoch_now_ms();
+    let now = trunkr_core::clock::epoch_now_ms();
     let saved = crate::config::setting_value(cx, cat::PETTED_KEY).and_then(|v| v.as_u64());
     if saved.is_none_or(|at| now.saturating_sub(at) >= SAVE_PET_MS) {
         set_setting(cx, cat::PETTED_KEY, json!(now));
@@ -187,7 +187,7 @@ impl CatView {
         room: Rc<Cell<Bounds<Pixels>>>,
         cx: &mut Context<Self>,
     ) -> CatView {
-        let now = manifold_core::clock::epoch_now_ms();
+        let now = trunkr_core::clock::epoch_now_ms();
         let petted = crate::config::setting_value(cx, cat::PETTED_KEY).and_then(|v| v.as_u64());
         // Seconds since her last pet here; never petted: a fresh start.
         let unpetted = petted.map_or(0.0, |at| now.saturating_sub(at) as f64 / 1000.0);
@@ -287,7 +287,7 @@ impl CatView {
             MenuItem::Separator,
             MenuItem::item("Hide the cat", |_, cx| set_setting(cx, cat::KEY, json!(false))),
         ];
-        manifold_ui::open_dropdown(window, cx, MenuFamily::Context, at, items);
+        trunkr_ui::open_dropdown(window, cx, MenuFamily::Context, at, items);
     }
 
     /// The box around her own shape, which takes her clicks and stops them: the window's drag
@@ -346,7 +346,7 @@ impl Render for CatView {
     }
 }
 
-/// Paints her marks, in window coordinates as `manifold_core::cat::poses` drew them.
+/// Paints her marks, in window coordinates as `trunkr_core::cat::poses` drew them.
 fn paint(marks: &[Mark], window: &mut Window) {
     let at = |[x, y]: [f32; 2]| point(px(x), px(y));
     for mark in marks {
@@ -373,8 +373,8 @@ mod tests {
     use super::*;
     use crate::workspace::pulse::tests::{set_status, setup};
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
-    use manifold_core::cat::Mode;
-    use manifold_ui::motion::{Mode as MotionMode, Motion};
+    use trunkr_core::cat::Mode;
+    use trunkr_ui::motion::{Mode as MotionMode, Motion};
 
     /// Two side-by-side panes in a wide window in front, her room drawn and her first step done.
     fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
@@ -603,12 +603,12 @@ mod tests {
         assert!(!played(cx).contains(&Sound::Meow), "muted, yet she meowed");
         // The agents' sounds off silence her too.
         cx.update(|_, cx| set_setting(cx, cat::SOUND_KEY, json!(true)));
-        cx.update(|_, cx| set_setting(cx, manifold_core::sound::KEY, json!(false)));
+        cx.update(|_, cx| set_setting(cx, trunkr_core::sound::KEY, json!(false)));
         long_ago(cx);
         click_her(cx);
         click_her(cx);
         assert!(!played(cx).contains(&Sound::Meow), "the sounds are off, yet she meowed");
-        cx.update(|_, cx| set_setting(cx, manifold_core::sound::KEY, json!(true)));
+        cx.update(|_, cx| set_setting(cx, trunkr_core::sound::KEY, json!(true)));
         long_ago(cx);
         click_her(cx);
         click_her(cx);

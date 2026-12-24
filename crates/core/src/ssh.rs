@@ -1,9 +1,10 @@
-//! SSH panes as Electron builds them (`src/shared/ssh-profiles.ts`, `ssh-groups.ts` at 1d9af70f):
-//! the system `ssh` in the pane's pty, no SSH library. Destinations (`[user@]host[:port]`, the one
-//! parser for that text), profiles on the config's own JSON, the one field rule every sink that
-//! spawns ssh applies, the argv, the tmux keep-alive wrapper, `~/.ssh/config` aliases and groups.
+//! SSH panes: the system `ssh` in the pane's pty, no SSH library. Destinations
+//! (`[user@]host[:port]`, the one parser for that text), profiles on the config's own JSON, the one
+//! field rule every sink that spawns ssh applies, the argv, the tmux keep-alive wrapper,
+//! `~/.ssh/config` aliases and groups.
 
 use crate::js::{js_space, js_truthy};
+use crate::names::TMUX_PREFIX;
 use crate::picker::ssh_key;
 use crate::ssh_options;
 use serde_json::{Map, Value, json};
@@ -18,11 +19,10 @@ pub enum SshRef {
 }
 
 impl SshRef {
-    /// A leaf's `ssh` as Electron stores it (`{kind, id}`, `{kind, host}`, `{kind: "adhoc", host,
-    /// user?, port?}`). `None` for any other shape: the pane then refuses ([`ref_refusal`]), it
-    /// never falls back to a local shell. An ad-hoc one is read as `adhocSshProfile` reads it: a
-    /// set user is a non-empty text, a set port an integer 1-65535; the field rule comes at the
-    /// spawn ([`resolve_spawn`]).
+    /// A leaf's `ssh` as it is stored (`{kind, id}`, `{kind, host}`, `{kind: "adhoc", host, user?,
+    /// port?}`). `None` for any other shape: the pane then refuses ([`ref_refusal`]), it never
+    /// falls back to a local shell. An ad-hoc one: a set user is a non-empty text, a set port an
+    /// integer 1-65535; the field rule comes at the spawn ([`resolve_spawn`]).
     pub fn from_json(v: &Value) -> Option<SshRef> {
         let text = |key: &str| v.get(key)?.as_str().map(str::to_owned);
         match v.get("kind")?.as_str()? {
@@ -45,8 +45,8 @@ impl SshRef {
     }
 }
 
-/// Why a leaf's `ssh` that [`SshRef::from_json`] cannot read does not connect: an ad-hoc one in
-/// the ad-hoc words, anything else as a profile that is gone (what Electron's lookup ends in).
+/// Why a leaf's `ssh` that [`SshRef::from_json`] cannot read does not connect: an ad-hoc one in the
+/// ad-hoc words, anything else as a profile that is gone.
 pub fn ref_refusal(v: &Value) -> String {
     if v.get("kind").and_then(Value::as_str) == Some("adhoc") {
         ADHOC_REFUSAL.into()
@@ -86,7 +86,7 @@ impl Destination {
 /// explicit `:x` that is no port, an unclosed bracket, whitespace or a control character, or a
 /// host or user that ssh would read as an option (`-oProxyCommand=…`).
 pub fn parse_destination(dest: &str) -> Option<Destination> {
-    // A control character is Electron's `hasControlChar`: below 32, or DEL.
+    // A control character is below 32, or DEL.
     if dest.chars().any(|c| js_space(c) || c.is_ascii_control()) {
         return None;
     }
@@ -137,11 +137,11 @@ pub fn shell_host(host: &str) -> bool {
     host.chars().any(|c| HOST_SHELL.contains(c) || js_space(c) || c.is_ascii_control())
 }
 
-/// Whether main would connect to an ad-hoc destination (Electron's `adhocSshProfile`): host and
-/// user within 255 UTF-16 units, and the profile field rule — no leading `-`, no control
-/// character, no whitespace or shell character in the host, a user with plain spaces between
-/// words only and no `"` (Windows' argv flattening splits a quoted element at its spaces). Nothing
-/// is repaired: a repaired destination is a different host than the one typed.
+/// Whether main would connect to an ad-hoc destination: host and user within 255 UTF-16 units, and
+/// the profile field rule — no leading `-`, no control character, no whitespace or shell character
+/// in the host, a user with plain spaces between words only and no `"` (Windows' argv flattening
+/// splits a quoted element at its spaces). Nothing is repaired: a repaired destination is a
+/// different host than the one typed.
 pub fn adhoc_allowed(d: &Destination) -> bool {
     let len = |s: &str| s.encode_utf16().count();
     let host_ok = (1..=ADHOC_FIELD_MAX).contains(&len(&d.host))
@@ -190,7 +190,7 @@ fn field<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
 
-/// A string field that is set: Electron tests them for truthiness, so `""` is unset too.
+/// A string field that is set: `""` is unset too.
 fn set<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     field(p, key).filter(|s| !s.is_empty())
 }
@@ -332,7 +332,7 @@ pub const CONNECT_TIMEOUT: [&str; 2] = ["-o", "ConnectTimeout=15"];
 
 /// The argv for the system ssh (without the program), destination last. A profile's own options
 /// come first, since OpenSSH keeps the first value it gets (a user's ServerAliveInterval beats
-/// Manifold's), then `defaults`, then what the fields say. `IdentitiesOnly` only with a key file
+/// Trunkr's), then `defaults`, then what the fields say. `IdentitiesOnly` only with a key file
 /// that is on this device (`key_exists`): without it ssh offers every agent key first and a server
 /// at MaxAuthTries cuts the connection; with the file missing here it would offer none at all. A
 /// key file known not to be here ([`key_checkable`], a profile synced from another device) gets
@@ -359,9 +359,9 @@ pub fn build_args(p: &Value, key_exists: &dyn Fn(&str) -> bool, defaults: &[&str
     args
 }
 
-/// The `-p` value as Electron's `String(p.port)` writes any truthy port. A port ssh cannot read
-/// (a hand-edited `"22x"` or `22.5`) makes ssh fail visibly, never quietly connect to 22, where a
-/// stored password would then be offered.
+/// The `-p` value, whatever the port is. A port ssh cannot read (a hand-edited `"22x"` or `22.5`)
+/// makes ssh fail visibly, never quietly connect to 22, where a stored password would then be
+/// offered.
 pub(crate) fn port_arg(p: &Value) -> Option<String> {
     let port = p.get("port").filter(|v| js_truthy(v))?;
     Some(match port {
@@ -375,8 +375,8 @@ pub(crate) fn port_arg(p: &Value) -> Option<String> {
     })
 }
 
-/// A profile's `user@host:port`, parts left out when unset (Electron's `sshDestinationText` on the
-/// profile's own JSON): [`Destination::text`] for a port the profile may hold in any shape.
+/// A profile's `user@host:port`, parts left out when unset: [`Destination::text`] for a port the
+/// profile may hold in any shape.
 pub fn profile_destination(p: &Value) -> String {
     let host = field(p, "host").unwrap_or_default();
     let port = port_arg(p);
@@ -388,7 +388,7 @@ pub fn profile_destination(p: &Value) -> String {
 /// An ssh the app starts without a terminal (or a test's stand-in), one builder for all of them
 /// (#866): `program` with `args` and `env` (`None`: removed), no console window on Windows, a
 /// session of its own elsewhere (`own_session`). Its stdio is the caller's; one that must not
-/// outlive the app is spawned through `manifold_askpass::tether::spawn`.
+/// outlive the app is spawned through `trunkr_askpass::tether::spawn`.
 pub fn hidden_command(
     program: &std::path::Path,
     args: &[String],
@@ -434,7 +434,7 @@ pub fn is_valid_session_id(id: &str) -> bool {
 
 /// What the keep-alive wrapper prints when it re-attaches to a running session (#1185): the init
 /// guard then types nothing, since whatever the commands were for already runs there.
-pub const REATTACH_MARKER: &str = "[Manifold] Re-attached";
+pub const REATTACH_MARKER: &str = "[Trunkr] Re-attached";
 
 /// The remote command of a keep-alive pane, as one argv element: `tmux new-session -A` creates or
 /// attaches, after `has-session` said which (echoed as two words, so the command line itself never
@@ -445,14 +445,14 @@ pub fn keep_alive_command(session_id: &str) -> Option<String> {
     if !is_valid_session_id(session_id) {
         return None;
     }
-    let s = format!("manifold-{session_id}");
+    let s = format!("{TMUX_PREFIX}{session_id}");
     Some(format!(
         concat!(
             "sh -c 'command -v tmux >/dev/null 2>&1 && ",
             "{{ tmux has-session -t {s} 2>/dev/null && ",
-            "echo \"[Manifold]\" \"Re-attached to the running tmux session.\"; ",
+            "echo \"[Trunkr]\" \"Re-attached to the running tmux session.\"; ",
             "exec tmux new-session -A -s {s}; }}",
-            " || {{ echo \"[Manifold] tmux not found on this host - session will NOT persist.\"; ",
+            " || {{ echo \"[Trunkr] tmux not found on this host - session will NOT persist.\"; ",
             "exec \"${{SHELL:-sh}}\" -l; }}'"
         ),
         s = s
@@ -466,7 +466,7 @@ pub fn keep_alive_command(session_id: &str) -> Option<String> {
 pub fn parse_config_hosts(content: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in content.lines().map(|l| l.trim_matches(js_space)) {
-        // Electron's `(.*)$` cannot cross a lone CR or a Unicode line end: such a line is skipped.
+        // A line with a lone CR or a Unicode line end in it is skipped.
         if line.starts_with('#') || line.contains(['\r', '\u{2028}', '\u{2029}']) {
             continue;
         }
@@ -515,13 +515,13 @@ fn copy_name(base: &str, existing: &[&str]) -> String {
 
 /// On a profile without a stored password: the user removed it by hand. Without this a device that
 /// merely lost its `passwordEnc` looks the same in Settings Sync, which must heal that one and let
-/// this one go (`manifold_sync::payload::apply`). It names what it removed by the [`SECRET_ID`]
+/// this one go (`trunkr_sync::payload::apply`). It names what it removed by the [`SECRET_ID`]
 /// beside it, so it takes that copy and no newer one, whatever order the devices sync in.
 pub const SECRET_REMOVED: &str = "secretRemoved";
 
 /// Which password a profile holds: a password saved over an existing profile gets its own, and it
-/// stays with that password on every device. One saved with a new profile, from before this field
-/// or from Electron has none, and Electron or an older build drops it when it edits the profile.
+/// stays with that password on every device. One saved with a new profile or from before this field
+/// has none, and an older build drops it when it edits the profile.
 pub const SECRET_ID: &str = "secretId";
 
 /// What the profile form saves: the whole truth for these fields, an empty one dropped.
@@ -541,8 +541,8 @@ pub struct ProfilePatch<'a> {
     pub extra_options: &'a [String],
 }
 
-/// The profiles with `id` replaced by `patch`: a fresh object in Electron's key order. The list
-/// as it was for an unknown id or a patch that breaks the field rule.
+/// The profiles with `id` replaced by `patch`: a fresh object, the keys in their order. The list as
+/// it was for an unknown id or a patch that breaks the field rule.
 pub fn update_profile(profiles: &[Value], id: &str, patch: &ProfilePatch) -> Vec<Value> {
     let Some(idx) = profiles.iter().position(|p| field(p, "id") == Some(id)) else {
         return profiles.to_vec();
@@ -598,8 +598,7 @@ pub fn update_profile(profiles: &[Value], id: &str, patch: &ProfilePatch) -> Vec
 }
 
 /// A copy of profile `id` under `new_id` and a free "… (copy)" name, every field kept, the stored
-/// password too (Electron passes a marker instead, since its renderer never holds the ciphertext;
-/// here nothing crosses a process boundary). `None` for an unknown id.
+/// password too. `None` for an unknown id.
 pub fn duplicate_profile(profiles: &[Value], id: &str, new_id: &str) -> Option<Value> {
     let source = profiles.iter().find(|p| field(p, "id") == Some(id))?;
     let names: Vec<&str> = profiles.iter().filter_map(|p| field(p, "name")).collect();
@@ -747,8 +746,8 @@ pub struct MenuChoice {
     pub current: bool,
 }
 
-/// A pane's target menu (Electron's `onSshChoices`): the local terminal, the pane's own ad-hoc
-/// destination (in no list, so listed as itself), then every target. `current`: the leaf's `ssh`.
+/// A pane's target menu: the local terminal, the pane's own ad-hoc destination (in no list, so
+/// listed as itself), then every target. `current`: the leaf's `ssh`.
 pub fn menu_choices(current: Option<&Value>, targets: &[Target]) -> Vec<MenuChoice> {
     let own = current.and_then(SshRef::from_json);
     let mut choices = vec![MenuChoice {
@@ -934,7 +933,7 @@ pub fn spawn_refusal(reference: &SshRef, profiles: &[Value]) -> String {
         return NO_PROFILE.into();
     };
     if let Some(problem) = ssh_options::list_problem(p.get("extraOptions")) {
-        return format!("This SSH profile has an option Manifold does not run ({problem}). {EDIT}");
+        return format!("This SSH profile has an option Trunkr does not run ({problem}). {EDIT}");
     }
     if field(p, "identityFile").is_some_and(network_key) {
         return format!("This SSH profile's key is on a network share. {EDIT}");
@@ -956,8 +955,7 @@ const ADHOC_REFUSAL: &str = concat!(
 
 /// The profiles a group opens, in pane order, and how many of its members name no profile here: a
 /// normal state (a deleted profile, or one a sync has not brought yet), never an error. Two
-/// profiles with one id (hand-edited) resolve to the first, as [`resolve_spawn`] picks it; Electron
-/// takes the last there.
+/// profiles with one id (hand-edited) resolve to the first, as [`resolve_spawn`] picks it.
 pub fn resolve_group<'a>(group: &Value, profiles: &'a [Value]) -> (Vec<&'a Value>, usize) {
     let ids = group.get("memberIds").and_then(Value::as_array);
     let mut members = Vec::new();
@@ -1182,9 +1180,9 @@ mod profile_tests {
         serde_json::to_string(v).unwrap()
     }
 
-    /// The objects Electron writes, keys in its order.
+    /// The objects as they are stored, the keys in their order.
     #[test]
-    fn update_duplicate_and_group_keep_electrons_key_order() {
+    fn update_duplicate_and_group_keep_the_key_order() {
         let list = [json!({"x": 1, "passwordEnc": "e", "name": "web", "host": "h", "id": "p1"})];
         let options = ["Compression=yes".to_string()];
         let patch = ProfilePatch {
@@ -1247,9 +1245,9 @@ mod profile_tests {
         assert!(off[0].get("keepAlive").is_none() && off[0].get("initCommand").is_none());
     }
 
-    /// As Electron's `String(p.port)`: a port ssh cannot read fails visibly, never becomes 22.
+    /// A port ssh cannot read fails visibly, never becomes 22.
     #[test]
-    fn odd_ports_and_keep_alive_values_behave_as_in_electron() {
+    fn odd_ports_and_keep_alive_values_are_taken_as_they_are() {
         let port = |v: Value| args(&with(base(), "port", v));
         assert_eq!(port(json!("2222")), ["-p", "2222", "example.com"]);
         assert_eq!(port(json!("22x")), ["-p", "22x", "example.com"]);
@@ -1454,7 +1452,9 @@ mod profile_tests {
         assert!(tmux.args.join(" ").contains("-o ConnectTimeout=15"));
         let n = tmux.args.len();
         assert_eq!(tmux.args[n - 2], "example.com");
-        assert!(tmux.args[n - 1].contains("tmux new-session -A -s manifold-abc12345"));
+        assert!(
+            tmux.args[n - 1].contains(&format!("tmux new-session -A -s {TMUX_PREFIX}abc12345"))
+        );
         for (p, id) in [(base(), Some("abc12345")), (ka.clone(), None), (ka, Some("BAD ID"))] {
             let args = resolve_spawn(&profile("p1"), &[p], id, &no_key).unwrap().args;
             assert_eq!(args.last().unwrap(), "example.com");
@@ -1467,12 +1467,13 @@ mod profile_tests {
     fn the_keep_alive_wrapper_is_exactly_this_one_liner() {
         let want = concat!(
             "sh -c 'command -v tmux >/dev/null 2>&1 && ",
-            "{ tmux has-session -t manifold-abc12345 2>/dev/null && ",
-            "echo \"[Manifold]\" \"Re-attached to the running tmux session.\"; ",
-            "exec tmux new-session -A -s manifold-abc12345; }",
-            " || { echo \"[Manifold] tmux not found on this host - session will NOT persist.\"; ",
+            "{ tmux has-session -t <session> 2>/dev/null && ",
+            "echo \"[Trunkr]\" \"Re-attached to the running tmux session.\"; ",
+            "exec tmux new-session -A -s <session>; }",
+            " || { echo \"[Trunkr] tmux not found on this host - session will NOT persist.\"; ",
             "exec \"${SHELL:-sh}\" -l; }'"
-        );
+        )
+        .replace("<session>", &format!("{TMUX_PREFIX}abc12345"));
         let cmd = keep_alive_command("abc12345").unwrap();
         assert_eq!(cmd, want);
         assert_eq!(cmd.matches('\'').count(), 2);
@@ -1720,7 +1721,7 @@ mod profile_tests {
         assert_eq!(gone, "SSH profile no longer exists. Pick another target for this pane");
         let bad_option = with(base(), "extraOptions", json!(["-o ProxyCommand=sh"]));
         let option = spawn_refusal(&profile("p1"), &[bad_option]);
-        let want = "This SSH profile has an option Manifold does not run (SSH option not allowed: \
+        let want = "This SSH profile has an option Trunkr does not run (SSH option not allowed: \
                     ProxyCommand). Edit it in Settings";
         assert_eq!(option, want);
         let fields = spawn_refusal(&profile("p1"), &[with(base(), "host", json!("-x"))]);

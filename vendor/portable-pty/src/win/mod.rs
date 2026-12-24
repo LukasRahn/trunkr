@@ -15,7 +15,7 @@ pub mod conpty;
 mod procthreadattr;
 mod psuedocon;
 
-// Manifold: which conpty.dll the process uses, set before its first pseudoconsole.
+// Trunkr: which conpty.dll the process uses, set before its first pseudoconsole.
 pub use psuedocon::use_conpty_dll;
 
 use filedescriptor::OwnedHandle;

@@ -1,6 +1,5 @@
-// Publish one platform of a release to GitHub Releases (Electron's scripts/publish-github-release.mjs at
-// 1d9af70f, #1190 there): the public repository that is the update feed of BOTH apps and the
-// download page. release.yml's `publish` and `publish-mac` jobs run it with the signed manifest and the artifacts:
+// Publish one platform of a release to GitHub Releases: the public repository that is the app's
+// update feed and the download page. release.yml's `publish` and `publish-mac` jobs run it with the signed manifest and the artifacts:
 //
 //   node ci/installer/publish-github-release.mjs <tag> <signed-manifest> <artifact>...
 //   env: GH_TOKEN (the RELEASES_REPO_TOKEN secret), RELEASES_REPO (owner/name)
@@ -14,14 +13,14 @@
 //   3. the release is promoted — pre-release flag off and marked "Latest", in one call — but only
 //      once it carries ALL of FEED_MANIFESTS and is not older than the current Latest.
 //
-// (3) is Electron's design, kept: "Latest" is the one flag every client follows, and a release
+// Why (3): "Latest" is the one flag every client follows, and a release
 // that is Latest while a platform's manifest is missing is a 404 for that platform's clients. This
 // repository builds no Linux release yet (#35), so a release from here stays a
 // pre-release until somebody decides by hand to make it live without them:
-// `gh release edit <tag> --repo <repo> --prerelease=false --latest`. Every client, Electron's
-// included, keeps seeing the previous release until then.
+// `gh release edit <tag> --repo <repo> --prerelease=false --latest`. Every client
+// keeps seeing the previous release until then.
 //
-// A PRE-RELEASE, and NOT `gh release create --latest=false`: measured by Electron against the real
+// A PRE-RELEASE, and NOT `gh release create --latest=false`: measured against the real
 // repository (2026-10-13), as long as no release was ever marked Latest explicitly GitHub answers
 // `releases/latest` with the newest non-prerelease release, whatever `--latest=false` said. A
 // pre-release is never Latest under either of GitHub's rules. Do not "simplify" this back.
@@ -176,7 +175,7 @@ export function manifestProblem({ manifestText, version, assetPaths }) {
   return artifactMismatch(artifact, feed)
 }
 
-// One section per kind, in this order (Electron's). A kind with no notes gets no heading.
+// One section per kind, in this order. A kind with no notes gets no heading.
 const NOTE_SECTIONS = [
   { kind: 'feature', heading: '✨ New' },
   { kind: 'improvement', heading: '⚡ Improved' },
@@ -197,10 +196,10 @@ const noteLine = (note) => (note.body ? `- **${note.title}.** ${note.body}` : `-
 const downloadsBlock = (v) => [
   '### Downloads',
   '',
-  `- **Windows:** \`Manifold-${v}-setup.exe\``,
-  `- **macOS (Apple Silicon and Intel):** \`Manifold-${v}-universal.dmg\`. First start: System Settings → Privacy & Security → Open Anyway.`,
+  `- **Windows:** \`Trunkr-${v}-setup.exe\``,
+  `- **macOS (Apple Silicon and Intel):** \`Trunkr-${v}-universal.dmg\`. First start: System Settings → Privacy & Security → Open Anyway.`,
   '',
-  'The `.yml` and `.blockmap` files belong to the in-app updater. On Windows an installed Manifold ' +
+  'The `.yml` and `.blockmap` files belong to the in-app updater. On Windows an installed Trunkr ' +
     'updates itself and checks every update against a signing key built into the app.'
 ].join('\n')
 
@@ -271,8 +270,7 @@ function ghOrThrow(gh, args, what) {
   if (r.status !== 0) throw new Error(`${what} failed: ${errorOf(r)}`)
 }
 
-// Race-safe on purpose (Electron's release.yml and release-linux.yml fire on the SAME tag, and a
-// re-run lands here too): the loser's create fails; if the release is there when it looks again,
+// Race-safe on purpose (each platform's job publishes the SAME tag, and a re-run lands here too): the loser's create fails; if the release is there when it looks again,
 // the other run won and this one simply adds its platform. Not a draft: two concurrent
 // --draft creates would produce two drafts for one tag. A PRE-RELEASE (see the header for why
 // `--latest=false` is not enough): it is what keeps an incomplete release from being Latest.
@@ -285,7 +283,7 @@ function ensureRelease(a) {
     return
   }
   const created = a.gh([
-    'release', 'create', a.tag, '--repo', a.repo, '--title', `Manifold ${a.version}`,
+    'release', 'create', a.tag, '--repo', a.repo, '--title', `Trunkr ${a.version}`,
     '--notes-file', a.notesFile, '--prerelease'
   ])
   if (created.status === 0) {
@@ -389,14 +387,14 @@ async function main() {
   if (notes === null) {
     refuse(`the CHANGELOG (crates/core/src/onboarding.rs) has no entry for ${version}. The release bump adds it; a tag on a commit without one must not get an empty public release page.`)
   }
-  const notesFile = join(mkdtempSync(join(tmpdir(), 'manifold-release-notes-')), 'notes.md')
+  const notesFile = join(mkdtempSync(join(tmpdir(), 'trunkr-release-notes-')), 'notes.md')
   writeFileSync(notesFile, notes, 'utf8')
   const result = publishRelease({ tag, version, repo, manifestPath, assetPaths, notesFile, gh: runGh, log: console.log })
   console.log(`published ${basename(manifestPath)} for ${tag} to https://github.com/${repo}/releases/tag/${tag}` +
     (result.latest ? ' — live (Latest)' : ' — not promoted by this run'))
 }
 
-// import.meta.url is this file's REALPATH, process.argv[1] whatever form invoked it (Electron #706).
+// import.meta.url is this file's REALPATH, process.argv[1] whatever form invoked it.
 /** @param {string} p */
 function realFileUrl(p) {
   let real = p

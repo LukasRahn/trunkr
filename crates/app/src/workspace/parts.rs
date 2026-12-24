@@ -13,8 +13,8 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, IntoElement, Render, StyleRefinement, WeakEntity,
     Window, div,
 };
-use manifold_core::layout::PaneId;
-use manifold_ui::chrome;
+use trunkr_core::layout::PaneId;
+use trunkr_ui::chrome;
 
 use super::Workspace;
 

@@ -8,11 +8,11 @@
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Window};
-use manifold_core::agent_tools::Outcome;
-use manifold_core::clock::epoch_now_ms;
-use manifold_core::layout::PaneId;
-use manifold_pulse::wait::{WaitKind, wait_kind_of};
-use manifold_pulse::{Key, PulseInfo, Status};
+use trunkr_core::agent_tools::Outcome;
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::layout::PaneId;
+use trunkr_pulse::wait::{WaitKind, wait_kind_of};
+use trunkr_pulse::{Key, PulseInfo, Status};
 
 use super::Workspace;
 use super::send::{Sent, send_line};
@@ -117,7 +117,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(main) = self.main_window.downcast::<Workspace>() else {
-            let _ = reply.try_send(Outcome::error(manifold_core::agent_tools::UNREACHABLE));
+            let _ = reply.try_send(Outcome::error(trunkr_core::agent_tools::UNREACHABLE));
             return;
         };
         // Both panes as they are now: a session started in either since gets nothing of this one.

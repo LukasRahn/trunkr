@@ -10,7 +10,7 @@
 //! agent reports itself (the hook, OpenCode's plugin) wins: a program's is taken only where none
 //! speaks, as Codex's title is ([`crate::title`]).
 
-use manifold_core::osc::forgiving_base64;
+use trunkr_core::osc::forgiving_base64;
 
 use crate::{Agent, Key, MAX_DETAIL, PulseInfo, Status, clamp_str};
 

@@ -1,15 +1,14 @@
-//! The question before a paste that would send several lines (Electron's `paste-confirm.ts`,
-//! #1030 there): a shell runs each line, an agent takes each as a prompt of its own, and neither
-//! can be taken back. A control key in it asks too. Which pastes ask is `manifold_core::paste`.
+//! The question before a paste that would send several lines: a shell runs each line, an agent takes each as a prompt of its own, and neither
+//! can be taken back. A control key in it asks too. Which pastes ask is `trunkr_core::paste`.
 
 use gpui::{
     App, Context, IntoElement, Render, SharedString, Window, div, prelude::*, px, relative,
 };
-use manifold_core::chrome::tokens;
-use manifold_core::paste::{
+use trunkr_core::chrome::tokens;
+use trunkr_core::paste::{
     PREVIEW_LINE_LENGTH, PREVIEW_LINES, paste_line_count, paste_preview_lines, show_controls,
 };
-use manifold_ui::{Choice, ChoiceKind, DialogOptions, chrome, hsla, open_dialog};
+use trunkr_ui::{Choice, ChoiceKind, DialogOptions, chrome, hsla, open_dialog};
 
 /// The answers: "Always paste" is "paste, and stop asking" — the caller turns the question off.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -19,7 +18,7 @@ pub enum Answer {
     Paste,
 }
 
-/// The first lines of the paste (`.paste-pre`) and how many more there are (`.paste-more`).
+/// The first lines of the paste and how many more there are.
 struct Preview {
     lines: SharedString,
     hidden: usize,
@@ -46,11 +45,11 @@ impl Render for Preview {
                     .bg(hsla(t.bg_active))
                     .border_1()
                     .border_color(hsla(t.border_active))
-                    .rounded(manifold_ui::rpx(8.0))
+                    .rounded(trunkr_ui::rpx(8.0))
                     .text_color(hsla(t.text_dim))
                     .text_size(px(tokens::UI_FONT_SM))
                     .line_height(relative(1.45))
-                    .font_family(manifold_ui::mono_font())
+                    .font_family(trunkr_ui::mono_font())
                     .child(self.lines.clone()),
             )
             .children(more.map(|more| {

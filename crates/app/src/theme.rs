@@ -5,13 +5,13 @@
 use std::sync::Arc;
 
 use gpui::{App, Global};
-use manifold_config::repair::Config;
-use manifold_core::chrome::{ChromeTheme, Rgba};
-use manifold_core::frame_size::{FrameMetrics, FrameSize};
-use manifold_core::palette::ThemeId;
-use manifold_core::theme_file::Palette;
-use manifold_core::theme_style::{Background, Fit, Style};
 use serde_json::Value;
+use trunkr_config::repair::Config;
+use trunkr_core::chrome::{ChromeTheme, Rgba};
+use trunkr_core::frame_size::{FrameMetrics, FrameSize};
+use trunkr_core::palette::ThemeId;
+use trunkr_core::theme_file::Palette;
+use trunkr_core::theme_style::{Background, Fit, Style};
 
 /// The active theme, set before the window opens. New shells start in it. `workspace::SetTheme`
 /// changes it without saving, so it can differ from `AppConfig`'s `settings.theme`.
@@ -49,15 +49,15 @@ pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
         .and_then(|id| cx.try_global::<crate::theme_files::ThemeFiles>()?.look.good.get(id))
         .map(|good| good.style.clone())
         .unwrap_or_default();
-    manifold_ui::init_fonts(cx);
-    manifold_ui::set_style(&style, shown_font(&style, manifold_ui::installed_font));
+    trunkr_ui::init_fonts(cx);
+    trunkr_ui::set_style(&style, shown_font(&style, trunkr_ui::installed_font));
     let image = style.background.as_ref().and_then(image_of);
     let before = cx.try_global::<ActiveTheme>().and_then(|t| t.image.clone());
     if let Some(before) = before.filter(|b| image.as_ref().is_none_or(|i| i.id() != b.id())) {
         free_images(vec![before], cx);
     }
     cx.set_global(ActiveTheme { palette, file, style, image });
-    cx.set_global(manifold_ui::Chrome(palette.chrome));
+    cx.set_global(trunkr_ui::Chrome(palette.chrome));
     cx.refresh_windows();
 }
 
@@ -146,7 +146,7 @@ const MAX_TILES: usize = 400;
 pub fn ground_layer(area: gpui::Size<gpui::Pixels>, cx: &App) -> Option<gpui::Div> {
     use gpui::{ObjectFit, div, img, prelude::*, px};
     let square = gpui::Corners::all(px(0.0));
-    let fill = style(cx).ground.as_ref().map(|f| manifold_ui::fill_layer(f, square));
+    let fill = style(cx).ground.as_ref().map(|f| trunkr_ui::fill_layer(f, square));
     let image = background(cx).map(|(image, bg)| {
         let layer = div().absolute().top_0().left_0().size_full().overflow_hidden();
         let layer = layer.opacity(bg.opacity).debug_selector(|| "ground-image".into());
@@ -220,8 +220,8 @@ pub fn frame_from_config(config: &Config) -> FrameSize {
     FrameSize::parse(size)
 }
 
-/// The config's theme. Anything but a known id is Graphite, as Electron's `getTheme` decides
-/// (#5's repair already turns an unknown id into `graphite` on load).
+/// The config's theme. Anything but a known id is Graphite (#5's repair already turns an unknown id
+/// into `graphite` on load).
 pub fn from_config(config: &Config) -> ThemeId {
     config
         .get("settings")
@@ -234,17 +234,17 @@ pub fn from_config(config: &Config) -> ThemeId {
 #[cfg(test)]
 mod tests {
     use super::{activate, asking_chrome, frame_from_config, from_config, palette, state};
-    use manifold_core::chrome::Rgba;
-    use manifold_core::chrome::tokens::{
+    use serde_json::{Value, json};
+    use trunkr_core::chrome::Rgba;
+    use trunkr_core::chrome::tokens::{
         CTL_RADIUS, CTL_RADIUS_SM, MENU_ITEM_RADIUS, RADIUS_LG, RADIUS_MD, RADIUS_SM,
     };
-    use manifold_core::frame_size::FrameSize;
-    use manifold_core::palette::ThemeId;
-    use manifold_core::theme_file::Palette;
-    use manifold_core::theme_style::Style;
-    use serde_json::{Value, json};
+    use trunkr_core::frame_size::FrameSize;
+    use trunkr_core::palette::ThemeId;
+    use trunkr_core::theme_file::Palette;
+    use trunkr_core::theme_style::Style;
 
-    fn config(value: Value) -> manifold_config::repair::Config {
+    fn config(value: Value) -> trunkr_config::repair::Config {
         value.as_object().unwrap().clone()
     }
 
@@ -270,10 +270,10 @@ mod tests {
         cx.update(|cx| {
             assert_eq!(palette(cx), Palette::builtin(ThemeId::Graphite), "before any theme");
             activate(own, Some("forest".into()), cx);
-            assert_eq!(state(manifold_pulse::Status::Waiting.color(), cx), Rgba::hex(0xaabbcc));
+            assert_eq!(state(trunkr_pulse::Status::Waiting.color(), cx), Rgba::hex(0xaabbcc));
             assert_eq!(state(0x123456, cx), Rgba::hex(0x123456));
             assert_eq!(palette(cx), own);
-            assert_eq!(*manifold_ui::chrome(cx), own.chrome);
+            assert_eq!(*trunkr_ui::chrome(cx), own.chrome);
         });
     }
 
@@ -308,10 +308,10 @@ mod tests {
         assert_eq!(super::shown_font(&style, has), Some("Tahoma"));
         assert_eq!(super::shown_font(&style, |_| None), None);
         assert_eq!(super::shown_font(&Style::default(), has), None);
-        manifold_ui::set_style(&style, super::shown_font(&style, has));
-        assert_eq!(manifold_ui::ui_font(), "Tahoma");
-        manifold_ui::set_style(&style, super::shown_font(&style, |_| None));
-        assert_ne!(manifold_ui::ui_font(), "Tahoma");
+        trunkr_ui::set_style(&style, super::shown_font(&style, has));
+        assert_eq!(trunkr_ui::ui_font(), "Tahoma");
+        trunkr_ui::set_style(&style, super::shown_font(&style, |_| None));
+        assert_ne!(trunkr_ui::ui_font(), "Tahoma");
     }
 
     /// #997: a background tiles at its own size, but never as more than 400 tiles, however
@@ -348,13 +348,13 @@ mod tests {
         }
         assert!(left.is_empty(), "corners not scaled by the theme: {left:?}");
         let square = Style { radius: Some(0.0), ..Style::default() };
-        manifold_ui::set_style(&square, None);
+        trunkr_ui::set_style(&square, None);
         let tokens = [RADIUS_LG, RADIUS_MD, RADIUS_SM, CTL_RADIUS, CTL_RADIUS_SM, MENU_ITEM_RADIUS];
         for r in tokens {
-            assert_eq!(manifold_ui::rpx(r), gpui::px(0.0));
+            assert_eq!(trunkr_ui::rpx(r), gpui::px(0.0));
         }
-        manifold_ui::set_style(&Style::default(), None);
-        assert_eq!(manifold_ui::rpx(RADIUS_LG), gpui::px(RADIUS_LG), "no style: as today");
+        trunkr_ui::set_style(&Style::default(), None);
+        assert_eq!(trunkr_ui::rpx(RADIUS_LG), gpui::px(RADIUS_LG), "no style: as today");
     }
 
     fn walk(dir: &std::path::Path, each: &mut dyn FnMut(&std::path::Path, &str)) {

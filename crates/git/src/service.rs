@@ -27,10 +27,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use manifold_core::git_names::{validate_branch_name, worktree_path};
-use manifold_core::js::js_space;
-use manifold_core::path_links::is_network_path;
-use manifold_core::sftp::visible_name;
+use trunkr_core::git_names::{validate_branch_name, worktree_path};
+use trunkr_core::js::js_space;
+use trunkr_core::path_links::is_network_path;
+use trunkr_core::sftp::visible_name;
 
 use crate::preflight;
 use crate::status::{GitStatus, parse_status_v2};
@@ -575,7 +575,7 @@ fn command(args: &[&str], cwd: &str, opts: &Opts) -> Option<Command> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // A session of its own: no terminal for a prompt to wait on, and one process group to end.
     #[cfg(unix)]
-    manifold_core::ssh::own_session(&mut cmd);
+    trunkr_core::ssh::own_session(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -598,7 +598,7 @@ impl Tree {
     }
 
     /// shortcut: once git itself is reaped, a pid wrap in this very moment could hit another
-    /// group (as in `manifold_process`); `waitid` with WNOWAIT closes that, should it ever matter.
+    /// group (as in `trunkr_process`); `waitid` with WNOWAIT closes that, should it ever matter.
     fn kill(&self) {
         // SAFETY: a plain signal to git's own process group.
         unsafe { libc::kill(-self.0, libc::SIGKILL) };
@@ -697,9 +697,9 @@ mod tests {
     use crate::status::RepoStatus;
     use crate::trust::trust_key;
     use crate::worktrees::SHOW_UNTRACKED;
-    use manifold_config::repair::Platform;
     use std::ffi::OsStr;
     use std::fs;
+    use trunkr_config::repair::Platform;
 
     const REV_PARSE_OK: &str = "/repo\ntrue\n";
     const STATUS: &str = "# branch.oid a\0# branch.head main\0";

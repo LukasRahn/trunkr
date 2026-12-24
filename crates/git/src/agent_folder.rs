@@ -7,8 +7,8 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use manifold_core::home::same_path;
-use manifold_core::path_links::{is_network_path, is_under};
+use trunkr_core::home::same_path;
+use trunkr_core::path_links::{is_network_path, is_under};
 
 /// Whether `cwd`, the agent's folder, is worth asking about to `root`, the tab's folder (`None`:
 /// the tab has no folder of its own): a repository other than the tab's, where the workspace

@@ -4,11 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use trunkr_core::names;
 
-use manifold_core::sftp::{Entry, Kind};
-use manifold_sftp::engine::{Ask, ConflictAction, Endpoint, Engine, Question, Snapshot, State};
-use manifold_sftp::fs::{Listing, ReadFile, WriteFile};
-use manifold_sftp::{Error, ErrorKind, Fs, FsStat, LocalFs, RemoteFs, Result};
+use trunkr_core::sftp::{Entry, Kind};
+use trunkr_sftp::engine::{Ask, ConflictAction, Endpoint, Engine, Question, Snapshot, State};
+use trunkr_sftp::fs::{Listing, ReadFile, WriteFile};
+use trunkr_sftp::{Error, ErrorKind, Fs, FsStat, LocalFs, RemoteFs, Result};
 
 fn local(id: &str) -> Endpoint {
     Endpoint { fs: Arc::new(LocalFs::default()), label: "Local".into(), id: id.into() }
@@ -40,7 +41,7 @@ fn run(from: Endpoint, sources: &[&Path], to: Endpoint, dir: &Path, ask: Ask) ->
 fn no_part_files(dir: &Path) {
     for entry in walk(dir) {
         let name = entry.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(!name.starts_with(".manifold-part-"), "a part file was left: {entry:?}");
+        assert!(!name.starts_with(names::PART_PREFIX), "a part file was left: {entry:?}");
     }
 }
 
@@ -162,7 +163,7 @@ fn a_tree_is_deleted_without_a_look_at_each_file() {
     let a = tempfile::tempdir().unwrap();
     let src = tree(a.path());
     let fs = odd_fs(None, &[], false);
-    manifold_sftp::fs::remove_tree(&*fs, &s(&src), &|| false).unwrap();
+    trunkr_sftp::fs::remove_tree(&*fs, &s(&src), &|| false).unwrap();
     assert!(!src.exists());
     // Two looks for each of the three folders (src, sub, deeper), none for the three files.
     assert_eq!(fs.lstats.load(Ordering::Relaxed), 6);
@@ -170,7 +171,7 @@ fn a_tree_is_deleted_without_a_look_at_each_file() {
     let src = tree(a.path());
     let mut fs = odd_fs(None, &[], false);
     Arc::get_mut(&mut fs).unwrap().dirs_unknown = true;
-    manifold_sftp::fs::remove_tree(&*fs, &s(&src), &|| false).unwrap();
+    trunkr_sftp::fs::remove_tree(&*fs, &s(&src), &|| false).unwrap();
     assert!(!src.exists());
 }
 
@@ -590,7 +591,7 @@ fn a_tree_is_deleted_whole_and_a_link_in_it_only_as_a_link() {
         .output()
         .unwrap();
     assert!(made.status.success());
-    manifold_sftp::fs::remove_tree(&LocalFs::default(), &s(&src), &|| false).unwrap();
+    trunkr_sftp::fs::remove_tree(&LocalFs::default(), &s(&src), &|| false).unwrap();
     assert!(!src.exists());
     assert_eq!(std::fs::read_to_string(outside.join("keep.txt")).unwrap(), "keep");
 }
@@ -639,7 +640,7 @@ fn remote_path(dir: &Path) -> String {
 #[test]
 fn a_folder_goes_up_and_comes_back_byte_for_byte() {
     let Some(server) = server() else { return };
-    let session = manifold_sftp::connect::start(&server, &[], &[]).unwrap();
+    let session = trunkr_sftp::connect::start(&server, &[], &[]).unwrap();
     let host =
         Endpoint { fs: Arc::new(RemoteFs::new(session)), label: "host".into(), id: "c1".into() };
     let (a, up, down) =
@@ -696,9 +697,9 @@ fn a_folder_goes_up_and_comes_back_byte_for_byte() {
 #[test]
 fn a_name_with_a_backslash_never_reaches_a_windows_host() {
     let Some(server) = server() else { return };
-    let session = manifold_sftp::connect::start(&server, &[], &[]).unwrap();
+    let session = trunkr_sftp::connect::start(&server, &[], &[]).unwrap();
     let home = session.realpath(".").unwrap();
-    assert!(manifold_sftp::fs::windows_home(&home), "{home}");
+    assert!(trunkr_sftp::fs::windows_home(&home), "{home}");
     let host = RemoteFs::with_home(session, &home);
     let dest = Endpoint { fs: Arc::new(host), label: "host".into(), id: "c1".into() };
     let (a, up) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -731,7 +732,7 @@ fn a_connection_that_never_speaks_can_be_stopped() {
     });
     let started = std::time::Instant::now();
     let result =
-        manifold_sftp::connect::start_until(Path::new(program), &args, &[], Some(stop), |_| ());
+        trunkr_sftp::connect::start_until(Path::new(program), &args, &[], Some(stop), |_| ());
     assert!(result.is_err());
     assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
 }
@@ -739,7 +740,7 @@ fn a_connection_that_never_speaks_can_be_stopped() {
 #[test]
 fn a_lost_connection_fails_the_transfer_with_a_reason() {
     let Some(server) = server() else { return };
-    let session = manifold_sftp::connect::start(&server, &[], &[]).unwrap();
+    let session = trunkr_sftp::connect::start(&server, &[], &[]).unwrap();
     let host = Endpoint {
         fs: Arc::new(RemoteFs::new(session.clone())),
         label: "host".into(),

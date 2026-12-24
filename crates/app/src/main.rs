@@ -47,8 +47,12 @@ mod workspace;
 /// desktop entry, so the dock shows its launcher's icon and groups every window under it. Not
 /// set elsewhere: macOS ignores it, and Windows keeps its own identity for notifications.
 pub(crate) fn linux_app_id() -> Option<String> {
-    cfg!(target_os = "linux").then(|| "manifold-native".into())
+    cfg!(target_os = "linux").then(|| "trunkr".into())
 }
+
+/// The app's id for the system: the bundle's on macOS, and on Windows the app user model id, under
+/// which it shows notifications and groups windows; the installer's shortcuts carry the same one.
+pub(crate) const APP_ID: &str = "dev.trunkr.app";
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -58,27 +62,27 @@ use gpui::{
     ModifiersChangedEvent, PlatformInput, TitlebarOptions, Window, WindowBounds, WindowOptions,
     prelude::*, px, size,
 };
-use manifold_config::instance;
-use manifold_config::log::{BOOT_PAINT_DEADLINE_MS, BootPhase, log_panics};
-use manifold_config::paths::native_dir;
-use manifold_config::repair::{Config, Platform};
-use manifold_core::browser_pane::needs_no_shell;
-use manifold_core::flags::Flags;
-use manifold_core::keybindings::{
+use trunkr_config::instance;
+use trunkr_config::log::{BOOT_PAINT_DEADLINE_MS, BootPhase, log_panics};
+use trunkr_config::paths::{self, native_dir};
+use trunkr_config::repair::{Config, Platform};
+use trunkr_core::browser_pane::needs_no_shell;
+use trunkr_core::flags::Flags;
+use trunkr_core::keybindings::{
     PaneModifier, ResolvedBindings, default_pane_modifier, resolve_bindings,
 };
-use manifold_core::layout::{self, PaneId, Tabs};
-use manifold_core::pasted_images;
-use manifold_core::session;
-use manifold_core::shell::{PaneLaunch, ShellKind};
-use manifold_core::theme_file::Palette;
-use manifold_core::workspaces;
-use manifold_discord::{
+use trunkr_core::layout::{self, PaneId, Tabs};
+use trunkr_core::pasted_images;
+use trunkr_core::session;
+use trunkr_core::shell::{PaneLaunch, ShellKind};
+use trunkr_core::theme_file::Palette;
+use trunkr_core::workspaces;
+use trunkr_discord::{
     discord_paths, presence_enabled, resolve_client_id, service, show_tokens, show_workspace,
 };
 use workspace::Workspace;
 
-/// Command-line options, for the measurements in Manifold#1370.
+/// Command-line options, for the measurements in `bench/`.
 #[derive(Default)]
 struct Options {
     /// `--panes N`: open the first tab with N panes in an even grid.
@@ -88,7 +92,7 @@ struct Options {
     /// `--run "<command>"`: the run-on-open command of every pane, in place of the setting's.
     run: Option<String>,
     /// `--shell <kind>`: the panes opened at start pick this shell (`cmd`, `wsl`, ...) as their
-    /// own, as a pane picked in Electron's menu: a split passes it on, a new tab takes the setting.
+    /// own, as a pane whose shell was picked: a split passes it on, a new tab takes the setting.
     shell: Option<ShellKind>,
     /// `--timing <file>`: append startup timings to this file.
     timing: Option<PathBuf>,
@@ -99,9 +103,14 @@ struct Options {
     /// `workspace::SetTheme={"id":"light"}` (from Windows PowerShell 5.1, which drops bare
     /// quotes from a native command's arguments: `'workspace::SetTheme={\"id\":\"light\"}'`).
     actions: Vec<String>,
-    /// `--data-dir <folder>`: the config from (and saved to) this folder instead of the user's
-    /// (Electron's `--user-data-dir`): for checks that change settings.
+    /// `--data-dir <folder>`: the config from (and saved to) this folder instead of the user's: for
+    /// checks that change settings. In a debug build its home folder is this folder's `home` too
+    /// (`trunkr_config::paths::choose_home`).
     data_dir: Option<PathBuf>,
+    /// `--real-home` (debug builds): a run with `--data-dir` that works in the user's home folder
+    /// all the same.
+    #[cfg(debug_assertions)]
+    real_home: bool,
     /// `--gallery`: a window with every UI building block instead of the terminals.
     gallery: bool,
     /// `--keys "a,b,tab,ctrl-c"`: typed into OUR window after `--actions`, 150 ms apart, through
@@ -109,12 +118,12 @@ struct Options {
     /// other window can receive them. `mods:alt` (`mods:ctrl+shift`, `mods:` for none) changes
     /// the held modifiers alone, as pressing or letting go of them does; `wait:500` pauses.
     keys: Vec<String>,
-    /// `--script <file>` (#1005, `script`): one scenario of plain steps (`manifold_core::scenario`)
+    /// `--script <file>` (#1005, `script`): one scenario of plain steps (`trunkr_core::scenario`)
     /// on the first window, then the app ends with its result. In place of `--actions`/`--keys`.
     script: Option<PathBuf>,
     /// `--script-out <folder>`: where a script's lines and pictures go (default `script-out`).
     script_out: Option<PathBuf>,
-    /// `--window-size 600x400`: the first window's size instead of Electron's 1280x800.
+    /// `--window-size 600x400`: the first window's size instead of 1280x800.
     window_size: Option<(f32, f32)>,
     /// `--update-now` (debug builds): the update test's one look and install, no window
     /// (`updates::update_now`).
@@ -126,7 +135,7 @@ struct Options {
     /// update.
     #[cfg(debug_assertions)]
     own_session: bool,
-    /// `--delete-user-data`: deletes this user's Manifold data and ends, no window
+    /// `--delete-user-data`: deletes this user's Trunkr data and ends, no window
     /// (`delete_user_data`): what Windows' uninstaller runs once the user said yes (#363).
     delete_user_data: bool,
     /// `--relaunched`: started by a quitting instance (an update's restart), so it waits for that
@@ -212,6 +221,8 @@ fn parse_options(all: Vec<String>) -> Result<Options, &'static str> {
             "--relaunched" => options.relaunched = true,
             "--delete-user-data" => options.delete_user_data = true,
             #[cfg(debug_assertions)]
+            "--real-home" => options.real_home = true,
+            #[cfg(debug_assertions)]
             "--update-now" => options.update_now = true,
             #[cfg(debug_assertions)]
             "--own-session" => options.own_session = true,
@@ -230,15 +241,22 @@ fn parse_options(all: Vec<String>) -> Result<Options, &'static str> {
     Ok(options)
 }
 
-/// Debug builds on Linux and macOS: `MANIFOLD_TEST_HOME` is this run's `HOME`, so its data
-/// folder, its updater's folder, `~/Applications` and the Keychain's search list are the test's.
-/// The macOS update run (#1009) needs it: the app the update's swap starts again through `open`
-/// gets the bundle's `LSEnvironment`, never a `HOME` of the test's.
-fn test_home() {
-    #[cfg(all(debug_assertions, unix))]
-    if let Some(home) = std::env::var_os("MANIFOLD_TEST_HOME").filter(|h| !h.is_empty()) {
-        // SAFETY: the first thing `main` does, while this process has no other thread.
-        unsafe { std::env::set_var("HOME", home) };
+/// The home folder this run works in, before anything looks for it
+/// (`trunkr_config::paths::choose_home`): one that is not the user's goes into this process's
+/// environment too, for every program it starts and for what the system finds by `HOME` (macOS:
+/// the Keychain's search list).
+fn choose_home(options: &Options) {
+    #[cfg(debug_assertions)]
+    let real_home = options.real_home;
+    #[cfg(not(debug_assertions))]
+    let real_home = false;
+    paths::choose_home(options.data_dir.as_deref(), real_home);
+    for (key, value) in paths::home_env() {
+        // SAFETY: `main` calls this first, while this process has no other thread.
+        match value {
+            Some(value) => unsafe { std::env::set_var(key, value) },
+            None => unsafe { std::env::remove_var(key) },
+        }
     }
 }
 
@@ -261,10 +279,10 @@ fn own_session(options: &Options) -> bool {
 /// What a chord's action does and where its key binds; `None` for Bring to front, which the
 /// system holds (`global_key`).
 fn key_action(
-    a: manifold_core::keybindings::Action,
+    a: trunkr_core::keybindings::Action,
 ) -> Option<(Box<dyn gpui::Action>, &'static str)> {
-    use manifold_core::keybindings::Action as A;
     use pane::{Copy, Find, Paste};
+    use trunkr_core::keybindings::Action as A;
     use workspace::*;
     let (ws, term) = ("Workspace", "Terminal");
     Some(match a {
@@ -302,11 +320,11 @@ fn key_action(
 }
 
 /// The chords as the user has them: `settings.keybindings` over the defaults for
-/// `settings.paneModifier` (Electron's `resolveBindings`), plus Ctrl+PageDown/PageUp between tabs,
-/// which no setting moves. `secondary` is Cmd on macOS and Ctrl elsewhere.
+/// `settings.paneModifier`, plus Ctrl+PageDown/PageUp between tabs, which no setting moves.
+/// `secondary` is Cmd on macOS and Ctrl elsewhere.
 fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
-    use manifold_core::keybindings::Action as A;
     use pane::{Copy, Paste};
+    use trunkr_core::keybindings::Action as A;
     use workspace::{NextTab, PrevTab};
     let ws = Some("Workspace");
     let term = Some("Terminal");
@@ -316,8 +334,8 @@ fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-pagedown", NextTab, ws),
         KeyBinding::new("ctrl-pageup", PrevTab, ws),
         // Paste into Home's search: Ctrl+V, and the terminal's Ctrl+Shift+V.
-        KeyBinding::new("secondary-v", manifold_ui::text_input_actions::Paste, Some("Home")),
-        KeyBinding::new("ctrl-shift-v", manifold_ui::text_input_actions::Paste, Some("Home")),
+        KeyBinding::new("secondary-v", trunkr_ui::text_input_actions::Paste, Some("Home")),
+        KeyBinding::new("ctrl-shift-v", trunkr_ui::text_input_actions::Paste, Some("Home")),
     ];
     if mac {
         // The Edit menu's copy and paste on macOS, which no chord setting moves (#869).
@@ -334,7 +352,7 @@ fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
             keys.push(KeyBinding::new("ctrl-v", Paste, term));
         }
     }
-    for def in &manifold_core::keybindings::ACTIONS {
+    for def in &trunkr_core::keybindings::ACTIONS {
         let Some(k) = stroke_of(&bindings, def.action) else { continue };
         let Some((action, context)) = key_action(def.action) else { continue };
         let context = gpui::KeyBindingContextPredicate::parse(context).ok().map(Into::into);
@@ -350,14 +368,13 @@ fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
         if def.action == A::Paste {
             // In the find bar the chord pastes into its field, not into the shell under it.
             let field = Some("Terminal > UiTextField");
-            keys.push(KeyBinding::new(k, manifold_ui::text_input_actions::Paste, field));
+            keys.push(KeyBinding::new(k, trunkr_ui::text_input_actions::Paste, field));
         }
     }
     keys
 }
 
-/// The chords in force: `settings.keybindings` over the defaults for `settings.paneModifier`
-/// (Electron's `resolveBindings`).
+/// The chords in force: `settings.keybindings` over the defaults for `settings.paneModifier`.
 pub(crate) fn resolved_bindings(config: Option<&Config>) -> ResolvedBindings {
     let mac = cfg!(target_os = "macos");
     let settings = config.and_then(|c| c.get("settings"));
@@ -372,18 +389,18 @@ pub(crate) fn resolved_bindings(config: Option<&Config>) -> ResolvedBindings {
 /// punctuation key's character (see `keystroke_of`).
 fn stroke_of(
     bindings: &ResolvedBindings,
-    action: manifold_core::keybindings::Action,
+    action: trunkr_core::keybindings::Action,
 ) -> Option<String> {
     let chord = bindings.chord(action)?;
-    manifold_core::keybindings::keystroke_of(chord, cfg!(windows))
+    trunkr_core::keybindings::keystroke_of(chord, cfg!(windows))
 }
 
 /// Every key binding of the app, from scratch: the UI kit's, the views', and the chords. Again
 /// whenever Settings changes a chord or the pane modifier.
 fn bind_all_keys(cx: &mut App) {
-    use manifold_core::keybindings::Action;
+    use trunkr_core::keybindings::Action;
     cx.clear_key_bindings();
-    manifold_ui::init(cx);
+    trunkr_ui::init(cx);
     let config = cx.try_global::<config::AppConfig>().map(|c| &c.0.config);
     let chords = key_bindings(config);
     // The picker and Settings close on the chord that opens them, wherever it was moved.
@@ -419,7 +436,7 @@ impl gpui::Global for Discord {}
 static STARTED: std::sync::OnceLock<SystemTime> = std::sync::OnceLock::new();
 
 /// Discord Rich Presence, unless `settings.discordPresence` is off: a thread of its own shows the
-/// counts in the user's Discord ([`manifold_discord`]).
+/// counts in the user's Discord ([`trunkr_discord`]).
 fn start_discord(config: &Config) -> Option<Discord> {
     if !presence_enabled(config) {
         return None;
@@ -427,7 +444,7 @@ fn start_discord(config: &Config) -> Option<Discord> {
     let env = |key: &str| std::env::var(key).ok();
     let started = STARTED.get_or_init(SystemTime::now);
     let since_epoch = started.duration_since(UNIX_EPOCH).unwrap_or_default();
-    // A release build is the shipped one: it always shows itself as Manifold, to the real Discord.
+    // A release build is the shipped one: it always shows itself as Trunkr, to the real Discord.
     let packaged = !cfg!(debug_assertions);
     let setup = service::Setup {
         client_id: resolve_client_id(packaged, env),
@@ -438,28 +455,27 @@ fn start_discord(config: &Config) -> Option<Discord> {
         show_tokens: show_tokens(config),
     };
     // What the transcripts held at the last read, for the next (#863).
-    let files = std::sync::Mutex::new(manifold_pulse::usage::Transcripts::default());
+    let files = std::sync::Mutex::new(trunkr_pulse::usage::Transcripts::default());
     let read = move |abort: &std::sync::atomic::AtomicBool| read_tokens(abort, &files);
     Some(Discord(service::spawn(setup, std::sync::Arc::new(read))?))
 }
 
-/// `--delete-user-data` (#363): this user's data folder, the updater's folder, the Manifold home
-/// and the Pulse hook, never Electron's folder (`manifold_pulse::uninstall`). `--data-dir` does not
-/// move it. Exit code 0 when all of it is gone, 1 when something stayed, 2 when nothing was
-/// deleted (the app runs, or a place is not ours). On Windows a release build has no console:
-/// the uninstaller reads the exit code.
+/// `--delete-user-data` (#363): this user's data folder, the updater's folder, the Trunkr home and
+/// the Pulse hook (`trunkr_pulse::uninstall`). `--data-dir` does not move it. Exit code 0 when all
+/// of it is gone, 1 when something stayed, 2 when nothing was deleted (the app runs, or a place is
+/// not ours). On Windows a release build has no console: the uninstaller reads the exit code.
 fn delete_user_data() -> i32 {
-    use manifold_pulse::uninstall::{Refused, Targets};
+    use trunkr_pulse::uninstall::{Refused, Targets};
     let targets = Targets {
         data_dir: native_dir(),
         updater_dir: updates::updater_dir(),
-        manifold_home: manifold_config::paths::manifold_home(),
+        trunkr_home: paths::trunkr_home(),
         claude_dir: pulse::claude_dir(),
-        electron_dir: manifold_config::paths::electron_dir(),
+        predecessor_dir: paths::predecessor_dir(),
         // Kept terminals end first: on Windows their copies in the data folder are in use.
         before: Some(holders::end_for_uninstall),
     };
-    match manifold_pulse::uninstall::delete_user_data(&targets) {
+    match trunkr_pulse::uninstall::delete_user_data(&targets) {
         Ok(report) => {
             for path in &report.deleted {
                 println!("deleted {}", path.display());
@@ -470,11 +486,11 @@ fn delete_user_data() -> i32 {
             i32::from(!report.failed.is_empty())
         }
         Err(Refused::Running) => {
-            eprintln!("Manifold is running: quit it first. Nothing was deleted.");
+            eprintln!("Trunkr is running: quit it first. Nothing was deleted.");
             2
         }
         Err(Refused::NotOurs(path)) => {
-            eprintln!("{} is not Manifold's. Nothing was deleted.", path.display());
+            eprintln!("{} is not Trunkr's. Nothing was deleted.", path.display());
             2
         }
     }
@@ -485,20 +501,20 @@ fn delete_user_data() -> i32 {
 /// while it is unchanged.
 fn read_tokens(
     abort: &std::sync::atomic::AtomicBool,
-    files: &std::sync::Mutex<manifold_pulse::usage::Transcripts>,
+    files: &std::sync::Mutex<trunkr_pulse::usage::Transcripts>,
 ) -> Option<f64> {
-    let profiles = manifold_config::paths::manifold_home()?.join("claude-profiles");
-    let roots = manifold_pulse::usage::usage_roots(pulse::claude_dir()?, &profiles);
+    let profiles = paths::trunkr_home()?.join("claude-profiles");
+    let roots = trunkr_pulse::usage::usage_roots(pulse::claude_dir()?, &profiles);
     let mut files = files.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    manifold_pulse::usage::month_tokens_now(&roots, abort, &mut files)
+    trunkr_pulse::usage::month_tokens_now(&roots, abort, &mut files)
 }
 
 fn main() {
     STARTED.get_or_init(SystemTime::now);
-    test_home();
     // Before the options: a bad one is logged.
     env_logger::init();
     let options = options();
+    choose_home(&options);
     if options.delete_user_data {
         std::process::exit(delete_user_data());
     }
@@ -518,7 +534,7 @@ fn main() {
     // Owner-only before anything lands in it; a `--data-dir` keeps the rights it has.
     if options.data_dir.is_none()
         && let Some(dir) = &data_dir
-        && let Err(e) = manifold_config::paths::create_private_dir(dir)
+        && let Err(e) = paths::create_private_dir(dir)
     {
         log::warn!("{}: {e}", dir.display());
     }
@@ -540,13 +556,13 @@ fn main() {
         None => config::load(),
     };
     // #500, #864: the commands this device confirmed, each entry opened with its key; one that
-    // does not open (written outside Manifold, left from before the seal) goes, and its command
+    // does not open (written outside Trunkr, left from before the seal) goes, and its command
     // asks again. The keystore only for a list: off Windows, opening it asks the OS. Saved only
     // by the run that owns the folder: a scripted run or the gallery beside the app would write
     // over the app's own saves.
-    let listed = !manifold_core::confirmed_commands::entries(&config.config).is_empty();
+    let listed = !trunkr_core::confirmed_commands::entries(&config.config).is_empty();
     let keystore = data_dir.as_deref().filter(|_| listed);
-    let keystore = keystore.and_then(|dir| manifold_secrets::SafeStorage::open_read_only(dir).ok());
+    let keystore = keystore.and_then(|dir| trunkr_secrets::SafeStorage::open_read_only(dir).ok());
     let (pruned, confirmed) = config::confirmed_at_start(&config.config, keystore.as_ref());
     if let Some(next) = pruned {
         if (instance.is_some() || options.data_dir.is_some())
@@ -564,7 +580,7 @@ fn main() {
     let in_use = theme_files::in_use_of(config.config.get("settings"));
     let (palette, theme_file) = themes.startup_palette(in_use, active_theme);
     let frame_size = theme::frame_from_config(&config.config);
-    let motion = manifold_core::motion::Motion::from_settings(config.config.get("settings"));
+    let motion = trunkr_core::motion::Motion::from_settings(config.config.get("settings"));
     timing::mark("config-loaded");
     let discord = start_discord(&config.config);
     let pulse_settings = pulse::PulseSettings::from_config(&config.config);
@@ -595,7 +611,7 @@ fn main() {
         let profiles: Vec<_> = profiles
             .into_iter()
             .flatten()
-            .map(|p| manifold_core::ssh::with_device_key(p, settings))
+            .map(|p| trunkr_core::ssh::with_device_key(p, settings))
             .collect();
         let resumes =
             saved.as_ref().and_then(|s| resume::Resumes::plan(&config.config, s.sessions.clone()));
@@ -636,7 +652,7 @@ fn main() {
             updates::start(options.data_dir, cx);
         }
         // Before any window or notification: Windows shows a notification under this identity.
-        cx.set_app_identity("com.manifold.native", "Manifold");
+        cx.set_app_identity(APP_ID, "Trunkr");
         if let Some(discord) = discord {
             cx.set_global(discord);
         }
@@ -647,7 +663,7 @@ fn main() {
         theme_files::watch(cx);
         theme_gallery::init(cx);
         cx.set_global(theme::ActiveFrame(frame_size));
-        manifold_ui::motion::start(cx, motion);
+        trunkr_ui::motion::start(cx, motion);
         if owns_folder {
             global_key::init(cx);
             // What a removal could not take away (#908), before an install can start.
@@ -667,16 +683,16 @@ fn main() {
         .detach();
         let (w, h) = options.window_size.unwrap_or((1280.0, 800.0));
         let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
-        // The main window has no frame: its title bar is ours (`workspace::titlebar`), as in
-        // Electron. The gallery keeps the system's, having none of its own.
+        // The main window has no frame: its title bar is ours (`workspace::titlebar`). The gallery
+        // keeps the system's, having none of its own.
         let window = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 appears_transparent: !options.gallery,
-                ..window_chrome::titlebar("Manifold")
+                ..window_chrome::titlebar("Trunkr")
             }),
-            // Electron's `MAIN_WINDOW_MIN`: everything fits down to there, and Windows Snap
-            // halves of a 1280-wide screen still do.
+            // Everything fits down to there, and Windows Snap halves of a 1280-wide screen still
+            // do.
             window_min_size: Some(size(px(640.0), px(480.0))),
             app_id: linux_app_id(),
             ..Default::default()
@@ -693,7 +709,7 @@ fn main() {
                     cx.new(|cx| Workspace::new(tabs, shells, launcher, own_session, window, cx))
                 })
                 .expect("could not open a window");
-            if manifold_core::flags::Flags::this_build().port_forwards {
+            if trunkr_core::flags::Flags::this_build().port_forwards {
                 port_forward::PortForwards::install(workspace, cx);
             }
             // A click on an agent's notification brings its pane forward.
@@ -732,17 +748,16 @@ fn main() {
     });
 }
 
-/// The data folder's one instance (Electron's single-instance lock): every instance saves the
-/// whole config it holds, so a second one would undo the first one's changes (#166). A second
-/// start brings the running app forward and ends here. Without a lock to be had (a read-only
-/// folder), the app runs as before.
+/// The data folder's one instance: every instance saves the whole config it holds, so a second one
+/// would undo the first one's changes (#166). A second start brings the running app forward and
+/// ends here. Without a lock to be had (a read-only folder), the app runs as before.
 fn claim_instance(dir: &Path, options: &Options) -> Option<instance::Instance> {
     match instance::claim(dir, options.relaunched) {
         Ok(Some(own)) => Some(own),
         Ok(None) => match instance::hand_over(dir) {
             Ok(()) => std::process::exit(0),
             Err(e) => {
-                log::error!("another Manifold runs on {}, no answer: {e}", dir.display());
+                log::error!("another Trunkr runs on {}, no answer: {e}", dir.display());
                 std::process::exit(1)
             }
         },
@@ -954,6 +969,7 @@ fn parse_action(entry: &str) -> serde_json::Result<(&str, Option<serde_json::Val
 mod tests {
     use super::{list, own_session, parse_action, parse_options};
     use std::path::PathBuf;
+    use trunkr_core::names;
 
     /// #1009: the update test's run of N types its command and runs its script, and is still the
     /// session whose terminals the update keeps.
@@ -967,6 +983,66 @@ mod tests {
         assert!(!own(&["--run", "ping -t 127.0.0.1", "--script", "a.txt"]));
         assert!(!own(&["--panes", "2"]));
         assert!(own(&["--own-session", "--run", "ping -t 127.0.0.1", "--script", "a.txt"]));
+    }
+
+    /// A run on a data folder of its own never reaches the user's agents: an early one put its
+    /// hook into the real `~/.claude`. Decided once per process, so in one of its own (the test
+    /// below), with the user's Claude Code folder named in the environment, as a pane has it.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_run_on_a_data_dir_heals_nothing_outside_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, users) = (dir.path().join("data"), dir.path().join("users"));
+        std::fs::create_dir_all(&users).unwrap();
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args(["--exact", "tests::heals_in_the_data_dir_of_its_process", "--ignored"])
+            .env(HEALED_DATA_DIR, &data)
+            .env("CLAUDE_CONFIG_DIR", &users)
+            .env_remove(super::paths::TEST_HOME_VAR);
+        let out = run.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        assert!(data.join("home/.claude").join(names::PULSE_DIR).join("hook.cjs").is_file());
+        assert!(
+            data.join("home")
+                .join(names::HOME_DIR)
+                .join("claude-profiles/work/settings.json")
+                .is_file()
+        );
+        assert_eq!(std::fs::read_dir(&users).unwrap().count(), 0, "the user's own folder");
+        let beside: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert_eq!(beside.len(), 2, "{beside:?}");
+    }
+
+    /// The data folder of [`heals_in_the_data_dir_of_its_process`].
+    #[cfg(debug_assertions)]
+    const HEALED_DATA_DIR: &str = "TRUNKR_TEST_HEALED_DATA_DIR";
+
+    /// The run of [`a_run_on_a_data_dir_heals_nothing_outside_of_it`], as `main` begins one.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[ignore = "run by a_run_on_a_data_dir_heals_nothing_outside_of_it"]
+    fn heals_in_the_data_dir_of_its_process() {
+        let Some(data) = std::env::var_os(HEALED_DATA_DIR).map(PathBuf::from) else { return };
+        let args = ["--data-dir".to_owned(), data.to_str().unwrap().to_owned()];
+        super::choose_home(&parse_options(args.into()).unwrap());
+        let config = json!({"settings": {"pulse": {"enabled": true}},
+            "claudeAccounts": [{"id": "work", "kind": "login"}]});
+        let config = config.as_object().unwrap();
+        // Never on to the healing with a folder that is not this run's.
+        let (main, profiles) = super::pulse::claude_dirs(config).unwrap();
+        for dir in profiles.iter().chain([&main]) {
+            assert!(dir.starts_with(&data), "{}", dir.display());
+        }
+        super::pulse::heal_profiles(config).unwrap().join().unwrap();
+        // And a pane's programs find that home: said for the pane itself, as Windows' registry
+        // would bring the user's variables back.
+        let pane = super::launch::Launcher::new(config, None, None).launch(1, &Default::default());
+        let var = |key: &str| pane.spec.env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+        let home = var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap().unwrap();
+        assert_eq!(PathBuf::from(home), data.join("home"));
+        assert_eq!(var("CLAUDE_CONFIG_DIR"), Some(None));
+        assert_eq!(std::env::var_os("CLAUDE_CONFIG_DIR"), None);
     }
 
     #[test]
@@ -1011,7 +1087,7 @@ mod tests {
     ) -> (super::Tabs, Vec<(super::PaneId, super::PaneLaunch, super::pane::Shell)>) {
         use super::{PaneLaunch, Tabs};
         let mut config =
-            manifold_config::store::ConfigFile::detached(super::Platform::current()).config;
+            trunkr_config::store::ConfigFile::detached(super::Platform::current()).config;
         let w = json!({"id": "w", "name": "W", "rootCwd": "/", "shell": shell,
             "startCommand": "echo ws"});
         config.insert("workspaces".into(), json!([w]));
@@ -1022,7 +1098,7 @@ mod tests {
         tabs.set_workspace(0, Some(("w".into(), "/".into())));
         tabs.open_tab(3, &PaneLaunch::default());
         let theme =
-            manifold_core::theme_file::Palette::builtin(manifold_core::palette::ThemeId::default());
+            trunkr_core::theme_file::Palette::builtin(trunkr_core::palette::ThemeId::default());
         super::start_shells(tabs, (&launcher, &[], None, &config), theme)
     }
 
@@ -1100,7 +1176,7 @@ mod tests {
     /// An action the user put on Ctrl+V keeps it: the pane does not take it for the paste (#1204).
     #[test]
     fn ctrl_v_stays_with_an_action_the_user_gave_it() {
-        let config: manifold_config::repair::Config =
+        let config: trunkr_config::repair::Config =
             serde_json::from_value(json!({"settings": {"keybindings": {"new-tab": "Ctrl+V"}}}))
                 .unwrap();
         let keys = super::key_bindings(Some(&config));
@@ -1113,9 +1189,9 @@ mod tests {
     #[test]
     fn the_app_id_names_the_linux_desktop_entry() {
         // The package installs `ci/linux/<app id>.desktop`; its `StartupWMClass` is the X11 match.
-        let entry = include_str!("../../../ci/linux/manifold-native.desktop");
-        assert!(entry.contains("\nStartupWMClass=manifold-native\n"));
-        let expected = cfg!(target_os = "linux").then(|| "manifold-native".to_string());
+        let entry = include_str!("../../../ci/linux/trunkr.desktop");
+        assert!(entry.contains("\nStartupWMClass=trunkr\n"));
+        let expected = cfg!(target_os = "linux").then(|| "trunkr".to_string());
         assert_eq!(super::linux_app_id(), expected);
     }
     use serde_json::json;

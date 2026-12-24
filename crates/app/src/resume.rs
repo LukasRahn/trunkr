@@ -1,20 +1,19 @@
-//! Resume agent sessions at the start (Electron #1224, `session-resume.ts`): a pane the start
-//! restores types `claude --resume <id>` for the Claude Code session it was running, when Claude
-//! Code will find that session. Every other pane, and every
-//! pane whose session is gone, starts exactly as without the feature, with no message.
-//! The rules are `manifold_pulse::agent_session`.
+//! Resume agent sessions at the start: a pane the start restores types `claude --resume <id>` for
+//! the Claude Code session it was running, when Claude Code will find that session. Every other
+//! pane, and every pane whose session is gone, starts exactly as without the feature, with no
+//! message. The rules are `trunkr_pulse::agent_session`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use manifold_config::repair::Config;
-use manifold_core::layout::PaneId;
-use manifold_core::shell::PaneLaunch;
-use manifold_pulse::agent_session::{
+use serde_json::Value;
+use trunkr_config::repair::Config;
+use trunkr_core::layout::PaneId;
+use trunkr_core::shell::PaneLaunch;
+use trunkr_pulse::agent_session::{
     TranscriptCheck, resume_sessions_on, resume_start_lines, session_transcript_exists,
 };
-use serde_json::Value;
 
 use crate::launch::Launch;
 
@@ -23,7 +22,7 @@ use crate::launch::Launch;
 pub struct Resumes {
     sessions: HashMap<PaneId, String>,
     accounts: Vec<Value>,
-    manifold_home: PathBuf,
+    trunkr_home: PathBuf,
     system_dir: PathBuf,
     home: PathBuf,
 }
@@ -39,9 +38,9 @@ impl Resumes {
         Some(Resumes {
             sessions,
             accounts: accounts.cloned().unwrap_or_default(),
-            manifold_home: manifold_config::paths::manifold_home()?,
+            trunkr_home: trunkr_config::paths::trunkr_home()?,
             system_dir: crate::pulse::claude_dir()?,
-            home: dirs::home_dir().unwrap_or_default(),
+            home: trunkr_config::paths::home_dir().unwrap_or_default(),
         })
     }
 
@@ -64,7 +63,7 @@ impl Resumes {
         let cwd = pane.cwd.as_deref()?.to_str()?;
         let check = TranscriptCheck {
             accounts: &self.accounts,
-            manifold_home: &self.manifold_home,
+            trunkr_home: &self.trunkr_home,
             system_dir: &self.system_dir,
             home: &self.home,
             now: SystemTime::now(),
@@ -80,11 +79,11 @@ impl Resumes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_pulse::memory::mangle_project_dir;
-    use manifold_term::SpawnSpec;
     use serde_json::json;
     use std::fs;
     use std::path::Path;
+    use trunkr_pulse::memory::mangle_project_dir;
+    use trunkr_term::SpawnSpec;
 
     const SID: &str = "7c1e5a3b-2d4f-4a6e-9b8c-1f0e3d5a7b92";
 
@@ -106,7 +105,7 @@ mod tests {
         let resumes = Resumes {
             sessions: HashMap::from([(1, SID.to_owned())]),
             accounts: vec![json!({"id": "acc-1", "kind": "login"})],
-            manifold_home: tmp.path().join("manifold-home"),
+            trunkr_home: tmp.path().join("trunkr-home"),
             system_dir: system,
             home: tmp.path().join("home"),
         };

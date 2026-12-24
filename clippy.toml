@@ -1,0 +1,8 @@
+# A test or a check run gets a home folder of its own (`TRUNKR_TEST_HOME`,
+# crates/config/src/paths.rs), so nothing asks the system for the user's.
+disallowed-methods = [
+    { path = "dirs::home_dir", reason = "use trunkr_config::paths::home_dir" },
+    { path = "dirs::config_dir", reason = "use trunkr_config::paths::config_dir" },
+    { path = "dirs::data_local_dir", reason = "use trunkr_config::paths::local_data_dir" },
+    { path = "std::env::home_dir", reason = "use trunkr_config::paths::home_dir" },
+]

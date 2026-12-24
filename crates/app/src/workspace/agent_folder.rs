@@ -10,14 +10,14 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use gpui::{App, Context, Window};
-use manifold_config::repair::Config;
-use manifold_core::home::same_path;
-use manifold_core::layout::PaneId;
-use manifold_core::path_links::{set_path_link, ws_link_key};
-use manifold_core::workspaces;
-use manifold_git::agent_folder::offer;
-use manifold_pulse::{PulseInfo, Status};
-use manifold_ui::{Choice, ChoiceKind, DialogOptions, open_dialog};
+use trunkr_config::repair::Config;
+use trunkr_core::home::same_path;
+use trunkr_core::layout::PaneId;
+use trunkr_core::path_links::{set_path_link, ws_link_key};
+use trunkr_core::workspaces;
+use trunkr_git::agent_folder::offer;
+use trunkr_pulse::{PulseInfo, Status};
+use trunkr_ui::{Choice, ChoiceKind, DialogOptions, open_dialog};
 
 use super::{OpenFolder, Workspace};
 use crate::config;
@@ -59,7 +59,9 @@ impl Workspace {
         {
             return;
         }
-        let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
+        let home = trunkr_config::paths::home_dir()
+            .map(|h| h.to_string_lossy().into_owned())
+            .unwrap_or_default();
         // A pane started there already: a tab opened from here before, say.
         let started_there = |p: &super::Pane| {
             p.launch.cwd.as_ref().is_some_and(|c| same(&c.to_string_lossy(), &cwd))
@@ -190,8 +192,8 @@ fn relinked(config: &Config, id: &str, folder: &str) -> Config {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_core::path_links::effective_path;
     use serde_json::json;
+    use trunkr_core::path_links::effective_path;
 
     #[test]
     fn a_switch_is_this_devices_folder_and_leaves_the_synced_one() {

@@ -1,7 +1,7 @@
-//! The workspace wizard's folder field (Electron's `src/shared/folder-input.ts` at 1d9af70f, #812):
-//! what the user typed or pasted, as ONE absolute candidate path. Pure string work: whether that
-//! folder exists is asked afterwards. A plain path or a shell-style `cd <target>`; a relative target
-//! resolves against the CURRENT folder, the way a shell would.
+//! The workspace wizard's folder field: what the user typed or pasted, as ONE absolute candidate
+//! path. Pure string work: whether that folder exists is asked afterwards. A plain path or a
+//! shell-style `cd <target>`; a relative target resolves against the CURRENT folder, the way a
+//! shell would.
 
 /// The folder `raw` names, or `None` when there is nothing to resolve (empty input, a half-typed
 /// `\\server`, or a relative target with no absolute folder to resolve it against).

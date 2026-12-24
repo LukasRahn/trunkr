@@ -10,7 +10,7 @@
 //! Codex is the one agent whose servers live in a file of its own (#445), written only on the
 //! user's click. There a library server is the helper with its id, as everywhere, and **only an
 //! entry that is the helper is ever changed or removed**: that is what says an entry is
-//! Manifold's. So a server at an address is not written there: nothing would say so later.
+//! Trunkr's. So a server at an address is not written there: nothing would say so later.
 
 use serde_json::Value;
 use toml_edit::{Array, DocumentMut, Item, Table, value};
@@ -30,21 +30,21 @@ pub struct Found {
 }
 
 /// What a config holds: the servers an import can take, and how many it cannot (an address with
-/// headers or a token, anything out of shape). Manifold's own entries are neither.
+/// headers or a token, anything out of shape). Trunkr's own entries are neither.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Import {
     pub found: Vec<Found>,
     pub left_out: usize,
 }
 
-/// Whether a server's arguments make it Manifold's helper: its own tools, or a library server.
+/// Whether a server's arguments make it Trunkr's helper: its own tools, or a library server.
 fn is_helper(args: &[String]) -> bool {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     args == SERVER_ARGS || args == ABOUT_ARGS || args.first() == Some(&RUN_ARG)
 }
 
 /// One server as another app's config has it (`name`, its command or address, its arguments and
-/// variables). `Ok(None)`: Manifold's own, not for an import. `Err`: one an import cannot take.
+/// variables). `Ok(None)`: Trunkr's own, not for an import. `Err`: one an import cannot take.
 fn found(
     name: &str,
     command: Option<&str>,
@@ -155,7 +155,7 @@ fn launched(entry: &Item) -> Option<String> {
 }
 
 /// A server table of Codex's config for the helper with `args`: the pane's way to the app is
-/// named to pass on (`env_vars`), as for Manifold's own server.
+/// named to pass on (`env_vars`), as for Trunkr's own server.
 fn helper_table(helper: &str, args: &[&str]) -> Table {
     let mut server = Table::new();
     server["command"] = value(helper);
@@ -176,7 +176,7 @@ pub fn codex_library(
     helper: &str,
     servers: &[Server],
 ) -> Result<CodexChange, String> {
-    let refused = || "Codex's config.toml could not be read: Manifold left it as it is.".to_owned();
+    let refused = || "Codex's config.toml could not be read: Trunkr left it as it is.".to_owned();
     let mut doc: DocumentMut = config.parse().map_err(|_| refused())?;
     let wanted: Vec<&str> = servers
         .iter()
@@ -198,14 +198,14 @@ pub fn codex_library(
             // The user's own server of a library server's name.
             (None, true) => taken.push(name.clone()),
             (None, false) => {}
-            // Manifold's, still wanted: its helper put right where this build's is elsewhere.
+            // Trunkr's, still wanted: its helper put right where this build's is elsewhere.
             (Some(_), true) if ours => {
                 if entry.get("command").and_then(Item::as_str) != Some(helper) {
                     entry["command"] = value(helper);
                     changed = true;
                 }
             }
-            // Manifold's, for a server that is gone, off, or named otherwise now.
+            // Trunkr's, for a server that is gone, off, or named otherwise now.
             (Some(_), _) => {
                 if let Some(table) = doc["mcp_servers"].as_table_like_mut() {
                     table.remove(name);
@@ -287,7 +287,7 @@ mod tests {
     }
 
     /// #631: what another app runs is found with its command line and its variables as keys;
-    /// Manifold's own entries are not for an import, and what cannot be carried is counted.
+    /// Trunkr's own entries are not for an import, and what cannot be carried is counted.
     #[test]
     fn a_json_config_gives_its_servers_and_counts_what_it_cannot_take() {
         let config = json!({
@@ -297,9 +297,9 @@ mod tests {
                     "env": {"OBSIDIAN_API_KEY": "sk-1", "EMPTY": "", "BLANK": "  "}},
                 "linear": {"type": "http", "url": "https://mcp.linear.app/mcp"},
                 "local": {"url": "http://127.0.0.1:3845/mcp", "headers": {}},
-                // Manifold's own: its tools, and a library server's launcher.
-                "manifold": {"command": "/app/manifold-askpass", "args": ["--mcp", "stdio"]},
-                "time": {"command": "/app/manifold-askpass", "args": ["--mcp-run", "time"]},
+                // Trunkr's own: its tools, and a library server's launcher.
+                PLUGIN: {"command": "/app/trunkr-askpass", "args": ["--mcp", "stdio"]},
+                "time": {"command": "/app/trunkr-askpass", "args": ["--mcp-run", "time"]},
                 // Not for an import.
                 "with-headers": {"url": "https://api.example.com/mcp",
                     "headers": {"Authorization": "Bearer sk-2"}},
@@ -329,7 +329,8 @@ mod tests {
 
     #[test]
     fn codex_config_gives_its_servers_too() {
-        let config = r#"
+        let config = format!(
+            r#"
 model = "gpt-5"
 
 [mcp_servers.docs]
@@ -346,15 +347,16 @@ url = "https://mcp.figma.com/mcp"
 url = "https://api.example.com/mcp"
 bearer_token_env_var = "PRIVATE_TOKEN"
 
-[mcp_servers.manifold]
-command = "/app/manifold-askpass"
+[mcp_servers.{PLUGIN}]
+command = "/app/trunkr-askpass"
 args = ["--mcp", "stdio"]
 
 [mcp_servers.time]
-command = "/app/manifold-askpass"
+command = "/app/trunkr-askpass"
 args = ["--mcp-run", "time"]
-"#;
-        let import = from_codex(config);
+"#
+        );
+        let import = from_codex(&config);
         assert_eq!(names(&import), ["docs", "figma"]);
         assert_eq!(import.left_out, 1, "an address with a token of its own");
         let Planned::Program { secrets, .. } = &import.found[0].planned else { panic!() };
@@ -370,7 +372,7 @@ args = ["--mcp-run", "time"]
         let user = "# my settings\nmodel = \"gpt-5\" # the big one\n\n[mcp_servers.mine]\ncommand = \"my-server\"\n# the end\n";
         let library =
             [program("git", true), program("obsidian", true), program("off", false), at("linear")];
-        let change = codex_library(user, "/app/manifold-askpass", &library).unwrap();
+        let change = codex_library(user, "/app/trunkr-askpass", &library).unwrap();
         assert_eq!(change.taken, Vec::<String>::new());
         let text = change.text.expect("two entries to add");
         assert!(text.starts_with(user.trim_end_matches("# the end\n")), "{text}");
@@ -383,7 +385,7 @@ args = ["--mcp-run", "time"]
             doc["mcp_servers"].as_table().unwrap().iter().map(|(k, _)| k).collect();
         assert_eq!(listed, ["mine", "git", "obsidian"], "no server that is off, no address");
         let git = &doc["mcp_servers"]["git"];
-        assert_eq!(git["command"].as_str(), Some("/app/manifold-askpass"));
+        assert_eq!(git["command"].as_str(), Some("/app/trunkr-askpass"));
         let words = |item: &Item| -> Vec<String> {
             item.as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect()
         };
@@ -391,11 +393,11 @@ args = ["--mcp-run", "time"]
         assert_eq!(words(&git["env_vars"]), [SOCK_VAR, TOKEN_VAR]);
         assert!(!text.contains("sealed:k") && !text.contains("API_KEY"), "a key in Codex's file");
         // As it should be: nothing to write.
-        assert!(codex_has_library(&text, "/app/manifold-askpass", &library));
-        assert_eq!(codex_library(&text, "/app/manifold-askpass", &library).unwrap().text, None);
+        assert!(codex_has_library(&text, "/app/trunkr-askpass", &library));
+        assert_eq!(codex_library(&text, "/app/trunkr-askpass", &library).unwrap().text, None);
         // Obsidian switched off, git removed, a new one installed, the helper moved.
         let mut next = vec![program("obsidian", false), program("time", true)];
-        let change = codex_library(&text, "/app/manifold-askpass", &next).unwrap();
+        let change = codex_library(&text, "/app/trunkr-askpass", &next).unwrap();
         let doc: DocumentMut = change.text.as_deref().unwrap().parse().unwrap();
         let listed: Vec<&str> =
             doc["mcp_servers"].as_table().unwrap().iter().map(|(k, _)| k).collect();
@@ -408,12 +410,12 @@ args = ["--mcp-run", "time"]
                 .starts_with("# my settings\nmodel = \"gpt-5\" # the big one\n")
         );
         next.push(program("git", true));
-        let moved = codex_library(&text, "/new/manifold-askpass", &next).unwrap().text.unwrap();
+        let moved = codex_library(&text, "/new/trunkr-askpass", &next).unwrap().text.unwrap();
         let doc: DocumentMut = moved.parse().unwrap();
-        assert_eq!(doc["mcp_servers"]["git"]["command"].as_str(), Some("/new/manifold-askpass"));
+        assert_eq!(doc["mcp_servers"]["git"]["command"].as_str(), Some("/new/trunkr-askpass"));
         assert_eq!(doc["mcp_servers"]["mine"]["command"].as_str(), Some("my-server"));
-        // The library emptied: every entry of Manifold's goes, the user's stays.
-        let emptied = codex_library(&text, "/app/manifold-askpass", &[]).unwrap().text.unwrap();
+        // The library emptied: every entry of Trunkr's goes, the user's stays.
+        let emptied = codex_library(&text, "/app/trunkr-askpass", &[]).unwrap().text.unwrap();
         let doc: DocumentMut = emptied.parse().unwrap();
         let listed: Vec<&str> =
             doc["mcp_servers"].as_table().unwrap().iter().map(|(k, _)| k).collect();
@@ -427,21 +429,21 @@ args = ["--mcp-run", "time"]
     }
 
     /// #631: a server of the user's own with a library server's name is left alone, and so is
-    /// Manifold's own entry for its tools.
+    /// Trunkr's own entry for its tools.
     #[test]
     fn codex_keeps_a_server_of_the_users_with_the_same_name() {
-        let own = codex_config("", "/app/manifold-askpass").unwrap().unwrap();
+        let own = codex_config("", "/app/trunkr-askpass").unwrap().unwrap();
         let config =
             format!("{own}\n[mcp_servers.git]\ncommand = \"git-mcp\"\nargs = [\"serve\"]\n");
         let library = [program("git", true), program("time", true)];
-        let change = codex_library(&config, "/app/manifold-askpass", &library).unwrap();
+        let change = codex_library(&config, "/app/trunkr-askpass", &library).unwrap();
         assert_eq!(change.taken, ["git"]);
         let doc: DocumentMut = change.text.unwrap().parse().unwrap();
         assert_eq!(doc["mcp_servers"]["git"]["command"].as_str(), Some("git-mcp"));
         let tools = &doc["mcp_servers"][PLUGIN];
-        assert_eq!(tools["args"].as_array().unwrap().len(), 2, "Manifold's own tools stay");
+        assert_eq!(tools["args"].as_array().unwrap().len(), 2, "Trunkr's own tools stay");
         assert!(doc["mcp_servers"].get("time").is_some());
-        // An entry named for one server that launches another is not Manifold's as it stands.
+        // An entry named for one server that launches another is not Trunkr's as it stands.
         let crossed = "[mcp_servers.time]\ncommand = \"/h\"\nargs = [\"--mcp-run\", \"git\"]\n";
         let fixed = codex_library(crossed, "/h", &[program("time", true)]).unwrap().text.unwrap();
         let doc: DocumentMut = fixed.parse().unwrap();

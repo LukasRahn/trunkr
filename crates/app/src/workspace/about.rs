@@ -1,14 +1,14 @@
 //! "About…" of a saved workspace's menu (#1091): its short note for the agents started there, as
 //! a plain text field the user reads and edits. The agents keep it current through
-//! `update_workspace_about`; what they hear of it at their start is `manifold_core::workspace_about`.
+//! `update_workspace_about`; what they hear of it at their start is `trunkr_core::workspace_about`.
 
 use std::rc::Rc;
 
 use gpui::{App, Context, Entity, Focusable, SharedString, Window, div, prelude::*, px};
-use manifold_core::chrome::tokens;
-use manifold_core::flags::Flags;
-use manifold_core::workspace_about::{self, MAX_BYTES};
-use manifold_ui::{
+use trunkr_core::chrome::tokens;
+use trunkr_core::flags::Flags;
+use trunkr_core::workspace_about::{self, MAX_BYTES};
+use trunkr_ui::{
     AreaLook, Choice, ChoiceKind, DialogOptions, MenuItem, TextArea, chrome, confirm, hsla,
     open_dialog,
 };
@@ -81,7 +81,7 @@ impl Workspace {
 /// it), Cancel leaves it. Nothing for a workspace that is gone.
 pub(super) fn ask_about(id: &str, window: &mut Window, cx: &mut App) -> Option<Entity<AboutForm>> {
     let config = &cx.try_global::<AppConfig>()?.0.config;
-    let workspace = manifold_core::workspaces::find(config, id)?;
+    let workspace = trunkr_core::workspaces::find(config, id)?;
     let name = workspace.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_owned();
     let stored = workspace_about::text(config, id);
     let (current, opened) =
@@ -155,7 +155,7 @@ fn show(id: &str, name: String, form: Entity<AboutForm>, window: &mut Window, cx
 fn save_about(id: &str, text: &str, cx: &mut App) {
     let Some(config) = cx.try_global::<AppConfig>().map(|c| &c.0.config) else { return };
     let now = workspace_about::text(config, id).unwrap_or_default();
-    let gone = manifold_core::workspaces::find(config, id).is_none();
+    let gone = trunkr_core::workspaces::find(config, id).is_none();
     if gone || now == workspace_about::normalize(text) {
         return;
     }

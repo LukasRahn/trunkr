@@ -6,8 +6,8 @@
 use std::ptr::null_mut;
 use std::sync::Arc;
 
-use manifold_askpass::net::listen;
-use manifold_askpass::{Broker, Opts};
+use trunkr_askpass::net::listen;
+use trunkr_askpass::{Broker, Opts};
 use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW, SDDL_REVISION_1,

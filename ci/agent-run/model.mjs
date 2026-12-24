@@ -9,7 +9,7 @@
 // prompt the pane's agent got, or the brief of a hand_off; Codex sends its context before it). Each scenario is a list of steps; the
 // step is the count of the model's turns in the request so far, so the model keeps no state and a
 // retried request gets the same answer. A step is a text that ends the turn, or a call of one of
-// Manifold's tools (found in the request's own tool list, whatever prefix Claude Code gives it) or
+// Trunkr's tools (found in the request's own tool list, whatever prefix Claude Code gives it) or
 // of Claude Code's own (Bash: its permission prompt). What each of the agent's tool calls came
 // back with is written to <out>/events.jsonl, one line each; run.sh checks those lines.
 //
@@ -18,6 +18,7 @@
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
+import { stored } from '../names.mjs'
 
 const [port, out] = process.argv.slice(2)
 const events = path.join(out, 'events.jsonl')
@@ -62,8 +63,8 @@ const scenarios = {
     (seen) => ({ tool: 'wait_for_pane', input: { pane: helper(seen), seconds: 40 } }),
     (seen) => ({ tool: 'send_to_pane', input: { pane: helper(seen), text: 'Now remove the scratch folder.' } }),
     (seen) => ({ tool: 'wait_for_pane', input: { pane: helper(seen), seconds: 40 } }),
-    // OpenCode and Codex in panes of their own: OpenCode calls Manifold's tools and reports its
-    // status through Manifold's plugin, Codex's status is its title (no tools: Codex gets them
+    // OpenCode and Codex in panes of their own: OpenCode calls Trunkr's tools and reports its
+    // status through Trunkr's plugin, Codex's status is its title (no tools: Codex gets them
     // only on the user's click).
     () => run('opencode.sh'),
     () => run('codex.sh'),
@@ -83,7 +84,7 @@ const scenarios = {
     () => ({ tool: 'Bash', input: { command: 'rm -rf ./agent-run-scratch', description: 'Remove the scratch folder' } }),
     () => ({ say: 'helper: removed' }),
   ],
-  // OpenCode (`opencode run` in a pane): Manifold's tools reach it, then its turn ends.
+  // OpenCode (`opencode run` in a pane): Trunkr's tools reach it, then its turn ends.
   opencode: [() => ({ tool: 'get_context', input: {} }), () => ({ say: 'opencode: done' })],
   // Codex's TUI in a pane: one turn of text, its title's spinner while it runs.
   codex: [() => ({ say: 'codex: done' })],
@@ -108,9 +109,10 @@ const scenarioOf = (messages) => {
   }
 }
 
-// A tool's name without the prefix an agent gives Manifold's: Claude Code's `mcp__<plugin>__`,
-// OpenCode's `manifold_` (its MCP server's name).
-const bare = (name) => name.replace(/^mcp__.*__/, '').replace(/^manifold_/, '')
+// A tool's name without the prefix an agent gives Trunkr's: Claude Code's `mcp__<plugin>__`,
+// OpenCode's `<server>_`.
+const TOOLS = stored('TOOLS_PLUGIN')
+const bare = (name) => name.replace(/^mcp__.*__/, '').replace(new RegExp(`^${TOOLS}_`), '')
 
 const parse = (json) => {
   try {
@@ -200,7 +202,7 @@ function answer(j) {
     log({ scenario: name, step: turn, say: next.say })
     return next
   }
-  // The tool as this agent names it: Manifold's carry the plugin's prefix in Claude Code and the
+  // The tool as this agent names it: Trunkr's carry the plugin's prefix in Claude Code and the
   // server's in OpenCode, Claude Code's own none.
   const offered = j.tools.map((t) => t.name)
   const tool = offered.find((n) => bare(n) === next.tool)
@@ -209,7 +211,7 @@ function answer(j) {
   const justSearched = Array.isArray(lastCall) && lastCall.some((b) => b.type === 'tool_use' && b.name === 'ToolSearch')
   if (!tool && offered.includes('ToolSearch') && !justSearched) {
     const named = JSON.stringify(j).match(new RegExp(`mcp__[A-Za-z0-9_-]+__${next.tool}\\b`))?.[0]
-    const query = `select:${named ?? `mcp__plugin_manifold_manifold__${next.tool}`}`
+    const query = `select:${named ?? `mcp__plugin_${TOOLS}_${TOOLS}__${next.tool}`}`
     log({ scenario: name, step: turn, search: query })
     return { tool: 'ToolSearch', input: { query } }
   }

@@ -1,12 +1,13 @@
 [package]
-name = "manifold_sftp"
+name = "trunkr_sftp"
 version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
 [dependencies]
-manifold_core = { path = "../core" }
+trunkr_config = { path = "../config" }
+trunkr_core = { path = "../core" }
 # A part file's name: random, so two transfers never pick the same one.
 getrandom = "0.2"
 serde_json = "1"

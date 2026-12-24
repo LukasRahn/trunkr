@@ -11,6 +11,7 @@ use hkdf::Hkdf;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::fmt;
+use trunkr_core::names;
 use zeroize::Zeroizing;
 
 /// The envelope's `schema`. Any other one is refused: a newer client may have written a shape
@@ -181,11 +182,11 @@ pub fn reseal_payload(envelope: &Value, vmk: &Vmk, plain: &[u8]) -> Result<Value
 // opens the vault opens the notes, with no wraps of their own, and a box moved between the settings
 // and the notes does not open.
 
-/// The notes' envelope's `schema`; a higher one is a newer Manifold's.
+/// The notes' envelope's `schema`; a higher one is a newer Trunkr's.
 pub const MEMORY_SCHEMA: u64 = 1;
-/// HKDF's `info` for the notes' key. A new envelope schema takes a new one (`manifold-memory-v2`),
+/// HKDF's `info` for the notes' key. A new envelope schema takes a new one (`…-v2`),
 /// so a blob relabelled to an older schema never opens under the older build's key.
-const MEMORY_INFO: &[u8] = b"manifold-memory-v1";
+const MEMORY_INFO: &[u8] = names::MEMORY_KEY_INFO.as_bytes();
 
 /// Why the notes' envelope did not open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,7 +194,7 @@ pub enum MemoryError {
     /// It names another vault than this device's: a reset elsewhere this device has not caught up
     /// with. Nothing is tried on it.
     OtherVault,
-    /// Sealed by a newer Manifold (a higher `schema`): this build cannot read it.
+    /// Sealed by a newer Trunkr (a higher `schema`): this build cannot read it.
     Newer,
     /// Not the notes' envelope: no `schema` of 1, no `vault`, a sealed box that is none.
     Malformed,
@@ -201,7 +202,7 @@ pub enum MemoryError {
     Decrypt,
 }
 
-/// The notes' key: HKDF-SHA256 of the VMK, no salt, info `manifold-memory-v1`. Never the VMK
+/// The notes' key: HKDF-SHA256 of the VMK, no salt, info [`MEMORY_INFO`]. Never the VMK
 /// itself.
 // shortcut: hkdf 0.12 and hmac 0.12 do not wipe their buffers, so a copy of the VMK and the
 // intermediate key can stay in freed memory (scrypt leaves the passphrase so too). Switch when
@@ -459,7 +460,7 @@ mod tests {
         // Even with the key that would open them: the device has not caught up with the reset.
         assert_eq!(open_memory(&memory, &envelope, &new_vmk), Err(MemoryError::OtherVault));
         assert_eq!(open_memory(&memory, &envelope, &vmk), Err(MemoryError::OtherVault));
-        // A newer Manifold's notes of another vault: the vault first.
+        // A newer Trunkr's notes of another vault: the vault first.
         let mut newer = memory.clone();
         newer["schema"] = json!(2);
         assert_eq!(open_memory(&newer, &envelope, &vmk), Err(MemoryError::OtherVault));
@@ -471,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn notes_of_a_newer_manifold_or_another_shape_are_not_opened() {
+    fn notes_of_a_newer_app_or_another_shape_are_not_opened() {
         let (envelope, vmk) = create(PASS, RECOVERY, b"{}");
         let memory = seal_memory(&envelope, &vmk, b"notes").unwrap();
         let with = |field: &str, value: Value| {

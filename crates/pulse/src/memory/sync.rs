@@ -11,10 +11,6 @@ use super::{
     mangle_project_dir, memory_dir_for,
 };
 use crate::notes::{has_suffix_ci, is_note_file};
-use manifold_config::atomic::write_atomic;
-use manifold_core::memory_note::{MAX_NOTE_BYTES, MAX_ROW_BYTES, is_note_name, note_key, row_ok};
-use manifold_core::path_links::{effective_path, is_under, remap_path, ws_link_key};
-use manifold_git::agent_folder::checkout_of;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -23,12 +19,17 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use trunkr_config::atomic::write_atomic;
+use trunkr_core::memory_note::{MAX_NOTE_BYTES, MAX_ROW_BYTES, is_note_name, note_key, row_ok};
+use trunkr_core::names;
+use trunkr_core::path_links::{effective_path, is_under, remap_path, ws_link_key};
+use trunkr_git::agent_folder::checkout_of;
 
 /// Larger than any `MEMORY.md` Claude Code keeps; a larger one leaves the bucket as it is.
 const MAX_INDEX_BYTES: usize = 4 << 20;
 /// A write's temporary file in a memory folder: no `.md`, so neither this app nor Claude Code
 /// takes a leftover for a note.
-const PART_PREFIX: &str = ".manifold-part-";
+const PART_PREFIX: &str = names::PART_PREFIX;
 /// How old a temporary file is before [`sweep_parts`] takes it for a leftover.
 const PART_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -158,7 +159,7 @@ impl MemoryFolder {
 /// The memory folder of the bucket `key` for the Claude profile `profile` (`default`: System) on
 /// this device: the folder (a workspace's re-link or `rootCwd`, a picked folder's re-link or path,
 /// `~` this device's home folder), the checkout whose memory Claude Code keeps for it
-/// (`manifold_git`'s reading, so no git runs), and that checkout's memory folder in the profile,
+/// (`trunkr_git`'s reading, so no git runs), and that checkout's memory folder in the profile,
 /// which Claude Code must have made.
 pub fn find(
     key: &str,

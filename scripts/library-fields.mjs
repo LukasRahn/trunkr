@@ -17,8 +17,10 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
+import { stored } from '../ci/names.mjs';
+
 const LIST = new URL('../crates/core/src/library_plugins.json', import.meta.url);
-const SITE = 'https://manifold.rahnlab.de';
+const SITE = stored('SITE');
 
 // What Rust's `char::is_whitespace` takes (Unicode White_Space).
 const WHITE = new Set(

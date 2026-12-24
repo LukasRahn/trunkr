@@ -1,20 +1,14 @@
-//! The terminal themes against Electron's own: `fixtures/electron-themes.json` is the `THEMES`
-//! array of the Electron app's `src/shared/themes.ts` (at 1d9af70f), dumped by its real code:
-//!
-//! ```text
-//! git -C ../Manifold show 1d9af70f:src/shared/themes.ts > themes.ts
-//! ../Manifold/node_modules/.bin/esbuild themes.ts --bundle --platform=node --format=cjs --outfile=themes.cjs
-//! node -e "const t=require('./themes.cjs'); process.stdout.write(JSON.stringify({source:'Manifold@1d9af70f src/shared/themes.ts', defaultThemeId:t.DEFAULT_THEME_ID, themes:t.THEMES, fallbackForUnknownId:t.getTheme('no-such-theme').id}, null, 2) + '\n')" > electron-themes.json
-//! ```
+//! The built-in themes against `fixtures/themes.json`: their colours as they were picked, so a slip
+//! in one of the tables shows. What was moved since for its contrast is named here.
 
-use manifold_core::chrome::{ChromeTheme, Rgba};
-use manifold_core::palette::{Rgb, Theme, ThemeId};
-use manifold_core::syntax::Kind;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use trunkr_core::chrome::{ChromeTheme, Rgba};
+use trunkr_core::palette::{Rgb, Theme, ThemeId};
+use trunkr_core::syntax::Kind;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("fixtures/electron-themes.json")).unwrap()
+    serde_json::from_str(include_str!("fixtures/themes.json")).unwrap()
 }
 
 fn themes() -> Vec<Value> {
@@ -27,7 +21,7 @@ fn rgb(value: &Value) -> Rgb {
     Rgb::hex(u32::from_str_radix(hex, 16).unwrap())
 }
 
-/// The xterm keys Electron's ANSI colours have, in this crate's order (0–7 normal, 8–15 bright).
+/// The keys the ANSI colours have there, in this crate's order (0–7 normal, 8–15 bright).
 const ANSI_KEYS: [&str; 16] = [
     "black",
     "red",
@@ -67,24 +61,24 @@ fn search(theme: &Theme) -> [(&'static str, Rgb); 3] {
 }
 
 #[test]
-fn ids_labels_and_order_match_electron() {
-    let electron: Vec<(String, String)> = themes()
+fn ids_labels_and_order_are_as_picked() {
+    let picked: Vec<(String, String)> = themes()
         .iter()
         .map(|t| (t["id"].as_str().unwrap().into(), t["label"].as_str().unwrap().into()))
         .collect();
-    let native: Vec<(String, String)> =
+    let built_in: Vec<(String, String)> =
         ThemeId::ALL.iter().map(|t| (t.id().into(), t.label().into())).collect();
-    assert_eq!(native, electron);
+    assert_eq!(built_in, picked);
     for id in ThemeId::ALL {
         assert_eq!(ThemeId::from_id(id.id()), Some(id));
     }
 }
 
 #[test]
-fn every_terminal_colour_matches_electron() {
-    for (electron, id) in themes().iter().zip(ThemeId::ALL) {
+fn every_terminal_colour_is_as_picked() {
+    for (picked, id) in themes().iter().zip(ThemeId::ALL) {
         let theme = id.terminal();
-        let xterm = &electron["xterm"];
+        let xterm = &picked["xterm"];
         for (key, colour) in named(theme) {
             // Graphite's panes are on the lightest of #754's three levels.
             if id == ThemeId::Graphite && matches!(key, "background" | "cursorAccent") {
@@ -97,7 +91,7 @@ fn every_terminal_colour_matches_electron() {
             assert_eq!(theme.ansi[i], rgb(&xterm[key]), "{} {key}", id.id());
         }
         for (key, colour) in search(theme) {
-            assert_eq!(colour, rgb(&electron["search"][key]), "{} search.{key}", id.id());
+            assert_eq!(colour, rgb(&picked["search"][key]), "{} search.{key}", id.id());
         }
     }
 }
@@ -118,7 +112,7 @@ fn no_xterm_or_search_key_goes_unmapped() {
 }
 
 #[test]
-fn unknown_id_falls_back_like_electron() {
+fn an_unknown_id_falls_back_to_the_default() {
     let f = fixture();
     assert_eq!(ThemeId::default().id(), f["defaultThemeId"]);
     assert_eq!(
@@ -126,10 +120,10 @@ fn unknown_id_falls_back_like_electron() {
         f["fallbackForUnknownId"]
     );
     assert_eq!(ThemeId::from_id(""), None);
-    assert_eq!(ThemeId::from_id("Graphite"), None, "ids are case-sensitive, as in Electron");
+    assert_eq!(ThemeId::from_id("Graphite"), None, "ids are case-sensitive");
 }
 
-/// A CSS colour as Electron's themes write them: `#rrggbb` or `rgba(r, g, b, a)`.
+/// A colour as the fixture writes it: `#rrggbb` or `rgba(r, g, b, a)`.
 fn css(value: &Value) -> Rgba {
     let v = value.as_str().unwrap();
     if let Some(hex) = v.strip_prefix('#') {
@@ -145,7 +139,7 @@ fn css(value: &Value) -> Rgba {
 
 type Field = fn(&ChromeTheme) -> Rgba;
 
-/// Electron's chrome variables and the field each one is.
+/// The fixture's chrome variables and the field each one is.
 const CHROME_KEYS: [(&str, Field); 16] = [
     ("--bg", |t| t.bg),
     ("--bg-elev", |t| t.bg_elev),
@@ -190,14 +184,14 @@ fn moved_for_contrast(id: ThemeId, key: &str) -> bool {
 }
 
 #[test]
-fn every_chrome_colour_matches_electron() {
-    for (electron, id) in themes().iter().zip(ThemeId::ALL) {
+fn every_chrome_colour_is_as_picked() {
+    for (picked, id) in themes().iter().zip(ThemeId::ALL) {
         let chrome = id.chrome();
         for (key, field) in CHROME_KEYS {
             if moved_for_contrast(id, key) {
                 continue;
             }
-            assert_eq!(field(chrome), css(&electron["vars"][key]), "{} {key}", id.id());
+            assert_eq!(field(chrome), css(&picked["vars"][key]), "{} {key}", id.id());
         }
     }
 }
@@ -206,7 +200,7 @@ fn every_chrome_colour_matches_electron() {
 /// stays a visible step below dim text: a hover from faint to dim must still show.
 #[test]
 fn every_text_colour_is_readable() {
-    use manifold_core::contrast::{contrast_ratio, relative_luminance};
+    use trunkr_core::contrast::{contrast_ratio, relative_luminance};
     let lum = |c: Rgba| relative_luminance(Rgb { r: c.r, g: c.g, b: c.b });
     for id in ThemeId::ALL {
         let t = id.chrome();
@@ -224,11 +218,11 @@ fn every_text_colour_is_readable() {
 }
 
 #[test]
-fn every_syntax_colour_matches_electron() {
-    for (electron, id) in themes().iter().zip(ThemeId::ALL) {
+fn every_syntax_colour_is_as_picked() {
+    for (picked, id) in themes().iter().zip(ThemeId::ALL) {
         for kind in Kind::ALL {
             let key = format!("--syn-{}", kind.name());
-            assert_eq!(kind.colour(id), css(&electron["vars"][&key]), "{} {key}", id.id());
+            assert_eq!(kind.colour(id), css(&picked["vars"][&key]), "{} {key}", id.id());
         }
     }
 }
@@ -244,10 +238,10 @@ fn no_chrome_variable_goes_unmapped() {
 }
 
 #[test]
-fn the_select_chevron_is_text_dim_as_in_electron() {
+fn the_select_chevron_is_text_dim() {
     // `--chevron` is an SVG whose stroke is the theme's `--text-dim`, URL-encoded (`%23rrggbb`).
-    for (electron, id) in themes().iter().zip(ThemeId::ALL) {
-        let svg = electron["vars"]["--chevron"].as_str().unwrap();
+    for (picked, id) in themes().iter().zip(ThemeId::ALL) {
+        let svg = picked["vars"]["--chevron"].as_str().unwrap();
         let at = svg.find("stroke='%23").unwrap() + "stroke='%23".len();
         let stroke = Rgba::hex(u32::from_str_radix(&svg[at..at + 6], 16).unwrap());
         if moved_for_contrast(id, "--text-dim") {

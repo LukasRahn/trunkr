@@ -1,7 +1,7 @@
-// Signs the release manifest (Electron's scripts/sign-release.mjs at 1d9af70f, #425): a
+// Signs the release manifest: a
 // `releaseSignature:` line in latest.yml attests { version, sha512, size } of the installer under
-// the Ed25519 key in UPDATE_SIGNING_KEY. Both apps check it against the keys built in
-// (crates/update/src/keys.rs here, update-pubkey.ts there) before anything installs, fail closed.
+// the Ed25519 key in UPDATE_SIGNING_KEY. The app checks it against the keys built in
+// (crates/update/src/keys.rs) before anything installs, fail closed.
 //
 // The release splits it in three, so the job with the key unpacks nothing the build packed (#413):
 //   build:   node ci/installer/sign-release.mjs --fields dist/latest.yml   -> sha512, size outputs
@@ -58,7 +58,7 @@ export function verifyTokenWithPems(token, pems) {
   return false
 }
 
-// A second line would make electron-updater's YAML parser throw on every Electron client.
+// A second line would make a YAML parser throw on every client.
 export function appendReleaseSignature(yamlText, token) {
   if (/^releaseSignature:/m.test(yamlText)) throw new Error('latest.yml already carries a releaseSignature line')
   return `${yamlText.replace(/\n*$/, '\n')}releaseSignature: ${token}\n`

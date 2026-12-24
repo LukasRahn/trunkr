@@ -1,6 +1,5 @@
-//! Find in a file's text (the Files editor's find bar, Electron's `computeFindMatches`, `runFind`
-//! and `stepFind` in `files-panel.ts`): every match of the query, without regard to case, and
-//! which one is current. Offsets are byte offsets into the UTF-8 text.
+//! Find in a file's text (the Files editor's find bar): every match of the query, without regard to
+//! case, and which one is current. Offsets are byte offsets into the UTF-8 text.
 
 use std::ops::Range;
 

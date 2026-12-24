@@ -1,5 +1,5 @@
 [package]
-name = "manifold_config"
+name = "trunkr_config"
 version = "0.0.0"
 edition.workspace = true
 publish.workspace = true
@@ -7,8 +7,8 @@ license.workspace = true
 
 [dependencies]
 # The rules of what a setting may hold (keybindings).
-manifold_core = { path = "../core" }
-manifold_secrets = { path = "../secrets" }
+trunkr_core = { path = "../core" }
+trunkr_secrets = { path = "../secrets" }
 # `preserve_order`: the config is kept as a JSON object in file order, so a round trip writes it
 # back as it was. `float_roundtrip`: the exact float parser, so a layout size reads back as the very
 # number written.
@@ -23,5 +23,5 @@ sha2 = "0.10"
 
 [dev-dependencies]
 # Only to check that the theme ids the repair accepts are the app's.
-manifold_core = { path = "../core" }
+trunkr_core = { path = "../core" }
 tempfile = "3"

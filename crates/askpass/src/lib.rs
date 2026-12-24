@@ -1,5 +1,5 @@
 //! A stored SSH password through `SSH_ASKPASS` (#20): the broker that answers the helper, and the
-//! helper's half of the wire. What is answered is decided in [`manifold_core::askpass`]; this
+//! helper's half of the wire. What is answered is decided in [`trunkr_core::askpass`]; this
 //! carries it out.
 //!
 //! Per ssh spawn the broker holds a LEASE: a 256-bit random token, the target the password belongs
@@ -31,12 +31,13 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
+use trunkr_core::names;
 
-use manifold_core::askpass::{
+use trunkr_core::askpass::{
     Lease as LeaseState, Reply, Request, Target, hint_for, parse_request, relay_reply,
     should_answer, target,
 };
-use manifold_core::ssh_config::{PathEnv, parse_ssh_g};
+use trunkr_core::ssh_config::{PathEnv, parse_ssh_g};
 use zeroize::Zeroizing;
 
 /// A lease that never saw its password prompt is dropped after this (the connect cap).
@@ -416,7 +417,7 @@ pub fn ssh_g(
     ssh: &std::path::Path,
     args: &[String],
     env: &PathEnv,
-) -> Option<manifold_core::ssh_config::SshConfig> {
+) -> Option<trunkr_core::ssh_config::SshConfig> {
     let mut cmd = Command::new(ssh);
     cmd.arg("-G").args(args);
     let (status, out, _) = run_bounded(&mut cmd, SSH_G_TIMEOUT, 512 * 1024)?;
@@ -491,8 +492,8 @@ pub fn lease_env(helper: &str, address: &str, token: &str) -> [(&'static str, St
     [
         ("SSH_ASKPASS", helper.into()),
         ("SSH_ASKPASS_REQUIRE", "force".into()),
-        ("MANIFOLD_ASKPASS_SOCK", address.into()),
-        ("MANIFOLD_ASKPASS_TOKEN", token.into()),
+        (names::ASKPASS_SOCK_VAR, address.into()),
+        (names::ASKPASS_TOKEN_VAR, token.into()),
     ]
 }
 

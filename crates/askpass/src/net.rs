@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use manifold_core::askpass::{MAX_REQUEST_BYTES, relay_reply};
+use trunkr_core::askpass::{MAX_REQUEST_BYTES, relay_reply};
 
 use crate::{Broker, Opts};
 
@@ -120,7 +120,7 @@ pub struct Server {
 }
 
 impl Server {
-    /// What `MANIFOLD_ASKPASS_SOCK` says: the pipe's name, or the socket's path.
+    /// What `trunkr_core::names::ASKPASS_SOCK_VAR` says: the pipe's name, or the socket's path.
     pub fn address(&self) -> &str {
         &self.address
     }
@@ -283,6 +283,7 @@ mod sys {
     use std::path::Path;
     use std::ptr::null_mut;
     use std::time::{Duration, Instant};
+    use trunkr_core::names;
     use windows_sys::Win32::Foundation::{
         ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
         ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
@@ -456,20 +457,23 @@ mod sys {
     // SAFETY: the handles are used by the accept thread alone after this moves there.
     unsafe impl Send for Listener {}
 
-    /// The pipe names the broker makes: the prefix and 32 lowercase hex digits.
-    const NAME: &str = r"\\.\pipe\manifold-askpass-";
+    /// A broker's pipe name: the prefix and 32 lowercase hex digits.
+    fn pipe_name(hex: &str) -> String {
+        format!(r"\\.\pipe\{}{hex}", names::ASKPASS_PIPE)
+    }
 
-    /// Whether `address` is exactly such a name: nothing else is ever opened by the helper.
+    /// Whether `address` is exactly a [`pipe_name`]: nothing else is ever opened by the helper.
     /// `\\.\pipe\..\C:\x` would be a file to Win32, `\\.\pipe\..\UNC\host\pipe\x` another machine.
     fn is_broker_name(address: &str) -> bool {
-        address.strip_prefix(NAME).is_some_and(super::is_name)
+        let name = address.strip_prefix(r"\\.\pipe\");
+        name.and_then(|name| name.strip_prefix(names::ASKPASS_PIPE)).is_some_and(super::is_name)
     }
 
     pub fn bind(_dir: &Path, name: Option<&str>) -> io::Result<(String, Stop, Listener)> {
         let address = match name {
-            Some(name) if super::is_name(name) => format!("{NAME}{name}"),
+            Some(name) if super::is_name(name) => pipe_name(name),
             Some(_) => return Err(io::Error::from(io::ErrorKind::InvalidInput)),
-            None => format!("{NAME}{}", crate::random_hex(16)?),
+            None => pipe_name(&crate::random_hex(16)?),
         };
         let name = wide(&address);
         let security = Security::new()?;
@@ -565,14 +569,14 @@ mod sys {
 
     #[cfg(test)]
     mod tests {
-        use super::{Conn, Security, instance, is_broker_name, wide};
+        use super::{Conn, Security, instance, is_broker_name, pipe_name, wide};
         use std::io::Write;
         use std::time::Instant;
 
         /// Data waiting makes a read complete at once; a deadline that has passed still wins.
         #[test]
         fn a_read_that_would_complete_at_once_still_sees_the_deadline() {
-            let address = format!(r"\\.\pipe\manifold-askpass-test-{}", std::process::id());
+            let address = pipe_name(&format!("test-{}", std::process::id()));
             let mut pipe = instance(&wide(&address), true, &Security::new().unwrap()).unwrap();
             let mut client =
                 std::fs::OpenOptions::new().read(true).write(true).open(&address).unwrap();
@@ -590,10 +594,10 @@ mod sys {
         /// nothing from it.
         #[test]
         fn a_pipe_labelled_below_medium_is_sent_nothing() {
-            use super::{ConnectNamedPipe, NAME, exchange};
+            use super::{ConnectNamedPipe, exchange};
             let cases = [("S:(ML;;NWNR;;;LW)", false), ("", false), ("S:(ML;;NWNR;;;ME)", true)];
             for (level, broker) in cases {
-                let address = format!("{NAME}{}", crate::random_hex(16).unwrap());
+                let address = pipe_name(&crate::random_hex(16).unwrap());
                 let security = Security::labelled(level).unwrap();
                 let mut pipe = instance(&wide(&address), true, &security).unwrap();
                 let asking = std::thread::spawn({
@@ -620,16 +624,16 @@ mod sys {
         #[test]
         fn only_the_brokers_own_names_pass() {
             let hex = "0123456789abcdef0123456789abcdef";
-            assert!(is_broker_name(&format!(r"\\.\pipe\manifold-askpass-{hex}")));
+            assert!(is_broker_name(&pipe_name(hex)));
             for bad in [
-                format!(r"\\.\pipe\manifold-askpass-{}", hex.to_uppercase()),
-                format!(r"\\.\PIPE\manifold-askpass-{hex}"),
-                format!(r"\\.\pipe\manifold-askpass-{hex}0"),
-                format!(r"\\.\pipe\manifold-askpass-{}", &hex[1..]),
-                format!(r"\\.\pipe\manifold-askpass-{hex}\..\..\C:\x"),
+                pipe_name(&hex.to_uppercase()),
+                pipe_name(hex).replace("pipe", "PIPE"),
+                pipe_name(&format!("{hex}0")),
+                pipe_name(&hex[1..]),
+                pipe_name(&format!(r"{hex}\..\..\C:\x")),
                 r"\\.\pipe\..\C:\x".to_owned(),
                 r"\\.\pipe\..\UNC\host\pipe\x".to_owned(),
-                format!(r"\\?\pipe\manifold-askpass-{hex}"),
+                pipe_name(hex).replace(r"\\.\", r"\\?\"),
                 r"C:\nope.txt".to_owned(),
                 String::new(),
             ] {
@@ -652,6 +656,7 @@ mod sys {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
+    use trunkr_core::names;
 
     /// `sockaddr_un.sun_path` is 104 bytes on macOS, 108 on Linux.
     const MAX_SOCKET_PATH: usize = 100;
@@ -754,7 +759,8 @@ mod sys {
         } else if given.is_some() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "too long for a socket"));
         } else {
-            let temp = std::env::temp_dir().join(format!("manifold-askpass-{}", random_hex(8)?));
+            let temp =
+                std::env::temp_dir().join(format!("{}{}", names::ASKPASS_PIPE, random_hex(8)?));
             std::fs::DirBuilder::new().mode(0o700).create(&temp)?;
             (temp.join(name), Some(temp))
         };

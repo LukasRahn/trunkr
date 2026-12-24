@@ -23,12 +23,12 @@ use crate::state::{AuthState, AuthStatus, Premium, compute_auth_state};
 use crate::store::{self, StoredAuth};
 use crate::ticket::{TicketKey, TicketPayload, verify_ticket};
 use crate::transport::{Method, Request, Response, Transport};
-use manifold_secrets::{SafeStorage, Zeroizing};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use trunkr_secrets::{SafeStorage, Zeroizing};
 
 /// How often the app re-validates the session: the heartbeat, and the window in which a disabled
 /// session is locked out online.
@@ -75,7 +75,7 @@ pub fn system_clock() -> Clock {
 pub struct AuthOptions {
     /// `auth-store.json` in the data folder.
     pub store_path: PathBuf,
-    /// `https://api.rahnlab.de`, no trailing slash.
+    /// [`crate::PROD_API_URL`], or a debug build's other one; no trailing slash.
     pub api_url: String,
     /// The key tickets are checked with. `None` = no ticket is ever valid: always signed out.
     pub key: Option<TicketKey>,
@@ -84,7 +84,7 @@ pub struct AuthOptions {
     pub bypass: bool,
     pub transport: Arc<dyn Transport>,
     pub clock: Clock,
-    /// This device's name in the account's device list (#634), "Windows · Manifold 0.63.0": sent
+    /// This device's name in the account's device list (#634), "Windows · Trunkr 0.63.0": sent
     /// with every sign-in and refresh. Empty sends none.
     pub device: String,
     /// Told every state change. It runs under the emit lock, so it must not call any method of the

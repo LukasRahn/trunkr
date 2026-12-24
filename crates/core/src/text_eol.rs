@@ -1,5 +1,4 @@
-//! Line-ending fidelity for the Files editor (Electron's `src/shared/text-eol.ts` at 1d9af70f,
-//! #504). An editor that hands its text back with one kind of line break would rewrite every line
+//! Line-ending fidelity for the Files editor (#504). An editor that hands its text back with one kind of line break would rewrite every line
 //! of a CRLF file (a `.bat`, a `.csproj`) on a one-character edit. So the read detects the file's
 //! terminator, the editor carries that verdict, and the save re-applies it.
 

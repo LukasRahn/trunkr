@@ -1,5 +1,5 @@
 //! The gallery's themes in the app (#942, flag `GALLERY`; the rules are
-//! `manifold_core::gallery`'s): the signed list the library's page shows, and a theme's Try,
+//! `trunkr_core::gallery`'s): the signed list the library's page shows, and a theme's Try,
 //! install, update and removal.
 //!
 //! The list is the one this build ships until a look at the website brings one with a valid
@@ -21,13 +21,13 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use gpui::{App, Global};
-use manifold_config::atomic::write_atomic;
-use manifold_core::gallery::{self, Entry, Gallery, InstalledTheme, Place, Removal};
-use manifold_core::library_items::{Installed, Item, Kind, MAX_CATALOG};
-use manifold_core::theme_file::{self, Palette, ThemeFile};
-use manifold_update::keys::UpdateKeys;
-use manifold_update::updater::{Fetch, HttpFetch};
 use serde_json::json;
+use trunkr_config::atomic::write_atomic;
+use trunkr_core::gallery::{self, Entry, Gallery, InstalledTheme, Place, Removal};
+use trunkr_core::library_items::{Installed, Item, Kind, MAX_CATALOG};
+use trunkr_core::theme_file::{self, Palette, ThemeFile};
+use trunkr_update::keys::UpdateKeys;
+use trunkr_update::updater::{Fetch, HttpFetch};
 
 use crate::library_items::{fetch_into, sha256_hex, site};
 use crate::theme_files;
@@ -425,10 +425,10 @@ pub fn try_theme(
 #[cfg(debug_assertions)]
 mod sample {
     use gpui::App;
-    use manifold_core::gallery::{PREVIEW_CHROME, PREVIEW_STATES, PREVIEW_TERMINAL};
-    use manifold_core::palette::ThemeId;
-    use manifold_core::theme_file::Palette;
     use serde_json::json;
+    use trunkr_core::gallery::{PREVIEW_CHROME, PREVIEW_STATES, PREVIEW_TERMINAL};
+    use trunkr_core::palette::ThemeId;
+    use trunkr_core::theme_file::Palette;
 
     gpui::actions!(settings, [GallerySample]);
 
@@ -461,7 +461,7 @@ mod sample {
         json!({"kind": "theme", "id": id, "name": theme.label(),
             "description": "A built-in theme, as the gallery shows one.",
             "category": if theme.is_light() { "Light" } else { "Dark" },
-            "author": "Manifold", "repo": "LukasRahn/manifold-gallery", "sha": "0".repeat(40),
+            "author": "Trunkr", "repo": "LukasRahn/trunkr-gallery", "sha": "0".repeat(40),
             "path": format!("themes/{id}"), "files": 1, "bytes": 512,
             "manifestSha256": "00".repeat(32), "added": "2026-12-07", "changed": "2026-12-07",
             "preview": preview})
@@ -493,6 +493,7 @@ pub(crate) mod tests {
     use serde_json::Value;
     use std::cell::RefCell;
     use std::rc::Rc;
+    use trunkr_core::names;
 
     /// The signed lists of `testdata/gallery-lists.json`: a key made for these tests, its public
     /// half, and the same list at serial 2000 and 1000 with their signatures.
@@ -912,7 +913,7 @@ pub(crate) mod tests {
     fn a_try_reads_the_theme_and_writes_nothing(cx: &mut gpui::TestAppContext) {
         let data = tempfile::tempdir().unwrap();
         app_on(cx, data.path());
-        let config = data.path().join("manifold.config.json");
+        let config = data.path().join(names::CONFIG_FILE);
         let before = fs::read(&config).ok();
         let entry = nord(NORD);
         let theme = tried(cx, &entry, serve(&entry, NORD)).unwrap();

@@ -9,7 +9,7 @@ use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STAN
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde_json::Value;
 
-/// The public half of the key `api.rahnlab.de` signs tickets with. Replace it only when the
+/// The public half of the key the API signs tickets with. Replace it only when the
 /// server's key pair is regenerated.
 pub const PROD_PUBKEY_PEM: &str = "-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAKZwYH/4E+9NkqxtlJbczulxzUY+FZVT0XWLn2gHDyZo=

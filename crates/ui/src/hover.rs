@@ -6,8 +6,8 @@ use gpui::{
     App, Div, ElementId, Entity, MouseButton, Stateful, StatefulInteractiveElement, Svg,
     Transformation, Window, div, prelude::*, px, radians,
 };
-use manifold_core::chrome::Rgba;
-use manifold_core::motion::{Curve, Tween};
+use trunkr_core::chrome::Rgba;
+use trunkr_core::motion::{Curve, Tween};
 
 use crate::{hsla, mono_ms, motion};
 
@@ -235,7 +235,7 @@ impl RenderOnce for Turn {
 #[cfg(test)]
 mod tests {
     use super::between;
-    use manifold_core::chrome::Rgba;
+    use trunkr_core::chrome::Rgba;
 
     #[test]
     fn between_starts_and_ends_on_the_two_colours() {

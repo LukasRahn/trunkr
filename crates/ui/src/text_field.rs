@@ -6,7 +6,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, SharedString, Subscription, Window, canvas,
     div, point, prelude::*, px, relative,
 };
-use manifold_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::chrome::{ChromeTheme, tokens};
 
 use crate::text_input::{TextFieldEvent, TextInput};
 use crate::{Size, chrome, focus_ring, hsla, mono_font, ui_font};
@@ -404,7 +404,7 @@ impl Render for TextArea {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manifold_core::palette::ThemeId;
+    use trunkr_core::palette::ThemeId;
 
     /// #815: a field given a chrome draws in it, its input (caret, selection) too.
     #[gpui::test]

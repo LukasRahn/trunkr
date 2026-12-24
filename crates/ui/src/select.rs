@@ -1,13 +1,13 @@
 //! A select: the closed box and its open list, drawn in the floating menu's look. Typing jumps to
-//! the matching entry (`manifold_core::typeahead`), open or closed.
+//! the matching entry (`trunkr_core::typeahead`), open or closed.
 
 use gpui::{
     AnimationExt, App, Bounds, Context, EventEmitter, FocusHandle, Focusable, KeyBinding,
     KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, PathBuilder, Pixels, ScrollHandle,
     SharedString, Window, actions, canvas, deferred, div, point, prelude::*, px,
 };
-use manifold_core::chrome::tokens;
-use manifold_core::typeahead::TypeAhead;
+use trunkr_core::chrome::tokens;
+use trunkr_core::typeahead::TypeAhead;
 
 use crate::overlay::mono_ms;
 use crate::popup::{Place, Popup};
@@ -434,7 +434,7 @@ mod tests {
         cx.run_until_parked();
         // The tooltip's clock is the real one (`mono_ms`), its timer the test executor's.
         let delay =
-            std::time::Duration::from_millis(manifold_core::timers::TooltipClock::DELAY_MS + 20);
+            std::time::Duration::from_millis(trunkr_core::timers::TooltipClock::DELAY_MS + 20);
         std::thread::sleep(delay);
         cx.executor().advance_clock(delay);
         cx.run_until_parked();

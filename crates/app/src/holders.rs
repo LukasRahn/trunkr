@@ -1,6 +1,6 @@
 //! Terminals that outlive the app (#765, flag `KEEP_TERMINALS`): a pane's program runs in a
-//! `manifold-holder` of its own, and the pane is a terminal attached to it
-//! (`manifold_holder::client`). `holders.json` in the data folder (device-local, never synced)
+//! `trunkr-holder` of its own, and the pane is a terminal attached to it
+//! (`trunkr_holder::client`). `holders.json` in the data folder (device-local, never synced)
 //! names each leaf's holder: its address, its process (pid and start), and its token sealed with
 //! the keystore's key together with that holder's identity. A start attaches to a leaf's holder
 //! while it runs instead of starting a shell; closing or restarting a pane ends its holder, and
@@ -12,20 +12,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use trunkr_core::names;
 
-use manifold_askpass::service::HELPER;
-use manifold_config::atomic::write_atomic;
-use manifold_config::paths::instance_key;
-use manifold_core::agent_tools::{SOCK_VAR, TOKEN_VAR};
-use manifold_core::clock::epoch_now_ms;
-use manifold_core::palette::{Theme, ThemeId};
-use manifold_core::ssh_guard::SshGuards;
-use manifold_holder::{Spec, client, launch, token_ok};
-use manifold_secrets::SafeStorage;
-use manifold_term::{Remote, SpawnSpec, Terminal, WindowSize};
 use portable_pty::{Child, ChildKiller, ExitStatus};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use trunkr_askpass::service::HELPER;
+use trunkr_config::atomic::write_atomic;
+use trunkr_config::paths::instance_key;
+use trunkr_core::agent_tools::{SOCK_VAR, TOKEN_VAR};
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::palette::{Theme, ThemeId};
+use trunkr_core::ssh_guard::SshGuards;
+use trunkr_holder::{Spec, client, launch, token_ok};
+use trunkr_secrets::SafeStorage;
+use trunkr_term::{Remote, SpawnSpec, Terminal, WindowSize};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The registry, in the data folder.
@@ -34,15 +35,15 @@ const REGISTRY: &str = "holders.json";
 /// `bin/`.
 const FOLDER: &str = "holders";
 /// The holder's file name, beside the app and in its copies.
-const BINARY: &str = if cfg!(windows) { "manifold-holder.exe" } else { "manifold-holder" };
+const BINARY: &str = if cfg!(windows) { "trunkr-holder.exe" } else { "trunkr-holder" };
 /// What a pane's size is until its first frame measures the font, as `pane::Shell` guesses it.
 const GUESS: WindowSize =
     WindowSize { num_cols: 80, num_lines: 24, cell_width: 8, cell_height: 17 };
 /// What a sealed token starts with (#510): no other sealed value (an SSH password an agent copies
 /// into the registry) opens as one and is sent to whatever the entry names.
-const SEAL_TAG: &str = "manifold-holder-token:";
+const SEAL_TAG: &str = names::SEAL_HOLDER_TOKEN;
 /// What a pane's sealed agent tools token starts with: no holder token opens as one.
-const TOOLS_TAG: &str = "manifold-holder-tools:";
+const TOOLS_TAG: &str = names::SEAL_HOLDER_TOOLS;
 /// The agent tools listener's name for this data folder (#765), in [`FOLDER`].
 const TOOLS_NAME: &str = "tools.id";
 
@@ -115,7 +116,7 @@ fn this_boot() -> Option<&'static str> {
 /// Whether process `pid` that started at `start` still runs: not ended (Windows keeps an ended
 /// process's pid and start while anything holds it, unread bytes of its pipe too).
 fn alive(pid: u32, start: u64) -> bool {
-    manifold_askpass::peer::root(pid) == Some((pid, start)) && !ended(pid)
+    trunkr_askpass::peer::root(pid) == Some((pid, start)) && !ended(pid)
 }
 
 /// Whether process `pid` has ended (an exit code, not `STILL_ACTIVE`); off Windows, `peer::root`
@@ -199,7 +200,7 @@ pub fn of(cx: &gpui::App) -> Option<Arc<Holders>> {
 pub struct Holders {
     /// The data folder.
     dir: PathBuf,
-    /// `manifold-holder` beside the app, which [`Holders::binary`] copies.
+    /// `trunkr-holder` beside the app, which [`Holders::binary`] copies.
     installed: PathBuf,
     /// This user's folder of the system for sockets the data folder is too deep for (#1164,
     /// `launch::short_root`): macOS's only.
@@ -257,7 +258,7 @@ pub struct KeptTools {
 }
 
 impl Holders {
-    /// The holders of data folder `dir`, with `manifold-holder` beside the app; `None` without
+    /// The holders of data folder `dir`, with `trunkr-holder` beside the app; `None` without
     /// it or a keystore to seal their tokens with.
     pub fn open(dir: &Path) -> Option<Arc<Holders>> {
         let installed = std::env::current_exe().ok()?.with_file_name(BINARY);
@@ -268,7 +269,7 @@ impl Holders {
         // may let the app's folder run programs and not the data folder; then the panes keep the
         // app's helper. Asked at a pane's spawn, which waits for the copy as its holder does.
         let copy = holders.clone();
-        manifold_askpass::service::run_helper_from(move || copy.pane_helper());
+        trunkr_askpass::service::run_helper_from(move || copy.pane_helper());
         // The copy and its check off the UI thread, beside the first window's opening (#844):
         // nothing at the start waits for them, a pane's spawn waits for what is not done yet.
         let warm = holders.clone();
@@ -412,7 +413,7 @@ impl Holders {
         let file = self.dir.join(FOLDER).join(TOOLS_NAME);
         let kept = std::fs::read_to_string(&file).unwrap_or_default();
         let kept = kept.trim();
-        if manifold_askpass::net::is_name(kept) {
+        if trunkr_askpass::net::is_name(kept) {
             return Some(kept.to_owned());
         }
         let name = launch::new_token().ok()?[..32].to_owned();
@@ -519,10 +520,10 @@ impl Holders {
         address: &str,
         (holder, program): (u32, u32),
     ) -> io::Result<Hold> {
-        let root = manifold_askpass::peer::root(holder);
+        let root = trunkr_askpass::peer::root(holder);
         let start = root.ok_or_else(|| io::Error::other("the holder ended at its start"))?.1;
         let sealed = sealed_text(SEAL_TAG, token, &identity(holder, start, address));
-        let process = manifold_askpass::peer::root(program);
+        let process = trunkr_askpass::peer::root(program);
         let mut entry = Entry {
             address: address.to_owned(),
             holder,
@@ -678,7 +679,7 @@ impl Holders {
         let entry = self.read()?.remove(leaf).filter(|entry| entry.address == address);
         if let Some(entry) = entry.filter(Entry::runs) {
             end_process(entry.holder);
-            manifold_holder::transport::remove(&entry.address);
+            trunkr_holder::transport::remove(&entry.address);
         }
         self.forget(leaf, address)
     }
@@ -708,14 +709,14 @@ fn read_registry(dir: &Path) -> io::Result<BTreeMap<String, Entry>> {
 /// own in this user's `short` folder of the system (`launch::short_root`), named by its instance
 /// key so two data folders never share one.
 fn socket_folders(dir: &Path, short: Option<&Path>) -> Vec<PathBuf> {
-    let own = short.map(|short| short.join(format!("manifold-{}", instance_key(dir))));
+    let own = short.map(|short| short.join(format!("{}{}", names::SOCKET_DIR, instance_key(dir))));
     std::iter::once(dir.join(FOLDER)).chain(own).collect()
 }
 
 /// [`Holders::tools_folder`]: `dir`'s own folder in `short` ([`socket_folders`]) where the
 /// tools' socket `name` is too long in `sock_dir` and fits there; else `None`, `sock_dir` stays.
 fn tools_folder(sock_dir: &Path, dir: &Path, short: Option<&Path>, name: &str) -> Option<PathBuf> {
-    let file = manifold_askpass::net::named_socket(name)?;
+    let file = trunkr_askpass::net::named_socket(name)?;
     let short = socket_folders(dir, short).into_iter().skip(1);
     let folders: Vec<PathBuf> = std::iter::once(sock_dir.to_owned()).chain(short).collect();
     let path = launch::socket_path(&folders, &file).ok()?;
@@ -838,15 +839,15 @@ fn make_room(all: &mut BTreeMap<String, Entry>, leaf: &str) {
 /// of the build that started them, and its programs that build's pseudoconsole.
 fn copy_binary(installed: &Path, bins: &Path, keep: Option<&[String]>) -> io::Result<PathBuf> {
     let mut files = vec![(BINARY, std::fs::read(installed)?)];
-    // Optional, as beside the app: `cargo build -p manifold` alone does not build it.
+    // Optional, as beside the app: `cargo build -p trunkr` alone does not build it.
     if let Ok(bytes) = std::fs::read(installed.with_file_name(HELPER)) {
         files.push((HELPER, bytes));
     }
     // Optional too: without it the holder's programs run on Windows' own pseudoconsole.
     #[cfg(windows)]
-    for (file, sha256) in manifold_term::conpty::FILES {
+    for (file, sha256) in trunkr_term::conpty::FILES {
         match std::fs::read(installed.with_file_name(file)) {
-            Ok(bytes) if manifold_term::conpty::is_pinned(&bytes, sha256) => {
+            Ok(bytes) if trunkr_term::conpty::is_pinned(&bytes, sha256) => {
                 files.push((*file, bytes));
             }
             // The holder keeps no log, so why its programs run on Windows' own is said here.
@@ -1062,12 +1063,13 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+    use trunkr_core::names;
 
-    use manifold_core::agent_tools::{SOCK_VAR, TOKEN_VAR};
-    use manifold_core::palette::ThemeId;
-    use manifold_secrets::SafeStorage;
-    use manifold_term::{SpawnSpec, Terminal};
     use portable_pty::ChildKiller;
+    use trunkr_core::agent_tools::{SOCK_VAR, TOKEN_VAR};
+    use trunkr_core::palette::ThemeId;
+    use trunkr_secrets::SafeStorage;
+    use trunkr_term::{SpawnSpec, Terminal};
 
     use super::{
         BINARY, Ender, Entry, FOLDER, GUESS, HELPER, Hold, Holders, OnHolder, REGISTRY, SEAL_TAG,
@@ -1244,7 +1246,7 @@ pub(crate) mod tests {
     #[cfg(windows)]
     #[test]
     fn the_pinned_pseudoconsole_goes_with_the_holder() {
-        use manifold_term::conpty::{FILES, check};
+        use trunkr_term::conpty::{FILES, check};
         let dir = tempfile::tempdir().unwrap();
         let installed = dir.path().join(BINARY);
         std::fs::write(&installed, b"the holder").unwrap();
@@ -1256,10 +1258,10 @@ pub(crate) mod tests {
         for (file, _) in FILES {
             assert!(!copy.with_file_name(file).exists(), "{file} with other bytes was copied");
         }
-        // The pinned files: `MANIFOLD_CONPTY_DIR` (CI), else where `node scripts/conpty.mjs
+        // The pinned files: `TRUNKR_CONPTY_DIR` (CI), else where `node scripts/conpty.mjs
         // target/debug` puts them.
         let exe = std::env::current_exe().unwrap();
-        let pinned = match std::env::var_os("MANIFOLD_CONPTY_DIR") {
+        let pinned = match std::env::var_os("TRUNKR_CONPTY_DIR") {
             Some(pinned) => PathBuf::from(pinned),
             None => exe.parent().and_then(Path::parent).unwrap().to_path_buf(),
         };
@@ -1344,12 +1346,12 @@ pub(crate) mod tests {
     /// the holder's copy it ran from too.
     #[test]
     fn delete_my_data_ends_kept_terminals_and_deletes_the_folder() {
-        use manifold_pulse::uninstall::{Targets, delete_user_data};
+        use trunkr_pulse::uninstall::{Targets, delete_user_data};
         // Under `/tmp` off Windows: macOS' own temp folder leaves too little of the 100 bytes a
-        // socket's path may have for `manifold-native/holders/<name>.sock` (#1138).
+        // socket's path may have for `<data folder>/holders/<name>.sock` (#1138).
         let root = if cfg!(unix) { tempfile::tempdir_in("/tmp") } else { tempfile::tempdir() };
         let root = root.unwrap();
-        let dir = root.path().join("manifold-native");
+        let dir = root.path().join(names::DATA_DIR);
         let holders = Holders::with(&dir, built_holder(), SafeStorage::with_random_key()).unwrap();
         // Its program runs outside the folder, as a pane's does.
         let cwd = root.path().into();
@@ -1390,7 +1392,7 @@ pub(crate) mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let start = manifold_askpass::peer::root(other.id()).unwrap().1;
+        let start = trunkr_askpass::peer::root(other.id()).unwrap().1;
         let named = Entry { holder: other.id(), start, ..mine(start) };
         let _reap = Reap(named.clone());
         holders
@@ -1412,9 +1414,9 @@ pub(crate) mod tests {
     #[cfg(windows)]
     #[test]
     fn delete_my_data_follows_no_link_in_the_data_folder() {
-        use manifold_pulse::uninstall::{Targets, delete_user_data};
+        use trunkr_pulse::uninstall::{Targets, delete_user_data};
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("manifold-native");
+        let dir = root.path().join(names::DATA_DIR);
         let elsewhere = root.path().join("elsewhere");
         std::fs::create_dir_all(elsewhere.join("bin").join("kept")).unwrap();
         std::fs::create_dir_all(&dir).unwrap();
@@ -1479,7 +1481,7 @@ pub(crate) mod tests {
 
     /// Process `pid` named as the holder of `key` (a pane's leaf, or a lost one's).
     pub(crate) fn name_as(holders: &Holders, key: &str, pid: u32) {
-        let start = manifold_askpass::peer::root(pid).expect("it runs").1;
+        let start = trunkr_askpass::peer::root(pid).expect("it runs").1;
         let entry = Entry { holder: pid, start, ..mine(start) };
         holders
             .change(|all| {
@@ -1490,7 +1492,7 @@ pub(crate) mod tests {
 
     /// Process `pid` named as the program of the holder of `key` (#869).
     pub(crate) fn name_program(holders: &Holders, key: &str, pid: u32) {
-        let process = manifold_askpass::peer::root(pid).expect("it runs");
+        let process = trunkr_askpass::peer::root(pid).expect("it runs");
         holders.change(|all| all.get_mut(key).unwrap().process = Some(process)).unwrap();
     }
 
@@ -1518,7 +1520,7 @@ pub(crate) mod tests {
         let entry = &reap.0;
         // Its program, watched as a holder is: the pid with its start.
         let pid = hold.remote.child.process_id().unwrap();
-        let start = manifold_askpass::peer::root(pid).unwrap().1;
+        let start = trunkr_askpass::peer::root(pid).unwrap().1;
         let program = Entry { holder: pid, start, ..mine(start) };
         let _reap = Reap(program.clone());
         let mut ender = Ender {
@@ -1545,7 +1547,7 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (_holders, hold, reap) = shell_on_a_holder(dir.path());
             let pid = hold.remote.child.process_id().unwrap();
-            let start = manifold_askpass::peer::root(pid).unwrap().1;
+            let start = trunkr_askpass::peer::root(pid).unwrap().1;
             let program = Entry { holder: pid, start, ..mine(start) };
             let _reap = Reap(program.clone());
             std::thread::sleep(Duration::from_millis(wait));
@@ -1579,7 +1581,7 @@ pub(crate) mod tests {
         let hold = holders.spawn("pane-1", &spec, GUESS, ThemeId::default()).unwrap();
         let reap = Reap(holders.read().unwrap().remove("pane-1").expect("in the registry"));
         let watched = |pid: u32| {
-            let start = manifold_askpass::peer::root(pid).unwrap().1;
+            let start = trunkr_askpass::peer::root(pid).unwrap().1;
             Entry { holder: pid, start, ..mine(start) }
         };
         let program = watched(hold.remote.child.process_id().unwrap());
@@ -1633,7 +1635,7 @@ pub(crate) mod tests {
     /// This test's process, as a holder's: it runs.
     fn me() -> (u32, u64) {
         let me = std::process::id();
-        (me, manifold_askpass::peer::root(me).unwrap().1)
+        (me, trunkr_askpass::peer::root(me).unwrap().1)
     }
 
     /// An entry for this test's process, started at `start`.
@@ -1803,7 +1805,7 @@ pub(crate) mod tests {
         assert!(entry.runs());
         assert_eq!(entry.boot.as_deref(), this_boot(), "its boot named (#899)");
         let token = holders.token_of(&entry).expect("sealed for it");
-        assert!(manifold_holder::token_ok(&token));
+        assert!(trunkr_holder::token_ok(&token));
         let file = std::fs::read_to_string(dir.path().join(REGISTRY)).unwrap();
         assert!(!file.contains(token.as_str()), "no token in the clear");
         assert!(!file.contains(&tools_token) && entry.tools.is_some(), "its tools token, sealed");
@@ -1841,7 +1843,7 @@ pub(crate) mod tests {
             (tools.token.as_str(), tools.address.as_str()),
             (tools_token.as_str(), "tools-address")
         );
-        assert_eq!(Some(tools.root), manifold_askpass::peer::root(tools.root.0), "its shell's");
+        assert_eq!(Some(tools.root), trunkr_askpass::peer::root(tools.root.0), "its shell's");
         assert_eq!(Some(tools.root.0), terminal.pid(), "the program's, as `bind_pane` binds");
         let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let _pane = terminal;
@@ -1928,7 +1930,7 @@ pub(crate) mod tests {
         let (holders, hold, _reap) = shell_on_a_holder(dir.path());
         let program = hold.remote.child.process_id().expect("its program");
         let entry = holders.read().unwrap().remove("pane-1").expect("in the registry");
-        assert_eq!(entry.process, manifold_askpass::peer::root(program));
+        assert_eq!(entry.process, trunkr_askpass::peer::root(program));
         assert_eq!(holders.running(), 1);
         let pid = program.to_string();
         let _ = if cfg!(windows) {
@@ -1999,7 +2001,7 @@ pub(crate) mod tests {
         // Their programs, watched as a holder is: the pid with its start.
         for hold in [&first, &second] {
             let program = hold.remote.child.process_id().unwrap();
-            let start = manifold_askpass::peer::root(program).unwrap().1;
+            let start = trunkr_askpass::peer::root(program).unwrap().1;
             entries.push(Entry { holder: program, start, ..mine(start) });
         }
         let _reap: Vec<Reap> = entries.iter().cloned().map(Reap).collect();
@@ -2087,20 +2089,20 @@ pub(crate) mod tests {
     /// in the system's short one. With a short name they stay in the data folder, as before.
     #[test]
     fn a_32_character_user_name_puts_the_sockets_in_the_short_folder() {
-        use manifold_config::paths::instance_key;
+        use trunkr_config::paths::instance_key;
         let short = Path::new("/var/folders/7k/c8hx7qrj6wl5bqqx_hgsrdk00000gn/C/");
         let data = |user: &str| {
-            Path::new("/Users").join(user).join("Library/Application Support/manifold-native")
+            Path::new("/Users").join(user).join("Library/Application Support").join(names::DATA_DIR)
         };
         let (holder, tools) = ("0123456789abcdef.sock", "0123456789abcdef".repeat(2));
         let path = |dir: &Path, short| {
-            manifold_holder::launch::socket_path(&socket_folders(dir, short), holder)
+            trunkr_holder::launch::socket_path(&socket_folders(dir, short), holder)
         };
         let alex = data("alex");
         assert_eq!(path(&alex, Some(short)).unwrap(), alex.join(FOLDER).join(holder));
         assert_eq!(tools_folder(&alex.join("askpass"), &alex, Some(short), &tools), None);
         let long = data(&"a".repeat(32));
-        let own = short.join(format!("manifold-{}", instance_key(&long)));
+        let own = short.join(format!("{}{}", names::SOCKET_DIR, instance_key(&long)));
         let socket = path(&long, Some(short)).unwrap();
         assert_eq!(socket, own.join(holder));
         assert!(socket.to_str().unwrap().len() <= 100, "{}", socket.display());
@@ -2121,7 +2123,7 @@ pub(crate) mod tests {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         // Under `/tmp`: macOS' own temp folder is deep already (#1138).
         let root = tempfile::tempdir_in("/tmp").unwrap();
-        let dir = root.path().join("u".repeat(90)).join("manifold-native");
+        let dir = root.path().join("u".repeat(90)).join(names::DATA_DIR);
         // As the system makes it.
         let short = root.path().join("C");
         std::fs::DirBuilder::new().mode(0o700).create(&short).unwrap();

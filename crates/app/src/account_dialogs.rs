@@ -1,7 +1,7 @@
-//! The account's dialogs beyond the sign-in card (Electron's `username-dialog.ts` and `totp-ui.ts`
-//! at 1d9af70f): the username (the start prompt that cannot be skipped, and Settings' Change…),
-//! two-factor enrollment with its QR code, the one-time backup codes, and the code that turns
-//! two-factor off. The wording and the checks are `manifold_account::copy`.
+//! The account's dialogs beyond the sign-in card: the username (the start prompt that cannot be
+//! skipped, and Settings' Change…), two-factor enrollment with its QR code, the one-time backup
+//! codes, and the code that turns two-factor off. The wording and the checks are
+//! `trunkr_account::copy`.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -12,31 +12,31 @@ use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, Focusable, SharedString, Subscription,
     Window, div, prelude::*, px,
 };
-use manifold_account::contract::{
+use qrcode::{Color, EcLevel, QrCode};
+use serde_json::{Value, json};
+use trunkr_account::contract::{
     Code, format_backup_code, is_valid_invite_code_format, is_valid_totp_code,
     normalize_invite_code,
 };
-use manifold_account::copy::{
+use trunkr_account::copy::{
     PREMIUM_WELCOME_TITLE, SYNC_NEEDS_PREMIUM, premium_had_text, premium_welcome,
     premium_welcome_due, redeem_error_text, redeemed_text,
 };
-use manifold_account::copy::{
+use trunkr_account::copy::{
     UsernameSave, any_code, delete_error_text, error_text, methods_error_text, password_problem,
     provider_error_text, resend_text, same_address, totp_error_text, username_body,
     username_problem, username_save,
 };
-use manifold_account::oauth::provider_name;
-use manifold_account::state::Premium;
-use manifold_account::{AuthStatus, LoginOk};
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::dialog::ChoiceKind;
-use manifold_ui::{
+use trunkr_account::oauth::provider_name;
+use trunkr_account::state::Premium;
+use trunkr_account::{AuthStatus, LoginOk};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::dialog::ChoiceKind;
+use trunkr_ui::{
     Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Choice, DialogOptions, Size,
     TextField, TextFieldEvent, TextFieldOptions, chrome, hsla, open_card, open_dialog, toast,
     toast_refused,
 };
-use qrcode::{Color, EcLevel, QrCode};
-use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::account::{self, Account};
@@ -51,7 +51,7 @@ pub(crate) fn field(placeholder: &str, cx: &mut App) -> Entity<TextField> {
 }
 
 pub(crate) fn error_line(error: Option<SharedString>, t: &ChromeTheme) -> gpui::Div {
-    // One line tall even when empty, so the card does not jump (`.prompt-error`).
+    // One line tall even when empty, so the card does not jump.
     div()
         .mb(px(12.0))
         .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
@@ -292,7 +292,7 @@ impl Render for SetupContent {
                     div()
                         .p(px(8.0))
                         .bg(gpui::white())
-                        .rounded(manifold_ui::rpx(6.0))
+                        .rounded(trunkr_ui::rpx(6.0))
                         .flex()
                         .flex_col()
                         .children(rows.iter().map(|row| {
@@ -313,7 +313,7 @@ impl Render for SetupContent {
                     .flex_1()
                     .min_w(px(0.0))
                     .overflow_hidden()
-                    .font_family(manifold_ui::mono_font())
+                    .font_family(trunkr_ui::mono_font())
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.text))
                     .child(self.secret.clone()),
@@ -512,8 +512,8 @@ impl Render for BackupCodes {
                     .bg(hsla(t.bg))
                     .border_1()
                     .border_color(hsla(t.border))
-                    .rounded(manifold_ui::rpx(tokens::RADIUS_MD))
-                    .font_family(manifold_ui::mono_font())
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+                    .font_family(trunkr_ui::mono_font())
                     .text_size(px(tokens::UI_FONT_MD))
                     .children(self.text.lines().map(|l| div().child(l.to_owned()))),
             )
@@ -608,7 +608,7 @@ fn setup_totp(ask: bool, window: &mut Window, cx: &mut App) {
             let setup = task.await.unwrap_or(Err(Code::Network));
             cx.update(|window, cx| match setup {
                 Err(Code::ReauthRequired) if ask => {
-                    let body = "Turning on two-factor needs your Manifold account password.";
+                    let body = "Turning on two-factor needs your Trunkr account password.";
                     confirm_password(body, window, cx, |ok, window, cx| {
                         if ok { setup_totp(false, window, cx) } else { set_totp_busy(cx, false) }
                     });
@@ -856,7 +856,7 @@ pub(crate) fn password_dialog(
             return true;
         }
         check.0.update(cx, |c, cx| {
-            c.error = Some("Enter your Manifold account password.".into());
+            c.error = Some("Enter your Trunkr account password.".into());
             cx.notify();
         });
         window.focus(&check.1.focus_handle(cx), cx);
@@ -1090,7 +1090,7 @@ pub(crate) fn remove_provider(
     let name = provider_name(provider).unwrap_or(provider);
     let title = format!("Remove {name}?");
     let body = format!("You can no longer sign in with {name}.");
-    manifold_ui::confirm(window, cx, title, body, "Remove", "Cancel", move |yes, window, cx| {
+    trunkr_ui::confirm(window, cx, title, body, "Remove", "Cancel", move |yes, window, cx| {
         if !yes {
             return done(cx);
         }
@@ -1221,7 +1221,7 @@ pub(crate) fn sign_out_other_devices(
 ) {
     let body = "Your other devices are signed out within minutes. This one stays signed in.";
     let title = "Sign out everywhere else?";
-    manifold_ui::confirm(window, cx, title, body, "Sign out", "Cancel", move |yes, window, cx| {
+    trunkr_ui::confirm(window, cx, title, body, "Sign out", "Cancel", move |yes, window, cx| {
         if !yes {
             return done(cx);
         }
@@ -1246,7 +1246,7 @@ pub fn confirm_admin(
     cx: &mut App,
     done: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) {
-    let body = "Admin actions need a fresh sign-in. Enter your Manifold account password, then \
+    let body = "Admin actions need a fresh sign-in. Enter your Trunkr account password, then \
                 your two-factor code.";
     confirm_password(body, window, cx, done);
 }
@@ -1261,7 +1261,7 @@ fn confirm_its_you(
 ) {
     match account::state(cx).reproof_provider().map(String::from) {
         Some(provider) => confirm_with_provider(&provider, window, cx, done),
-        None => confirm_password("Enter your Manifold account password.", window, cx, done),
+        None => confirm_password("Enter your Trunkr account password.", window, cx, done),
     }
 }
 
@@ -1280,15 +1280,15 @@ fn confirm_password(
             .spawn(cx, async move |cx| {
                 let r = task.await;
                 cx.update(|window, cx| match r {
-                    Some(manifold_account::Reproof::Ok) => done(true, window, cx),
-                    Some(manifold_account::Reproof::TotpRequired) => {
+                    Some(trunkr_account::Reproof::Ok) => done(true, window, cx),
+                    Some(trunkr_account::Reproof::TotpRequired) => {
                         finish_totp_sign_in(window, cx, done)
                     }
-                    Some(manifold_account::Reproof::BadCredentials) => {
+                    Some(trunkr_account::Reproof::BadCredentials) => {
                         toast_refused(window, cx, "That account password is not correct");
                         done(false, window, cx);
                     }
-                    Some(manifold_account::Reproof::ServerError) => {
+                    Some(trunkr_account::Reproof::ServerError) => {
                         toast_refused(window, cx, error_text(&Code::ServerError));
                         done(false, window, cx);
                     }
@@ -1391,17 +1391,18 @@ mod tests {
     use super::*;
     use crate::account::testing::{resp, session_with, settle, setup};
     use gpui::{TestAppContext, VisualTestContext};
-    use manifold_ui::OverlayHost;
+    use trunkr_core::names;
+    use trunkr_ui::OverlayHost;
 
     /// A config in memory, as a start has one: where `settings.premiumWelcomed` is kept.
     fn with_config(cx: &mut VisualTestContext) {
-        use manifold_config::{repair::Platform, store::ConfigFile};
+        use trunkr_config::{repair::Platform, store::ConfigFile};
         let file = ConfigFile::detached(Platform::current());
         cx.update(|_, cx| cx.set_global(crate::config::AppConfig(file)));
     }
 
     /// The fake server's sign-in answer for an account with this `premium`.
-    fn session_with_premium(premium: Value) -> manifold_account::transport::Response {
+    fn session_with_premium(premium: Value) -> trunkr_account::transport::Response {
         let mut r = session_with(json!({ "username": "ann" }));
         r.json["premium"] = premium;
         r
@@ -1534,7 +1535,7 @@ mod tests {
         });
         sign_in(cx);
         let unconfirmed =
-            cx.update(|_, cx| manifold_account::copy::address_unconfirmed(&account::state(cx)));
+            cx.update(|_, cx| trunkr_account::copy::address_unconfirmed(&account::state(cx)));
         assert!(unconfirmed, "the account settings show Confirm your address");
         cx.update(crate::sync_dialogs::setup);
         assert_eq!(dialogs(cx), 1, "asked to confirm first, no passphrase");
@@ -1856,13 +1857,13 @@ mod tests {
         // This device's settings, and its sealed copy of the synced ones.
         let data = dir.path().join("data");
         std::fs::create_dir_all(&data).unwrap();
-        let config = data.join("manifold.config.json");
+        let config = data.join(names::CONFIG_FILE);
         std::fs::write(&config, r#"{"settings":{"theme":"nord"}}"#).unwrap();
         cx.update(|_, cx| {
             cx.set_global(crate::config::AppConfig(crate::config::load_isolated(&data)))
         });
         let settings = std::fs::read(&config).unwrap();
-        let vault = manifold_sync::store::store_path(&data, "ann@b.de");
+        let vault = trunkr_sync::store::store_path(&data, "ann@b.de");
         std::fs::create_dir_all(vault.parent().unwrap()).unwrap();
         std::fs::write(&vault, "sealed").unwrap();
         sign_in(cx);
@@ -1948,7 +1949,7 @@ mod tests {
 
     #[test]
     fn a_totp_uri_makes_a_square_qr_code() {
-        let uri = "otpauth://totp/Manifold:ann%40b.de?secret=JBSWY3DPEHPK3PXP&issuer=Manifold";
+        let uri = "otpauth://totp/Trunkr:ann%40b.de?secret=JBSWY3DPEHPK3PXP&issuer=Trunkr";
         let rows = qr_modules(uri).expect("fits a QR code");
         assert!(rows.len() >= 21 && rows.iter().all(|r| r.len() == rows.len()));
         // The finder pattern's corner is dark.

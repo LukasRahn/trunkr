@@ -1,8 +1,7 @@
-//! Port forward profiles (#387, new: Electron has none). One profile is one forward through one SSH
-//! server (an SSH profile or a `~/.ssh/config` host), switched on and off by hand and run as
-//! `ssh -N` without a terminal. Stored in `settings.portForwards`, which Settings Sync carries to
-//! every device (Electron spreads unknown settings along); whether one is on stays on each device
-//! (`settings.portForwardsOn`).
+//! Port forward profiles (#387). One profile is one forward through one SSH server (an SSH profile
+//! or a `~/.ssh/config` host), switched on and off by hand and run as `ssh -N` without a terminal.
+//! Stored in `settings.portForwards`, which Settings Sync carries to every device; whether one is
+//! on stays on each device (`settings.portForwardsOn`).
 //!
 //! Every stored entry is untrusted (a sync, a hand edit) and checked again at every start.
 

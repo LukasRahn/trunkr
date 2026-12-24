@@ -1,15 +1,15 @@
-//! The pane activity dot (Electron's `.pane-activity` and `activity.ts`): a pane on screen that
-//! prints while another pane has the keys gets a 7 px accent dot in its header, until it is
-//! looked at. The pane with the keys is being watched, and a pane off screen (another tab, under
-//! Home, in its own window) marks nothing. Showing a tab again counts as looking at all of it.
+//! The pane activity dot: a pane on screen that prints while another pane has the keys gets a 7 px
+//! accent dot in its header, until it is looked at. The pane with the keys is being watched, and a
+//! pane off screen (another tab, under Home, in its own window) marks nothing. Showing a tab again
+//! counts as looking at all of it.
 
 use std::collections::HashSet;
 
 use gpui::{AnimationExt, AnyElement, App, Context, div, prelude::*, px};
-use manifold_core::chrome::{ChromeTheme, tokens};
-use manifold_core::layout::{PaneId, TabKey};
-use manifold_ui::hsla;
-use manifold_ui::motion::{self, Curve};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::layout::{PaneId, TabKey};
+use trunkr_ui::hsla;
+use trunkr_ui::motion::{self, Curve};
 
 /// The dot's size, and its one ring's length (`pane-dot-pulse`).
 const DOT: f32 = 7.0;
@@ -134,8 +134,8 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::Activity;
-    use manifold_core::layout::Tabs;
-    use manifold_core::shell::PaneLaunch;
+    use trunkr_core::layout::Tabs;
+    use trunkr_core::shell::PaneLaunch;
 
     #[test]
     fn a_pane_on_screen_without_the_keys_is_marked_until_seen() {

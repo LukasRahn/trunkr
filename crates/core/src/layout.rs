@@ -1,16 +1,15 @@
-//! The layout of panes: tabs, each holding Electron's n-ary layout tree ([`crate::tree`], the very
-//! JSON a workspace or `lastLayout` stores), UI-free and `cargo test`-able.
+//! The layout of panes: tabs, each holding an n-ary layout tree ([`crate::tree`], the very JSON a
+//! workspace or `lastLayout` stores), UI-free and `cargo test`-able.
 //!
-//! The app names a pane by a [`PaneId`]; in the tree it is the leaf `pane-<id>`, the id Electron's
-//! `nextId('pane')` would have made and the one the shell sees as `MANIFOLD_PANE_ID`. Split ids
-//! come from the same counter (`split-<n>`), as in Electron. Operations take the focused pane as
-//! an explicit argument — focus lives in the app, not here.
+//! The app names a pane by a [`PaneId`]; in the tree it is the leaf `pane-<id>`, the id the shell
+//! sees in its environment. Split ids come from the same counter (`split-<n>`). Operations take the
+//! focused pane as an explicit argument — focus lives in the app, not here.
 
 use serde_json::{Map, Value, json};
 
 use std::collections::HashSet;
 
-use crate::names::{clamp_pane_name, is_first_name, name_note, pick_name};
+use crate::pane_names::{clamp_pane_name, is_first_name, name_note, pick_name};
 use crate::shell::PaneLaunch;
 use crate::tree::{self, Edge, Ids, Node};
 
@@ -51,8 +50,8 @@ pub struct Rect {
     pub h: f32,
 }
 
-/// How a split lays its children out: stacked only for `column`. A split without a direction
-/// is a plain flex row, as Electron's `.split` without a direction class.
+/// How a split lays its children out: stacked only for `column`. A split without a direction is a
+/// plain row.
 pub fn axis(split: &Node) -> Dir {
     if Dir::of(split) == Some(Dir::Column) { Dir::Column } else { Dir::Row }
 }
@@ -140,7 +139,7 @@ pub fn neighbor(rects: &[(PaneId, Rect)], from: PaneId, toward: Toward) -> Optio
         .map(|(id, _, _)| id)
 }
 
-/// The smallest share a divider drag leaves either of its two panes (`pane-divider-drag.ts`).
+/// The smallest share a divider drag leaves either of its two panes.
 pub const MIN_SHARE: f64 = 0.05;
 
 /// The least of the tab's width or height a split gives a pane (#1187): one that would get less
@@ -150,7 +149,7 @@ pub const MIN_SPLIT_SHARE: f64 = 1.0 / 12.0;
 /// The two sizes beside a divider after dragging it by `delta` (a fraction of the split's flex
 /// space, the room less its dividers), from `a` and `b` at the drag's start: their sum stays, so
 /// the rest of the row does not move, and neither drops below [`MIN_SHARE`]. `None` when the pair
-/// has no room to move (or a size is no number): the drag is a no-op, as in Electron.
+/// has no room to move (or a size is no number): the drag is a no-op.
 pub fn drag_pair(a: f64, b: f64, delta: f64) -> Option<(f64, f64)> {
     let sum = a + b;
     if !(sum.is_finite() && delta.is_finite()) || sum < 2.0 * MIN_SHARE {
@@ -258,14 +257,13 @@ pub struct Tabs {
     rng: u64,
 }
 
-/// A new tab's title, as Electron's `newTab` words it: its place among the tabs once it is open.
+/// A new tab's title: its place among the tabs once it is open.
 fn new_title(count: usize) -> String {
     format!("Tab {}", count + 1)
 }
 
-/// Whether `title` is one [`new_title`] gives: nobody named the tab. The tab keeps no note of
-/// who titled it (Electron reads its session), so a title the user typed in that very form
-/// reads as a new one too.
+/// Whether `title` is one [`new_title`] gives: nobody named the tab. The tab keeps no note of who
+/// titled it, so a title the user typed in that very form reads as a new one too.
 pub fn is_new_title(title: &str) -> bool {
     title.strip_prefix("Tab ").is_some_and(|n| {
         !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
@@ -313,8 +311,8 @@ impl Tabs {
         trees.filter_map(|l| l.get("name")?.as_str().map(Into::into)).collect()
     }
 
-    /// Names every pane that has none (or an empty one) with a free old German name, as
-    /// Electron's `ensurePane` does the first time a pane appears; the name stays in its leaf.
+    /// Names every pane that has none (or an empty one) with a free old German name the first time
+    /// it appears; the name stays in its leaf.
     fn name_new(&mut self) {
         let mut used = self.used_names();
         for t in 0..self.tabs.len() {
@@ -413,7 +411,7 @@ impl Tabs {
         }
     }
 
-    /// Gives `pane` a session colour (a `#rrggbb` of [`crate::names::SESSION_COLORS`]), or none.
+    /// Gives `pane` a session colour (a `#rrggbb` of [`crate::pane_names::SESSION_COLORS`]), or none.
     pub fn set_color(&mut self, pane: PaneId, color: Option<&str>) {
         let value = color.map_or(Value::Null, Value::from);
         self.set_meta(pane, Map::from_iter([("color".to_owned(), value)]));
@@ -431,8 +429,8 @@ impl Tabs {
         self.set_meta(pane, Map::from_iter([("fontSize".to_owned(), value)]));
     }
 
-    /// Every open tab's panes back to the global size (Electron's `clearAllFontSizes`, on each
-    /// view). A tab whose panes are all out in windows of their own has no tree to clear.
+    /// Every open tab's panes back to the global size. A tab whose panes are all out in windows of
+    /// their own has no tree to clear.
     pub fn clear_font_sizes(&mut self) {
         for tab in self.tabs.iter_mut().filter(|t| !t.tree.is_null()) {
             tab.tree = tree::clear_all_font_sizes(&tab.tree);
@@ -465,8 +463,7 @@ impl Tabs {
         self.set_meta(pane, block.leaf_fields());
     }
 
-    /// Gives ssh pane `pane` its tmux session id, once (Electron's `ensurePane`): it is
-    /// appended to the leaf, after its name.
+    /// Gives ssh pane `pane` its tmux session id, once: it is appended to the leaf, after its name.
     pub fn set_ssh_session(&mut self, pane: PaneId, session: &str) {
         self.set_meta(pane, Map::from_iter([("sshSession".to_owned(), Value::from(session))]));
     }
@@ -551,7 +548,7 @@ impl Tabs {
     }
 
     /// The pane id kept terminal `key` (`pane-<n>` or `pane-<n>@<pid>`) had, when no open pane
-    /// has it (#807): reopened under it, its shell's `MANIFOLD_PANE_ID` stays true. Else a fresh
+    /// has it (#807): reopened under it, its shell's variable stays true. Else a fresh
     /// one.
     pub fn id_for_kept(&mut self, key: &str) -> PaneId {
         let leaf = key.split_once('@').map_or(key, |(leaf, _)| leaf);
@@ -575,10 +572,10 @@ impl Tabs {
         self.tabs.get(index).map_or("", |t| t.title.as_str())
     }
 
-    /// Tab `index`'s name where the app shows it (#976): a plain tab that still has the title a
-    /// new tab gets ([`is_new_title`]) and holds one pane is named as that pane is, once someone
-    /// (the user, its agent, its session's title) gave it a name of its own; otherwise its
-    /// title. The stored title stays as it is, so Electron reads the same session.
+    /// Tab `index`'s name where the app shows it (#976): a plain tab that still has the title a new
+    /// tab gets ([`is_new_title`]) and holds one pane is named as that pane is, once someone (the
+    /// user, its agent, its session's title) gave it a name of its own; otherwise its title. The
+    /// stored title stays as it is.
     pub fn shown_title(&self, index: usize) -> &str {
         let Some(tab) = self.tabs.get(index) else { return "" };
         if tab.workspace_id.is_some() || !is_new_title(&tab.title) {
@@ -819,8 +816,8 @@ impl Tabs {
         }
     }
 
-    /// Moves tab `from` to index `to` (Electron's `reorderTabs`); the active tab stays active
-    /// wherever it lands. Out of range changes nothing.
+    /// Moves tab `from` to index `to`; the active tab stays active wherever it lands. Out of range
+    /// changes nothing.
     pub fn move_tab(&mut self, from: usize, to: usize) {
         if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
             return;
@@ -860,10 +857,9 @@ impl Tabs {
         Some((key, detached))
     }
 
-    /// Puts `leaf` back into its original open tab under the same pane id. Electron mints a fresh
-    /// leaf id here because its callbacks are rebound to DOM nodes; native panes have process
-    /// resources keyed by [`PaneId`] (Pulse, askpass and SSH state), so retaining the monotonic id
-    /// is the equivalent operation and keeps those resources attached to the live terminal.
+    /// Puts `leaf` back into its original open tab under the same pane id: a pane has process
+    /// resources keyed by [`PaneId`] (Pulse, askpass and SSH state), which so stay attached to the
+    /// live terminal.
     pub fn attach_pane(
         &mut self,
         key: TabKey,
@@ -901,9 +897,9 @@ impl Tabs {
         Some(id)
     }
 
-    /// Splits `target` in the active tab along `dir`, `new_pane` with these picks right after it
-    /// (Electron's `splitLeaf`: a flat sibling inside a split that runs that way, the row evening
-    /// out). False (nothing changed) when the active tab has no `target`.
+    /// Splits `target` in the active tab along `dir`, `new_pane` with these picks right after it (a
+    /// flat sibling inside a split that runs that way, the row evening out). False (nothing
+    /// changed) when the active tab has no `target`.
     pub fn split(
         &mut self,
         target: PaneId,
@@ -982,11 +978,10 @@ impl Tabs {
         !self.closed.is_empty()
     }
 
-    /// Opens the tab closed last again, active, with its title and layout (names, folders and
-    /// sizes with it): Electron's `reopenClosedTab`. Its shells are gone, so the app starts one
-    /// for each pane returned. A pane id that is in use again by now gets a fresh one. A workspace
-    /// lives in one tab: one that is open again by now (from the sidebar) is selected instead,
-    /// with no pane to start.
+    /// Opens the tab closed last again, active, with its title and layout (names, folders and sizes
+    /// with it). Its shells are gone, so the app starts one for each pane returned. A pane id that
+    /// is in use again by now gets a fresh one. A workspace lives in one tab: one that is open
+    /// again by now (from the sidebar) is selected instead, with no pane to start.
     pub fn reopen(&mut self) -> Option<Vec<PaneId>> {
         let tab = self.closed.pop()?;
         if let Some(open) = tab.workspace_id.as_deref().and_then(|id| self.tab_of_workspace(id)) {
@@ -1000,9 +995,8 @@ impl Tabs {
     }
 
     /// Opens a new tab titled `title` holding a `rows` x `cols` grid of new panes, `cells` their
-    /// picks as [`tree::build_grid`] takes them, and makes it active (Electron's `newGridTab`).
-    /// Returns the new panes' ids in cell order, for their shells; `None`, with nothing opened,
-    /// for a size that is no grid.
+    /// picks as [`tree::build_grid`] takes them, and makes it active. Returns the new panes' ids in
+    /// cell order, for their shells; `None`, with nothing opened, for a size that is no grid.
     pub fn open_grid_tab(
         &mut self,
         title: &str,
@@ -1084,13 +1078,12 @@ impl Tabs {
         true
     }
 
-    /// Moves `pane` into tab `to`, beside `beside` there (Electron's `moveSession`: a header
-    /// dropped on a sidebar tab row). The pane leaves its tab as a close does it; a tab left
-    /// empty goes (unless a pane of it is out in a window of its own), and Alt+T does not bring it
-    /// back. In `to` it is split off `beside` to the right
-    /// (`attachPane`), with what it carries: name, colour, account, SSH, command, shell, zoom.
-    /// Tab `to` becomes the active one. False (nothing changed) for a pane in no tab, its own
-    /// tab, a tab out of range or a `beside` not in `to`.
+    /// Moves `pane` into tab `to`, beside `beside` there (a header dropped on a sidebar tab row).
+    /// The pane leaves its tab as a close does it; a tab left empty goes (unless a pane of it is
+    /// out in a window of its own), and Alt+T does not bring it back. In `to` it is split off
+    /// `beside` to the right (`attachPane`), with what it carries: name, colour, account, SSH,
+    /// command, shell, zoom. Tab `to` becomes the active one. False (nothing changed) for a pane in
+    /// no tab, its own tab, a tab out of range or a `beside` not in `to`.
     pub fn move_pane(&mut self, pane: PaneId, to: usize, beside: PaneId) -> bool {
         let Some(from) = self.tab_of(pane) else { return false };
         if from == to || to >= self.tabs.len() || !contains(&self.tabs[to].tree, beside) {
@@ -1272,7 +1265,7 @@ mod tests {
     }
 
     #[test]
-    fn leaf_ids_are_electrons_pane_ids() {
+    fn leaf_ids_are_the_pane_ids() {
         assert_eq!(leaf_id(12), "pane-12");
         assert_eq!(pane_of("pane-12"), Some(12));
         for odd in ["pane-", "pane-0", "pane-1x", "split-3", "placeholder", "pane--1", "pane-+1"] {
@@ -1557,7 +1550,7 @@ mod tests {
     }
 
     #[test]
-    fn tabs_are_titled_like_electron() {
+    fn tabs_are_titled_by_their_place() {
         let mut tabs = Tabs::new(&plain(&[1]), 0);
         tabs.open_tab(2, &none());
         tabs.open_tab(3, &none());
@@ -1669,8 +1662,8 @@ mod tests {
         assert!(tabs.iter().all(|t| !panes(t).is_empty()), "an open tab holds no pane");
     }
 
-    /// A workspace lives in one tab (Electron's `reopenClosedTab` focuses the live
-    /// tab). Closed, opened again from the sidebar, then Alt+T: a second tab of it must not open.
+    /// A workspace lives in one tab. Closed, opened again from the sidebar, then
+    /// Alt+T: a second tab of it must not open.
     #[test]
     fn a_workspace_lives_in_one_tab_also_after_alt_t() {
         let mut tabs = Tabs::new(&plain(&[1]), 0);
@@ -1821,7 +1814,7 @@ mod tests {
     }
 
     #[test]
-    fn a_panes_picks_go_into_its_leaf_as_electron_writes_them() {
+    fn a_panes_picks_go_into_its_leaf() {
         let own = PaneLaunch {
             shell: Some("cmd".into()),
             start_command: Some("ls".into()),
@@ -1832,7 +1825,7 @@ mod tests {
             mcp_servers: None,
         };
         let mut tabs = Tabs::new(&[(1, own.clone())], 0);
-        // The name comes last, as Electron's ensurePane adds it after the leaf is made.
+        // The name comes last: it is added after the leaf is made.
         let name = tabs.name_of(1).unwrap().to_owned();
         assert_eq!(
             tabs.active(),
@@ -1861,7 +1854,7 @@ mod tests {
         tabs.open_tab(3, &none());
         let name = tabs.name_of(3).unwrap().to_owned();
         assert_eq!(tabs.leaf(3), Some(&json!({"type": "leaf", "id": "pane-3", "name": name})));
-        // A session id made later is appended, as Electron's ensurePane adds it.
+        // A session id made later is appended.
         tabs.set_ssh_session(3, "s9");
         let keys: Vec<&String> = tabs.leaf(3).unwrap().as_object().unwrap().keys().collect();
         assert_eq!(keys, ["type", "id", "name", "sshSession"]);
@@ -1936,7 +1929,7 @@ mod tests {
             [1, 2, 3, 4, p, q].iter().map(|&x| tabs.name_of(x).unwrap()).collect();
         let unique: HashSet<&str> = names.iter().copied().collect();
         assert_eq!(unique.len(), 6, "{names:?}");
-        assert!(names.iter().all(|n| crate::names::PANE_NAMES.contains(n)), "{names:?}");
+        assert!(names.iter().all(|n| crate::pane_names::PANE_NAMES.contains(n)), "{names:?}");
         // Another seed, other names: they are drawn, not handed out in list order.
         let other = Tabs::new(&plain(&[1, 2, 3, 4]), 8);
         let theirs: Vec<&str> = (1..=4).map(|x| other.name_of(x).unwrap()).collect();
@@ -1951,7 +1944,7 @@ mod tests {
             .push(plain_tab("T".into(), json!({"type": "leaf", "id": "pane-90", "name": ""})));
         tabs.reopen();
         let got = tabs.name_of(90).unwrap();
-        assert!(crate::names::PANE_NAMES.contains(&got) && !before.contains(got), "{got}");
+        assert!(crate::pane_names::PANE_NAMES.contains(&got) && !before.contains(got), "{got}");
     }
 
     #[test]
@@ -2006,8 +1999,8 @@ mod tests {
         assert_eq!((tabs.named_by(1), tabs.user_named(1)), (Some("user"), true));
         assert!(!tabs.rename_by(1, "Fix it", "agent", None), "not over the user's");
         assert!(tabs.user_named(1));
-        // A name cut to its length keeps its note, and a note left behind by a rename that
-        // does not know it (Electron's) says nothing.
+        // A name cut to its length keeps its note, and a note left behind by a rename that does not
+        // know it says nothing.
         assert!(tabs.rename_by(1, &"y".repeat(50), "title", None));
         assert_eq!(tabs.named_by(1), Some("title"));
         tabs.set_meta(1, Map::from_iter([("name".to_owned(), Value::from("Typed elsewhere"))]));
@@ -2080,7 +2073,7 @@ mod tests {
     }
 
     #[test]
-    fn a_moved_leaf_is_written_as_electrons_attach_writes_it() {
+    fn a_moved_leaf_keeps_what_it_carries_in_order() {
         let mut tabs = Tabs::new(&plain(&[1]), 0);
         tabs.open_tab(2, &none());
         let leaf = json!({"type": "leaf", "id": "pane-1", "cwd": "C:\\x", "agentSession": "s",
