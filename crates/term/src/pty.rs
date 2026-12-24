@@ -962,8 +962,7 @@ impl Terminal {
     pub fn resize(&self, size: WindowSize) {
         *self.shared.size.lock().unwrap() = size;
         (self.sizer)(size);
-        let mut term = self.term.lock();
-        term.resize(term_size(size));
+        resize_term(&mut self.term.lock(), size);
         self.shared.changed();
     }
 
@@ -1208,6 +1207,27 @@ fn term_size(size: WindowSize) -> TermSize {
     TermSize::new(size.num_cols.into(), size.num_lines.into())
 }
 
+/// Resizes the terminal and keeps on the screen what fits there. A narrower screen wraps its rows
+/// and pushes as many out of its top, however free it is under the cursor: an idle shell lost the
+/// first half of its prompt that way, and all of it once the pane got wider again. So those rows
+/// come back while the ones under the cursor are blank.
+fn resize_term<T: EventListener>(term: &mut Term<T>, size: WindowSize) {
+    let before = term.grid().history_size();
+    term.resize(term_size(size));
+    if term.mode().contains(TermMode::ALT_SCREEN) {
+        return;
+    }
+    let grid = term.grid();
+    let (lines, cursor) = (grid.screen_lines(), grid.cursor.point.line.0);
+    let blank = (cursor + 1..lines as i32).rev().take_while(|l| grid[Line(*l)].is_clear()).count();
+    let back = grid.history_size().saturating_sub(before).min(blank);
+    if back > 0 {
+        // More rows take them out of the scrollback, and as many blank ones go at the bottom.
+        term.resize(TermSize::new(size.num_cols.into(), lines + back));
+        term.resize(term_size(size));
+    }
+}
+
 /// Where program `cmd` is on this process's `PATH`, absolute folders only (`find_in_path`). On
 /// Windows only `.exe` is tried, not all of `PATHEXT` (a dozen extensions on a developer's PC, each
 /// a file check per folder): what is looked up here is started directly, and only an `.exe` can be.
@@ -1379,13 +1399,14 @@ mod tests {
     use super::{
         Arc, Before, Listener, MAX_PULSE_LINES, MAX_QUEUED_REPLIES, MarkCap, NamedColor, NeverRan,
         Osc, OscScanner, Processor, Remote, Replay, RowStatus, Shared, Term, Terminal, WindowSize,
-        advance, clamp_scroll, focus_report, mouse_bytes, mpsc, parser_bytes, paste_bytes, retheme,
-        scroll_page, tail_text, term_config, term_size, wheel_key,
+        advance, clamp_scroll, focus_report, mouse_bytes, mpsc, parser_bytes, paste_bytes,
+        resize_term, retheme, scroll_page, tail_text, term_config, term_size, wheel_key,
     };
     use crate::frame::frame;
     use crate::marks::MAX_MARKS;
     use crate::mouse::{Action, Button, MouseEvent};
     use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::{Column, Line};
     use trunkr_core::palette::{Rgb, Theme, ThemeId};
 
     /// A terminal without a shell: what it answers lands in the returned channel.
@@ -1403,6 +1424,41 @@ mod tests {
         ));
         let term = Term::new(term_config(10_000), &term_size(size), Listener(shared.clone()));
         (term, shared, replies)
+    }
+
+    /// A prompt that no longer fits its pane stays whole on the screen while there is room, and is
+    /// one row again once the pane is as wide as before. A full screen still scrolls.
+    #[test]
+    fn a_wrapped_prompt_stays_on_the_screen_when_the_pane_gets_narrower() {
+        let (mut term, _, _) = term(ThemeId::Graphite);
+        let wide = WindowSize { num_cols: 80, num_lines: 6, cell_width: 8, cell_height: 17 };
+        let narrow = WindowSize { num_cols: 30, ..wide };
+        resize_term(&mut term, wide);
+        let prompt = format!("PS C:\\{}> ", "folder\\".repeat(6));
+        feed(&mut term, format!("one\r\n{prompt}").as_bytes());
+        let rows = |term: &Term<Listener>| {
+            let grid = term.grid();
+            let row = |l| (0..grid.columns()).map(move |c| grid[Line(l)][Column(c)].c);
+            let rows = (0..grid.screen_lines() as i32).map(|l| row(l).collect::<String>());
+            let rows: Vec<_> = rows.map(|r| r.trim_end().to_owned()).collect();
+            (rows, grid.cursor.point.line.0, grid.history_size())
+        };
+        let start = rows(&term);
+        assert_eq!((&*start.0[1], start.1, start.2), (prompt.trim_end(), 1, 0));
+        for _ in 0..2 {
+            resize_term(&mut term, narrow);
+            let (seen, cursor, history) = rows(&term);
+            assert_eq!((&*seen[0], seen[1..3].concat(), cursor, history), {
+                ("one", prompt.trim_end().to_owned(), 2, 0)
+            });
+            resize_term(&mut term, wide);
+            assert_eq!(rows(&term), start);
+        }
+        // The prompt on the last row: what wraps goes out of the top.
+        feed(&mut term, format!("\x1b[2J\x1b[H{}{prompt}", "x\r\n".repeat(5)).as_bytes());
+        resize_term(&mut term, narrow);
+        let (seen, cursor, _) = rows(&term);
+        assert_eq!((seen[4..6].concat(), cursor), (prompt.trim_end().to_owned(), 5));
     }
 
     fn feed(term: &mut Term<Listener>, bytes: &[u8]) {
