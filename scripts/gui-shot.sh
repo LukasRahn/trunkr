@@ -9,7 +9,7 @@
 # $SHOTS: one launch per screenshot, separated by ';'. Each is the app's arguments split on blanks,
 # so no blank inside one argument: "--gallery;--actions workspace::SplitRight,workspace::NewTab".
 # $WAIT: seconds from the start to the picture (default 8; --actions run 400 ms apart).
-# $SHOT_CONFIG: a config to start from , else the app's defaults.
+# $SHOT_CONFIG: a config to start from, else the app's defaults.
 # Writes shots/<n>.png, shots/<n>.log (the app's log at info level) and shots/index.txt.
 set -euo pipefail
 

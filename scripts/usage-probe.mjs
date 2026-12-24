@@ -7,9 +7,10 @@
 //   node scripts/usage-probe.mjs [<Claude config folder>] [--save <folder>]
 //
 // The folder defaults to CLAUDE_CONFIG_DIR, else ~/.claude; a login account of Trunkr has its own
-// in the app's home folder (`HOME_DIR` in crates/core/src/names.rs), under claude-profiles/<id>. The token goes only to api.anthropic.com and is never
-// printed. `--save` writes each answer as `<variant>.json` there (usage figures, no secret), to
-// become a test's recorded answer: look for account ids in it first, `scripts/` goes public.
+// in the app's home folder (`HOME_DIR` in crates/core/src/names.rs), under claude-profiles/<id>.
+// The token goes only to api.anthropic.com and is never printed. `--save` writes each answer as
+// `<variant>.json` there (usage figures, no secret), to become a test's recorded answer: look for
+// account ids in it first, `scripts/` goes public.
 //
 // Exit 0: the hook's URL answers with usage. Exit 1: it answers without. Exit 2: this could not
 // tell (no, a damaged, an expired or a refused login, no answer, no folder to save to).

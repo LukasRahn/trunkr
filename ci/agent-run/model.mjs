@@ -6,12 +6,13 @@
 //   node ci/agent-run/model.mjs <port> <out>
 //
 // A conversation's scenario is the marker `[[scenario:<name>]]` in its first user message (the
-// prompt the pane's agent got, or the brief of a hand_off; Codex sends its context before it). Each scenario is a list of steps; the
-// step is the count of the model's turns in the request so far, so the model keeps no state and a
-// retried request gets the same answer. A step is a text that ends the turn, or a call of one of
-// Trunkr's tools (found in the request's own tool list, whatever prefix Claude Code gives it) or
-// of Claude Code's own (Bash: its permission prompt). What each of the agent's tool calls came
-// back with is written to <out>/events.jsonl, one line each; run.sh checks those lines.
+// prompt the pane's agent got, or the brief of a hand_off; Codex sends its context before it).
+// Each scenario is a list of steps; the step is the count of the model's turns in the request so
+// far, so the model keeps no state and a retried request gets the same answer. A step is a text
+// that ends the turn, or a call of one of Trunkr's tools (found in the request's own tool list,
+// whatever prefix Claude Code gives it) or of Claude Code's own (Bash: its permission prompt).
+// What each of the agent's tool calls came back with is written to <out>/events.jsonl, one line
+// each; run.sh checks those lines.
 //
 // Requests without tools (titles, summaries) get a short text and are not part of a scenario.
 // Nothing leaves 127.0.0.1: no real model, account or key.

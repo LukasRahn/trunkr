@@ -1,7 +1,7 @@
 # The Windows installer (#34): electron-builder's NSIS around the prepackaged build
-# (`--prepackaged <folder>`, which holds the app as `Trunkr.exe` beside its helpers). It installs into `Programs\Trunkr`; the appId is
-# the uninstall entry's and the shortcuts' app user model id, which the app itself runs under too
-# (`APP_ID` in crates/app).
+# (`--prepackaged <folder>`, which holds the app as `Trunkr.exe` beside its helpers). It installs
+# into `Programs\Trunkr`; the appId is the uninstall entry's and the shortcuts' app user model id,
+# which the app itself runs under too (`APP_ID` in crates/app).
 appId: dev.trunkr.app
 productName: Trunkr
 # Never used (the app is prepackaged and holds no Electron); electron-builder wants a value

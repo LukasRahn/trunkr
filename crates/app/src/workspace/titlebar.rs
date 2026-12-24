@@ -420,13 +420,16 @@ impl Workspace {
                     .ml(px(2.0))
                     .rounded(trunkr_ui::rpx(8.0))
                     .cursor_pointer()
-                    .text_size(px(20.0))
-                    .line_height(px(20.0))
+                    .group("new-tab")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.new_tab(&NewTab, window, cx)
                     }))
-                    .child("+"),
-                HoverLook::bg(Rgba::hexa(0, 0.0), t.hover).fg(t.text_dim, t.text),
+                    .child(
+                        icons::icon(icons::PLUS, 16.0)
+                            .text_color(hsla(t.text_dim))
+                            .group_hover("new-tab", |s| s.text_color(hsla(t.text))),
+                    ),
+                HoverLook::bg(Rgba::hexa(0, 0.0), t.hover),
             ),
         )
         .flex_none()

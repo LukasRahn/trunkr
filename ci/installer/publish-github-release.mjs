@@ -1,5 +1,6 @@
 // Publish one platform of a release to GitHub Releases: the public repository that is the app's
-// update feed and the download page. release.yml's `publish` and `publish-mac` jobs run it with the signed manifest and the artifacts:
+// update feed and the download page. release.yml's `publish` and `publish-mac` jobs run it with
+// the signed manifest and the artifacts:
 //
 //   node ci/installer/publish-github-release.mjs <tag> <signed-manifest> <artifact>...
 //   env: GH_TOKEN (the RELEASES_REPO_TOKEN secret), RELEASES_REPO (owner/name)
@@ -270,10 +271,11 @@ function ghOrThrow(gh, args, what) {
   if (r.status !== 0) throw new Error(`${what} failed: ${errorOf(r)}`)
 }
 
-// Race-safe on purpose (each platform's job publishes the SAME tag, and a re-run lands here too): the loser's create fails; if the release is there when it looks again,
-// the other run won and this one simply adds its platform. Not a draft: two concurrent
-// --draft creates would produce two drafts for one tag. A PRE-RELEASE (see the header for why
-// `--latest=false` is not enough): it is what keeps an incomplete release from being Latest.
+// Race-safe on purpose (each platform's job publishes the SAME tag, and a re-run lands here too):
+// the loser's create fails; if the release is there when it looks again, the other run won and
+// this one simply adds its platform. Not a draft: two concurrent --draft creates would produce two
+// drafts for one tag. A PRE-RELEASE (see the header for why `--latest=false` is not enough): it is
+// what keeps an incomplete release from being Latest.
 /** @param {PublishArgs} a */
 function ensureRelease(a) {
   const existing = readRelease(a.gh, a.repo, a.tag)
