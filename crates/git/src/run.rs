@@ -109,6 +109,17 @@ pub const CLONE: Opts = Opts {
     max_out: MAX_OUT,
 };
 
+/// [`CLONE`] for the ssh git starts by itself, as [`NET_BATCH`].
+pub const CLONE_BATCH: Opts = Opts {
+    env: &[
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_ALLOW_PROTOCOL", "https:ssh"),
+        ("SSH_ASKPASS_REQUIRE", "never"),
+        ("GIT_SSH_COMMAND", "ssh -o BatchMode=yes"),
+    ],
+    ..CLONE
+};
+
 /// The caller's hold on a running call: it can end it, and read what git said last. One per job; a
 /// job of several calls hands the same one to each.
 #[derive(Clone, Default)]

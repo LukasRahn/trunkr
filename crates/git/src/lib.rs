@@ -6,6 +6,7 @@
 pub mod agent_folder;
 pub mod branches;
 pub mod changes;
+pub mod clone;
 pub mod diff;
 pub mod discard;
 pub mod operation;
