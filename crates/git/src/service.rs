@@ -28,23 +28,26 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use trunkr_core::git_names::{validate_branch_name, worktree_path};
 use trunkr_core::js::js_space;
 use trunkr_core::path_links::is_network_path;
+use trunkr_core::projects::free_folder;
 
-use crate::diff::{GIT_DIRS_ARGS, is_linked_git_dir};
+use crate::branches::Branch;
+use crate::clone::remove_made;
+use crate::diff::{GIT_DIRS_ARGS, is_linked_git_dir, is_object_id};
 use crate::preflight;
 use crate::run::{
-    Call, Failed, LOCAL, NET, NET_BATCH, Opts, Output, Run, SCAN, UNTRUSTED_REPO_ARGS, WRITE,
-    one_line,
+    Call, Failed, HOOKS, LOCAL, NET, NET_BATCH, Opts, Output, Run, SCAN, UNTRUSTED_REPO_ARGS,
+    WRITE, Watch, one_line,
 };
 use crate::status::{GitStatus, parse_status_v2};
 use crate::trust::{TrustStore, UNTRUSTED_ACTION_MESSAGE};
 use crate::worktrees::{
     Entry, LIST_ARGS, MERGED_ARGS, Row, build_rows, parse_list, parse_names, plan_removal,
-    removal_needs_force,
+    removal_needs_force, same_path,
 };
 
 /// `--no-optional-locks`: no `index.lock`, which would race an agent's own git in the repository.
@@ -68,6 +71,14 @@ const ROOT_PROBE: [&str; 3] = ["rev-parse", "--show-toplevel", "--is-inside-work
 const COULD_NOT_RUN: &str = "Could not run git";
 const DID_NOT_FINISH: &str = "git did not finish";
 const LOCKED: &str = "Another git command is running here. Try again";
+const NOT_ADDED: &str = "git worktree add failed";
+const IN_USE: &str = "A program still uses the folder";
+
+/// How long the branch a new worktree starts from may take to fetch.
+const FETCH_FIRST: Duration = Duration::from_secs(20);
+
+/// How long the programs that were ended in a worktree have until its folder must be free.
+const ENDS_WITHIN: Duration = Duration::from_secs(5);
 
 /// How long a call that writes waits before each new try while another git holds the index.
 const LOCK_WAITS: [Duration; 3] =
@@ -147,10 +158,33 @@ pub enum Trust {
     Refused(&'static str),
 }
 
+/// The branch a new worktree is on.
+#[derive(Clone, Copy, Debug)]
+pub enum NewBranch<'a> {
+    /// A new one that starts where `base` is.
+    From { name: &'a str, base: &'a Branch },
+    /// One the repository has.
+    Local { name: &'a str },
+    /// A new one that follows `remote`'s of the same name.
+    Remote { name: &'a str, remote: &'a str },
+}
+
+impl<'a> NewBranch<'a> {
+    fn name(&self) -> &'a str {
+        match *self {
+            NewBranch::From { name, .. }
+            | NewBranch::Local { name }
+            | NewBranch::Remote { name, .. } => name,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct NewWorktree {
     pub path: String,
     pub branch: String,
+    /// What went wrong on the way, though the worktree is there.
+    pub note: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -167,13 +201,17 @@ pub struct Removed {
     pub branch: Option<String>,
     /// Why a merged branch stayed after all (`git branch -d` refused).
     pub branch_error: Option<String>,
+    /// git forgot the worktree, but something of its folder could not be deleted.
+    pub left: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct RemoveFailed {
     pub error: String,
-    /// git's "the tree has changes, use --force": the one refusal the dialog may offer to override.
+    /// git's "the tree has changes, use --force": the one refusal the user may override.
     pub needs_force: bool,
+    /// A program works in the folder. Nothing was deleted.
+    pub in_use: bool,
 }
 
 pub struct Git {
@@ -467,26 +505,137 @@ impl Git {
         }
     }
 
-    /// A new branch in a new worktree beside the repository ([`worktree_path`]). The worktree
-    /// inherits the repository's trust: it shares its `.git/config`, so that grants nothing new,
-    /// and without it every new worktree would raise a prompt until the user clicks them blind.
-    pub fn add_worktree(&self, root: &str, branch: &str) -> Result<NewWorktree, String> {
+    /// Makes a worktree beside the repository's main checkout ([`worktree_path`]), on a branch as `new`
+    /// says. Where the branch it starts from is a remote's, that one is fetched first. It takes the
+    /// repository's trust ([`Self::adopt_linked`]). Not finished, or cancelled through `watch`:
+    /// nothing of it stays.
+    pub fn add_worktree(
+        &self,
+        root: &str,
+        new: &NewBranch,
+        watch: &Watch,
+    ) -> Result<NewWorktree, String> {
         self.gate(root)?;
-        let branch = branch.trim_matches(js_space);
-        if let Some(invalid) = validate_branch_name(branch) {
+        let name = new.name().trim_matches(js_space);
+        if let Some(invalid) = validate_branch_name(name) {
             return Err(invalid.into());
         }
-        let path = worktree_dir(root, branch);
-        let args = ["worktree", "add", "-b", branch, &path];
-        let out = self.write(&Call::new(&args, root, &WRITE)).map_err(not_run)?;
-        if out.code != 0 {
-            return Err(failure(&out.stderr, "git worktree add failed"));
+        let branches = self.branches(root)?.all;
+        let there = |full: &str| branches.iter().find(|b| b.full == full);
+        let start = match new {
+            NewBranch::Local { .. } => None,
+            NewBranch::From { base, .. } => Some(base.full.clone()),
+            NewBranch::Remote { remote, .. } => Some(format!("refs/remotes/{remote}/{name}")),
+        };
+        if there(&format!("refs/heads/{name}")).is_some() != start.is_none() {
+            let is = if start.is_none() { "is no" } else { "is already a" };
+            return Err(format!("There {is} branch \u{201c}{}\u{201d}", one_line(name)));
         }
-        // Unless the user took the trust back while git worked.
-        if self.is_trusted(root) {
-            self.trust_root(&path);
+        let start = match start.as_deref().map(there) {
+            Some(None) => return Err("The branch to start from is gone".into()),
+            start => start.flatten(),
+        };
+        let mut note = None;
+        if let Some(Branch { remote: Some(remote), name, .. }) = start
+            && !self.fetch_first(root, remote, name, watch)?
+        {
+            let known = one_line(&format!("{remote}/{name}"));
+            note = Some(format!("Could not fetch, started from the last known {known}"));
         }
-        Ok(NewWorktree { path, branch: branch.to_owned() })
+        // An id sets no upstream, so a new branch does not follow main by accident.
+        let id = start.map(|start| self.commit_of(root, &start.full)).transpose()?;
+
+        let entries = self.worktree_entries(root)?;
+        let path = free_worktree_dir(root, name, &entries);
+        let args = match (new, start, &id) {
+            (NewBranch::From { .. }, _, Some(id)) => {
+                vec!["worktree", "add", "-b", name, "--", &path, id]
+            }
+            (NewBranch::Remote { .. }, Some(start), _) => {
+                vec!["worktree", "add", "--track", "-b", name, "--", &path, &start.full]
+            }
+            _ => vec!["worktree", "add", "--", &path, name],
+        };
+        // The repository's hooks run, and a large one takes its time.
+        let call = Call { watch: Some(watch), ..Call::new(&args, root, &HOOKS) };
+        let failed = match self.write(&call) {
+            Ok(out) if out.code == 0 => None,
+            // Git leaves nothing behind where one of the two was there already.
+            Ok(out) if out.stderr.contains("already exists") => {
+                return Err(failure(&out.stderr, NOT_ADDED));
+            }
+            Ok(out) => Some((failure(&out.stderr, NOT_ADDED), last_line(&out.stderr))),
+            Err(failed) => Some((not_run(failed), None)),
+        };
+        if let Some((why, last)) = failed {
+            // git makes the worktree first, then runs a hook, and fails as that one does.
+            let (Some(last), true) = (last, self.is_made(root, &path)) else {
+                self.take_back(root, &path, new, name, id.as_deref());
+                return Err(why);
+            };
+            note = Some(format!("A hook of the repository failed: {last}"));
+        }
+        self.list_worktrees(root, &[])?;
+        self.adopt_linked(root, &path);
+        Ok(NewWorktree { path, branch: name.to_owned(), note })
+    }
+
+    /// Fetches one branch of a remote. `Ok(false)`: it could not, and what is known of it stays.
+    fn fetch_first(
+        &self,
+        root: &str,
+        remote: &str,
+        name: &str,
+        watch: &Watch,
+    ) -> Result<bool, String> {
+        let opts = Opts { timeout: FETCH_FIRST, ..self.net(root) };
+        let name = format!("refs/heads/{name}");
+        let args = ["fetch", "--no-tags", "--no-recurse-submodules", "--", remote, &name];
+        match self.run(&Call { watch: Some(watch), ..Call::new(&args, root, &opts) }) {
+            Err(Failed::Cancelled) => Err(not_run(Failed::Cancelled)),
+            run => Ok(run.is_ok_and(|out| out.code == 0)),
+        }
+    }
+
+    /// The commit the full ref `full` stands at.
+    fn commit_of(&self, root: &str, full: &str) -> Result<String, String> {
+        let ask = format!("{full}^{{commit}}");
+        let args = ["rev-parse", "--verify", "--end-of-options", &ask];
+        let out = self.run(&Call::new(&args, root, &LOCAL)).map_err(not_run)?;
+        let id = out.stdout.trim_end();
+        if out.code != 0 || !is_object_id(id) {
+            return Err(failure(&out.stderr, "The branch to start from has no commit"));
+        }
+        Ok(id.to_owned())
+    }
+
+    /// Whether git lists a finished worktree at `path`: it keeps one locked while it makes it.
+    fn is_made(&self, root: &str, path: &str) -> bool {
+        let entries = self.worktree_entries(root).unwrap_or_default();
+        entries.iter().any(|e| same_path(&e.path, path) && e.locked.is_none())
+    }
+
+    /// Removes what [`Self::add_worktree`] left when it did not finish: the folder `path`, which was
+    /// not there before, and the new branch where it still stands at `id`. Not `branch -d` for one that
+    /// follows nothing: git goes by the branch checked out here then, which may be behind.
+    fn take_back(&self, root: &str, path: &str, new: &NewBranch, name: &str, id: Option<&str>) {
+        let entries = self.worktree_entries(root).unwrap_or_default();
+        if entries.iter().any(|e| same_path(&e.path, path)) {
+            // Twice: a git that was ended leaves the lock it works under.
+            let args = ["worktree", "remove", "--force", "--force", "--", path];
+            let _ = self.run(&Call::new(&args, root, &WRITE));
+            remove_made(Path::new(path));
+        } else {
+            // Only an empty one goes.
+            let _ = fs::remove_dir(path);
+        }
+        let full = format!("refs/heads/{name}");
+        let args = match (new, id) {
+            (NewBranch::From { .. }, Some(id)) => vec!["update-ref", "-d", &full, id],
+            (NewBranch::Remote { .. }, _) => vec!["branch", "-d", "--", name],
+            _ => return,
+        };
+        let _ = self.run(&Call::new(&args, root, &WRITE));
     }
 
     /// Fast-forwards the repository to its upstream: the one call that goes to the network.
@@ -524,8 +673,8 @@ impl Git {
         Ok(Checkout { branch: branch.to_owned(), detached: head.is_ok_and(|o| o.code != 0) })
     }
 
-    /// Every worktree of the repository, for "Manage worktrees". `panes` is (pane id, folder) for
-    /// every pane in a repository, to tell which rows are in use ([`build_rows`]).
+    /// Every worktree of the repository. `panes` is (pane id, folder) for every pane in a repository,
+    /// to tell which rows are in use ([`build_rows`]).
     pub fn list_worktrees(&self, root: &str, panes: &[(&str, &str)]) -> Result<Vec<Row>, String> {
         self.gate(root)?;
         self.worktree_rows(root, panes).map(|(rows, _)| rows)
@@ -623,15 +772,27 @@ impl Git {
         path: &str,
         force: bool,
     ) -> Result<Removed, RemoveFailed> {
-        let refused = |error: String| RemoveFailed { error, needs_force: false };
+        let refused = |error: String| RemoveFailed { error, needs_force: false, in_use: false };
         self.gate(root).map_err(refused)?;
         let (rows, main) = self.worktree_rows(root, panes).map_err(refused)?;
         let plan = plan_removal(&rows, path, force).map_err(|e| refused(e.into()))?;
+        if !is_missing(&plan.path) && !gets_free(Path::new(&plan.path)) {
+            return Err(RemoveFailed { in_use: true, ..refused(IN_USE.into()) });
+        }
         let args: Vec<&str> = plan.remove_args.iter().map(String::as_str).collect();
-        let out = self.run(&Call::new(&args, &main, &WRITE)).map_err(|f| refused(not_run(f)))?;
+        // A large folder takes git a while, and half a removal is no use to anyone.
+        let out = self.run(&Call::new(&args, &main, &HOOKS)).map_err(|f| refused(not_run(f)))?;
+        let mut left = false;
         if out.code != 0 {
-            let error = failure(&out.stderr, "git worktree remove failed");
-            return Err(RemoveFailed { error, needs_force: removal_needs_force(&out.stderr) });
+            // Where a file could not go, git forgets the worktree all the same.
+            let listed = self.worktree_entries(&main).map_err(refused)?;
+            if listed.iter().any(|e| e.path == plan.path) {
+                let error = failure(&out.stderr, "git worktree remove failed");
+                let needs_force = removal_needs_force(&out.stderr);
+                return Err(RemoveFailed { needs_force, ..refused(error) });
+            }
+            remove_made(Path::new(&plan.path));
+            left = !is_missing(&plan.path);
         }
         // The folder is gone, and its name is predictable: a repository put there later is
         // another one, and asks again.
@@ -642,7 +803,7 @@ impl Git {
         if let Some(key) = self.key(&plan.path) {
             lock(&self.linked).forget(&[key]);
         }
-        let mut removed = Removed { path: plan.path, branch: None, branch_error: None };
+        let mut removed = Removed { path: plan.path, branch: None, branch_error: None, left };
         if let Some(branch) = plan.branch {
             let args = ["branch", "-d", "--", &branch];
             removed.branch_error = match self.run(&Call::new(&args, &main, &WRITE)) {
@@ -758,9 +919,40 @@ fn is_locked(stderr: &str) -> bool {
     stderr.contains("index.lock': File exists")
 }
 
-/// Where [`Git::add_worktree`] puts the worktree for `branch`, as the string git is handed.
-fn worktree_dir(root: &str, branch: &str) -> String {
-    worktree_path(Path::new(root), branch).to_string_lossy().into_owned()
+/// The last line that says something, fit to be shown.
+fn last_line(stderr: &str) -> Option<String> {
+    stderr.lines().map(str::trim).rfind(|line| !line.is_empty()).map(one_line)
+}
+
+/// Where [`Git::add_worktree`] puts the worktree for `branch`, as the string git is handed: beside the
+/// main checkout, also when `root` is a worktree itself, and with a number where there is something.
+fn free_worktree_dir(root: &str, branch: &str, entries: &[Entry]) -> String {
+    let linked = entries.iter().skip(1).any(|e| same_path(&e.path, root));
+    let main = if linked { entries[0].path.as_str() } else { root };
+    let first = worktree_path(Path::new(main), branch);
+    let at = |name: &str| first.with_file_name(name).to_string_lossy().into_owned();
+    // One whose folder is gone is still git's.
+    let taken = |name: &str| {
+        let path = at(name);
+        let there = !is_network_path(&path) && fs::symlink_metadata(&path).is_ok();
+        there || entries.iter().any(|e| same_path(&e.path, &path))
+    };
+    at(&free_folder(&first.file_name().unwrap_or_default().to_string_lossy(), taken))
+}
+
+/// Waits until no program works in `folder` any more, five seconds at most: one that was just ended
+/// takes a moment. On Windows git deletes file by file and stops at the first a program holds, with
+/// half of the worktree gone and its own record of it too. A folder renamed to the name it has stays
+/// as it is, and Windows refuses that while something in it is open. Elsewhere a file in use can go.
+fn gets_free(folder: &Path) -> bool {
+    let until = Instant::now() + ENDS_WITHIN;
+    while cfg!(windows) && fs::rename(folder, folder).is_err() {
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    true
 }
 
 #[cfg(test)]
@@ -838,14 +1030,44 @@ mod tests {
         worktree /repo.worktrees/done\nHEAD bbb\nbranch refs/heads/mani/done\n\n\
         worktree /repo.worktrees/open\nHEAD ccc\nbranch refs/heads/mani/open\n";
 
-    /// A repository with three worktrees, of which `mani/done` is merged.
+    /// The commit every branch stands at.
+    const ID: &str = "1111111111111111111111111111111111111111";
+
+    /// A repository with three worktrees, of which `mani/done` is merged, and two branches of a
+    /// remote.
     fn worktrees(args: &[&str], _: &str) -> Result<Output, Failed> {
         match args {
+            ["rev-parse", "--verify", ..] => ok(ID),
             ["rev-parse", ..] => ok(REV_PARSE_OK),
             ["worktree", "list", ..] => ok(WT_LIST),
+            ["for-each-ref", format, ..] if format.contains("%00") => {
+                let all = ["heads/develop", "heads/old", "remotes/origin/main", "remotes/origin/x"];
+                let line = |name: &&str| format!("refs/{name}\0 \0{ID}{}1\0\n", "\0".repeat(7));
+                ok(&all.iter().map(line).collect::<String>())
+            }
             ["for-each-ref", ..] => ok("develop\nmani/done\n"),
+            // No ssh of the user's own.
+            ["config", ..] => fail(1, ""),
             _ => ok(""),
         }
+    }
+
+    /// A new branch `name` from the branch `full` of [`worktrees`].
+    fn add(git: &Git, name: &str, full: &str) -> Result<NewWorktree, String> {
+        let all = git.branches("/repo")?.all;
+        let base = all.iter().find(|b| b.full == full).unwrap();
+        git.add_worktree("/repo", &NewBranch::From { name, base }, &Watch::default())
+    }
+
+    /// The new worktree's folder, as git is handed it.
+    fn beside(name: &str) -> String {
+        let path = worktree_path(Path::new("/repo"), name);
+        path.to_string_lossy().into_owned()
+    }
+
+    /// The calls that begin with `what`.
+    fn only(calls: &Calls, what: &str) -> Vec<String> {
+        lines(calls).into_iter().filter(|line| line.starts_with(what)).collect()
     }
 
     fn at(root: &str, reported: bool) -> PaneRoot {
@@ -1004,7 +1226,10 @@ mod tests {
         assert_eq!(git.branches("/repo").err(), refused);
         assert_eq!(git.checkout_branch("/repo", "main").err(), refused);
         assert_eq!(git.pull("/repo").err(), refused);
-        assert_eq!(git.add_worktree("/repo", "feat").err(), refused);
+        let local = NewBranch::Local { name: "feat" };
+        assert_eq!(git.add_worktree("/repo", &local, &Watch::default()).err(), refused);
+        let check = git.removal_check("/repo", "/repo.worktrees/feat");
+        assert_eq!(check.err(), refused);
         assert_eq!(git.list_worktrees("/repo", &[]).err(), refused);
         let removed = git.remove_worktree("/repo", &[], "/repo.worktrees/feat", false);
         assert_eq!(removed.err().map(|e| e.error), refused);
@@ -1016,33 +1241,149 @@ mod tests {
     }
 
     #[test]
-    fn a_new_worktree_goes_beside_the_repository_and_inherits_its_trust() {
-        let (git, calls) = make(&["/repo"], repo);
-        let path = worktree_dir("/repo", "mani/otto");
-        let new = git.add_worktree("/repo", " mani/otto ").unwrap();
-        assert_eq!(new, NewWorktree { path: path.clone(), branch: "mani/otto".into() });
-        assert_eq!(lines(&calls), [format!("worktree add -b mani/otto {path}")]);
-        let call = calls.lock().unwrap()[0].clone();
-        assert_eq!((call.cwd.as_str(), call.opts), ("/repo", WRITE));
-        assert!(git.is_trusted(&path));
+    fn a_new_branch_starts_at_the_commit_its_base_has_after_a_fetch() {
+        let (git, calls) = make(&["/repo"], worktrees);
+        let new = add(&git, " mani/otto ", "refs/remotes/origin/main").unwrap();
+        let path = beside("mani/otto");
+        assert_eq!(new, NewWorktree { path: path.clone(), branch: "mani/otto".into(), note: None });
+        let fetch = "fetch --no-tags --no-recurse-submodules -- origin refs/heads/main";
+        assert_eq!(only(&calls, "fetch"), [fetch]);
+        let made = format!("worktree add -b mani/otto -- {path} {ID}");
+        assert_eq!(only(&calls, "worktree add"), [made.as_str()]);
+        for call in calls.lock().unwrap().iter() {
+            let line = call.line();
+            assert_eq!(call.cwd, "/repo", "{line}");
+            if line == fetch {
+                assert_eq!(call.opts.timeout, FETCH_FIRST);
+                assert!(call.opts.env.contains(&("GIT_TERMINAL_PROMPT", "0")));
+            } else if line == made {
+                assert_eq!(call.opts, HOOKS);
+            }
+        }
+        // Nothing to fetch for a branch of this repository.
+        let (git, calls) = make(&["/repo"], worktrees);
+        add(&git, "feat", "refs/heads/develop").unwrap();
+        assert!(only(&calls, "fetch").is_empty());
+    }
+
+    #[test]
+    fn a_branch_that_is_there_opens_and_a_remote_one_is_followed() {
+        let (git, calls) = make(&["/repo"], worktrees);
+        let watch = Watch::default();
+        let open = |new: NewBranch| git.add_worktree("/repo", &new, &watch).map(|new| new.branch);
+        assert_eq!(open(NewBranch::Local { name: "old" }), Ok("old".into()));
+        assert_eq!(open(NewBranch::Remote { name: "x", remote: "origin" }), Ok("x".into()));
+        let (old, x) = (beside("old"), beside("x"));
+        let want = [
+            format!("worktree add -- {old} old"),
+            format!("worktree add --track -b x -- {x} refs/remotes/origin/x"),
+        ];
+        assert_eq!(only(&calls, "worktree add"), want);
+        // The names as they are now, not as a dialog had them.
+        let gone = "There is no branch \u{201c}feat\u{201d}".to_owned();
+        assert_eq!(open(NewBranch::Local { name: "feat" }), Err(gone));
+        let taken = "There is already a branch \u{201c}old\u{201d}".to_owned();
+        assert_eq!(open(NewBranch::Remote { name: "old", remote: "origin" }), Err(taken));
+        let gone = "The branch to start from is gone".to_owned();
+        assert_eq!(open(NewBranch::Remote { name: "x", remote: "fork" }), Err(gone));
+        assert_eq!(only(&calls, "worktree add").len(), 2);
+    }
+
+    #[test]
+    fn a_worktree_starts_from_what_is_known_when_the_fetch_fails() {
+        let (git, _) = make(&["/repo"], |args, cwd| match args {
+            ["fetch", ..] => fail(128, "fatal: unable to access the server"),
+            _ => worktrees(args, cwd),
+        });
+        let new = add(&git, "feat", "refs/remotes/origin/main").unwrap();
+        let note = "Could not fetch, started from the last known origin/main";
+        assert_eq!(new.note.as_deref(), Some(note));
+    }
+
+    #[test]
+    fn a_worktree_goes_beside_the_main_checkout_under_a_name_that_is_free() {
+        let list = parse_list(WT_LIST);
+        assert_eq!(free_worktree_dir("/repo", "feat", &list), beside("feat"));
+        // From a worktree too, and never where git lists one, there or not.
+        assert_eq!(free_worktree_dir("/repo.worktrees/open", "feat", &list), beside("feat"));
+        assert_eq!(free_worktree_dir("/repo", "open", &list), beside("open-2"));
+        // A root git does not list as such (a submodule's) is its own main checkout.
+        let other = worktree_path(Path::new("/app/lib"), "feat");
+        assert_eq!(Path::new(&free_worktree_dir("/app/lib", "feat", &list)), other);
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        fs::create_dir_all(tmp.path().join("app.worktrees/feat")).unwrap();
+        fs::create_dir_all(tmp.path().join("app.worktrees/feat-2")).unwrap();
+        let path = free_worktree_dir(root.to_str().unwrap(), "feat", &[]);
+        assert_eq!(Path::new(&path), tmp.path().join("app.worktrees").join("feat-3"));
     }
 
     #[test]
     fn a_bad_branch_name_never_reaches_git() {
         let (git, calls) = make(&["/repo"], repo);
-        assert!(git.add_worktree("/repo", "-rf").is_err());
+        let bad = NewBranch::Local { name: "-rf" };
+        assert!(git.add_worktree("/repo", &bad, &Watch::default()).is_err());
         assert!(git.checkout_branch("/repo", "-rf").is_err());
         assert!(lines(&calls).is_empty());
     }
 
     #[test]
-    fn a_failed_add_names_the_failure_and_trusts_nothing() {
-        let (git, _) = make(&["/repo"], |_, _| fail(255, TAKEN));
+    fn an_add_that_fails_takes_back_only_what_it_made() {
+        let develop = "refs/heads/develop";
+        let back = format!("update-ref -d refs/heads/feat {ID}");
+        // Somebody else's branch of that name, made in between.
+        let (git, calls) = make(&["/repo"], |args, cwd| match args {
+            ["worktree", "add", ..] => fail(255, TAKEN),
+            _ => worktrees(args, cwd),
+        });
         let taken = "fatal: a branch named 'feat' already exists";
-        assert_eq!(git.add_worktree("/repo", "feat"), Err(taken.into()));
-        assert!(!git.is_trusted(&worktree_dir("/repo", "feat")));
-        let (git, _) = make(&["/repo"], |_, _| fail(128, "something went sideways\n"));
-        assert_eq!(git.add_worktree("/repo", "feat"), Err("something went sideways".into()));
+        assert_eq!(add(&git, "feat", develop), Err(taken.into()));
+        assert!(!git.is_trusted(&beside("feat")) && only(&calls, "update-ref").is_empty());
+
+        let (git, calls) = make(&["/repo"], |args, cwd| match args {
+            ["worktree", "add", ..] => fail(128, "something went sideways\n"),
+            _ => worktrees(args, cwd),
+        });
+        assert_eq!(add(&git, "feat", develop), Err("something went sideways".into()));
+        assert_eq!(only(&calls, "update-ref"), [back.as_str()]);
+        assert!(only(&calls, "worktree remove").is_empty(), "git lists none: nothing to remove");
+
+        // Ended half way: git lists it, with the lock it works under.
+        let made = Mutex::new(false);
+        let (git, calls) = make(&["/repo"], move |args, cwd| match args {
+            ["worktree", "add", ..] => {
+                *made.lock().unwrap() = true;
+                Err(Failed::Cancelled)
+            }
+            ["worktree", "list", ..] if *made.lock().unwrap() => {
+                let feat = beside("feat");
+                ok(&format!("{WT_LIST}\nworktree {feat}\nHEAD {ID}\nlocked initializing\n"))
+            }
+            _ => worktrees(args, cwd),
+        });
+        assert_eq!(add(&git, "feat", develop), Err("Cancelled".into()));
+        let remove = format!("worktree remove --force --force -- {}", beside("feat"));
+        assert_eq!(only(&calls, "worktree remove"), [remove]);
+        assert_eq!(only(&calls, "update-ref"), [back]);
+    }
+
+    #[test]
+    fn a_worktree_whose_hook_failed_is_there_and_says_so() {
+        let made = Mutex::new(false);
+        let (git, calls) = make(&["/repo"], move |args, cwd| match args {
+            ["worktree", "add", ..] => {
+                *made.lock().unwrap() = true;
+                fail(1, "Preparing worktree (new branch 'feat')\nno lfs on your path\n")
+            }
+            ["worktree", "list", ..] if *made.lock().unwrap() => {
+                ok(&format!("{WT_LIST}\nworktree {}\nHEAD {ID}\n", beside("feat")))
+            }
+            _ => worktrees(args, cwd),
+        });
+        let new = add(&git, "feat", "refs/heads/develop").unwrap();
+        let note = "A hook of the repository failed: no lfs on your path";
+        assert_eq!(new.note.as_deref(), Some(note));
+        assert!(only(&calls, "update-ref").is_empty());
     }
 
     #[test]
@@ -1251,14 +1592,16 @@ mod tests {
             _ => worktrees(args, cwd),
         });
         let refused = git.remove_worktree("/repo", &[], "/repo.worktrees/done", false);
-        assert_eq!(refused, Err(RemoveFailed { error: dirty.into(), needs_force: true }));
+        let failed = RemoveFailed { error: dirty.into(), needs_force: true, in_use: false };
+        assert_eq!(refused, Err(failed));
         let locked = "fatal: is a locked working tree, use 'remove -f -f'";
         let (git, _) = make(&["/repo"], move |args, cwd| match args {
             ["worktree", "remove", ..] => fail(128, locked),
             _ => worktrees(args, cwd),
         });
         let refused = git.remove_worktree("/repo", &[], "/repo.worktrees/done", false);
-        assert_eq!(refused, Err(RemoveFailed { error: locked.into(), needs_force: false }));
+        let failed = RemoveFailed { error: locked.into(), needs_force: false, in_use: false };
+        assert_eq!(refused, Err(failed));
     }
 
     #[test]
@@ -1276,21 +1619,22 @@ mod tests {
     fn calls_that_rewrite_the_tree_get_the_long_timeout_and_say_when_they_did_not_finish() {
         let (git, calls) = make(&["/repo"], worktrees);
         git.checkout_branch("/repo", "main").unwrap();
-        git.add_worktree("/repo", "feat-x").unwrap();
         git.remove_worktree("/repo", &[], "/repo.worktrees/done", false).unwrap();
         let calls = calls.lock().unwrap();
         for c in calls.iter() {
             let line = c.line();
-            let write = ["checkout", "worktree add", "worktree remove", "branch -d"];
-            let want = if write.iter().any(|w| line.starts_with(w)) { WRITE } else { LOCAL };
-            assert_eq!(c.opts, want, "{line}");
+            let is = |all: &[&str]| all.iter().any(|w| line.starts_with(w));
+            let long = is(&["worktree remove"]);
+            let want = if is(&["checkout", "branch -d"]) { WRITE } else { LOCAL };
+            assert_eq!(c.opts, if long { HOOKS } else { want }, "{line}");
         }
-        assert!(WRITE.timeout > LOCAL.timeout);
+        assert!(HOOKS.timeout > WRITE.timeout && WRITE.timeout > LOCAL.timeout);
 
         let late = "git did not finish".to_owned();
         let (git, _) = make(&["/repo"], |_, _| Err(Failed::TimedOut));
         assert_eq!(git.checkout_branch("/repo", "main"), Err(late.clone()));
-        assert_eq!(git.add_worktree("/repo", "feat"), Err(late.clone()));
+        let feat = NewBranch::Local { name: "feat" };
+        assert_eq!(git.add_worktree("/repo", &feat, &Watch::default()), Err(late.clone()));
         let (git, _) = make(&["/repo"], |args, cwd| match args {
             ["worktree", "remove", ..] => Err(Failed::TimedOut),
             _ => worktrees(args, cwd),
@@ -1313,7 +1657,8 @@ mod tests {
         git.resolve_root("/repo/sub").unwrap();
         git.status("/repo", None);
         git.checkout_branch("/repo", "main").unwrap();
-        git.add_worktree("/repo", "feat-x").unwrap();
+        add(&git, "feat-x", "refs/remotes/origin/main").unwrap();
+        git.removal_check("/repo", "/repo.worktrees/open").unwrap();
         git.pull("/repo").unwrap();
         git.list_worktrees("/repo", &[]).unwrap();
         git.adopt_linked("/repo", "/repo.worktrees/open");
@@ -1321,7 +1666,9 @@ mod tests {
         git.remove_worktree("/repo", &[], "/repo.worktrees/done", false).unwrap();
         git.distrust("/repo").unwrap();
         let calls = calls.lock().unwrap();
-        for sub in ["rev-parse", "status", "for-each-ref", "checkout", "symbolic-ref", "pull"] {
+        for sub in
+            ["rev-parse", "status", "for-each-ref", "checkout", "symbolic-ref", "pull", "fetch"]
+        {
             assert!(calls.iter().any(|c| c.argv.iter().any(|a| a == sub)), "{sub} never ran");
         }
         for sub in ["worktree add", "worktree list", "worktree remove", "branch -d"] {

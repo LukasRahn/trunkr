@@ -2,6 +2,7 @@
 //! `trunkr_git`.
 
 use crate::js::js_space;
+use crate::sftp::is_device_name;
 use std::path::{Path, PathBuf};
 
 /// Why `name` cannot be a branch, or `None` when it can. A leading `-` would make git read the
@@ -33,13 +34,15 @@ pub fn validate_branch_name(name: &str) -> Option<&'static str> {
     None
 }
 
-/// A folder name for `branch`: every run of path separators and ref-illegal characters (`/\`,
-/// space, tab, `~^:?*[]`) becomes one `-`, dashes at either end go, and nothing left is `work`.
+/// A folder name for `branch`: every run of path separators, ref-illegal characters (space, tab,
+/// `~^:?*[]`) and what Windows takes in no name (`"<>|`) becomes one `-`, dashes at either end go,
+/// and nothing left is `work`. A name Windows keeps for a device gets a `-` (`con-`), everywhere: the
+/// same branch makes the same folder on each of the user's devices.
 pub fn worktree_slug(branch: &str) -> String {
     let mut out = String::with_capacity(branch.len());
     let mut in_run = false;
     for c in branch.chars() {
-        if matches!(c, '/' | '\\' | ' ' | '\t' | '~' | '^' | ':' | '?' | '*' | '[' | ']') {
+        if c == '\t' || r#"/\ ~^:?*[]"<>|"#.contains(c) {
             if !in_run {
                 out.push('-');
             }
@@ -49,10 +52,12 @@ pub fn worktree_slug(branch: &str) -> String {
             in_run = false;
         }
     }
-    match out.trim_matches('-') {
-        "" => "work".to_owned(),
-        slug => slug.to_owned(),
+    let slug = out.trim_matches('-');
+    let base = slug.split('.').next().unwrap_or_default();
+    if is_device_name(base) {
+        return format!("{base}-{}", &slug[base.len()..]);
     }
+    if slug.is_empty() { "work".to_owned() } else { slug.to_owned() }
 }
 
 /// Where the worktree for `branch` of the repo at `root` goes: `<parent>/<repo>.worktrees/<slug>`.
@@ -114,6 +119,17 @@ mod tests {
         assert_eq!(worktree_slug("-x-"), "x");
         assert_eq!(worktree_slug("//"), "work");
         assert_eq!(worktree_slug(""), "work");
+        assert_eq!(worktree_slug("fix<a>|b"), "fix-a-b");
+    }
+
+    #[test]
+    fn a_slug_is_never_a_device_of_windows() {
+        assert_eq!(worktree_slug("con"), "con-");
+        assert_eq!(worktree_slug("/NUL/"), "NUL-");
+        assert_eq!(worktree_slug("aux.fix"), "aux-.fix");
+        assert_eq!(worktree_slug("com1"), "com1-");
+        assert_eq!(worktree_slug("feat/con"), "feat-con");
+        assert_eq!(worktree_slug("console"), "console");
     }
 
     #[test]

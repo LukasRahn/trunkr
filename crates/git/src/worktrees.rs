@@ -1,6 +1,5 @@
-//! Worktree housekeeping: the parse of `git worktree list --porcelain -z`, the rows "Manage
-//! worktrees" shows, and the one decision of what a removal runs. No I/O here; [`crate::service`]
-//! runs the argv. Nothing is ever removed on its own: from the outside a worktree the user parked
+//! Worktree housekeeping: the parse of `git worktree list --porcelain -z`, its rows, and the one
+//! decision of what a removal runs. No I/O here; [`crate::service`] runs the argv. Nothing is ever removed on its own: from the outside a worktree the user parked
 //! looks exactly like one an agent abandoned.
 
 /// Every worktree, main first (git documents that order, and [`build_rows`] relies on it). `-z`: a
@@ -34,7 +33,7 @@ pub struct Entry {
     pub prunable: bool,
 }
 
-/// An entry with the three verdicts the dialog goes by.
+/// An entry with what else is known of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub entry: Entry,
@@ -106,7 +105,7 @@ pub fn within(path: &str, dir: &str) -> bool {
     path == dir || path.starts_with(&format!("{dir}/"))
 }
 
-/// The rows the dialog shows. `panes` is (pane id, folder) for every pane in a repository. A
+/// The rows of a listing. `panes` is (pane id, folder) for every pane in a repository. A
 /// row is in use by every pane in its folder or below it (a worktree inside a worktree).
 pub fn build_rows(entries: Vec<Entry>, merged: &[String], panes: &[(&str, &str)]) -> Vec<Row> {
     let rows = entries.into_iter().enumerate().map(|(i, entry)| {
@@ -136,7 +135,9 @@ pub struct Removal {
 /// the list from git first, so a stale view cannot slip a removal past these refusals:
 /// 1. not listed: removed meanwhile, in a terminal;
 /// 2. the main worktree: the repository's own checkout;
-/// 3. in use: a pane runs inside it (on Windows the removal would fail half way).
+/// 3. in use: a pane runs inside it (on Windows the removal would fail half way);
+/// 4. another worktree lies in its folder, as an agent that works in one may make them: git would
+///    delete that one's files too, and show it as one new folder at most.
 ///
 /// `--force` only when `force` is true: without it git refuses a tree with uncommitted changes,
 /// and that refusal is all that stands between an agent's unsaved work and a click. The branch
@@ -152,6 +153,11 @@ pub fn plan_removal(rows: &[Row], path: &str, force: bool) -> Result<Removal, &'
     }
     if !row.in_use.is_empty() {
         return Err("A pane is running in this worktree");
+    }
+    let own = &row.entry.path;
+    let inside = |r: &Row| within(&r.entry.path, own) && !same_path(&r.entry.path, own);
+    if rows.iter().any(|r| !r.gone && inside(r)) {
+        return Err("Another worktree is in this folder. Remove that one first");
     }
     let mut remove_args: Vec<String> =
         SHOW_UNTRACKED.iter().chain(&["worktree", "remove"]).map(|a| a.to_string()).collect();
@@ -173,48 +179,6 @@ pub fn removal_needs_force(stderr: &str) -> bool {
         after.len() < rest.len() && after.starts_with("--force")
     })
 }
-
-/// A row's caption: the branch, then the state that matters most. `pane` names the pane that
-/// holds an in-use row, where the caller can name it.
-pub fn row_meta(row: &Row, pane: Option<&str>) -> String {
-    let e = &row.entry;
-    let name = match &e.branch {
-        Some(branch) => branch.clone(),
-        None if e.bare => "bare".into(),
-        None if e.head.is_empty() => "detached".into(),
-        None => e.head.chars().take(7).collect(),
-    };
-    let state = if row.main {
-        "main worktree".into()
-    } else if !row.in_use.is_empty() {
-        format!("in use · {}", pane.unwrap_or("a pane"))
-    } else if row.gone {
-        "folder is gone".into()
-    } else if e.locked.is_some() {
-        "locked".into()
-    } else if e.branch.is_none() {
-        "detached".into()
-    } else if row.merged {
-        "merged".into()
-    } else {
-        "unmerged".into()
-    };
-    format!("{name} · {state}")
-}
-
-/// The confirm text for removing a row: what goes and what survives.
-pub fn removal_confirm_body(row: &Row) -> String {
-    match (&row.entry.branch, row.merged) {
-        (None, _) => "Removes this worktree folder. It has no branch of its own.".into(),
-        (Some(b), true) => {
-            format!("Removes the folder and deletes the branch “{b}”, which is already merged.")
-        }
-        (Some(b), false) => format!("The branch “{b}” has commits that are NOT merged. {KEPT}"),
-    }
-}
-
-const KEPT: &str =
-    "Only the folder is removed — the branch is kept, so those commits are not lost.";
 
 #[cfg(test)]
 mod tests {
@@ -354,6 +318,21 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_with_another_one_in_its_folder_is_refused() {
+        let list = "worktree /repo\nHEAD a\nbranch refs/heads/main\n\n\
+            worktree /wt/one\nHEAD b\nbranch refs/heads/one\n\n\
+            worktree /wt/one/agents/two\nHEAD c\nbranch refs/heads/two\n\n\
+            worktree /wt/one-more\nHEAD d\nbranch refs/heads/more\n";
+        let mut rows = build_rows(parse_list(list), &[], &[]);
+        let nested = Err("Another worktree is in this folder. Remove that one first");
+        assert_eq!(plan_removal(&rows, "/wt/one", true), nested);
+        plan(&rows, "/wt/one/agents/two", false);
+        plan(&rows, "/wt/one-more", false);
+        rows[2].gone = true;
+        plan(&rows, "/wt/one", false);
+    }
+
+    #[test]
     fn force_only_when_asked_and_the_branch_only_when_merged() {
         let r = rows(&["mani/done"], &[]);
         let done = plan(&r, "/repo.worktrees/done", false);
@@ -393,27 +372,5 @@ mod tests {
         let forced_name = "fatal: '/r/mani-force-fix' is a locked working tree, use 'remove -f -f'";
         assert!(!removal_needs_force(forced_name));
         assert!(!removal_needs_force("fatal: not a git repository") && !removal_needs_force(""));
-    }
-
-    #[test]
-    fn the_caption_names_the_state_that_matters_most() {
-        let r = rows(&["mani/done"], &[("p1", "/repo.worktrees/open")]);
-        assert_eq!(row_meta(&r[0], None), "develop · main worktree");
-        assert_eq!(row_meta(&r[1], None), "mani/done · merged");
-        assert_eq!(row_meta(&r[2], Some("Adler · Tab 1")), "mani/open · in use · Adler · Tab 1");
-        assert_eq!(row_meta(&r[2], None), "mani/open · in use · a pane");
-        assert_eq!(row_meta(&r[3], None), "ddd · detached");
-        let busy_merged = Row { in_use: vec!["p9".into()], ..r[1].clone() };
-        assert_eq!(row_meta(&busy_merged, Some("Falke")), "mani/done · in use · Falke");
-    }
-
-    #[test]
-    fn the_confirm_text_names_what_survives() {
-        let r = rows(&["mani/done"], &[]);
-        assert!(removal_confirm_body(&r[1]).contains("deletes the branch “mani/done”"));
-        let kept = removal_confirm_body(&r[2]);
-        assert!(kept.contains("NOT merged") && kept.contains("the branch is kept"));
-        assert!(!kept.contains("deletes the branch"));
-        assert!(removal_confirm_body(&r[3]).contains("no branch"));
     }
 }

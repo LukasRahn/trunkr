@@ -139,7 +139,7 @@ fn is_short_name(name: &str) -> bool {
 /// is NUL), so [`safe_local_name`] matches the part before the first dot, trailing spaces removed
 /// (`CON .txt` is CON). The superscripts ¹²³ count as digits in Windows' own check. What this
 /// refuses that is real (`aux.c`, `con.h` in a Linux tree) cannot exist on Windows either.
-fn is_device_name(base: &str) -> bool {
+pub(crate) fn is_device_name(base: &str) -> bool {
     let upper = base.to_ascii_uppercase();
     if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&upper.as_str()) {
         return true;
