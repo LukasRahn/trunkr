@@ -1,0 +1,232 @@
+//! What a pane is called by the program that runs in its shell: "npm run dev". It goes into the
+//! window, into messages and to other panes' agents, so of what was typed only the program and its
+//! first plain words are taken: the first option ends it, and so does anything that could be a key,
+//! a password or an address with one.
+
+use crate::pane_names::AGENT_PANE_NAME_LEN;
+
+/// How many words of a command follow its program.
+const WORDS: usize = 2;
+/// A longer word is no plain one.
+const WORD_LEN: usize = 24;
+/// What runs a script: `node …/npm-cli.js run dev` is npm.
+const RUNNERS: [&str; 3] = ["node", "nodejs", "bun"];
+/// Files a package starts by, whatever it is.
+const ENTRIES: [&str; 6] = ["cli", "index", "main", "bin", "start", "run"];
+/// Programs a shell starts without the user: a console's own host.
+const HOSTS: [&str; 3] = ["conhost", "openconsole", "wslhost"];
+
+/// The name of the program with these arguments, its own path or name the first. `None` for one that
+/// has none to show.
+pub fn command_name(args: &[String]) -> Option<String> {
+    let (first, rest) = args.split_first()?;
+    let program = program_name(first)?;
+    let lower = program.to_lowercase();
+    if HOSTS.contains(&lower.as_str()) {
+        return None;
+    }
+    // A batch file, which the console's own interpreter runs.
+    if lower == "cmd"
+        && let Some(at) = rest.iter().position(|arg| arg.eq_ignore_ascii_case("/c"))
+        && let Some((batch, rest)) = batch_file(&rest[at + 1..].join(" "))
+    {
+        return named(&batch, rest.split_whitespace());
+    }
+    if RUNNERS.contains(&lower.as_str())
+        && let Some((script, rest)) = rest.split_first()
+        && let Some(script) = installed(script)
+    {
+        return named(&script, rest.iter().map(String::as_str));
+    }
+    named(&program, rest.iter().map(String::as_str))
+}
+
+fn named<'a>(program: &str, rest: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut name = program.to_owned();
+    let mut last = program;
+    for word in rest.take(WORDS) {
+        let Some(word) = plain(word).filter(|_| !tells_a_secret(last)) else { break };
+        if name.len() + 1 + word.len() > AGENT_PANE_NAME_LEN {
+            break;
+        }
+        name = format!("{name} {word}");
+        last = word;
+    }
+    Some(name)
+}
+
+/// What the script at `path` is called, where it is one of an installed package: its file, or the
+/// package where that says nothing (`cli.js`).
+fn installed(path: &str) -> Option<String> {
+    let says_nothing = |name: &str| ENTRIES.contains(&name.to_lowercase().as_str());
+    let parts: Vec<&str> = path.split(['/', '\\']).collect();
+    let package = &parts[parts.iter().rposition(|part| *part == "node_modules")? + 1..];
+    let script = program_name(path)?;
+    if !says_nothing(&script) {
+        return Some(script.strip_suffix("-cli").unwrap_or(&script).to_owned());
+    }
+    // `@scope/name`, or the scope of a package that is called `cli` too.
+    let name = match package {
+        [scope, name, ..] if scope.starts_with('@') && says_nothing(name) => &scope[1..],
+        [scope, name, ..] if scope.starts_with('@') => name,
+        [name, ..] => name,
+        [] => return None,
+    };
+    program_name(name)
+}
+
+/// The last part of a path.
+fn file(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// What the program at `path` is called: its file without what says how it runs.
+fn program_name(path: &str) -> Option<String> {
+    let name = file(path.trim_matches('"')).trim_start_matches('-');
+    let (stem, end) = name.rsplit_once('.').unwrap_or((name, ""));
+    let runs = ["exe", "com", "cmd", "bat", "ps1", "js", "cjs", "mjs"];
+    let name = if runs.contains(&end.to_lowercase().as_str()) { stem } else { name };
+    let fits = !name.is_empty() && name.chars().count() <= WORD_LEN && name.chars().all(is_plain);
+    fits.then(|| name.to_owned())
+}
+
+/// The batch file that `line` begins with, and what follows it.
+fn batch_file(line: &str) -> Option<(String, String)> {
+    let line = line.replace('"', "");
+    let lower = line.to_ascii_lowercase();
+    let end = [".cmd", ".bat"].iter().filter_map(|ext| Some(lower.find(ext)? + ext.len())).min()?;
+    Some((program_name(&line[..end])?, line[end..].to_owned()))
+}
+
+fn is_plain(c: char) -> bool {
+    c.is_alphanumeric() || "._-:/+".contains(c)
+}
+
+/// `word` where it says what a command does: no option, no address, nothing that could open
+/// anything. A path by its last part.
+fn plain(word: &str) -> Option<&str> {
+    let path = word.contains('\\') || word.starts_with(['/', '.', '~']);
+    // `/n` is an option too, and `//` an address or a share.
+    let option = word.starts_with('-') || word.starts_with('/') && !word[1..].contains('/');
+    if option || word.contains("//") || word.starts_with("\\\\") {
+        return None;
+    }
+    let word = if path { file(word) } else { word };
+    let fits = !word.is_empty() && word.chars().count() <= WORD_LEN && word.chars().all(is_plain);
+    (fits && !is_key(word)).then_some(word)
+}
+
+/// Whether `word` looks made by a machine: letters and digits in no order a person types.
+fn is_key(word: &str) -> bool {
+    let has = |of: fn(&char) -> bool| word.chars().any(|c| of(&c));
+    let digits = word.chars().filter(char::is_ascii_digit).count();
+    let mixed = has(|c| c.is_uppercase()) && has(|c| c.is_lowercase());
+    let hex = word.len() >= 10 && word.chars().all(|c| c.is_ascii_hexdigit());
+    let long = word.len() >= 8 && mixed || word.len() >= 16;
+    digits > 0 && (hex || long || digits >= 6)
+}
+
+/// Whether what follows `word` may be the secret itself: `passwd`, `login`, `token`.
+fn tells_a_secret(word: &str) -> bool {
+    let word = word.to_lowercase();
+    ["pass", "pwd", "token", "secret", "key", "login", "auth"].iter().any(|w| word.contains(w))
+}
+
+/// The arguments of a Windows command line, as a program there takes it apart: blanks part them but
+/// between quotes, and a `\` before a quote makes that one a character.
+pub fn split_line(line: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut arg = String::new();
+    let (mut begun, mut quoted) = (false, false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'"') => {
+                begun = true;
+                arg.extend(chars.next());
+            }
+            '"' => {
+                begun = true;
+                quoted = !quoted;
+            }
+            ' ' | '\t' if !quoted => {
+                if std::mem::take(&mut begun) {
+                    args.push(std::mem::take(&mut arg));
+                }
+            }
+            c => {
+                begun = true;
+                arg.push(c);
+            }
+        }
+    }
+    if begun {
+        args.push(arg);
+    }
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(args: &[&str]) -> Option<String> {
+        command_name(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_command_is_its_program_and_its_first_plain_words() {
+        let npm = r"C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js";
+        let node = r"C:\Program Files\nodejs\node.exe";
+        for (args, want) in [
+            (&[node, npm, "run", "dev"][..], "npm run dev"),
+            (&["node", "/w/node_modules/vite/bin/vite.js", "--port", "3"], "vite"),
+            (&["node", "server.js"], "node server.js"),
+            (&["node", "/w/node_modules/@angular/cli/bin/ng.js", "serve"], "ng serve"),
+            (&["node", "/w/node_modules/@tailwindcss/cli/dist/index.mjs", "-w"], "tailwindcss"),
+            (&["node", "/w/node_modules/wrangler/bin/cli.js", "dev"], "wrangler dev"),
+            (&["/usr/bin/cargo", "test", "-p", "core"], "cargo test"),
+            (&["python", "/home/u/app/manage.py", "runserver"], "python manage.py runserver"),
+            (&["docker", "compose", "up", "web"], "docker compose up"),
+            (&["-zsh"], "zsh"),
+            (&["ping", "/n", "4", "host"], "ping"),
+            (&["git", "switch", "feature/login"], "git switch feature/login"),
+            (&["cmd.exe", "/d", "/c", r"C:\My tools\gradlew.bat build -x lint"], "gradlew build"),
+            (&["cmd", "/k"], "cmd"),
+        ] {
+            assert_eq!(name(args).as_deref(), Some(want), "{args:?}");
+        }
+        assert_eq!(name(&[r"\??\C:\WINDOWS\system32\conhost.exe", "0x4"]), None);
+        assert_eq!(name(&[]), None);
+        let long = name(&["a-program-with-a-name", "and-a-long-first-word", "x"]);
+        assert_eq!(long.as_deref(), Some("a-program-with-a-name"));
+    }
+
+    #[test]
+    fn nothing_that_could_open_anything_is_in_a_name() {
+        for args in [
+            &["deploy", "ghp_16C7e42F292c6912E7710c838347Ae178B4a"][..],
+            &["deploy", "9f86d081884c7d65"],
+            &["deploy", "Tr0ub4dor3"],
+            &["deploy", "https://user:pw@host/x.git"],
+            &["deploy", "user:pw@host"],
+            &["deploy", "TOKEN=abc"],
+            &["deploy", "--password", "hunter2"],
+            &["deploy", "123456"],
+            &["deploy", "a\u{202e}b"],
+            &["deploy", r"\\host\share"],
+        ] {
+            assert_eq!(name(args).as_deref(), Some("deploy"), "{args:?}");
+        }
+        assert_eq!(name(&["vault", "login", "hunter2"]).as_deref(), Some("vault login"));
+        assert_eq!(name(&["sshpass", "hunter2", "ssh"]).as_deref(), Some("sshpass"));
+    }
+
+    #[test]
+    fn a_windows_line_is_taken_apart_at_its_blanks() {
+        let line = r#""C:\Program Files\nodejs\node.exe"  "a b" c\"d "" e\f"#;
+        let want = [r"C:\Program Files\nodejs\node.exe", "a b", "c\"d", "", r"e\f"];
+        assert_eq!(split_line(line), want);
+        assert!(split_line("  ").is_empty());
+    }
+}

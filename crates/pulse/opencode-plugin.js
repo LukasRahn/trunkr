@@ -16,8 +16,9 @@
 // the pane had before (`TRUNKR_XDG_DATA_HOME`), as other programs keep their data there too.
 //
 // Its lines name the conversation the pane is in (`sid`), so a restart of Trunkr goes on with it,
-// and say when the account's plan is used up: `limit`, with the provider that said so and the time of
-// the next try (`until`). A turn that broke off ends with `failed`.
+// and what OpenCode calls it (`title`), which names the pane. They say when the account's plan is
+// used up: `limit`, with the provider that said so and the time of the next try (`until`). A turn
+// that broke off ends with `failed`.
 //
 // OpenCode loads every exported function of a plugin file as a plugin: export nothing else.
 
@@ -106,11 +107,17 @@ function pulseHooks(env, out, proc, formerBeside) {
   // The conversation the pane is in: the one whose turn began last, never a subagent's.
   let main = ''
   let last = ''
+  // What OpenCode calls its sessions, and the state said last: a title that comes later is told
+  // with that one again.
+  const titles = new Map()
+  let said = null
 
   function send(k, extra) {
     if (!live) return
+    said = [k, extra]
     const state = Object.assign({ k, label: LABELS[k] || k, agent: 'opencode' }, extra || {})
     if (main) state.sid = main
+    if (titles.has(main)) state.title = titles.get(main)
     const line = JSON.stringify(state)
     if (line === last) return
     last = line
@@ -124,7 +131,9 @@ function pulseHooks(env, out, proc, formerBeside) {
     switch (event.type) {
       case 'session.created': case 'session.updated': {
         const info = p.info || {}
-        if (info.parentID && typeof info.id === 'string') children.add(info.id)
+        if (typeof info.id !== 'string') return
+        if (info.parentID) children.add(info.id)
+        else named(info.id, info.title)
         return
       }
       case 'session.error':
@@ -155,6 +164,15 @@ function pulseHooks(env, out, proc, formerBeside) {
       }
       case 'session.idle': return turnEnded(sid)
     }
+  }
+
+  // Session `sid` is called `title`. Until OpenCode has one it is "New session - <time>".
+  function named(sid, title) {
+    if (typeof title !== 'string' || /^New session - \d{4}-\d\d-\d\dT/.test(title)) return
+    const short = truncate(title, 160)
+    if (!short || titles.get(sid) === short) return
+    titles.set(sid, short)
+    if (sid === main && said) send(said[0], said[1])
   }
 
   function working(sid, k, extra) {

@@ -24,6 +24,30 @@ pub fn has_children(pid: u32) -> bool {
     sys::has_children(pid)
 }
 
+/// A program a shell started that still runs.
+#[cfg(windows)]
+#[derive(Clone, Debug)]
+pub struct Child {
+    pub started: std::time::SystemTime,
+    /// Its command line, as it was started.
+    pub line: String,
+}
+
+/// What process `pid` (a pane's shell) runs now, the newest first, for its pane's name. Elsewhere
+/// than on Windows the terminal itself knows which one is in front (`trunkr_term::foreground`).
+#[cfg(windows)]
+pub fn children(pid: u32) -> Vec<Child> {
+    let mut found = sys::processes().map(|list| children_in(pid, &list)).unwrap_or_default();
+    found.sort_by_key(|p| std::cmp::Reverse(p.start));
+    let child = |p: &Listed| {
+        // In units of 100 ns since the year 1601.
+        let since = p.start.checked_sub(116_444_736_000_000_000)?;
+        let since = std::time::Duration::from_nanos(since.checked_mul(100)?);
+        Some(Child { started: std::time::UNIX_EPOCH + since, line: sys::command_line(p.pid)? })
+    };
+    found.iter().filter_map(child).collect()
+}
+
 /// A process as a list of all of them names it: its id, its parent's and its start.
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug)]
@@ -38,8 +62,14 @@ struct Listed {
 /// did names the process that had the id before (#1083). `pid` not in the list: yes.
 #[cfg(any(windows, test))]
 fn has_child(pid: u32, list: &[Listed]) -> bool {
-    let Some(born) = list.iter().find(|p| p.pid == pid).map(|p| p.start) else { return true };
-    list.iter().any(|p| p.parent == pid && p.pid != pid && p.start >= born)
+    !list.iter().any(|p| p.pid == pid) || !children_in(pid, list).is_empty()
+}
+
+#[cfg(any(windows, test))]
+fn children_in(pid: u32, list: &[Listed]) -> Vec<Listed> {
+    let Some(born) = list.iter().find(|p| p.pid == pid).map(|p| p.start) else { return Vec::new() };
+    let own = |p: &&Listed| p.parent == pid && p.pid != pid && p.start >= born;
+    list.iter().filter(own).copied().collect()
 }
 
 #[cfg(windows)]
@@ -50,8 +80,11 @@ mod sys {
     use windows_sys::Wdk::System::SystemInformation::{
         NtQuerySystemInformation, SystemProcessInformation,
     };
+    use windows_sys::Wdk::System::Threading::{
+        NtQueryInformationProcess, ProcessCommandLineInformation,
+    };
     use windows_sys::Win32::Foundation::{
-        CloseHandle, FILETIME, INVALID_HANDLE_VALUE, STATUS_INFO_LENGTH_MISMATCH,
+        CloseHandle, FILETIME, INVALID_HANDLE_VALUE, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -78,6 +111,48 @@ mod sys {
         unsafe { CloseHandle(process) };
         let (high, low) = (u64::from(created.dwHighDateTime), u64::from(created.dwLowDateTime));
         (ok != 0).then_some((high << 32) | low)
+    }
+
+    /// The command line process `pid` was started with; `None` for one that is gone, or of another
+    /// user.
+    pub fn command_line(pid: u32) -> Option<String> {
+        // SAFETY: plain call; a null handle is a failure.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        // The text follows its `UNICODE_STRING`, and is 64 KiB at most; u64s, so that is aligned.
+        let mut buffer = vec![0u64; (64 * 1024 + 64) / 8];
+        let size = (buffer.len() * 8) as u32;
+        let mut needed = 0u32;
+        // SAFETY: an open process handle, `size` writable bytes and a valid out-pointer.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                process,
+                ProcessCommandLineInformation,
+                buffer.as_mut_ptr().cast(),
+                size,
+                &mut needed,
+            )
+        };
+        // SAFETY: opened above, closed once.
+        unsafe { CloseHandle(process) };
+        if status < 0 {
+            return None;
+        }
+        let base = buffer.as_ptr().cast::<u8>();
+        // SAFETY: the buffer is larger than a `UNICODE_STRING`, aligned for one, and holds the one
+        // the system wrote (or zeros).
+        let text = unsafe { base.cast::<UNICODE_STRING>().read() };
+        let at = (text.Buffer as usize).checked_sub(base as usize)?;
+        let units = usize::from(text.Length) / 2;
+        let all = buffer.len() * 4;
+        if at % 2 != 0 || at / 2 + units > all {
+            return None;
+        }
+        // SAFETY: checked above: the text lies within the buffer, at a place aligned for u16.
+        let text = unsafe { std::slice::from_raw_parts(base.add(at).cast::<u16>(), units) };
+        Some(String::from_utf16_lossy(text))
     }
 
     /// Each running process's parent, from one snapshot taken now.
@@ -336,6 +411,24 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(checks, [true, true]);
+    }
+
+    /// What a pane is named after: the program its shell runs, with its line and its start.
+    #[cfg(windows)]
+    #[test]
+    fn a_child_tells_its_line_and_when_it_started() {
+        let before = std::time::SystemTime::now();
+        let mut child = sleeper();
+        let found = children(std::process::id());
+        let _ = child.kill();
+        let _ = child.wait();
+        let own = found.iter().find(|c| c.line.contains("127.0.0.1")).expect("the sleeper");
+        assert!(own.line.contains("ping") && own.line.ends_with("-n 30 127.0.0.1"), "{}", own.line);
+        let near = |a: std::time::SystemTime| {
+            let gap = a.duration_since(before).unwrap_or_else(|e| e.duration());
+            gap < std::time::Duration::from_secs(20)
+        };
+        assert!(near(own.started), "{:?} is not now", own.started);
     }
 
     /// #1083: a process that names the shell's id as its parent but started before the shell did

@@ -4,10 +4,13 @@
 use std::collections::HashSet;
 
 use trunkr_core::git_names::validate_branch_name;
+use trunkr_core::projects::free_folder;
 
+use crate::operation;
 use crate::remote::why;
 use crate::run::{Call, HOOKS, LOCAL, SCAN, WRITE};
 use crate::service::{Git, RepoAt, failure, not_run};
+use crate::worktrees::{is_free, same_path};
 
 /// How many fields [`ARGS`] asks for, each ended by a NUL.
 const FIELDS: usize = 10;
@@ -45,6 +48,17 @@ pub struct Branch {
     pub worktree: Option<String>,
     /// When its last commit was made, in unix seconds.
     pub when: i64,
+}
+
+/// What became of [`Git::name_branch`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NamedBranch {
+    /// Its name now.
+    Done(String),
+    /// It is no longer the branch that was made, or it is known elsewhere under its name.
+    Never,
+    /// Something else is under way in the checkout, or git did not answer.
+    Later,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,6 +114,36 @@ impl Git {
             return Err(why(&out.stderr, "git checkout failed"));
         }
         Ok(())
+    }
+
+    /// Gives the branch `made` for the worktree at `path` the name `name`, or that one with a number
+    /// where there is such a branch. Only while nobody else goes by the old name: it is checked out
+    /// there still, follows nothing, no remote has it, and no merge or rebase is under way.
+    pub fn name_branch(&self, path: &str, made: &str, name: &str) -> NamedBranch {
+        if validate_branch_name(name).is_some() {
+            return NamedBranch::Never;
+        }
+        let Ok(at) = self.repo_at(path) else { return NamedBranch::Later };
+        if !same_path(&at.root, path) {
+            return NamedBranch::Never;
+        }
+        // A rebase detaches HEAD, so this comes before the look at what is checked out.
+        if operation::read(&at.git_dir).is_some() {
+            return NamedBranch::Later;
+        }
+        let Ok(branches) = self.branches(&at.root) else { return NamedBranch::Later };
+        let full = format!("refs/heads/{made}");
+        let own = branches.all.iter().find(|b| b.full == full && b.upstream.is_none());
+        let pushed = branches.all.iter().any(|b| b.remote.is_some() && b.name == made);
+        if own.is_none() || pushed || branches.here.as_ref() != Some(&full) {
+            return NamedBranch::Never;
+        }
+        let name = free_folder(name, |name| !is_free(&branches, name));
+        let args = ["branch", "-m", "--", made, &name];
+        match self.write(&Call::new(&args, &at.root, &WRITE)) {
+            Ok(out) if out.code == 0 => NamedBranch::Done(name),
+            _ => NamedBranch::Later,
+        }
     }
 
     /// Deletes a local branch whose commits are all in another one.

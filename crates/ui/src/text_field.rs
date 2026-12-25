@@ -94,6 +94,11 @@ impl TextField {
         self.input.update(cx, |i, cx| i.select_all(cx));
     }
 
+    /// What it says while it is empty.
+    pub fn set_placeholder(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.set_placeholder(text, cx));
+    }
+
     /// The red border of a value that does not validate (`input.invalid`).
     pub fn set_invalid(&mut self, invalid: bool, cx: &mut Context<Self>) {
         self.invalid = invalid;
