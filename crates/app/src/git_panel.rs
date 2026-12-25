@@ -16,6 +16,7 @@ mod graph;
 mod history;
 mod notes;
 mod operation;
+mod pull_request;
 mod read;
 mod remote;
 mod stash;
@@ -55,6 +56,10 @@ use diff::{DiffDoc, DiffOut, Place, Subject};
 use history::{Here, History, HistoryOut, Picked};
 use notes::Strip;
 pub(crate) use notes::forget_notes;
+use pull_request::log::{LogDoc, LogOut};
+#[cfg(test)]
+pub(crate) use pull_request::use_gh;
+use pull_request::{PullOut, PullRequests};
 use read::{Found, Help, Off, look};
 
 actions!(git_panel, [Commit]);
@@ -67,6 +72,7 @@ pub fn bindings() -> Vec<KeyBinding> {
     all.extend(notes::bindings());
     all.extend(branch_list::bindings());
     all.extend(history::bindings());
+    all.extend(pull_request::bindings());
     all
 }
 
@@ -96,6 +102,7 @@ enum Part {
     #[default]
     Changes,
     History,
+    PullRequest,
 }
 
 /// What the tab shows.
@@ -233,6 +240,7 @@ pub enum Wanted {
     Branches,
     /// The history, with the keyboard in it.
     History,
+    PullRequest,
 }
 
 /// A checkout with a job, and what was pressed meanwhile.
@@ -252,8 +260,12 @@ pub struct GitPanel {
     in_panel: bool,
     part: Part,
     history: Entity<History>,
+    pulls: Entity<PullRequests>,
     /// What changed in one file, over the panes.
     doc: Entity<DiffDoc>,
+    /// The log of a check, in the same place: one of the two is open.
+    log: Entity<LogDoc>,
+    shows_log: bool,
     /// The line under it with the checkout's notes.
     strip: Strip,
     /// The roots whose old discards are cleared away by now.
@@ -301,17 +313,24 @@ pub struct GitPanel {
     _front: Subscription,
     _doc: Subscription,
     _history: Subscription,
+    _pulls: [Subscription; 2],
 }
 
 impl EventEmitter<DocEvent> for GitPanel {}
 
 impl SideTabView for GitPanel {
     fn doc_view(&self) -> AnyView {
-        self.doc.clone().into()
+        match self.shows_log {
+            true => self.log.clone().into(),
+            false => self.doc.clone().into(),
+        }
     }
 
     fn doc_focus(&self, cx: &App) -> FocusHandle {
-        self.doc.read(cx).focus()
+        match self.shows_log {
+            true => self.log.read(cx).focus(),
+            false => self.doc.read(cx).focus(),
+        }
     }
 
     fn close_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -351,7 +370,7 @@ impl GitPanel {
             this.follow(cx);
         });
         let this = cx.weak_entity();
-        let doc = cx.new(|cx| DiffDoc::new(this, cx));
+        let doc = cx.new(|cx| DiffDoc::new(this.clone(), cx));
         let heard = cx.subscribe_in(&doc, window, |this, _, out: &DiffOut, window, cx| {
             this.hear_diff(out, window, cx)
         });
@@ -359,6 +378,16 @@ impl GitPanel {
         let picks = cx.subscribe_in(&history, window, |this, _, out: &HistoryOut, window, cx| {
             this.hear_history(out, window, cx)
         });
+        let pulls = cx.new(|cx| PullRequests::new(this.clone(), cx));
+        let log = cx.new(|cx| LogDoc::new(this, cx));
+        let asks = [
+            cx.subscribe_in(&pulls, window, |this, _, out: &PullOut, window, cx| {
+                this.hear_pull(out, window, cx)
+            }),
+            cx.subscribe_in(&log, window, |this, _, out: &LogOut, window, cx| {
+                this.hear_log(out, window, cx)
+            }),
+        ];
         GitPanel {
             workspace,
             at: GitWhere::None,
@@ -367,7 +396,10 @@ impl GitPanel {
             in_panel: false,
             part: Part::default(),
             history,
+            pulls,
             doc,
+            log,
+            shows_log: false,
             strip: Strip::default(),
             cleaned: HashSet::new(),
             front: window.is_window_active(),
@@ -396,6 +428,7 @@ impl GitPanel {
             _front: front,
             _doc: heard,
             _history: picks,
+            _pulls: asks,
         }
     }
 
@@ -443,7 +476,7 @@ impl GitPanel {
         self.owed = now.is_some();
         self.show_draft(cx);
         self.wait_to_say(cx);
-        self.follow_history(cx);
+        self.follow_parts(cx);
     }
 
     /// "Reading…" shows only when the first read takes longer than a moment.
@@ -493,6 +526,7 @@ impl GitPanel {
     pub fn agent_rested(&mut self, folder: &Path, cx: &mut Context<Self>) {
         let here = |at: &str| inside(&folder.to_string_lossy(), at, cfg!(windows));
         if self.root().is_some_and(here) {
+            self.pulls.update(cx, |pulls, cx| pulls.hint(cx));
             self.refresher.hint(Why::AgentRested);
             self.poke(cx);
         }
@@ -502,6 +536,7 @@ impl GitPanel {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.problem.clear();
         self.history.update(cx, |history, cx| history.look(cx));
+        self.pulls.update(cx, |pulls, cx| pulls.refresh(cx));
         if matches!(self.state, State::Off(_)) {
             self.state = State::Reading;
             self.wait_to_say(cx);
@@ -527,15 +562,25 @@ impl GitPanel {
                 self.show_part(Part::History, cx);
                 window.focus(&self.history.read(cx).focus(), cx);
             }
+            Wanted::PullRequest => {
+                self.show_part(Part::PullRequest, cx);
+                window.focus(&self.pulls.read(cx).focus(), cx);
+            }
         }
     }
 
     fn show_part(&mut self, part: Part, cx: &mut Context<Self>) {
         if self.part != part {
             self.part = part;
-            self.follow_history(cx);
+            self.follow_parts(cx);
             cx.notify();
         }
+    }
+
+    /// Tells the parts with a view of their own what is checked out, and whether somebody looks.
+    fn follow_parts(&mut self, cx: &mut Context<Self>) {
+        self.follow_history(cx);
+        self.follow_pulls(cx);
     }
 
     /// Tells the history what is checked out here, and whether somebody looks at it.
@@ -595,6 +640,7 @@ impl GitPanel {
                     cx.background_executor().timer(TICK).await;
                     let look = this.update(cx, |this, cx| {
                         this.history.update(cx, |history, cx| history.check(cx));
+                        this.pulls.update(cx, |pulls, cx| pulls.poke(cx));
                         this.look_at_files(cx)
                     });
                     let Ok(look) = look else {
@@ -607,7 +653,7 @@ impl GitPanel {
                 }
             }));
         }
-        self.follow_history(cx);
+        self.follow_parts(cx);
         self.poke(cx);
     }
 
@@ -731,7 +777,7 @@ impl GitPanel {
             *looked = true;
         }
         self.follow_diff(cx);
-        self.follow_history(cx);
+        self.follow_parts(cx);
         // A step of the panel's own may have moved a ref the status says nothing of.
         self.history.update(cx, |history, cx| history.check(cx));
         self.clean_discarded(&ask.0, cx);
@@ -776,12 +822,14 @@ impl GitPanel {
         self.state = State::Off(off);
         self.close_diff(cx);
         self.show_draft(cx);
-        self.follow_history(cx);
+        self.follow_parts(cx);
     }
 
     /// Opens the document on `subject`, in front of the panes.
     fn show_diff(&mut self, subject: Subject, place: Place, cx: &mut Context<Self>) {
         let (title, tip) = named(&subject);
+        self.log.update(cx, |log, cx| log.close(cx));
+        self.shows_log = false;
         self.doc.update(cx, |doc, cx| doc.open(subject, place, cx));
         self.mark_file(cx);
         cx.emit(DocEvent::Open { title, tip, front: true });
@@ -804,10 +852,16 @@ impl GitPanel {
         }
     }
 
+    /// Closes the document, a diff or a log.
     fn close_diff(&mut self, cx: &mut Context<Self>) {
-        if self.doc.read(cx).subject().is_some() {
+        let diff = self.doc.read(cx).subject().is_some();
+        if diff {
             self.doc.update(cx, |doc, cx| doc.close(cx));
             self.mark_file(cx);
+        }
+        if diff || self.shows_log {
+            self.log.update(cx, |log, cx| log.close(cx));
+            self.shows_log = false;
             cx.emit(DocEvent::Closed);
             cx.notify();
         }
@@ -1095,6 +1149,11 @@ impl GitPanel {
         above.chain(open.rows.iter().map(row)).collect()
     }
 
+    /// What the part "Pull request" shows, line by line, and the log that is open.
+    pub(crate) fn pull_says(&self, cx: &App) -> (Vec<String>, Option<Vec<String>>) {
+        (self.pulls.read(cx).says(), self.log.read(cx).says())
+    }
+
     /// What the diff shows, row by row; `None` while none is open.
     pub(crate) fn diff_says(&self, cx: &App) -> Option<Vec<String>> {
         let doc = self.doc.read(cx);
@@ -1192,10 +1251,15 @@ impl Render for GitPanel {
             .children(self.problem.row("git-problem", &t, close).map(keeps_keys))
             .children(self.render_operation(open, &t, cx))
             .child(self.render_parts(open, &t, cx));
-        if self.part == Part::History {
+        let view: Option<AnyView> = match self.part {
+            Part::Changes => None,
+            Part::History => Some(self.history.clone().into()),
+            Part::PullRequest => Some(self.pulls.clone().into()),
+        };
+        if let Some(view) = view {
             return body
                 .children(self.render_stale(open, &t))
-                .child(div().flex_1().min_h(px(0.0)).child(self.history.clone()))
+                .child(div().flex_1().min_h(px(0.0)).child(view))
                 .children(self.render_branches(cx));
         }
         let typing = self.message.focus_handle(cx).is_focused(window);

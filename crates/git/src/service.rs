@@ -1772,6 +1772,8 @@ mod tests {
         // And nothing starts git but `run_git`, which nothing here calls past the guard.
         only(&["Command", "::new("], "run.rs", "git is started outside run_git");
         only(&["run_git", "("], "run.rs", "run_git is called past the guard");
+        // gh starts by itself too, and only for the one that asks in no repository.
+        only(&["(self", ".start)("], "github.rs", "gh is asked around its queue");
     }
 
     #[test]

@@ -53,8 +53,8 @@ mod titlebar;
 mod titles;
 
 pub(crate) use git::{
-    GitFetch, GitHistory, GitPull, GitPush, SwitchBranch, WriteCommit, branch_check,
-    service as git_service,
+    GitFetch, GitHistory, GitPull, GitPullRequest, GitPush, SwitchBranch, WriteCommit,
+    branch_check, service as git_service,
 };
 pub(crate) use memory::bindings as memory_bindings;
 pub(crate) use projects::bindings as project_bindings;
@@ -2781,6 +2781,7 @@ impl Workspace {
             .on_action(cx.listener(Self::git_push))
             .on_action(cx.listener(Self::git_fetch))
             .on_action(cx.listener(Self::git_history))
+            .on_action(cx.listener(Self::git_pull_request))
             .on_action(cx.listener(Self::switch_branch))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::open_picker))

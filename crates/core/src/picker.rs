@@ -696,7 +696,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 36] = [
+pub static ACTIONS: [ActionDef; 37] = [
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
     act("new-worktree", "New worktree\u{2026}", "branch git checkout", Needs::Repo, None),
     act("add-project", "Add project\u{2026}", "open folder workspace", Needs::Nothing, None),
@@ -732,6 +732,7 @@ pub static ACTIONS: [ActionDef; 36] = [
     act("git-push", "Push", "git remote publish branch", Needs::Nothing, None),
     act("git-fetch", "Fetch", "git remote", Needs::Nothing, None),
     act("git-history", "History", "git log commits graph", Needs::Nothing, None),
+    act("git-pull-request", "Pull request", "github checks merge review", Needs::Nothing, None),
     act("git-switch", "Switch branch\u{2026}", "git checkout new branch", Needs::Nothing, None),
     act("memory", "Memory panel", "claude notes side panel", Needs::Nothing, None),
     act("files", "Files panel", "editor side panel", Needs::Nothing, None),
@@ -1550,6 +1551,7 @@ mod tests {
             "git-push",
             "git-fetch",
             "git-history",
+            "git-pull-request",
             "git-switch",
             "memory",
             "files",

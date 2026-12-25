@@ -180,6 +180,14 @@ pub const SAVED: &[u8] = line_icon!(r#"<path d="M7 4h10v16l-5-4-5 4Z"/>"#);
 pub const LINK: &[u8] =
     line_icon!(r#"<path d="m15 14 5-5-5-5"/>"#, r#"<path d="M4 20v-7a4 4 0 0 1 4-4h12"/>"#);
 /// A bell: the title bar's messages.
+/// Out of the app: a page in the browser.
+pub const OUTSIDE: &[u8] = line_icon!(r#"<path d="M7 17 17 7"/>"#, r#"<path d="M8 7h9v9"/>"#);
+/// Runs, or waits for its turn.
+pub const RUNS: &[u8] =
+    line_icon!(r#"<circle cx="12" cy="12" r="8" stroke-dasharray="3.4 4.98"/>"#);
+/// Called off.
+pub const OFF: &[u8] =
+    line_icon!(r#"<circle cx="12" cy="12" r="8"/>"#, r#"<path d="m6.5 6.5 11 11"/>"#);
 pub const BELL: &[u8] = line_icon!(
     r#"<path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9Z"/>"#,
     r#"<path d="M10 20a2.2 2.2 0 0 0 4 0"/>"#
