@@ -1,5 +1,8 @@
 //! Settings' tests over a window.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use super::appearance::*;
 use super::help::*;
 use super::rows::*;

@@ -224,7 +224,7 @@ impl AccountPage {
     /// Where the account is signed in, folded, and the way out everywhere else.
     fn devices_part(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let known = !self.devices.is_empty();
-        let count = known.then(|| self.devices.len().to_string()).unwrap_or_default();
+        let count = if known { self.devices.len().to_string() } else { String::new() };
         let page = cx.weak_entity();
         let press = move |_: &mut Window, cx: &mut App| {
             let _ = page.update(cx, |page, cx| {

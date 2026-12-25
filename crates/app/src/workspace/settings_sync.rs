@@ -220,7 +220,7 @@ pub(super) fn sync_section(
         synced.extend(details_rows(sync, s.trouble, s.any_trouble, t));
     }
     let missing = issues(missing, cx);
-    let relink = (!missing.is_empty()).then(|| relink_rows(&missing, t)).unwrap_or_default();
+    let relink = if missing.is_empty() { Vec::new() } else { relink_rows(&missing, t) };
     let title = settings::section(settings::SYNC_SECTION, "Sync", false, t);
     Some(div().child(title).child(cards(vec![rows, synced, relink], t)))
 }

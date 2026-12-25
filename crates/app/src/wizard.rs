@@ -393,7 +393,7 @@ impl Wizard {
         window.focus(&focus, cx);
         let own = |(i, pane): (usize, &SavedPane)| (i, pane.meta.clone());
         let cells = start.panes.iter().enumerate().map(own).filter(|(_, m)| !m.is_empty());
-        Wizard {
+        let mut wizard = Wizard {
             editing,
             fixed: start.fixed,
             about,
@@ -426,7 +426,19 @@ impl Wizard {
             focus: cx.focus_handle(),
             scroll: gpui::ScrollHandle::new(),
             _subscriptions: subscriptions,
+        };
+        // The one pane that runs only its own command: that one is what there is to edit.
+        if wizard.saved.len() == 1 && wizard.saved[0].shows.is_none() && !wizard.one_command() {
+            wizard.choose(Some(0), window, cx);
         }
+        wizard
+    }
+
+    /// The saved tab has one pane, and it runs the tab's command: there is nothing to choose. On a
+    /// server it runs only its own.
+    fn one_command(&self) -> bool {
+        let own = |pane: &SavedPane| pane.meta.start_command.is_some() || pane.meta.ssh.is_some();
+        matches!(self.saved.as_slice(), [pane] if !own(pane))
     }
 
     /// Creates or saves. A folder typed but not looked at yet is looked at first; one that is not
@@ -1283,9 +1295,7 @@ impl Render for Wizard {
         let new = self.editing.is_none();
         let what = new.then(|| self.render_what(&t, cx));
         let size = new.then(|| self.render_size(&t, cx));
-        // A saved tab of one pane runs one command: there is nothing to choose.
-        let one = self.saved.len() == 1 && self.saved[0].meta.start_command.is_none();
-        let tab = match one {
+        let tab = match self.one_command() {
             true => self.render_box(Runs::Tab, &t, cx),
             false => beside()
                 .child(part().child(self.render_picture(&t, cx)))
@@ -1776,6 +1786,36 @@ mod tests {
                 other("pane-3", "ls", true)
             ]
         );
+    }
+
+    /// The tab's command never runs on a server: a saved tab of one pane there opens on the pane's
+    /// own, any other on the tab's.
+    #[gpui::test]
+    fn an_edit_of_one_pane_opens_on_the_command_it_runs(cx: &mut TestAppContext) {
+        cx.update(trunkr_ui::init);
+        let cx = cx.add_empty_window();
+        let web = (serde_json::json!({"kind": "profile", "id": "p1"}), "web".to_owned());
+        for (ssh, chosen) in [(None, None), (Some(web), Some(0))] {
+            let pane = SavedPane {
+                leaf: "pane-1".into(),
+                at: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 },
+                shows: None,
+                meta: PaneMeta { ssh, ..PaneMeta::default() },
+            };
+            let start = WizardStart {
+                fixed: true,
+                folder: "/w".into(),
+                panes: vec![pane],
+                ..WizardStart::default()
+            };
+            let wizard = cx.update(|window, cx| {
+                cx.new(|cx| Wizard::new(Some("w".into()), start, pickers(Vec::new()), window, cx))
+            });
+            cx.update(|_, cx| {
+                let wizard = wizard.read(cx);
+                assert_eq!((wizard.chosen, wizard.one_command()), (chosen, chosen.is_none()));
+            });
+        }
     }
 
     /// Without a project the page asks for the folder: names complete it, one that is not there

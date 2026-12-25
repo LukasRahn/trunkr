@@ -1,7 +1,8 @@
-//! Settings › Servers: the port forwards (#387, #393): the forward profiles on the left, "New forward" on top
-//! and each with its switch; the open one's editor on the right, its kind a heading, its picture
-//! a scene of the way (#690, `port_forward::picture`) with the fields under it, and one sentence
-//! saying what will happen. And the title bar's quick menu, which switches them.
+//! Settings › Servers: the port forwards (#387, #393): the forward profiles on the left, "New
+//! forward" on top and each with its switch; the open one's editor on the right, its kind a
+//! heading, its picture a scene of the way (#690, `port_forward::picture`) with the fields under
+//! it, and one sentence saying what will happen. And the title bar's quick menu, which switches
+//! them.
 
 use std::cell::Cell;
 use std::rc::Rc;

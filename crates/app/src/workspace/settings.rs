@@ -3,9 +3,6 @@
 //! it over while it runs ([`Workspace::settings_changed`]). Esc, the ✕, Ctrl+, again or a press
 //! beside the card closes it.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
     FontWeight, KeyBinding, MouseButton, MouseDownEvent, Point, ScrollHandle, SharedString,

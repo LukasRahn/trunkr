@@ -219,12 +219,13 @@ pub const RECENT_MAX: usize = 5;
 /// How many keys the recent-use list keeps (more than it shows: some go stale).
 pub const MRU_MAX: usize = 30;
 
-/// The last segment of a path, `session` for none.
+/// The last segment of a path, `/` for the root and `terminal` for none.
 pub fn label_from_cwd(cwd: &str) -> String {
     let trimmed = cwd.trim_end_matches(['/', '\\']);
     match trimmed.rsplit(['/', '\\']).next() {
         Some(seg) if !seg.is_empty() => seg.to_string(),
-        _ => "session".into(),
+        _ if cwd.is_empty() => "terminal".into(),
+        _ => "/".into(),
     }
 }
 
@@ -1466,8 +1467,8 @@ mod tests {
     fn label_from_cwd_takes_the_last_segment() {
         assert_eq!(label_from_cwd("/a/b/proj"), "proj");
         assert_eq!(label_from_cwd("C:\\x\\y\\"), "y");
-        assert_eq!(label_from_cwd(""), "session");
-        assert_eq!(label_from_cwd("/"), "session");
+        assert_eq!(label_from_cwd(""), "terminal");
+        assert_eq!(label_from_cwd("/"), "/");
     }
 
     fn state(flags: &[Flag]) -> ActionState {

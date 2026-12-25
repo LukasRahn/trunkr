@@ -1,6 +1,7 @@
 //! Settings › Servers: the SSH profiles and the groups of them, each list with its own way to add
-//! one; Edit and Duplicate open the same dialog. A dialog saves as its check, so a refusal (a taken name, no keystore for
-//! the password) keeps it open with what was typed. The rules are `trunkr_core::ssh_form`.
+//! one; Edit and Duplicate open the same dialog. A dialog saves as its check, so a refusal (a taken
+//! name, no secure storage for the password) keeps it open with what was typed. The rules are
+//! `trunkr_core::ssh_form`.
 
 use std::io;
 use std::path::Path;
