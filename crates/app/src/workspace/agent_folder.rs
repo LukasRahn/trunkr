@@ -1,26 +1,22 @@
-//! The workspace follows its agents (#398). A Claude pane whose agent moved
-//! to another repository during its session asks, at the end of a turn, to switch the workspace
-//! there or open it in a tab; one that moved into a worktree asks nothing (#823). Once per pane
-//! and folder; nothing changes without a click, and No is what Enter and Esc choose. A switch is
-//! this device's folder for the saved workspace, as the wizard's folder change makes it (#1219);
-//! its running panes stay where they run, since Claude keeps its sessions per folder, and nothing
-//! gets trusted.
+//! The project follows its agents (#398). A Claude pane whose agent moved to another repository
+//! during its session asks, at the end of a turn, to switch the project there or open the folder in
+//! a tab; one that moved into a worktree asks nothing (#823), and one that moved into another
+//! project offers the tab alone. Once per pane and folder; nothing changes without a click, and No
+//! is what Enter and Esc choose. A switch is the project's folder on this device (#1219); its
+//! running panes stay where they run, since Claude keeps its sessions per folder, and nothing gets
+//! trusted.
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use gpui::{App, Context, Window};
-use trunkr_config::repair::Config;
 use trunkr_core::home::same_path;
 use trunkr_core::layout::PaneId;
-use trunkr_core::path_links::{set_path_link, ws_link_key};
-use trunkr_core::workspaces;
 use trunkr_git::agent_folder::offer;
 use trunkr_pulse::{PulseInfo, Status};
 use trunkr_ui::{Choice, ChoiceKind, DialogOptions, open_dialog};
 
 use super::{OpenFolder, Workspace};
-use crate::config;
 
 #[derive(Clone, Copy)]
 enum Answer {
@@ -70,7 +66,8 @@ impl Workspace {
             return;
         }
         let Some(pane) = self.panes.get(&id) else { return };
-        let tab = self.tab_index_of_pane(id).and_then(|i| self.tabs.tab(i));
+        let index = self.tab_index_of_pane(id);
+        let tab = index.and_then(|i| self.tabs.tab(i));
         let workspace = tab.and_then(|t| t.workspace_id.clone());
         let root = match &workspace {
             Some(ws) => self.workspace_root(ws, cx),
@@ -78,6 +75,10 @@ impl Workspace {
         };
         // A tab in the home folder is in no folder of its own.
         let root = root.filter(|r| !same(r, &home));
+        // Switched to another project's folder, the two would become one; and from a worktree it
+        // would be the whole project that moves.
+        let own = index.and_then(|i| self.spot_of_tab(i)).is_some_and(|spot| spot.1 == 0);
+        let project = workspace.filter(|_| own && self.project_with(&cwd).is_none());
         let folder = cwd.clone();
         let check = cx.background_executor().spawn(async move { offer(&folder, root.as_deref()) });
         cx.spawn_in(window, async move |this, cx| {
@@ -85,16 +86,17 @@ impl Workspace {
                 return;
             }
             let _ =
-                this.update_in(cx, |ws, window, cx| ws.ask_folder(id, cwd, workspace, window, cx));
+                this.update_in(cx, |ws, window, cx| ws.ask_folder(id, cwd, project, window, cx));
         })
         .detach();
     }
 
+    /// Whether `cwd` opens in a tab, or with `project` (an entry of it) that switches there.
     pub(super) fn ask_folder(
         &mut self,
         id: PaneId,
         cwd: String,
-        workspace: Option<String>,
+        project: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -110,9 +112,9 @@ impl Workspace {
             .file_name()
             .map_or_else(|| cwd.clone(), |n| n.to_string_lossy().into_owned());
         let no = Choice::new("No", ChoiceKind::Normal, Answer::No);
-        let mut opts = match &workspace {
+        let mut opts = match &project {
             Some(_) => DialogOptions::new(
-                format!("Switch workspace to {name}?"),
+                format!("Switch project to {name}?"),
                 vec![
                     no,
                     Choice::new("New tab", ChoiceKind::Normal, Answer::Tab),
@@ -135,9 +137,9 @@ impl Workspace {
                 if let Some(pane) = ws.panes.get_mut(&id) {
                     pane.pulse.asking = false;
                 }
-                match (answer, workspace) {
+                match (answer, project) {
                     (Answer::Tab, _) => ws.open_folder_tab(cwd, &name, window, cx),
-                    (Answer::Switch, Some(workspace)) => ws.switch_folder(&workspace, &cwd, cx),
+                    (Answer::Switch, Some(project)) => ws.switch_folder(&project, &cwd, cx),
                     _ => {}
                 }
             });
@@ -160,8 +162,8 @@ impl Workspace {
         }
     }
 
-    /// Where a split of pane `id` starts instead of `cwd`: its workspace's folder now, when `cwd`
-    /// is the folder its tab opened in and the workspace has moved since (a switch).
+    /// Where a split of pane `id` starts instead of `cwd`: its project's folder now, when `cwd` is
+    /// the folder its saved tab opened in and the project has moved since (a switch).
     pub(super) fn moved_root(&self, id: PaneId, cwd: Option<&Path>, cx: &App) -> Option<String> {
         let tab = self.tab_index_of_pane(id).and_then(|i| self.tabs.tab(i))?;
         let opened = tab.open_root.as_deref()?;
@@ -170,41 +172,51 @@ impl Workspace {
         (same(&cwd, opened) && !same(&root, opened)).then_some(root)
     }
 
-    /// Workspace `id`'s folder on this device becomes `folder`: a re-link, so the synced folder
+    /// The project of saved entry `id` is in `folder` on this device: a re-link, so the synced folder
     /// stays. Its open panes go on where they run; a split of one started in the old folder and
     /// the next open start in the new one.
     pub(super) fn switch_folder(&mut self, id: &str, folder: &str, cx: &mut Context<Self>) {
-        config::update(cx, |c| relinked(c, id, folder));
-        self.refresh_missing(cx);
-        cx.notify();
+        if let Some(project) = self.project_of_entry(id).cloned() {
+            self.put_project_on(&project, folder, cx);
+        }
     }
-}
-
-/// `config` with workspace `id` in `folder` on this device: its re-link set, or cleared when
-/// `folder` is the synced one. A workspace that went meanwhile changes nothing.
-fn relinked(config: &Config, id: &str, folder: &str) -> Config {
-    let Some(canonical) = workspaces::find(config, id).and_then(|w| w["rootCwd"].as_str()) else {
-        return config.clone();
-    };
-    set_path_link(config, &ws_link_key(id), (canonical != folder).then_some(folder))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::AppConfig;
+    use crate::workspace::projects::tests::{change, folders, tab, window};
+    use gpui::TestAppContext;
     use serde_json::json;
-    use trunkr_core::path_links::effective_path;
+    use trunkr_core::path_links::{effective_path, ws_link_key};
 
-    #[test]
-    fn a_switch_is_this_devices_folder_and_leaves_the_synced_one() {
-        let config = json!({"workspaces": [{"id": "w", "name": "App", "rootCwd": "/code/app"}]});
-        let config = config.as_object().unwrap().clone();
-        let folder = |c: &Config| effective_path(c, "/code/app", &ws_link_key("w")).to_owned();
-        let moved = relinked(&config, "w", "/code/new");
-        assert_eq!(folder(&moved), "/code/new");
-        assert_eq!(moved["workspaces"], config["workspaces"], "the synced entry as it was");
-        // Back to the synced folder: no link left behind.
-        assert_eq!(relinked(&moved, "w", "/code/app")["pathLinks"]["links"], json!({}));
-        assert_eq!(relinked(&config, "gone", "/code/new"), config);
+    /// A switch moves the whole project on this device, its other saved tabs too, and leaves the
+    /// folder the other devices know. Its open tabs stay in it.
+    #[gpui::test]
+    fn a_switch_moves_the_whole_project_on_this_device(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [app, new] = &folders(&root, ["app", "new"]);
+        let entry = |id: &str| json!({"id": id, "name": id, "rootCwd": app, "grid": {"rows": 1, "cols": 1}});
+        let entries = json!([entry("lead"), entry("server")]);
+        let tabs = vec![tab(1, "server", app, Some("server")), tab(2, "2", app, None)];
+        let (view, cx) = window(entries, tabs, cx);
+        change(&view, cx, |ws, _, cx| ws.switch_folder("server", new, cx));
+        cx.update(|_, cx| {
+            let config = &cx.global::<AppConfig>().0.config;
+            for id in ["lead", "server"] {
+                assert_eq!(effective_path(config, app, &ws_link_key(id)), new, "{id}");
+            }
+            assert_eq!(config["workspaces"][1]["rootCwd"], json!(app), "the synced folder");
+            let ws = view.read(cx);
+            assert_eq!(ws.projects.built.len(), 1);
+            assert_eq!(ws.projects.built[0].folder, *new);
+            assert_eq!([0, 1].map(|i| ws.spot_of_tab(i)), [Some((0, 0)); 2]);
+        });
+        // Back on the synced folder: no link is left behind.
+        change(&view, cx, |ws, _, cx| ws.switch_folder("lead", app, cx));
+        cx.update(|_, cx| {
+            let config = &cx.global::<AppConfig>().0.config;
+            assert_eq!(config["pathLinks"]["links"], json!({}));
+        });
     }
 }

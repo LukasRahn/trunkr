@@ -38,13 +38,12 @@ pub fn follow_up_line(path: &Path) -> String {
     format!("Read the handoff brief at {} and continue the work.", named(path))
 }
 
-/// The line the new pane's agent gets when another agent asked for it (#443): it continues
-/// beside that agent, so in a repository it works in a git worktree of its own.
+/// The line the new pane's agent gets when another agent asked for it (#443): it continues beside
+/// that agent, in the same folder. A worktree is made by the user's click alone.
 pub fn continue_line(path: &Path) -> String {
     format!(
         "Read the handoff brief at {} and continue the work. The agent who wrote it works on in \
-         this folder: if it is a git repository, first create a git worktree of your own and work \
-         there.",
+         this folder too: keep to your part, and leave its changes as they are.",
         named(path)
     )
 }

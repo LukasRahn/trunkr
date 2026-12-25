@@ -4,8 +4,11 @@
 use gpui::{Action, Context, Window};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use trunkr_core::projects::Place;
+use trunkr_core::home::same_path;
+use trunkr_core::projects::{Place, Project};
 use trunkr_ui::flash_refused;
+
+use super::WINDOWS;
 
 use crate::workspace::{
     HideProject, NewSavedTab, NewWorktree, NextWorktree, PrevWorktree, Workspace,
@@ -91,6 +94,17 @@ impl Workspace {
         if let Some(place) = self.place_at(rows[to]) {
             self.go_to_place(place, window, cx);
         }
+    }
+
+    /// The project whose folder, or a worktree of which, `folder` is. None on the home folder,
+    /// where every entry is a project of its own.
+    pub(in crate::workspace) fn project_with(&self, folder: &str) -> Option<&Project> {
+        if same_path(folder, &self.projects.home, WINDOWS) {
+            return None;
+        }
+        let there =
+            |p: &&Project| p.checkouts.iter().any(|c| same_path(&c.folder, folder, WINDOWS));
+        self.projects.built.iter().find(there)
     }
 
     /// The id of the project the user is in.

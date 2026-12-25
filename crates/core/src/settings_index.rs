@@ -27,9 +27,9 @@ const fn row(
 /// All tools' ⓘ (#621; Allow all's, #483; what it leaves alone, #641).
 pub const ALLOW_ALL_INFO: &str = "Allow: what an agent asks for runs at once, without a card, \
     commands in new panes too. Ask: a card asks you first. Each tool below can differ. Only their \
-    own Allow lets through a new workspace (its commands and SSH panes too), closing a tab, port \
-    forwards, a workspace's move to another folder, a command in a new SSH pane and a saved \
-    workspace with SSH panes (they log in with what Trunkr keeps, to a server you allowed on a \
+    own Allow lets through a new project or saved tab (its commands and SSH panes too), closing a \
+    tab, port forwards, a project's move to another folder, a command in a new SSH pane and a \
+    saved tab with SSH panes (they log in with what Trunkr keeps, to a server you allowed on a \
     card while its settings stay the same). Always asking: other commands on your SSH servers, a \
     new SSH profile or port forward, closing a pane the agent did not start, a message to one \
     and switching off a port forward it did not switch on. On this device only.";

@@ -249,20 +249,20 @@ const TOOL_LINES: [(&str, &str, &str); 24] = [
     ),
     (
         "create_workspace",
-        "Create a workspace",
-        "create_workspace \u{b7} Creates a workspace, SSH panes too",
+        "Create a project",
+        "create_workspace \u{b7} Creates a project or saved tab, SSH panes too",
     ),
     (
         "open_workspace",
-        "Open a workspace",
-        "open_workspace \u{b7} Opens a saved workspace by its name",
+        "Open a project",
+        "open_workspace \u{b7} Opens a project or saved tab by its name",
     ),
     (
         "close_pane",
         "Close a pane",
         "close_pane \u{b7} Closes a pane, one it started after a notice \u{b7} Allow: what it started",
     ),
-    ("close_tab", "Close a tab", "close_tab \u{b7} Closes a tab or workspace"),
+    ("close_tab", "Close a tab", "close_tab \u{b7} Closes a tab, a saved one too"),
     (
         "start_port_forward",
         "Start a port forward",
@@ -301,10 +301,10 @@ const TOOL_LINES: [(&str, &str, &str); 24] = [
     ),
     (
         "switch_workspace_folder",
-        "Move the workspace",
-        "switch_workspace_folder \u{b7} Moves this workspace to another folder",
+        "Move the project",
+        "switch_workspace_folder \u{b7} Moves this project to another folder",
     ),
-    ("get_context", "Where it is", "get_context \u{b7} Reads its tab, workspace and folders"),
+    ("get_context", "Where it is", "get_context \u{b7} Reads its tab, project and folders"),
     (
         "send_to_pane",
         "Send to a helper",
@@ -2455,20 +2455,20 @@ fn allow_warning(tool: &str) -> Option<(&'static str, &'static str)> {
              settings change.",
         ),
         agent_tools::OPEN_WORKSPACE => (
-            "Open workspaces without asking?",
-            "An agent can open any of your saved workspaces at once, with their SSH panes \
+            "Open projects without asking?",
+            "An agent can open any of your projects and saved tabs at once, with their SSH panes \
              (logged in with what Trunkr keeps): each server once you allowed it on a card, \
              until its settings change.",
         ),
         agent_tools::CREATE_WORKSPACE => (
-            "Create workspaces without asking?",
-            "An agent's workspace is created at once and its panes' commands run, on your SSH \
+            "Create projects without asking?",
+            "An agent's project or saved tab is created at once and its panes' commands run, on your SSH \
              servers too (logged in with what Trunkr keeps, each once you allowed it on a \
              card); it syncs to your other devices.",
         ),
         agent_tools::CLOSE_TAB => (
             "Close tabs without asking?",
-            "An agent can close any tab or workspace at once, with everything running in it, \
+            "An agent can close any tab at once, a saved one too, with everything running in it, \
              also what it did not start.",
         ),
         agent_tools::START_FORWARD => (
@@ -2477,8 +2477,8 @@ fn allow_warning(tool: &str) -> Option<(&'static str, &'static str)> {
              what Trunkr keeps, to a server you allowed on a card before.",
         ),
         agent_tools::SWITCH_FOLDER => (
-            "Move workspaces without asking?",
-            "An agent can move its workspace to another folder at once: new panes and its start \
+            "Move projects without asking?",
+            "An agent can move its project to another folder at once: new tabs and its start \
              commands run there from then on.",
         ),
         agent_tools::WINDOW_PICTURE => (
@@ -3297,9 +3297,9 @@ mod tests {
         // and what run_in_pane and open_workspace start on a server (#663).
         let all = index::ALLOW_ALL_INFO;
         assert!(all.contains("closing a pane the agent did not start"), "{all}");
-        let own = "Only their own Allow lets through a new workspace (its commands and SSH panes \
-            too), closing a tab, port forwards, a workspace's move to another folder, a command in \
-            a new SSH pane and a saved workspace with SSH panes";
+        let own = "Only their own Allow lets through a new project or saved tab (its commands and \
+            SSH panes too), closing a tab, port forwards, a project's move to another folder, a \
+            command in a new SSH pane and a saved tab with SSH panes";
         assert!(all.contains(own), "{all}");
         // What can act without a card says no "asks" of its own: Ask and Allow are beside it.
         for (tool, _, line) in TOOL_LINES {

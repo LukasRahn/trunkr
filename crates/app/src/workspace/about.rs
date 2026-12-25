@@ -36,7 +36,7 @@ impl Render for AboutForm {
         let t = *chrome(cx);
         let (line, colour) = match &self.error {
             Some(error) => (error.clone(), t.danger),
-            None => ("For this workspace's agents. Synced.".into(), t.text_faint),
+            None => ("For this project's agents. Synced.".into(), t.text_faint),
         };
         div().flex().flex_col().child(div().mb(px(8.0)).child(self.area.clone())).child(
             div()
@@ -88,7 +88,7 @@ pub(super) fn ask_about(id: &str, window: &mut Window, cx: &mut App) -> Option<E
         (stored.unwrap_or_default().to_owned(), workspace_about::version(stored));
     let area = cx.new(|cx| {
         let mut area = TextArea::new(8, &current, cx).look(AreaLook::Dialog).wraps(cx);
-        area.set_placeholder("What this workspace is, where its data lives\u{2026}".into(), cx);
+        area.set_placeholder("What this project is, where its data lives\u{2026}".into(), cx);
         area
     });
     let form = cx.new(|_| AboutForm { area, error: None, opened, warned: false, initial: current });
