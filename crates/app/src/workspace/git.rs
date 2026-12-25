@@ -1029,7 +1029,8 @@ mod tests {
         assert_eq!(says(&view, cx), ["Not connected to build-box"]);
         assert_eq!(link(Link::Connecting, None, cx), ["Connecting to build-box\u{2026}"]);
         let refused = "me@build.example: Permission denied (publickey).";
-        assert_eq!(link(Link::Failed(refused.into()), None, cx), [refused]);
+        let short = "Permission denied (publickey)";
+        assert_eq!(link(Link::Failed(refused.into()), None, cx), [short]);
 
         let calls = Calls::default();
         let ran = calls.clone();
