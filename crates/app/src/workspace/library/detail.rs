@@ -11,18 +11,20 @@ use trunkr_core::library_scope::Scope;
 use trunkr_core::mcp_library::{Run, Server, stored_variables};
 use trunkr_core::mcp_probe::{Tools, Verdict};
 use trunkr_ui::{
-    Align, Button, ButtonVariant, MenuFamily, Pressed, Size, Switch, Tip, cut_text, hsla, info_tip,
-    menu_anchor, mono_font, open_dropdown,
+    Align, Button, ButtonVariant, InfoTip, MenuFamily, MenuItem, Pressed, Size, Switch, Tip,
+    cut_text, flash_refused, hsla, info_tip, menu_anchor, mono_font, open_dropdown,
 };
 
-use super::installed::{CODEX_TIP, State, Wants, key_of, listed, listed_server, newer};
-use super::scope::{Place, agents, project_choice};
+use super::installed::{FILE_TIP, State, Wants, key_of, listed, listed_server, newer};
+use super::scope::{Place, agents, project_choice, readers};
 use super::{
-    LibraryPage, Mine, dim, faint, heading, installed_of, page_link, quiet_icon, server_of,
-    set_scope, shown_page, tagged, tile,
+    LibraryPage, Mine, dialogs, dim, faint, heading, installed_of, page_link, quiet_icon,
+    server_of, set_scope, shown_page, tagged, tile,
 };
+use crate::agent_files::{self, Holds, Seen};
 use crate::icons;
 use crate::mcp_library::{self as app, McpTests};
+use crate::shared_skills::{self, Copied};
 use crate::workspace::sidebar::nav_button;
 
 /// The names on the left of the rows.
@@ -39,8 +41,10 @@ struct Shown {
     scope: Scope,
     /// A server's switch.
     on: Option<bool>,
-    /// A server at an address, which Codex's own file does not take.
+    /// A server at an address, which an agent's own file does not take.
     online: bool,
+    /// A skill with a copy for the agents that read the shared folder.
+    shared: bool,
     rows: Vec<AnyElement>,
     from: Option<(String, Option<String>)>,
     /// When it was installed, in ms since the epoch.
@@ -176,7 +180,7 @@ impl LibraryPage {
         Some(view)
     }
 
-    /// Which agents get it, each with its switch.
+    /// Which agents get it, each with its switch and what there is to say of it.
     fn agents_card(
         &self,
         mine: &Mine,
@@ -187,62 +191,15 @@ impl LibraryPage {
         let scope = &shown.scope;
         let agents = agents(mine.kind(), scope, cx);
         let none = !agents.iter().any(|(id, _)| scope.for_agent(id));
-        let rows = agents.into_iter().map(|(id, name)| {
-            // Not written into Codex's file, whatever its switch says.
-            let never = id == "codex" && shown.online;
-            let gets = scope.for_agent(id) && shown.on != Some(false);
-            let (mine, was) = (mine.clone(), scope.clone());
-            let switch = Switch::new(SharedString::from(format!("lib-agent-{id}")), {
-                scope.for_agent(id) && !never
-            });
-            let switch = switch.disabled(never || shown.on == Some(false));
-            let switch = switch.on_toggle(move |on, _, cx| {
-                let mut next = was.clone();
-                next.set_agent(id, *on);
-                set_scope(&mine, next, cx);
-            });
-            let codex = id == "codex";
-            let note = match (never, self.stock.codex) {
-                _ if !codex => None,
-                (true, _) => Some("Not for a server at an address"),
-                (false, false) => Some("Its config.toml is not up to date"),
-                (false, true) => gets.then_some("In its config.toml"),
-            };
-            let note = note.map(|note| {
-                let tag = format!("lib-agent-note-{id}");
-                cut_text(SharedString::from(tag.clone()), note)
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(t.text_faint))
-            });
-            let old = codex && !never && !self.stock.codex;
-            let update = old.then(|| {
-                let update = Button::new("lib-detail-codex", "Update Codex").size(Size::Compact);
-                let press =
-                    cx.listener(|page, _: &Pressed, window, cx| page.update_codex(window, cx));
-                tagged("lib-detail-codex", update.on_press(press))
-            });
-            let name = div().flex_none().text_size(px(tokens::UI_FONT_SM)).child(name);
-            let tip = codex.then(|| info_tip("lib-agent-tip-codex", CODEX_TIP));
-            div()
-                .flex()
-                .items_center()
-                .gap(px(tokens::SPACE_MD))
-                .min_h(px(tokens::CTL_H_SM))
-                .child(name)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(tokens::SPACE_XS))
-                        .children(note)
-                        .children(tip),
-                )
-                .children(update)
-                .child(tagged(format!("lib-agent-{id}"), switch))
-        });
-        let card = card(t).children(rows);
+        let rows: Vec<Div> = agents
+            .into_iter()
+            .map(|(id, name)| self.agent_row((id, name), mine, shown, t, cx))
+            .collect();
+        let copy = match mine {
+            Mine::Item(Kind::Skill, id) => self.copy_row(id, shown, t, cx),
+            _ => None,
+        };
+        let card = card(t).children(rows).children(copy);
         let none = none.then(|| {
             div()
                 .debug_selector(|| "lib-agents-none".into())
@@ -250,7 +207,135 @@ impl LibraryPage {
                 .text_color(hsla(t.warning))
                 .child("No agent gets it")
         });
-        section("Agents", card.children(none), t)
+        section("Agents", card.children(none.filter(|_| !shown.shared)), t)
+    }
+
+    fn agent_row(
+        &self,
+        (id, name): (&'static str, &'static str),
+        mine: &Mine,
+        shown: &Shown,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // A skill or a plugin has no part in an agent's own file.
+        let file = self.stock.files.iter().find(|f| f.agent == id && mine.kind().is_none());
+        let server = match mine {
+            Mine::Server(server) => server.as_str(),
+            Mine::Item(..) => "",
+        };
+        let own = self.health.own.contains(&(server.to_owned(), id));
+        let gets = shown.scope.for_agent(id);
+        let says = agent_says(server, file, shown.online, shown.on != Some(false), gets, own);
+        let button = file.filter(|_| says.asks).map(|file| {
+            let then = Some((mine.clone(), shown.scope.clone())).filter(|_| !file.allowed);
+            self.file_button(file, then, format!("lib-agent-file-{id}"), cx)
+        });
+        // Trunkr's entries go from the agent's file, and the yes to it with them.
+        let more = file.filter(|file| file.allowed && !shown.online).map(|_| {
+            nav_button(SharedString::from(format!("lib-agent-more-{id}")), icons::MORE, t)
+                .debug_selector(move || format!("lib-agent-more-{id}"))
+                .child(menu_anchor(Align::Right))
+                .on_click(cx.listener(move |page, e: &ClickEvent, window, cx| {
+                    let items = page.file_menu(id, cx);
+                    open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
+                }))
+        });
+        let switch = says.switch.map(|usable| {
+            let switch = Switch::new(SharedString::from(format!("lib-agent-{id}")), {
+                gets && !(shown.online && file.is_some())
+            });
+            let ask = file.filter(|file| !file.allowed).cloned();
+            let (mine, was) = (mine.clone(), shown.scope.clone());
+            let switch = switch.disabled(!usable).on_toggle(move |on, window, cx| {
+                let mut next = was.clone();
+                next.set_agent(id, *on);
+                match ask.as_ref().filter(|_| *on) {
+                    // Its file is not written before the user said yes to that.
+                    Some(file) => {
+                        dialogs::ask_allow(file, Some((mine.clone(), next)), window, cx);
+                    }
+                    None => set_scope(&mine, next, cx),
+                }
+            });
+            tagged(format!("lib-agent-{id}"), switch)
+        });
+        let tip =
+            file.map(|_| info_tip(SharedString::from(format!("lib-agent-tip-{id}")), FILE_TIP));
+        let note = says.note.map(|note| agent_note(id, note, says.bad, t));
+        let end = div().flex_none().flex().items_center().gap(px(tokens::SPACE_XS));
+        agent_line(name, note, tip.into_iter(), t)
+            .child(end.children(button).children(more).children(switch))
+    }
+
+    /// The menu of an agent whose own file Trunkr writes.
+    fn file_menu(&self, id: &'static str, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let Some(file) = self.stock.files.iter().find(|file| file.agent == id) else {
+            return Vec::new();
+        };
+        let page = cx.weak_entity();
+        let label = format!("Remove from {}", file.name);
+        let tip = format!("Takes every entry of Trunkr's out of {}", file.shown);
+        let remove = MenuItem::item(label, move |window, cx| {
+            if let Err(why) = agent_files::withdraw(cx, id) {
+                flash_refused(window, cx, why);
+            }
+            let _ = page.update(cx, |page, cx| page.follow_stock(cx));
+        });
+        vec![remove.tip(tip).danger()]
+    }
+
+    /// The other agents here, which read a skill from one folder of the user's in every project:
+    /// a copy of it there, on the user's click.
+    fn copy_row(
+        &self,
+        id: &str,
+        shown: &Shown,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let readers = readers(cx);
+        let copied = self.health.copied.get(id).copied().filter(|_| shown.shared);
+        let on = shown.shared && copied != Some(Copied::Gone);
+        if readers.is_empty() && !on {
+            return None;
+        }
+        let names = match readers.is_empty() {
+            true => "Other agents".to_owned(),
+            false => readers.join(", "),
+        };
+        let said = self.copy_said.as_ref().filter(|(of, _)| of == id).map(|(_, said)| said.clone());
+        let bad = said.is_some();
+        let note = said.unwrap_or_else(|| match copied {
+            Some(Copied::Changed) => "You changed the copy in ~/.agents/skills".into(),
+            _ => "In ~/.agents/skills, for every project".into(),
+        });
+        let (skill, name) = (id.to_owned(), shown.name.clone());
+        let switch = Switch::new("lib-agent-copy", on).on_toggle(cx.listener(
+            move |page, on: &bool, window, cx| {
+                page.copy_said = None;
+                cx.notify();
+                let (page, skill, on) = (cx.weak_entity(), skill.clone(), *on);
+                let act = move |cx: &mut App| {
+                    let of = skill.clone();
+                    shared_skills::share(cx, &skill, on, move |said, cx| {
+                        let _ = page.update(cx, |page, cx| {
+                            page.copy_said = said.map(|said| (of, said));
+                            cx.notify();
+                        });
+                    });
+                };
+                if !on {
+                    return act(cx);
+                }
+                let title = format!("Copy {name} to ~/.agents/skills?");
+                let body = "Agents that read this folder get it in every project.";
+                dialogs::ask(title, body, "Copy", window, cx, act);
+            },
+        ));
+        let note = agent_note("copy", note, bad, t);
+        let row = agent_line(names, Some(note), std::iter::empty(), t);
+        Some(row.child(tagged("lib-agent-copy", switch)))
     }
 
     /// Which projects get it, where there is one.
@@ -310,6 +395,7 @@ impl LibraryPage {
             state: self.state_of(&server, cx),
             newer: newer(&server, cx).is_some(),
             online: !program,
+            shared: false,
             at: server.at,
             about,
             kind: if program {
@@ -350,6 +436,7 @@ impl LibraryPage {
             state,
             on: None,
             online: false,
+            shared: item.shared.is_some(),
             at: item.at,
             rows: brings.into_iter().collect(),
             from: Some((item.source(), github_page(&item.repo, &item.sha, path))),
@@ -423,6 +510,92 @@ impl LibraryPage {
     }
 }
 
+/// What an agent's row says of a server.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Says {
+    note: Option<String>,
+    /// Something is wrong.
+    bad: bool,
+    /// The agent's own file wants a click: the yes to it, or a new writing.
+    asks: bool,
+    /// Its switch, and whether that can be used.
+    switch: Option<bool>,
+}
+
+/// What agent `file.name` has of `server`. `file`: its own file, where it reads one; `online`: the
+/// server is at an address; `on`: it is switched on; `gets`: it is for this agent; `own`: the agent
+/// has the same server in its own settings.
+fn agent_says(
+    server: &str,
+    file: Option<&Seen>,
+    online: bool,
+    on: bool,
+    gets: bool,
+    own: bool,
+) -> Says {
+    let twice = own.then(|| match gets && on {
+        true => "Has its own entry too".to_owned(),
+        false => "Has its own entry".to_owned(),
+    });
+    let plain = |note: Option<String>| Says { note, switch: Some(on), ..Says::default() };
+    let Some(file) = file else { return plain(twice) };
+    if online {
+        // Nothing in the file would say later that it is Trunkr's.
+        let note = Some("Not for a server at an address".to_owned());
+        return Says { note, switch: Some(false), ..Says::default() };
+    }
+    if !on || !file.allowed && !gets {
+        return plain(twice);
+    }
+    if !file.allowed {
+        let note = Some("Needs your OK once".to_owned());
+        return Says { note, asks: true, ..Says::default() };
+    }
+    let wrong = |note: String| Says { note: Some(note), bad: true, asks: true, switch: Some(true) };
+    match &file.holds {
+        Holds::Unread(why) => wrong(why.clone()),
+        Holds::Old { .. } => wrong("Not up to date".into()),
+        Holds::All { .. } if gets && file.has_another(server) => {
+            plain(Some(format!("{} has its own server named {server}", file.name)))
+        }
+        Holds::All { .. } if gets => {
+            plain(twice.or_else(|| Some(format!("Written to {}", file.shown))))
+        }
+        Holds::All { .. } => plain(twice),
+    }
+}
+
+/// The words beside an agent's name.
+fn agent_note(id: &str, note: String, bad: bool, t: &ChromeTheme) -> Tip {
+    cut_text(SharedString::from(format!("lib-agent-note-{id}")), note)
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(if bad { t.warning } else { t.text_faint }))
+}
+
+/// A row of the agents: the name, what there is to say, and room for what stands at its end.
+fn agent_line(
+    name: impl Into<SharedString>,
+    note: Option<impl IntoElement>,
+    tip: impl Iterator<Item = InfoTip>,
+    t: &ChromeTheme,
+) -> Div {
+    let name = div()
+        .flex_none()
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text))
+        .child(name.into());
+    let says = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_XS))
+        .children(note)
+        .children(tip);
+    let row = div().flex().items_center().gap(px(tokens::SPACE_MD)).min_h(px(tokens::CTL_H_SM));
+    row.child(name).child(says)
+}
+
 /// How much of the tools' names shows on hover.
 const TOOLS_TIP: usize = 900;
 
@@ -486,4 +659,53 @@ fn setting_row(
         .child(div().flex_1().min_w(px(0.0)).child(what))
         .children(button)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a row says of an agent that reads its servers from a file of its own.
+    #[test]
+    fn an_agents_row_says_what_its_file_has() {
+        let file = |allowed: bool, holds: Holds| Seen {
+            agent: "codex",
+            name: "Codex",
+            shown: "~/.codex/config.toml".into(),
+            allowed,
+            wanted: true,
+            holds,
+        };
+        let all = |taken: &[&str]| Holds::All { taken: taken.iter().map(|&t| t.into()).collect() };
+        let says = |file: &Seen, gets: bool, own: bool| {
+            let says = agent_says("git", Some(file), false, true, gets, own);
+            (says.note.unwrap_or_default(), says.bad, says.asks, says.switch)
+        };
+        let row = |note: &str, bad, asks, switch| (note.to_owned(), bad, asks, switch);
+        let new = file(false, all(&[]));
+        assert_eq!(says(&new, true, false), row("Needs your OK once", false, true, None));
+        assert_eq!(says(&new, false, true), row("Has its own entry", false, false, Some(true)));
+        let good = file(true, all(&[]));
+        let written = "Written to ~/.codex/config.toml";
+        assert_eq!(says(&good, true, false), row(written, false, false, Some(true)));
+        assert_eq!(says(&good, false, false), row("", false, false, Some(true)));
+        assert_eq!(says(&good, true, true), row("Has its own entry too", false, false, Some(true)));
+        let named = "Codex has its own server named git";
+        assert_eq!(
+            says(&file(true, all(&["git"])), true, false),
+            row(named, false, false, Some(true))
+        );
+        let old = file(true, Holds::Old { taken: Vec::new() });
+        assert_eq!(says(&old, true, false), row("Not up to date", true, true, Some(true)));
+        let why = "Codex's config.toml could not be read: left as it is";
+        let unread = file(true, Holds::Unread(why.into()));
+        assert_eq!(says(&unread, false, false), row(why, true, true, Some(true)));
+        // At an address, and switched off: nothing to do at the row.
+        let online = agent_says("git", Some(&good), true, true, true, false);
+        assert_eq!((online.asks, online.switch), (false, Some(false)));
+        let off = agent_says("git", Some(&new), false, false, true, false);
+        assert_eq!(off, Says { switch: Some(false), ..Says::default() });
+        let claude = agent_says("git", None, false, true, true, true);
+        assert_eq!(claude.note.as_deref(), Some("Has its own entry too"));
+    }
 }

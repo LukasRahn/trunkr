@@ -14,15 +14,16 @@ use trunkr_core::mcp_library::{Entry, Server, update_of};
 use trunkr_core::mcp_probe::Verdict;
 use trunkr_ui::{
     Button, ButtonVariant, Checkbox, HoverLook, MenuFamily, MenuItem, Pressed, Size, Switch,
-    cut_text, hovering, hsla, open_menu,
+    cut_text, hovering, hsla, info_tip, open_menu,
 };
 
 use super::catalog::Offer;
-use super::scope::{Place, narrower};
+use super::scope::{Place, here, narrower};
 use super::{
     LibraryPage, Mine, Part, dialogs, dim, faint, heading, lacking, quiet_icon, server_of,
     set_scope, tagged, tile, tile_with,
 };
+use crate::agent_files::{self, Holds, Seen};
 use crate::config::setting;
 use crate::icons;
 use crate::library_items::{self as lib, Lists};
@@ -230,7 +231,7 @@ impl LibraryPage {
         }
         if query.is_empty() {
             return page
-                .children(self.render_codex(t, cx))
+                .children(self.render_files(t, cx))
                 .child(heading("Built in", t))
                 .child(group(vec![self.tools_row(t, cx)], t));
         }
@@ -475,36 +476,59 @@ impl LibraryPage {
         hovering("lib-mine-tools", line, look).into_any_element()
     }
 
-    /// Codex reads servers only from its own file, which is written on a click: said while it is
-    /// installed and the file is not up to date.
-    fn render_codex(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
-        let here = crate::agents::found(cx).iter().any(|(def, _)| def.id == "codex");
-        if self.stock.codex || !here {
-            return None;
-        }
-        let update = Button::new("lib-codex-update", "Update Codex")
-            .size(Size::Compact)
-            .on_press(cx.listener(|page, _: &Pressed, window, cx| page.update_codex(window, cx)));
-        let text = cut_text("lib-codex-text", "Codex does not have these servers yet");
-        let line = div()
-            .debug_selector(|| "library-codex".into())
-            .pt(px(tokens::SPACE_MD))
-            .flex()
-            .items_center()
-            .gap(px(tokens::SPACE_SM))
-            .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.text_dim))
-            .child(text)
-            .child(trunkr_ui::info_tip("lib-codex-tip", CODEX_TIP))
-            .child(tagged("lib-codex-update", update));
-        Some(line)
+    /// The agents here that read their servers from a file of their own and lack some: one line for
+    /// each, with the click that writes it.
+    fn render_files(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
+        let lacks =
+            |file: &&Seen| here(file.agent, cx) && !file.current() && (file.allowed || file.wanted);
+        let files: Vec<Seen> = self.stock.files.iter().filter(lacks).cloned().collect();
+        let lines: Vec<Div> = files
+            .into_iter()
+            .map(|file| {
+                let says = match &file.holds {
+                    _ if !file.allowed => format!("{} does not have these servers yet", file.name),
+                    Holds::Unread(why) => why.clone(),
+                    _ => format!("{} is not up to date", file.shown),
+                };
+                let key = file.agent;
+                let button = self.file_button(&file, None, format!("lib-file-{key}"), cx);
+                div()
+                    .debug_selector(move || format!("library-file-{key}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM))
+                    .text_size(px(tokens::UI_FONT_SM))
+                    .text_color(hsla(t.text_dim))
+                    .child(cut_text(SharedString::from(format!("lib-file-text-{key}")), says))
+                    .child(info_tip(SharedString::from(format!("lib-file-tip-{key}")), FILE_TIP))
+                    .child(button)
+            })
+            .collect();
+        let column = div().pt(px(tokens::SPACE_MD)).flex().flex_col().gap(px(tokens::SPACE_XS));
+        (!lines.is_empty()).then(|| column.children(lines))
     }
 
-    /// The user's click that writes Codex's file.
-    pub(super) fn update_codex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        crate::workspace::agent_asks::add_to_codex(window, cx);
-        self.follow_stock(cx);
-        cx.notify();
+    /// The button for an agent's own file: the question whether it may be written, or the writing
+    /// of what it lacks. `then`: a server that is for the agent from the user's yes on.
+    pub(super) fn file_button(
+        &self,
+        file: &Seen,
+        then: Option<(Mine, Scope)>,
+        tag: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (label, file) =
+            (if file.allowed { "Write again" } else { "Allow\u{2026}" }, file.clone());
+        let button = Button::new(SharedString::from(tag.clone()), label).size(Size::Compact);
+        let press = cx.listener(move |page, _: &Pressed, window, cx| {
+            if !file.allowed {
+                return dialogs::ask_allow(&file, then.clone(), window, cx);
+            }
+            agent_files::write_again(cx, file.agent);
+            page.follow_stock(cx);
+            cx.notify();
+        });
+        tagged(tag, button.on_press(press))
     }
 
     /// Nothing is installed: what a server, a skill and a plugin are, a few to begin with, and
@@ -628,10 +652,10 @@ impl LibraryPage {
     }
 }
 
-pub(super) const CODEX_TIP: &str = "Codex reads servers only from its own config.toml. Update writes an entry \
-                         for every program that is switched on and removes the ones that left; only \
-                         entries that are Trunkr's are touched. A server at an address is not \
-                         written there.";
+/// Of an agent that reads its servers from a file of its own.
+pub(super) const FILE_TIP: &str = "It reads servers only from this file of its own. Trunkr writes an \
+                                   entry for each program that is on for it and takes out the \
+                                   ones that left. Your own entries stay as they are.";
 
 /// The entries an empty Library offers, where the lists have them.
 fn first_offers(cx: &App) -> Vec<Offer> {

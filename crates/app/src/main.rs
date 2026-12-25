@@ -3,6 +3,7 @@
 mod account;
 mod account_card;
 mod account_dialogs;
+mod agent_files;
 mod agent_tools;
 mod agents;
 mod browser_pane;
@@ -28,6 +29,7 @@ mod rename;
 mod resume;
 mod script;
 mod sftp;
+mod shared_skills;
 mod sound;
 mod source_text;
 mod ssh_ask;

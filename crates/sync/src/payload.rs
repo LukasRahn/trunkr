@@ -36,7 +36,8 @@ pub const SCHEMA: u64 = 5;
 /// servers (#663), which start commands run here (#500: a command that comes from another device
 /// waits for a click), the SSH key files of this device (#569: a key file lives on one device), or
 /// the MCP servers installed here (#629: each is a command that runs on this device) with each
-/// workspace's choice of them (#631), the skills and Claude Code plugins installed here (#637:
+/// workspace's choice of them (#631) and the agents whose own file they may be written into (each
+/// a file of this device), the skills and Claude Code plugins installed here (#637:
 /// files on this device, a plugin's hooks run here), the accounts this device showed
 /// "You're Premium now" (#695: once per account on each device), the own sound files (#758:
 /// files on this device), the theme file in use (#815: a file in this device's themes folder),
@@ -46,7 +47,7 @@ pub const SCHEMA: u64 = 5;
 /// layout file, mods and gallery packages, which a config may still name, which account of
 /// Codex and OpenCode a new pane gets and which accounts may be switched to (those agents' accounts
 /// are logins of this device), and the zoom of each site in the browser panes (for this screen).
-const LOCAL_SETTINGS: [&str; 29] = [
+const LOCAL_SETTINGS: [&str; 30] = [
     "shell",
     "paneModifier",
     "scrollback",
@@ -59,6 +60,7 @@ const LOCAL_SETTINGS: [&str; 29] = [
     trunkr_core::ssh::DEVICE_KEYS,
     trunkr_core::mcp_library::KEY,
     trunkr_core::mcp_library::WORKSPACES_KEY,
+    trunkr_core::mcp_targets::ALLOWED_KEY,
     trunkr_core::library_items::Kind::Skill.key(),
     trunkr_core::library_items::Kind::Plugin.key(),
     "premiumWelcomed",
@@ -1658,7 +1660,7 @@ mod tests {
     #[test]
     fn the_skills_and_plugins_of_this_device_stay_on_it() {
         let entry = |id: &str| json!([{"id": id, "name": id, "dir": id, "repo": "acme/x", "sha": "1".repeat(40)}]);
-        for key in ["librarySkills", "libraryPlugins"] {
+        for key in ["librarySkills", "libraryPlugins", "libraryAgentFiles"] {
             let mut c = config(json!({}));
             c["settings"][key] = entry("mine");
             let p = pick(&c, 1, unwrap_a, |_| None);

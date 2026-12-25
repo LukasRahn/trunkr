@@ -1,27 +1,33 @@
-//! The MCP library's ways to and from other apps' configs (#631): the servers already set up in
-//! Claude Code, Claude Desktop, Cursor or Codex, read for an import ([`from_json`],
-//! [`from_codex`]), and Codex's `config.toml` with the library's servers in it
-//! ([`codex_library`]). UI-free: text in, text or a list out; the app reads and writes the files.
+//! The MCP library's way from other apps' configs (#631): the servers already set up in Claude
+//! Code, Claude Desktop, Cursor, Codex, Gemini CLI or OpenCode, read for an import ([`App::read`])
+//! and put together, so that one several of them have is offered once ([`merged`]). UI-free: text
+//! in, a list out; the app reads the files.
 //!
 //! An import takes nothing by itself: the app lists what was found, with what each runs, and
 //! installs what the user ticked, as a custom server (`mcp_library::custom`'s kind), every
-//! variable sealed. Another app's file is only ever read.
-//!
-//! Codex is the one agent whose servers live in a file of its own (#445), written only on the
-//! user's click. There a library server is the helper with its id, as everywhere, and **only an
-//! entry that is the helper is ever changed or removed**: that is what says an entry is
-//! Trunkr's. So a server at an address is not written there: nothing would say so later.
+//! variable sealed. Another app's file is only ever read. What would not run here as it runs there
+//! is left out, with the reason.
 
-use serde_json::Value;
-use toml_edit::{Array, DocumentMut, Item, Table, value};
+use serde_json::{Map, Value};
+use toml_edit::DocumentMut;
 
-use crate::agent_tools::{
-    ABOUT_ARGS, PLUGIN, SERVER_ARGS, SOCK_VAR, TOKEN_VAR, put_codex_entry_right,
-};
+use crate::agent_tools::{ABOUT_ARGS, PLUGIN, SERVER_ARGS};
 use crate::mcp_library::{
     MAX_ARG, MAX_ARGS, MAX_NAME, Planned, RUN_ARG, Run, Server, env_name_ok, pairs, plain, strings,
-    text, url_ok, valid_id, value_ok,
+    text, url_ok, value_ok,
 };
+use crate::mcp_targets::of_toml;
+
+/// An app an import reads the servers of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum App {
+    ClaudeCode,
+    ClaudeDesktop,
+    Cursor,
+    Codex,
+    GeminiCli,
+    OpenCode,
+}
 
 /// A server another app has, as an import would install it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,13 +37,65 @@ pub struct Found {
     pub planned: Planned,
 }
 
-/// What a config holds: the servers an import can take, and how many it cannot (an address with
-/// headers or a token, anything out of shape). Trunkr's own entries are neither.
+/// A server an import cannot take, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    pub name: String,
+    pub why: String,
+}
+
+/// What a config holds: the servers an import can take and those it cannot. Trunkr's own entries
+/// are neither.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Import {
     pub found: Vec<Found>,
-    pub left_out: usize,
+    pub left_out: Vec<LeftOut>,
 }
+
+/// Servers the same apps have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub apps: Vec<App>,
+    pub found: Vec<Found>,
+}
+
+impl Group {
+    /// "In Claude Code and Codex".
+    pub fn label(&self) -> String {
+        let names: Vec<&str> = self.apps.iter().map(|app| app.name()).collect();
+        match names.as_slice() {
+            [rest @ .., last] if !rest.is_empty() => format!("In {} and {last}", rest.join(", ")),
+            names => format!("In {}", names.concat()),
+        }
+    }
+
+    /// The agents these came from, by their ids: they have them already.
+    pub fn agents(&self) -> impl Iterator<Item = &'static str> {
+        self.apps.iter().filter_map(|app| app.agent())
+    }
+}
+
+/// Keys of an entry that change nothing about what the server does: what it is called, whether and
+/// for how long the app waits for it, and whether the app asks before its tools run.
+const HARMLESS: [&str; 14] = [
+    "type",
+    "name",
+    "description",
+    "enabled",
+    "disabled",
+    "required",
+    "timeout",
+    "startup_timeout_sec",
+    "startup_timeout_ms",
+    "tool_timeout_sec",
+    "trust",
+    "autoApprove",
+    "alwaysAllow",
+    "alwaysLoad",
+];
+/// Keys with which an address gets a header or a token.
+const HEADERS: [&str; 5] =
+    ["headers", "headersHelper", "http_headers", "env_http_headers", "bearer_token_env_var"];
 
 /// Whether a server's arguments make it Trunkr's helper: its own tools, or a library server.
 fn is_helper(args: &[String]) -> bool {
@@ -45,260 +103,295 @@ fn is_helper(args: &[String]) -> bool {
     args == SERVER_ARGS || args == ABOUT_ARGS || args.first() == Some(&RUN_ARG)
 }
 
-/// One server as another app's config has it (`name`, its command or address, its arguments and
-/// variables). `Ok(None)`: Trunkr's own, not for an import. `Err`: one an import cannot take.
-fn found(
-    name: &str,
-    command: Option<&str>,
-    url: Option<&str>,
-    args: Option<Vec<String>>,
-    env: Option<Vec<(String, String)>>,
-    bare_address: bool,
-) -> Result<Option<Found>, ()> {
-    let (args, env) = (args.ok_or(())?, env.ok_or(())?);
-    if name == PLUGIN || is_helper(&args) {
-        return Ok(None);
+impl App {
+    /// All of them, in the order an import lists them.
+    pub const ALL: [App; 6] = [
+        App::ClaudeCode,
+        App::ClaudeDesktop,
+        App::Cursor,
+        App::Codex,
+        App::GeminiCli,
+        App::OpenCode,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            App::ClaudeCode => "Claude Code",
+            App::ClaudeDesktop => "Claude Desktop",
+            App::Cursor => "Cursor",
+            App::Codex => "Codex",
+            App::GeminiCli => "Gemini CLI",
+            App::OpenCode => "OpenCode",
+        }
     }
-    let name = Some(name.trim()).filter(|n| plain(n, MAX_NAME)).ok_or(())?.to_owned();
-    let planned = match (command, url) {
-        // An address that needs a header or a token set here cannot be carried over.
-        (None, Some(url)) if bare_address && url_ok(url) => Planned::Url(url.to_owned()),
-        (Some(command), None) => {
-            let shaped = plain(command, MAX_ARG)
-                && args.len() <= MAX_ARGS
-                && args.iter().all(|a| a.len() <= MAX_ARG && value_ok(a))
-                && env.iter().all(|(k, v)| env_name_ok(k) && value_ok(v));
-            if !shaped {
-                return Err(());
+
+    /// The agent it is, by its id, where the Library serves that agent.
+    pub fn agent(self) -> Option<&'static str> {
+        match self {
+            App::ClaudeCode => Some("claude"),
+            App::Codex => Some("codex"),
+            App::GeminiCli => Some("gemini"),
+            App::OpenCode => Some("opencode"),
+            App::ClaudeDesktop | App::Cursor => None,
+        }
+    }
+
+    /// The servers of `config`, that app's file. Nothing for a text that is no such config.
+    pub fn read(self, config: &str) -> Import {
+        let doc = match self {
+            App::Codex => config.parse::<DocumentMut>().ok().map(|doc| of_toml(doc.as_item())),
+            _ => json_of(config),
+        };
+        let doc = doc.unwrap_or_default();
+        let block = match self {
+            App::Codex => "mcp_servers",
+            App::OpenCode => "mcp",
+            _ => "mcpServers",
+        };
+        let mut import = Import::default();
+        for (name, server) in doc.get(block).and_then(Value::as_object).into_iter().flatten() {
+            match self.one(name, server) {
+                Ok(Some(found)) => import.found.push(found),
+                Ok(None) => {}
+                Err(why) => import.left_out.push(LeftOut { name: name.clone(), why }),
             }
-            // A value of blanks is none: the seal would refuse it as empty (#908).
-            let secrets = env
-                .into_iter()
-                .filter(|(_, v)| !v.trim_matches(crate::js::js_space).is_empty())
-                .collect();
-            Planned::Program { command: command.to_owned(), args, env: Vec::new(), secrets }
         }
-        _ => return Err(()),
-    };
-    Ok(Some(Found { name, planned }))
-}
-
-fn gather(all: impl Iterator<Item = Result<Option<Found>, ()>>) -> Import {
-    let mut import = Import::default();
-    for one in all {
-        match one {
-            Ok(Some(found)) => import.found.push(found),
-            Ok(None) => {}
-            Err(()) => import.left_out += 1,
-        }
-    }
-    import
-}
-
-/// The servers of a JSON config with `mcpServers` on top: Claude Code's `~/.claude.json` (the
-/// user's own servers), Claude Desktop's `claude_desktop_config.json`, Cursor's `mcp.json`.
-/// Nothing for a text that is no such config.
-pub fn from_json(config: &str) -> Import {
-    let Ok(doc) = serde_json::from_str::<Value>(config) else { return Import::default() };
-    let Some(servers) = doc.get("mcpServers").and_then(Value::as_object) else {
-        return Import::default();
-    };
-    gather(servers.iter().map(|(name, server)| {
-        let headers = server.get("headers").and_then(Value::as_object);
-        let bare = headers.is_none_or(|h| h.is_empty());
-        let (args, env) = (strings(server, "args"), pairs(server, "env"));
-        found(name, text(server, "command"), text(server, "url"), args, env, bare)
-    }))
-}
-
-/// The servers of Codex's `config.toml` (`[mcp_servers.<name>]`). Nothing for a file that does
-/// not parse.
-pub fn from_codex(config: &str) -> Import {
-    let Ok(doc) = config.parse::<DocumentMut>() else { return Import::default() };
-    let Some(servers) = doc.get("mcp_servers").and_then(Item::as_table_like) else {
-        return Import::default();
-    };
-    gather(servers.iter().map(|(name, server)| {
-        let field = |key: &str| server.get(key);
-        let texts = |key: &str| match field(key) {
-            None => Some(Vec::new()),
-            Some(list) => list.as_array()?.iter().map(|a| a.as_str().map(str::to_owned)).collect(),
-        };
-        let env = match field("env") {
-            None => Some(Vec::new()),
-            Some(table) => table.as_table_like().and_then(|t| {
-                t.iter().map(|(k, v)| v.as_str().map(|v| (k.to_owned(), v.to_owned()))).collect()
-            }),
-        };
-        let bare = ["bearer_token_env_var", "http_headers", "env_http_headers"]
-            .iter()
-            .all(|key| field(key).is_none());
-        let (command, url) = (field("command").and_then(Item::as_str), field("url"));
-        found(name, command, url.and_then(Item::as_str), texts("args"), env, bare)
-    }))
-}
-
-/// What [`codex_library`] made of Codex's config.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CodexChange {
-    /// The file's new text; `None`: it is as it should be already.
-    pub text: Option<String>,
-    /// Library servers Codex has another server named as: left alone, so not in Codex.
-    pub taken: Vec<String>,
-}
-
-/// The arguments of entry `name` when it is a library server's launcher (`--mcp-run <id>`, no
-/// address): the id it launches.
-pub(crate) fn launched(entry: &Item) -> Option<String> {
-    let args = entry.get("args")?.as_array()?;
-    let mut words = args.iter().map(|a| a.as_str());
-    let ours = words.next()? == Some(RUN_ARG) && entry.get("url").is_none();
-    words.next()?.filter(|_| ours).map(str::to_owned)
-}
-
-/// A server table of Codex's config for the helper with `args`: the pane's way to the app is
-/// named to pass on (`env_vars`), as for Trunkr's own server.
-fn helper_table(helper: &str, args: &[&str]) -> Table {
-    let mut server = Table::new();
-    server["command"] = value(helper);
-    server["args"] = value(Array::from_iter(args.iter().copied()));
-    server["env_vars"] = value(Array::from_iter([SOCK_VAR, TOKEN_VAR]));
-    server
-}
-
-/// Codex's `config.toml` with the library in it (#631): `config` is its text (empty when there is
-/// none), `helper` the launcher's program, `servers` the library. Every program that is switched on
-/// and that Codex is to have gets an entry of its id; an entry that launches a server which is
-/// gone, switched off, not for Codex or an address goes; one whose helper moved is put right.
-/// Nothing else changes: the user's own servers, comments and order stay, and a server of the
-/// user's with a library server's name is left alone ([`CodexChange::taken`]). `Err`: the file does
-/// not parse, or `mcp_servers` is no table, and it is not touched.
-pub fn codex_library(
-    config: &str,
-    helper: &str,
-    servers: &[Server],
-) -> Result<CodexChange, String> {
-    let refused = || "Codex's config.toml could not be read: Trunkr left it as it is.".to_owned();
-    let mut doc: DocumentMut = config.parse().map_err(|_| refused())?;
-    let wanted: Vec<&str> = servers
-        .iter()
-        .filter(|s| s.on && matches!(s.run, Run::Program { .. }) && valid_id(&s.id))
-        .filter(|s| s.scope.for_agent("codex"))
-        .map(|s| s.id.as_str())
-        .collect();
-    let existing = match doc.get("mcp_servers") {
-        None => Vec::new(),
-        Some(table) => {
-            let table = table.as_table_like().ok_or_else(refused)?;
-            table.iter().map(|(name, entry)| (name.to_owned(), launched(entry))).collect()
-        }
-    };
-    let (mut changed, mut taken, mut added) = (false, Vec::new(), Vec::new());
-    for (name, launches) in &existing {
-        let ours = launches.as_deref() == Some(name.as_str());
-        let entry = &mut doc["mcp_servers"][name.as_str()];
-        match (launches, wanted.contains(&name.as_str())) {
-            // The user's own server of a library server's name.
-            (None, true) => taken.push(name.clone()),
-            (None, false) => {}
-            // Trunkr's, still wanted: its helper and the variables it gets put right where this
-            // build's are others.
-            (Some(_), true) if ours => changed |= put_codex_entry_right(entry, helper),
-            // Trunkr's, for a server that is gone, off, or named otherwise now.
-            (Some(_), _) => {
-                if let Some(table) = doc["mcp_servers"].as_table_like_mut() {
-                    table.remove(name);
-                    changed = true;
+        // Claude Code keeps the servers of one project beside the user's own.
+        let projects = doc.get("projects").filter(|_| self == App::ClaudeCode);
+        for project in projects.and_then(Value::as_object).into_iter().flatten().map(|(_, p)| p) {
+            let servers = project.get(block).and_then(Value::as_object).into_iter().flatten();
+            for (name, server) in servers {
+                let known = import.left_out.iter().any(|left| left.name == *name);
+                if !known && !matches!(self.one(name, server), Ok(None)) {
+                    let why = "is for one project only".to_owned();
+                    import.left_out.push(LeftOut { name: name.clone(), why });
                 }
             }
         }
+        import
     }
-    for id in &wanted {
-        let there = existing.iter().any(|(name, launches)| {
-            name == id && (launches.is_none() || launches.as_deref() == Some(id))
-        });
-        if !there {
-            added.push(*id);
-        }
-    }
-    if !added.is_empty() {
-        // Comments at the very end of the file stay above the new entries, and one without a
-        // line break after it must not swallow the first entry's header (as `codex_config`).
-        let mut trailing = doc.trailing().as_str().unwrap_or_default().to_owned();
-        if !config.trim().is_empty() && !trailing.ends_with('\n') {
-            trailing.push('\n');
-        }
-        doc.set_trailing("");
-        let table = doc.entry("mcp_servers").or_insert_with(|| {
-            let mut servers = Table::new();
-            servers.set_implicit(true);
-            Item::Table(servers)
-        });
-        let table = table.as_table_mut().ok_or_else(refused)?;
-        for (at, id) in added.iter().enumerate() {
-            let mut server = helper_table(helper, &[RUN_ARG, id]);
-            if at == 0 {
-                server.decor_mut().set_prefix(trailing.clone());
+
+    /// One server as the config has it. `Ok(None)`: Trunkr's own, not for an import. `Err`: why an
+    /// import cannot take it.
+    fn one(self, name: &str, server: &Value) -> Result<Option<Found>, String> {
+        let unread = || "cannot be read".to_owned();
+        let keys = server.as_object().ok_or_else(unread)?;
+        // OpenCode has the program and its arguments in one list, and other words for the rest.
+        let (command, args, env) = match self {
+            App::OpenCode => {
+                let mut words = strings(server, "command").ok_or_else(unread)?.into_iter();
+                (words.next(), Some(words.collect()), "environment")
             }
-            // Last in the file, in the library's order.
-            server.set_position(usize::MAX - added.len() + at);
-            table.insert(id, Item::Table(server));
+            _ => (text(server, "command").map(str::to_owned), strings(server, "args"), "env"),
+        };
+        let args: Vec<String> = args.ok_or_else(unread)?;
+        if name == PLUGIN || is_helper(&args) {
+            return Ok(None);
         }
-        changed = true;
+        let name = Some(name.trim()).filter(|n| plain(n, MAX_NAME)).ok_or_else(unread)?.to_owned();
+        let env = pairs(server, env).ok_or_else(unread)?;
+        // Gemini CLI has two keys for an address.
+        let url = text(server, "url")
+            .or_else(|| text(server, "httpUrl").filter(|_| self == App::GeminiCli));
+        if HEADERS.iter().any(|key| is_set(keys, key)) {
+            return Err("needs a header or a token".into());
+        }
+        let own = ["command", "args", "env", "environment", "url", "httpUrl"];
+        let other = |key: &&String| {
+            !own.contains(&key.as_str()) && !HARMLESS.contains(&key.as_str()) && is_set(keys, key)
+        };
+        let others: Vec<&str> = keys.keys().filter(other).map(String::as_str).collect();
+        if !others.is_empty() {
+            let others: Vec<String> = others.iter().map(|k| k.chars().take(40).collect()).collect();
+            return Err(format!("has a setting an import cannot take: {}", others.join(", ")));
+        }
+        let said = args.iter().chain(&command).map(String::as_str).chain(url);
+        if said.chain(env.iter().map(|(_, v)| v.as_str())).any(|text| self.fills_in(text)) {
+            return Err(format!("has a value {} fills in", self.name()));
+        }
+        let planned = match (command, url) {
+            (None, Some(url)) if url_ok(url) => Planned::Url(url.to_owned()),
+            (None, Some(_)) => return Err("is at an address that cannot be used".into()),
+            (Some(command), None) => {
+                let shaped = plain(&command, MAX_ARG)
+                    && args.len() <= MAX_ARGS
+                    && args.iter().all(|a| a.len() <= MAX_ARG && value_ok(a))
+                    && env.iter().all(|(k, v)| env_name_ok(k) && value_ok(v));
+                if !shaped {
+                    return Err(unread());
+                }
+                // A value of blanks is none: the seal would refuse it as empty (#908).
+                let secrets = env
+                    .into_iter()
+                    .filter(|(_, v)| !v.trim_matches(crate::js::js_space).is_empty())
+                    .collect();
+                Planned::Program { command, args, env: Vec::new(), secrets }
+            }
+            _ => return Err(unread()),
+        };
+        Ok(Some(Found { name, planned }))
     }
-    Ok(CodexChange { text: changed.then(|| doc.to_string()), taken })
+
+    /// Whether the app puts something else in the place of (a part of) `text` before it runs it.
+    fn fills_in(self, text: &str) -> bool {
+        match self {
+            App::Codex => false,
+            App::OpenCode => text.contains("{env:") || text.contains("{file:"),
+            App::GeminiCli => text.split('$').skip(1).any(|rest| {
+                rest.starts_with(|c: char| c == '{' || c == '_' || c.is_ascii_alphanumeric())
+            }),
+            _ => text.contains("${"),
+        }
+    }
 }
 
-/// Whether Codex's `config` has the library as [`codex_library`] would leave it (an unreadable
-/// file counts as not).
-pub fn codex_has_library(config: &str, helper: &str, servers: &[Server]) -> bool {
-    codex_library(config, helper, servers).is_ok_and(|change| change.text.is_none())
+/// Whether `entry` has something under `key`.
+fn is_set(entry: &Map<String, Value>, key: &str) -> bool {
+    entry.get(key).is_some_and(|v| match v {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(list) => !list.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        _ => true,
+    })
+}
+
+/// A JSON config, which may have comments and a comma too many: some of these apps allow both.
+fn json_of(config: &str) -> Option<Value> {
+    let config = config.trim_start_matches('\u{feff}');
+    serde_json::from_str(config).ok().or_else(|| serde_json::from_str(&bare_json(config)).ok())
+}
+
+/// `text` without its comments, and without a comma before a closing bracket.
+fn bare_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let skipped = if c == '"' {
+            let mut escaped = false;
+            let end = rest[1..].find(|c: char| {
+                let end = c == '"' && !escaped;
+                escaped = c == '\\' && !escaped;
+                end
+            });
+            let end = end.map_or(rest.len(), |at| at + 2);
+            out.push_str(&rest[..end]);
+            end
+        } else if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if rest.starts_with("/*") {
+            rest.find("*/").map_or(rest.len(), |at| at + 2)
+        } else {
+            if matches!(c, '}' | ']') {
+                let kept = out.trim_end();
+                if kept.ends_with(',') {
+                    out.truncate(kept.len() - 1);
+                }
+            }
+            out.push(c);
+            c.len_utf8()
+        };
+        rest = &rest[skipped..];
+    }
+    out
+}
+
+/// Whether both are one server: the same address, or the same program with the same arguments and
+/// no variable that has another value in the one than in the other.
+fn same(a: &Planned, b: &Planned) -> bool {
+    match (a, b) {
+        (Planned::Url(a), Planned::Url(b)) => a == b,
+        (
+            Planned::Program { command, args, secrets, .. },
+            Planned::Program { command: other, args: others, secrets: theirs, .. },
+        ) => {
+            let differs = |(key, value): &(String, String)| {
+                theirs.iter().any(|(other, theirs)| other == key && theirs != value)
+            };
+            command == other && args == others && !secrets.iter().any(differs)
+        }
+        _ => false,
+    }
+}
+
+/// What the apps have, each server once: the ones the same apps have are together, in the order
+/// they were found. One goes by the name the first app has for it.
+pub fn merged(imports: &[(App, Import)]) -> Vec<Group> {
+    let mut all: Vec<(Vec<App>, Found)> = Vec::new();
+    for (app, import) in imports {
+        for found in &import.found {
+            let Some((apps, there)) =
+                all.iter_mut().find(|(_, f)| same(&f.planned, &found.planned))
+            else {
+                all.push((vec![*app], found.clone()));
+                continue;
+            };
+            if !apps.contains(app) {
+                apps.push(*app);
+            }
+            if let (Planned::Program { secrets, .. }, Planned::Program { secrets: more, .. }) =
+                (&mut there.planned, &found.planned)
+            {
+                let new = |(key, _): &&(String, String)| !secrets.iter().any(|(had, _)| had == key);
+                let new: Vec<_> = more.iter().filter(new).cloned().collect();
+                secrets.extend(new);
+            }
+        }
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    for (apps, found) in all {
+        match groups.iter_mut().find(|group| group.apps == apps) {
+            Some(group) => group.found.push(found),
+            None => groups.push(Group { apps, found: vec![found] }),
+        }
+    }
+    groups
+}
+
+impl Found {
+    /// Whether installed `server` is this one: the same address or command line.
+    pub fn is(&self, server: &Server) -> bool {
+        match (&self.planned, &server.run) {
+            (Planned::Url(url), Run::Url(own)) => url == own,
+            (Planned::Program { command, args, .. }, Run::Program { command: c, args: a, .. }) => {
+                command == c && args == a
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Which agents have an entry of their own for one of `servers`: the server's id and the agent's.
+pub fn own_entries(imports: &[(App, Import)], servers: &[Server]) -> Vec<(String, &'static str)> {
+    let agents = imports.iter().filter_map(|(app, import)| Some((app.agent()?, import)));
+    let own = agents.flat_map(|(agent, import)| {
+        let has = move |s: &&Server| import.found.iter().any(|found| found.is(s));
+        servers.iter().filter(has).map(move |s| (s.id.clone(), agent))
+    });
+    own.collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_tools::codex_config;
     use serde_json::json;
-
-    fn program(id: &str, on: bool) -> Server {
-        Server {
-            id: id.into(),
-            name: id.into(),
-            run: Run::Program {
-                command: "npx".into(),
-                args: vec!["-y".into(), format!("{id}-mcp")],
-                env: Vec::new(),
-                secrets: vec![("API_KEY".into(), "sealed:k".into())],
-            },
-            on,
-            catalog: None,
-            at: None,
-            scope: Default::default(),
-        }
-    }
-
-    fn at(id: &str) -> Server {
-        let run = Run::Url("https://mcp.example.com/mcp".into());
-        Server {
-            id: id.into(),
-            name: id.into(),
-            run,
-            on: true,
-            catalog: None,
-            at: None,
-            scope: Default::default(),
-        }
-    }
 
     fn names(import: &Import) -> Vec<&str> {
         import.found.iter().map(|f| f.name.as_str()).collect()
     }
 
+    /// The servers left out, each with why.
+    fn left(import: &Import) -> Vec<(&str, &str)> {
+        import.left_out.iter().map(|l| (l.name.as_str(), l.why.as_str())).collect()
+    }
+
+    const HEADER: &str = "needs a header or a token";
+    const UNREAD: &str = "cannot be read";
+
     /// #631: what another app runs is found with its command line and its variables as keys;
-    /// Trunkr's own entries are not for an import, and what cannot be carried is counted.
+    /// Trunkr's own entries are not for an import, and what cannot be carried says why.
     #[test]
-    fn a_json_config_gives_its_servers_and_counts_what_it_cannot_take() {
+    fn a_json_config_gives_its_servers_and_says_what_it_cannot_take() {
         let config = json!({
             "numStartups": 12,
             "mcpServers": {
@@ -316,13 +409,33 @@ mod tests {
                 "no-command": {"args": ["x"]},
                 "odd-args": {"command": "npx", "args": "-y x"},
                 "odd-env": {"command": "npx", "env": {"NOT A NAME": "x"}},
-                "two-lines": {"command": "npx", "args": ["a\nb"]}
+                "two-lines": {"command": "npx", "args": ["a\nb"]},
+                "filled": {"command": "npx", "env": {"KEY": "${MY_KEY:-none}"}},
+                "client": {"url": "https://mcp.example.com/mcp", "oauth": {"clientId": "c"}}
             },
-            "projects": {"/work": {"mcpServers": {"project-only": {"command": "npx"}}}}
+            "projects": {
+                "/work": {"mcpServers": {
+                    "project-only": {"command": "npx"},
+                    "trunkr-time": {"command": "/h", "args": ["--mcp-run", "time"]}}},
+                "/other": {"mcpServers": {"project-only": {"command": "npx"}}}
+            }
         });
-        let import = from_json(&config.to_string());
+        let import = App::ClaudeCode.read(&config.to_string());
         assert_eq!(names(&import), ["obsidian", "linear", "local"]);
-        assert_eq!(import.left_out, 6);
+        assert_eq!(
+            left(&import),
+            [
+                ("with-headers", HEADER),
+                ("plain-http", "is at an address that cannot be used"),
+                ("no-command", UNREAD),
+                ("odd-args", UNREAD),
+                ("odd-env", UNREAD),
+                ("two-lines", UNREAD),
+                ("filled", "has a value Claude Code fills in"),
+                ("client", "has a setting an import cannot take: oauth"),
+                ("project-only", "is for one project only"),
+            ]
+        );
         let Planned::Program { command, args, env, secrets } = &import.found[0].planned else {
             panic!()
         };
@@ -332,7 +445,7 @@ mod tests {
         assert_eq!(import.found[0].planned.line(), "uvx mcp-obsidian");
         assert_eq!(import.found[1].planned, Planned::Url("https://mcp.linear.app/mcp".into()));
         for none in ["", "not json", "{}", r#"{"mcpServers": []}"#] {
-            assert_eq!(from_json(none), Import::default(), "{none}");
+            assert_eq!(App::Cursor.read(none), Import::default(), "{none}");
         }
     }
 
@@ -345,9 +458,10 @@ model = "gpt-5"
 [mcp_servers.docs]
 command = "npx"
 args = ["-y", "docs-mcp"]
+startup_timeout_sec = 20
 
 [mcp_servers.docs.env]
-DOCS_TOKEN = "t-1"
+DOCS_TOKEN = "t-1$1"
 
 [mcp_servers.figma]
 url = "https://mcp.figma.com/mcp"
@@ -355,6 +469,12 @@ url = "https://mcp.figma.com/mcp"
 [mcp_servers.private]
 url = "https://api.example.com/mcp"
 bearer_token_env_var = "PRIVATE_TOKEN"
+
+[mcp_servers.some]
+command = "some-mcp"
+cwd = "/work"
+enabled_tools = ["read"]
+disabled_tools = []
 
 [mcp_servers.{PLUGIN}]
 command = "/app/trunkr-askpass"
@@ -365,122 +485,107 @@ command = "/app/trunkr-askpass"
 args = ["--mcp-run", "time"]
 "#
         );
-        let import = from_codex(&config);
+        let import = App::Codex.read(&config);
         assert_eq!(names(&import), ["docs", "figma"]);
-        assert_eq!(import.left_out, 1, "an address with a token of its own");
+        let why = "has a setting an import cannot take: cwd, enabled_tools";
+        assert_eq!(left(&import), [("private", HEADER), ("some", why)]);
         let Planned::Program { secrets, .. } = &import.found[0].planned else { panic!() };
-        assert_eq!(secrets, &[("DOCS_TOKEN".to_owned(), "t-1".to_owned())]);
-        assert_eq!(from_codex("not [ toml"), Import::default());
-        assert_eq!(from_codex("model = \"x\"\n"), Import::default());
+        assert_eq!(secrets, &[("DOCS_TOKEN".to_owned(), "t-1$1".to_owned())]);
+        assert_eq!(App::Codex.read("not [ toml"), Import::default());
+        assert_eq!(App::Codex.read("model = \"x\"\n"), Import::default());
     }
 
-    /// #631: Codex's config names every program of the library that is switched on, no longer
-    /// names one that left, and nothing else in the file changes.
     #[test]
-    fn codex_gets_the_live_programs_and_loses_the_ones_that_left() {
-        let user = "# my settings\nmodel = \"gpt-5\" # the big one\n\n[mcp_servers.mine]\ncommand = \"my-server\"\n# the end\n";
-        let library =
-            [program("git", true), program("obsidian", true), program("off", false), at("linear")];
-        let change = codex_library(user, "/app/trunkr-askpass", &library).unwrap();
-        assert_eq!(change.taken, Vec::<String>::new());
-        let text = change.text.expect("two entries to add");
-        assert!(text.starts_with(user.trim_end_matches("# the end\n")), "{text}");
-        assert!(
-            text.contains("# the end\n[mcp_servers.git]"),
-            "the last comment stays above: {text}"
+    fn gemini_cli_and_opencode_give_theirs() {
+        let gemini = r#"{
+            // The user's own words, and "a // in a text" is none.
+            "note": "see https://example.com /* here */", /* both kinds */
+            "mcpServers": {
+                "docs": {"command": "npx", "args": ["-y", "docs-mcp"], "trust": true, "timeout": 5},
+                "figma": {"httpUrl": "https://mcp.figma.com/mcp"},
+                "keyed": {"command": "x", "env": {"KEY": "$MY_KEY"}},
+                "price": {"command": "x", "env": {"PRICE": "5$ or $"}},
+                "some": {"command": "x", "includeTools": ["a"], "excludeTools": []},
+            },
+        }"#;
+        let import = App::GeminiCli.read(gemini);
+        assert_eq!(names(&import), ["docs", "figma", "price"]);
+        assert_eq!(
+            left(&import),
+            [
+                ("keyed", "has a value Gemini CLI fills in"),
+                ("some", "has a setting an import cannot take: includeTools"),
+            ]
         );
-        let doc: DocumentMut = text.parse().unwrap();
-        let listed: Vec<&str> =
-            doc["mcp_servers"].as_table().unwrap().iter().map(|(k, _)| k).collect();
-        assert_eq!(listed, ["mine", "git", "obsidian"], "no server that is off, no address");
-        let git = &doc["mcp_servers"]["git"];
-        assert_eq!(git["command"].as_str(), Some("/app/trunkr-askpass"));
-        let words = |item: &Item| -> Vec<String> {
-            item.as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()).collect()
+        assert_eq!(import.found[1].planned, Planned::Url("https://mcp.figma.com/mcp".into()));
+        let opencode = json!({"mcp": {
+            "docs": {"type": "local", "command": ["npx", "-y", "docs-mcp"], "enabled": true,
+                "environment": {"KEY": "k"}},
+            "linear": {"type": "remote", "url": "https://mcp.linear.app/mcp", "oauth": false},
+            "filled": {"type": "remote", "url": "https://mcp.example.com/{env:TEAM}"},
+            "named": {"type": "local", "command": "npx -y x"},
+            PLUGIN: {"type": "local", "command": ["/h", "--mcp", "stdio"]},
+            "time": {"type": "local", "command": ["/h", "--mcp-run", "time"]},
+        }});
+        let import = App::OpenCode.read(&opencode.to_string());
+        assert_eq!(names(&import), ["docs", "linear"]);
+        assert_eq!(left(&import), [("filled", "has a value OpenCode fills in"), ("named", UNREAD)]);
+        assert_eq!(import.found[0].planned.line(), "npx -y docs-mcp");
+    }
+
+    /// One server several apps have is offered once, off for the agents it came from; two that
+    /// only share a command line, but not a key, stay two.
+    #[test]
+    fn a_server_in_several_apps_is_one() {
+        let program = |key: &str| {
+            let env = if key.is_empty() { json!({}) } else { json!({"KEY": key}) };
+            json!({"command": "npx", "args": ["-y", "docs-mcp"], "env": env})
         };
-        assert_eq!(words(&git["args"]), ["--mcp-run", "git"]);
-        assert_eq!(words(&git["env_vars"]), [SOCK_VAR, TOKEN_VAR]);
-        assert!(!text.contains("sealed:k") && !text.contains("API_KEY"), "a key in Codex's file");
-        // As it should be: nothing to write.
-        assert!(codex_has_library(&text, "/app/trunkr-askpass", &library));
-        assert_eq!(codex_library(&text, "/app/trunkr-askpass", &library).unwrap().text, None);
-        // Obsidian switched off, git removed, a new one installed, the helper moved.
-        let mut next = vec![program("obsidian", false), program("time", true)];
-        let change = codex_library(&text, "/app/trunkr-askpass", &next).unwrap();
-        let doc: DocumentMut = change.text.as_deref().unwrap().parse().unwrap();
-        let listed: Vec<&str> =
-            doc["mcp_servers"].as_table().unwrap().iter().map(|(k, _)| k).collect();
-        assert_eq!(listed, ["mine", "time"]);
-        assert!(
-            change
-                .text
-                .as_deref()
-                .unwrap()
-                .starts_with("# my settings\nmodel = \"gpt-5\" # the big one\n")
+        let read = |app: App, servers: Value| {
+            let block = if app == App::OpenCode { "mcp" } else { "mcpServers" };
+            (app, app.read(&json!({block: servers}).to_string()))
+        };
+        let linear = "https://mcp.linear.app/mcp";
+        let imports = [
+            read(App::ClaudeCode, json!({"docs": program(""), "linear": {"url": linear}})),
+            read(App::Cursor, json!({"documents": program("k-1"), "own": {"command": "own"}})),
+            read(App::GeminiCli, json!({"docs": program("k-2"), "lin": {"httpUrl": linear}})),
+            read(App::OpenCode, json!({"line": {"type": "remote", "url": linear}})),
+        ];
+        let groups = merged(&imports);
+        let shown: Vec<(String, Vec<&str>)> = groups
+            .iter()
+            .map(|g| (g.label(), g.found.iter().map(|f| f.name.as_str()).collect()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("In Claude Code and Cursor".to_owned(), vec!["docs"]),
+                ("In Claude Code, Gemini CLI and OpenCode".to_owned(), vec!["linear"]),
+                ("In Cursor".to_owned(), vec!["own"]),
+                ("In Gemini CLI".to_owned(), vec!["docs"]),
+            ]
         );
-        next.push(program("git", true));
-        let moved = codex_library(&text, "/new/trunkr-askpass", &next).unwrap().text.unwrap();
-        let doc: DocumentMut = moved.parse().unwrap();
-        assert_eq!(doc["mcp_servers"]["git"]["command"].as_str(), Some("/new/trunkr-askpass"));
-        assert_eq!(doc["mcp_servers"]["mine"]["command"].as_str(), Some("my-server"));
-        // The library emptied: every entry of Trunkr's goes, the user's stays.
-        let emptied = codex_library(&text, "/app/trunkr-askpass", &[]).unwrap().text.unwrap();
-        let doc: DocumentMut = emptied.parse().unwrap();
-        let listed: Vec<&str> =
-            doc["mcp_servers"].as_table().unwrap().iter().map(|(k, _)| k).collect();
-        assert_eq!(listed, ["mine"]);
-        // Nothing to add to a file that is not there: nothing written.
-        assert_eq!(codex_library("", "/h", &[]).unwrap().text, None);
-        assert!(codex_library("", "/h", &[program("git", true)]).unwrap().text.is_some());
-        assert!(codex_library("not [ toml", "/h", &library).is_err());
-        assert!(codex_library("mcp_servers = 3\n", "/h", &library).is_err());
-        assert!(!codex_has_library("not [ toml", "/h", &library));
-    }
-
-    /// The launchers from before the rename pass on today's variables after the same click, and a
-    /// server whose id became Trunkr's own is named by its new one.
-    #[test]
-    fn codexs_former_launchers_are_put_right() {
-        use crate::names::{OLD_TOOLS_SOCK_VAR, OLD_TOOLS_TOKEN_VAR};
-        let entry = |id: &str| {
-            format!(
-                "[mcp_servers.{id}]\ncommand = \"/old/helper\"\nargs = [\"--mcp-run\", \"{id}\"]\n\
-                 env_vars = [\"{OLD_TOOLS_SOCK_VAR}\", \"{OLD_TOOLS_TOKEN_VAR}\"]\n"
-            )
+        assert_eq!(groups[1].agents().collect::<Vec<_>>(), ["claude", "gemini", "opencode"]);
+        let Planned::Program { secrets, .. } = &groups[0].found[0].planned else { panic!() };
+        assert_eq!(secrets, &[("KEY".to_owned(), "k-1".to_owned())], "the key one of them has");
+        // Which of the installed ones an agent has already.
+        let seal = |key: &str| Ok(format!("sealed:{key}"));
+        let install = |found: &Found| {
+            found.planned.clone().server(found.name.clone(), "x".into(), None, seal).unwrap()
         };
-        let config = entry("git") + &entry("trunkr-about");
-        let library = [program("git", true), program("trunkr-about-1", true)];
-        // The same program, so only the variables tell.
-        assert!(!codex_has_library(&config, "/old/helper", &library[..1]));
-        let text = codex_library(&config, "/new/helper", &library).unwrap().text.unwrap();
-        assert!(!text.contains(OLD_TOOLS_SOCK_VAR) && !text.contains(OLD_TOOLS_TOKEN_VAR));
-        assert!(codex_has_library(&text, "/new/helper", &library));
-        let doc: DocumentMut = text.parse().unwrap();
-        let listed: Vec<&str> =
-            doc["mcp_servers"].as_table().unwrap().iter().map(|(k, _)| k).collect();
-        assert_eq!(listed, ["git", "trunkr-about-1"]);
-    }
-
-    /// #631: a server of the user's own with a library server's name is left alone, and so is
-    /// Trunkr's own entry for its tools.
-    #[test]
-    fn codex_keeps_a_server_of_the_users_with_the_same_name() {
-        let own = codex_config("", "/app/trunkr-askpass").unwrap().unwrap();
-        let config =
-            format!("{own}\n[mcp_servers.git]\ncommand = \"git-mcp\"\nargs = [\"serve\"]\n");
-        let library = [program("git", true), program("time", true)];
-        let change = codex_library(&config, "/app/trunkr-askpass", &library).unwrap();
-        assert_eq!(change.taken, ["git"]);
-        let doc: DocumentMut = change.text.unwrap().parse().unwrap();
-        assert_eq!(doc["mcp_servers"]["git"]["command"].as_str(), Some("git-mcp"));
-        let tools = &doc["mcp_servers"][PLUGIN];
-        assert_eq!(tools["args"].as_array().unwrap().len(), 2, "Trunkr's own tools stay");
-        assert!(doc["mcp_servers"].get("time").is_some());
-        // An entry named for one server that launches another is not Trunkr's as it stands.
-        let crossed = "[mcp_servers.time]\ncommand = \"/h\"\nargs = [\"--mcp-run\", \"git\"]\n";
-        let fixed = codex_library(crossed, "/h", &[program("time", true)]).unwrap().text.unwrap();
-        let doc: DocumentMut = fixed.parse().unwrap();
-        let args = doc["mcp_servers"]["time"]["args"].as_array().unwrap();
-        assert_eq!(args.get(1).and_then(|a| a.as_str()), Some("time"));
+        let servers = [install(&groups[0].found[0]), install(&groups[1].found[0])];
+        let own = own_entries(&imports, &servers);
+        let own: Vec<(&str, &str)> = own.iter().map(|(id, agent)| (id.as_str(), *agent)).collect();
+        assert_eq!(
+            own,
+            [
+                ("docs", "claude"),
+                ("linear", "claude"),
+                ("docs", "gemini"),
+                ("linear", "gemini"),
+                ("linear", "opencode"),
+            ]
+        );
     }
 }

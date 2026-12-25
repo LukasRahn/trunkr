@@ -7,14 +7,18 @@ use gpui::{App, Context, Div, Entity, ScrollHandle, SharedString, Window, div, p
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::library_items::Kind;
 use trunkr_core::library_scope::{ForProjects, Scope};
+use trunkr_core::mcp_targets::way;
 use trunkr_ui::{Button, ButtonVariant, Checkbox, ScrollArea, chrome, hsla, segmented};
 
 use super::field_label;
 use crate::workspace::Workspace;
 
-/// The agents that get servers from Trunkr, as their catalog has them.
-pub(super) const AGENTS: [(&str, &str); 3] =
-    [("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode")];
+/// The agents that get servers from Trunkr, in the order of their catalog: id and name.
+fn served() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let agents = trunkr_core::agents::AGENTS.iter().filter(|def| way(def.id).is_some());
+    agents.map(|def| (def.id, def.name))
+}
+
 /// How high a dialog's list of projects gets before it scrolls.
 const PROJECTS_MAX: f32 = 168.0;
 
@@ -56,12 +60,22 @@ pub(super) fn agents(
     cx: &App,
 ) -> Vec<(&'static str, &'static str)> {
     if kind.is_some() {
-        return AGENTS[..1].to_vec();
+        return served().filter(|(id, _)| *id == "claude").collect();
     }
-    let found = crate::agents::found(cx);
-    let here = |id: &str| found.iter().any(|(def, _)| def.id == id);
-    let any = AGENTS.iter().any(|(id, _)| here(id));
-    AGENTS.into_iter().filter(|(id, _)| !any || here(id) || !scope.for_agent(id)).collect()
+    let any = served().any(|(id, _)| here(id, cx));
+    served().filter(|(id, _)| !any || here(id, cx) || !scope.for_agent(id)).collect()
+}
+
+/// Whether agent `id` was found on this computer.
+pub(super) fn here(id: &str, cx: &App) -> bool {
+    crate::agents::found(cx).iter().any(|(def, _)| def.id == id)
+}
+
+/// The names of the agents here that read a skill from the shared folder.
+pub(super) fn readers(cx: &App) -> Vec<&'static str> {
+    let all = trunkr_core::agents::AGENTS.iter();
+    let readers = all.filter(|def| crate::shared_skills::READERS.contains(&def.id));
+    readers.filter(|def| here(def.id, cx)).map(|def| def.name).collect()
 }
 
 /// What of the agents and the projects gets an entry, where that is not everything (`None`).

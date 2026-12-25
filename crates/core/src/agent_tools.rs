@@ -57,7 +57,8 @@ pub const TOOL_VARS: [&str; 6] = [
 
 /// A pane's way to the app, its address and its token, as `var` reads the environment: by the
 /// names of today, else by the former ones, which a pane that kept running still has. Never one of
-/// each: they would be two apps'.
+/// each: they would be two apps'. An empty one counts as not there: outside a pane Gemini CLI
+/// hands them on so.
 pub fn way_to_app(var: impl Fn(&str) -> Option<String>) -> Option<(String, String)> {
     let former = (names::OLD_TOOLS_SOCK_VAR, names::OLD_TOOLS_TOKEN_VAR);
     names::first_pair([(SOCK_VAR, TOKEN_VAR), former], var)
@@ -244,9 +245,9 @@ pub fn codex_config(config: &str, helper: &str) -> Result<Option<String>, String
         let servers = doc["mcp_servers"].as_table_like_mut().ok_or_else(refused)?;
         let mut changed = false;
         if let Some(entry) = servers.get(PLUGIN) {
-            // A server of the library that had the name before it was Trunkr's: `codex_library`
+            // A server of the Library that had the name before it was Trunkr's: `mcp_targets`
             // names it by its new id.
-            if crate::mcp_import::launched(entry).is_some() {
+            if crate::mcp_targets::launches(entry) {
                 servers.remove(PLUGIN);
                 changed = true;
             } else if !is_codex_entry(entry) {
@@ -1510,6 +1511,33 @@ pub fn handle_about(
                 "isError": outcome.is_error
             })
         }
+        _ => return Some(error(id, -32601, "Method not found")),
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
+}
+
+/// The answer to the JSON-RPC message `line` of a Library server that has nothing to run where its
+/// agent is ([`crate::mcp_library::Spawn::Nothing`]): it offers no tools.
+pub fn handle_nothing(line: &str) -> Option<String> {
+    let Ok(msg) = serde_json::from_str::<Value>(line) else {
+        return Some(error(&Value::Null, -32700, "Parse error"));
+    };
+    let Some(obj) = msg.as_object() else {
+        return Some(error(&Value::Null, -32600, "Invalid request"));
+    };
+    let method = obj.get("method").and_then(Value::as_str)?;
+    let id = obj.get("id").filter(|id| !id.is_null())?;
+    let result = match method {
+        "initialize" => {
+            let asked = obj.get("params").and_then(|p| p.get("protocolVersion")?.as_str());
+            json!({
+                "protocolVersion": asked.filter(|v| PROTOCOLS.contains(v)).unwrap_or(NEWEST),
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "trunkr-library", "version": "1"}
+            })
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": []}),
         _ => return Some(error(id, -32601, "Method not found")),
     };
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())

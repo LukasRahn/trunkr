@@ -900,7 +900,13 @@ pub struct Installed {
     pub at: Option<u64>,
     /// Which projects get it (and which agents: Claude Code or none).
     pub scope: Scope,
+    /// A skill that was copied to `~/.agents/skills` too, for the agents that read that folder: a
+    /// digest of what was copied.
+    pub shared: Option<String>,
 }
+
+/// The key of [`Installed::shared`].
+const SHARED: &str = "shared";
 
 /// The texts of the list at `key`, each fit to show on a line.
 fn lines_of(v: &Value, key: &str) -> Vec<String> {
@@ -931,6 +937,7 @@ impl Installed {
             brings: item.brings(),
             at: None,
             scope: Scope::default(),
+            shared: None,
         }
     }
 
@@ -946,6 +953,11 @@ impl Installed {
             brings: lines_of(v, "brings"),
             at: v.get("at").and_then(Value::as_u64),
             scope: Scope::from_json(v),
+            shared: v
+                .get(SHARED)
+                .and_then(|shared| text(shared, "sha"))
+                .filter(|sha| kind == Kind::Skill && sha256_ok(sha))
+                .map(str::to_owned),
         })
     }
 
@@ -970,6 +982,9 @@ impl Installed {
             out.insert("at".into(), json!(at));
         }
         self.scope.put(&mut out);
+        if let Some(sha) = &self.shared {
+            out.insert(SHARED.into(), json!({"sha": sha}));
+        }
         Value::Object(out)
     }
 
@@ -1675,7 +1690,8 @@ mod tests {
 
     #[test]
     fn what_is_installed_comes_back_and_names_its_folders() {
-        let pdf = Installed::of(&one(Kind::Skill, skill()).unwrap());
+        let mut pdf = Installed::of(&one(Kind::Skill, skill()).unwrap());
+        pdf.shared = Some("ab".repeat(32));
         let tools = Installed::of(&one(Kind::Plugin, plugin()).unwrap());
         let settings = json!({
             Kind::Skill.key(): to_setting(std::slice::from_ref(&pdf)),

@@ -33,7 +33,13 @@ pub(in crate::workspace) fn size_of(item: &Item) -> String {
 
 pub(super) fn ask_remove(kind: Kind, id: String, title: String, window: &mut Window, cx: &mut App) {
     let title = format!("Remove {title}?");
-    let body = "Claude Code started from now on no longer has it. Its files are deleted.";
+    let copied = super::installed_of(kind, &id, cx).is_some_and(|item| item.shared.is_some());
+    let body = match copied {
+        true => {
+            "Agents started from now on no longer have it. Its files are deleted, the copy in ~/.agents/skills too."
+        }
+        false => "Claude Code started from now on no longer has it. Its files are deleted.",
+    };
     confirm(window, cx, title, body, "Remove", "Cancel", move |remove, _, cx| {
         if remove {
             lib::remove(cx, kind, &id);

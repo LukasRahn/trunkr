@@ -16,7 +16,7 @@ mod items;
 mod restart;
 mod scope;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::{
@@ -30,6 +30,7 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::library_items::{Installed, Item, Kind};
 use trunkr_core::library_scope::Scope;
+use trunkr_core::mcp_import::{merged, own_entries};
 use trunkr_core::mcp_library::{Entry, Server};
 use trunkr_core::mcp_registry;
 use trunkr_ui::{
@@ -47,6 +48,7 @@ use crate::config::AppConfig;
 use crate::icons::icon;
 use crate::library_items::{self as lib, Lists};
 use crate::mcp_library::{self as app, McpCatalog, McpTests};
+use crate::shared_skills::{self, Copied};
 
 // The Library on the part left on, or on one of its parts, and its dialogs; for a script too.
 actions!(library, [OpenLibrary, OpenServers, OpenSkills, OpenPlugins, ImportServers, AddServer]);
@@ -139,6 +141,10 @@ struct Health {
     locked: HashSet<String>,
     /// Skills and plugins whose files are gone.
     gone: HashSet<(Kind, String)>,
+    /// Servers an agent (by its id) has in its own settings too.
+    own: HashSet<(String, &'static str)>,
+    /// How the copies of skills for the other agents are.
+    copied: HashMap<String, Copied>,
 }
 
 /// The MCP Registry's answer to the search, as the page shows it.
@@ -180,6 +186,8 @@ pub(super) struct LibraryPage {
     health: Health,
     /// How many servers the other apps here have, for an empty Library's import.
     elsewhere: usize,
+    /// What came of the last click on a skill's copy for the other agents, by the skill's id.
+    copy_said: Option<(String, String)>,
     /// The look for both; a newer one replaces it.
     _look: Task<()>,
     /// What the MCP Registry answered the search (#637), and what asks it.
@@ -194,6 +202,7 @@ impl LibraryPage {
     fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         app::open(cx);
         lib::open(cx);
+        crate::agent_files::first_look(cx);
         let search = cx.new(|cx| {
             let placeholder = "Search the Library".into();
             let opts = TextFieldOptions { placeholder, ..Default::default() };
@@ -238,6 +247,7 @@ impl LibraryPage {
             stock: Stock::now(cx),
             health: Health::default(),
             elsewhere: 0,
+            copy_said: None,
             _look: Task::ready(()),
             registry: Registry::default(),
             ask: app::ask_registry,
@@ -279,7 +289,9 @@ impl LibraryPage {
 
     fn open(&mut self, mine: Mine, cx: &mut Context<Self>) {
         self.detail = Some(mine);
+        self.copy_said = None;
         self.detail_scroll.set_offset(Point::default());
+        self.look(cx);
         cx.notify();
     }
 
@@ -292,19 +304,24 @@ impl LibraryPage {
         self.workspace.upgrade().map_or_else(Vec::new, |ws| scope::places(ws.read(cx)))
     }
 
-    /// What of the installed entries does not work, and what other apps have for an empty
-    /// Library: read off the window's thread. The addresses are asked once per run.
+    /// What of the installed entries does not work, and what other apps have, for an empty Library
+    /// and beside a server's details: read off the window's thread. The addresses are asked once
+    /// per run.
     fn look(&mut self, cx: &mut Context<Self>) {
         app::ask_addresses(cx);
         let (locked, gone) = (app::locked(cx), lib::gone(cx));
-        let empty = self.installed_count(cx) == 0;
+        let copied = shared_skills::look(cx);
+        let wanted = self.installed_count(cx) == 0 || matches!(self.detail, Some(Mine::Server(_)));
+        let servers = app::servers(cx);
         let elsewhere = cx.background_executor().spawn(async move {
-            let apps = if empty { app::found_elsewhere() } else { Vec::new() };
-            apps.iter().map(|app| app.import.found.len()).sum::<usize>()
+            let apps = if wanted { app::found_elsewhere() } else { Vec::new() };
+            let count = merged(&apps).iter().map(|group| group.found.len()).sum::<usize>();
+            (count, own_entries(&apps, &servers).into_iter().collect())
         });
         self._look = cx.spawn(async move |page, cx| {
-            let health = Health { locked: locked.await, gone: gone.await };
-            let elsewhere = elsewhere.await;
+            let (elsewhere, own) = elsewhere.await;
+            let (locked, gone) = (locked.await, gone.await);
+            let health = Health { locked, gone, own, copied: copied.await };
             let _ = page.update(cx, |page, cx| {
                 (page.health, page.elsewhere) = (health, elsewhere);
                 cx.notify();
@@ -457,7 +474,7 @@ impl LibraryPage {
         let import = MenuItem::item("Import\u{2026}", dialogs::ask_import);
         let items = vec![
             custom.tip("A command or an address of your own"),
-            import.tip("The servers Claude Code, Claude Desktop, Cursor and Codex have here"),
+            import.tip("The servers other apps have here: Claude Code, Codex, Cursor and more"),
         ];
         open_dropdown(window, cx, MenuFamily::Floating, window.mouse_position(), items);
     }

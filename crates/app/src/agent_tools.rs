@@ -33,7 +33,7 @@ use trunkr_core::agent_tools::{
 };
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::PaneId;
-use trunkr_core::mcp_library::{self, FAILED, SPAWN, Server};
+use trunkr_core::mcp_library::{self, FAILED, SPAWN, Server, Spawn};
 use zeroize::Zeroizing;
 
 /// Opens a secret the config holds sealed: a library server's key (#629).
@@ -677,73 +677,28 @@ pub fn claude_has_former_rules(dir: &Path) -> bool {
     })
 }
 
-/// Whether Codex's config has the MCP library's `servers` as a click on the button would leave
-/// them (#631). No file counts as up to date when there is nothing to write into one.
-pub fn codex_has_library(servers: &[Server]) -> bool {
-    let helper = app_helper();
-    let Some(helper) = helper.as_deref().and_then(Path::to_str) else { return true };
-    let text = codex_text().unwrap_or_default();
-    trunkr_core::mcp_import::codex_has_library(&text, helper, servers)
-}
-
 /// What a click wrote into Codex's config.
 pub struct CodexWritten {
     /// Whether the file changed; `false`: it was as it should be.
     pub changed: bool,
     /// The file, as the user knows its path.
     pub file: PathBuf,
-    /// Library servers Codex has another server named as, which were left alone (#631).
-    pub taken: Vec<String>,
 }
 
-/// Trunkr's server added to Codex's config (#445), and with `library` the MCP library's
-/// servers as they are now (#631: the programs switched on added, the ones that left removed),
-/// the user's own text kept. Only on the user's click: the file is Codex's. A link (dotfiles)
-/// stays a link: its target is written. One that leads nowhere is not touched.
-pub fn add_tools_to_codex(library: Option<&[Server]>) -> Result<CodexWritten, String> {
+/// Trunkr's server added to Codex's config (#445), the user's own text kept. Only on the user's
+/// click: the file is Codex's. The Library's servers in it are `crate::agent_files`'.
+pub fn add_tools_to_codex() -> Result<CodexWritten, String> {
     let helper = app_helper().ok_or("Trunkr's helper is not beside the app.")?;
-    let helper = helper.to_str().ok_or("The helper's path is not plain text.")?.to_owned();
+    let helper = helper.to_str().ok_or("The helper's path is not plain text.")?;
     let file = codex_config_path().ok_or("No home folder to find Codex's config in.")?;
-    write_codex(&file, &helper, library)
+    Ok(CodexWritten { changed: write_codex(&file, helper)?, file })
 }
 
-/// [`add_tools_to_codex`] for the config at `path`, with `helper` as the server's program.
-fn write_codex(
-    path: &Path,
-    helper: &str,
-    library: Option<&[Server]>,
-) -> Result<CodexWritten, String> {
-    if fs::symlink_metadata(path).is_ok() && !path.exists() {
-        return Err(format!("{} is a link to nothing: Trunkr left it alone.", path.display()));
-    }
-    // A link's target is written; the message names the path as the user knows it.
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    // The toast gets a short sentence; the OS error goes to the log.
-    let failed = |what: &str, e: io::Error| {
-        log::warn!("Codex's config {}: {what}: {e}", target.display());
-        format!("Could not {what} Codex's config")
-    };
-    let now = match fs::read_to_string(&target) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(failed("read", e)),
-    };
-    let with_tools = trunkr_core::agent_tools::codex_config(&now, helper)?;
-    let (next, taken) = match library {
-        None => (with_tools, Vec::new()),
-        Some(servers) => {
-            let text = with_tools.as_deref().unwrap_or(&now);
-            let change = trunkr_core::mcp_import::codex_library(text, helper, servers)?;
-            (change.text.or(with_tools), change.taken)
-        }
-    };
-    let file = path.to_path_buf();
-    let Some(next) = next else { return Ok(CodexWritten { changed: false, file, taken }) };
-    if let Some(dir) = target.parent() {
-        fs::create_dir_all(dir).map_err(|e| failed("make a folder for", e))?;
-    }
-    write_atomic(&target, next.as_bytes()).map_err(|e| failed("write", e))?;
-    Ok(CodexWritten { changed: true, file, taken })
+/// [`add_tools_to_codex`] for the config at `path`, with `helper` as the server's program; whether
+/// that changed it.
+fn write_codex(path: &Path, helper: &str) -> Result<bool, String> {
+    let change = |now: &str| trunkr_core::agent_tools::codex_config(now, helper);
+    crate::agent_files::rewrite(path, "Codex's config.toml", change)
 }
 
 /// The plugin's files in `dir`, each written only when it differs: its manifest, and `mcp_json`
@@ -787,7 +742,8 @@ fn handler(
             let told = mcp_library::spawn_reply(&servers, &project, args, |sealed| {
                 open(sealed).map(|key| key.as_str().to_owned())
             });
-            if let Some(id) = args.get("id").and_then(|id| id.as_str()).filter(|_| !told.is_error) {
+            let runs = matches!(mcp_library::parse_spawn(&told.text), Some(Spawn::Program { .. }));
+            if let Some(id) = args.get("id").and_then(|id| id.as_str()).filter(|_| runs) {
                 let _ = library.starts.0.try_send((id.to_owned(), None));
             }
             return told;
@@ -1147,9 +1103,12 @@ mod tests {
             let said = handler(1, TOOLS_ON, &json!({}));
             assert_eq!(said, Outcome::ok(if tools_on { "on" } else { "off" }));
             let told = handler(1, SPAWN, &mcp_library::spawn_args("obsidian"));
-            let spawn = mcp_library::parse_spawn(&told.text).expect("a command");
-            assert_eq!((spawn.command.as_str(), spawn.args.len()), ("npx", 2));
-            assert_eq!(spawn.env, [("API_KEY".to_owned(), "sk-1".to_owned())]);
+            let Some(Spawn::Program { command, args, env }) = mcp_library::parse_spawn(&told.text)
+            else {
+                panic!("no command: {}", told.text)
+            };
+            assert_eq!((command.as_str(), args.len()), ("npx", 2));
+            assert_eq!(env, [("API_KEY".to_owned(), "sk-1".to_owned())]);
         }
         // Its row in the Library hears of a start, and of one that failed.
         handler(1, FAILED, &mcp_library::failed_args("obsidian", "no npx"));
@@ -1159,21 +1118,25 @@ mod tests {
         let started = ("obsidian".to_owned(), None);
         let failed = ("obsidian".to_owned(), Some("Did not start: no npx".to_owned()));
         assert_eq!(starts, [started.clone(), started, failed]);
-        assert!(handler(1, SPAWN, &mcp_library::spawn_args("off")).is_error);
-        assert!(handler(1, SPAWN, &mcp_library::spawn_args("gone")).is_error);
+        let runs = |pane: PaneId, id: &str| {
+            let told = handler(pane, SPAWN, &mcp_library::spawn_args(id));
+            assert!(!told.is_error, "{}", told.text);
+            mcp_library::parse_spawn(&told.text) != Some(Spawn::Nothing)
+        };
+        assert!(!runs(1, "off") && !runs(1, "gone"));
         assert!(library.starts.1.is_empty(), "nothing started");
         // A pane of another project is not told how to start this one (#630), at the next start
         // after a change of its projects as well.
         library.projects().insert(2, vec!["shop".to_owned(), "agents".to_owned()]);
-        assert!(!handler(2, SPAWN, &mcp_library::spawn_args("obsidian")).is_error);
+        assert!(runs(2, "obsidian"));
         *library.lock() = vec![only("obsidian", &["docs"])];
-        assert!(handler(2, SPAWN, &mcp_library::spawn_args("obsidian")).is_error);
+        assert!(!runs(2, "obsidian"));
         *library.lock() = vec![only("obsidian", &["agents"])];
-        assert!(!handler(2, SPAWN, &mcp_library::spawn_args("obsidian")).is_error);
-        assert!(handler(1, SPAWN, &mcp_library::spawn_args("obsidian")).is_error, "no project");
+        assert!(runs(2, "obsidian"));
+        assert!(!runs(1, "obsidian"), "no project");
         // Removed: the very next start gets nothing.
         library.lock().clear();
-        assert!(handler(1, SPAWN, &mcp_library::spawn_args("obsidian")).is_error);
+        assert!(!runs(1, "obsidian"));
         assert!(rx.try_recv().is_err(), "the window was asked");
     }
 
@@ -1509,8 +1472,8 @@ mod tests {
         assert_eq!(next.project_plugin(&docs), Some(of_docs));
     }
 
-    /// The entries from before the rename are replaced by the same click: Trunkr's own and the
-    /// library's, and one a server had that now goes by another id.
+    /// Trunkr's own entry from before the rename is replaced by the same click, and a server of
+    /// the Library that had today's name goes, as it goes by another id now.
     #[test]
     fn a_click_replaces_codexs_former_entries() {
         use names::{OLD_TOOLS_PLUGIN, OLD_TOOLS_SOCK_VAR, OLD_TOOLS_TOKEN_VAR};
@@ -1525,21 +1488,18 @@ mod tests {
         let own = "\"--mcp\", \"stdio\"";
         let was = "model = \"gpt-6\"\n\n".to_owned()
             + &entry(OLD_TOOLS_PLUGIN, own)
-            + &entry("trunkr", "\"--mcp-run\", \"trunkr\"")
-            + &entry("git", "\"--mcp-run\", \"git\"");
+            + &entry("trunkr", "\"--mcp-run\", \"trunkr\"");
         fs::write(&file, &was).unwrap();
         let helper = "/app/trunkr-askpass";
-        let library = vec![library_server("trunkr-1", true), library_server("git", true)];
-        assert!(write_codex(&file, helper, Some(&library)).unwrap().changed);
+        assert_eq!(write_codex(&file, helper), Ok(true));
         let text = fs::read_to_string(&file).unwrap();
         assert!(text.starts_with("model = \"gpt-6\"\n"), "{text}");
-        assert_eq!(text.matches("[mcp_servers.").count(), 3, "{text}");
-        assert_eq!(text.matches(helper).count(), 3, "{text}");
-        for gone in [OLD_TOOLS_PLUGIN, OLD_TOOLS_SOCK_VAR, OLD_TOOLS_TOKEN_VAR] {
+        assert_eq!(text.matches("[mcp_servers.").count(), 1, "{text}");
+        assert_eq!(text.matches(helper).count(), 1, "{text}");
+        for gone in [OLD_TOOLS_PLUGIN, OLD_TOOLS_SOCK_VAR, OLD_TOOLS_TOKEN_VAR, "--mcp-run"] {
             assert!(!text.contains(gone), "{gone}: {text}");
         }
-        assert!(text.contains("\"--mcp-run\", \"trunkr-1\""), "{text}");
-        assert!(!write_codex(&file, helper, Some(&library)).unwrap().changed, "written twice");
+        assert_eq!(write_codex(&file, helper), Ok(false), "written twice");
     }
 
     /// Claude Code keeps "don't ask again" in the project's own file: both files of a folder
@@ -1558,36 +1518,6 @@ mod tests {
         fs::write(claude.join("settings.local.json"), &rules).unwrap();
         assert!(claude_has_former_rules(&claude));
         assert_eq!(fs::read_to_string(claude.join("settings.local.json")).unwrap(), rules);
-    }
-
-    /// #631: a click writes Trunkr's own entry and the library's programs into Codex's config,
-    /// a second click changes nothing, and a server that left goes with the next one. Without
-    /// the library the file gets Trunkr's own entry alone, as before.
-    #[test]
-    fn a_click_writes_the_library_into_codexs_config() {
-        let home = tempfile::tempdir().unwrap();
-        let file = home.path().join(".codex").join("config.toml");
-        let helper = "/app/trunkr-askpass";
-        let library = vec![library_server("git", true), library_server("off", false)];
-        let written = write_codex(&file, helper, Some(&library)).unwrap();
-        assert!(written.changed && written.taken.is_empty());
-        assert_eq!(written.file, file);
-        let text = fs::read_to_string(&file).unwrap();
-        let own = format!("[mcp_servers.{}]", names::TOOLS_PLUGIN);
-        for entry in [own.as_str(), "[mcp_servers.git]", "\"--mcp-run\", \"git\""] {
-            assert!(text.contains(entry), "{entry} is missing: {text}");
-        }
-        assert!(!text.contains("mcp_servers.off") && !text.contains("sk-1"), "{text}");
-        assert!(!write_codex(&file, helper, Some(&library)).unwrap().changed, "written twice");
-        // Git removed from the library: its entry goes, Trunkr's own stays.
-        assert!(write_codex(&file, helper, Some(&[])).unwrap().changed);
-        let text = fs::read_to_string(&file).unwrap();
-        assert!(text.contains(&own) && !text.contains("mcp_servers.git"));
-        // Without the library: Trunkr's own entry alone.
-        let plain = home.path().join("plain.toml");
-        assert!(write_codex(&plain, helper, None).unwrap().changed);
-        let text = fs::read_to_string(&plain).unwrap();
-        assert!(text.contains(&own) && !text.contains("--mcp-run"), "{text}");
     }
 
     #[test]

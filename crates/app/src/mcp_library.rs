@@ -20,9 +20,9 @@ use trunkr_config::atomic::write_atomic;
 use trunkr_core::agent_tools::{HELPER_VAR, Outcome, SOCK_VAR, TOKEN_VAR};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::library_scope::Scope;
-use trunkr_core::mcp_import::{self, Found, Import};
+use trunkr_core::mcp_import::{App as OtherApp, Group, Import};
 use trunkr_core::mcp_library::{
-    self as library, CATALOG_FILE, CATALOG_URL, Catalog, MAX_CATALOG, RUNNERS, Run, Server,
+    self as library, CATALOG_FILE, CATALOG_URL, Catalog, MAX_CATALOG, RUNNERS, Run, Server, Spawn,
 };
 use trunkr_core::mcp_probe::{self as probe, Heard, PROBE_SECS, Verdict};
 use trunkr_core::names;
@@ -196,15 +196,19 @@ pub fn servers(cx: &App) -> Vec<Server> {
     library::servers(crate::config::settings(cx))
 }
 
-/// `servers` in place of the installed ones, with who gets each.
-fn save(cx: &mut App, servers: &[Server]) {
+/// `servers` in place of the installed ones, with who gets each, on the user's click: an agent
+/// that reads its servers from a file of its own has them in there with it, where the user agreed
+/// to that.
+fn save(cx: &mut App, list: &[Server]) {
+    let before = servers(cx);
     crate::config::update(cx, |config| {
         let mut next = config.clone();
         if let Some(settings) = next.get_mut("settings").and_then(|s| s.as_object_mut()) {
-            library::put_servers(settings, servers);
+            library::put_servers(settings, list);
         }
         next
     });
+    crate::agent_files::follow(cx, &before, list);
 }
 
 /// `server` joins the installed ones; one of its id is replaced.
@@ -469,24 +473,25 @@ fn ask_address(url: &str) -> Verdict {
 fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdict {
     // Switched off or for some projects alone, it is tested all the same.
     let told = told(server, open);
-    let Some(run) = library::parse_spawn(&told.text).filter(|_| !told.is_error) else {
+    let Some(Spawn::Program { command, args, env }) =
+        library::parse_spawn(&told.text).filter(|_| !told.is_error)
+    else {
         return Verdict::Failed(probe::one_line(&told.text));
     };
     let path = std::env::var("PATH").unwrap_or_default();
-    let Some(program) = library::program_path(&run.command, &path, cfg!(windows), Path::is_file)
-    else {
-        return Verdict::Failed(match library::needs(&run.command) {
-            Some(needs) => format!("{} was not found: it needs {needs}", run.command),
-            None => format!("{} was not found", run.command),
+    let Some(program) = library::program_path(&command, &path, cfg!(windows), Path::is_file) else {
+        return Verdict::Failed(match library::needs(&command) {
+            Some(needs) => format!("{command} was not found: it needs {needs}"),
+            None => format!("{command} was not found"),
         });
     };
     let mut env: Vec<(String, Option<String>)> =
-        run.env.into_iter().map(|(k, v)| (k, Some(v))).collect();
+        env.into_iter().map(|(k, v)| (k, Some(v))).collect();
     // Never the way into a Trunkr this app was started from, of either name.
     let ways_in = [HELPER_VAR, SOCK_VAR, TOKEN_VAR].into_iter().chain(names::OLD_VARS);
     env.extend(ways_in.map(|key| (key.to_owned(), None)));
     let cwd = trunkr_config::paths::home_dir().unwrap_or_else(std::env::temp_dir);
-    let running = match spawn(&Launch { program, args: run.args }, &cwd, &env) {
+    let running = match spawn(&Launch { program, args }, &cwd, &env) {
         Ok(running) => running,
         Err(e) => return Verdict::Failed(format!("Did not start: {e}")),
     };
@@ -529,58 +534,59 @@ fn exit_words(said: &str) -> String {
     }
 }
 
-/// Another app's servers, for an import (#631): the app's name, and what its config holds.
-pub struct OtherApp {
-    pub app: &'static str,
-    pub import: Import,
-}
-
-/// Where the other apps keep their servers on this computer.
-fn sources() -> Vec<(&'static str, Option<PathBuf>, bool)> {
-    let home = trunkr_config::paths::home_dir();
-    let at = |rest: &[&str]| home.as_ref().map(|h| rest.iter().fold(h.clone(), |p, r| p.join(r)));
-    let desktop = trunkr_config::paths::config_dir()
-        .map(|c| c.join("Claude").join("claude_desktop_config.json"));
-    vec![
-        ("Claude Code", at(&[".claude.json"]), false),
-        ("Claude Desktop", desktop, false),
-        ("Cursor", at(&[".cursor", "mcp.json"]), false),
-        ("Codex", crate::agent_tools::codex_config_path(), true),
-    ]
-}
-
-/// What `text`, a config of `app`, holds for an import (`toml`: Codex's `config.toml`).
-fn read_source(app: &'static str, text: &str, toml: bool) -> OtherApp {
-    let import = if toml { mcp_import::from_codex(text) } else { mcp_import::from_json(text) };
-    OtherApp { app, import }
+/// Where `app` keeps the user's own servers on this computer, the first of these that is there.
+fn files_of(app: OtherApp) -> Vec<PathBuf> {
+    let Some(home) = trunkr_config::paths::home_dir() else { return Vec::new() };
+    let homes = crate::agents::system_homes();
+    match app {
+        OtherApp::ClaudeCode => vec![home.join(".claude.json")],
+        OtherApp::ClaudeDesktop => {
+            let config = trunkr_config::paths::config_dir().into_iter();
+            config.map(|c| c.join("Claude").join("claude_desktop_config.json")).collect()
+        }
+        OtherApp::Cursor => vec![home.join(".cursor").join("mcp.json")],
+        OtherApp::Codex => vec![homes.codex.join("config.toml")],
+        OtherApp::GeminiCli => vec![homes.gemini.join("settings.json")],
+        OtherApp::OpenCode => ["opencode.json", "opencode.jsonc"]
+            .map(|file| homes.opencode_config.join(file))
+            .to_vec(),
+    }
 }
 
 /// The servers the other apps on this computer have, app by app; an app without a config, or
 /// without a server an import could take or would leave out, is not listed. Their files are only
 /// read.
-pub fn found_elsewhere() -> Vec<OtherApp> {
-    let read = |(app, path, toml): (&'static str, Option<PathBuf>, bool)| {
-        let text = std::fs::read_to_string(path?).ok()?;
-        Some(read_source(app, &text, toml))
+pub fn found_elsewhere() -> Vec<(OtherApp, Import)> {
+    let read = |app: OtherApp| {
+        let text = files_of(app).iter().find_map(|file| std::fs::read_to_string(file).ok())?;
+        Some((app, app.read(&text)))
     };
-    let listed = |s: &OtherApp| !s.import.found.is_empty() || s.import.left_out > 0;
-    sources().into_iter().filter_map(read).filter(listed).collect()
+    let listed =
+        |(_, import): &(_, Import)| !import.found.is_empty() || !import.left_out.is_empty();
+    OtherApp::ALL.into_iter().filter_map(read).filter(listed).collect()
 }
 
-/// Installs `found` as custom servers, each variable sealed; how many, or why the first that
-/// could not be was not. All are sealed before any is added: one that cannot be leaves none in,
-/// so the next Import adds none twice (#908).
-pub fn import(cx: &mut App, found: &[Found]) -> Result<usize, String> {
+/// Installs what `groups` have as custom servers, each variable sealed and each off for the agents
+/// it came from, which have it already; how many, or why the first that could not be was not. All
+/// are sealed before any is added: one that cannot be leaves none in, so the next Import adds none
+/// twice (#908).
+pub fn import(cx: &mut App, groups: &[Group]) -> Result<usize, String> {
     let mut list = servers(cx);
-    for one in found {
-        let id = library::unique_id(&library::slug(&one.name), &list);
-        let planned = one.planned.clone();
-        let mut server = planned.server(id, one.name.clone(), None, |key| seal(cx, key))?;
-        server.at = Some(epoch_now_ms());
-        list.push(server);
+    let had = list.len();
+    for group in groups {
+        for one in &group.found {
+            let id = library::unique_id(&library::slug(&one.name), &list);
+            let planned = one.planned.clone();
+            let mut server = planned.server(id, one.name.clone(), None, |key| seal(cx, key))?;
+            server.at = Some(epoch_now_ms());
+            for agent in group.agents() {
+                server.scope.set_agent(agent, false);
+            }
+            list.push(server);
+        }
     }
     save(cx, &list);
-    Ok(found.len())
+    Ok(list.len() - had)
 }
 
 #[cfg(test)]
@@ -612,25 +618,26 @@ mod tests {
             let platform = trunkr_config::repair::Platform::current();
             let config = trunkr_config::store::ConfigFile::detached(platform);
             cx.set_global(crate::config::AppConfig(config));
-            let address = Found {
-                name: "Docs".into(),
-                planned: library::Planned::Url("https://mcp.example.com/mcp".into()),
+            let read = |app: OtherApp, text: &str| {
+                let import = app.read(text);
+                Group { apps: vec![app, OtherApp::Cursor], found: import.found }
             };
+            let address = read(
+                OtherApp::OpenCode,
+                r#"{"mcp": {"Docs": {"url": "https://mcp.example.com/mcp"}}}"#,
+            );
             // No data folder here, so no keystore: its key cannot be sealed.
-            let keyed = Found {
-                name: "Keyed".into(),
-                planned: library::Planned::Program {
-                    command: "npx".into(),
-                    args: vec!["-y".into(), "keyed-mcp@1.0.0".into()],
-                    env: Vec::new(),
-                    secrets: vec![("API_KEY".into(), "k".into())],
-                },
-            };
+            let keyed = read(
+                OtherApp::GeminiCli,
+                r#"{"mcpServers": {"Keyed": {"command": "npx", "env": {"API_KEY": "k"}}}}"#,
+            );
             assert!(import(cx, &[address.clone(), keyed]).is_err());
             assert!(servers(cx).is_empty(), "the server before the failed one was installed");
             assert_eq!(import(cx, &[address]), Ok(1));
-            let ids: Vec<String> = servers(cx).into_iter().map(|s| s.id).collect();
-            assert_eq!(ids, ["docs"]);
+            let docs = servers(cx).remove(0);
+            assert_eq!(docs.id, "docs");
+            let off: Vec<&str> = docs.scope.agents_off.iter().map(String::as_str).collect();
+            assert_eq!(off, ["opencode"], "it would run there twice");
         });
     }
 
@@ -714,20 +721,5 @@ mod tests {
             "exited with code 1: npm error A complete log of this run can be found in: /x/y.log";
         assert_eq!(exit_words(npm), "exited with code 1: npm could not get or run the package");
         assert_eq!(exit_words("ended"), "ended");
-    }
-
-    /// #631: an import lists what another app's config holds, by the app's name.
-    #[test]
-    fn another_apps_config_is_read_for_an_import() {
-        let json = r#"{"mcpServers": {"docs": {"command": "npx", "args": ["-y", "docs-mcp"]}}}"#;
-        let claude = read_source("Claude Code", json, false);
-        assert_eq!(claude.app, "Claude Code");
-        assert_eq!(claude.import.found[0].planned.line(), "npx -y docs-mcp");
-        let toml = "[mcp_servers.docs]\ncommand = \"uvx\"\nargs = [\"docs-mcp\"]\n";
-        let codex = read_source("Codex", toml, true);
-        assert_eq!(codex.import.found[0].planned.line(), "uvx docs-mcp");
-        assert!(read_source("Cursor", toml, false).import.found.is_empty(), "TOML is no JSON");
-        let apps: Vec<&str> = sources().iter().map(|(app, ..)| *app).collect();
-        assert_eq!(apps, ["Claude Code", "Claude Desktop", "Cursor", "Codex"]);
     }
 }

@@ -38,6 +38,7 @@ pub mod mcp_import;
 pub mod mcp_library;
 pub mod mcp_probe;
 pub mod mcp_registry;
+pub mod mcp_targets;
 pub mod memory_index;
 pub mod memory_note;
 pub mod motion;
