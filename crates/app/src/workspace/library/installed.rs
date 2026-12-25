@@ -7,6 +7,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent,
     SharedString, Window, div, prelude::*, px,
 };
+use trunkr_account::mcp_sign_in::ITSELF;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::library_items::{Installed, Item, Kind};
 use trunkr_core::library_scope::Scope;
@@ -96,10 +97,13 @@ pub(super) fn server_state(
 ) -> State {
     match test {
         Some(None) => State::said("Checking\u{2026}"),
-        // Whom Trunkr cannot sign in to, the agents sign in to themselves.
-        Some(Some(Verdict::SignIn)) if server.signs_in() => match server.signed_in {
-            true => State::bad("Sign in again", Some(Wants::SignIn)),
-            false => State { wants: Some(Wants::SignIn), ..State::said(Verdict::SignIn.line()) },
+        Some(Some(Verdict::SignIn)) => match (server.signs_in(), server.signed_in) {
+            // Whom Trunkr cannot sign in to: no button would help.
+            (false, _) => State::said(ITSELF),
+            (true, true) => State::bad("Sign in again", Some(Wants::SignIn)),
+            (true, false) => {
+                State { wants: Some(Wants::SignIn), ..State::said(Verdict::SignIn.line()) }
+            }
         },
         _ if locked => State::bad("Key can't be read on this device", Some(Wants::Key)),
         Some(Some(verdict)) if verdict.ok() => State::said(good(server, verdict)),

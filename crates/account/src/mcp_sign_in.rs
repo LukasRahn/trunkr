@@ -74,6 +74,14 @@ impl Heard {
         self.0.status().as_u16()
     }
 
+    /// Whether it is one an MCP server gives to a message, and no page for people.
+    fn is_message(&self) -> bool {
+        let kind = self.0.headers().get("content-type").and_then(|kind| kind.to_str().ok());
+        let kind = kind.and_then(|kind| kind.split(';').next()).unwrap_or_default().trim();
+        let message = ["application/json", "text/event-stream"];
+        message.iter().any(|own| own.eq_ignore_ascii_case(kind))
+    }
+
     /// The answer as JSON; `null` for anything else.
     fn json(self) -> Value {
         let mut bytes = Zeroizing::new(Vec::new());
@@ -219,16 +227,17 @@ impl Offer {
     }
 }
 
-/// Asks the server at `url` which sign-in it wants; `None`: it answers without one. An error is the
-/// line that says why there is none to be had here.
+/// Asks the server at `url` which sign-in it wants; `None`: it answers without one and names none.
+/// An error is the line that says why there is none to be had here.
 pub fn discover(url: &str) -> Result<Option<Offer>, String> {
     let asked = send(url, &With::Json(initialize()), MOVES).ok_or(LATER)?;
-    match asked.status() {
-        401 | 403 => {}
-        200..=299 => return Ok(None),
+    let open = match asked.status() {
+        401 | 403 => false,
+        200..=299 if asked.is_message() => true,
+        200..=299 => return Err("Answers, but not as an MCP server".into()),
         status if passing(status) => return Err(LATER.into()),
         status => return Err(format!("Answers with an error (HTTP {status})")),
-    }
+    };
     let challenges = asked.0.headers().get_all("www-authenticate");
     let challenges: Vec<&str> = challenges.iter().filter_map(|c| c.to_str().ok()).collect();
     let at = Url::parse(url).map_err(|_| NOT_SECURE)?;
@@ -246,6 +255,10 @@ pub fn discover(url: &str) -> Result<Option<Offer>, String> {
         if server.is_some() {
             break;
         }
+    }
+    // One that greets everybody may want a sign-in for its tools, and says so there.
+    if open && server.is_none() {
+        return Ok(None);
     }
     let (resource, issuer) = match &server {
         Some(server) => {

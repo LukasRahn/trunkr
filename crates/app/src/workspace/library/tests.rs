@@ -1238,8 +1238,8 @@ fn a_servers_row_says_what_is_up_with_it() {
     assert_eq!(state(&online, Some(Some(works(2))), false), signed);
     online.signed_in = false;
     online.run = Run::Url { url: "https://mcp.example.com/sse".into(), secrets: Vec::new() };
-    let itself = ("Needs sign-in".to_owned(), false, None);
-    assert_eq!(state(&online, wants(), false), itself, "the agents sign in there themselves");
+    let itself = ("Your agent signs in itself".to_owned(), false, None);
+    assert_eq!(state(&online, wants(), false), itself);
     assert_eq!(lacking(Some("uv"), &missing), None);
     assert_eq!(lacking(None, &missing), None, "an address needs nothing here");
 }

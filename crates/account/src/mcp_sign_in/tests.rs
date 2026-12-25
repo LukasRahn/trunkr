@@ -114,6 +114,17 @@ fn a_sign_in_that_does_not_fit_is_refused() {
         assert_eq!(discover(&server.url()), Err(LATER.into()), "{what} {status}");
     }
     assert_eq!(said("mcp", "status", |_| json!(200)), Ok(false), "it wants none");
+    // One that greets everybody and still names a sign-in wants it for its tools.
+    let later = with_sign_in(|asked, place, said| match asked {
+        "mcp" => said["status"] = json!(200),
+        "other" => {
+            *said = json!({"resource": place, "authorization_servers": [format!("{place}/auth")]});
+        }
+        _ => {}
+    });
+    assert_eq!(offer(&later).resource, later.place());
+    let page = Server::start(|_, reply| reply.whole(200, "text/html", "", "<html>"));
+    assert_eq!(discover(&page.url()), Err("Answers, but not as an MCP server".into()));
     let gone = with_sign_in(|_, _, _| {}).url();
     assert_eq!(discover(&gone), Err(LATER.into()));
 }
