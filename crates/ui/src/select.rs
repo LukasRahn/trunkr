@@ -11,11 +11,12 @@ use gpui::{
 use trunkr_core::chrome::tokens;
 use trunkr_core::typeahead::TypeAhead;
 
+use crate::dialog::{NextStop, PrevStop};
 use crate::overlay::mono_ms;
 use crate::popup::{Place, Popup};
 use crate::{
-    ScrollArea, Size, TextField, TextFieldEvent, TextFieldOptions, chrome, focus_ring,
-    focus_visible, hsla, shadow, ui_font,
+    FocusNext, FocusPrev, ScrollArea, Size, TextField, TextFieldEvent, TextFieldOptions, chrome,
+    focus_ring, focus_visible, hsla, shadow, ui_font,
 };
 
 actions!(select, [Open, Up, Down, First, Last, PageUp, PageDown, Choose, Cancel]);
@@ -286,6 +287,14 @@ impl Select {
         }
     }
 
+    /// Tab leaves an open list from its box, wherever the search over it is drawn.
+    fn leave_list<A>(&mut self, _: &A, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.close_list(window, cx);
+        }
+        cx.propagate();
+    }
+
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.search_focused(window, cx) {
             return;
@@ -464,6 +473,10 @@ impl Render for Select {
             .on_action(cx.listener(Self::on_choose))
             .on_action(cx.listener(Self::on_field_enter))
             .on_action(cx.listener(Self::on_cancel))
+            .on_action(cx.listener(Self::leave_list::<NextStop>))
+            .on_action(cx.listener(Self::leave_list::<PrevStop>))
+            .on_action(cx.listener(Self::leave_list::<FocusNext>))
+            .on_action(cx.listener(Self::leave_list::<FocusPrev>))
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::box_mouse_down))
             .relative()

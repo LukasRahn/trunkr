@@ -39,6 +39,59 @@ fn tab_skips_a_disabled_button(cx: &mut TestAppContext) {
     assert_eq!(focused(&form, cx), Some(0));
 }
 
+/// What was disabled first is a stop once it can be used: a dialog's main button, which waits for
+/// what the dialog looks up.
+#[gpui::test]
+fn tab_reaches_what_is_enabled_later(cx: &mut TestAppContext) {
+    struct Later {
+        start: FocusHandle,
+        given: FocusHandle,
+        ready: bool,
+        used: Vec<&'static str>,
+    }
+    impl Render for Later {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let used = |name| cx.processor(move |this: &mut Self, (), _, _| this.used.push(name));
+            let (given, own, switch) = (used("given"), used("own"), used("switch"));
+            trunkr_ui::tabbing(div().id("later"))
+                .size_full()
+                .child(Button::new("start", "Start").focus_handle(&self.start))
+                .child(
+                    Button::new("given", "Given")
+                        .focus_handle(&self.given)
+                        .disabled(!self.ready)
+                        .on_press(move |_, window, cx| given((), window, cx)),
+                )
+                .child(
+                    Button::new("own", "Own")
+                        .disabled(!self.ready)
+                        .on_press(move |_, window, cx| own((), window, cx)),
+                )
+                .child(
+                    trunkr_ui::Switch::new("switch", false)
+                        .disabled(!self.ready)
+                        .on_toggle(move |_, window, cx| switch((), window, cx)),
+                )
+        }
+    }
+    cx.update(trunkr_ui::init);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let [start, given] = [(); 2].map(|()| cx.focus_handle().tab_stop(true));
+        Later { start, given, ready: false, used: Vec::new() }
+    });
+    cx.update(|window, cx| window.focus(&view.read(cx).start.clone(), cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    assert!(cx.update(|window, cx| view.read(cx).start.is_focused(window)), "it is no stop yet");
+    view.update(cx, |this, cx| {
+        this.ready = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab enter tab enter tab enter");
+    view.read_with(cx, |this, _| assert_eq!(this.used, ["given", "own", "switch"]));
+}
+
 struct Fields {
     field: gpui::Entity<trunkr_ui::TextField>,
     area: gpui::Entity<trunkr_ui::TextArea>,

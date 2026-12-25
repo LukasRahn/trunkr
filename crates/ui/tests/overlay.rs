@@ -490,6 +490,63 @@ fn enter_on_a_choice_takes_that_choice_and_on_the_close_button_dismisses(cx: &mu
     assert_eq!(dialogs(&root, cx), 0);
 }
 
+/// Tab and Shift+Tab stay in a card that has no button of its own: what is typed next must not go
+/// into the window behind it. A list left open with its search closes, and the way goes on from its
+/// box.
+#[gpui::test]
+fn tab_stays_in_a_card_without_buttons(cx: &mut TestAppContext) {
+    struct Two {
+        stops: [FocusHandle; 2],
+        list: Entity<Select>,
+    }
+    impl Render for Two {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let button = |id, focus| Button::new(id, id).focus_handle(focus).on_press(|_, _, _| {});
+            div()
+                .child(button("first", &self.stops[0]))
+                .child(self.list.clone())
+                .child(button("last", &self.stops[1]))
+        }
+    }
+    let (_, cx) = setup(cx);
+    let (first, list, last) = cx.update(|window, cx| {
+        let options = ["Alpha", "Beta"].map(Into::into).to_vec();
+        let list =
+            cx.new(|cx| Select::new(Size::Regular, options, 0, cx).with_search("Search", cx));
+        let [first, last] = [(); 2].map(|()| cx.focus_handle().tab_stop(true));
+        let stops = [first.clone(), last.clone()];
+        let content = cx.new(|_| Two { stops, list: list.clone() });
+        let opts = CardOptions {
+            title: "Card".into(),
+            content: content.into(),
+            focus: first.clone(),
+            width: 380.0,
+            can_dismiss: None,
+            close_button: false,
+        };
+        open_card(window, cx, opts, |_, _| {}).unwrap();
+        (first, list, last)
+    });
+    let boxed = list.read_with(cx, |list, cx| list.focus_handle(cx));
+    frame(cx);
+    for (keys, there) in [
+        ("shift-tab", &last),
+        ("shift-tab", &boxed),
+        ("shift-tab", &first),
+        ("shift-tab", &last),
+        ("tab", &first),
+        ("tab enter shift-tab", &first),
+        ("tab enter tab", &last),
+    ] {
+        for key in keys.split(' ') {
+            cx.simulate_keystrokes(key);
+            frame(cx);
+        }
+        assert!(cx.update(|window, _| there.is_focused(window)), "{keys} went elsewhere");
+        assert!(!list.read_with(cx, |list, _| list.is_open()), "{keys} left the list open");
+    }
+}
+
 /// A dialog's content: an ⓘ.
 struct TipContent {
     focus: FocusHandle,

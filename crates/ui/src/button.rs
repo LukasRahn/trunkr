@@ -125,7 +125,7 @@ impl Button {
     /// Use this focus handle (a dialog moves focus between its buttons); otherwise the button
     /// keeps its own.
     pub fn focus_handle(mut self, handle: &FocusHandle) -> Self {
-        self.focus = Some(handle.clone());
+        self.focus = Some(as_made(handle));
         self
     }
 
@@ -205,7 +205,13 @@ pub(crate) fn is_press_key(event: &KeyDownEvent) -> bool {
 /// The keyboard focus of an element without a view of its own: kept per element id.
 pub(crate) fn own_focus(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
     let state = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle().tab_stop(true));
-    state.read(cx).clone()
+    as_made(state.read(cx))
+}
+
+/// `focus` as whoever made it wants it: every copy of a handle is told when one becomes no Tab stop,
+/// as a disabled button's does, and it would stay none once the button can be pressed.
+fn as_made(focus: &FocusHandle) -> FocusHandle {
+    focus.clone().tab_stop(focus.tab_stop)
 }
 
 impl RenderOnce for Button {

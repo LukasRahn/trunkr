@@ -159,15 +159,23 @@ impl DialogView {
         if self.card_focus.contains_focused(window, cx) {
             return;
         }
-        if backwards {
-            let last = self.close.clone().or_else(|| self.choices.last().map(|c| c.focus.clone()));
-            if let Some(last) = last {
-                window.focus(&last, cx);
-            }
-        } else {
-            // From the card itself, the next stop is its first control.
-            window.focus(&self.card_focus, cx);
+        let stops = self.stops(window, cx);
+        let stop = if backwards { stops.last() } else { stops.first() };
+        window.focus(stop.unwrap_or(&self.card_focus), cx);
+    }
+
+    /// Every control of the card in its order. It moves the focus to find them.
+    fn stops(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<FocusHandle> {
+        let mut stops = Vec::new();
+        // From the card itself, the next stop is its first control.
+        window.focus(&self.card_focus, cx);
+        loop {
             window.focus_next(cx);
+            let inside = self.card_focus.contains_focused(window, cx);
+            match window.focused(cx).filter(|stop| inside && *stop != self.card_focus) {
+                Some(stop) if !stops.contains(&stop) => stops.push(stop),
+                _ => return stops,
+            }
         }
     }
 
@@ -330,10 +338,11 @@ impl Render for DialogView {
                     .child(body)
             }))
             .children(self.content.clone().map(|content| {
-                ScrollArea::new(("dialog-content", self.id as usize), &self.scroll)
-                    .chrome(t)
-                    .fit()
-                    .child(content)
+                // The scroll area cuts at its edge: room there for the ring of a focused control.
+                let ring = px(1.0 + tokens::RING_GAP + tokens::RING_WIDTH);
+                let area = ScrollArea::new(("dialog-content", self.id as usize), &self.scroll);
+                let area = area.chrome(t).fit().child(div().p(ring).child(content));
+                div().flex().flex_col().min_h(px(0.0)).m(-ring).child(area)
             }))
             .children(self.footer.clone().map(|footer| div().flex_none().child(footer)))
             .child(
