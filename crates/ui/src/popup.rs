@@ -22,9 +22,10 @@ pub enum Place {
     Above(Point<Pixels>),
     /// Next to this element's bounds with this gap: below if it fits, else above.
     Beside(Bounds<Pixels>, f32),
-    /// Right of the column its element is in, which ends at `right`, `gap` from it, the middle of
-    /// its first line, `line` below its top, on the element's; without room there, as `Beside`.
-    Column { of: Bounds<Pixels>, right: Pixels, gap: f32, line: f32 },
+    /// Beside the `column` its element is in, right of it where there is room, `gap` from it, the
+    /// middle of its first line, `line` below its top, on the element's; with no room on either
+    /// side, as `Beside`.
+    Column { of: Bounds<Pixels>, column: Bounds<Pixels>, gap: f32, line: f32 },
     /// A menu hanging off the button it was opened by (#674): below it if it fits, else above,
     /// this edge on the button's.
     Dropdown(Bounds<Pixels>, Align),
@@ -126,8 +127,8 @@ impl Element for Popup {
             Place::At(p) => clamp_into_viewport(p.x.as_f32(), p.y.as_f32(), w, h, vw, vh, edge),
             Place::Above(p) => above_point(p.x.as_f32(), p.y.as_f32(), w, h, vw, vh, edge),
             Place::Beside(anchor, gap) => below_or_above(rect(anchor), w, h, vw, vh, gap, edge),
-            Place::Column { of, right, gap, line } => {
-                beside_column(rect(of), right.as_f32(), line, w, h, vw, vh, gap, edge)
+            Place::Column { of, column, gap, line } => {
+                beside_column(rect(of), rect(column), line, w, h, vw, vh, gap, edge)
             }
             Place::Dropdown(button, align) => dropdown(rect(button), align, w, h, vw, vh, edge),
             Place::Submenu { menu, row } => beside_menu(rect(menu), rect(row), w, h, vw, vh, edge),

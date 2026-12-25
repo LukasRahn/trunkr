@@ -423,7 +423,7 @@ impl Workspace {
         tip.extend(self.listing_error(project).map(visible_name).map(Said::always));
         let menu = RowMenu::Project(id.clone());
         let (drag, onto) = (DraggedProject { id: id.clone(), title: title.clone() }, id.clone());
-        let hover = t.hover;
+        let hover = hover_on(self.place_fill(&line, t, cx), t);
         let folded = line.folds == Some(true);
         let row = self
             .place_row(format!("project-{id}"), (at, 0), &line, menu.clone(), t, cx)
@@ -613,16 +613,16 @@ impl Workspace {
                 }
             }))
             .child(act.text());
-        // The row's own ground while the pointer is on it, over the end of a long name.
-        let ground = hover_on(fill, t).over(t.bg);
+        // Over the end of a long name, on the row's own ground while the pointer is on it. Where a
+        // theme's fill shows through that, they have room of their own.
+        let ground = hover_on(fill, t);
         let beside = div()
-            .absolute()
-            .top_0()
-            .right(gpui::relative(1.0))
+            .when(ground.a >= 1.0, |d| {
+                d.absolute().top_0().right(gpui::relative(1.0)).bg(hsla(ground))
+            })
             .h_full()
             .flex()
             .items_center()
-            .bg(hsla(ground))
             .invisible()
             .group_hover(ROW, |s| s.visible())
             .child(buttons);

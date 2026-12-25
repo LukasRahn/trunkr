@@ -326,7 +326,7 @@ impl Workspace {
         let pointed = self.pointed_pane();
         let lit = !listing && pointed.is_some_and(|p| panes.contains(&p));
         let title = self.row_title(index, panes, cx);
-        let hover = t.hover;
+        let hover = hover_on(fill, t);
         let own = panes.to_vec();
         // Of one pane, it is told apart as that pane's row would be.
         let waits = panes.iter().any(|&id| self.pane_state(id, cx) == Some(AgentState::NeedsYou));
@@ -514,7 +514,7 @@ impl Workspace {
             (false, false) => (t.text_dim, t.text_faint),
             (_, true) => (t.text_faint, t.text_faint),
         };
-        let hover = t.hover;
+        let hover = hover_on(fill, t);
         let own = self.tab_index_of_pane(id).map(|tab| self.panes_in_tab(tab)).unwrap_or_default();
         let cut = Cut::default();
         let row = row(("pane-row", id), inset, fill, t)

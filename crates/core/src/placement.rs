@@ -101,13 +101,14 @@ pub fn beside_menu(
     clamp_into_viewport(x, row.y - crate::chrome::tokens::MENU_PAD, w, h, vw, vh, edge)
 }
 
-/// The tooltip of something in a column (a row of the sidebar): right of the column, which ends at
-/// `right`, so it lies over none of its rows, with its own first line, whose middle is `line` below
-/// its top, on `row`'s. Where the right side has no room, below the row or above it.
+/// The tooltip of something in a `column` (a row of the sidebar): right of the column, or left of
+/// it where the right side has no room, so it lies over none of its rows, with its own first line,
+/// whose middle is `line` below its top, on `row`'s. Only with no room on either side is it below the
+/// row or above it.
 #[allow(clippy::too_many_arguments)]
 pub fn beside_column(
     row: Rect,
-    right: f32,
+    column: Rect,
     line: f32,
     w: f32,
     h: f32,
@@ -116,10 +117,12 @@ pub fn beside_column(
     gap: f32,
     edge: f32,
 ) -> (f32, f32) {
-    let x = right + gap;
-    if x + w > vw - edge {
-        return below_or_above(row, w, h, vw, vh, gap, edge);
-    }
+    let (right, left) = (column.x + column.w + gap, column.x - gap - w);
+    let x = match () {
+        _ if right + w <= vw - edge => right,
+        _ if left >= edge => left,
+        _ => return below_or_above(row, w, h, vw, vh, gap, edge),
+    };
     clamp_into_viewport(x, row.y + row.h / 2.0 - line, w, h, vw, vh, edge)
 }
 
@@ -131,10 +134,11 @@ mod tests {
     };
 
     #[test]
-    fn a_rows_tooltip_stands_right_of_its_column_level_with_it() {
+    fn a_rows_tooltip_stands_beside_its_column_level_with_it() {
         // A row of a column that ends at 296, in an 800 x 600 window.
         let row = Rect { x: 16.0, y: 100.0, w: 272.0, h: 32.0 };
-        let at = |row, w, h| beside_column(row, 296.0, 15.0, w, h, 800.0, 600.0, 6.0, 8.0);
+        let column = Rect { x: 8.0, y: 40.0, w: 288.0, h: 552.0 };
+        let at = |row, w, h| beside_column(row, column, 15.0, w, h, 800.0, 600.0, 6.0, 8.0);
         assert_eq!(at(row, 200.0, 30.0), (302.0, 101.0));
         // More lines grow downwards: the first stays on the row.
         assert_eq!(at(row, 200.0, 62.0), (302.0, 101.0));
@@ -143,6 +147,10 @@ mod tests {
         // At the window's foot it stays inside; with no room beside the column it goes below.
         assert_eq!(at(Rect { y: 560.0, ..row }, 200.0, 62.0), (302.0, 530.0));
         assert_eq!(at(row, 500.0, 30.0), (16.0, 138.0));
+        // The column at the window's right edge: left of it.
+        let (row, column) = (Rect { x: 512.0, ..row }, Rect { x: 504.0, ..column });
+        let (x, y) = beside_column(row, column, 15.0, 200.0, 30.0, 800.0, 600.0, 6.0, 8.0);
+        assert_eq!((x, y), (298.0, 101.0));
     }
 
     /// #674: a menu hangs off its button, not off the click inside it.

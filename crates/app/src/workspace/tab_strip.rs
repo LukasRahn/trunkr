@@ -190,7 +190,7 @@ impl Workspace {
             }));
         let mark = self.rolled_up(&own, fill.unwrap_or(t.ground), t, cx);
         let rest = div().flex().items_center().children(mark);
-        let hover = t.hover;
+        let hover = hover_on(fill, t);
         chip_box(("tab-chip", index), active, t, cx)
             .debug_selector(move || format!("tab-chip-{index}"))
             // As wide as a chip gets while its name is typed.

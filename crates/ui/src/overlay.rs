@@ -79,12 +79,12 @@ struct ToastState {
     seq: usize,
 }
 
-/// What a tooltip says, the widest it gets in px, and, for one of a column, where that ends.
+/// What a tooltip says, the widest it gets in px, and, for one of a column, where that is.
 #[derive(PartialEq)]
 pub(crate) struct TipText {
     pub text: SharedString,
     pub width: f32,
-    pub column: Option<Pixels>,
+    pub column: Option<Bounds<Pixels>>,
 }
 
 /// A tooltip being shown: whose it is, what it says, where its element is.
@@ -698,9 +698,9 @@ impl OverlayHost {
         const GAP: f32 = 6.0;
         let place = match tip.says.column {
             // The hairline round it, its padding and half a line of its text.
-            Some(right) => {
+            Some(column) => {
                 let line = 1.0 + PAD + tokens::UI_FONT_XS * tokens::LINE_HEIGHT / 2.0;
-                Place::Column { of: tip.anchor, right, gap: GAP, line }
+                Place::Column { of: tip.anchor, column, gap: GAP, line }
             }
             None => Place::Beside(tip.anchor, GAP),
         };

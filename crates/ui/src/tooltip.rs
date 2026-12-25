@@ -108,7 +108,7 @@ fn reporter(
             };
             let visible = visible && !text.is_empty() && (!cut || overflows(&text, bounds, window));
             let view = window.current_view();
-            let column = column.as_ref().map(|column| column.get().right());
+            let column = column.as_ref().map(|column| column.get());
             let tip = visible.then_some(TipText { text, width, column });
             if let Some(host) = OverlayHost::for_window(window, cx)
                 && host.update(cx, |h, cx| h.report_tip(&owner, tip, bounds, view, chrome, cx))
@@ -267,7 +267,7 @@ impl Tip {
         self
     }
 
-    /// The tooltip stands right of `column` (where the list its element is in was drawn), level with
+    /// The tooltip stands beside `column` (where the list its element is in was drawn), level with
     /// the element, so it covers none of the rows.
     pub fn beside(mut self, column: &Rc<Cell<Bounds<Pixels>>>) -> Self {
         self.column = Some(column.clone());
