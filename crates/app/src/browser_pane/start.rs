@@ -324,11 +324,15 @@ impl BrowserPane {
         let remedies = failed.remedies(self.can_go_back(), history::engine(cx));
         let buttons = remedies.into_iter().enumerate().map(|(ix, (label, remedy))| {
             Button::new(("bp-remedy", ix), label).size(Size::Compact).on_press(cx.listener(
-                move |this, _, window, cx| match &remedy {
-                    Remedy::Again => this.reload(window, cx),
-                    Remedy::Back => this.go_back(window, cx),
-                    Remedy::Go(url) => this.go(url.clone(), None, window, cx),
-                    Remedy::Trust => this.trust_and_reload(window, cx),
+                move |this, _, window, cx| {
+                    match &remedy {
+                        Remedy::Again => this.reload(window, cx),
+                        Remedy::Back => this.go_back(window, cx),
+                        Remedy::Go(url) => this.go(url.clone(), None, window, cx),
+                        Remedy::Trust => this.trust_and_reload(window, cx),
+                    }
+                    // The button goes, and the keys with it.
+                    window.focus(&this.focus, cx);
                 },
             ))
         });

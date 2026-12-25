@@ -120,13 +120,16 @@ pub(super) fn logins(webview: &ICoreWebView2, guard: &Rc<Guard>, load: &Rc<Load>
                 return args.SetCancel(true);
             }
             let realm = realm_of(&text_of(|v| args.Challenge(v))?);
-            let ask = Ask::Login { origin, realm, again: load.signed_in.get() };
+            let again = *load.signed_in.borrow() == origin;
+            let ask = Ask::Login { origin: origin.clone(), realm, again };
             let deferral = args.GetDeferral()?;
             let load = load.clone();
+            load.asks_login.set(true);
             judge.ask_user(ask, false, move |answer| {
+                load.asks_login.set(false);
                 let given = match answer {
                     Answer::Login { user, password } => {
-                        load.signed_in.set(true);
+                        *load.signed_in.borrow_mut() = origin;
                         args.Response().and_then(|to| {
                             to.SetUserName(&HSTRING::from(user))?;
                             to.SetPassword(&HSTRING::from(password))

@@ -580,8 +580,12 @@ struct Load {
     certificate: Cell<Option<CertificateWhy>>,
     /// That certificate with its host, where the user may go past it.
     refused: RefCell<Option<(String, String)>>,
-    /// The user has given a user and a password for it: asked again, they were wrong.
-    signed_in: Cell<bool>,
+    /// The user is asked for a log-in. The runtime ends the load meanwhile and begins another with
+    /// the answer.
+    asks_login: Cell<bool>,
+    /// The origin the user has given a user and a password for, until a page comes: asked again,
+    /// they were wrong.
+    signed_in: RefCell<String>,
 }
 
 impl Load {
@@ -591,7 +595,6 @@ impl Load {
         self.download.set(false);
         self.certificate.set(None);
         self.refused.take();
-        self.signed_in.set(false);
     }
 
     /// What its end means, by the runtime's `ok` and `status` and the server's `answer` (its HTTP
@@ -842,6 +845,9 @@ impl Making {
                 if id == begun.id.get() {
                     let shows = !says(|v| args.IsErrorPage(v));
                     begun.shows.set(shows);
+                    if shows {
+                        begun.signed_in.take();
+                    }
                     tell.committed(shows);
                 }
                 Ok(())
@@ -852,8 +858,9 @@ impl Making {
                 let Some(args) = args else { return Ok(()) };
                 let (mut id, mut answer) = (0, 0);
                 args.NavigationId(&mut id)?;
-                // One that another load replaced, or that the guard refused.
-                if id != ended.id.get() {
+                // One that another load replaced, or that the guard refused; or it goes on once
+                // the user has signed in.
+                if id != ended.id.get() || ended.asks_login.get() {
                     return Ok(());
                 }
                 let ok = says(|v| args.IsSuccess(v));

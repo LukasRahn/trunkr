@@ -62,6 +62,12 @@ impl BrowserPane {
         let engines = |acts: &[PageAct]| -> Vec<MenuItem> {
             let kept = menu.items.iter().filter(|(act, ..)| acts.contains(act));
             let row = |&(act, command, enabled): &(PageAct, i32, bool)| {
+                // The engine offers Forward where there is nothing ahead.
+                let enabled = match act {
+                    PageAct::Back => self.shown.can_back,
+                    PageAct::Forward => self.shown.can_forward,
+                    _ => enabled,
+                };
                 let ((label, key), pick) = (label(act), menu.pick.clone());
                 let item = MenuItem::item(label, move |_, _| pick(command));
                 let item = if key.is_empty() { item } else { item.right(key) };

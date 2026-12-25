@@ -1023,8 +1023,10 @@ impl BrowserPane {
 
     /// The page before a failed load is still there, under the error.
     fn page_under_error(&self) -> bool {
-        let failed = self.shown.error.as_ref();
-        !ERROR_IS_A_PAGE && !self.shown.url.is_empty() && failed.is_some_and(|f| !f.page_died())
+        let Some(failed) = &self.shown.error else { return false };
+        // A certificate stops a load before any engine has a page for it.
+        let stays = !ERROR_IS_A_PAGE || matches!(failed.why, Why::Load(LoadError::Certificate(_)));
+        stays && !self.shown.url.is_empty() && !failed.page_died()
     }
 
     fn go_forward(&mut self, _: &mut Context<Self>) {
@@ -1333,7 +1335,9 @@ impl BrowserPane {
         let card = self.render_card(window, cx);
         // On top of the page: it gets none of the mouse meant for that.
         let under = self.covered || card.is_some() || self.rows.is_some();
-        let show = self.shows_page() && (LIES_UNDER || !under);
+        // While a log-in is asked for, the engine has a blank page in the old one's place.
+        let login = matches!(self.asking.front(), Some(trunkr_core::page_asks::Ask::Login { .. }));
+        let show = self.shows_page() && !login && (LIES_UNDER || !under);
         let device = self.state.device.unwrap_or(Device::Fit);
         let rotated = self.state.rotated;
         let (holes, page_at) = (self.holes.clone(), self.page_at.clone());
@@ -2000,6 +2004,7 @@ mod tests {
         // Somebody types an address: the card waits for the user.
         pane.update_in(cx, |p, window, cx| {
             p.focus_address(window, cx);
+            p.field.update(cx, |f, cx| f.set_text("example", cx));
             p.on_ask(AskId(1), login(false), true, window, cx);
             assert!(p.field.focus_handle(cx).is_focused(window));
             p.no_to_all(cx);

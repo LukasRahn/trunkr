@@ -172,8 +172,11 @@ impl BrowserPane {
             self.asking._submits.push(submit);
             self.asking.fields.push(field);
         }
-        // Never out of the address field, nor out of another pane.
-        if self.asking.has_card() && (self.focus.is_focused(window) || self.page_has_keys()) {
+        // Never out of what somebody types, nor out of another pane.
+        let field = self.field.read(cx).is_focused(window);
+        let idle = field && self.rows.is_none() && self.untouched(cx);
+        let ours = idle || self.focus.is_focused(window) || self.page_has_keys();
+        if self.asking.has_card() && ours {
             self.release_keys();
             let field = self.asking.fields.first().map(|f| f.focus_handle(cx));
             window.focus(field.as_ref().unwrap_or(&self.asking.focus), cx);
@@ -198,7 +201,6 @@ impl BrowserPane {
         };
         let ids = self.asking.queue.answered();
         self.tell(ids, answer);
-        let had_keys = self.asking.focus.contains_focused(window, cx);
         match &ask {
             Ask::Permission { .. } => {
                 if let Some(key) = self.permission_key(&ask) {
@@ -215,7 +217,10 @@ impl BrowserPane {
             }
             Ask::External { .. } | Ask::Login { .. } => {}
         }
-        if had_keys {
+        // The button that was pressed goes, and the keys with it.
+        let typing = self.field.read(cx).is_focused(window)
+            || self.find.focus_handle(cx).contains_focused(window, cx);
+        if !typing {
             window.focus(&self.focus, cx);
         }
         self.next_ask(window, cx);
