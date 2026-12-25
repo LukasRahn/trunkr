@@ -1015,6 +1015,11 @@ impl TerminalView {
         self.draft.get()
     }
 
+    #[cfg(test)]
+    pub fn set_draft(&self, draft: bool) {
+        self.draft.set(draft);
+    }
+
     /// Whether Claude's prompt row shows `text` as it was typed there: its echo, which a shell under
     /// the frame a dead Claude left would not give in that row (#761).
     pub fn composer_echoes(&self, text: &str) -> bool {

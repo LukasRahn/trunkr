@@ -5,20 +5,22 @@
 //! `library_scope`), the lists, the installs and the config `crate::mcp_library`'s and
 //! `crate::library_items`'; this page draws them and asks.
 //!
-//! Every install is the user's click on a dialog that shows what runs or where it is from first.
+//! Every install and every update is the user's click on a dialog that shows what runs or where it
+//! is from first.
 
 mod catalog;
 mod detail;
 mod dialogs;
 mod installed;
 mod items;
+mod restart;
 mod scope;
 
 use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::{
-    Action, AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    Action, AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
     KeyDownEvent, Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
     actions, div, prelude::*, px,
 };
@@ -26,19 +28,22 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
-use trunkr_core::library_items::{Item, Kind};
-use trunkr_core::mcp_library::{self as library, Entry, Server};
+use trunkr_core::library_items::{Installed, Item, Kind};
+use trunkr_core::library_scope::Scope;
+use trunkr_core::mcp_library::{Entry, Server};
 use trunkr_core::mcp_registry;
 use trunkr_ui::{
-    Align, Button, ButtonVariant, FieldLook, IconButton, IconKind, MenuFamily, MenuItem,
-    ScrollArea, Size, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, cut_text, hsla,
-    info_tip, menu_anchor, mono_font, open_dropdown, segmented, ui_font,
+    Align, Button, ButtonVariant, FieldLook, MenuFamily, MenuItem, ScrollArea, Size, TextField,
+    TextFieldEvent, TextFieldOptions, Tip, chrome, cut_text, hsla, menu_anchor, mono_font,
+    open_dropdown, segmented, ui_font,
 };
 
 pub(super) use self::items::size_of;
+pub(super) use self::restart::Loads;
+use self::restart::Stock;
 use self::scope::Place;
 use super::Workspace;
-use crate::config::{AppConfig, setting};
+use crate::config::AppConfig;
 use crate::icons::icon;
 use crate::library_items::{self as lib, Lists};
 use crate::mcp_library::{self as app, McpCatalog, McpTests};
@@ -70,11 +75,11 @@ pub struct EditServer {
     pub id: String,
 }
 
-/// `--actions 'library::ProjectServers={"id":"w1"}'`: the dialog in which that project chooses its
-/// servers (#631), as "MCP servers…" in its menu opens it.
+/// `--actions 'library::ProjectLibrary={"id":"w1"}'`: what is installed with a tick for all that
+/// project gets, as "Library…" in its menu opens it.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = library)]
-pub struct ProjectServers {
+pub struct ProjectLibrary {
     pub id: String,
 }
 
@@ -151,10 +156,6 @@ struct Registry {
 /// What asks the registry: the address in, its answer's text out (nothing: no answer).
 type Ask = fn(String) -> async_channel::Receiver<Option<String>>;
 
-/// What agents load from the Library: the servers, the skills, the plugins and Trunkr's own
-/// tools, and whether Codex's config is current.
-type Loaded = (Vec<Option<serde_json::Value>>, bool);
-
 /// The page: made when it first shows, and shown again as it was left.
 pub(super) struct LibraryPage {
     focus: FocusHandle,
@@ -162,6 +163,9 @@ pub(super) struct LibraryPage {
     part: Part,
     /// The installed entry whose details show in place of the lists.
     detail: Option<Mine>,
+    /// The project, by all its entries' ids, whose entries "Installed" ticks in place of their
+    /// switches.
+    project: Option<Vec<String>>,
     search: Entity<TextField>,
     /// The one category of the part's list that shows.
     category: Option<String>,
@@ -171,11 +175,8 @@ pub(super) struct LibraryPage {
     pub(super) width: f32,
     scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
-    /// Codex's config has what a click on Update would write (#631).
-    codex: bool,
-    /// What the agents that run now have loaded, or what there was when their notice was put
-    /// away.
-    baseline: Loaded,
+    /// What there is to load, for the agents that lack a change of it.
+    stock: Stock,
     health: Health,
     /// How many servers the other apps here have, for an empty Library's import.
     elsewhere: usize,
@@ -187,19 +188,6 @@ pub(super) struct LibraryPage {
     /// The question on its way: a newer search drops it.
     _asking: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
-}
-
-/// Whether Codex's config is as a click on its Update would leave it: Trunkr's own tools while
-/// they are on, and the servers.
-fn codex_current(cx: &App) -> bool {
-    let tools = !setting(cx, "agentTools", true) || crate::agent_tools::codex_has_tools();
-    tools && crate::agent_tools::codex_has_library(&app::servers(cx))
-}
-
-fn loaded(codex: bool, cx: &App) -> Loaded {
-    let settings = crate::config::settings(cx);
-    let keys = [library::KEY, Kind::Skill.key(), Kind::Plugin.key(), "agentTools"];
-    (keys.iter().map(|key| settings.and_then(|s| s.get(*key)).cloned()).collect(), codex)
 }
 
 impl LibraryPage {
@@ -223,11 +211,7 @@ impl LibraryPage {
             }),
             // An install, a removal, a switch; here or in another window.
             cx.observe_global::<AppConfig>(|page, cx| {
-                page.codex = codex_current(cx);
-                // With no agent running there is none that lacks the change.
-                if !page.agents_run(cx) {
-                    page.baseline = loaded(page.codex, cx);
-                }
+                page.follow_stock(cx);
                 page.look(cx);
                 cx.notify();
             }),
@@ -245,20 +229,19 @@ impl LibraryPage {
                 }
             }),
         ];
-        let codex = codex_current(cx);
         LibraryPage {
             focus: cx.focus_handle(),
             workspace,
             part: Part::Installed,
             detail: None,
+            project: None,
             search,
             category: None,
             limit: SHOWN,
             width: f32::from(window.viewport_size().width),
             scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
-            codex,
-            baseline: loaded(codex, cx),
+            stock: Stock::now(cx),
             health: Health::default(),
             elsewhere: 0,
             _look: Task::ready(()),
@@ -272,10 +255,11 @@ impl LibraryPage {
     /// The page comes up, on `part` or on the one it was left on, with the keyboard in its search.
     fn show(&mut self, part: Option<Part>, window: &mut Window, cx: &mut Context<Self>) {
         crate::agents::look_if_old(cx);
+        self.project = None;
         if let Some(part) = part {
             self.go(part, cx);
         }
-        self.codex = codex_current(cx);
+        self.follow_stock(cx);
         self.look(cx);
         window.focus(&self.search.focus_handle(cx), cx);
         cx.notify();
@@ -289,6 +273,13 @@ impl LibraryPage {
         }
         self.detail = None;
         self.ask_registry(cx);
+        cx.notify();
+    }
+
+    /// "Library…" of a project: what is installed, with a tick for all it gets.
+    fn show_project(&mut self, project: Vec<String>, cx: &mut Context<Self>) {
+        self.go(Part::Installed, cx);
+        self.project = Some(project);
         cx.notify();
     }
 
@@ -307,16 +298,10 @@ impl LibraryPage {
         self.workspace.upgrade().map_or_else(Vec::new, |ws| scope::places(ws.read(cx)))
     }
 
-    /// Whether an agent runs in this window that loads servers, skills or plugins as it starts.
-    fn agents_run(&self, cx: &App) -> bool {
-        let Some(workspace) = self.workspace.upgrade() else { return false };
-        let ws = workspace.read(cx);
-        ws.panes.keys().any(|&pane| ws.runs_agent(pane, cx))
-    }
-
     /// What of the installed entries does not work, and what other apps have for an empty
-    /// Library: read off the window's thread.
+    /// Library: read off the window's thread. The addresses are asked once per run.
     fn look(&mut self, cx: &mut Context<Self>) {
+        app::ask_addresses(cx);
         let (locked, gone) = (app::locked(cx), lib::gone(cx));
         let empty = self.installed_count(cx) == 0;
         let elsewhere = cx.background_executor().spawn(async move {
@@ -414,10 +399,33 @@ impl LibraryPage {
     }
 
     fn ask_item(&self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        let had = installed_of(item.kind, &item.id, cx);
+        if let Some(had) = had.as_ref().filter(|had| had.has_update(&item)) {
+            return items::ask_update(item, had.clone(), window, cx);
+        }
         // Installed already (its files are gone): it stays for whom it was.
-        let had = lib::installed(cx, item.kind).into_iter().find(|i| i.id == item.id);
         let scope = had.map(|i| i.scope).unwrap_or_default();
         items::ask_install(item, scope, self.places(cx), window, cx);
+    }
+
+    /// "Update…" of `mine`: what its list names for it by now, beside what it is.
+    fn ask_update(&self, mine: &Mine, window: &mut Window, cx: &mut Context<Self>) {
+        match mine {
+            Mine::Server(id) => {
+                let update = server_of(id, cx).and_then(|server| {
+                    let entry = installed::newer(&server, cx)?.clone();
+                    Some((entry, server))
+                });
+                if let Some((entry, server)) = update {
+                    dialogs::ask_update(entry, server, window, cx);
+                }
+            }
+            Mine::Item(kind, id) => {
+                if let Some(item) = installed::listed(*kind, id, cx).cloned() {
+                    self.ask_item(item, window, cx);
+                }
+            }
+        }
     }
 
     fn ask_custom(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -432,33 +440,18 @@ impl LibraryPage {
                 }
             }
             Mine::Item(kind, id) => {
-                if let Some(item) = lib::installed(cx, *kind).into_iter().find(|i| i.id == *id) {
+                if let Some(item) = installed_of(*kind, id, cx) {
                     items::ask_remove(*kind, item.id, item.name, window, cx);
                 }
             }
         }
     }
 
-    /// Who gets `mine`, asked in a dialog.
-    fn ask_scope(&self, mine: &Mine, window: &mut Window, cx: &mut Context<Self>) {
-        let places = self.places(cx);
-        let id = match mine {
-            Mine::Server(id) | Mine::Item(_, id) => id.clone(),
-        };
-        match mine {
-            Mine::Server(_) => {
-                let Some(server) = server_of(&id, cx) else { return };
-                let keep = move |scope, cx: &mut App| app::set_scope(cx, &id, scope);
-                dialogs::ask_scope(&server.name, None, server.scope, places, keep, window, cx);
-            }
-            Mine::Item(kind, _) => {
-                let kind = *kind;
-                let item = lib::installed(cx, kind).into_iter().find(|i| i.id == id);
-                let Some(item) = item else { return };
-                let keep = move |scope, cx: &mut App| lib::set_scope(cx, kind, &id, scope);
-                dialogs::ask_scope(&item.name, Some(kind), item.scope, places, keep, window, cx);
-            }
-        }
+    /// The project the entries are ticked for, while it is there.
+    fn project_place(&self, cx: &App) -> Option<Place> {
+        let ids = self.project.as_ref()?;
+        let own = |place: &Place| place.ids.iter().any(|id| ids.contains(id));
+        self.places(cx).into_iter().find(own)
     }
 
     /// The menu of the "Add" button.
@@ -480,6 +473,18 @@ fn server_of(id: &str, cx: &App) -> Option<Server> {
     app::servers(cx).into_iter().find(|s| s.id == id)
 }
 
+fn installed_of(kind: Kind, id: &str, cx: &App) -> Option<Installed> {
+    lib::installed(cx, kind).into_iter().find(|i| i.id == id)
+}
+
+/// `mine` is for who `scope` says from now on.
+fn set_scope(mine: &Mine, scope: Scope, cx: &mut App) {
+    match mine {
+        Mine::Server(id) => app::set_scope(cx, id, scope),
+        Mine::Item(kind, id) => lib::set_scope(cx, *kind, id, scope),
+    }
+}
+
 impl Focusable for LibraryPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -492,6 +497,9 @@ impl Render for LibraryPage {
         let narrow = self.width < NARROW;
         let pad = if narrow { PAD_NARROW } else { PAD };
         let inner = self.width.min(COLUMN + 2.0 * pad) - 2.0 * pad;
+        if self.project.is_some() && self.project_place(cx).is_none() {
+            self.project = None;
+        }
         let detail = self.detail.clone().and_then(|mine| self.render_detail(&mine, &t, cx));
         if detail.is_none() {
             // It was removed meanwhile.
@@ -589,7 +597,8 @@ impl LibraryPage {
     }
 
     /// The parts, each with how many of its entries the search found; without one Installed says
-    /// how many there are. A list's categories stand beside them.
+    /// how many there are. A list's categories stand beside them, or the project whose entries are
+    /// ticked.
     fn render_parts(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let query = self.query(cx);
         let count = |part: Part| match (part, query.as_str()) {
@@ -616,6 +625,8 @@ impl LibraryPage {
                 .on_press(cx.listener(|page, _, window, cx| page.category_menu(window, cx)));
             tagged("library-category", button).relative().child(menu_anchor(Align::Right))
         });
+        let project = self.project_place(cx).filter(|_| self.part == Part::Installed);
+        let project = project.map(|place| self.project_chip(&place.name, t, cx));
         div()
             .flex()
             .flex_wrap()
@@ -624,40 +635,35 @@ impl LibraryPage {
             .gap(px(tokens::SPACE_SM))
             .child(div().flex().child(parts))
             .children(categories)
+            .children(project)
     }
 
-    /// Asks to restart the agents that run, once something they load changed; ✕ puts it away.
-    fn render_restart(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
-        if loaded(self.codex, cx) == self.baseline || !self.agents_run(cx) {
-            return None;
-        }
-        let close = IconButton::new("library-restart-close", IconKind::Nav, "\u{d7}");
-        let close = close.on_press(cx.listener(|page, _, _, cx| {
-            page.baseline = loaded(page.codex, cx);
-            cx.notify();
-        }));
-        let text = cut_text("library-restart-text", "Restart running agents to load the change");
-        let bar = div()
-            .debug_selector(|| "library-restart".into())
+    /// Whose entries are ticked: a click shows every entry's switch again.
+    fn project_chip(&self, name: &str, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let (text, hover) = (t.text, t.button_hover());
+        let chip = div()
+            .id("library-project")
+            .debug_selector(|| "library-project".into())
+            .max_w_full()
             .flex()
-            .items_center()
-            .gap(px(tokens::SPACE_SM))
-            .h(px(36.0))
-            .pl(px(tokens::SPACE_MD))
-            .pr(px(tokens::SPACE_XS))
-            .bg(hsla(t.bg_active))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+            .gap(px(6.0))
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+            .bg(hsla(t.button()))
+            .hover(move |s| s.bg(hsla(hover)).text_color(hsla(text)))
+            .cursor_pointer()
             .text_size(px(tokens::UI_FONT_SM))
-            .child(text)
-            .child(info_tip("library-restart-tip", RESTART_TIP))
-            .child(div().flex_1())
-            .child(tagged("library-restart-close", close));
-        Some(bar)
+            .text_color(hsla(t.text_dim))
+            .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
+                page.project = None;
+                cx.notify();
+            }))
+            .child(cut_text("library-project-name", format!("Project: {name}")))
+            .child(div().flex_none().child("\u{d7}"));
+        div().min_w(px(0.0)).max_w(px(320.0)).child(chip)
     }
 }
-
-const RESTART_TIP: &str = "Agents load their servers, skills and plugins when they start: a new \
-                           one has the change at once, one that runs already after a restart.";
 
 impl Workspace {
     /// The Library over the strip, the panes and the panel, on `part` or on the part it was left
@@ -718,27 +724,28 @@ impl Workspace {
         window.defer(cx, move |window, cx| page.update(cx, |page, cx| act(page, window, cx)));
     }
 
-    /// "MCP servers…" of saved tab `id`'s project (#631): which of the installed servers its
-    /// agents get. Nothing without the Library, or for a project that is gone.
-    pub(super) fn ask_project_servers(
+    /// "Library…" of the project saved entry `id` is one of: all that is installed, with a tick for
+    /// what that project gets. Nothing without the Library, or for a project that is gone.
+    pub(super) fn show_project_library(
         &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let project = self.projects.built.iter().find(|p| p.entries.iter().any(|e| e == id));
-        if let Some(project) = project.filter(|_| Flags::this_build().mcp_library) {
-            let (ids, name) = (project.entries.clone(), project.name.clone());
-            dialogs::ask_project_servers(ids, &name, window, cx);
+        if let Some(ids) = project.map(|p| p.entries.clone()) {
+            self.in_library(None, move |page, _, cx| page.show_project(ids, cx), window, cx);
         }
     }
 
-    /// How many of the installed servers the project of all the entries `project` gets, where
-    /// that is not every one.
-    pub(super) fn project_servers(&self, project: &[String], cx: &App) -> Option<usize> {
-        let servers = app::servers(cx);
-        let gets = servers.iter().filter(|s| s.scope.in_project(project)).count();
-        (gets < servers.len()).then_some(gets)
+    /// How many of the installed entries the project of all the entries `project` gets, where that
+    /// is not every one.
+    pub(super) fn project_entries(&self, project: &[String], cx: &App) -> Option<usize> {
+        let items = [Kind::Skill, Kind::Plugin].into_iter().flat_map(|k| lib::installed(cx, k));
+        let scopes = app::servers(cx).into_iter().map(|s| s.scope).chain(items.map(|i| i.scope));
+        let gets: Vec<bool> = scopes.map(|scope| scope.in_project(project)).collect();
+        let has = gets.iter().filter(|gets| **gets).count();
+        (has < gets.len()).then_some(has)
     }
 
     /// The Library's actions.
@@ -791,8 +798,8 @@ impl Workspace {
             };
             ws.in_library(Some(Part::Installed), ask, window, cx);
         }))
-        .on_action(cx.listener(|ws, e: &ProjectServers, window, cx| {
-            ws.ask_project_servers(&e.id, window, cx);
+        .on_action(cx.listener(|ws, e: &ProjectLibrary, window, cx| {
+            ws.show_project_library(&e.id, window, cx);
         }))
     }
 }

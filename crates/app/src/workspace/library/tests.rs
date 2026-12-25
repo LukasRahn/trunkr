@@ -1,8 +1,8 @@
 use serde_json::json;
 use trunkr_core::library_items::{Installed, bundled};
 use trunkr_core::library_scope::{ForProjects, Scope};
-use trunkr_core::mcp_library::{EntryRun, Run, SCHEMA};
-use trunkr_core::mcp_probe::Verdict;
+use trunkr_core::mcp_library::{self as library, EntryRun, Run, SCHEMA};
+use trunkr_core::mcp_probe::{Tools, Verdict};
 use trunkr_pulse::{PulseInfo, Status};
 
 use super::dialogs::CustomForm;
@@ -58,6 +58,15 @@ fn click(cx: Cx, name: &str) {
     cx.run_until_parked();
 }
 
+/// Its second half, as a control of two sides is picked.
+fn click_second(cx: Cx, name: &str) {
+    hover(cx, name);
+    let bounds = cx.debug_bounds(name.to_owned().leak()).unwrap();
+    let at = gpui::point(bounds.right() - px(12.0), bounds.center().y);
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
 fn press(cx: Cx, keys: &str) {
     cx.simulate_keystrokes(keys);
     cx.run_until_parked();
@@ -85,6 +94,12 @@ fn entry(cx: Cx, id: &str) -> Entry {
         let catalog = &cx.global::<McpCatalog>().catalog;
         catalog.entries.iter().find(|e| e.id == id).cloned().expect("in the bundled list")
     })
+}
+
+/// A good test of a server with `count` tools.
+fn works(count: usize) -> Verdict {
+    let names = (1..=count).map(|n| format!("tool_{n}")).collect();
+    Verdict::Works(Tools { count, more: false, names })
 }
 
 fn dialogs(view: &Entity<Workspace>, cx: Cx) -> usize {
@@ -268,26 +283,54 @@ fn a_cards_link_opens_where_it_is_from(cx: &mut gpui::TestAppContext) {
     assert_eq!(dialogs(&view, cx), 0, "the link opened the card too");
 }
 
-/// #637: once something agents load changes, the page asks to restart the ones that run; ✕ puts it
-/// away until the next change. With no agent running there is nobody to restart.
+/// #637: once something an agent loads changes, the page asks to restart the ones that run; ✕ puts
+/// it away until the next change. Not for what reaches none of them, nor once it is as it was, and
+/// with no agent running there is nobody to restart.
 #[gpui::test]
 fn a_change_asks_to_restart_the_running_agents(cx: &mut gpui::TestAppContext) {
-    let (view, _page, cx) = library(cx);
+    // Its panes' shells do not end by themselves.
+    let (view, cx, _two) = crate::workspace::failover::tests::setup(cx);
+    let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.clone());
+    let set_status = |status: Status, cx: Cx| {
+        let info = PulseInfo { status, ..Default::default() };
+        cx.update(|_, cx| pane.update(cx, |pane, cx| pane.set_status(info, cx)));
+        cx.run_until_parked();
+    };
+    set_status(Status::Exited, cx);
+    change(&view, cx, |ws, window, cx| ws.show_library(None, window, cx));
+    draw(cx);
     install("time", cx);
     assert!(!drawn(cx, "library-restart"), "no agent runs");
-    let pane = cx.update(|_, cx| view.read(cx).panes[&1].view.clone());
-    let works = PulseInfo { status: Status::Working, ..Default::default() };
-    cx.update(|_, cx| pane.update(cx, |pane, cx| pane.set_status(works, cx)));
+    set_status(Status::Working, cx);
     assert!(!drawn(cx, "library-restart"), "nothing changed since it started");
     click(cx, "lib-on-server-time");
     assert!(drawn(cx, "library-restart"), "a switch does not ask for a restart");
+    assert!(!drawn(cx, "library-restart-idle"), "a working agent would be restarted");
+    click(cx, "lib-on-server-time");
+    assert!(!drawn(cx, "library-restart"), "it has what there is");
+    click(cx, "lib-on-server-time");
     click(cx, "library-restart-close");
     assert!(!drawn(cx, "library-restart"));
     for kind in [Kind::Skill, Kind::Plugin] {
-        cx.update(|_, cx| crate::config::set_setting(cx, kind.key(), json!([])));
+        let mut item = Installed::of(&bundled(kind).items[0]);
+        let set = |item: &Installed, cx: Cx| {
+            let stored = trunkr_core::library_items::to_setting(std::slice::from_ref(item));
+            cx.update(|_, cx| crate::config::set_setting(cx, kind.key(), stored));
+        };
+        // The agent is in none of the projects.
+        item.scope.projects = ForProjects::Only(["shop".to_owned()].into());
+        set(&item, cx);
+        assert!(!drawn(cx, "library-restart"), "a {} it does not get", kind.word());
+        item.scope = Scope::default();
+        set(&item, cx);
         assert!(drawn(cx, "library-restart"), "a change of the {} asks nothing", kind.plural());
         click(cx, "library-restart-close");
     }
+    // Trunkr's own tools reach every agent.
+    cx.update(|_, cx| crate::config::set_setting(cx, "agentTools", json!(false)));
+    assert!(drawn(cx, "library-restart"));
+    set_status(Status::Exited, cx);
+    assert!(!drawn(cx, "library-restart"), "nobody runs any more");
 }
 
 // The servers.
@@ -320,7 +363,7 @@ fn an_install_shows_its_command_and_lists_the_server(cx: &mut gpui::TestAppConte
 }
 
 /// An install asks who gets it, everybody unless the user says otherwise; for nobody it is
-/// refused. The same choice is asked again from its details.
+/// refused. Its details change that at once, where nobody is a state on the way to somebody.
 #[gpui::test]
 fn an_install_is_for_whom_the_user_says(cx: &mut gpui::TestAppContext) {
     let (view, page, cx) = library(cx);
@@ -341,32 +384,45 @@ fn an_install_is_for_whom_the_user_says(cx: &mut gpui::TestAppContext) {
     let line = |cx: Cx| {
         cx.update(|_, cx| {
             let page = page.read(cx);
-            scope::narrower(&app::servers(cx)[0].scope, &page.places(cx), cx)
+            scope::narrower(None, &app::servers(cx)[0].scope, &page.places(cx), cx)
         })
     };
     assert!(line(cx).is_some_and(|l| l.contains("1 project")), "{:?}", line(cx));
-    // Only some, and none of them: nobody would get it.
-    let mine = Mine::Server("time".into());
-    cx.update(|window, cx| page.update(cx, |page, cx| page.ask_scope(&mine, window, cx)));
-    draw(cx);
-    let only = |cx: Cx| {
-        let nobody = Scope { projects: ForProjects::Only(Default::default()), ..scope.clone() };
-        let keep = |scope, cx: &mut App| app::set_scope(cx, "time", scope);
-        let places = page.update(cx, |page, cx| page.places(cx));
-        cx.update(|window, cx| {
-            dialogs::ask_scope("Time", None, nobody, places, keep, window, cx);
-        });
-        draw(cx);
+    // Its details: some only, which are the ones that had it, and then none of them.
+    go(&page, Part::Installed, cx);
+    click(cx, "lib-mine-server-time");
+    let gets = |cx: Cx| {
+        let scope = installed(cx).remove(0).scope;
+        [&shop[..], &docs, &[]].map(|project| scope.in_project(project))
     };
-    press(cx, "escape");
-    only(cx);
-    press(cx, "enter");
-    assert_eq!(dialogs(&view, cx), 1, "kept for nobody");
+    assert_eq!(gets(cx), [false, true, true]);
+    click_second(cx, "lib-scope-projects");
+    assert_eq!(gets(cx), [false, true, false], "a tab outside every project gets it still");
     click(cx, "lib-scope-project-1");
-    press(cx, "enter");
-    assert_eq!(dialogs(&view, cx), 0);
-    let kept = installed(cx).remove(0).scope;
-    assert!(!kept.in_project(&shop) && kept.in_project(&docs) && !kept.in_project(&[]));
+    assert_eq!((gets(cx), line(cx).is_some_and(|l| l.contains("No project"))), ([false; 3], true));
+    click(cx, "lib-scope-project-0");
+    assert_eq!(gets(cx), [true, false, false]);
+    // An agent by its switch.
+    click(cx, "lib-agent-codex");
+    click(cx, "lib-agent-claude");
+    let scope = installed(cx).remove(0).scope;
+    assert!(scope.for_agent("codex") && !scope.for_agent("claude"));
+    // For nobody an install is refused.
+    go(&page, Part::Installed, cx);
+    let form = cx.update(|window, cx| {
+        let pick = page.update(cx, |page, cx| page.places(cx));
+        let git = app::servers(cx).remove(0);
+        let entry = cx.global::<McpCatalog>().catalog.entries.iter();
+        let entry = entry.filter(|e| e.id != git.id).find(|e| e.inputs.is_empty()).unwrap().clone();
+        dialogs::ask_install(entry, pick, window, cx)
+    });
+    draw(cx);
+    click(cx, "lib-scope-change");
+    click_second(cx, "lib-scope-projects");
+    click(cx, "button:dialog-choice-1");
+    assert_eq!(dialogs(&view, cx), 1, "kept for nobody");
+    let error = cx.update(|_, cx| form.read(cx).error.clone().unwrap_or_default());
+    assert_eq!(error.as_ref(), "Choose at least one project.");
 }
 
 /// #629: a key the server needs is asked for at the install; left empty, the dialog stays with the
@@ -463,7 +519,7 @@ fn a_test_shows_on_the_servers_row(cx: &mut gpui::TestAppContext) {
     let failed = state(cx);
     assert_eq!(failed.line, "no-such-mcp-runner-here was not found");
     assert!(failed.bad && drawn(cx, "lib-retest-server-mine"), "no Test where it failed");
-    cx.update(|_, cx| app::test_with(cx, "mine", || Verdict::Works { tools: 12, more: false }));
+    cx.update(|_, cx| app::test_with(cx, "mine", || works(12)));
     assert_eq!(state(cx).line, "Checking\u{2026}");
     wait_for(cx, "the test's end", tested);
     assert_eq!((state(cx).line.as_str(), state(cx).bad), ("Works \u{b7} 12 tools", false));
@@ -471,7 +527,7 @@ fn a_test_shows_on_the_servers_row(cx: &mut gpui::TestAppContext) {
     cx.update(|_, cx| {
         app::test_with(cx, "mine", move || {
             let _ = rx.recv_timeout(Duration::from_secs(20));
-            Verdict::Works { tools: 1, more: false }
+            works(1)
         });
         let mut other = server_of("mine", cx).expect("it");
         other.run = Run::Url("https://mcp.example.com/mcp".into());
@@ -510,8 +566,9 @@ fn an_edit_shows_what_was_entered_and_changes_it_in_place(cx: &mut gpui::TestApp
     assert_eq!(line(cx, 0), "npx -y @modelcontextprotocol/server-filesystem@2.3.0 /first");
     let server = installed(cx).remove(0);
     let listed = entry(cx, "filesystem");
-    let form = cx
-        .update(|window, cx| dialogs::install_dialog(listed, Some(server), Vec::new(), window, cx));
+    let edit = dialogs::Job::Edit(server);
+    let form =
+        cx.update(|window, cx| dialogs::install_dialog(listed, edit, Vec::new(), window, cx));
     assert!(drawn(cx, "mcp-command"), "an edit shows what runs too");
     cx.update(|_, cx| {
         let shown = form.read(cx).field(0).read(cx).text(cx);
@@ -614,40 +671,168 @@ fn an_import_installs_only_what_is_ticked(cx: &mut gpui::TestAppContext) {
     assert!(error.contains("keystore"), "{error}");
 }
 
-/// #631: a project chooses its servers in a dialog: each ticked that its agents get. What it
-/// leaves out, the other projects still get. Esc changes nothing.
+/// "Library…" of a project: a tick for all it gets, in place of the switches. What it leaves out,
+/// the other projects still get. The chip, and the Library opened by itself, end it.
 #[gpui::test]
-fn a_project_chooses_its_servers_in_a_dialog(cx: &mut gpui::TestAppContext) {
-    let (view, _page, cx) = library(cx);
+fn a_projects_library_ticks_what_it_gets(cx: &mut gpui::TestAppContext) {
+    let (view, page, cx) = library(cx);
     add_custom("Git", "uvx mcp-server-git", cx);
     add_custom("Notes", "uvx notes-mcp", cx);
+    let pdf = Installed::of(&bundled(Kind::Skill).items.remove(0));
+    let (skill, stored) = (pdf.id.clone(), trunkr_core::library_items::to_setting(&[pdf]));
+    cx.update(|_, cx| crate::config::set_setting(cx, Kind::Skill.key(), stored));
     let gets = |ids: &[&str], cx: Cx| -> Vec<String> {
         let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
-        let servers = installed(cx).into_iter().filter(|s| s.scope.in_project(&ids));
-        servers.map(|s| s.id).collect()
+        let servers = installed(cx).into_iter().map(|s| (s.id, s.scope));
+        let skills = cx.update(|_, cx| lib::installed(cx, Kind::Skill));
+        let all = servers.chain(skills.into_iter().map(|s| (s.id, s.scope)));
+        all.filter(|(_, scope)| scope.in_project(&ids)).map(|(id, _)| id).collect()
     };
+    let open = |cx: Cx| {
+        cx.dispatch_action(ProjectLibrary { id: "api".into() });
+        cx.run_until_parked();
+    };
+    open(cx);
+    assert!(drawn(cx, "library-project") && drawn(cx, "library-project-note"));
+    assert!(!drawn(cx, "lib-on-server-git"), "a switch beside the tick");
+    let tick = format!("lib-tick-skill-{skill}");
+    click(cx, "lib-tick-server-notes");
+    click(cx, &tick);
+    assert!(drawn(cx, "library-project"), "a tick opened the entry");
     let shop = ["shop", "api"];
-    let ask = |cx: Cx| {
-        change(&view, cx, |ws, window, cx| ws.ask_project_servers("api", window, cx));
+    assert_eq!(gets(&shop, cx), ["git"]);
+    assert_eq!(gets(&["docs"], cx).len(), 3, "another project lost it");
+    let shown =
+        |cx: Cx| cx.update(|_, cx| view.read(cx).project_entries(&shop.map(str::to_owned), cx));
+    assert_eq!(shown(cx), Some(1));
+    click(cx, "lib-tick-server-notes");
+    click(cx, &tick);
+    assert_eq!((gets(&shop, cx).len(), shown(cx)), (3, None));
+    click(cx, "library-project");
+    assert!(drawn(cx, "lib-on-server-git") && !drawn(cx, &tick));
+    open(cx);
+    assert!(drawn(cx, &tick));
+    cx.dispatch_action(OpenLibrary);
+    cx.run_until_parked();
+    assert!(!drawn(cx, "library-project"), "the Library itself is not one project's");
+    // The project goes while its ticks show.
+    open(cx);
+    cx.update(|_, cx| page.update(cx, |page, _| page.project = Some(vec!["gone".into()])));
+    assert!(!drawn(cx, "library-project") && drawn(cx, "lib-on-server-git"));
+}
+
+/// 1.10: a server whose list names something else by now offers its update: both commands, one
+/// under the other, and a field only for what nobody has entered. It keeps what was entered, its
+/// switch and who gets it. Nothing changes before the click.
+#[gpui::test]
+fn an_update_shows_both_commands_and_keeps_what_was_entered(cx: &mut gpui::TestAppContext) {
+    let (view, page, cx) = library(cx);
+    let filesystem = entry(cx, "filesystem");
+    let form = cx.update(|window, cx| dialogs::ask_install(filesystem, Vec::new(), window, cx));
+    draw(cx);
+    cx.update(|_, cx| {
+        let folder = form.read(cx).field(0);
+        folder.update(cx, |f, cx| f.set_text("/srv", cx));
+    });
+    press(cx, "enter");
+    cx.update(|_, cx| {
+        let mut scope = Scope::default();
+        scope.set_agent("codex", false);
+        app::set_scope(cx, "filesystem", scope);
+        app::switch(cx, "filesystem", false);
+    });
+    let update = "lib-update-server-filesystem";
+    assert!(!drawn(cx, update), "an update of what the list has");
+    let newer = |args: &[&str], cx: Cx| {
+        let args = args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        cx.update(|_, cx| {
+            let state = cx.global_mut::<McpCatalog>();
+            let listed = state.catalog.entries.iter_mut().find(|e| e.id == "filesystem");
+            let entry = listed.unwrap();
+            let folder = entry.inputs[0].key.clone();
+            let EntryRun::Program { args: listed, .. } = &mut entry.run else {
+                panic!("a program")
+            };
+            *listed =
+                args.iter().map(|a| a.replace("{folder}", &format!("{{{folder}}}"))).collect();
+        });
         draw(cx);
     };
-    ask(cx);
-    assert!(drawn(cx, "mcp-choice-0") && drawn(cx, "mcp-choice-1"));
-    click(cx, "mcp-choice-1");
+    let package = "@modelcontextprotocol/server-filesystem@9.0.0";
+    newer(&["-y", package, "{folder}"], cx);
+    let before = installed(cx).remove(0);
+    click(cx, update);
+    assert_eq!(dialogs(&view, cx), 1, "updated without asking");
+    assert!(drawn(cx, "mcp-now") && drawn(cx, "mcp-command") && !drawn(cx, "lib-scope"));
     press(cx, "escape");
-    assert_eq!(gets(&shop, cx), ["git", "notes"], "Esc saved");
-    ask(cx);
-    click(cx, "mcp-choice-1");
+    assert_eq!(installed(cx)[0], before, "Esc updated it");
+    let ask = |cx: Cx| {
+        let (entry, server) = (entry(cx, "filesystem"), installed(cx).remove(0));
+        let form = cx.update(|window, cx| dialogs::ask_update(entry, server, window, cx));
+        draw(cx);
+        form
+    };
+    let form = ask(cx);
+    cx.update(|_, cx| {
+        assert_eq!(form.read(cx).asks(), Vec::<String>::new());
+        assert_eq!(form.read(cx).shown(cx), format!("npx -y {package} /srv"));
+    });
     press(cx, "enter");
-    assert_eq!(gets(&shop, cx), ["git"]);
-    assert_eq!(gets(&["docs"], cx), ["git", "notes"], "another project lost it");
-    let shown =
-        |cx: Cx| cx.update(|_, cx| view.read(cx).project_servers(&shop.map(str::to_owned), cx));
-    assert_eq!(shown(cx), Some(1));
-    ask(cx);
-    click(cx, "mcp-choice-1");
+    assert_eq!(dialogs(&view, cx), 0);
+    let after = installed(cx).remove(0);
+    assert_eq!(after.line(), format!("npx -y {package} /srv"));
+    assert_eq!((after.on, &after.scope), (false, &before.scope));
+    assert!(!drawn(cx, update), "it is offered again");
+    // The same from its details, with a new thing to enter.
+    newer(&["-y", package, "{folder}", "--team={team}"], cx);
+    cx.update(|_, cx| {
+        let state = cx.global_mut::<McpCatalog>();
+        let entry = state.catalog.entries.iter_mut().find(|e| e.id == "filesystem").unwrap();
+        let team =
+            library::Input { key: "team".into(), label: "Team".into(), ..entry.inputs[0].clone() };
+        entry.inputs.push(team);
+    });
+    click(cx, "lib-mine-server-filesystem");
+    assert!(drawn(cx, "lib-detail-update"));
+    let form = ask(cx);
+    cx.update(|_, cx| assert_eq!(form.read(cx).asks(), ["team"]));
     press(cx, "enter");
-    assert_eq!((gets(&shop, cx).len(), shown(cx)), (2, None));
+    assert_eq!(dialogs(&view, cx), 1, "updated without what it needs");
+    cx.update(|_, cx| {
+        let team = form.read(cx).field(0);
+        team.update(cx, |f, cx| f.set_text("a", cx));
+    });
+    press(cx, "enter");
+    assert_eq!(installed(cx)[0].line(), format!("npx -y {package} /srv --team=a"));
+    assert!(!drawn(cx, "lib-detail-update"));
+    let _ = page;
+}
+
+/// A server that did not start in a pane says why on its row, over an older good test of it, until
+/// it starts again. One that is not installed here says nothing.
+#[gpui::test]
+fn a_failed_start_shows_on_the_servers_row(cx: &mut gpui::TestAppContext) {
+    let (_view, page, cx) = library(cx);
+    install("time", cx);
+    cx.update(|_, cx| app::test_with(cx, "time", || works(2)));
+    let tested = |cx: &App| matches!(cx.global::<McpTests>().of("time"), Some(Some(_)));
+    wait_for(cx, "the test's end", tested);
+    let (said, starts) = async_channel::unbounded();
+    cx.update(|_, cx| app::hear_starts(starts, cx));
+    let state =
+        |cx: Cx| cx.update(|_, cx| page.read(cx).state_of(&server_of("time", cx).expect("it"), cx));
+    let why = "Did not start: uvx could not be run";
+    for id in ["time", "gone"] {
+        said.try_send((id.into(), Some(why.to_owned()))).unwrap();
+    }
+    cx.run_until_parked();
+    assert_eq!((state(cx).line.as_str(), state(cx).bad), (why, true));
+    assert!(drawn(cx, "lib-retest-server-time"));
+    said.try_send(("time".into(), None)).unwrap();
+    cx.run_until_parked();
+    assert_eq!((state(cx).line.as_str(), state(cx).bad), ("Works \u{b7} 2 tools", false));
+    click(cx, "lib-mine-server-time");
+    assert!(drawn(cx, "lib-detail-tools"));
 }
 
 /// A registry answer with two servers: one this build offers, one it does not.
@@ -768,6 +953,7 @@ fn a_servers_row_says_what_is_up_with_it() {
         },
         on,
         catalog: None,
+        at: None,
         scope: Scope::default(),
     };
     let missing = ["Node.js"];
@@ -781,7 +967,7 @@ fn a_servers_row_says_what_is_up_with_it() {
     assert_eq!(about, ("Keeps notes.".into(), false, None), "the list's words say more");
     assert_eq!(state(&npx, None, false).0, "Needs Node.js, not found here");
     assert_eq!(state(&program("uvx", false), None, false), ("Off".into(), false, None));
-    let locked = state(&uvx, Some(Some(Verdict::Works { tools: 1, more: false })), true);
+    let locked = state(&uvx, Some(Some(works(1))), true);
     assert_eq!((locked.1, locked.2), (true, Some(Wants::Key)), "an old test hides the key");
     assert_eq!(state(&uvx, Some(None), true).0, "Checking\u{2026}");
     let failed = state(&uvx, Some(Some(Verdict::Failed("It refused".into()))), false);
@@ -794,7 +980,7 @@ fn a_servers_row_says_what_is_up_with_it() {
 
 /// #637: an install says where its files come from, how many, what it brings and that it runs code
 /// on this computer; Esc installs nothing. A skill's names the tools it allows without asking when
-/// it has some, and offers no choice of projects: they are all in one folder.
+/// it has some.
 #[gpui::test]
 fn an_items_install_says_what_it_brings_and_that_it_runs_code(cx: &mut gpui::TestAppContext) {
     let (view, page, cx) = library(cx);
@@ -819,9 +1005,44 @@ fn an_items_install_says_what_it_brings_and_that_it_runs_code(cx: &mut gpui::Tes
         cx.update(|window, cx| page.update(cx, |page, cx| page.ask_item(skill, window, cx)));
         assert!(drawn(cx, "lib-source") && drawn(cx, "lib-files") && drawn(cx, "lib-runs-code"));
         assert_eq!(drawn(cx, "lib-brings"), brings);
-        assert!(!drawn(cx, "lib-scope-change"), "a choice that no skill has");
         press(cx, "escape");
     }
+}
+
+/// 1.10: an installed plugin of an older commit offers its update: both commits, and what it brings
+/// besides or no longer. Esc leaves it as it is, and who gets it is not asked again.
+#[gpui::test]
+fn an_items_update_shows_both_commits_and_what_changes(cx: &mut gpui::TestAppContext) {
+    let (view, page, cx) = library(cx);
+    let plugins = bundled(Kind::Plugin).items;
+    let hooked = plugins.iter().find(|p| p.has.hooks).expect("a plugin with hooks").clone();
+    let mut had = Installed::of(&hooked);
+    (had.sha, had.brings) = ("0".repeat(40), vec!["Something else".into()]);
+    let stored = trunkr_core::library_items::to_setting(std::slice::from_ref(&had));
+    cx.update(|_, cx| crate::config::set_setting(cx, Kind::Plugin.key(), stored));
+    let state = |cx: Cx| {
+        cx.update(|_, cx| {
+            let had = installed_of(Kind::Plugin, &hooked.id, cx).unwrap();
+            page.read(cx).state_of_item(&had, cx).wants
+        })
+    };
+    let gone = [(Kind::Plugin, hooked.id.clone())].into();
+    cx.update(|_, cx| page.update(cx, |page, _| page.health.gone = gone));
+    assert_eq!(state(cx), Some(Wants::Install), "what is worse asks first");
+    cx.update(|_, cx| page.update(cx, |page, _| page.health = Health::default()));
+    assert_eq!(state(cx), Some(Wants::Update));
+    click(cx, &format!("lib-update-plugin-{}", hooked.id));
+    assert_eq!(dialogs(&view, cx), 1);
+    for name in ["lib-update-old", "lib-update-new", "lib-brings", "lib-runs-code"] {
+        assert!(drawn(cx, name), "{name} is not in the dialog");
+    }
+    assert!(!drawn(cx, "lib-scope"), "asked again who gets it");
+    click(cx, "lib-update-old");
+    let page = format!("https://github.com/{}/tree/{}", had.repo, had.sha);
+    assert_eq!(cx.opened_url().as_deref(), Some(page.as_str()));
+    press(cx, "escape");
+    let now = cx.update(|_, cx| lib::installed(cx, Kind::Plugin));
+    assert_eq!(now, [had], "Esc updated it");
 }
 
 /// An installed skill whose files are gone says so and offers them again; the install under way,

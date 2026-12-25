@@ -51,6 +51,10 @@ impl Workspace {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         let ssh = p.launch.ssh.is_some();
         p.agent.remembered = next_agent_session(p.agent.remembered.as_ref(), Some(info), ssh);
+        if info.status == Status::Exited || info.key == Some(Key::Idle) {
+            // The next one in the pane loads what there is then.
+            p.agent.had = None;
+        }
         // A question in the middle of a turn does not end it.
         let asks = info.status == Status::Waiting && p.agent.codex_turn.is_some();
         let works = codex && (info.status == Status::Working || asks) && !ssh;
@@ -222,6 +226,7 @@ impl Workspace {
         let Some(p) = self.panes.get_mut(&pane).filter(|p| p.started == started) else { return };
         if in_codex(p) && !quits {
             p.agent.remembered = None;
+            p.agent.had = None;
             p.limit.over();
         }
     }
