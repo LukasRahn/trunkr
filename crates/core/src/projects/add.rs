@@ -8,9 +8,12 @@ use serde_json::Value;
 
 use super::{Config, Project, text};
 use crate::home::{inside, path_key, same_path, short_path};
-use crate::path_links::is_network_path;
+use crate::path_links::{
+    commit_tree_cwds, effective_path, is_network_path, set_path_link, ws_link_key,
+};
 use crate::picker::{fuzzy_filter, label_from_cwd};
 use crate::sftp::{safe_local_name, visible_name};
+use crate::workspaces;
 
 /// How many folders "Add project" shows at once.
 pub const OFFERED: usize = 8;
@@ -201,6 +204,30 @@ pub fn parent_of_newest(
     Some(Path::new(&newest.folder).parent()?.to_string_lossy().into_owned())
 }
 
+/// `config` with the new entry `entry`, whose folder is one of this device; an error: the list is
+/// full. Where the entries already on that folder are re-linked to it, this one gets the folder the
+/// other devices know and the re-link too. With this device's folder it would be a project of its
+/// own there, and one whose folder is missing.
+pub fn save_entry(config: &Config, entry: &Value, windows: bool) -> Result<Config, &'static str> {
+    let folder = text(entry, "rootCwd").unwrap_or_default();
+    let list = config.get("workspaces").and_then(Value::as_array).into_iter().flatten();
+    let synced = list.filter_map(|w| Some((text(w, "id")?, text(w, "rootCwd")?)));
+    let mut beside = synced.filter(|(id, root)| {
+        let here = effective_path(config, root, &ws_link_key(id));
+        same_path(here, folder, windows) && !same_path(root, folder, windows)
+    });
+    let (Some((_, root)), Some(id)) = (beside.next(), text(entry, "id")) else {
+        return workspaces::upsert(config, entry);
+    };
+    let mut entry = entry.clone();
+    if let Some(tree) = entry.get("tree") {
+        entry["tree"] = commit_tree_cwds(tree, Some(folder), root);
+    }
+    entry["rootCwd"] = root.into();
+    let next = workspaces::upsert(config, &entry)?;
+    Ok(set_path_link(&next, &ws_link_key(id), Some(folder)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +368,35 @@ mod tests {
         assert_eq!(parent(&list).as_deref(), Some("/work"));
         assert_eq!(parent(&list[..1]).as_deref(), Some("/code"));
         assert_eq!(parent(&list[2..]), None, "beside the home folder is nobody's");
+    }
+
+    /// One more saved tab of a project whose folder is elsewhere on this device stays in it on the
+    /// other devices, and here.
+    #[test]
+    fn a_new_entry_of_a_relinked_project_has_its_synced_folder() {
+        let config = json!({
+            "workspaces": [
+                {"id": "docs", "name": "Docs", "rootCwd": "/docs"},
+                {"id": "shop", "name": "Shop", "rootCwd": "/old/shop"},
+            ],
+            "pathLinks": {"links": {"workspace:shop": "/new/shop"}},
+        });
+        let config = config.as_object().unwrap();
+        let leaf = |cwd: &str| json!({"type": "leaf", "id": "pane-1", "cwd": cwd});
+        let entry = |folder: &str| {
+            json!({"id": "agents", "name": "Agents", "rootCwd": folder,
+                "tree": leaf(&format!("{folder}/web"))})
+        };
+        let saved = save_entry(config, &entry("/new/shop"), false).unwrap();
+        let kept = workspaces::find(&saved, "agents").unwrap();
+        assert_eq!(kept["rootCwd"], "/old/shop");
+        assert_eq!(kept["tree"], leaf("/old/shop/web"));
+        assert_eq!(effective_path(&saved, "/old/shop", &ws_link_key("agents")), "/new/shop");
+
+        for folder in ["/docs", "/elsewhere"] {
+            let saved = save_entry(config, &entry(folder), false).unwrap();
+            assert_eq!(workspaces::find(&saved, "agents"), Some(&entry(folder)));
+            assert_eq!(saved["pathLinks"], config["pathLinks"]);
+        }
     }
 }

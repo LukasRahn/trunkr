@@ -23,7 +23,7 @@ mod add;
 
 pub use add::{
     Candidate, CloneAddress, OFFERED, clone_address, folder_candidates, folder_name_problem,
-    free_folder, is_path_text, matching, parent_of_newest,
+    free_folder, is_path_text, matching, parent_of_newest, save_entry,
 };
 
 type Config = Map<String, Value>;
