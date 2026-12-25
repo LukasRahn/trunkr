@@ -184,7 +184,7 @@
         ${ExitDo}
       ${EndIf}
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
-        "${OLDER_APP_NAME} is still open. Close it, then click Retry." /SD IDCANCEL IDRETRY +2
+        "${OLDER_APP_NAME} is still open. Close it, then try again." /SD IDCANCEL IDRETRY +2
       Quit
     ${Loop}
     ClearErrors
