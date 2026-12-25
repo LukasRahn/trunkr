@@ -985,7 +985,7 @@ impl Workspace {
                 trunkr_ui::motion::refresh_os(cx);
                 this.keep_blinking(window, cx);
                 this.active_back_from_tearoff(cx);
-                this.look_at_projects(cx);
+                this.refresh_git(cx);
             }
         })
         .detach();

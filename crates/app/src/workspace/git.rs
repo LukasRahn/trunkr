@@ -39,8 +39,9 @@ actions!(
     [WriteCommit, GitPull, GitPush, GitFetch, GitHistory, GitPullRequest, SwitchBranch]
 );
 
-/// How often every pane's repository is asked again.
+/// How often every pane's repository is asked again, while the app is in front and while it is not.
 const POLL: Duration = Duration::from_secs(10);
+const BEHIND: Duration = Duration::from_secs(30);
 
 /// What git's answers say about one pane, whose folder decides the repository: the checkout its
 /// agent went to, else the folder its shell reported last, else its start folder.
@@ -250,7 +251,8 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             while let Ok(round) = this.update(cx, |ws, cx| ws.refresh_panes(None, cx)) {
                 round.await;
-                cx.background_executor().timer(POLL).await;
+                let front = cx.update(|cx| cx.active_window().is_some());
+                cx.background_executor().timer(if front { POLL } else { BEHIND }).await;
             }
         })
         .detach();
