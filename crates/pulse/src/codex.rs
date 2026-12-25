@@ -3,17 +3,29 @@
 //! its settings come from System's folder again before each start ([`prepare_home`]), so every
 //! account works with the same model, servers and rules, and the user keeps one `config.toml`.
 //!
-//! `config.toml` is a file others write: read up to a size, parsed, never run.
+//! Which conversation the Codex in a pane is in ([`thread_in`]): Codex tells the pane no id, but
+//! writes each conversation into a file of its own, `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`,
+//! a row as it happens. So the pane's is the one a turn began in when the pane's turn did.
+//!
+//! All of these are files others write: read up to a size, parsed, never run.
 
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::ops::{ControlFlow, RangeInclusive};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use toml_edit::{DocumentMut, Item, Table, TableLike, value};
 use trunkr_config::atomic::write_atomic;
 use trunkr_config::paths::create_private_dir;
+use trunkr_core::home;
+
+use crate::accounts::{account_dir, agent_of};
+use crate::is_session_id;
+use crate::plugins_copy::same_path;
+use crate::usage::date_parse;
 
 /// The variable that names Codex's folder.
 pub const HOME_VAR: &str = "CODEX_HOME";
@@ -208,6 +220,216 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The folder the Codex of a pane on `account` keeps its conversations in: the account's, or
+/// `system`, Codex's own, for a pane on no account of Codex's.
+pub fn home_of(account: Option<&Value>, trunkr_home: &Path, system: &Path) -> Option<PathBuf> {
+    match account.filter(|account| agent_of(account) == "codex") {
+        Some(account) => account_dir(trunkr_home, "codex", account.get("id")?.as_str()?),
+        None => Some(system.to_path_buf()),
+    }
+}
+
+/// The conversations' folder in Codex's, and how deep their files lie: a folder per year, month and
+/// day.
+const SESSIONS: &str = "sessions";
+const DATE_FOLDERS: u8 = 3;
+
+/// The conversation a file of [`SESSIONS`] is of, by its name: `rollout-2026-12-25T07-16-00-<id>`,
+/// a later part of it `…-<id>_<part>`, with `.jsonl`, or `.jsonl.zst` once Codex has pressed it.
+fn thread_of(name: &str) -> Option<&str> {
+    let name = name.strip_suffix(".zst").unwrap_or(name);
+    let name = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let (_time, id) = name.split_at_checked("2026-12-25T07-16-00-".len())?;
+    let id = id.split('_').next()?;
+    is_session_id(id).then_some(id)
+}
+
+/// Shows `visit` each conversation's file below `dir` with its conversation, the newest first,
+/// until it breaks off. A link is not followed.
+fn rollouts(
+    dir: &Path,
+    folders: u8,
+    visit: &mut dyn FnMut(&Path, &str) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    let named = |e: fs::DirEntry| Some((e.file_name().into_string().ok()?, e.file_type().ok()?));
+    let mut entries: Vec<_> = entries.filter_map(named).collect();
+    entries.sort_by(|(a, _), (b, _)| b.cmp(a));
+    for (name, kind) in entries {
+        if kind.is_dir() && folders > 0 {
+            rollouts(&dir.join(name), folders - 1, visit)?;
+        } else if let Some(id) = thread_of(&name).filter(|_| kind.is_file()) {
+            visit(&dir.join(&name), id)?;
+        }
+    }
+    ControlFlow::Continue(())
+}
+
+/// Whether Codex, with its folder at `home`, still has conversation `id`. Touches the disk.
+pub fn has_thread(home: &Path, id: &str) -> bool {
+    let mut it = |_: &Path, of: &str| match of == id {
+        true => ControlFlow::Break(()),
+        false => ControlFlow::Continue(()),
+    };
+    rollouts(&home.join(SESSIONS), DATE_FOLDERS, &mut it).is_break()
+}
+
+/// A turn of the Codex in a pane.
+#[derive(Clone, Debug)]
+pub struct Turn {
+    /// When the pane showed that it began.
+    pub began: SystemTime,
+    /// The folders Codex may run in there: the one the pane's shell started in, the one it is in.
+    pub folders: Vec<PathBuf>,
+    /// The conversation the pane was in before.
+    pub known: Option<String>,
+    /// The other panes' conversations: never this one's.
+    pub taken: Vec<String>,
+}
+
+/// What the files say of a [`Turn`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Which {
+    /// No turn began in a conversation then: it was no turn (Codex shows the same while it starts
+    /// its servers), or its rows are not on the disk yet.
+    Nothing,
+    One(String),
+    /// Turns began in several of the folder's conversations then, and nothing tells which is the
+    /// pane's: no guess, which would go on with another pane's.
+    Several,
+}
+
+/// How far apart a turn's first rows and the pane's word of it may be.
+const APART: Duration = Duration::from_secs(3);
+
+/// Which conversation of the Codex folder `home` the pane's `turn` is in. Touches the disk, all of
+/// the conversations' folders the first time: never on the UI's thread.
+pub fn thread_in(home: &Path, turn: &Turn) -> Which {
+    let dir = home.join(SESSIONS);
+    let mut found: Vec<String> = Vec::new();
+    let mut look = |only: Option<&str>| {
+        rollouts(&dir, DATE_FOLDERS, &mut |file, id| {
+            let asked = only.is_none_or(|only| only == id);
+            let open =
+                asked && !turn.taken.iter().any(|t| t == id) && !found.iter().any(|f| f == id);
+            if open && began_in(file, id, turn).unwrap_or(false) {
+                found.push(id.to_owned());
+                if only.is_some() {
+                    return ControlFlow::Break(());
+                }
+            }
+            ControlFlow::Continue(())
+        })
+    };
+    // Mostly it is the one from before, which spares the look into every other file.
+    if let Some(known) = &turn.known
+        && look(Some(known)).is_break()
+    {
+        return Which::One(known.clone());
+    }
+    let _ = look(None);
+    match found.len() {
+        0 => Which::Nothing,
+        1 => Which::One(found.remove(0)),
+        _ => Which::Several,
+    }
+}
+
+/// Whether `turn` began in `file`, a part of conversation `id`; `None` where that cannot be read.
+fn began_in(file: &Path, id: &str, turn: &Turn) -> Option<bool> {
+    // Codex keeps the file open, and Windows' folder listing then says when it was opened: only
+    // the file itself knows when it was written last.
+    let written = fs::metadata(file).ok()?.modified().ok()?;
+    if file.extension().is_none_or(|ext| ext != "jsonl") || written < turn.began - APART {
+        return Some(false);
+    }
+    let first = first_row(file)?;
+    let meta = &first["payload"];
+    // A subagent's names what it belongs to, `codex exec` and `codex mcp-server` are in no pane.
+    let source = &meta["source"];
+    let own = source.is_null() || source.as_str().is_some_and(|s| !matches!(s, "exec" | "mcp"));
+    if !own || meta["id"].as_str().is_some_and(|other| other != id) {
+        return Some(false);
+    }
+    let ms = |at: SystemTime| at.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as f64);
+    let window = ms(turn.began - APART)?..=ms(turn.began + APART)?;
+    let Some(began) = turn_in(file, &window).ok()? else { return Some(false) };
+    // A resumed conversation can go on in another folder than it began in.
+    let folder = began.folder.or_else(|| Some(meta["cwd"].as_str()?.to_owned()))?;
+    let folder = folder.strip_prefix(r"\\?\").unwrap_or(&folder);
+    let same = |own: &PathBuf| {
+        home::same_path(&own.to_string_lossy(), folder, cfg!(windows))
+            || same_path(own, Path::new(folder))
+    };
+    Some(turn.folders.iter().any(same))
+}
+
+/// A first row holds Codex's own instructions, some 20 KB.
+const FIRST_ROW_MAX: u64 = 4 * 1024 * 1024;
+
+fn first_row(file: &Path) -> Option<Value> {
+    let mut row = Vec::new();
+    let file = File::open(file).ok()?;
+    BufReader::new(file).take(FIRST_ROW_MAX).read_until(b'\n', &mut row).ok()?;
+    serde_json::from_slice(&row).ok()
+}
+
+/// A turn as its first rows tell it.
+struct Began {
+    folder: Option<String>,
+}
+
+/// How much of a file's end is read at first, and at most: a turn that ran for hours has its first
+/// rows far from the end, and a picture in the message is one long row.
+const TAIL: u64 = 256 * 1024;
+const TAIL_MOST: u64 = 64 * TAIL;
+
+/// The turn that began in `file` within `window` (ms since the epoch), if one did.
+fn turn_in(file: &Path, window: &RangeInclusive<f64>) -> io::Result<Option<Began>> {
+    let mut file = File::open(file)?;
+    let size = file.metadata()?.len();
+    let mut span = TAIL;
+    loop {
+        let from = size.saturating_sub(span);
+        let mut text = Vec::new();
+        file.seek(SeekFrom::Start(from))?;
+        file.by_ref().take(size - from).read_to_end(&mut text)?;
+        // The first row there is cut off, unless the file starts with it.
+        let rows = text.split(|&b| b == b'\n').skip(usize::from(from > 0));
+        let mut reached = from == 0;
+        let mut began = None;
+        for row in rows {
+            let Ok(row) = serde_json::from_slice::<Value>(row) else { continue };
+            let at = row["timestamp"].as_str().and_then(|at| date_parse(at, &chrono::Utc));
+            let Some(at) = at else { continue };
+            if at > *window.end() {
+                break;
+            }
+            if at < *window.start() {
+                reached = true;
+                continue;
+            }
+            let payload = &row["payload"];
+            let context = row["type"] == "turn_context";
+            let event = row["type"] == "event_msg"
+                && matches!(
+                    payload["type"].as_str(),
+                    Some("task_started" | "turn_started" | "user_message")
+                );
+            if context || event {
+                let began = began.get_or_insert(Began { folder: None });
+                if let Some(folder) = payload["cwd"].as_str().filter(|_| context) {
+                    began.folder = Some(folder.to_owned());
+                }
+            }
+        }
+        if began.is_some() || reached || span >= TAIL_MOST {
+            return Ok(began);
+        }
+        span *= 4;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +583,150 @@ trust_level = \"trusted\"
         assert!(signed_in(&json!({"OPENAI_API_KEY": "sk"})));
         for no in [json!({"tokens": {"refresh_token": ""}}), json!({}), json!("x"), Value::Null] {
             assert!(!signed_in(&no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_pane_on_no_codex_account_has_systems_conversations() {
+        let (root, system) = (Path::new("/t"), Path::new("/u/.codex"));
+        let of = |account: Value| home_of(Some(&account), root, system);
+        assert_eq!(home_of(None, root, system).as_deref(), Some(system));
+        assert_eq!(of(json!({"id": "c-1", "kind": "login"})).as_deref(), Some(system), "Claude's");
+        let own = root.join("codex-accounts").join("a-1");
+        assert_eq!(of(json!({"id": "a-1", "agent": "codex", "kind": "login"})), Some(own));
+        assert_eq!(of(json!({"id": "../x", "agent": "codex", "kind": "login"})), None);
+    }
+
+    const A: &str = "019b5a00-1111-7222-8333-944455556666";
+    const B: &str = "019b5a00-aaaa-7222-8333-944455556666";
+
+    /// Codex's folder with made-up conversations, all in the folder `web`.
+    struct Conversations {
+        _root: tempfile::TempDir,
+        home: PathBuf,
+        web: PathBuf,
+        now: SystemTime,
+    }
+
+    impl Conversations {
+        fn new() -> Conversations {
+            let root = tempfile::tempdir().unwrap();
+            let (home, web) = (root.path().join("codex"), root.path().join("web"));
+            fs::create_dir(&web).unwrap();
+            Conversations { _root: root, home, web, now: SystemTime::now() }
+        }
+
+        /// Conversation `id`, begun an hour ago; the file stays open, as Codex keeps it.
+        fn begin(&self, id: &str, source: Value) -> File {
+            let day = self.home.join(SESSIONS).join("2026").join("12").join("24");
+            fs::create_dir_all(&day).unwrap();
+            let file = day.join(format!("rollout-2026-12-24T23-59-00-{id}.jsonl"));
+            let mut file = File::create(file).unwrap();
+            let meta = json!({"id": id, "cwd": self.web, "source": source});
+            self.row(&mut file, -3600, json!({"type": "session_meta", "payload": meta}));
+            file
+        }
+
+        fn row(&self, file: &mut File, secs: i64, mut row: Value) {
+            let at = chrono::DateTime::<chrono::Utc>::from(self.now);
+            let at = at + chrono::Duration::seconds(secs);
+            row["timestamp"] = at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string().into();
+            io::Write::write_all(file, format!("{row}\n").as_bytes()).unwrap();
+        }
+
+        /// A turn's first rows, `secs` from now.
+        fn turn(&self, file: &mut File, secs: i64, folder: &Path) {
+            let message = json!({"type": "user_message", "message": "go"});
+            self.row(file, secs, json!({"type": "event_msg", "payload": message}));
+            self.row(file, secs, json!({"type": "turn_context", "payload": {"cwd": folder}}));
+        }
+
+        fn seen(&self, known: Option<&str>, taken: &[&str]) -> Which {
+            let turn = Turn {
+                began: self.now,
+                folders: vec![self.web.clone()],
+                known: known.map(str::to_owned),
+                taken: taken.iter().map(|id| (*id).to_owned()).collect(),
+            };
+            thread_in(&self.home, &turn)
+        }
+    }
+
+    fn one(id: &str) -> Which {
+        Which::One(id.to_owned())
+    }
+
+    #[test]
+    fn the_panes_conversation_is_the_one_a_turn_began_in_as_the_panes_did() {
+        let c = Conversations::new();
+        assert_eq!(c.seen(None, &[]), Which::Nothing, "Codex never ran here");
+        let (mut a, mut b) = (c.begin(A, json!("cli")), c.begin(B, json!("cli")));
+        // Another pane's Codex works since before: the spinner here was no turn of it.
+        c.turn(&mut a, -30, &c.web);
+        assert_eq!(c.seen(None, &[]), Which::Nothing);
+        c.turn(&mut b, 1, &c.web);
+        assert_eq!(c.seen(None, &[]), one(B));
+        assert_eq!(c.seen(Some(A), &[]), one(B), "the user began a new one in the pane");
+        assert_eq!(c.seen(None, &[B]), Which::Nothing, "another pane's");
+        // Both at once: only the pane that knew its own goes on with it.
+        c.turn(&mut a, 0, &c.web);
+        assert_eq!(c.seen(None, &[]), Which::Several);
+        assert_eq!(c.seen(Some(A), &[]), one(A));
+        assert_eq!(c.seen(None, &[A]), one(B));
+    }
+
+    #[test]
+    fn what_runs_in_no_pane_or_another_folder_is_not_the_panes() {
+        for source in [json!("exec"), json!("mcp"), json!({"subagent": {"other": "x"}})] {
+            let c = Conversations::new();
+            c.turn(&mut c.begin(A, source.clone()), 0, &c.web);
+            assert_eq!(c.seen(None, &[]), Which::Nothing, "{source}");
+        }
+        let c = Conversations::new();
+        let mut a = c.begin(A, json!("cli"));
+        // It began in this folder and was resumed in another one.
+        c.turn(&mut a, 0, &c.home);
+        assert_eq!(c.seen(None, &[]), Which::Nothing);
+        let turn = Turn {
+            began: c.now,
+            folders: vec!["/elsewhere".into(), c.home.clone()],
+            known: None,
+            taken: Vec::new(),
+        };
+        assert_eq!(thread_in(&c.home, &turn), one(A));
+    }
+
+    /// At the end of a turn that ran for long, its first rows are far from the file's end.
+    #[test]
+    fn a_long_turns_beginning_is_still_found() {
+        let c = Conversations::new();
+        let mut a = c.begin(A, json!("cli"));
+        c.turn(&mut a, 0, &c.web);
+        let output = json!({"type": "response_item", "payload": {"output": "x".repeat(100_000)}});
+        for secs in 10..40 {
+            c.row(&mut a, secs, output.clone());
+        }
+        assert_eq!(c.seen(None, &[]), one(A));
+        // The row being written is not whole yet.
+        io::Write::write_all(&mut a, b"{\"timestamp\":\"2026-").unwrap();
+        assert_eq!(c.seen(None, &[]), one(A));
+    }
+
+    #[test]
+    fn a_conversation_is_there_whole_in_parts_or_pressed() {
+        let c = Conversations::new();
+        assert!(!has_thread(&c.home, A));
+        let day = c.home.join(SESSIONS).join("2025").join("01").join("02");
+        fs::create_dir_all(&day).unwrap();
+        for name in [format!("{A}.jsonl"), format!("{A}_2.jsonl"), format!("{A}.jsonl.zst")] {
+            let file = day.join(format!("rollout-2025-01-02T03-04-05-{name}"));
+            fs::write(&file, "").unwrap();
+            assert!(has_thread(&c.home, A), "{name}");
+            assert!(!has_thread(&c.home, B) && !has_thread(&c.home, "019b5a00"));
+            fs::remove_file(file).unwrap();
+        }
+        for name in ["rollout-2025-01-02T03-04-05-a b.jsonl", "rollout-\u{e4}.jsonl", "x.jsonl"] {
+            assert_eq!(thread_of(name), None, "{name}");
         }
     }
 }

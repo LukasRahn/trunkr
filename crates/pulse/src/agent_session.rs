@@ -1,17 +1,19 @@
-//! Resume agent sessions: a pane the start restores continues the Claude Code session it was
-//! running, instead of starting `claude` from nothing. Here is which session a pane remembers, how
-//! it rides the session snapshot, what is typed at the restore, and whether Claude Code will FIND
-//! that session.
+//! Resume agent sessions: a pane the start restores goes on with the conversation its agent was in,
+//! instead of starting the agent from nothing. Here is which conversation a pane remembers, how it
+//! rides the session snapshot, what is typed at the restore, and whether Claude Code will FIND its
+//! one. Claude Code and OpenCode name theirs with each status; Codex's is found in its files
+//! ([`crate::codex::thread_in`]).
 //!
-//! Claude Code only, local panes only: an SSH pane runs Claude on the far side, where our hook is
-//! not installed, so there is no session id to remember.
+//! Local panes only: an SSH pane runs its agent on the far side, where neither our hook nor its
+//! files are, so there is no id to remember.
 
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use trunkr_config::paths::is_safe_id;
+use trunkr_core::agents::{AgentDef, Resume};
 use trunkr_core::js::{js_space, js_truthy};
 use trunkr_core::shell::resolve_spawn_cwd;
 
@@ -19,46 +21,111 @@ use crate::accounts::profile_dir;
 use crate::memory::mangle_project_dir;
 use crate::{Agent, Key, PulseInfo, Status, is_session_id};
 
-/// The session a pane remembers for a resume, after one status. It follows whether the agent is
-/// still IN the pane:
-/// - a status that carries a valid sid is a live session (`ready` from SessionStart included);
-/// - key `idle` is SessionEnd: the agent left, forget it;
-/// - the shell's exit and no status at all (a restart) forget it too;
-/// - an SSH pane never remembers one, whatever its PTY claims;
-/// - another agent's status (#283): Claude left the pane, forget it;
-/// - anything else (a line without a sid) keeps what was there.
-pub fn next_agent_session(
-    prev: Option<&str>,
-    info: Option<&PulseInfo>,
-    ssh: bool,
-) -> Option<String> {
-    // Another agent in the pane (#283): the Claude session has left it.
-    let live = |i: &&PulseInfo| i.agent == Agent::Claude && i.status != Status::Exited;
-    let info = info.filter(|i| !ssh && live(i) && i.key != Some(Key::Idle))?;
-    // Checked again: the id came off a PTY, and it ends up typed into a shell.
-    match info.sid.as_deref().filter(|sid| is_session_id(sid)) {
-        Some(sid) => Some(sid.to_owned()),
-        None => prev.map(str::to_owned),
+/// A pane's conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thread {
+    pub agent: Agent,
+    pub id: String,
+}
+
+impl Thread {
+    /// `None` for an id without a session id's shape ([`is_session_id`]): it came off a pty or out
+    /// of a file, and it ends up typed into a shell.
+    pub fn new(agent: Agent, id: &str) -> Option<Thread> {
+        is_session_id(id).then(|| Thread { agent, id: id.to_owned() })
+    }
+
+    /// The one a leaf recorded, its agent by the catalog's id.
+    pub fn recorded(agent: &str, id: &str) -> Option<Thread> {
+        Thread::new(Agent::from_name(agent)?, id)
     }
 }
 
-/// Words in the last start line that mean the user's own command already picks a session (or is not
-/// an interactive session at all): a `--resume` appended there would contradict it. `--x=y` is
-/// compared by the part before `=`. Wider than needed on purpose: an extra entry only means a plain
-/// start where a resume could have been, never the other way round. So is `--`, after which an
-/// appended `--resume <id>` would be prompt text, not an option.
-const SESSION_FLAGS: [&str; 10] = [
-    "--",
-    "-r",
-    "--resume",
-    "-c",
-    "--continue",
-    "-p",
-    "--print",
-    "--session-id",
-    "--fork-session",
-    "--from-pr",
-];
+/// The conversation a pane remembers for a resume, after one status. It follows whether the agent
+/// is still IN the pane:
+/// - a status that carries a valid sid is a live session (`ready` from SessionStart included);
+/// - key `idle` is its end: the agent left, forget it;
+/// - the shell's exit and no status at all (a restart) forget it too;
+/// - an SSH pane never remembers one, whatever its PTY claims;
+/// - another agent's status (#283): the one it remembers left the pane, forget it;
+/// - anything else (a line without a sid) keeps what was there.
+pub fn next_agent_session(
+    prev: Option<&Thread>,
+    info: Option<&PulseInfo>,
+    ssh: bool,
+) -> Option<Thread> {
+    let live = |i: &&PulseInfo| i.status != Status::Exited && i.key != Some(Key::Idle);
+    let info = info.filter(|i| !ssh && live(i))?;
+    let named = info.sid.as_deref().and_then(|sid| Thread::new(info.agent, sid));
+    named.or_else(|| prev.filter(|thread| thread.agent == info.agent).cloned())
+}
+
+/// What may stand in an agent's start line for a resume to be appended to it.
+struct Line {
+    /// Flags that mean the user's own command already picks a conversation, begins one with a
+    /// message (or is not an interactive one at all): a resume appended there would contradict it.
+    /// `--x=y` is compared by the part before `=`. Wider than needed on purpose: an extra entry
+    /// only means a plain start where a resume could have been, never the other way round. So is
+    /// `--`, after which the resume would be prompt text, not an option.
+    never: &'static [&'static str],
+    /// Flags whose value is the next word. Any other word without a dash is a message, a folder or
+    /// a command of its own, so a flag missing here means a plain start too. `None`: only the
+    /// line's first word is looked at so.
+    valued: Option<&'static [&'static str]>,
+}
+
+const CLAUDE_LINE: Line = Line {
+    never: &[
+        "--",
+        "-r",
+        "--resume",
+        "-c",
+        "--continue",
+        "-p",
+        "--print",
+        "--session-id",
+        "--fork-session",
+        "--from-pr",
+    ],
+    valued: None,
+};
+
+/// `-i` takes any number of words: it would take `resume` for a picture.
+const CODEX_LINE: Line = Line {
+    never: &["--", "--last", "-i", "--image"],
+    valued: Some(&[
+        "-m",
+        "--model",
+        "-c",
+        "--config",
+        "-p",
+        "--profile",
+        "-s",
+        "--sandbox",
+        "-a",
+        "--ask-for-approval",
+        "-C",
+        "--cd",
+        "--add-dir",
+        "--enable",
+        "--disable",
+    ]),
+};
+
+const OPENCODE_LINE: Line = Line {
+    never: &["--", "-s", "--session", "-c", "--continue", "--fork", "--prompt"],
+    valued: Some(&["-m", "--model", "--agent", "--port", "--hostname", "--log-level"]),
+};
+
+/// The rules for the agents whose conversations a pane remembers.
+fn line_of(def: &AgentDef) -> Option<&'static Line> {
+    match def.id {
+        "claude" => Some(&CLAUDE_LINE),
+        "codex" => Some(&CODEX_LINE),
+        "opencode" => Some(&OPENCODE_LINE),
+        _ => None,
+    }
+}
 
 /// What an argument of that line may consist of for a resume to be appended to it
 /// (`^[\w@+=:,./-]+$`). No quote, no `;`, `&`, `|`, `<`, `>`, `$`, `%`, `^`, `(`, backtick or
@@ -67,46 +134,71 @@ fn plain_word(w: &str) -> bool {
     !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@+=:,./-".contains(&b))
 }
 
-/// Whether `line` starts Claude Code interactively in a way a `--resume <sid>` can be appended to.
+/// Whether `line` starts the agent `def` interactively in a way a resume can be appended to.
 /// Words as JavaScript's `split(/\s+/)` takes them (`js_space`).
-fn resumable_claude_line(line: &str) -> bool {
-    let words: Vec<&str> = line.split(js_space).filter(|w| !w.is_empty()).collect();
-    if words.first() != Some(&"claude") {
+fn resumable(def: &AgentDef, line: &str) -> bool {
+    let Some(rules) = line_of(def) else { return false };
+    let mut words = line.split(js_space).filter(|w| !w.is_empty());
+    if !words.next().is_some_and(|w| def.commands.contains(&w)) {
         return false;
     }
-    // `claude "fix the bug"` starts a NEW conversation with that prompt; only flags may follow.
-    if words.get(1).is_some_and(|w| !w.starts_with('-')) {
-        return false;
+    let mut first = true;
+    let mut value = false;
+    for word in words {
+        if !plain_word(word) {
+            return false;
+        }
+        if std::mem::take(&mut value) {
+            continue;
+        }
+        if !word.starts_with('-') {
+            // `claude fix` begins a NEW conversation with that prompt.
+            if first || rules.valued.is_some() {
+                return false;
+            }
+            continue;
+        }
+        first = false;
+        let (flag, own) = word.split_once('=').map_or((word, false), |(flag, _)| (flag, true));
+        if rules.never.contains(&flag) {
+            return false;
+        }
+        value = !own && rules.valued.is_some_and(|flags| flags.contains(&flag));
     }
-    words[1..].iter().all(|w| {
-        let flag = w.split('=').next().unwrap_or_default();
-        plain_word(w) && !SESSION_FLAGS.contains(&flag)
-    })
+    // A flag still waits for its value.
+    !value
 }
 
-/// The lines a restored pane types to continue `sid`, the ONE place the resume line is built, or
-/// `None` to type the pane's own lines unchanged:
-/// - no lines: `claude --resume <sid>`;
-/// - the LAST line starts Claude interactively and picks no session of its own: that line gets
-///   ` --resume <sid>` appended, so it is the one claude;
+/// The words after the command that go on with conversation `id`: `--resume <id>`, `resume <id>`.
+fn resume_words(def: &AgentDef, id: &str) -> Option<String> {
+    match def.resume {
+        Resume::Flag(word) | Resume::Word(word) => Some(format!("{word} {id}")),
+        Resume::Joined(flag) => Some(format!("{flag}{id}")),
+        Resume::None => None,
+    }
+}
+
+/// The lines a restored pane types to go on with `def`'s conversation `sid`, the ONE place the
+/// resume line is built, or `None` to type the pane's own lines unchanged:
+/// - no lines: `claude --resume <sid>`, `codex resume <sid>`, `opencode --session <sid>`;
+/// - the LAST line starts that agent interactively and picks no conversation of its own: that line
+///   gets the same words appended, so it is the one agent;
 /// - anything else: `None`. A pane whose start command is `npm run dev` must not get `claude`
 ///   typed after it: the program in front would read it as its input.
 ///
 /// `sid` is checked HERE again, right before it becomes part of a command line: it came off a PTY
-/// and through the config file. The charset is `[A-Za-z0-9_-]` with no leading `-`, so no shell
-/// can split, expand or redirect it and claude cannot read it as an option.
-pub fn resume_start_lines(lines: &[String], sid: &str) -> Option<Vec<String>> {
-    if !is_session_id(sid) {
-        return None;
-    }
+/// or out of a file, and through the config file. The charset is `[A-Za-z0-9_-]` with no leading
+/// `-`, so no shell can split, expand or redirect it and the agent cannot read it as an option.
+pub fn resume_lines(def: &AgentDef, lines: &[String], sid: &str) -> Option<Vec<String>> {
+    let words = resume_words(def, sid).filter(|_| is_session_id(sid) && line_of(def).is_some())?;
     let Some((last, before)) = lines.split_last() else {
-        return Some(vec![format!("claude --resume {sid}")]);
+        return Some(vec![format!("{} {words}", def.commands[0])]);
     };
-    if !resumable_claude_line(last) {
+    if !resumable(def, last) {
         return None;
     }
     let mut out = before.to_vec();
-    out.push(format!("{last} --resume {sid}"));
+    out.push(format!("{last} {words}"));
     Some(out)
 }
 
@@ -115,10 +207,12 @@ fn is_ssh(leaf: &Value) -> bool {
     leaf.get("ssh").is_some_and(js_truthy)
 }
 
-/// `tree` with every leaf's `agentSession` set from `session_of(leaf id)`: the session snapshot
-/// (`lastLayout`) is the only tree that may carry one. A leaf whose answer is not a valid sid, and
-/// every SSH leaf, carries none (an old value is removed, never kept).
-pub fn with_agent_sessions(tree: &Value, session_of: &impl Fn(&str) -> Option<String>) -> Value {
+/// `tree` with every leaf's conversation set from `session_of(leaf id)`, Claude Code's as
+/// `agentSession`, any other agent's as `agentThread`: an older version reads only the first, and
+/// would hand a foreign id to `claude --resume`. The session snapshot (`lastLayout`) is the only
+/// tree that may carry one. A leaf whose answer is not a valid id, and every SSH leaf, carries none
+/// (an old value is removed, never kept).
+pub fn with_agent_sessions(tree: &Value, session_of: &impl Fn(&str) -> Option<Thread>) -> Value {
     let mut out = tree.clone();
     if tree.get("type").and_then(Value::as_str) == Some("split") {
         if let Some(children) = tree.get("children").and_then(Value::as_array) {
@@ -128,28 +222,20 @@ pub fn with_agent_sessions(tree: &Value, session_of: &impl Fn(&str) -> Option<St
     }
     let Some(leaf) = out.as_object_mut() else { return out };
     leaf.shift_remove("agentSession");
+    leaf.shift_remove("agentThread");
     if !is_ssh(tree) {
         let id = tree.get("id").and_then(Value::as_str).unwrap_or_default();
-        if let Some(sid) = session_of(id).filter(|s| is_session_id(s)) {
-            leaf.insert("agentSession".into(), sid.into());
+        match session_of(id).filter(|thread| is_session_id(&thread.id)) {
+            Some(Thread { agent: Agent::Claude, id }) => {
+                leaf.insert("agentSession".into(), id.into());
+            }
+            Some(Thread { agent, id }) => {
+                leaf.insert("agentThread".into(), json!({"agent": agent.name(), "id": id}));
+            }
+            None => {}
         }
     }
     out
-}
-
-/// The leaves of `tree` that remember a session, as (leaf id, sid): local leaves with a valid sid,
-/// the same rule a resume applies.
-pub fn remembered_sessions(tree: &Value) -> Vec<(String, String)> {
-    if tree.get("type").and_then(Value::as_str) == Some("split") {
-        let children = tree.get("children").and_then(Value::as_array);
-        return children.into_iter().flatten().flat_map(remembered_sessions).collect();
-    }
-    let sid = tree.get("agentSession").and_then(Value::as_str).filter(|s| is_session_id(s));
-    let id = tree.get("id").and_then(Value::as_str);
-    match (id, sid) {
-        (Some(id), Some(sid)) if !is_ssh(tree) => vec![(id.to_owned(), sid.to_owned())],
-        _ => Vec::new(),
-    }
 }
 
 /// The user's "Resume agent sessions". ABSENT MEANS ON: only an explicit `false` turns it off.

@@ -88,6 +88,30 @@ test('a turn: ready, working with the tool, approval, done', async () => {
   for (const l of lines(out)) assert.equal(l.agent, 'opencode')
 })
 
+test("the lines name the pane's conversation, a subagent's work too", async () => {
+  const { hooks, out } = plugin()
+  await hooks.event(status('ses_main', 'busy'))
+  const child = { id: 'ses_kid', parentID: 'ses_main' }
+  await hooks.event({ event: { type: 'session.created', properties: { info: child } } })
+  await hooks['tool.execute.before']({ tool: 'read', sessionID: 'ses_kid' }, { args: { filePath: 'b.rs' } })
+  await hooks.event({ event: { type: 'permission.asked', properties: { sessionID: 'ses_kid' } } })
+  await hooks.event(status('ses_main', 'idle'))
+  // The user goes on in another one, while the first works on.
+  await hooks.event(status('ses_main', 'busy'))
+  await hooks.event(status('ses_next', 'busy'))
+  await hooks['tool.execute.before']({ tool: 'grep', sessionID: 'ses_main' }, {})
+  assert.deepEqual(lines(out).map((l) => [l.k, l.sid]), [
+    ['ready', undefined],
+    ['thinking', 'ses_main'],
+    ['reading', 'ses_main'],
+    ['input', 'ses_main'],
+    ['done', 'ses_main'],
+    ['thinking', 'ses_main'],
+    ['thinking', 'ses_next'],
+    ['reading', 'ses_next']
+  ])
+})
+
 test('a stopped turn ends at the prompt, not done', async () => {
   const { hooks, out } = plugin()
   await hooks.event(status('s', 'busy'))

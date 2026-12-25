@@ -182,7 +182,7 @@ pub struct PulseInfo {
     pub s5: Option<u8>,
     /// The model, reported once at session start.
     pub model: Option<String>,
-    /// Claude Code's session id, shape-checked ([`is_session_id`]).
+    /// The agent's session id, shape-checked ([`is_session_id`]): Claude Code's or OpenCode's.
     pub sid: Option<String>,
     /// The folder the agent works in (#398), shape-checked ([`is_folder_text`]).
     pub cwd: Option<String>,
@@ -243,7 +243,7 @@ pub fn clamp_model(v: &Value) -> String {
     clamp_field(v, MAX_MODEL)
 }
 
-/// Whether `s` has the shape of a Claude Code session id: letters, digits, `_` and `-`, at most
+/// Whether `s` has the shape of an agent's session id: letters, digits, `_` and `-`, at most
 /// 64, never a leading `-`. It is an identity (matched against sessions on disk, typed into a shell
 /// by Resume), so a value that does not fit is dropped, never cleaned up. Do not widen it.
 pub fn is_session_id(s: &str) -> bool {

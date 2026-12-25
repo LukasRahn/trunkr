@@ -9,7 +9,7 @@ use gpui::{App, Context, Window};
 use trunkr_core::claude_models::{MODEL_CHOICES, ModelChoice, label_for_model, plan_readout};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::{self, PaneId};
-use trunkr_pulse::agent_session::next_agent_session;
+use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::context::{ContextSchedule, context_readout};
 use trunkr_pulse::state::{TipFacts, doing, tip};
 use trunkr_pulse::usage::plan::plan_reading_fresh;
@@ -17,6 +17,7 @@ use trunkr_pulse::{Agent, PulseInfo, Status, queue};
 use trunkr_ui::{CheckText, MenuItem, PromptOptions, flash_refused, flash_result, mono_ms, prompt};
 
 use super::Workspace;
+use super::conversation::CodexTurn;
 use super::projects::shown_folder;
 
 /// A queued prompt in the queue menu: its first line, cut beyond this.
@@ -37,15 +38,19 @@ pub(super) struct PaneAgent {
     queue_reads: u64,
     /// When its session's context fill is read, and the reading its header's tooltip shows.
     pub(super) context: ContextSchedule,
-    /// The Claude Code session the session snapshot records for it, for a resume at the next
-    /// start: it follows whether the agent is still in the pane.
-    pub(super) remembered: Option<String>,
+    /// The conversation the session snapshot records for it, for a resume at the next start: it
+    /// follows whether the agent is still in the pane ([`super::conversation`]).
+    pub(super) remembered: Option<Thread>,
+    /// The turn its Codex is in.
+    pub(super) codex_turn: Option<CodexTurn>,
+    /// Somebody looks whether its Codex still runs.
+    pub(super) codex_watched: bool,
 }
 
 impl PaneAgent {
     /// A pane whose start resumed `session`: it remembers that one from the start, since no status
     /// reaches it before the user's first prompt, and a quit before that must still find it.
-    pub(super) fn resuming(session: Option<String>) -> PaneAgent {
+    pub(super) fn resuming(session: Option<Thread>) -> PaneAgent {
         PaneAgent { remembered: session, ..PaneAgent::default() }
     }
 }
@@ -92,12 +97,7 @@ impl Workspace {
         if let Some(label) = info.model.as_deref().and_then(label_for_model) {
             p.agent.model = Some(label);
         }
-        // Not once the quit is decided: the shells end then, and what each pane remembers now is
-        // what the last snapshot must record.
-        if !self.quit.under_way {
-            let ssh = p.launch.ssh.is_some();
-            p.agent.remembered = next_agent_session(p.agent.remembered.as_deref(), Some(info), ssh);
-        }
+        self.follow_conversation(pane, info, cx);
         self.refresh_queue(pane, cx);
         self.context_status(pane, info, cx);
     }
@@ -357,7 +357,9 @@ mod tests {
         cx.executor().allow_parking();
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
-                let shell = crate::pane::Shell::idle().resumed(Some("resumed-session".into()));
+                let claude = trunkr_pulse::Agent::Claude;
+                let resumed = super::Thread::new(claude, "resumed-session");
+                let shell = crate::pane::Shell::idle().resumed(resumed);
                 let launch = trunkr_core::shell::PaneLaunch::default();
                 ws.new_pane(1, shell, launch, window, cx);
             })

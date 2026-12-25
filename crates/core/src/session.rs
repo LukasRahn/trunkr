@@ -82,33 +82,43 @@ pub fn save(config: &mut Config, snap: Value) -> bool {
 pub struct Restored {
     pub tabs: Vec<Tab>,
     pub active: usize,
-    /// The Claude Code session each local pane was running (#1224), by pane: what a resume would
+    /// The conversation each local pane's agent was in (#1224), by pane: what a resume would
     /// continue. The trees themselves carry none. A pane id the session names twice has none, so
-    /// a session never lands on another pane than its own. Not checked here: the id's shape, and
-    /// whether Claude Code still has it (`trunkr_pulse::agent_session`).
-    pub sessions: HashMap<PaneId, String>,
+    /// a conversation never lands on another pane than its own. Not checked here: the id's shape,
+    /// and whether the agent still has it (`trunkr_pulse::agent_session`).
+    pub sessions: HashMap<PaneId, Conversation>,
 }
 
-/// The sessions the local leaves of `tree` remember, by pane.
-fn leaf_sessions(tree: &Node) -> impl Iterator<Item = (PaneId, String)> + '_ {
+/// A conversation as a leaf records it: its agent's id in the catalog and its own.
+pub type Conversation = (String, String);
+
+/// The conversations the local leaves of `tree` remember, by pane: Claude Code's in `agentSession`,
+/// another agent's in `agentThread`. A leaf with both was last written by an older version, which
+/// knows only the first.
+fn leaf_sessions(tree: &Node) -> impl Iterator<Item = (PaneId, Conversation)> + '_ {
     all_leaves(tree).into_iter().filter_map(|leaf| {
-        let sid = leaf.get("agentSession").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+        let claude = text(leaf, "agentSession").map(|sid| ("claude", sid));
+        let other = || {
+            let thread = leaf.get("agentThread")?;
+            Some((text(thread, "agent")?, text(thread, "id")?))
+        };
+        let (agent, id) = claude.or_else(other)?;
         let local = !leaf.get("ssh").is_some_and(js_truthy);
         let pane = pane_of(leaf.get("id").and_then(Value::as_str)?)?;
-        local.then(|| (pane, sid.to_owned()))
+        local.then(|| (pane, (agent.to_owned(), id.to_owned())))
     })
 }
 
 /// The saved session as it opens on this device now. A workspace tab's panes move from the folder
 /// they ran in onto where the workspace is now (`open_root` becomes that; none for a workspace that
-/// is gone). No tree keeps an `agentSession`: the sessions come apart, in [`Restored::sessions`]. A
+/// is gone). No tree keeps the conversations: they come apart, in [`Restored::sessions`]. A
 /// tab whose tree cannot be loaded is left out. `None` without a tab.
 pub fn restore(config: &Config) -> Option<Restored> {
     let layout = config.get("lastLayout")?;
     let at = layout.get("activeTab").and_then(Value::as_u64).unwrap_or(0);
     let mut tabs = Vec::new();
     let mut active = 0;
-    let mut sessions: HashMap<PaneId, String> = HashMap::new();
+    let mut sessions: HashMap<PaneId, Conversation> = HashMap::new();
     let mut seen: HashMap<PaneId, usize> = HashMap::new();
     for (i, saved) in layout.get("tabs")?.as_array()?.iter().enumerate() {
         let workspace_id = text(saved, "workspaceId");
@@ -160,6 +170,10 @@ mod tests {
 
     fn leaf(id: &str, cwd: &str) -> Value {
         json!({"type": "leaf", "id": id, "cwd": cwd})
+    }
+
+    fn claude(sid: &str) -> Conversation {
+        ("claude".to_owned(), sid.to_owned())
     }
 
     fn tab(title: &str, tree: Value, ws: Option<&str>, root: Option<&str>) -> Tab {
@@ -278,12 +292,17 @@ mod tests {
         let old = tab("old", leaf("pane-3", "/Users/l/new/x"), Some("w1"), Some("C:\\dev\\proj"));
         assert_eq!(r.tabs[1], old);
         // The session pane-1 ran comes apart from its tree.
-        assert_eq!(r.sessions, HashMap::from([(1, "s-1".to_owned())]));
+        assert_eq!(r.sessions, HashMap::from([(1, claude("s-1"))]));
     }
 
     #[test]
     fn the_sessions_come_apart_by_pane_local_ones_only_and_never_for_a_pane_named_twice() {
         let with = |id: &str, sid: &str| json!({"type": "leaf", "id": id, "cwd": "/w", "agentSession": sid});
+        let thread =
+            |id: &str, of: Value| json!({"type": "leaf", "id": id, "cwd": "/w", "agentThread": of});
+        // An older version ran Claude in a pane that had been Codex's, and left what it did not know.
+        let mut older = thread("pane-9", json!({"agent": "codex", "id": "t-9"}));
+        older["agentSession"] = "s-9".into();
         let c = config(json!({"lastLayout": {"tabs": [
             {"title": "A", "tree": {"type": "split", "id": "split-1", "direction": "row", "children": [
                 with("pane-1", "s-1"),
@@ -291,8 +310,12 @@ mod tests {
                     "ssh": {"kind": "profile", "id": "p"}},
                 with("pane-3", ""),
                 with("pane-4", "s-4"),
-                with("pane-07", "s-7a")
-            ], "sizes": [0.2, 0.2, 0.2, 0.2, 0.2]}},
+                with("pane-07", "s-7a"),
+                thread("pane-8", json!({"agent": "codex", "id": "t-1"})),
+                older,
+                thread("pane-10", json!({"agent": "codex"})),
+                thread("pane-11", json!("t-2"))
+            ]}},
             // The same pane again in another tab, and pane 7 under another spelling: neither
             // tells which session is whose, so neither resumes.
             {"title": "B", "tree": {"type": "split", "id": "split-2", "direction": "row", "children": [
@@ -301,10 +324,11 @@ mod tests {
             ], "sizes": [0.5, 0.5]}}
         ], "activeTab": 0}}));
         let r = restore(&c).unwrap();
-        assert_eq!(r.sessions, HashMap::from([(1, "s-1".to_owned())]));
+        let codex = ("codex".to_owned(), "t-1".to_owned());
+        assert_eq!(r.sessions, HashMap::from([(1, claude("s-1")), (8, codex), (9, claude("s-9"))]));
         let text =
             serde_json::to_string(&r.tabs.iter().map(|t| &t.tree).collect::<Vec<_>>()).unwrap();
-        assert!(!text.contains("agentSession"), "{text}");
+        assert!(!text.contains("agentSession") && !text.contains("agentThread"), "{text}");
     }
 
     #[test]

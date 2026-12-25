@@ -4462,7 +4462,7 @@ mod tests {
             let rows = |q: &str| hits(q, cx).into_iter().filter_map(|h| h.row).collect::<Vec<_>>();
             // #629: the MCP library's page names OpenCode too, where that page is listed.
             let library = SettingsPanel::cats(cx).contains(&Cat::Library);
-            let mut found = vec!["set-tools-opencode"];
+            let mut found = vec!["set-resume-sessions", "set-tools-opencode"];
             found.extend(library.then_some("set-mcp-agents"));
             assert_eq!(rows("opencode"), found);
             assert!(rows("claude code").contains(&"set-tools-claude"));

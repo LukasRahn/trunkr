@@ -48,7 +48,7 @@ use trunkr_pulse::accounts::{
     Prepare, SystemHomes, Vars, account_env, accounts_of, agent_of, default_of,
     home_has_project_settings, home_settings_win,
 };
-use trunkr_pulse::opencode;
+use trunkr_pulse::{codex, opencode};
 use trunkr_secrets::{SafeStorage, decode_stored_key};
 use trunkr_term::SpawnSpec;
 use zeroize::Zeroizing;
@@ -406,6 +406,12 @@ impl Launcher {
     /// device), which runs as System.
     pub fn account_name(&self, id: &str) -> Option<&str> {
         self.account(id)?.get("name")?.as_str()
+    }
+
+    /// The folder the Codex of a pane on account `id` keeps its conversations in.
+    pub fn codex_home(&self, id: Option<&str>) -> Option<PathBuf> {
+        let homes = self.home.join(home_name());
+        codex::home_of(id.and_then(|id| self.account(id)), &homes, &self.system.codex)
     }
 
     /// The commands confirmed on this device ([`crate::config::Confirmed`], fingerprints): the

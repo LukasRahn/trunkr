@@ -16,6 +16,7 @@ mod card;
 mod cat;
 mod chord_hud;
 mod context;
+mod conversation;
 mod git;
 mod handoff;
 mod helpers;
@@ -1281,6 +1282,7 @@ impl Workspace {
         self.panes.insert(id, pane);
         // A restart (an account or target switch) keeps what the pane had queued.
         self.refresh_queue(id, cx);
+        self.watch_codex(id, false, cx);
         if held.is_some() {
             self.hold_command(cx);
         }

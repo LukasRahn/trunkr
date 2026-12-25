@@ -78,8 +78,9 @@ pub fn is_pinned(w: &Value) -> bool {
     w["pinned"] == true && !is_hidden(w)
 }
 
-/// `tree` without any `agentSession` (#1224): a workspace's tree syncs to the user's other
-/// devices, where a session id from this one names nothing.
+/// `tree` without the conversations its panes' agents were in, Claude Code's (`agentSession`,
+/// #1224) and the others' (`agentThread`): a workspace's tree syncs to the user's other devices,
+/// where an id from this one names nothing.
 pub fn strip_agent_sessions(tree: &Node) -> Node {
     let mut out = tree.clone();
     if is_split(tree) {
@@ -88,6 +89,7 @@ pub fn strip_agent_sessions(tree: &Node) -> Node {
         }
     } else if let Some(obj) = out.as_object_mut() {
         obj.shift_remove("agentSession");
+        obj.shift_remove("agentThread");
     }
     out
 }
@@ -452,7 +454,7 @@ mod tests {
     fn tree_with_sessions() -> Value {
         json!({"type": "split", "id": "s", "direction": "row", "sizes": [0.5, 0.5], "children": [
             {"type": "leaf", "id": "p1", "cwd": "C:\\x", "agentSession": SID},
-            {"type": "leaf", "id": "p2", "name": "Anna", "agentSession": SID}
+            {"type": "leaf", "id": "p2", "name": "Anna", "agentThread": {"agent": "codex", "id": SID}}
         ]})
     }
 
@@ -525,7 +527,7 @@ mod tests {
         assert!(!text(&added["workspaces"]).contains(SID));
         let replaced = with(with(ws("a", 0), "name", json!("A2")), "tree", tree_with_sessions());
         let out = upsert(&cfg(vec![ws("a", 0)]), &replaced);
-        assert!(!text(&out["workspaces"]).contains("agentSession"));
+        assert!(!text(&out["workspaces"]).contains(SID));
         assert_eq!(find(&out, "a").unwrap()["name"], "A2");
         same(&list(&upsert(&cfg(vec![]), &ws("a", 0)))[0], &ws("a", 0));
     }
