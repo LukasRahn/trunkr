@@ -138,6 +138,11 @@ fn plain_word(w: &str) -> bool {
     !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@+=:,./-".contains(&b))
 }
 
+/// Whether a pane that types `lines` ends up in a new conversation of `def`'s.
+pub fn starts_agent(def: &AgentDef, lines: &[String]) -> bool {
+    lines.last().is_some_and(|line| resumable(def, line))
+}
+
 /// Whether `line` starts the agent `def` interactively in a way a resume can be appended to.
 /// Words as JavaScript's `split(/\s+/)` takes them (`js_space`).
 fn resumable(def: &AgentDef, line: &str) -> bool {

@@ -155,7 +155,7 @@ impl Workspace {
             Some(Ok(check)) => check,
             Some(Err(why)) => {
                 let name = self.account_label(account.as_deref());
-                return self.say_stays(pane, &name, &why, cx);
+                return self.say_stays(pane, Some(&name), &why, cx);
             }
             None => {
                 // Codex names its conversation nowhere but in its files, where several can fit.
@@ -177,7 +177,7 @@ impl Workspace {
                     Err(Stays::NoConversation) => ws.confirm_account(pane, account, "", window, cx),
                     Err(why) => {
                         let name = ws.account_label(account.as_deref());
-                        ws.say_stays(pane, &name, &why, cx)
+                        ws.say_stays(pane, Some(&name), &why, cx)
                     }
                 })
             });
