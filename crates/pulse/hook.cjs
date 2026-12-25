@@ -486,7 +486,7 @@ function mainFile(sid) { return path.join(DIR, 'subagent-acts', sid + '.json') }
 function keepMainState(sid, state, ask) {
   try {
     const kept = Object.assign({}, state)
-    for (const f of ['files', 'wk', 's5', 'sub']) delete kept[f]
+    for (const f of ['files', 'wk', 's5', 'sub', 'failed', 'limit']) delete kept[f]
     if (ask) kept.ask = true
     fs.mkdirSync(path.dirname(mainFile(sid)), { recursive: true })
     fs.writeFileSync(mainFile(sid), JSON.stringify(kept))
@@ -714,6 +714,10 @@ function main() {
   const state = deriveState(event, payload, {
     sub: sub, dur: dur, model: payload.model, sid: safeId(payload.session_id)
   })
+  // A hint only, as a passing "too many requests" comes under the same name: Trunkr looks for the
+  // row Claude Code wrote about it.
+  if (failed) state.failed = true
+  if (failed && payload.error === 'rate_limit') state.limit = true
   // shortcut: a session killed before its SessionEnd leaves this file (a few hundred bytes), like
   // its turn-start file; prune by age if that ever matters.
   if (event !== 'end') keepMainState(sid, state, event === 'pre' && state.k === 'input' && !safeId(payload.agent_id))
