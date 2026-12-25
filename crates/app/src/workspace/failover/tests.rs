@@ -288,7 +288,7 @@ fn a_conversation_that_cannot_be_copied_goes_on_where_it_was(cx: &mut TestAppCon
     let said = news(&view, cx);
     assert_eq!(said.len(), 1);
     assert_eq!(said[0].0, "fix");
-    let line = "Could not switch to Work: Could not copy the conversation: ";
+    let line = "Could not switch to Work: Copying the conversation failed: ";
     assert!(said[0].1.starts_with(line), "{}", said[0].1);
 }
 

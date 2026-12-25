@@ -69,7 +69,7 @@ impl fmt::Display for Refused {
             Refused::NotFound => "The conversation was not found",
             Refused::FolderGone => "The conversation's folder is gone",
             Refused::TooLarge => "The conversation is too large to move",
-            Refused::Copy(why) => return write!(f, "Could not copy the conversation: {why}"),
+            Refused::Copy(why) => return write!(f, "Copying the conversation failed: {why}"),
         })
     }
 }

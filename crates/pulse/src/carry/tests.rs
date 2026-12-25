@@ -196,7 +196,7 @@ fn what_cannot_go_along_says_why() {
     two.write(&format!("b/{at}.replaced/x"), "");
     two.write(&format!("b/{at}"), "another");
     let error = two.plan(Agent::Claude, "a", "b").unwrap().copy().unwrap_err().to_string();
-    assert!(error.starts_with("Could not copy the conversation: "), "{error}");
+    assert!(error.starts_with("Copying the conversation failed: "), "{error}");
     assert_eq!(two.read(&format!("b/{at}")).unwrap(), "another", "still there");
 }
 
