@@ -524,7 +524,7 @@ fn part(
     let Some(shelf) = cx.try_global::<Shelf>() else { return div() };
     let installed = gallery::installed(cx);
     let in_use = crate::theme_files::in_use(cx);
-    let mut mine: Vec<AnyElement> = installed
+    let mine: Vec<AnyElement> = installed
         .iter()
         .map(|theme| {
             let using = in_use.as_deref() == Some(theme.file.as_str());
@@ -532,11 +532,11 @@ fn part(
             installed_row(theme, shelf.entry(&theme.id), using, state, &workspace, t)
         })
         .collect();
-    if mine.is_empty() {
-        let row = div().debug_selector(|| "lib-themes-none-installed".into());
-        let row = row.px(px(14.0)).py(px(12.0)).child(dim("No themes installed", t));
-        mine.push(row.into_any_element());
-    }
+    // Nothing installed, nothing to list.
+    let mine = (!mine.is_empty()).then(|| {
+        let title = heading(format!("Gallery themes \u{b7} {}", mine.len()), false, t);
+        div().debug_selector(|| "lib-themes-installed".into()).child(title).child(card(mine, t))
+    });
     let ws = workspace.upgrade();
     let ws = ws.as_ref().map(|ws| ws.read(cx));
     let (tried, trying) = (ws.and_then(|ws| ws.trial()), ws.and_then(|ws| ws.trying()));
@@ -587,8 +587,7 @@ fn part(
     let rows = (!rows.is_empty()).then(|| div().mt(px(14.0)).child(card(rows, t)));
     div()
         .children(trial)
-        .child(heading(format!("Gallery themes \u{b7} {}", installed.len()), false, t))
-        .child(card(mine, t))
+        .children(mine)
         .child(section(SECTION, "From the gallery", false, t))
         .child(search.clone())
         .child(list)
@@ -759,11 +758,11 @@ mod tests {
             "lib-entry-theme-nord-night-from",
             "lib-try-theme-nord-night",
             "lib-install-theme-nord-night",
-            "lib-themes-none-installed",
             "lib-themes-list",
         ] {
             assert!(drawn(cx, name), "{name} is not drawn");
         }
+        assert!(!drawn(cx, "lib-themes-installed"), "a list of no installed theme");
         assert_eq!(from_of(&entry).0, "by Lukas \u{b7} 2026-12-08");
     }
 

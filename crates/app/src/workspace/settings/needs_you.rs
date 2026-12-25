@@ -121,6 +121,7 @@ fn sound_row(which: Sound, enabled: bool, t: &ChromeTheme, cx: &App) -> AnyEleme
         .on_press(move |_, _, cx| crate::sound::play(which, cx));
     let label = label_block(r.label, r.desc, r.tip.map(|tip| (id, tip)), t);
     let controls = div().flex_none().flex().items_center().gap(px(tokens::SPACE_SM));
+    let name = div().child(name).when(!enabled, |d| d.opacity(0.5));
     let controls = controls.child(name).children(clear);
     let row = row_box()
         .justify_between()

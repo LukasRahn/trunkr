@@ -673,10 +673,18 @@ impl SettingsPanel {
             cx,
         );
         let edge = if narrow { tokens::SPACE_LG } else { 32.0 };
-        div().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(
-            ScrollArea::new("settings-content", &self.scroll)
-                .child(div().px(px(edge)).pt(px(tokens::SPACE_XL)).pb(px(32.0)).child(body)),
-        )
+        // A short page is as wide as a long one: the bar's room stays.
+        let body = div()
+            .pl(px(edge))
+            .pr(px(edge - trunkr_ui::GUTTER))
+            .pt(px(tokens::SPACE_XL))
+            .pb(px(32.0))
+            .child(body);
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(ScrollArea::new("settings-content", &self.scroll).stable_gutter().child(body))
     }
 
     /// The card's keys and actions, and the press that ends a recording.
@@ -842,6 +850,10 @@ impl Workspace {
             panel.show_cat(page, cx);
             panel
         });
+        // A dialog whose button went meanwhile (Set up sync) gives the keys back here, or Esc would
+        // no longer close Settings.
+        let keys = panel.read(cx).focus.clone();
+        self.overlay.update(cx, |h, _| h.set_root_focus(keys));
         let events = cx.subscribe_in(&panel, window, Self::settings_event);
         self.open.settings = Some((panel, events));
         cx.notify();
@@ -946,8 +958,12 @@ impl Workspace {
         // What is typed there stays; one changed elsewhere meanwhile is read afresh on the page.
         self.open.forwards = panel.read(cx).forwards.clone();
         self.open.settings = None;
-        // A menu it opened (History) goes with it (#1177).
-        self.overlay.update(cx, |h, cx| h.close_menu(cx));
+        let keys = self.focus.clone();
+        self.overlay.update(cx, |h, cx| {
+            h.set_root_focus(keys);
+            // A menu it opened (History) goes with it (#1177).
+            h.close_menu(cx);
+        });
         self.end_trial(cx);
         cx.notify();
         match event {

@@ -1435,6 +1435,29 @@ fn esc_closes_a_menu_in_settings_first_then_settings(cx: &mut gpui::TestAppConte
     assert!(!open(cx), "the second Esc did not close Settings");
 }
 
+/// A dialog whose button went while it was open (Set up sync) gives the keys back to Settings:
+/// Esc closes the dialog, then Settings.
+#[gpui::test]
+fn esc_closes_settings_after_a_dialog_whose_button_went(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    draw_now(cx);
+    cx.update(|window, cx| {
+        let button = cx.focus_handle();
+        window.focus(&button, cx);
+        trunkr_ui::agree(window, cx, "Sure?", "Really.", "Yes", "No", |_, _, _| {});
+    });
+    let overlay = cx.update(|_, cx| view.read(cx).overlay.clone());
+    draw_now(cx);
+    cx.simulate_keystrokes("escape");
+    draw_now(cx);
+    assert_eq!(cx.update(|_, cx| overlay.read(cx).dialog_count()), 0, "Esc left the dialog");
+    assert!(cx.update(|_, cx| view.read(cx).open.settings.is_some()), "one Esc closed both");
+    cx.simulate_keystrokes("escape");
+    draw_now(cx);
+    assert!(cx.update(|_, cx| view.read(cx).open.settings.is_none()), "Esc reached nobody");
+}
+
 /// #1177: Settings closing another way (its × or Ctrl+, again) takes its open menu with it.
 #[gpui::test]
 fn closing_settings_closes_its_menu(cx: &mut gpui::TestAppContext) {
@@ -1462,16 +1485,16 @@ fn a_search_scrolls_a_row_below_the_fold_into_view(cx: &mut gpui::TestAppContext
         cx.run_until_parked();
     };
     let spot = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|_, cx| cx.global::<Spots>().at.borrow().get("set-chord-hints").copied())
+        cx.update(|_, cx| cx.global::<Spots>().at.borrow().get("set-keys-reset").copied())
     };
     cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Keys, cx)));
     draw(cx);
     let view_box = cx.update(|_, cx| panel.read(cx).scroll.bounds());
-    let before = spot(cx).expect("the hints row is drawn");
+    let before = spot(cx).expect("Reset all is drawn");
     assert!(before.bottom() > view_box.bottom(), "not below the fold: {before:?} {view_box:?}");
-    let hit = cx.update(|_, cx| hits("holding a modifier", cx)).into_iter().next();
+    let hit = cx.update(|_, cx| hits("reset all", cx)).into_iter().next();
     let hit = hit.expect("found by its label");
-    assert_eq!(hit.row, Some("set-chord-hints"));
+    assert_eq!(hit.row, Some("set-keys-reset"));
     cx.update(|_, cx| panel.update(cx, |p, cx| p.go(hit, cx)));
     draw(cx);
     draw(cx);
