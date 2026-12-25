@@ -204,7 +204,7 @@ impl BrowserPane {
 
     /// What is left and right of the address in a bar `width` wide, for the rows under it.
     pub(super) fn beside_address(width: f32) -> (f32, f32) {
-        let fit = bar_fit(width - 2.0 * PAD, BUTTON, GAP, ADDRESS_LEAST, PICKS);
+        let fit = bar_fit(width - 2.0 * PAD, BUTTON, GAP, ADDRESS_LEAST, picks());
         let beside = |shown: &[bool]| {
             let buttons = shown.iter().filter(|shown| **shown).count();
             PAD + GAP + buttons as f32 * (BUTTON + GAP)
@@ -230,7 +230,7 @@ impl BrowserPane {
         if self.popup.is_some() {
             return self.popup_row(inner, t, cx);
         }
-        let fit = bar_fit(inner, BUTTON, GAP, ADDRESS_LEAST, PICKS);
+        let fit = bar_fit(inner, BUTTON, GAP, ADDRESS_LEAST, picks());
         let acts = [
             fit.back.then(|| self.back_act()),
             fit.forward.then(|| self.forward_act()),
@@ -392,7 +392,7 @@ impl BrowserPane {
     fn tag(&self, url: &str) -> Option<Tag> {
         #[cfg(page)]
         let unchecked =
-            self.page.as_ref().is_some_and(|page| super::page::is_unchecked(page.store(), url));
+            self.page.as_ref().is_some_and(|page| super::trust::is_unchecked(page.store(), url));
         #[cfg(not(page))]
         let unchecked = false;
         // Past an error, the page of the address is not there to judge.
@@ -523,7 +523,7 @@ impl BrowserPane {
         let back = (!fit.back).then(|| self.back_act());
         let forward = (!fit.forward).then(|| self.forward_act());
         let reload = (!fit.reload).then(|| self.reload_act());
-        let pick = (PICKS && !fit.pick).then(|| self.pick_act());
+        let pick = (picks() && !fit.pick).then(|| self.pick_act());
         back.into_iter().chain(forward).chain(reload).chain(pick).collect()
     }
 

@@ -55,6 +55,7 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use super::cdp;
 use super::guard::{Chords, Done, Guard, Known, Loads, PageEvent, PageState, Redirect};
+use super::trust;
 
 mod ask;
 mod downloads;
@@ -63,8 +64,6 @@ mod host;
 mod keys;
 mod menu;
 mod popup;
-
-pub use ask::is_unchecked;
 
 use find::Finder;
 use host::Host;
@@ -125,10 +124,13 @@ pub const ERROR_IS_A_PAGE: bool = true;
 pub const LIES_UNDER: bool = true;
 /// The user may go past a certificate's error where [`trunkr_core::browser_pane::may_trust`].
 pub const MAY_TRUST: bool = true;
-/// An element of a page can be picked.
-pub const PICKS: bool = true;
 /// What [`Page::console`] hears.
 pub const CONSOLE: &str = "errors and warnings";
+
+/// An element of a page can be picked.
+pub fn picks() -> bool {
+    true
+}
 
 /// Whether every [`Store`] is one of its own: a profile each.
 pub fn keeps_apart() -> bool {
@@ -722,7 +724,7 @@ struct Load {
     /// cancelled.
     certificate: Cell<Option<CertificateWhy>>,
     /// That certificate with its host, where the user may go past it.
-    refused: RefCell<Option<(String, String)>>,
+    refused: RefCell<Option<trust::Shown>>,
     /// The user is asked for a log-in. The runtime ends the load meanwhile and begins another with
     /// the answer.
     asks_login: Cell<bool>,
