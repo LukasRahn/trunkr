@@ -6,7 +6,11 @@ click "Sync now"
 pause 500ms
 gone "Syncing…" 30s
 wait "Synced" 10s
-click "What this device syncs"
+# The search unfolds the areas and brings its row into view.
+click "Search settings"
+type "a file over 64 kb"
+keys enter
+wait "Favorites"
 wait "Theme files"
 click "Theme files"
 pause 1s

@@ -161,8 +161,10 @@ pub(super) fn sync_section(
         };
         unlock.on_press(|_, window, cx| flows::unlock(window, cx))
     });
+    // By itself it syncs anyway: no main button.
     let now = s.now.map(|label| {
-        main("set-sync-now", label).on_press(|_, window, cx| flows::sync_now(window, cx))
+        let now = Button::new("set-sync-now", label).size(Size::Compact).disabled(busy);
+        now.on_press(|_, window, cx| flows::sync_now(window, cx))
     });
     let offers = div()
         .flex()
