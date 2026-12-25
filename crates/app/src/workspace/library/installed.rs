@@ -21,13 +21,14 @@ use super::catalog::Offer;
 use super::scope::{Place, here, narrower};
 use super::{
     LibraryPage, Mine, Part, dialogs, dim, faint, heading, lacking, quiet_icon, server_of,
-    set_scope, tagged, tile, tile_with,
+    set_scope, sign_in, tagged, tile, tile_with,
 };
 use crate::agent_files::{self, Holds, Seen};
 use crate::config::setting;
 use crate::icons;
 use crate::library_items::{self as lib, Lists};
 use crate::mcp_library::{self as app, McpCatalog, McpTests};
+use crate::mcp_sign_in;
 use crate::workspace::settings::OpenToolsSettings;
 use crate::workspace::sidebar::{ROW, swap};
 
@@ -54,6 +55,8 @@ pub(super) struct State {
 /// The one button a row shows without the mouse on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Wants {
+    /// A sign-in.
+    SignIn,
     /// Its key again.
     Key,
     Test,
@@ -93,14 +96,29 @@ pub(super) fn server_state(
 ) -> State {
     match test {
         Some(None) => State::said("Checking\u{2026}"),
+        // Whom Trunkr cannot sign in to, the agents sign in to themselves.
+        Some(Some(Verdict::SignIn)) if server.signs_in() => match server.signed_in {
+            true => State::bad("Sign in again", Some(Wants::SignIn)),
+            false => State { wants: Some(Wants::SignIn), ..State::said(Verdict::SignIn.line()) },
+        },
         _ if locked => State::bad("Key can't be read on this device", Some(Wants::Key)),
-        Some(Some(verdict)) if verdict.ok() => State::said(verdict.line()),
+        Some(Some(verdict)) if verdict.ok() => State::said(good(server, verdict)),
         Some(Some(verdict)) => State::bad(verdict.line(), Some(Wants::Test)),
         None => match lacking(server.needs(), missing) {
             Some(lacks) => State::bad(lacks, None),
             None if !server.on => State::said("Off"),
             None => State::said(about.map_or_else(|| server.line(), str::to_owned)),
         },
+    }
+}
+
+/// The line of `server` after a good test: with a sign-in, that comes first ("Signed in \u{b7} 23
+/// tools").
+pub(super) fn good(server: &Server, verdict: &Verdict) -> String {
+    match verdict {
+        Verdict::Works(_) if server.signed_in => verdict.line().replacen("Works", "Signed in", 1),
+        Verdict::Answers if server.signed_in => "Signed in".into(),
+        _ => verdict.line(),
     }
 }
 
@@ -265,6 +283,7 @@ impl LibraryPage {
         };
         let wants = state.wants.map(|wants| {
             let (what, label) = match wants {
+                Wants::SignIn => ("sign-in", SIGN_IN),
                 Wants::Key => ("key", "Edit\u{2026}"),
                 Wants::Test => ("retest", "Test"),
                 Wants::Install => ("again", "Install again"),
@@ -378,6 +397,11 @@ impl LibraryPage {
                     dialogs::ask_edit(server, window, cx);
                 }
             }
+            (Wants::SignIn, Mine::Server(id)) => {
+                if let Some(server) = server_of(id, cx) {
+                    sign_in::ask(server, window, cx);
+                }
+            }
             (Wants::Test, Mine::Server(id)) => {
                 if let Some(server) = server_of(id, cx) {
                     app::test(cx, &server);
@@ -416,7 +440,17 @@ impl LibraryPage {
         });
         let act = match mine {
             Mine::Server(id) => {
-                let on = server_of(id, cx).is_some_and(|server| server.on);
+                let server = server_of(id, cx);
+                let on = server.as_ref().is_some_and(|server| server.on);
+                let sign = server.filter(Server::signs_in).map(|server| match server.signed_in {
+                    true => {
+                        let id = id.clone();
+                        MenuItem::item("Sign out", move |_, cx| mcp_sign_in::sign_out(cx, &id))
+                    }
+                    false => item(SIGN_IN, |page, mine, window, cx| {
+                        page.give(Wants::SignIn, mine, window, cx);
+                    }),
+                });
                 let test =
                     item("Test", |page, mine, window, cx| page.give(Wants::Test, mine, window, cx));
                 let edit = item("Edit\u{2026}", |page, mine, window, cx| {
@@ -425,7 +459,7 @@ impl LibraryPage {
                 let id = id.clone();
                 let switch = if on { "Switch off" } else { "Switch on" };
                 let switch = MenuItem::item(switch, move |_, cx| app::switch(cx, &id, !on));
-                vec![test, edit, switch]
+                [test, edit].into_iter().chain(sign).chain([switch]).collect()
             }
             Mine::Item(..) => Vec::new(),
         };
@@ -656,6 +690,8 @@ impl LibraryPage {
             .child(group(vec![self.tools_row(t, cx)], t))
     }
 }
+
+pub(super) const SIGN_IN: &str = "Sign in\u{2026}";
 
 /// Of an agent that reads its servers from a file of its own.
 pub(super) const FILE_TIP: &str = "It reads servers only from this file of its own. Trunkr writes an \

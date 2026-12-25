@@ -128,6 +128,7 @@ windows = { version = "0.62", features = ["Win32_System_StationsAndDesktops"] }
 
 [dev-dependencies]
 trunkr_account = { path = "../account", features = ["test-support"] }
+trunkr_mcp = { path = "../mcp", features = ["test-support"] }
 trunkr_secrets = { path = "../secrets", features = ["test-support"] }
 trunkr_term = { path = "../term", features = ["test-support"] }
 tempfile = "3"

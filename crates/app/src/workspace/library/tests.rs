@@ -1,15 +1,21 @@
+use std::sync::atomic::AtomicBool;
+
 use serde_json::json;
+use trunkr_account::mcp_sign_in::discover;
+use trunkr_account::mcp_sign_in::store::{FILE, SignIns};
 use trunkr_core::library_items::{Installed, bundled};
 use trunkr_core::library_scope::{ForProjects, Scope};
 use trunkr_core::mcp_import::{App as OtherApp, Group, Import};
-use trunkr_core::mcp_library::{self as library, EntryRun, Run, SCHEMA};
+use trunkr_core::mcp_library::{self as library, Access, EntryRun, Run, SCHEMA};
 use trunkr_core::mcp_probe::{Tools, Verdict};
+use trunkr_mcp::testing::{come_back, with_sign_in};
 use trunkr_pulse::{PulseInfo, Status};
 
 use super::dialogs::CustomForm;
 use super::installed::{State, Wants, item_state, server_state};
 use super::*;
 use crate::agent_files;
+use crate::mcp_sign_in::AppSignIns;
 use crate::workspace::projects::tests::{change, tab, window};
 
 type Cx<'a> = &'a mut gpui::VisualTestContext;
@@ -944,7 +950,7 @@ fn a_failed_start_shows_on_the_servers_row(cx: &mut gpui::TestAppContext) {
         |cx: Cx| cx.update(|_, cx| page.read(cx).state_of(&server_of("time", cx).expect("it"), cx));
     let why = "Did not start: uvx could not be run";
     for id in ["time", "gone"] {
-        said.try_send((id.into(), Some(why.to_owned()))).unwrap();
+        said.try_send((id.into(), Some(Verdict::Failed(why.into())))).unwrap();
     }
     cx.run_until_parked();
     assert_eq!((state(cx).line.as_str(), state(cx).bad), (why, true));
@@ -954,6 +960,131 @@ fn a_failed_start_shows_on_the_servers_row(cx: &mut gpui::TestAppContext) {
     assert_eq!((state(cx).line.as_str(), state(cx).bad), ("Works \u{b7} 2 tools", false));
     click(cx, "lib-mine-server-time");
     assert!(drawn(cx, "lib-detail-tools"));
+}
+
+/// The sign-ins of a window's test, with a key of its own.
+fn keep_sign_ins(cx: Cx) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let key = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
+    let all = SignIns::new(dir.path().join(FILE), move |_| Some(key.clone()));
+    cx.update(|_, cx| cx.set_global(AppSignIns(Some(std::sync::Arc::new(all)))));
+    dir
+}
+
+/// A server that wants a sign-in gets it on the user's word alone, in their
+/// browser; from then on it is every agent's through the helper, and Sign out takes it back.
+#[gpui::test]
+fn a_server_is_signed_in_to_in_the_browser_and_out_again(cx: &mut gpui::TestAppContext) {
+    let wants = with_sign_in(|_, _, _| {});
+    let (view, page, cx) = library(cx);
+    let kept = keep_sign_ins(cx);
+    assert_eq!(add_custom("Tickets", &wants.url(), cx), None);
+    let test = |cx: Cx| {
+        cx.update(|_, cx| app::test(cx, &server_of("tickets", cx).unwrap()));
+        let done = |cx: &App| matches!(cx.global::<McpTests>().of("tickets"), Some(Some(_)));
+        wait_for(cx, "the test's end", done);
+    };
+    let line = |cx: Cx| {
+        let of = |cx: &mut App| page.read(cx).state_of(&server_of("tickets", cx).unwrap(), cx).line;
+        cx.update(|_, cx| of(cx))
+    };
+    let open = |cx: Cx| {
+        click(cx, "lib-sign-in-server-tickets");
+        // The button can be pressed once it is known who asks.
+        for _ in 0..500 {
+            draw(cx);
+            press(cx, "enter");
+            if cx.opened_url().is_some() || !drawn(cx, "sign-in-open") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(drawn(cx, "sign-in-line"));
+    };
+    test(cx);
+    assert_eq!(line(cx), "Needs sign-in");
+
+    // Without the user's yes no browser opens, and the server's sign-in hears nothing.
+    click(cx, "lib-sign-in-server-tickets");
+    assert_eq!(dialogs(&view, cx), 1);
+    press(cx, "escape");
+    assert_eq!(dialogs(&view, cx), 0);
+    assert!(cx.opened_url().is_none());
+    assert!(!wants.asked().iter().any(|asked| asked.path == "/auth/register"));
+
+    open(cx);
+    wait_for(cx, "the browser", |_| {
+        wants.asked().iter().any(|asked| asked.path == "/auth/register")
+    });
+    let link = (0..500).find_map(|_| {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+        cx.opened_url()
+    });
+    assert!(drawn(cx, "sign-in-copy"));
+    let shown = come_back(&link.expect("no browser opened"), "code=c1");
+    assert!(shown.contains("Go back to Trunkr"), "{shown}");
+    wait_for(cx, "the sign-in", |cx| view.read(cx).overlay.read(cx).dialog_count() == 0);
+    assert!(installed(cx)[0].signed_in);
+    let on_disk = std::fs::read_to_string(kept.path().join(FILE)).unwrap();
+    assert!(on_disk.contains("tickets") && !on_disk.contains("access-"), "{on_disk}");
+    let config = cx.update(|_, cx| crate::config::settings(cx).cloned().unwrap().to_string());
+    assert!(!config.contains("access-") && !config.contains("signed"), "{config}");
+    test(cx);
+    assert_eq!(line(cx), "Signed in \u{b7} 2 tools");
+    let access = |cx: Cx| {
+        let all = cx.update(|_, cx| crate::mcp_sign_in::sign_ins(cx).unwrap());
+        all.access("tickets", &wants.url(), None)
+    };
+    assert!(matches!(access(cx), Access::Token { token, .. } if token == "access-0"));
+
+    click(cx, "lib-mine-server-tickets");
+    click(cx, "lib-detail-sign-out");
+    assert_eq!(line(cx), "Needs sign-in");
+    assert!(!installed(cx)[0].signed_in && access(cx) == Access::Without);
+    wait_for(cx, "the word that it is over", |_| {
+        wants.asked().iter().any(|asked| asked.path == "/auth/revoke")
+    });
+}
+
+/// A sign-in is for one address: a server that moves, takes a key of the user's in its place or goes
+/// has none any more, and one that only gets another name keeps it.
+#[gpui::test]
+fn a_sign_in_goes_with_its_address(cx: &mut gpui::TestAppContext) {
+    let wants = with_sign_in(|_, _, _| {});
+    let (_view, _page, cx) = library(cx);
+    let _kept = keep_sign_ins(cx);
+    assert_eq!(add_custom("Tickets", &wants.url(), cx), None);
+    let sign_in = |cx: Cx| {
+        let all = cx.update(|_, cx| crate::mcp_sign_in::sign_ins(cx).unwrap());
+        let offer = discover(&wants.url()).unwrap().unwrap();
+        let open = |page: &str| {
+            let page = page.to_owned();
+            std::thread::spawn(move || come_back(&page, "code=c1"));
+        };
+        all.sign_in("tickets", &wants.url(), offer, &AtomicBool::new(false), open).unwrap();
+        installed(cx).remove(0)
+    };
+    let replaced = |server: Server, cx: Cx| {
+        cx.update(|_, cx| app::replace(cx, server));
+        installed(cx).remove(0).signed_in
+    };
+    let mut server = sign_in(cx);
+    assert!(server.signed_in);
+    server.name = "Tasks".into();
+    assert!(replaced(server.clone(), cx));
+    let secrets = vec![("Authorization".to_owned(), "sealed".to_owned())];
+    let keyed = Server { run: Run::Url { url: wants.url(), secrets }, ..server.clone() };
+    assert!(!replaced(keyed, cx));
+    assert!(!replaced(server.clone(), cx), "it came back with the key gone");
+    assert!(sign_in(cx).signed_in);
+    let run = Run::Url { url: wants.url() + "/v2", secrets: Vec::new() };
+    assert!(!replaced(Server { run, ..server.clone() }, cx));
+    replaced(server, cx);
+    assert!(sign_in(cx).signed_in);
+    cx.update(|_, cx| app::remove(cx, "tickets"));
+    let all = cx.update(|_, cx| crate::mcp_sign_in::sign_ins(cx).unwrap());
+    assert!(!all.has("tickets"));
 }
 
 /// A registry answer with two servers: one this build offers, one it does not.
@@ -1076,6 +1207,7 @@ fn a_servers_row_says_what_is_up_with_it() {
         catalog: None,
         at: None,
         scope: Scope::default(),
+        signed_in: false,
     };
     let missing = ["Node.js"];
     let (npx, uvx) = (program("npx", true), program("uvx", true));
@@ -1093,6 +1225,21 @@ fn a_servers_row_says_what_is_up_with_it() {
     assert_eq!(state(&uvx, Some(None), true).0, "Checking\u{2026}");
     let failed = state(&uvx, Some(Some(Verdict::Failed("It refused".into()))), false);
     assert_eq!(failed, ("It refused".into(), true, Some(Wants::Test)));
+    // One at an address wants a sign-in, has one, or has one that is over.
+    let mut online = program("", true);
+    online.run = Run::Url { url: "https://mcp.example.com/mcp".into(), secrets: Vec::new() };
+    let wants = || Some(Some(Verdict::SignIn));
+    let first = ("Needs sign-in".to_owned(), false, Some(Wants::SignIn));
+    assert_eq!(state(&online, wants(), false), first);
+    online.signed_in = true;
+    let again = ("Sign in again".to_owned(), true, Some(Wants::SignIn));
+    assert_eq!(state(&online, wants(), false), again);
+    let signed = ("Signed in \u{b7} 2 tools".to_owned(), false, None);
+    assert_eq!(state(&online, Some(Some(works(2))), false), signed);
+    online.signed_in = false;
+    online.run = Run::Url { url: "https://mcp.example.com/sse".into(), secrets: Vec::new() };
+    let itself = ("Needs sign-in".to_owned(), false, None);
+    assert_eq!(state(&online, wants(), false), itself, "the agents sign in there themselves");
     assert_eq!(lacking(Some("uv"), &missing), None);
     assert_eq!(lacking(None, &missing), None, "an address needs nothing here");
 }

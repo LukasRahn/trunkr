@@ -15,6 +15,7 @@ mod installed;
 mod items;
 mod restart;
 mod scope;
+mod sign_in;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -447,7 +448,7 @@ impl LibraryPage {
         match mine {
             Mine::Server(id) => {
                 if let Some(server) = server_of(id, cx) {
-                    dialogs::ask_remove(server.id, server.name, window, cx);
+                    dialogs::ask_remove(server, window, cx);
                 }
             }
             Mine::Item(kind, id) => {

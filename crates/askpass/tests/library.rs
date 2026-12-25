@@ -13,7 +13,7 @@ use trunkr_askpass::tools::{Handler, ToolServer};
 use trunkr_core::agent_tools::{OUTSIDE_PANE, Outcome, SOCK_VAR, TOKEN_VAR, TOOL_VARS};
 use trunkr_core::library_scope::ForProjects;
 use trunkr_core::mcp_library::{
-    FAILED, RUN_ARG, Run, SEAL_TAG, SPAWN, Server, Spawn, failed_start, spawn_reply,
+    Access, FAILED, RUN_ARG, Run, SEAL_TAG, SPAWN, Server, Spawn, failed_start, spawn_reply,
 };
 use trunkr_mcp::testing::Server as Http;
 
@@ -33,6 +33,7 @@ fn shell(id: &str, script: &str, on: bool) -> Server {
         catalog: None,
         at: None,
         scope: Default::default(),
+        signed_in: false,
     }
 }
 
@@ -56,7 +57,7 @@ fn app_hearing(
             return Outcome::error("not a server");
         }
         let open = |sealed: &str| sealed.strip_prefix("sealed:").map(|k| format!("{SEAL_TAG}{k}"));
-        spawn_reply(&servers, &[], args, open)
+        spawn_reply(&servers, &[], args, open, |_, _| Access::Without)
     });
     let helper = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-askpass"));
     ToolServer::start(dir, move || Some(helper.clone()), handler).unwrap()
@@ -167,6 +168,37 @@ fn an_address_is_spoken_to_with_its_key_by_the_helper() {
     let out = launch("old", &env, three.lines().next().unwrap());
     let said: serde_json::Value = serde_json::from_str(&text(&out.stdout)).unwrap();
     assert!(said["error"]["message"].as_str().unwrap().contains("stored key"), "{said}");
+}
+
+/// A sign-in's token goes with each message, and never to the agent. One that the server refuses
+/// is named to the app, which has another by then.
+#[test]
+fn a_refused_token_is_another_one_at_the_next_try() {
+    let dir = tempfile::tempdir().unwrap();
+    let http = Http::start(|asked, reply| match &*asked.says() {
+        _ if asked.header("authorization") != Some("Bearer second") => reply.status(401),
+        "initialize" => reply.result("", &asked.id(), r#"{"protocolVersion":"2025-06-18"}"#),
+        "" | "notifications/initialized" => reply.status(202),
+        _ => reply.result("", &asked.id(), r#"{"tools":[]}"#),
+    });
+    let mut server = shell("tickets", "", true);
+    server.run = Run::Url { url: http.url(), secrets: Vec::new() };
+    let handler: Handler = Box::new(move |_, tool, args| {
+        assert_eq!(tool, SPAWN);
+        let token = |_: &Server, refused: Option<&str>| {
+            assert!(matches!(refused, None | Some("first")), "{refused:?}");
+            let token = if refused.is_some() { "second" } else { "first" };
+            Access::Token { token: token.into(), until: None }
+        };
+        spawn_reply(std::slice::from_ref(&server), &[], args, |_| None, token)
+    });
+    let helper = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-askpass"));
+    let app = ToolServer::start(dir.path(), move || Some(helper.clone()), handler).unwrap();
+    let hello = ASKED.lines().next().unwrap();
+    let out = launch("tickets", &pane(&app, 1), &format!("{hello}\n"));
+    let said = text(&out.stdout);
+    assert!(said.contains(r#""protocolVersion":"2025-06-18""#), "{said}");
+    assert!(!said.contains("second") && !text(&out.stderr).contains("second"), "the agent has it");
 }
 
 /// Where the user has to sign in first, the agent hears so at its first word.

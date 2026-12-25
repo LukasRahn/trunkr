@@ -4,6 +4,9 @@
 //! `http://127.0.0.1:<port>/callback` with a one-time code, or why there is none. Only this flow
 //! holds the verifier that redeems the code ([`crate::AuthManager::oauth_sign_in`]), so the code in
 //! the browser's history is worth nothing to anyone else.
+//!
+//! What a browser comes back to ([`Loopback`]) serves the sign-ins to MCP servers too
+//! ([`crate::mcp_sign_in`]).
 
 use crate::contract::Code;
 use base64::Engine;
@@ -37,9 +40,41 @@ pub struct Flow {
     pub provider: &'static str,
     /// Where the browser goes.
     pub url: String,
-    listener: TcpListener,
-    state: String,
-    pub(crate) verifier: Zeroizing<String>,
+    back: Loopback,
+}
+
+impl Flow {
+    /// A flow for `provider` against `api_url`, its loopback listening. `None`: an unknown
+    /// provider, or no port to listen on.
+    pub fn begin(api_url: &str, provider: &str) -> Option<Flow> {
+        let (provider, _) = PROVIDERS.iter().find(|(p, _)| *p == provider)?;
+        let back = Loopback::open()?;
+        let (port, state, challenge) = (back.port, &back.state, back.challenge());
+        let url = format!(
+            "{api_url}/v1/oauth/{provider}/start?port={port}&state={state}&challenge={challenge}"
+        );
+        Some(Flow { provider, url, back })
+    }
+
+    /// The code the browser brings back with this flow's state.
+    pub fn wait(&self, cancel: &AtomicBool, limit: Duration) -> Result<Zeroizing<String>, Code> {
+        self.back.wait(cancel, limit, ["code", "error"], code_or_why)
+    }
+
+    pub(crate) fn verifier(&self) -> &Zeroizing<String> {
+        &self.back.verifier
+    }
+}
+
+/// What the server sent the browser back with: its code, or why there is none.
+fn code_or_why([code, error]: [Back; 2]) -> Result<Zeroizing<String>, Code> {
+    if let Some(e) = error {
+        // A closed list; anything else the server might say one day reads as a failed sign-in.
+        let known = [Code::Denied, Code::UnverifiedEmail, Code::ProviderFailed, Code::Expired];
+        let c = Code::from_wire(&e);
+        return Err(if known.contains(&c) { c } else { Code::ProviderFailed });
+    }
+    code.filter(|c| !c.is_empty() && c.len() <= 512).ok_or(Code::ProviderFailed)
 }
 
 /// 256 random bits, base64url: 43 characters.
@@ -49,27 +84,43 @@ fn random() -> Option<String> {
     Some(URL_SAFE_NO_PAD.encode(b))
 }
 
-impl Flow {
-    /// A flow for `provider` against `api_url`, its loopback listening. `None`: an unknown
-    /// provider, or no port to listen on.
-    pub fn begin(api_url: &str, provider: &str) -> Option<Flow> {
-        let (provider, _) = PROVIDERS.iter().find(|(p, _)| *p == provider)?;
+/// A parameter a browser came back with.
+pub(crate) type Back = Option<Zeroizing<String>>;
+
+/// The place on this computer a browser comes back to, for one sign-in, and the secrets that tie
+/// it to us: the state it must bring, and the verifier of the challenge it was sent with.
+pub(crate) struct Loopback {
+    listener: TcpListener,
+    pub(crate) port: u16,
+    pub(crate) state: String,
+    pub(crate) verifier: Zeroizing<String>,
+}
+
+impl Loopback {
+    /// `None`: no port to listen on.
+    pub(crate) fn open() -> Option<Loopback> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
         listener.set_nonblocking(true).ok()?;
         let port = listener.local_addr().ok()?.port();
-        let state = random()?;
-        let verifier = Zeroizing::new(random()?);
-        let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
-        let challenge = URL_SAFE_NO_PAD.encode(digest.as_ref());
-        let url = format!(
-            "{api_url}/v1/oauth/{provider}/start?port={port}&state={state}&challenge={challenge}"
-        );
-        Some(Flow { provider, url, listener, state, verifier })
+        Some(Loopback { listener, port, state: random()?, verifier: Zeroizing::new(random()?) })
     }
 
-    /// The code the browser brings back with this flow's state. Anything else that reaches the
-    /// port (another path, another state: a page probing localhost) is answered and ignored.
-    pub fn wait(&self, cancel: &AtomicBool, limit: Duration) -> Result<Zeroizing<String>, Code> {
+    /// The verifier's S256.
+    pub(crate) fn challenge(&self) -> String {
+        let digest = ring::digest::digest(&ring::digest::SHA256, self.verifier.as_bytes());
+        URL_SAFE_NO_PAD.encode(digest.as_ref())
+    }
+
+    /// Waits for the browser, and what `read` makes of the parameters `wanted` it brings. Anything
+    /// else that reaches the port (another path, another state: a page probing localhost) is
+    /// answered and ignored.
+    pub(crate) fn wait<T, const N: usize>(
+        &self,
+        cancel: &AtomicBool,
+        limit: Duration,
+        wanted: [&str; N],
+        read: impl Fn([Back; N]) -> Result<T, Code>,
+    ) -> Result<T, Code> {
         let start = Instant::now();
         loop {
             if cancel.load(Ordering::SeqCst) {
@@ -80,7 +131,7 @@ impl Flow {
             }
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    if let Some(outcome) = self.answer(stream) {
+                    if let Some(outcome) = self.answer(stream, wanted, &read) {
                         return outcome;
                     }
                 }
@@ -91,14 +142,19 @@ impl Flow {
         }
     }
 
-    /// Reads one request and answers it. `None`: not this flow's callback.
-    fn answer(&self, mut stream: TcpStream) -> Option<Result<Zeroizing<String>, Code>> {
+    /// Reads one request and answers it. `None`: not this sign-in's callback.
+    fn answer<T, const N: usize>(
+        &self,
+        mut stream: TcpStream,
+        wanted: [&str; N],
+        read: &impl Fn([Back; N]) -> Result<T, Code>,
+    ) -> Option<Result<T, Code>> {
         // An accepted socket keeps the listener's non-blocking mode on Windows.
         let _ = stream.set_nonblocking(false);
         // One deadline for the whole request: a client trickling bytes cannot hold the wait (and
         // with it Cancel and the time limit) any longer than this.
         let deadline = Instant::now() + Duration::from_secs(2);
-        let mut buf = [0u8; 4096];
+        let mut buf = vec![0u8; 16 * 1024];
         let mut got = 0;
         // Only the request line matters, but the whole head is read: an answer over unread bytes
         // resets the socket, and the browser shows an error instead of the page.
@@ -113,7 +169,8 @@ impl Flow {
             }
         }
         let head = String::from_utf8_lossy(&buf[..got]);
-        let outcome = callback(head.lines().next().unwrap_or(""), &self.state);
+        let back = callback(head.lines().next().unwrap_or(""), &self.state, wanted);
+        let outcome = back.map(|back| back.and_then(read));
         let (status, text) = match &outcome {
             // Not signed in yet: the app redeems the code after this (#654).
             Some(Ok(_)) => ("200 OK", "Go back to Trunkr to finish. You can close this tab."),
@@ -134,35 +191,40 @@ impl Flow {
     }
 }
 
-/// What a request line tells this flow: the code, why there is none, or `None` when it is not
-/// this flow's callback (another path, no or another state).
-pub(crate) fn callback(line: &str, state: &str) -> Option<Result<Zeroizing<String>, Code>> {
+/// The parameters `wanted` that a request line brings back, or `None` when it is not this sign-in's
+/// callback (another path, no, another or a second state). One that comes twice says two things: the
+/// sign-in has failed.
+fn callback<const N: usize>(
+    line: &str,
+    state: &str,
+    wanted: [&str; N],
+) -> Option<Result<[Back; N], Code>> {
     let target = line.strip_prefix("GET ")?.split(' ').next()?;
     let query = target.strip_prefix("/callback?")?;
-    let (mut code, mut error, mut got_state) = (None, None, None);
+    let mut back = [const { None }; N];
+    let (mut own, mut twice) = (None, false);
     for pair in query.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let slot = match k {
-            "code" => &mut code,
-            "error" => &mut error,
-            "state" => &mut got_state,
-            _ => continue,
+        let slot = match wanted.iter().position(|name| *name == k) {
+            Some(at) => &mut back[at],
+            None if k == "state" => &mut own,
+            None => continue,
         };
-        *slot = Some(percent_decode(v)?);
+        let double = slot.replace(Zeroizing::new(percent_decode(v)?)).is_some();
+        if double && k == "state" {
+            return None;
+        }
+        twice |= double;
     }
-    if got_state.as_deref() != Some(state) {
+    if !own.is_some_and(|own| same(&own, state)) {
         return None;
     }
-    if let Some(e) = error {
-        // A closed list; anything else the server might say one day reads as a failed sign-in.
-        let known = [Code::Denied, Code::UnverifiedEmail, Code::ProviderFailed, Code::Expired];
-        let c = Code::from_wire(&e);
-        return Some(Err(if known.contains(&c) { c } else { Code::ProviderFailed }));
-    }
-    match code {
-        Some(c) if !c.is_empty() && c.len() <= 512 => Some(Ok(Zeroizing::new(c))),
-        _ => Some(Err(Code::ProviderFailed)),
-    }
+    Some(if twice { Err(Code::ProviderFailed) } else { Ok(back) })
+}
+
+/// Whether both are the same, in a time that does not tell how much of them is.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |rest, (a, b)| rest | (a ^ b)) == 0
 }
 
 /// `%XX` and `+` of a query value; `None` when it is not valid UTF-8 or a `%` is malformed.
@@ -205,7 +267,15 @@ pub(crate) fn browser_get(port: u16, path: &str) -> String {
 impl Flow {
     /// The browser coming back to this flow with `query` and its state, from another thread.
     pub(crate) fn come_back(&self, query: &str) -> std::thread::JoinHandle<String> {
-        let port = self.listener.local_addr().unwrap().port();
+        self.back.come_back(query)
+    }
+}
+
+#[cfg(test)]
+impl Loopback {
+    /// [`Flow::come_back`].
+    pub(crate) fn come_back(&self, query: &str) -> std::thread::JoinHandle<String> {
+        let port = self.port;
         let path = format!("/callback?{query}&state={}", self.state);
         std::thread::spawn(move || browser_get(port, &path))
     }
@@ -217,6 +287,11 @@ mod tests {
     use std::sync::Arc;
 
     const S: &str = "state-0123456789";
+
+    fn callback(line: &str, state: &str) -> Option<Result<Zeroizing<String>, Code>> {
+        let back = super::callback(line, state, ["code", "error"]);
+        back.map(|back| back.and_then(code_or_why))
+    }
 
     fn ok(line: &str) -> Option<String> {
         callback(line, S).and_then(|r| r.ok()).map(|c| c.to_string())
@@ -231,6 +306,8 @@ mod tests {
         assert_eq!(ok(&format!("GET /callback?state={S}&code=a%2Bb HTTP/1.1")), Some("a+b".into()));
         assert!(callback("GET /callback?code=abc&state=other HTTP/1.1", S).is_none());
         assert!(callback("GET /callback?code=abc HTTP/1.1", S).is_none());
+        let two = format!("GET /callback?code=abc&state={S}&state={S} HTTP/1.1");
+        assert!(callback(&two, S).is_none(), "whose is it?");
         assert!(callback(&format!("GET /favicon.ico?state={S} HTTP/1.1"), S).is_none());
         assert!(callback(&format!("POST /callback?code=abc&state={S} HTTP/1.1"), S).is_none());
         assert!(callback(&format!("GET /callback?code=%zz&state={S} HTTP/1.1"), S).is_none());
@@ -243,6 +320,8 @@ mod tests {
         assert_eq!(err("unverified-email").unwrap().err(), Some(Code::UnverifiedEmail));
         assert_eq!(err("expired").unwrap().err(), Some(Code::Expired));
         assert_eq!(err("invalid-credentials").unwrap().err(), Some(Code::ProviderFailed));
+        let twice = callback(&format!("GET /callback?code=a&code=b&state={S} HTTP/1.1"), S);
+        assert_eq!(twice.unwrap().err(), Some(Code::ProviderFailed));
         let empty = callback(&format!("GET /callback?code=&state={S} HTTP/1.1"), S);
         assert_eq!(empty.unwrap().err(), Some(Code::ProviderFailed));
     }
@@ -251,25 +330,25 @@ mod tests {
     fn a_flow_names_its_port_state_and_the_s256_of_its_verifier() {
         let f = Flow::begin("https://api.test", "github").unwrap();
         assert!(Flow::begin("https://api.test", "evil").is_none());
-        let port = f.listener.local_addr().unwrap().port();
-        let digest = ring::digest::digest(&ring::digest::SHA256, f.verifier.as_bytes());
+        let port = f.back.port;
+        let digest = ring::digest::digest(&ring::digest::SHA256, f.verifier().as_bytes());
         let challenge = URL_SAFE_NO_PAD.encode(digest.as_ref());
         assert_eq!(
             f.url,
             format!(
                 "https://api.test/v1/oauth/github/start?port={port}&state={}&challenge={challenge}",
-                f.state
+                f.back.state
             )
         );
-        assert_eq!((f.state.len(), f.verifier.len(), challenge.len()), (43, 43, 43));
+        assert_eq!((f.back.state.len(), f.verifier().len(), challenge.len()), (43, 43, 43));
         assert_eq!(provider_name(f.provider), Some("GitHub"));
     }
 
     #[test]
     fn waits_past_strangers_for_its_own_callback() {
         let f = Arc::new(Flow::begin("https://api.test", "google").unwrap());
-        let port = f.listener.local_addr().unwrap().port();
-        let state = f.state.clone();
+        let port = f.back.port;
+        let state = f.back.state.clone();
         let waiter = {
             let f = f.clone();
             std::thread::spawn(move || f.wait(&AtomicBool::new(false), Duration::from_secs(20)))
@@ -285,7 +364,7 @@ mod tests {
     #[test]
     fn a_client_that_trickles_cannot_hold_the_wait() {
         let f = Arc::new(Flow::begin("https://api.test", "google").unwrap());
-        let port = f.listener.local_addr().unwrap().port();
+        let port = f.back.port;
         let cancel = Arc::new(AtomicBool::new(false));
         let waiter = {
             let (f, cancel) = (f.clone(), cancel.clone());

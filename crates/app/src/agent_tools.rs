@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use sha2::{Digest, Sha256};
+use trunkr_account::mcp_sign_in::store::SignIns;
 use trunkr_askpass::service::{app_helper, installed_helper};
 use trunkr_askpass::tools::{Handler, ToolServer};
 use trunkr_config::atomic::write_atomic;
@@ -34,7 +35,10 @@ use trunkr_core::agent_tools::{
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::PaneId;
 use trunkr_core::mcp_library::{self, FAILED, SPAWN, Server, Spawn};
+use trunkr_core::mcp_probe::Verdict;
 use zeroize::Zeroizing;
+
+use crate::mcp_sign_in;
 
 /// Opens a secret the config holds sealed: a library server's key (#629).
 pub type Open = Arc<dyn Fn(&str) -> Option<Zeroizing<String>> + Send + Sync>;
@@ -49,17 +53,19 @@ struct Library {
     projects: Arc<Mutex<HashMap<PaneId, Vec<String>>>>,
     /// How the servers' starts in the panes go, for their rows in the Library.
     starts: (Sender<ServerStart>, Receiver<ServerStart>),
+    /// The sign-ins to the servers at an address, shared with the Library.
+    sign_ins: Option<Arc<SignIns>>,
 }
 
 /// A pane's agent starts a server of the library: its id, and why it did not start, once the
-/// helper says so.
-pub type ServerStart = (String, Option<String>);
+/// helper says so, or that the user has to sign in first.
+pub type ServerStart = (String, Option<Verdict>);
 
 impl Default for Library {
     fn default() -> Library {
         // With nobody listening the oldest are kept: the rows' news, not their record.
         let starts = async_channel::bounded(256);
-        Library { servers: Arc::default(), projects: Arc::default(), starts }
+        Library { servers: Arc::default(), projects: Arc::default(), starts, sign_ins: None }
     }
 }
 
@@ -394,6 +400,13 @@ impl AgentTools {
         }
     }
 
+    /// Where the servers' sign-ins are kept: set before the first pane gets its tools.
+    pub fn sign_in_with(&mut self, sign_ins: Arc<SignIns>) {
+        self.library.sign_ins = Some(sign_ins);
+        let servers = self.library.lock().clone();
+        self.set_library(servers);
+    }
+
     /// Where its listener's socket goes off Windows.
     pub fn sock_dir(&self) -> &Path {
         &self.sock_dir
@@ -448,7 +461,8 @@ impl AgentTools {
     /// The MCP library's servers as the settings have them now (#629): the agents started from
     /// here on get these, and a helper asking for another one starts nothing. The plugin's file
     /// follows, once the plugin is in place.
-    pub fn set_library(&self, servers: Vec<Server>) {
+    pub fn set_library(&self, mut servers: Vec<Server>) {
+        mcp_sign_in::mark(self.library.sign_ins.as_deref(), &mut servers);
         let changed = {
             let mut library = self.library.lock();
             let changed = *library != servers;
@@ -739,13 +753,18 @@ fn handler(
             // Only what this pane's project gets: another server is not its to start.
             let servers = library.lock().clone();
             let project = library.projects().get(&pane).cloned().unwrap_or_default();
-            let told = mcp_library::spawn_reply(&servers, &project, args, |sealed| {
-                open(sealed).map(|key| key.as_str().to_owned())
-            });
-            let spawn = mcp_library::parse_spawn(&told.text);
-            let runs = matches!(spawn, Some(Spawn::Program { .. } | Spawn::Http { .. }));
-            if let Some(id) = args.get("id").and_then(|id| id.as_str()).filter(|_| runs) {
-                let _ = library.starts.0.try_send((id.to_owned(), None));
+            let open = |sealed: &str| open(sealed).map(|key| key.as_str().to_owned());
+            let access = |server: &Server, refused: Option<&str>| {
+                mcp_sign_in::access(library.sign_ins.as_deref(), server, refused)
+            };
+            let told = mcp_library::spawn_reply(&servers, &project, args, open, access);
+            let start = match mcp_library::parse_spawn(&told.text) {
+                Some(Spawn::Program { .. } | Spawn::Http { .. }) => Some(None),
+                Some(Spawn::SignIn(_)) => Some(Some(Verdict::SignIn)),
+                _ => None,
+            };
+            if let Some((id, start)) = args.get("id").and_then(|id| id.as_str()).zip(start) {
+                let _ = library.starts.0.try_send((id.to_owned(), start));
             }
             return told;
         }
@@ -754,7 +773,7 @@ fn handler(
             let servers = library.lock().clone();
             let project = library.projects().get(&pane).cloned().unwrap_or_default();
             if let Some((id, why)) = mcp_library::failed_start(&servers, &project, args) {
-                let _ = library.starts.0.try_send((id, Some(why)));
+                let _ = library.starts.0.try_send((id, Some(Verdict::Failed(why))));
             }
             return Outcome::ok("");
         }
@@ -1071,6 +1090,7 @@ mod tests {
             catalog: None,
             at: None,
             scope: Default::default(),
+            signed_in: false,
         }
     }
 
@@ -1117,7 +1137,8 @@ mod tests {
         let starts: Vec<ServerStart> =
             std::iter::from_fn(|| library.starts.1.try_recv().ok()).collect();
         let started = ("obsidian".to_owned(), None);
-        let failed = ("obsidian".to_owned(), Some("Did not start: no npx".to_owned()));
+        let why = Verdict::Failed("Did not start: no npx".into());
+        let failed = ("obsidian".to_owned(), Some(why));
         assert_eq!(starts, [started.clone(), started, failed]);
         let runs = |pane: PaneId, id: &str| {
             let told = handler(pane, SPAWN, &mcp_library::spawn_args(id));

@@ -835,7 +835,7 @@ impl AuthManager {
             Ok(code) => code,
             Err(code) => return login_err(code),
         };
-        let body = json!({ "code": *code, "verifier": *flow.verifier });
+        let body = json!({ "code": *code, "verifier": **flow.verifier() });
         let provider = flow.provider.to_string();
         let (r, generation) = self.credential_call("/v1/oauth/redeem", body, |inner| {
             inner.retire_on_accept = false;
@@ -845,7 +845,7 @@ impl AuthManager {
         if matches!(r, Ok(LoginOk::LinkRequired(_))) {
             let mut inner = lock(&self.inner);
             if generation == inner.cred_gen {
-                inner.pending_link = Some(PendingLink { code, verifier: flow.verifier.clone() });
+                inner.pending_link = Some(PendingLink { code, verifier: flow.verifier().clone() });
             }
         }
         r
@@ -887,7 +887,7 @@ impl AuthManager {
             Ok(code) => code,
             Err(code) => return login_err(code),
         };
-        let body = json!({ "code": *code, "verifier": *flow.verifier, "email": email });
+        let body = json!({ "code": *code, "verifier": **flow.verifier(), "email": email });
         let provider = flow.provider.to_string();
         let (r, generation) = self.credential_call("/v1/oauth/redeem", body, |inner| {
             inner.retire_on_accept = true;
@@ -1525,7 +1525,7 @@ impl AuthManager {
     /// `AccountExists`: it belongs to another account.
     pub fn link_provider(&self, flow: &Flow, cancel: &AtomicBool) -> Result<(), Code> {
         let code = flow.wait(cancel, oauth::WAIT)?;
-        let body = json!({ "code": *code, "verifier": *flow.verifier });
+        let body = json!({ "code": *code, "verifier": **flow.verifier() });
         self.admin_call(Method::Post, "/v1/oauth/link-current", Some(body), |_| Some(()))
     }
 

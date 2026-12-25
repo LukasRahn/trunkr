@@ -62,6 +62,7 @@ pub const OLD_KEYCHAIN_APPS: [&str; 2] = ["manifold", "Manifold"];
 /// What sealed values start with, so one kind never opens as another. For good: a changed tag
 /// opens nothing that was sealed before.
 pub const SEAL_LIBRARY_KEY: &str = "manifold-mcp-library-key:";
+pub const SEAL_MCP_SIGN_IN: &str = "trunkr-mcp-sign-in:";
 pub const SEAL_HOLDER_TOKEN: &str = "manifold-holder-token:";
 pub const SEAL_HOLDER_TOOLS: &str = "manifold-holder-tools:";
 /// What the key of the synced memory notes is derived with. For good, as the seals.

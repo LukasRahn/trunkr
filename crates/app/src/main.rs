@@ -19,6 +19,7 @@ mod launch;
 mod library_items;
 mod mac_menu;
 mod mcp_library;
+mod mcp_sign_in;
 mod pane;
 mod paste_confirm;
 mod picker;
@@ -623,6 +624,12 @@ fn main() {
         launcher.keep_terminals(holders);
     }
     let kept_holders = launcher.holders().cloned();
+    // One store for the panes' helpers and the Library.
+    let sign_ins = data_dir.as_deref().filter(|_| Flags::this_build().mcp_library);
+    let sign_ins = sign_ins.map(mcp_sign_in::open);
+    if let Some(sign_ins) = &sign_ins {
+        launcher.sign_in_with(sign_ins.clone());
+    }
     let own = PaneLaunch {
         shell: options.shell.map(|kind| kind.as_str().to_owned()),
         ..launcher.fresh()
@@ -677,6 +684,7 @@ fn main() {
         cx.set_global(config::Confirmed(confirmed));
         cx.set_global(pulse_settings);
         cx.set_global(holders::AppHolders(kept_holders));
+        cx.set_global(mcp_sign_in::AppSignIns(sign_ins));
         // The account reads its store beside the config; the gallery has none.
         if !options.gallery {
             account::start(cx);

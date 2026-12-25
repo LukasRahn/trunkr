@@ -118,6 +118,9 @@ pub struct Server {
     pub at: Option<u64>,
     /// Which agents and projects get it.
     pub scope: Scope,
+    /// This device has a sign-in of Trunkr's for it, which every agent then has through the helper.
+    /// Never in the config: whoever hands the servers on says it.
+    pub signed_in: bool,
 }
 
 /// Whether `id` can name a server: lowercase letters, digits and dashes, a letter or digit
@@ -404,7 +407,16 @@ impl Server {
         let on = v.get("on").and_then(Value::as_bool).unwrap_or(true);
         let catalog = text(v, "catalog").filter(|c| valid_id(c)).map(str::to_owned);
         let at = v.get("at").and_then(Value::as_u64);
-        Some(Server { id, name, run, on, catalog, at, scope: Scope::from_json(v) })
+        Some(Server {
+            id,
+            name,
+            run,
+            on,
+            catalog,
+            at,
+            scope: Scope::from_json(v),
+            signed_in: false,
+        })
     }
 
     /// The server for the config.
@@ -470,11 +482,18 @@ impl Server {
         !matches!(&self.run, Run::Url { url, .. } if is_sse(url))
     }
 
-    /// Whether every agent gets it as the helper: a program, or an address with a key stored here,
-    /// which no config of an agent's may hold.
+    /// Whether every agent gets it as the helper: a program, or an address with a key or a sign-in
+    /// stored here, which no config of an agent's may hold.
     fn by_launcher(&self) -> bool {
-        self.has_launcher()
-            && (matches!(self.run, Run::Program { .. }) || !self.secrets().is_empty())
+        let program = matches!(self.run, Run::Program { .. });
+        self.has_launcher() && (program || self.signed_in || !self.secrets().is_empty())
+    }
+
+    /// Whether Trunkr can sign in to it for the agents: the helper speaks to it, and no key of the
+    /// user's is where the sign-in's would be.
+    pub fn signs_in(&self) -> bool {
+        let own = |(name, _): &(String, String)| name.eq_ignore_ascii_case(AUTHORIZATION);
+        self.is_online() && self.has_launcher() && !self.secrets().iter().any(own)
     }
 
     /// All it runs, for a dialog: each variable as `KEY=value` in front of the command, a key as
@@ -495,6 +514,11 @@ impl Server {
         }
     }
 }
+
+/// The header a key or a sign-in is mostly sent in.
+const AUTHORIZATION: &str = "authorization";
+/// What is in front of a sign-in's token there.
+const BEARER: &str = "Bearer ";
 
 /// Where a stored server at an address keeps its headers, each value sealed.
 const HEADERS: &str = "secretHeaders";
@@ -840,7 +864,7 @@ impl Planned {
             }
         };
         let scope = Scope::default();
-        Ok(Server { id, name, run, on: true, catalog, at: None, scope })
+        Ok(Server { id, name, run, on: true, catalog, at: None, scope, signed_in: false })
     }
 }
 
@@ -1366,6 +1390,16 @@ pub fn spawn_args(id: &str) -> Value {
     json!({"id": id})
 }
 
+/// [`spawn_args`] once the server has refused `headers`, which the app gave before: a sign-in's
+/// token among them is to be another one.
+pub fn spawn_args_refused(id: &str, headers: &[(String, String)]) -> Value {
+    let own = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case(AUTHORIZATION));
+    json!({"id": id, REFUSED: own.and_then(|(_, value)| value.strip_prefix(BEARER))})
+}
+
+/// The key of a token the server has refused ([`spawn_args_refused`]).
+const REFUSED: &str = "refused";
+
 /// What the helper says of server `id`, which did not start ([`FAILED`]).
 pub fn failed_args(id: &str, why: &str) -> Value {
     json!({"id": id, "why": why})
@@ -1422,15 +1456,30 @@ impl Spawn {
     }
 }
 
+/// What there is of a sign-in to a server, for a message to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// The user never signed in here.
+    Without,
+    /// Its token. `until`: from then on, in ms since the epoch, there is another one.
+    Token { token: String, until: Option<u64> },
+    /// The user has to sign in again.
+    Over,
+    /// The token has to be renewed, and the sign-in does not answer.
+    Unreached,
+}
+
 /// What a helper asking for a server is told ([`SPAWN`]), as JSON ([`parse_spawn`]): the command,
-/// its arguments and its variables, or the address and its headers, with the keys opened by `open`,
-/// or that there is nothing to run here; or, as an error, why it does not start (a key that cannot
-/// be read). `args`: [`spawn_args`]'; `project`: all ids of the project of the pane that asks.
+/// its arguments and its variables, or the address and its headers, with the keys opened by `open`
+/// and the token of its sign-in (`access`, which also hears of a token the server refused), or that
+/// there is nothing to run here; or, as an error, why it does not start (a key that cannot be
+/// read). `args`: [`spawn_args`]'; `project`: all ids of the project of the pane that asks.
 pub fn spawn_reply(
     servers: &[Server],
     project: &[String],
     args: &Value,
     open: impl Fn(&str) -> Option<String>,
+    access: impl Fn(&Server, Option<&str>) -> Access,
 ) -> Outcome {
     let id = text(args, "id").unwrap_or_default();
     let gets = |s: &&Server| s.id == id && s.on && s.scope.in_project(project) && s.has_launcher();
@@ -1452,7 +1501,28 @@ pub fn spawn_reply(
             args: args.clone(),
             env: env.iter().cloned().chain(keys).collect(),
         },
-        Run::Url { url, .. } => Spawn::Http { url: url.clone(), headers: keys, until: None },
+        Run::Url { url, .. } => {
+            let mut lasts = None;
+            let access = match server.signs_in() {
+                true => access(server, text(args, REFUSED)),
+                false => Access::Without,
+            };
+            match access {
+                Access::Without => {}
+                Access::Token { token, until } => {
+                    keys.push(("Authorization".into(), format!("{BEARER}{token}")));
+                    lasts = until;
+                }
+                Access::Over => {
+                    let line = format!("Sign in to {} in Trunkr's Library.", server.name);
+                    return Spawn::SignIn(line).reply();
+                }
+                Access::Unreached => {
+                    return Outcome::error(format!("{} can't be reached.", server.name));
+                }
+            }
+            Spawn::Http { url: url.clone(), headers: keys, until: lasts }
+        }
     };
     spawn.reply()
 }
@@ -1508,6 +1578,7 @@ mod tests {
             catalog: Some(id.into()),
             at: None,
             scope: Scope::default(),
+            signed_in: false,
         }
     }
 
@@ -1520,7 +1591,13 @@ mod tests {
             catalog: None,
             at: None,
             scope: Scope::default(),
+            signed_in: false,
         }
+    }
+
+    /// The access of a device without a sign-in.
+    fn without(_: &Server, _: Option<&str>) -> Access {
+        Access::Without
     }
 
     fn settings(servers: &[Server]) -> Value {
@@ -2072,12 +2149,18 @@ mod tests {
         assert_eq!(stored_variables(&server), ["Authorization", "X-Team"]);
         assert_eq!(server.line(), address);
 
-        let list = [server.clone(), at("open", address), at("old", "https://mcp.example.com/sse")];
+        // One that is signed in to here is the helper's too, and the config never says it is.
+        let signed = Server { signed_in: true, ..at("signed", address) };
+        assert!(signed.signs_in() && !server.signs_in() && !at("p", "https://a.b/sse").signs_in());
+        assert_eq!(servers(Some(&settings(&[signed.clone()]))), [at("signed", address)]);
+        let old = at("old", "https://mcp.example.com/sse");
+        let list = [server.clone(), at("open", address), old, signed];
         let configs = [mcp_json(false, &list), opencode_config("/h", false, &list).unwrap()];
         for (config, block) in configs.iter().zip(["mcpServers", "mcp"]) {
             assert!(!config.contains("sealed") && !config.contains("Bearer"), "{config}");
             let doc: Value = serde_json::from_str(config).unwrap();
             assert!(doc[block]["team"].get("url").is_none() && config.contains(RUN_ARG));
+            assert!(doc[block]["signed"].get("url").is_none());
             assert_eq!(doc[block]["open"]["url"], address);
             assert_eq!(doc[block]["old"]["url"], "https://mcp.example.com/sse");
         }
@@ -2191,7 +2274,7 @@ mod tests {
         let list = [program("obsidian"), off, at("linear", "https://mcp.linear.app/mcp"), shop];
         let open =
             |sealed: &str| sealed.strip_prefix("sealed:").map(|k| format!("{SEAL_TAG}opened-{k}"));
-        let told = spawn_reply(&list, &[], &spawn_args("obsidian"), open);
+        let told = spawn_reply(&list, &[], &spawn_args("obsidian"), open, without);
         assert!(!told.is_error, "{}", told.text);
         let env = [("HOST", "127.0.0.1"), ("API_KEY", "opened-k")];
         let runs = Spawn::Program {
@@ -2206,12 +2289,41 @@ mod tests {
         keyed.run =
             Run::Url { url: url.clone(), secrets: vec![("X-Key".into(), "sealed:k".into())] };
         let list_of = [keyed, at("old", "https://mcp.example.com/sse")];
-        let told = spawn_reply(&list_of, &[], &spawn_args("linear"), open);
+        let told = spawn_reply(&list_of, &[], &spawn_args("linear"), open, without);
         let headers = vec![("X-Key".to_owned(), "opened-k".to_owned())];
         assert_eq!(parse_spawn(&told.text), Some(Spawn::Http { url, headers, until: None }));
-        assert!(spawn_reply(&list_of, &[], &spawn_args("linear"), |_| None).is_error);
-        let old = spawn_reply(&list_of, &[], &spawn_args("old"), open);
+        assert!(spawn_reply(&list_of, &[], &spawn_args("linear"), |_| None, without).is_error);
+        let old = spawn_reply(&list_of, &[], &spawn_args("old"), open, without);
         assert_eq!(parse_spawn(&old.text), Some(Spawn::Nothing));
+        // A server signed in to: its token is a header like another, for as long as it lasts.
+        let asks = spawn_args_refused("linear", &[("Authorization".into(), "Bearer old".into())]);
+        let heard = |access: Access, args: &Value| {
+            let access = |s: &Server, refused: Option<&str>| {
+                assert_eq!((&*s.id, refused.is_some()), ("linear", args == &asks));
+                assert!(refused.is_none_or(|token| token == "old"));
+                access.clone()
+            };
+            spawn_reply(&list, &[], args, open, access)
+        };
+        let token = Access::Token { token: "t0".into(), until: Some(9) };
+        let told = heard(token.clone(), &asks);
+        let Some(Spawn::Http { headers, until: Some(9), .. }) = parse_spawn(&told.text) else {
+            panic!("{}", told.text)
+        };
+        assert_eq!(headers, [("Authorization".to_owned(), "Bearer t0".to_owned())]);
+        let again = Spawn::SignIn("Sign in to linear in Trunkr's Library.".into());
+        let over = heard(Access::Over, &spawn_args("linear"));
+        assert_eq!(parse_spawn(&over.text), Some(again));
+        let away = heard(Access::Unreached, &spawn_args("linear"));
+        assert!(away.is_error && away.text == "linear can't be reached.", "{}", away.text);
+        // Nor does a sign-in take the place of a key of the user's own.
+        let mut own = at("linear", "https://mcp.linear.app/mcp");
+        own.run = Run::Url {
+            url: "https://mcp.linear.app/mcp".into(),
+            secrets: vec![("authorization".into(), "sealed:k".into())],
+        };
+        let own = spawn_reply(&[own], &[], &spawn_args("linear"), open, |_, _| token.clone());
+        assert!(own.text.contains("opened-k") && !own.text.contains("t0"), "{}", own.text);
         let signed = Spawn::Http { url: "https://a.b/c".into(), headers: vec![], until: Some(9) };
         for spawn in [Spawn::SignIn("Sign in to Linear in Trunkr's Library.".into()), signed] {
             assert_eq!(parse_spawn(&spawn.reply().text), Some(spawn));
@@ -2219,7 +2331,7 @@ mod tests {
         // An agent's own file is every project's: what is not for this one serves nothing there,
         // and says nothing of what it would run.
         let nothing = |id: &str, project: &[String]| {
-            let told = spawn_reply(&list, project, &spawn_args(id), open);
+            let told = spawn_reply(&list, project, &spawn_args(id), open, without);
             assert!(!told.is_error && !told.text.contains("npx"), "{id}: {}", told.text);
             assert_eq!(parse_spawn(&told.text), Some(Spawn::Nothing), "{id}");
         };
@@ -2227,16 +2339,18 @@ mod tests {
         nothing("off", &[]);
         nothing("shop", &[]);
         nothing("shop", &["w2".into()]);
-        let shop = spawn_reply(&list, &["w2".into(), "w1".into()], &spawn_args("shop"), open);
+        let shop =
+            spawn_reply(&list, &["w2".into(), "w1".into()], &spawn_args("shop"), open, without);
         assert!(matches!(parse_spawn(&shop.text), Some(Spawn::Program { .. })));
         // A key that cannot be read starts nothing, and the answer holds no sealed text.
-        let told = spawn_reply(&list, &[], &spawn_args("obsidian"), |_| None);
+        let told = spawn_reply(&list, &[], &spawn_args("obsidian"), |_| None, without);
         assert!(told.is_error && told.text.contains("API_KEY") && !told.text.contains("sealed"));
-        let nobody = spawn_reply(&list, &[], &json!({}), open);
+        let nobody = spawn_reply(&list, &[], &json!({}), open, without);
         assert_eq!(parse_spawn(&nobody.text), Some(Spawn::Nothing));
         // A value sealed for anything else, an SSH password an agent copied into the entry, opens
         // to no key: the answer does not hold it (#510).
-        let told = spawn_reply(&list, &[], &spawn_args("obsidian"), |_| Some("hunter2".into()));
+        let told =
+            spawn_reply(&list, &[], &spawn_args("obsidian"), |_| Some("hunter2".into()), without);
         assert!(told.is_error && !told.text.contains("hunter2"), "{}", told.text);
     }
 
@@ -2541,6 +2655,7 @@ mod tests {
                 catalog: None,
                 at: Some(5),
                 scope: Scope { agents_off: ["codex".into()].into(), ..Scope::default() },
+                signed_in: false,
             };
             let line = edit_target(&server);
             assert_eq!(split_command(&line).unwrap(), words, "{line}");
