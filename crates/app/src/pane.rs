@@ -157,7 +157,8 @@ impl Shell {
         // shortcut: a holder answers a program's colour questions in the base theme (its start
         // names a theme by id, #815); send it the palette if a kept pane looks wrong in a file's.
         let hold = launch.keep.as_ref().and_then(|keep| {
-            let held = keep.holders.spawn(&keep.leaf, &launch.spec, size, palette.base);
+            let account = keep.account.as_deref().filter(|_| launch.account_error.is_none());
+            let held = keep.holders.spawn(&keep.leaf, account, &launch.spec, size, palette.base);
             held.inspect_err(|e| log::error!("{}: no holder, it runs in the app: {e}", keep.leaf))
                 .ok()
         });
@@ -2847,7 +2848,7 @@ mod tests {
             guards: None,
             ssh_label: None,
             held: None,
-            keep: Some(crate::launch::Keep { holders, leaf: "pane-1".to_owned() }),
+            keep: Some(crate::launch::Keep { holders, leaf: "pane-1".to_owned(), account: None }),
         };
         let theme = trunkr_core::palette::ThemeId::default();
         let palette = trunkr_core::theme_file::Palette::builtin(theme);
