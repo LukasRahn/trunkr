@@ -115,7 +115,7 @@ pub enum NoRoot {
 }
 
 impl NoRoot {
-    /// The sentence a toast shows.
+    /// The sentence shown for it.
     pub fn message(self) -> &'static str {
         match self {
             NoRoot::NotRepo => "This folder is not a git repository",

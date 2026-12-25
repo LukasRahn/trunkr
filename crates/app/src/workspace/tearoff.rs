@@ -660,6 +660,22 @@ impl Workspace {
         self.dispose_detached_pane(pane, cx);
     }
 
+    /// Before tab `index` closes or starts over: its panes out in windows of their own are back in
+    /// its tree, so the tab comes back with them, and their windows and programs go.
+    pub(super) fn take_back_detached(&mut self, index: usize, cx: &mut Context<Self>) {
+        let out = self.tabs.tab_key(index).map(|key| self.detached_in_tab(key)).unwrap_or_default();
+        if out.is_empty() {
+            return;
+        }
+        let whole = self.whole_tree(index);
+        for pane in out {
+            self.abandon_detached(pane, cx);
+        }
+        if let Some(tree) = whole {
+            self.tabs.set_tree(index, tree);
+        }
+    }
+
     fn dispose_detached_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         self.tabs.forget_torn_off(pane);
         self.forget_pane(pane, cx);
@@ -779,9 +795,10 @@ pub(super) mod tests {
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
         let mut file =
             trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current());
+        let root = std::env::temp_dir().to_string_lossy().into_owned();
         file.config.insert(
             "workspaces".into(),
-            json!([{"id":"web", "name":"Web", "rootCwd":"/web", "startCommand":"npm run dev",
+            json!([{"id":"web", "name":"Web", "rootCwd":root, "startCommand":"npm run dev",
                     "grid":{"rows":1,"cols":2}}]),
         );
         file.config.insert("claudeAccounts".into(), accounts);
@@ -798,7 +815,7 @@ pub(super) mod tests {
                 (1..=2).map(|id| (id, PaneLaunch::default())).collect();
             let mut tabs = Tabs::new(&ids);
             tabs.rename_tab(0, "Web");
-            tabs.set_workspace(0, Some(("web".into(), "/web".into())));
+            tabs.set_workspace(0, Some(("web".into(), root)));
             // Panes whose shells never started: a torn-off window needs a view, not a shell.
             let shells = ids
                 .into_iter()
@@ -1312,6 +1329,33 @@ pub(super) mod tests {
         assert_eq!(saved_names(cx), ["Bea"], "a closed pane stayed in the workspace");
     }
 
+    /// WHEN a saved tab with a pane out in a window of its own is closed and Undo or Alt+T opens it
+    /// again THEN the pane is back in it, and the saved workspace is as it was.
+    #[gpui::test]
+    fn a_closed_tab_comes_back_with_the_pane_that_was_out(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        name_ada_and_bea(&view, cx);
+        tear_off(&view, 1, cx);
+        let saved = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.global::<AppConfig>().0.config["workspaces"][0]["tree"].clone())
+        };
+        let before = saved(cx);
+        cx.update(|window, cx| {
+            cx.set_global(crate::theme::ActiveTheme::builtin(ThemeId::default()));
+            let config = cx.global::<AppConfig>().0.config.clone();
+            view.update(cx, |ws, cx| {
+                ws.launcher = crate::launch::Launcher::without_shells(&config);
+                ws.close_tab_at(0, window, cx);
+                assert!(ws.panes.is_empty() && ws.detached.panes.is_empty());
+                ws.reopen_tab(&crate::workspace::ReopenTab, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(saved(cx), before, "the saved workspace lost its pane");
+        let open = cx.update(|_, cx| layout::panes(view.read(cx).tabs.active()).len());
+        assert_eq!(open, 2);
+    }
+
     /// The names of the "web" workspace's saved panes, in their order.
     fn saved_names(cx: &mut VisualTestContext) -> Vec<String> {
         cx.update(|_, cx| {
@@ -1586,7 +1630,7 @@ pub(super) mod tests {
     }
 
     /// "Send to pane…" greys out what it cannot reach, and a row goes through the send, which
-    /// answers in a toast (#292).
+    /// answers in a flash (#292).
     #[gpui::test]
     fn send_to_pane_greys_out_what_it_cannot_reach(cx: &mut TestAppContext) {
         let greyed = |item: &MenuItem| matches!(item, MenuItem::Item { disabled: true, .. });
@@ -1618,7 +1662,7 @@ pub(super) mod tests {
         panel.update_in(cx, |p, window, cx| p.send_line("x".into(), 2, window, cx));
         cx.run_until_parked();
         cx.update(|_, cx| {
-            assert!(view.read(cx).overlay.read(cx).toast_showing(), "the send never ran");
+            assert!(view.read(cx).overlay.read(cx).flash_showing(), "the send never ran");
         });
     }
 
@@ -1646,8 +1690,8 @@ pub(super) mod tests {
             cx.run_until_parked();
             cx.executor().advance_clock(std::time::Duration::from_millis(SUBMIT_GAP_MS));
             cx.run_until_parked();
-            // The toast's own words: one still up from the send before would pass as "a toast".
-            let said = cx.update(|_, cx| view.read(cx).overlay.read(cx).last_toast());
+            // Its own words: one still up from the send before would pass as "a flash".
+            let said = cx.update(|_, cx| view.read(cx).overlay.read(cx).last_flash());
             (cx.update(|_, cx| pane.read(cx).take_sent()), said.unwrap_or_default().to_string())
         };
         let refused = (String::new(), "Not sent: Claude's prompt is not on screen".to_owned());

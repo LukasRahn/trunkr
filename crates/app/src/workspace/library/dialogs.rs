@@ -362,12 +362,14 @@ pub(super) fn install_dialog(
     form
 }
 
-/// "Add custom…": a name, a command line or an address, and the variables it needs.
+/// "Add custom…": a name, a command line or an address, and the variables or headers it needs.
 pub(super) struct CustomForm {
     /// The installed server this dialog edits (#631); `None`: it adds one.
     editing: Option<Server>,
     pub(super) name: Entity<TextField>,
     pub(super) target: Entity<TextField>,
+    /// It holds an address, not a command.
+    online: bool,
     env: Entity<TextArea>,
     /// Who gets it, as in the install dialog.
     scope: Option<Entity<ScopePick>>,
@@ -386,26 +388,43 @@ impl CustomForm {
             };
             cx.new(|cx| TextField::new(opts, cx))
         };
-        let stored = editing.as_ref().map(library::stored_variables).unwrap_or_default();
-        let env = cx.new(|cx| {
-            let mut area = TextArea::new(3, "", cx).look(AreaLook::Settings);
-            let hint = match stored.is_empty() {
-                true => "API_KEY=\u{2026}".to_owned(),
-                false => format!("Stored: {}. Leave empty to keep them.", stored.join(", ")),
-            };
-            area.set_placeholder(hint.into(), cx);
-            area
-        });
         let name = editing.as_ref().map(|s| s.name.clone()).unwrap_or_default();
         let target = editing.as_ref().map(library::edit_target).unwrap_or_default();
-        CustomForm {
+        let target = field("npx -y my-mcp-server   or   https://\u{2026}", target, cx);
+        cx.observe(&target, |form, _, cx| form.follow_target(cx)).detach();
+        let mut form = CustomForm {
             name: field("My server", name, cx),
-            target: field("npx -y my-mcp-server   or   https://\u{2026}", target, cx),
-            env,
+            target,
+            online: false,
+            env: cx.new(|cx| TextArea::new(3, "", cx).look(AreaLook::Settings)),
             scope: editing.is_none().then(|| scope_pick(places, cx)),
             editing,
             error: None,
+        };
+        form.online = library::is_address(&form.target.read(cx).text(cx));
+        form.hint(cx);
+        form
+    }
+
+    /// A command has variables, an address headers: the third field is for the one that is entered.
+    fn follow_target(&mut self, cx: &mut Context<Self>) {
+        let online = library::is_address(&self.target.read(cx).text(cx));
+        if std::mem::replace(&mut self.online, online) != online {
+            self.hint(cx);
+            cx.notify();
         }
+    }
+
+    fn hint(&self, cx: &mut Context<Self>) {
+        // What is stored is of the kind the server was.
+        let same = self.editing.as_ref().filter(|server| server.is_online() == self.online);
+        let stored = same.map(library::stored_variables).unwrap_or_default();
+        let hint = match (stored.is_empty(), self.online) {
+            (true, false) => "API_KEY=\u{2026}".to_owned(),
+            (true, true) => "Authorization=Bearer \u{2026}".to_owned(),
+            (false, _) => format!("Stored: {}. Leave empty to keep them.", stored.join(", ")),
+        };
+        self.env.update(cx, |area, cx| area.set_placeholder(hint.into(), cx));
     }
 
     #[cfg(test)]
@@ -440,6 +459,18 @@ impl CustomForm {
 impl Render for CustomForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
+        let (more, kept, now) = match self.online {
+            true => (
+                "Headers \u{b7} optional, one Name=value per line",
+                "Headers are stored encrypted, on this device only.",
+                "The address is asked for its tools once now.",
+            ),
+            false => (
+                "Variables \u{b7} optional, one NAME=value per line",
+                "Variables are stored encrypted, on this device only.",
+                "A program is started once now to check it.",
+            ),
+        };
         div()
             .flex()
             .flex_col()
@@ -447,18 +478,14 @@ impl Render for CustomForm {
             .mb(px(12.0))
             .child(div().child(field_label("Name", &t)).child(self.name.clone()))
             .child(div().child(field_label("Command or address", &t)).child(self.target.clone()))
-            .child(
-                div()
-                    .child(field_label("Variables \u{b7} optional, one NAME=value per line", &t))
-                    .child(self.env.clone()),
-            )
+            .child(div().child(field_label(more, &t)).child(self.env.clone()))
             .children(self.scope.clone())
             .child(
                 div()
                     .text_size(px(tokens::UI_FONT_XS))
                     .text_color(hsla(t.text_faint))
-                    .child("Variables are stored encrypted, on this device only.")
-                    .child(div().child("A program is started once now to check it.")),
+                    .child(kept)
+                    .child(div().child(now)),
             )
             .children(error_line(self.error.clone(), &t))
     }

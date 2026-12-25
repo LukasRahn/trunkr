@@ -13,7 +13,7 @@ use trunkr_pulse::send::{Route, SUBMIT_GAP_MS, agent_line, agent_route};
 use trunkr_pulse::state::AgentState;
 use trunkr_pulse::wait::wait_kind_of;
 use trunkr_pulse::{Key, queue};
-use trunkr_ui::{flash_refused, mono_ms, toast};
+use trunkr_ui::{flash_refused, mono_ms};
 
 use super::{Message, Workspace};
 
@@ -66,10 +66,10 @@ const BRIEF_WAIT_MS: u64 = 10 * 60_000;
 /// handed over is gone, but for the copy its message offers of a line the user typed.
 pub(super) struct Brief {
     pane: PaneId,
-    /// Whose it is, in the toasts of what goes wrong.
+    /// Whose it is: the title of what is said about it.
     name: String,
     pub(super) line: String,
-    /// The toast once it went. `None`: the user typed the line, and sees it go.
+    /// What is said once it went. `None`: the user typed the line, and sees it go.
     done: Option<String>,
     since: u64,
     /// The pane sat at its prompt on the previous look: the line goes out on the look after, so
@@ -231,23 +231,22 @@ impl Workspace {
         agents
     }
 
-    /// `line` for `pane`'s agent, typed in once it sits at its own prompt. `name` says whose in
-    /// the toasts of what goes wrong; `done` is the toast when it went, of a line that is not the
-    /// user's own.
+    /// `line` for `pane`'s agent, typed in once it sits at its own prompt. `name` says whose
+    /// in the message of what came of it; `done` is that message when it went, of a line that is
+    /// not the user's own.
     pub(super) fn arm_brief(
         &mut self,
         pane: PaneId,
         name: String,
         line: String,
         done: Option<String>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let idle = self.briefs.is_empty();
         let brief = Brief { pane, name, line, done, since: mono_ms(), seen_ready: false };
         self.briefs.push(brief);
         if idle {
-            self.look_at_briefs(window, cx);
+            self.look_at_briefs(cx);
         }
     }
 
@@ -257,16 +256,11 @@ impl Workspace {
     }
 
     /// Looks at the waiting briefs every [`BRIEF_TICK`] until none waits.
-    fn look_at_briefs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
+    fn look_at_briefs(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(BRIEF_TICK).await;
-                match this.update_in(cx, |ws, window, cx| ws.look_briefs(window, cx)) {
-                    Ok(true) => {}
-                    // No window for a moment (see `start_wait_sweep`): the next tick looks.
-                    Err(_) if this.upgrade().is_some() => {}
-                    _ => return,
-                }
+                let Ok(true) = this.update(cx, |ws, cx| ws.look_briefs(cx)) else { return };
             }
         })
         .detach();
@@ -275,7 +269,7 @@ impl Workspace {
     /// One look (`TaskBriefs.look`): a pane whose agent sat at its own prompt on two looks in a
     /// row gets its brief; one that waited too long is given up, and said so. A closed pane has
     /// nobody left to take it. Whether any still waits.
-    fn look_briefs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn look_briefs(&mut self, cx: &mut Context<Self>) -> bool {
         let now = mono_ms();
         let mut due = Vec::new();
         for mut brief in std::mem::take(&mut self.briefs) {
@@ -306,7 +300,7 @@ impl Workspace {
             }
         }
         for brief in due {
-            self.hand_over(brief, window, cx);
+            self.hand_over(brief, cx);
         }
         !self.briefs.is_empty()
     }
@@ -321,18 +315,18 @@ impl Workspace {
     /// Types the brief into its pane's agent, and Enter on its own a moment later, only if that
     /// agent still sits at its prompt then (`sendToAgent`): one large write would be read as a
     /// paste, and an Enter must never answer a question that came up in between.
-    fn hand_over(&mut self, brief: Brief, window: &mut Window, cx: &mut Context<Self>) {
+    fn hand_over(&mut self, brief: Brief, cx: &mut Context<Self>) {
         let Some(pane) = self.panes.get(&brief.pane) else { return };
         pane.view.read(cx).type_text(&brief.line);
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(SUBMIT_GAP_MS)).await;
-            let _ = this.update_in(cx, |ws, window, cx| {
+            let _ = this.update(cx, |ws, cx| {
                 let at_prompt = ws.at_claudes_prompt(brief.pane, cx);
                 match ws.panes.get(&brief.pane).filter(|_| at_prompt) {
                     Some(pane) => {
                         pane.view.read(cx).type_text("\r");
-                        if let Some(done) = &brief.done {
-                            toast(window, cx, done.clone());
+                        if let Some(done) = brief.done {
+                            ws.say(Message::news(brief.name, done).pane(brief.pane), cx);
                         }
                     }
                     // Long after the hand-off, with no click before it (#394).
@@ -362,7 +356,7 @@ pub(super) enum Sent {
 }
 
 impl Sent {
-    /// How it went, in the toast's words.
+    /// How it went, in a few words.
     pub(super) fn words(&self) -> &'static str {
         match self {
             Sent::Queued(_) => "Queued for the agent",
@@ -374,7 +368,7 @@ impl Sent {
         }
     }
 
-    /// Its words, `Err` unless it reached the agent or its queue: a refusal's toast.
+    /// Its words, `Err` unless it reached the agent or its queue.
     pub(super) fn said(&self) -> Result<&'static str, &'static str> {
         match self {
             Sent::Queued(_) | Sent::Typed => Ok(self.words()),
@@ -383,7 +377,7 @@ impl Sent {
     }
 }
 
-/// `text` to the agent in `pane`, and how it went in the toast's words: `Err` for a refusal.
+/// `text` to the agent in `pane`, and how it went in a few words: `Err` for a refusal.
 pub(super) async fn send_text(
     main: WindowHandle<Workspace>,
     pane: PaneId,
@@ -665,13 +659,13 @@ pub(super) mod tests {
             })
         });
         let look = |screen: &str, cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
+            cx.update(|_, cx| {
                 view.update(cx, |ws, cx| {
                     let shown = format!("\x1b[2J\x1b[H{screen}");
                     ws.panes[&1].view.read(cx).feed_output(shown.as_bytes());
                     // Ready on two looks in a row: the brief goes.
-                    ws.look_briefs(window, cx);
-                    ws.look_briefs(window, cx);
+                    ws.look_briefs(cx);
+                    ws.look_briefs(cx);
                 })
             });
             cx.run_until_parked();

@@ -3,7 +3,7 @@
 //! ONE argument of whatever the pane runs, so it is quoted for that shell here, or refused.
 //!
 //! THE RULE: refuse, never repair. A path this module cannot spell safely for the pane's shell is
-//! not pasted at all, and the pane says so in a toast. Escaping a character whose meaning we are
+//! not pasted at all, and the pane says so in its header. Escaping a character whose meaning we are
 //! not certain of would turn "nothing happened" into "the shell ran something else", and the second
 //! one cannot be taken back. Nothing here ever presses Enter: the result is one line with a
 //! trailing space, so the user still decides what happens to it.
@@ -33,7 +33,7 @@ pub enum PasteTarget {
     Unknown,
 }
 
-/// Why nothing was pasted. Each is one short toast ([`PathPasteRefusal::text`]).
+/// Why nothing was pasted. Each is one short hint ([`PathPasteRefusal::text`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathPasteRefusal {
     /// No live shell behind the pane (exited, or not started).
@@ -51,7 +51,7 @@ pub enum PathPasteRefusal {
 }
 
 impl PathPasteRefusal {
-    /// The toast: a few words.
+    /// The hint: a few words.
     pub fn text(self) -> &'static str {
         match self {
             PathPasteRefusal::NoPane => "This pane has no live shell yet",

@@ -13,8 +13,8 @@ use toml_edit::DocumentMut;
 
 use crate::agent_tools::{ABOUT_ARGS, PLUGIN, SERVER_ARGS};
 use crate::mcp_library::{
-    MAX_ARG, MAX_ARGS, MAX_NAME, Planned, RUN_ARG, Run, Server, env_name_ok, pairs, plain, strings,
-    text, url_ok, value_ok,
+    MAX_ARG, MAX_ARGS, MAX_INPUTS, MAX_NAME, Planned, RUN_ARG, Run, Server, env_name_ok,
+    header_name_ok, header_value_ok, is_sse, pairs, plain, strings, text, url_ok, value_ok,
 };
 use crate::mcp_targets::of_toml;
 
@@ -33,7 +33,7 @@ pub enum App {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub name: String,
-    /// What it runs, its variables all as keys: any of them may be one.
+    /// What it runs, its variables or headers all as keys: any of them may be one.
     pub planned: Planned,
     /// The user has it switched off there.
     pub off: bool,
@@ -95,9 +95,10 @@ const HARMLESS: [&str; 14] = [
     "alwaysAllow",
     "alwaysLoad",
 ];
-/// Keys with which an address gets a header or a token.
-const HEADERS: [&str; 5] =
-    ["headers", "headersHelper", "http_headers", "env_http_headers", "bearer_token_env_var"];
+/// Keys with which an address gets its headers.
+const HEADERS: [&str; 2] = ["headers", "http_headers"];
+/// Keys with which the app itself fills in an address's headers.
+const FILLED_HEADERS: [&str; 3] = ["headersHelper", "env_http_headers", "bearer_token_env_var"];
 
 /// Whether a server's arguments make it Trunkr's helper: its own tools, or a library server.
 fn is_helper(args: &[String]) -> bool {
@@ -195,12 +196,19 @@ impl App {
         // Gemini CLI has two keys for an address.
         let url = text(server, "url")
             .or_else(|| text(server, "httpUrl").filter(|_| self == App::GeminiCli));
-        if HEADERS.iter().any(|key| is_set(keys, key)) {
-            return Err("needs a header or a token".into());
+        let fills_in = format!("has a value {} fills in", self.name());
+        if FILLED_HEADERS.iter().any(|key| is_set(keys, key)) {
+            return Err(fills_in);
+        }
+        let mut headers = Vec::new();
+        for key in HEADERS.iter().filter(|key| url.is_some() && is_set(keys, key)) {
+            headers.extend(pairs(server, key).ok_or_else(unread)?);
         }
         let own = ["command", "args", "env", "environment", "url", "httpUrl"];
         let other = |key: &&String| {
-            !own.contains(&key.as_str()) && !HARMLESS.contains(&key.as_str()) && is_set(keys, key)
+            let key = key.as_str();
+            let read = own.contains(&key) || url.is_some() && HEADERS.contains(&key);
+            !read && !HARMLESS.contains(&key) && is_set(keys, key)
         };
         let others: Vec<&str> = keys.keys().filter(other).map(String::as_str).collect();
         if !others.is_empty() {
@@ -208,11 +216,30 @@ impl App {
             return Err(format!("has a setting an import cannot take: {}", others.join(", ")));
         }
         let said = args.iter().chain(&command).map(String::as_str).chain(url);
-        if said.chain(env.iter().map(|(_, v)| v.as_str())).any(|text| self.fills_in(text)) {
-            return Err(format!("has a value {} fills in", self.name()));
+        let values = env.iter().chain(&headers).map(|(_, v)| v.as_str());
+        if said.chain(values).any(|text| self.fills_in(text)) {
+            return Err(fills_in);
         }
+        // A value of blanks is none: the seal would refuse it as empty (#908).
+        let filled = |(_, v): &(String, String)| !v.trim_matches(crate::js::js_space).is_empty();
         let planned = match (command, url) {
-            (None, Some(url)) if url_ok(url) => Planned::Url(url.to_owned()),
+            (None, Some(url)) if url_ok(url) => {
+                headers.retain(filled);
+                let takes = |(name, value): &(String, String)| {
+                    header_name_ok(name) && header_value_ok(value.trim())
+                };
+                // Two that differ only in case are one header to the server.
+                let twice = |(i, (name, _)): (usize, &(String, String))| {
+                    headers[..i].iter().any(|(had, _)| had.eq_ignore_ascii_case(name))
+                };
+                let shaped = headers.len() <= MAX_INPUTS
+                    && headers.iter().all(takes)
+                    && !headers.iter().enumerate().any(twice);
+                if !shaped || is_sse(url) && !headers.is_empty() {
+                    return Err("needs headers an import cannot take".into());
+                }
+                Planned::Url { url: url.to_owned(), secrets: headers }
+            }
             (None, Some(_)) => return Err("is at an address that cannot be used".into()),
             (Some(command), None) => {
                 let shaped = plain(&command, MAX_ARG)
@@ -222,11 +249,7 @@ impl App {
                 if !shaped {
                     return Err(unread());
                 }
-                // A value of blanks is none: the seal would refuse it as empty (#908).
-                let secrets = env
-                    .into_iter()
-                    .filter(|(_, v)| !v.trim_matches(crate::js::js_space).is_empty())
-                    .collect();
+                let secrets = env.into_iter().filter(filled).collect();
                 Planned::Program { command, args, env: Vec::new(), secrets }
             }
             _ => return Err(unread()),
@@ -300,20 +323,33 @@ fn bare_json(text: &str) -> String {
     out
 }
 
-/// Whether both are one server: the same address, or the same program with the same arguments and
-/// no variable that has another value in the one than in the other.
+impl Planned {
+    /// Whether `a` and `b` name one key of it: a header's name is the same in any case.
+    fn one_key(&self, a: &str, b: &str) -> bool {
+        match self {
+            Planned::Url { .. } => a.eq_ignore_ascii_case(b),
+            Planned::Program { .. } => a == b,
+        }
+    }
+}
+
+/// Whether both are one server: the same address, or the same program with the same arguments, and
+/// no header or variable that has another value in the one than in the other.
 fn same(a: &Planned, b: &Planned) -> bool {
+    let differ = |ours: &[(String, String)], theirs: &[(String, String)]| {
+        let differs = |(key, value): &(String, String)| {
+            theirs.iter().any(|(k, v)| a.one_key(k, key) && v != value)
+        };
+        ours.iter().any(differs)
+    };
     match (a, b) {
-        (Planned::Url(a), Planned::Url(b)) => a == b,
+        (Planned::Url { url, secrets }, Planned::Url { url: other, secrets: theirs }) => {
+            url == other && !differ(secrets, theirs)
+        }
         (
             Planned::Program { command, args, secrets, .. },
             Planned::Program { command: other, args: others, secrets: theirs, .. },
-        ) => {
-            let differs = |(key, value): &(String, String)| {
-                theirs.iter().any(|(other, theirs)| other == key && theirs != value)
-            };
-            command == other && args == others && !secrets.iter().any(differs)
-        }
+        ) => command == other && args == others && !differ(secrets, theirs),
         _ => false,
     }
 }
@@ -334,13 +370,15 @@ pub fn merged(imports: &[(App, Import)]) -> Vec<Group> {
                 apps.push(*app);
             }
             there.off &= found.off;
-            if let (Planned::Program { secrets, .. }, Planned::Program { secrets: more, .. }) =
-                (&mut there.planned, &found.planned)
-            {
-                let new = |(key, _): &&(String, String)| !secrets.iter().any(|(had, _)| had == key);
-                let new: Vec<_> = more.iter().filter(new).cloned().collect();
-                secrets.extend(new);
-            }
+            let (Planned::Program { secrets, .. } | Planned::Url { secrets, .. }) =
+                &mut there.planned;
+            let (Planned::Program { secrets: more, .. } | Planned::Url { secrets: more, .. }) =
+                &found.planned;
+            let new = |(key, _): &&(String, String)| {
+                !secrets.iter().any(|(had, _)| found.planned.one_key(had, key))
+            };
+            let new: Vec<_> = more.iter().filter(new).cloned().collect();
+            secrets.extend(new);
         }
     }
     let mut groups: Vec<Group> = Vec::new();
@@ -357,7 +395,7 @@ impl Found {
     /// Whether installed `server` is this one: the same address or command line.
     pub fn is(&self, server: &Server) -> bool {
         match (&self.planned, &server.run) {
-            (Planned::Url(url), Run::Url(own)) => url == own,
+            (Planned::Url { url, .. }, Run::Url { url: own, .. }) => url == own,
             (Planned::Program { command, args, .. }, Run::Program { command: c, args: a, .. }) => {
                 command == c && args == a
             }
@@ -390,8 +428,12 @@ mod tests {
         import.left_out.iter().map(|l| (l.name.as_str(), l.why.as_str())).collect()
     }
 
-    const HEADER: &str = "needs a header or a token";
     const UNREAD: &str = "cannot be read";
+
+    fn at(url: &str, headers: &[(&str, &str)]) -> Planned {
+        let secrets = headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        Planned::Url { url: url.into(), secrets }
+    }
 
     /// #631: what another app runs is found with its command line and its variables as keys;
     /// Trunkr's own entries are not for an import, and what cannot be carried says why.
@@ -407,9 +449,16 @@ mod tests {
                 // Trunkr's own: its tools, and a library server's launcher.
                 PLUGIN: {"command": "/app/trunkr-askpass", "args": ["--mcp", "stdio"]},
                 "time": {"command": "/app/trunkr-askpass", "args": ["--mcp-run", "time"]},
+                "keyed": {"url": "https://api.example.com/mcp",
+                    "headers": {"Authorization": "Bearer sk-2", "X-Empty": ""}},
                 // Not for an import.
-                "with-headers": {"url": "https://api.example.com/mcp",
-                    "headers": {"Authorization": "Bearer sk-2"}},
+                "her-headers": {"url": "https://api.example.com/mcp",
+                    "headers": {"Authorization": "Bearer ${TOKEN}"}},
+                "their-headers": {"url": "https://api.example.com/mcp", "headersHelper": "/bin/x"},
+                "its-headers": {"url": "https://api.example.com/mcp",
+                    "headers": {"Mcp-Session-Id": "1"}},
+                "headers-twice": {"url": "https://api.example.com/mcp",
+                    "headers": {"X-Key": "1", "x-key": "2"}},
                 "plain-http": {"url": "http://example.com/mcp"},
                 "no-command": {"args": ["x"]},
                 "odd-args": {"command": "npx", "args": "-y x"},
@@ -426,11 +475,14 @@ mod tests {
             }
         });
         let import = App::ClaudeCode.read(&config.to_string());
-        assert_eq!(names(&import), ["obsidian", "linear", "local"]);
+        assert_eq!(names(&import), ["obsidian", "linear", "local", "keyed"]);
         assert_eq!(
             left(&import),
             [
-                ("with-headers", HEADER),
+                ("her-headers", "has a value Claude Code fills in"),
+                ("their-headers", "has a value Claude Code fills in"),
+                ("its-headers", "needs headers an import cannot take"),
+                ("headers-twice", "needs headers an import cannot take"),
                 ("plain-http", "is at an address that cannot be used"),
                 ("no-command", UNREAD),
                 ("odd-args", UNREAD),
@@ -448,7 +500,10 @@ mod tests {
         assert!(env.is_empty(), "every variable is a key");
         assert_eq!(secrets, &[("OBSIDIAN_API_KEY".to_owned(), "sk-1".to_owned())]);
         assert_eq!(import.found[0].planned.line(), "uvx mcp-obsidian");
-        assert_eq!(import.found[1].planned, Planned::Url("https://mcp.linear.app/mcp".into()));
+        assert_eq!(import.found[1].planned, at("https://mcp.linear.app/mcp", &[]));
+        let keyed = at("https://api.example.com/mcp", &[("Authorization", "Bearer sk-2")]);
+        assert_eq!(import.found[3].planned, keyed);
+        assert_eq!(keyed.line(), "https://api.example.com/mcp");
         for none in ["", "not json", "{}", r#"{"mcpServers": []}"#] {
             assert_eq!(App::Cursor.read(none), Import::default(), "{none}");
         }
@@ -471,6 +526,10 @@ DOCS_TOKEN = "t-1$1"
 [mcp_servers.figma]
 url = "https://mcp.figma.com/mcp"
 
+[mcp_servers.keyed]
+url = "https://api.example.com/mcp"
+http_headers = {{ "X-Key" = "$k" }}
+
 [mcp_servers.private]
 url = "https://api.example.com/mcp"
 bearer_token_env_var = "PRIVATE_TOKEN"
@@ -491,9 +550,10 @@ args = ["--mcp-run", "time"]
 "#
         );
         let import = App::Codex.read(&config);
-        assert_eq!(names(&import), ["docs", "figma"]);
+        assert_eq!(names(&import), ["docs", "figma", "keyed"]);
+        assert_eq!(import.found[2].planned, at("https://api.example.com/mcp", &[("X-Key", "$k")]));
         let why = "has a setting an import cannot take: cwd, enabled_tools";
-        assert_eq!(left(&import), [("private", HEADER), ("some", why)]);
+        assert_eq!(left(&import), [("private", "has a value Codex fills in"), ("some", why)]);
         let Planned::Program { secrets, .. } = &import.found[0].planned else { panic!() };
         assert_eq!(secrets, &[("DOCS_TOKEN".to_owned(), "t-1$1".to_owned())]);
         assert_eq!(App::Codex.read("not [ toml"), Import::default());
@@ -522,7 +582,7 @@ args = ["--mcp-run", "time"]
                 ("some", "has a setting an import cannot take: includeTools"),
             ]
         );
-        assert_eq!(import.found[1].planned, Planned::Url("https://mcp.figma.com/mcp".into()));
+        assert_eq!(import.found[1].planned, at("https://mcp.figma.com/mcp", &[]));
         let opencode = json!({"mcp": {
             "docs": {"type": "local", "command": ["npx", "-y", "docs-mcp"], "enabled": true,
                 "environment": {"KEY": "k"}},
@@ -578,6 +638,15 @@ args = ["--mcp-run", "time"]
         assert!(!groups[1].found[0].off, "two of the three have it on");
         let Planned::Program { secrets, .. } = &groups[0].found[0].planned else { panic!() };
         assert_eq!(secrets, &[("KEY".to_owned(), "k-1".to_owned())], "the key one of them has");
+        // A header's name is the same in any case: it is one key, sent once.
+        let keyed = |name: &str| json!({"team": {"url": linear, "headers": {name: "Bearer k"}}});
+        let imports_keyed = [
+            read(App::ClaudeCode, keyed("Authorization")),
+            read(App::Cursor, keyed("authorization")),
+        ];
+        let one = merged(&imports_keyed);
+        assert_eq!((one.len(), one[0].found.len()), (1, 1));
+        assert_eq!(one[0].found[0].planned, at(linear, &[("Authorization", "Bearer k")]));
         // Which of the installed ones an agent has already.
         let seal = |key: &str| Ok(format!("sealed:{key}"));
         let install = |found: &Found| {

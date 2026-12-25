@@ -13,8 +13,9 @@ use trunkr_askpass::tools::{Handler, ToolServer};
 use trunkr_core::agent_tools::{OUTSIDE_PANE, Outcome, SOCK_VAR, TOKEN_VAR, TOOL_VARS};
 use trunkr_core::library_scope::ForProjects;
 use trunkr_core::mcp_library::{
-    FAILED, RUN_ARG, Run, SEAL_TAG, SPAWN, Server, failed_start, spawn_reply,
+    FAILED, RUN_ARG, Run, SEAL_TAG, SPAWN, Server, Spawn, failed_start, spawn_reply,
 };
+use trunkr_mcp::testing::Server as Http;
 
 /// A server whose program is the system shell running `script`, with one stored key.
 fn shell(id: &str, script: &str, on: bool) -> Server {
@@ -131,6 +132,56 @@ fn the_helper_ends_as_the_server_did() {
     let out = launch("seven", &pane(&server, 1), "");
     assert_eq!(out.status.code(), Some(7));
     assert!(out.stdout.is_empty());
+}
+
+/// A server at an address is the helper's own to speak to, with the key the app opened; switched off
+/// meanwhile, the agent hears that.
+#[test]
+fn an_address_is_spoken_to_with_its_key_by_the_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    let http = Http::start(|asked, reply| match &*asked.says() {
+        _ if asked.header("x-key") != Some("sk-test") => reply.status(401),
+        "initialize" => reply.result("", &asked.id(), r#"{"protocolVersion":"2025-06-18"}"#),
+        "tools/list" => reply.result("", &asked.id(), r#"{"tools":[{"name":"find"}]}"#),
+        "ping" => reply.result("", &asked.id(), "{}"),
+        _ => reply.status(202),
+    });
+    let mut at = shell("at", "", true);
+    let secrets = vec![("X-Key".into(), "sealed:sk-test".into())];
+    at.run = Run::Url { url: http.url(), secrets };
+    let mut old = at.clone();
+    old.id = "old".into();
+    old.run = Run::Url { url: http.url(), secrets: vec![("X-Key".into(), "sealed:old".into())] };
+    let server = app(dir.path(), vec![at, old]);
+    let env = pane(&server, 1);
+    let three = ASKED.lines().take(4).collect::<Vec<_>>().join("\n") + "\n";
+    let out = launch("at", &env, &three);
+    assert!(out.status.success() && out.stderr.is_empty(), "{}", text(&out.stderr));
+    let mut said: Vec<serde_json::Value> =
+        text(&out.stdout).lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    said.sort_by_key(|answer| answer["id"].as_u64());
+    assert_eq!(said.len(), 3);
+    assert_eq!(said[1]["result"]["tools"][0]["name"], "find");
+    // The key stays with the helper and the server.
+    assert!(!text(&out.stdout).contains("sk-test"));
+    let out = launch("old", &env, three.lines().next().unwrap());
+    let said: serde_json::Value = serde_json::from_str(&text(&out.stdout)).unwrap();
+    assert!(said["error"]["message"].as_str().unwrap().contains("stored key"), "{said}");
+}
+
+/// Where the user has to sign in first, the agent hears so at its first word.
+#[test]
+fn a_server_that_wants_a_sign_in_says_so_to_the_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = "Sign in to Tickets in Trunkr's Library.";
+    let handler: Handler = Box::new(move |_, _, _| Spawn::SignIn(line.into()).reply());
+    let helper = PathBuf::from(env!("CARGO_BIN_EXE_trunkr-askpass"));
+    let server = ToolServer::start(dir.path(), move || Some(helper.clone()), handler).unwrap();
+    let out = launch("tickets", &pane(&server, 1), ASKED);
+    let said = text(&out.stdout);
+    assert_eq!(said.lines().count(), 4, "one answer per request: {said}");
+    assert!(said.lines().all(|answer| answer.contains(line)), "{said}");
+    assert!(out.status.success() && text(&out.stderr).contains(line));
 }
 
 /// What a server without tools answers to an agent's start.

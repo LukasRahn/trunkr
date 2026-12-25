@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnimationExt, AnyView, App, Context, Entity, FocusHandle, Focusable, KeyBinding, MouseButton,
-    ScrollHandle, SharedString, WeakEntity, WeakFocusHandle, Window, actions, canvas, div,
+    ScrollHandle, SharedString, Task, WeakEntity, WeakFocusHandle, Window, actions, canvas, div,
     prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -17,8 +17,8 @@ use trunkr_core::dialog::{ChoiceKind, ChoiceSpec, check_safe_defaults, enter_tar
 use crate::motion::{self, Curve, Side};
 use crate::overlay::OverlayHost;
 use crate::{
-    Button, ButtonVariant, IconButton, IconKind, ScrollArea, Size, TextField, TextFieldOptions,
-    chrome, hsla, shadow, ui_font,
+    Button, ButtonVariant, IconButton, IconKind, Problem, ScrollArea, Size, TextField,
+    TextFieldOptions, chrome, hsla, shadow, ui_font,
 };
 
 actions!(dialog, [Dismiss, Confirm, NextStop, PrevStop]);
@@ -84,6 +84,9 @@ pub const WIDTH: f32 = 440.0;
 /// How long a guarded dialog takes no choice after it, or its window, came up.
 pub const GUARD: Duration = Duration::from_millis(500);
 
+/// How long work runs before the button that started it says so ([`CardHandle::working`]).
+const WORK_SAID_AFTER: Duration = Duration::from_secs(1);
+
 impl<T> DialogOptions<T> {
     pub fn new(title: impl Into<SharedString>, choices: Vec<Choice<T>>) -> Self {
         DialogOptions {
@@ -104,6 +107,8 @@ impl<T> DialogOptions<T> {
 }
 
 type OnClose = Box<dyn FnOnce(usize, &mut Window, &mut App)>;
+/// What a choice other than the dismissal starts while the dialog stays open ([`open_work`]).
+type Work = Rc<dyn Fn(usize, CardHandle, &mut Window, &mut App)>;
 /// Asked before Esc, the backdrop or the ✕ close a card; `false` keeps it open.
 pub type CanDismiss = Rc<dyn Fn(&App) -> bool>;
 
@@ -112,6 +117,14 @@ struct ChoiceView {
     kind: ChoiceKind,
     validate: Option<Validate>,
     focus: FocusHandle,
+}
+
+/// Work a dialog waits for.
+struct Working {
+    /// What the pressed button reads once it takes longer.
+    label: SharedString,
+    said: bool,
+    _timer: Task<()>,
 }
 
 /// One open dialog, drawn by the window's overlay layer.
@@ -133,6 +146,13 @@ pub struct DialogView {
     pub(crate) chrome: Option<ChromeTheme>,
     on_close: Option<OnClose>,
     can_dismiss: Option<CanDismiss>,
+    work: Option<Work>,
+    /// The choice pressed last, the work it started while that runs, and what came of the last try.
+    pressed: usize,
+    working: Option<Working>,
+    pub(crate) problem: Problem,
+    /// What had the focus on opening: where the next try begins.
+    first: FocusHandle,
     /// Where the focus was before the dialog opened.
     pub(crate) restore: Option<WeakFocusHandle>,
     /// A guarded dialog's ([`DialogOptions::guarded`]): when it or its window last came up.
@@ -194,6 +214,10 @@ impl DialogView {
         if !dismissing && self.held(window) {
             return;
         }
+        // Its work cannot be taken back: the dialog waits for what comes of it.
+        if self.working.is_some() {
+            return;
+        }
         if dismissing && self.can_dismiss.as_ref().is_some_and(|can| !can(cx)) {
             return;
         }
@@ -202,6 +226,13 @@ impl DialogView {
             && !validate(window, cx)
         {
             return;
+        }
+        if let Some(work) = self.work.clone().filter(|_| !dismissing && index != self.dismiss) {
+            self.pressed = index;
+            self.problem.clear();
+            cx.notify();
+            let handle = CardHandle(cx.weak_entity());
+            return window.defer(cx, move |window, cx| work(index, handle, window, cx));
         }
         let Some(on_close) = self.on_close.take() else { return };
         self.take_down(window, cx);
@@ -283,10 +314,13 @@ impl Render for DialogView {
                 ChoiceKind::Primary => ButtonVariant::Primary,
                 ChoiceKind::Danger => ButtonVariant::Danger,
             };
-            Button::new(("dialog-choice", i), c.label.clone())
+            let said = self.working.as_ref().filter(|w| w.said && i == self.pressed);
+            let label = said.map_or(&c.label, |w| &w.label);
+            Button::new(("dialog-choice", i), label.clone())
                 .chrome(t)
                 .variant(variant)
                 .size(Size::Regular)
+                .disabled(self.working.is_some())
                 .focus_handle(&c.focus)
                 .on_press(cx.listener(move |this, _, window, cx| this.choose(i, false, window, cx)))
         });
@@ -345,6 +379,11 @@ impl Render for DialogView {
                 div().flex().flex_col().min_h(px(0.0)).m(-ring).child(area)
             }))
             .children(self.footer.clone().map(|footer| div().flex_none().child(footer)))
+            // Without content nothing moves when the line comes: the buttons are the card's end.
+            .children(
+                (self.work.is_some() && (self.content.is_some() || self.problem.is_set()))
+                    .then(|| self.problem.line(&t).flex_none()),
+            )
             .child(
                 div()
                     .flex()
@@ -435,6 +474,33 @@ pub fn open_dialog_handle<T: Clone + 'static>(
     opts: DialogOptions<T>,
     on_close: impl FnOnce(T, &mut Window, &mut App) + 'static,
 ) -> Option<CardHandle> {
+    open(window, cx, opts, None, on_close)
+}
+
+/// A dialog that stays open until what it asks for is done: any choice but the dismissal runs
+/// `work`, which ends in [`CardHandle::close`] or, with the reason on a line over the buttons, in
+/// [`CardHandle::fail`]. It may run again after that. `on_dismiss`: the user gave up.
+pub fn open_work<T: Clone + 'static>(
+    window: &mut Window,
+    cx: &mut App,
+    opts: DialogOptions<T>,
+    work: impl Fn(T, CardHandle, &mut Window, &mut App) + 'static,
+    on_dismiss: impl FnOnce(&mut Window, &mut App) + 'static,
+) -> Option<CardHandle> {
+    let values: Vec<T> = opts.choices.iter().map(|c| c.value.clone()).collect();
+    let work: Work = Rc::new(move |i, handle, window, cx| {
+        work(values[i].clone(), handle, window, cx);
+    });
+    open(window, cx, opts, Some(work), |_, window, cx| on_dismiss(window, cx))
+}
+
+fn open<T: Clone + 'static>(
+    window: &mut Window,
+    cx: &mut App,
+    opts: DialogOptions<T>,
+    work: Option<Work>,
+    on_close: impl FnOnce(T, &mut Window, &mut App) + 'static,
+) -> Option<CardHandle> {
     let specs: Vec<ChoiceSpec> = opts
         .choices
         .iter()
@@ -452,22 +518,24 @@ pub fn open_dialog_handle<T: Clone + 'static>(
     let restore = window.focused(cx).map(|h| h.downgrade());
     let guarded = opts.guarded;
     let id = host.update(cx, |h, _| h.next_dialog_id());
+    let choices: Vec<ChoiceView> = opts
+        .choices
+        .into_iter()
+        .map(|c| ChoiceView {
+            label: c.label,
+            kind: c.kind,
+            validate: c.validate,
+            focus: cx.focus_handle().tab_stop(true),
+        })
+        .collect();
+    let first = opts.focus_view.unwrap_or_else(|| choices[opts.focus].focus.clone());
     let view = cx.new(|cx| DialogView {
         id,
         title: opts.title,
         body: opts.body,
         content: opts.content,
         footer: opts.footer,
-        choices: opts
-            .choices
-            .into_iter()
-            .map(|c| ChoiceView {
-                label: c.label,
-                kind: c.kind,
-                validate: c.validate,
-                focus: cx.focus_handle().tab_stop(true),
-            })
-            .collect(),
+        choices,
         dismiss: opts.dismiss,
         focus: opts.focus,
         card_focus: cx.focus_handle(),
@@ -477,6 +545,11 @@ pub fn open_dialog_handle<T: Clone + 'static>(
         chrome: opts.chrome,
         on_close: Some(Box::new(move |i, window, cx| on_close(values[i].clone(), window, cx))),
         can_dismiss: None,
+        work,
+        pressed: opts.focus,
+        working: None,
+        problem: Problem::default(),
+        first: first.clone(),
         restore,
         guard: guarded.then(Instant::now),
     });
@@ -491,7 +564,6 @@ pub fn open_dialog_handle<T: Clone + 'static>(
             .detach();
         });
     }
-    let first = opts.focus_view.unwrap_or_else(|| view.read(cx).choices[opts.focus].focus.clone());
     let handle = CardHandle(view.downgrade());
     host.update(cx, |h, cx| h.push_dialog(id, view, cx));
     window.focus(&first, cx);
@@ -525,6 +597,44 @@ impl CardHandle {
                 d.take_down(window, cx);
             }
         });
+    }
+
+    /// Where the next try begins, once that is not where the dialog began.
+    pub fn starts_at(&self, first: &FocusHandle, cx: &mut App) {
+        let _ = self.0.update(cx, |d, _| d.first = first.clone());
+    }
+
+    /// The work of [`open_work`] runs: nothing can be pressed, and after a second the button that
+    /// started it reads `label` ("Checking…"). Until [`Self::fail`] or [`Self::close`].
+    pub fn working(&self, label: impl Into<SharedString>, cx: &mut App) {
+        let label = label.into();
+        let _ = self.0.update(cx, |d, cx| {
+            let timer = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(WORK_SAID_AFTER).await;
+                let _ = this.update(cx, |d, cx| {
+                    if let Some(working) = &mut d.working {
+                        working.said = true;
+                        cx.notify();
+                    }
+                });
+            });
+            d.working = Some(Working { label, said: false, _timer: timer });
+            cx.notify();
+        });
+    }
+
+    /// The work of [`open_work`] did not succeed: `why` stands over the buttons until the next try,
+    /// and the focus goes back to where that begins.
+    pub fn fail(&self, why: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+        let first = self.0.update(cx, |d, cx| {
+            d.working = None;
+            d.problem.set(why);
+            cx.notify();
+            d.first.clone()
+        });
+        if let Ok(first) = first {
+            window.focus(&first, cx);
+        }
     }
 
     pub fn is_open(&self, cx: &App) -> bool {
@@ -569,6 +679,11 @@ pub fn open_card(
         chrome: None,
         on_close: Some(Box::new(move |_, window, cx| on_dismiss(window, cx))),
         can_dismiss: opts.can_dismiss,
+        work: None,
+        pressed: 0,
+        working: None,
+        problem: Problem::default(),
+        first: opts.focus.clone(),
         restore,
         guard: None,
     });

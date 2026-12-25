@@ -20,7 +20,7 @@ use trunkr_core::motion::{Mode, Motion, Speed};
 use trunkr_ui::{
     Align, Button, CardOptions, Choice, ChoiceKind, DialogOptions, GUARD, MenuFamily, MenuItem,
     OverlayHost, Select, Size, SubmenuHandle, TextInput, confirm, info_tip, menu_anchor, motion,
-    open_card, open_dialog, open_dropdown, open_dropdown_above, open_menu, window_root,
+    open_card, open_dialog, open_dropdown, open_dropdown_above, open_menu, open_work, window_root,
 };
 
 actions!(test_root, [CloseSomething]);
@@ -705,34 +705,54 @@ fn a_button_that_disables_itself_keeps_the_dialogs_keys(cx: &mut TestAppContext)
     assert_eq!(dialogs(&root, cx), 0, "Esc did nothing once the focused button was disabled");
 }
 
+/// The dialog that asks stays until what it asks for is done: nothing closes it while it works, a
+/// failure is said in it with the keyboard back at its start, and only the end closes it.
 #[gpui::test]
-fn the_toast_lets_the_mouse_through(cx: &mut TestAppContext) {
+fn a_dialog_stays_until_its_work_succeeded(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
-    let right = root.read_with(cx, |r, _| r.right_clicks.clone());
-    cx.update(|window, cx| trunkr_ui::toast(window, cx, "Copied"));
-    frame(cx);
-    // Bottom centre, 22 px above the edge: inside the toast's card (`pointer-events: none`).
-    let on_toast = cx.update(|window, _| {
-        let size = window.viewport_size();
-        point(size.width / 2.0, size.height - px(22.0 + 10.0))
+    let field = cx.update(|_, cx| cx.new(|cx| TextInput::new(false, "wrong", cx)));
+    let (tries, given_up) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+    let (tried, gave_up, first) = (tries.clone(), given_up.clone(), field.clone());
+    let handle = cx.update(|window, cx| {
+        let choices = vec![
+            Choice::new("Cancel", ChoiceKind::Normal, false),
+            Choice::new("Sign in", ChoiceKind::Primary, true),
+        ];
+        let mut opts = DialogOptions::new("Password", choices);
+        opts.focus = 1;
+        opts.focus_view = Some(first.focus_handle(cx));
+        opts.content = Some(first.into());
+        let work = move |_, card: trunkr_ui::CardHandle, _: &mut Window, cx: &mut gpui::App| {
+            tried.set(tried.get() + 1);
+            card.working("Checking\u{2026}", cx);
+        };
+        open_work(window, cx, opts, work, move |_, _| gave_up.set(true)).expect("it opens")
     });
-    right_click(cx, on_toast);
-    assert_eq!(right.get(), 1, "the toast ate a right-click meant for the terminal");
+    frame(cx);
+    let problem = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| root.read(cx).overlay.read(cx).top_dialog_problem(cx).map(str::to_owned))
+    };
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    assert_eq!((tries.get(), dialogs(&root, cx)), (1, 1), "it closed before it was done");
+    // While it works neither a second Enter nor Esc does anything.
+    cx.simulate_keystrokes("enter escape");
+    frame(cx);
+    assert_eq!((tries.get(), dialogs(&root, cx), given_up.get()), (1, 1, false));
+    cx.update(|window, cx| handle.fail("Wrong password", window, cx));
+    frame(cx);
+    assert_eq!(problem(cx).as_deref(), Some("Wrong password"));
+    let typing = cx.update(|window, cx| field.focus_handle(cx).is_focused(window));
+    assert!(typing, "the keyboard is not back where the next try begins");
+    // The next try takes the old reason away.
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    assert_eq!((tries.get(), problem(cx)), (2, None));
+    cx.update(|window, cx| handle.close(window, cx));
+    frame(cx);
+    assert_eq!((dialogs(&root, cx), given_up.get()), (0, false));
 }
 
-#[gpui::test]
-fn a_refusal_toast_carries_a_dot_and_a_success_none(cx: &mut TestAppContext) {
-    let (_, cx) = setup(cx);
-    cx.update(|window, cx| trunkr_ui::toast_refused(window, cx, "Not sent"));
-    frame(cx);
-    assert!(cx.debug_bounds("toast-dot").is_some(), "a refusal looks like a success");
-    cx.update(|window, cx| trunkr_ui::toast(window, cx, "Copied"));
-    frame(cx);
-    assert!(cx.debug_bounds("toast-dot").is_none(), "a success carries the refusal's dot");
-}
-
-/// A flash hangs under what it answers: the press; after a key the top dialog's card, and with no
-/// dialog the window's home. A modifier let go is no key.
 #[gpui::test]
 fn a_flash_hangs_under_the_press_or_after_a_key_under_the_dialog_or_the_home(
     cx: &mut TestAppContext,

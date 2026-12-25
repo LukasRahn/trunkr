@@ -6485,6 +6485,7 @@ dependencies = [
  "trunkr_discord",
  "trunkr_git",
  "trunkr_holder",
+ "trunkr_mcp",
  "trunkr_process",
  "trunkr_pulse",
  "trunkr_secrets",
@@ -6526,6 +6527,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "trunkr_core",
+ "trunkr_mcp",
  "windows-sys 0.59.0",
  "zeroize",
 ]
@@ -6603,6 +6605,17 @@ dependencies = [
  "trunkr_term",
  "windows-sys 0.59.0",
  "zeroize",
+]
+
+[[package]]
+name = "trunkr_mcp"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde_json",
+ "trunkr_core",
+ "ureq",
+ "url",
 ]
 
 [[package]]

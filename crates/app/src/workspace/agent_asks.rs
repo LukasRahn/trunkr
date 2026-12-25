@@ -39,14 +39,14 @@ use trunkr_core::ssh_form::{PasswordChange, save_profile};
 use trunkr_core::workspace_about::{self, Verdict};
 use trunkr_core::workspace_files::terminal_path_resolver;
 use trunkr_ui::{
-    Button, ButtonVariant, GUTTER, ScrollArea, Size, Tip, hsla, info_tip, shadow, toast_refused,
-    toast_result, ui_font,
+    Button, ButtonVariant, GUTTER, ScrollArea, Size, Tip, hsla, info_tip, shadow, ui_font,
 };
 
 use super::agent_place::Opened;
 use super::{Message, OpenFolder, Workspace};
 use crate::agent_tools::{Reply, ToolRequest};
 use crate::window_chrome::TITLE_BAR_HEIGHT;
+use trunkr_pulse::bell::Target;
 
 /// A press on an ask this soon after it was first drawn is not for it: a double click or a held
 /// Enter meant for the one before.
@@ -79,17 +79,11 @@ fn noted_on_device(key: &str, cx: &App) -> bool {
     config.and_then(|c| c.get("ui")?.get(key)?.as_bool()) == Some(true)
 }
 
-/// Codex gets Trunkr's tools (#445): the card's Add and Settings' button, and what came of it. The
-/// Library's servers go there from the Library's own page.
-pub(super) fn add_to_codex(window: &mut Window, cx: &mut App) {
-    let said = crate::agent_tools::add_tools_to_codex().map(|written| {
-        let file = written.file.display();
-        match written.changed {
-            true => format!("Added to {file}: Codex has the tools from its next start"),
-            false => format!("{file} has Trunkr's tools already"),
-        }
-    });
-    toast_result(window, cx, said);
+/// Codex gets Trunkr's tools (#445): the card's Add and Settings' button. Whether that changed its
+/// config, and the file. The Library's servers go there from the Library's own page.
+pub(super) fn add_to_codex() -> Result<(bool, String), String> {
+    let written = crate::agent_tools::add_tools_to_codex()?;
+    Ok((written.changed, written.file.display().to_string()))
 }
 
 /// The card's width: the update notice's.
@@ -1985,7 +1979,8 @@ impl Workspace {
         };
         if let Err(why) = &done {
             drop_brief(&ask.card);
-            toast_refused(window, cx, why.clone());
+            let name = self.pane_label(pane, cx).to_string();
+            self.say(Message::failed(name, why).pane(pane), cx);
         }
         // What the user agreed to on the card a setting may log in to from then on, while it
         // connects as now.
@@ -2104,7 +2099,16 @@ impl Workspace {
                 Ok("the page is open in a browser pane beside yours.".into())
             }
             Card::CodexTools => {
-                add_to_codex(window, cx);
+                let said = match add_to_codex() {
+                    Ok((true, file)) => {
+                        Message::news("Codex", format!("Has the tools from its next start: {file}"))
+                    }
+                    Ok((false, file)) => {
+                        Message::news("Codex", format!("Has Trunkr's tools already: {file}"))
+                    }
+                    Err(why) => Message::failed("Codex", why),
+                };
+                self.say(said.at(Target::Page("Agent tools")), cx);
                 Ok(String::new())
             }
             // As a click on the path printed in the pane: the document comes up over the panes,
@@ -2169,6 +2173,10 @@ impl Workspace {
                 if self.workspace_root(id, cx).is_none() {
                     return Err("Not opened: it is gone".into());
                 }
+                if self.tabs.tab_of_workspace(id).is_none() && self.folder_missing(id, cx).is_some()
+                {
+                    return Err("Not opened: its folder is not on this PC".into());
+                }
                 self.open_or_focus(id, window, cx);
                 if self.tabs.tab_of_workspace(id).is_none() {
                     return Err("Not opened: its panes did not start".into());
@@ -2212,7 +2220,7 @@ impl Workspace {
                 let account = self.panes.get(&pane).and_then(|p| p.launch.account.clone());
                 let apart = cwd.as_ref().is_some_and(|cwd| self.elsewhere(pane, cwd).is_some());
                 let follow = trunkr_pulse::handoff::continue_line(path, apart);
-                // The click's answer: the card's own toast says why, nothing stays (#394).
+                // The click's answer: the message about the pane says why (#394).
                 let (id, opened) = self
                     .open_successor(pane, account, cwd.clone(), "a new agent", &follow, window, cx)
                     .map_err(|why| format!("Not started: {why}"))?;
@@ -4155,10 +4163,11 @@ impl Workspace {
             .gap(px(8.0))
             .children(cards);
         // Under Settings' header while it is open, clear of its × (#675).
-        let top = if self.open.settings.is_some() {
-            super::settings::HEAD_BOTTOM
+        // Else beside the side panel, as the messages: its head and its fields stay free.
+        let (top, right) = if self.open.settings.is_some() {
+            (super::settings::HEAD_BOTTOM, 0.0)
         } else {
-            TITLE_BAR_HEIGHT
+            (TITLE_BAR_HEIGHT, self.asks_right(window))
         };
         let height = window.viewport_size().height - px(top);
         // Where it lies, for the messages at the top right, which go under it (#688). They are
@@ -4180,7 +4189,7 @@ impl Workspace {
             div()
                 .absolute()
                 .top(px(top))
-                .right(px(0.0))
+                .right(px(right))
                 .w(px(room + STACK_WIDTH))
                 .max_h(height)
                 .flex()
@@ -5902,15 +5911,8 @@ pub(super) mod tests {
         });
         typed(cx);
         // Its brief not typed yet: refused, nothing typed.
-        change(&view, cx, |ws, window, cx| {
-            ws.arm_brief(
-                2,
-                "Helper".into(),
-                "Read the brief".into(),
-                Some("Handed off".into()),
-                window,
-                cx,
-            )
+        change(&view, cx, |ws, _, cx| {
+            ws.arm_brief(2, "Helper".into(), "Read the brief".into(), Some("Handed off".into()), cx)
         });
         let said = done(&view, send_2(&name), cx);
         assert!(said.is_error && said.text.contains("brief"), "{}", said.text);
@@ -7574,8 +7576,8 @@ pub(super) mod tests {
             let why = "Not added: the key file is gone";
             let said = format!("The user agreed, but it did not happen: {why}");
             assert_eq!(heard.try_recv(), Ok(Outcome::error(said)));
-            let toast = cx.update(|_, cx| view.read(cx).overlay.read(cx).last_toast());
-            assert_eq!(toast.map(|toast| toast.to_string()).as_deref(), Some(why));
+            let told = cx.update(|_, cx| view.read(cx).messages());
+            assert_eq!(told.first().map(|(_, line)| line.as_str()), Some(why));
             assert_eq!(saved_ssh(cx), (0, None));
         }
     }

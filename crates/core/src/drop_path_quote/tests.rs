@@ -414,7 +414,7 @@ fn the_wsl_distro_is_passed_through_to_the_mapping() {
 }
 
 #[test]
-fn every_refusal_has_a_short_toast() {
+fn every_refusal_has_a_short_text() {
     let all = [
         PathPasteRefusal::NoPane,
         PathPasteRefusal::Empty,

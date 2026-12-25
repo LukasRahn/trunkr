@@ -2,8 +2,8 @@
 //! started, and what the server's lines mean. UI-free and without a process: the app starts the
 //! program as the helper would (`mcp_library::spawn_reply`'s command and keys), writes
 //! [`initialize`], waits for [`Heard::Ready`], writes [`INITIALIZED`] and [`tools_list`], and
-//! ends it at [`Heard::Tools`]. A server at an address is asked once whether it answers
-//! ([`address_verdict`]): signing in is the agent's own, so its tools are not listed here.
+//! ends it at [`Heard::Tools`]. A server at an address is asked the same over HTTP
+//! (`trunkr_mcp::probe`); what an HTTP status in place of its answer means is [`address_verdict`].
 
 use serde_json::{Value, json};
 
@@ -135,11 +135,11 @@ fn line_of(text: &str, most: usize) -> String {
 /// What a test came to, for the server's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// A program that started and listed its tools.
+    /// It listed its tools.
     Works(Tools),
-    /// An address that answers.
+    /// An address that answers, without a word of its tools.
     Answers,
-    /// An address that answers and wants a sign-in, which the agent does.
+    /// An address that answers and wants a sign-in.
     SignIn,
     /// It did not: why.
     Failed(String),
@@ -180,8 +180,8 @@ pub fn timed_out(ready: bool) -> Verdict {
     })
 }
 
-/// What an address's answer to one `initialize` means: `status` is its HTTP status, 0 for no
-/// answer at all.
+/// What an address's refusal of `initialize` means: `status` is its HTTP status, 0 for no answer at
+/// all.
 pub fn address_verdict(status: u16) -> Verdict {
     match status {
         0 => Verdict::Failed("No answer".into()),

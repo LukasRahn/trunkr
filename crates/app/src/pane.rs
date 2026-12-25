@@ -28,6 +28,7 @@ use trunkr_core::drop_path_quote::{PasteTarget, PathPasteRefusal};
 use trunkr_core::osc::osc7_path_plausible;
 use trunkr_core::palette::{Rgb, Theme};
 use trunkr_core::paste::{has_paste_controls, needs_multiline_paste_warning};
+use trunkr_core::shell::PaneLaunch;
 use trunkr_core::terminal_paths::{PATH_OPEN_DELAY_MS, path_link_hint, should_open_path_click};
 use trunkr_core::theme_file::Palette;
 use trunkr_core::timers::CursorBlink;
@@ -157,7 +158,8 @@ impl Shell {
         // shortcut: a holder answers a program's colour questions in the base theme (its start
         // names a theme by id, #815); send it the palette if a kept pane looks wrong in a file's.
         let hold = launch.keep.as_ref().and_then(|keep| {
-            let held = keep.holders.spawn(&keep.leaf, &launch.spec, size, palette.base);
+            let account = keep.account.as_deref().filter(|_| launch.account_error.is_none());
+            let held = keep.holders.spawn(&keep.leaf, account, &launch.spec, size, palette.base);
             held.inspect_err(|e| log::error!("{}: no holder, it runs in the app: {e}", keep.leaf))
                 .ok()
         });
@@ -292,6 +294,18 @@ impl Shell {
     pub fn waiting(cwd: PathBuf, thread: Thread, palette: Palette) -> Shell {
         let pending = Shell::pending(&Err(String::new()), None, palette);
         Shell { cwd, refusal: None, resumed: Some(thread), ..pending }
+    }
+
+    /// This shell in the folder that `pane` names, where it did not start: its header says which
+    /// one that is, not the home folder.
+    pub fn named(mut self, pane: &PaneLaunch) -> Shell {
+        if self.refusal.is_some()
+            && pane.ssh.is_none()
+            && let Some(folder) = &pane.cwd
+        {
+            self.cwd.clone_from(folder);
+        }
+        self
     }
 
     /// The run-on-open lines it types once its pane exists.
@@ -2979,7 +2993,7 @@ mod tests {
             guards: None,
             ssh_label: None,
             held: None,
-            keep: Some(crate::launch::Keep { holders, leaf: "pane-1".to_owned() }),
+            keep: Some(crate::launch::Keep { holders, leaf: "pane-1".to_owned(), account: None }),
         };
         let theme = trunkr_core::palette::ThemeId::default();
         let palette = trunkr_core::theme_file::Palette::builtin(theme);

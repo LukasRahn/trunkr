@@ -5,14 +5,14 @@
 //! In such a file a server is Trunkr's helper with the server's id (`--mcp-run <id>`), so no
 //! command and no key is in it, and the app decides at each start what that one runs. **Only an
 //! entry with exactly those arguments is ever changed or removed**: that is what says an entry is
-//! Trunkr's. A server at an address is not written: nothing would say so later.
+//! Trunkr's. A server at an address is written so too: the helper speaks to it.
 
 use serde_json::{Map, Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 use crate::agent_tools::{SOCK_VAR, TOKEN_VAR, put_codex_entry_right};
 use crate::mcp_import::json_of;
-use crate::mcp_library::{RUN_ARG, Run, Server, valid_id};
+use crate::mcp_library::{RUN_ARG, Server, valid_id};
 
 /// The setting with the agents whose own file Trunkr may write, by their ids: the user said yes to
 /// each. Never synced: the files are this device's.
@@ -95,11 +95,11 @@ pub static FILES: [AgentFile; 2] = [
     },
 ];
 
-/// The servers `agent`'s file is to name: the programs that are switched on and that the agent is
-/// to have.
+/// The servers `agent`'s file is to name: the ones that are switched on and that the agent is to
+/// have, but for an address the helper does not speak to.
 pub fn named(servers: &[Server], agent: &str) -> Vec<String> {
-    let programs = servers.iter().filter(|s| s.on && matches!(s.run, Run::Program { .. }));
-    let own = programs.filter(|s| valid_id(&s.id) && s.scope.for_agent(agent));
+    let live = servers.iter().filter(|s| s.on && s.has_launcher());
+    let own = live.filter(|s| valid_id(&s.id) && s.scope.for_agent(agent));
     own.map(|s| s.id.clone()).collect()
 }
 
@@ -370,6 +370,7 @@ fn in_the_same_hand(text: &str, doc: &Map<String, Value>) -> String {
 mod tests {
     use super::*;
     use crate::agent_tools::{PLUGIN, codex_config};
+    use crate::mcp_library::Run;
 
     const HELPER: &str = "/app/trunkr-askpass";
 
@@ -406,15 +407,18 @@ mod tests {
     }
 
     #[test]
-    fn a_file_names_the_programs_its_agent_is_to_have() {
+    fn a_file_names_the_servers_its_agent_is_to_have() {
         let mut off = program("off");
         off.on = false;
         let mut other = program("other");
         other.scope.set_agent("codex", false);
-        let address = server("linear", Run::Url("https://mcp.example.com/mcp".into()));
-        let servers = [program("git"), off, address, other, program("Not An Id")];
-        assert_eq!(named(&servers, "codex"), ["git"]);
-        assert_eq!(named(&servers, "gemini"), ["git", "other"]);
+        let at =
+            |id: &str, url: &str| server(id, Run::Url { url: url.into(), secrets: Vec::new() });
+        let linear = at("linear", "https://mcp.example.com/mcp");
+        let old = at("old", "https://mcp.example.com/sse");
+        let servers = [program("git"), off, linear, old, other, program("Not An Id")];
+        assert_eq!(named(&servers, "codex"), ["git", "linear"]);
+        assert_eq!(named(&servers, "gemini"), ["git", "linear", "other"]);
         for f in &FILES {
             let def = crate::agents::find(f.agent).unwrap();
             assert_eq!(def.name, f.name);

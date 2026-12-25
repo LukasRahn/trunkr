@@ -6,11 +6,14 @@
 use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 use serde_json::json;
 use trunkr_core::keep_terminals::{self, KeepTerminals, keep_question};
+use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_ui::{Checkbox, Choice, ChoiceKind, DialogOptions, open_dialog};
 
 use super::Workspace;
 use super::messages::Message;
+use crate::holders::Kept;
+use crate::pane::Shell;
 
 /// What the question's buttons answer.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,8 +116,8 @@ impl Workspace {
         window.remove_window();
     }
 
-    /// At the start: each holder that runs and that no tab shows (#765: one that could not be
-    /// attached to, or whose tab closed while the app was down) comes back in a tab of its own,
+    /// At the start: each holder that runs and that no tab shows (#765: its tab closed while the
+    /// app was down, or the session was not saved) comes back in a tab of its own,
     /// under the pane id its shell goes by (`names::PANE_ID_VAR`, its prompt queue's folder)
     /// unless an open pane has that one (#807). What the user is at stays in front; where that is
     /// Home for want of any tab, the terminal is.
@@ -123,35 +126,63 @@ impl Workspace {
         let leaves: Vec<String> =
             self.panes.keys().map(|id| trunkr_core::layout::leaf_id(*id)).collect();
         let lost = holders.lost(&leaves);
+        if lost.is_empty() {
+            return;
+        }
         // Their shells still go by their pane ids: no new pane gets one, also where one of them
         // does not come back.
         self.tabs.reserve_ids(lost.iter().map(String::as_str));
-        let theme = crate::theme::palette(cx).terminal;
         let nowhere = self.tabs.count() == 0 && self.projects.chosen.is_none();
-        let mut back = Vec::new();
-        for key in &lost {
-            let id = self.tabs.id_for_kept(key);
-            let Some(mut kept) = holders.adopt(key, &trunkr_core::layout::leaf_id(id)) else {
-                continue;
-            };
-            let tools = kept.tools.take();
-            let Ok(shell) = crate::pane::Shell::kept(kept, None, theme) else {
-                continue;
-            };
-            let launch = PaneLaunch { cwd: Some(shell.cwd.clone()), ..PaneLaunch::default() };
-            if let Some(tools) = &tools {
-                self.launcher.restore_tools(id, &PaneLaunch::default(), tools);
+        // One that is silent takes 5 s: the window goes on meanwhile.
+        cx.spawn_in(window, async move |this, cx| {
+            let mut back = Vec::new();
+            for key in lost {
+                let Ok(id) = this.update(cx, |ws, _| ws.tabs.id_for_kept(&key)) else { return };
+                let holders = holders.clone();
+                let leaf = trunkr_core::layout::leaf_id(id);
+                let kept =
+                    cx.background_executor().spawn(async move { holders.adopt(&key, &leaf) });
+                let Some(kept) = kept.await else { continue };
+                let shown = this.update_in(cx, |ws, window, cx| {
+                    let shown = ws.show_kept(id, kept, window, cx);
+                    if shown && nowhere && back.is_empty() && ws.tabs.count() == 1 {
+                        ws.activate(id, window, cx);
+                    }
+                    shown
+                });
+                if shown.unwrap_or_default() {
+                    back.push(id);
+                }
             }
-            self.new_pane(id, shell, launch.clone(), window, cx);
-            self.tabs.add_tab(id, &launch);
-            back.push(id);
+            let Some(&last) = back.last() else { return };
+            let _ = this.update(cx, |ws, cx| ws.say(terminals_back(back.len()).pane(last), cx));
+        })
+        .detach();
+    }
+
+    /// `kept` in a tab of its own as pane `id`. Not once the app quits, nor where a tab that came
+    /// back meanwhile has that pane: it runs on for the next start.
+    fn show_kept(
+        &mut self,
+        id: PaneId,
+        mut kept: Kept,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.quit.under_way || self.panes.contains_key(&id) {
+            return false;
         }
-        let Some(&last) = back.last() else { return };
-        if nowhere {
-            self.activate(last, window, cx);
+        let (tools, account) = (kept.tools.take(), kept.account.take());
+        let theme = crate::theme::palette(cx).terminal;
+        let Ok(shell) = Shell::kept(kept, None, theme) else { return false };
+        let launch = PaneLaunch { cwd: Some(shell.cwd.clone()), account, ..PaneLaunch::default() };
+        if let Some(tools) = &tools {
+            self.launcher.restore_tools(id, &PaneLaunch::default(), tools);
         }
-        self.say(terminals_back(back.len()).pane(last), cx);
+        self.new_pane(id, shell, launch.clone(), window, cx);
+        self.tabs.add_tab(id, &launch);
         cx.notify();
+        true
     }
 
     /// The quit goes ahead: the terminals in their holders end with it when `end`, else run on.
@@ -464,6 +495,32 @@ pub(super) mod tests {
         reap(stand_ins);
     }
 
+    /// A terminal that comes back without its tab is on the account it was started with, and one
+    /// that does not answer has its pane all the same.
+    #[gpui::test]
+    fn a_terminal_without_a_tab_comes_back_on_its_account(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, None, &[]);
+        let dir = tempfile::tempdir().unwrap();
+        let (holders, stand_ins) = with_holders(&view, cx, dir.path(), &["pane-9"]);
+        crate::holders::tests::name_account(&holders, "pane-9", "work");
+        cx.update(|window, cx| {
+            cx.set_global(crate::theme::ActiveTheme::builtin(Default::default()));
+            view.update(cx, |ws, cx| ws.reopen_lost(window, cx));
+        });
+        cx.run_until_parked();
+        let back = cx.update(|_, cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.tabs.count(), 2, "in a tab of its own");
+            let (id, pane) = ws.panes.iter().find(|(id, _)| **id > 2).expect("its pane");
+            assert_eq!(pane.launch.account.as_deref(), Some("work"));
+            assert_eq!(pane.refusal, None);
+            trunkr_core::layout::leaf_id(*id)
+        });
+        assert_eq!(holders.running_except(&[back]), 0, "its holder is that pane's now");
+        holders.keep();
+        reap(stand_ins);
+    }
+
     /// #837: with every kept terminal in a tab, the quit counts as before.
     #[gpui::test]
     fn the_quit_counts_terminals_in_tabs_as_before(cx: &mut TestAppContext) {
@@ -648,8 +705,8 @@ pub(super) mod tests {
         // The question names a document in Files.
         let file = trunkr_core::workspace_files::read_file(dir.path(), "a.md").unwrap();
         let doc = cx.update(|_, cx| view.read(cx).files.as_ref().unwrap().read(cx).doc_for_test());
-        doc.update_in(cx, |doc, window, cx| {
-            doc.show(dir.path().to_path_buf(), "a.md".into(), file, window, cx);
+        doc.update(cx, |doc, cx| {
+            doc.show(dir.path().to_path_buf(), "a.md".into(), file, cx);
             doc.type_text("x", cx);
         });
         assert!(!quit(&view, cx));

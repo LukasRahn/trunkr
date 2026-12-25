@@ -27,8 +27,8 @@ use trunkr_core::workspace_files::{
     on_disk, read_file, rename, safe_resolve, safe_resolve_real,
 };
 use trunkr_ui::{
-    Choice, ChoiceKind, DialogOptions, IconButton, IconKind, MenuFamily, MenuItem, PromptOptions,
-    ScrollArea, Tip, chrome, confirm, hsla, open_dialog, open_menu, prompt, toast, toast_refused,
+    Choice, ChoiceKind, DialogOptions, IconButton, IconKind, MenuFamily, MenuItem, Pressed,
+    Problem, PromptOptions, ScrollArea, Tip, chrome, confirm, hsla, open_dialog, open_menu, prompt,
 };
 
 use crate::config::AppConfig;
@@ -254,6 +254,9 @@ fn read_levels(root: &Path, dirs: Vec<String>) -> Vec<(String, Option<FileList>)
         .collect()
 }
 
+/// An action asked for in one folder, answered while the panel shows another.
+const FOLDER_CHANGED: &str = "The folder changed: nothing done";
+
 pub struct FilesPanel {
     workspace: Option<String>,
     name: Option<String>,
@@ -279,6 +282,8 @@ pub struct FilesPanel {
     /// The workspace the user did not want to leave over unsaved changes: not asked again until
     /// the window moves on to another.
     declined: Option<Option<String>>,
+    /// What the last action here failed at, under the header until the next one.
+    problem: Problem,
     scroll: ScrollHandle,
     doc: Entity<FileDoc>,
     poll: Option<Task<()>>,
@@ -329,6 +334,7 @@ impl FilesPanel {
             switch_gen: 0,
             shown: false,
             declined: None,
+            problem: Problem::default(),
             scroll: ScrollHandle::new(),
             doc,
             poll: None,
@@ -429,6 +435,7 @@ impl FilesPanel {
         self.load_seq += 1;
         self.listings.clear();
         self.expanded.clear();
+        self.problem.clear();
         self.close_now(cx);
         self.refresh(cx);
         self.watch(cx);
@@ -583,6 +590,8 @@ impl FilesPanel {
     ) {
         let Some(root) = self.root.clone() else { return };
         self.load_seq += 1;
+        self.problem.clear();
+        cx.notify();
         let seq = self.load_seq;
         let (at_root, path) = (root.clone(), rel.clone());
         let read = cx.background_executor().spawn(async move { read_file(&at_root, &path) });
@@ -595,14 +604,14 @@ impl FilesPanel {
                 }
                 let file = match read {
                     Ok(file) => file,
-                    Err(why) => return toast_refused(window, cx, unreadable(why)),
+                    Err(why) => return this.failed(unreadable(why), cx),
                 };
                 // Typed into the file shown meanwhile: asked about first, and read again.
                 if this.doc.read(cx).is_dirty() {
                     return this.open_file_at(rel, at, window, cx);
                 }
                 this.doc.update(cx, |doc, cx| {
-                    doc.show(root, rel, file, window, cx);
+                    doc.show(root, rel, file, cx);
                     if let Some((line, col)) = at {
                         doc.go_to(line, col, cx);
                     }
@@ -708,7 +717,7 @@ impl FilesPanel {
                     // The panel moved on while the menu was open (#890): its rows were another
                     // folder's.
                     if this.root != shown {
-                        return toast_refused(window, cx, "The folder changed: nothing done");
+                        return this.failed(FOLDER_CHANGED, cx);
                     }
                     op(this, arg.clone(), window, cx)
                 });
@@ -752,7 +761,13 @@ impl FilesPanel {
         });
     }
 
-    /// Runs file operation `op` on the folder shown, off the UI thread; a refusal is a toast.
+    fn failed(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.problem.set(why);
+        cx.notify();
+    }
+
+    /// Runs file operation `op` on the folder shown, off the UI thread; a refusal is said
+    /// under the header.
     /// `asked`: the folder shown when the user was asked; once the panel shows another (a
     /// notice's tab came forward under the dialog, #890), nothing is done. `then` follows a
     /// success, unless the panel shows another folder by then.
@@ -765,8 +780,10 @@ impl FilesPanel {
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let Some(root) = self.root.clone() else { return };
+        self.problem.clear();
+        cx.notify();
         if asked.as_ref() != Some(&root) {
-            return toast_refused(window, cx, "The folder changed: nothing done");
+            return self.failed(FOLDER_CHANGED, cx);
         }
         let (ops, at) = (self.ops.clone(), root.clone());
         let task = cx.background_executor().spawn(async move {
@@ -776,7 +793,8 @@ impl FilesPanel {
         cx.spawn_in(window, async move |this, cx| {
             let done = task.await;
             let _ = this.update_in(cx, |this, window, cx| match done {
-                Err(e) => toast_refused(window, cx, e.to_string()),
+                // Said even where the panel moved on: what the user asked for did not happen.
+                Err(e) => this.failed(e.to_string(), cx),
                 Ok(()) if this.root.as_ref() == Some(&root) => then(this, window, cx),
                 Ok(()) => {}
             });
@@ -893,11 +911,10 @@ impl FilesPanel {
     ) {
         let at = path.clone();
         let op = move |root: &Path| delete(root, &at);
-        self.run(asked, window, cx, op, move |this, window, cx| {
+        self.run(asked, window, cx, op, move |this, _, cx| {
             // An open file was it, or inside it.
             this.close_under(&path, cx);
             this.refresh(cx);
-            toast(window, cx, "Deleted");
             cx.notify();
         });
     }
@@ -1223,7 +1240,18 @@ impl Render for FilesPanel {
                     this.row_menu(None, e.position, window, cx)
                 }),
             );
-        div().flex().flex_col().size_full().child(header).children(pathbar).child(tree)
+        let close = cx.listener(|this, _: &Pressed, _, cx| {
+            this.problem.clear();
+            cx.notify();
+        });
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(header)
+            .children(self.problem.row("files-problem", &t, close))
+            .children(pathbar)
+            .child(tree)
     }
 }
 

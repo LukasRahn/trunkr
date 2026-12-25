@@ -667,7 +667,7 @@ impl Workspace {
         }
         let line = agent_line(&form.message).filter(|_| start.takes_message());
         if let (Some(pane), Some(line)) = (pane, line) {
-            self.arm_brief(pane, name.clone(), line, None, window, cx);
+            self.arm_brief(pane, name.clone(), line, None, cx);
         }
         self.save_session(|_, _| {}, cx);
         if let Some(note) = new.note {

@@ -739,6 +739,24 @@ impl Workspace {
         self.side.cover_at.get().is_some() && self.doc_list_pane() == Some(pane)
     }
 
+    /// Where the panes were drawn last, in window coordinates.
+    pub(super) fn panes_area(&self) -> Bounds<Pixels> {
+        self.side.panes_at.get()
+    }
+
+    /// The same as it is told while the window draws.
+    pub(super) fn panes_area_cell(&self) -> Rc<Cell<Bounds<Pixels>>> {
+        self.side.panes_at.clone()
+    }
+
+    /// Where the document in front lies over the panes, if one is.
+    pub(super) fn doc_over(&self) -> Option<Bounds<Pixels>> {
+        self.side.front()?;
+        let area = self.panes_area();
+        let room = self.side.cover_at.get();
+        Some(room.map_or(area, |b| Bounds::new(area.origin + b.origin, b.size)))
+    }
+
     /// The document's room in the panes drawn at `area`: beside the pane of its list.
     fn doc_room(&self, area: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
         beside(area, self.drags.pane_bounds.get(&self.doc_list_pane()?)?.bounds.get())

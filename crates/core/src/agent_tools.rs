@@ -1543,6 +1543,15 @@ pub fn handle_nothing(line: &str) -> Option<String> {
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
 }
 
+/// The answer to the JSON-RPC message `line` of a Library server that cannot be spoken to before the
+/// user did something ([`crate::mcp_library::Spawn::SignIn`]): every request is refused with `why`.
+pub fn handle_refused(line: &str, why: &str) -> Option<String> {
+    let msg = serde_json::from_str::<Value>(line).ok()?;
+    msg.get("method")?;
+    let id = msg.get("id").filter(|id| !id.is_null())?;
+    Some(error(id, -32000, why))
+}
+
 /// `update_workspace_about` (#1091).
 fn about_tool() -> Value {
     json!({
