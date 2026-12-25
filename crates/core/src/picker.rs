@@ -7,7 +7,7 @@
 //! connection data. The one exception is the ad-hoc entry, `@user@host:port`: it carries that
 //! destination and nothing else, checked as main checks it before a spawn.
 
-use crate::home::{path_key, same_path};
+use crate::home::{path_key, same_path, short_path};
 use crate::js::js_space;
 use crate::layout::PaneId;
 use crate::projects::{Project, branch_name, checkout_name, place_at};
@@ -105,6 +105,8 @@ impl Entry {
             Target::NewAgent { .. } => AGENT_KEYWORDS,
             Target::BlockPane { .. } => BLOCK_PANE_KEYWORDS,
             Target::Pane { tab, .. } => tab,
+            // Its row says `~`: a whole path that was pasted finds it too.
+            Target::Folder { path, .. } => path,
             // Once more after its project's name: "shop header" finds it as "header shop" does.
             Target::SavedTab { .. } | Target::Checkout { .. } => &self.label,
             _ => "",
@@ -219,10 +221,10 @@ fn entry(key: String, label: String, detail: String, target: Target) -> Entry {
 
 /// The projects, those the sidebar shows first, then their saved tabs, then their worktrees. What
 /// was a workspace of its own is found by its name: as the project it leads, or as a saved tab.
-fn project_entries(projects: &[Project], windows: bool, out: &mut Vec<Entry>) {
+fn project_entries(projects: &[Project], home: &str, windows: bool, out: &mut Vec<Entry>) {
     let (shown, hidden): (Vec<_>, Vec<_>) = projects.iter().partition(|p| !p.hidden);
     for p in shown.into_iter().chain(hidden) {
-        let folder = visible_name(&p.folder);
+        let folder = visible_name(&short_path(&p.folder, home, windows));
         // A hidden one (#1228) is listed too: opening by name is how it stays within reach.
         let detail = if p.hidden { format!("Hidden \u{b7} {folder}") } else { folder };
         let target = Target::Project { id: p.id.clone() };
@@ -257,6 +259,7 @@ fn project_entries(projects: &[Project], windows: bool, out: &mut Vec<Entry>) {
 /// alone. Ordering for display is [`rows`]' job.
 pub fn build_entries(src: &Sources) -> Vec<Entry> {
     let mut out = Vec::new();
+    let short = |path: &str| short_path(path, src.home, src.windows);
     let of_projects = src.projects.iter().flat_map(|p| &p.checkouts).map(|c| c.folder.as_str());
     let mut folders: HashSet<String> = of_projects
         .filter(|folder| !same_path(folder, src.home, src.windows))
@@ -269,16 +272,16 @@ pub fn build_entries(src: &Sources) -> Vec<Entry> {
         // Favorites saved by an old Windows-only split stored the whole path as the label.
         let label = if f.label == f.path { label_from_cwd(&f.path) } else { f.label.clone() };
         let target = Target::Folder { path: f.path.clone(), fav: true };
-        out.push(entry(format!("folder:{}", f.path), label, f.path.clone(), target));
+        out.push(entry(format!("folder:{}", f.path), label, short(&f.path), target));
     }
     for p in src.recents {
         if !folders.insert(path_key(p, src.windows)) {
             continue;
         }
         let target = Target::Folder { path: p.clone(), fav: false };
-        out.push(entry(format!("folder:{p}"), label_from_cwd(p), p.clone(), target));
+        out.push(entry(format!("folder:{p}"), label_from_cwd(p), short(p), target));
     }
-    project_entries(src.projects, src.windows, &mut out);
+    project_entries(src.projects, src.home, src.windows, &mut out);
     let mut profiles = HashSet::new();
     for p in src.ssh_profiles {
         if !profiles.insert(p.id.as_str()) {
@@ -904,7 +907,20 @@ mod tests {
         f.recents = ["/code/api", "/code/site.worktrees/fix", "/home/u"].map(String::from).to_vec();
         let folder = |e: &Entry| (kind(e) == "folder").then(|| e.detail.clone());
         let folders: Vec<String> = f.entries().iter().filter_map(folder).collect();
-        assert_eq!(folders, ["/code/trunkr", "/home/u"]);
+        assert_eq!(folders, ["/code/trunkr", "~"]);
+    }
+
+    /// A folder below the home folder says `~`, and is found by its whole path as well.
+    #[test]
+    fn a_folder_at_home_is_shown_short() {
+        let mut f = fixture();
+        f.projects.push(project("s1", "Server", "/home/u/code/server"));
+        f.recents = vec!["/home/u/notes".into()];
+        let entries = f.entries();
+        assert_eq!(labelled(&entries, "Server").detail, "~/code/server");
+        assert_eq!(labelled(&entries, "notes").detail, "~/notes");
+        let found = shape(&rows(&entries, "/home/u/notes", &[]));
+        assert!(found.contains(&"folder:notes".to_string()), "{found:?}");
     }
 
     /// Every workspace of before is found by its name: a project's lead as the project, any other
