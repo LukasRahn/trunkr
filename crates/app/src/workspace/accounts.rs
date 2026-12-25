@@ -6,6 +6,7 @@ use gpui::{App, Context, Window};
 use trunkr_core::agents::find;
 use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
+use trunkr_pulse::accounts::account_key;
 use trunkr_ui::{MenuItem, confirm};
 
 use super::Workspace;
@@ -98,9 +99,13 @@ impl Workspace {
         let this = cx.entity().downgrade();
         let choices = std::iter::once((None, "System".to_owned()))
             .chain(accounts.into_iter().map(|(id, name)| (Some(id), name)));
+        let now = trunkr_core::clock::epoch_now_ms();
         let mut items = Vec::new();
         for (id, name) in choices {
             let is = id == current;
+            // A full one can be picked all the same.
+            let mark = crate::agents::full(&account_key(agent, id.as_deref()), cx);
+            let full = mark.map(|mark| mark.until_label(now).unwrap_or_else(|| "full".into()));
             let label = name.clone();
             let this = this.clone();
             let pick = move |window: &mut Window, cx: &mut gpui::App| {
@@ -110,7 +115,11 @@ impl Workspace {
                 }
             };
             // A name too long for the menu ends in "\u{2026}": the tip carries it whole.
-            items.push(MenuItem::item(label.clone(), pick).current(is).tip(label));
+            let item = MenuItem::item(label.clone(), pick).current(is).tip(label);
+            items.push(match full {
+                Some(full) => item.right(full),
+                None => item,
+            });
         }
         // Settings draws in the main window: picked in a torn-off one, that comes forward (#612).
         let main = self.main_window;
