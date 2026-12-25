@@ -43,10 +43,10 @@ pub const SCHEMA: u64 = 5;
 /// when the title-bar cat was petted last (#748: a cat on another device keeps her own mood),
 /// the gallery's themes installed here with the newest list's serial seen here (#942: files in
 /// this device's themes folder, and this device's floor), what only an earlier version read: its
-/// layout file, mods and gallery packages, which a config may still name, and which account of
+/// layout file, mods and gallery packages, which a config may still name, which account of
 /// Codex and OpenCode a new pane gets and which accounts may be switched to (those agents' accounts
-/// are logins of this device).
-const LOCAL_SETTINGS: [&str; 28] = [
+/// are logins of this device), and the zoom of each site in the browser panes (for this screen).
+const LOCAL_SETTINGS: [&str; 29] = [
     "shell",
     "paneModifier",
     "scrollback",
@@ -75,6 +75,7 @@ const LOCAL_SETTINGS: [&str; 28] = [
     "galleryPackages",
     "defaultAccounts",
     "failoverAccounts",
+    trunkr_core::browser_pane::ZOOM_KEY,
 ];
 /// The list fields, in the order a merged payload holds them.
 pub(crate) const LISTS: [&str; 7] =
