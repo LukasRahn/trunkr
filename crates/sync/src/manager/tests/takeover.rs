@@ -107,17 +107,26 @@ fn a_reset_stays_one_through_a_stop_between_the_marker_and_the_config() {
     MarkerReset::open(&old_config, true, false);
     fs::write(&old_config, "{}").unwrap();
 
+    // The folder moves first, then the marker in it.
+    let mut changes = 0;
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        settle(&places, false, &|_| false, &mut |_| std::panic::resume_unwind(Box::new("off")))
-            .map(|run| run.data_dir)
+        settle(&places, false, &|_| false, &mut |_| {
+            changes += 1;
+            if changes == 2 {
+                std::panic::resume_unwind(Box::new("off"));
+            }
+        })
+        .map(|run| run.data_dir)
     }));
-    assert!(stopped.is_err() && old_config.is_file(), "only the marker moved");
+    let dir = &places.data;
+    let marker = trunkr_config::paths::sync_reset_marker(&dir.join(names::CONFIG_FILE));
+    let left = dir.join(names::OLD_CONFIG_FILE);
+    assert!(stopped.is_err() && marker.is_file() && left.is_file(), "only the marker moved");
     for finish in [false, true] {
         // On the folder as the stop left it (a run beside the app, say), then once all is moved.
         if finish {
             settle(&places, false, &|_| false, &mut |_| {}).unwrap();
         }
-        let dir = if finish { &places.data } else { &places.old_data };
         let mgr = start(&a, dir, &kept);
         assert_eq!(a.ssh_ids(), Vec::<String>::new());
         mgr.sync_now();
