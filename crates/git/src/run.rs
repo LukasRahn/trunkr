@@ -6,6 +6,7 @@
 //! ([`run_gh`]).
 
 use std::ffi::OsString;
+use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -33,12 +34,15 @@ pub struct Call<'a> {
     pub watch: Option<&'a Watch>,
     /// Of a longer stdout than [`Opts::max_out`] its end is kept, not its start.
     pub tail: bool,
+    /// The file git makes on this disk before all else and takes away at its end. One that has to be
+    /// ended leaves it, and with it the word to every later git that this one still runs.
+    pub lock: Option<&'a Path>,
 }
 
 impl<'a> Call<'a> {
     /// `git <args>` in `cwd`, with nothing on its stdin and nobody watching.
     pub fn new(args: &'a [&'a str], cwd: &'a str, opts: &'a Opts) -> Call<'a> {
-        Call { args, cwd, opts, stdin: None, watch: None, tail: false }
+        Call { args, cwd, opts, stdin: None, watch: None, tail: false, lock: None }
     }
 }
 
@@ -223,6 +227,8 @@ fn finish(command: Option<Command>, call: &Call) -> Result<Output, Failed> {
         return Err(Failed::Cancelled);
     }
     let deadline = Instant::now() + call.opts.timeout;
+    // One that stands by now is another git's, and this one gives up at once.
+    let lock = call.lock.filter(|lock| is_missing(lock));
     let mut child = command.ok_or(Failed::Spawn)?.spawn().map_err(|_| Failed::Spawn)?;
     let tree = Tree::of(&child);
     // Every pipe has a thread of its own: git may print before it has read all, and a full pipe
@@ -249,6 +255,7 @@ fn finish(command: Option<Command>, call: &Call) -> Result<Output, Failed> {
         tree.kill();
         let _ = child.kill();
         let _ = child.wait();
+        lock.inspect(|lock| drop_lock(lock));
         return Err(failed);
     };
     let code = status.code().ok_or(Failed::Spawn)?;
@@ -265,6 +272,23 @@ fn finish(command: Option<Command>, call: &Call) -> Result<Output, Failed> {
     let drained = rest(stdout).and_then(|stdout| Ok((stdout, rest(stderr)?)));
     let (stdout, stderr) = drained.inspect_err(|_| tree.kill())?;
     Ok(Output { code, stdout: text(&stdout.bytes), stderr: text(&stderr.bytes), cut: stdout.cut })
+}
+
+fn is_missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Takes away the lock of a git that was ended. On Windows it cannot go before all of that git has:
+/// what was started may be a program that starts the real one.
+fn drop_lock(lock: &Path) {
+    for wait in [10, 20, 50, 100, 200] {
+        match fs::remove_file(lock) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                thread::sleep(Duration::from_millis(wait));
+            }
+            _ => return,
+        }
+    }
 }
 
 /// git's messages are matched here and shown in an English app. A system without that locale falls

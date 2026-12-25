@@ -111,7 +111,7 @@ fn a_commit_a_diff_and_a_merge_go_through_git_alone() {
     }
     let shown = changes(&git, &at);
     assert_eq!(git.discard(&at, &shown.entries), Err("Not on a server yet".into()));
-    assert_eq!(git.stage(&at, &shown.entries), Ok(vec![]));
+    assert_eq!(git.stage(&at, &shown.entries, &Watch::default()), Ok(vec![]));
     assert!(git.counts(&at, &changes(&git, &at), &watch).unwrap().staged.len() == 4);
     git.commit(&at, "Four", &changes(&git, &at), false, &watch).unwrap();
 

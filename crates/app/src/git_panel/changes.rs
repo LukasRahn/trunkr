@@ -273,11 +273,15 @@ impl GitPanel {
 
     fn run_step(&mut self, at: RepoAt, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         let Step { stage, rows } = step;
+        let watch = Watch::default();
+        let says = if stage { "Staging\u{2026}" } else { "Unstaging\u{2026}" };
+        // Quick, but for a folder with a hundred thousand files in it.
+        let job = Job::watched(Shows::Late, says, &watch);
         let work = move |git: &trunkr_git::service::Git, at: &RepoAt| match stage {
-            true => git.stage(at, &rows),
-            false => git.unstage(at, &rows),
+            true => git.stage(at, &rows, &watch),
+            false => git.unstage(at, &rows, &watch),
         };
-        self.run(at, Job::quiet(), window, cx, work, move |this, done, here, window, cx| {
+        self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
             let why = match done {
                 Ok(left) => say_left(&left),
                 Err(why) => Some(why),

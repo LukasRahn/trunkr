@@ -25,6 +25,7 @@
 //! the last status are the app's. After an action, its caller refreshes the status.
 
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -34,9 +35,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use trunkr_core::clock::{epoch_ms, epoch_now_ms};
 use trunkr_core::git_names::{
     validate_branch_name, worktree_path, worktree_path_there, worktrees_folder,
 };
+use trunkr_core::home::age;
 use trunkr_core::js::js_space;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::free_folder;
@@ -77,6 +80,8 @@ const ROOT_PROBE: [&str; 3] = ["rev-parse", "--show-toplevel", "--is-inside-work
 const COULD_NOT_RUN: &str = "Could not run git";
 const DID_NOT_FINISH: &str = "git did not finish";
 const LOCKED: &str = "Another git command is running here. Try again";
+/// What the line begins with that [`Git::write`] puts behind git's own ones ([`Git::left_over`]).
+const LEFT_OVER: &str = "trunkr: ";
 const NOT_ADDED: &str = "git worktree add failed";
 const IN_USE: &str = "A program still uses the folder";
 
@@ -92,6 +97,9 @@ const ENDS_WITHIN: Duration = Duration::from_secs(5);
 /// How long a call that writes waits before each new try while another git holds the index.
 const LOCK_WAITS: [Duration; 3] =
     [Duration::from_millis(100), Duration::from_millis(300), Duration::from_millis(600)];
+
+/// A lock is as old as this before it may be one a git left behind that is gone.
+const OLD_LOCK_MS: u64 = 2 * 60 * 1000;
 
 /// The message for a call that did not run to an exit code.
 pub(crate) fn not_run(failed: Failed) -> String {
@@ -158,6 +166,12 @@ pub struct RepoAt {
 pub(crate) const THERE: &str = "ssh:";
 
 impl RepoAt {
+    /// The file a git that writes the index makes first, for [`Call::lock`]. `None` on a server: its git
+    /// is asked to end, and takes it away itself.
+    pub(crate) fn index_lock(&self) -> Option<PathBuf> {
+        (self.disk == Disk::Here).then(|| self.git_dir.join("index.lock"))
+    }
+
     /// What tells it from every other checkout, on this disk and on any server: a map's key, never
     /// opened.
     pub fn key(&self) -> String {
@@ -324,17 +338,60 @@ impl Git {
 
     /// [`Self::run`] for a call that writes: while another git holds the index (an agent's, or the
     /// user's in a terminal) it is tried again, three times in a second. git takes that lock before it
-    /// changes a file, so a refused call can simply run once more. The app never deletes a lock.
+    /// changes a file, so a refused call can simply run once more. The app never deletes a lock but
+    /// that of a git it had to end itself ([`Call::lock`]).
     pub(crate) fn write(&self, call: &Call) -> Result<Output, Failed> {
-        let mut out = self.run(call)?;
+        let Ok(ran) = self.write_while(call, || Ok::<(), Infallible>(()));
+        ran
+    }
+
+    /// [`Self::write`] for a call that is right only as long as `still` says so: whoever held the index
+    /// may have committed, staged or switched, so that is asked again before each new try.
+    pub(crate) fn write_while<E>(
+        &self,
+        call: &Call,
+        still: impl Fn() -> Result<(), E>,
+    ) -> Result<Result<Output, Failed>, E> {
+        let mut ran = self.run(call);
+        let held = |ran: &Result<Output, Failed>| {
+            ran.as_ref().is_ok_and(|out| out.code != 0 && is_locked(&out.stderr))
+        };
         for wait in LOCK_WAITS {
-            if out.code == 0 || !is_locked(&out.stderr) {
-                break;
+            if !held(&ran) {
+                return Ok(ran);
             }
             thread::sleep(wait);
-            out = self.run(call)?;
+            still()?;
+            ran = self.run(call);
         }
-        Ok(out)
+        if held(&ran)
+            && let Ok(out) = &mut ran
+            && let Some(line) = self.left_over(&out.stderr)
+        {
+            out.stderr.push_str(&format!("\n{LEFT_OVER}{line}\n"));
+        }
+        Ok(ran)
+    }
+
+    /// The way out where the lock git names in `stderr` may be nobody's any more: a git that crashed
+    /// or was ended leaves it, and the app does not delete what may be another's. How old it is only
+    /// this disk tells.
+    fn left_over(&self, stderr: &str) -> Option<String> {
+        let name = "index.lock";
+        let rest = stderr.lines().find_map(|l| l.strip_prefix("fatal: Unable to create '"))?;
+        let path = &rest[..rest.find(&format!("{name}': File exists"))? + name.len()];
+        if !self.is_here() {
+            return Some(format!("Another git locked this. If none runs, delete {path}"));
+        }
+        // What was printed leads to no share.
+        if is_network_path(path) {
+            return None;
+        }
+        let since = epoch_ms(fs::symlink_metadata(path).ok()?.modified().ok()?);
+        let now = epoch_now_ms();
+        let since = age(since, now).filter(|_| now - since >= OLD_LOCK_MS)?;
+        let path = if cfg!(windows) { path.replace('/', "\\") } else { path.to_owned() };
+        Some(format!("Another git locked this {since}. If none runs, delete {path}"))
     }
 
     /// The options of a call that goes to a remote of `root`. The ssh git starts by itself must not
@@ -955,7 +1012,9 @@ pub fn error_line(stderr: &str) -> String {
 /// What to say of a git that ran and failed.
 pub(crate) fn failure(stderr: &str, fallback: &str) -> String {
     if is_locked(stderr) {
-        return LOCKED.into();
+        // The last one: a hook may print what it wants before.
+        let line = stderr.lines().rev().find_map(|line| line.strip_prefix(LEFT_OVER));
+        return line.map_or(LOCKED.into(), one_line);
     }
     let line = error_line(stderr);
     if line.is_empty() { fallback.into() } else { line }

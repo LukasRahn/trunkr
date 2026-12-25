@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::diff::{BINARY, DIFF_ARGS, new_file};
 use crate::operation::Kind;
-use crate::run::{Call, Failed, HOOKS, LOCAL, Output, SCAN, WRITE, Watch, one_line};
+use crate::run::{Call, Failed, HOOKS, LOCAL, Output, SCAN, Watch, one_line};
 use crate::service::{Disk, Git, RepoAt, failure, lock, not_run};
 use crate::status::{RepoStatus, parse_status_v2};
 
@@ -349,7 +349,7 @@ impl Git {
     /// Stages what is not staged of `rows`, as the files are now. Answers the ones left out: a
     /// repository of its own would be kept as a link to nowhere, and staging a conflict would call it
     /// resolved.
-    pub fn stage(&self, at: &RepoAt, rows: &[Entry]) -> Result<Vec<Left>, String> {
+    pub fn stage(&self, at: &RepoAt, rows: &[Entry], watch: &Watch) -> Result<Vec<Left>, String> {
         self.gate(&at.root)?;
         let (mut paths, mut left) = (Vec::new(), Vec::new());
         for row in rows.iter().filter(|r| r.is_unstaged() || r.conflict.is_some()) {
@@ -362,7 +362,7 @@ impl Git {
                 }
             }
         }
-        self.over_paths(at, &["add", "-A"], &paths)?;
+        self.over_paths(at, &["add", "-A"], &paths, watch)?;
         Ok(left)
     }
 
@@ -395,7 +395,7 @@ impl Git {
 
     /// Takes back what is staged of `rows`. The files stay as they are. A conflict stays one: this
     /// would only forget it.
-    pub fn unstage(&self, at: &RepoAt, rows: &[Entry]) -> Result<Vec<Left>, String> {
+    pub fn unstage(&self, at: &RepoAt, rows: &[Entry], watch: &Watch) -> Result<Vec<Left>, String> {
         self.gate(&at.root)?;
         let (mut paths, mut left) = (Vec::new(), Vec::new());
         for row in rows.iter().filter(|r| r.is_staged()) {
@@ -407,25 +407,33 @@ impl Git {
             }
         }
         // Not `restore --staged`, which wants a commit to restore from.
-        self.over_paths(at, &["reset", "-q"], &paths)?;
+        self.over_paths(at, &["reset", "-q"], &paths, watch)?;
         Ok(left)
     }
 
     /// Runs `git <verb>` over `paths`, handed over on its stdin: any number of them, one write of the
     /// index, and each a plain name (`*.rs`, `:(top)x`, `-x`). Without one nothing runs: git would
-    /// take the whole checkout.
+    /// take the whole checkout. The long time of a hook: git reads every byte of a new file, through a
+    /// filter too.
     pub(crate) fn over_paths(
         &self,
         at: &RepoAt,
         verb: &[&str],
         paths: &[&str],
+        watch: &Watch,
     ) -> Result<(), String> {
         if paths.is_empty() {
             return Ok(());
         }
-        let list = ["--pathspec-from-file=-", "--pathspec-file-nul"];
-        let args = [&["--literal-pathspecs"], verb, &list].concat();
-        let call = Call { stdin: Some(&nul_ended(paths)), ..Call::new(&args, &at.root, &WRITE) };
+        let from_stdin = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+        let args = [&["--literal-pathspecs"], verb, &from_stdin].concat();
+        let (list, lock) = (nul_ended(paths), at.index_lock());
+        let call = Call {
+            stdin: Some(&list),
+            watch: Some(watch),
+            lock: lock.as_deref(),
+            ..Call::new(&args, &at.root, &HOOKS)
+        };
         let out = self.write(&call).map_err(not_run)?;
         if out.code != 0 {
             return Err(failure(&out.stderr, &format!("git {} failed", verb[0])));
@@ -453,7 +461,7 @@ impl Git {
         if !amend && !merging && !now.entries.iter().any(Entry::is_staged) {
             return Err("Nothing is staged".into());
         }
-        self.record(at, message, amend, &now.status.oid, watch)
+        self.record(at, message, amend, &now, watch)
     }
 
     /// Stages exactly the rows `shown`, none of which is staged yet, and commits them. A file that
@@ -472,7 +480,7 @@ impl Git {
         if now.entries.iter().chain(&shown.entries).any(Entry::is_staged) {
             return Err(STAGED_MOVED.into());
         }
-        let left = self.stage(at, &shown.entries)?;
+        let left = self.stage(at, &shown.entries, watch)?;
         let now = self.changes(at, watch)?;
         let asked: HashSet<&str> = shown
             .entries
@@ -491,7 +499,7 @@ impl Git {
         if !staged.all(|e| is_asked(&e.path) && e.from.as_deref().is_none_or(is_asked)) {
             return Err(STAGED_MOVED.into());
         }
-        let id = self.record(at, message, false, &now.status.oid, watch)?;
+        let id = self.record(at, message, false, &now, watch)?;
         Ok(Committed { id, left })
     }
 
@@ -514,21 +522,18 @@ impl Git {
         if now.status.conflicts > 0 {
             return Err("Resolve the conflicts first".into());
         }
-        let head = |changes: &Changes| (changes.status.branch.clone(), changes.status.oid.clone());
-        if head(&now) != head(shown) {
-            return Err(BRANCH_MOVED.into());
-        }
+        same_head(&now, shown)?;
         Ok(now)
     }
 
-    /// The commit itself. The message goes in on stdin: it stands in no list of processes, and it may
-    /// start with a `#` or a `-`.
+    /// The commit itself, of what `now` has staged on the branch it shows. The message goes in on
+    /// stdin: it stands in no list of processes, and it may start with a `#` or a `-`.
     fn record(
         &self,
         at: &RepoAt,
         message: &str,
         amend: bool,
-        before: &str,
+        now: &Changes,
         watch: &Watch,
     ) -> Result<String, String> {
         let args = ["commit", "-F", "-", "--cleanup=whitespace", "--amend"];
@@ -538,13 +543,19 @@ impl Git {
             watch: Some(watch),
             ..Call::new(args, &at.root, &HOOKS)
         };
-        match self.write(&call) {
+        // Whoever held the index may have committed or staged something.
+        let still = || {
+            let then = self.changes(at, watch)?;
+            same_head(&then, now)?;
+            if same_staged(&then, now) { Ok(()) } else { Err(STAGED_MOVED.to_owned()) }
+        };
+        match self.write_while(&call, still)? {
             Ok(out) if out.code == 0 => Ok(self.head(at).unwrap_or_default()),
             Ok(out) => Err(why_no_commit(&out)),
             // Ended while it ran. A commit it made before that stands: then only what comes behind
             // one (a hook) did not end.
             Err(failed) => match self.head(at) {
-                Some(id) if id != before => Ok(id),
+                Some(id) if id != now.status.oid => Ok(id),
                 _ => Err(not_run(failed)),
             },
         }
@@ -588,6 +599,12 @@ impl Failure {
 /// The list git reads on its stdin.
 pub(crate) fn nul_ended(paths: &[&str]) -> Vec<u8> {
     paths.iter().flat_map(|path| [path.as_bytes(), b"\0"].concat()).collect()
+}
+
+/// `Err` where the two were read on another branch or at another commit.
+fn same_head(a: &Changes, b: &Changes) -> Result<(), String> {
+    let head = |changes: &Changes| (changes.status.branch.clone(), changes.status.oid.clone());
+    if head(a) == head(b) { Ok(()) } else { Err(BRANCH_MOVED.into()) }
 }
 
 /// Whether both have the same versions of the same files staged.
@@ -769,15 +786,22 @@ mod tests {
     fn a_step_over_no_file_never_reaches_git() {
         // `git add -A` and `git reset` without a path take the whole checkout.
         let (git, at, calls) = make(|_| ok(""));
+        let watch = Watch::default();
         let staged = parse(&raw(&[&changed("M.", "a.rs")])).entries;
         let conflict = "u UU N... 100644 100644 100644 100644 aaa bbb ccc both.rs";
         let conflict = parse(&raw(&[conflict])).entries;
         let unreadable = parse(&raw(&["? b\u{fffd}.rs", &changed("M.", "\u{fffd}")])).entries;
-        assert_eq!(git.stage(&at, &staged), Ok(vec![]));
-        assert_eq!(git.stage(&at, &conflict), Ok(vec![Left::new("both.rs", CONFLICT)]));
-        assert_eq!(git.unstage(&at, &conflict), Ok(vec![]));
-        assert_eq!(git.stage(&at, &unreadable), Ok(vec![Left::new("b\u{fffd}.rs", BAD_NAME)]));
-        assert_eq!(git.unstage(&at, &unreadable), Ok(vec![Left::new("\u{fffd}", BAD_NAME)]));
+        assert_eq!(git.stage(&at, &staged, &watch), Ok(vec![]));
+        assert_eq!(git.stage(&at, &conflict, &watch), Ok(vec![Left::new("both.rs", CONFLICT)]));
+        assert_eq!(git.unstage(&at, &conflict, &watch), Ok(vec![]));
+        assert_eq!(
+            git.stage(&at, &unreadable, &watch),
+            Ok(vec![Left::new("b\u{fffd}.rs", BAD_NAME)])
+        );
+        assert_eq!(
+            git.unstage(&at, &unreadable, &watch),
+            Ok(vec![Left::new("\u{fffd}", BAD_NAME)])
+        );
         assert_eq!(calls.lock().unwrap().len(), 0);
     }
 

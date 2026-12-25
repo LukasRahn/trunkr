@@ -10,7 +10,7 @@ use crate::changes::{self, BAD_NAME, Conflict, Entry, EntryKind};
 use crate::discard::is_plain_path;
 use crate::preflight;
 use crate::remote::{Ended, why};
-use crate::run::{Call, HOOKS, SCAN};
+use crate::run::{Call, Failed, HOOKS, SCAN, Watch};
 use crate::service::{Disk, Git, RepoAt, failure, not_run};
 
 /// The most a file read here may hold: a list of picks has a line for each commit.
@@ -249,9 +249,11 @@ impl Git {
     /// Takes the operation `shown` one step on, over or back, if it is still where it was.
     pub fn go(&self, at: &RepoAt, shown: &Operation, how: Go) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        if self.operation(at).as_ref() != Some(shown) {
-            return Err(MOVED_ON.into());
-        }
+        let still = || match self.operation(at) {
+            Some(now) if now == *shown => Ok(()),
+            _ => Err(MOVED_ON.to_owned()),
+        };
+        still()?;
         let how = match how {
             Go::On if self.has_conflicts(at) => return Err("Resolve the conflicts first".into()),
             Go::On => "--continue",
@@ -259,7 +261,9 @@ impl Git {
             Go::Back => "--abort",
         };
         let command = shown.kind.command();
-        let out = self.write(&Call::new(&[command, how], &at.root, &HOOKS)).map_err(not_run)?;
+        let args = [command, how];
+        let call = Call::new(&args, &at.root, &HOOKS);
+        let out = self.write_while(&call, still)?.map_err(not_run)?;
         match self.operation(at) {
             None => Ok(Ended::Done),
             // At the next commit.
@@ -310,7 +314,7 @@ impl Git {
             (Choice::AsItIs, Conflict::DeletedThere) if !there => Some("--ours"),
             _ => None,
         };
-        let one = |verb: &[&str]| self.over_paths(at, verb, path);
+        let one = |verb: &[&str]| self.over_paths(at, verb, path, &Watch::default());
         let branch = now.status.branch;
         if side.is_some() || choice == Choice::Delete {
             if shown.kind != EntryKind::File {

@@ -326,7 +326,7 @@ fn a_merge_is_resolved_side_by_side_and_committed() {
     assert_eq!(here.read("a.txt"), "half resolved by hand\n");
     let again = here.git.resolve(&here.at, &shown, Choice::Ours, true).unwrap_err();
     assert_eq!(again, "This file changed. Look again");
-    here.git.stage(&here.at, &here.rows(&["a.txt"])).unwrap();
+    here.git.stage(&here.at, &here.rows(&["a.txt"]), &Watch::default()).unwrap();
     assert_eq!(resolve(here, "gone.txt", Choice::Delete), Ok(Resolved::Done));
     assert!(!here.has("gone.txt"));
     let commit = |here: &Checkout| {

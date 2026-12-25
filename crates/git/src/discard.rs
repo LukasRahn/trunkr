@@ -178,7 +178,7 @@ impl Git {
             return nothing(&left);
         }
         // From here on they are new files.
-        self.over_paths(at, &["reset", "-q"], &added)?;
+        self.over_paths(at, &["reset", "-q"], &added, &Watch::default())?;
 
         // The list is on the disk before the first file moves.
         let mut shelf = Shelf::make(at, now.status.branch.clone(), items)
@@ -216,7 +216,12 @@ impl Git {
         // The long time of a hook: a filter may fetch the file from a server first, and git ended
         // half way would leave half a file.
         let list = nul_ended(&paths);
-        let call = Call { stdin: Some(&list), ..Call::new(&CHECKOUT, &at.root, &HOOKS) };
+        let lock = at.index_lock();
+        let call = Call {
+            stdin: Some(&list),
+            lock: lock.as_deref(),
+            ..Call::new(&CHECKOUT, &at.root, &HOOKS)
+        };
         let ran = self.write(&call);
         let said = ran.as_ref().map(|out| out.stderr.as_str()).unwrap_or_default();
         let is_error = |line: &str| line.starts_with("fatal:") || line.starts_with("error:");

@@ -6,7 +6,7 @@
 //! never from the remote's default branch.
 
 use crate::changes::BRANCH_MOVED;
-use crate::run::{Call, Failed, HOOKS, LOCAL, Opts, Output, SCAN, Watch, one_line};
+use crate::run::{Call, Failed, HOOKS, LOCAL, Output, SCAN, Watch, one_line};
 use crate::service::{Git, RepoAt, failure, not_run};
 
 /// The branch itself, what it follows and where git would push it, each with how far apart they are.
@@ -383,18 +383,9 @@ impl Git {
     pub fn fetch(&self, at: &RepoAt, remote: Option<&str>, watch: &Watch) -> Result<(), String> {
         self.gate(&at.root)?;
         let from = remote.map_or(vec!["--all"], |remote| vec!["--", remote]);
-        let opts = self.net(&at.root);
-        self.over(at, &[&["fetch", "--prune"], &from[..]].concat(), &opts, watch)
-    }
-
-    /// One call that has nothing to answer but that it worked.
-    fn over(&self, at: &RepoAt, args: &[&str], opts: &Opts, watch: &Watch) -> Result<(), String> {
-        let call = Call { watch: Some(watch), ..Call::new(args, &at.root, opts) };
-        let out = self.write(&call).map_err(not_run)?;
-        if out.code != 0 {
-            return Err(why(&out.stderr, &format!("git {} failed", args[0])));
-        }
-        Ok(())
+        let (args, opts) = ([&["fetch", "--prune"], &from[..]].concat(), self.net(&at.root));
+        let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &opts) };
+        worked("fetch", self.write(&call))
     }
 
     /// Whether `branch` is still the one checked out: a fetch or a question may take a while, and an
@@ -419,7 +410,9 @@ impl Git {
             (_, 0) => Ok(Pulled::UpToDate),
             (0, new) => {
                 let args = ["merge", "--ff-only", from];
-                self.over(at, &args, &HOOKS, &Watch::default()).map(|()| Pulled::New(new))
+                let call = Call::new(&args, &at.root, &HOOKS);
+                let ran = self.write_while(&call, || self.still_on(at, branch))?;
+                worked("merge", ran).map(|()| Pulled::New(new))
             }
             _ => Ok(Pulled::Apart(apart)),
         }
@@ -437,11 +430,12 @@ impl Git {
 
     fn join(&self, at: &RepoAt, branch: &str, args: &[&str]) -> Result<Ended, String> {
         self.gate(&at.root)?;
-        if let Some(open) = self.operation(at) {
-            return Err(open.kind.finish_first().into());
-        }
-        self.still_on(at, branch)?;
-        let out = self.write(&Call::new(args, &at.root, &HOOKS)).map_err(not_run)?;
+        let still = || match self.operation(at) {
+            Some(open) => Err(open.kind.finish_first().into()),
+            None => self.still_on(at, branch),
+        };
+        still()?;
+        let out = self.write_while(&Call::new(args, &at.root, &HOOKS), still)?.map_err(not_run)?;
         if out.code == 0 {
             return Ok(Ended::Done);
         }
@@ -554,6 +548,12 @@ impl Git {
             let _ = self.fetch(at, Some(remote), &Watch::default());
         }
     }
+}
+
+/// What came of the call `git <verb>`, which has nothing to answer but that it worked.
+fn worked(verb: &str, ran: Result<Output, Failed>) -> Result<(), String> {
+    let out = ran.map_err(not_run)?;
+    if out.code == 0 { Ok(()) } else { Err(why(&out.stderr, &format!("git {verb} failed"))) }
 }
 
 /// What `git push --porcelain` says about the one ref it was given: a flag, the ref at both ends and
