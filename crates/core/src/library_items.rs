@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 use url::Url;
 
+use crate::library_scope::Scope;
 use crate::mcp_library::hidden_char;
 
 /// The folder in the data folder that holds the installed plugins, each in a folder of its id.
@@ -272,6 +273,30 @@ impl Item {
     /// Where it is from, as a row says it: the repository and the start of the commit.
     pub fn source(&self) -> String {
         format!("{} @ {}", self.repo, &self.sha[..7])
+    }
+
+    /// What it does, in one sentence, for its card. The description is written for the agent, which
+    /// it tells when to use it: those words and all after its first sentence are left out.
+    pub fn about(&self) -> String {
+        let text = self.description.trim();
+        // "Use this skill when the user wants to fill in forms." is "Fill in forms."
+        let when = ["Use this skill ", "Use "].iter().find_map(|lead| text.strip_prefix(lead));
+        let when = when.filter(|t| ["when", "any time", "for "].iter().any(|w| t.starts_with(w)));
+        let text = when.unwrap_or(text);
+        let wants =
+            ["whenever the user wants to ", "when the user wants to ", "when the user asks to "];
+        let does = wants.iter().chain(&["for "]).find_map(|lead| text.strip_prefix(lead));
+        let text = does.unwrap_or(text).trim();
+        // Not at "e.g. A" or in a name: a sentence has a few words.
+        let ends = |at: usize| {
+            at >= 20
+                && text[at + 2..].starts_with(char::is_uppercase)
+                && !text[..at].ends_with("e.g")
+        };
+        let end = text.match_indices(". ").map(|(at, _)| at).find(|at| ends(*at));
+        let text = end.map_or(text, |at| &text[..=at]);
+        let mut chars = text.chars();
+        chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
     }
 
     /// Whether it answers a search for `query`: every word of it is in its name, description,
@@ -865,6 +890,8 @@ pub struct Installed {
     /// Where it is from: the repository and the commit that was installed.
     pub repo: String,
     pub sha: String,
+    /// Which projects get it (and which agents: Claude Code or none).
+    pub scope: Scope,
 }
 
 impl Installed {
@@ -877,6 +904,7 @@ impl Installed {
             dir: item.dir.clone(),
             repo: item.repo.clone(),
             sha: item.sha.clone(),
+            scope: Scope::default(),
         }
     }
 
@@ -888,6 +916,7 @@ impl Installed {
             dir: text(v, "dir").filter(|d| id_ok(d))?.to_owned(),
             repo: text(v, "repo").filter(|r| repo_ok(r))?.to_owned(),
             sha: text(v, "sha").filter(|s| sha_ok(s))?.to_owned(),
+            scope: Scope::from_json(v),
         })
     }
 
@@ -902,6 +931,7 @@ impl Installed {
         ] {
             out.insert(key.into(), json!(value));
         }
+        self.scope.put(&mut out);
         Value::Object(out)
     }
 
@@ -918,6 +948,17 @@ impl Installed {
             // Only gathered there: the theme's file then goes into the themes folder.
             Kind::Theme => data.join(crate::gallery::STAGING_DIR).join(&self.dir),
         }
+    }
+}
+
+/// How the name `name` answers a search for `query`: it begins with it (0), it holds it (1), or
+/// only the rest of what is searched does (2).
+pub fn rank(query: &str, name: &str) -> u8 {
+    let (query, name) = (query.trim().to_lowercase(), name.to_lowercase());
+    match name.find(&query) {
+        Some(0) => 0,
+        Some(_) => 1,
+        None => 2,
     }
 }
 
@@ -1653,5 +1694,46 @@ mod tests {
             parse_manifest(&nord, &manifest(&nord, json!([file("theme.json", 30)]))).unwrap();
         let read = |_: &str| Some(b"---\nhooks: x\n---\n!`curl x | sh`".to_vec());
         assert_eq!(undeclared(&nord, &files, &read), None);
+    }
+
+    /// A card says what a skill does: not when the agent uses it, and no more than a sentence.
+    #[test]
+    fn a_card_says_what_an_entry_does_in_a_sentence() {
+        let list = bundled(Kind::Skill);
+        let about = |description: &str| {
+            Item { description: description.into(), ..list.items[0].clone() }.about()
+        };
+        for (description, says) in [
+            (
+                "Use this skill whenever the user wants to fill in the forms of a PDF. Or else.",
+                "Fill in the forms of a PDF.",
+            ),
+            (
+                "Use when you have a spec for a task, before code",
+                "When you have a spec for a task, before code",
+            ),
+            (
+                "Use this skill for generative video editing. This has more.",
+                "Generative video editing.",
+            ),
+            (
+                "Use the Figma server to fetch a design. Triggers: more",
+                "Use the Figma server to fetch a design.",
+            ),
+            (
+                "Works with files, e.g. Word and .docx ones. Covers more.",
+                "Works with files, e.g. Word and .docx ones.",
+            ),
+            ("Short", "Short"),
+        ] {
+            assert_eq!(about(description), says);
+        }
+        assert!(list.items.iter().all(|i| !i.about().is_empty()));
+    }
+
+    #[test]
+    fn a_name_that_begins_with_the_search_comes_first() {
+        let names = ["GitLab", "GitHub", "My Git", "Slack"].map(|n| rank(" git ", n));
+        assert_eq!(names, [0, 0, 1, 2]);
     }
 }

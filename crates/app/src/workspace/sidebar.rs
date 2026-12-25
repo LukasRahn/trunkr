@@ -211,7 +211,8 @@ impl Workspace {
             .children(self.hidden_rows(&tabs, &t, cx));
         self.keep_active_in_view(cx);
         let list = trunkr_ui::ScrollArea::new("sidebar-list", &self.sidebar.scroll).child(rows);
-        let library = Flags::this_build().mcp_library.then(|| library_row(&t, cx));
+        let library =
+            Flags::this_build().mcp_library.then(|| library_row(self.on_library(), &t, cx));
         let foot = div().flex_none().p(px(LIST_PAD)).children(library).child(
             div()
                 .relative()
@@ -668,12 +669,12 @@ fn row(
 }
 
 /// The way to the Library, at the foot.
-fn library_row(t: &ChromeTheme, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    row("library-row", 0, None, false, t)
+fn library_row(shows: bool, t: &ChromeTheme, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    row("library-row", 0, shows.then_some(t.bg_active), false, t)
         .debug_selector(|| "library-row".into())
         .cursor_pointer()
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.open_mcp_library(&super::settings::OpenMcpLibrary, window, cx)
+            this.show_library(None, window, cx);
         }))
         .child(icon(icons::NAV_LIBRARY, tokens::ICON).text_color(hsla(t.text_faint)))
         .child(name("Library".into()))

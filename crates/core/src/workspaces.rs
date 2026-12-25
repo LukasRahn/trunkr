@@ -6,7 +6,6 @@
 //! `pinned` and `hidden` are `true` or absent, never `false` (a `false` would read as an edit to
 //! the merge); readers test `== true`, so a malformed value from a peer never counts.
 
-use crate::mcp_library;
 use crate::shell::PaneLaunch;
 use crate::tree::{Node, children, is_split};
 use crate::wizard::MAX_GRID;
@@ -177,8 +176,8 @@ pub fn saved_grid(w: &Value) -> (usize, usize) {
     (side("rows"), side("cols"))
 }
 
-/// The shell, run-on-open command and choice of MCP servers workspace `id` gives its panes: the
-/// level between a pane's own picks and the settings. Nothing from a workspace that is gone.
+/// The shell and run-on-open command workspace `id` gives its panes: the level between a pane's
+/// own picks and the settings. Nothing from a workspace that is gone.
 pub fn launch_of(config: &Config, id: &str) -> PaneLaunch {
     let w = find(config, id);
     let pick = |key: &str| {
@@ -188,8 +187,7 @@ pub fn launch_of(config: &Config, id: &str) -> PaneLaunch {
     PaneLaunch {
         shell: pick("shell"),
         start_command: pick("startCommand"),
-        // Its choice of MCP servers (#631) is this device's, in the settings, not the workspace's.
-        mcp_servers: w.and_then(|_| mcp_library::workspace_choice(config.get("settings"), id)),
+        project: w.map(|_| id.to_owned()).into_iter().collect(),
         ..PaneLaunch::default()
     }
 }
@@ -402,7 +400,8 @@ mod tests {
             (a.shell.as_deref(), a.start_command.as_deref()),
             (Some("wsl"), Some("npm run dev"))
         );
-        assert_eq!(launch_of(&config, "b"), PaneLaunch::default());
+        let b = PaneLaunch { project: vec!["b".into()], ..PaneLaunch::default() };
+        assert_eq!(launch_of(&config, "b"), b);
         assert_eq!(launch_of(&config, "gone"), PaneLaunch::default());
     }
 

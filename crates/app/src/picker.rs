@@ -35,6 +35,7 @@ use trunkr_ui::{
 
 use crate::config::AppConfig;
 use crate::icons::PaneMark;
+use crate::workspace::library;
 use crate::workspace::projects::{ShowProject, ShowWorktree};
 use crate::workspace::{
     AddProject, CloneRepository, ClosePane, CloseTab, EvenPanes, FindInPane, FlipSplit, GitFetch,
@@ -508,6 +509,11 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "sftp" => Box::new(crate::sftp::OpenSftp),
         "port-forwards" => Box::new(crate::port_forward::OpenPortForwards),
         "browser-pane" => Box::new(SplitBrowser),
+        "library" => Box::new(library::OpenLibrary),
+        "library-servers" => Box::new(library::OpenServers),
+        "library-skills" => Box::new(library::OpenSkills),
+        "library-plugins" => Box::new(library::OpenPlugins),
+        "library-import" => Box::new(library::ImportServers),
         _ => return None,
     };
     Some(action)

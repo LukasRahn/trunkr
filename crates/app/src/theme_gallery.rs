@@ -1,12 +1,12 @@
 //! The gallery's themes in the app (#942, flag `GALLERY`; the rules are
-//! `trunkr_core::gallery`'s): the signed list the library's page shows, and a theme's Try,
+//! `trunkr_core::gallery`'s): the signed list Appearance shows, and a theme's Try,
 //! install, update and removal.
 //!
 //! The list is the one this build ships until a look at the website brings one with a valid
 //! signature and a serial no lower than any taken here ([`accept`]). That one is kept in the data
-//! folder beside its signature and checked again when the Themes part first shows in a run, so a
-//! file put there by hand counts for nothing. A look happens when the Themes part shows, at most once an hour after that,
-//! and on Refresh.
+//! folder beside its signature and checked again when its themes first show in a run, so a file put
+//! there by hand counts for nothing. A look happens when they show, at most once an hour after
+//! that, and on Refresh.
 //!
 //! A theme's file is fetched by the library's own [`fetch_into`] (its manifest pinned by the list,
 //! the file by the manifest) into `<data>/.gallery`, where the themes folder's watcher does not
@@ -112,8 +112,8 @@ fn kept_files(cx: &App) -> Option<(PathBuf, PathBuf)> {
     Some((data.join(gallery::CATALOG_FILE), data.join(gallery::SIG_FILE)))
 }
 
-/// The Themes part showed: the list is there from now on (the kept one while it checks out, else
-/// the one this build ships), and the website is looked at when the last look is old.
+/// The gallery's themes showed: the list is there from now on (the kept one while it checks out,
+/// else the one this build ships), and the website is looked at when the last look is old.
 pub fn open(cx: &mut App) {
     if !cx.has_global::<Shelf>() {
         open_with(cx, &UpdateKeys::gallery());
@@ -419,8 +419,9 @@ pub fn try_theme(
     .detach();
 }
 
-/// A debug build's sample for a screenshot of the Themes part: every built-in theme as the
-/// gallery shows one (`--actions settings::OpenGalleryThemes,settings::GallerySample`). Its
+/// A debug build's sample for a screenshot of the gallery: every built-in theme as the
+/// gallery shows one (with Settings open, `--actions
+/// settings::OpenGalleryThemes,settings::GallerySample`). Its
 /// entries pin nothing that exists, so none of them installs.
 #[cfg(debug_assertions)]
 mod sample {

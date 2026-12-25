@@ -24,6 +24,7 @@ mod helpers;
 mod hints;
 mod home;
 mod host_paste;
+pub(crate) mod library;
 mod limits;
 mod memory;
 mod messages;
@@ -370,6 +371,8 @@ pub struct Workspace {
     boot: Boot,
     /// Home's page, built once and shown again: what it holds lives across shows.
     home: Entity<home::Home>,
+    /// The Library's page, made when it first shows and kept from then on.
+    library: Option<Entity<library::LibraryPage>>,
     /// The pane whose name is being typed in its header, and the field. While it is up, no
     /// workspace chord acts.
     renaming: Option<Rename>,
@@ -780,6 +783,7 @@ impl Workspace {
                 let workspace = cx.weak_entity();
                 cx.new(|cx| home::Home::new(workspace, window, cx))
             },
+            library: None,
             renaming: None,
             open: Open::default(),
             autosave: Autosave { saver, ..Default::default() },
@@ -2646,6 +2650,7 @@ pub(crate) fn picker_flags() -> Vec<Flag> {
     let mut flags = vec![Flag::Sftp];
     flags.extend(on.browser_pane.then_some(Flag::BrowserPane));
     flags.extend(on.port_forwards.then_some(Flag::PortForwards));
+    flags.extend(on.mcp_library.then_some(Flag::Library));
     flags
 }
 
@@ -2678,8 +2683,7 @@ impl Workspace {
             .on_action(cx.listener(Self::open_account_settings))
             .on_action(cx.listener(Self::open_sync_settings))
             .on_action(cx.listener(Self::open_admin_settings))
-            .on_action(cx.listener(Self::open_mcp_library))
-            .on_action(cx.listener(Self::workspace_mcp_servers))
+            .on_action(cx.listener(Self::open_tools_settings))
             .on_action(cx.listener(Self::restart_to_update))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
@@ -2734,6 +2738,7 @@ impl Workspace {
             .on_action(cx.listener(Self::flip_split))
             .on_action(cx.listener(Self::next_waiting))
             .on_action(cx.listener(Self::open_block_pane_action))
+            .map(|d| self.with_library(d, cx))
             .when(cfg!(debug_assertions), |d| {
                 #[cfg(debug_assertions)]
                 let d = d

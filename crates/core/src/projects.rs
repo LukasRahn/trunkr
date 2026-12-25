@@ -10,7 +10,6 @@ use serde_json::{Map, Value, json};
 use crate::browser_pane::needs_no_shell;
 use crate::home::{inside, path_key, same_path};
 use crate::js::js_truthy;
-use crate::mcp_library::workspace_choice;
 use crate::pane_names::is_first_name;
 use crate::path_links::{effective_path, set_path_link, ws_link_key};
 use crate::sftp::visible_name;
@@ -610,19 +609,14 @@ pub fn free_name(name: &str, taken: &[&str]) -> String {
 /// What the panes of a tab take from the level above their own picks. `own` is the saved entry the
 /// tab shows, `ids` all entries of its project, the lead first; both empty for a loose tab. The
 /// shell and the start command are the entry's own; a tab without one takes the lead's shell and
-/// no command. The choice of MCP servers is the project's: a server one of its entries left out
-/// reaches none of its panes.
+/// no command. What of the Library it gets is the project's, so it carries all of `ids`.
 pub fn launch_of(config: &Config, own: Option<&str>, ids: &[String]) -> PaneLaunch {
     let entry = own.or(ids.first().map(String::as_str));
     let mut launch = entry.map(|id| workspaces::launch_of(config, id)).unwrap_or_default();
     if own.is_none() {
         launch.start_command = None;
     }
-    let settings = config.get("settings");
-    launch.mcp_servers = ids
-        .iter()
-        .filter_map(|id| workspace_choice(settings, id))
-        .reduce(|both, next| both.into_iter().filter(|server| next.contains(server)).collect());
+    launch.project = ids.to_vec();
     launch
 }
 
@@ -1080,20 +1074,16 @@ mod tests {
         lead["startCommand"] = json!("npm run dev");
         let mut agents = entry("agents", "/code/shop");
         agents["startCommand"] = json!("claude");
-        let mut c = workspaces(vec![lead, agents]);
-        c.insert(
-            "settings".into(),
-            json!({"mcpWorkspaces": {"shop": ["docs", "git"], "agents": ["git", "time"]}}),
-        );
+        let c = workspaces(vec![lead, agents]);
         let ids = ["shop".to_owned(), "agents".to_owned()];
         let picks = |own: Option<&str>, ids: &[String]| {
             let l = launch_of(&c, own, ids);
-            (l.shell, l.start_command, l.mcp_servers)
+            (l.shell, l.start_command, l.project)
         };
-        // What one of the two left out reaches neither.
-        let servers = Some(vec!["git".to_owned()]);
-        assert_eq!(picks(Some("agents"), &ids), (None, Some("claude".into()), servers.clone()));
-        assert_eq!(picks(None, &ids), (Some("wsl".into()), None, servers));
+        // The Library goes by the whole project, whichever of its entries the tab shows.
+        let project = ids.to_vec();
+        assert_eq!(picks(Some("agents"), &ids), (None, Some("claude".into()), project.clone()));
+        assert_eq!(picks(None, &ids), (Some("wsl".into()), None, project));
         assert_eq!(launch_of(&c, None, &[]), PaneLaunch::default());
     }
 

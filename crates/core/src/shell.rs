@@ -437,10 +437,10 @@ pub struct PaneLaunch {
     pub ssh: Option<serde_json::Value>,
     /// Its tmux session id (`sshSession`), made once for every ssh pane and kept with the leaf.
     pub ssh_session: Option<String>,
-    /// A workspace's level only (#631): the MCP library's servers its agents get, by id
-    /// (`mcp_library::workspace_choice`); `None`: every server that is switched on. A pane has
-    /// no choice of its own.
-    pub mcp_servers: Option<Vec<String>>,
+    /// A tab's level only: the ids of all entries of its project, the first one leading; none
+    /// for a tab outside every project. What of the Library its agents get goes by them
+    /// ([`crate::library_scope::Scope::in_project`]).
+    pub project: Vec<String>,
 }
 
 impl PaneLaunch {
@@ -463,8 +463,8 @@ impl PaneLaunch {
             // Any value JavaScript takes for true (`if (req.ssh)`) is a target.
             ssh: leaf.get("ssh").filter(|v| js_truthy(v)).cloned(),
             ssh_session: text("sshSession").filter(|s| !s.is_empty()).map(Into::into),
-            // A workspace's, never a leaf's.
-            mcp_servers: None,
+            // The tab's, never a leaf's.
+            project: Vec::new(),
         }
     }
 
@@ -915,7 +915,7 @@ mod tests {
             account: Some("acc-1".into()),
             ssh: Some(serde_json::json!({"kind": "profile", "id": "p"})),
             ssh_session: Some("abcd1234".into()),
-            mcp_servers: None,
+            project: Vec::new(),
         };
         let child = pane.split();
         assert_eq!(child.shell.as_deref(), Some("cmd"));

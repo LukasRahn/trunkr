@@ -71,9 +71,8 @@ shot() {
   wait "$pid" || true
 }
 
-open=settings::OpenMcpLibrary
-shot 30 --actions "$open,settings::InstallLibraryItem={\"kind\":\"skill\",\"id\":\"anthropics-pdf\"}" --keys enter
-shot 30 --actions "$open,settings::InstallLibraryItem={\"kind\":\"plugin\",\"id\":\"commit-commands\"}" --keys enter
+shot 30 --actions "library::InstallItem={\"kind\":\"skill\",\"id\":\"anthropics-pdf\"}" --keys enter
+shot 30 --actions "library::InstallItem={\"kind\":\"plugin\",\"id\":\"commit-commands\"}" --keys enter
 {
   echo "== files in the data folder"
   (cd "$data" && find "$skills" "$plugins" -type f 2>&1 | sort)

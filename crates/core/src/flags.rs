@@ -54,15 +54,15 @@ pub const PORT_FORWARDS: FlagState = FlagState::On;
 pub const AGENT_TOOLS: FlagState = FlagState::On;
 
 /// The MCP library (#629, `trunkr_core::mcp_library`): MCP servers installed once in Trunkr
-/// (Settings, "MCP library"), which every agent started here then has, picked from a catalog that
-/// ships with the app and is fetched from the website; with its skills and Claude Code plugins
-/// (#637, `trunkr_core::library_items`).
+/// (its Library page), which every agent started here then has, picked from a catalog that ships
+/// with the app and is fetched from the website; with its skills and Claude Code plugins (#637,
+/// `trunkr_core::library_items`).
 ///
 /// `On` since #630. It runs programs a list names, only after the
 /// user's click on a dialog that shows the command with every variable it sets. Gated at every way
-/// in: Settings lists the page only under it, the launcher hands a pane no server, skill or plugin
-/// without it, the helper has no `--mcp-run` mode, the app answers no helper asking for a server,
-/// and no list is ever fetched. Off, a pane's spawn is byte for byte what it was.
+/// in: the sidebar and Ctrl+K have the page only under it, the launcher hands a pane no server,
+/// skill or plugin without it, the helper has no `--mcp-run` mode, the app answers no helper asking
+/// for a server, and no list is ever fetched. Off, a pane's spawn is byte for byte what it was.
 pub const MCP_LIBRARY: FlagState = FlagState::On;
 
 /// Terminals that outlive the app (#765, `crates/holder`): each pane's program runs in a
@@ -99,11 +99,11 @@ pub const ACTIVITY_CALENDAR: FlagState = FlagState::On;
 /// question shows.
 pub const MEMORY_SYNC: FlagState = FlagState::On;
 
-/// The gallery (#942, `trunkr_core::gallery`): themes the user's agents share, offered on the
-/// library's page from a signed list, with a picture, Try and Install.
+/// The gallery (#942, `trunkr_core::gallery`): themes the user's agents share, offered in
+/// Settings' Appearance from a signed list, with a picture, Try and Install.
 ///
 /// `Dev` until the gallery's repository and its signed list are there.
-/// Gated at the one way in: the library's page shows no Themes part without it, so nothing asks
+/// Gated at the one way in: Appearance shows no gallery without it, so nothing asks
 /// the website for the gallery's list.
 pub const GALLERY: FlagState = FlagState::Dev;
 
