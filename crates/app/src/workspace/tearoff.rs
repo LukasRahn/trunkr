@@ -272,7 +272,7 @@ impl Workspace {
         self.panes.get(&pane)?;
         let frame = crate::theme::frame(cx);
         Some(DetachedHeader {
-            kind: self.agent_mark_of(pane, cx).unwrap_or(PaneMark::Icon(icons::SHELL)),
+            kind: self.pane_mark(pane, cx),
             colour: self.session_colour(pane),
             name: self.pane_label(pane),
             hint: self.hint_of(pane),

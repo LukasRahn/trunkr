@@ -81,7 +81,7 @@ impl Workspace {
         let ended = self
             .ssh_ended_look(id)
             .map(|ended| ssh_exit::render_ssh_ended(ended, id, cx.weak_entity(), &t, cx));
-        let kind = self.agent_mark_of(id, cx).unwrap_or(PaneMark::Icon(icons::SHELL));
+        let kind = self.pane_mark(id, cx);
         let header = self.render_header(id, look, kind, self.pane_label(id), &t, cx);
         let card = div()
             .id(("card", id))
@@ -241,6 +241,8 @@ impl Workspace {
                 if let Some(focused) = focused {
                     window.focus(&focused, cx);
                 }
+                // Else the window's own focus takes the keys from the pane once this is over.
+                window.prevent_default();
             }),
         )
         .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<PaneDrag>, _, cx| {
@@ -1074,6 +1076,33 @@ mod tests {
             let now = (bounds("pane-title", id, cx), bounds("pane-mark", id, cx));
             assert_eq!(now, at_rest, "at {w} px the hover moved something");
         }
+    }
+
+    /// WHEN a pane's header is pressed THEN the pane has the keyboard, and WHEN its name is being
+    /// typed THEN a press into the field leaves the keys there.
+    #[gpui::test]
+    fn a_press_on_a_header_gives_its_pane_the_keys(cx: &mut TestAppContext) {
+        let (view, cx) = two_panes(cx);
+        draw(cx);
+        let has_keys = |id: PaneId, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let handle = view.read(cx).panes[&id].view.read(cx).focus_handle().clone();
+                handle.is_focused(window)
+            })
+        };
+        for id in [1, 2] {
+            let header = bounds("pane-title", id, cx).center();
+            cx.simulate_click(header, NONE);
+            draw(cx);
+            assert!(has_keys(id, cx), "pane {id} is active without the keys");
+        }
+        cx.update(|window, cx| view.update(cx, |ws, cx| ws.begin_rename(2, window, cx)));
+        draw(cx);
+        let field = bounds("pane-rename", 2, cx).center();
+        cx.simulate_click(field, NONE);
+        draw(cx);
+        assert!(!has_keys(2, cx), "the press took the keys from the name being typed");
+        assert!(cx.update(|_, cx| view.read(cx).renames(2)), "the press ended the typing");
     }
 
     /// WHEN a double-click on a pane's name renames it THEN the field has room to type in, and the
