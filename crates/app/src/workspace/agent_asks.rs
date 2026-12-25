@@ -2066,6 +2066,11 @@ impl Workspace {
                         create.name
                     ));
                 }
+                // Another one may have come since the card.
+                let saved = crate::config::list(cx, "workspaces").len();
+                if saved >= trunkr_core::workspaces::MAX_WORKSPACES {
+                    return Err("Not created: the user's Workspaces list is full".into());
+                }
                 self.create_workspace(create, clicked, window, cx);
                 Ok(format!("workspace {} is created and open in a tab of its own.", create.name))
             }
@@ -2402,7 +2407,7 @@ impl Workspace {
         let profiles = crate::config::list(cx, "sshProfiles");
         let (rows, cols) = trunkr_core::wizard::grid_for_panes(panes.len());
         if workspaces.len() >= trunkr_core::workspaces::MAX_WORKSPACES {
-            // Another one would push the oldest out, on every device: the user's call, not a card's.
+            // Something would have to go for it: the user's call, not a card's.
             return self.refuse(pane, &reply, "The user's Workspaces list is full.");
         }
         // Not a name a pane has, nor two alike (#482): a card's "From" line tells agents apart.
