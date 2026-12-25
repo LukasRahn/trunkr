@@ -246,7 +246,7 @@ impl Git {
                 Some(side) => one(&["checkout", side]),
                 None => one(&["rm", "-q"]),
             })?;
-        } else if !sure && first_mark(at, &shown.path).is_some() {
+        } else if !sure && first_mark(&at.root, &shown.path).is_some() {
             return Ok(Resolved::MarksLeft);
         }
         if choice != Choice::Delete {
@@ -257,13 +257,13 @@ impl Git {
     }
 }
 
-/// The line of the first conflict mark in a file of the checkout, from 1. `None` for none, and for a
-/// file that cannot be read or is too long.
-pub fn first_mark(at: &RepoAt, path: &str) -> Option<u32> {
+/// The line of the first conflict mark in a file of the checkout `root`, from 1. `None` for none, and
+/// for a file that cannot be read or is too long.
+pub fn first_mark(root: &str, path: &str) -> Option<u32> {
     if !is_plain_path(path) {
         return None;
     }
-    let text = preflight::read(&Path::new(&at.root).join(path), MAX_MARKED).ok()?;
+    let text = preflight::read(&Path::new(root).join(path), MAX_MARKED).ok()?;
     let is_mark = |line: &[u8]| line.starts_with(b"<<<<<<< ") || line.starts_with(b">>>>>>> ");
     let line = text.split(|byte| *byte == b'\n').position(is_mark)?;
     u32::try_from(line + 1).ok()

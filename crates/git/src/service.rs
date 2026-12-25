@@ -1216,9 +1216,9 @@ mod tests {
         let (at, watch) = (at_repo(), Watch::default());
         assert_eq!(git.standing(&at, Some("main")).err(), refused);
         assert_eq!(git.fetch(&at, None, &watch).err(), refused);
-        assert_eq!(git.pull(&at, FAR).err(), refused);
-        assert_eq!(git.merge(&at, FAR).err(), refused);
-        assert_eq!(git.rebase(&at, FAR).err(), refused);
+        assert_eq!(git.pull(&at, "main", FAR).err(), refused);
+        assert_eq!(git.merge(&at, "main", FAR).err(), refused);
+        assert_eq!(git.rebase(&at, "main", FAR).err(), refused);
         let to = There {
             full: FAR.into(),
             remote: Some("origin".into()),
@@ -1410,19 +1410,21 @@ mod tests {
         let pull = |counts: &'static str| {
             let (git, calls) = make(&["/repo"], move |args, _| match args {
                 ["rev-list", ..] => ok(counts),
+                ["symbolic-ref", ..] => ok("refs/heads/main\n"),
                 _ => ok(""),
             });
-            (git.pull(&at_repo(), FAR), lines(&calls), calls)
+            (git.pull(&at_repo(), "main", FAR), lines(&calls), calls)
         };
+        let on = "symbolic-ref -q HEAD".to_owned();
         let count = format!("rev-list --left-right --count HEAD...{FAR} --");
         let (pulled, ran, calls) = pull("0\t3\n");
         assert_eq!(pulled, Ok(Pulled::New(3)));
-        assert_eq!(ran, [count.clone(), format!("merge --ff-only {FAR}")]);
-        assert_eq!(calls.lock().unwrap()[1].opts, HOOKS);
+        assert_eq!(ran, [on.clone(), count.clone(), format!("merge --ff-only {FAR}")]);
+        assert_eq!(calls.lock().unwrap()[2].opts, HOOKS);
         assert_eq!(pull("2\t0\n").0, Ok(Pulled::UpToDate));
         let (pulled, ran, _) = pull("2\t3\n");
         assert_eq!(pulled, Ok(Pulled::Apart(Apart { ahead: 2, behind: 3 })));
-        assert_eq!(ran, [count]);
+        assert_eq!(ran, [on, count]);
         assert!(pull("").0.is_err(), "the branch is gone there");
     }
 
@@ -1788,8 +1790,11 @@ mod tests {
     #[test]
     fn the_failure_line_is_cut_and_shows_no_control_character() {
         let hook = format!("remote: \x1b[31mno\x1b[0m \u{202e}exe.txt {}\n", "x".repeat(1000));
-        let (git, _) = make(&["/repo"], move |_, _| fail(1, &hook));
-        let shown = git.merge(&at_repo(), FAR).unwrap_err();
+        let (git, _) = make(&["/repo"], move |args, _| match args {
+            ["symbolic-ref", ..] => ok("refs/heads/main\n"),
+            _ => fail(1, &hook),
+        });
+        let shown = git.merge(&at_repo(), "main", FAR).unwrap_err();
         assert!(shown.starts_with("remote: \u{241b}[31mno"), "{shown}");
         assert!(!shown.chars().any(|c| c.is_control() || c == '\u{202e}'), "{shown}");
         assert_eq!(shown.chars().count(), 301);

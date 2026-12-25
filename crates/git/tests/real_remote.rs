@@ -65,7 +65,7 @@ fn fetch(here: &Checkout) {
 fn pull(here: &Checkout) -> Result<Pulled, String> {
     fetch(here);
     let at = stands(here);
-    here.git.pull(&here.at, &at.pull_from().unwrap().full)
+    here.git.pull(&here.at, at.branch.as_ref().unwrap(), &at.pull_from().unwrap().full)
 }
 
 fn head(here: &Checkout) -> String {
@@ -198,12 +198,15 @@ fn both_sides_with_commits_are_told_apart_merged_and_pushed() {
     assert_eq!(pull(here), Ok(Pulled::Apart(apart)));
     assert_eq!((head(here), open(here)), (before, None), "a pull never merges by itself");
     assert_eq!(stands(here).next_step(), Some(Step::Sync(apart)));
-    assert_eq!(here.git.merge(&here.at, "refs/remotes/origin/main"), Ok(Ended::Done));
+    assert_eq!(here.git.merge(&here.at, "main", "refs/remotes/origin/main"), Ok(Ended::Done));
     assert!(here.has("theirs.txt") && here.has("mine.txt"));
     assert_eq!(push(here), Ok(Pushed::Sent));
     // The other one has nothing of its own: that comes in as it is.
     assert_eq!(pull(&other), Ok(Pulled::New(2)));
     assert_eq!(pull(&other), Ok(Pulled::UpToDate));
+    // An agent switched while the fetch ran: nothing lands on its branch.
+    let moved = other.git.pull(&other.at, "another", "refs/remotes/origin/main").unwrap_err();
+    assert_eq!(moved, "The branch moved on. Look again");
     // A file that is not committed is never written over.
     here.write("mine.txt", "more\n");
     here.commit("more");
@@ -304,11 +307,11 @@ fn two_ways(parent: &Path) -> Checkout {
 fn a_merge_is_resolved_side_by_side_and_committed() {
     let tmp = tempfile::tempdir().unwrap();
     let here = &two_ways(tmp.path());
-    assert_eq!(here.git.merge(&here.at, "refs/heads/main"), Ok(Ended::Stopped(None)));
+    assert_eq!(here.git.merge(&here.at, "x", "refs/heads/main"), Ok(Ended::Stopped(None)));
     assert_eq!(open(here).unwrap().kind, Kind::Merge);
     assert_eq!(here.states(), ["UU a.txt", "UD gone.txt"]);
     // The marks are still there: that needs a second word.
-    assert_eq!(operation::first_mark(&here.at, "a.txt"), Some(1));
+    assert_eq!(operation::first_mark(&here.at.root, "a.txt"), Some(1));
     assert_eq!(resolve(here, "a.txt", Choice::AsItIs), Ok(Resolved::MarksLeft));
     assert_eq!(here.states(), ["UU a.txt", "UD gone.txt"]);
     let shown = row(here, "a.txt");
@@ -337,7 +340,7 @@ fn a_merge_is_resolved_side_by_side_and_committed() {
 fn a_file_only_one_side_deleted_can_stay() {
     let tmp = tempfile::tempdir().unwrap();
     let here = &two_ways(tmp.path());
-    here.git.merge(&here.at, "refs/heads/main").unwrap();
+    here.git.merge(&here.at, "x", "refs/heads/main").unwrap();
     // Also when it was deleted here by hand in between.
     fs::remove_file(here.dir.join("gone.txt")).unwrap();
     assert_eq!(resolve(here, "gone.txt", Choice::AsItIs), Ok(Resolved::Done));
@@ -351,12 +354,12 @@ fn a_merge_is_taken_back() {
     let tmp = tempfile::tempdir().unwrap();
     let here = &two_ways(tmp.path());
     let before = head(here);
-    here.git.merge(&here.at, "refs/heads/main").unwrap();
+    here.git.merge(&here.at, "x", "refs/heads/main").unwrap();
     let shown = open(here).unwrap();
     let on = here.git.go(&here.at, &shown, Go::On).unwrap_err();
     assert_eq!(on, "Resolve the conflicts first");
     // One of the two is open at a time.
-    let second = here.git.rebase(&here.at, "refs/heads/main").unwrap_err();
+    let second = here.git.rebase(&here.at, "x", "refs/heads/main").unwrap_err();
     assert_eq!(second, "Finish the merge first");
     let moved = Operation { id: "something else".into(), ..shown.clone() };
     let refused = here.git.go(&here.at, &moved, Go::Back).unwrap_err();
@@ -371,7 +374,7 @@ fn in_a_rebase_the_commit_s_side_is_theirs() {
     let here = &two_ways(tmp.path());
     here.write("a.txt", "x, second\n");
     here.commit("on x, second");
-    assert_eq!(here.git.rebase(&here.at, "refs/heads/main"), Ok(Ended::Stopped(None)));
+    assert_eq!(here.git.rebase(&here.at, "x", "refs/heads/main"), Ok(Ended::Stopped(None)));
     let first = open(here).unwrap();
     assert_eq!(
         (first.kind, first.step, first.branch.as_deref()),
@@ -393,11 +396,11 @@ fn a_commit_is_left_out_of_a_rebase_or_all_of_it_taken_back() {
     here.write("new.txt", "n\n");
     here.commit("another");
     let before = head(here);
-    here.git.rebase(&here.at, "refs/heads/main").unwrap();
+    here.git.rebase(&here.at, "x", "refs/heads/main").unwrap();
     let shown = open(here).unwrap();
     assert_eq!(here.git.go(&here.at, &shown, Go::Back), Ok(Ended::Done));
     assert_eq!((head(here), open(here)), (before, None));
-    here.git.rebase(&here.at, "refs/heads/main").unwrap();
+    here.git.rebase(&here.at, "x", "refs/heads/main").unwrap();
     let shown = open(here).unwrap();
     assert_eq!(here.git.go(&here.at, &shown, Go::Over), Ok(Ended::Done));
     assert_eq!((here.read("a.txt").as_str(), here.read("new.txt").as_str()), ("main\n", "n\n"));
@@ -550,9 +553,9 @@ fn an_untrusted_repository_runs_none_of_its_commands() {
     let refused = [
         git.standing(at, Some("x")).is_err(),
         git.fetch(at, Some("origin"), &watch).is_err(),
-        git.pull(at, &to.full).is_err(),
-        git.merge(at, &to.full).is_err(),
-        git.rebase(at, &to.full).is_err(),
+        git.pull(at, "x", &to.full).is_err(),
+        git.merge(at, "x", &to.full).is_err(),
+        git.rebase(at, "x", &to.full).is_err(),
         git.push(at, "x", &to, true, &watch).is_err(),
         git.overwrites(at, "x", &to).is_err(),
         git.force_push(at, "x", &to, false, &over, &watch).is_err(),

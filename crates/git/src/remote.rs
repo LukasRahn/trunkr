@@ -5,6 +5,7 @@
 //! by then. It never forces but by [`Git::force_push`], which takes only what was shown away, and
 //! never from the remote's default branch.
 
+use crate::changes::BRANCH_MOVED;
 use crate::operation;
 use crate::run::{Call, HOOKS, LOCAL, Opts, Output, SCAN, Watch, one_line};
 use crate::service::{Git, RepoAt, failure, not_run};
@@ -67,6 +68,12 @@ pub struct There {
 }
 
 impl There {
+    /// The branch `name` at `remote`, which is not there yet.
+    pub fn new(remote: &str, name: &str) -> There {
+        let full = format!("refs/remotes/{remote}/{name}");
+        There { full, remote: Some(remote.into()), name: name.into(), apart: None }
+    }
+
     /// `origin/feat/x`.
     pub fn shown(&self) -> &str {
         let short = |start| self.full.strip_prefix(start);
@@ -209,8 +216,7 @@ fn own_name(branch: &str, own: &Own, remotes: &[String]) -> Option<There> {
         Some(remote) => remote,
         None => usual(remotes)?,
     };
-    let full = format!("refs/remotes/{remote}/{branch}");
-    Some(There { full, remote: Some(remote.into()), name: branch.into(), apart: None })
+    Some(There::new(remote, branch))
 }
 
 /// What a pull did.
@@ -349,9 +355,21 @@ impl Git {
         Ok(())
     }
 
-    /// Takes in what `from` has, if that is all there is to do. [`Self::fetch`] comes first.
-    pub fn pull(&self, at: &RepoAt, from: &str) -> Result<Pulled, String> {
+    /// Whether `branch` is still the one checked out: a fetch or a question may take a while, and an
+    /// agent may switch meanwhile.
+    fn still_on(&self, at: &RepoAt, branch: &str) -> Result<(), String> {
+        let head = self.ask(at, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
+        if head.trim().strip_prefix("refs/heads/") == Some(branch) {
+            return Ok(());
+        }
+        Err(BRANCH_MOVED.into())
+    }
+
+    /// Takes in what `from` has into `branch`, the one checked out, if that is all there is to do.
+    /// [`Self::fetch`] comes first.
+    pub fn pull(&self, at: &RepoAt, branch: &str, from: &str) -> Result<Pulled, String> {
         self.gate(&at.root)?;
+        self.still_on(at, branch)?;
         let Some(apart) = self.apart(at, "HEAD", from)? else {
             return Err("That branch is gone from the remote".into());
         };
@@ -365,21 +383,22 @@ impl Git {
         }
     }
 
-    /// Merges `from` into the branch checked out.
-    pub fn merge(&self, at: &RepoAt, from: &str) -> Result<Ended, String> {
-        self.join(at, &["merge", "--no-edit", from])
+    /// Merges `from` into `branch`, the one checked out.
+    pub fn merge(&self, at: &RepoAt, branch: &str, from: &str) -> Result<Ended, String> {
+        self.join(at, branch, &["merge", "--no-edit", from])
     }
 
-    /// Puts the commits of the branch checked out on top of `onto`.
-    pub fn rebase(&self, at: &RepoAt, onto: &str) -> Result<Ended, String> {
-        self.join(at, &["rebase", onto])
+    /// Puts the commits of `branch`, the one checked out, on top of `onto`.
+    pub fn rebase(&self, at: &RepoAt, branch: &str, onto: &str) -> Result<Ended, String> {
+        self.join(at, branch, &["rebase", onto])
     }
 
-    fn join(&self, at: &RepoAt, args: &[&str]) -> Result<Ended, String> {
+    fn join(&self, at: &RepoAt, branch: &str, args: &[&str]) -> Result<Ended, String> {
         self.gate(&at.root)?;
         if let Some(open) = operation::read(&at.git_dir) {
             return Err(open.kind.finish_first().into());
         }
+        self.still_on(at, branch)?;
         let out = self.write(&Call::new(args, &at.root, &HOOKS)).map_err(not_run)?;
         if out.code == 0 {
             return Ok(Ended::Done);
