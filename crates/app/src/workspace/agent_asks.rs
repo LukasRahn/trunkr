@@ -3292,6 +3292,12 @@ impl Workspace {
         for pane in helpers.into_iter().chain([id]) {
             self.drop_started(pane);
         }
+        self.forget_session(id);
+    }
+
+    /// The agent in pane `id` started again: what the user allowed the last one there, and what
+    /// that one asks, go with it.
+    pub(super) fn forget_session(&mut self, id: PaneId) {
         self.typed_at.remove(&id);
         self.ssh_allowed.remove(&id);
         self.ssh_once.remove(&id);
@@ -4527,7 +4533,7 @@ pub(super) mod tests {
         assert_eq!(read(cx), Outcome::error(NOTHING_STARTED), "the user's now");
         run(cx);
         assert!(!read(cx).is_error);
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.forget_pane(1)));
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.forget_pane(1, cx)));
         cx.update(|_, cx| assert!(view.read(cx).started.is_empty(), "nothing left of pane 1's"));
     }
 
@@ -4880,7 +4886,7 @@ pub(super) mod tests {
         click_of(2, "No", cx);
         assert_eq!(cards(&view, cx), 1);
         assert!(asking(&view, 1, cx) && !asking(&view, 2, cx), "pane 2's card was answered");
-        cx.update(|_, cx| view.update(cx, |ws, _| ws.forget_pane(1)));
+        cx.update(|_, cx| view.update(cx, |ws, cx| ws.forget_pane(1, cx)));
         assert_eq!(cards(&view, cx), 0, "its pane closed");
         assert!(!asking(&view, 1, cx));
     }

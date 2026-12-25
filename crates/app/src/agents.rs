@@ -22,9 +22,10 @@ use trunkr_core::names;
 use trunkr_core::shell::find_in_path;
 use trunkr_process::{Io, Launch, spawn};
 use trunkr_pulse::accounts::SystemHomes;
+use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::codex;
 use trunkr_pulse::codex::plan::{self, Answer, Used};
-use trunkr_pulse::failover::{self, Mark, Memory};
+use trunkr_pulse::failover::{self, Mark, Marks, Memory, Pending};
 use trunkr_pulse::limits::Hit;
 use trunkr_ui::mono_ms;
 
@@ -116,11 +117,13 @@ fn look_here() -> Vec<(&'static AgentDef, &'static str)> {
 /// What is known of the accounts' plans, by `trunkr_pulse::accounts::account_key`.
 #[derive(Default)]
 pub struct Plans {
-    /// The full ones, and the hits that were dealt with.
+    /// The full ones, the hits that were dealt with, and the switches under way.
     memory: Memory,
     /// Where that is kept; `None`: only for this run.
     file: Option<PathBuf>,
     codex: HashMap<String, Asked>,
+    /// The agents whose accounts are all full, as the user was told, and until when (ms) that holds.
+    all_full: HashMap<&'static str, u64>,
 }
 
 impl Global for Plans {}
@@ -150,6 +153,11 @@ pub fn full(key: &str, cx: &App) -> Option<Mark> {
     cx.try_global::<Plans>()?.memory.marks.of(key, epoch_now_ms()).cloned()
 }
 
+/// The full accounts.
+pub fn marks(cx: &App) -> Marks {
+    cx.try_global::<Plans>().map(|plans| plans.memory.marks.clone()).unwrap_or_default()
+}
+
 /// Whether `hit` was dealt with before.
 pub fn knows_hit(hit: &Hit, cx: &App) -> bool {
     cx.try_global::<Plans>().is_some_and(|plans| plans.memory.knows(hit))
@@ -171,8 +179,44 @@ pub fn finished_turn(key: &str, began: u64, cx: &mut App) {
     }
     let plans = cx.default_global::<Plans>();
     if plans.memory.worked(key, began) {
+        plans.all_full.clear();
         plans.save();
     }
+}
+
+/// Every account of `agent` is full, `until` one of them may have room again: whether that is news,
+/// as it is once, however many panes meet it.
+pub fn all_full(agent: &'static str, until: u64, cx: &mut App) -> bool {
+    let told = &mut cx.default_global::<Plans>().all_full;
+    let news = told.get(agent).is_none_or(|until| *until <= epoch_now_ms());
+    if news {
+        told.insert(agent, until);
+    }
+    news
+}
+
+/// `switch` is announced in its pane. It is kept until it is through, or off.
+pub fn announce_switch(switch: Pending, cx: &mut App) {
+    let plans = cx.default_global::<Plans>();
+    plans.all_full.remove(switch.thread.agent.name());
+    plans.memory.announce(switch);
+    plans.save();
+}
+
+/// The switch of `thread` is through, or off.
+pub fn settle_switch(thread: &Thread, cx: &mut App) {
+    // Nearly every pane that closes: it has none.
+    if !announced_switches(cx).iter().any(|switch| switch.thread == *thread) {
+        return;
+    }
+    let plans = cx.default_global::<Plans>();
+    plans.memory.settle(thread);
+    plans.save();
+}
+
+/// The switches that are announced.
+pub fn announced_switches(cx: &App) -> &[Pending] {
+    cx.try_global::<Plans>().map_or(&[], |plans| plans.memory.pending())
 }
 
 impl Plans {
@@ -189,6 +233,13 @@ impl Plans {
 pub fn codex_used<'a>(key: &str, cx: &'a App) -> (Option<&'a Used>, bool) {
     let asked = cx.try_global::<Plans>().and_then(|plans| plans.codex.get(key));
     asked.map_or((None, false), |asked| (asked.used.as_ref(), asked.waits && asked.used.is_none()))
+}
+
+/// Whether Codex still has to answer about one of `keys`.
+pub fn codex_answers(keys: &[String], cx: &App) -> bool {
+    let asked = cx.try_global::<Plans>().map(|plans| &plans.codex);
+    asked
+        .is_some_and(|codex| keys.iter().any(|key| codex.get(key).is_some_and(|asked| asked.waits)))
 }
 
 /// Asks Codex what `accounts` (each its key and its folder) have used, all at once; not one that

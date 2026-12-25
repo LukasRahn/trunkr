@@ -16,6 +16,7 @@ use trunkr_config::paths::{create_private_dir, is_safe_id};
 use trunkr_core::names;
 use trunkr_core::shell::scrub_claude_dir;
 
+use crate::failover::Candidate;
 use crate::plugins_copy::same_path;
 use crate::{clamp_pct, codex, hooks, opencode};
 
@@ -548,6 +549,86 @@ pub fn account_statuses(
     own.into_iter().chain(accounts.iter().filter_map(status)).collect()
 }
 
+/// What is known of `agent`'s accounts when one of them is full: System's and then each of the
+/// `config`'s, in their order. `provider`: who refused, for an agent that has logins with several.
+/// Codex's readings are not among them: it is asked ([`codex::plan`]). Reads the disk.
+pub fn candidates(
+    config: &Map<String, Value>,
+    agent: &str,
+    provider: Option<&str>,
+    trunkr_home: &Path,
+    system: &SystemHomes,
+) -> Vec<Candidate> {
+    let accounts = accounts_of(config, agent);
+    let text = |account: &Value, key: &str| account.get(key)?.as_str().map(str::to_owned);
+    let candidate = |status: AccountStatus| {
+        let key = status.key().to_owned();
+        let account = accounts.iter().find(|account| text(account, "id").as_ref() == Some(&key));
+        let login = login_of(agent, account, trunkr_home, system).unwrap_or(Value::Null);
+        let (signed_in, usage) = match status {
+            AccountStatus::Login { signed_in, usage, .. } => (signed_in, usage),
+            // Without its key it would run as System.
+            AccountStatus::ApiKey { .. } => {
+                let sealed = account.and_then(|account| text(account, "apiKeyEnc"));
+                (sealed.is_some_and(|key| !key.is_empty()), None)
+            }
+        };
+        Candidate {
+            key,
+            signed_in,
+            allowed: used_when_full(config, agent, account),
+            identity: identity(agent, &login),
+            has_provider: agent != "opencode" || provider.is_none_or(|by| login.get(by).is_some()),
+            usage,
+        }
+    };
+    account_statuses(agent, &accounts, trunkr_home, system).into_iter().map(candidate).collect()
+}
+
+/// The file that says whose login `account` of `agent` (`None`: System) is; none for an API key.
+fn login_of(
+    agent: &str,
+    account: Option<&Value>,
+    trunkr_home: &Path,
+    system: &SystemHomes,
+) -> Option<Value> {
+    let own = account.map(|account| {
+        let login = account.get("kind")? == "login";
+        account_dir(trunkr_home, agent, account.get("id")?.as_str()?).filter(|_| login)
+    });
+    let place = |system: &Path, file: &str| match &own {
+        Some(folder) => folder.as_ref().map(|folder| folder.join(file)),
+        None => Some(system.to_path_buf()),
+    };
+    match agent {
+        "claude" => read_json(&place(&system.claude_config, ".claude.json")?),
+        "codex" => Some(read_auth(&place(&system.codex.join(codex::AUTH_FILE), codex::AUTH_FILE)?)),
+        "opencode" => {
+            let file = Path::new(opencode::DATA_FOLDER).join(opencode::AUTH_FILE);
+            let own = system.opencode.join(opencode::AUTH_FILE);
+            Some(read_auth(&place(&own, file.to_str()?)?))
+        }
+        _ => None,
+    }
+}
+
+/// Whose the `login` of `agent` is: the person, and the organisation it counts for, as each has a
+/// limit of its own. `None` where it does not say. Only for telling the same one twice: it is never
+/// kept, shown or logged.
+fn identity(agent: &str, login: &Value) -> Option<String> {
+    let text = |at: &str| login.pointer(at).and_then(Value::as_str).filter(|t| !t.is_empty());
+    let (who, of) = match agent {
+        "claude" => {
+            let who = text("/oauthAccount/accountUuid").or(text("/oauthAccount/emailAddress"))?;
+            (who.to_owned(), text("/oauthAccount/organizationUuid"))
+        }
+        // People of one organisation have the same account id.
+        "codex" => (codex::person(login)?, text("/tokens/account_id")),
+        _ => return None,
+    };
+    Some(format!("{who} {}", of.unwrap_or_default()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -956,6 +1037,74 @@ mod tests {
         assert_eq!(week(), Some(41));
         reading(names::OLD_PULSE_DIR, 12, 42);
         assert_eq!(week(), Some(42));
+    }
+
+    /// What decides whether an agent may go on somewhere, from the logins' files.
+    #[test]
+    fn a_candidate_is_told_by_its_logins_file() {
+        let user = tempfile::tempdir().unwrap();
+        let system = homes(user.path(), &[]);
+        let home = user.path().join(names::HOME_DIR);
+        let put = |file: PathBuf, text: Value| {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text.to_string()).unwrap();
+        };
+        let claude = |who: &str, org: &str| {
+            json!({"oauthAccount": {
+                "emailAddress": "x@example.test", "accountUuid": who, "organizationUuid": org
+            }})
+        };
+        let at = |id: &str| home.join("claude-profiles").join(id).join(".claude.json");
+        put(system.claude_config.clone(), claude("u-1", "o-1"));
+        put(at("same"), claude("u-1", "o-1"));
+        put(at("other"), claude("u-1", "o-2"));
+        let login = |id: &str| json!({"id": id, "kind": "login"});
+        let config = json!({
+            "claudeAccounts": [
+                login("same"), login("other"), login("out"),
+                {"id": "key", "kind": "api-key", "apiKeyEnc": "x"},
+                {"id": "none", "kind": "api-key"}
+            ],
+            "agentAccounts": [
+                {"id": "c", "agent": "codex", "kind": "login"},
+                {"id": "o", "agent": "opencode", "kind": "login"}
+            ],
+            "settings": {"failoverAccounts": {"other": false, "key": true}}
+        });
+        let config = config.as_object().unwrap();
+        let all = |agent, provider| candidates(config, agent, provider, &home, &system);
+        let found = all("claude", None);
+        let keys: Vec<&str> = found.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(keys, ["claude:system", "same", "other", "out", "key", "none"]);
+        assert!(found[0].identity.is_some() && found[0].identity == found[1].identity);
+        assert_ne!(found[0].identity, found[2].identity, "another organisation");
+        assert_eq!([&found[3], &found[4]].map(|c| c.identity.clone()), [None, None]);
+        let usable: Vec<bool> = found.iter().map(|c| c.signed_in && c.allowed).collect();
+        assert_eq!(usable, [true, true, false, false, true, false]);
+
+        // Two people of one organisation have the same account id: `sub` tells them apart.
+        let codex = |claims: &str| {
+            json!({"tokens": {
+                "refresh_token": "r", "account_id": "org", "id_token": format!("e30.{claims}.x")
+            }})
+        };
+        let own = home.join("codex-accounts").join("c").join("auth.json");
+        put(system.codex.join("auth.json"), codex("eyJzdWIiOiJtYXJhIn0"));
+        let identities = || {
+            let found = all("codex", None);
+            [0, 1].map(|i| found[i].identity.clone())
+        };
+        put(own.clone(), codex("eyJzdWIiOiJtYXJhIn0"));
+        assert_eq!(identities(), [(); 2].map(|_| Some("mara org".to_owned())));
+        put(own.clone(), codex("eyJzdWIiOiJub2FoIn0"));
+        assert_eq!(identities()[1].as_deref(), Some("noah org"));
+        put(own, codex("?"));
+        assert_eq!(identities()[1], None);
+
+        let own = home.join("opencode-accounts").join("o").join("opencode").join("auth.json");
+        put(own, json!({"zen": {"type": "api", "key": "k"}}));
+        let has = |provider| all("opencode", provider)[1].has_provider;
+        assert_eq!([Some("zen"), Some("openai"), None].map(has), [true, false, true]);
     }
 
     #[test]

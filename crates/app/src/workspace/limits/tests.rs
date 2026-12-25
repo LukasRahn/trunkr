@@ -35,11 +35,15 @@ fn stamp(ago: i64) -> String {
     at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
-/// What Claude Code's conversation in `profile` ends with: the plan's limit, or a rush (`until`:
-/// none), written `ago` seconds.
+/// What Claude Code's conversation in `profile` ends with ([`claude_row`]).
 fn write_row(profile: &Path, uuid: &str, until: Option<u64>, ago: i64) {
     let project = profile.join("projects").join("C--shop");
     std::fs::create_dir_all(&project).unwrap();
+    append(&project.join(format!("{SID}.jsonl")), &[claude_row(uuid, until, ago)]);
+}
+
+/// What Claude Code writes at its plan's limit, or of a rush (`until`: none), `ago` seconds ago.
+pub(in crate::workspace) fn claude_row(uuid: &str, until: Option<u64>, ago: i64) -> Value {
     let mut row = json!({
         "type": "assistant", "uuid": uuid, "timestamp": stamp(ago),
         "message": {"content": [{"type": "text", "text": "API Error"}]},
@@ -52,10 +56,10 @@ fn write_row(profile: &Path, uuid: &str, until: Option<u64>, ago: i64) {
         }
         None => row["apiErrorIsTransient"] = json!(true),
     }
-    append(&project.join(format!("{SID}.jsonl")), &[row]);
+    row
 }
 
-fn append(file: &Path, rows: &[Value]) {
+pub(in crate::workspace) fn append(file: &Path, rows: &[Value]) {
     let mut file = std::fs::File::options().create(true).append(true).open(file).unwrap();
     rows.iter().for_each(|row| writeln!(file, "{row}").unwrap());
 }
@@ -69,7 +73,7 @@ fn state(view: &Entity<Workspace>, cx: &mut Cx) -> Option<AgentState> {
     cx.update(|_, cx| view.read(cx).pane_state(2, cx))
 }
 
-fn is_full(key: &str, cx: &mut Cx) -> bool {
+pub(in crate::workspace) fn is_full(key: &str, cx: &mut Cx) -> bool {
     cx.update(|_, cx| agents::full(key, cx).is_some())
 }
 
@@ -80,7 +84,7 @@ fn look_out(cx: &mut Cx) {
 }
 
 /// A time some hours away, and how a message says it.
-fn reset(hours: u64) -> (u64, String) {
+pub(in crate::workspace) fn reset(hours: u64) -> (u64, String) {
     let until = (epoch_now_ms() / 1000) * 1000 + hours * HOUR;
     (until, reset_line(Some(until), epoch_now_ms()))
 }
@@ -170,7 +174,7 @@ fn a_passing_rush_is_no_limit(cx: &mut TestAppContext) {
 }
 
 /// Codex's conversation `id` in `home` begins its turn now, in `folder`.
-fn begin(id: &str, home: &Path, folder: &Path) -> PathBuf {
+pub(in crate::workspace) fn begin(id: &str, home: &Path, folder: &Path) -> PathBuf {
     let day = home.join("sessions").join("2026").join("12").join("25");
     std::fs::create_dir_all(&day).unwrap();
     let file = day.join(format!("rollout-2026-12-25T01-00-00-{id}.jsonl"));
@@ -182,7 +186,7 @@ fn begin(id: &str, home: &Path, folder: &Path) -> PathBuf {
 }
 
 /// The turn of Codex's conversation in `file` ends, at its plan's limit if that resets `until`.
-fn end(file: &Path, until: Option<u64>) {
+pub(in crate::workspace) fn end(file: &Path, until: Option<u64>) {
     let row =
         |payload: Value| json!({"timestamp": stamp(0), "type": "event_msg", "payload": payload});
     let window =

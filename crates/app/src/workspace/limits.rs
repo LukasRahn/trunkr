@@ -47,15 +47,10 @@ pub(super) struct PaneLimit {
     looking: bool,
     /// What is told of the turn's end if no limit ended it.
     kept: Option<Notice>,
-    met: Option<Met>,
+    /// The agent stopped at the limit and has not worked since; when that resets, if anybody knows.
+    met: Option<Option<u64>>,
     /// When (ms) it last went on after a limit, which can be in the middle of a turn.
     went_on: Option<u64>,
-}
-
-/// The agent stopped at the limit and has not worked since.
-struct Met {
-    /// When it resets, if anybody knows.
-    until: Option<u64>,
 }
 
 impl PaneLimit {
@@ -78,6 +73,16 @@ impl PaneLimit {
     pub(super) fn is_met(&self) -> bool {
         self.met.is_some()
     }
+
+    /// The limit it waits at, if it does: when that resets, if anybody knows.
+    pub(super) fn met(&self) -> Option<Option<u64>> {
+        self.met
+    }
+
+    /// It waits at `met` from now on, as it did before its program started again.
+    pub(super) fn wait_at(&mut self, met: Option<Option<u64>>) {
+        self.met = met;
+    }
 }
 
 impl Workspace {
@@ -91,14 +96,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let moves = self.failover.contains_key(&pane);
-        if moves || self.quit.under_way || !crate::pulse::enabled(cx) {
+        if self.moving(pane) || self.quit.under_way || !crate::pulse::enabled(cx) {
             return;
         }
-        let Some(p) = self.panes.get_mut(&pane).filter(|p| p.launch.ssh.is_none()) else { return };
         let gone = info.key == Some(Key::Idle)
             || info.status == Status::Exited && info.agent != Agent::Program;
         let works = info.status == Status::Working && !info.limit;
+        self.heard_after_switch(pane, info, gone, window, cx);
+        if gone || works {
+            self.leave_switch(pane, cx);
+        }
+        let Some(p) = self.panes.get_mut(&pane).filter(|p| p.launch.ssh.is_none()) else { return };
         let now = epoch_now_ms();
         if (gone || works) && p.limit.over() {
             p.limit.went_on = Some(now);
@@ -160,7 +168,7 @@ impl Workspace {
         began: SystemTime,
         cx: &mut Context<Self>,
     ) {
-        let staying = self.panes.get(&pane).filter(|_| !self.failover.contains_key(&pane));
+        let staying = self.panes.get(&pane).filter(|_| !self.moving(pane));
         let Some(started) = staying.map(|p| p.started) else { return };
         if let Some((home, turn)) = self.codex_look(pane, started, began) {
             self.look_for_end(pane, began, move || turn_end(&home, &turn), cx);
@@ -247,17 +255,23 @@ impl Workspace {
         }
     }
 
-    /// Pane `pane`'s agent met `hit`: it waits there from now on. One that is known, as a kept
-    /// terminal says it again, is not told again; OpenCode tries on and names another time.
-    fn limit_met(&mut self, pane: PaneId, hit: &Hit, window: &mut Window, cx: &mut Context<Self>) {
+    /// Pane `pane`'s agent met `hit`: it waits there from now on, or goes on under another account
+    /// ([`super::failover`]). One that is known, as a kept terminal says it again, is no news;
+    /// OpenCode tries on and names another time.
+    pub(super) fn limit_met(
+        &mut self,
+        pane: PaneId,
+        hit: &Hit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(p) = self.panes.get_mut(&pane) else { return };
-        let waits = p.limit.met.replace(Met { until: hit.until }).is_some();
+        let waits = p.limit.met.replace(hit.until).is_some();
         cx.notify();
         if !agents::knows_hit(hit, cx) {
             self.account_full(pane, hit, cx);
             if !waits {
-                let line = format!("Limit reached. {}", reset_line(hit.until, epoch_now_ms()));
-                self.tell_limit(pane, self.name_or_terminal(pane), line, window, cx);
+                self.go_on_elsewhere(pane, hit.clone(), window, cx);
             }
         }
         self.keep_blinking(window, cx);
@@ -276,22 +290,25 @@ impl Workspace {
     }
 
     /// The account whose plan `agent` uses in pane `pane`.
-    fn plan_of(&self, pane: PaneId, agent: Agent) -> Option<String> {
+    pub(super) fn plan_of(&self, pane: PaneId, agent: Agent) -> Option<String> {
         let p = self.panes.get(&pane)?;
         // Without its account a pane runs as System.
         let account = self.running_account(p, agent.name()).filter(|_| p.account_error.is_none());
         Some(account_key(agent.name(), account))
     }
 
-    /// Why pane `pane` needs the user while its agent waits at its limit.
+    /// Why pane `pane` needs the user while its agent waits at its limit, or goes on elsewhere.
     pub(super) fn limit_line(&self, pane: PaneId) -> Option<String> {
-        let met = self.panes.get(&pane)?.limit.met.as_ref()?;
+        if let Some(line) = self.switch_line(pane) {
+            return Some(line);
+        }
+        let met = self.panes.get(&pane)?.limit.met?;
         let now = epoch_now_ms();
-        let until = met.until.filter(|&until| until > now);
+        let until = met.filter(|&until| until > now);
         let resets = until.map(|_| reset_line(until, now).replacen('R', " \u{b7} r", 1));
         Some(format!("Limit reached{}", resets.unwrap_or_default()))
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

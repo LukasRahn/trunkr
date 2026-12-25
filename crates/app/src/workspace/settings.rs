@@ -63,6 +63,7 @@ mod ssh_sessions;
 mod theme_history;
 use crate::config::{AppConfig, data_dir, keystore, set_setting, setting, setting_value};
 use crate::icons;
+pub(super) use agents::FAILOVER;
 
 actions!(workspace, [OpenSettings]);
 // Settings on one page, for the account menu's links (#579) and a script.

@@ -14,6 +14,8 @@ trunkr_core = { path = "../core" }
 trunkr_git = { path = "../git" }
 serde_json = "1"
 log = "0.4"
+# The claims of a Codex login's token. Already built for trunkr_secrets.
+base64 = "0.22"
 # Codex's `config.toml` for an account, from System's with its comments and order kept. Already
 # built for trunkr_core.
 toml_edit = "0.22"

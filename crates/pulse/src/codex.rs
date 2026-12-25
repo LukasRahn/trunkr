@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use serde_json::Value;
 use toml_edit::{DocumentMut, Item, Table, TableLike, value};
 use trunkr_config::atomic::write_atomic;
@@ -59,6 +61,15 @@ const COPY_BYTES: u64 = 5 * 1024 * 1024;
 pub fn signed_in(auth: &Value) -> bool {
     let text = |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty());
     text(auth.pointer("/tokens/refresh_token")) || text(auth.get("OPENAI_API_KEY"))
+}
+
+/// Who signed in with `auth`: the subject its identity token names, read and not verified, as it
+/// only tells two logins apart. `None` for a key.
+pub(crate) fn person(auth: &Value) -> Option<String> {
+    let token = auth.pointer("/tokens/id_token")?.as_str()?;
+    let claims = BASE64_URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+    let claims: Value = serde_json::from_slice(&claims).ok()?;
+    claims["sub"].as_str().filter(|sub| !sub.is_empty()).map(str::to_owned)
 }
 
 /// Whether an account beside System would be used at all: `Err` says why not, as
@@ -405,7 +416,7 @@ const LIMIT: &str = "usage_limit_exceeded";
 /// How the pane's `turn` ended, by the rows Codex wrote about it in its folder `home`. As
 /// [`thread_in`] never on the UI's thread.
 pub fn turn_end(home: &Path, turn: &Turn) -> TurnEnd {
-    let end = |id: &str| ended(home, id, turn).unwrap_or(TurnEnd::Open);
+    let end = |id: &str| last_end(home, id, turn.began);
     // The pane's own, which may have begun before the pane was looked at.
     let own = turn.known.as_deref().map_or(TurnEnd::Open, end);
     if own != TurnEnd::Open {
@@ -426,9 +437,14 @@ pub fn turn_end(home: &Path, turn: &Turn) -> TurnEnd {
     some(TurnEnd::Open).or_else(|| some(TurnEnd::Broken)).unwrap_or(TurnEnd::Fine)
 }
 
-/// How the last turn of conversation `id` ended; `None` while it runs, or if that was before `turn`
-/// began.
-fn ended(home: &Path, id: &str, turn: &Turn) -> Option<TurnEnd> {
+/// How the last turn of conversation `id` ended, if that was after `since`; [`TurnEnd::Open`] while
+/// it runs. For a conversation whose turn nobody saw end. As [`thread_in`] never on the UI's thread.
+pub fn last_end(home: &Path, id: &str, since: SystemTime) -> TurnEnd {
+    ended(home, id, since).unwrap_or(TurnEnd::Open)
+}
+
+/// [`last_end`]; `None` for one that still runs or ended before.
+fn ended(home: &Path, id: &str, since: SystemTime) -> Option<TurnEnd> {
     let mut newest = None;
     let _ = rollouts(&home.join(SESSIONS), DATE_FOLDERS, &mut |file, of| {
         if of != id || file.extension().is_none_or(|ext| ext != "jsonl") {
@@ -445,7 +461,7 @@ fn ended(home: &Path, id: &str, turn: &Turn) -> Option<TurnEnd> {
         BEGINS.contains(&kind.as_str()) || ENDS.contains(&kind.as_str())
     })?;
     let at = limits::time_of(&last)?;
-    let began = turn.began.checked_sub(APART)?.duration_since(UNIX_EPOCH).ok()?;
+    let began = since.checked_sub(APART)?.duration_since(UNIX_EPOCH).ok()?;
     if BEGINS.contains(&kind_of(&last).as_str()) || at < began.as_millis() as f64 {
         return None;
     }
