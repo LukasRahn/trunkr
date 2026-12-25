@@ -485,6 +485,11 @@ impl Workspace {
         Some(visible_name(&self.projects.built.get(project)?.name))
     }
 
+    /// [`shown_folder`] for a row: without asking the system for the home folder each time.
+    pub(super) fn shown_folder(&self, folder: &str) -> String {
+        visible_name(&short_path(folder, &self.projects.home, WINDOWS))
+    }
+
     /// The panes with a running agent in the tabs of `place`, in the tabs' order.
     pub(super) fn agents_in(&self, place: &Place, cx: &App) -> Vec<PaneId> {
         self.panes_of(place).filter(|pane| self.runs_agent(*pane, cx)).collect()

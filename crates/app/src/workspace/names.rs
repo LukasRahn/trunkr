@@ -36,7 +36,7 @@ pub(super) fn shell_name(kind: ShellKind, login: Option<&str>) -> SharedString {
 }
 
 fn same(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase))
 }
 
 /// Whether a pane with leaf `leaf` shows a block, and which one this version knows.
