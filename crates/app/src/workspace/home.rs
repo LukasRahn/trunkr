@@ -1413,4 +1413,21 @@ mod tests {
         assert!(cx.debug_bounds("home-start").is_none());
         assert!(cx.debug_bounds("home-project-0").is_some());
     }
+
+    /// The page under the boot screen shows as that fades: a click on it is one on the page.
+    #[gpui::test]
+    fn the_fading_boot_screen_takes_no_click(cx: &mut TestAppContext) {
+        let (view, cx) = window(json!([]), Vec::new(), cx);
+        let opened = |boot, cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, window, cx| {
+                ws.boot = boot;
+                ws.show_home(window, cx);
+            });
+            draw(cx);
+            click("button:home-start-terminal", cx);
+            cx.update(|_, cx| view.read(cx).tabs.count())
+        };
+        assert_eq!(opened(super::super::Boot::Showing, cx), 0, "nothing of the page shows yet");
+        assert_eq!(opened(super::super::Boot::Fading, cx), 1);
+    }
 }

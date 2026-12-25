@@ -1,7 +1,8 @@
-// The installer over an install under the app's former name (`uninstallOlderApp` in
-// build/installer.nsh), with electron-builder's own uninstall functions around it. Compiled into a
-// setup that only runs those, against an uninstall entry of its own under HKCU and a stand-in for
-// the older uninstaller that writes down how it was called. No real installer or uninstaller runs.
+// The installer over an install under the app's former name (`waitForOlderApp`, `uninstallOlderApp`
+// and `followOlderAppsMode` in build/installer.nsh), with electron-builder's own uninstall functions
+// around it. Compiled into a setup that only runs those, against an uninstall entry of its own under
+// HKCU and stand-ins for the older app and its uninstaller, which writes down how it was called. No
+// real installer or uninstaller runs.
 //
 //   npm ci --prefix ci/installer && node --test ci/installer/takeover.test.mjs
 //
@@ -9,11 +10,13 @@
 // MAKENSIS; skipped without them.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { stored } from '../names.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const templates = join(process.env.NSIS_TEMPLATES ?? join(here, 'node_modules/app-builder-lib/templates/nsis'), 'include')
@@ -27,10 +30,13 @@ const plugins = cached('nsis-resources', 'plugins', 'x86-unicode')
 const missing = process.platform !== 'win32' || !makensis || !plugins || !existsSync(templates)
 
 const KEY = `trunkr-takeover-test-${process.pid}`
-const UNINSTALL = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${KEY}`
+const UNINSTALL_KEYS = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'
+const UNINSTALL = `HKCU\\${UNINSTALL_KEYS}\\${KEY}`
+const OLDER_EXE = `${stored('OLD_APP')}.exe`
 const reg = (...args) => spawnSync('reg', args, { encoding: 'utf8' })
 
-/// The setup: what electron-builder's installSection.nsh runs before it unpacks the new files.
+/// The setup: the question before the page that installs, then what electron-builder's
+/// installSection.nsh runs before it unpacks the new files.
 const SETUP = (dir) => `
 Unicode true
 Name "test"
@@ -58,6 +64,7 @@ LangString appCannotBeClosed 1033 "busy"
 Section
   InitPluginsDir
   StrCpy $installMode "CurrentUser"
+  !insertmacro waitForOlderApp SHELL_CONTEXT
   !insertmacro uninstallOldVersion SHELL_CONTEXT
   !insertmacro handleUninstallResult SHELL_CONTEXT
   FileOpen $0 "${dir}\\went-on" w
@@ -87,6 +94,50 @@ Section
 SectionEnd
 `
 
+/// The older app, open.
+const OPEN = (dir) => `
+Unicode true
+Name "open"
+OutFile "${dir}\\old\\${OLDER_EXE}"
+RequestExecutionLevel user
+SilentInstall silent
+Section
+  Sleep 60000
+SectionEnd
+`
+
+/// The setup's start with the older app's entry `key`: which mode it takes, by the installs of this
+/// app the environment names. It only reads the registry.
+const MODE = (dir, key) => `
+Unicode true
+Name "mode"
+OutFile "${dir}\\mode.exe"
+RequestExecutionLevel user
+!include "LogicLib.nsh"
+!include "x64.nsh"
+!define OLDER_APP_KEY "${key}"
+!include "${join(here, 'build', 'installer.nsh')}"
+Var installMode
+Var hasPerUserInstallation
+Var hasPerMachineInstallation
+!macro setInstallModePerAllUsers
+  StrCpy $installMode "all"
+!macroend
+Function .onInit
+  SetRegView 64
+  ReadEnvStr $hasPerUserInstallation PER_USER
+  ReadEnvStr $hasPerMachineInstallation PER_MACHINE
+  StrCpy $installMode "CurrentUser"
+  !insertmacro followOlderAppsMode
+  FileOpen $0 "${dir}\\mode" w
+  FileWrite $0 "$installMode $hasPerMachineInstallation"
+  FileClose $0
+  Quit
+FunctionEnd
+Section
+SectionEnd
+`
+
 function compile(dir, name, script) {
   const file = join(dir, `${name}.nsi`)
   writeFileSync(file, '\ufeff' + script)
@@ -94,13 +145,18 @@ function compile(dir, name, script) {
   assert.equal(done.status, 0, done.stdout + done.stderr)
 }
 
-test('an older install is removed by its own uninstaller, and no data with it', { skip: missing }, () => {
+test('an older install is removed by its own uninstaller, and no data with it', { skip: missing }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'trunkr-takeover-'))
-  const setup = () => {
+  const wentOn = () => {
     rmSync(join(dir, 'went-on'), { force: true })
-    assert.equal(spawnSync(join(dir, 'setup.exe'), ['/S'], { timeout: 60_000 }).status, 0)
-    assert.ok(existsSync(join(dir, 'went-on')), 'the install did not go on')
+    const { status } = spawnSync(join(dir, 'setup.exe'), ['/S'], { timeout: 60_000 })
+    const went = existsSync(join(dir, 'went-on'))
+    // 2: ended by itself.
+    assert.equal(status, went ? 0 : 2)
+    return went
   }
+  const setup = () => assert.ok(wentOn(), 'the install did not go on')
+  let open
   const calls = () => {
     const file = join(dir, 'calls.txt')
     return existsSync(file) ? readFileSync(file, 'utf16le').split('\r\n').filter(Boolean) : []
@@ -119,8 +175,19 @@ test('an older install is removed by its own uninstaller, and no data with it', 
     setup()
     assert.deepEqual(calls(), [])
 
-    // The first try finds a file in use; the second one goes through.
+    // It is open: the setup asks to close it, and a Cancel (the test's answer, as it is silent)
+    // ends the setup before anything is removed.
     reg('add', UNINSTALL, '/v', 'UninstallString', '/d', `"${dir}\\old\\Uninstall Older.exe" /currentuser`, '/f')
+    compile(dir, 'open', OPEN(dir))
+    open = spawn(join(dir, 'old', OLDER_EXE), { stdio: 'ignore' })
+    await once(open, 'spawn')
+    assert.equal(wentOn(), false, 'the install went on with the older app open')
+    assert.deepEqual(calls(), [])
+    assert.equal(open.exitCode, null, 'the older app was ended')
+    open.kill()
+    await once(open, 'exit')
+
+    // Closed, it goes on. The first try finds a file in use; the second one goes through.
     writeFileSync(join(dir, 'busy'), '')
     setup()
     assert.equal(calls().length, 2)
@@ -133,7 +200,39 @@ test('an older install is removed by its own uninstaller, and no data with it', 
     setup()
     assert.equal(calls().length, 2)
   } finally {
+    open?.kill()
     reg('delete', UNINSTALL, '/f')
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// Any program installed for all users stands in for the older app: the setup's start only looks
+// whether the entry is there.
+const forAll = (() => {
+  const keys = reg('query', `HKLM\\${UNINSTALL_KEYS}`, '/reg:64').stdout?.split('\r\n').filter(Boolean) ?? []
+  return keys.map((key) => key.slice(key.lastIndexOf('\\') + 1)).find((key) =>
+    reg('query', `HKLM\\${UNINSTALL_KEYS}\\${key}`, '/v', 'UninstallString', '/reg:64').status === 0 &&
+    reg('query', `HKCU\\${UNINSTALL_KEYS}\\${key}`).status !== 0)
+})()
+
+test('an older install for all users is followed by one for all users', { skip: missing || !forAll }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'trunkr-takeover-'))
+  const mode = (args, PER_USER, PER_MACHINE) => {
+    assert.ok(spawnSync(join(dir, 'mode.exe'), args, { env: { ...process.env, PER_USER, PER_MACHINE }, timeout: 60_000 }).status !== null)
+    return readFileSync(join(dir, 'mode'), 'utf8')
+  }
+  try {
+    compile(dir, 'mode', MODE(dir, forAll))
+    // A silent install elevates by the flag, any other one has the choice made on its page.
+    assert.equal(mode(['/S'], '0', '0'), 'CurrentUser 1')
+    assert.equal(mode([], '0', '0'), 'all 0')
+    // This app is installed already, or the command line said for whom.
+    assert.equal(mode(['/S'], '1', '0'), 'CurrentUser 0')
+    // No older app for all users.
+    compile(dir, 'mode', MODE(dir, KEY))
+    assert.equal(mode(['/S'], '0', '0'), 'CurrentUser 0')
+    assert.equal(mode([], '0', '0'), 'CurrentUser 0')
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })

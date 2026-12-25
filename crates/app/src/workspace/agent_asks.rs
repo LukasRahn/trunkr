@@ -2173,6 +2173,10 @@ impl Workspace {
                 if self.workspace_root(id, cx).is_none() {
                     return Err("Not opened: it is gone".into());
                 }
+                if self.tabs.tab_of_workspace(id).is_none() && self.folder_missing(id, cx).is_some()
+                {
+                    return Err("Not opened: its folder is not on this PC".into());
+                }
                 self.open_or_focus(id, window, cx);
                 if self.tabs.tab_of_workspace(id).is_none() {
                     return Err("Not opened: its panes did not start".into());
