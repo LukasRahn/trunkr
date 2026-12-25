@@ -52,7 +52,7 @@ fn copy_failed(kind: ErrorKind) -> Cow<'static, str> {
             format!("Couldn\u{2019}t copy the image: ~/{HOST_DIR} is not a folder").into()
         }
         ErrorKind::Disconnected => "Connection lost while copying the image".into(),
-        _ => "Couldn\u{2019}t copy the image to the host".into(),
+        _ => "Couldn\u{2019}t copy the image to the server".into(),
     }
 }
 

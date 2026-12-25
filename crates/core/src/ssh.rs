@@ -454,7 +454,7 @@ pub fn keep_alive_command(session_id: &str) -> Option<String> {
             "tmux has-session -t $s 2>/dev/null && ",
             "echo \"[Trunkr]\" \"Re-attached to the running tmux session.\"; ",
             "exec tmux new-session -A -s $s; }}",
-            " || {{ echo \"[Trunkr] tmux not found on this host - session will NOT persist.\"; ",
+            " || {{ echo \"[Trunkr] tmux not found on this server: this terminal is not kept.\"; ",
             "exec \"${{SHELL:-sh}}\" -l; }}'"
         ),
         new = TMUX_PREFIX,
@@ -1474,7 +1474,7 @@ mod profile_tests {
             "tmux has-session -t $s 2>/dev/null && ",
             "echo \"[Trunkr]\" \"Re-attached to the running tmux session.\"; ",
             "exec tmux new-session -A -s $s; }",
-            " || { echo \"[Trunkr] tmux not found on this host - session will NOT persist.\"; ",
+            " || { echo \"[Trunkr] tmux not found on this server: this terminal is not kept.\"; ",
             "exec \"${SHELL:-sh}\" -l; }'"
         )
         .replace("<session>", &format!("{TMUX_PREFIX}abc12345"))

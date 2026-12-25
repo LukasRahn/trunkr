@@ -35,7 +35,7 @@ pub const SFTP_OPTIONS: [&str; 13] = [
 
 /// Why an ad-hoc destination opens no SFTP: its prompts would be the app's dialogs, and the point
 /// of one is that the app never asks for, nor keeps, that password.
-pub const ADHOC_REFUSAL: &str = "SFTP needs a saved SSH profile or a host from your SSH config";
+pub const ADHOC_REFUSAL: &str = "SFTP needs a saved SSH profile or a server from your SSH config";
 
 /// How one host is opened.
 #[derive(Clone, Debug, PartialEq, Eq)]

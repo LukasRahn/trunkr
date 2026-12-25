@@ -819,7 +819,7 @@ impl Render for ProfileForm {
                 "ssh-prof-keepalive",
                 self.keep_alive,
                 "Keep terminals running (tmux)",
-                Some("Needs tmux on the host. Reconnects and reattaches after a network drop."),
+                Some("Needs tmux on the server. Reconnects and reattaches after a network drop."),
                 |f, on| f.keep_alive = on,
             ));
         let line = "No secure storage: a password cannot be kept";

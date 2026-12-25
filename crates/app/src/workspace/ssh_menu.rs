@@ -70,7 +70,7 @@ impl Workspace {
                 let all = move |window: &mut Window, cx: &mut gpui::App| {
                     let _ = this.update(cx, |ws, cx| ws.toggle_picker("@", Some(pane), window, cx));
                 };
-                let tip = "Search every SSH profile and ~/.ssh/config host";
+                let tip = "Search every SSH profile and the servers in ~/.ssh/config";
                 items.push(MenuItem::item("All SSH targets\u{2026}", all).tip(tip));
             }
         }

@@ -195,7 +195,7 @@ impl Column {
     ) -> Self {
         let filter = field("Filter", cx);
         let path_field = field("Path", cx);
-        let search = field("Search hosts", cx);
+        let search = field("Search servers", cx);
         let subs = vec![
             cx.subscribe(&filter, |this, _, e: &TextFieldEvent, cx| {
                 if *e == TextFieldEvent::Changed {
@@ -880,7 +880,7 @@ impl Column {
             }
         };
         let mut items =
-            vec![MenuItem::item("Local files", local), MenuItem::item("Choose a host…", hosts)];
+            vec![MenuItem::item("Local files", local), MenuItem::item("Choose a server…", hosts)];
         if self.place.as_ref().is_some_and(|p| p.session.is_some()) {
             let disconnect = move |_: &mut Window, cx: &mut App| {
                 let _ = this.update(cx, |c, cx| c.show_hosts(cx));
@@ -1009,7 +1009,7 @@ impl Column {
         let label = match (&self.place, &self.view) {
             (Some(p), _) => p.label.clone(),
             (None, View::Connecting { label }) => label.clone(),
-            _ => "Choose a host".into(),
+            _ => "Choose a server".into(),
         };
         // A long host name ends in "…".
         let chip = div()
@@ -1322,9 +1322,9 @@ impl Column {
         let sections: Vec<HostSection> =
             host_sections(&profiles, &groups, &self.config_hosts, &query);
         let empty = if profiles.is_empty() && self.config_hosts.is_empty() {
-            Some("No SSH hosts yet. Add a profile in Settings → SSH, or a Host in ~/.ssh/config.")
+            Some("No servers yet. Add one in Settings › Servers, or a Host in ~/.ssh/config.")
         } else if sections.is_empty() && !query.trim().is_empty() {
-            Some("No host matches.")
+            Some("No server matches.")
         } else {
             None
         };
@@ -1448,13 +1448,13 @@ impl Column {
                     },
                 )));
                 actions = actions.child(
-                    button("sftp-other", "Choose another host")
+                    button("sftp-other", "Choose another server")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_hosts(cx))),
                 );
             }
             Some(_) => {
                 actions = actions.child(
-                    button("sftp-other", "Choose a host")
+                    button("sftp-other", "Choose a server")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_hosts(cx))),
                 );
             }
