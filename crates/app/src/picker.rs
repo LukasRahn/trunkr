@@ -350,6 +350,10 @@ impl Render for Picker {
                 cx.emit(PickerEvent::Closed(Some(Box::new(AddProject))));
             }))
             .child("+ Add project…");
+        // It stands in the list already, among the actions.
+        let listed = self.rows.iter().any(
+            |row| matches!(row, Row::Entry(entry) if matches!(entry.target, Target::Action { id: "add-project", .. })),
+        );
         let card = div()
             .id("picker")
             .key_context(CONTEXT)
@@ -365,7 +369,7 @@ impl Render for Picker {
             )
             .child(field_box(&self.input, focused, &t))
             .child(list_box("picker-list", &self.scroll, list))
-            .when(self.switch.is_none(), |card| card.child(add));
+            .when(self.switch.is_none() && !listed, |card| card.child(add));
         place_card(card, "picker-in", window, cx)
     }
 }

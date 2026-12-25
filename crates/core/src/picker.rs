@@ -99,20 +99,42 @@ impl Entry {
         matches!(self.target, Target::Pane { needs_you: true, .. })
     }
 
-    fn search_key(&self) -> String {
-        let keywords = match &self.target {
-            Target::Action { keywords, .. } => keywords,
-            Target::NewAgent { .. } => AGENT_KEYWORDS,
-            Target::BlockPane { .. } => BLOCK_PANE_KEYWORDS,
-            Target::Pane { tab, .. } => tab,
+    /// What its row does not say and finds it all the same, and whether these are single words of
+    /// ours.
+    fn beside(&self) -> (&str, bool) {
+        match &self.target {
+            Target::Action { keywords, .. } => (keywords, true),
+            Target::NewAgent { .. } => (AGENT_KEYWORDS, true),
+            Target::BlockPane { .. } => (BLOCK_PANE_KEYWORDS, true),
+            Target::Pane { tab, .. } => (tab, false),
             // Its row says `~`: a whole path that was pasted finds it too.
-            Target::Folder { path, .. } => path,
+            Target::Folder { path, .. } => (path, false),
             // Once more after its project's name: "shop header" finds it as "header shop" does.
-            Target::SavedTab { .. } | Target::Checkout { .. } => &self.label,
-            _ => "",
-        };
-        let parts = [self.label.as_str(), self.detail.as_str(), keywords];
+            Target::SavedTab { .. } | Target::Checkout { .. } => (&self.label, false),
+            _ => ("", false),
+        }
+    }
+
+    fn search_key(&self) -> String {
+        let parts = [self.label.as_str(), self.detail.as_str(), self.beside().0];
         parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Whether each of `words` (in small letters) stands in its row as it was typed. One of our own
+    /// words beside the row counts once it is there whole or to its fourth letter: until then
+    /// nobody sees why the row is listed ("hor" is no "horizontal" yet).
+    fn says(&self, words: &[String]) -> bool {
+        let (beside, ours) = self.beside();
+        let beside = beside.to_lowercase();
+        let row = format!("{} {}", self.label, self.detail).to_lowercase();
+        words.iter().all(|word| {
+            let is_ours = |one: &str| {
+                one == word || word.chars().count() >= 4 && one.starts_with(word.as_str())
+            };
+            row.contains(word.as_str())
+                || !ours && beside.contains(word.as_str())
+                || ours && beside.split_whitespace().any(is_ours)
+        })
     }
 }
 
@@ -406,8 +428,9 @@ fn by_recency(mut entries: Vec<Entry>, mru: &[String]) -> Vec<Entry> {
 ///   projects, SSH, folders and the other panes. No actions: twenty commands would bury what a
 ///   user opens; they are one `>` away. No worktrees but those used recently: agents leave dozens.
 /// - A prefix alone (`>` or `@`): that one section, recently used first.
-/// - Text: a fuzzy match over every kind in scope, hits under their kind's heading, the section
-///   with the best hit first and best first inside each, a blocked pane before any other.
+/// - Text: what says each word of it, or holds its letters where nothing does, over every kind in
+///   scope. Hits stand under their kind's heading, the section with the best hit first and best
+///   first inside each, a blocked pane before any other.
 ///
 /// No entry is listed twice, and no heading stands without an entry under it.
 pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
@@ -458,6 +481,12 @@ pub fn rows(entries: &[Entry], raw_query: &str, mru: &[String]) -> Vec<Row> {
         return out;
     }
 
+    // Rows that say what was typed leave no room for those that only hold its letters.
+    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    let mut in_scope = in_scope;
+    if in_scope.iter().any(|e| e.says(&words)) {
+        in_scope.retain(|e| e.says(&words));
+    }
     let mut hits = fuzzy_filter(in_scope, text, Entry::search_key);
     if scope == Scope::Ssh {
         with_adhoc(&mut hits, text, entries);
@@ -563,37 +592,60 @@ pub fn push_mru(mru: &[String], key: &str) -> Vec<String> {
     std::iter::once(key.to_string()).chain(rest).take(MRU_MAX).collect()
 }
 
-/// The items whose key holds the query as a subsequence (ignoring case), best first: the tighter
-/// and the earlier the match, the better. An empty query keeps everything in its order.
+/// The items whose key answers the query (ignoring case), best first: the tighter and the earlier the
+/// match, the better. Those whose key holds every word of it as it was typed, else those that hold
+/// at least its letters in their order. An empty query keeps everything in its order.
 pub fn fuzzy_filter<T>(items: Vec<T>, query: &str, key: impl Fn(&T) -> String) -> Vec<T> {
     let q = query.trim_matches(js_space);
     if q.is_empty() {
         return items;
     }
-    let mut scored: Vec<(i64, T)> =
-        items.into_iter().filter_map(|item| Some((score(&key(&item), q)?, item))).collect();
+    let mut scored: Vec<(bool, i64, T)> = items
+        .into_iter()
+        .filter_map(|item| {
+            let key = units(&key(&item));
+            let plain = words_at(&key, q);
+            Some((plain.is_some(), plain.or_else(|| letters_at(&key, q))?, item))
+        })
+        .collect();
+    if scored.iter().any(|(plain, ..)| *plain) {
+        scored.retain(|(plain, ..)| *plain);
+    }
     // Stable, as JavaScript's sort: equal scores keep their order.
-    scored.sort_by_key(|&(score, _)| std::cmp::Reverse(score));
-    scored.into_iter().map(|(_, item)| item).collect()
+    scored.sort_by_key(|&(_, score, _)| std::cmp::Reverse(score));
+    scored.into_iter().map(|(.., item)| item).collect()
 }
 
-/// `None` when `needle` is no subsequence of `haystack`; else `1000 - span * 2 - first`, positions
-/// in UTF-16 units as JavaScript counts them. It can go negative for a long haystack and still be
-/// a match.
-fn score(haystack: &str, needle: &str) -> Option<i64> {
-    let h: Vec<u16> = haystack.to_lowercase().encode_utf16().collect();
+/// In small letters and in UTF-16 units, as JavaScript counts positions.
+fn units(text: &str) -> Vec<u16> {
+    text.to_lowercase().encode_utf16().collect()
+}
+
+/// A match from unit `first` to before `end`. It can go below zero for a long key and still be one.
+fn score(first: usize, end: usize) -> i64 {
+    1000 - (end - first) as i64 * 2 - first as i64
+}
+
+/// `None` when a word of `query` is not in `key`.
+fn words_at(key: &[u16], query: &str) -> Option<i64> {
+    let (mut first, mut end) = (usize::MAX, 0);
+    for word in query.split_whitespace().map(units) {
+        let at = key.windows(word.len()).position(|part| part == word)?;
+        (first, end) = (first.min(at), end.max(at + word.len()));
+    }
+    (first < end).then(|| score(first, end))
+}
+
+/// `None` when `key` does not hold the letters of `query` in their order.
+fn letters_at(key: &[u16], query: &str) -> Option<i64> {
     let mut from = 0;
     let mut first = None;
-    let mut last = 0;
-    for unit in needle.to_lowercase().encode_utf16() {
-        let found = from + h[from..].iter().position(|&u| u == unit)?;
+    for unit in units(query) {
+        let found = from + key[from..].iter().position(|&u| u == unit)?;
         first.get_or_insert(found);
-        last = found;
         from = found + 1;
     }
-    let Some(first) = first else { return Some(0) };
-    let span = (last - first + 1) as i64;
-    Some(1000 - span * 2 - first as i64)
+    Some(score(first.unwrap_or(0), from))
 }
 
 /// A feature behind a flag: flagged off, its action is not offered at all.
@@ -1373,6 +1425,32 @@ mod tests {
         // Positions in UTF-16 units: the emoji counts two, so "xabc" starts earlier.
         let emoji = vec!["\u{1F600}abc", "xabc"];
         assert_eq!(fuzzy_filter(emoji, "abc", key), ["xabc", "\u{1F600}abc"]);
+        // Words in any order; scattered letters stand beside none of them.
+        let items = vec!["hide other rows", "new author", "horst"];
+        assert_eq!(fuzzy_filter(items.clone(), "hor", key), ["horst", "new author"]);
+        assert_eq!(fuzzy_filter(items.clone(), "author NEW", key), ["new author"]);
+        assert_eq!(fuzzy_filter(items, "hoo", key), ["hide other rows"]);
+    }
+
+    /// A row the user cannot tell the reason of stays away while others say what was typed.
+    #[test]
+    fn an_actions_own_words_count_once_they_are_told_apart() {
+        let action = |id: &str| {
+            let a = ACTIONS.iter().find(|a| a.id == id).unwrap();
+            let target = Target::Action { id: a.id, keywords: a.keywords };
+            entry(format!("action:{id}"), a.name.into(), String::new(), target)
+        };
+        let target = Target::Pane { id: 1, needs_you: false, tab: "Tab".into() };
+        let horst = entry("pane:1".into(), "Horst".into(), "shop".into(), target);
+        let entries = [action("split-col"), action("git-pull"), action("git"), horst];
+        let found = |query: &str| -> Vec<String> {
+            entries_of(&rows(&entries, query, &[])).iter().map(|e| e.label.clone()).collect()
+        };
+        assert_eq!(found("hor"), ["Horst"]);
+        assert_eq!(found("hori"), ["Split down"]);
+        assert_eq!(found("git"), ["Git", "Pull"], "a whole word is enough");
+        assert_eq!(found("pull git"), ["Pull"]);
+        assert_eq!(found("spdn"), ["Split down"], "letters alone, where nothing says it");
     }
 
     /// #161: a real match on a long key can score below zero and is still a match.
