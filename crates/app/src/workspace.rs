@@ -1245,8 +1245,8 @@ impl Workspace {
         let all = self.tabs_for_save();
         let tabs = all.session_tabs();
         let remembered = |leaf: &str| {
-            let pane = self.panes.get(&layout::pane_of(leaf)?)?;
-            pane.agent.remembered.clone()
+            let agent = &self.panes.get(&layout::pane_of(leaf)?)?.agent;
+            agent.remembered.clone().or_else(|| agent.waits.clone())
         };
         let with: Vec<session::Tab> = tabs
             .iter()
@@ -1328,7 +1328,10 @@ impl Workspace {
         });
         let events = Self::pane_events(id, &view, window, cx);
         let (git, pulse) = (git::PaneGit::default(), pulse::PanePulse::default());
-        let agent = agent::PaneAgent::resuming(resumed, &cwd);
+        let mut agent = agent::PaneAgent::resuming(resumed, &cwd);
+        if refusal.is_some() || held.is_some() || account_error.is_some() {
+            agent.not_started();
+        }
         let started = std::time::Instant::now();
         let kind = self.launcher.shell_kind(&launch, &self.workspace_launch(id, cx));
         let named = match &ssh_label {
@@ -1771,6 +1774,12 @@ impl Workspace {
         if self.no_shell(id) {
             return;
         }
+        // A conversation that waited in the pane, or the one it is to go on with.
+        let waited = match &on {
+            Some(on) => on.waits(),
+            None => self.panes.get(&id).and_then(|pane| pane.agent.waits.clone()),
+        };
+        let again = on.is_none();
         // Whatever starts here, no other start is waited for any more.
         if on.is_some() {
             self.failover.remove(&id);
@@ -1792,9 +1801,19 @@ impl Workspace {
         let profiles = crate::config::ssh_profiles(cx);
         let mut launched = self.launcher.launch_pane(id, &launch, &workspace, &profiles);
         let goes = on.zip(launched.as_mut().ok()).and_then(|(on, launch)| on.apply(launch));
-        let (agent, thread) = goes.map_or((None, None), |(agent, thread)| (Some(agent), thread));
+        let (agent, mut thread) =
+            goes.map_or((None, None), |(agent, thread)| (Some(agent), thread));
+        if let Some(waited) = waited.filter(|_| agent.is_none()) {
+            let config = cx.try_global::<AppConfig>().map(|c| &c.0.config);
+            thread = match config.filter(|_| again) {
+                Some(config) => crate::resume::again(config, id, waited, &launch, &mut launched),
+                None if launched.as_ref().is_ok_and(|l| l.account_error.is_none()) => None,
+                None => Some(waited),
+            };
+        }
         let label = self.launcher.ssh_label(&launch, &profiles);
-        let pending = Shell::pending(&launched, label.clone(), theme).resumed(thread);
+        let pending =
+            Shell::pending(&launched, label.clone(), theme).named(&launch).resumed(thread);
         self.new_pane(id, pending, launch, window, cx);
         // Typed by hand the first time, so the pane's picks do not name it.
         if agent.is_some() {
@@ -1926,11 +1945,7 @@ impl Workspace {
     }
 
     fn close_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(key) = self.tabs.tab_key(index) {
-            for pane in self.detached_in_tab(key) {
-                self.abandon_detached(pane, cx);
-            }
-        }
+        self.take_back_detached(index, cx);
         let title = self.tab_label(index, cx).to_string();
         let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);

@@ -866,6 +866,14 @@ impl Tabs {
         }
     }
 
+    /// Tab `index` holds `tree` from now on: its own, with the panes of it that were out in windows
+    /// of their own back in it.
+    pub fn set_tree(&mut self, index: usize, tree: Node) {
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.tree = tree;
+        }
+    }
+
     /// The next tab of those `among` takes.
     pub fn next(&mut self, among: impl Fn(usize) -> bool) {
         self.step(1, among);
@@ -974,6 +982,7 @@ impl Tabs {
         let patch = carried_meta(leaf, false);
         next = tree::set_leaf_meta(&next, &leaf_id(id), &patch);
         self.tabs[index].tree = next;
+        self.set_starter(id, starter_of(leaf));
         self.number_new();
         Some(id)
     }
@@ -1186,6 +1195,7 @@ impl Tabs {
         // fontSize})`: what the leaf does not carry is left out.
         let patch = carried_meta(&leaf, true);
         self.tabs[to].tree = tree::set_leaf_meta(&next, &id, &patch);
+        self.set_starter(pane, starter_of(&leaf));
         self.select(to);
         true
     }
@@ -1508,6 +1518,22 @@ mod tests {
         assert_eq!((other["cwd"].as_str(), starter_of(other)), (Some("/w/shop"), None));
         tabs.set_starter(3, None);
         assert!(tabs.leaf(3).unwrap().get(STARTED_BY).is_none());
+    }
+
+    /// A helper stays its agent's in another tab, and out in a window of its own and back.
+    #[test]
+    fn a_helper_that_moves_keeps_who_started_it() {
+        let mut tabs = Tabs::new(&plain(&[1]));
+        tabs.split(1, Dir::Row, 2, &none());
+        tabs.add_tab(3, &none());
+        tabs.set_starter(2, Some(1));
+        let (key, detached) = tabs.detach_pane(2, 2, "").unwrap();
+        assert_eq!(starter_of(&detached.leaf), Some(1));
+        tabs.attach_pane(key, None, &detached.leaf);
+        assert_eq!(tabs.leaf(2).and_then(starter_of), Some(1), "back in its tab");
+        assert!(tabs.move_pane(2, 1, 3));
+        assert_eq!(tabs.leaf(2).and_then(starter_of), Some(1), "in the other tab");
+        assert_eq!(tabs.leaf(3).and_then(starter_of), None);
     }
 
     /// The keys go through the tabs of one place; a tab keeps its place wherever it moves, and

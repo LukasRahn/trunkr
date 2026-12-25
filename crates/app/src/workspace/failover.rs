@@ -102,6 +102,11 @@ pub(super) struct Continue {
 }
 
 impl Continue {
+    /// The conversation that waits in the pane where its program does not start.
+    pub(super) fn waits(&self) -> Option<Thread> {
+        (!self.fresh).then(|| self.thread.clone())
+    }
+
     /// `launch` starts the agent with the conversation, and nothing else: a command the pane holds
     /// back waits no longer, and what it starts beside the agent ran already. Not without the
     /// account: the shell says so, and nothing is typed. The agent, and the conversation it is in.

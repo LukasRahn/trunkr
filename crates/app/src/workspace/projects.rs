@@ -21,11 +21,13 @@ use trunkr_core::projects::{
 use trunkr_core::session::Tab;
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
+use trunkr_core::tree::{all_leaves, normalize_tree};
 use trunkr_core::workspaces;
 use trunkr_ui::flash_refused;
 
 use super::Workspace;
 use crate::config::AppConfig;
+use crate::launch::NOT_HERE;
 
 mod add;
 mod clone;
@@ -221,6 +223,7 @@ impl Workspace {
         projects.seen.clear();
         let answered = watch::all_answered(&projects.built, &projects.listings);
         projects.kept.prune(&projects.built, answered, WINDOWS);
+        projects.keeps |= projects.kept.note_hosts(&projects.built, WINDOWS);
         self.keep_chosen();
         for index in 0..self.tabs.count() {
             if self.tabs.tab(index).is_none_or(|tab| is_linked(tab, config)) {
@@ -356,7 +359,7 @@ impl Workspace {
         let why = match self.spot_of_place(place).and_then(|spot| self.trouble(spot)) {
             _ if self.is_ending(&place.folder) => "It is being removed",
             Some(Trouble::Gone) => "The folder is gone",
-            Some(Trouble::Missing) => "The folder is not on this PC",
+            Some(Trouble::Missing) => NOT_HERE,
             None | Some(Trouble::Untrusted | Trouble::Unsafe) => return true,
         };
         flash_refused(window, cx, why);
@@ -425,6 +428,22 @@ impl Workspace {
         let mut full = checkout.saved.iter().filter(|saved| !saved.bare);
         let first = full.next()?;
         full.next().is_none().then(|| first.id.clone())
+    }
+
+    /// Where saved tab `id` belongs, if its folder is not there: its local panes could not start.
+    /// `None` too for a tab that has others, on a server say, which run without the folder. As the
+    /// last look found it: the disk is not asked here, on the UI's thread.
+    pub(super) fn folder_missing(&self, id: &str, cx: &App) -> Option<Place> {
+        let config = &cx.try_global::<AppConfig>()?.0.config;
+        let tree = workspaces::find(config, id)?.get("tree").and_then(normalize_tree);
+        if tree.is_some_and(|tree| all_leaves(&tree).into_iter().any(|leaf| !is_local(leaf))) {
+            return None;
+        }
+        let at = TabFacts { entry: Some(id), place: None, folder: None };
+        let spot = place_of(&at, &self.projects.built, &self.projects.home, WINDOWS)?;
+        let gone = matches!(self.trouble(spot), Some(Trouble::Missing | Trouble::Gone));
+        let missing = gone || self.saved.missing.contains(&ws_link_key(id));
+        self.place_at(spot).filter(|_| missing)
     }
 
     /// The empty view of `place`, in front.
@@ -1008,15 +1027,24 @@ pub(super) mod tests {
         let mut config =
             trunkr_config::store::ConfigFile::detached(trunkr_config::repair::Platform::current())
                 .config;
-        config.insert("workspaces".into(), entries());
+        let mut entries = entries();
+        let fix = json!({"id": "fix", "name": "Fix", "rootCwd": "/shop.fix"});
+        entries.as_array_mut().unwrap().push(fix);
+        config.insert("workspaces".into(), entries);
+        // Git listed it as the shop's worktree while the window was open, and has not answered yet.
+        config.insert("ui".into(), json!({"projects": {"hosts": {"/shop.fix": "/shop"}}}));
         let tabs = vec![
             tab(1, "API", "/shop", Some("api")),
             tab(2, "2", "/shop/src", None),
             tab(3, "3", "/elsewhere", None),
+            tab(4, "Fix", "/shop.fix", Some("fix")),
         ];
         let tabs = Tabs::from_session(tabs, 0).unwrap();
         let launches = launches(&config, &tabs);
         let of = |i: usize| (launches[i].shell.is_some(), launches[i].start_command.as_deref());
         assert_eq!([of(0), of(1), of(2)], [(false, Some("echo api")), (true, None), (false, None)]);
+        // What the Library gives a project, or not, goes by these.
+        assert_eq!(launches[3].project, launches[0].project);
+        assert!(launches[3].project.len() > 1 && launches[3].project.contains(&"fix".into()));
     }
 }

@@ -126,6 +126,24 @@ pub fn repair(parsed: &Value, p: Platform) -> Config {
     merged
 }
 
+/// Whether [`repair`] throws away a part of `parsed`: the whole, the settings, a list or the saved
+/// session, in a shape none of them has (a hand edit, another program). A single element of a list
+/// that is junk does not count.
+pub fn drops_a_part(parsed: &Value) -> bool {
+    let Some(input) = parsed.as_object() else { return true };
+    let is = |key: &str, fits: fn(&Value) -> bool| input.get(key).is_none_or(fits);
+    let objects = |v: &Value| {
+        v.as_array().is_some_and(|items| items.is_empty() || items.iter().any(js_object))
+    };
+    let lists =
+        ["favorites", "workspaces", "claudeAccounts", "agentAccounts", "sshProfiles", "sshGroups"];
+    !(is("settings", Value::is_object)
+        && is("ui", Value::is_object)
+        && is("recents", Value::is_array)
+        && lists.iter().all(|key| is(key, objects))
+        && is("lastLayout", |v| v.is_null() || !repair_last_layout(v).is_null()))
+}
+
 /// `{...base, ...over}`: a key of `over` that `base` has keeps its place, a new one goes last.
 fn spread(base: &Map<String, Value>, over: Option<&Map<String, Value>>) -> Map<String, Value> {
     let mut out = base.clone();
@@ -296,7 +314,7 @@ fn one_of(s: &mut Map<String, Value>, key: &str, valid: &[&str], fallback: &Valu
 
 #[cfg(test)]
 mod tests {
-    use super::{CONFIG_VERSION, Config, Platform, THEMES, default_config, repair};
+    use super::{CONFIG_VERSION, Config, Platform, THEMES, default_config, drops_a_part, repair};
     use crate::format::to_pretty;
     use serde_json::{Map, Value, json};
 
@@ -323,6 +341,31 @@ mod tests {
 
     fn fixture() -> Value {
         serde_json::from_str(FIXTURE).unwrap()
+    }
+
+    #[test]
+    fn a_part_of_another_shape_is_dropped_and_junk_in_a_list_is_not_counted() {
+        for whole in [
+            json!({}),
+            fixture(),
+            Value::Object(default_config(WIN)),
+            json!({"workspaces": [], "recents": ["a", 1], "lastLayout": null}),
+            json!({"sshProfiles": [{"id": "a"}, "junk"], "lastLayout": {"tabs": []}}),
+        ] {
+            assert!(!drops_a_part(&whole), "{whole}");
+        }
+        for part in [
+            json!([{"workspaces": []}]),
+            json!({"settings": []}),
+            json!({"ui": "x"}),
+            json!({"workspaces": {"id": "a"}}),
+            json!({"sshProfiles": null}),
+            json!({"claudeAccounts": ["a"]}),
+            json!({"recents": {}}),
+            json!({"lastLayout": {"tabs": {}}}),
+        ] {
+            assert!(drops_a_part(&part), "{part}");
+        }
     }
 
     #[test]

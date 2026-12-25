@@ -44,6 +44,10 @@ pub(super) struct PaneAgent {
     /// The conversation the session snapshot records for it, for a resume at the next start: it
     /// follows whether the agent is still in the pane ([`super::conversation`]).
     pub(super) remembered: Option<Thread>,
+    /// The conversation that waits in it, as its program did not start (its folder, its account or
+    /// a yes is missing): the snapshot records it too, until the pane is in another one. Apart
+    /// from the one it is in: no status and no watch takes this one for over.
+    pub(super) waits: Option<Thread>,
     /// Where that conversation began, and when this pane was first seen in it.
     pub(super) began: Option<(Instant, PathBuf)>,
     /// What its agent calls that conversation ([`super::titles`]).
@@ -72,8 +76,17 @@ impl PaneAgent {
         agent
     }
 
+    /// Its program did not start: the conversation it was to go on with waits.
+    pub(super) fn not_started(&mut self) {
+        self.waits = self.remembered.take().or(self.waits.take());
+        self.began = None;
+    }
+
     /// The pane is in conversation `thread` from now on, which began in `folder`.
     pub(super) fn on(&mut self, thread: Option<Thread>, folder: PathBuf) {
+        if thread.is_some() {
+            self.waits = None;
+        }
         self.began = thread.is_some().then(|| (Instant::now(), folder));
         self.remembered = thread;
         self.title = None;
