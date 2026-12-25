@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::diff::DIFF_ARGS;
+use crate::diff::{BINARY, DIFF_ARGS, new_file};
 use crate::operation::{self, Kind};
 use crate::run::{Call, Failed, HOOKS, LOCAL, Output, SCAN, WRITE, Watch, one_line};
 use crate::service::{Git, RepoAt, failure, lock, not_run};
@@ -21,6 +21,8 @@ pub const MAX_ROWS: usize = 5_000;
 
 /// Above this many rows no lines are counted.
 pub const COUNT_ROWS: usize = 2_000;
+/// How much of the new files is read for that at most: they are read here, not by git.
+const NEW_BYTES: usize = 16 * 1024 * 1024;
 
 /// A status that takes longer than this no longer looks into new folders.
 const SLOW: Duration = Duration::from_secs(5);
@@ -246,6 +248,35 @@ pub(crate) fn parse_counts(raw: &str) -> HashMap<String, Lines> {
     found
 }
 
+/// The lines of the new files, which git does not count: all of them added. A file that is not
+/// looked into (a link, a very large one) has none, and nothing has beyond [`NEW_BYTES`].
+fn new_lines(root: &str, changes: &Changes, watch: &Watch) -> HashMap<String, Lines> {
+    let mut counts = HashMap::new();
+    let root = Path::new(root);
+    let mut real_root = None;
+    let mut read = 0;
+    for entry in &changes.entries {
+        if !entry.is_new() || entry.kind != EntryKind::File {
+            continue;
+        }
+        if watch.cancelled() || read > NEW_BYTES {
+            break;
+        }
+        let real_root = real_root.get_or_insert_with(|| fs::canonicalize(root));
+        let Ok(real_root) = real_root else { break };
+        let lines = match new_file(real_root, root, &entry.path) {
+            Ok(text) => {
+                read += text.len();
+                Some((u32::try_from(text.lines().count()).unwrap_or(u32::MAX), 0))
+            }
+            Err(BINARY) => None,
+            Err(_) => continue,
+        };
+        counts.insert(entry.path.clone(), lines);
+    }
+    counts
+}
+
 impl Git {
     /// What changed in the checkout `at`. A folder with very many new files makes one row from then
     /// on, for the rest of this run: with each of them the list would be cut, or too slow to follow.
@@ -282,7 +313,7 @@ impl Git {
     }
 
     /// The lines added and removed in each file of `changes`. Nothing above [`COUNT_ROWS`] rows, and
-    /// nothing for a new file or a conflict.
+    /// nothing for a conflict.
     pub fn counts(&self, at: &RepoAt, changes: &Changes, watch: &Watch) -> Result<Counts, String> {
         self.gate(&at.root)?;
         if changes.entries.len() > COUNT_ROWS {
@@ -304,6 +335,7 @@ impl Git {
         if changes.entries.iter().any(Entry::is_staged) {
             counts.staged = side(&["--cached"])?;
         }
+        counts.unstaged.extend(new_lines(&at.root, changes, watch));
         for conflict in changes.entries.iter().filter(|e| e.conflict.is_some()) {
             counts.unstaged.remove(&conflict.path);
             counts.staged.remove(&conflict.path);

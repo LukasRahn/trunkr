@@ -417,7 +417,9 @@ fn lines_are_counted_for_both_sides() {
     open.write("a.txt", "b\nc\nd\n");
     open.write("x.png", [0u8, 2]);
     plain(&open.dir, &["mv", "old.txt", "a dir.txt"]);
-    open.write("new.txt", "n\n");
+    open.write("new.txt", "n\no\nend");
+    open.write("new.png", [0u8, 1]);
+    open.write("huge.txt", "x\n".repeat(trunkr_git::diff::MAX_DIFF_BYTES));
     let counts = open.git.counts(&open.at, &open.changes(), &watch()).unwrap();
     let sorted = |side: &std::collections::HashMap<String, Lines>| {
         let mut side: Vec<_> = side.iter().map(|(path, lines)| (path.clone(), *lines)).collect();
@@ -425,7 +427,13 @@ fn lines_are_counted_for_both_sides() {
         side
     };
     let row = |path: &str, lines: Lines| (path.to_owned(), lines);
-    assert_eq!(sorted(&counts.unstaged), [row("a.txt", Some((2, 0))), row("x.png", None)]);
+    let unstaged = [
+        row("a.txt", Some((2, 0))),
+        row("new.png", None),
+        row("new.txt", Some((3, 0))),
+        row("x.png", None),
+    ];
+    assert_eq!(sorted(&counts.unstaged), unstaged);
     let staged = [row("a dir.txt", Some((0, 0))), row("a.txt", Some((1, 1)))];
     assert_eq!(sorted(&counts.staged), staged);
 }

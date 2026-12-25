@@ -74,7 +74,8 @@ pub struct FileDiff {
 }
 
 const TOO_LARGE: &str = "Too large to show";
-const BINARY: &str = "Binary file";
+const UNREADABLE: &str = "Could not read this file";
+pub(crate) const BINARY: &str = "Binary file";
 const EMPTY: &str = "Empty file";
 const FILE_MOVED: &str = "The file changed. Look again";
 
@@ -90,25 +91,30 @@ pub fn is_binary_diff(diff: &str) -> bool {
 }
 
 /// A file git does not track yet as all-added rows; `Err` says in a few words why there are none.
-/// Only a plain file: a link in an agent's worktree may point anywhere, and this would show what it
-/// points at.
 pub fn untracked_lines(root: &str, file: &str) -> Result<Vec<DiffLine>, &'static str> {
-    let path = Path::new(root).join(file);
-    let unreadable = |_| "Could not read this file";
-    let meta = fs::symlink_metadata(&path).map_err(unreadable)?;
+    let real_root = fs::canonicalize(root).map_err(|_| UNREADABLE)?;
+    Ok(added_lines(&new_file(&real_root, Path::new(root), file)?))
+}
+
+/// What a file git does not track yet holds. Only a plain file: a link in an agent's worktree may
+/// point anywhere, and this would show what it points at. `real_root` is `root` with its links
+/// followed.
+pub(crate) fn new_file(real_root: &Path, root: &Path, file: &str) -> Result<String, &'static str> {
+    let path = root.join(file);
+    let meta = fs::symlink_metadata(&path).map_err(|_| UNREADABLE)?;
     // The real path too: a folder on the way may have become a link since the list was read.
-    let inside = fs::canonicalize(&path).map_err(unreadable)?;
-    if !meta.is_file() || !inside.starts_with(fs::canonicalize(root).map_err(unreadable)?) {
+    let inside = fs::canonicalize(&path).map_err(|_| UNREADABLE)?;
+    if !meta.is_file() || !inside.starts_with(real_root) {
         return Err("Not a plain file");
     }
     if meta.len() > MAX_DIFF_BYTES as u64 {
         return Err(TOO_LARGE);
     }
-    let bytes = fs::read(&path).map_err(unreadable)?;
+    let bytes = fs::read(&path).map_err(|_| UNREADABLE)?;
     if bytes.contains(&0) {
         return Err(BINARY);
     }
-    Ok(added_lines(&String::from_utf8_lossy(&bytes)))
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 impl Git {
