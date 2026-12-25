@@ -274,6 +274,7 @@ impl Column {
     ) -> Self {
         let filter = field("Filter", cx);
         let path_field = field("Path", cx);
+        path_field.update(cx, |f, cx| f.set_end_shown(true, cx));
         let search = field("Search servers", cx);
         let subs = vec![
             cx.subscribe(&filter, |this, _, e: &TextFieldEvent, cx| {
@@ -556,8 +557,6 @@ impl Column {
         };
         self.path_field.update(cx, |f, cx| {
             f.set_text(&shown, cx);
-            // Its end says where one is.
-            f.select_into_view(shown.len()..shown.len(), cx);
         });
     }
 
@@ -1185,9 +1184,12 @@ impl Column {
         let field = |input: &Entity<TextInput>| {
             trunkr_ui::input_box(input, input.read(cx).is_focused(window), t)
         };
-        let path = field(&self.path_field).flex_1().min_w(px(80.0));
-        let narrow = f32::from(self.width.get()) < 380.0;
-        let filter = field(&self.filter).flex_none().w(px(if narrow { 88.0 } else { 150.0 }));
+        let path = field(&self.path_field).flex_1().min_w(px(56.0));
+        let filter = field(&self.filter).flex_none().w(px(match f32::from(self.width.get()) {
+            ..260.0 => 64.0,
+            ..380.0 => 88.0,
+            _ => 150.0,
+        }));
         let back = self
             .tool("sftp-back", icons::BACK)
             .on_press(cx.listener(|this, _: &Pressed, _, cx| this.go_back(cx)));
@@ -1539,7 +1541,10 @@ impl Column {
                 vec![button("sftp-cancel", "Cancel").on_press(hosts)],
             ),
             View::Failed { label, message, reference } => {
-                let line = line.text_color(hsla(t.danger)).child(format!("{label}: {message}"));
+                // The head above says which server. Red is for what went wrong, not for a "no".
+                let stopped = message == "Cancelled";
+                let line =
+                    line.when(!stopped, |d| d.text_color(hsla(t.danger))).child(message.clone());
                 // The check run's server is no host to try again.
                 let again = !matches!(reference, SshRef::ConfigHost { host } if host.is_empty());
                 let actions = if again {

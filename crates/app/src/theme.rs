@@ -57,7 +57,7 @@ pub fn activate(palette: Palette, file: Option<String>, cx: &mut App) {
         free_images(vec![before], cx);
     }
     cx.set_global(ActiveTheme { palette, file, style, image });
-    cx.set_global(trunkr_ui::Chrome(palette.chrome));
+    trunkr_ui::set_chrome(palette.chrome, cx);
     cx.refresh_windows();
 }
 

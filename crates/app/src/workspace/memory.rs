@@ -92,7 +92,7 @@ pub struct MemoryPanel {
     home: Option<String>,
     /// The bucket on screen; `None` without a pane.
     bucket: Option<BucketRef>,
-    /// The active pane's bucket and folder: what the scope dot compares with, and the name of a
+    /// The active pane's bucket and folder: what the head's tooltip compares with, and the name of a
     /// bucket that has no notes yet.
     pane_bucket: Option<BucketRef>,
     pane_cwd: Option<String>,
@@ -276,8 +276,8 @@ impl MemoryPanel {
             self.switch_to(next, cwd, cx);
             return;
         }
-        // The panel stays on the note but knows where the pane is now: the scope dot goes out,
-        // and the bucket menu marks the pane's folder, the way there later.
+        // The panel stays on the note but knows where the pane is now: the head's tooltip no
+        // longer says so, and the bucket menu marks the pane's folder, the way there later.
         self.pane_bucket = next;
         self.pane_cwd = cwd;
         self.changed(cx);
@@ -1236,6 +1236,7 @@ impl MemoryPanel {
             .unwrap_or_else(|| r.project.clone());
         let name = path.split(['/', '\\']).rfind(|s| !s.is_empty()).unwrap_or(&path).to_owned();
         let tip = b.map_or(path.clone(), |b| format!("{} · {path}", b.profile_label));
+        let tip = if own { format!("{tip}\nThis pane's folder") } else { tip };
         (name, tip)
     }
 
@@ -1243,8 +1244,6 @@ impl MemoryPanel {
 
     fn render_header(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let (title, tip) = self.heading();
-        let own =
-            self.all.is_none() && self.pane_bucket.is_some() && self.pane_bucket == self.bucket;
         let caret = (!self.buckets.is_empty())
             .then(|| icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)));
         let picker = div()
@@ -1277,10 +1276,6 @@ impl MemoryPanel {
                     .child(title),
             )
             .children(caret);
-        let scope = own.then(|| {
-            let dot = div().flex_none().size(px(8.0)).rounded_full().bg(hsla(t.text_dim));
-            Tip::new("memory-scope", "This pane's folder", dot).flex_none()
-        });
         let (new_tip, reveal_tip) = ("New note", "Reveal in file manager");
         let new = IconButton::svg("memory-new", IconKind::Header, icons::PLUS)
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.new_note(window, cx)));
@@ -1293,7 +1288,6 @@ impl MemoryPanel {
             .gap(px(tokens::SPACE_XS))
             .p(px(tokens::SPACE_XS))
             .child(Tip::new("memory-title", tip, picker).min_w(px(0.0)))
-            .children(scope)
             .child(div().flex_1())
             .child(
                 div()

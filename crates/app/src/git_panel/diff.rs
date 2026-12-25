@@ -1149,7 +1149,7 @@ impl DiffDoc {
             .pl(look.columns.gutter)
             .pr(px(tokens::SPACE_XS))
             .gap(px(tokens::SPACE_SM))
-            .bg(hsla(if here { t.bg_active } else { t.bg_elev }))
+            .bg(hsla(if here { t.bg_active } else { t.hover }))
             .text_color(hsla(if here { t.text } else { t.text_dim }))
             .child(cut_text(("diff-heading", number), sheet.lines[at].text.clone()).flex_1())
             .children(stage.map(|stage| {

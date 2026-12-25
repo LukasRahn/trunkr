@@ -103,6 +103,7 @@ impl GitPanel {
             .rounded(rpx(tokens::RADIUS_SM))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_MD))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
             .when(listed, |d| d.bg(hsla(t.bg_active)))
             .hover(|s| s.bg(hsla(t.hover_on(if listed { t.bg_active } else { t.bg }))))
             .child(probe(&self.name_at))

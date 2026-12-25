@@ -469,12 +469,21 @@ impl ChromeTheme {
         if on { (self.text, self.bg) } else { (self.text_faint, self.bg_elev) }
     }
 
+    pub fn is_light(&self) -> bool {
+        relative_luminance(Rgb { r: self.bg.r, g: self.bg.g, b: self.bg.b }) > 0.2
+    }
+
+    /// How much of a shadow's strength (`tokens::Shadow`) this theme takes. On a light ground the
+    /// one a dark ground needs is a dark cloud round every menu.
+    pub fn shade(&self) -> f32 {
+        if self.is_light() { 0.4 } else { 1.0 }
+    }
+
     /// The Premium ring's gold (#695), its light end and its deep end. Gold is no theme colour:
     /// one pair for the dark themes and a deeper one for the light ones, so both ends read on
     /// `bg`, `bg_elev` and `ground`.
     pub fn premium_gold(&self) -> (Rgba, Rgba) {
-        let bg = Rgb { r: self.bg.r, g: self.bg.g, b: self.bg.b };
-        if relative_luminance(bg) > 0.2 {
+        if self.is_light() {
             (Rgba::hex(0xa56c00), Rgba::hex(0x7a4f00))
         } else {
             (Rgba::hex(0xf4cf6b), Rgba::hex(0xc98a1b))
@@ -719,6 +728,17 @@ mod tests {
                     assert!(ratio(track, bg) >= 3.0, "{} track, on {on}", id.id());
                 }
             }
+        }
+    }
+
+    /// A light theme's shadows are softer, and no theme is without them.
+    #[test]
+    fn a_light_theme_has_softer_shadows() {
+        for id in crate::palette::ThemeId::ALL {
+            let t = id.chrome();
+            assert_eq!(t.is_light(), id.is_light(), "{}", id.id());
+            assert_eq!(t.shade() < 1.0, t.is_light(), "{}", id.id());
+            assert!(t.shade() > 0.0);
         }
     }
 
