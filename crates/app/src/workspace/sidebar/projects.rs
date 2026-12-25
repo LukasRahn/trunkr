@@ -11,8 +11,9 @@ use trunkr_core::sftp::visible_name;
 use trunkr_ui::{Button, ButtonVariant, open_dropdown};
 
 use super::*;
+use crate::workspace::projects::Pending;
 use crate::workspace::projects::shown_folder;
-use crate::workspace::{NewWorkspace, onboarding};
+use crate::workspace::{AddProject, onboarding};
 
 /// The buttons of a project's or a checkout's row: ＋ and "…".
 const BUTTONS: f32 = 2.0 * BUTTON + 2.0;
@@ -54,7 +55,7 @@ impl Workspace {
         let add = nav_button("add-project", icons::PLUS, t)
             .debug_selector(|| "add-project".into())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.new_workspace(&NewWorkspace, window, cx);
+                this.add_project(&AddProject, window, cx);
             }));
         let heading = section("Projects", t).child(div().flex_1()).child(Tip::new(
             "add-project-tip",
@@ -62,14 +63,66 @@ impl Workspace {
             add,
         ));
         let mut rows = vec![heading.into_any_element()];
-        if self.projects.built.is_empty() {
+        if self.projects.built.is_empty() && self.projects.pending.is_empty() {
             rows.push(self.no_projects(t, cx).into_any_element());
         }
         let open = self.open_panes_by_checkout(tabs);
         for (at, _) in self.projects.built.iter().enumerate().filter(|(_, p)| !p.hidden) {
             self.push_project(at, &open, &mut rows, t, cx);
         }
+        let pending = self.projects.pending.iter();
+        rows.extend(pending.map(|pending| self.pending_row(pending, 0, t, cx)));
         rows
+    }
+
+    /// What git makes, until it is there; failed, a click opens its dialog again.
+    fn pending_row(
+        &self,
+        pending: &Pending,
+        depth: usize,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = pending.key;
+        let id = |part: &str| SharedString::from(format!("{part}-{key}"));
+        let title = SharedString::from(visible_name(&pending.begun.name));
+        let failed = pending.failed.is_some();
+        let menu = move |this: &Self, cx: &Context<Self>| this.pending_menu(key, cx);
+        let more = nav_button(id("pending-menu"), icons::MORE, t)
+            .debug_selector(move || format!("pending-menu-{key}"))
+            .child(menu_anchor(Align::Left))
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let items = menu(this, cx);
+                open_dropdown(window, cx, MenuFamily::Floating, e.position(), items);
+            }));
+        let says = div()
+            .pr(px(tokens::SPACE_XS))
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_faint))
+            .child(pending.says());
+        let line = pending.failed.as_ref().unwrap_or(&pending.line);
+        let mut tip = vec![title.to_string(), shown_folder(&pending.begun.folder)];
+        tip.extend(Some(visible_name(line)).filter(|line| !line.is_empty()));
+        let row = row(id("pending"), depth, None, false, t)
+            .debug_selector(move || format!("pending-{key}"))
+            .when(failed, |d| {
+                d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.retry_pending(key, window, cx)
+                }))
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let items = menu(this, cx);
+                    trunkr_ui::open_menu(window, cx, MenuFamily::Context, e.position, items);
+                }),
+            )
+            .child(icon(icons::FOLDER, tokens::ICON).text_color(hsla(t.text_faint)))
+            .child(name(title).text_color(hsla(t.text_dim)))
+            .child(swap(BUTTON, says, Tip::new(id("pending-menu-tip"), "More", more)));
+        Tip::new(id("pending-tip"), tip.join("\n"), row).into_any_element()
     }
 
     fn no_projects(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
@@ -77,7 +130,7 @@ impl Workspace {
             .variant(ButtonVariant::Primary)
             .size(trunkr_ui::Size::Compact)
             .on_press(cx.listener(|this, _, window, cx| {
-                this.new_workspace(&NewWorkspace, window, cx);
+                this.add_project(&AddProject, window, cx);
             }));
         div()
             .flex()

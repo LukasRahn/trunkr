@@ -2467,7 +2467,6 @@ impl Workspace {
             grid: (rows, cols),
             start_command: None,
             cells,
-            shell: None,
             picked: Vec::new(),
         };
         let card = Card::CreateWorkspace { create, lines, profiles: chosen };
@@ -8254,7 +8253,6 @@ pub(super) mod tests {
                 grid: (1, 1),
                 start_command: None,
                 cells: vec![None],
-                shell: None,
                 picked: Vec::new(),
             },
             lines: vec![],
@@ -9049,7 +9047,6 @@ pub(super) mod tests {
             grid: (1, 1),
             start_command: None,
             cells: vec![None],
-            shell: None,
             picked: Vec::new(),
         };
         let cards = [

@@ -67,7 +67,8 @@ impl Workspace {
                 Choice::new("Keep", ChoiceKind::Primary, Answer::Keep),
             ],
         );
-        opts.body = Some(keep_question(kept, others, unsaved).into());
+        let body = self.with_pending(Some(keep_question(kept, others, unsaved)));
+        opts.body = body.map(Into::into);
         opts.content = Some(remember.clone().into());
         opts.dismiss = 0;
         opts.focus = 2;

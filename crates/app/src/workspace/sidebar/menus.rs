@@ -107,16 +107,14 @@ impl Workspace {
         items.push(item("SSH\u{2026}", act, cx));
         items.push(MenuItem::Separator);
         let Some(place) = place else {
-            // Without a project it is one in the home folder, which its first page changes.
-            let act: Act = Box::new(|ws, window, cx| {
-                ws.new_saved_tab(crate::workspace::saved::home_folder(), window, cx)
-            });
+            let act: Act = Box::new(|ws, window, cx| ws.new_saved_tab(None, window, cx));
             items.push(item("New saved tab\u{2026}", act, cx));
             return items;
         };
         items.extend(self.saved_items(&place, cx));
-        let folder = place.folder.clone();
-        let act: Act = Box::new(move |ws, window, cx| ws.new_saved_tab(folder.clone(), window, cx));
+        let at = place.clone();
+        let act: Act =
+            Box::new(move |ws, window, cx| ws.new_saved_tab(Some(at.clone()), window, cx));
         items.push(item("New saved tab\u{2026}", act, cx));
         if let Some((spot, _)) = self.spot_of_place(&place)
             && let Some(row) = self.new_worktree_item(spot, cx)
@@ -256,6 +254,23 @@ impl Workspace {
         items
     }
 
+    /// The menu of what git is making, or could not make.
+    pub(super) fn pending_menu(&self, key: u64, cx: &Context<Self>) -> Vec<MenuItem> {
+        let pending = self.projects.pending.iter().find(|pending| pending.key == key);
+        let Some(pending) = pending else { return Vec::new() };
+        if pending.failed.is_none() {
+            return vec![item("Cancel", Box::new(move |ws, _, cx| ws.cancel_pending(key, cx)), cx)];
+        }
+        vec![
+            item(
+                "Try again\u{2026}",
+                Box::new(move |ws, window, cx| ws.retry_pending(key, window, cx)),
+                cx,
+            ),
+            item("Remove from list", Box::new(move |ws, _, cx| ws.drop_pending(key, cx)), cx),
+        ]
+    }
+
     /// The menu of a closed saved tab.
     pub(super) fn saved_menu(&self, id: &str, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let on = |f: fn(&mut Workspace, &str, &mut Window, &mut Context<Workspace>)| -> Act {
@@ -268,7 +283,7 @@ impl Workspace {
             MenuItem::Separator,
             item("Rename\u{2026}", on(Workspace::ask_rename_entry), cx),
             item(
-                "Edit layout and commands\u{2026}",
+                "Edit commands\u{2026}",
                 Box::new(move |ws, window, cx| ws.edit_workspace(&edit, window, cx)),
                 cx,
             ),

@@ -19,6 +19,13 @@ use crate::tree::{Node, all_leaves, normalize_tree};
 use crate::workspace_about;
 use crate::workspaces::{self, is_hidden, is_pinned, saved_panes};
 
+mod add;
+
+pub use add::{
+    Candidate, CloneAddress, OFFERED, clone_address, folder_candidates, folder_name_problem,
+    free_folder, is_path_text, matching, parent_of_newest, save_entry,
+};
+
 type Config = Map<String, Value>;
 
 /// What git said about a project's folder.

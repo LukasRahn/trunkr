@@ -247,15 +247,19 @@ impl Git {
     /// wait for an answer on a console nobody sees ([`NET_BATCH`]). One the user set up (their
     /// `core.sshCommand`, `GIT_SSH`) is left as it is, and so is it when git cannot say.
     pub(crate) fn net(&self, root: &str) -> Opts {
+        if self.has_own_ssh(&[], root) { NET } else { NET_BATCH }
+    }
+
+    /// Whether the user set up the ssh git runs, or git cannot say. `scope` is whose settings count
+    /// (`--global`); none: those of `cwd`'s repository too.
+    pub(crate) fn has_own_ssh(&self, scope: &[&str], cwd: &str) -> bool {
         if ["GIT_SSH", "GIT_SSH_COMMAND"].iter().any(|var| std::env::var_os(var).is_some()) {
-            return NET;
+            return true;
         }
-        let args = ["config", "--get-regexp", "-z", r"^core\.sshcommand$"];
+        let ask = ["--get-regexp", "-z", r"^core\.sshcommand$"];
+        let args = [&["config"], scope, &ask].concat();
         // 1: no such key.
-        match self.run(&Call::new(&args, root, &LOCAL)) {
-            Ok(out) if out.code == 1 => NET_BATCH,
-            _ => NET,
-        }
+        !matches!(self.run(&Call::new(&args, cwd, &LOCAL)), Ok(out) if out.code == 1)
     }
 
     fn store(&self) -> MutexGuard<'_, TrustStore> {
@@ -377,7 +381,7 @@ impl Git {
 
     /// Records the trust under the lock and writes it after: a slow disk must not hold up every
     /// [`Self::is_trusted`].
-    fn trust_root(&self, root: &str) -> bool {
+    pub(crate) fn trust_root(&self, root: &str) -> bool {
         let (usable, write) = self.store().record(root);
         if let Some(write) = write {
             write.write();

@@ -59,6 +59,23 @@ pub(super) fn day(cx: &App, date: NaiveDate) -> Option<Day> {
     record.days.get(&date).filter(|d| d.active()).cloned()
 }
 
+/// The folders Claude Code worked in, the last day's first, at most `max`.
+pub(in crate::workspace) fn worked_folders(max: usize, cx: &mut App) -> Vec<String> {
+    refresh(cx);
+    let record = cx.try_global::<Activity>().and_then(|activity| activity.record.clone());
+    let mut folders: Vec<String> = Vec::new();
+    let days = record.iter().flat_map(|record| record.days.values().rev());
+    for folder in days.flat_map(|day| &day.folders) {
+        if folders.len() == max {
+            break;
+        }
+        if !folders.contains(folder) {
+            folders.push(folder.clone());
+        }
+    }
+    folders
+}
+
 /// Reads what Claude Code did since the last read, off the UI thread, unless a read runs or one
 /// began less than `READ_AGAIN_MS` ago (each takes the day's transcripts whole); every Home hears
 /// of the answer. The first call takes the saved record in first, so the calendar

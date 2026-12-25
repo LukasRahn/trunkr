@@ -27,9 +27,15 @@ use trunkr_ui::flash_refused;
 use super::Workspace;
 use crate::config::AppConfig;
 
+mod add;
+mod clone;
 mod empty;
 mod manage;
+mod pending;
 mod watch;
+
+pub(crate) use add::bindings;
+pub(super) use pending::Pending;
 
 const WINDOWS: bool = cfg!(windows);
 
@@ -53,6 +59,9 @@ pub(super) struct Projects {
     keeps: bool,
     /// The projects that list all of their checkouts, by id. Not saved.
     pub(super) all_shown: HashSet<String>,
+    /// What git is making, and what it could not, and the key of the last of them.
+    pub(super) pending: Vec<Pending>,
+    last_pending: u64,
 }
 
 /// A tab's [`TabFacts`], kept, and the checkout they led to.

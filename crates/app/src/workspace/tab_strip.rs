@@ -347,7 +347,7 @@ impl Workspace {
             Some(id) => {
                 let edit = EditWorkspace { id: id.clone() };
                 item(
-                    "Edit layout and commands\u{2026}",
+                    "Edit commands\u{2026}",
                     Box::new(move |ws, window, cx| ws.edit_workspace(&edit, window, cx)),
                     cx,
                 )
@@ -611,7 +611,7 @@ mod tests {
                 [("Rename", true), (save, true), ("Open in window", window), ("Close", true)];
             rows.map(|(label, on)| (label.to_owned(), on)).to_vec()
         };
-        assert_eq!(rows(1, cx), want("Edit layout and commands\u{2026}", true));
+        assert_eq!(rows(1, cx), want("Edit commands\u{2026}", true));
         assert_eq!(rows(3, cx), want("Save in project\u{2026}", true));
         assert_eq!(rows(4, cx), want("Save tab\u{2026}", true));
         change(&view, cx, |ws, window, cx| {
