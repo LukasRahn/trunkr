@@ -160,9 +160,9 @@ pub enum BrowserEvent {
     /// `background`.
     #[cfg_attr(not(page), allow(dead_code))]
     OpenTab { url: String, background: bool },
-    /// A download ended, well (`done`) or not, while nobody saw the pane.
+    /// A download ended, or waits for the user, while nobody saw the pane.
     #[cfg_attr(not(page), allow(dead_code))]
-    Downloaded { name: String, done: bool },
+    Downloaded { name: String, state: trunkr_core::page_downloads::State },
     /// What the pane was opened with is a file, and its download has begun: it has no page.
     #[cfg_attr(not(page), allow(dead_code))]
     OnlyDownload,
@@ -277,7 +277,10 @@ pub struct BrowserPane {
     #[cfg(page)]
     loads: Rc<guard::Loads>,
     #[cfg(page)]
-    load_news: async_channel::Receiver<(u32, guard::LoadNews)>,
+    load_news: async_channel::Receiver<guard::LoadNews>,
+    /// Asks how they go on, while one runs.
+    #[cfg(page)]
+    looking: Option<Task<()>>,
     /// The browser takes a while to start, and the stage says so.
     slow_start: bool,
     /// The page gets the keyboard as soon as it is drawn: the user went to it from the field.
@@ -429,6 +432,8 @@ impl BrowserPane {
             loads,
             #[cfg(page)]
             load_news,
+            #[cfg(page)]
+            looking: None,
             slow_start: false,
             keys_to_page: Rc::default(),
             #[cfg(page)]
@@ -508,10 +513,12 @@ impl BrowserPane {
         self.page_count += 1;
         let this_one = self.page_count;
         cx.spawn_in(window, async move |this, cx| {
-            while let Ok(event) = rx.recv().await {
+            while let Some(events) = guard::next_of(&rx, moment(cx)).await {
                 let heard = this.update_in(cx, |this, window, cx| {
-                    if this.page_count == this_one {
-                        this.on_page(event, window, cx);
+                    for event in events.into_iter() {
+                        if this.page_count == this_one {
+                            this.on_page(event, window, cx);
+                        }
                     }
                 });
                 if heard.is_err() {
@@ -544,6 +551,7 @@ impl BrowserPane {
                 | PageEvent::Commit
                 | PageEvent::Loaded(_)
                 | PageEvent::Stopped
+                | PageEvent::WasFile
                 | PageEvent::Leave(_)
                 | PageEvent::Gone
         ) {
@@ -591,7 +599,11 @@ impl BrowserPane {
             }
             PageEvent::Loaded(Err(LoadError::Other(0))) => self.find_out(window, cx),
             PageEvent::Loaded(Err(why)) => self.failed(Why::Load(why), window, cx),
-            PageEvent::Stopped => {
+            PageEvent::Stopped | PageEvent::WasFile => {
+                // The error was the file's, had it come before this was known.
+                if matches!(event, PageEvent::WasFile) {
+                    self.shown.error = None;
+                }
                 self.shown.loading = false;
                 self.asked = self.asked.take().filter(|asked| !asked.begun);
                 self.under_way = None;
@@ -1603,6 +1615,12 @@ impl Render for BrowserPane {
 #[cfg(page)]
 fn find_script(text: &str, forward: bool) -> String {
     format!("window.find({}, false, {}, true)", Value::from(text), !forward)
+}
+
+/// How long an engine may take to say what became of a load ([`guard::next_of`]).
+#[cfg(page)]
+fn moment(cx: &gpui::AsyncWindowContext) -> Task<()> {
+    cx.background_executor().timer(Duration::from_millis(100))
 }
 
 /// Why a page could not be made, on this platform.

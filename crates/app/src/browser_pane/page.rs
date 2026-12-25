@@ -621,6 +621,8 @@ struct Load {
     shows: Cell<bool>,
     /// It turned into a download, and the page before stays.
     download: Cell<bool>,
+    /// It ended, and was told as a lost connection.
+    lost: Cell<bool>,
     /// The user has stopped it, which the runtime calls a lost connection.
     stopped: Cell<bool>,
     /// Its address has a certificate that was not taken. The runtime then calls the load
@@ -641,9 +643,17 @@ impl Load {
         self.id.set(id);
         self.shows.set(false);
         self.download.set(false);
+        self.lost.set(false);
         self.stopped.set(false);
         self.certificate.set(None);
         self.refused.take();
+    }
+
+    /// It is one of a file. Whether its end was told already, as something else: the runtime says
+    /// that it lost the connection, and mostly only then what it was.
+    fn was_file(&self) -> bool {
+        self.download.set(true);
+        self.lost.take()
     }
 
     /// What its end means, by the runtime's `ok` and `status` and the server's `answer` (its HTTP
@@ -757,7 +767,7 @@ impl Making {
             // The pane shows them.
             settings.SetAreDefaultScriptDialogsEnabled(false)?;
             ask::dialogs(&webview, guard)?;
-            ask::permissions(&webview, guard)?;
+            ask::permissions(&webview, guard, load)?;
             ask::logins(&webview, guard, load)?;
             ask::certificates(&webview, store, guard, load)?;
             settings.SetAreHostObjectsAllowed(false)?;
@@ -895,7 +905,10 @@ impl Making {
                 args.cast::<ICoreWebView2NavigationCompletedEventArgs2>()?
                     .HttpStatusCode(&mut answer)?;
                 match ended.end(ok, status, answer) {
-                    Some(end) => tell.send(PageEvent::Loaded(end)),
+                    Some(end) => {
+                        ended.lost.set(end == Err(LoadError::Reset));
+                        tell.send(PageEvent::Loaded(end));
+                    }
                     None => tell.gave_up(),
                 }
                 Ok(())
@@ -989,7 +1002,7 @@ mod tests {
         let expired = Some(Err(LoadError::Certificate(CertificateWhy::Expired)));
         assert_eq!(load.end(false, CANCELED, 0), expired);
         load.begins(9);
-        load.download.set(true);
+        assert!(!load.was_file(), "nothing was told of it yet");
         assert_eq!(load.end(false, ABORTED, 200), None);
         assert_eq!(load.end(false, ABORTED, 0), None);
         load.begins(10);

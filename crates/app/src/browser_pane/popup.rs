@@ -118,10 +118,12 @@ impl BrowserPane {
             self.keys_to_page.set(true);
         }
         cx.spawn_in(window, async move |this, cx| {
-            while let Ok(event) = events.recv().await {
+            while let Some(events) = guard::next_of(&events, moment(cx)).await {
                 let heard = this.update_in(cx, |this, window, cx| {
-                    if this.popup.as_ref().is_some_and(|popup| popup.id == id) {
-                        this.on_popup(event, window, cx);
+                    for event in events {
+                        if this.popup.as_ref().is_some_and(|popup| popup.id == id) {
+                            this.on_popup(event, window, cx);
+                        }
                     }
                 });
                 if heard.is_err() {
@@ -177,8 +179,11 @@ impl BrowserPane {
                     popup.shown.error = Some(Failed { why: Why::Load(why), ..failed });
                 }
             }
-            PageEvent::Stopped => {
+            PageEvent::Stopped | PageEvent::WasFile => {
                 if let Some(popup) = &mut self.popup {
+                    if matches!(event, PageEvent::WasFile) {
+                        popup.shown.error = None;
+                    }
                     popup.shown.loading = false;
                     popup.under_way = None;
                     popup.settled = popup.shown.error.is_none();

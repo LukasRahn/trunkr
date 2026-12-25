@@ -1,19 +1,24 @@
 //! A page's downloads: into the user's folder, under the name the engine picked where that is a
 //! plain one ([`download_name`]), with its own shelf hidden. Its check of what comes and its mark
 //! of the web stay on. One is a no until everything of it is set up.
+//!
+//! What that check does not vouch for (a program few people have downloaded) the engine holds until
+//! the user has picked in its shelf. With the shelf hidden the pane asks ([`State::Unsure`]).
 
+use std::cell::{Cell, RefCell};
+use std::fs::File;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use trunkr_core::page_downloads::{State, download_name};
+use webview2_com::DownloadStartingEventHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::{
-    BytesReceivedChangedEventHandler, DownloadStartingEventHandler, StateChangedEventHandler,
-};
 use windows::core::{HSTRING, Interface};
 
 use super::{Load, text_of};
-use crate::browser_pane::guard::Guard;
+use crate::browser_pane::guard::{Guard, Run};
 
 type Done = windows::core::Result<()>;
 
@@ -57,55 +62,93 @@ fn why(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> &'static str {
     }
 }
 
-/// How `op` stands.
-fn state_of(op: &ICoreWebView2DownloadOperation) -> windows::core::Result<State> {
-    let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
-    unsafe { op.State(&mut state)? };
-    Ok(match state {
-        COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => State::Done,
-        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => {
-            let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
-            unsafe { op.InterruptReason(&mut reason)? };
-            State::Failed(why(reason))
-        }
-        _ => {
-            let (mut got, mut of) = (0, 0);
-            unsafe {
-                op.BytesReceived(&mut got)?;
-                op.TotalBytesToReceive(&mut of)?;
-            }
-            State::Running {
-                got: got.try_into().unwrap_or(0),
-                of: of.try_into().ok().filter(|of| *of > 0),
-            }
-        }
-    })
+/// How long the engine's check of a whole file takes at most, in the common case. After that the
+/// user is asked; a check that ends later still counts.
+const CHECK: Duration = Duration::from_secs(5);
+/// How long the engine takes to delete the file of a download that was cancelled.
+const CLEARS: Duration = Duration::from_secs(1);
+
+/// A download of the engine's. It is asked how it stands: what it tells by itself leaves out a lost
+/// connection, and a file that waits for the user.
+struct Op {
+    op: ICoreWebView2DownloadOperation,
+    path: PathBuf,
+    /// Since when all of the file has been there.
+    whole: Cell<Option<Instant>>,
+    /// The user keeps it, since then: the engine only lets go of the file by deleting it, which it
+    /// cannot while this has it open.
+    kept: RefCell<Option<(File, Instant)>>,
 }
 
-/// Tells the pane how `op`, its download `id`, goes on.
-fn watch(op: &ICoreWebView2DownloadOperation, id: u32, guard: &Rc<Guard>) -> Done {
-    let mut token = 0;
-    let tell = guard.clone();
-    let got = BytesReceivedChangedEventHandler::create(Box::new(move |op, _| {
-        if let Some(op) = op {
-            tell.load_now(id, state_of(&op)?);
+impl Op {
+    fn read(&self) -> windows::core::Result<State> {
+        let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+        let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+        let (mut got, mut of) = (0, 0);
+        unsafe {
+            self.op.State(&mut state)?;
+            self.op.InterruptReason(&mut reason)?;
+            self.op.BytesReceived(&mut got)?;
+            self.op.TotalBytesToReceive(&mut of)?;
         }
-        Ok(())
-    }));
-    let tell = guard.clone();
-    let state = StateChangedEventHandler::create(Box::new(move |op, _| {
-        let Some(op) = op else { return Ok(()) };
-        let state = state_of(&op)?;
-        tell.load_now(id, state);
-        if matches!(state, State::Failed(_)) {
-            // The engine keeps the part of a file whose connection was lost, to go on later.
-            unsafe { op.Cancel()? };
+        Ok(match state {
+            COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => State::Done,
+            // One that lost its connection says that it goes on, and may never.
+            COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
+                if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE =>
+            {
+                let of = of.try_into().ok().filter(|of| *of > 0);
+                let got = got.try_into().unwrap_or(0);
+                if of != Some(got) {
+                    self.whole.set(None);
+                } else if self.whole.get().is_none() {
+                    self.whole.set(Some(Instant::now()));
+                }
+                match self.whole.get() {
+                    Some(since) if since.elapsed() > CHECK => State::Unsure,
+                    _ => State::Running { got, of },
+                }
+            }
+            _ => State::Failed(why(reason)),
+        })
+    }
+}
+
+impl Run for Op {
+    fn state(&self) -> State {
+        if let Some((file, since)) = &*self.kept.borrow() {
+            let got = file.metadata().map_or(0, |of| of.len());
+            return match since.elapsed() > CLEARS {
+                true => State::Done,
+                false => State::Running { got, of: Some(got) },
+            };
         }
-        Ok(())
-    }));
-    unsafe {
-        op.add_BytesReceivedChanged(&got, &mut token)?;
-        op.add_StateChanged(&state, &mut token)
+        self.read().unwrap_or_else(|e| {
+            log::warn!("browser pane: a download: {e}");
+            State::Failed("The browser has ended")
+        })
+    }
+
+    fn keep(&self) -> bool {
+        // Read and written by others, but not deleted.
+        let open = File::options().read(true).share_mode(1 | 2).open(&self.path);
+        match open {
+            Ok(file) => {
+                *self.kept.borrow_mut() = Some((file, Instant::now()));
+                self.end();
+                true
+            }
+            Err(e) => {
+                log::warn!("browser pane: a download was not kept: {e}");
+                false
+            }
+        }
+    }
+
+    fn end(&self) {
+        if let Err(e) = unsafe { self.op.Cancel() } {
+            log::warn!("browser pane: a download was not ended: {e}");
+        }
     }
 }
 
@@ -124,30 +167,25 @@ pub(super) fn listen(webview: &ICoreWebView2, guard: &Rc<Guard>, load: &Rc<Load>
     let (judge, begun) = (guard.clone(), load.clone());
     let starting = DownloadStartingEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
-        begun.download.set(true);
+        let told = begun.was_file();
         unsafe {
             args.SetCancel(true)?;
             args.SetHandled(true)?;
-            let Some(folder) = &folder else { return Ok(()) };
             let op = args.DownloadOperation()?;
-            if !judge.download(&text_of(|v| op.Uri(v))?) {
-                return Ok(());
+            let may = text_of(|v| op.Uri(v)).is_ok_and(|from| judge.download(&from));
+            // Judged by where the load went, so only now.
+            if told {
+                judge.was_file();
             }
+            let Some(folder) = folder.as_ref().filter(|_| may) else { return Ok(()) };
             let picked = PathBuf::from(text_of(|v| args.ResultFilePath(v))?);
             let (path, other) = file_for(&picked, folder);
             if other {
                 args.SetResultFilePath(&HSTRING::from(path.as_os_str()))?;
             }
-            let ends = op.clone();
-            let end = move || {
-                if let Err(e) = ends.Cancel() {
-                    log::warn!("browser pane: a download goes on: {e}");
-                }
-            };
             args.SetCancel(false)?;
-            if let Some(id) = judge.load_begins(path, end) {
-                watch(&op, id, &judge)?;
-            }
+            let (whole, kept) = Default::default();
+            judge.load_begins(path.clone(), Op { op, path, whole, kept });
             Ok(())
         }
     }));

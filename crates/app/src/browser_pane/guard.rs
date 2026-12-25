@@ -38,8 +38,11 @@ pub enum PageEvent {
     Commit,
     /// The load ended; with why, when it failed (its renderer crashed or hangs, too).
     Loaded(Result<(), LoadError>),
-    /// The load ended with neither page nor error (stopped, or a download): what was there stays.
+    /// The load ended with neither page nor error (stopped, or a file): what was there stays.
     Stopped,
+    /// The load that ended last, with an error, was one of a file: what was there stays.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    WasFile,
     /// A move of the top frame to this host was refused; whether the user had clicked.
     Blocked(String, bool),
     /// It asks the user something, and waits for [`Guard::answer`]. An [`Ask::Inward`] says
@@ -143,30 +146,37 @@ pub struct Wish {
     pub background: bool,
 }
 
-/// What a download says of itself.
+/// What a pane hears of a download that wants to begin.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub enum LoadNews {
-    /// It began, into this file. `only`: its page has shown nothing, it was opened for this.
-    Began {
-        path: PathBuf,
-        only: bool,
-    },
-    Now(State),
-    /// One more than may run at once: refused.
+    /// It did, under this number and into this file. `only`: its page has shown nothing, it was
+    /// opened for this.
+    Began { id: u32, path: PathBuf, only: bool },
+    /// It is one more than may run at once: refused.
     TooMany,
+}
+
+/// A download the engine runs.
+pub trait Run {
+    /// How it stands.
+    fn state(&self) -> State;
+    /// The user keeps one that is [`State::Unsure`]. Whether its file is still there.
+    fn keep(&self) -> bool;
+    /// Ends it, and its part file with it.
+    fn end(&self);
 }
 
 /// What a pane's pages download. The pane has it, so one goes on where its page closes; it ends
 /// with the pane.
 pub struct Loads {
-    news: Sender<(u32, LoadNews)>,
-    /// How each that runs is ended, its part file with it.
-    running: RefCell<HashMap<u32, Box<dyn FnOnce()>>>,
+    news: Sender<LoadNews>,
+    /// Never held while one is asked for something: the engine may begin the next one meanwhile.
+    running: RefCell<HashMap<u32, Rc<dyn Run>>>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
 impl Loads {
-    pub fn new() -> (Rc<Loads>, Receiver<(u32, LoadNews)>) {
+    pub fn new() -> (Rc<Loads>, Receiver<LoadNews>) {
         let (news, heard) = async_channel::unbounded();
         (Rc::new(Loads { news, running: RefCell::default() }), heard)
     }
@@ -175,44 +185,51 @@ impl Loads {
     pub fn has_room(&self) -> bool {
         let room = self.running.borrow().len() < MAX_RUNNING;
         if !room {
-            let _ = self.news.try_send((0, LoadNews::TooMany));
+            let _ = self.news.try_send(LoadNews::TooMany);
         }
         room
     }
 
-    /// One began, which `end` ends: its number, no other pane's.
-    fn begins(&self, path: PathBuf, only: bool, end: impl FnOnce() + 'static) -> u32 {
+    /// One began: it gets a number that no other pane's has.
+    fn begins(&self, path: PathBuf, only: bool, run: Rc<dyn Run>) {
         static LAST: AtomicU32 = AtomicU32::new(0);
         let id = LAST.fetch_add(1, Ordering::Relaxed) + 1;
-        self.running.borrow_mut().insert(id, Box::new(end));
-        let _ = self.news.try_send((id, LoadNews::Began { path, only }));
-        id
+        self.running.borrow_mut().insert(id, run);
+        let _ = self.news.try_send(LoadNews::Began { id, path, only });
     }
 
-    /// Nothing more is heard of one that was ended.
-    fn now(&self, id: u32, state: State) {
-        let ended = !matches!(state, State::Running { .. });
-        let mut running = self.running.borrow_mut();
-        if !running.contains_key(&id) {
-            return;
+    /// How each that runs stands now. One that has ended is told once.
+    pub fn look(&self) -> Vec<(u32, State)> {
+        let running: Vec<_> =
+            self.running.borrow().iter().map(|(id, run)| (*id, run.clone())).collect();
+        let states = running.into_iter().map(|(id, run)| (id, run.state()));
+        let states: Vec<_> = states.collect();
+        for (id, state) in &states {
+            match state {
+                State::Running { .. } | State::Unsure => {}
+                State::Done => drop(self.running.borrow_mut().remove(id)),
+                // Its part goes: the engine may keep it, to go on later.
+                State::Failed(_) => self.end(*id),
+            }
         }
-        if ended {
-            running.remove(&id);
-        }
-        let _ = self.news.try_send((id, LoadNews::Now(state)));
+        states
+    }
+
+    pub fn keep(&self, id: u32) -> bool {
+        let run = self.running.borrow().get(&id).cloned();
+        run.is_some_and(|run| run.keep())
     }
 
     pub fn end(&self, id: u32) {
-        // Out of the map first: the engine may say at once how it is.
-        let end = self.running.borrow_mut().remove(&id);
-        if let Some(end) = end {
-            end();
+        let run = self.running.borrow_mut().remove(&id);
+        if let Some(run) = run {
+            run.end();
         }
     }
 
     pub fn end_all(&self) {
         let running = std::mem::take(&mut *self.running.borrow_mut());
-        running.into_values().for_each(|end| end());
+        running.into_values().for_each(|run| run.end());
     }
 
     /// Those that run are `other`'s from here on.
@@ -462,19 +479,20 @@ impl Guard {
         may && self.loads.borrow().upgrade().is_some_and(|loads| loads.has_room())
     }
 
-    /// The download [`Guard::download`] let begin goes into the file at `path`; `end` ends it.
+    /// The download [`Guard::download`] let begin goes into the file at `path`.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn load_begins(&self, path: PathBuf, end: impl FnOnce() + 'static) -> Option<u32> {
-        let loads = self.loads.borrow().upgrade()?;
-        Some(loads.begins(path, !self.has_shown.get(), end))
+    pub fn load_begins(&self, path: PathBuf, run: impl Run + 'static) {
+        if let Some(loads) = self.loads.borrow().upgrade() {
+            loads.begins(path, !self.has_shown.get(), Rc::new(run));
+        }
     }
 
-    /// How download `id` stands.
+    /// The load that ended last, and none has begun since, was one of a file, whether the user
+    /// gets it or not. The engine called it a lost connection.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn load_now(&self, id: u32, state: State) {
-        if let Some(loads) = self.loads.borrow().upgrade() {
-            loads.now(id, state);
-        }
+    pub fn was_file(&self) {
+        *self.under_way.borrow_mut() = self.page.borrow().clone();
+        self.send(PageEvent::WasFile);
     }
 
     /// Another pane's list has the page's downloads from here on.
@@ -525,6 +543,22 @@ impl Guard {
         *self.under_way.borrow_mut() = self.page.borrow().clone();
         self.stopped();
     }
+}
+
+/// What a page says next, in order. A lost connection waits a moment: the engine calls a load so
+/// that became a file, and says only then what it was.
+pub async fn next_of(
+    events: &Receiver<PageEvent>,
+    moment: impl Future<Output = ()>,
+) -> Option<Vec<PageEvent>> {
+    let first = events.recv().await.ok()?;
+    if !matches!(first, PageEvent::Loaded(Err(LoadError::Reset))) {
+        return Some(vec![first]);
+    }
+    moment.await;
+    let more: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    let was_file = more.iter().any(|event| matches!(event, PageEvent::WasFile));
+    Some((!was_file).then_some(first).into_iter().chain(more).collect())
 }
 
 /// The empty page a new window without an address has.
@@ -701,30 +735,39 @@ mod tests {
         assert!(!guard.download("http://localhost:5173/a.zip"), "a public page's");
 
         let ended: Rc<RefCell<Vec<u32>>> = Rc::default();
-        let begin = |n: u32| {
-            let ended = ended.clone();
-            guard.load_begins(PathBuf::from("a"), move || ended.borrow_mut().push(n)).unwrap()
-        };
-        let ids = [begin(1), begin(2), begin(3)];
+        struct Fake(u32, State, Rc<RefCell<Vec<u32>>>);
+        impl Run for Fake {
+            fn state(&self) -> State {
+                self.1
+            }
+            fn keep(&self) -> bool {
+                true
+            }
+            fn end(&self) {
+                self.2.borrow_mut().push(self.0);
+            }
+        }
+        let running = State::Running { got: 1, of: None };
+        let states = [running, State::Done, State::Failed("Lost")];
+        for (n, state) in states.into_iter().enumerate() {
+            guard.load_begins(PathBuf::from("a"), Fake(n as u32, state, ended.clone()));
+        }
         assert!(!guard.download("https://example.com/a.zip"));
-        guard.load_now(ids[0], State::Done);
-        assert!(guard.download("https://example.com/a.zip"));
-        loads.end(ids[1]);
-        loads.end(ids[1]);
-        // What the engine still says of an ended one is not heard.
-        guard.load_now(ids[1], State::Failed("Cancelled"));
         let news: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
         assert!(matches!(
             &news[..],
             [
-                (_, LoadNews::Began { only: false, .. }),
-                (_, LoadNews::Began { .. }),
-                (_, LoadNews::Began { .. }),
-                (0, LoadNews::TooMany),
-                (_, LoadNews::Now(State::Done)),
+                LoadNews::Began { only: false, .. },
+                LoadNews::Began { .. },
+                LoadNews::Began { .. },
+                LoadNews::TooMany,
             ]
         ));
+        // Each end is told once, and the part of the one that failed goes.
+        assert_eq!(loads.look().len(), 3);
+        assert_eq!(loads.look().iter().map(|(_, state)| *state).collect::<Vec<_>>(), [running]);
         assert_eq!(*ended.borrow(), [2]);
+        assert!(guard.download("https://example.com/a.zip"));
         // Another pane takes the last one over, and it goes on.
         let (other, _heard) = Loads::new();
         loads.hand_to(&other);
@@ -732,8 +775,31 @@ mod tests {
         drop(loads);
         assert_eq!(*ended.borrow(), [2]);
         drop(other);
-        assert_eq!(*ended.borrow(), [2, 3]);
+        assert_eq!(*ended.borrow(), [2, 0]);
         assert!(!guard.download("https://example.com/a.zip"), "no pane");
+    }
+
+    /// The engine calls a load that became a file a lost connection: the pane hears of a file.
+    #[test]
+    fn a_file_is_no_lost_connection() {
+        let (guard, events) = guard();
+        guard.ask("https://example.com/", Zone::Web);
+        shows(&guard, "https://example.com/");
+        all(&events);
+        let next = || {
+            let next = gpui::block_on(next_of(&events, std::future::ready(())));
+            next.unwrap_or_default()
+        };
+        let lost = || guard.send(PageEvent::Loaded(Err(LoadError::Reset)));
+        assert!(guard.top("https://example.com/a.zip", Redirect::No, true));
+        lost();
+        guard.send(PageEvent::Changed);
+        guard.was_file();
+        assert!(matches!(&next()[..], [PageEvent::Changed, PageEvent::WasFile]));
+        assert_eq!(guard.under_way(), "https://example.com/");
+        lost();
+        guard.send(PageEvent::Changed);
+        assert!(matches!(&next()[..], [PageEvent::Loaded(Err(_)), PageEvent::Changed]));
     }
 
     /// A load the pane's next one ended is not told; one the user stopped is.

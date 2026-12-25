@@ -10,6 +10,9 @@ use trunkr_ui::ButtonVariant;
 use super::strips::strip;
 use super::*;
 
+/// What there is to know about a file the engine's check does not vouch for.
+const UNSURE: &str = "The browser's check does not know this file. Keep it only if you trust it.";
+const GONE: &str = "The file is gone";
 /// Under this a button has its icon alone.
 const ROOMY: f32 = 360.0;
 
@@ -19,11 +22,8 @@ impl BrowserPane {
     pub(super) fn listen_to_loads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let news = self.load_news.clone();
         cx.spawn_in(window, async move |this, cx| {
-            while let Ok((id, news)) = news.recv().await {
-                if this
-                    .update_in(cx, |this, window, cx| this.on_load(id, news, window, cx))
-                    .is_err()
-                {
+            while let Ok(news) = news.recv().await {
+                if this.update_in(cx, |this, window, cx| this.on_load(news, window, cx)).is_err() {
                     break;
                 }
             }
@@ -46,7 +46,6 @@ impl BrowserPane {
     #[cfg(page)]
     pub(super) fn on_load(
         &mut self,
-        id: u32,
         news: guard::LoadNews,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -56,28 +55,47 @@ impl BrowserPane {
                 let line = format!("At most {MAX_RUNNING} downloads at once");
                 trunkr_ui::flash_refused(window, cx, line);
             }
-            guard::LoadNews::Began { path, only } => {
+            guard::LoadNews::Began { id, path, only } => {
                 self.downloads.add(id, path);
+                self.look_at_loads(cx);
                 if only {
                     self.only_a_download(window, cx);
-                }
-            }
-            guard::LoadNews::Now(state) => {
-                if let Some(ended) = self.downloads.set(id, state).cloned() {
-                    self.load_ended(ended, cx);
                 }
             }
         }
         cx.notify();
     }
 
+    /// Asks how its downloads stand, soon and then twice a second, until none runs.
+    #[cfg(page)]
+    fn look_at_loads(&mut self, cx: &mut Context<Self>) {
+        let mut wait = Duration::from_millis(100);
+        self.looking = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = Duration::from_millis(500);
+                let goes_on = this.update(cx, |this, cx| {
+                    for (id, state) in this.loads.look() {
+                        if let Some(ended) = this.downloads.set(id, state).cloned() {
+                            this.load_ended(ended, cx);
+                        }
+                    }
+                    cx.notify();
+                    this.downloads.running() > 0
+                });
+                if !goes_on.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+    }
+
     #[cfg(page)]
     fn load_ended(&mut self, ended: Download, cx: &mut Context<Self>) {
-        let done = ended.state == State::Done;
         if self.hidden {
-            cx.emit(BrowserEvent::Downloaded { name: ended.name, done });
+            cx.emit(BrowserEvent::Downloaded { name: ended.name, state: ended.state });
         }
-        if !done {
+        if ended.state != State::Done {
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -125,9 +143,10 @@ impl BrowserPane {
                 (std::mem::take(&mut from.downloads), unheard.collect::<Vec<_>>())
             });
             self.downloads.take(list);
-            for (id, news) in unheard {
-                self.on_load(id, news, window, cx);
+            for news in unheard {
+                self.on_load(news, window, cx);
             }
+            self.look_at_loads(cx);
             cx.notify();
         }
         #[cfg(not(page))]
@@ -139,6 +158,17 @@ impl BrowserPane {
         self.loads.end(id);
         self.downloads.remove(id);
         cx.notify();
+    }
+
+    /// The user takes a file the engine's check does not vouch for.
+    fn keep_download(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(page)]
+        match self.loads.keep(id) {
+            true => self.look_at_loads(cx),
+            false => trunkr_ui::flash_refused(window, cx, GONE),
+        }
+        #[cfg(not(page))]
+        let _ = (id, window, cx);
     }
 
     /// The strips, the newest download first; the last says how many more there are.
@@ -176,6 +206,9 @@ impl BrowserPane {
             State::Failed(why) => {
                 Tip::new(key("bp-load-why"), why, text).flex_none().text_color(hsla(t.danger))
             }
+            State::Unsure => {
+                Tip::new(key("bp-load-why"), UNSURE, text).flex_none().text_color(hsla(t.warning))
+            }
             _ => faint(cut_text(key("bp-load-state"), d.text())),
         };
         let more = (more > 0).then(|| {
@@ -185,23 +218,33 @@ impl BrowserPane {
         let ghost = |id: &'static str, label: &'static str| {
             Button::new(key(id), label).size(Size::Compact).variant(ButtonVariant::Ghost)
         };
-        let (cancel, show, close) = match d.state {
-            State::Running { .. } => {
-                let end = cx.listener(move |this, _: &trunkr_ui::Pressed, _, cx| {
-                    this.end_download(id, cx);
-                });
-                (Some(ghost("bp-load-cancel", "Cancel").on_press(end)), false, false)
-            }
-            State::Done => (None, true, true),
-            State::Failed(_) => (None, false, true),
+        // Where the first one was the harmless one stays.
+        let ends = match d.state {
+            State::Running { .. } => Some("Cancel"),
+            State::Unsure => Some("Delete"),
+            _ => None,
         };
+        let ends = ends.map(|label| {
+            let end = cx.listener(move |this, _: &trunkr_ui::Pressed, _, cx| {
+                this.end_download(id, cx);
+            });
+            ghost("bp-load-cancel", label).on_press(end)
+        });
+        let keep = (d.state == State::Unsure).then(|| {
+            let keep = cx.listener(move |this, _: &trunkr_ui::Pressed, window, cx| {
+                this.keep_download(id, window, cx);
+            });
+            ghost("bp-load-keep", "Keep").on_press(keep)
+        });
+        let show = d.state == State::Done;
+        let close = !d.is_running();
         let path = d.path.clone();
         let reveal =
             move |_: &mut BrowserPane, window: &mut Window, cx: &mut Context<Self>| match path
                 .exists()
             {
                 true => cx.reveal_path(&path),
-                false => trunkr_ui::flash_refused(window, cx, "The file is gone"),
+                false => trunkr_ui::flash_refused(window, cx, GONE),
             };
         let show = show.then(|| match width >= ROOMY {
             true => ghost("bp-load-show", "Show in folder")
@@ -229,8 +272,13 @@ impl BrowserPane {
             .child(state)
             .child(div().flex_1())
             .children(more)
-            .children(cancel.map(|cancel| {
-                div().flex_none().debug_selector(|| "bp-load-cancel".into()).child(cancel)
+            .children(
+                keep.map(|keep| {
+                    div().flex_none().debug_selector(|| "bp-load-keep".into()).child(keep)
+                }),
+            )
+            .children(ends.map(|ends| {
+                div().flex_none().debug_selector(|| "bp-load-cancel".into()).child(ends)
             }))
             .children(
                 show.map(|show| {

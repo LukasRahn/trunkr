@@ -17,6 +17,7 @@ use serde_json::json;
 use trunkr_core::browser_pane::{MAX_BROWSER_PANES, is_browser_leaf, stored_url};
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, Dir, PaneId};
+use trunkr_core::page_downloads::State;
 use trunkr_core::pane_names::is_first_name;
 use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
@@ -202,10 +203,11 @@ impl Workspace {
                 BrowserEvent::OpenTab { url, background } => {
                     this.open_browser_tab(url, *background, id, window, cx);
                 }
-                BrowserEvent::Downloaded { name, done } => {
-                    let message = match done {
-                        true => Message::news("Downloaded", name),
-                        false => Message::failed("Download failed", name),
+                BrowserEvent::Downloaded { name, state } => {
+                    let message = match state {
+                        State::Done => Message::news("Downloaded", name),
+                        State::Failed(_) => Message::failed("Download failed", name),
+                        _ => Message::news("Keep this file?", name),
                     };
                     this.say(message.pane(id), cx);
                 }

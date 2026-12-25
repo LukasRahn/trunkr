@@ -62,6 +62,9 @@ pub enum State {
         got: u64,
         of: Option<u64>,
     },
+    /// All of it is there, but the engine's check does not vouch for it: the user keeps it or
+    /// not.
+    Unsure,
     Done,
     /// Why, as the strip's tooltip says it.
     Failed(&'static str),
@@ -76,8 +79,9 @@ pub struct Download {
 }
 
 impl Download {
+    /// It goes on, or waits for the user.
     pub fn is_running(&self) -> bool {
-        matches!(self.state, State::Running { .. })
+        matches!(self.state, State::Running { .. } | State::Unsure)
     }
 
     /// What stands behind the name: `1.2 of 4.0 MB`, `Downloaded`.
@@ -85,6 +89,7 @@ impl Download {
         match self.state {
             State::Running { got, of: Some(of) } if of > 0 => progress(got, of),
             State::Running { got, .. } => format_size(got as f64),
+            State::Unsure => "Might be unsafe".into(),
             State::Done => "Downloaded".into(),
             State::Failed(_) => "Download failed".into(),
         }
@@ -116,11 +121,12 @@ impl Downloads {
         }
     }
 
-    /// How download `id` stands now. Returns it when this ended it.
+    /// How download `id` stands now. Returns it when this ended it, or it waits for the user from
+    /// now on.
     pub fn set(&mut self, id: u32, state: State) -> Option<&Download> {
         let d = self.0.iter_mut().find(|d| d.id == id && d.is_running())?;
-        d.state = state;
-        (!d.is_running()).then_some(&*d)
+        let was = std::mem::replace(&mut d.state, state);
+        (was != state && !matches!(state, State::Running { .. })).then_some(&*d)
     }
 
     pub fn get(&self, id: u32) -> Option<&Download> {
@@ -233,6 +239,11 @@ mod tests {
         assert_eq!(list.strips(1).len(), 1);
         assert_eq!(list.get(5).unwrap().name, "5.pdf");
 
+        assert!(list.set(5, State::Running { got: 1, of: None }).is_none());
+        // One the engine does not vouch for asks once, and goes on once it is kept.
+        assert_eq!(list.set(5, State::Unsure).unwrap().text(), "Might be unsafe");
+        assert!(list.set(5, State::Unsure).is_none());
+        assert_eq!(list.running(), 5);
         assert!(list.set(5, State::Running { got: 1, of: None }).is_none());
         assert_eq!(list.set(5, State::Done).unwrap().id, 5);
         // It ended once: what the engine says after that is no news.
