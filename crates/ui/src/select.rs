@@ -639,7 +639,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(state(cx), (true, 3, Vec::new()));
         cx.simulate_keystrokes("escape");
-        assert_eq!(state(cx).0, false);
+        assert!(!state(cx).0);
         cx.simulate_keystrokes("o");
         assert_eq!(state(cx), (true, 3, vec![1, 2]), "a letter begins the search");
     }
