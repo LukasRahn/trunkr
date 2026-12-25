@@ -1,7 +1,7 @@
 # The scripted run's own check (#1005): each kind of step against the app's real window.
 # Its config (basics.json) has a project whose name the sidebar cuts.
 
-wait "Tab 1" 30s
+wait "Projects" 30s
 
 # Typing reaches the terminal, whose painted rows are found: the shell's answer, which the typed
 # line does not hold.

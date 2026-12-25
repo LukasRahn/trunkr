@@ -44,7 +44,7 @@ fail() {
 if [ $# -eq 0 ]; then
   # A step that fails ends the run with 1, its line and a picture.
   check=$(mktemp -d)
-  printf 'wait "Tab 1" 30s\nwait "This text never shows" 1s\n' > "$check/fails.txt"
+  printf 'wait "Projects" 30s\nwait "This text never shows" 1s\n' > "$check/fails.txt"
   play "$check/fails.txt" _fails
   status=$?
   [ $status -eq 1 ] || fail "a failing step ended the run with $status, not 1"

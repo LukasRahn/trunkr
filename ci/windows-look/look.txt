@@ -1,7 +1,7 @@
 # Windows' own look (#1007): pictures of the real window on GitHub's Windows runner, drawn by
 # DirectX in Segoe UI, through the app's `--script` (ci/windows-look/run.ps1 plays it).
 
-wait "Tab 1" 30s
+wait "Projects" 30s
 picture start
 
 # Home over the panes.
