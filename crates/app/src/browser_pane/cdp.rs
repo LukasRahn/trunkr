@@ -495,10 +495,12 @@ mod tests {
     #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
     fn clearing_empties_one_store_alone() {
         let html = r##"<title>Writes</title><script>
-            if (location.hash != "#quiet") setInterval(() => {
+            const write = () => {
                 localStorage.kept = "yes";
                 document.cookie = "kept=yes; max-age=9999";
-            }, 1);
+            };
+            // At once, too: an unseen page's timer runs once a second.
+            if (location.hash != "#quiet") write(), setInterval(write, 1);
             onclick = () => {
                 const audio = new AudioContext(), sound = new OscillatorNode(audio);
                 sound.connect(new GainNode(audio, {gain: 0.002})).connect(audio.destination);
@@ -508,7 +510,6 @@ mod tests {
         let first = Real::on(html);
         let project = || Store::Project("/shop".into());
         let (second, other) = (first.beside(Store::Shared, ""), first.beside(project(), ""));
-        Real::rest(300);
         let kept = "localStorage.kept + ' ' + document.cookie";
         for page in [&first, &second, &other] {
             assert_eq!(page.run(kept).as_deref(), Some("yes kept=yes"));
