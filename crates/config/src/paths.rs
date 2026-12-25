@@ -159,6 +159,7 @@ fn env_below(home: &Path) -> Vec<(String, Option<String>)> {
         ("OPENCODE_CONFIG_DIR".to_owned(), None),
         ("OPENCODE_DB".to_owned(), None),
         ("OPENCODE_AUTH_CONTENT".to_owned(), None),
+        ("GEMINI_CLI_HOME".to_owned(), None),
         // Codex asks Windows for the home, whatever `USERPROFILE` says.
         ("CODEX_HOME".to_owned(), text(home.join(CODEX_FOLDER))),
     ];

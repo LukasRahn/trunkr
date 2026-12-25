@@ -106,6 +106,10 @@ pub struct SystemHomes {
     /// OpenCode's data folder and its database.
     pub opencode: PathBuf,
     pub opencode_db: PathBuf,
+    /// OpenCode's folder with the user's own settings.
+    pub opencode_config: PathBuf,
+    /// Gemini CLI's folder: `.gemini` in the home, or in the folder `GEMINI_CLI_HOME` names.
+    pub gemini: PathBuf,
     /// `XDG_DATA_HOME` as a pane on System has it; `None`: not set.
     pub data_home: Option<String>,
     /// The app was started in a pane on an account, whose variables it inherited: what takes them
@@ -154,12 +158,17 @@ impl SystemHomes {
         if inherited && db == opencode::system_db(&data, None) {
             scrub.push((opencode::DB_VAR.to_owned(), None));
         }
+        let config =
+            set("XDG_CONFIG_HOME").as_deref().map_or_else(|| home.join(".config"), absolute);
+        let gemini = set("GEMINI_CLI_HOME").as_deref().map_or_else(|| home.to_path_buf(), absolute);
         SystemHomes {
             claude_config: claude.as_deref().unwrap_or(home).join(".claude.json"),
             claude: claude.unwrap_or_else(|| home.join(".claude")),
             codex: codex.unwrap_or_else(|| home.join(".codex")),
             opencode: data,
             opencode_db: db,
+            opencode_config: config.join(opencode::DATA_FOLDER),
+            gemini: gemini.join(".gemini"),
             data_home,
             scrub,
         }
@@ -752,12 +761,21 @@ mod tests {
         assert_eq!(plain.codex, home.join(".codex"));
         let data = home.join(".local").join("share").join("opencode");
         assert_eq!((&plain.opencode, &plain.opencode_db), (&data, &data.join("opencode.db")));
+        assert_eq!(plain.opencode_config, home.join(".config").join("opencode"));
+        assert_eq!(plain.gemini, home.join(".gemini"));
         assert_eq!((plain.data_home, plain.scrub), (None, vec![]));
 
         let own = home.join("own");
-        let named: [(&str, &Path); 3] =
-            [("CLAUDE_CONFIG_DIR", &own), ("CODEX_HOME", &own), ("XDG_DATA_HOME", &own)];
-        let named = homes(home, &named);
+        let named = [
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "GEMINI_CLI_HOME",
+        ];
+        let named = homes(home, &named.map(|var| (var, own.as_path())));
+        assert_eq!(named.opencode_config, own.join("opencode"));
+        assert_eq!(named.gemini, own.join(".gemini"), "it names the folder that one is in");
         assert_eq!((&named.claude, &named.codex), (&own, &own));
         assert_eq!(named.claude_config, own.join(".claude.json"));
         assert_eq!(named.opencode, own.join("opencode"));
