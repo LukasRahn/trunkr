@@ -82,7 +82,7 @@ pub enum ImagePasteRefusal {
 }
 
 impl ImagePasteRefusal {
-    /// The toast; empty for the quiet one.
+    /// The hint in the pane's header; empty for the quiet one.
     pub fn text(self) -> &'static str {
         match self {
             ImagePasteRefusal::Path(r) => r.text(),
@@ -236,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn every_refusal_but_the_quiet_one_has_a_short_toast() {
+    fn every_refusal_but_the_quiet_one_has_a_short_text() {
         assert_eq!(ImagePasteRefusal::NoImage.text(), "");
         assert_eq!(ImagePasteRefusal::TooLarge.text(), "Image too large");
         assert_eq!(ImagePasteRefusal::Failed.text(), "Couldn\u{2019}t save the image");

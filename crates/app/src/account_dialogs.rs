@@ -3,14 +3,15 @@
 //! codes, and the code that turns two-factor off. The wording and the checks are
 //! `trunkr_account::copy`.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    AnyView, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
 use qrcode::{Color, EcLevel, QrCode};
 use serde_json::{Value, json};
@@ -20,7 +21,6 @@ use trunkr_account::contract::{
 };
 use trunkr_account::copy::{
     SYNC_NEEDS_PREMIUM, premium_had_text, premium_welcome, premium_welcome_due, redeem_error_text,
-    redeemed_text,
 };
 use trunkr_account::copy::{
     UsernameSave, any_code, delete_error_text, error_text, methods_error_text, password_problem,
@@ -28,17 +28,20 @@ use trunkr_account::copy::{
     username_problem, username_save,
 };
 use trunkr_account::oauth::provider_name;
-use trunkr_account::{AuthStatus, LoginOk};
+use trunkr_account::{AuthStatus, LoginOk, Reproof};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::dialog::ChoiceKind;
 use trunkr_ui::{
-    Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Choice, DialogOptions, Size,
-    TextField, TextFieldEvent, TextFieldOptions, chrome, hsla, open_card, open_dialog, toast,
-    toast_refused,
+    Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Choice, DialogOptions, Problem, Size,
+    TextField, TextFieldEvent, TextFieldOptions, chrome, flash, flash_result, hsla, open_card,
+    open_dialog, open_work,
 };
 use zeroize::Zeroizing;
 
 use crate::account::{self, Account};
+use crate::workspace::{Message, say};
+
+const UNREACHABLE: &str = "Server unreachable. Check your connection.";
 
 pub(crate) fn field(placeholder: &str, cx: &mut App) -> Entity<TextField> {
     cx.new(|cx| {
@@ -49,14 +52,98 @@ pub(crate) fn field(placeholder: &str, cx: &mut App) -> Entity<TextField> {
     })
 }
 
-pub(crate) fn error_line(error: Option<SharedString>, t: &ChromeTheme) -> gpui::Div {
-    // One line tall even when empty, so the card does not jump.
-    div()
-        .mb(px(12.0))
-        .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
-        .text_size(px(tokens::UI_FONT_SM))
-        .text_color(hsla(t.danger))
-        .children(error)
+/// What a dialog's button reads while the server looks at what was typed.
+pub(crate) const CHECKING: &str = "Checking\u{2026}";
+
+/// What a flow could not do, once none of its dialogs is open: the Account page says it.
+fn failed(why: impl Into<SharedString>, window: &Window, cx: &mut App) {
+    crate::workspace::page_failed("Account", why, window, cx);
+}
+
+/// What follows a dialog, once: after its work, or after the user gave up, whichever ends it.
+pub(crate) struct Once<F>(Rc<Cell<Option<F>>>);
+
+impl<F> Clone for Once<F> {
+    fn clone(&self) -> Self {
+        Once(self.0.clone())
+    }
+}
+
+impl<F> Once<F> {
+    pub fn new(f: F) -> Self {
+        Once(Rc::new(Cell::new(Some(f))))
+    }
+
+    pub fn take(&self) -> Option<F> {
+        self.0.take()
+    }
+}
+
+/// A dialog that asks for one thing to type in.
+pub(crate) struct Ask {
+    pub title: &'static str,
+    pub body: Option<&'static str>,
+    /// The button that takes what was typed.
+    pub ok: &'static str,
+    pub input: Entity<TextField>,
+    /// What shows instead of the field alone.
+    pub content: Option<AnyView>,
+}
+
+impl Ask {
+    /// Opens it. `read` makes something of the text or says what is wrong with it, without asking
+    /// anybody. `work` gets that and the dialog, which stays open until it closes it.
+    pub fn open<T: 'static>(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        read: impl Fn(&str) -> Result<T, SharedString> + 'static,
+        work: impl Fn(T, CardHandle, &mut Window, &mut App) + 'static,
+        on_dismiss: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        let Ask { title, body, ok, input, content } = self;
+        let mut opts = DialogOptions::new(
+            title,
+            vec![
+                Choice::new("Cancel", ChoiceKind::Normal, ()),
+                Choice::new(ok, ChoiceKind::Primary, ()),
+            ],
+        );
+        opts.body = body.map(Into::into);
+        opts.content =
+            Some(content.unwrap_or_else(|| cx.new(|_| FieldContent(input.clone())).into()));
+        opts.focus = 1;
+        opts.focus_view = Some(input.focus_handle(cx));
+        opts.close_button = true;
+        let take = move |(), card: CardHandle, window: &mut Window, cx: &mut App| {
+            let typed = Zeroizing::new(input.read(cx).text(cx).to_string());
+            match read(&typed) {
+                Ok(taken) => {
+                    // Should it be refused, the next try replaces it.
+                    input.update(cx, |f, cx| f.select_all(cx));
+                    work(taken, card, window, cx);
+                }
+                Err(why) => card.fail(why, window, cx),
+            }
+        };
+        open_work(window, cx, opts, take, on_dismiss);
+    }
+}
+
+struct FieldContent(Entity<TextField>);
+
+impl Render for FieldContent {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().mb(px(8.0)).child(self.0.clone())
+    }
+}
+
+/// A field for a secret.
+pub(crate) fn masked(placeholder: &str, cx: &mut App) -> Entity<TextField> {
+    let placeholder = placeholder.to_owned().into();
+    cx.new(|cx| {
+        TextField::new(TextFieldOptions { placeholder, masked: true, ..Default::default() }, cx)
+    })
 }
 
 pub(crate) fn body_text(text: impl Into<SharedString>, t: &ChromeTheme) -> gpui::Div {
@@ -113,7 +200,7 @@ pub fn username(cancelable: bool, initial: &str, window: &mut Window, cx: &mut A
 
 pub struct UsernameForm {
     field: Entity<TextField>,
-    error: Option<SharedString>,
+    problem: Problem,
     busy: bool,
     cancelable: bool,
     handle: Option<CardHandle>,
@@ -139,7 +226,7 @@ impl UsernameForm {
         });
         UsernameForm {
             field,
-            error: None,
+            problem: Problem::default(),
             busy: false,
             cancelable,
             handle: None,
@@ -159,11 +246,12 @@ impl UsernameForm {
         }
         let name = self.field.read(cx).text(cx).trim().to_owned();
         if let Some(problem) = username_problem(&name) {
-            self.error = Some(problem.into());
+            self.problem.set(problem);
             window.focus(&self.field.focus_handle(cx), cx);
             cx.notify();
             return;
         }
+        self.problem.clear();
         self.busy = true;
         cx.notify();
         let task = account::run(cx, move |m| m.set_profile(Some(&name), None));
@@ -174,7 +262,7 @@ impl UsernameForm {
                 match username_save(&r) {
                     UsernameSave::Saved | UsernameSave::Abandon => this.close(window, cx),
                     UsernameSave::Retry(message) => {
-                        this.error = Some(message.into());
+                        this.problem.set(message);
                         this.field.update(cx, |f, cx| f.select_all(cx));
                         window.focus(&this.field.focus_handle(cx), cx);
                     }
@@ -210,7 +298,7 @@ impl Render for UsernameForm {
             .flex_col()
             .child(body_text(username_body(), &t))
             .child(div().mb(px(8.0)).child(self.field.clone()))
-            .child(error_line(self.error.clone(), &t))
+            .child(self.problem.line(&t))
             .child(div().flex().justify_end().gap(px(10.0)).children(cancel).child(save))
     }
 }
@@ -226,17 +314,14 @@ pub fn ensure_username(window: &mut Window, cx: &mut App) {
 
 // The address (#635).
 
-/// Send again: a new link to confirm the address, and a toast with what came of it.
+/// Send again: a new link to confirm the address.
 pub fn resend_confirmation(window: &mut Window, cx: &mut App) {
     let task = account::run(cx, |m| m.resend_confirmation());
     window
         .spawn(cx, async move |cx| {
             let r = task.await.unwrap_or(Err(Code::Network));
-            cx.update(|window, cx| match r {
-                Ok(_) => toast(window, cx, resend_text(&r)),
-                Err(_) => toast_refused(window, cx, resend_text(&r)),
-            })
-            .ok();
+            let said = if r.is_ok() { Ok(resend_text(&r)) } else { Err(resend_text(&r)) };
+            cx.update(|window, cx| flash_result(window, cx, said)).ok();
         })
         .detach();
 }
@@ -246,8 +331,8 @@ pub fn confirm_address_first(window: &mut Window, cx: &mut App) {
     let mut opts = DialogOptions::new(
         "Confirm your address first",
         vec![
-            Choice::new("Close", ChoiceKind::Normal, false),
-            Choice::new("Send again", ChoiceKind::Primary, true),
+            Choice::new("Close", ChoiceKind::Normal, ()),
+            Choice::new("Send again", ChoiceKind::Primary, ()),
         ],
     );
     opts.body = Some(
@@ -256,11 +341,24 @@ pub fn confirm_address_first(window: &mut Window, cx: &mut App) {
             .into(),
     );
     opts.focus = 1;
-    open_dialog(window, cx, opts, |again, window, cx| {
-        if again {
-            resend_confirmation(window, cx);
-        }
-    });
+    let send = |(), card: CardHandle, window: &mut Window, cx: &mut App| {
+        card.working("Sending\u{2026}", cx);
+        let task = account::run(cx, |m| m.resend_confirmation());
+        window
+            .spawn(cx, async move |cx| {
+                let r = task.await.unwrap_or(Err(Code::Network));
+                cx.update(|window, cx| match r {
+                    Ok(_) => {
+                        card.close(window, cx);
+                        flash(window, cx, resend_text(&r));
+                    }
+                    Err(_) => card.fail(resend_text(&r), window, cx),
+                })
+                .ok();
+            })
+            .detach();
+    };
+    open_work(window, cx, opts, send, |_, _| {});
 }
 
 // Two-factor.
@@ -277,7 +375,6 @@ struct SetupContent {
     secret: SharedString,
     qr: Option<Vec<Vec<bool>>>,
     code: Entity<TextField>,
-    error: Option<SharedString>,
 }
 
 impl Render for SetupContent {
@@ -320,7 +417,7 @@ impl Render for SetupContent {
             .child(Button::new("totp-copy-key", "Copy").size(Size::Compact).on_press(
                 move |_, window, cx| {
                     copy_for_a_minute(secret.to_string(), cx);
-                    toast(window, cx, "Key copied");
+                    flash(window, cx, "Copied");
                 },
             ));
         let label = |text: &'static str| {
@@ -338,110 +435,23 @@ impl Render for SetupContent {
             .child(key)
             .child(label("Code from the app"))
             .child(div().mb(px(8.0)).child(self.code.clone()))
-            .child(error_line(self.error.clone(), &t))
-    }
-}
-
-/// The enrollment screen: the QR code, the key for typing in by hand, and the code that proves
-/// the phone works. `on_code` gets it, or nothing on Cancel.
-fn setup_dialog(
-    secret: String,
-    uri: String,
-    window: &mut Window,
-    cx: &mut App,
-    on_code: impl FnOnce(Option<String>, &mut Window, &mut App) + 'static,
-) {
-    let code = field("6-digit code", cx);
-    // A QR that cannot be made must not take the dialog down: the key is a complete alternative.
-    let content = cx.new(|_| SetupContent {
-        secret: secret.into(),
-        qr: qr_modules(&uri),
-        code: code.clone(),
-        error: None,
-    });
-    let check = (content.clone(), code.clone());
-    let mut turn_on = Choice::new("Turn on", ChoiceKind::Primary, true);
-    // Only an authenticator code confirms an enrollment: no backup code exists yet.
-    turn_on.validate = Some(Rc::new(move |window, cx| {
-        if is_valid_totp_code(check.1.read(cx).text(cx).trim()) {
-            return true;
-        }
-        check.0.update(cx, |c, cx| {
-            c.error = Some("Enter the 6-digit code from your app.".into());
-            cx.notify();
-        });
-        window.focus(&check.1.focus_handle(cx), cx);
-        false
-    }));
-    let mut opts = DialogOptions::new(
-        "Set up two-factor authentication",
-        vec![Choice::new("Cancel", ChoiceKind::Normal, false), turn_on],
-    );
-    opts.body = Some(
-        "Scan this with your authenticator app (Google Authenticator, Aegis, 1Password, \u{2026}), \
-         then enter the 6-digit code it shows."
-            .into(),
-    );
-    opts.content = Some(content.into());
-    opts.focus = 1;
-    opts.focus_view = Some(code.focus_handle(cx));
-    opts.close_button = true;
-    open_dialog(window, cx, opts, move |ok, window, cx| {
-        let typed = ok.then(|| code.read(cx).text(cx).trim().to_owned());
-        on_code(typed, window, cx);
-    });
-}
-
-struct CodeContent {
-    field: Entity<TextField>,
-    error: Option<SharedString>,
-}
-
-impl Render for CodeContent {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
-        div()
-            .flex()
-            .flex_col()
-            .child(div().mb(px(8.0)).child(self.field.clone()))
-            .child(error_line(self.error.clone(), &t))
     }
 }
 
 /// A code from the app or a backup code, as the server takes either (`totpCodeDialog`).
 fn code_dialog(
-    (title, body, confirm_label): (&'static str, &'static str, &'static str),
+    (title, body, ok): (&'static str, &'static str, &'static str),
     window: &mut Window,
     cx: &mut App,
-    on_code: impl FnOnce(Option<String>, &mut Window, &mut App) + 'static,
+    work: impl Fn(String, CardHandle, &mut Window, &mut App) + 'static,
+    on_dismiss: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
     let input = field("6-digit code or backup code", cx);
-    let content = cx.new(|_| CodeContent { field: input.clone(), error: None });
-    let check = (content.clone(), input.clone());
-    let mut off = Choice::new(confirm_label, ChoiceKind::Primary, true);
-    off.validate = Some(Rc::new(move |window, cx| {
-        if any_code(&check.1.read(cx).text(cx)).is_some() {
-            return true;
-        }
-        check.0.update(cx, |c, cx| {
-            c.error =
-                Some("Enter the 6-digit code from your app, or one of your backup codes.".into());
-            cx.notify();
-        });
-        window.focus(&check.1.focus_handle(cx), cx);
-        false
-    }));
-    let mut opts =
-        DialogOptions::new(title, vec![Choice::new("Cancel", ChoiceKind::Normal, false), off]);
-    opts.body = Some(body.into());
-    opts.content = Some(content.into());
-    opts.focus = 1;
-    opts.focus_view = Some(input.focus_handle(cx));
-    opts.close_button = true;
-    open_dialog(window, cx, opts, move |ok, window, cx| {
-        let code = ok.then(|| any_code(&input.read(cx).text(cx))).flatten();
-        on_code(code, window, cx);
-    });
+    let read = |typed: &str| {
+        any_code(typed).ok_or_else(|| "Enter the 6-digit code, or one of your backup codes.".into())
+    };
+    Ask { title, body: Some(body), ok, input, content: None }
+        .open(window, cx, read, work, on_dismiss);
 }
 
 /// The backup codes, shown once: no Esc, no ✕, and Done only after "I have saved my backup codes".
@@ -456,7 +466,7 @@ pub struct BackupCodes {
 impl BackupCodes {
     fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         copy_for_a_minute(self.text.clone(), cx);
-        toast(window, cx, "Backup codes copied");
+        flash(window, cx, "Copied");
         self.copied = true;
         cx.notify();
     }
@@ -489,7 +499,6 @@ impl Render for BackupCodes {
                     && let Some(handle) = this.handle.take()
                 {
                     handle.close(window, cx);
-                    toast(window, cx, "Two-factor authentication is on");
                 }
             }));
         div()
@@ -579,13 +588,13 @@ fn set_totp_busy(cx: &mut App, busy: bool) {
     }
 }
 
-/// A failed two-factor call: said, and an old server's 404 latched, so the row stops offering
-/// what cannot work.
-fn report(code: &Code, window: &mut Window, cx: &mut App) {
+/// Why a two-factor call failed. An old server's 404 is latched, so the row stops offering what
+/// cannot work.
+fn totp_failed(code: &Code, cx: &mut App) -> &'static str {
     if *code == Code::Unsupported && cx.has_global::<Account>() {
         cx.update_global::<Account, _>(|a, _| a.totp_unsupported = true);
     }
-    toast_refused(window, cx, totp_error_text(code));
+    totp_error_text(code)
 }
 
 /// Set up…: a pending secret from the server, the QR code, the confirming code, then the backup
@@ -614,7 +623,8 @@ fn setup_totp(ask: bool, window: &mut Window, cx: &mut App) {
                 }
                 Err(code) => {
                     set_totp_busy(cx, false);
-                    report(&code, window, cx);
+                    let why = totp_failed(&code, cx);
+                    failed(why, window, cx);
                 }
                 Ok(setup) => enroll(setup.secret, setup.uri, window, cx),
             })
@@ -623,13 +633,34 @@ fn setup_totp(ask: bool, window: &mut Window, cx: &mut App) {
         .detach();
 }
 
-/// The QR dialog until the server takes a code from it. A wrong or stale code brings the same
-/// secret back, so the phone that scanned it keeps working. Cancelled: the pending secret stays
-/// harmless on the server until the next setup.
+/// The enrollment screen: the QR code, the key for typing in by hand, and the code that proves the
+/// phone works. It stays, with the same secret, until the server takes a code. Cancelled: the
+/// pending secret stays harmless on the server until the next setup.
 fn enroll(secret: String, uri: String, window: &mut Window, cx: &mut App) {
-    let again = (secret.clone(), uri.clone());
-    setup_dialog(secret, uri, window, cx, move |code, window, cx| {
-        let Some(code) = code else { return set_totp_busy(cx, false) };
+    let code = field("6-digit code", cx);
+    // A QR that cannot be made must not take the dialog down: the key is a complete alternative.
+    let content = cx.new(|_| SetupContent {
+        secret: secret.into(),
+        qr: qr_modules(&uri),
+        code: code.clone(),
+    });
+    let ask = Ask {
+        title: "Set up two-factor authentication",
+        body: Some(
+            "Scan this with your authenticator app (Google Authenticator, Aegis, 1Password, \
+             \u{2026}), then enter the 6-digit code it shows.",
+        ),
+        ok: "Turn on",
+        input: code,
+        content: Some(content.into()),
+    };
+    // Only an authenticator code confirms an enrollment: no backup code exists yet.
+    let read = |typed: &str| match typed.trim() {
+        code if is_valid_totp_code(code) => Ok(code.to_owned()),
+        _ => Err("Enter the 6-digit code from your app.".into()),
+    };
+    let turn_on = |code: String, card: CardHandle, window: &mut Window, cx: &mut App| {
+        card.working(CHECKING, cx);
         let task = account::run(cx, move |m| m.totp_enable(&code));
         window
             .spawn(cx, async move |cx| {
@@ -637,21 +668,19 @@ fn enroll(secret: String, uri: String, window: &mut Window, cx: &mut App) {
                 cx.update(|window, cx| match r {
                     Ok(codes) => {
                         set_totp_busy(cx, false);
+                        card.close(window, cx);
                         backup_codes(&codes, window, cx);
                     }
-                    Err(Code::InvalidCode) => {
-                        toast_refused(window, cx, "That code did not work. Try again");
-                        enroll(again.0, again.1, window, cx);
-                    }
                     Err(code) => {
-                        set_totp_busy(cx, false);
-                        report(&code, window, cx);
+                        let why = totp_failed(&code, cx);
+                        card.fail(why, window, cx);
                     }
                 })
                 .ok();
             })
             .detach();
-    });
+    };
+    ask.open(window, cx, read, turn_on, |_, cx| set_totp_busy(cx, false));
 }
 
 // Premium (#636).
@@ -674,8 +703,8 @@ fn premium_told(id: i64, cx: &mut App) {
     }
 }
 
-/// A code is being redeemed: its toast says what the message would, so the Premium that is about to
-/// arrive has none (#695).
+/// A code is being redeemed: who typed it knows of the Premium that is about to arrive, so no
+/// message tells it (#695).
 struct Redeeming(bool);
 
 impl gpui::Global for Redeeming {}
@@ -704,39 +733,25 @@ pub fn redeem_code(window: &mut Window, cx: &mut App) {
     }
     let Some(premium) = account::state(cx).premium else { return };
     if premium.active {
-        return toast(window, cx, premium_had_text(&premium, account::date_label));
+        return flash(window, cx, premium_had_text(&premium, account::date_label));
     }
-    let input = field("MANI-XXXXX-XXXXX-XXXXX", cx);
-    let content = cx.new(|_| CodeContent { field: input.clone(), error: None });
-    let check = (content.clone(), input.clone());
-    let mut redeem = Choice::new("Redeem", ChoiceKind::Primary, true);
-    redeem.validate = Some(Rc::new(move |window, cx| {
-        if is_valid_invite_code_format(&normalize_invite_code(&check.1.read(cx).text(cx))) {
-            return true;
-        }
-        check.0.update(cx, |c, cx| {
-            c.error = Some("A code looks like MANI-XXXXX-XXXXX-XXXXX.".into());
-            cx.notify();
-        });
-        window.focus(&check.1.focus_handle(cx), cx);
-        false
-    }));
-    let mut opts = DialogOptions::new(
-        "Redeem a Premium code",
-        vec![Choice::new("Cancel", ChoiceKind::Normal, false), redeem],
-    );
-    opts.content = Some(content.into());
-    opts.focus = 1;
-    opts.focus_view = Some(input.focus_handle(cx));
-    opts.close_button = true;
-    open_dialog(window, cx, opts, move |ok, window, cx| {
-        if !ok {
-            return;
-        }
-        let code = normalize_invite_code(&input.read(cx).text(cx));
+    let ask = Ask {
+        title: "Redeem a Premium code",
+        body: None,
+        ok: "Redeem",
+        input: field("MANI-XXXXX-XXXXX-XXXXX", cx),
+        content: None,
+    };
+    let read = |typed: &str| {
+        let code = normalize_invite_code(typed);
+        let valid = is_valid_invite_code_format(&code);
+        valid.then_some(code).ok_or_else(|| "A code looks like MANI-XXXXX-XXXXX-XXXXX.".into())
+    };
+    let redeem = |code: String, card: CardHandle, window: &mut Window, cx: &mut App| {
         // The account that sends the code is the one told, even if another signs in meanwhile.
         let sender = account::state(cx).id;
         cx.set_global(Redeeming(true));
+        card.working(CHECKING, cx);
         let task = account::run(cx, move |m| m.redeem_premium(&code));
         window
             .spawn(cx, async move |cx| {
@@ -744,20 +759,21 @@ pub fn redeem_code(window: &mut Window, cx: &mut App) {
                 cx.update(|window, cx| {
                     cx.set_global(Redeeming(false));
                     match r {
-                        Ok(p) => {
-                            // The toast says it: no "You're Premium now" on top (#695).
+                        // The account shows it: no "You're Premium now" on top (#695).
+                        Ok(_) => {
                             if let Some(id) = sender {
                                 premium_told(id, cx);
                             }
-                            toast(window, cx, redeemed_text(&p, account::date_label))
+                            card.close(window, cx);
                         }
-                        Err(code) => toast_refused(window, cx, redeem_error_text(&code)),
+                        Err(code) => card.fail(redeem_error_text(&code), window, cx),
                     }
                 })
                 .ok();
             })
             .detach();
-    });
+    };
+    ask.open(window, cx, read, redeem, |_, _| {});
 }
 
 /// Settings Sync on an account without Premium: it says so and offers a code.
@@ -801,65 +817,46 @@ pub fn disable_totp(window: &mut Window, cx: &mut App) {
          alone will be enough to sign in afterwards."
     };
     let text = ("Turn off two-factor authentication", body, "Turn off");
-    code_dialog(text, window, cx, |code, window, cx| {
-        let Some(code) = code else { return set_totp_busy(cx, false) };
+    let off = |code: String, card: CardHandle, window: &mut Window, cx: &mut App| {
+        card.working(CHECKING, cx);
         let task = account::run(cx, move |m| m.totp_disable(&code));
         window
             .spawn(cx, async move |cx| {
                 let r = task.await.unwrap_or(Err(Code::Network));
-                cx.update(|window, cx| {
-                    set_totp_busy(cx, false);
-                    match r {
-                        Ok(()) => toast(window, cx, "Two-factor authentication is off"),
-                        Err(code) => report(&code, window, cx),
+                cx.update(|window, cx| match r {
+                    Ok(()) => {
+                        set_totp_busy(cx, false);
+                        card.close(window, cx);
+                    }
+                    Err(code) => {
+                        let why = totp_failed(&code, cx);
+                        card.fail(why, window, cx);
                     }
                 })
                 .ok();
             })
             .detach();
-    });
+    };
+    code_dialog(text, window, cx, off, |_, cx| set_totp_busy(cx, false));
 }
 
-/// The account password, for a fresh sign-in (`accountPasswordDialog`). `on_password` gets it,
-/// or nothing on Cancel.
+/// The account password, for a fresh sign-in (`accountPasswordDialog`): `work` gets it and the
+/// dialog, which it closes.
 pub(crate) fn password_dialog(
     title: &'static str,
     body: &'static str,
     window: &mut Window,
     cx: &mut App,
-    on_password: impl FnOnce(Option<Zeroizing<String>>, &mut Window, &mut App) + 'static,
+    work: impl Fn(Zeroizing<String>, CardHandle, &mut Window, &mut App) + 'static,
+    on_dismiss: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    let input = cx.new(|cx| {
-        TextField::new(
-            TextFieldOptions { placeholder: "Password".into(), masked: true, ..Default::default() },
-            cx,
-        )
-    });
-    let content = cx.new(|_| CodeContent { field: input.clone(), error: None });
-    let check = (content.clone(), input.clone());
-    let mut ok = Choice::new("Continue", ChoiceKind::Primary, true);
-    ok.validate = Some(Rc::new(move |window, cx| {
-        if !check.1.read(cx).text(cx).is_empty() {
-            return true;
-        }
-        check.0.update(cx, |c, cx| {
-            c.error = Some("Enter your Trunkr account password.".into());
-            cx.notify();
-        });
-        window.focus(&check.1.focus_handle(cx), cx);
-        false
-    }));
-    let mut opts =
-        DialogOptions::new(title, vec![Choice::new("Cancel", ChoiceKind::Normal, false), ok]);
-    opts.body = Some(body.into());
-    opts.content = Some(content.into());
-    opts.focus = 1;
-    opts.focus_view = Some(input.focus_handle(cx));
-    opts.close_button = true;
-    open_dialog(window, cx, opts, move |ok, window, cx| {
-        let password = ok.then(|| Zeroizing::new(input.read(cx).text(cx).to_string()));
-        on_password(password, window, cx);
-    });
+    let input = masked("Password", cx);
+    let read = |typed: &str| match typed {
+        "" => Err("Enter your Trunkr account password.".into()),
+        _ => Ok(Zeroizing::new(typed.to_owned())),
+    };
+    Ask { title, body: Some(body), ok: "Continue", input, content: None }
+        .open(window, cx, read, work, on_dismiss);
 }
 
 /// The second half of a two-step sign-in the manager holds a proof for (`finishTotpSignIn`): a
@@ -875,34 +872,44 @@ pub(crate) fn finish_totp_sign_in(
         "Enter a code from your authenticator app, or one of your backup codes.",
         "Confirm",
     );
-    code_dialog(text, window, cx, move |code, window, cx| {
-        let Some(code) = code else {
-            account::run(cx, |m| m.cancel_totp()).detach();
-            return done(false, window, cx);
-        };
+    let done = Once::new(done);
+    let gave_up = done.clone();
+    let submit = move |code: String, card: CardHandle, window: &mut Window, cx: &mut App| {
+        card.working(CHECKING, cx);
         let task = account::run(cx, move |m| m.submit_totp(&code));
+        let done = done.clone();
         window
             .spawn(cx, async move |cx| {
                 let r = task.await;
-                cx.update(|window, cx| match r {
-                    Some(Ok(_)) => done(true, window, cx),
-                    Some(Err(e)) if e.retry => {
-                        let line = match e.code {
+                cx.update(|window, cx| {
+                    if let Some(Err(e)) = &r
+                        && e.retry
+                    {
+                        let why = match e.code {
                             Code::Network => "Could not reach the server. Try again",
-                            Code::ServerError => error_text(&e.code).trim_end_matches('.'),
+                            Code::ServerError => error_text(&e.code),
                             _ => "That code did not work. Try again",
                         };
-                        toast_refused(window, cx, line);
-                        finish_totp_sign_in(window, cx, done);
+                        return card.fail(why, window, cx);
                     }
-                    _ => {
-                        toast_refused(window, cx, "That code did not work. Confirm again");
-                        done(false, window, cx);
+                    card.close(window, cx);
+                    let ok = matches!(r, Some(Ok(_)));
+                    if !ok {
+                        failed("That code did not work. Confirm again", window, cx);
+                    }
+                    if let Some(done) = done.take() {
+                        done(ok, window, cx);
                     }
                 })
                 .ok();
             })
             .detach();
+    };
+    code_dialog(text, window, cx, submit, move |window, cx| {
+        account::run(cx, |m| m.cancel_totp()).detach();
+        if let Some(done) = gave_up.take() {
+            done(false, window, cx);
+        }
     });
 }
 
@@ -943,7 +950,7 @@ pub(crate) fn confirm_with_provider(
     done: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) {
     let Some(flow) = account::manager(cx).and_then(|(m, _)| m.oauth_flow(provider)) else {
-        toast_refused(window, cx, "Could not start the sign-in");
+        failed("Could not start the sign-in", window, cx);
         return done(false, window, cx);
     };
     let name = provider_name(flow.provider).unwrap_or("your account");
@@ -964,19 +971,15 @@ pub(crate) fn confirm_with_provider(
                     Some(Err(e)) if e.code == Code::Cancelled => done(false, window, cx),
                     // The server took the sign-in for another account than this one.
                     Some(Err(e)) if e.code == Code::InvalidCredentials => {
-                        toast_refused(window, cx, "That is not the account you are signed in with");
+                        failed("That is not the account you are signed in with", window, cx);
                         done(false, window, cx);
                     }
                     Some(Err(e)) => {
-                        toast_refused(
-                            window,
-                            cx,
-                            provider_error_text(&e.code).trim_end_matches('.'),
-                        );
+                        failed(provider_error_text(&e.code), window, cx);
                         done(false, window, cx);
                     }
                     _ => {
-                        toast_refused(window, cx, "Server unreachable. Check your connection.");
+                        failed(UNREACHABLE, window, cx);
                         done(false, window, cx);
                     }
                 }
@@ -1021,12 +1024,12 @@ fn browser_card(
 // Sign-in methods and devices (#634). Every change of a way in asks a fresh sign-in first; `done`
 // runs once the flow is over, whatever came of it (the page reloads its lists then).
 
-/// What the server said to a change, as a toast: `ok` when it went through.
-fn told<T>(r: Result<T, Code>, ok: String, window: &mut Window, cx: &mut App) {
-    match r {
-        Ok(_) => toast(window, cx, ok),
-        Err(Code::Cancelled) => {}
-        Err(code) => toast_refused(window, cx, methods_error_text(&code)),
+/// A change the server refused. One that went through shows in the page's lists.
+fn refused<T>(r: Result<T, Code>, window: &mut Window, cx: &mut App) {
+    if let Err(code) = r
+        && code != Code::Cancelled
+    {
+        failed(methods_error_text(&code), window, cx);
     }
 }
 
@@ -1043,7 +1046,7 @@ pub(crate) fn add_provider(
             return done(cx);
         }
         let Some(flow) = account::manager(cx).and_then(|(m, _)| m.oauth_flow(provider)) else {
-            toast_refused(window, cx, "Could not start the sign-in");
+            failed("Could not start the sign-in", window, cx);
             return done(cx);
         };
         let name = provider_name(provider).unwrap_or(provider);
@@ -1058,7 +1061,7 @@ pub(crate) fn add_provider(
                     if let Some(card) = &card {
                         card.close(window, cx);
                     }
-                    told(r, format!("{name} added"), window, cx);
+                    refused(r, window, cx);
                     done(cx);
                 })
                 .ok();
@@ -1090,7 +1093,7 @@ pub(crate) fn remove_provider(
                 .spawn(cx, async move |cx| {
                     let r = task.await.unwrap_or(Err(Code::Network));
                     cx.update(|window, cx| {
-                        told(r, format!("{name} removed"), window, cx);
+                        refused(r, window, cx);
                         done(cx);
                     })
                     .ok();
@@ -1112,22 +1115,50 @@ pub(crate) fn set_password(
         if !proven {
             return done(cx);
         }
-        new_password_dialog(window, cx, move |password, window, cx| {
-            let Some(password) = password else { return done(cx) };
+        let ask = Ask {
+            title: "New password",
+            body: None,
+            ok: "Save",
+            input: masked("New password", cx),
+            content: None,
+        };
+        let read = |typed: &str| match password_problem(typed) {
+            Some(problem) => Err(problem.into()),
+            None => Ok(Zeroizing::new(typed.to_owned())),
+        };
+        let done = Once::new(done);
+        let gave_up = done.clone();
+        let save = move |new: Zeroizing<String>,
+                         card: CardHandle,
+                         window: &mut Window,
+                         cx: &mut App| {
+            card.working("Saving\u{2026}", cx);
             let task = account::run(cx, move |m| {
-                if change { m.change_password(&password) } else { m.set_password(&password) }
+                if change { m.change_password(&new) } else { m.set_password(&new) }
             });
+            let done = done.clone();
             window
                 .spawn(cx, async move |cx| {
                     let r = task.await.unwrap_or(Err(Code::Network));
                     cx.update(|window, cx| {
-                        let ok = if change { "Password changed" } else { "Password set" };
-                        told(r, ok.into(), window, cx);
-                        done(cx);
+                        if let Err(code) = r {
+                            return card.fail(methods_error_text(&code), window, cx);
+                        }
+                        card.close(window, cx);
+                        // Nothing on the page tells a new password from the old one.
+                        flash(window, cx, if change { "Password changed" } else { "Password set" });
+                        if let Some(done) = done.take() {
+                            done(cx);
+                        }
                     })
                     .ok();
                 })
                 .detach();
+        };
+        ask.open(window, cx, read, save, move |_, cx| {
+            if let Some(done) = gave_up.take() {
+                done(cx);
+            }
         });
     };
     if change {
@@ -1135,49 +1166,6 @@ pub(crate) fn set_password(
     } else {
         confirm_its_you(window, cx, then);
     }
-}
-
-/// The new password, masked, its length checked in place. `on_password` gets it, or nothing on
-/// Cancel.
-fn new_password_dialog(
-    window: &mut Window,
-    cx: &mut App,
-    on_password: impl FnOnce(Option<Zeroizing<String>>, &mut Window, &mut App) + 'static,
-) {
-    let input = cx.new(|cx| {
-        TextField::new(
-            TextFieldOptions {
-                placeholder: "New password".into(),
-                masked: true,
-                ..Default::default()
-            },
-            cx,
-        )
-    });
-    let content = cx.new(|_| CodeContent { field: input.clone(), error: None });
-    let check = (content.clone(), input.clone());
-    let mut save = Choice::new("Save", ChoiceKind::Primary, true);
-    save.validate = Some(Rc::new(move |window, cx| {
-        let Some(problem) = password_problem(&check.1.read(cx).text(cx)) else { return true };
-        check.0.update(cx, |c, cx| {
-            c.error = Some(problem.into());
-            cx.notify();
-        });
-        window.focus(&check.1.focus_handle(cx), cx);
-        false
-    }));
-    let mut opts = DialogOptions::new(
-        "New password",
-        vec![Choice::new("Cancel", ChoiceKind::Normal, false), save],
-    );
-    opts.content = Some(content.into());
-    opts.focus = 1;
-    opts.focus_view = Some(input.focus_handle(cx));
-    opts.close_button = true;
-    open_dialog(window, cx, opts, move |ok, window, cx| {
-        let password = ok.then(|| Zeroizing::new(input.read(cx).text(cx).to_string()));
-        on_password(password, window, cx);
-    });
 }
 
 /// Sign out: device `id` signs out at its next refresh.
@@ -1192,7 +1180,7 @@ pub(crate) fn sign_out_device(
         .spawn(cx, async move |cx| {
             let r = task.await.unwrap_or(Err(Code::Network));
             cx.update(|window, cx| {
-                told(r, "Signed out".into(), window, cx);
+                refused(r, window, cx);
                 done(cx);
             })
             .ok();
@@ -1217,7 +1205,7 @@ pub(crate) fn sign_out_other_devices(
             .spawn(cx, async move |cx| {
                 let r = task.await.unwrap_or(Err(Code::Network));
                 cx.update(|window, cx| {
-                    told(r, "Other devices signed out".into(), window, cx);
+                    refused(r, window, cx);
                     done(cx);
                 })
                 .ok();
@@ -1260,33 +1248,40 @@ fn confirm_password(
     cx: &mut App,
     done: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) {
-    password_dialog("Confirm it\u{2019}s you", body, window, cx, move |password, window, cx| {
-        let Some(password) = password else { return done(false, window, cx) };
-        let task = account::run(cx, move |m| m.confirm_identity(&password));
-        window
-            .spawn(cx, async move |cx| {
-                let r = task.await;
-                cx.update(|window, cx| match r {
-                    Some(trunkr_account::Reproof::Ok) => done(true, window, cx),
-                    Some(trunkr_account::Reproof::TotpRequired) => {
-                        finish_totp_sign_in(window, cx, done)
-                    }
-                    Some(trunkr_account::Reproof::BadCredentials) => {
-                        toast_refused(window, cx, "That account password is not correct");
-                        done(false, window, cx);
-                    }
-                    Some(trunkr_account::Reproof::ServerError) => {
-                        toast_refused(window, cx, error_text(&Code::ServerError));
-                        done(false, window, cx);
-                    }
-                    _ => {
-                        toast_refused(window, cx, "Server unreachable. Check your connection.");
-                        done(false, window, cx);
-                    }
+    let done = Once::new(done);
+    let gave_up = done.clone();
+    let prove =
+        move |password: Zeroizing<String>, card: CardHandle, window: &mut Window, cx: &mut App| {
+            card.working(CHECKING, cx);
+            let task = account::run(cx, move |m| m.confirm_identity(&password));
+            let done = done.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let r = task.await.unwrap_or(Reproof::Network);
+                    cx.update(|window, cx| {
+                        let why = match r {
+                            Reproof::Ok | Reproof::TotpRequired => {
+                                card.close(window, cx);
+                                let Some(done) = done.take() else { return };
+                                return match r {
+                                    Reproof::Ok => done(true, window, cx),
+                                    _ => finish_totp_sign_in(window, cx, done),
+                                };
+                            }
+                            Reproof::BadCredentials => "That account password is not correct",
+                            Reproof::ServerError => error_text(&Code::ServerError),
+                            Reproof::Network => UNREACHABLE,
+                        };
+                        card.fail(why, window, cx);
+                    })
+                    .ok();
                 })
-                .ok();
-            })
-            .detach();
+                .detach();
+        };
+    password_dialog("Confirm it\u{2019}s you", body, window, cx, prove, move |window, cx| {
+        if let Some(done) = gave_up.take() {
+            done(false, window, cx);
+        }
     });
 }
 
@@ -1297,7 +1292,7 @@ pub fn set_leaderboard(shown: bool, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             if let Some(Err(code)) = task.await {
-                cx.update(|window, cx| toast_refused(window, cx, totp_error_text(&code))).ok();
+                cx.update(|window, cx| failed(totp_error_text(&code), window, cx)).ok();
             }
         })
         .detach();
@@ -1308,52 +1303,36 @@ pub fn set_leaderboard(shown: bool, window: &mut Window, cx: &mut App) {
 /// settings themselves stay.
 pub fn delete_account(window: &mut Window, cx: &mut App) {
     let Some(email) = account::state(cx).email else { return };
-    let input = field("Your email address", cx);
-    let content = cx.new(|_| CodeContent { field: input.clone(), error: None });
-    let check = (content.clone(), input.clone(), email);
-    // Not Danger: Enter after the address takes it, and it deletes nothing yet. The sign-in it
-    // leads to is the step that does.
-    let mut delete = Choice::new("Delete account", ChoiceKind::Primary, true);
-    delete.validate = Some(Rc::new(move |window, cx| {
-        if same_address(&check.1.read(cx).text(cx), &check.2) {
-            return true;
-        }
-        check.0.update(cx, |c, cx| {
-            c.error = Some("Type the address of this account.".into());
-            cx.notify();
-        });
-        window.focus(&check.1.focus_handle(cx), cx);
-        false
-    }));
-    let mut opts = DialogOptions::new(
-        "Delete your account?",
-        vec![Choice::new("Cancel", ChoiceKind::Normal, false), delete],
-    );
-    opts.body = Some(
-        "Deletes your account, synced settings, two-factor, linked sign-ins and leaderboard \
-         entry. Type your address to confirm."
-            .into(),
-    );
-    opts.content = Some(content.into());
-    opts.focus = 1;
-    opts.focus_view = Some(input.focus_handle(cx));
-    opts.close_button = true;
-    open_dialog(window, cx, opts, move |ok, window, cx| {
-        if !ok {
-            return;
-        }
-        let typed = input.read(cx).text(cx).trim().to_owned();
+    // Its button is not red: Enter after the address takes it, and it deletes nothing yet. The
+    // sign-in it leads to is the step that does.
+    let ask = Ask {
+        title: "Delete your account?",
+        body: Some(
+            "Deletes your account, synced settings, two-factor, linked sign-ins and leaderboard \
+             entry. Type your address to confirm.",
+        ),
+        ok: "Delete account",
+        input: field("Your email address", cx),
+        content: None,
+    };
+    let read = move |typed: &str| match same_address(typed, &email) {
+        true => Ok(typed.trim().to_owned()),
+        false => Err("Type the address of this account.".into()),
+    };
+    let prove = |typed: String, card: CardHandle, window: &mut Window, cx: &mut App| {
+        card.close(window, cx);
         confirm_its_you(window, cx, move |proven, window, cx| {
             if proven {
                 run_delete(typed, window, cx);
             }
         });
-    });
+    };
+    ask.open(window, cx, read, prove, |_, _| {});
 }
 
 fn run_delete(typed: String, window: &mut Window, cx: &mut App) {
     let email = typed.clone();
-    account::mark_delete(cx);
+    account::mark_logout_by_hand(cx);
     let task = account::run(cx, move |m| m.delete_account(&typed));
     window
         .spawn(cx, async move |cx| {
@@ -1361,11 +1340,11 @@ fn run_delete(typed: String, window: &mut Window, cx: &mut App) {
             cx.update(|window, cx| match r {
                 Ok(()) => {
                     crate::sync::forget(cx, &email);
-                    toast(window, cx, "Account deleted");
+                    say(window, cx, Message::news("Account", "Account deleted"));
                 }
                 Err(code) => {
                     account::take_logout_by_hand(cx);
-                    toast_refused(window, cx, delete_error_text(&code))
+                    failed(delete_error_text(&code), window, cx)
                 }
             })
             .ok();
@@ -1407,6 +1386,22 @@ mod tests {
         })
     }
 
+    /// What was said outside a dialog: a window without a workspace has a flash for it.
+    fn said(cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|window, cx| {
+            let host = OverlayHost::for_window(window, cx)?;
+            host.read(cx).last_flash().map(|text| text.to_string())
+        })
+    }
+
+    /// What the dialog in front says of the last try.
+    fn problem(cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|window, cx| {
+            let host = OverlayHost::for_window(window, cx)?;
+            host.read(cx).top_dialog_problem(cx).map(str::to_owned)
+        })
+    }
+
     fn form(cx: &mut VisualTestContext) -> Entity<UsernameForm> {
         cx.update(|_, cx| cx.global::<UsernameOpen>().0.upgrade()).expect("the prompt is up")
     }
@@ -1434,20 +1429,15 @@ mod tests {
             "/v1/logout" => resp(0, json!({})),
             _ => resp(404, json!({})),
         });
-        let toast = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                OverlayHost::for_window(window, cx).is_some_and(|h| h.read(cx).toast_showing())
-            })
-        };
         sign_in(cx);
         cx.update(account::logout);
         cx.run_until_parked();
-        assert!(!toast(cx), "the server ended the session");
+        assert_eq!(said(cx), None, "the server ended the session");
         sign_in(cx);
         heard.store(false, Ordering::SeqCst);
         cx.update(account::logout);
         cx.run_until_parked();
-        assert!(toast(cx));
+        assert_eq!(said(cx).as_deref(), Some("Signed out here. The server did not hear of it"));
         assert_eq!(cx.update(|_, cx| account::state(cx).status), AuthStatus::LoggedOut);
     }
 
@@ -1498,10 +1488,10 @@ mod tests {
         assert_eq!(dialogs(cx), 1);
         type_name(cx, "x");
         let f = form(cx);
-        assert!(cx.update(|_, cx| f.read(cx).error.is_some()));
+        assert!(cx.update(|_, cx| f.read(cx).problem.is_set()));
         type_name(cx, "taken");
-        let error = cx.update(|_, cx| f.read(cx).error.clone()).unwrap();
-        assert_eq!(error.as_ref(), "This username is already taken.");
+        let problem = cx.update(|_, cx| f.read(cx).problem.clone());
+        assert_eq!(problem.text(), Some("This username is already taken."));
         type_name(cx, "ann_1");
         assert_eq!(dialogs(cx), 0);
         assert_eq!(cx.update(|_, cx| account::state(cx).username), Some(Some("ann_1".into())));
@@ -1601,7 +1591,7 @@ mod tests {
         assert_eq!(news(cx), None, "signed out: nobody to tell");
         sign_in(cx);
         cx.update(|_, cx| cx.set_global(Redeeming(true)));
-        assert_eq!(news(cx), None, "a code on its way: its toast will say it");
+        assert_eq!(news(cx), None, "a code on its way: who typed it knows");
         cx.update(|_, cx| cx.set_global(Redeeming(false)));
         assert_eq!(news(cx), Some("Active on this account"));
         let kept = cx.update(|_, cx| crate::config::setting_value(cx, WELCOMED).cloned());
@@ -1624,7 +1614,7 @@ mod tests {
         assert_eq!(cx.update(|_, cx| welcomed(cx)), Vec::<i64>::new());
     }
 
-    /// #695: a code redeemed in the app is its own news (the toast): the account counts as told.
+    /// #695: who redeems a code in the app knows of it: the account counts as told.
     #[gpui::test]
     fn a_redeemed_code_brings_no_premium_message(cx: &mut TestAppContext) {
         let (_, _dir, cx) = setup(cx, |path, _| match path {
@@ -1646,12 +1636,11 @@ mod tests {
         let active = cx.update(|_, cx| account::state(cx).premium.is_some_and(|p| p.active));
         assert!(active, "the code gave Premium");
         assert_eq!(dialogs(cx), 0);
-        assert_eq!(cx.update(|_, cx| premium_news(cx)), None, "the toast said it already");
+        assert_eq!(cx.update(|_, cx| premium_news(cx)), None, "told what the user just did");
         assert_eq!(cx.update(|_, cx| welcomed(cx)), vec![1_i64]);
     }
 
-    /// #695: while a code is on its way, "Redeem code…" starts no second one, whose answer could
-    /// let the message come before the first one's toast.
+    /// #695: while a code is on its way, "Redeem code…" starts no second one.
     #[gpui::test]
     fn no_second_code_while_one_is_on_its_way(cx: &mut TestAppContext) {
         let (_, _dir, cx) = setup(cx, |path, _| match path {
@@ -1725,11 +1714,12 @@ mod tests {
         cx.simulate_input("12");
         cx.simulate_keystrokes("enter");
         assert_eq!(dialogs(cx), 1);
-        // A wrong code the server refuses brings the same secret back, not a new one.
+        // One the server refuses leaves the dialog, its secret and why; the next replaces it.
         cx.simulate_input("3333");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(dialogs(cx), 1);
+        assert_eq!(problem(cx).as_deref(), Some("That code did not work."));
         assert_eq!(fake.calls().iter().filter(|c| c.path == "/v1/totp/setup").count(), 1);
         cx.simulate_input("123456");
         cx.simulate_keystrokes("enter");
@@ -1792,10 +1782,7 @@ mod tests {
         cx.update(enable_totp);
         cx.run_until_parked();
         assert_eq!((dialogs(cx), setups(&fake)), (0, 1));
-        let said = cx.update(|window, cx| {
-            OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).last_toast())
-        });
-        assert_eq!(said.as_deref(), Some("Two-factor needs a password on this account."));
+        assert_eq!(said(cx).as_deref(), Some("Two-factor needs a password on this account."));
         assert!(cx.update(|_, cx| !cx.global::<Account>().totp_busy));
     }
 
@@ -1857,9 +1844,9 @@ mod tests {
         assert_eq!(cx.update(|_, cx| account::state(cx).status), AuthStatus::LoggedOut);
         assert!(!vault.exists(), "the sealed copy of the account's vault goes");
         assert_eq!(std::fs::read(&config).unwrap(), settings, "the settings stay");
-        // #1087: the sign-out is the deletion's, which a window leaves to "Account deleted".
-        let mark = cx.update(|_, cx| *cx.default_global::<account::ByHand>());
-        assert_eq!(mark, account::ByHand::Delete);
+        assert_eq!(said(cx).as_deref(), Some("Account deleted"));
+        // #1087: the sign-out is the user's own, no news from the server.
+        assert!(cx.update(|_, cx| account::take_logout_by_hand(cx)));
     }
 
     #[gpui::test]
@@ -1916,12 +1903,13 @@ mod tests {
         });
         sign_in(cx);
         // A provider this build cannot start a browser sign-in for: what the browser path does
-        // then (a toast, nothing else) shows that path was taken, without a browser.
+        // then (it says so, nothing else) shows that path was taken, without a browser.
         cx.update(|_, cx| {
             cx.update_global::<Account, _>(|a, _| a.state.provider = Some("nope".into()))
         });
         delete_with(cx, "ann@b.de");
         assert_eq!(dialogs(cx), 0, "no password dialog");
+        assert_eq!(said(cx).as_deref(), Some("Could not start the sign-in"));
         assert_eq!(fake.calls().iter().filter(|c| c.path == "/v1/login").count(), 1);
         assert_eq!(deletes(&fake), 0);
     }

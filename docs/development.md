@@ -43,7 +43,7 @@ an installed one takes them (`crates/config/src/rename.rs`).
 ## The UI gallery
 
 `--gallery` opens every UI building block (buttons, checkboxes, text fields, selects, menus,
-dialogs, tooltips, toast, lists) in all its states instead of the terminals. Its open states come
+dialogs, tooltips, flashes, lists) in all its states instead of the terminals. Its open states come
 through `--actions "gallery::OpenConfirm"` and the like (see `crates/app/src/gallery.rs`).
 
 ## Measure (Windows)

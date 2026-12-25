@@ -23,6 +23,10 @@ impl Problem {
         self.0.is_some()
     }
 
+    pub fn text(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
     /// In a dialog: one line tall even when there is nothing to say, so the card does not jump.
     pub fn line(&self, t: &ChromeTheme) -> Div {
         div()

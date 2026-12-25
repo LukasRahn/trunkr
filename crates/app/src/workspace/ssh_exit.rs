@@ -168,7 +168,7 @@ impl Workspace {
     }
 
     /// Starts pane `id`'s shell or ssh again. `auto`: the ladder's own attempt; a click starts a
-    /// fresh ladder. A target that no longer connects leaves the pane as it was, the toast says
+    /// fresh ladder. A target that no longer connects leaves the pane as it was, the message says
     /// why; a shell that does not start says why in its place, as at any other start.
     pub(super) fn restart_ended(
         &mut self,

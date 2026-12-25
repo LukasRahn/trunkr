@@ -1,4 +1,4 @@
-//! The chord HUD in the window: hold Alt, Ctrl or Cmd and it shows big at the bottom, then the
+//! The chord HUD in the window: hold Alt, Ctrl or Cmd and it shows big at the top, then the
 //! chord typed and what it did. The rules are `trunkr_core::chord_hints`; this feeds them the
 //! window's keys and draws what they say.
 
@@ -15,12 +15,15 @@ use trunkr_ui::{between, chrome, hsla, mono_ms, shadow};
 
 use super::Workspace;
 use crate::config::{AppConfig, setting};
+use crate::window_chrome::TITLE_BAR_HEIGHT;
 
 const MAC: bool = cfg!(target_os = "macos");
 /// The HUD's timings: its slide, a key cap's colours, the result's and the count's pop.
 const SLIDE_MS: u64 = 320;
 const KEY_MS: u64 = 250;
 const POP_MS: u64 = 280;
+/// From the title bar down to it.
+const ROOM: f32 = 28.0;
 
 /// The key contexts that have the keys while no chord would fire: a text field, a dialog, a list
 /// box, the picker, the wizard. Settings is checked by the workspace itself.
@@ -59,9 +62,8 @@ impl Workspace {
 
     /// The HUD while it shows: over the picker and Settings, which a chord may just have opened.
     pub(super) fn render_hud(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let toast = self.overlay.read(cx).toast_showing();
         let line = self.hud.hud.line(mono_ms())?;
-        Some(render(line, toast, chrome(cx), cx))
+        Some(render(line, chrome(cx), cx))
     }
 
     /// The window lost the focus: nothing is held any more.
@@ -152,9 +154,9 @@ impl Workspace {
     }
 }
 
-/// Bottom centre, above the toast while one is up. It slides up into view, a typed key's cap eases
+/// Top centre, under the title bar. It slides down into view, a typed key's cap eases
 /// into its look, and the result and the count pop in (`chord-pop`).
-fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
+fn render(line: &HudLine, t: &ChromeTheme, cx: &App) -> Div {
     let ok = line.result.is_some();
     let cap = |text: &str| {
         div()
@@ -232,6 +234,7 @@ fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
         )
     });
     let card = div()
+        .debug_selector(|| "chord-hud".into())
         .px(px(20.0))
         .py(px(12.0))
         .bg(hsla(t.bg_elev))
@@ -242,12 +245,12 @@ fn render(line: &HudLine, toast: bool, t: &ChromeTheme, cx: &App) -> Div {
         .child(chord);
     // Beside the card, not in it: gpui draws a border over the children.
     let card = div().relative().child(card).children(count);
-    // It slides up 8 px into view.
-    let card = motion::card_in(card, "hud-in", SLIDE_MS, Side::Below, Curve::SNAP, cx);
+    // It slides down 8 px into view.
+    let card = motion::card_in(card, "hud-in", SLIDE_MS, Side::Above, Curve::SNAP, cx);
     div()
         .absolute()
         .left_0()
-        .bottom(px(if toast { 68.0 } else { 28.0 }))
+        .top(px(TITLE_BAR_HEIGHT + ROOM))
         .w_full()
         .flex()
         .justify_center()
@@ -277,6 +280,11 @@ mod tests {
         cx.simulate_modifiers_change(Modifiers::alt());
         after_the_delay();
         assert_eq!(shown(cx).as_deref(), Some("Alt"));
+        // At the top, where the messages are: nobody sees the window's lower edge.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = cx.debug_bounds("chord-hud").expect("the HUD is drawn");
+        let height = cx.update(|window, _| window.viewport_size().height);
+        assert!(at.top() < height / 4.0, "{at:?}");
         cx.simulate_modifiers_change(Modifiers::none());
         cx.dispatch_action(crate::workspace::onboarding::ShowWhatsNew);
         cx.run_until_parked();
