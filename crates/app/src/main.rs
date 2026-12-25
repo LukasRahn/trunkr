@@ -375,13 +375,19 @@ fn key_bindings(config: Option<&Config>) -> Vec<KeyBinding> {
     keys
 }
 
+/// `settings.paneModifier`, or this system's own.
+fn pane_modifier(config: Option<&Config>) -> PaneModifier {
+    let settings = config.and_then(|c| c.get("settings"));
+    let pane = settings.and_then(|s| s.get("paneModifier")).and_then(|v| v.as_str());
+    let pane = pane.and_then(PaneModifier::from_config);
+    pane.unwrap_or(default_pane_modifier(cfg!(target_os = "macos")))
+}
+
 /// The chords in force: `settings.keybindings` over the defaults for `settings.paneModifier`.
 pub(crate) fn resolved_bindings(config: Option<&Config>) -> ResolvedBindings {
     let mac = cfg!(target_os = "macos");
     let settings = config.and_then(|c| c.get("settings"));
-    let pane = settings.and_then(|s| s.get("paneModifier")).and_then(|v| v.as_str());
-    let pane = pane.and_then(PaneModifier::from_config);
-    let pane = pane.unwrap_or(default_pane_modifier(mac));
+    let pane = pane_modifier(config);
     let global_keys = crate::global_key::SUPPORTED;
     resolve_bindings(mac, global_keys, pane, settings.and_then(|s| s.get("keybindings")))
 }
@@ -409,6 +415,7 @@ fn bind_all_keys(cx: &mut App) {
     let picker = picker::bindings(stroke_of(&resolved, Action::Launcher).as_deref());
     let prompts = prompt_list::bindings(stroke_of(&resolved, Action::Prompts).as_deref());
     let settings = workspace::settings_bindings(stroke_of(&resolved, Action::Settings).as_deref());
+    let panes = pane_modifier(config);
     cx.bind_keys(chords);
     cx.bind_keys(picker);
     cx.bind_keys(prompts);
@@ -421,6 +428,13 @@ fn bind_all_keys(cx: &mut App) {
     cx.bind_keys(workspace::project_bindings());
     cx.bind_keys(settings);
     cx.bind_keys(workspace::onboarding::bindings());
+    // The chords that work from any pane, a browser pane's page with the keyboard included.
+    let actions = trunkr_core::keybindings::ACTIONS.iter().map(|def| def.action);
+    let anywhere = actions.filter(|a| key_action(*a).is_some_and(|(_, at)| at == "Workspace"));
+    let way_back = trunkr_core::keybindings::way_back_chord(cfg!(target_os = "macos"));
+    let kept = anywhere.filter_map(|a| resolved.chord(a));
+    let kept = kept.chain(["Ctrl+PageUp", "Ctrl+PageDown", way_back]);
+    browser_pane::bind_keys(kept, panes, cx);
     if cfg!(target_os = "macos") {
         cx.bind_keys(mac_menu::keys());
         // After every binding: the menu reads its shortcuts from the keymap.

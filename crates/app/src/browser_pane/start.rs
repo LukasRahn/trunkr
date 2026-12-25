@@ -85,6 +85,8 @@ pub(super) enum Remedy {
     Back,
     /// Loads this one instead.
     Go(String),
+    /// Past the certificate, on a server of this computer or its network.
+    Trust,
 }
 
 impl Failed {
@@ -125,8 +127,15 @@ impl Failed {
         let typed = self.typed.as_deref();
         let http = self.url.strip_prefix("https://").filter(|_| typed.is_some_and(scheme_guessed));
         match (&self.why, typed, http) {
-            (Why::Load(LoadError::Certificate(_)), ..) if can_back => {
-                buttons.insert(0, ("Go back".into(), Remedy::Back));
+            (Why::Load(LoadError::Certificate(_)), ..) => {
+                if can_back {
+                    buttons = vec![("Go back".into(), Remedy::Back)];
+                }
+                if MAY_TRUST && may_trust(&self.url).is_some() {
+                    buttons.push(("Continue anyway".into(), Remedy::Trust));
+                } else if can_back {
+                    buttons.push(("Try again".into(), Remedy::Again));
+                }
             }
             (Why::Load(LoadError::NoHost), Some(typed), _) => {
                 let shown = match typed.char_indices().nth(SEARCH_MAX) {
@@ -162,8 +171,14 @@ fn faint_line(text: impl Into<SharedString>, t: &ChromeTheme) -> Div {
 }
 
 impl BrowserPane {
-    /// The rows while the address field is in use, else an empty pane's start page.
-    pub(super) fn render_rows(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
+    /// The rows while the address field is in use, else an empty pane's start page. Over a page
+    /// that goes on showing they are a panel under the address; `width`: the pane's.
+    pub(super) fn render_rows(
+        &self,
+        width: f32,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let start;
         let rows = match &self.rows {
             Some(rows) => rows,
@@ -202,6 +217,28 @@ impl BrowserPane {
             }
             drawn.push(title("FEEDS"));
             drawn.push(self.render_feeds(t, cx).into_any_element());
+        }
+        if LIES_UNDER && !rows.start && self.shows_page() {
+            let (left, right) = Self::beside_address(width);
+            let rows = drawn.into_iter().map(|part| div().flex_none().w_full().child(part));
+            let area = ScrollArea::new("bp-rows", &self.rows_scroll).fit();
+            let panel = div()
+                .debug_selector(|| "bp-rows-panel".into())
+                .absolute()
+                .top_0()
+                .left(px(left))
+                .right(px(right))
+                .max_h_full()
+                .flex()
+                .flex_col()
+                .p(px(tokens::SPACE_XS))
+                .bg(hsla(t.bg_elev))
+                .border_1()
+                .border_color(hsla(t.border))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+                .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_POPOVER)])
+                .occlude();
+            return Some(panel.font_family(ui_font()).child(area.children(rows)));
         }
         let drawn = drawn
             .into_iter()
@@ -291,6 +328,7 @@ impl BrowserPane {
                     Remedy::Again => this.reload(window, cx),
                     Remedy::Back => this.go_back(window, cx),
                     Remedy::Go(url) => this.go(url.clone(), None, window, cx),
+                    Remedy::Trust => this.trust_and_reload(window, cx),
                 },
             ))
         });
@@ -366,6 +404,10 @@ mod tests {
         let expired = LoadError::Certificate(CertificateWhy::Expired);
         assert_eq!(labels(&failed(expired, site, typed), true), ["Go back", "Try again"]);
         assert_eq!(labels(&failed(expired, site, typed), false), ["Try again"]);
+        // Past the certificate of a server that is near, never of a public one.
+        let (near, past) = ("https://localhost:3000/", ["Go back", "Continue anyway"]);
+        let past = if MAY_TRUST { past } else { ["Go back", "Try again"] };
+        assert_eq!(labels(&failed(expired, near, Some(near)), true), past);
         assert_eq!(labels(&failed(LoadError::Crashed, site, typed), true), ["Reload"]);
     }
 

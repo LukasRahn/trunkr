@@ -404,6 +404,13 @@ pub fn top_move(zone: Zone, from: Option<&str>, to: &str, known: &HashSet<String
     }
 }
 
+/// The address another program of this computer may be handed after the user's yes, as the parser
+/// writes it; `None` for what is no such address ([`Move::External`]).
+pub fn external_url(raw: &str) -> Option<String> {
+    let external = top_move(Zone::Web, None, raw, &HashSet::new()) == Move::External;
+    Url::parse(raw).ok().filter(|_| external).map(String::from)
+}
+
 /// Whether a frame inside the page at `top` may load `to`: any http(s) page that is not inward of
 /// the top page, and `about:blank`/`about:srcdoc`. No other scheme: `mailto:` or `ms-settings:`
 /// would hand off to an OS program. A file's page counts as this computer's.

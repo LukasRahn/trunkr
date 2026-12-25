@@ -7,6 +7,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use url::Url;
+
 use crate::agent_tools::invisible;
 use crate::browser_pane::host_of;
 
@@ -130,6 +132,21 @@ pub fn clean_line(text: &str) -> String {
         Some((at, _)) => format!("{}\u{2026}", &line[..at]),
         None => line,
     }
+}
+
+/// The origin of `url`, `https://example.com`: who asks. Empty for none.
+pub fn origin_of(url: &str) -> String {
+    let origin = Url::parse(url).ok().map(|u| u.origin()).filter(|o| o.is_tuple());
+    origin.map(|o| o.ascii_serialization()).unwrap_or_default()
+}
+
+/// The realm in a server's `Basic realm="…"`, as a log-in shows it.
+pub fn realm_of(challenge: &str) -> String {
+    let lower = challenge.to_ascii_lowercase();
+    let Some(at) = lower.find("realm=") else { return String::new() };
+    let rest = &challenge[at + "realm=".len()..];
+    let quoted = rest.strip_prefix('"').map(|q| q.split('"').next().unwrap_or_default());
+    clean_line(quoted.unwrap_or(rest.split(',').next().unwrap_or_default()))
 }
 
 /// How many may wait behind the one that shows.
@@ -291,6 +308,11 @@ mod tests {
         assert_eq!(clean_text("a\u{202e}b\u{200b}\r\nc\u{7}  "), "ab\nc");
         assert_eq!(clean_text(&"x".repeat(2000)).chars().count(), TEXT_MAX + 1);
         assert_eq!(clean_line(" Staging \n area\u{202e} "), "Staging area");
+        assert_eq!(realm_of("Basic realm=\"Staging, x\", charset=\"UTF-8\""), "Staging, x");
+        assert_eq!(realm_of("basic Realm=plain, charset=x"), "plain");
+        assert_eq!(realm_of("Basic"), "");
+        assert_eq!(origin_of("https://a.example:8443/x?y"), "https://a.example:8443");
+        assert_eq!(origin_of("about:blank"), "");
     }
 
     #[test]

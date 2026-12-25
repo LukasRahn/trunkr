@@ -23,6 +23,7 @@ macro_rules! line_icon {
 
 /// Points down; a folded row turns it.
 pub const CHEVRON: &[u8] = line_icon!(r#"<path d="m6 9 6 6 6-6"/>"#);
+pub const CHEVRON_UP: &[u8] = line_icon!(r#"<path d="m6 15 6-6 6 6"/>"#);
 pub const CLOSE: &[u8] = line_icon!(r#"<path d="M18 6 6 18"/>"#, r#"<path d="m6 6 12 12"/>"#);
 pub const PLUS: &[u8] = line_icon!(r#"<path d="M12 5v14"/>"#, r#"<path d="M5 12h14"/>"#);
 pub const MINUS: &[u8] = line_icon!(r#"<path d="M5 12h14"/>"#);
@@ -210,20 +211,14 @@ pub const BACK: &[u8] = line_icon!(r#"<path d="m12 19-7-7 7-7"/>"#, r#"<path d="
 pub const FORWARD: &[u8] = line_icon!(r#"<path d="M5 12h14"/>"#, r#"<path d="m12 5 7 7-7 7"/>"#);
 pub const RELOAD: &[u8] =
     line_icon!(r#"<path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5"/>"#, r#"<path d="M20 3.5v5h-5"/>"#);
-/// The browser pane's start page, the copy of its address, and a feed's sound, on and off.
-pub const HOME: &[u8] = line_icon!(r#"<path d="M4 11 12 4l8 7v9h-5v-6H9v6H4Z"/>"#);
-pub const COPY: &[u8] = line_icon!(
-    r#"<rect x="9" y="9" width="11" height="11" rx="2"/>"#,
-    r#"<path d="M5 15V6a2 2 0 0 1 2-2h9"/>"#
-);
-pub const SOUND_ON: &[u8] =
-    line_icon!(r#"<path d="M4 9h4l5-4v14l-5-4H4Z"/>"#, r#"<path d="M17 9a4 4 0 0 1 0 6"/>"#);
+/// A browser pane without its sound.
 pub const SOUND_OFF: &[u8] =
     line_icon!(r#"<path d="M4 9h4l5-4v14l-5-4H4Z"/>"#, r#"<path d="m17 9 5 6m0-6-5 6"/>"#);
-pub const ROTATE: &[u8] = line_icon!(
-    r#"<rect x="3" y="9" width="14" height="10" rx="2"/>"#,
-    r#"<path d="M13 3a6 6 0 0 1 6 6v1"/>"#,
-    r#"<path d="m17 8 2 2 2-2"/>"#
+/// A screen with a phone before it: the browser pane's preview size.
+pub const DEVICES: &[u8] = line_icon!(
+    r#"<path d="M19 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h7"/>"#,
+    r#"<path d="M8 20h4"/>"#,
+    r#"<rect x="15" y="11" width="6" height="10" rx="1.5"/>"#
 );
 /// A window with a column at its left or right: the title bar's buttons for the sidebar and the
 /// side panel (#437).

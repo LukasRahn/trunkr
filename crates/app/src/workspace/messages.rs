@@ -392,7 +392,6 @@ impl Workspace {
         self.hold_messages(window, cx);
         let visible = self.messages.stack.visible();
         if visible.is_empty() {
-            // The next ones cover every browser page until they are drawn (`messages_over`).
             self.messages.at.set(Default::default());
             self.messages.top.set(None);
             return None;
@@ -414,18 +413,15 @@ impl Workspace {
                 .child(format!("+{waiting}"))
         });
         let (left, top) = self.messages_place(window, cx);
-        let pages = self.pages_under(|page| self.messages_over(page), cx);
         let at = self.messages.at.clone();
         let typed = trunkr_ui::typing_at(window, cx);
         // Where they lie, for the agents' questions under them (`message_gone`), the browser pages
-        // they cover (`messages_over`), and their own place in the next frame. Drawn last, so this
+        // they cover (`cards_over`), and their own place in the next frame. Drawn last, so this
         // frame's caret is noted by now: one more frame when anything moved.
         let probe = gpui::canvas(
             move |area, _, _| area,
             move |_, area, window, cx| {
-                let moved = at.replace(area) != area || trunkr_ui::typing_at(window, cx) != typed;
-                let reaches = |page: Bounds<Pixels>| super::browser::reaches(area, page);
-                if moved || pages.iter().any(|(page, over)| reaches(page.get()) != *over) {
+                if at.replace(area) != area || trunkr_ui::typing_at(window, cx) != typed {
                     window.on_next_frame(|window, _| window.refresh());
                 }
             },

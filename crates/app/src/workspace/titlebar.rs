@@ -625,15 +625,11 @@ impl Workspace {
         .left(px(arrow - ARROW_HALF))
         .w(px(2.0 * ARROW_HALF))
         .h(px(ARROW_H + 1.0));
-        // Where it lies, for the browser pages it covers: one it comes to reach, or no longer
-        // does, is told so in the next frame (as the messages do, `render_messages`).
+        // Where it lies, for the browser pages it covers: they are told in the next frame.
         let at = self.update_notice.at.clone();
-        let pages = self.pages_under(|page| super::browser::reaches(at.get(), page), cx);
         let probe = canvas(
             move |area, window, _| {
-                at.set(area);
-                let reaches = |page: Bounds<Pixels>| super::browser::reaches(area, page);
-                if pages.iter().any(|(page, over)| reaches(page.get()) != *over) {
+                if at.replace(area) != area {
                     window.on_next_frame(|window, _| window.refresh());
                 }
             },

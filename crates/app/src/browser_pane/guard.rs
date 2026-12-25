@@ -7,13 +7,14 @@
 //! and writes its cells and sends a [`PageEvent`].
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use async_channel::Sender;
 use trunkr_core::browser_pane::{
     LoadError, Move, Zone, frame_allowed, host_of, near_origin, request_allowed, top_move,
 };
+use trunkr_core::page_asks::{Answer, Ask, AskId};
 
 /// Why there is no page where WebKit takes no rules for what a page may ask for.
 #[cfg_attr(windows, allow(dead_code))]
@@ -37,6 +38,18 @@ pub enum PageEvent {
     Stopped,
     /// A move of the top frame to this host was refused; whether the user had clicked.
     Blocked(String, bool),
+    /// It asks the user something, and waits for [`Guard::answer`]. An [`Ask::Inward`] says
+    /// besides whether the user had clicked: one that did not is not asked twice.
+    Ask(AskId, Ask, bool),
+    /// The matches of [`super::page::Page::find`]: which one shows, from 1, of how many.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Found { at: usize, of: usize },
+    /// A keystroke the page does not get ([`Chords`]), as `keystroke_of` spells it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Key(String),
+    /// The user asks for the menu of what is under the mouse.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Menu(PageMenu),
     /// The user clicked a link out of a file's folder: a page of its own.
     Leave(String),
     /// The page took the keyboard, or gave it up.
@@ -46,6 +59,40 @@ pub enum PageEvent {
     #[cfg_attr(not(windows), allow(dead_code))]
     Gone,
 }
+
+/// A right-click in the page.
+pub struct PageMenu {
+    /// Where, from the page's corner, in the screen's pixels.
+    pub at: (i32, i32),
+    /// The engine's own that work there, by its command: what they say, and whether they do
+    /// something now.
+    pub items: Vec<(PageAct, i32, bool)>,
+    /// The link and the picture under the mouse.
+    pub link: Option<String>,
+    pub picture: Option<String>,
+    /// Runs one of the engine's; it learns that nobody will once this is gone.
+    pub pick: Rc<dyn Fn(i32)>,
+}
+
+/// What of an engine's own menu the app's keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageAct {
+    Back,
+    Forward,
+    Reload,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    CopyPicture,
+    Inspect,
+}
+
+/// The keystrokes a page never gets, shared by every page: they change with the keyboard's
+/// settings ([`trunkr_core::page_keys::kept_from_page`]).
+pub type Chords = Rc<RefCell<HashSet<String>>>;
 
 /// What the pane shows of its page.
 #[derive(Clone)]
@@ -71,8 +118,14 @@ pub enum Redirect {
     Maybe,
 }
 
+/// What the engine does with the user's answer.
+type Told = Box<dyn FnOnce(Answer)>;
+
 pub struct Guard {
     events: Sender<PageEvent>,
+    /// The questions the engine waits with.
+    waiting: RefCell<HashMap<AskId, Told>>,
+    asks: Cell<u64>,
     /// The zone the last [`Guard::ask`] picked.
     zone: Cell<Zone>,
     known: Known,
@@ -90,6 +143,8 @@ impl Guard {
     pub fn new(known: Known, events: Sender<PageEvent>) -> Rc<Guard> {
         Rc::new(Guard {
             events,
+            waiting: RefCell::default(),
+            asks: Cell::new(0),
             zone: Cell::default(),
             known,
             page: RefCell::default(),
@@ -110,7 +165,8 @@ impl Guard {
         self.asked.set(true);
     }
 
-    fn judge(&self, to: &str, redirect: Redirect) -> Move {
+    /// What becomes of a move to `to`, and the address it comes from.
+    fn judge(&self, to: &str, redirect: Redirect) -> (Move, String) {
         let (page, under_way) = (self.page.borrow(), self.under_way.borrow());
         let from: &[&str] = match redirect {
             Redirect::No => &[&page],
@@ -118,30 +174,73 @@ impl Guard {
             Redirect::Maybe => &[&page, &under_way],
         };
         let known = self.known.borrow();
-        let judged = from
-            .iter()
-            .map(|from| top_move(self.zone.get(), (!from.is_empty()).then_some(*from), to, &known));
-        judged.into_iter().find(|judged| *judged != Move::Go).unwrap_or(Move::Go)
+        let mut judged = from.iter().map(|from| {
+            let there = (!from.is_empty()).then_some(*from);
+            (top_move(self.zone.get(), there, to, &known), (*from).to_owned())
+        });
+        judged.find(|(judged, _)| *judged != Move::Go).unwrap_or((Move::Go, String::new()))
     }
 
-    /// Whether the top frame may go to `to`. A refused move is the pane's to tell, one the user
-    /// asked for by a click or by an address that led there; a question is a refusal until there
-    /// is a place to ask it.
+    /// Asks the user; `told` gets the answer, once: a no when nobody is there to ask.
+    pub fn ask_user(&self, ask: Ask, clicked: bool, told: impl FnOnce(Answer) + 'static) {
+        let id = AskId(self.asks.get());
+        self.asks.set(id.0 + 1);
+        self.waiting.borrow_mut().insert(id, Box::new(told));
+        if self.events.try_send(PageEvent::Ask(id, ask, clicked)).is_err() {
+            self.answer(id, Answer::No);
+        }
+    }
+
+    /// The user's answer to question `id`, or the pane's no. A second one changes nothing.
+    pub fn answer(&self, id: AskId, answer: Answer) {
+        // Out of the map first: the engine may ask the next thing at once.
+        let told = self.waiting.borrow_mut().remove(&id);
+        if let Some(told) = told {
+            told(answer);
+        }
+    }
+
+    /// The page goes: no to all it still asks.
+    pub fn no_more(&self) {
+        let waiting = std::mem::take(&mut *self.waiting.borrow_mut());
+        waiting.into_values().for_each(|told| told(Answer::No));
+    }
+
+    /// Tells the pane of a move of the top frame that does not go on by itself: a question where
+    /// one may be asked, else a refusal. The pane goes on from a yes, so the engine waits for
+    /// nothing. Another program only after a click: a script never brings one up.
+    fn held(&self, judged: Move, from: String, to: &str, clicked: bool) {
+        match judged {
+            Move::Leave if clicked => self.send(PageEvent::Leave(to.to_owned())),
+            Move::Ask => self.ask_user(Ask::Inward { from, to: to.to_owned() }, clicked, |_| {}),
+            Move::External if clicked => {
+                self.ask_user(Ask::External { from, url: to.to_owned() }, clicked, |_| {});
+            }
+            _ => self.send(PageEvent::Blocked(host_of(to), clicked)),
+        }
+    }
+
+    /// The address of the page shown; empty before the first.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn page(&self) -> String {
+        self.page.borrow().clone()
+    }
+
+    /// Whether the top frame may go to `to`. What it may not is the pane's to tell or to ask, by
+    /// whether the user clicked or gave the address that led there.
     pub fn top(&self, to: &str, redirect: Redirect, clicked: bool) -> bool {
         if redirect == Redirect::No || self.asked.get() {
             self.by_user.set(self.asked.get());
         }
         let clicked = clicked || (redirect != Redirect::No && self.by_user.get());
-        match self.judge(to, redirect) {
-            Move::Go => {
-                self.known.borrow_mut().extend(near_origin(to));
-                *self.under_way.borrow_mut() = to.to_owned();
-                return true;
-            }
-            Move::Leave if clicked => self.send(PageEvent::Leave(to.to_owned())),
-            _ => self.send(PageEvent::Blocked(host_of(to), clicked)),
+        let (judged, from) = self.judge(to, redirect);
+        if judged != Move::Go {
+            self.held(judged, from, to, clicked);
+            return false;
         }
-        false
+        self.known.borrow_mut().extend(near_origin(to));
+        *self.under_way.borrow_mut() = to.to_owned();
+        true
     }
 
     /// Whether a frame inside the page may go to `to`. Refused without a word: no user asked.
@@ -153,7 +252,7 @@ impl Guard {
     /// rule. The top frame is judged by [`Guard::top`] once its load starts.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn any_frame(&self, to: &str, redirect: Redirect) -> bool {
-        self.judge(to, redirect) == Move::Go || self.frame(to)
+        self.judge(to, redirect).0 == Move::Go || self.frame(to)
     }
 
     /// Whether `to` may be asked for anything that is no document, by the page or frame `owner`,
@@ -183,12 +282,16 @@ impl Guard {
         if !clicked || to.is_empty() || to.starts_with("about:") {
             return false;
         }
-        match self.judge(to, Redirect::No) {
-            Move::Go => return true,
-            Move::Leave => self.send(PageEvent::Leave(to.to_owned())),
-            _ => self.send(PageEvent::Blocked(host_of(to), true)),
+        let (judged, from) = self.judge(to, Redirect::No);
+        if judged != Move::Go {
+            self.held(judged, from, to, true);
         }
-        false
+        judged == Move::Go
+    }
+
+    /// Whether the page may open `to` elsewhere, without asking: what its menu offers.
+    pub fn leads_to(&self, to: &str) -> bool {
+        matches!(self.judge(to, Redirect::No).0, Move::Go | Move::Leave)
     }
 
     /// The load [`Guard::top`] let go on has begun, or goes on at another address.
@@ -256,14 +359,58 @@ mod tests {
         assert!(!guard.top("http://localhost:3000/", Redirect::Yes, false));
         assert!(!guard.top("http://localhost:3000/", Redirect::Maybe, false));
         assert!(guard.top("http://localhost:5173/callback", Redirect::Yes, false));
-        // The user asked for the address that led there, so the refusal is said.
-        let blocked =
-            std::iter::from_fn(|| events.try_recv().ok()).filter_map(|event| match event {
-                PageEvent::Blocked(host, said) => Some((host, said)),
-                _ => None,
+        // The user asked for the address that led there; the question says who leads inward.
+        let asked = std::iter::from_fn(|| events.try_recv().ok()).filter_map(|event| match event {
+            PageEvent::Ask(_, ask, clicked) => Some((ask.line(), clicked)),
+            _ => None,
+        });
+        let line = "example.com wants to open localhost:3000".to_owned();
+        assert_eq!(asked.collect::<Vec<_>>(), [(line.clone(), true), (line, true)]);
+    }
+
+    /// A question is answered once, by a no where nobody can be asked or the page goes.
+    #[test]
+    fn a_question_gets_one_answer() {
+        let (guard, events) = guard();
+        let told: Rc<RefCell<Vec<&str>>> = Rc::default();
+        let ask = |guard: &Guard| {
+            let told = told.clone();
+            let line = Ask::Inward { from: String::new(), to: String::new() };
+            guard.ask_user(line, true, move |answer| {
+                told.borrow_mut().push(if answer == Answer::Yes { "yes" } else { "no" });
             });
-        let host = "localhost:3000".to_owned();
-        assert_eq!(blocked.collect::<Vec<_>>(), [(host.clone(), true), (host, true)]);
+        };
+        (0..3).for_each(|_| ask(&guard));
+        let Ok(PageEvent::Ask(id, ..)) = events.try_recv() else { panic!("no question") };
+        guard.answer(id, Answer::Yes);
+        guard.answer(id, Answer::No);
+        assert_eq!(*told.borrow(), ["yes"]);
+        guard.no_more();
+        guard.no_more();
+        assert_eq!(*told.borrow(), ["yes", "no", "no"]);
+        drop(events);
+        ask(&guard);
+        assert_eq!(told.borrow().len(), 4, "no pane is there");
+    }
+
+    /// Another program is asked for after a click only, and never for what would run or read a
+    /// file here.
+    #[test]
+    fn only_a_click_leads_to_another_program() {
+        let (guard, events) = guard();
+        guard.ask("https://example.com/", Zone::Web);
+        shows(&guard, "https://example.com/");
+        while events.try_recv().is_ok() {}
+        assert!(!guard.top("mailto:a@b.example", Redirect::No, false));
+        assert!(matches!(events.try_recv(), Ok(PageEvent::Blocked(_, false))));
+        assert!(!guard.top("mailto:a@b.example", Redirect::No, true));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(PageEvent::Ask(_, Ask::External { url, .. }, true)) if url == "mailto:a@b.example"
+        ));
+        assert!(!guard.new_window("file:///C:/x.html", true));
+        assert!(matches!(events.try_recv(), Ok(PageEvent::Blocked(_, true))));
+        assert!(!guard.leads_to("http://localhost:3000/") && guard.leads_to("http://a.example/"));
     }
 
     /// A load the pane's next one ended is not told; one the user stopped is.
