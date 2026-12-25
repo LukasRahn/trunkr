@@ -63,7 +63,7 @@ pub use menu::{
 pub use overlay::{OverlayHost, mono_ms, toast, toast_refused, toast_result, window_root};
 pub use popup::{Place, Popup};
 pub use problem::Problem;
-pub use scroll::{GUTTER, ScrollArea, offset_for_thumb, page, thumb_metrics};
+pub use scroll::{GUTTER, ScrollArea, UniformScroll, offset_for_thumb, page, thumb_metrics};
 pub use segmented::{Segmented, segmented};
 pub use select::{Select, SelectEvent, step, typeahead_char};
 pub use switch::Switch;

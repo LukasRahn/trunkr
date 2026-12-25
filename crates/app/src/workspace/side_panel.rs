@@ -1,12 +1,12 @@
-//! The right side panel with its tabs Files and Memory, and the documents (#1215): a file or a note
-//! a tab opened, drawn over the panes while it is in front. The tab underneath stays active and
+//! The right side panel with its tabs Git, Files and Memory, and the documents (#1215): a file or a
+//! note a tab opened, drawn over the panes while it is in front. The tab underneath stays active and
 //! running, as under Home. The panel shows the checkout the user is in, whichever of its panes is
 //! active; for a tab of no project its active pane's folder.
 //!
-//! A tab's view is mounted with [`Workspace::mount_side_tab`]; it implements [`SideTabView`] and
-//! reports its document with [`DocEvent`]. What it shows and when its document closes stay with
-//! it; this module only knows which documents are open and which one is in front
-//! ([`trunkr_core::doc_tabs`]).
+//! A tab with a document is mounted with [`Workspace::mount_side_tab`]: its view implements
+//! [`SideTabView`] and reports the document with [`DocEvent`]. What it shows and when its document
+//! closes stay with it; this module only knows which documents are open and which one is in front
+//! ([`trunkr_core::doc_tabs`]). One without is mounted with [`Workspace::mount_plain_tab`].
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -27,7 +27,7 @@ use trunkr_core::layout::Dir;
 use trunkr_core::projects::{Place, label};
 use trunkr_core::sidebar::{PanelDrag, clamp_panel_width};
 use trunkr_core::window_layout::Block;
-use trunkr_ui::{HoverLook, Tip, hovering, hsla};
+use trunkr_ui::{HoverLook, hovering, hsla};
 
 use super::{
     CARD_RADIUS, ClosePane, CloseTab, Drag, EvenPanes, FlipSplit, FocusDown, FocusLeft, FocusRight,
@@ -35,12 +35,11 @@ use super::{
     SwapRight, SwapUp, ToggleMaximize, Workspace,
 };
 use crate::config::AppConfig;
-use crate::icons::{self, icon};
 use crate::pane::PathContext;
 
 actions!(workspace, [ToggleSidePanel]);
 
-/// Opens the right panel on a tab: `"memory"` or `"files"` (the picker's, `--actions`).
+/// Opens the right panel on a tab: `"git"`, `"files"` or `"memory"` (the picker's, `--actions`).
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = workspace)]
 pub struct ShowSideTab {
@@ -50,18 +49,20 @@ pub struct ShowSideTab {
 /// The right panel's tabs, in the order of its tab bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SideTab {
+    Git,
     Files,
     Memory,
 }
 
 impl SideTab {
-    pub(super) const ALL: [SideTab; 2] = [SideTab::Files, SideTab::Memory];
+    pub(super) const ALL: [SideTab; 3] = [SideTab::Git, SideTab::Files, SideTab::Memory];
 
     /// As `ui.sidePanelTab` keeps it.
     fn id(self) -> &'static str {
         match self {
-            SideTab::Memory => "memory",
+            SideTab::Git => "git",
             SideTab::Files => "files",
+            SideTab::Memory => "memory",
         }
     }
 
@@ -71,27 +72,22 @@ impl SideTab {
 
     fn label(self) -> &'static str {
         match self {
-            SideTab::Memory => "Memory",
+            SideTab::Git => "Git",
             SideTab::Files => "Files",
+            SideTab::Memory => "Memory",
         }
     }
 
-    /// The document a tab opens: a note from Memory, a file from Files.
-    fn doc(self) -> DocKind {
+    /// What a pane shows this tab as (#940); `None`: only the panel shows it.
+    pub(super) fn block(self) -> Option<Block> {
         match self {
-            SideTab::Memory => DocKind::Note,
-            SideTab::Files => DocKind::File,
+            SideTab::Git => None,
+            SideTab::Files => Some(Block::Files),
+            SideTab::Memory => Some(Block::Memory),
         }
     }
 
-    /// What a pane shows this tab as (#940).
-    pub(super) fn block(self) -> Block {
-        match self {
-            SideTab::Memory => Block::Memory,
-            SideTab::Files => Block::Files,
-        }
-    }
-
+    /// The tab a document is from: a note from Memory, a file from Files.
     fn of(kind: DocKind) -> SideTab {
         match kind {
             DocKind::Note => SideTab::Memory,
@@ -110,6 +106,19 @@ pub enum DocEvent {
     Closed,
 }
 
+/// Where the tab Git looks.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum GitWhere {
+    /// Nothing is open.
+    #[default]
+    None,
+    /// A folder of this device. `project`: the folder of the project it is a checkout of; `None`: a
+    /// loose tab's active pane is there. `reported`: only what that pane's shell printed says so.
+    Local { path: PathBuf, project: Option<String>, reported: bool },
+    /// The pane's shell is on another machine.
+    Server,
+}
+
 /// What the window tells a tab's view: what to look at. Sent whenever it changes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SideContext {
@@ -125,9 +134,11 @@ pub struct SideContext {
     /// What Files shows: that folder's key, while it is on this device ([`Workspace::files_id`],
     /// #485).
     pub files: Option<String>,
+    /// What Git shows; the other tabs are not told.
+    pub git: GitWhere,
 }
 
-/// A side tab's view: it draws the panel's body and owns its document.
+/// The view of a side tab with a document: it draws the panel's body and owns the document.
 pub trait SideTabView: Render + EventEmitter<DocEvent> {
     /// The open document's view, drawn over the panes while it is in front.
     fn doc_view(&self) -> AnyView;
@@ -148,10 +159,15 @@ type SetContext = Box<dyn Fn(&SideContext, &mut Window, &mut App)>;
 struct Mount {
     tab: SideTab,
     view: AnyView,
-    doc_view: Box<dyn Fn(&App) -> AnyView>,
-    doc_focus: Box<dyn Fn(&App) -> FocusHandle>,
-    close_doc: CloseDoc,
     set_context: SetContext,
+    doc: Option<MountedDoc>,
+}
+
+/// The way to a mounted tab's document.
+struct MountedDoc {
+    view: Box<dyn Fn(&App) -> AnyView>,
+    focus: Box<dyn Fn(&App) -> FocusHandle>,
+    close: CloseDoc,
     _events: Subscription,
 }
 
@@ -182,7 +198,7 @@ pub(super) struct SidePanel {
 
 impl SidePanel {
     /// As the config left it (`ui.knowledgePanelVisible`, `knowledgePanelWidth`, `sidePanelTab`;
-    /// a tab this build does not know opens on Files).
+    /// a tab this build does not know opens on Git).
     pub(super) fn load(cx: &App) -> SidePanel {
         let ui = cx.try_global::<AppConfig>().and_then(|c| c.0.config.get("ui"));
         let get = |key: &str| ui.and_then(|u| u.get(key));
@@ -193,7 +209,7 @@ impl SidePanel {
             width: clamp_panel_width(
                 get("knowledgePanelWidth").and_then(Value::as_f64).unwrap_or(300.0) as f32,
             ),
-            tab: tab.unwrap_or(SideTab::Files),
+            tab: tab.unwrap_or(SideTab::Git),
             docs: DocTabs::default(),
             docs_at: HashMap::new(),
             mounts: Vec::new(),
@@ -265,19 +281,22 @@ impl SidePanel {
     fn mount(&self, tab: SideTab) -> Option<&Mount> {
         self.mounts.iter().find(|m| m.tab == tab)
     }
+
+    fn mounted_doc(&self, kind: DocKind) -> Option<&MountedDoc> {
+        self.mount(SideTab::of(kind))?.doc.as_ref()
+    }
 }
 
 impl Workspace {
-    /// Hangs `view` on the right panel as `tab`: its body is drawn under the tab, and its document
-    /// over the panes while it is in front.
+    /// Hangs `view` on the right panel as the tab of its document, a `kind`: its body is drawn under
+    /// the tab, and the document over the panes while it is in front.
     pub fn mount_side_tab<V: SideTabView>(
         &mut self,
-        tab: SideTab,
+        kind: DocKind,
         view: Entity<V>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let kind = tab.doc();
         let events =
             cx.subscribe_in(&view, window, move |this, _, event: &DocEvent, window, cx| {
                 let doc = match event {
@@ -296,22 +315,43 @@ impl Workspace {
                 };
                 this.doc_effects(kind, doc, window, cx);
             });
-        let (a, b, c, d) = (view.clone(), view.clone(), view.clone(), view.clone());
-        let mount = Mount {
-            tab,
-            view: view.into(),
-            doc_view: Box::new(move |cx: &App| a.read(cx).doc_view()),
-            doc_focus: Box::new(move |cx: &App| b.read(cx).doc_focus(cx)),
-            close_doc: Box::new(move |window: &mut Window, cx: &mut App| {
+        let (a, b, c) = (view.clone(), view.clone(), view.clone());
+        let doc = MountedDoc {
+            view: Box::new(move |cx: &App| a.read(cx).doc_view()),
+            focus: Box::new(move |cx: &App| b.read(cx).doc_focus(cx)),
+            close: Box::new(move |window: &mut Window, cx: &mut App| {
                 c.update(cx, |v, cx| v.close_doc(window, cx))
             }),
-            set_context: Box::new(
-                move |context: &SideContext, window: &mut Window, cx: &mut App| {
-                    d.update(cx, |v, cx| v.set_context(context, window, cx))
-                },
-            ),
             _events: events,
         };
+        self.mount(SideTab::of(kind), view, V::set_context, Some(doc), cx);
+    }
+
+    /// Hangs `view` on the right panel as `tab`, which opens no document. `told` hears what to look
+    /// at.
+    pub fn mount_plain_tab<V: Render>(
+        &mut self,
+        tab: SideTab,
+        view: Entity<V>,
+        told: impl Fn(&mut V, &SideContext, &mut Window, &mut Context<V>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.mount(tab, view, told, None, cx);
+    }
+
+    fn mount<V: Render>(
+        &mut self,
+        tab: SideTab,
+        view: Entity<V>,
+        told: impl Fn(&mut V, &SideContext, &mut Window, &mut Context<V>) + 'static,
+        doc: Option<MountedDoc>,
+        cx: &mut Context<Self>,
+    ) {
+        let tell = view.clone();
+        let set_context = move |context: &SideContext, window: &mut Window, cx: &mut App| {
+            tell.update(cx, |v, cx| told(v, context, window, cx))
+        };
+        let mount = Mount { tab, view: view.into(), set_context: Box::new(set_context), doc };
         self.side.mounts.retain(|m| m.tab != tab);
         self.side.told.remove(&tab);
         self.side.mounts.push(mount);
@@ -329,7 +369,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The panel shown on a tab (the picker's Memory and Files, `--actions`).
+    /// The panel shown on a tab (the picker's Git, Files and Memory, `--actions`).
     pub(super) fn show_side_tab(
         &mut self,
         action: &ShowSideTab,
@@ -341,7 +381,7 @@ impl Workspace {
             return;
         };
         // A pane shows it: that pane becomes the active one (#940).
-        if let Some(pane) = self.block_pane_of(tab.block()) {
+        if let Some(pane) = tab.block().and_then(|block| self.block_pane_of(block)) {
             self.activate(pane, window, cx);
         }
         self.show_tab(tab);
@@ -421,8 +461,8 @@ impl Workspace {
     /// × on a document's chip, or the close-tab chord while it is in front: its panel asks first
     /// about unsaved changes, and the chip goes when the panel reports it closed.
     pub(super) fn close_doc(&mut self, kind: DocKind, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(mount) = self.side.mount(SideTab::of(kind)) {
-            (mount.close_doc)(window, cx);
+        if let Some(doc) = self.side.mounted_doc(kind) {
+            (doc.close)(window, cx);
         }
     }
 
@@ -436,19 +476,24 @@ impl Workspace {
         if fx.changed {
             cx.notify();
         }
-        let Some(mount) = self.side.mount(SideTab::of(kind)) else { return };
-        let doc = (mount.doc_focus)(cx);
+        let Some(doc) = self.side.mounted_doc(kind) else { return };
+        let doc = (doc.focus)(cx);
         if fx.focus.is_some() {
             window.focus(&doc, cx);
         }
         // The document in front closed. The keyboard goes back to the panes only from the
         // document itself (or from nothing): a field elsewhere keeps it.
         if fx.back && (doc.contains_focused(window, cx) || window.focused(cx).is_none()) {
-            if self.tabs.count() > 0 && !self.on_empty_place() {
-                self.activate_in_tab(window, cx);
-            } else {
-                window.focus(&self.focus, cx);
-            }
+            self.keys_to_panes(window, cx);
+        }
+    }
+
+    /// The keyboard in the active pane, or in the window where no pane shows.
+    pub(crate) fn keys_to_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.count() > 0 && !self.on_empty_place() {
+            self.activate_in_tab(window, cx);
+        } else {
+            window.focus(&self.focus, cx);
         }
     }
 
@@ -518,6 +563,7 @@ impl Workspace {
         let at = self.context_pane();
         let pane = self.panes.get(&at).filter(|_| open);
         let account = pane.and_then(|p| p.launch.account.clone());
+        let git = if tab == SideTab::Git { self.git_where() } else { GitWhere::None };
         if let Some(spot) = self.chosen_spot()
             && let Some(place) = self.place_at(spot)
         {
@@ -532,6 +578,7 @@ impl Workspace {
                     true => self.launcher.fresh().account,
                     false => account,
                 },
+                git,
             };
         }
         let leaf_cwd = self.tabs.leaf(at).filter(|_| open).and_then(|l| l.get("cwd"));
@@ -542,6 +589,7 @@ impl Workspace {
             folder: started.or_else(|| pane.map(|p| p.cwd.clone())),
             account,
             files: self.files_id(at).filter(|_| open),
+            git,
         }
     }
 
@@ -557,14 +605,7 @@ impl Workspace {
         self.side.drawn.insert(shown);
         let bar = tabs.iter().map(|&tab| {
             let active = tab == shown;
-            let glyph = match tab {
-                SideTab::Memory => icons::NOTE,
-                SideTab::Files => icons::FILE,
-            };
             let colour = if active { t.text } else { t.text_dim };
-            let glyph = icon(glyph, tokens::ICON).text_color(hsla(colour));
-            let id = SharedString::from(format!("side-tip-{}", tab.id()));
-            let tip = Tip::new(id, tab.label(), glyph);
             let tab_id = SharedString::from(format!("side-tab-{}", tab.id()));
             let el = div()
                 .id(tab_id.clone())
@@ -577,7 +618,11 @@ impl Workspace {
                 .h(px(tokens::ROW_H))
                 .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
                 .cursor_pointer()
-                .child(tip)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(colour))
+                .child(tab.label())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.side.show(tab);
                     cx.notify();
@@ -604,6 +649,8 @@ impl Workspace {
                     .flex_none()
                     .gap(px(tokens::SPACE_XS))
                     .p(px(tokens::SPACE_XS))
+                    // A look at another tab leaves the keyboard in the terminal.
+                    .on_any_mouse_down(|_, window, _| window.prevent_default())
                     .children(bar),
             )
             // Each tab's page fades in when it is picked.
@@ -656,7 +703,7 @@ impl Workspace {
     pub(super) fn render_doc_cover(&self, t: &ChromeTheme, cx: &App) -> Option<AnyElement> {
         let room = self.doc_room(self.side.panes_at.get());
         self.side.cover_at.set(room);
-        let mount = self.side.mount(SideTab::of(self.side.front()?))?;
+        let doc = self.side.mounted_doc(self.side.front()?)?;
         let cover = div().id("doc-cover").debug_selector(|| "doc-cover".into()).absolute();
         let cover = match room {
             Some(b) => cover.left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height),
@@ -672,13 +719,13 @@ impl Workspace {
             .border_color(hsla(t.border))
             .rounded(trunkr_ui::rpx(CARD_RADIUS))
             .text_size(px(tokens::UI_FONT_MD))
-            .child((mount.doc_view)(cx));
+            .child((doc.view)(cx));
         Some(cover.into_any_element())
     }
 
     /// The pane that draws the list of the document in front (Files or Memory as a pane).
     fn doc_list_pane(&self) -> Option<PaneId> {
-        self.block_pane_of(SideTab::of(self.side.front()?).block())
+        self.block_pane_of(SideTab::of(self.side.front()?).block()?)
     }
 
     /// Whether the document in front was drawn beside `pane`, the pane of its list.
@@ -816,7 +863,7 @@ impl Workspace {
     fn open_test_doc(&mut self, _: &OpenTestDoc, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.new(|cx| TestPage { focus: cx.focus_handle() });
         let tab = cx.new(|_| TestTab { page });
-        self.mount_side_tab(SideTab::Memory, tab.clone(), window, cx);
+        self.mount_side_tab(DocKind::Note, tab.clone(), window, cx);
         let (title, tip) = ("Test note".to_owned(), "A note for checking the cover".to_owned());
         tab.update(cx, |_, cx| cx.emit(DocEvent::Open { title, tip, front: true }));
     }

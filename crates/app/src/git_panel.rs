@@ -1,0 +1,808 @@
+//! The right panel's tab Git: what changed in the checkout the user is in, staged and committed
+//! right beside the terminals.
+//!
+//! It reads the checkout when it comes up, after each step of its own, and while the window is in
+//! front whenever git's files say that somebody else ran git ([`Refresher`]). What was read stays on
+//! screen until the next answer: a failing read says so above the rows and never empties them. Every
+//! git call runs off the UI thread, in a repository the user trusted, and what an agent changed
+//! meanwhile is noticed by the step itself, which gets the rows that were on screen.
+
+mod branch;
+mod changes;
+mod read;
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, Context, Div, Entity, Focusable, FontWeight, KeyBinding, SharedString,
+    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions, div, prelude::*, px,
+};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::home::{inside, same_path};
+use trunkr_git::changes::{Changes, Counts};
+use trunkr_git::operation::{Kind, Operation};
+use trunkr_git::refresh::{Refresher, Stamp, TICK, Why};
+use trunkr_git::run::Watch;
+use trunkr_git::service::{Git, RepoAt};
+use trunkr_ui::{
+    AreaLook, Button, Problem, Size, TextArea, TextFieldEvent, Tip, chrome, cut_text, hsla,
+    mono_ms, motion,
+};
+
+use crate::workspace::side_panel::{GitWhere, SideContext};
+use crate::workspace::{Message, Workspace, git_service, say};
+use changes::{Row, Step};
+use read::{Found, Help, Off, look};
+
+actions!(git_panel, [Commit]);
+
+/// Ctrl+Enter in the message commits. Bound with the app's own keys (`bind_all_keys`).
+pub fn bindings() -> Vec<KeyBinding> {
+    vec![KeyBinding::new("secondary-enter", Commit, Some(MESSAGE))]
+}
+
+/// The key context around the message.
+const MESSAGE: &str = "GitMessage";
+
+/// How long nothing is said while the first read of a folder runs.
+const PATIENCE: Duration = Duration::from_millis(300);
+
+/// How many checkouts keep what was read of them, so that going back to one shows it at once.
+const KEPT: usize = 12;
+
+const NOT_READ: &str = "Reading the changes. Try again";
+const AMEND_STOPPED: &str = "There is a new commit. Amend stopped";
+
+/// What the tab shows.
+enum State {
+    /// The first read of the folder runs.
+    Reading,
+    Off(Off),
+    Open(Box<Open>),
+}
+
+/// A checkout and what was read of it.
+struct Open {
+    at: RepoAt,
+    changes: Arc<Changes>,
+    counts: Counts,
+    operation: Option<Operation>,
+    fetched: Option<std::time::SystemTime>,
+    /// Why the last read failed: the rows are from the one before.
+    stale: Option<String>,
+    /// `changes` as the list has them.
+    rows: Vec<Row>,
+}
+
+impl Open {
+    fn is_clean(&self) -> bool {
+        self.changes.entries.is_empty()
+    }
+
+    fn is_merging(&self) -> bool {
+        self.operation.as_ref().is_some_and(|open| open.kind == Kind::Merge)
+    }
+}
+
+/// The message of a commit to come, one for each checkout. In memory only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Draft {
+    text: String,
+    /// The commit an amend would replace.
+    amend: Option<String>,
+    /// The text the app put in (the last commit's, a merge's): one the user left as it was goes with
+    /// its reason.
+    filled: Option<String>,
+}
+
+impl Draft {
+    /// The amend or the merge it was filled for is over.
+    fn unfill(&mut self) {
+        if self.filled.take().is_some_and(|filled| filled == self.text) {
+            self.text.clear();
+        }
+    }
+
+    /// Follows what was read. `Some`: why an amend stopped.
+    fn follow(
+        &mut self,
+        head: &str,
+        merging: bool,
+        message: Option<String>,
+    ) -> Option<&'static str> {
+        if merging {
+            if self.text.is_empty() && self.filled.is_none() && self.amend.is_none() {
+                self.text = message.clone().unwrap_or_default();
+                self.filled = message;
+            }
+        } else if self.amend.is_none() {
+            self.unfill();
+        }
+        // An agent committed: an amend would now replace that one.
+        if self.amend.as_deref().is_some_and(|amend| amend != head) {
+            self.amend = None;
+            self.unfill();
+            return Some(AMEND_STOPPED);
+        }
+        None
+    }
+}
+
+/// What runs in a checkout.
+enum Job {
+    /// Staging or taking back.
+    Stage,
+    Commit(Watch),
+    Pull,
+    /// To another branch.
+    Switch,
+}
+
+/// A checkout with a job, and what was pressed meanwhile.
+struct Busy {
+    job: Job,
+    waits: VecDeque<Step>,
+}
+
+pub struct GitPanel {
+    /// Who owns the panes and the projects.
+    workspace: WeakEntity<Workspace>,
+    at: GitWhere,
+    state: State,
+    /// The panel shows this tab.
+    shown: bool,
+    /// The window is in front.
+    front: bool,
+    /// Counts the folders looked at: an answer about an earlier one is dropped.
+    epoch: u64,
+    /// Ends the read that runs.
+    watch: Watch,
+    refresher: Refresher,
+    /// The next read does not wait for the window to come to the front: the first of a folder, or
+    /// the one after a step.
+    owed: bool,
+    /// How many times something was written here, and how many of these the rows show.
+    writes: u64,
+    read_to: u64,
+    /// Looks at git's files every [`TICK`].
+    clock: Option<Task<()>>,
+    /// "Reading…" is said by now.
+    slow: bool,
+    /// What the checkouts chosen before showed, by their folder.
+    kept: HashMap<PathBuf, Box<Open>>,
+    /// By the root.
+    busy: HashMap<String, Busy>,
+    problem: Problem,
+    message: Entity<TextArea>,
+    /// By the root. `message` holds the text of the one on screen, `message_of`.
+    drafts: HashMap<String, Draft>,
+    message_of: Option<String>,
+    /// The keyboard goes into the message as soon as that shows.
+    wants_keys: bool,
+    /// A commit was made: with nothing left the message goes, and the keyboard back to the panes.
+    committed: bool,
+    list: UniformListScrollHandle,
+    _typed: Subscription,
+    _front: Subscription,
+}
+
+impl GitPanel {
+    pub fn new(
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let message = cx.new(|cx| {
+            let mut area = TextArea::new(2, "", cx).look(AreaLook::Panel).wraps(cx).grows(8);
+            area.set_placeholder("Message".into(), cx);
+            area
+        });
+        let typed = cx.subscribe(&message, |this, _, event: &TextFieldEvent, cx| {
+            if *event == TextFieldEvent::Changed {
+                this.typed(cx);
+            }
+        });
+        let front = cx.observe_window_activation(window, |this, window, cx| {
+            this.front = window.is_window_active();
+            this.follow(cx);
+        });
+        GitPanel {
+            workspace,
+            at: GitWhere::None,
+            state: State::Off(Off::Nowhere),
+            shown: false,
+            front: window.is_window_active(),
+            epoch: 0,
+            watch: Watch::default(),
+            refresher: Refresher::default(),
+            owed: false,
+            writes: 0,
+            read_to: 0,
+            clock: None,
+            slow: false,
+            kept: HashMap::new(),
+            busy: HashMap::new(),
+            problem: Problem::default(),
+            message,
+            drafts: HashMap::new(),
+            message_of: None,
+            wants_keys: false,
+            committed: false,
+            list: UniformListScrollHandle::new(),
+            _typed: typed,
+            _front: front,
+        }
+    }
+
+    /// What to look at now.
+    pub fn set_context(&mut self, context: &SideContext, _: &mut Window, cx: &mut Context<Self>) {
+        self.shown = context.shown;
+        if self.at != context.git {
+            self.go_to(context.git.clone(), cx);
+        }
+        self.follow(cx);
+        cx.notify();
+    }
+
+    fn go_to(&mut self, at: GitWhere, cx: &mut Context<Self>) {
+        let folder = |at: &GitWhere| match at {
+            GitWhere::Local { path, .. } => Some(path.clone()),
+            GitWhere::None | GitWhere::Server => None,
+        };
+        let (was, now) = (folder(&self.at), folder(&at));
+        self.at = at;
+        // The same folder, by another word for it.
+        if now.is_some() && was == now {
+            return;
+        }
+        self.epoch += 1;
+        self.watch.cancel();
+        self.refresher = Refresher::default();
+        (self.writes, self.read_to) = (0, 0);
+        self.problem.clear();
+        self.wants_keys = false;
+        self.committed = false;
+        self.list = UniformListScrollHandle::new();
+        let next = match (&self.at, &now) {
+            (GitWhere::Server, _) => State::Off(Off::Server),
+            (_, None) => State::Off(Off::Nowhere),
+            (_, Some(now)) => match self.kept.remove(now) {
+                Some(open) => State::Open(open),
+                None => State::Reading,
+            },
+        };
+        let before = std::mem::replace(&mut self.state, next);
+        if let (State::Open(open), Some(was)) = (before, was) {
+            // Any of the others goes: whoever comes back to it waits for one read.
+            if self.kept.len() >= KEPT
+                && let Some(one) = self.kept.keys().next().cloned()
+            {
+                self.kept.remove(&one);
+            }
+            self.kept.insert(was, open);
+        }
+        self.owed = now.is_some();
+        self.show_draft(cx);
+        self.wait_to_say(cx);
+    }
+
+    /// "Reading…" shows only when the first read takes longer than a moment.
+    fn wait_to_say(&mut self, cx: &mut Context<Self>) {
+        self.slow = false;
+        if !matches!(self.state, State::Reading) {
+            return;
+        }
+        let epoch = self.epoch;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch == epoch && matches!(this.state, State::Reading) {
+                    this.slow = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open(&self) -> Option<&Open> {
+        match &self.state {
+            State::Open(open) => Some(open),
+            State::Reading | State::Off(_) => None,
+        }
+    }
+
+    /// The checkout on screen.
+    fn root(&self) -> Option<&str> {
+        Some(&self.open()?.at.root)
+    }
+
+    /// The job that runs in the checkout on screen.
+    fn job(&self) -> Option<&Job> {
+        Some(&self.busy.get(self.root()?)?.job)
+    }
+
+    /// Something outside changed what may be read: the trust of the folder, the project's list.
+    pub fn look_again(&mut self, cx: &mut Context<Self>) {
+        self.refresher.hint(Why::OwnWrite);
+        self.owed = true;
+        self.poke(cx);
+    }
+
+    /// An agent in `folder` stopped working.
+    pub fn agent_rested(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        let here = |at: &str| inside(&folder.to_string_lossy(), at, cfg!(windows));
+        if self.root().is_some_and(here) {
+            self.refresher.hint(Why::AgentRested);
+            self.poke(cx);
+        }
+    }
+
+    /// Refresh in the menu, "Try again": where the repository is gets asked anew too.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.problem.clear();
+        if matches!(self.state, State::Off(_)) {
+            self.state = State::Reading;
+            self.wait_to_say(cx);
+        }
+        self.look_again(cx);
+        cx.notify();
+    }
+
+    /// Keeps the clock going while somebody looks, and reads when that is due.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        self.refresher.show(self.shown);
+        let here = matches!(self.at, GitWhere::Local { .. });
+        if !(here && self.shown && self.front) {
+            self.clock = None;
+        } else if self.clock.is_none() {
+            self.clock = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(TICK).await;
+                    let Ok(look) = this.update(cx, |this, cx| this.look_at_files(cx)) else {
+                        break;
+                    };
+                    look.await;
+                    if this.update(cx, |this, cx| this.poke(cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        self.poke(cx);
+    }
+
+    /// Whether git's files say that somebody ran git.
+    fn look_at_files(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        let Some(open) = self.open() else { return Task::ready(()) };
+        let (at, status, epoch) = (open.at.clone(), open.changes.status.clone(), self.epoch);
+        let look = cx.background_executor().spawn(async move { Stamp::read(&at, &status) });
+        cx.spawn(async move |this, cx| {
+            let stamp = look.await;
+            let _ = this.update(cx, |this, _| {
+                if this.epoch == epoch {
+                    this.refresher.stamp(&stamp);
+                }
+            });
+        })
+    }
+
+    /// Reads when the refresher wants to.
+    fn poke(&mut self, cx: &mut Context<Self>) {
+        self.refresher.front(self.front || self.owed);
+        if matches!(self.at, GitWhere::Local { .. }) && self.refresher.due(mono_ms()) {
+            self.read(cx);
+        }
+    }
+
+    fn read(&mut self, cx: &mut Context<Self>) {
+        let GitWhere::Local { path, project, .. } = &self.at else { return };
+        let path = path.to_string_lossy().into_owned();
+        // A worktree is a checkout of its own; a project may stand on a folder in a repository.
+        let whole = project.as_ref().is_some_and(|own| !same_path(own, &path, cfg!(windows)));
+        let known = self.open().map(|open| (open.at.clone(), open.changes.status.clone()));
+        self.owed = false;
+        self.watch = Watch::default();
+        let (watch, epoch, writes) = (self.watch.clone(), self.epoch, self.writes);
+        let (git, began) = (git_service(cx), mono_ms());
+        let found = cx.background_executor().spawn({
+            let (git, watch) = (git.clone(), watch.clone());
+            async move { look(&git, &path, whole, known, &watch) }
+        });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let stamp = found.as_ref().ok().map(|found| found.stamp.clone());
+            let took = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return None;
+                }
+                this.read_to = writes;
+                this.take(found, cx)
+            });
+            let Ok(took) = took else { return };
+            // The lines come after the rows: for a long list they take as long again.
+            if let Some((at, changes)) = took {
+                let count = cx
+                    .background_executor()
+                    .spawn(async move { git.counts(&at, &changes, &watch).ok() });
+                let counts = count.await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.epoch == epoch
+                        && let State::Open(open) = &mut this.state
+                        && let Some(counts) = counts
+                        && open.counts != counts
+                    {
+                        open.counts = counts;
+                        cx.notify();
+                    }
+                });
+            }
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch == epoch {
+                    let now = mono_ms();
+                    this.refresher.done(now.saturating_sub(began), stamp, now);
+                    this.poke(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Shows what a read found. `Some`: the changes whose lines are still to be counted.
+    fn take(
+        &mut self,
+        found: Result<Found, Off>,
+        cx: &mut Context<Self>,
+    ) -> Option<(RepoAt, Arc<Changes>)> {
+        let found = match found {
+            Ok(found) => found,
+            Err(off) => {
+                self.take_off(off, cx);
+                return None;
+            }
+        };
+        let merging = found.operation.as_ref().is_some_and(|open| open.kind == Kind::Merge);
+        let draft = self.drafts.entry(found.at.root.clone()).or_default();
+        if let Some(why) = draft.follow(&found.changes.status.oid, merging, found.merge_message) {
+            self.problem.set(why);
+        }
+        let ask = (found.at.clone(), found.changes.clone());
+        let counts = match &mut self.state {
+            State::Open(open) => std::mem::take(&mut open.counts),
+            State::Reading | State::Off(_) => Counts::default(),
+        };
+        self.state = State::Open(Box::new(Open {
+            rows: changes::rows(&found.changes),
+            at: found.at,
+            changes: found.changes,
+            counts,
+            operation: found.operation,
+            fetched: found.fetched,
+            stale: None,
+        }));
+        self.show_draft(cx);
+        self.wants_keys &= self.has_field();
+        cx.notify();
+        Some(ask)
+    }
+
+    fn take_off(&mut self, off: Off, cx: &mut Context<Self>) {
+        self.wants_keys = false;
+        cx.notify();
+        if let State::Open(open) = &mut self.state
+            && off.passes()
+        {
+            open.stale = Some(off.line());
+            return;
+        }
+        // The worktree of a trusted repository gets its trust a moment after git listed it.
+        if matches!(off, Off::Untrusted { .. })
+            && let GitWhere::Local { path, project: Some(project), .. } = &self.at
+            && self
+                .workspace
+                .upgrade()
+                .is_some_and(|ws| ws.read(cx).trust_on_its_way(project, path))
+        {
+            if !matches!(self.state, State::Reading) {
+                self.state = State::Reading;
+                self.wait_to_say(cx);
+            }
+            return;
+        }
+        self.problem.clear();
+        self.state = State::Off(off);
+        self.show_draft(cx);
+    }
+
+    /// The message of the checkout on screen in the field.
+    fn show_draft(&mut self, cx: &mut Context<Self>) {
+        let root = self.root().map(str::to_owned);
+        let text = root.as_ref().and_then(|root| self.drafts.get(root)).map(|d| d.text.clone());
+        self.message_of = root;
+        let text = text.unwrap_or_default();
+        if self.message.read(cx).text(cx) != text {
+            self.message.update(cx, |area, cx| area.set_text(&text, cx));
+        }
+    }
+
+    fn typed(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.message_of.clone() else { return };
+        let text = self.message.read(cx).text(cx).to_string();
+        self.drafts.entry(root).or_default().text = text;
+        cx.notify();
+    }
+
+    /// Whether there is something to commit, or a message begun.
+    fn has_field(&self) -> bool {
+        let Some(open) = self.open() else { return false };
+        let begun = |draft: &Draft| !draft.text.is_empty() || draft.amend.is_some();
+        !open.is_clean() || open.is_merging() || self.draft().is_some_and(begun)
+    }
+
+    fn draft(&self) -> Option<&Draft> {
+        self.drafts.get(self.root()?)
+    }
+
+    /// Runs `work` on the checkout `at` as `job`. `done` gets its answer, and whether that checkout
+    /// is still the one on screen. The caller has seen that nothing runs there.
+    fn run<T: Send + 'static>(
+        &mut self,
+        at: RepoAt,
+        job: Job,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Git, &RepoAt) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, bool, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        match self.busy.get_mut(&at.root) {
+            Some(busy) => busy.job = job,
+            None => {
+                self.busy.insert(at.root.clone(), Busy { job, waits: VecDeque::new() });
+            }
+        }
+        cx.notify();
+        let (git, on) = (git_service(cx), at.clone());
+        let answer = cx.background_executor().spawn(async move { work(&git, &on) });
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let here = this.root() == Some(&at.root);
+                done(this, answer, here, window, cx);
+                this.ran(at, here, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// A job is over: the next one that waits, else the rows are read again.
+    fn ran(&mut self, at: RepoAt, here: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.writes += u64::from(here);
+        let next = self.busy.get_mut(&at.root).and_then(|busy| busy.waits.pop_front());
+        if let Some(step) = next {
+            return self.run_step(at, step, window, cx);
+        }
+        self.busy.remove(&at.root);
+        if here {
+            self.look_again(cx);
+        }
+        // The sidebar shows the branch and what is to push.
+        let _ = self.workspace.update(cx, |ws, cx| ws.refresh_git(cx));
+        cx.notify();
+    }
+
+    /// Why a job failed: above the rows it was about, or as a message once another checkout shows.
+    fn failed(
+        &mut self,
+        what: &str,
+        why: String,
+        here: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if here {
+            self.problem.set(why);
+        } else {
+            say(window, cx, Message::failed(what, why));
+        }
+    }
+
+    fn render_off(&self, off: &Off, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let path = match &self.at {
+            GitWhere::Local { path, .. } => path.to_string_lossy().into_owned(),
+            GitWhere::None | GitWhere::Server => String::new(),
+        };
+        let line: SharedString = off.line().into();
+        let line = match off.tip(&path) {
+            Some(tip) => Tip::new("git-off", tip, line),
+            None => cut_text("git-off", line),
+        };
+        let line = line.max_w_full().text_color(hsla(t.text_faint));
+        let button = off.help().map(|help| match help {
+            Help::TryAgain => Button::new("git-try-again", "Try again")
+                .on_press(cx.listener(|this, _: &trunkr_ui::Pressed, _, cx| this.refresh(cx))),
+            Help::Trust => Button::new("git-trust", "Trust this folder\u{2026}").on_press(
+                cx.listener(|this, _: &trunkr_ui::Pressed, window, cx| this.ask_trust(window, cx)),
+            ),
+        });
+        middle().child(line).children(button.map(|button| button.size(Size::Compact)))
+    }
+
+    fn ask_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let State::Off(Off::Untrusted { root }) = &self.state else { return };
+        let GitWhere::Local { project, reported, .. } = &self.at else { return };
+        let (root, project, reported) = (root.clone(), project.clone(), *reported);
+        let _ = self
+            .workspace
+            .update(cx, |ws, cx| ws.ask_git_trust(root, project.as_deref(), reported, window, cx));
+    }
+
+    /// "Not up to date": the rows are from an earlier read.
+    fn render_stale(&self, open: &Open, t: &ChromeTheme) -> Option<AnyElement> {
+        let why = open.stale.as_ref()?;
+        let line = cut_text("git-stale", format!("Not up to date: {why}"));
+        let line = line.px(px(tokens::SPACE_MD)).text_color(hsla(t.warning));
+        Some(line.flex_none().text_size(px(tokens::UI_FONT_XS)).into_any_element())
+    }
+}
+
+#[cfg(test)]
+impl GitPanel {
+    /// What the tab shows, line by line: why it is off, else its rows and the problem over them.
+    pub(crate) fn says(&self) -> Vec<String> {
+        let open = match &self.state {
+            State::Reading => return vec!["Reading".into()],
+            State::Off(off) => return vec![off.line()],
+            State::Open(open) => open,
+        };
+        let row = |row: &Row| match *row {
+            Row::Head(group, count) => format!("{group:?} {count}"),
+            Row::File(_, at) => open.changes.entries[at].path.clone(),
+        };
+        let problem = self.problem.is_set().then(|| "Problem".to_owned());
+        let above = open.stale.clone().into_iter().chain(problem);
+        above.chain(open.rows.iter().map(row)).collect()
+    }
+}
+
+/// A press on a button in here leaves the keyboard where it is: in a terminal, or in the message.
+fn keeps_keys(d: Div) -> Div {
+    d.capture_any_mouse_down(|_, window, _| window.prevent_default())
+}
+
+/// The middle of the tab, for a line and what stands under it.
+fn middle() -> Div {
+    keeps_keys(div())
+        .flex_1()
+        .min_h(px(0.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(tokens::SPACE_MD))
+        .px(px(tokens::SPACE_LG))
+}
+
+/// What runs, said with a spinner.
+fn running(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    t: &ChromeTheme,
+    cx: &gpui::App,
+) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(tokens::SPACE_SM))
+        .text_color(hsla(t.text_dim))
+        .child(motion::spinner(id, 14.0, hsla(t.text_dim), cx))
+        .child(cut_text((id, 1u32), text))
+}
+
+impl Render for GitPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let body = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text))
+            .font_weight(FontWeight::NORMAL)
+            // As `keeps_keys`, where nothing took the press: not on the message.
+            .on_any_mouse_down(|_, window, _| window.prevent_default());
+        let open = match &self.state {
+            State::Reading if self.slow => {
+                return body.child(middle().child(running(
+                    "git-reading",
+                    "Reading\u{2026}",
+                    &t,
+                    cx,
+                )));
+            }
+            State::Reading => return body,
+            State::Off(off) => return body.child(self.render_off(off, &t, cx)),
+            State::Open(open) => open,
+        };
+        let close = cx.listener(|this, _: &trunkr_ui::Pressed, _, cx| {
+            this.problem.clear();
+            cx.notify();
+        });
+        let mut body = body
+            .child(self.render_branch(open, &t, cx))
+            .children(self.problem.row("git-problem", &t, close).map(keeps_keys))
+            .children(self.render_operation(open, &t));
+        let typing = self.message.focus_handle(cx).is_focused(window);
+        // What the commit took goes with its field; the keyboard goes back to the panes.
+        let left = !self.has_field();
+        let leave = left && self.committed && self.read_to == self.writes;
+        if leave && typing {
+            let workspace = self.workspace.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = workspace.update(cx, |ws, cx| ws.keys_to_panes(window, cx));
+            });
+        }
+        let field = !left || typing && !leave;
+        if field {
+            body = body.child(self.render_commit(open, &t, cx));
+        }
+        if self.wants_keys && field {
+            self.wants_keys = false;
+            let message = self.message.focus_handle(cx);
+            window.defer(cx, move |window, cx| window.focus(&message, cx));
+        }
+        if leave {
+            self.committed = false;
+        }
+        let State::Open(open) = &self.state else { return body };
+        body.children(self.render_stale(open, &t)).child(self.render_changes(open, &t, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_the_app_put_in_goes_with_its_reason() {
+        let mut draft = Draft::default();
+        assert_eq!(draft.follow("a", true, Some("Merge main".into())), None);
+        assert_eq!(draft.text, "Merge main");
+        // Read again while it is open, and then over.
+        draft.follow("a", true, Some("Merge main".into()));
+        draft.follow("b", false, None);
+        assert_eq!(draft, Draft::default());
+        // What the user wrote stays.
+        draft.text = "Fix the login".into();
+        draft.follow("b", true, Some("Merge main".into()));
+        draft.follow("c", false, None);
+        assert_eq!(draft.text, "Fix the login");
+        // A cleared one is not filled in again.
+        draft.text.clear();
+        draft.follow("c", true, Some("Merge main".into()));
+        draft.text.clear();
+        draft.follow("c", true, Some("Merge main".into()));
+        assert_eq!(draft.text, "");
+    }
+
+    #[test]
+    fn an_amend_ends_with_the_commit_it_was_for() {
+        let amend = Draft {
+            text: "Add a list".into(),
+            amend: Some("a".into()),
+            filled: Some("Add a list".into()),
+        };
+        let mut draft = amend.clone();
+        assert_eq!(draft.follow("a", false, None), None);
+        assert_eq!(draft, amend);
+        // An agent committed.
+        assert_eq!(draft.follow("b", false, None), Some(AMEND_STOPPED));
+        assert_eq!(draft, Draft::default());
+        let mut changed = Draft { text: "Add the list".into(), ..amend };
+        assert_eq!(changed.follow("b", false, None), Some(AMEND_STOPPED));
+        assert_eq!((&*changed.text, changed.amend), ("Add the list", None));
+    }
+}

@@ -1513,40 +1513,6 @@ pub(super) mod tests {
         });
     }
 
-    /// A torn-off pane has no tab to split (#262): the worktree opens as a tab with
-    /// the pane's picks, which takes the keyboard in the main window. It used to start a shell,
-    /// drop it and report success.
-    #[gpui::test]
-    fn a_worktree_from_a_torn_off_pane_opens_as_a_tab(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx);
-        // One that is there wherever the tests run ($SHELL may be unset).
-        let shell = if cfg!(windows) { "cmd" } else { "sh" };
-        cx.update(|_, cx| {
-            view.update(cx, |ws, _| ws.panes.get_mut(&2).unwrap().launch.shell = Some(shell.into()))
-        });
-        tear_off(&view, 2, cx);
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().to_string_lossy().into_owned();
-        cx.update(|_, cx| cx.set_global(crate::theme::ActiveTheme::builtin(ThemeId::default())));
-        let own = cx.update(|_, cx| view.read(cx).detached.panes[&2].window);
-        own.update(cx, |_, window, cx| {
-            view.update(cx, |ws, cx| ws.open_worktree(2, &path, window, cx))
-        })
-        .unwrap();
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            let ws = view.read(cx);
-            assert_eq!(ws.tabs.count(), 2);
-            assert_ne!(ws.active, 2);
-            assert_eq!(ws.tabs.tab_of(ws.active), Some(ws.tabs.active_index()));
-            let new = ws.panes.get(&ws.active).expect("the new pane was dropped");
-            assert!(new.view.read(cx).focus_handle().is_focused(window), "no keyboard in main");
-            assert_eq!(new.launch.shell.as_deref(), Some(shell), "its picks went");
-        });
-        let new = cx.update(|_, cx| view.read(cx).active);
-        cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(new, window, cx)));
-    }
-
     /// With a pane torn off, the workspace's current window is whichever drew it last (#262). A
     /// git job answers in the window that asked; if that closed meanwhile, it still answers.
     #[gpui::test]

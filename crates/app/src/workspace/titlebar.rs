@@ -375,7 +375,7 @@ impl Workspace {
     fn toggle_text(&self, item: BarItem) -> String {
         let (shown, name) = match item {
             BarItem::Sidebar => (self.sidebar.visible, "sidebar"),
-            _ => (self.side.shown_width().is_some(), "Memory & Files"),
+            _ => (self.side.shown_width().is_some(), "right sidebar"),
         };
         format!("{} {name}", if shown { "Hide" } else { "Show" })
     }
@@ -420,7 +420,7 @@ impl Workspace {
                 }
             }))
             .child(glyph)
-            // The tour's Memory & Files step points here.
+            // The tour's steps about the right sidebar point here.
             .when(panel, |d| {
                 d.relative().child(super::onboarding::probe(&self.onboarding.spots.panel))
             });

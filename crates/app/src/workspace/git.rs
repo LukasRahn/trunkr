@@ -1,8 +1,9 @@
-//! What git says of each pane's folder, asked again every 10 s, and the git menu the pane's menu
-//! opens. Every git call goes through [`Git`] on a background thread; in a repository the user has
-//! not trusted, the menu offers to trust it and nothing but the root probe runs. It follows the
-//! folder the shell reports after a `cd` (OSC 7). A repository is trusted only after a question
-//! that names it, and says so when a pane reached it only by such a report (#1139).
+//! What git says of each pane's folder, asked again every 10 s, and what the window does for the tab
+//! Git ([`crate::git_panel`]): where it looks, the trust it asks for, a file it opens. Every git call
+//! goes through [`Git`] on a background thread; in a repository the user has not trusted nothing but
+//! the root probe runs. It follows the folder the shell reports after a `cd` (OSC 7). A repository is
+//! trusted only after a question that names it, and says so when a pane reached it only by such a
+//! report (#1139).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,28 +11,32 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, Context, Pixels, Point, Task, Window};
+use gpui::{App, Context, Task, Window, actions};
 use trunkr_config::paths::TRUST_FILE;
 use trunkr_config::repair::Platform;
 use trunkr_core::git_names::{validate_branch_name, worktree_slug};
-use trunkr_core::home::same_path;
-use trunkr_core::layout::{Dir, PaneId};
+use trunkr_core::home::{inside, same_path};
+use trunkr_core::layout::PaneId;
 use trunkr_core::pane_names::pick_name;
 use trunkr_core::picker::label_from_cwd;
-use trunkr_core::projects::Trouble;
+use trunkr_core::projects::{GitState, Project, Trouble};
 use trunkr_core::sftp::visible_name;
-use trunkr_core::shell::PaneLaunch;
+use trunkr_git::preflight;
 use trunkr_git::run::run_git;
 use trunkr_git::service::{Git, NoRoot, PaneRoot, Trust};
-use trunkr_git::status::{GitStatus, RepoStatus, menu_head, tag_text};
+use trunkr_git::status::{GitStatus, tag_text};
 use trunkr_git::trust::TrustStore;
+use trunkr_pulse::state::AgentState;
 use trunkr_ui::{
-    CheckText, MenuFamily, MenuItem, PromptOptions, agree, flash_refused, open_dropdown, prompt,
-    toast, toast_refused,
+    CheckText, MenuItem, PromptOptions, agree, flash_refused, prompt, toast, toast_refused,
 };
 
 use super::Workspace;
+use super::side_panel::{GitWhere, SideTab, SideTabView};
 use crate::name_seed;
+
+// The tab Git with the keyboard in the commit's message (the picker's Commit).
+actions!(workspace, [WriteCommit]);
 
 /// How often every pane's repository is asked again.
 const POLL: Duration = Duration::from_secs(10);
@@ -80,14 +85,12 @@ impl PaneGit {
         }
     }
 
-    /// The pane's repository root, and whether the pane reached it only through a folder its shell
-    /// reported (a root other than the start folder's). The start folder is probed as the pane
-    /// opens; until that answered (or when it timed out), any reported root counts as reported: one
-    /// question too many, never one too few.
-    pub(super) fn pane_root(&self) -> Option<PaneRoot> {
-        let root = self.root.as_ref()?.as_ref().ok()?.clone();
-        let reported = self.reported.is_some() && self.spawn_root.as_ref() != Some(&root);
-        Some(PaneRoot { root, reported })
+    /// Whether the pane reached the repository `root` only through a folder its shell reported: not
+    /// by a `cd` around in the one it was opened in. The start folder is probed as the pane opens;
+    /// until that answered (or when it timed out), any reported root counts as reported: one word
+    /// too many in the question, never one too few.
+    fn only_reported(&self, root: &str) -> bool {
+        self.reported.is_some() && self.spawn_root.as_deref() != Some(root)
     }
 }
 
@@ -205,7 +208,7 @@ fn take_answer(git: &mut PaneGit, start: &Path, answer: Answer) -> bool {
 }
 
 /// A branch name git takes, else the reason under the field.
-fn branch_check() -> CheckText {
+pub(crate) fn branch_check() -> CheckText {
     Rc::new(|name: &str| validate_branch_name(name).map_or(Ok(()), |why| Err(why.into())))
 }
 
@@ -231,46 +234,7 @@ pub(super) fn ask_trust(
     });
 }
 
-/// What a menu entry asks of the workspace.
-#[derive(Clone, Copy)]
-enum Job {
-    Pull,
-    NewPane,
-    NewTab,
-    Manage,
-    Refresh,
-}
-
-// The active pane's git menu, and its "Trust this folder…", without a mouse, for screenshots
-// (`--actions workspace::OpenGitMenu`, `workspace::TrustRepoHere`). Debug builds only.
-#[cfg(debug_assertions)]
-gpui::actions!(workspace, [OpenGitMenu, TrustRepoHere]);
-
 impl Workspace {
-    #[cfg(debug_assertions)]
-    pub(super) fn open_git_menu_here(
-        &mut self,
-        _: &OpenGitMenu,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let size = window.viewport_size();
-        let at = gpui::point(size.width / 2.0, size.height / 4.0);
-        self.open_git_menu(self.active, at, window, cx);
-    }
-
-    #[cfg(debug_assertions)]
-    pub(super) fn trust_repo_here(
-        &mut self,
-        _: &TrustRepoHere,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let pane = self.panes.get(&self.active);
-        let Some(at) = pane.and_then(|p| p.git.pane_root()) else { return };
-        self.ask_pane_trust(self.active, &at.root, window, cx);
-    }
-
     /// Asks every pane's repository now, and [`POLL`] after each round has answered: slow repos
     /// never get a second round of git on top of the first.
     pub(super) fn start_git_poll(cx: &mut Context<Self>) {
@@ -284,7 +248,7 @@ impl Workspace {
     }
 
     /// Asks git about every pane in the background and shows what it answers.
-    pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_git(&mut self, cx: &mut Context<Self>) {
         self.refresh_panes(None, cx).detach();
         // The app's own git call may have added a worktree, removed one or switched a branch.
         self.look_at_projects(cx);
@@ -384,273 +348,265 @@ impl Workspace {
         .detach();
     }
 
-    /// The pane menu's row for its repository: the branch, which opens the git menu, or, in one not
-    /// trusted yet, the question whether to trust it. Nothing outside a repository. It says what
-    /// the last poll found and runs no git.
-    pub(super) fn git_item(
-        &self,
-        pane: PaneId,
-        at: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Option<MenuItem> {
+    /// The pane menu's row for its repository: the branch, which the tab Git then shows, also for one
+    /// not trusted yet. Nothing outside a repository. It says what the last poll found and runs no
+    /// git.
+    pub(super) fn git_item(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<MenuItem> {
         let git = &self.panes.get(&pane)?.git;
         let this = cx.entity().downgrade();
+        let open = move |window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |ws, cx| ws.open_git_panel(pane, window, cx));
+        };
+        let row = MenuItem::item("Git", open);
         match git.status.as_ref()? {
             GitStatus::Untrusted { root } => {
-                let named = root.clone();
-                let ask = move |window: &mut Window, cx: &mut App| {
-                    let _ = this.update(cx, |ws, cx| ws.ask_pane_trust(pane, &named, window, cx));
-                };
-                let tip = format!("Git is off here until you trust {}", visible_name(root));
-                Some(MenuItem::item("Trust this folder\u{2026}", ask).tip(tip))
+                Some(row.tip(format!("Git is off here until you trust {}", visible_name(root))))
             }
             GitStatus::Repo(s) => {
                 git.root()?;
-                let open = move |window: &mut Window, cx: &mut App| {
-                    let _ = this.update(cx, |ws, cx| ws.open_git_menu(pane, at, window, cx));
-                };
-                let row = MenuItem::item("Git", open);
                 // A detached HEAD goes by its commit.
                 let head = s.branch.clone().unwrap_or_else(|| s.oid.chars().take(7).collect());
+                let head = visible_name(&head);
                 Some(if head.is_empty() { row } else { row.right(tag_text(&head)) })
             }
             GitStatus::NotRepo | GitStatus::NoGit => None,
         }
     }
 
-    /// The git menu of a trusted repository (`PaneGitMenu.show`): the head, Switch branch and Pull,
-    /// Worktrees and Refresh (#583).
-    fn open_git_menu(
+    /// The tab Git on what pane `pane` is in.
+    pub(super) fn open_git_panel(
         &mut self,
         pane: PaneId,
-        at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(p) = self.panes.get(&pane) else { return };
-        let (Some(GitStatus::Repo(s)), Some(root)) = (&p.git.status, p.git.root()) else { return };
-        let items = self.repo_menu(pane, root, s, cx);
-        open_dropdown(window, cx, MenuFamily::Floating, at, items);
+        if self.detached.panes.contains_key(&pane) {
+            // Its window has no panel: the main one shows its checkout.
+            if let Some(place) = self.place_of_pane(pane) {
+                self.go_to_place(place, window, cx);
+            }
+            let _ = self.main_window.update(cx, |_, window, _| window.activate_window());
+        } else if self.active != pane {
+            self.select_tab_of(pane, window, cx);
+            self.activate(pane, window, cx);
+        }
+        self.show_tab(SideTab::Git);
+        cx.notify();
     }
 
-    fn repo_menu(
-        &self,
-        pane: PaneId,
-        root: &str,
-        s: &RepoStatus,
+    pub(super) fn write_commit(&mut self, _: &WriteCommit, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_tab(SideTab::Git);
+        cx.notify();
+        if let Some(panel) = self.git_panel.clone() {
+            panel.update(cx, |panel, cx| panel.write_message(cx));
+        }
+    }
+
+    /// Where the tab Git looks: the checkout the user is in, else the folder of the pane that speaks
+    /// for a loose tab.
+    pub(super) fn git_where(&self) -> GitWhere {
+        if let Some((project, checkout)) = self.chosen_spot()
+            && let Some(project) = self.projects.built.get(project)
+            && let Some(checkout) = project.checkouts.get(checkout)
+        {
+            if checkout.folder.is_empty() {
+                return GitWhere::None;
+            }
+            let (path, project) = (checkout.folder.as_str().into(), Some(project.folder.clone()));
+            return GitWhere::Local { path, project, reported: false };
+        }
+        let pane = self.panes.get(&self.context_pane()).filter(|_| self.tabs.count() > 0);
+        let Some(pane) = pane else { return GitWhere::None };
+        if pane.launch.ssh.is_some() {
+            return GitWhere::Server;
+        }
+        let (path, reported) = pane.git.folder(&pane.cwd);
+        GitWhere::Local { path: path.into(), project: None, reported }
+    }
+
+    fn project_on(&self, folder: &str) -> Option<&Project> {
+        self.projects.built.iter().find(|p| same_path(&p.folder, folder, cfg!(windows)))
+    }
+
+    /// Whether the checkout in `path` of the project on `project` may still get that one's trust:
+    /// git's first look at the project runs, or the one at the worktree's own files.
+    pub(crate) fn trust_on_its_way(&self, project: &str, path: &Path) -> bool {
+        let Some(project) = self.project_on(project) else { return false };
+        project.git == GitState::Unknown && self.listing_error(project).is_none()
+            || self.projects.is_adopting(&path.to_string_lossy())
+    }
+
+    /// The tab Git reads again: the trust of a folder, or what git lists, changed.
+    pub(super) fn tell_git_panel(&self, cx: &mut Context<Self>) {
+        let Some(panel) = self.git_panel.clone() else { return };
+        // Who changed it may be the panel itself.
+        cx.defer(move |cx| panel.update(cx, |panel, cx| panel.look_again(cx)));
+    }
+
+    /// The agent in pane `pane` stopped working: in the folder the tab Git shows it may have changed
+    /// files.
+    pub(super) fn agent_rested(&self, pane: PaneId, cx: &mut Context<Self>) {
+        let Some(folder) = self.pane_folder(pane) else { return };
+        if let Some(panel) = self.git_panel.clone() {
+            panel.update(cx, |panel, cx| panel.agent_rested(&folder, cx));
+        }
+    }
+
+    /// Whether an agent works in the checkout on `root`.
+    pub(crate) fn agent_works_in(&self, root: &str, cx: &App) -> bool {
+        self.panes.iter().any(|(&id, pane)| {
+            pane.git.root().is_some_and(|at| same_path(at, root, cfg!(windows)))
+                && self.pane_state(id, cx) == Some(AgentState::Working)
+        })
+    }
+
+    /// The checkout in `folder` in front, as a click on its row in the sidebar would do. `false`: no
+    /// project has it.
+    pub(crate) fn choose_checkout(
+        &mut self,
+        folder: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<MenuItem> {
+    ) -> bool {
+        let there = self.projects.built.iter().enumerate().find_map(|(at, project)| {
+            let on =
+                |c: &trunkr_core::projects::Checkout| same_path(&c.folder, folder, cfg!(windows));
+            Some((at, project.checkouts.iter().position(on)?))
+        });
+        let Some(place) = there.and_then(|spot| self.place_at(spot)) else { return false };
+        self.choose(place, window, cx);
+        true
+    }
+
+    /// "Trust this folder…" in the tab Git, on the repository `root`: whether the user vouches for
+    /// it. A project's own one brings its worktrees along. `reported`: only a program in the pane led
+    /// there, and the question says so.
+    pub(crate) fn ask_git_trust(
+        &mut self,
+        root: String,
+        project: Option<&str>,
+        reported: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = project.and_then(|folder| self.project_on(folder));
+        if let Some(project) = project.filter(|p| p.git == GitState::Untrusted) {
+            let id = project.id.clone();
+            return self.ask_project_trust(&id, window, cx);
+        }
+        let pane = self.panes.get(&self.context_pane());
+        let reported = reported && pane.is_none_or(|p| p.git.only_reported(&root));
+        let from = if reported { "The program in this pane reported " } else { "" };
+        let which = format!("{from}{}", visible_name(&root));
         let this = cx.entity().downgrade();
-        let on = |job: Job| {
-            let (this, root) = (this.clone(), root.to_owned());
-            move |window: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |ws, cx| ws.git_job(pane, &root, job, window, cx));
-            }
-        };
-        // The head (#583): the branch, what changed and what it tracks.
-        let mut head = menu_head(s).into_iter();
-        let mut items: Vec<MenuItem> =
-            head.next().map(|h| MenuItem::Head(h.into())).into_iter().collect();
-        items.extend(head.map(|line| MenuItem::Note(line.into())));
-        let branches = {
-            let (this, root, current) = (this.clone(), root.to_owned(), s.branch.clone());
-            let list = MenuItem::submenu_lazy("Switch branch", move |list, window, cx| {
-                let (asked, root, current) = (root.clone(), root.clone(), current.clone());
-                let _ = this.update(cx, |ws, cx| {
-                    ws.in_background(
-                        window,
-                        cx,
-                        move |git| git.list_branches(&asked),
-                        move |ws, branches, window, cx| match branches {
-                            Ok(branches) => {
-                                let items = ws.branch_items(root, branches, current, cx);
-                                list.ready(items, window, cx)
-                            }
-                            Err(e) => list.failed(e, window, cx),
-                        },
-                    )
-                });
-            });
-            // A ▸ row carries its current value on the right (#608); a detached HEAD has none.
-            match &s.branch {
-                Some(branch) => list.right(tag_text(branch)),
-                None => list,
-            }
-        };
-        items.extend([MenuItem::Separator, branches]);
-        // Only with an upstream: without one a pull cannot work.
-        if s.upstream.is_some() {
-            let pull = MenuItem::item("Pull", on(Job::Pull));
-            let behind = s.behind.filter(|&n| n > 0);
-            items.push(match behind {
-                Some(n) => pull.right(format!("\u{2193}{n}")),
-                None => pull,
-            });
-        }
-        items.extend([
-            MenuItem::Separator,
-            MenuItem::Caption("Worktrees".into()),
-            MenuItem::item("New worktree pane", on(Job::NewPane)),
-            MenuItem::item("New worktree tab", on(Job::NewTab)),
-            MenuItem::item("Manage worktrees…", on(Job::Manage)),
-            MenuItem::Separator,
-            MenuItem::item("Refresh", on(Job::Refresh)),
-        ]);
-        items
-    }
-
-    fn git_job(
-        &mut self,
-        pane: PaneId,
-        root: &str,
-        job: Job,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let root = root.to_owned();
-        match job {
-            Job::Refresh => self.refresh_git(cx),
-            Job::Pull => self.in_background(
-                window,
-                cx,
-                move |git| git.pull(&root),
-                |ws, pulled, window, cx| {
-                    match pulled {
-                        Ok(summary) => toast(window, cx, format!("Pull · {summary}")),
-                        Err(e) => toast_refused(window, cx, format!("Pull failed · {e}")),
-                    }
-                    ws.refresh_git(cx);
-                },
-            ),
-            Job::NewPane => self.new_worktree(pane, root, false, window, cx),
-            Job::NewTab => self.new_worktree(pane, root, true, window, cx),
-            Job::Manage => self.manage_worktrees(root, window, cx),
-        }
-    }
-
-    /// Asks whether the user vouches for the pane's repository `root`, whose folder it names. One
-    /// that only the pane's own output named says so.
-    fn ask_pane_trust(
-        &mut self,
-        pane: PaneId,
-        root: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let at = self.panes.get(&pane).and_then(|p| p.git.pane_root());
-        let Some(at) = at.filter(|at| at.root == root) else {
-            return flash_refused(window, cx, TRUST_CHANGED);
-        };
-        let from = if at.reported { "The program in this pane reported " } else { "" };
-        let which = format!("{from}{}", visible_name(root));
-        let (this, named) = (cx.entity().downgrade(), root.to_owned());
-        ask_trust(&label_from_cwd(root), Some(which), window, cx, move |window, cx| {
-            let _ = this.update(cx, |ws, cx| ws.trust_repo(pane, &named, window, cx));
+        ask_trust(&label_from_cwd(&root), Some(which), window, cx, move |window, cx| {
+            let _ = this.update(cx, |ws, cx| ws.trust_root(root, reported, window, cx));
         });
     }
 
-    /// The user vouched for the pane's repository `named` (`trustRepo`), the one the question
-    /// named: a `cd` since then trusts nothing.
-    fn trust_repo(
+    /// The user vouched for the repository `root`, which has to be one still.
+    fn trust_root(
         &mut self,
-        pane: PaneId,
-        named: &str,
+        root: String,
+        reported: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let at = self.panes.get(&pane).and_then(|p| p.git.pane_root());
-        let trust = at.map(|at| service(cx).trust(&at, Some(named)));
-        match trust {
-            Some(Trust::Trusted(_)) => self.refresh_git(cx),
-            Some(Trust::Refused(why)) => flash_refused(window, cx, why),
-            // The pane is at another repository by now, or at none.
-            Some(Trust::Confirm(_)) | None => flash_refused(window, cx, TRUST_CHANGED),
-        }
-    }
-
-    /// Switch branch's list (`showBranchMenu`): the current branch with ✓ and nothing to click
-    /// (#608), then "Checkout by name…" for one not in the list.
-    fn branch_items(
-        &self,
-        root: String,
-        branches: Vec<String>,
-        current: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> Vec<MenuItem> {
-        let this = cx.entity().downgrade();
-        let checkout = |branch: Option<String>| {
-            let (this, root) = (this.clone(), root.clone());
-            move |window: &mut Window, cx: &mut App| {
-                let (root, branch) = (root.clone(), branch.clone());
-                let _ = this.update(cx, |ws, cx| ws.checkout(root, branch, window, cx));
+        let work = move |git: &Git| {
+            if git.resolve_root(&root).as_ref() != Ok(&root) {
+                return Err(TRUST_CHANGED);
+            }
+            match git.trust(&PaneRoot { root: root.clone(), reported }, Some(&root)) {
+                Trust::Trusted(_) => Ok(()),
+                Trust::Refused(why) => Err(why),
+                Trust::Confirm(_) => Err(TRUST_CHANGED),
             }
         };
-        let mut items: Vec<MenuItem> = branches
-            .iter()
-            .map(|branch| {
-                if current.as_deref() == Some(branch) {
-                    MenuItem::item(branch.clone(), |_, _| {}).current(true).inert()
-                } else {
-                    MenuItem::item(branch.clone(), checkout(Some(branch.clone())))
-                }
-            })
-            .collect();
-        if !items.is_empty() {
-            items.push(MenuItem::Separator);
-        }
-        items.push(MenuItem::item("Checkout by name…", checkout(None)));
-        items
+        self.in_background(window, cx, work, |ws, done, window, cx| {
+            if let Err(why) = done {
+                flash_refused(window, cx, why);
+            }
+            ws.trust_changed(cx);
+        });
     }
 
-    /// Switches the repository to `branch`; without one, asks for its name first.
-    fn checkout(
+    /// "Stop trusting this repository", the one `root` is a checkout of: its worktrees lose the trust
+    /// with it.
+    pub(crate) fn stop_trusting(
         &mut self,
         root: String,
-        branch: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(branch) = branch else {
-            let this = cx.entity().downgrade();
-            let opts = PromptOptions {
-                title: "Switch branch".into(),
-                initial: "".into(),
-                placeholder: "branch name (e.g. develop)".into(),
-                ok_label: "Switch".into(),
-                cancel_label: "Cancel".into(),
-                validate: Some(branch_check()),
-            };
-            prompt(window, cx, opts, move |name, window, cx| {
-                if let Some(name) = name {
-                    let _ = this.update(cx, |ws, cx| ws.checkout(root, Some(name), window, cx));
-                }
-            });
-            return;
-        };
         self.in_background(
             window,
             cx,
-            move |git| git.checkout_branch(&root, &branch),
+            move |git| git.distrust(&root),
             |ws, done, window, cx| {
-                match done {
-                    Ok(c) if c.detached => {
-                        toast(window, cx, format!("Checked out {} (detached HEAD)", c.branch))
-                    }
-                    Ok(c) => toast(window, cx, format!("Switched to {}", c.branch)),
-                    Err(e) => toast_refused(window, cx, format!("Checkout: {e}")),
+                if let Err(why) = done {
+                    flash_refused(window, cx, why);
                 }
-                ws.refresh_git(cx);
+                ws.trust_changed(cx);
             },
         );
     }
 
-    /// A new branch in a new worktree beside the repository, opened as a pane beside `pane` or as
-    /// a tab (`handleNewWorktree`). The name is asked first, a free pane name suggested.
+    /// Every project is listed again, whichever of them it was about.
+    fn trust_changed(&mut self, cx: &mut Context<Self>) {
+        let folders: Vec<String> = self.projects.built.iter().map(|p| p.folder.clone()).collect();
+        for folder in folders {
+            self.project_changed(&folder, cx);
+        }
+        self.refresh_git(cx);
+        self.tell_git_panel(cx);
+    }
+
+    /// The file `path` of the repository `root` as Files' document over the panes, while the panel
+    /// stays on Git. Only a file under the folder Files shows: that one's guards read it.
+    pub(crate) fn open_from_git(
+        &mut self,
+        root: String,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.side_context(SideTab::Files).files;
+        let under = id.as_deref().and_then(|id| crate::files_panel::effective_root(id, cx));
+        let (Some(id), Some(under)) = (id, under) else {
+            return flash_refused(window, cx, "Files shows no folder here");
+        };
+        let look = move |_: &Git| {
+            if !Path::new(&root).join(&path).is_file() {
+                return Err("The file is not there");
+            }
+            let real = preflight::real(&under);
+            let folders = [under.to_string_lossy(), real.to_string_lossy()];
+            let below = folders.iter().find_map(|folder| below(&root, &path, folder));
+            below.ok_or("It is outside the folder Files shows")
+        };
+        self.in_background(window, cx, look, move |ws, found, window, cx| {
+            let rel = match found {
+                Ok(rel) => rel,
+                Err(why) => return flash_refused(window, cx, why),
+            };
+            let context = ws.side_context(SideTab::Files);
+            // Another checkout was chosen meanwhile.
+            let Some(files) = ws.files.clone().filter(|_| context.files.as_ref() == Some(&id))
+            else {
+                return;
+            };
+            files.update(cx, |files, cx| {
+                files.set_context(&context, window, cx);
+                files.open_at(&id, rel, None, None, window, cx);
+            });
+        });
+    }
+
+    /// A new branch in a new worktree beside the repository, opened as a tab. The name is asked
+    /// first, a free pane name suggested.
     pub(super) fn new_worktree(
         &mut self,
-        pane: PaneId,
         root: String,
-        tab: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -675,11 +631,7 @@ impl Workspace {
                     move |git| git.add_worktree(&root, &branch),
                     move |ws, added, window, cx| match added {
                         Ok(new) => {
-                            if tab {
-                                ws.open_new_worktree(&from, &new.path, window, cx);
-                            } else {
-                                ws.open_worktree(pane, &new.path, window, cx);
-                            }
+                            ws.open_new_worktree(&from, &new.path, window, cx);
                             toast(window, cx, format!("Worktree ready · {}", new.path));
                         }
                         Err(e) => toast_refused(window, cx, format!("Worktree: {e}")),
@@ -688,41 +640,24 @@ impl Workspace {
             });
         });
     }
+}
 
-    /// The fresh worktree as a pane to the right of `pane`, with its shell as a split takes it. When
-    /// `pane` closed while git worked, there is nothing to split. A torn-off pane has no tab to
-    /// split either: the worktree opens as a tab of its own.
-    pub(super) fn open_worktree(
-        &mut self,
-        pane: PaneId,
-        path: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(src) = self.panes.get(&pane) else { return };
-        let launch = PaneLaunch { cwd: Some(path.into()), ..src.launch.split() };
-        if self.detached.panes.contains_key(&pane) {
-            let id = self.open_pane(launch.clone(), window, cx);
-            self.tabs.open_tab(id, &launch);
-            self.activate_in_main(id, window, cx);
-            return;
-        }
-        self.select_tab_of(pane, window, cx);
-        self.restore();
-        let id = self.open_pane(launch.clone(), window, cx);
-        if self.tabs.split(pane, Dir::Row, id, &launch) {
-            self.activate(id, window, cx);
-        } else {
-            // No room beside it (#1187): a tab of its own, as from a pane out in a window.
-            self.tabs.open_tab(id, &launch);
-            self.activate_in_main(id, window, cx);
-        }
-    }
+/// `path` of the repository `root`, from `folder`. `None`: it lies outside.
+fn below(root: &str, path: &str, folder: &str) -> Option<String> {
+    let whole = format!("{}/{path}", root.trim_end_matches('/'));
+    let folder = folder.trim_end_matches(['/', '\\']);
+    let under = inside(&whole, folder, cfg!(windows)) && !same_path(&whole, folder, cfg!(windows));
+    // By characters: another case may take other bytes.
+    under.then(|| whole.chars().skip(folder.chars().count() + 1).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::ShowSideTab;
+    use crate::workspace::projects::tests::{change, folders, tab, window};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use serde_json::json;
     use std::sync::Mutex;
     use trunkr_git::run::{Call, Failed, Output};
 
@@ -747,6 +682,187 @@ mod tests {
         Git::new(run, store)
     }
 
+    /// What a pretended git knows: `git status` of each repository, and how it was called.
+    #[derive(Default)]
+    struct Pretend {
+        status: HashMap<String, String>,
+        calls: Vec<String>,
+    }
+
+    const CLEAN: &str = "# branch.oid a1\0# branch.head main\0";
+
+    fn with(records: &str) -> String {
+        format!("{CLEAN}{records}")
+    }
+
+    /// A git for repositories on real folders. What is added is staged and what is committed gone.
+    fn pretend(repositories: &[(&String, String)], cx: &mut TestAppContext) -> Arc<Mutex<Pretend>> {
+        let status =
+            repositories.iter().map(|(root, status)| (root.replace('\\', "/"), status.clone()));
+        let all = Arc::new(Mutex::new(Pretend { status: status.collect(), calls: Vec::new() }));
+        let known = all.clone();
+        let run = move |call: &Call| {
+            let mut known = known.lock().unwrap();
+            let verb = ["worktree", "rev-parse", "status", "add", "commit", "diff"];
+            let verb = verb.into_iter().find(|verb| call.args.contains(verb)).unwrap_or("");
+            let said = call.stdin.map(String::from_utf8_lossy).unwrap_or_default().into_owned();
+            known.calls.push(format!("{verb} {said}").replace('\0', " ").trim().to_owned());
+            let cwd = call.cwd.replace('\\', "/");
+            let Some(status) = known.status.get_mut(&cwd) else {
+                return Ok(Output { code: 128, ..Output::default() });
+            };
+            let stdout = match verb {
+                "rev-parse" if call.args.contains(&"--show-toplevel") => format!("{cwd}\ntrue\n"),
+                "rev-parse" if call.args.contains(&"--git-dir") => {
+                    format!("{cwd}/.git\n{cwd}/.git\n")
+                }
+                "worktree" => {
+                    format!("worktree {cwd}\0HEAD a1\0branch refs/heads/main\0\0")
+                }
+                "status" => status.clone(),
+                "add" => {
+                    *status = status.replace("1 .M", "1 M.");
+                    String::new()
+                }
+                "commit" => {
+                    *status = CLEAN.replace("a1", "b2");
+                    String::new()
+                }
+                _ => String::new(),
+            };
+            Ok::<_, Failed>(Output { stdout, ..Output::default() })
+        };
+        let mut store = TrustStore::open(None, Platform::current());
+        for (root, _) in repositories {
+            store.trust(root);
+        }
+        cx.update(|cx| use_git(Git::new(Box::new(run), store), cx));
+        all
+    }
+
+    const CHANGED: &str = "1 .M N... 100644 100644 100644 aaa aaa src/app.rs\0";
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    fn says(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+        draw(cx);
+        cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).says())
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}"));
+        cx.simulate_click(at.center(), Modifiers::none());
+        draw(cx);
+    }
+
+    /// A window with a project and its tab in each folder, and the panel on Git.
+    fn tabs_in<'a>(
+        folders: &[&String],
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+        let one = json!({"rows": 1, "cols": 1});
+        let entry = |folder: &&String| json!({"id": folder, "rootCwd": folder, "grid": one});
+        let entries = folders.iter().map(entry).collect();
+        let tabs = folders.iter().zip(1..).map(|(folder, at)| tab(at, "x", folder, None));
+        let (view, cx) = window(entries, tabs.collect(), cx);
+        change(&view, cx, |ws, window, cx| {
+            ws.show_side_tab(&ShowSideTab { tab: "git".into() }, window, cx)
+        });
+        (view, cx)
+    }
+
+    /// Switching tabs switches the checkout, and an answer about the one before is dropped.
+    #[gpui::test]
+    fn the_tab_shows_the_checkout_the_user_is_in(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop, docs, plain] = &folders(&dir, ["shop", "docs", "plain"]);
+        pretend(&[(shop, with("? new.rs\0")), (docs, with(CHANGED))], cx);
+        let (view, cx) = tabs_in(&[shop, docs, plain], cx);
+        assert_eq!(says(&view, cx), ["Changes 1", "new.rs"]);
+        // Both are told before git answered for the first.
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| {
+                let panel = ws.git_panel.clone().unwrap();
+                for pane in [2, 1, 3, 2] {
+                    ws.select_tab_of(pane, window, cx);
+                    let context = ws.side_context(SideTab::Git);
+                    panel.update(cx, |panel, cx| panel.set_context(&context, window, cx));
+                }
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        change(&view, cx, |ws, window, cx| ws.select_tab_of(3, window, cx));
+        assert_eq!(says(&view, cx), ["Not a git repository"]);
+    }
+
+    /// Nothing runs in a folder the user did not vouch for, and a click there asks first.
+    #[gpui::test]
+    fn trust_is_asked_for_in_the_tab(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        let git = pretend(&[(shop, with(CHANGED))], cx);
+        cx.update(|cx| service(cx).distrust(shop).unwrap());
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(says(&view, cx), ["Git is off here"]);
+        let ran = |what: &str| git.lock().unwrap().calls.iter().any(|call| call.contains(what));
+        assert!(!ran("status") && !ran("diff"));
+        click("button:git-trust", cx);
+        assert_eq!(says(&view, cx), ["Git is off here"], "only a question so far");
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        // And back.
+        change(&view, cx, |ws, window, cx| ws.stop_trusting(shop.clone(), window, cx));
+        assert_eq!(says(&view, cx), ["Git is off here"]);
+    }
+
+    /// A row's + stages it, Ctrl+Enter commits what is staged with the message, and then the
+    /// keyboard is back in the pane.
+    #[gpui::test]
+    fn a_file_is_staged_and_committed(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        let git = pretend(&[(shop, with(CHANGED))], cx);
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        std::fs::create_dir(PathBuf::from(shop).join("src")).unwrap();
+        std::fs::write(PathBuf::from(shop).join("src/app.rs"), "x").unwrap();
+        // Its button shows under the mouse.
+        assert!(cx.debug_bounds("git-step-Changes-src/app.rs").is_none());
+        let row = cx.debug_bounds("git-row-Changes-src/app.rs").expect("no row");
+        cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+        draw(cx);
+        click("git-step-Changes-src/app.rs", cx);
+        assert_eq!(says(&view, cx), ["Staged 1", "src/app.rs"]);
+        // Without a message nothing happens.
+        change(&view, cx, |ws, window, cx| ws.write_commit(&WriteCommit, window, cx));
+        draw(cx);
+        let enter = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+        cx.simulate_keystrokes(enter);
+        assert_eq!(says(&view, cx), ["Staged 1", "src/app.rs"]);
+        cx.simulate_input("Fix the login");
+        cx.simulate_keystrokes(enter);
+        cx.run_until_parked();
+        assert_eq!(says(&view, cx), Vec::<String>::new());
+        let calls = git.lock().unwrap().calls.clone();
+        let wrote = |call: &&String| call.starts_with("add") || call.starts_with("commit");
+        let wrote: Vec<&String> = calls.iter().filter(wrote).collect();
+        assert_eq!(wrote, ["add src/app.rs", "commit Fix the login"]);
+        assert!(cx.debug_bounds("git-message").is_none(), "there is nothing left to commit");
+        cx.update(|window, cx| {
+            let ws = view.read(cx);
+            assert!(ws.panes[&1].view.read(cx).focus_handle().is_focused(window));
+        });
+    }
+
     fn ask(pane: PaneId, cwd: &str) -> Ask {
         Ask { pane, cwd: cwd.into(), reported: false, root: None, last: None }
     }
@@ -755,36 +871,16 @@ mod tests {
         calls.lock().unwrap().iter().filter(|line| line.contains(what)).count()
     }
 
-    /// #608: "Switch branch ▸" names the current branch on its right, and in its list the
-    /// current one has its ✓ and nothing to click.
-    #[gpui::test]
-    fn the_branch_rows_name_the_current_branch(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = crate::workspace::saved::tests::setup(cx, false);
-        cx.update(|_, cx| {
-            view.update(cx, |ws, cx| {
-                let s = RepoStatus { branch: Some("main".into()), ..RepoStatus::default() };
-                let menu = ws.repo_menu(1, "/repo", &s, cx);
-                let right = menu.iter().find_map(|i| match i {
-                    MenuItem::Submenu { label, right, .. } if label.as_ref() == "Switch branch" => {
-                        Some(right.as_ref().map(|r| r.to_string()))
-                    }
-                    _ => None,
-                });
-                assert_eq!(right, Some(Some("main".into())));
-                let branches = vec!["dev".to_owned(), "main".to_owned()];
-                let rows = ws.branch_items("/repo".into(), branches, s.branch.clone(), cx);
-                let state = |name: &str| {
-                    rows.iter().find_map(|i| match i {
-                        MenuItem::Item { label, current, inert, .. } if label.as_ref() == name => {
-                            Some((*current, *inert))
-                        }
-                        _ => None,
-                    })
-                };
-                assert_eq!(state("main"), Some((true, true)), "the current one");
-                assert_eq!(state("dev"), Some((false, false)), "another one");
-            })
-        });
+    #[test]
+    fn a_changed_file_is_named_from_the_folder_files_shows() {
+        let rel = |folder: &str| below("/work/shop", "api/src/net.rs", folder);
+        assert_eq!(rel("/work/shop").as_deref(), Some("api/src/net.rs"));
+        assert_eq!(rel("/work/shop/api/").as_deref(), Some("src/net.rs"));
+        assert_eq!((rel("/work/shop/ap"), rel("/work/shop/web")), (None, None));
+        if cfg!(windows) {
+            let rel = below("C:/Work/Shop", "a.rs", "c:\\work\\shop");
+            assert_eq!(rel.as_deref(), Some("a.rs"));
+        }
     }
 
     #[test]
@@ -886,15 +982,14 @@ mod tests {
                 root: Some(Ok(root.into())),
                 status: None,
             };
-            git.pane_root().map(|r| r.reported)
+            git.only_reported(root)
         };
         // The start folder's own repository, also after a `cd` around inside it.
-        assert_eq!(at(None, Some("/repo"), "/repo"), Some(false));
-        assert_eq!(at(Some("/repo/src"), Some("/repo"), "/repo"), Some(false));
+        assert!(!at(None, Some("/repo"), "/repo"));
+        assert!(!at(Some("/repo/src"), Some("/repo"), "/repo"));
         // Another repository, or one before the start folder's probe answered.
-        assert_eq!(at(Some("/evil"), Some("/repo"), "/evil"), Some(true));
-        assert_eq!(at(Some("/repo/src"), None, "/repo"), Some(true));
-        assert!(PaneGit::default().pane_root().is_none());
+        assert!(at(Some("/evil"), Some("/repo"), "/evil"));
+        assert!(at(Some("/repo/src"), None, "/repo"));
     }
 
     #[test]

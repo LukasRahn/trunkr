@@ -91,7 +91,7 @@ pub fn default_config(p: Platform) -> Config {
             "sidebarWidth": 220,
             "knowledgePanelVisible": false,
             "knowledgePanelWidth": 300,
-            "sidePanelTab": "memory"
+            "sidePanelTab": "git"
         }
     });
     let Value::Object(config) = v else { unreachable!("json! of an object literal is an object") };
@@ -711,7 +711,7 @@ mod tests {
             "workspaces": [{"id": "w", "name": "W"}],
             "lastLayout": {"tabs": [{"title": "T", "tree": {}}], "activeTab": 0, "extra": "kept"},
             "ui": {"sidebarVisible": true, "sidebarWidth": 180, "knowledgePanelVisible": false,
-                "knowledgePanelWidth": 300, "sidePanelTab": "memory", "extraUi": "x"},
+                "knowledgePanelWidth": 300, "sidePanelTab": "git", "extraUi": "x"},
             "extraTopLevel": {"kept": true},
             "claudeAccounts": [{"id": "a"}],
             "sshProfiles": [],

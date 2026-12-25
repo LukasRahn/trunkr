@@ -38,6 +38,14 @@ pub(super) struct Watch {
     /// Whose look waits for one of the [`AT_ONCE`] places.
     queue: VecDeque<String>,
     running: usize,
+    /// The worktrees whose own files are looked at before they take their repository's trust.
+    adopting: HashSet<String>,
+}
+
+impl Watch {
+    pub(super) fn is_adopting(&self, folder: &str) -> bool {
+        self.adopting.contains(&listing_key(folder, WINDOWS))
+    }
 }
 
 #[derive(Default)]
@@ -344,13 +352,14 @@ impl Workspace {
         if self.projects.listings.get(key) != Some(&listing) {
             self.projects.listings.insert(key.to_owned(), listing);
             self.refresh_projects(cx);
+            self.tell_git_panel(cx);
             cx.notify();
         }
     }
 
     /// The worktrees git lists for `root` take its trust, each after a look at its own git files
     /// ([`Git::adopt_linked`]); the panes in one then show its branch at once.
-    fn adopt_worktrees(&self, root: String, listing: &Listing, cx: &mut Context<Self>) {
+    fn adopt_worktrees(&mut self, root: String, listing: &Listing, cx: &mut Context<Self>) {
         let git = service(cx);
         let there = listing.rows.iter().filter(|r| !r.gone && !is_network_path(&r.folder));
         let new: Vec<String> =
@@ -363,16 +372,25 @@ impl Workspace {
         };
         // Those with a pane first: its header asks for the trust until then.
         let (used, rest): (Vec<String>, Vec<String>) = new.into_iter().partition(used);
+        let keys = |some: &[String]| -> Vec<String> {
+            some.iter().map(|folder| listing_key(folder, WINDOWS)).collect()
+        };
+        self.projects.watch.adopting.extend([keys(&used), keys(&rest)].concat());
         cx.spawn(async move |this, cx| {
             for some in [used, rest] {
-                let (git, root) = (git.clone(), root.clone());
+                let (git, root, keys) = (git.clone(), root.clone(), keys(&some));
                 let adopt = cx.background_executor().spawn(async move {
                     // Not `any`, which stops at the first.
                     some.iter().filter(|folder| git.adopt_linked(&root, folder)).count() > 0
                 });
-                if adopt.await {
-                    let _ = this.update(cx, |ws, cx| ws.refresh_panes(None, cx).detach());
-                }
+                let adopted = adopt.await;
+                let _ = this.update(cx, |ws, cx| {
+                    ws.projects.watch.adopting.retain(|key| !keys.contains(key));
+                    if adopted {
+                        ws.refresh_panes(None, cx).detach();
+                    }
+                    ws.tell_git_panel(cx);
+                });
             }
         })
         .detach();

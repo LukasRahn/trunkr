@@ -1,4 +1,4 @@
-//! "Manage worktrees…" in the git menu: every worktree of the pane's repository, one row
+//! "Remove worktree…" in a worktree's menu: every worktree of its repository, one row
 //! each, with a ✕ on the rows that may go. What may go and what a removal takes along is
 //! `trunkr_git`'s, decided again from a fresh `git worktree list` on every removal; this only hides
 //! the ✕ where git would refuse anyway. Nothing goes without a click and a confirm, and `--force`
@@ -269,7 +269,7 @@ impl Workspace {
         open_dialog(window, cx, opts, |_, _, _| {});
     }
 
-    /// The dialog on the active pane's repository without the git menu, for screenshots of it
+    /// The dialog on the active pane's repository, for screenshots of it
     /// (`--actions workspace::OpenWorktrees`). Debug builds only.
     #[cfg(debug_assertions)]
     pub(super) fn open_worktrees_here(

@@ -83,7 +83,7 @@ pub(super) struct Spots {
     /// The strip of the tabs over the panes.
     pub(super) strip: Rc<Cell<Bounds<Pixels>>>,
     pub(super) account: Rc<Cell<Bounds<Pixels>>>,
-    /// The title bar's Memory & Files button.
+    /// The title bar's button for the right sidebar.
     pub(super) panel: Rc<Cell<Bounds<Pixels>>>,
     /// The active pane's card.
     pub(super) pane: Rc<Cell<Bounds<Pixels>>>,

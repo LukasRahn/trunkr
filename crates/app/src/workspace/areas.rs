@@ -15,9 +15,14 @@ use super::{GUTTER, Workspace};
 impl Workspace {
     /// `tab` shown in the panel, in a narrow window too. Nothing while a pane shows it (#940).
     pub(super) fn show_tab(&mut self, tab: SideTab) {
-        if self.block_pane_of(tab.block()).is_none() {
+        if !self.in_pane(tab) {
             self.side.show(tab);
         }
+    }
+
+    /// Whether a pane draws what `tab` shows (#940).
+    fn in_pane(&self, tab: SideTab) -> bool {
+        tab.block().is_some_and(|block| self.block_pane_of(block).is_some())
     }
 
     /// The body, with `panes` under the tab strip between the sidebar and the panel.
@@ -28,12 +33,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = *chrome(cx);
-        let tabs: Vec<SideTab> = SideTab::ALL
-            .into_iter()
-            .filter(|tab| self.block_pane_of(tab.block()).is_none())
-            .collect();
+        let tabs: Vec<SideTab> =
+            SideTab::ALL.into_iter().filter(|tab| !self.in_pane(*tab)).collect();
         let sidebar = self.sidebar.visible.then_some(self.sidebar.width);
-        let panel = self.side.shown_width().filter(|_| !tabs.is_empty());
+        let panel = self.side.shown_width();
         let wide = Self::row_width(window);
         let (left, right) = fit_side_columns(wide, sidebar, panel, GUTTER);
         let beside = |shown: bool, width: f32| if shown { width + GUTTER } else { 0.0 };
@@ -230,8 +233,8 @@ pub(super) mod tests {
         at("area-strip", cx);
     }
 
-    /// #940: what a pane shows takes no room in the panel: its tab goes meanwhile, and the panel
-    /// with the last one.
+    /// #940: what a pane shows takes no room in the panel: its tab goes meanwhile. Git stays: no
+    /// pane shows it.
     #[gpui::test]
     fn the_panel_leaves_out_what_panes_show(cx: &mut TestAppContext) {
         let (view, cx) = window(cx);
@@ -244,6 +247,7 @@ pub(super) mod tests {
         assert!(cx.debug_bounds("side-tab-files").is_none(), "its tab stays");
         at("side-tab-memory", cx);
         open(Block::Memory, cx);
-        assert!(cx.debug_bounds("area-right").is_none(), "a panel of nothing");
+        assert!(cx.debug_bounds("side-tab-memory").is_none(), "its tab stays");
+        at("side-tab-git", cx);
     }
 }

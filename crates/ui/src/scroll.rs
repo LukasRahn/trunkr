@@ -2,9 +2,12 @@
 //! thumb 6 px wide inside it (2 px transparent all round), brighter under the pointer. Drag the
 //! thumb, click the gutter to page.
 
+use std::ops::Range;
+
 use gpui::{
     AnyElement, App, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    ScrollHandle, Window, canvas, div, point, prelude::*, px,
+    ScrollHandle, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px,
+    uniform_list,
 };
 use trunkr_core::chrome::ChromeTheme;
 
@@ -115,7 +118,72 @@ impl ParentElement for ScrollArea {
 
 impl RenderOnce for ScrollArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let content = div()
+            .id("content")
+            .flex_1()
+            .min_w(px(0.0))
+            .when(!self.fit, |d| d.h_full())
+            .overflow_y_scroll()
+            .track_scroll(&self.handle)
+            .pr(px(self.pad.0))
+            .children(self.children)
+            .when(self.pad.1 > 0.0, |d| d.child(div().h(px(self.pad.1))));
         let t = self.chrome.unwrap_or(*chrome(cx));
+        let bar = Bar { id: self.id, handle: self.handle, fit: self.fit, stable: self.stable, t };
+        bar.beside(content, window, cx)
+    }
+}
+
+/// Makes the rows of a range.
+type Rows = Box<dyn Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement>>;
+
+/// [`ScrollArea`] for any number of rows of one height: only those in view are made. It fills its
+/// parent. The caller keeps the handle.
+#[derive(IntoElement)]
+pub struct UniformScroll {
+    id: ElementId,
+    handle: UniformListScrollHandle,
+    count: usize,
+    rows: Rows,
+}
+
+impl UniformScroll {
+    pub fn new(
+        id: impl Into<ElementId>,
+        handle: &UniformListScrollHandle,
+        count: usize,
+        rows: impl Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
+    ) -> Self {
+        UniformScroll { id: id.into(), handle: handle.clone(), count, rows: Box::new(rows) }
+    }
+}
+
+impl RenderOnce for UniformScroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let content = uniform_list("content", self.count, self.rows)
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .track_scroll(&self.handle);
+        let handle = self.handle.0.borrow().base_handle.clone();
+        let bar = Bar { id: self.id, handle, fit: false, stable: false, t: *chrome(cx) };
+        bar.beside(content, window, cx)
+    }
+}
+
+/// The scrollbar both kinds draw, and what it needs to follow.
+struct Bar {
+    id: ElementId,
+    handle: ScrollHandle,
+    fit: bool,
+    stable: bool,
+    t: ChromeTheme,
+}
+
+impl Bar {
+    /// `inside`, which scrolls by the handle, with the bar beside it while it overflows.
+    fn beside(self, inside: impl IntoElement, window: &mut Window, cx: &mut App) -> AnyElement {
+        let t = self.t;
         let handle = self.handle.clone();
         // Sizes from the last frame; the first frame has none and shows no bar yet.
         let viewport = handle.bounds().size.height.as_f32();
@@ -186,18 +254,7 @@ impl RenderOnce for ScrollArea {
             .flex()
             .when(!self.fit, |d| d.size_full())
             .when(self.fit, |d| d.w_full().min_h(px(0.0)).flex_shrink(1.0))
-            .child(
-                div()
-                    .id("content")
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .when(!self.fit, |d| d.h_full())
-                    .overflow_y_scroll()
-                    .track_scroll(&self.handle)
-                    .pr(px(self.pad.0))
-                    .children(self.children)
-                    .when(self.pad.1 > 0.0, |d| d.child(div().h(px(self.pad.1)))),
-            )
+            .child(inside)
             .when(overflows, |d| d.child(gutter))
             .when(!overflows && self.stable, |d| d.child(div().flex_none().w(px(GUTTER))))
             .child(
@@ -231,12 +288,67 @@ impl RenderOnce for ScrollArea {
                 .absolute()
                 .size_0(),
             )
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{offset_for_thumb, page, thumb_metrics};
+    use super::*;
+    use gpui::{Context, Modifiers, TestAppContext};
+    use std::{cell::Cell, rc::Rc};
+
+    struct List {
+        handle: UniformListScrollHandle,
+        /// The rows made last.
+        made: Rc<Cell<(usize, usize)>>,
+    }
+
+    impl Render for List {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let made = self.made.clone();
+            let row = |_| div().h(px(20.0)).child("row").into_any_element();
+            div().size_full().child(UniformScroll::new(
+                "list",
+                &self.handle,
+                5000,
+                move |rows, _, _| {
+                    // The list makes its first row alone to measure it.
+                    if rows.len() > 1 {
+                        made.set((rows.start, rows.end));
+                    }
+                    rows.map(row).collect()
+                },
+            ))
+        }
+    }
+
+    /// Of thousands of rows only those in view are made, and the bar beside them moves them.
+    #[gpui::test]
+    fn a_long_list_makes_the_rows_in_view(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let made = Rc::new(Cell::default());
+        let list = List { handle: UniformListScrollHandle::new(), made: made.clone() };
+        let (_, cx) = cx.add_window_view(|_, _| list);
+        cx.simulate_resize(gpui::size(px(200.0), px(200.0)));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        draw(cx);
+        let (first, last) = made.get();
+        assert!(first == 0 && (10..20).contains(&last), "{first}..{last}");
+        // Under the thumb: a page down.
+        let gutter = gpui::point(px(200.0 - GUTTER / 2.0), px(190.0));
+        cx.simulate_click(gutter, Modifiers::none());
+        draw(cx);
+        assert_eq!(made.get().0, 10);
+    }
 
     #[test]
     fn the_thumb_shows_the_visible_part() {

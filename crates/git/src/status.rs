@@ -1,5 +1,5 @@
 //! What a repository's state reads as: the parse of `git status --porcelain=v2 --branch -z`, and
-//! the git menu's head.
+//! its text in a menu row.
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -108,49 +108,6 @@ fn count_record(s: &mut RepoStatus, f: &str) -> bool {
     }
 }
 
-fn plural(n: i64, word: &str) -> String {
-    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
-}
-
-fn dirty(s: &RepoStatus) -> i64 {
-    (s.staged + s.unstaged + s.untracked) as i64
-}
-
-/// The branch, else the detached commit.
-fn head_name(s: &RepoStatus) -> String {
-    match &s.branch {
-        Some(branch) => branch.clone(),
-        None if s.oid.is_empty() => "detached".into(),
-        None => s.oid.chars().take(7).collect(),
-    }
-}
-
-/// `↑2`, `↓1`: commits ahead of and behind the upstream, none at zero.
-fn arrows(s: &RepoStatus) -> Vec<String> {
-    let ahead = s.ahead.filter(|&n| n != 0).map(|n| format!("↑{n}"));
-    let behind = s.behind.filter(|&n| n != 0).map(|n| format!("↓{n}"));
-    ahead.into_iter().chain(behind).collect()
-}
-
-/// The git menu's head (#583): `main ↑1 ↓2`, then `3 changed · tracks origin/main`, then the
-/// conflicts when there are any.
-pub fn menu_head(s: &RepoStatus) -> Vec<String> {
-    let first = std::iter::once(head_name(s)).chain(arrows(s)).collect::<Vec<_>>().join(" ");
-    let changes = match dirty(s) {
-        0 => "No changes".to_owned(),
-        n => format!("{n} changed"),
-    };
-    let tracks = match s.upstream.as_deref().filter(|u| !u.is_empty()) {
-        Some(upstream) => format!("tracks {upstream}"),
-        None => "no upstream".to_owned(),
-    };
-    let mut lines = vec![first, format!("{changes} · {tracks}")];
-    if s.conflicts > 0 {
-        lines.push(plural(s.conflicts as i64, "conflict"));
-    }
-    lines
-}
-
 /// The longest text at a menu row's right end.
 pub const TAG_MAX_CHARS: usize = 24;
 
@@ -168,10 +125,6 @@ pub fn tag_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn repo() -> RepoStatus {
-        RepoStatus { branch: Some("main".into()), oid: "abc1234def".into(), ..Default::default() }
-    }
 
     #[test]
     fn parses_branch_ahead_behind_and_the_counts() {
@@ -222,19 +175,6 @@ mod tests {
         .join("\0");
         let s = parse_status_v2(&raw);
         assert_eq!((s.conflicts, s.staged, s.unstaged, s.untracked), (1, 1, 0, 1));
-    }
-
-    /// #583: the menu's head is the branch with its arrows, then the changes and the upstream in
-    /// one line, then the conflicts only when there are some.
-    #[test]
-    fn the_menu_head_is_two_lines_and_conflicts() {
-        let mut s = repo();
-        assert_eq!(menu_head(&s), ["main", "No changes · no upstream"]);
-        s.upstream = Some("origin/main".into());
-        (s.ahead, s.behind, s.unstaged, s.untracked, s.conflicts) = (Some(1), Some(2), 2, 1, 2);
-        assert_eq!(menu_head(&s), ["main ↑1 ↓2", "3 changed · tracks origin/main", "2 conflicts"]);
-        s.branch = None;
-        assert_eq!(menu_head(&s)[0], "abc1234 ↑1 ↓2", "detached: the commit");
     }
 
     #[test]

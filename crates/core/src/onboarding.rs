@@ -396,7 +396,7 @@ pub enum TourTarget {
     Pane,
     Sidebar,
     AccountButton,
-    /// The title bar's Memory & Files button.
+    /// The title bar's button for the right sidebar.
     PanelButton,
     SettingsNav,
 }
@@ -516,10 +516,10 @@ pub fn tour_steps(
         ),
         step(
             "git",
-            "Git, in the pane menu",
-            "Right-click a pane's header: Git has its branches and worktrees.",
-            vec![],
-            Pane,
+            "Git beside your work",
+            "What the agents changed, staged and committed in the right sidebar.",
+            app_key("side-panel", "right sidebar"),
+            PanelButton,
         ),
         step(
             "agents",
@@ -530,9 +530,9 @@ pub fn tour_steps(
         ),
         step(
             "panels",
-            "Memory & Files",
-            "Claude's memory notes and a file editor, behind this button.",
-            app_key("side-panel", "Memory & Files panel"),
+            "Files and memory",
+            "A file editor and Claude's memory notes, in the same sidebar.",
+            app_key("side-panel", "right sidebar"),
             PanelButton,
         ),
         step(
@@ -839,7 +839,7 @@ mod tests {
             ]
         );
         // The mouse-driven steps and the bookends teach no chord; every other step does one.
-        let no_keys = ["welcome", "layout", "git", "agents", "finish"];
+        let no_keys = ["welcome", "layout", "agents", "finish"];
         for s in &steps {
             assert!(!s.title.is_empty() && !s.body.is_empty());
             // One short line, two at most on the 360 px card: ~200 characters read as a wall of
@@ -857,7 +857,7 @@ mod tests {
             assert!(layout.body.contains(term), "{term}");
         }
         let git = by_id(&steps, "git");
-        for term in ["header", "branches", "worktrees"] {
+        for term in ["changed", "staged", "committed"] {
             assert!(git.body.contains(term), "{term}");
         }
         assert!(!by_id(&steps, "settings").body.contains("Knowledge"));
@@ -893,7 +893,7 @@ mod tests {
                 Pane,
                 Sidebar,
                 Center,
-                Pane,
+                PanelButton,
                 Pane,
                 PanelButton,
                 SettingsNav,

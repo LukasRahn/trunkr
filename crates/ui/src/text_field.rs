@@ -2,9 +2,9 @@
 //! editing is `TextInput`; the box around it is drawn here.
 
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, SharedString, Subscription, Window, canvas,
-    div, point, prelude::*, px, relative,
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, SharedString, Subscription,
+    Window, canvas, div, point, prelude::*, px, relative,
 };
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 
@@ -184,7 +184,7 @@ impl Render for TextField {
     }
 }
 
-/// The three text areas.
+/// The four text areas.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum AreaLook {
     /// 13 px monospace, padding 8 px 12 px, the regular radius.
@@ -196,6 +196,9 @@ pub enum AreaLook {
     /// A dialog's field grown to several lines (`textarea.prompt-input.ssh-opts`): the UI font at
     /// 14 px and line height 1.5, padding 8 px 12 px.
     Dialog,
+    /// Prose in a side panel (a commit's message): the UI font at 13 px, padding 6 px 8 px, the
+    /// compact radius.
+    Panel,
 }
 
 /// What one look sets.
@@ -240,15 +243,27 @@ impl AreaLook {
                 radius: tokens::CTL_RADIUS,
                 min_h: 0.0,
             },
+            AreaLook::Panel => AreaMetrics {
+                mono: false,
+                font: tokens::UI_FONT_SM,
+                line_height: tokens::LINE_HEIGHT,
+                pad_y: 6.0,
+                pad_x: 8.0,
+                radius: tokens::CTL_RADIUS_SM,
+                min_h: 0.0,
+            },
         }
     }
 }
 
 /// A field for several lines: Enter starts a new line, long lines scroll sideways (or wrap,
-/// [`TextArea::wraps`]), the height can be dragged at the bottom-right corner.
+/// [`TextArea::wraps`]), the height can be dragged at the bottom-right corner or goes by the text
+/// ([`TextArea::grows`]).
 pub struct TextArea {
     input: Entity<TextInput>,
     rows: usize,
+    /// It is as tall as its text, from `rows` up to this many.
+    most: Option<usize>,
     look: AreaLook,
     /// Set once the user dragged the grip; until then the height follows `rows`.
     height: Option<Pixels>,
@@ -268,6 +283,7 @@ impl TextArea {
         TextArea {
             input,
             rows,
+            most: None,
             look: AreaLook::default(),
             height: None,
             drag: None,
@@ -278,6 +294,12 @@ impl TextArea {
     /// Long lines go on in the next row: a field for prose.
     pub fn wraps(self, cx: &mut Context<Self>) -> Self {
         self.input.update(cx, |i, _| i.set_wrap(true));
+        self
+    }
+
+    /// As tall as its text, up to `most` rows; nothing to drag.
+    pub fn grows(mut self, most: usize) -> Self {
+        self.most = Some(most);
         self
     }
 
@@ -306,10 +328,17 @@ impl TextArea {
         self.input.update(cx, |i, cx| i.mouse_down(e, window, cx));
     }
 
+    /// The rows it shows.
+    fn shown_rows(&self, window: &Window, cx: &App) -> usize {
+        self.most.map_or(self.rows, |most| {
+            self.input.read(cx).row_count(window).clamp(self.rows, most.max(self.rows))
+        })
+    }
+
     /// `rows` lines and the padding and border around them, or at least the look's minimum.
-    fn natural_height(&self) -> Pixels {
+    fn natural_height(&self, rows: usize) -> Pixels {
         let m = self.look.metrics();
-        let rows = self.rows as f32 * m.font * m.line_height;
+        let rows = rows as f32 * m.font * m.line_height;
         px((rows + 2.0 * m.pad_y + 2.0).max(m.min_h))
     }
 }
@@ -325,7 +354,8 @@ impl Render for TextArea {
         let t = *chrome(cx);
         let focused = self.input.read(cx).is_focused(window);
         let m = self.look.metrics();
-        let height = self.height.unwrap_or_else(|| self.natural_height());
+        let rows = self.shown_rows(window, cx);
+        let height = self.height.unwrap_or_else(|| self.natural_height(rows));
         let min = px((m.font * m.line_height + 2.0 * m.pad_y + 2.0).max(m.min_h));
         let entity = cx.entity();
         let grip = div()
@@ -370,7 +400,17 @@ impl Render for TextArea {
             .text_size(px(m.font))
             .line_height(relative(m.line_height))
             .child(div().flex_1().min_w(px(0.0)).h_full().child(self.input.clone()))
-            .child(grip)
+            .when(self.most.is_none(), |d| d.child(grip))
+            .when(self.most.is_some(), |d| {
+                // Drawn in another width than last time, the text may take other rows.
+                let this = cx.entity();
+                let look = move |_: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+                    if this.read(cx).shown_rows(window, cx) != rows {
+                        window.on_next_frame(move |_, cx| this.update(cx, |_, cx| cx.notify()));
+                    }
+                };
+                d.child(canvas(|_, _, _| (), look).absolute().size_0())
+            })
             .when_some(self.drag, |d, (start_y, start_h)| {
                 // While dragging, follow the pointer anywhere in the window.
                 d.child(
@@ -405,6 +445,33 @@ impl Render for TextArea {
 mod tests {
     use super::*;
     use trunkr_core::palette::ThemeId;
+
+    /// A text area that grows is as tall as its text, no less than its rows and no more than its
+    /// most.
+    #[gpui::test]
+    fn an_area_grows_with_its_text(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (area, cx) = cx.add_window_view(|_, cx| {
+            TextArea::new(2, "one", cx).look(AreaLook::Panel).wraps(cx).grows(4)
+        });
+        cx.simulate_resize(gpui::size(px(200.0), px(400.0)));
+        let mut rows = |text: &str| {
+            area.update(cx, |area, cx| area.set_text(text, cx));
+            for _ in 0..3 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+            cx.update(|window, cx| area.read(cx).shown_rows(window, cx))
+        };
+        assert_eq!(rows("one"), 2);
+        assert_eq!(rows("one\ntwo\nthree"), 3);
+        assert_eq!(rows("1\n2\n3\n4\n5\n6"), 4);
+        assert_eq!(rows(&"a long line of words ".repeat(4)), 4, "it wraps");
+        assert_eq!(rows(""), 2);
+    }
 
     /// #815: a field given a chrome draws in it, its input (caret, selection) too.
     #[gpui::test]
