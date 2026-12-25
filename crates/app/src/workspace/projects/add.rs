@@ -184,13 +184,18 @@ impl AddDialog {
         self.lead = Some(base.lead);
         let seq = self.seq;
         let (dir, prefix) = (base.dir, base.prefix);
+        let (named, begun) = (prefix.to_lowercase(), !prefix.is_empty());
         let look = cx.background_executor().spawn(async move { subfolders(&dir, &prefix) });
         cx.spawn(async move |this, cx| {
             let found = look.await;
             let _ = this.update(cx, |this, cx| {
                 if this.seq == seq {
+                    // Behind a separator the folder typed is the one that is meant, else the one
+                    // the name begins or is.
+                    let is = |f: &Candidate| folder_name(&f.folder).to_lowercase() == named;
+                    let at = found.iter().position(is).unwrap_or(0);
+                    this.selected = (begun && !found.is_empty()).then_some(at);
                     this.offers = found.into_iter().map(Offer::Folder).collect();
-                    this.selected = None;
                     cx.notify();
                 }
             });
@@ -769,7 +774,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{FileDropEvent, Modifiers, TestAppContext, VisualTestContext};
     use serde_json::json;
     use trunkr_config::repair::Platform;
     use trunkr_core::projects::GitState;
@@ -877,15 +882,24 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(asked(&view, cx)[0].as_deref(), Some("Add project"), "it says nothing");
         assert_eq!(listed(&view, cx).len(), 1);
-        // Back to "...do", which Tab completes.
+        // Back to "...do", which is enough for Enter; Tab writes the name out.
         cx.simulate_keystrokes("backspace backspace backspace");
-        cx.run_until_parked();
-        cx.simulate_keystrokes("tab");
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(listed(&view, cx), [row("shop", shop), row("docs", docs)]);
         assert_eq!(chosen(cx), Some(docs.clone()));
+
+        open(cx);
+        cx.simulate_input(&nowhere[..nowhere.len() - 3]);
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        std::fs::create_dir(Path::new(docs).join("web")).unwrap();
+        cx.simulate_input("w");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let web = Path::new(docs).join("web").to_string_lossy().into_owned();
+        assert_eq!(chosen(cx), Some(web));
     }
 
     /// An address in the field leads on to the other dialog.
@@ -985,7 +999,13 @@ mod tests {
         let (view, cx) = window(json!([]), vec![tab(1, "1", "/elsewhere", None)], cx);
         let drop = |path: &str, cx: &mut VisualTestContext| {
             let paths = ExternalPaths([Path::new(path).to_path_buf()].into_iter().collect());
-            change(&view, cx, |ws, window, cx| ws.drop_folders(&paths, window, cx));
+            draw(cx);
+            // Anywhere on the sidebar.
+            let position = cx.debug_bounds("library-row").unwrap().center();
+            cx.simulate_event(FileDropEvent::Entered { position, paths });
+            draw(cx);
+            cx.simulate_event(FileDropEvent::Submit { position });
+            cx.run_until_parked();
             asked(&view, cx)[1].clone()
         };
         let file = root.path().join("notes.txt");

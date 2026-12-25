@@ -675,7 +675,15 @@ mod tests {
             let both = format!("An agent works. {}", CLONE.quit);
             assert_eq!(ws.with_pending(Some("An agent works.".into())), Some(both));
         });
-        change(&view, cx, |ws, _, _| ws.quit_pending());
+        crate::workspace::ssh_exit::wait_until_ended(&view, cx);
+        assert!(!change(&view, cx, |ws, window, cx| ws.should_close(window, cx)));
+        assert_eq!(title(&view, cx).as_deref(), Some("Quit Trunkr?"));
+        cx.update(|_, cx| {
+            let body = view.read(cx).overlay.read(cx).top_dialog_body(cx);
+            assert_eq!(body.as_deref(), Some(CLONE.quit));
+        });
+        assert!(shop.exists(), "it is cancelled before the answer");
+        change(&view, cx, |ws, _, cx| ws.flush(cx));
         assert!(!shop.exists(), "the quit left half a repository");
     }
 
