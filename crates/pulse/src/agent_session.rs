@@ -47,17 +47,21 @@ impl Thread {
 /// - key `idle` is its end: the agent left, forget it;
 /// - the shell's exit and no status at all (a restart) forget it too;
 /// - an SSH pane never remembers one, whatever its PTY claims;
-/// - another agent's status (#283): the one it remembers left the pane, forget it;
+/// - another agent's status (#283): the one it remembers left the pane, forget it; not Codex's for
+///   a program's own report (OSC 7501), which names nobody and may be Codex's: whether that ended
+///   is seen elsewhere, and the report's error is a failed turn's;
 /// - anything else (a line without a sid) keeps what was there.
 pub fn next_agent_session(
     prev: Option<&Thread>,
     info: Option<&PulseInfo>,
     ssh: bool,
 ) -> Option<Thread> {
-    let live = |i: &&PulseInfo| i.status != Status::Exited && i.key != Some(Key::Idle);
+    let unnamed = info.is_some_and(|i| i.agent == Agent::Program);
+    let live = |i: &&PulseInfo| (i.status != Status::Exited || unnamed) && i.key != Some(Key::Idle);
     let info = info.filter(|i| !ssh && live(i))?;
     let named = info.sid.as_deref().and_then(|sid| Thread::new(info.agent, sid));
-    named.or_else(|| prev.filter(|thread| thread.agent == info.agent).cloned())
+    let stays = |t: &&Thread| t.agent == info.agent || (unnamed && t.agent == Agent::Codex);
+    named.or_else(|| prev.filter(stays).cloned())
 }
 
 /// What may stand in an agent's start line for a resume to be appended to it.

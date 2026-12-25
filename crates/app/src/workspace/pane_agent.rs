@@ -67,13 +67,16 @@ impl Workspace {
         of_line(&line)
     }
 
-    /// Which agent pane `pane` is for: the one that reported, else the one its start command
-    /// started. For its icon, name and account; whether it runs is [`Workspace::runs_agent`].
+    /// Which agent pane `pane` is for: the one that reported, else Codex by the pane's title, else
+    /// the one its start command started. For its icon, name and account; whether it runs is [`Workspace::runs_agent`].
     pub(super) fn agent_of(&self, pane: PaneId, cx: &App) -> Option<&'static AgentDef> {
         let p = self.panes.get(&pane)?;
+        let view = p.view.read(cx);
         // The app's own word that the shell ended names no agent.
-        let reported = p.view.read(cx).pulse().filter(|info| info.status != Status::Exited);
-        reported.and_then(|info| find(info.agent.name())).or(p.by_line)
+        let reported = view.pulse().filter(|info| info.status != Status::Exited);
+        let reported = reported.and_then(|info| find(info.agent.name()));
+        let codex = || find(Agent::Codex.name()).filter(|_| view.is_codex());
+        reported.or_else(codex).or(p.by_line)
     }
 
     /// Whether an agent runs in pane `pane` right now: its status says so, or, where nobody says

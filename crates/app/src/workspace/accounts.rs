@@ -6,7 +6,6 @@ use gpui::{App, Context, Window};
 use trunkr_core::agents::find;
 use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
-use trunkr_pulse::{Agent, Status};
 use trunkr_ui::{MenuItem, confirm};
 
 use super::Workspace;
@@ -151,9 +150,8 @@ impl Workspace {
             }
             None => {
                 // Codex names its conversation nowhere but in its files, where several can fit.
-                let codex = self.pulse_of(pane, cx).is_some_and(|info| {
-                    info.agent == Agent::Codex && info.status != Status::Exited
-                });
+                let info = self.pulse_of(pane, cx);
+                let codex = info.is_some_and(|info| self.codex_speaks(pane, &info, cx));
                 let goes = if codex { " without this conversation" } else { "" };
                 return self.confirm_account(pane, account, goes, window, cx);
             }

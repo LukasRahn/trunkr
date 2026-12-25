@@ -47,6 +47,19 @@ fn another_agent_in_the_pane_forgets_the_conversation() {
     assert_eq!(after(&opencode), Some(thread(Agent::OpenCode, "ses_4f2aB")));
 }
 
+/// A program's report names nobody: it may be Codex's own.
+#[test]
+fn a_nameless_report_keeps_codexs_conversation_until_it_clears() {
+    let codex = thread(Agent::Codex, OTHER);
+    let next = |state, key| {
+        let info = PulseInfo { agent: Agent::Program, ..status(state, key, None) };
+        next_agent_session(Some(&codex), Some(&info), false)
+    };
+    assert_eq!(next(Status::Working, Some(Key::Tool)), Some(codex.clone()));
+    assert_eq!(next(Status::Exited, None), Some(codex.clone()), "a failed turn's error");
+    assert_eq!(next(Status::Idle, Some(Key::Idle)), None);
+}
+
 #[test]
 fn a_line_with_a_valid_sid_is_a_live_session_whatever_its_key() {
     let lines = [

@@ -3,15 +3,17 @@
 //! Codex says only whether it works, so its conversation is looked up in its files as a turn begins
 //! and, where they said nothing yet, as it ends (`trunkr_pulse::codex::thread_in`); and since
 //! nothing tells that Codex ended, the pane's shell is asked whether a program still runs in it.
+//! Since 0.166 it reports its status itself, as any program can, without a name: what kind of pane
+//! it is in says that it is Codex ([`Workspace::codex_speaks`]).
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::Context;
+use gpui::{App, Context};
 use trunkr_core::layout::PaneId;
 use trunkr_pulse::agent_session::{Thread, next_agent_session};
 use trunkr_pulse::codex::{Turn, Which, thread_in};
-use trunkr_pulse::{Agent, PulseInfo, Status};
+use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 
 use super::Workspace;
 
@@ -43,10 +45,11 @@ impl Workspace {
         if self.quit.under_way {
             return;
         }
+        let codex = self.codex_speaks(pane, info, cx);
         let Some(p) = self.panes.get_mut(&pane) else { return };
         let ssh = p.launch.ssh.is_some();
         p.agent.remembered = next_agent_session(p.agent.remembered.as_ref(), Some(info), ssh);
-        let works = info.agent == Agent::Codex && info.status == Status::Working && !ssh;
+        let works = codex && info.status == Status::Working && !ssh;
         match (works, p.agent.codex_turn) {
             (true, None) => {
                 let began = SystemTime::now();
@@ -55,11 +58,25 @@ impl Workspace {
             }
             (false, Some(turn)) => {
                 p.agent.codex_turn = None;
-                if !turn.found && info.agent == Agent::Codex {
+                if !turn.found && codex {
                     self.look_for_thread(pane, turn.began, Duration::ZERO, cx);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Whether pane `pane`'s status `info` is that of a Codex in it: read off its title, or its own
+    /// report.
+    pub(super) fn codex_speaks(&self, pane: PaneId, info: &PulseInfo, cx: &App) -> bool {
+        let codex = Agent::Codex.name();
+        match info.agent {
+            Agent::Codex => true,
+            Agent::Program => {
+                info.key != Some(Key::Idle)
+                    && self.agent_of(pane, cx).is_some_and(|def| def.id == codex)
+            }
+            Agent::Claude | Agent::OpenCode => false,
         }
     }
 
@@ -137,11 +154,11 @@ impl Workspace {
             Which::One(id) if self.codex_threads_beside(pane).any(|other| other == id) => return,
             Which::One(id) => Thread::new(Agent::Codex, &id),
         };
-        let Some(p) = self.panes.get_mut(&pane).filter(|p| p.started == started) else { return };
         // Codex may have ended meanwhile, or another agent come.
-        if p.view.read(cx).pulse().is_none_or(|info| info.agent != Agent::Codex) {
+        if !self.pulse_of(pane, cx).is_some_and(|info| self.codex_speaks(pane, &info, cx)) {
             return;
         }
+        let Some(p) = self.panes.get_mut(&pane).filter(|p| p.started == started) else { return };
         if let Some(turn) = p.agent.codex_turn.as_mut().filter(|turn| turn.began == began) {
             turn.found = thread.is_some();
         }
@@ -201,17 +218,19 @@ fn in_codex(p: &super::Pane) -> bool {
 mod tests {
     use super::*;
     use std::io::Write as _;
+    use std::path::Path;
 
     const FIRST: &str = "019b5a00-1111-7222-8333-94445555aaaa";
     const SECOND: &str = "019b5a00-2222-7222-8333-94445555aaaa";
+    const THIRD: &str = "019b5a00-3333-7222-8333-94445555aaaa";
 
-    /// The snapshot records the conversation a pane's Codex began its turn in, follows it into a
-    /// new one, and has none once Codex ended; Claude Code's status puts its own there.
-    #[gpui::test]
-    fn the_snapshot_records_the_conversation_of_a_panes_codex(cx: &mut gpui::TestAppContext) {
+    /// A window whose pane 1 works in the folder, and Codex's own home there.
+    fn pane_in<'a>(
+        folder: &Path,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (gpui::Entity<Workspace>, PathBuf, &'a mut gpui::VisualTestContext) {
         let (view, cx) = crate::workspace::onboarding::bare_window(cx);
         cx.executor().allow_parking();
-        let folder = tempfile::tempdir().unwrap();
         let home = view.read_with(cx, |ws, _| ws.launcher.codex_home(None)).unwrap();
         let test_home = trunkr_config::paths::replaced_home().expect("a test's own home");
         assert!(home.starts_with(test_home), "never the user's: {}", home.display());
@@ -219,24 +238,68 @@ mod tests {
             view.update(cx, |ws, cx| {
                 let launch = trunkr_core::shell::PaneLaunch::default();
                 ws.new_pane(1, crate::pane::Shell::idle(), launch, window, cx);
-                ws.panes.get_mut(&1).unwrap().cwd = folder.path().to_path_buf();
+                ws.panes.get_mut(&1).unwrap().cwd = folder.to_path_buf();
             })
         });
+        (view, home, cx)
+    }
 
+    /// Conversation `id` begins its turn now, in `folder`: its file.
+    fn begin(home: &Path, folder: &Path, id: &str) -> PathBuf {
         let day = home.join("sessions").join("2026").join("12").join("25");
-        let begin = |id: &str| {
-            std::fs::create_dir_all(&day).unwrap();
-            let file = day.join(format!("rollout-2026-12-25T01-00-00-{id}.jsonl"));
-            let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
-            let meta = serde_json::json!({"id": id, "cwd": folder.path(), "source": "cli"});
-            let message = serde_json::json!({"type": "user_message", "message": "go"});
-            let mut rows = std::fs::File::create(&file).unwrap();
-            for (kind, payload) in [("session_meta", meta), ("event_msg", message)] {
-                let row = serde_json::json!({"timestamp": at, "type": kind, "payload": payload});
-                writeln!(rows, "{row}").unwrap();
-            }
-            file
+        std::fs::create_dir_all(&day).unwrap();
+        let file = day.join(format!("rollout-2026-12-25T01-00-00-{id}.jsonl"));
+        let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        let meta = serde_json::json!({"id": id, "cwd": folder, "source": "cli"});
+        let message = serde_json::json!({"type": "user_message", "message": "go"});
+        let mut rows = std::fs::File::create(&file).unwrap();
+        for (kind, payload) in [("session_meta", meta), ("event_msg", message)] {
+            let row = serde_json::json!({"timestamp": at, "type": kind, "payload": payload});
+            writeln!(rows, "{row}").unwrap();
+        }
+        file
+    }
+
+    /// Codex as it is since 0.166, typed by hand: its own report has no name, the title has. A
+    /// turn that failed ends no conversation, the report's `clear` does.
+    #[gpui::test]
+    fn a_codex_that_reports_its_own_status_keeps_its_conversation(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (view, home, cx) = pane_in(folder.path(), cx);
+        let pulse = serde_json::json!({"settings": {"pulse": {"enabled": true}}});
+        let config = serde_json::from_value(pulse).unwrap();
+        cx.update(|_, cx| cx.set_global(crate::pulse::PulseSettings::from_config(&config)));
+        let hears = |report: &str, title: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let pane = view.read(cx).panes[&1].view.clone();
+                pane.update(cx, |pane, cx| pane.hear(report, title, cx));
+            });
+            cx.executor().advance_clock(LOOK_AFTER + Duration::from_millis(100));
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let ws = view.read(cx);
+                let thread = ws.panes[&1].agent.remembered.clone();
+                (ws.agent_of(1, cx).map(|def| def.id), thread.map(|t| t.id))
+            })
         };
+        let found = (Some("codex"), Some(THIRD.to_owned()));
+        assert_eq!(hears("state=idle", "shop", cx), (None, None));
+        let file = begin(&home, folder.path(), THIRD);
+        assert_eq!(hears("state=working", "shop", cx), (None, None), "it may be any program");
+        assert_eq!(hears("", "\u{2819} shop", cx), found);
+        assert_eq!(hears("state=error", "shop", cx), found);
+        assert_eq!(hears("state=done", "shop", cx), found);
+        assert_eq!(hears("state=clear", "shop", cx), (None, None));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    /// The snapshot records the conversation a pane's Codex began its turn in, follows it into a
+    /// new one, and has none once Codex ended; Claude Code's status puts its own there.
+    #[gpui::test]
+    fn the_snapshot_records_the_conversation_of_a_panes_codex(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let (view, home, cx) = pane_in(folder.path(), cx);
+        let begin = |id: &str| begin(&home, folder.path(), id);
         let says = |agent, status, sid: Option<&str>, cx: &mut gpui::VisualTestContext| {
             let info =
                 PulseInfo { agent, status, sid: sid.map(str::to_owned), ..PulseInfo::default() };
