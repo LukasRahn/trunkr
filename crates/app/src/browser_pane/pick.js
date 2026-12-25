@@ -217,7 +217,7 @@
     const style = (el, styles, weight = "") => {
       for (const [name, value] of Object.entries(styles)) el.style.setProperty(name, value, weight);
     };
-    const whole = { position: "fixed", inset: "0", width: "100vw", height: "100vh" };
+    const whole = { position: "fixed", top: "0", left: "0", width: "100vw", height: "100vh" };
     // The host is the page's to see and to style, so nothing of the page's counts there.
     const bare = {
       all: "initial", display: "block", margin: "0", padding: "0", border: "0",

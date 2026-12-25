@@ -52,8 +52,8 @@ pub enum PageEvent {
     Ask(AskId, Ask, bool),
     /// The matches of [`super::page::Page::find`]: which one shows, from 1, of how many.
     Found { at: usize, of: usize },
-    /// One of them shows, in an engine that does not count them.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// One of them shows, in an engine that does not count them, or not so many.
+    #[cfg_attr(windows, allow(dead_code))]
     Finds,
     /// A keystroke the page does not get ([`Chords`]), as `keystroke_of` spells it.
     Key(String),

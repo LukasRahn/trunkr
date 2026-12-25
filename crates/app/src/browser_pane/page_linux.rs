@@ -313,6 +313,9 @@ pub const MAY_TRUST: bool = true;
 /// What [`Page::console`] hears.
 pub const CONSOLE: &str = shared::CONSOLE;
 
+/// How many matches of a search are counted; of more, WebKit says that there are more.
+const MOST_MATCHES: u32 = 10_000;
+
 /// An element of a page can be picked.
 pub fn picks() -> bool {
     true
@@ -622,8 +625,6 @@ impl Page {
     /// The next match of `text` in the page (the one before, not `forward`), the first of a new
     /// text; round the page's end. [`PageEvent::Found`] says how many there are.
     pub fn find(&self, text: &str, forward: bool) {
-        /// How many are counted.
-        const MOST: u32 = 10_000;
         if text.is_empty() {
             return self.end_find();
         }
@@ -631,7 +632,7 @@ impl Page {
         if self.notes.matches.borrow_mut().look(text, forward) {
             self.script(shared::UNSELECT);
             let how = FindOptions::CASE_INSENSITIVE | FindOptions::WRAP_AROUND;
-            finder.search(text, how.bits(), MOST);
+            finder.search(text, how.bits(), MOST_MATCHES);
         } else if forward {
             finder.search_next();
         } else {
@@ -1297,8 +1298,11 @@ fn lock_down(view: &WebView, kit: &Kit, guard: &Rc<Guard>, notes: &Rc<Notes>) {
     if let Some(finder) = view.find_controller() {
         let (tell, seen) = (guard.clone(), notes.clone());
         finder.connect_found_text(move |_, of| {
-            let of = usize::try_from(of).unwrap_or(usize::MAX);
-            tell.send(PageEvent::Found { at: seen.matches.borrow().at(of), of });
+            let counted = (of <= MOST_MATCHES).then_some(of as usize);
+            tell.send(counted.map_or(PageEvent::Finds, |of| {
+                let at = seen.matches.borrow().at(of);
+                PageEvent::Found { at, of }
+            }));
         });
         let tell = guard.clone();
         finder.connect_failed_to_find_text(move |_| {
