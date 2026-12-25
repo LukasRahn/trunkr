@@ -208,7 +208,10 @@ impl BrowserPane {
                 }
             }
             Ask::Dialog { .. } => self.asking.dialogs.answered(Instant::now()),
-            Ask::Inward { to, .. } if yes => self.go(to.clone(), None, window, cx),
+            Ask::Inward { to, .. } if yes => match self.popup.is_some() {
+                true => self.popup_goes(to),
+                false => self.go(to.clone(), None, window, cx),
+            },
             Ask::Inward { .. } => self.asking.no_visits = true,
             Ask::External { url, .. } if yes => {
                 if let Some(url) = external_url(url) {
@@ -243,14 +246,15 @@ impl BrowserPane {
     pub(super) fn new_page_asks(&mut self) {
         self.asking.dialogs = DialogRun::default();
         self.asking.no_visits = false;
+        self.refused = Default::default();
     }
 
-    fn tell(&mut self, ids: Vec<AskId>, _answer: Answer) {
+    pub(super) fn tell(&mut self, ids: Vec<AskId>, _answer: Answer) {
         for _id in ids {
             #[cfg(test)]
             self.answered.push((_id, _answer != Answer::No));
             #[cfg(page)]
-            self.with_page(|p| p.answer(_id, _answer.clone()));
+            self.each_page(|p| p.answer(_id, _answer.clone()));
         }
     }
 

@@ -17,11 +17,12 @@ use serde_json::json;
 use trunkr_core::browser_pane::{MAX_BROWSER_PANES, is_browser_leaf, stored_url};
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, Dir, PaneId};
+use trunkr_core::page_downloads::State;
 use trunkr_core::pane_names::is_first_name;
 use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
 
-use super::{Boot, Workspace};
+use super::{Boot, Message, Workspace};
 use crate::browser_pane::{BrowserEvent, BrowserPane, Holes};
 
 // The picker's "Browser pane" and the pane menu's "Browser beside": one beside the active pane.
@@ -43,6 +44,8 @@ struct Browser {
     view: Entity<BrowserPane>,
     /// Its page's profile slot, 1 to 4; `None` for a fifth.
     slot: Option<usize>,
+    /// The browser pane whose page opened it in a tab of its own.
+    opener: Option<PaneId>,
     _events: Subscription,
 }
 
@@ -197,11 +200,18 @@ impl Workspace {
                     cx.notify();
                 }
                 BrowserEvent::Activate => this.activate(id, window, cx),
-                BrowserEvent::OpenTab(url) => {
-                    let tab = this.tab_index_of_pane(id);
-                    let place = tab.and_then(|tab| this.place_of_tab(tab));
-                    this.browser_tab(url, place, window, cx);
+                BrowserEvent::OpenTab { url, background } => {
+                    this.open_browser_tab(url, *background, id, window, cx);
                 }
+                BrowserEvent::Downloaded { name, state } => {
+                    let message = match state {
+                        State::Done => Message::news("Downloaded", name),
+                        State::Failed(_) => Message::failed("Download failed", name),
+                        _ => Message::news("Keep this file?", name),
+                    };
+                    this.say(message.pane(id), cx);
+                }
+                BrowserEvent::OnlyDownload => this.only_downloads(id, window, cx),
             });
         // A new pane opens with its address bar taking the keys.
         if id == self.active
@@ -209,7 +219,47 @@ impl Workspace {
         {
             window.focus(&target, cx);
         }
-        self.browsers.panes.insert(id, Browser { view, slot, _events: events });
+        self.browsers.panes.insert(id, Browser { view, slot, opener: None, _events: events });
+    }
+
+    /// The page of browser pane `beside` opens `url` in a tab of its own, of the same place.
+    /// With `background` the tab that shows stays, and the page loads behind it.
+    pub(super) fn open_browser_tab(
+        &mut self,
+        url: &str,
+        background: bool,
+        beside: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self.tab_index_of_pane(beside);
+        let place = tab.and_then(|tab| self.place_of_tab(tab));
+        let was = self.tabs.active_index();
+        let Some(id) = self.browser_tab(url, place, window, cx) else { return };
+        if background {
+            self.tabs.select(was);
+            cx.notify();
+        } else {
+            self.activate(id, window, cx);
+        }
+        self.make_browser(id, window, cx);
+        if let Some(browser) = self.browsers.panes.get_mut(&id) {
+            browser.opener = Some(beside);
+        }
+    }
+
+    /// Browser pane `id` has a download and no page. One that a link opened for that goes, and
+    /// its download goes on where the link was.
+    fn only_downloads(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(browser) = self.browsers.panes.get(&id) else { return };
+        let (from, opener) = (browser.view.clone(), browser.opener);
+        let Some(to) = opener.and_then(|opener| self.browser_view_of(opener)) else { return };
+        to.update(cx, |to, cx| to.take_downloads(&from, window, cx));
+        let was_front = self.active == id;
+        self.close_pane(id, window, cx);
+        if let Some(opener) = opener.filter(|_| was_front) {
+            self.activate(opener, window, cx);
+        }
     }
 
     /// A page that has the keyboard gives it back (a click on the app never reaches it, so it
@@ -266,19 +316,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.browser_tab("", place, window, cx);
+        if let Some(id) = self.browser_tab("", place, window, cx) {
+            self.activate(id, window, cx);
+        }
     }
 
-    /// The same with a page at `url` in it.
+    /// The same with a page at `url` in it, once it is shown. Its tab is the one that shows.
     fn browser_tab(
         &mut self,
         url: &str,
         place: Option<Place>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<PaneId> {
         if !self.browser_fits(window, cx) {
-            return;
+            return None;
         }
         let id = self.tabs.next_pane_id();
         self.tabs.open_tab(id, &PaneLaunch::default());
@@ -288,7 +340,7 @@ impl Workspace {
         }
         self.tabs.set_place(self.tabs.active_index(), place);
         self.refresh_projects(cx);
-        self.activate(id, window, cx);
+        Some(id)
     }
 
     /// Browser pane `pane`'s view.
@@ -305,7 +357,6 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Message;
     use super::*;
     use crate::config::AppConfig;
     use gpui::{TestAppContext, VisualTestContext};
@@ -401,6 +452,62 @@ mod tests {
         let feed = "https://www.youtube.com/shorts/abc";
         assert_eq!(goes(feed, cx), feed);
         assert_eq!(goes("https://www.youtube.com/shorts/next", cx), feed);
+    }
+
+    /// A link's tab is of its opener's place and keeps no code of its address. One behind loads
+    /// there, and what was shown stays.
+    #[gpui::test]
+    fn a_link_opens_a_tab_in_front_or_behind(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        let link = "https://example.com/in?code=abc";
+        view.update_in(cx, |ws, window, cx| ws.open_browser_tab(link, true, 1, window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |ws, window, cx| {
+            assert_eq!((ws.tabs.count(), ws.tabs.active_index(), ws.active), (2, 0, 1));
+            let made = ws.browser_view_of(2).expect("its page loads already");
+            assert_eq!(made.read(cx).url(), link);
+            assert_eq!(ws.tabs.leaf(2).unwrap()["browser"]["url"], "https://example.com/in");
+            ws.open_browser_tab(link, false, 1, window, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |ws, _| {
+            assert_eq!((ws.tabs.active_index(), ws.active), (2, 3));
+            assert_eq!(ws.browsers.panes[&3].opener, Some(1));
+        });
+    }
+
+    /// A link to a file opens no page: its tab goes again, and the download goes on where the
+    /// link was. One that ends out of sight is told, with a way to its pane.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_tab_that_is_only_a_file_goes_again(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx);
+        view.update_in(cx, |ws, window, cx| {
+            ws.open_browser_tab("https://example.com/a.zip", false, 1, window, cx);
+        });
+        cx.run_until_parked();
+        let tab = view.update(cx, |ws, _| ws.browser_view(2));
+        let file = tab.update(cx, |p, _| p.loads("a.zip"));
+        drop(tab);
+        cx.run_until_parked();
+        let opener = view.update(cx, |ws, _| {
+            assert_eq!((ws.tabs.count(), ws.active), (1, 1));
+            ws.browser_view(1)
+        });
+        assert!(!file.ended.get(), "it goes on");
+        let told = |cx: &mut VisualTestContext| opener.update(cx, |p, _| p.told_of_loads());
+        assert_eq!(told(cx).len(), 1);
+
+        opener.update(cx, |p, _| p.hidden = true);
+        file.state.set(State::Done);
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(told(cx), ["a.zip Downloaded"]);
+        view.update(cx, |ws, _| {
+            let said = ws.messages.stack.visible();
+            assert_eq!((said[0].title.as_str(), said[0].line.as_str()), ("Downloaded", "a.zip"));
+            assert_eq!(ws.open_pane_of(&layout::leaf_id(1)), Some(1));
+        });
     }
 
     /// #513: a local page is what the agent built, so the agents finishing never stops it.

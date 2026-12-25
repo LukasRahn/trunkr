@@ -1,5 +1,5 @@
 //! The strips under a browser pane's bar, each one line on the bar's ground: what the page asks,
-//! and "Find on page". They are the app's own drawing, never over the page's, so a page cannot
+//! the pop-up it did not get, "Find on page" and its downloads. They are the app's own drawing, never over the page's, so a page cannot
 //! paint one; and they take no more of a small pane than leaves the page [`STAGE_LEAST`].
 
 use trunkr_ui::plain_font;
@@ -26,7 +26,7 @@ pub(super) struct Found {
     pub of: usize,
 }
 
-fn strip(t: &ChromeTheme) -> Div {
+pub(super) fn strip(t: &ChromeTheme) -> Div {
     div()
         .flex_none()
         .flex()
@@ -56,13 +56,18 @@ impl BrowserPane {
         };
         let asks = self.asking.front().is_some_and(|ask| !ask.is_card()) && fits();
         let question = asks.then(|| self.render_question(window, cx));
+        let blocked = (self.has_blocked() && fits()).then(|| self.render_blocked(t, cx));
         let find = (self.finding && fits()).then(|| self.render_find(room.width.into(), t, cx));
+        let rows = (0..self.downloads.strips(usize::MAX).len()).take_while(|_| fits()).count();
+        let downloads = self.render_downloads(room.width.into(), rows, t, cx);
         div()
             .size_full()
             .flex()
             .flex_col()
             .children(question)
+            .children(blocked)
             .children(find)
+            .children(downloads)
             .child(self.render_stage(room.width.into(), t, window, cx))
     }
 
@@ -143,7 +148,7 @@ impl BrowserPane {
 
     /// "Find on page": its strip opens under the bar and takes the keys, its last text selected.
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shown.url.is_empty() {
+        if self.shown.url.is_empty() || self.popup.is_some() {
             return;
         }
         self.finding = true;

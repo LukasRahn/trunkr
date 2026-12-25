@@ -528,7 +528,8 @@ impl Workspace {
 
     /// The open pane with leaf id `leaf`.
     pub(super) fn open_pane_of(&self, leaf: &str) -> Option<PaneId> {
-        layout::pane_of(leaf).filter(|id| self.panes.contains_key(id))
+        layout::pane_of(leaf)
+            .filter(|id| self.panes.contains_key(id) || self.browser_view_of(*id).is_some())
     }
 
     /// A notification, a message or a row of the bell about the pane with leaf id `leaf` was clicked:

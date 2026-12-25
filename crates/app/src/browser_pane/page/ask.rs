@@ -44,8 +44,8 @@ fn asked_for(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<Permission> {
 /// Camera, microphone, location and the clipboard are asked for, over a connection nobody reads
 /// along on; autoplay is allowed (a feed starts the next video on a wheel swipe, no gesture), and
 /// every other kind refused. Nothing of it is the profile's to keep.
-pub(super) fn permissions(webview: &ICoreWebView2, guard: &Rc<Guard>) -> Done {
-    let judge = guard.clone();
+pub(super) fn permissions(webview: &ICoreWebView2, guard: &Rc<Guard>, load: &Rc<Load>) -> Done {
+    let (judge, load) = (guard.clone(), load.clone());
     let handler = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         unsafe {
@@ -56,6 +56,11 @@ pub(super) fn permissions(webview: &ICoreWebView2, guard: &Rc<Guard>) -> Done {
             }
             args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
             args.cast::<ICoreWebView2PermissionRequestedEventArgs3>()?.SetSavesInProfile(false)?;
+            // A page that starts one file after another; a click in it still gets the next.
+            let files = kind == COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS;
+            if files && load.was_file() {
+                judge.was_file();
+            }
             let from = text_of(|v| args.Uri(v))?;
             let safe = from.starts_with("https:") || is_here(&from);
             let Some(kind) = asked_for(kind).filter(|_| safe) else { return Ok(()) };
