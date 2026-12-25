@@ -25,6 +25,8 @@ pub(super) struct AddAccountForm {
     key: Entity<TextField>,
     api_key: bool,
     problem: Problem,
+    /// A key could be kept: this device has secure storage.
+    keystore: bool,
     /// The account the dialog added: its id, its name, and whether it is a login.
     added: Option<(String, String, bool)>,
     /// The dialog this is in.
@@ -44,6 +46,7 @@ impl AddAccountForm {
             key: field("sk-ant-\u{2026}", true, cx),
             api_key: false,
             problem: Problem::default(),
+            keystore: super::keystore::available(cx),
             added: None,
             card: None,
         }
@@ -103,7 +106,11 @@ impl Render for AddAccountForm {
                     .child(div().flex_1().child(label("Name")).child(self.name.clone()))
                     .children(kind),
             )
-            .when(api, |d| d.child(div().child(label("API key")).child(self.key.clone())))
+            .when(api, |d| {
+                let line = "No secure storage: a key cannot be kept";
+                let missing = super::keystore::under_field(self.keystore, line, &t);
+                d.child(div().child(label("API key")).child(self.key.clone()).children(missing))
+            })
             .child(
                 div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child(note),
             )

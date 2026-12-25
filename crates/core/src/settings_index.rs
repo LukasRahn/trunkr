@@ -40,6 +40,13 @@ pub const NEEDS_YOU: &str = "When an agent needs you";
 const PERMISSIONS: Option<&str> =
     Some("How much it does without asking, in panes that start from now on.");
 
+/// Settings › Account's row that unfolds what this device syncs, and the section of the rows in it.
+pub const SYNC_AREAS: &str = "set-sync-areas";
+pub const SYNC_AREAS_IN: &str = "Sync \u{b7} What this device syncs";
+
+/// Settings › Servers' part with the port forwards, and its rows' section.
+pub const FORWARDS: &str = "Port forwards";
+
 /// The page a row names that is no page of Settings: the window's Library.
 pub const LIBRARY: &str = "Library";
 
@@ -66,8 +73,8 @@ pub const ROWS: &[Row] = &[
         "Shell & rendering",
         "set-zoom",
         "Zoom",
-        Some("Ctrl/Cmd + and \u{2212} zoom."),
-        Some("Global affects every pane; Per pane only the focused one."),
+        Some("What Ctrl/Cmd + and \u{2212} change."),
+        Some("Global changes every pane, Per pane only the focused one."),
     ),
     row(
         "Terminal",
@@ -84,17 +91,9 @@ pub const ROWS: &[Row] = &[
         "Keep terminals running",
         Some("When Trunkr quits."),
         Some(
-            "Ask asks at each quit. Kept terminals run on until you close their pane, and the next \
-             start shows them again. On this device only.",
+            "Kept terminals run on, and the next start shows them again. The button ends all \
+             terminals now, the ones no tab shows too.",
         ),
-    ),
-    row(
-        "Terminal",
-        "Shell & rendering",
-        "set-end-terminals",
-        "End all terminals",
-        Some("Every kept terminal, the ones no tab shows too."),
-        None,
     ),
     row(
         "Terminal",
@@ -103,20 +102,19 @@ pub const ROWS: &[Row] = &[
         "Wheel in full-screen apps",
         Some("For apps that don't take the mouse."),
         Some(
-            "E.g. tmux without \"set -g mouse on\". Arrow keys suit vim and less. Page Up/Down \
-             lets Claude Code scroll its history inside tmux.",
+            "Arrow keys suit vim and less. Page Up/Down lets Claude Code scroll its history \
+             inside tmux.",
         ),
     ),
     row(
         "Terminal",
         "Clipboard",
         "set-autocopy",
-        "Auto-copy on select & right-click paste",
+        "Copy on select, paste on right-click",
         None,
         Some(
-            "Copies the mouse selection and pastes on right-click. Off lets the app (Claude Code, \
-             codex, \u{2026}) copy on its own, and right-click paste stops. Keyboard copy/paste \
-             always works.",
+            "Off lets the app in the pane copy on its own, and a right-click no longer pastes. \
+             Copying and pasting with the keyboard always works.",
         ),
     ),
     row(
@@ -125,11 +123,7 @@ pub const ROWS: &[Row] = &[
         "set-warn-multiline",
         "Ask before pasting multiple lines",
         None,
-        Some(
-            "Each line is sent with Enter: a shell runs them, an agent takes each as a prompt. A \
-             single line with a trailing newline is not asked about, unless it holds control \
-             keys (Esc, Ctrl+\u{2026}).",
-        ),
+        Some("Each line is sent with Enter: a shell runs them, an agent takes each as a prompt."),
     ),
     row(
         "Terminal",
@@ -137,9 +131,7 @@ pub const ROWS: &[Row] = &[
         "set-startcmd",
         "Run on open",
         Some("Typed into every new local terminal, one line each."),
-        Some(
-            "Ctrl/Cmd+Enter applies, and so does closing Settings. Mode: Claude Code's permission mode.",
-        ),
+        Some("Ctrl/Cmd+Enter applies it, and so does closing Settings."),
     ),
     // Appearance
     row("Appearance", "Theme", "set-theme", "Theme", None, None),
@@ -148,16 +140,24 @@ pub const ROWS: &[Row] = &[
         "Theme",
         "set-theme-folder",
         "Theme files",
-        None,
-        Some("Your own themes, one JSON file each. AGENTS.md there says how to write one."),
+        Some("Your own themes, one file each."),
+        Some("AGENTS.md in the folder says how to write one."),
     ),
     row(
         "Appearance",
-        "Theme",
+        "Panes and title bar",
         "set-framesize",
-        "Frame size",
-        Some("Pane header height, text size, and pane padding."),
+        "Pane headers",
+        Some("Compact, normal or large."),
         None,
+    ),
+    row(
+        "Appearance",
+        "Panes and title bar",
+        "set-cat",
+        "Title-bar cat",
+        Some("She walks along the title bar and reacts to your agents."),
+        Some("Click to pet her. Her sounds are in this row's menu, or right-click her."),
     ),
     row(
         "Appearance",
@@ -165,39 +165,25 @@ pub const ROWS: &[Row] = &[
         "set-motion",
         "Animations",
         Some("Fades and slides."),
-        Some(
-            "System follows the OS setting for reduced motion (Windows: Animation effects). Off \
-             shows everything at once.",
-        ),
+        Some("System follows the reduced motion setting of your computer."),
     ),
     row("Appearance", "Motion", "set-motion-speed", "Speed", None, None),
-    row(
-        "Appearance",
-        "Title-bar cat",
-        "set-cat",
-        "Title-bar cat",
-        Some("Lives in the title bar."),
-        Some(
-            "Click to pet her, right-click to mute or hide her. She reacts to your agents and \
-             your typing, and never covers a button.",
-        ),
-    ),
-    row(
-        "Appearance",
-        "Title-bar cat",
-        "set-cat-sound",
-        "Cat sounds",
-        Some("A short meow, rarely."),
-        Some("Quiet too while the agents' sounds are off."),
-    ),
     // Keyboard
     row(
         "Keyboard",
         "",
         "set-panemod",
         "Pane keys",
-        Some("Modifier for pane shortcuts."),
-        Some("Sets the default pane keys. Any single shortcut below can still be changed."),
+        Some("The modifier of the pane shortcuts."),
+        Some("Any single shortcut below can still be changed."),
+    ),
+    row(
+        "Keyboard",
+        "",
+        "set-chord-hints",
+        "Shortcut hints",
+        Some("While you hold a modifier key."),
+        Some("Hold Alt or Ctrl (Cmd on macOS), and the shortcut you type shows big at the bottom."),
     ),
     row(
         "Keyboard",
@@ -206,21 +192,8 @@ pub const ROWS: &[Row] = &[
         "Reset all",
         None,
         Some(
-            "Click a shortcut to change it: press the new keys, Backspace removes it, Escape \
-             cancels. Shortcuts the system owns (Alt+F4, Win, Cmd+Tab \u{2026}) cannot be used. \
-             Ctrl+letter is a terminal control code and Ctrl+Alt is AltGr; both ask first. Kept \
-             per device, not synced.",
-        ),
-    ),
-    row(
-        "Keyboard",
-        "",
-        "set-chord-hints",
-        "Shortcut hints while holding a modifier",
-        None,
-        Some(
-            "Hold Alt / Ctrl (Cmd on macOS) and a Trunkr chord you type is shown big at the \
-             bottom. Keys Trunkr does not use go to the pane and show nothing.",
+            "Click a shortcut to change it: press the new keys, Backspace removes it, Esc \
+             cancels. Shortcuts stay on this device.",
         ),
     ),
     // Agents: the default and the limit, each agent's own part, the others.
@@ -250,7 +223,7 @@ pub const ROWS: &[Row] = &[
         "set-new-panes-claude",
         "New panes use",
         None,
-        Some("One of your Claude accounts. A saved workspace can set its own."),
+        Some("One of your Claude accounts. A saved tab can have its own."),
     ),
     row("Agents", "Claude Code", "set-account-add-claude", "Add account", None, None),
     row("Agents", "Codex", "set-permissions-codex", "Permissions", None, PERMISSIONS),
@@ -296,11 +269,8 @@ pub const ROWS: &[Row] = &[
         NEEDS_YOU,
         "set-pulse-2",
         "Messages for agents",
-        Some("When one needs you or is done."),
-        Some(
-            "At the top right when an agent in another pane needs you or is done. Off: only the \
-             bell shows it.",
-        ),
+        Some("At the top right, when one needs you or is done."),
+        Some("Off: only the bell shows it."),
     ),
     // Sounds (#758): the switch, then each sound's own file.
     row(
@@ -308,11 +278,8 @@ pub const ROWS: &[Row] = &[
         NEEDS_YOU,
         "set-sounds",
         "Sounds",
-        Some("When one needs you or is done."),
-        Some(
-            "A short sound when an agent needs you, and when one finishes in a pane you are not \
-             looking at.",
-        ),
+        Some("When one needs you, or is done where you are not looking."),
+        None,
     ),
     row(
         "Agents",
@@ -334,12 +301,9 @@ pub const ROWS: &[Row] = &[
         "Agents",
         NEEDS_YOU,
         "set-resume-sessions",
-        "Resume agent sessions",
-        None,
-        Some(
-            "At start, each restored pane goes on with the conversation its Claude Code, Codex or \
-             OpenCode was in, instead of starting fresh. Needs agent status. Local panes only.",
-        ),
+        "Resume conversations",
+        Some("At start, each pane goes on where its agent was."),
+        Some("Claude Code, Codex and OpenCode, in local panes. Needs agent status."),
     ),
     // Agent tools
     row(
@@ -347,13 +311,11 @@ pub const ROWS: &[Row] = &[
         "",
         "set-agent-tools",
         "Agent tools",
-        Some("Agents can ask Trunkr for things"),
+        Some("Agents can ask Trunkr for things."),
         Some(
-            "Agents in Trunkr's panes can ask Trunkr for things through an MCP server. \
-             Whatever changes something asks you on a card first. Off: new panes get no tools, \
-             and calls from the open ones are refused. Programs running in a pane can read the \
-             passwords and keys Trunkr stores: Ask and Allow guard only what agents ask \
-             Trunkr for.",
+            "Off: new panes get no tools, and calls from the open ones are refused. Programs \
+             running in a pane can read the passwords and keys Trunkr stores: Ask and Allow guard \
+             only what agents ask Trunkr for.",
         ),
     ),
     row(
@@ -361,7 +323,7 @@ pub const ROWS: &[Row] = &[
         "",
         "set-agent-tools-all",
         "All tools",
-        Some("Ask first, or allow without asking"),
+        Some("Ask first, or allow without asking."),
         Some(ALLOW_ALL_INFO),
     ),
     row("Agent tools", "Agents", "set-tools-claude", "Claude Code", None, None),
@@ -371,11 +333,10 @@ pub const ROWS: &[Row] = &[
         "Agents",
         "set-codex",
         "Codex",
-        Some("Once, in its config"),
+        Some("Added once, to its config."),
         Some(
-            "Codex finds tools only in its own config: this adds one entry to its config.toml. \
-             In a Trunkr pane Codex can then ask Trunkr for things; elsewhere the entry offers \
-             nothing.",
+            "This adds one entry to Codex's config.toml, with which Codex can ask Trunkr for \
+             things. Outside Trunkr's panes the entry offers nothing.",
         ),
     ),
     // The Library: a page of the window, which a search only leads to.
@@ -387,27 +348,26 @@ pub const ROWS: &[Row] = &[
         Some("MCP servers, skills and plugins for your agents."),
         None,
     ),
-    // SSH
+    // Servers
     row(
-        "SSH",
-        "Profiles",
+        "Servers",
+        "SSH profiles",
         "set-ssh-add",
         "Add profile",
-        Some("Hosts from ~/.ssh/config are offered automatically."),
-        Some("A stored password is encrypted with the OS keychain."),
+        Some("Hosts from ~/.ssh/config are offered as they are."),
+        Some("A stored password is encrypted with the keychain of your computer."),
     ),
     row(
-        "SSH",
+        "Servers",
         "Groups",
         "set-sshgrp-add",
         "Add group",
-        Some("Several profiles at once."),
-        Some("Pick a group in the new-workspace wizard and it opens one pane per profile."),
+        Some("Several SSH profiles at once."),
+        Some("Pick a group for a new tab, and it opens one pane per profile."),
     ),
-    // Port forwards
     row(
-        "Port forwards",
-        "",
+        "Servers",
+        FORWARDS,
         "set-pf-restore",
         "Restore port forwards at start",
         None,
@@ -416,104 +376,123 @@ pub const ROWS: &[Row] = &[
              device stays off.",
         ),
     ),
-    // Trunkr account: signed out, then signed in.
-    row("Trunkr account", "", "set-account-signedout", "Not signed in", None, None),
+    // Account: the Trunkr account, signed out, then signed in.
     row(
+        "Account",
         "Trunkr account",
-        "",
+        "set-account-signedout",
+        "Not signed in",
+        Some("With an account your settings sync, and the leaderboard can list you."),
+        None,
+    ),
+    row(
+        "Account",
+        "Trunkr account",
         "set-account-confirm",
         "Confirm your address",
         Some("Click the link in the mail we sent you."),
-        Some("Settings Sync needs a confirmed address."),
+        Some("Sync needs a confirmed address."),
     ),
-    row("Trunkr account", "", "set-account-username-change", "Change name\u{2026}", None, None),
     row(
+        "Account",
         "Trunkr account",
-        "",
+        "set-account-username-change",
+        "Change name\u{2026}",
+        None,
+        None,
+    ),
+    row(
+        "Account",
+        "Trunkr account",
+        "set-account-premium",
+        "Premium",
+        Some("Sync, for now."),
+        Some("Every account has it during the alpha. After it, a code gives it."),
+    ),
+    row(
+        "Account",
+        "Trunkr account",
         "set-account-leaderboard",
         "Show me on the public leaderboard",
         Some("Username and active time, on the website."),
         None,
     ),
     row(
+        "Account",
         "Trunkr account",
-        "",
-        "set-account-premium",
-        "Premium",
-        Some("Settings Sync, for now."),
-        Some("Every account has it during the alpha. After it, a code gives it."),
-    ),
-    row(
-        "Trunkr account",
-        "",
         "set-totp",
         "Two-factor authentication",
         Some("A code from an authenticator app at sign-in."),
         Some("A stolen password is then not enough on its own. Backup codes cover a lost phone."),
     ),
     row(
+        "Account",
         "Trunkr account",
-        "",
         "set-account-methods",
         "Sign-in methods",
         Some("Password, Google and others."),
-        Some("Add or remove a way to sign in, set or change the password."),
+        None,
     ),
     row(
+        "Account",
         "Trunkr account",
-        "",
         "set-account-devices",
         "Devices",
         Some("Where this account is signed in."),
-        Some("Sign out a device you no longer use."),
+        None,
     ),
     row(
+        "Account",
         "Trunkr account",
-        "",
         "set-account-logout",
         "Log out",
         Some("Signs this device out. Sync pauses."),
         None,
     ),
     row(
+        "Account",
         "Trunkr account",
-        "",
         "set-account-delete",
         "Delete account",
         Some("Deletes the account and everything stored with it."),
-        Some(
-            "Synced settings, two-factor, linked sign-ins and the leaderboard entry go with it. \
-             The settings on your devices stay.",
-        ),
+        Some("The settings on your devices stay."),
     ),
     // Sync: which rows show goes by the sync's state.
     row(
+        "Account",
         "Sync",
-        "",
         "set-sync-trust",
         "Trust this device",
-        Some("Unlock sync automatically on next launch."),
+        Some("Sync unlocks by itself at the next start."),
         None,
     ),
     row(
+        "Account",
         "Sync",
-        "",
-        "set-sync-areas",
-        "Sync on this device",
+        "set-sync-disable",
+        "Disable sync",
+        Some("On this device. The others go on."),
+        None,
+    ),
+    row(
+        "Account",
+        "Sync",
+        SYNC_AREAS,
+        "What this device syncs",
         None,
         Some("Off: this device neither sends nor takes it. Other devices keep syncing it."),
     ),
     // Its area rows (#395), labelled as `trunkr_sync::report::Area::label` names them.
-    row("Sync", "", "set-sync-area-settings", "Settings", None, None),
-    row("Sync", "", "set-sync-area-workspaces", "Workspaces", None, None),
-    row("Sync", "", "set-sync-area-claude-accounts", "Claude accounts", None, None),
-    row("Sync", "", "set-sync-area-claude-logins", "Claude logins", None, None),
-    row("Sync", "", "set-sync-area-ssh-profiles", "SSH profiles", None, None),
-    row("Sync", "", "set-sync-area-ssh-groups", "SSH groups", None, None),
-    row("Sync", "", "set-sync-area-favorites", "Favorites", None, None),
+    row("Account", SYNC_AREAS_IN, "set-sync-area-settings", "Settings", None, None),
+    row("Account", SYNC_AREAS_IN, "set-sync-area-workspaces", "Projects", None, None),
+    row("Account", SYNC_AREAS_IN, "set-sync-area-claude-accounts", "Claude accounts", None, None),
+    row("Account", SYNC_AREAS_IN, "set-sync-area-claude-logins", "Claude logins", None, None),
+    row("Account", SYNC_AREAS_IN, "set-sync-area-ssh-profiles", "SSH profiles", None, None),
+    row("Account", SYNC_AREAS_IN, "set-sync-area-ssh-groups", "SSH groups", None, None),
+    row("Account", SYNC_AREAS_IN, "set-sync-area-favorites", "Favorites", None, None),
     row(
-        "Sync",
-        "",
+        "Account",
+        SYNC_AREAS_IN,
         "set-sync-area-theme-files",
         "Theme files",
         None,
@@ -521,51 +500,47 @@ pub const ROWS: &[Row] = &[
     ),
     // Discord
     row(
+        "Account",
         "Discord",
-        "Rich Presence",
         "set-discord-presence",
         "Show Trunkr in my Discord status",
-        None,
-        Some(
-            "Shows the number of tabs, panes and working agents, and how long Trunkr has been \
-             open. Needs the Discord app running on this computer.",
-        ),
+        Some("How many tabs, panes and agents, and since when."),
+        Some("Needs the Discord app on this computer. Everyone who sees your profile sees it."),
     ),
     row(
+        "Account",
         "Discord",
-        "Rich Presence",
         "set-discord-workspace",
-        "Show workspace name",
+        "Show the project's name",
         None,
-        Some(
-            "Adds the name of the workspace you are in. Everyone who can see your Discord profile \
-             sees it.",
-        ),
+        Some("Everyone who sees your Discord profile sees the project you are in."),
     ),
     row(
+        "Account",
         "Discord",
-        "Rich Presence",
         "set-discord-tokens",
         "Show tokens",
         None,
         Some(
-            "Adds the tokens you used with Claude Code in the last 30 days. Everyone who can see \
-             your Discord profile sees it.",
+            "The tokens you used with Claude Code in the last 30 days, for everyone who sees your \
+              Discord profile.",
         ),
     ),
-    row("Discord", "Rich Presence", "set-discord-status", "Discord status", None, None),
+    row(
+        "Account",
+        "Discord",
+        "set-discord-status",
+        "Discord status",
+        None,
+        Some(
+            "Connected, but nothing shows? In Discord, open Settings \u{2192} Activity Privacy \
+             and turn on sharing your detected activity.",
+        ),
+    ),
     // Updates & help
     row("Updates & help", "Updates", "set-version", "Version", None, None),
     row("Updates & help", "Updates", "set-update", "Update", None, None),
     row("Updates & help", "Help", "set-whats-new", "What's new", Some("Release notes."), None),
-    row(
-        "Updates & help",
-        "Help",
-        "set-tour-replay",
-        "Welcome tour",
-        Some("Replay the walkthrough."),
-        None,
-    ),
     row(
         "Updates & help",
         "Help",
@@ -638,5 +613,48 @@ mod tests {
         assert!(ids("no such words anywhere").is_empty());
         assert_eq!(ids("codex add")[0], "set-account-add-codex", "a section and a label");
         assert_eq!(ids("claude accounts")[0], "set-new-panes-claude", "a phrase first");
+    }
+
+    /// A page that is none anymore, and a row that went into another one, is still found by its old
+    /// name, on the page that has it now.
+    #[test]
+    fn a_former_pages_name_still_finds_its_rows() {
+        for (old, page) in [
+            ("Claude accounts", "Agents"),
+            ("Agent status", "Agents"),
+            ("Notifications", "Agents"),
+            ("SSH", "Servers"),
+            ("Port forwards", "Servers"),
+            ("Trunkr account", "Account"),
+            ("Sync", "Account"),
+            ("Discord", "Account"),
+            ("Cat sounds", "Appearance"),
+            ("all terminals", "Terminal"),
+        ] {
+            assert!(search(old).iter().any(|r| r.page == page), "{old} finds nothing on {page}");
+        }
+    }
+
+    /// An ⓘ says in two sentences what the user can do about it. All tools' is a list of what each
+    /// answer means, and Agent tools' ends with what it does not guard: both are there for safety.
+    #[test]
+    fn an_info_text_is_short() {
+        let whole = ["set-agent-tools", "set-agent-tools-all"];
+        for r in ROWS.iter().filter(|r| !whole.contains(&r.id)) {
+            let tip = r.tip.unwrap_or_default();
+            let sentences = tip.split(". ").filter(|s| !s.is_empty()).count();
+            assert!(sentences <= 2 && tip.len() <= 170, "{}: {tip}", r.id);
+        }
+    }
+
+    /// The words that left the app (`project`, `tab`, `shortcut` and `agent status` took their place).
+    #[test]
+    fn the_rows_use_the_apps_words() {
+        for r in ROWS {
+            let text = [r.label, r.desc.unwrap_or_default(), r.tip.unwrap_or_default()].join(" ");
+            for gone in ["workspace", "session", "chord", "pulse", "frame", "in-app"] {
+                assert!(!text.to_lowercase().contains(gone), "{}: {gone}", r.id);
+            }
+        }
     }
 }

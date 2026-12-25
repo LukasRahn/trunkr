@@ -1,7 +1,9 @@
 //! Settings › Appearance: the theme and the theme files, the panes' headers, motion, the title-bar cat
 //! and the gallery's themes.
 
-use gpui::{App, Context, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px,
+};
 use serde_json::{Value, json};
 use trunkr_core::cat as title_cat;
 use trunkr_core::chrome::ChromeTheme;
@@ -10,9 +12,9 @@ use trunkr_core::frame_size::FrameSize;
 use trunkr_core::palette::ThemeId;
 use trunkr_core::theme_file::Palette;
 use trunkr_ui::motion::{self, Motion};
-use trunkr_ui::{Button, Select, SelectEvent, Size, toast_refused};
+use trunkr_ui::{Button, MenuItem, Select, SelectEvent, Size, toast_refused};
 
-use super::rows::{card, eyebrow, icheck, irow, seg};
+use super::rows::{card, heading, icheck, irow, more, seg};
 use super::{SettingsPanel, config_of, set_setting, setting, setting_value, theme_history};
 
 /// A row of the Theme select (#815): a built-in theme, or a theme file by its id.
@@ -125,56 +127,59 @@ impl SettingsPanel {
                     .on_press(|_, window, cx| open_theme_folder(window, cx)),
                 t,
             ),
-            irow(
-                "set-framesize",
-                seg("set-framesize", &FRAMES.map(|(l, f)| (l, f == frame)), t, |i, cx| {
-                    set_setting(cx, "frameSize", json!(FRAMES[i].1.as_str()))
-                }),
-                t,
-            ),
         ];
-        // Motion (#192): its two settings.
+        let mut panes = vec![irow(
+            "set-framesize",
+            seg("set-framesize", &FRAMES.map(|(l, f)| (l, f == frame)), t, |i, cx| {
+                set_setting(cx, "frameSize", json!(FRAMES[i].1.as_str()))
+            }),
+            t,
+        )];
+        if Flags::this_build().title_bar_cat {
+            panes.push(cat_row(cx));
+        }
+        // Motion (#192): whether anything moves, and while it does, how fast.
         let now = Motion::from_settings(config_of(cx).and_then(|c| c.get("settings")));
         let modes = motion::Mode::ALL.map(|m| (m.label(), m == now.mode));
         let speeds = motion::Speed::ALL.map(|s| (s.label(), s == now.speed));
-        let motion_rows = vec![
-            irow(
-                "set-motion",
-                seg("set-motion", &modes, t, |i, cx| {
-                    set_setting(cx, motion::MODE_KEY, json!(motion::Mode::ALL[i].id()))
-                }),
-                t,
-            ),
-            irow(
+        let mut motion_rows = vec![irow(
+            "set-motion",
+            seg("set-motion", &modes, t, |i, cx| {
+                set_setting(cx, motion::MODE_KEY, json!(motion::Mode::ALL[i].id()))
+            }),
+            t,
+        )];
+        if motion::moving(cx) {
+            motion_rows.push(irow(
                 "set-motion-speed",
                 seg("set-motion-speed", &speeds, t, |i, cx| {
                     set_setting(cx, motion::SPEED_KEY, json!(motion::Speed::ALL[i].id()))
                 }),
                 t,
-            ),
-        ];
-        // The title-bar cat (#748, flag `TITLE_BAR_CAT`): her switch, her sound under it.
-        let cat_rows = Flags::this_build().title_bar_cat.then(|| {
-            let on = setting(cx, title_cat::KEY, true);
-            let sound = setting(cx, title_cat::SOUND_KEY, true);
-            vec![
-                icheck("set-cat", on, |on, _, cx| set_setting(cx, title_cat::KEY, json!(on)))
-                    .into_any_element(),
-                icheck("set-cat-sound", sound, |on, _, cx| {
-                    set_setting(cx, title_cat::SOUND_KEY, json!(on))
-                })
-                .under(on)
-                .into_any_element(),
-            ]
-        });
+            ));
+        }
         div()
-            .child(eyebrow("Theme", true, t))
+            .child(heading("Theme", true, t))
             .child(card(rows, t))
-            .child(eyebrow("Motion", false, t))
+            .child(heading("Panes and title bar", false, t))
+            .child(card(panes, t))
+            .child(heading("Motion", false, t))
             .child(card(motion_rows, t))
-            .when_some(cat_rows, |d, rows| {
-                d.child(eyebrow("Title-bar cat", false, t)).child(card(rows, t))
-            })
             .children(self.gallery.clone())
     }
+}
+
+/// The title-bar cat (#748, flag `TITLE_BAR_CAT`): her switch, and in the row's menu her sounds.
+fn cat_row(cx: &App) -> AnyElement {
+    let on = setting(cx, title_cat::KEY, true);
+    let sounds = |cx: &App| {
+        let sounds = setting(cx, title_cat::SOUND_KEY, true);
+        let turn = move |_: &mut Window, cx: &mut App| {
+            set_setting(cx, title_cat::SOUND_KEY, json!(!sounds))
+        };
+        vec![MenuItem::item("Cat sounds", turn).current(sounds)]
+    };
+    icheck("set-cat", on, |on, _, cx| set_setting(cx, title_cat::KEY, json!(on)))
+        .beside(on.then(|| more("set-cat-more", sounds)))
+        .into_any_element()
 }

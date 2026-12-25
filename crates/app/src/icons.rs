@@ -299,10 +299,6 @@ pub const NAV_SSH: &[u8] = nav_icon!(
     r#"<rect x="1.5" y="9.5" width="13" height="4" rx="1.5"/>"#,
     r#"<path d="M3.5 9.5l1-5a1.5 1.5 0 0 1 1.5-1.2h4a1.5 1.5 0 0 1 1.5 1.2l1 5M4 11.5h.01M6.2 11.5h.01"/>"#
 );
-pub const NAV_DISCORD: &[u8] = nav_icon!(
-    r#"<rect x="1.5" y="4.5" width="13" height="7.5" rx="3.5"/>"#,
-    r#"<path d="M4.75 7v2.5M3.5 8.25H6M10.5 7.6h.01M12 9.1h.01"/>"#
-);
 pub const NAV_ACCOUNT: &[u8] = nav_icon!(
     r#"<circle cx="8" cy="5.5" r="2.8"/>"#,
     r#"<path d="M2.8 13.5c.8-2.6 2.8-3.8 5.2-3.8s4.4 1.2 5.2 3.8"/>"#
@@ -319,14 +315,9 @@ pub const NAV_KEYS: &[u8] = nav_icon!(
     r#"<rect x="1.5" y="4" width="13" height="8" rx="1.5"/>"#,
     r#"<path d="M4 6.8h.01M6.7 6.8h.01M9.3 6.8h.01M12 6.8h.01M5 9.4h6"/>"#
 );
-/// Two opposed arrows: Settings' Port forwards.
+/// Two opposed arrows: the port forwards.
 pub const NAV_FORWARDS: &[u8] =
     nav_icon!(r#"<path d="M2 5.5h11M10.5 3 13 5.5 10.5 8M14 10.5H3M5.5 8 3 10.5 5.5 13"/>"#);
-/// Two arcs that chase each other: Settings' Sync.
-pub const NAV_SYNC: &[u8] = nav_icon!(
-    r#"<path d="M13.5 7a5.5 5.5 0 0 0-10.2-2.2M2.5 9a5.5 5.5 0 0 0 10.2 2.2"/>"#,
-    r#"<path d="M3 2v3h3M13 14v-3h-3"/>"#
-);
 /// A question in a circle: Settings' Updates & help.
 pub const NAV_HELP: &[u8] = nav_icon!(
     r#"<circle cx="8" cy="8" r="6"/>"#,

@@ -1,4 +1,4 @@
-//! Settings › Port forwards (#387, #393): the forward profiles on the left, "New forward" on top
+//! Settings › Servers: the port forwards (#387, #393): the forward profiles on the left, "New forward" on top
 //! and each with its switch; the open one's editor on the right, its kind a heading, its picture
 //! a scene of the way (#690, `port_forward::picture`) with the fields under it, and one sentence
 //! saying what will happen. And the title bar's quick menu, which switches them.
@@ -23,15 +23,18 @@ use trunkr_ui::{
     open_dropdown, toast_refused,
 };
 
-use super::Cat;
+use super::{Cat, card, icheck, more, section};
 use crate::port_forward::picture::{self, Picture, status_colour, status_text};
 use crate::port_forward::{
     OpenPortForwards, PortForwards, PortForwardsMenu, Status, forwards, id_of,
 };
 use crate::workspace::Workspace;
 
+/// The section, as its heading and a message name it, and where it starts.
+pub(super) const TITLE: &str = trunkr_core::settings_index::FORWARDS;
+pub(super) const SECTION: &str = "sec-forwards";
 /// The list's width beside the editor.
-const LIST_W: f32 = 210.0;
+const LIST_W: f32 = 232.0;
 /// The list's height before it scrolls: the editor beside or under it stays in reach.
 const LIST_MAX_H: f32 = 360.0;
 /// Narrower than this, the editor goes under the list: its padding around the picture with three
@@ -460,7 +463,7 @@ impl ForwardsEditor {
             .id("pf-list")
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(tokens::SPACE_XS))
             .max_h(px(LIST_MAX_H))
             .overflow_y_scroll();
         for (i, raw) in list.iter().enumerate() {
@@ -472,10 +475,9 @@ impl ForwardsEditor {
             Some(d) => rows.child(unsaved_row(d, t, cx)),
             None if list.is_empty() => rows.child(
                 div()
-                    .px(px(8.0))
-                    .py(px(6.0))
+                    .p(px(tokens::SPACE_SM))
                     .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(t.text_faint))
+                    .text_color(hsla(t.text_dim))
                     .child("No port forwards yet."),
             ),
             None => rows,
@@ -486,9 +488,9 @@ impl ForwardsEditor {
             .flex_none()
             .flex()
             .flex_col()
-            .p(px(8.0))
+            .p(px(tokens::SPACE_MD))
             .child(
-                div().pb(px(6.0)).child(
+                div().pb(px(tokens::SPACE_SM)).child(
                     div()
                         .debug_selector(|| "pf-new".into())
                         .relative()
@@ -575,10 +577,9 @@ fn forward_row(
         .id(("pf-row", i))
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(trunkr_ui::rpx(6.0))
+        .gap(px(tokens::SPACE_SM))
+        .p(px(tokens::SPACE_SM))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .child(
             div()
                 .flex()
@@ -587,14 +588,14 @@ fn forward_row(
                 .min_w(px(0.0))
                 .child(
                     div()
-                        .text_size(px(tokens::UI_FONT_SM))
+                        .text_size(px(tokens::UI_FONT_MD))
                         .text_color(hsla(t.text))
                         .child(cut_text(("pf-name", i), name)),
                 )
                 .child(
                     div()
                         .text_size(px(tokens::UI_FONT_XS))
-                        .text_color(hsla(if usable { t.text_faint } else { t.danger }))
+                        .text_color(hsla(if usable { t.text_dim } else { t.danger }))
                         .child(cut_text(("pf-line", i), line)),
                 ),
         )
@@ -612,13 +613,13 @@ impl ForwardsEditor {
             .flex_col()
             .flex_1()
             .min_w(px(EDITOR_MIN_W))
-            .gap(px(12.0))
+            .gap(px(tokens::SPACE_LG))
             .p(px(14.0));
         let Some(d) = &self.draft else {
             let hint = div()
                 .m_auto()
                 .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_faint))
+                .text_color(hsla(t.text_dim))
                 .child("Pick a forward, or add one.");
             return pane.child(hint);
         };
@@ -667,31 +668,15 @@ impl ForwardsEditor {
     /// The kind as a heading with its sentence; changing it is behind ⋯.
     fn render_head(&self, kind: Kind, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let me = cx.weak_entity();
-        let more = div()
-            .id("pf-more")
-            .debug_selector(|| "pf-more".into())
-            .relative()
-            .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(22.0))
-            .rounded(trunkr_ui::rpx(5.0))
-            .cursor_pointer()
-            .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.text_faint))
-            .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
-            .on_click(move |e: &ClickEvent, window, cx| {
-                let me = me.clone();
-                let pick = move |kind: Kind, _: &mut Window, cx: &mut App| {
-                    let _ = me.update(cx, |e, cx| e.set_kind(kind, cx));
-                };
-                let mut items = vec![MenuItem::Caption("Change kind".into())];
-                items.extend(kind_items(pick, Some(kind)));
-                open_dropdown(window, cx, MenuFamily::Wide, e.position(), items);
-            })
-            .child("\u{22ef}");
+        let kinds = more("pf-more", move |_| {
+            let me = me.clone();
+            let pick = move |kind: Kind, _: &mut Window, cx: &mut App| {
+                let _ = me.update(cx, |e, cx| e.set_kind(kind, cx));
+            };
+            let mut items = vec![MenuItem::Caption("Change kind".into())];
+            items.extend(kind_items(pick, Some(kind)));
+            items
+        });
         div()
             .flex()
             .items_center()
@@ -700,7 +685,7 @@ impl ForwardsEditor {
                 div()
                     .debug_selector(|| "pf-kind-head".into())
                     .flex_none()
-                    .text_size(px(tokens::UI_FONT_SM))
+                    .text_size(px(tokens::UI_FONT_MD))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{} forward", kind.label())),
             )
@@ -708,11 +693,11 @@ impl ForwardsEditor {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(tokens::UI_FONT_XS))
+                    .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.text_dim))
                     .child(cut_text("pf-kind-about", kind.about())),
             )
-            .child(Tip::new("pf-more-tip", "Change kind", more))
+            .child(div().debug_selector(|| "pf-more".into()).child(kinds))
     }
 
     /// The picture (#690): the scene, lit where a field is typed in, and the fields under it in
@@ -823,10 +808,9 @@ fn unsaved_row(d: &Draft, t: &ChromeTheme, cx: &App) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(trunkr_ui::rpx(6.0))
+        .gap(px(tokens::SPACE_SM))
+        .p(px(tokens::SPACE_SM))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
         .bg(hsla(t.bg_active))
         .child(
             div()
@@ -834,11 +818,12 @@ fn unsaved_row(d: &Draft, t: &ChromeTheme, cx: &App) -> AnyElement {
                 .flex_col()
                 .flex_1()
                 .min_w(px(0.0))
+                .text_size(px(tokens::UI_FONT_MD))
                 .child(cut_text("pf-new-name", name.unwrap_or_else(|| "New forward".into())))
                 .child(
                     div()
                         .text_size(px(tokens::UI_FONT_XS))
-                        .text_color(hsla(t.text_faint))
+                        .text_color(hsla(t.text_dim))
                         .child(cut_text("pf-new-line", line)),
                 ),
         )
@@ -926,6 +911,24 @@ impl Render for ForwardsEditor {
     }
 }
 
+/// Settings' section: whether the forwards that were on come back at start, over their list and
+/// editor.
+pub(super) fn render_section(
+    editor: Entity<ForwardsEditor>,
+    t: &ChromeTheme,
+    cx: &App,
+) -> [AnyElement; 3] {
+    let on = crate::config::setting(cx, "restorePortForwards", false);
+    let restore = icheck("set-pf-restore", on, |on, _, cx| {
+        crate::config::set_setting(cx, "restorePortForwards", Value::Bool(on))
+    });
+    [
+        section(SECTION, TITLE, false, t),
+        card(vec![restore.into_any_element()], t).into_any_element(),
+        div().mt(px(tokens::SPACE_SM)).child(editor).into_any_element(),
+    ]
+}
+
 /// The quick menu (#393): every forward, ✓ while it is on, and a click switches it; on the right
 /// where it goes, or its state with a dot while it is neither on nor off. Then a new one and the
 /// editor, both in Settings.
@@ -978,7 +981,7 @@ fn quick_menu(ws: WeakEntity<Workspace>, cx: &App) -> Vec<MenuItem> {
         MenuItem::submenu("New forward", kinds.collect())
     });
     items.push(MenuItem::item("Edit forwards\u{2026}", move |window, cx| {
-        let _ = ws.update(cx, |ws, cx| ws.open_settings_on(Cat::Forwards, window, cx));
+        let _ = ws.update(cx, |ws, cx| ws.open_forwards_page(window, cx));
     }));
     items
 }
@@ -998,9 +1001,9 @@ impl Workspace {
     ) -> AnyElement {
         let list = forwards(cx);
         let edit = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
-            Button::new(id, label).variant(ButtonVariant::Text).on_press(cx.listener(
-                |ws, _: &Pressed, window, cx| ws.open_settings_on(Cat::Forwards, window, cx),
-            ))
+            Button::new(id, label).variant(ButtonVariant::Text).on_press(
+                cx.listener(|ws, _: &Pressed, window, cx| ws.open_forwards_page(window, cx)),
+            )
         };
         let column =
             div().debug_selector(|| "forwards-column".into()).size_full().flex().flex_col();
@@ -1034,7 +1037,12 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Settings › Port forwards (flag `PORT_FORWARDS`): the Ctrl+K picker's entry.
+    /// Settings › Servers, at the port forwards.
+    fn open_forwards_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(Cat::Servers, Some(SECTION), window, cx);
+    }
+
+    /// The port forwards' settings (flag `PORT_FORWARDS`): the Ctrl+K picker's entry.
     pub(crate) fn open_port_forwards(
         &mut self,
         _: &OpenPortForwards,
@@ -1042,14 +1050,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if Flags::this_build().port_forwards {
-            self.open_settings_on(Cat::Forwards, window, cx);
+            self.open_forwards_page(window, cx);
         }
     }
 
     /// "New forward" of the title bar's menu: the editor in Settings with a new forward of
     /// `kind`. One not added yet is shown instead of a second one, and becomes that kind.
     fn new_forward(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings_on(Cat::Forwards, window, cx);
+        self.open_forwards_page(window, cx);
         if let Some(editor) = self.forwards_editor(cx) {
             editor.update(cx, |e, cx| {
                 if e.focus_new(window, cx) {
@@ -1078,14 +1086,14 @@ impl Workspace {
             return;
         }
         if forwards(cx).is_empty() {
-            return self.open_settings_on(Cat::Forwards, window, cx);
+            return self.open_forwards_page(window, cx);
         }
         let items = quick_menu(cx.entity().downgrade(), cx);
         let at = window.mouse_position();
         open_dropdown(window, cx, MenuFamily::Floating, at, items);
     }
 
-    /// The editor of Settings › Port forwards, while Settings is open and that page was shown.
+    /// The port forwards' editor, while Settings is open and its page was shown.
     fn forwards_editor(&self, cx: &App) -> Option<Entity<ForwardsEditor>> {
         self.open.settings.as_ref()?.0.read(cx).forwards.clone()
     }
@@ -1117,7 +1125,7 @@ impl Workspace {
             }
         }
         crate::config::set_setting(cx, "portForwards", list.into());
-        self.open_settings_on(Cat::Forwards, window, cx);
+        self.open_forwards_page(window, cx);
         let (which, state) = test.show.split_once(':').unwrap_or((test.show.as_str(), ""));
         let id = format!("test-{}", if which.is_empty() { "local" } else { which });
         // The state as its picture shows it, with no ssh behind it.
@@ -1207,7 +1215,7 @@ mod tests {
         cx.update(|_, cx| Some(view.read(cx).open.settings.as_ref()?.0.read(cx).cat))
     }
 
-    /// Settings › Port forwards opened, and its editor.
+    /// Settings › Servers opened at the port forwards, and their editor.
     fn editor(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<ForwardsEditor> {
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| ws.open_port_forwards(&OpenPortForwards, window, cx))
@@ -1302,7 +1310,7 @@ mod tests {
         let (view, cx) = main_on(json!([]), cx);
         click_forwards(cx);
         assert!(!menu_open(cx), "a menu with nothing in it");
-        assert_eq!(settings_page(&view, cx), Some(Cat::Forwards));
+        assert_eq!(settings_page(&view, cx), Some(Cat::Servers));
     }
 
     /// #393: "Edit forwards…" and "New forward" open the editor in Settings, in the main window;
@@ -1317,7 +1325,7 @@ mod tests {
         click_forwards(cx);
         // Caption, two forwards, the separator: New forward is row 4, Edit forwards… row 5.
         click("menu-row-5", cx);
-        assert_eq!(settings_page(&view, cx), Some(Cat::Forwards));
+        assert_eq!(settings_page(&view, cx), Some(Cat::Servers));
         assert!(!menu_open(cx));
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
@@ -1331,7 +1339,7 @@ mod tests {
         assert_eq!(settings_page(&view, cx), None, "Settings opened before a kind was picked");
         // Local, Remote, SOCKS.
         click("submenu-row-1", cx);
-        assert_eq!(settings_page(&view, cx), Some(Cat::Forwards));
+        assert_eq!(settings_page(&view, cx), Some(Cat::Servers));
         assert!(!menu_open(cx), "a second question for the kind");
         let editor = cx.update(|_, cx| view.read(cx).forwards_editor(cx)).expect("the editor");
         let new = cx.update(|_, cx| editor.read(cx).draft.as_ref().map(|d| (d.kind, d.id.clone())));
@@ -1567,7 +1575,7 @@ mod tests {
         let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
         cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Terminal, cx)));
         sync(9191, cx);
-        cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Forwards, cx)));
+        cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Servers, cx)));
         assert_eq!(port(&again, cx).as_deref(), Some("9191"));
         // Deleted elsewhere: Save does not add it again.
         cx.update(|_, cx| crate::config::set_setting(cx, "portForwards", json!([])));
@@ -2066,6 +2074,6 @@ mod tests {
         let (view, cx) = main_on(json!([]), cx);
         open_as_pane(&view, cx);
         click("button:forwards-new", cx);
-        assert_eq!(settings_page(&view, cx), Some(Cat::Forwards));
+        assert_eq!(settings_page(&view, cx), Some(Cat::Servers));
     }
 }

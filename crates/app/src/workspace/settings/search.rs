@@ -14,7 +14,7 @@ use trunkr_ui::{HoverLook, hovering, hsla};
 use super::help::notices_file;
 use super::keys::MAC;
 use super::rows::Spots;
-use super::{Cat, SettingsEvent, SettingsPanel, agents};
+use super::{Cat, SettingsEvent, SettingsPanel, agents, tools};
 use crate::workspace::settings_sync;
 
 /// Whether indexed row `id` is on its page now: some show only signed in or out, under a flag,
@@ -31,12 +31,14 @@ pub(super) fn row_shown(id: &str, cx: &App) -> bool {
         | "set-totp"
         | "set-account-logout"
         | "set-account-delete" => signed_in,
-        "set-keep-terminals" | "set-end-terminals" => crate::holders::of(cx).is_some(),
+        "set-keep-terminals" => crate::holders::of(cx).is_some(),
         "set-whats-new" => !trunkr_core::onboarding::CHANGELOG.is_empty(),
         "set-notices" => notices_file().is_some(),
         "set-account-premium" => crate::account::state(cx).premium.is_some(),
-        "set-cat" | "set-cat-sound" => Flags::this_build().title_bar_cat,
+        "set-motion-speed" => trunkr_ui::motion::moving(cx),
+        "set-cat" => Flags::this_build().title_bar_cat,
         "set-library" => Flags::this_build().mcp_library,
+        "set-pf-restore" => Flags::this_build().port_forwards,
         id if id.starts_with("set-sync-") => settings_sync::row_shown(id, cx),
         _ => agents::row_shown(id, cx),
     }
@@ -52,8 +54,8 @@ pub(super) struct Hit {
     pub(super) place: String,
 }
 
-/// What `query` finds among the pages listed now: pages by name and line, then rows by label,
-/// line and ⓘ, then shortcuts by name.
+/// What `query` finds among the pages listed now: pages by name and line, then rows by label, line and
+/// ⓘ, then shortcuts by name and agent tools by either name and what they do.
 pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
     let cats = SettingsPanel::cats(cx);
     let listed = |page: &str| cats.iter().copied().find(|c| c.label() == page);
@@ -64,7 +66,7 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
             cat: Some(cat),
             row: None,
             label: cat.label(),
-            place: cat.group().into(),
+            place: cat.description().into(),
         })
         .collect();
     for r in index::search(query) {
@@ -96,6 +98,17 @@ pub(super) fn hits(query: &str, cx: &App) -> Vec<Hit> {
             ),
         }));
     }
+    if cats.contains(&Cat::Tools) {
+        let found = |(tool, name, line): &&tools::Tool| {
+            tools::tool_listed(tool) && index::matches(query, &[name, line, tool])
+        };
+        hits.extend(tools::tools().filter(found).map(|&(tool, name, _)| Hit {
+            cat: Some(Cat::Tools),
+            row: Some(tool),
+            label: name,
+            place: "Agent tools".into(),
+        }));
+    }
     hits
 }
 
@@ -105,12 +118,16 @@ impl SettingsPanel {
     pub(super) fn go(&mut self, hit: Hit, cx: &mut Context<Self>) {
         self.search.update(cx, |f, cx| f.set_text("", cx));
         let Some(cat) = hit.cat else { return self.leave(SettingsEvent::Library, cx) };
-        self.show_cat(cat, cx);
-        self.reveal = hit.row;
+        // What is folded away is unfolded with it: a sign-in method, a synced area.
+        let area = hit.row.is_some_and(|id| {
+            index::ROWS.iter().any(|r| r.id == id && r.section == index::SYNC_AREAS_IN)
+        });
+        self.sync_open |= area;
+        self.show_at(cat, hit.row, cx);
     }
 
-    /// Row `id` was drawn on the page now shown: into view, with what it belongs to above it, lit
-    /// for a moment.
+    /// Row `id` was drawn on the page now shown: into view, with what it belongs to above it, lit for a
+    /// moment. A section's heading (`sec-…`) goes to the page's top, unlit.
     pub(super) fn reveal_row(
         &mut self,
         id: &'static str,
@@ -120,6 +137,11 @@ impl SettingsPanel {
         let Some(row) = cx.global::<Spots>().at.borrow().get(id).copied() else { return };
         let view = self.scroll.bounds();
         let offset = self.scroll.offset();
+        if id.starts_with("sec-") {
+            let y = offset.y - (row.top() - view.top());
+            self.scroll.set_offset(point(offset.x, y.min(px(0.0))));
+            return cx.notify();
+        }
         if row.top() < view.top() || row.bottom() > view.bottom() {
             let y = offset.y - (row.top() - view.top()) + view.size.height * 0.4;
             self.scroll.set_offset(point(offset.x, y.min(px(0.0))));
@@ -150,10 +172,9 @@ impl SettingsPanel {
         let found = hits(query, cx);
         if found.is_empty() {
             let none = div()
-                .px(px(10.0))
-                .py(px(6.0))
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_faint))
+                .p(px(tokens::SPACE_SM))
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text_dim))
                 .child("No results");
             return vec![none.into_any_element()];
         }
@@ -167,19 +188,23 @@ impl SettingsPanel {
                     .debug_selector(move || format!("set-hit-{i}"))
                     .flex()
                     .flex_col()
-                    .px(px(10.0))
-                    .py(px(5.0))
-                    .rounded(trunkr_ui::rpx(6.0))
+                    .flex_none()
+                    .gap(px(2.0))
+                    .p(px(tokens::SPACE_SM))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
                     .cursor_pointer()
                     .on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.go(hit.clone(), cx)),
                     )
-                    .child(div().text_size(px(tokens::UI_FONT_SM)).child(label))
                     .child(
-                        div()
+                        trunkr_ui::cut_text(("set-hit-name", i), label)
+                            .text_size(px(tokens::UI_FONT_MD))
+                            .text_color(hsla(t.text)),
+                    )
+                    .child(
+                        trunkr_ui::cut_text(("set-hit-place", i), place)
                             .text_size(px(tokens::UI_FONT_XS))
-                            .text_color(hsla(t.text_faint))
-                            .child(place),
+                            .text_color(hsla(t.text_dim)),
                     );
                 let look = HoverLook::bg(Rgba::hexa(0, 0.0), t.hover).fg(t.text_dim, t.text);
                 hovering(("set-hit-look", i), item, look).into_any_element()

@@ -1913,7 +1913,7 @@ impl Workspace {
                 ByHand::Delete => {}
                 ByHand::No => {
                     let said = Message::failed("Account", SIGNED_OUT);
-                    self.say(said.at(Target::Page("Trunkr account")).stays("signed-out"), cx);
+                    self.say(said.at(Target::Page("Account")).stays("signed-out"), cx);
                 }
             }
         }

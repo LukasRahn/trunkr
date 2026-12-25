@@ -9,37 +9,36 @@ use serde_json::{Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::row_of;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, clamp_font_size, clamp_to_range};
-use trunkr_ui::{Button, Size, TextArea, Tip, hsla};
+use trunkr_ui::{Button, ButtonVariant, Size, TextArea, Tip, hsla};
 
-use super::rows::{card, eyebrow, icheck, irow, label_block, seg, spot};
+use super::rows::{card, heading, icheck, irow, label_block, seg, spot};
 use super::{SettingsPanel, set_setting, setting, setting_value};
+use crate::icons;
 use crate::workspace::Workspace;
 
 /// The scrollback choices.
 const SCROLLBACK: [(&str, u64); 4] =
     [("1k", 1_000), ("5k", 5_000), ("10k", 10_000), ("25k", 25_000)];
 
-/// #765: "Keep terminals running" (Ask, Always, Never: the device-local `settings.keepTerminals`)
-/// and "End all terminals", which asks first.
-fn keep_terminal_rows(
-    t: &ChromeTheme,
-    workspace: WeakEntity<Workspace>,
-    cx: &App,
-) -> [AnyElement; 2] {
+/// #765: "Keep terminals running" when Trunkr quits (the device-local `settings.keepTerminals`),
+/// and beside it the button that ends them all, which asks first.
+fn keep_terminals_row(t: &ChromeTheme, workspace: WeakEntity<Workspace>, cx: &App) -> AnyElement {
     use trunkr_core::keep_terminals::{self, KeepTerminals};
-    const CHOICES: [KeepTerminals; 3] =
-        [KeepTerminals::Ask, KeepTerminals::Always, KeepTerminals::Never];
+    const CHOICES: [(&str, KeepTerminals); 3] = [
+        ("Keep", KeepTerminals::Always),
+        ("End", KeepTerminals::Never),
+        ("Ask", KeepTerminals::Ask),
+    ];
     let now = KeepTerminals::of(crate::config::settings(cx));
-    let labels = ["Ask", "Always", "Never"];
-    let picks: Vec<(&str, bool)> =
-        labels.iter().zip(CHOICES).map(|(l, k)| (*l, k == now)).collect();
-    let keep = seg("set-keep-terminals", &picks, t, |i, cx| {
-        set_setting(cx, keep_terminals::KEY, json!(CHOICES[i].id()))
+    let keep = seg("set-keep-terminals", &CHOICES.map(|(l, k)| (l, k == now)), t, |i, cx| {
+        set_setting(cx, keep_terminals::KEY, json!(CHOICES[i].1.id()))
     });
     let end = Button::new("set-end-terminals-button", "End all\u{2026}")
         .size(Size::Compact)
+        .variant(ButtonVariant::Ghost)
         .on_press(move |_, window, cx| ask_end_terminals(&workspace, window, cx));
-    [irow("set-keep-terminals", keep, t), irow("set-end-terminals", end, t)]
+    let both = div().flex().items_center().gap(px(tokens::SPACE_SM)).child(end).child(keep);
+    irow("set-keep-terminals", both, t)
 }
 
 /// "End all terminals?": every kept terminal ends, those no tab shows too, after one confirm. A
@@ -63,11 +62,11 @@ fn ask_end_terminals(workspace: &WeakEntity<Workspace>, window: &mut Window, cx:
 impl SettingsPanel {
     pub(super) fn render_terminal(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         div()
-            .child(eyebrow("Shell & rendering", true, t))
+            .child(heading("Shell & rendering", true, t))
             .child(card(self.shell_rows(t, cx), t))
-            .child(eyebrow("Clipboard", false, t))
+            .child(heading("Clipboard", false, t))
             .child(card(clipboard_rows(cx), t))
-            .child(eyebrow("Startup", false, t))
+            .child(heading("Startup", false, t))
             .child(card(vec![self.startup_block(t, cx)], t))
     }
 
@@ -113,23 +112,24 @@ impl SettingsPanel {
                 t,
             ),
         ];
-        // #765: whether a quit keeps the terminals running, and the way to end them all: in a
-        // run with holders (the flag on, the folder this run's, the holder beside the app).
+        // #765: whether a quit keeps the terminals running, in a run with holders (the flag on, the
+        // folder this run's, the holder beside the app).
         if crate::holders::of(cx).is_some() {
-            rows.splice(4..4, keep_terminal_rows(t, self.workspace.clone(), cx));
+            rows.insert(4, keep_terminals_row(t, self.workspace.clone(), cx));
         }
         rows
     }
 
     /// Terminal's Startup: the command typed into every new local terminal, and its presets.
     fn startup_block(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
-        let mut chips = div().flex().items_center().gap(px(6.0)).mt(px(8.0)).child(
-            div()
-                .mr(px(2.0))
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_faint))
-                .child("Presets"),
-        );
+        let mut chips = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(tokens::SPACE_SM))
+            .mt(px(tokens::SPACE_MD))
+            .text_size(px(tokens::UI_FONT_SM))
+            .child(div().text_color(hsla(t.text_dim)).child("Presets"));
         for (i, command) in ["", "claude", "codex"].into_iter().enumerate() {
             chips = chips.child(
                 div()
@@ -138,7 +138,6 @@ impl SettingsPanel {
                     .py(px(tokens::SPACE_XS))
                     .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
                     .cursor_pointer()
-                    .text_size(px(tokens::UI_FONT_XS))
                     .bg(hsla(t.bg_active))
                     .text_color(hsla(t.text_dim))
                     .hover(|s| s.text_color(hsla(t.text)).bg(hsla(t.button_hover())))
@@ -157,17 +156,15 @@ impl SettingsPanel {
                 .debug_selector(|| "set-startcmd-mode".into())
                 .relative()
                 .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Left))
-                .ml(px(8.0))
                 .max_w(px(260.0))
                 .whitespace_nowrap()
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(px(tokens::SPACE_XS))
                 .px(px(tokens::SPACE_SM))
                 .py(px(tokens::SPACE_XS))
                 .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
                 .cursor_pointer()
-                .text_size(px(tokens::UI_FONT_XS))
                 .bg(hsla(t.bg_active))
                 .text_color(hsla(if mode.is_empty() { t.text_dim } else { t.text }))
                 .hover(|s| s.bg(hsla(t.button_hover())))
@@ -183,12 +180,12 @@ impl SettingsPanel {
                         });
                     }),
                 )
-                .child(div().text_color(hsla(t.text_faint)).child("Mode"))
+                .child(div().text_color(hsla(t.text_dim)).child("Mode"))
                 .child(trunkr_ui::cut_text(
                     (gpui::ElementId::from("set-startcmd-mode"), "value"),
                     trunkr_core::permission_mode::label(mode).to_owned(),
                 ))
-                .child(div().text_color(hsla(t.text_faint)).child("\u{25be}"));
+                .child(icons::icon(icons::CHEVRON, tokens::ICON).text_color(hsla(t.text_dim)));
             chips = chips.child(Tip::new(
                 "set-startcmd-mode-tip",
                 "Claude Code's permission mode",
@@ -196,7 +193,7 @@ impl SettingsPanel {
             ));
         }
         let area = div()
-            .mt(px(10.0))
+            .mt(px(tokens::SPACE_MD))
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 let k = &e.keystroke;
                 if k.key == "enter" && (k.modifiers.control || k.modifiers.platform) {
@@ -207,8 +204,8 @@ impl SettingsPanel {
             .child(self.start_command.clone());
         let r = row_of("set-startcmd");
         let block = div()
-            .px(px(14.0))
-            .py(px(12.0))
+            .px(px(tokens::SPACE_LG))
+            .py(px(tokens::SPACE_MD))
             .child(label_block(r.label, r.desc, r.tip.map(|tip| (r.id, tip)), t))
             .child(area)
             .child(chips);
@@ -321,5 +318,5 @@ fn stepper(size: f64, t: &ChromeTheme) -> Div {
                 )
                 .child(button("set-fontsize-inc", "+", 1.0)),
         )
-        .child(div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_faint)).child("px"))
+        .child(div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child("px"))
 }

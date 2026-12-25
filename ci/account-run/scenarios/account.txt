@@ -57,5 +57,5 @@ type "second-pass-5678"
 keys enter
 # The toast "Account deleted" can be replaced by the sign-out's own at once, so the run waits
 # for the signed-out state; check.mjs reads the delete in api.jsonl.
-wait "No account" 20s
+wait "Not signed in" 20s
 picture deleted

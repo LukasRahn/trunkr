@@ -21,18 +21,16 @@ use trunkr_config::repair::Config;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::Action as KeyAction;
-use trunkr_core::onboarding::secure_storage_notice;
 use trunkr_core::shell::{PaneLaunch, shell_options};
-use trunkr_secrets::SafeStorage;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::{
-    HoverLook, Hovering, ScrollArea, Select, SelectEvent, Size, TextArea, TextField,
-    TextFieldEvent, TextFieldOptions, chrome, hovering, hsla, info_tip, shadow, ui_font,
+    HoverLook, Hovering, IconButton, IconKind, ScrollArea, Select, SelectEvent, Size, TextArea,
+    TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, hovering, hsla, shadow, ui_font,
 };
 use trunkr_update::status::Phase;
 
 use super::{Workspace, keys_back};
-use crate::config::{AppConfig, data_dir, set_setting, setting, setting_value};
+use crate::config::{AppConfig, set_setting, setting, setting_value};
 use crate::icons;
 
 mod account_store;
@@ -44,6 +42,7 @@ pub(super) mod forwards;
 mod gallery_themes;
 mod help;
 mod keys;
+mod keystore;
 mod needs_you;
 mod own_tools;
 mod rows;
@@ -59,7 +58,10 @@ mod tools;
 pub(super) use agents::FAILOVER;
 use appearance::{ThemeRows, theme_rows};
 use rows::Spots;
-pub(super) use rows::{card, check, eyebrow, icheck, irow, row, spot};
+pub(super) use rows::{
+    card, cards, check, fold_box, fold_row, heading, icheck, irow, more, note_row, row, row_box,
+    section, spot, value,
+};
 use search::hits;
 #[cfg(test)]
 pub(super) use tools::seal_allow;
@@ -86,12 +88,24 @@ pub struct RecordKey {
 const CONTEXT: &str = "Settings";
 /// The card's top, from the window's.
 const CARD_TOP: f32 = 44.0;
-/// The header's height, its line under it included.
-const HEAD_H: f32 = 53.0;
+/// The header's height.
+const HEAD_H: f32 = 56.0;
 /// Where the card's header ends, from the window's top, its border included: the agents' cards
 /// at the top right stack under it, clear of its × (#675).
 pub(super) const HEAD_BOTTOM: f32 = CARD_TOP + 1.0 + HEAD_H;
 const SEARCH_CONTEXT: &str = "SettingsSearch";
+/// The card at its widest and highest: a page's rows and their controls stay within one glance.
+const CARD_W: f32 = 1040.0;
+const CARD_H: f32 = 900.0;
+/// The nav's width, and in a card narrower than [`NARROW`] that of both the nav and the page's
+/// edges.
+const NAV_W: f32 = 232.0;
+const NAV_W_NARROW: f32 = 184.0;
+const NARROW: f32 = 760.0;
+/// A page's rows are never wider than this.
+const PAGE_W: f32 = 720.0;
+/// A nav row's height.
+const NAV_ROW_H: f32 = 36.0;
 
 /// Esc and `close`, the chord that opened it (Ctrl+, unless it was moved), close the panel.
 pub fn bindings(close: Option<&str>) -> Vec<KeyBinding> {
@@ -105,7 +119,7 @@ pub fn bindings(close: Option<&str>) -> Vec<KeyBinding> {
     keys
 }
 
-/// A Settings page (#577). In the nav in this order, under their group's caption.
+/// A Settings page (#577). In the nav in this order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Cat {
     Terminal,
@@ -115,32 +129,36 @@ pub(super) enum Cat {
     Agents,
     /// The agent tools (#472), in a build that has them.
     Tools,
-    Ssh,
-    /// Port forward profiles (#387), in a build that has them.
-    Forwards,
-    /// The Trunkr account.
+    /// SSH profiles, their groups, and port forwards.
+    Servers,
+    /// The Trunkr account, Sync and Discord.
     Account,
-    /// Settings Sync, where the sync service runs.
-    Sync,
-    Discord,
-    /// Version, updates, what's new, the tour, a bug report.
+    /// Version, updates, what's new, a bug report.
     Help,
     /// Listed only for an admin.
     Admin,
 }
 
+/// A section the rest of the app leads to: its page, its name as a message gives it
+/// ([`trunkr_pulse::bell::Target::Page`]) and where it starts ([`rows::section`]).
+const SECTIONS: [(Cat, &str, &str); 3] = [
+    (Cat::Servers, forwards::TITLE, forwards::SECTION),
+    (Cat::Account, "Sync", SYNC_SECTION),
+    (Cat::Account, "Discord", discord::SECTION),
+];
+
+/// Where the Account page's Sync starts.
+pub(super) const SYNC_SECTION: &str = "sec-sync";
+
 impl Cat {
-    const ALL: [Cat; 12] = [
+    const ALL: [Cat; 9] = [
         Cat::Terminal,
         Cat::Appearance,
         Cat::Keys,
         Cat::Agents,
         Cat::Tools,
-        Cat::Ssh,
-        Cat::Forwards,
+        Cat::Servers,
         Cat::Account,
-        Cat::Sync,
-        Cat::Discord,
         Cat::Help,
         Cat::Admin,
     ];
@@ -152,11 +170,8 @@ impl Cat {
             Cat::Keys => "Keyboard",
             Cat::Agents => "Agents",
             Cat::Tools => "Agent tools",
-            Cat::Ssh => "SSH",
-            Cat::Forwards => "Port forwards",
-            Cat::Account => "Trunkr account",
-            Cat::Sync => "Sync",
-            Cat::Discord => "Discord",
+            Cat::Servers => "Servers",
+            Cat::Account => "Account",
             Cat::Help => "Updates & help",
             Cat::Admin => "Admin",
         }
@@ -165,29 +180,24 @@ impl Cat {
     /// The line under the page's title.
     fn description(self) -> &'static str {
         match self {
-            Cat::Terminal => "Shell, font and scrolling.",
+            Cat::Terminal => "Shell, font, scrolling and the clipboard.",
             Cat::Appearance => "Theme, size and motion.",
             Cat::Keys => "Shortcuts for panes and the app.",
             Cat::Agents => "Their accounts, what they may do, and how they reach you.",
             Cat::Tools => "What agents can ask Trunkr for.",
-            Cat::Ssh => "Servers and groups of servers.",
-            Cat::Forwards => "Tunnels through your SSH servers.",
-            Cat::Account => "Optional. For Sync and the leaderboard.",
-            Cat::Sync => "Your settings on every device, end-to-end encrypted.",
-            Cat::Discord => "Your Discord status.",
+            Cat::Servers => "SSH servers, groups of them, and port forwards.",
+            Cat::Account => "Your Trunkr account, Sync and Discord.",
             Cat::Help => "Version, updates and help.",
             Cat::Admin => "Accounts and invite codes.",
         }
     }
 
-    /// The nav's caption over this page.
-    fn group(self) -> &'static str {
+    /// The nav's group: a gap stands between two of them.
+    fn group(self) -> u8 {
         match self {
-            Cat::Terminal | Cat::Appearance | Cat::Keys => "General",
-            Cat::Agents | Cat::Tools => "Agents",
-            Cat::Ssh | Cat::Forwards => "Connections",
-            Cat::Account | Cat::Sync => "You",
-            Cat::Discord | Cat::Help | Cat::Admin => "App",
+            Cat::Terminal | Cat::Appearance | Cat::Keys => 0,
+            Cat::Agents | Cat::Tools | Cat::Servers => 1,
+            Cat::Account | Cat::Help | Cat::Admin => 2,
         }
     }
 
@@ -198,11 +208,8 @@ impl Cat {
             Cat::Keys => icons::NAV_KEYS,
             Cat::Agents => icons::NAV_AGENTS,
             Cat::Tools => icons::NAV_TOOLS,
-            Cat::Ssh => icons::NAV_SSH,
-            Cat::Forwards => icons::NAV_FORWARDS,
+            Cat::Servers => icons::NAV_SSH,
             Cat::Account => icons::NAV_ACCOUNT,
-            Cat::Sync => icons::NAV_SYNC,
-            Cat::Discord => icons::NAV_DISCORD,
             Cat::Help => icons::NAV_HELP,
             Cat::Admin => icons::NAV_ADMIN,
         }
@@ -211,8 +218,6 @@ impl Cat {
 
 pub(super) enum SettingsEvent {
     Closed,
-    /// Updates & help's "Replay": the panel closes and the tour runs on the live window.
-    ReplayTour,
     /// Updates & help's "Show": the panel closes and every release's notes come up.
     WhatsNew,
     /// An account's Sign in: the panel closes and a tab runs the agent's own.
@@ -246,7 +251,7 @@ pub(super) struct SettingsPanel {
     reveal: Option<&'static str>,
     /// The keystore opens: API keys and SSH passwords can be stored.
     keystore: bool,
-    /// While the Discord page is up, its status line follows the connection.
+    /// While the Account page is up, Discord's status line follows the connection.
     _discord_status: Option<Task<()>>,
     /// The Agents page, only while it shows: it looks at the accounts' logins then.
     agents: Option<Entity<agents::AgentsPage>>,
@@ -254,14 +259,16 @@ pub(super) struct SettingsPanel {
     admin: Option<Entity<super::settings_admin::AdminPage>>,
     /// Appearance's gallery of themes (#942, flag `GALLERY`), made when that page first shows.
     gallery: Option<Entity<gallery_themes::GalleryThemes>>,
-    /// The Trunkr account page's sign-in methods and devices (#634), made when it first shows.
+    /// The Trunkr account with its sign-in methods and devices (#634), made when it first shows.
     account_page: Option<Entity<super::settings_account::AccountPage>>,
     /// Codex's config still names the app from before the rename: read when Agent tools shows.
     codex_former: bool,
-    /// Port forwards' list and editor (#393), made when the page first shows; the workspace keeps
-    /// it while the panel is closed, with what was typed there.
+    /// Port forwards' list and editor (#393), made when Servers first shows; the workspace keeps it
+    /// while the panel is closed, with what was typed there.
     forwards: Option<Entity<forwards::ForwardsEditor>>,
-    /// The window's workspace: which tmux sessions its panes use (SSH → Sessions).
+    /// "What this device syncs" is unfolded.
+    sync_open: bool,
+    /// The window's workspace: which tmux sessions its panes use (a profile's Kept terminals).
     workspace: WeakEntity<Workspace>,
     /// The remote tmux sessions listed under a keep-alive profile.
     ssh_sessions: Option<ssh_sessions::SshSessions>,
@@ -385,9 +392,7 @@ impl SettingsPanel {
             recording: None,
             search,
             reveal: None,
-            keystore: data_dir(cx)
-                .and_then(|dir| SafeStorage::open_read_only(&dir).ok())
-                .is_some_and(|s| s.is_available()),
+            keystore: keystore::available(cx),
             _discord_status: None,
             agents: None,
             admin: None,
@@ -395,6 +400,7 @@ impl SettingsPanel {
             account_page: None,
             codex_former: false,
             forwards: None,
+            sync_open: false,
             workspace,
             ssh_sessions: None,
             _theme_changed: theme_changed,
@@ -427,18 +433,15 @@ impl SettingsPanel {
         self.recording.is_some()
     }
 
-    /// The pages listed: Agent tools and Port forwards in a build with them, Sync where its
-    /// service runs, Admin only for an admin (the server checks every call anyway).
+    /// The pages listed: Agent tools in a build with them, Admin only for an admin (the server
+    /// checks every call anyway).
     pub(super) fn cats(cx: &App) -> Vec<Cat> {
         let flags = Flags::this_build();
         let admin = crate::account::state(cx).is_admin;
-        let sync = cx.try_global::<crate::sync::SettingsSync>().is_some();
         Cat::ALL
             .into_iter()
             .filter(|cat| match cat {
                 Cat::Tools => flags.agent_tools,
-                Cat::Forwards => flags.port_forwards,
-                Cat::Sync => sync,
                 Cat::Admin => admin,
                 _ => true,
             })
@@ -479,18 +482,22 @@ impl SettingsPanel {
                 Some(page) => page.update(cx, |p, cx| p.load(cx)),
                 None => self.account_page = Some(cx.new(super::settings_account::AccountPage::new)),
             }
+            self.follow_discord(cx);
         }
-        if cat == Cat::Forwards {
+        if cat == Cat::Servers && Flags::this_build().port_forwards {
             match &self.forwards {
                 Some(editor) => editor.update(cx, |e, cx| e.shown_again(cx)),
                 None => self.forwards = Some(cx.new(forwards::ForwardsEditor::new)),
             }
         }
         self.scroll.set_offset(Point::default());
-        if cat == Cat::Discord {
-            self.follow_discord(cx);
-        }
         cx.notify();
+    }
+
+    /// The page of `cat`, at `spot` where one is given: a row, or a section's heading.
+    fn show_at(&mut self, cat: Cat, spot: Option<&'static str>, cx: &mut Context<Self>) {
+        self.show_cat(cat, cx);
+        self.reveal = spot;
     }
 
     fn nav_item(&self, cat: Cat, t: &ChromeTheme, cx: &mut Context<Self>) -> Hovering {
@@ -500,19 +507,21 @@ impl SettingsPanel {
         let item = div()
             .id(id)
             .group(group.clone())
+            .debug_selector(move || format!("nav-{}", cat.label()))
             .flex()
+            .flex_none()
             .items_center()
-            .gap(px(10.0))
-            .px(px(10.0))
-            .py(px(7.0))
-            .rounded(trunkr_ui::rpx(6.0))
+            .gap(px(tokens::SPACE_MD))
+            .h(px(NAV_ROW_H))
+            .px(px(tokens::SPACE_MD))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .cursor_pointer()
-            .text_size(px(tokens::UI_FONT_SM))
+            .text_size(px(tokens::UI_FONT_MD))
             .text_color(hsla(if active { t.text } else { t.text_dim }))
             .when(active, |d| d.bg(hsla(t.bg_active)))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_cat(cat, cx)))
             .child(icons::nav(cat.icon(), active, group, t))
-            .child(div().flex_1().child(cat.label()))
+            .child(div().flex_1().min_w(px(0.0)).child(cat.label()))
             .children(nav_mark(cat, t, cx));
         let look = if active {
             HoverLook::default()
@@ -522,44 +531,40 @@ impl SettingsPanel {
         hovering(id, item, look)
     }
 
-    /// The keystore cannot be opened: a bar on top of every page while it lasts, since API keys
-    /// and SSH passwords cannot be stored either.
-    fn keystore_bar(&self, t: &ChromeTheme) -> Option<Div> {
-        let n = secure_storage_notice(self.keystore, std::env::consts::OS)?;
-        let text = |s: &'static str, colour| {
-            div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(colour)).child(s)
-        };
-        // One line; what it means and what to do are on its ⓘ (#612).
-        let tip = match n.action {
-            "" => SharedString::from(n.summary),
-            action => format!("{} {action}", n.summary).into(),
-        };
-        let body = div()
-            .flex()
-            .items_center()
-            .px(px(14.0))
-            .py(px(10.0))
-            .child(text(n.line, t.text))
-            .child(info_tip("set-keystore-info", tip));
-        Some(
-            card(vec![body.into_any_element()], t)
-                .debug_selector(|| "set-keystore-bar".into())
-                .border_color(hsla(t.warning))
-                .mb(px(18.0)),
-        )
-    }
-
-    fn render_sync(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+    /// The Account page: the account, Sync where its service runs and someone is signed in, and
+    /// Discord.
+    fn render_account(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let missing =
             self.workspace.upgrade().map(|w| w.read(cx).saved.missing.clone()).unwrap_or_default();
-        div().children(super::settings_sync::sync_section(t, &missing, cx))
+        let panel = cx.weak_entity();
+        let fold = move |_: &mut Window, cx: &mut App| {
+            let _ = panel.update(cx, |panel, cx| {
+                panel.sync_open = !panel.sync_open;
+                cx.notify();
+            });
+        };
+        let sync = super::settings_sync::sync_section(t, &missing, self.sync_open, fold, cx);
+        div()
+            .children(
+                keystore::note(self.keystore, t)
+                    .map(|note| card(vec![note.into_any_element()], t).mb(px(tokens::SPACE_XL))),
+            )
+            .children(self.account_page.clone())
+            .children(sync)
+            .child(discord::render(t, cx))
+    }
+
+    /// The Servers page: the profiles, their groups, and in a build with them the port forwards.
+    fn render_servers(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let forwards = self.forwards.clone().map(|editor| forwards::render_section(editor, t, cx));
+        self.render_ssh(t, cx).children(forwards.into_iter().flatten())
     }
 }
 
 impl SettingsPanel {
     /// The categories down the left.
-    fn render_nav(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Stateful<Div> {
-        // It scrolls: thirteen pages do not fit a short window.
+    fn render_nav(&self, narrow: bool, t: &ChromeTheme, cx: &mut Context<Self>) -> Stateful<Div> {
+        // It scrolls: a search's results do not fit a short window.
         let mut nav = div()
             .id("settings-nav")
             .overflow_y_scroll()
@@ -568,10 +573,9 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .flex_none()
-            .gap(px(1.0))
-            .w(px(192.0))
-            .py(px(10.0))
-            .px(px(8.0))
+            .gap(px(2.0))
+            .w(px(if narrow { NAV_W_NARROW } else { NAV_W }))
+            .p(px(if narrow { tokens::SPACE_SM } else { tokens::SPACE_MD }))
             .bg(hsla(t.bg))
             // In the window's lower left corner.
             .rounded_bl(trunkr_ui::inner_rpx(tokens::RADIUS_LG));
@@ -584,65 +588,47 @@ impl SettingsPanel {
                     this.search.update(cx, |f, cx| f.set_text("", cx));
                 }
             }))
-            .mb(px(8.0))
+            .mb(px(tokens::SPACE_SM))
             .child(self.search.clone());
         nav = nav.child(search);
         let query = self.search.read(cx).text(cx).to_string();
         if !query.trim().is_empty() {
             return nav.children(self.render_hits(&query, t, cx));
         }
-        let mut group = "";
+        let mut group = None;
         for cat in Self::cats(cx) {
-            if cat.group() != group {
-                let top = if group.is_empty() { 4.0 } else { 12.0 };
-                group = cat.group();
-                nav = nav.child(
-                    div()
-                        .px(px(10.0))
-                        .pt(px(top))
-                        .pb(px(4.0))
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(hsla(t.text_faint))
-                        .child(group),
-                );
+            if group.is_some_and(|last| last != cat.group()) {
+                nav = nav.child(div().flex_none().h(px(tokens::SPACE_MD)));
             }
+            group = Some(cat.group());
             nav = nav.child(self.nav_item(cat, t, cx));
         }
         nav
     }
 
     /// The title and the ×.
-    fn render_header(t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let close = div()
-            .id("settings-close")
-            .debug_selector(|| "settings-close".into())
-            .size(px(26.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(trunkr_ui::rpx(6.0))
-            .cursor_pointer()
-            .text_size(px(14.0))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close(cx)))
-            .child("\u{2715}");
-        let close = hovering(
-            "settings-close",
-            close,
-            HoverLook::bg(Rgba::hexa(0, 0.0), t.hover).fg(t.text_faint, t.text),
+    fn render_header(cx: &mut Context<Self>) -> Div {
+        let panel = cx.weak_entity();
+        let close = IconButton::svg("settings-close", IconKind::Close, icons::CLOSE).on_press(
+            move |_, _, cx| {
+                let _ = panel.update(cx, |panel, cx| panel.close(cx));
+            },
         );
+        let close = Tip::new("settings-close-tip", "Close", close);
+        let close = div().flex_none().debug_selector(|| "settings-close".into()).child(close);
         div()
             .flex_none()
             .flex()
             .items_center()
             .justify_between()
             .h(px(HEAD_H))
-            .px(px(18.0))
+            .pl(px(tokens::SPACE_XL))
+            .pr(px(tokens::SPACE_LG))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(tokens::SPACE_MD))
                     .text_size(px(tokens::UI_FONT_LG))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(icons::mark(16.0))
@@ -652,26 +638,21 @@ impl SettingsPanel {
     }
 
     /// The picked page in its scroll area.
-    fn render_content(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+    fn render_content(&self, narrow: bool, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let body = match self.cat {
             Cat::Terminal => self.render_terminal(t, cx),
             Cat::Appearance => self.render_appearance(t, cx),
             Cat::Keys => self.render_keys(t, cx),
             Cat::Agents => self.render_agents(t, cx),
             Cat::Tools => self.render_tools(t, cx),
-            Cat::Ssh => self.render_ssh(t, cx),
-            Cat::Forwards => ssh::forwards_page(t, cx).children(self.forwards.clone()),
-            Cat::Discord => self.render_discord(t, cx),
-            Cat::Account => {
-                super::settings_account::trunkr_account(t, cx).children(self.account_page.clone())
-            }
-            Cat::Sync => self.render_sync(t, cx),
+            Cat::Servers => self.render_servers(t, cx),
+            Cat::Account => self.render_account(t, cx),
             Cat::Help => self.render_help(t, cx),
             Cat::Admin => div().children(self.admin.clone()),
         };
         let head = div()
-            .mb(px(tokens::SPACE_LG))
-            .mx(px(2.0))
+            .mb(px(tokens::SPACE_XL))
+            .mx(px(tokens::SPACE_XS))
             .child(
                 div()
                     .text_size(px(tokens::UI_FONT_LG))
@@ -680,24 +661,21 @@ impl SettingsPanel {
             )
             .child(
                 div()
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_faint))
+                    .mt(px(2.0))
+                    .text_size(px(tokens::UI_FONT_SM))
+                    .text_color(hsla(t.text_dim))
                     .child(self.cat.description()),
             );
-        // Each page fades in when it is picked. Port forwards' list and editor take the whole
-        // width.
+        // Each page fades in when it is picked.
         let body = motion::fade_in(
-            div()
-                .when(self.cat != Cat::Forwards, |d| d.max_w(px(600.0)))
-                .child(head)
-                .children(self.keystore_bar(t))
-                .child(body),
+            div().max_w(px(PAGE_W)).child(head).child(body),
             ("settings-cat", self.cat as usize),
             cx,
         );
+        let edge = if narrow { tokens::SPACE_LG } else { 32.0 };
         div().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(
             ScrollArea::new("settings-content", &self.scroll)
-                .child(div().px(px(24.0)).pt(px(20.0)).pb(px(28.0)).child(body)),
+                .child(div().px(px(edge)).pt(px(tokens::SPACE_XL)).pb(px(32.0)).child(body)),
         )
     }
 
@@ -715,16 +693,15 @@ impl SettingsPanel {
             }))
             .on_action(cx.listener(|this, _: &Close, _, cx| this.close(cx)))
             .on_action(cx.listener(|this, _: &AddSshProfile, window, cx| {
-                this.show_cat(Cat::Ssh, cx);
+                this.show_cat(Cat::Servers, cx);
                 ssh::open_profile(None, true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &AddSshGroup, window, cx| {
-                this.show_cat(Cat::Ssh, cx);
+                this.show_cat(Cat::Servers, cx);
                 ssh::open_group(None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenGalleryThemes, _, cx| {
-                this.show_cat(Cat::Appearance, cx);
-                this.reveal = Some(gallery_themes::SPOT);
+                this.show_at(Cat::Appearance, Some(gallery_themes::SECTION), cx);
             }))
             .on_action(cx.listener(|this, _: &NextPage, _, cx| {
                 let cats = Self::cats(cx);
@@ -748,10 +725,12 @@ impl Render for SettingsPanel {
             // Its bounds are the frame's being drawn now: read them once it is drawn.
             cx.defer_in(window, move |this, window, cx| this.reveal_row(id, window, cx));
         }
-        let nav = self.render_nav(&t, cx);
-        let header = Self::render_header(&t, cx);
-        let content = self.render_content(&t, cx);
-        let height = 820f32.min(f32::from(view.height) - 88.0).max(0.0);
+        let width = CARD_W.min(f32::from(view.width) - 32.0);
+        let narrow = width < NARROW;
+        let nav = self.render_nav(narrow, &t, cx);
+        let header = Self::render_header(cx);
+        let content = self.render_content(narrow, &t, cx);
+        let height = CARD_H.min(f32::from(view.height) - 88.0).max(0.0);
         let card = div()
             .id("settings")
             .track_focus(&self.focus)
@@ -760,8 +739,7 @@ impl Render for SettingsPanel {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
-            .w(px(880.0))
-            .max_w(view.width - px(32.0))
+            .w(px(width))
             .h(px(height))
             .overflow_hidden()
             .bg(hsla(t.ground))
@@ -804,27 +782,28 @@ impl Render for SettingsPanel {
     }
 }
 
-/// What a nav row says on its right: Sync's last sync time, or a dot when it needs a look; a dot
-/// on Updates & help while an update waits.
+/// What a nav row says on its right: a dot on Account while Sync needs a look, and on Updates & help
+/// while an update waits.
 fn nav_mark(cat: Cat, t: &ChromeTheme, cx: &App) -> Option<AnyElement> {
     let dot = |colour| div().size(px(6.0)).rounded_full().bg(hsla(colour)).into_any_element();
     match cat {
-        Cat::Sync if crate::account::state(cx).status != AuthStatus::LoggedOut => {
-            match crate::sync::shown(cx)? {
-                SyncShown::Synced(Some(at)) => Some(
-                    div()
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .text_color(hsla(t.text_faint))
-                        .child(crate::account::clock_label(at))
-                        .into_any_element(),
-                ),
-                SyncShown::Locked | SyncShown::Conflict | SyncShown::Error => Some(dot(t.warning)),
-                _ => None,
-            }
+        Cat::Account if crate::account::state(cx).status != AuthStatus::LoggedOut => {
+            let waits = matches!(
+                crate::sync::shown(cx)?,
+                SyncShown::Locked | SyncShown::Conflict | SyncShown::Error
+            );
+            waits.then(|| dot(t.warning))
         }
         Cat::Help => (crate::updates::status(cx).phase == Phase::Downloaded).then(|| dot(t.text)),
         _ => None,
     }
+}
+
+/// Where Settings has the page or the section called `name`.
+fn place_of(name: &str) -> Option<(Cat, Option<&'static str>)> {
+    let page = Cat::ALL.into_iter().find(|page| page.label() == name).map(|page| (page, None));
+    let section = || SECTIONS.iter().find(|(_, title, _)| *title == name);
+    page.or_else(|| section().map(|&(page, _, spot)| (page, Some(spot))))
 }
 
 /// Ends `workspace`'s trial of a gallery theme (#942) once the update under way is done.
@@ -856,7 +835,7 @@ impl Workspace {
         let spot = self.onboarding.spots.settings_nav.clone();
         let workspace = cx.entity().downgrade();
         let forwards = self.open.forwards.clone();
-        // Through `show_cat`, so the page's own setup runs (Admin loads, Discord polls).
+        // Through `show_cat`, so the page's own setup runs (Admin loads, Discord's line follows).
         let panel = cx.new(|cx| {
             let mut panel = SettingsPanel::new(spot, workspace, window, cx);
             panel.forwards = forwards;
@@ -883,7 +862,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_settings_on(Cat::Sync, window, cx);
+        self.open_settings_at(Cat::Account, Some(SYNC_SECTION), window, cx);
     }
 
     pub(super) fn open_tools_settings(
@@ -904,7 +883,7 @@ impl Workspace {
         self.open_settings_on(Cat::Admin, window, cx);
     }
 
-    /// Settings on the page called `name`, as a message names it
+    /// Settings on the page or the section called `name`, as a message names it
     /// ([`trunkr_pulse::bell::Target::Page`]).
     pub(super) fn open_settings_page(
         &mut self,
@@ -912,33 +891,44 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(page) = Cat::ALL.into_iter().find(|page| page.label() == name) {
-            self.open_settings_on(page, window, cx);
+        if let Some((page, spot)) = place_of(name) {
+            self.open_settings_at(page, spot, window, cx);
         }
     }
 
-    /// Settings on `page`: a menu's link straight to a page ("Agent settings"). A page no
-    /// longer listed shows Terminal, the panel open or not (#612).
+    /// Settings on `page`, from its top.
     pub(super) fn open_settings_on(
         &mut self,
         page: Cat,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_settings_at(page, None, window, cx);
+    }
+
+    /// Settings on `page`, at `spot` where one is given: a link straight to a page ("Agent
+    /// settings") or a section of one. A page no longer listed shows Terminal, the panel open or
+    /// not (#612).
+    pub(super) fn open_settings_at(
+        &mut self,
+        page: Cat,
+        spot: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let listed = SettingsPanel::cats(cx).contains(&page);
-        let page = if listed { page } else { Cat::Terminal };
-        match &self.open.settings {
-            Some((panel, _)) => panel.update(cx, |panel, cx| {
-                // A search typed before would keep its results over the page (#610).
-                panel.search.update(cx, |f, cx| f.set_text("", cx));
-                panel.show_cat(page, cx);
-                window.focus(&panel.focus, cx);
-            }),
-            None => {
-                self.open.settings_page = Some(page);
-                self.open_settings(&OpenSettings, window, cx);
-            }
+        let (page, spot) = if listed { (page, spot) } else { (Cat::Terminal, None) };
+        if self.open.settings.is_none() {
+            self.open.settings_page = Some(page);
+            self.open_settings(&OpenSettings, window, cx);
         }
+        let Some((panel, _)) = &self.open.settings else { return };
+        panel.update(cx, |panel, cx| {
+            // A search typed before would keep its results over the page (#610).
+            panel.search.update(cx, |f, cx| f.set_text("", cx));
+            panel.show_at(page, spot, cx);
+            window.focus(&panel.focus, cx);
+        });
     }
 
     fn settings_event(
@@ -966,9 +956,6 @@ impl Workspace {
                 self.show_library(None, window, cx);
             }
             SettingsEvent::SignIn(to) => self.sign_in(to, window, cx),
-            SettingsEvent::ReplayTour => {
-                self.start_tour_action(&super::onboarding::StartTour, window, cx);
-            }
             SettingsEvent::WhatsNew => {
                 self.show_whats_new_action(&super::onboarding::ShowWhatsNew, window, cx);
             }

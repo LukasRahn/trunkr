@@ -11,13 +11,14 @@ use trunkr_core::agent_tools;
 use trunkr_core::palette::ThemeId;
 use trunkr_core::settings_index::{self as index, row_of};
 use trunkr_core::theme_file::Palette;
+use trunkr_secrets::SafeStorage;
 use trunkr_ui::motion::Motion;
 use trunkr_ui::{MenuFamily, MenuItem};
 
 #[test]
-fn a_tool_row_is_a_plain_name_over_the_tools_own() {
-    for (tool, name, line) in TOOL_LINES {
-        assert!(!name.contains('_') && line.starts_with(&format!("{tool} \u{b7} ")), "{tool}");
+fn a_tool_row_is_a_plain_name_and_what_it_does() {
+    for (tool, name, line) in tools() {
+        assert!(!name.contains('_') && !line.contains(tool) && line.ends_with('.'), "{tool}");
     }
     // Every tool this build offers the agents has its row.
     let offered = trunkr_core::agent_tools::tools();
@@ -25,7 +26,7 @@ fn a_tool_row_is_a_plain_name_over_the_tools_own() {
         offered.as_array().expect("a list").iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(!names.is_empty());
     for name in names {
-        assert!(TOOL_LINES.iter().any(|(tool, ..)| *tool == name), "{name} has no row");
+        assert!(tools().any(|(tool, ..)| *tool == name), "{name} has no row");
     }
     // All tools' tip names what always asks (#627: a close of what the agent did not start
     // too), and what it leaves to a tool's own Allow, switch_workspace_folder too (#554, #641)
@@ -37,8 +38,8 @@ fn a_tool_row_is_a_plain_name_over_the_tools_own() {
         command in a new SSH pane and a saved tab with SSH panes";
     assert!(all.contains(own), "{all}");
     // What can act without a card says no "asks" of its own: Ask and Allow are beside it.
-    for (tool, _, line) in TOOL_LINES {
-        assert!(!(has_choice(tool) && line.contains("asks")), "{tool}: {line}");
+    for (tool, _, line) in tools() {
+        assert!(!(has_choice(tool) && line.to_lowercase().contains("asks")), "{tool}: {line}");
     }
 }
 
@@ -106,15 +107,16 @@ fn appearance(
 fn a_long_description_is_cut_before_its_control(cx: &mut gpui::TestAppContext) {
     let (view, cx) = crate::workspace::onboarding::bare_window(cx);
     still(cx);
-    cx.simulate_resize(gpui::size(px(800.0), px(600.0)));
-    appearance(&view, cx);
-    let desc = cx.debug_bounds("desc-Frame size").expect("Frame size's description");
-    let ctrl = cx.debug_bounds("ctrl-Frame size").expect("Frame size's control");
+    cx.simulate_resize(gpui::size(px(640.0), px(600.0)));
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    draw_now(cx);
+    let desc = cx.debug_bounds("desc-Wheel in full-screen apps").expect("the wheel's description");
+    let ctrl = cx.debug_bounds("ctrl-Wheel in full-screen apps").expect("the wheel's control");
     assert!(desc.right() <= ctrl.left(), "under the control: {desc:?} / {ctrl:?}");
-    let whole = row_of("set-framesize").desc.expect("a description");
+    let whole = row_of("set-wheel").desc.expect("a description");
     let fits = cx.update(|window, _| {
         let style = window.text_style();
-        let size = px(tokens::UI_FONT_XS);
+        let size = px(tokens::UI_FONT_SM);
         let run = style.to_run(whole.len());
         let line = window.text_system().shape_line(whole.into(), size, &[run], None);
         line.width <= desc.size.width
@@ -426,12 +428,32 @@ fn click_tool(
     draw_now(cx);
 }
 
-/// The pages messages lead to are there under these names.
-#[test]
-fn every_page_a_message_names_exists() {
-    for name in ["Keyboard", "Port forwards", "Trunkr account"] {
-        assert!(Cat::ALL.iter().any(|page| page.label() == name), "{name}");
+/// A message leads to a page by its name, or to a part of one by that part's title.
+#[gpui::test]
+fn a_message_leads_to_the_page_or_the_part_it_names(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    cx.simulate_resize(gpui::size(px(1000.0), px(420.0)));
+    let go = |name: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_settings_page(name, window, cx));
+        });
+        draw_now(cx);
+        draw_now(cx);
+        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+        cx.update(|_, cx| (panel.read(cx).cat, panel.read(cx).scroll.offset().y))
+    };
+    for (name, page) in
+        [("Keyboard", Cat::Keys), ("Servers", Cat::Servers), ("Account", Cat::Account)]
+    {
+        assert_eq!(go(name, cx), (page, px(0.0)), "{name}");
     }
+    let (page, offset) = go("Discord", cx);
+    assert!(page == Cat::Account && offset < px(0.0), "Discord's part: {page:?} at {offset}");
+    let page_of = |name| place_of(name).map(|(page, spot)| (page, spot.is_some()));
+    assert_eq!(page_of("Port forwards"), Some((Cat::Servers, true)));
+    assert_eq!(page_of("Sync"), Some((Cat::Account, true)));
+    assert_eq!(page_of("Trunkr account"), None, "a page's former name");
 }
 
 /// #641: the tools that always asked have Ask and Allow beside them as well; what still asks
@@ -440,8 +462,7 @@ fn every_page_a_message_names_exists() {
 fn every_tool_that_can_go_without_a_card_has_ask_and_allow(cx: &mut gpui::TestAppContext) {
     let (view, cx) = crate::workspace::onboarding::bare_window(cx);
     tools_page(&view, cx);
-    let listed = TOOL_LINES.iter().filter(|(tool, ..)| tool_listed(tool));
-    for &(tool, ..) in listed {
+    for &(tool, ..) in tools().filter(|(tool, ..)| tool_listed(tool)) {
         let shown = tool_control(tool, cx).size.width > px(0.0);
         assert_eq!(shown, has_choice(tool), "{tool}");
     }
@@ -457,17 +478,17 @@ fn every_tool_that_can_go_without_a_card_has_ask_and_allow(cx: &mut gpui::TestAp
     }
     // #706: a login test has its row, and no Allow.
     let test = agent_tools::TEST_SSH;
-    assert!(TOOL_LINES.iter().any(|(tool, ..)| *tool == test) && !has_choice(test));
+    assert!(tools().any(|(tool, ..)| *tool == test) && !has_choice(test));
     // A new SSH profile has its row, and no Allow: it always asks.
     let add = agent_tools::ADD_SSH;
-    let row = TOOL_LINES.iter().find(|(tool, ..)| *tool == add).expect("its row");
-    assert!(row.2.ends_with("always asks") && !has_choice(add), "{row:?}");
+    let row = tools().find(|(tool, ..)| *tool == add).expect("its row");
+    assert!(row.2.ends_with("Always asks.") && !has_choice(add), "{row:?}");
     assert_eq!(tool_control(add, cx).size.width, px(0.0), "an Ask | Allow beside it");
     // #690: a new port forward has its row where the build has port forwards, and no Allow:
     // the row says it always asks.
     let add = agent_tools::ADD_FORWARD;
-    let row = TOOL_LINES.iter().find(|(tool, ..)| *tool == add).expect("its row");
-    assert!(row.2.ends_with("always asks") && !has_choice(add), "{row:?}");
+    let row = tools().find(|(tool, ..)| *tool == add).expect("its row");
+    assert!(row.2.ends_with("Always asks.") && !has_choice(add), "{row:?}");
     if Flags::this_build().port_forwards {
         assert_eq!(tool_control(add, cx).size.width, px(0.0), "an Ask | Allow beside it");
     } else {
@@ -686,26 +707,6 @@ fn all_tools_leaves_a_tool_allowed_alone_as_it_is(cx: &mut gpui::TestAppContext)
     assert_eq!(every(cx), [false, false], "Ask lit while the forward goes without a card");
 }
 
-/// The Reset all button is as far from the list's line above as from the line below (#193).
-#[gpui::test]
-fn reset_all_is_centred_in_its_row(cx: &mut gpui::TestAppContext) {
-    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
-    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
-    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Keys, cx)));
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
-    cx.run_until_parked();
-    let foot = cx.debug_bounds("keys-foot").expect("the row is drawn");
-    let button = cx.debug_bounds("keys-reset").expect("the button is drawn");
-    let above = button.top() - foot.top();
-    let below = foot.bottom() - button.bottom();
-    assert!(above > px(0.0), "the button touches the line above");
-    assert_eq!(above, below);
-}
-
 /// The panel opens on the page left last; one no longer listed opens as Terminal (#577).
 #[gpui::test]
 fn settings_opens_where_it_was_left(cx: &mut gpui::TestAppContext) {
@@ -727,11 +728,11 @@ fn settings_opens_where_it_was_left(cx: &mut gpui::TestAppContext) {
     };
     let panel = open(cx);
     assert_eq!(cx.update(|_, cx| panel.read(cx).cat), Cat::Terminal);
-    leave_on(cx, &panel, Cat::Discord);
+    leave_on(cx, &panel, Cat::Account);
     let panel = open(cx);
-    assert_eq!(cx.update(|_, cx| panel.read(cx).cat), Cat::Discord, "not the page left");
+    assert_eq!(cx.update(|_, cx| panel.read(cx).cat), Cat::Account, "not the page left");
     let polls = cx.update(|_, cx| panel.read(cx)._discord_status.is_some());
-    assert!(polls, "reopened on Discord without its setup");
+    assert!(polls, "reopened on the Account page without its setup");
     // Not an admin: Admin is not listed, so it is not where Settings opens.
     leave_on(cx, &panel, Cat::Admin);
     let panel = open(cx);
@@ -769,19 +770,26 @@ fn the_account_page_shows_premium_with_its_term_and_no_redeem_code(cx: &mut gpui
     assert_eq!(shown(None, cx), [false; 4], "not known: no ring, and no Premium row");
 }
 
-/// The nav lists the pages in their order, each group's pages together under one caption.
+/// The nav lists the pages in their order, each group's pages together.
 #[gpui::test]
 fn the_pages_come_in_their_groups(cx: &mut gpui::TestAppContext) {
     let (_, cx) = crate::workspace::onboarding::bare_window(cx);
     let cats = cx.update(|_, cx| SettingsPanel::cats(cx));
-    assert_eq!(cats[..4], [Cat::Terminal, Cat::Appearance, Cat::Keys, Cat::Agents]);
-    for cat in [Cat::Ssh, Cat::Account, Cat::Discord, Cat::Help] {
-        assert!(cats.contains(&cat), "{cat:?} is not listed");
-    }
-    assert!(!cats.contains(&Cat::Admin), "Admin for someone who is not an admin");
-    let mut groups: Vec<&str> = cats.iter().map(|c| c.group()).collect();
+    let labels: Vec<&str> = cats.iter().map(|c| c.label()).collect();
+    let pages = [
+        "Terminal",
+        "Appearance",
+        "Keyboard",
+        "Agents",
+        "Agent tools",
+        "Servers",
+        "Account",
+        "Updates & help",
+    ];
+    assert_eq!(labels, pages, "Admin is only for an admin");
+    let mut groups: Vec<u8> = cats.iter().map(|c| c.group()).collect();
     groups.dedup();
-    assert_eq!(groups, ["General", "Agents", "Connections", "You", "App"]);
+    assert_eq!(groups, [0, 1, 2]);
 }
 
 /// #500: Settings opened and closed with a synced Run on open (the field turns its `\r\n`
@@ -1107,7 +1115,7 @@ fn a_row_under_an_off_switch_takes_no_click(cx: &mut gpui::TestAppContext) {
         view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
     });
     let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Discord, cx)));
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Account, cx)));
     let click_workspace = |cx: &mut gpui::VisualTestContext| {
         cx.update(|window, cx| {
             window.refresh();
@@ -1149,7 +1157,7 @@ fn a_link_to_an_unlisted_page_shows_terminal(cx: &mut gpui::TestAppContext) {
     let (view, cx) = crate::workspace::onboarding::bare_window(cx);
     cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
     let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Discord, cx)));
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Account, cx)));
     cx.update(|window, cx| {
         assert!(!SettingsPanel::cats(cx).contains(&Cat::Admin), "Admin is listed here");
         view.update(cx, |ws, cx| ws.open_settings_on(Cat::Admin, window, cx))
@@ -1158,20 +1166,45 @@ fn a_link_to_an_unlisted_page_shows_terminal(cx: &mut gpui::TestAppContext) {
     cx.update(|_, cx| assert_eq!(panel.read(cx).cat, Cat::Terminal));
 }
 
-/// #612: Settings search finds the Agent tools page's agent rows; the Sync page's rows only
-/// where that page is listed, which needs the sync service (none here).
+/// #612: Settings search finds the Agent tools page's agent rows; the sync's rows only while
+/// they show, which needs the sync service (none here).
 #[gpui::test]
-fn search_finds_the_agent_rows_and_skips_an_unlisted_sync_page(cx: &mut gpui::TestAppContext) {
+fn search_finds_the_agent_rows_and_skips_a_sync_that_is_not_there(cx: &mut gpui::TestAppContext) {
     let (_view, cx) = crate::workspace::onboarding::bare_window(cx);
     cx.update(|_, cx| {
         let cx: &App = cx;
         let rows = |q: &str| hits(q, cx).into_iter().filter_map(|h| h.row).collect::<Vec<_>>();
         assert_eq!(rows("opencode"), ["set-resume-sessions", "set-tools-opencode"]);
         assert!(rows("claude code").contains(&"set-tools-claude"));
-        assert!(!SettingsPanel::cats(cx).contains(&Cat::Sync));
-        assert!(rows("trust this device").is_empty(), "a row of a page not listed");
+        assert!(rows("trust this device").is_empty(), "a row that does not show");
         assert!(index::search("trust this device").iter().any(|r| r.id == "set-sync-trust"));
     });
+}
+
+/// A hit on what this device syncs unfolds the areas, which are folded otherwise.
+#[gpui::test]
+fn a_search_for_a_synced_area_unfolds_the_areas(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    let unfolded = |row: &'static str, cx: &mut gpui::VisualTestContext| {
+        let hit = Hit { cat: Some(Cat::Account), row: Some(row), label: "", place: String::new() };
+        cx.update(|_, cx| panel.update(cx, |p, cx| p.go(hit, cx)));
+        cx.update(|_, cx| (panel.read(cx).cat, panel.read(cx).sync_open))
+    };
+    assert_eq!(unfolded("set-sync-trust", cx), (Cat::Account, false));
+    assert_eq!(unfolded("set-sync-area-favorites", cx), (Cat::Account, true));
+}
+
+/// Without secure storage the Account page says so, and a dialog with a password; with it neither
+/// says a word.
+#[test]
+fn missing_secure_storage_is_said_where_it_matters() {
+    let t = trunkr_core::chrome::ChromeTheme::GRAPHITE;
+    assert!(keystore::note(true, &t).is_none());
+    assert!(keystore::under_field(true, "It is asked for each time.", &t).is_none());
+    assert!(keystore::note(false, &t).is_some());
+    assert!(keystore::under_field(false, "It is asked for each time.", &t).is_some());
 }
 
 /// #610: a click on an on/off row's words toggles it, as the checkbox's whole row did; a
@@ -1185,7 +1218,7 @@ fn a_click_on_a_switch_rows_words_toggles_it(cx: &mut gpui::TestAppContext) {
         view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
     });
     let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Discord, cx)));
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Account, cx)));
     let click = |part: &'static str, cx: &mut gpui::VisualTestContext| {
         cx.update(|window, cx| {
             window.refresh();
@@ -1291,7 +1324,7 @@ fn a_search_goes_to_its_row_and_esc_empties_it_first(cx: &mut gpui::TestAppConte
         });
         cx.run_until_parked();
     };
-    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Discord, cx)));
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Account, cx)));
     cx.update(|window, cx| {
         window.focus(&search.focus_handle(cx), cx);
         search.update(cx, |f, cx| f.set_text("tmux", cx));

@@ -7,17 +7,18 @@ use serde_json::{Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::{self as index, row_of};
 use trunkr_core::sound::{self, Sound};
-use trunkr_ui::{Button, ButtonVariant, Size, Tip, hsla, toast_refused};
+use trunkr_ui::{Button, ButtonVariant, IconButton, IconKind, Size, Tip, hsla, toast_refused};
 
-use super::rows::{card, eyebrow, icheck, label_block, spot};
+use super::rows::{ROW_INDENT, card, heading, icheck, label_block, row_box, spot};
 use super::{SettingsPanel, config_of, set_setting, setting, setting_value};
+use crate::icons;
 
 /// `settings.pulse`'s switches; their words are the index's `set-pulse-<n>`.
 const PULSE: [&str; 3] = ["enabled", "notifications", "inAppNotifications"];
 
 impl SettingsPanel {
     /// The agents, and under them what tells the user that one waits: agent status, its
-    /// notifications, messages and sounds, and Resume agent sessions.
+    /// notifications, messages and sounds, and Resume conversations.
     pub(super) fn render_agents(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let pulse = setting_value(cx, "pulse").cloned().unwrap_or(Value::Null);
         // The rest only works with agent status (`PULSE[0]`): indented under it.
@@ -42,7 +43,7 @@ impl SettingsPanel {
         let own = Sound::ALL.map(|s| sound_row(s, live && sounds, t, cx));
         switches.push(switch.under(live).into_any_element());
         switches.extend(own);
-        // Resume agent sessions: absent means on.
+        // Resume conversations: absent means on.
         let on = setting(cx, "resumeAgentSessions", true);
         let resume = icheck("set-resume-sessions", on, |on, _, cx| {
             set_setting(cx, "resumeAgentSessions", json!(on))
@@ -50,12 +51,12 @@ impl SettingsPanel {
         switches.push(resume.under(live).into_any_element());
         div()
             .children(self.agents.clone())
-            .child(eyebrow(index::NEEDS_YOU, false, t))
+            .child(heading(index::NEEDS_YOU, false, t))
             .child(card(switches, t))
     }
 }
 
-/// One of `settings.pulse`'s switches. The first one also adds Pulse's hook to Claude Code, or
+/// One of `settings.pulse`'s switches. The first one also adds the agent status hook to Claude Code, or
 /// takes it out again; when that fails, the switch goes back and says so.
 fn set_pulse(window: &mut Window, cx: &mut App, key: &str, on: bool) {
     save_pulse(cx, key, on);
@@ -73,7 +74,7 @@ fn set_pulse(window: &mut Window, cx: &mut App, key: &str, on: bool) {
             }
             save_pulse(cx, "enabled", failed.back_to);
             let _ = window.update(cx, |_, window, cx| {
-                toast_refused(window, cx, "Pulse could not change Claude Code's settings")
+                toast_refused(window, cx, "Agent status could not change Claude Code's settings")
             });
         });
     })
@@ -88,9 +89,8 @@ fn save_pulse(cx: &mut App, key: &str, on: bool) {
     set_setting(cx, "pulse", pulse);
 }
 
-/// One of the agents' sounds (#758): its own file (whole on hover) or Built-in, ✕ back to that,
-/// Choose… and Play. Indented under agent status as the switch is, still while the sounds are
-/// off.
+/// One of the agents' sounds (#758): its own file (whole on hover) or Built-in, × back to that,
+/// Choose… and Play. Indented under agent status as the switch is, still while the sounds are off.
 fn sound_row(which: Sound, enabled: bool, t: &ChromeTheme, cx: &App) -> AnyElement {
     let id = match which {
         Sound::NeedsYou => "set-sound-needs",
@@ -106,12 +106,8 @@ fn sound_row(which: Sound, enabled: bool, t: &ChromeTheme, cx: &App) -> AnyEleme
         .text_size(px(tokens::UI_FONT_SM))
         .text_color(hsla(if own.is_some() { t.text } else { t.text_dim }));
     let clear = own.filter(|_| enabled).map(|_| {
-        let x = div()
-            .id((id, 1usize))
-            .cursor_pointer()
-            .text_color(hsla(t.text_faint))
-            .on_click(move |_, _, cx| set_sound_file(cx, which, None))
-            .child("\u{2715}");
+        let x = IconButton::svg((id, 1usize), IconKind::Close, icons::CLOSE)
+            .on_press(move |_, _, cx| set_sound_file(cx, which, None));
         Tip::new((id, 2usize), "Back to built-in", x)
     });
     let choose = Button::new((id, 3usize), "Choose\u{2026}")
@@ -124,15 +120,11 @@ fn sound_row(which: Sound, enabled: bool, t: &ChromeTheme, cx: &App) -> AnyEleme
         .disabled(!enabled)
         .on_press(move |_, _, cx| crate::sound::play(which, cx));
     let label = label_block(r.label, r.desc, r.tip.map(|tip| (id, tip)), t);
-    let controls = div().flex_none().flex().items_center().gap(px(8.0)).child(name).children(clear);
-    let row = div()
-        .flex()
-        .items_center()
+    let controls = div().flex_none().flex().items_center().gap(px(tokens::SPACE_SM));
+    let controls = controls.child(name).children(clear);
+    let row = row_box()
         .justify_between()
-        .gap(px(24.0))
-        .px(px(14.0))
-        .py(px(12.0))
-        .pl(px(38.0))
+        .pl(px(ROW_INDENT))
         .child(label.when(!enabled, |d| d.opacity(0.5)))
         .child(controls.child(choose).child(play));
     spot(id, row)

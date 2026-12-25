@@ -1,6 +1,7 @@
 //! Whether a quit keeps the terminals running (#765, flag `KEEP_TERMINALS`): the device-local
-//! `settings.keepTerminals`, `"always"` or `"never"`; absent (or anything else), each quit asks
-//! "Keep terminals running?", where Remember sets one of the two.
+//! `settings.keepTerminals`. `"never"` ends them with the app; `"ask"` asks "Keep terminals
+//! running?" at each quit, where Remember sets one of the other two; anything else, `"always"` and
+//! nothing among it, keeps them without a question.
 
 use serde_json::Value;
 
@@ -20,18 +21,18 @@ impl KeepTerminals {
     /// The choice `settings` holds.
     pub fn of(settings: Option<&Value>) -> KeepTerminals {
         match settings.and_then(|s| s.get(KEY)).and_then(Value::as_str) {
-            Some("always") => KeepTerminals::Always,
+            Some("ask") => KeepTerminals::Ask,
             Some("never") => KeepTerminals::Never,
-            _ => KeepTerminals::Ask,
+            _ => KeepTerminals::Always,
         }
     }
 
-    /// What the setting holds for it; `None`: nothing (ask).
-    pub fn id(self) -> Option<&'static str> {
+    /// What the setting holds for it.
+    pub fn id(self) -> &'static str {
         match self {
-            KeepTerminals::Ask => None,
-            KeepTerminals::Always => Some("always"),
-            KeepTerminals::Never => Some("never"),
+            KeepTerminals::Ask => "ask",
+            KeepTerminals::Always => "always",
+            KeepTerminals::Never => "never",
         }
     }
 }
@@ -57,17 +58,14 @@ mod tests {
     use super::{KeepTerminals, keep_question};
 
     #[test]
-    fn a_quit_asks_unless_the_user_chose() {
+    fn a_quit_keeps_unless_the_user_chose_otherwise() {
         let of = |v| KeepTerminals::of(Some(&json!({ "keepTerminals": v })));
-        assert_eq!(KeepTerminals::of(None), KeepTerminals::Ask);
-        assert_eq!(KeepTerminals::of(Some(&json!({}))), KeepTerminals::Ask);
-        assert_eq!(of(json!("always")), KeepTerminals::Always);
-        assert_eq!(of(json!("never")), KeepTerminals::Never);
-        assert_eq!(of(json!(true)), KeepTerminals::Ask, "only the two words count");
-        for keep in [KeepTerminals::Always, KeepTerminals::Never] {
-            assert_eq!(of(json!(keep.id().unwrap())), keep);
+        assert_eq!(KeepTerminals::of(None), KeepTerminals::Always);
+        assert_eq!(KeepTerminals::of(Some(&json!({}))), KeepTerminals::Always);
+        assert_eq!(of(json!(true)), KeepTerminals::Always, "only the words count");
+        for keep in [KeepTerminals::Ask, KeepTerminals::Always, KeepTerminals::Never] {
+            assert_eq!(of(json!(keep.id())), keep);
         }
-        assert_eq!(KeepTerminals::Ask.id(), None);
     }
 
     #[test]

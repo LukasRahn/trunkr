@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, SharedString, Subscription, Task,
-    WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, SharedString, Subscription, Task, WeakEntity, Window,
+    div, prelude::*, px,
 };
 use serde_json::{Value, json};
 use trunkr_config::paths::trunkr_home;
@@ -25,14 +25,17 @@ use trunkr_pulse::codex;
 use trunkr_pulse::failover::Mark;
 use trunkr_pulse::plugins_copy::CopyResult;
 use trunkr_ui::{
-    Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, MenuFamily, MenuItem, Pressed,
-    Problem, Select, SelectEvent, Size, Tip, chrome, confirm, cut_text, flash, flash_refused, hsla,
-    open_dialog, open_dropdown,
+    Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, MenuItem, Pressed, Problem, Select,
+    SelectEvent, Size, Tip, agree, chrome, confirm, cut_text, flash, flash_refused, hsla,
+    open_dialog,
 };
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
-use super::rows::hash;
-use super::{SettingsEvent, SettingsPanel, card, check, config_of, eyebrow, irow, row, spot, text};
+use super::rows::{add_row, hash};
+use super::{
+    SettingsEvent, SettingsPanel, card, cards, check, config_of, fold_box, heading, irow, more,
+    note_row, row_box, spot, text, value,
+};
 use crate::agents::{Agents, Plans, ask_codex, codex_used, found, full};
 use crate::config::{AppConfig, set_setting, setting, setting_value};
 use crate::icons::agent_mark;
@@ -430,7 +433,7 @@ impl AgentsPage {
         } else if mode == Mode::Full.id() {
             let title = format!("Give {} full access?", def.name);
             let body = "It then runs any tool or command without asking.";
-            confirm(window, cx, title, body, Mode::Full.label(), "Cancel", answer);
+            agree(window, cx, title, body, Mode::Full.label(), "Cancel", answer);
         } else {
             save_mode(def, command, mode, cx);
         }
@@ -551,7 +554,7 @@ impl AgentsPage {
         );
         opts.body = Some(
             "Copies the plugins of System's Claude Code into this account. Existing plugins stay. \
-             New sessions use them."
+             Agents started from then on use them."
                 .into(),
         );
         self.problem.clear();
@@ -602,35 +605,31 @@ impl AgentsPage {
     fn section(&self, agent: &Installed, t: &ChromeTheme, cx: &mut Context<Self>) -> Option<Div> {
         let def = agent.def;
         let [permissions, new_panes, add] = rows_of(def.id)?;
-        let mut rows: Vec<AnyElement> = Vec::new();
+        // How it starts, then who it can be.
+        let mut general: Vec<AnyElement> = Vec::new();
         if def.home == Some(Home::Claude) {
             let close = cx.listener(|page, _: &Pressed, _, cx| {
                 page.problem.clear();
                 cx.notify();
             });
             let problem = self.problem.row("set-agents-problem", t, close);
-            rows.extend(problem.map(IntoElement::into_any_element));
+            general.extend(problem.map(IntoElement::into_any_element));
         }
-        rows.extend(agent.mode.as_ref().map(|pick| irow(permissions, pick.shown(), t)));
-        rows.extend(agent.account.as_ref().map(|pick| irow(new_panes, pick.shown(), t)));
+        general.extend(agent.mode.as_ref().map(|pick| irow(permissions, pick.shown(), t)));
+        general.extend(agent.account.as_ref().map(|pick| irow(new_panes, pick.shown(), t)));
         let list = accounts(def.id, cx);
-        rows.push(self.account_row(def, None, (true, true), t, cx));
+        let mut rows = vec![self.account_row(def, None, (true, true), t, cx)];
         for (i, account) in list.iter().enumerate() {
             let ends = (i == 0, i + 1 == list.len());
             rows.push(self.account_row(def, Some(account), ends, t, cx));
         }
         let page = cx.weak_entity();
-        let add_button = Button::new(add, row_of(add).label)
-            .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
-            .on_press(move |_, window, cx| {
-                super::add_account::ask(page.clone(), def, window, cx);
-            });
-        let part = div()
-            .child(eyebrow(def.name, false, t))
-            .child(card(rows, t))
-            .child(div().mt(px(10.0)).flex().child(spot(add, add_button)));
-        Some(part)
+        rows.push(add_row(add, t, move |window, cx| {
+            super::add_account::ask(page.clone(), def, window, cx);
+        }));
+        let title = div().flex().items_center().gap(px(tokens::SPACE_SM));
+        let title = title.child(agent_mark(def.id, tokens::ICON, t.text_dim)).child(def.name);
+        Some(div().child(heading(title, false, t)).child(cards(vec![general, rows], t)))
     }
 
     /// One account: its name over who is signed in, what its plan has left, Sign in while nobody
@@ -663,9 +662,9 @@ impl AgentsPage {
         let plan = said.and_then(|said| said.plan.as_ref());
         let line = status.map(|status| who(status, plan)).unwrap_or_default();
         let line = cut_text(("set-account-who", n), line)
-            .min_h(px(tokens::UI_FONT_XS * tokens::LINE_HEIGHT))
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text_faint));
+            .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text_dim));
         let now = trunkr_core::clock::epoch_now_ms();
         let usage = match status {
             Some(AccountStatus::Login { signed_in: true, usage, .. }) => {
@@ -679,7 +678,7 @@ impl AgentsPage {
             let limits = div()
                 .debug_selector(|| "set-account-usage".into())
                 .whitespace_nowrap()
-                .text_size(px(tokens::UI_FONT_XS))
+                .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_dim))
                 .child(usage.text);
             div()
@@ -700,57 +699,38 @@ impl AgentsPage {
             let tip = format!("Opens a tab where {} signs you in", def.name);
             Tip::new(("set-account-signin-tip", n), tip, button).flex_none()
         });
-        let more = {
-            let page = cx.weak_entity();
-            let button = div()
-                .id(("set-account-more", n))
-                .relative()
-                .child(trunkr_ui::menu_anchor(trunkr_ui::Align::Right))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(22.0))
-                .rounded(trunkr_ui::rpx(5.0))
-                .cursor_pointer()
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_faint))
-                .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
-                .on_click(move |event: &ClickEvent, window, cx| {
-                    let items = account_menu(&page, &account);
-                    open_dropdown(window, cx, MenuFamily::Floating, event.position(), items);
-                })
-                .child("\u{22ef}");
-            Tip::new(("set-account-more-tip", n), "More", button).flex_none()
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .min_h(px(44.0))
-            .px(px(14.0))
-            .py(px(4.0))
-            .child(div().flex_1().min_w(px(0.0)).flex().flex_col().child(name).child(line))
+        let page = cx.weak_entity();
+        let more = more(("set-account-more", n), move |_| account_menu(&page, &account));
+        row_box()
+            .gap(px(tokens::SPACE_MD))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(name)
+                    .child(line),
+            )
             .children(usage)
             .children(sign_in)
             .child(more)
             .into_any_element()
     }
 
-    /// An agent's mark and name, on a line of 28 px.
+    /// An agent's mark and name on a row of its own; one that is not `here` is dimmed.
     fn agent_line(def: &AgentDef, here: bool, t: &ChromeTheme) -> Div {
         let colour = if here { t.text } else { t.text_dim };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .min_h(px(28.0))
-            .px(px(14.0))
-            .child(agent_mark(def.id, 16.0, if here { t.text_dim } else { t.text_faint }))
+        row_box()
+            .when(!here, |d| d.min_h(px(40.0)).py(px(tokens::SPACE_XS)))
+            .gap(px(tokens::SPACE_MD))
+            .child(agent_mark(def.id, tokens::ICON, t.text_dim))
             .child(
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(px(if here { tokens::UI_FONT_MD } else { tokens::UI_FONT_SM }))
+                    .text_size(px(tokens::UI_FONT_MD))
                     .text_color(hsla(colour))
                     .child(def.name),
             )
@@ -763,7 +743,6 @@ impl AgentsPage {
         let mut rows: Vec<AnyElement> = here
             .map(|agent| {
                 Self::agent_line(agent.def, true, t)
-                    .py(px(6.0))
                     .children(agent.mode.as_ref().map(Pick::shown))
                     .into_any_element()
             })
@@ -771,33 +750,23 @@ impl AgentsPage {
         let is_here = |def: &AgentDef| self.installed.iter().any(|agent| agent.def.id == def.id);
         let missing: Vec<&AgentDef> = AGENTS.iter().filter(|def| !is_here(def)).collect();
         if !missing.is_empty() {
-            let fold = div()
-                .id("set-agents-missing")
-                .debug_selector(|| "set-agents-missing".into())
-                .flex()
-                .items_center()
-                .justify_between()
-                .min_h(px(28.0))
-                .px(px(14.0))
-                .cursor_pointer()
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_dim))
-                .hover(|s| s.text_color(hsla(t.text)))
-                .on_click(cx.listener(|page, _: &ClickEvent, _, cx| {
-                    page.missing_open = !page.missing_open;
-                    cx.notify();
-                }))
-                .child(format!("Not installed ({})", missing.len()))
-                .child(if self.missing_open { "\u{25be}" } else { "\u{25b8}" });
+            let label = div()
+                .text_size(px(tokens::UI_FONT_MD))
+                .text_color(hsla(t.text))
+                .child("Not installed");
+            let press = cx.listener(|page, _: &(), _, cx| {
+                page.missing_open = !page.missing_open;
+                cx.notify();
+            });
+            let count = value(missing.len().to_string(), t);
+            let press = move |window: &mut Window, cx: &mut App| press(&(), window, cx);
+            let fold = fold_box("set-agents-missing", label, count, self.missing_open, t, press);
+            let fold = fold.debug_selector(|| "set-agents-missing".into());
             rows.push(fold.into_any_element());
         }
         if self.missing_open {
             rows.extend(missing.into_iter().map(|def| {
-                let command = div()
-                    .flex_none()
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_faint))
-                    .child(def.commands[0]);
+                let command = value(def.commands[0], t).font_family(trunkr_ui::mono_font());
                 Self::agent_line(def, false, t).child(command).into_any_element()
             }));
         }
@@ -814,10 +783,13 @@ impl AgentsPage {
                 crate::agents::look(cx);
                 cx.notify();
             }));
-        div()
-            .child(eyebrow("Other agents", false, t))
-            .child(card(rows, t))
-            .child(div().mt(px(10.0)).flex().justify_end().child(spot("set-agents-look", again)))
+        let title = div()
+            .flex()
+            .items_end()
+            .justify_between()
+            .child(heading("Other agents", false, t))
+            .child(div().pb(px(tokens::SPACE_XS)).child(spot("set-agents-look", again)));
+        div().child(title).child(card(rows, t))
     }
 }
 
@@ -833,7 +805,7 @@ impl Render for AgentsPage {
             None => {
                 let looked = cx.try_global::<Agents>().is_some_and(|a| a.looked_at.is_some());
                 let line = if looked { "No agents found" } else { "Looking for agents\u{2026}" };
-                top.push(row(line, None, None, div(), &t));
+                top.push(note_row(line, &t));
             }
         }
         if self.installed.iter().any(|agent| agent.def.home.is_some()) {
@@ -851,7 +823,7 @@ fn resets_link(n: usize, resets: CardResets, t: &ChromeTheme) -> Tip {
     let link = trunkr_ui::link(div().id(("set-account-resets", n)), t)
         .debug_selector(|| "set-account-resets".into())
         .whitespace_nowrap()
-        .text_size(px(tokens::UI_FONT_XS))
+        .text_size(px(tokens::UI_FONT_SM))
         .on_click(|_, _, cx| cx.open_url(USAGE_PAGE))
         .child(format!("{} \u{2197}", resets.label));
     Tip::new(("set-account-resets-tip", n), resets.tip, link).flex_none()

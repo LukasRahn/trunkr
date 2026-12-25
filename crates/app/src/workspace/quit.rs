@@ -1,6 +1,6 @@
-//! "Keep terminals running?" (#765, flag `KEEP_TERMINALS`): a quit
-//! with terminals in their holders asks Keep or End, unless `settings.keepTerminals` says; with
-//! Remember, the answer becomes the setting.
+//! Quitting (#765, flag `KEEP_TERMINALS`): the terminals in their holders run on without a word,
+//! or end with the app, as `settings.keepTerminals` says; where it says to ask, "Keep terminals
+//! running?" does, and its Remember makes the answer the setting.
 
 use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px};
 use serde_json::json;
@@ -312,12 +312,10 @@ pub(super) mod tests {
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.should_close(window, cx)))
     }
 
-    /// #765: a quit with terminals in their holders asks Keep or
-    /// End; with Always it keeps them without a word, with Never it asks as before, the
-    /// terminals among what ends. Without kept terminals nothing changes.
+    /// The setting says "ask": a quit with terminals in their holders asks Keep or End.
     #[gpui::test]
-    fn a_quit_with_kept_terminals_asks_unless_the_user_chose(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, None, &[1, 2]);
+    fn a_quit_asks_where_the_user_wants_to_be_asked(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, Some("ask"), &[1, 2]);
         assert!(!quit(&view, cx), "asked");
         cx.update(|_, cx| {
             let ws = view.read(cx);
@@ -331,13 +329,13 @@ pub(super) mod tests {
     #[gpui::test]
     fn the_answers_quit_and_remember_as_the_user_said(cx: &mut TestAppContext) {
         let answers = [
-            (Answer::Cancel, true, false, None),
-            (Answer::Keep, false, true, None),
+            (Answer::Cancel, true, false, Some("ask")),
+            (Answer::Keep, false, true, Some("ask")),
             (Answer::Keep, true, true, Some("always")),
             (Answer::End, true, true, Some("never")),
         ];
         for (answer, remembered, quits, saved) in answers {
-            let (view, cx) = setup(cx, None, &[1, 2]);
+            let (view, cx) = setup(cx, Some("ask"), &[1, 2]);
             assert!(!quit(&view, cx));
             cx.update(|window, cx| {
                 view.update(cx, |ws, cx| ws.answer_keep(answer, remembered, window, cx))
@@ -353,11 +351,14 @@ pub(super) mod tests {
         }
     }
 
+    /// Nothing chosen, or "always": the terminals run on without a question.
     #[gpui::test]
-    fn a_quit_set_to_always_keeps_the_terminals_without_a_word(cx: &mut TestAppContext) {
-        let (view, cx) = setup(cx, Some("always"), &[1, 2]);
-        assert!(quit(&view, cx), "nothing else ends: the window goes");
-        cx.update(|_, cx| assert!(view.read(cx).quit.under_way));
+    fn a_quit_keeps_the_terminals_without_a_word(cx: &mut TestAppContext) {
+        for setting in [None, Some("always")] {
+            let (view, cx) = setup(cx, setting, &[1, 2]);
+            assert!(quit(&view, cx), "nothing else ends: the window goes");
+            cx.read(|cx| assert!(view.read(cx).quit.under_way));
+        }
     }
 
     #[gpui::test]
@@ -468,7 +469,7 @@ pub(super) mod tests {
         assert_eq!(counts(&view, cx), (2, 3), "pane 1's and the one without a tab");
         reap(stand_ins);
 
-        let (view, cx) = setup(cx, None, &[]);
+        let (view, cx) = setup(cx, Some("ask"), &[]);
         let dir = tempfile::tempdir().unwrap();
         let (_holders, stand_ins) = with_holders(&view, cx, dir.path(), &["pane-9@1"]);
         assert_eq!(counts(&view, cx), (1, 3));

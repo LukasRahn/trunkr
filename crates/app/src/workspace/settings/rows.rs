@@ -6,27 +6,49 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Div, FontWeight, Pixels, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, Div, ElementId, FontWeight, Pixels, SharedString, Stateful, Window,
+    div, prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::row_of;
-use trunkr_ui::{chrome, hsla, info_tip};
+use trunkr_ui::{
+    Align, IconButton, IconKind, MenuFamily, MenuItem, Tip, chrome, hsla, info_tip, menu_anchor,
+    open_dropdown,
+};
+
+use crate::icons;
+
+/// A row's least height: a row of one line stands as high as a row of two.
+const ROW_MIN_H: f32 = 56.0;
+/// Where a row under a switch begins: further in than the switch's own.
+pub(super) const ROW_INDENT: f32 = tokens::SPACE_LG + tokens::SPACE_XL;
 
 /// A short, stable number for an element id from an account id.
 pub(super) fn hash(id: &str) -> usize {
     id.bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(usize::from(b)))
 }
 
-/// A category's heading; the ones after a card stand 24 px under it.
-pub(in crate::workspace) fn eyebrow(title: &str, first: bool, t: &ChromeTheme) -> Div {
+/// A section's heading; the ones after a card stand clear of it.
+pub(in crate::workspace) fn heading(title: impl IntoElement, first: bool, t: &ChromeTheme) -> Div {
     div()
-        .when(!first, |d| d.mt(px(tokens::SPACE_XL)))
-        .mb(px(8.0))
-        .mx(px(2.0))
-        .text_size(px(tokens::UI_FONT_XS))
+        .when(!first, |d| d.pt(px(tokens::SPACE_XL)))
+        .pb(px(tokens::SPACE_SM))
+        .mx(px(tokens::SPACE_XS))
+        .text_size(px(tokens::UI_FONT_SM))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(hsla(t.text_faint))
-        .child(title.to_owned())
+        .text_color(hsla(t.text_dim))
+        .child(title)
+}
+
+/// [`heading`] of a section the rest of the app leads to: `id`, a `sec-…`, is where it goes
+/// ([`super::SettingsPanel::reveal_row`]).
+pub(in crate::workspace) fn section(
+    id: &'static str,
+    title: impl IntoElement,
+    first: bool,
+    t: &ChromeTheme,
+) -> AnyElement {
+    spot(id, heading(title, first, t))
 }
 
 /// Rows on a raised card.
@@ -41,7 +63,114 @@ pub(in crate::workspace) fn card(rows: Vec<AnyElement>, t: &ChromeTheme) -> Div 
         .children(rows)
 }
 
-/// A label, its description and its ⓘ.
+/// Cards of one section, one under the other; a group without rows has none.
+pub(in crate::workspace) fn cards(groups: Vec<Vec<AnyElement>>, t: &ChromeTheme) -> Div {
+    let groups = groups.into_iter().filter(|rows| !rows.is_empty());
+    div().flex().flex_col().gap(px(tokens::SPACE_SM)).children(groups.map(|rows| card(rows, t)))
+}
+
+/// A row's box: every row is as high and as far from its card's edges as the next one.
+pub(in crate::workspace) fn row_box() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_LG))
+        .min_h(px(ROW_MIN_H))
+        .px(px(tokens::SPACE_LG))
+        .py(px(tokens::SPACE_SM))
+}
+
+/// A line of its own on a card: an empty list, or one still being read.
+pub(in crate::workspace) fn note_row(text: impl Into<SharedString>, t: &ChromeTheme) -> AnyElement {
+    row_box()
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text_dim))
+        .child(text.into())
+        .into_any_element()
+}
+
+/// What a row says on its right.
+pub(in crate::workspace) fn value(text: impl Into<SharedString>, t: &ChromeTheme) -> Div {
+    div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child(text.into())
+}
+
+/// An indexed row that unfolds what comes under it: `now` and the arrow on its right. The caller
+/// says what a click does.
+pub(in crate::workspace) fn fold_row(
+    id: &'static str,
+    now: impl IntoElement,
+    open: bool,
+    t: &ChromeTheme,
+    press: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let r = row_of(id);
+    let info = r.tip.map(|tip| (id, tip));
+    spot(id, fold_box((id, 0usize), label_block(r.label, r.desc, info, t), now, open, t, press))
+}
+
+/// [`fold_row`] around any `label`.
+pub(in crate::workspace) fn fold_box(
+    id: impl Into<ElementId>,
+    label: impl IntoElement,
+    now: impl IntoElement,
+    open: bool,
+    t: &ChromeTheme,
+    press: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let arrow = icons::icon(if open { icons::CHEVRON } else { icons::RIGHT }, tokens::ICON)
+        .text_color(hsla(t.text_dim));
+    let right = div().flex_none().flex().items_center().gap(px(tokens::SPACE_SM));
+    row_box()
+        .justify_between()
+        .id(id)
+        .cursor_pointer()
+        .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))))
+        .on_click(move |_, window, cx| press(window, cx))
+        .child(label)
+        .child(right.child(now).child(arrow))
+}
+
+/// The last row of a list that grows: what a press adds, after a plus, with the words of the search
+/// index.
+pub(in crate::workspace) fn add_row(
+    id: &'static str,
+    t: &ChromeTheme,
+    press: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let r = row_of(id);
+    let row = row_box()
+        .id((id, 0usize))
+        .debug_selector(move || id.into())
+        .gap(px(tokens::SPACE_MD))
+        .cursor_pointer()
+        .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))))
+        .on_click(move |_, window, cx| press(window, cx))
+        .child(icons::icon(icons::PLUS, tokens::ICON).flex_none().text_color(hsla(t.text_dim)))
+        .child(label_block(r.label, r.desc, r.tip.map(|tip| (id, tip)), t));
+    spot(id, row)
+}
+
+/// A row's ⋯: what else there is to do with it, in a menu made when it opens.
+pub(in crate::workspace) fn more(
+    id: impl Into<ElementId>,
+    items: impl Fn(&App) -> Vec<MenuItem> + 'static,
+) -> Tip {
+    let id = id.into();
+    let button = IconButton::svg((id.clone(), "button"), IconKind::Close, icons::MORE).on_press(
+        move |_, window, cx| {
+            let (at, items) = (window.mouse_position(), items(cx));
+            // A row that says what it does needs the room for its sentence.
+            let says = |item: &MenuItem| matches!(item, MenuItem::Item { aligned: true, .. });
+            let wide = items.iter().any(says);
+            let family = if wide { MenuFamily::Wide } else { MenuFamily::Floating };
+            open_dropdown(window, cx, family, at, items);
+        },
+    );
+    let button = div().relative().child(button).child(menu_anchor(Align::Right));
+    Tip::new(id, "More", button).flex_none()
+}
+
+/// A label with its ⓘ, and its description under it.
 pub(super) fn label_block(
     label: &'static str,
     desc: Option<&'static str>,
@@ -54,31 +183,26 @@ pub(super) fn label_block(
         // A name of its own: rows like Run on open index their chips by the row's id.
         let info = div().id(SharedString::from(format!("{id}-info")));
         let info = info.debug_selector(move || format!("{id}-info"));
-        info.on_click(stop).child(info_tip(id, text))
+        info.flex_none().on_click(stop).child(info_tip(id, text))
     });
-    let title = div().text_size(px(tokens::UI_FONT_MD)).text_color(hsla(t.text)).child(label);
-    // Without a line under it, the ⓘ sits beside the label, not alone on a line of its own. It
-    // keeps its own 6 px from the text.
-    let Some(desc) = desc else {
-        return div().min_w(px(0.0)).flex().items_center().child(title).children(tip);
-    };
-    // Too narrow for it beside the control, the line ends in "…" and shows whole on hover
-    // (#960); the ⓘ stays after it.
-    let line = div()
-        .min_w(px(0.0))
-        .debug_selector(move || format!("desc-{label}"))
-        .child(trunkr_ui::cut_text(SharedString::from(format!("desc:{desc}")), desc));
-    div().min_w(px(0.0)).flex().flex_col().child(title).child(
+    let title = div()
+        .flex()
+        .items_center()
+        .text_size(px(tokens::UI_FONT_MD))
+        .text_color(hsla(t.text))
+        .child(label)
+        .children(tip);
+    // Too narrow for it beside the control, the line ends in "…" and shows whole on hover (#960).
+    let line = desc.map(|desc| {
         div()
             .mt(px(2.0))
             .min_w(px(0.0))
-            .flex()
-            .items_center()
-            .text_size(px(tokens::UI_FONT_XS))
+            .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_dim))
-            .child(line)
-            .children(tip.map(|tip| tip.flex_none())),
-    )
+            .debug_selector(move || format!("desc-{label}"))
+            .child(trunkr_ui::cut_text(SharedString::from(format!("desc:{desc}")), desc))
+    });
+    div().min_w(px(0.0)).flex().flex_col().child(title).children(line)
 }
 
 /// `label` on the left, `ctrl` on the right.
@@ -89,13 +213,9 @@ pub(in crate::workspace) fn row(
     ctrl: impl IntoElement,
     t: &ChromeTheme,
 ) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
+    row_box()
         .justify_between()
-        .gap(px(24.0))
-        .px(px(14.0))
-        .py(px(12.0))
+        .gap(px(tokens::SPACE_XL))
         .child(label_block(label, desc, info, t))
         .child(
             div()
@@ -118,7 +238,8 @@ pub(in crate::workspace) fn check(
     info: Option<&'static str>,
     toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> SwitchRow {
-    SwitchRow { id, on, title, sub, info, indent: false, disabled: false, toggle: Rc::new(toggle) }
+    let toggle = Rc::new(toggle);
+    SwitchRow { id, on, title, sub, info, indent: false, disabled: false, beside: None, toggle }
 }
 
 /// An indexed on/off row (#581): `check` with the index's words.
@@ -204,6 +325,7 @@ pub(in crate::workspace) struct SwitchRow {
     info: Option<&'static str>,
     indent: bool,
     disabled: bool,
+    beside: Option<AnyElement>,
     toggle: Toggle,
 }
 
@@ -217,6 +339,12 @@ impl SwitchRow {
 
     pub(in crate::workspace) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled |= disabled;
+        self
+    }
+
+    /// `el` on the left of the switch.
+    pub(super) fn beside(mut self, el: Option<impl IntoElement>) -> Self {
+        self.beside = el.map(IntoElement::into_any_element);
         self
     }
 }
@@ -241,16 +369,20 @@ impl RenderOnce for SwitchRow {
             })
             .child(label_block(self.title, self.sub, info, &t));
         // `row`'s layout; only the text dims here, the switch greys itself out.
-        let row = div()
-            .flex()
-            .items_center()
+        let row = row_box()
             .justify_between()
-            .gap(px(24.0))
-            .px(px(14.0))
-            .py(px(12.0))
-            .when(self.indent, |d| d.pl(px(38.0)))
+            .gap(px(tokens::SPACE_XL))
+            .when(self.indent, |d| d.pl(px(ROW_INDENT)))
             .child(label.when(self.disabled, |d| d.opacity(0.5)))
-            .child(div().debug_selector(move || id.into()).child(switch));
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM))
+                    .children(self.beside)
+                    .child(div().debug_selector(move || id.into()).child(switch)),
+            );
         spot(id, row)
     }
 }

@@ -1,113 +1,112 @@
 //! Settings › Agent tools: the switch, which agents get the tools, what each tool may do without a
 //! card, and what agents ran over SSH. The sealed Allows live here too.
 
-use gpui::{AnyElement, App, Context, Div, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Div, ElementId, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 use trunkr_core::agent_tools;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::row_of;
-use trunkr_ui::{Button, Size, hsla, toast_refused};
+use trunkr_ui::{Button, Size, Tip, hsla, toast_refused};
 
-use super::rows::{card, eyebrow, icheck, irow, irow_with, off_while, row, seg};
+use super::rows::{
+    card, heading, icheck, irow, irow_with, note_row, off_while, row_box, seg, spot, value,
+};
 use super::{SettingsPanel, own_tools, set_setting, setting, setting_value};
 use crate::config::keystore;
 use crate::workspace::agent_asks;
 
-/// Settings' list of the agent tools (#472): each tool, its plain name, and under it the tool's own
-/// name and, short, what it does; "asks" where a card asks the user first whatever the setting
-/// (#621, #641: one that can act without a card has Ask and Allow beside it instead).
-pub(super) const TOOL_LINES: [(&str, &str, &str); 26] = [
-    ("open_folder", "Open a folder", "open_folder \u{b7} Opens a folder in a new tab"),
+/// An agent tool: its own name, its plain one, and what it does.
+pub(super) type Tool = (&'static str, &'static str, &'static str);
+
+/// The agent tools (#472), by what they are about. "Asks" stands where a card asks the user first
+/// whatever the setting (#621, #641: one that can act without a card has Ask and Allow instead).
+pub(super) const TOOL_GROUPS: [(&str, &[Tool]); 6] = [
     (
-        "run_in_pane",
-        "Run in a pane",
-        "run_in_pane \u{b7} Runs a command in a new pane, or one it started",
-    ),
-    ("read_output", "Read output", "read_output \u{b7} Reads the panes it started"),
-    ("open_file", "Open a file", "open_file \u{b7} Shows a file at a line"),
-    (
-        "open_url",
-        "Open a page",
-        "open_url \u{b7} Opens a page beside it \u{b7} Allow: pages of this computer",
-    ),
-    ("read_page", "Read a page", "read_page \u{b7} Reads a page's title, address and console"),
-    ("page_picture", "See a page", "page_picture \u{b7} Gets a picture of a page"),
-    (
-        "name_pane",
-        "Name its pane",
-        "name_pane \u{b7} Names its own pane \u{b7} asks if you named it",
+        "Panes and tabs",
+        &[
+            ("run_in_pane", "Run in a pane", "Runs a command in a new pane, or in one it started."),
+            ("read_output", "Read output", "Reads the panes it started."),
+            ("name_pane", "Name its pane", "Names its own pane. Asks if you named it."),
+            ("get_context", "Where it is", "Reads its tab, project and folders."),
+            ("open_folder", "Open a folder", "Opens a folder in a new tab."),
+            (
+                "close_pane",
+                "Close a pane",
+                "Closes a pane. Allow is for those it started, after a notice.",
+            ),
+            ("close_tab", "Close a tab", "Closes a tab, a saved one too."),
+        ],
     ),
     (
-        "create_workspace",
-        "Create a project",
-        "create_workspace \u{b7} Creates a project or saved tab, SSH panes too",
+        "Files and pages",
+        &[
+            ("open_file", "Open a file", "Shows a file at a line."),
+            (
+                "open_url",
+                "Open a page",
+                "Opens a page beside it. Allow is for pages of this computer.",
+            ),
+            ("read_page", "Read a page", "Reads a page's title, address and console."),
+            ("page_picture", "See a page", "Gets a picture of a page."),
+        ],
     ),
     (
-        "open_workspace",
-        "Open a project",
-        "open_workspace \u{b7} Opens a project or saved tab by its name",
+        "Projects",
+        &[
+            ("open_workspace", "Open a project", "Opens a project or a saved tab by its name."),
+            (
+                "create_workspace",
+                "Create a project",
+                "Creates a project or a saved tab, SSH panes too.",
+            ),
+            (
+                "switch_workspace_folder",
+                "Move the project",
+                "Moves this project to another folder.",
+            ),
+        ],
     ),
     (
-        "close_pane",
-        "Close a pane",
-        "close_pane \u{b7} Closes a pane, one it started after a notice \u{b7} Allow: what it started",
-    ),
-    ("close_tab", "Close a tab", "close_tab \u{b7} Closes a tab, a saved one too"),
-    (
-        "start_port_forward",
-        "Start a port forward",
-        "start_port_forward \u{b7} Switches on a port forward",
-    ),
-    (
-        "stop_port_forward",
-        "Stop a port forward",
-        "stop_port_forward \u{b7} Switches off a port forward \u{b7} Allow: what it started",
+        "Other agents",
+        &[
+            ("hand_off", "Hand off", "Starts an agent beside it with a brief."),
+            (
+                "send_to_pane",
+                "Send to a helper",
+                "Gives an agent it started more work. Asks for others.",
+            ),
+            ("wait_for_pane", "Wait for a helper", "Waits until an agent it started is done."),
+        ],
     ),
     (
-        "add_port_forward",
-        "Add a port forward",
-        "add_port_forward \u{b7} Adds a port forward and switches it on \u{b7} always asks",
-    ),
-    ("hand_off", "Hand off", "hand_off \u{b7} Starts an agent beside it with a brief"),
-    (
-        "list_ssh_profiles",
-        "List SSH profiles",
-        "list_ssh_profiles \u{b7} Lists your SSH profiles, no passwords",
-    ),
-    (
-        "ssh_run",
-        "Run over SSH",
-        "ssh_run \u{b7} Runs a command on an SSH server \u{b7} asks once per pane",
-    ),
-    (
-        "test_ssh_profile",
-        "Test an SSH login",
-        "test_ssh_profile \u{b7} Logs in to an SSH server and out \u{b7} asks",
+        "Your servers",
+        &[
+            ("ssh_run", "Run over SSH", "Runs a command on a server. Asks once per pane."),
+            ("list_ssh_profiles", "List SSH profiles", "Lists your SSH profiles, no passwords."),
+            ("test_ssh_profile", "Test an SSH login", "Logs in to a server and out. Asks."),
+            ("add_ssh_profile", "Add an SSH profile", "Adds one, no password. Always asks."),
+            ("start_port_forward", "Start a port forward", "Switches on a port forward."),
+            (
+                "stop_port_forward",
+                "Stop a port forward",
+                "Switches off a port forward. Allow is for those it started.",
+            ),
+            ("add_port_forward", "Add a port forward", "Adds one and switches it on. Always asks."),
+        ],
     ),
     (
-        "add_ssh_profile",
-        "Add an SSH profile",
-        "add_ssh_profile \u{b7} Adds an SSH profile, no password \u{b7} always asks",
+        "Trunkr's look",
+        &[
+            ("set_theme", "Switch the theme", "Switches to a theme file it wrote."),
+            ("window_picture", "See the window", "Gets a picture of this window."),
+        ],
     ),
-    (
-        "switch_workspace_folder",
-        "Move the project",
-        "switch_workspace_folder \u{b7} Moves this project to another folder",
-    ),
-    ("get_context", "Where it is", "get_context \u{b7} Reads its tab, project and folders"),
-    (
-        "send_to_pane",
-        "Send to a helper",
-        "send_to_pane \u{b7} Gives an agent it started more work \u{b7} asks for others",
-    ),
-    (
-        "wait_for_pane",
-        "Wait for a helper",
-        "wait_for_pane \u{b7} Waits until an agent it started is done",
-    ),
-    ("set_theme", "Switch the theme", "set_theme \u{b7} Switches to a theme file it wrote"),
-    ("window_picture", "See the window", "window_picture \u{b7} Gets a picture of this window"),
 ];
+
+/// The tools of [`TOOL_GROUPS`], one after the other.
+pub(super) fn tools() -> impl Iterator<Item = &'static Tool> {
+    TOOL_GROUPS.iter().flat_map(|(_, tools)| tools.iter())
+}
 
 impl SettingsPanel {
     /// The agent tools (#472): the switch, which agents get them, and what they can ask for, each
@@ -129,9 +128,7 @@ impl SettingsPanel {
             .into_any_element(),
             off_while(on, irow("set-agent-tools-all", every, t)).into_any_element(),
         ];
-        let auto = || {
-            div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child("Automatic")
-        };
+        let auto = || value("Automatic", t);
         let (label, line) = match self.codex_former {
             true => ("Update", Some("Codex uses the old app")),
             false => ("Add to Codex", row_of("set-codex").desc),
@@ -151,40 +148,54 @@ impl SettingsPanel {
             irow("set-tools-opencode", auto(), t),
             irow_with("set-codex", line, codex, t),
         ];
-        let listed = TOOL_LINES.iter().filter(|(tool, ..)| tool_listed(tool));
-        let tools = listed
-            .map(|&(tool, name, line)| {
-                let choice = has_choice(tool).then(|| {
-                    let yes = agent_tools::allowed(settings, tool);
-                    trunkr_ui::segmented(
-                        tool,
-                        &[("Ask", !yes), ("Allow", yes)],
-                        t,
-                        move |i, w, cx| pick_tool(tool, i == 1, w, cx),
-                    )
-                });
-                let choice =
-                    div().debug_selector(move || format!("set-tool-{tool}")).children(choice);
-                row(name, Some(line), None, choice, t)
-            })
-            .collect();
+        let tools = TOOL_GROUPS.iter().filter_map(|(title, tools)| {
+            let listed = tools.iter().filter(|(tool, ..)| tool_listed(tool));
+            let rows: Vec<AnyElement> = listed.map(|tool| tool_row(*tool, settings, t)).collect();
+            let some = !rows.is_empty();
+            some.then(|| div().child(heading(*title, false, t)).child(off_while(on, card(rows, t))))
+        });
         // What agents ran on the user's servers (#555): after an Allow nothing else shows it.
         let log = cx.try_global::<agent_asks::SshLog>();
         let ran = log.map(|log| log.newest_first()).unwrap_or_default();
         let now = trunkr_core::clock::epoch_now_ms();
         let ran: Vec<AnyElement> = match ran.is_empty() {
-            true => vec![row("None since Trunkr started", None, None, div(), t)],
+            true => vec![note_row("None since Trunkr started.", t)],
             false => ran.iter().map(|r| ssh_ran_row(r, now, t)).collect(),
         };
         div()
             .child(card(switch, t))
-            .child(eyebrow("Agents", false, t))
+            .child(heading("Agents", false, t))
             .child(off_while(on, card(agents, t)))
-            .child(eyebrow("What they can ask for", false, t))
-            .child(off_while(on, card(tools, t)))
-            .child(eyebrow("Commands they ran over SSH", false, t))
+            .children(tools)
+            .child(heading("Commands they ran over SSH", false, t))
             .child(card(ran, t))
     }
+}
+
+/// A tool's row: its plain name, which says on hover what agents call it, what it does, and Ask and
+/// Allow for one that can act without a card.
+fn tool_row((tool, name, line): Tool, settings: Option<&Value>, t: &ChromeTheme) -> AnyElement {
+    let choice = has_choice(tool).then(|| {
+        let yes = agent_tools::allowed(settings, tool);
+        let picks = [("Ask", !yes), ("Allow", yes)];
+        trunkr_ui::segmented(tool, &picks, t, move |i, w, cx| pick_tool(tool, i == 1, w, cx))
+    });
+    let called = format!("Agents call it {tool}.");
+    let name = Tip::new((ElementId::from(tool), "name"), called, div().child(name));
+    let label = div()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(div().flex().text_size(px(tokens::UI_FONT_MD)).text_color(hsla(t.text)).child(name))
+        .child(
+            trunkr_ui::cut_text((ElementId::from(tool), "line"), line)
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text_dim)),
+        );
+    let choice =
+        div().flex_none().debug_selector(move || format!("set-tool-{tool}")).children(choice);
+    spot(tool, row_box().justify_between().child(label).child(choice))
 }
 
 /// One command an agent ran over `ssh_run` (#555): its pane and the server, the whole command,
@@ -193,19 +204,14 @@ fn ssh_ran_row(ran: &agent_asks::SshLogEntry, now_ms: u64, t: &ChromeTheme) -> A
     let lines = ran.command.lines().enumerate().map(|(n, line)| {
         div()
             .debug_selector(move || format!("ssh-ran-line-{n}"))
-            .text_size(px(tokens::UI_FONT_XS))
+            .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_dim))
             .child(line.replace('\t', "    "))
     });
     let when = trunkr_core::home::age(ran.at_ms, now_ms).unwrap_or_default();
     let who = format!("{} \u{2192} {}", ran.pane, ran.server);
-    div()
-        .flex()
-        .items_center()
+    row_box()
         .justify_between()
-        .gap(px(24.0))
-        .px(px(14.0))
-        .py(px(12.0))
         .child(
             div()
                 .min_w(px(0.0))
@@ -216,13 +222,7 @@ fn ssh_ran_row(ran: &agent_asks::SshLogEntry, now_ms: u64, t: &ChromeTheme) -> A
                 .child(div().text_size(px(tokens::UI_FONT_MD)).text_color(hsla(t.text)).child(who))
                 .children(lines),
         )
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_dim))
-                .child(format!("{} \u{b7} {when}", ran.status)),
-        )
+        .child(value(format!("{} \u{b7} {when}", ran.status), t).flex_none())
         .into_any_element()
 }
 
@@ -395,7 +395,7 @@ fn pick_tool(tool: &'static str, allow: bool, window: &mut Window, cx: &mut App)
         return;
     }
     let body = format!("{body} {}", agent_tools::STORED_NOTE);
-    trunkr_ui::confirm(window, cx, title, body, "Allow", "Cancel", move |ok, window, cx| {
+    trunkr_ui::agree(window, cx, title, body, "Allow", "Cancel", move |ok, window, cx| {
         if !ok {
             return;
         }
@@ -403,9 +403,9 @@ fn pick_tool(tool: &'static str, allow: bool, window: &mut Window, cx: &mut App)
             Some(sealed) => set_own(cx, tool, sealed.into()),
             None if agent_tools::SSH_ON_SEAL.contains(&tool) => {
                 allow_tool(cx, tool, true);
-                toast_refused(window, cx, "SSH still asks: no OS keystore");
+                toast_refused(window, cx, "SSH still asks: no secure storage");
             }
-            None => toast_refused(window, cx, "Not allowed: no OS keystore"),
+            None => toast_refused(window, cx, "Not allowed: no secure storage"),
         }
     });
 }

@@ -1,6 +1,6 @@
-//! Settings → SSH: the remote tmux sessions under a keep-alive profile. Sessions opens the list
-//! under the row and reads it from the host with a one-off ssh; End asks, ends that one session and
-//! reads the list again. The rules are `trunkr_core::ssh_tmux`.
+//! Settings › Servers: the terminals a profile keeps running on its server, in tmux. "Kept terminals"
+//! in its menu opens the list under its row and reads it from the host with a one-off ssh; End asks,
+//! ends that one and reads the list again. The rules are `trunkr_core::ssh_tmux`.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -15,7 +15,7 @@ use trunkr_core::ssh::identity_file_on_disk;
 use trunkr_core::ssh_tmux::{self, RemoteSession};
 use trunkr_ui::{Button, ButtonVariant, Pressed, Size, Tip, confirm, hsla};
 
-use super::rows::hash;
+use super::rows::{hash, note_row, row_box};
 use super::{SettingsPanel, config_of};
 
 /// How long a one-off ssh may take in all: ConnectTimeout covers the handshake only, this also a
@@ -39,9 +39,14 @@ enum View {
 }
 
 impl SettingsPanel {
-    /// The profile row's Sessions: opens its list and reads it, or closes it.
+    /// The list of `profile` is open.
+    pub(super) fn lists_kept_of(&self, profile: &str) -> bool {
+        self.ssh_sessions.as_ref().is_some_and(|s| s.profile == profile)
+    }
+
+    /// A profile's "Kept terminals": opens its list and reads it, or closes it.
     pub(super) fn toggle_ssh_sessions(&mut self, profile: &str, cx: &mut Context<Self>) {
-        if self.ssh_sessions.as_ref().is_some_and(|s| s.profile == profile) {
+        if self.lists_kept_of(profile) {
             self.ssh_sessions = None;
             cx.notify();
         } else {
@@ -70,9 +75,9 @@ impl SettingsPanel {
         let Some(open) = &mut self.ssh_sessions else { return };
         open.view = match out.map(|out| ssh_tmux::parse_list(&out)) {
             Err(e) => View::Note(e),
-            Ok((true, _)) => View::Note("tmux is not installed on this host.".into()),
+            Ok((true, _)) => View::Note("This server has no tmux.".into()),
             Ok((false, sessions)) if sessions.is_empty() => {
-                View::Note("No Trunkr sessions on this host.".into())
+                View::Note("No kept terminals on this server.".into())
             }
             Ok((false, sessions)) => {
                 View::Rows(sessions.into_iter().map(|s| (live.contains(&s.id), s)).collect())
@@ -138,12 +143,12 @@ impl SettingsPanel {
             return None;
         }
         let rows: Vec<AnyElement> = match &open.view {
-            View::Note(note) => vec![note_row(note, t)],
+            View::Note(note) => vec![note_row(note.clone(), t)],
             View::Rows(rows) => {
                 rows.iter().map(|(live, s)| session_row(profile, s, *live, t, cx)).collect()
             }
         };
-        Some(div().pl(px(14.0)).flex().flex_col().children(rows).into_any_element())
+        Some(div().pl(px(tokens::SPACE_XL)).flex().flex_col().children(rows).into_any_element())
     }
 }
 
@@ -156,11 +161,11 @@ fn session_row(
     cx: &mut Context<SettingsPanel>,
 ) -> AnyElement {
     let state = if live {
-        "in use"
+        "open in a pane here"
     } else if s.attached {
-        "attached"
+        "open somewhere else"
     } else {
-        "orphaned"
+        "open nowhere"
     };
     let key = hash(&s.name());
     let meta = format!("{} \u{b7} {state}", created_text(s.created));
@@ -173,14 +178,10 @@ fn session_row(
                 let panel = cx.entity().downgrade();
                 ask_end(panel, &profile, &session, window, cx);
             }));
-        Tip::new(("set-ssh-sess-end-tip", key), "End this remote tmux session", end)
+        Tip::new(("set-ssh-sess-end-tip", key), "End this terminal on the server", end)
     });
-    div()
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .pr(px(14.0))
-        .py(px(6.0))
+    row_box()
+        .min_h(px(40.0))
         .child(
             trunkr_ui::cut_text(("set-ssh-sess-name", key), s.name())
                 .flex_1()
@@ -189,20 +190,10 @@ fn session_row(
         )
         .child(
             trunkr_ui::cut_text(("set-ssh-sess-meta", key), meta)
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_faint)),
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text_dim)),
         )
         .children(end)
-        .into_any_element()
-}
-
-fn note_row(note: &str, t: &ChromeTheme) -> AnyElement {
-    div()
-        .pr(px(14.0))
-        .py(px(10.0))
-        .text_size(px(tokens::UI_FONT_XS))
-        .text_color(hsla(t.text_faint))
-        .child(note.to_owned())
         .into_any_element()
 }
 
@@ -214,7 +205,7 @@ fn created_text(secs: u64) -> String {
     }
 }
 
-/// "End session …?", and on yes the kill. An attached session says what that ends.
+/// "End terminal …?", and on yes the kill. One that is open somewhere says what that ends.
 fn ask_end(
     panel: WeakEntity<SettingsPanel>,
     profile: &str,
@@ -222,14 +213,14 @@ fn ask_end(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let title = format!("End session \u{201c}{}\u{201d}?", s.name());
+    let title = format!("End terminal \u{201c}{}\u{201d}?", s.name());
     let body = if s.attached {
-        "A client is attached to this session right now. Ending it terminates whatever runs inside."
+        "It is open somewhere else right now. What runs in it ends too."
     } else {
-        "Ends the remote tmux session and whatever still runs inside it."
+        "What still runs in it on the server ends too."
     };
     let (profile, s) = (profile.to_owned(), s.clone());
-    confirm(window, cx, title, body, "End session", "Cancel", move |ok, _, cx| {
+    confirm(window, cx, title, body, "End terminal", "Cancel", move |ok, _, cx| {
         if ok {
             let _ = panel.update(cx, |panel, cx| panel.end_ssh_session(profile, &s, cx));
         }

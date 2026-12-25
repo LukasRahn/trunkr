@@ -996,7 +996,6 @@ fn window_on(
 #[cfg(test)]
 mod window_tests {
     use super::*;
-    use crate::workspace::settings::{OpenSettings, SettingsEvent};
     use trunkr_core::names;
 
     fn settings_open(view: &gpui::Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> bool {
@@ -1038,22 +1037,6 @@ mod window_tests {
         std::fs::write(native.join("electron-import-pending"), "1").unwrap();
         assert_eq!(asked_at_start(&native, cx), (0, 0));
         assert_eq!(config::tests::snapshot(&older), before);
-    }
-
-    #[gpui::test]
-    fn replay_in_settings_closes_the_panel_and_runs_the_tour_though_it_was_done(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (view, cx) = bare_window(cx);
-        cx.update(|_, cx| set_ui(cx, "tourDone", Value::Bool(true)));
-        cx.update(|window, cx| {
-            view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
-        });
-        let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
-        cx.update(|_, cx| panel.update(cx, |_, cx| cx.emit(SettingsEvent::ReplayTour)));
-        cx.run_until_parked();
-        assert!(!settings_open(&view, cx));
-        assert!(cx.update(|_, cx| view.read(cx).onboarding.touring()));
     }
 
     #[gpui::test]

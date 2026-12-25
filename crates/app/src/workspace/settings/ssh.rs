@@ -1,5 +1,5 @@
-//! Settings → SSH: the profile list and the group list, one Add button each; Edit and Duplicate
-//! open the same dialog. A dialog saves as its check, so a refusal (a taken name, no keystore for
+//! Settings › Servers: the SSH profiles and the groups of them, each list with its own way to add
+//! one; Edit and Duplicate open the same dialog. A dialog saves as its check, so a refusal (a taken name, no keystore for
 //! the password) keeps it open with what was typed. The rules are `trunkr_core::ssh_form`.
 
 use std::io;
@@ -29,18 +29,17 @@ use trunkr_core::ssh_form::{
 use trunkr_core::ssh_tmux::{self, HOST_KEY_CHANGED};
 use trunkr_secrets::{SafeStorage, encrypt_secret};
 use trunkr_ui::{
-    Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, Pressed, Size,
-    TextArea, TextField, TextFieldOptions, Tip, Validate, chrome, confirm, cut_text, hsla,
-    info_tip, open_dialog, open_dialog_handle, toast_refused,
+    Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, MenuItem,
+    Pressed, Size, TextArea, TextField, TextFieldOptions, Tip, Validate, chrome, confirm, cut_text,
+    flash_refused, hsla, info_tip, open_dialog, open_dialog_handle,
 };
 
-use super::rows::hash;
-use super::{SettingsPanel, card, eyebrow, spot};
+use super::rows::{add_row, hash};
+use super::{SettingsPanel, card, heading, more, note_row, row_box};
 use crate::config::data_dir;
 use crate::workspace::OpenSsh;
 use crate::workspace::Workspace;
 use crate::workspace::saved::new_id;
-use trunkr_core::settings_index::row_of;
 
 fn list(cx: &App, key: &str) -> Vec<Value> {
     crate::config::list(cx, key)
@@ -65,20 +64,13 @@ impl SettingsPanel {
         let groups = list(cx, "sshGroups");
         let mut rows: Vec<AnyElement> = Vec::new();
         if profiles.is_empty() {
-            rows.push(empty_row("No profiles yet.", t));
+            rows.push(note_row("No profiles yet.", t));
         }
         for p in &profiles {
             rows.push(self.profile_row(p, &groups, t, cx));
             rows.extend(self.ssh_sessions_box(p, t, cx));
         }
-        let open = cx.listener(|_, _: &Pressed, window, cx| open_profile(None, true, window, cx));
-        let r = row_of("set-ssh-add");
-        let add = Button::new(r.id, r.label)
-            .size(Size::Compact)
-            .variant(ButtonVariant::Primary)
-            .on_press(open);
-        let words = (r.desc.unwrap_or_default(), r.tip.unwrap_or_default());
-        rows.push(spot(r.id, foot(words.0, ("set-ssh-info", words.1), add, t)));
+        rows.push(add_row("set-ssh-add", t, |window, cx| open_profile(None, true, window, cx)));
         let mut group_rows: Vec<AnyElement> = Vec::new();
         if groups.is_empty() {
             let note = if profiles.is_empty() {
@@ -86,22 +78,16 @@ impl SettingsPanel {
             } else {
                 "No groups yet."
             };
-            group_rows.push(empty_row(note, t));
+            group_rows.push(note_row(note, t));
         }
         for g in &groups {
-            group_rows.push(self.group_row(g, &profiles, t, cx));
+            group_rows.push(self.group_row(g, &profiles, t));
         }
-        let r = row_of("set-sshgrp-add");
-        let add = Button::new(r.id, r.label)
-            .size(Size::Compact)
-            .variant(ButtonVariant::Standard)
-            .on_press(cx.listener(|_, _: &Pressed, window, cx| open_group(None, window, cx)));
-        let words = (r.desc.unwrap_or_default(), r.tip.unwrap_or_default());
-        group_rows.push(spot(r.id, foot(words.0, ("set-sshgrp-info", words.1), add, t)));
+        group_rows.push(add_row("set-sshgrp-add", t, |window, cx| open_group(None, window, cx)));
         div()
-            .child(eyebrow("Profiles", true, t))
+            .child(heading("SSH profiles", true, t))
             .child(card(rows, t))
-            .child(eyebrow("Groups", false, t))
+            .child(heading("Groups", false, t))
             .child(card(group_rows, t))
     }
 
@@ -116,34 +102,10 @@ impl SettingsPanel {
         let name = text(p, "name").to_owned();
         let edit = {
             let p = p.clone();
-            Button::new(("set-ssh-edit", hash(&id)), "Edit").variant(ButtonVariant::Text).on_press(
-                cx.listener(move |_, _: &Pressed, window, cx| {
-                    open_profile(Some(p.clone()), false, window, cx)
-                }),
-            )
+            edit_button(("set-ssh-edit", hash(&id)), move |window, cx| {
+                open_profile(Some(p.clone()), false, window, cx)
+            })
         };
-        let duplicate =
-            {
-                let id = id.clone();
-                Button::new(("set-ssh-dup", hash(&id)), "Duplicate")
-                    .variant(ButtonVariant::Text)
-                    .on_press(cx.listener(move |_, _: &Pressed, window, cx| {
-                        duplicate_profile(&id, window, cx)
-                    }))
-            };
-        let duplicate =
-            Tip::new(("set-ssh-dup-tip", hash(&id)), "Create a copy of this entry", duplicate);
-        // Keep-alive panes leave the app's tmux sessions on their host: this lists them.
-        let sessions = ssh_tmux::keep_alive(p).then(|| {
-            let (id, key) = (id.clone(), hash(&id));
-            let sessions = Button::new(("set-ssh-sessions", key), "Sessions")
-                .variant(ButtonVariant::Text)
-                .on_press(
-                    cx.listener(move |this, _: &Pressed, _, cx| this.toggle_ssh_sessions(&id, cx)),
-                );
-            let tip = "Show the Trunkr tmux sessions on this host";
-            Tip::new(("set-ssh-sessions-tip", key), tip, sessions).into_any_element()
-        });
         let in_groups = groups
             .iter()
             .filter(|g| {
@@ -152,170 +114,113 @@ impl SettingsPanel {
                     .is_some_and(|m| m.iter().any(|x| x.as_str() == Some(&id)))
             })
             .count();
-        let remove = remove_cross(("set-ssh-remove", hash(&id)), "Remove profile", t, {
-            move |window, cx| {
+        // Panes that reconnect leave their terminals running on their host: this lists them.
+        let kept = ssh_tmux::keep_alive(p).then(|| self.lists_kept_of(&id));
+        let panel = cx.weak_entity();
+        let more = more(("set-ssh-more", hash(&id)), move |_| {
+            let of = id.clone();
+            let mut items = vec![MenuItem::item("Duplicate", move |window, cx| {
+                duplicate_profile(&of, window, cx)
+            })];
+            if let Some(open) = kept {
+                let (panel, of) = (panel.clone(), id.clone());
+                let list = MenuItem::item("Kept terminals", move |_, cx| {
+                    let _ = panel.update(cx, |panel, cx| panel.toggle_ssh_sessions(&of, cx));
+                });
+                items.push(list.current(open).tip("What runs on in tmux on this server"));
+            }
+            let (of, name) = (id.clone(), name.clone());
+            let remove = MenuItem::item("Remove\u{2026}", move |window, cx| {
                 let (title, body) = remove_profile_text(&name, in_groups);
-                let id = id.clone();
+                let of = of.clone();
                 confirm(window, cx, title, body, "Remove profile", "Cancel", move |ok, _, cx| {
                     if ok {
-                        crate::config::update(cx, |c| remove_profile(c, &id));
+                        crate::config::update(cx, |c| remove_profile(c, &of));
                     }
                 });
-            }
+            });
+            items.extend([MenuItem::Separator, remove.danger()]);
+            items
         });
-        let buttons = [Some(edit.into_any_element()), Some(duplicate.into_any_element()), sessions];
-        let buttons = buttons.into_iter().flatten().chain([remove]).collect();
-        entry_row(("ssh-entry", hash(text(p, "id"))), text(p, "name"), profile_meta(p), buttons, t)
+        let id = ("ssh-entry", hash(text(p, "id")));
+        entry_row(id, text(p, "name"), profile_meta(p), edit, more, t)
     }
 
-    fn group_row(
-        &self,
-        g: &Value,
-        profiles: &[Value],
-        t: &ChromeTheme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn group_row(&self, g: &Value, profiles: &[Value], t: &ChromeTheme) -> AnyElement {
         let id = text(g, "id").to_owned();
         let name = text(g, "name").to_owned();
         let edit = {
             let g = g.clone();
-            Button::new(("set-sshgrp-edit", hash(&id)), "Edit")
-                .variant(ButtonVariant::Text)
-                .on_press(cx.listener(move |_, _: &Pressed, window, cx| {
-                    open_group(Some(g.clone()), window, cx)
-                }))
+            edit_button(("set-sshgrp-edit", hash(&id)), move |window, cx| {
+                open_group(Some(g.clone()), window, cx)
+            })
         };
-        let duplicate = {
-            let id = id.clone();
-            Button::new(("set-sshgrp-dup", hash(&id)), "Duplicate")
-                .variant(ButtonVariant::Text)
-                .on_press(cx.listener(move |_, _: &Pressed, window, cx| {
-                    let groups = list(cx, "sshGroups");
-                    match ssh::duplicate_group(&groups, &id, &new_id()) {
-                        Some(copy) => save_list(cx, "sshGroups", [groups, vec![copy]].concat()),
-                        None => toast_refused(window, cx, "That group no longer exists"),
-                    }
-                }))
-        };
-        let duplicate =
-            Tip::new(("set-sshgrp-dup-tip", hash(&id)), "Create a copy of this entry", duplicate);
-        let remove = remove_cross(("set-sshgrp-remove", hash(&id)), "Remove group", t, {
-            move |window, cx| {
+        let more = more(("set-sshgrp-more", hash(&id)), move |_| {
+            let of = id.clone();
+            let duplicate = MenuItem::item("Duplicate", move |window, cx| {
+                let groups = list(cx, "sshGroups");
+                match ssh::duplicate_group(&groups, &of, &new_id()) {
+                    Some(copy) => save_list(cx, "sshGroups", [groups, vec![copy]].concat()),
+                    None => flash_refused(window, cx, "That group no longer exists"),
+                }
+            });
+            let (of, name) = (id.clone(), name.clone());
+            let remove = MenuItem::item("Remove\u{2026}", move |window, cx| {
                 let title = format!("Remove SSH group \u{201c}{name}\u{201d}?");
-                let body = "The profiles in it are kept \u{2014} only the grouping goes away.";
-                let id = id.clone();
+                let body = "The profiles in it are kept. Only the grouping goes away.";
+                let of = of.clone();
                 confirm(window, cx, title, body, "Remove group", "Cancel", move |ok, _, cx| {
                     if ok {
                         let groups = list(cx, "sshGroups");
-                        let kept = groups.into_iter().filter(|g| text(g, "id") != id).collect();
+                        let kept = groups.into_iter().filter(|g| text(g, "id") != of).collect();
                         save_list(cx, "sshGroups", kept);
                     }
                 });
-            }
+            });
+            vec![duplicate, MenuItem::Separator, remove.danger()]
         });
-        entry_row(
-            ("ssh-grp-entry", hash(text(g, "id"))),
-            text(g, "name"),
-            group_meta(g, profiles),
-            vec![edit.into_any_element(), duplicate.into_any_element(), remove],
-            t,
-        )
+        let id = ("ssh-grp-entry", hash(text(g, "id")));
+        entry_row(id, text(g, "name"), group_meta(g, profiles), edit, more, t)
     }
 }
 
-/// A list entry: its name and what it is, its buttons on the right.
+fn edit_button(
+    id: (&'static str, usize),
+    press: impl Fn(&mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id, "Edit")
+        .size(Size::Compact)
+        .variant(ButtonVariant::Ghost)
+        .on_press(move |_, window, cx| press(window, cx))
+}
+
+/// A list entry: its name over what it is, Edit, and the rest in its ⋯.
 fn entry_row(
     id: impl Into<gpui::ElementId>,
     name: &str,
     meta: String,
-    buttons: Vec<AnyElement>,
+    edit: Button,
+    more: Tip,
     t: &ChromeTheme,
 ) -> AnyElement {
     let id = id.into();
-    div()
+    let words = div()
+        .flex_1()
+        .min_w(px(0.0))
         .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(16.0))
-        .px(px(14.0))
-        .py(px(10.0))
+        .flex_col()
+        .gap(px(2.0))
         .child(
-            div()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .child(
-                    trunkr_ui::cut_text((id.clone(), "name"), name.to_owned())
-                        .text_size(px(tokens::UI_FONT_MD))
-                        .text_color(hsla(t.text)),
-                )
-                .child(
-                    trunkr_ui::cut_text((id, "meta"), meta)
-                        .mt(px(2.0))
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .text_color(hsla(t.text_dim)),
-                ),
+            cut_text((id.clone(), "name"), name.to_owned())
+                .text_size(px(tokens::UI_FONT_MD))
+                .text_color(hsla(t.text)),
         )
-        .child(div().flex_none().flex().items_center().gap(px(8.0)).children(buttons))
-        .into_any_element()
-}
-
-/// The ✕ that removes an entry, its title as a tooltip.
-fn remove_cross(
-    id: (&'static str, usize),
-    title: &'static str,
-    t: &ChromeTheme,
-    remove: impl Fn(&mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let cross = div()
-        .id(id)
-        .w(px(22.0))
-        .flex()
-        .justify_center()
-        .cursor_pointer()
-        .text_color(hsla(t.text_faint))
-        .hover(|s| s.text_color(hsla(t.danger)))
-        .on_click(move |_, window, cx| remove(window, cx))
-        .child("\u{2715}");
-    Tip::new((id.0, id.1 + 1), title, cross).into_any_element()
-}
-
-fn empty_row(note: &'static str, t: &ChromeTheme) -> AnyElement {
-    div()
-        .px(px(14.0))
-        .py(px(10.0))
-        .text_size(px(tokens::UI_FONT_SM))
-        .text_color(hsla(t.text_faint))
-        .child(note)
-        .into_any_element()
-}
-
-/// The line under a list: what it is about and its ⓘ, the Add button on the right.
-fn foot(
-    desc: &'static str,
-    info: (&'static str, &'static str),
-    add: Button,
-    t: &ChromeTheme,
-) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(24.0))
-        .px(px(14.0))
-        .py(px(12.0))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_dim))
-                .child(desc)
-                .child(info_tip(info.0, info.1)),
-        )
-        .child(add)
-        .into_any_element()
+            cut_text((id, "meta"), meta)
+                .text_size(px(tokens::UI_FONT_SM))
+                .text_color(hsla(t.text_dim)),
+        );
+    row_box().child(words).child(edit).child(more).into_any_element()
 }
 
 /// Duplicate a profile, then open the dialog on the copy: a duplicate exists to be changed, and the
@@ -323,7 +228,7 @@ fn foot(
 fn duplicate_profile(id: &str, window: &mut Window, cx: &mut App) {
     let profiles = list(cx, "sshProfiles");
     let Some(copy) = ssh::duplicate_profile(&profiles, id, &new_id()) else {
-        toast_refused(window, cx, "That profile no longer exists");
+        flash_refused(window, cx, "That profile no longer exists");
         return;
     };
     // With this device's key file (#569): the copy connects here as the profile does.
@@ -372,6 +277,8 @@ struct ProfileForm {
     test: Option<(ProfileDraft, TestLine)>,
     /// How Test runs: [`ssh_test_run`], a stand-in in tests.
     run: TestRun,
+    /// The password could be kept: this device has secure storage.
+    keystore: bool,
     /// The dialog the form is in, for "Open in pane" to close.
     dialog: Option<CardHandle>,
 }
@@ -513,6 +420,7 @@ impl ProfileForm {
             error: None,
             test: None,
             run: ssh_test_run,
+            keystore: super::keystore::available(cx),
             dialog: None,
         }
     }
@@ -762,7 +670,7 @@ impl ProfileForm {
 fn encrypt(password: &str, cx: &App) -> Result<String, String> {
     let storage = data_dir(cx).and_then(|dir| SafeStorage::open(&dir).ok());
     let storage = storage.filter(SafeStorage::is_available).ok_or_else(|| {
-        "No OS keystore available, so this secret cannot be stored securely".to_owned()
+        "This computer has no secure storage, so the password cannot be kept".to_owned()
     })?;
     encrypt_secret(&storage, password, "Enter a password").map_err(|e| e.to_string())
 }
@@ -910,16 +818,22 @@ impl Render for ProfileForm {
             .child(check(
                 "ssh-prof-keepalive",
                 self.keep_alive,
-                "Keep session alive (tmux)",
+                "Keep terminals running (tmux)",
                 Some("Needs tmux on the host. Reconnects and reattaches after a network drop."),
                 |f, on| f.keep_alive = on,
             ));
+        let line = "No secure storage: a password cannot be kept";
+        let password = div().child(self.password.clone()).children(super::keystore::under_field(
+            self.keystore,
+            line,
+            &t,
+        ));
         div()
             .flex()
             .flex_col()
             .child(labelled("Host", false, self.host.clone(), &t))
             .child(labelled("User", true, self.user.clone(), &t))
-            .child(labelled("Password", true, self.password.clone(), &t))
+            .child(labelled("Password", true, password, &t))
             .when(self.has_password, |d| {
                 d.child(div().mb(px(12.0)).child(check(
                     "ssh-prof-remove-pw",
@@ -1200,17 +1114,6 @@ pub(super) fn open_group(g: Option<Value>, window: &mut Window, cx: &mut App) {
     opts.focus_view = Some(first);
     opts.width = 480.0;
     open_dialog(window, cx, opts, |_, _, _| {});
-}
-
-/// Port forwards (#387): whether the forwards that were on come back at start, over their list
-/// and editor ([`super::forwards`]).
-pub(super) fn forwards_page(t: &ChromeTheme, cx: &App) -> Div {
-    let on = crate::config::setting(cx, "restorePortForwards", false);
-    let restore = super::icheck("set-pf-restore", on, |on, _, cx| {
-        crate::config::set_setting(cx, "restorePortForwards", Value::Bool(on))
-    });
-    let rows = vec![restore.into_any_element()];
-    div().flex().flex_col().gap(px(14.0)).child(card(rows, t))
 }
 
 #[cfg(test)]

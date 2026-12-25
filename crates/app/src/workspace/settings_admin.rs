@@ -3,8 +3,8 @@
 //! only: the server authorizes every call, and the lists are always pulled fresh from it.
 
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Entity, SharedString, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Entity, SharedString, Subscription, Window, div,
+    prelude::*, px,
 };
 use trunkr_account::contract::Code;
 use trunkr_account::copy::{
@@ -13,10 +13,10 @@ use trunkr_account::copy::{
 use trunkr_account::manager::{AdminInvite, AdminUser, system_clock};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_ui::{
-    Button, ButtonVariant, Select, SelectEvent, Size, Tip, chrome, confirm, hsla, info_tip,
+    Button, ButtonVariant, Select, SelectEvent, Size, Tip, agree, chrome, hsla, info_tip,
 };
 
-use super::settings::{card, row};
+use super::settings::{cards, fold_box, note_row, row, row_box, value};
 use crate::account;
 
 /// How many invite codes one Create makes.
@@ -165,7 +165,7 @@ impl AdminPage {
         if !disabled {
             return run(cx);
         }
-        confirm(
+        agree(
             window,
             cx,
             format!("Disable {}?", u.email),
@@ -183,12 +183,11 @@ impl AdminPage {
     fn revoke(&mut self, u: &AdminUser, window: &mut Window, cx: &mut Context<Self>) {
         let id = u.id;
         let page = cx.weak_entity();
-        confirm(
+        agree(
             window,
             cx,
             format!("Sign out {} everywhere?", u.email),
-            "All of this account\u{2019}s sessions are revoked; its devices return to the sign-in \
-             screen within minutes.",
+            "Every device of this account is signed out within minutes.",
             "Sign out everywhere",
             "Cancel",
             move |ok, _, cx| {
@@ -251,7 +250,7 @@ impl AdminPage {
                 let target = u.clone();
                 buttons = buttons.child(Tip::new(
                     ("admin-revoke-tip", u.id as usize),
-                    "Revoke all of this account\u{2019}s sessions",
+                    "Sign out every device of this account",
                     Button::new(("admin-revoke", u.id as usize), "Sign out")
                         .size(Size::Compact)
                         .variant(ButtonVariant::Ghost)
@@ -272,28 +271,15 @@ impl AdminPage {
         open: bool,
         cx: &mut Context<Self>,
         toggle: fn(&mut Self),
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let t = *chrome(cx);
-        div()
-            .id(id)
-            .mb(px(8.0))
-            .mx(px(2.0))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .cursor_pointer()
-            .text_size(px(tokens::UI_FONT_XS))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(hsla(t.text_faint))
-            .on_click(cx.listener(move |p, _: &ClickEvent, _, cx| {
-                toggle(p);
-                cx.notify();
-            }))
-            .child(if open { "\u{25be}" } else { "\u{25b8}" })
-            .child(title.to_owned())
-            .when(!count.is_empty(), |d| {
-                d.child(div().font_weight(gpui::FontWeight::NORMAL).child(count))
-            })
+        let press = cx.listener(move |p, _: &(), _, cx| {
+            toggle(p);
+            cx.notify();
+        });
+        let title = div().text_size(px(tokens::UI_FONT_MD)).text_color(hsla(t.text)).child(title);
+        fold_box(id, title, value(count, &t), open, &t, move |window, cx| press(&(), window, cx))
+            .into_any_element()
     }
 }
 
@@ -309,12 +295,9 @@ pub(super) fn list_row(
 ) -> AnyElement {
     // An email or a code: one row each, so it names the row.
     let id = gpui::ElementId::Name(name.clone().into());
-    div()
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .px(px(14.0))
-        .py(px(9.0))
+    row_box()
+        .min_h(px(48.0))
+        .gap(px(tokens::SPACE_MD))
         .children(lead)
         .child(
             trunkr_ui::cut_text((id.clone(), "name"), name)
@@ -327,7 +310,7 @@ pub(super) fn list_row(
         .child(
             trunkr_ui::cut_text((id, "meta"), meta)
                 .flex_1()
-                .text_size(px(tokens::UI_FONT_XS))
+                .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_dim)),
         )
         .child(buttons)
@@ -335,23 +318,28 @@ pub(super) fn list_row(
 }
 
 fn error_row(text: &'static str, t: &ChromeTheme) -> AnyElement {
-    div()
-        .px(px(14.0))
-        .py(px(9.0))
+    row_box()
         .text_size(px(tokens::UI_FONT_SM))
         .text_color(hsla(t.danger))
         .child(text)
         .into_any_element()
 }
 
-fn note_row(text: &'static str, t: &ChromeTheme) -> AnyElement {
-    div()
-        .px(px(14.0))
-        .py(px(9.0))
-        .text_size(px(tokens::UI_FONT_SM))
-        .text_color(hsla(t.text_faint))
+/// What the server wants first, its ⓘ after it, and the button for it.
+fn step_row(
+    text: &'static str,
+    info: (&'static str, &'static str),
+    button: Option<Button>,
+    t: &ChromeTheme,
+) -> AnyElement {
+    let text = div()
+        .flex()
+        .items_center()
+        .text_size(px(tokens::UI_FONT_MD))
+        .text_color(hsla(t.text))
         .child(text)
-        .into_any_element()
+        .child(info_tip(info.0, info.1));
+    row_box().justify_between().child(text).children(button).into_any_element()
 }
 
 impl Render for AdminPage {
@@ -359,89 +347,52 @@ impl Render for AdminPage {
         let t = *chrome(cx);
         let state = account::state(cx);
         let own = state.email.clone();
-        let mut page = div().flex().flex_col();
-        let mut first = true;
+        let mut steps = Vec::new();
         if self.reauth {
-            first = false;
             let confirm = Button::new("set-admin-confirm", "Confirm\u{2026}")
                 .size(Size::Compact)
                 .variant(ButtonVariant::Primary)
                 .disabled(self.confirming)
                 .on_press(cx.listener(|p, _, window, cx| p.confirm_identity(window, cx)));
-            let text = div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_dim))
-                .child("Confirm it\u{2019}s you to use admin actions.")
-                .child(info_tip(
-                    "set-admin-confirm-tip",
-                    "Admin actions need a sign-in with your password and your two-factor code from \
-                     the last 30 minutes.",
-                ));
-            let body = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(14.0))
-                .py(px(12.0))
-                .child(text)
-                .child(confirm);
-            page = page.child(card(vec![body.into_any_element()], &t));
+            let info = (
+                "set-admin-confirm-tip",
+                "Admin actions need a sign-in with your password and your two-factor code from the \
+                 last 30 minutes.",
+            );
+            let text = "Confirm it\u{2019}s you to use admin actions.";
+            steps.push(step_row(text, info, Some(confirm), &t));
         }
         if admin_needs_totp(&state, self.mfa_missing) {
-            let text = div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .px(px(14.0))
-                .py(px(12.0))
-                .text_size(px(tokens::UI_FONT_SM))
-                .text_color(hsla(t.text_dim))
-                .child("Admin actions need two-factor. Turn it on in Trunkr account.")
-                .child(info_tip(
-                    "set-admin-totp-tip",
-                    "The server refuses every admin request from an account without two-factor \
-                     authentication, and asks for a fresh sign-in with the code every 30 minutes.",
-                ));
-            page = page.child(
-                div()
-                    .when(!first, |d| d.mt(px(12.0)))
-                    .child(card(vec![text.into_any_element()], &t)),
+            let info = (
+                "set-admin-totp-tip",
+                "Turn it on under Account. The server refuses every admin request without it, and \
+                 asks for a fresh sign-in with the code every 30 minutes.",
             );
+            steps.push(step_row("Admin actions need two-factor.", info, None, &t));
         }
         let (invites_n, users_n) = admin_counts(&self.invites, &self.users, now());
-        page = page.child(self.fold(
-            "admin-users-fold",
-            "Accounts",
-            users_n,
-            self.users_open,
-            cx,
-            |p| p.users_open = !p.users_open,
-        ));
+        let mut users =
+            vec![self.fold("admin-users-fold", "Accounts", users_n, self.users_open, cx, |p| {
+                p.users_open = !p.users_open
+            })];
         if self.users_open {
-            let mut rows: Vec<AnyElement> =
-                self.users_error.map(|e| error_row(e, &t)).into_iter().collect();
+            users.extend(self.users_error.map(|e| error_row(e, &t)));
             for u in &self.users {
                 let is_own = own.as_deref() == Some(u.email.as_str());
-                rows.push(self.user_row(u, is_own, &t, cx));
+                users.push(self.user_row(u, is_own, &t, cx));
             }
-            if rows.is_empty() {
-                rows.push(note_row("No accounts.", &t));
+            if users.len() == 1 {
+                users.push(note_row("No accounts.", &t));
             }
-            page = page.child(card(rows, &t));
         }
-        // 26 px between two folds (`.st-fold + .st-fold`), none above the first.
-        let invites = self.fold(
+        let mut invites = vec![self.fold(
             "admin-invites-fold",
             "Invite codes",
             invites_n,
             self.invites_open,
             cx,
             |p| p.invites_open = !p.invites_open,
-        );
-        page = page.child(div().mt(px(26.0)).child(invites));
+        )];
         if self.invites_open {
             let create = div()
                 .flex()
@@ -459,17 +410,17 @@ impl Render for AdminPage {
                         .disabled(self.creating)
                         .on_press(cx.listener(|p, _, _, cx| p.create_invites(cx))),
                 );
-            let mut rows = vec![row(
+            invites.push(row(
                 "Create invite codes",
                 Some("Shown only once. Copy it right away."),
                 Some((
                     "set-admin-invite-tip",
-                    "Signup is open, so this is only for handing someone access directly. Only \
-                     its hash is stored.",
+                    "For handing someone access directly: anyone can sign up. Only the code's hash is \
+                     stored.",
                 )),
                 create,
                 &t,
-            )];
+            ));
             for (i, code) in self.new_codes.iter().enumerate() {
                 let text = code.clone();
                 let copy = Button::new(("admin-invite-copy", i), "Copy")
@@ -478,19 +429,19 @@ impl Render for AdminPage {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                         trunkr_ui::toast(window, cx, "Copied");
                     });
-                rows.push(list_row(None, code.clone(), String::new(), true, copy, &t));
+                invites.push(list_row(None, code.clone(), String::new(), true, copy, &t));
             }
-            rows.extend(self.invites_error.map(|e| error_row(e, &t)));
+            invites.extend(self.invites_error.map(|e| error_row(e, &t)));
             if self.invites.is_empty() && self.invites_error.is_none() {
-                rows.push(note_row("No invite codes yet.", &t));
+                invites.push(note_row("No invite codes yet.", &t));
             }
             for inv in &self.invites {
                 let meta = invite_meta(inv, now(), crate::account::date_label);
-                rows.push(list_row(None, format!("{}\u{2026}", inv.prefix), meta, true, div(), &t));
+                let prefix = format!("{}\u{2026}", inv.prefix);
+                invites.push(list_row(None, prefix, meta, true, div(), &t));
             }
-            page = page.child(card(rows, &t));
         }
-        page
+        cards(vec![steps, users, invites], &t)
     }
 }
 

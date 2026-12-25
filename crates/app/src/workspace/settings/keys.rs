@@ -1,10 +1,7 @@
 //! Settings › Keyboard: the panes' modifier, every action's shortcut with its recorder, and the way
 //! back.
 
-use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, KeyDownEvent, Window, div, prelude::*,
-    px,
-};
+use gpui::{AnyElement, App, ClickEvent, Context, Div, KeyDownEvent, Window, div, prelude::*, px};
 use serde_json::{Map, Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::keybindings::{
@@ -13,11 +10,17 @@ use trunkr_core::keybindings::{
     record_verdict, reset_binding, set_binding,
 };
 use trunkr_core::settings_index::row_of;
-use trunkr_ui::{Button, ButtonVariant, Size, Tip, confirm, hsla, info_tip, toast_refused};
+use trunkr_ui::{
+    Button, ButtonVariant, IconButton, IconKind, Size, Tip, agree, hsla, info_tip, toast_refused,
+};
 
-use super::rows::{card, icheck, irow, seg, spot};
+use super::rows::{card, heading, icheck, irow, note_row, seg, spot};
 use super::{SettingsPanel, config_of, set_setting, setting, setting_value};
+use crate::icons;
 use crate::workspace::chord_hud;
+
+/// A shortcut's row.
+const KEY_ROW_H: f32 = 40.0;
 
 pub(super) const MAC: bool = cfg!(target_os = "macos");
 
@@ -43,25 +46,33 @@ impl SettingsPanel {
             }),
             t,
         );
-        let bindings = crate::resolved_bindings(config_of(cx));
-        let mut list = div().flex().flex_col().gap(px(6.0)).px(px(14.0)).py(px(12.0));
-        let mut group = None;
-        for def in actions_for(MAC, crate::global_key::SUPPORTED) {
-            if group != Some(def.group) {
-                group = Some(def.group);
-                let title = if def.group == Group::App { "App" } else { "Panes" };
-                list = list.child(
-                    div()
-                        .pt(px(tokens::SPACE_XS))
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(hsla(t.text_faint))
-                        .child(title),
-                );
+        let hints = icheck("set-chord-hints", setting(cx, "chordHints", true), |on, _, cx| {
+            set_setting(cx, "chordHints", json!(on))
+        });
+        let mut general = vec![modifier];
+        general.extend(match pane {
+            PaneModifier::CtrlShift => {
+                Some(note_row("With this one, swapping panes has no keys.", t))
             }
-            list = list.child(spot(def.id, self.key_row(def.action, &bindings, t, cx)));
+            PaneModifier::Cmd => {
+                Some(note_row("Cmd+W still closes the tab: Cmd+Shift+W closes a pane.", t))
+            }
+            PaneModifier::Alt => None,
+        });
+        general.push(hints.into_any_element());
+        let bindings = crate::resolved_bindings(config_of(cx));
+        let mut page = div().child(card(general, t));
+        for (title, group) in [("Panes", Group::Pane), ("App", Group::App)] {
+            let actions =
+                actions_for(MAC, crate::global_key::SUPPORTED).filter(|def| def.group == group);
+            let mut rows: Vec<AnyElement> = actions
+                .map(|def| spot(def.id, self.key_row(def.action, &bindings, t, cx)))
+                .collect();
+            if group == Group::App {
+                rows.push(way_back_row(t));
+            }
+            page = page.child(heading(title, false, t)).child(card(rows, t));
         }
-        list = list.child(way_back_row(t));
         let reset = row_of("set-keys-reset");
         let reset_all = Button::new("set-keys-reset", reset.label)
             .size(Size::Compact)
@@ -71,42 +82,18 @@ impl SettingsPanel {
                     s.shift_remove("keybindings");
                 })
             });
-        // Centred between the lines above and below like every row's control (`.st-keys-foot`
-        // has 4 px over 12 px, which left the button hugging the list's line).
         let foot = div()
-            .debug_selector(|| "keys-foot".into())
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .px(px(14.0))
-            .py(px(12.0))
-            .child(div().debug_selector(|| "keys-reset".into()).child(reset_all))
+            .gap(px(tokens::SPACE_SM))
+            .mt(px(tokens::SPACE_LG))
+            .child(reset_all)
             .children(reset.tip.map(|tip| info_tip("set-keys-info", tip)));
-        let foot = spot(reset.id, foot);
-        let hints = icheck("set-chord-hints", setting(cx, "chordHints", true), |on, _, cx| {
-            set_setting(cx, "chordHints", json!(on))
-        });
-        let rows = vec![modifier, list.into_any_element(), foot, hints.into_any_element()];
-        let note = match pane {
-            PaneModifier::CtrlShift => Some("This modifier has no swap shortcut."),
-            PaneModifier::Cmd => {
-                Some("Cmd+W stays \u{201c}close tab\u{201d}, so closing a pane is Cmd+Shift+W.")
-            }
-            PaneModifier::Alt => None,
-        };
-        let note = note.map(|note| {
-            div()
-                .mt(px(8.0))
-                .mx(px(2.0))
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_faint))
-                .child(note)
-        });
-        div().child(card(rows, t)).children(note)
+        page.child(spot(reset.id, foot))
     }
 
-    /// An action's name, its chord as key caps (a click records a new one), and ↺ while it is not
-    /// the default.
+    /// An action's name, its shortcut as key caps (a click records a new one), and the way back while
+    /// it is not the default.
     fn key_row(
         &self,
         action: KeyAction,
@@ -121,13 +108,7 @@ impl SettingsPanel {
             _ if recording => {
                 div().italic().text_color(hsla(t.text_dim)).child("Press keys\u{2026}")
             }
-            Some(chord) => chord_tokens(chord).into_iter().enumerate().fold(
-                div().flex().items_center().gap(px(4.0)),
-                |d, (n, token)| {
-                    d.when(n > 0, |d| d.child(div().text_color(hsla(t.text_faint)).child("+")))
-                        .child(key_cap(token, overridden, t))
-                },
-            ),
+            Some(chord) => key_caps(chord, overridden, t),
             None => div().text_color(hsla(t.text_faint)).child("\u{2014}"),
         };
         let cell = div()
@@ -135,9 +116,9 @@ impl SettingsPanel {
             .flex()
             .justify_end()
             .min_w(px(120.0))
-            .px(px(4.0))
-            .py(px(2.0))
-            .rounded(trunkr_ui::rpx(4.0))
+            .px(px(tokens::SPACE_SM))
+            .py(px(tokens::SPACE_XS))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
             .cursor_pointer()
             .text_size(px(tokens::UI_FONT_SM))
             .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))))
@@ -150,34 +131,22 @@ impl SettingsPanel {
             }))
             .child(caps);
         let cell = Tip::new(("set-key-tip", i), "Click to change", cell);
-        let reset = div()
-            .id(("set-key-reset", i))
-            .w(px(22.0))
-            .flex()
-            .justify_center()
-            .cursor_pointer()
-            .text_color(hsla(t.text_faint))
-            .hover(|s| s.text_color(hsla(t.text)))
-            .when(!overridden, |d| d.invisible())
-            .on_click(move |_, _, cx| edit_settings(cx, |s| reset_binding(s, action)))
-            .child("\u{21ba}");
-        let reset = Tip::new(("set-key-reset-tip", i), "Reset to default", reset);
+        let back = overridden.then(|| {
+            let back = IconButton::svg(("set-key-reset", i), IconKind::Close, icons::DISCARD)
+                .on_press(move |_, _, cx| edit_settings(cx, |s| reset_binding(s, action)));
+            Tip::new(("set-key-reset-tip", i), "Reset to default", back)
+        });
         let refused = match action {
             KeyAction::BringToFront => crate::global_key::refused(cx),
             _ => None,
         };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(18.0))
+        key_line(t)
             .child(
                 div()
                     .flex_1()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .text_size(px(tokens::UI_FONT_SM))
-                    .text_color(hsla(t.text))
+                    .gap(px(tokens::SPACE_XS))
                     .child(action.def().name)
                     .children((action == KeyAction::BringToFront).then(|| {
                         info_tip(
@@ -189,18 +158,18 @@ impl SettingsPanel {
                     .children(refused.map(|why| {
                         div()
                             .debug_selector(|| "set-key-refused".into())
-                            .text_size(px(tokens::UI_FONT_XS))
+                            .text_size(px(tokens::UI_FONT_SM))
                             .text_color(hsla(t.warning))
                             .child(why.says())
                     })),
             )
             .child(cell)
-            .child(reset)
+            .child(back_slot().children(back))
             .into_any_element()
     }
 
     /// A key press while a row records: Escape cancels, Backspace unbinds, anything else is the new
-    /// chord, as `record_verdict` judges it.
+    /// shortcut, as `record_verdict` judges it.
     pub(super) fn record_key(
         &mut self,
         e: &KeyDownEvent,
@@ -239,27 +208,19 @@ impl SettingsPanel {
             Verdict::Conflict(holder) => {
                 self.recording = None;
                 let body = format!("{chord} is {}. Use it here instead?", holder.def().name);
-                confirm(
-                    window,
-                    cx,
-                    "Already used",
-                    body,
-                    "Use here",
-                    "Cancel",
-                    move |ok, _, cx| {
-                        if ok {
-                            edit_settings(cx, |s| {
-                                set_binding(s, holder, None);
-                                set_binding(s, action, Some(&chord));
-                            });
-                        }
-                    },
-                );
+                agree(window, cx, "Already used", body, "Use here", "Cancel", move |ok, _, cx| {
+                    if ok {
+                        edit_settings(cx, |s| {
+                            set_binding(s, holder, None);
+                            set_binding(s, action, Some(&chord));
+                        });
+                    }
+                });
             }
             Verdict::Warn(warning) => {
                 self.recording = None;
                 let body = warning_text(warning, &chord);
-                confirm(window, cx, "Bind anyway?", body, "Bind", "Cancel", move |ok, _, cx| {
+                agree(window, cx, "Bind anyway?", body, "Bind", "Cancel", move |ok, _, cx| {
                     if ok {
                         edit_settings(cx, |s| set_binding(s, action, Some(&chord)));
                     }
@@ -289,32 +250,49 @@ fn pane_modifier_id(m: PaneModifier) -> &'static str {
 /// The way back to Graphite (#815): the key list's last line, fixed, its caps never clicked.
 fn way_back_row(t: &ChromeTheme) -> AnyElement {
     let chord = trunkr_core::keybindings::way_back_chord(MAC);
-    let caps = chord_tokens(chord).into_iter().enumerate().fold(
-        div().flex().items_center().gap(px(4.0)),
-        |d, (n, token)| {
-            d.when(n > 0, |d| d.child(div().text_color(hsla(t.text_faint)).child("+")))
-                .child(key_cap(token, false, t))
-        },
-    );
-    let name = div().flex_1().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text));
     let tip = "Graphite, from any theme. Fixed.";
-    let caps = div().id("set-key-way-back").px(px(4.0)).child(caps);
-    div()
+    let caps =
+        div().id("set-key-way-back").px(px(tokens::SPACE_SM)).child(key_caps(chord, false, t));
+    key_line(t)
         .debug_selector(|| "set-key-way-back".into())
-        .flex()
-        .items_center()
-        .gap(px(18.0))
-        .child(name.child("Back to default"))
+        .child(div().flex_1().child("Back to default"))
         .child(Tip::new("set-key-way-back-tip", tip, caps))
-        .child(div().w(px(22.0)))
+        .child(back_slot())
         .into_any_element()
 }
 
-/// Why a chord is refused, shown as a toast.
+/// A shortcut's row: its name, its keys, and room for the way back.
+fn key_line(t: &ChromeTheme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_SM))
+        .min_h(px(KEY_ROW_H))
+        .pl(px(tokens::SPACE_LG))
+        .pr(px(tokens::SPACE_SM))
+        .text_size(px(tokens::UI_FONT_MD))
+        .text_color(hsla(t.text))
+}
+
+/// Where a changed shortcut's way back stands; empty beside the others, so that the keys line up.
+fn back_slot() -> Div {
+    div().flex_none().size(px(28.0))
+}
+
+/// `chord` as key caps, a "+" between two of them.
+fn key_caps(chord: &str, overridden: bool, t: &ChromeTheme) -> Div {
+    let caps = div().flex().items_center().gap(px(tokens::SPACE_XS));
+    chord_tokens(chord).into_iter().enumerate().fold(caps, |caps, (n, token)| {
+        let plus = (n > 0).then(|| div().text_color(hsla(t.text_dim)).child("+"));
+        caps.children(plus).child(key_cap(token, overridden, t))
+    })
+}
+
+/// Why a shortcut is refused, shown as a toast.
 fn refusal_text(why: Refusal, chord: &str) -> String {
     match why {
         Refusal::WinKey => "The Windows key belongs to the system.".into(),
-        Refusal::Malformed => format!("{chord} is not a chord Trunkr can store."),
+        Refusal::Malformed => format!("{chord} is no shortcut Trunkr can keep."),
         Refusal::NeedsModifier if MAC => "Needs a modifier (Ctrl, Alt or Cmd), or an F-key.".into(),
         Refusal::NeedsModifier => "Needs a modifier (Ctrl or Alt), or an F-key.".into(),
         Refusal::System => format!("{chord} belongs to the system; Trunkr never sees it."),
@@ -347,12 +325,12 @@ fn edit_settings(cx: &mut App, edit: impl FnOnce(&mut Map<String, Value>)) {
     });
 }
 
-/// A key of a chord (`kbd`); a rebound one has a brighter line.
+/// A key of a shortcut; a rebound one has a brighter line.
 fn key_cap(token: &str, overridden: bool, t: &ChromeTheme) -> Div {
     div()
         .px(px(6.0))
         .py(px(1.0))
-        .rounded(trunkr_ui::rpx(4.0))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
         .bg(hsla(t.bg_active))
         .border_1()
         .border_color(hsla(if overridden { t.ring() } else { t.border }))

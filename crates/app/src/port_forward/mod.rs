@@ -358,7 +358,7 @@ fn fail(id: &str, why: String, cx: &mut App) {
 
 const TITLE: &str = "Port forwards";
 
-/// `message` leads to the forwards' page.
+/// `message` leads to the forwards, on Settings' Servers page.
 fn about(message: Message) -> Message {
     message.at(Target::Page("Port forwards"))
 }

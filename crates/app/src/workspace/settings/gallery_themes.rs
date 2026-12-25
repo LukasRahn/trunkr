@@ -17,7 +17,7 @@ use trunkr_ui::{
     mono_font, open_dialog,
 };
 
-use super::{card, eyebrow};
+use super::{card, heading, section};
 use crate::theme_gallery::{self as gallery, Shelf};
 use crate::workspace::Workspace;
 use crate::workspace::library::size_of;
@@ -69,7 +69,7 @@ impl Render for GalleryThemes {
 }
 
 /// Where Appearance's list of them begins, as Settings scrolls to it.
-pub(super) const SPOT: &str = "set-gallery-themes";
+pub(super) const SECTION: &str = "sec-gallery";
 
 /// What a test finds a row or a control of entry `id` by: `lib-entry-theme-nord-night`.
 fn name(what: &str, id: &str) -> String {
@@ -587,9 +587,9 @@ fn part(
     let rows = (!rows.is_empty()).then(|| div().mt(px(14.0)).child(card(rows, t)));
     div()
         .children(trial)
-        .child(eyebrow(&format!("Gallery themes \u{b7} {}", installed.len()), false, t))
+        .child(heading(format!("Gallery themes \u{b7} {}", installed.len()), false, t))
         .child(card(mine, t))
-        .child(super::spot(SPOT, eyebrow("From the gallery", false, t)))
+        .child(section(SECTION, "From the gallery", false, t))
         .child(search.clone())
         .child(list)
         .children(rows)

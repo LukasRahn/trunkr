@@ -1,6 +1,7 @@
-//! Settings › Trunkr account's "Sign-in methods" and "Devices" (#634): pulled fresh from the
-//! server when the page opens, when another account signs in, and after every change. The flows
-//! behind the buttons are `account_dialogs`'.
+//! Settings › Account's Trunkr account: who is signed in and how, with the "Sign-in methods" and
+//! "Devices" (#634) folded under it. These are pulled fresh from the server when the page opens,
+//! when another account signs in, and after every change. The flows behind the buttons are
+//! `account_dialogs`'.
 
 use gpui::{AnyElement, App, Context, Div, Subscription, Window, div, prelude::*, px};
 use trunkr_account::AuthStatus;
@@ -10,11 +11,14 @@ use trunkr_account::copy::{
     methods_error_text, premium_row, status_line, totp_row,
 };
 use trunkr_account::manager::{Device, Methods};
+use trunkr_account::state::Premium;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::row_of;
 use trunkr_ui::{Button, ButtonVariant, Size, Tip, chrome, hsla};
 
-use super::settings::{card, eyebrow, icheck, irow, row, spot};
+use super::settings::{
+    card, cards, fold_row, heading, icheck, irow, note_row, row, row_box, spot, value,
+};
 use super::settings_admin::list_row;
 use crate::account;
 
@@ -27,6 +31,9 @@ pub(super) struct AccountPage {
     error: Option<&'static str>,
     /// A change runs: the buttons wait for it.
     busy: bool,
+    /// The methods, and the devices, are unfolded.
+    methods_open: bool,
+    devices_open: bool,
     /// The account the lists are of.
     email: Option<String>,
     /// Each load's number: an answer for an older one is dropped.
@@ -45,6 +52,7 @@ impl AccountPage {
                 page.devices.clear();
                 page.load(cx);
             }
+            cx.notify();
         });
         let mut page = AccountPage {
             methods: None,
@@ -52,6 +60,8 @@ impl AccountPage {
             offered: Vec::new(),
             error: None,
             busy: false,
+            methods_open: false,
+            devices_open: false,
             email: account::state(cx).email,
             load_seq: 0,
             _account: account,
@@ -180,39 +190,58 @@ impl AccountPage {
         list_row(None, row.name, row.detail, false, div().children(button), &t)
     }
 
-    fn line(text: &'static str, t: &ChromeTheme) -> AnyElement {
-        div()
-            .px(px(14.0))
-            .py(px(12.0))
-            .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.text_dim))
-            .child(text)
-            .into_any_element()
+    /// How many of `row`'s rows there are, once the server answered.
+    fn count(&self, of: impl Fn(&Methods) -> usize) -> String {
+        self.methods.as_ref().map(|m| of(m).to_string()).unwrap_or_default()
     }
-}
 
-impl Render for AccountPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *chrome(cx);
-        if self.email.is_none() {
-            return div();
-        }
-        let waiting = self.error.unwrap_or("Loading\u{2026}");
-        let methods = match self.methods.clone() {
-            None => vec![Self::line(waiting, &t)],
-            Some(m) => method_rows(&m, &self.offered, account::date_label)
-                .into_iter()
-                .enumerate()
-                .map(|(i, row)| self.method_row(i, row, cx))
-                .collect(),
+    /// The ways in, folded: Settings opens on who is signed in, not on lists.
+    fn methods_part(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let used = self.count(|m| m.providers.len() + usize::from(m.password));
+        let page = cx.weak_entity();
+        let press = move |_: &mut Window, cx: &mut App| {
+            let _ = page.update(cx, |page, cx| {
+                page.methods_open = !page.methods_open;
+                cx.notify();
+            });
         };
-        let mut devices: Vec<AnyElement> = device_rows(&self.devices, account::date_label)
-            .into_iter()
-            .map(|row| self.device_row(row, cx))
-            .collect();
-        if devices.is_empty() {
-            devices.push(Self::line(waiting, &t));
+        let mut rows =
+            vec![fold_row("set-account-methods", value(used, t), self.methods_open, t, press)];
+        if self.methods_open {
+            match self.methods.clone() {
+                None => rows.push(note_row(self.waiting(), t)),
+                Some(m) => rows.extend(
+                    method_rows(&m, &self.offered, account::date_label)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, row)| self.method_row(i, row, cx)),
+                ),
+            }
         }
+        rows
+    }
+
+    /// Where the account is signed in, folded, and the way out everywhere else.
+    fn devices_part(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let known = !self.devices.is_empty();
+        let count = known.then(|| self.devices.len().to_string()).unwrap_or_default();
+        let page = cx.weak_entity();
+        let press = move |_: &mut Window, cx: &mut App| {
+            let _ = page.update(cx, |page, cx| {
+                page.devices_open = !page.devices_open;
+                cx.notify();
+            });
+        };
+        let mut rows =
+            vec![fold_row("set-account-devices", value(count, t), self.devices_open, t, press)];
+        if !self.devices_open {
+            return rows;
+        }
+        if !known {
+            rows.push(note_row(self.waiting(), t));
+        }
+        let devices = device_rows(&self.devices, account::date_label);
+        rows.extend(devices.into_iter().map(|row| self.device_row(row, cx)));
         if self.devices.iter().any(|d| !d.current) {
             let everywhere = Button::new("set-devices-others", "Sign out everywhere else")
                 .size(Size::Compact)
@@ -223,183 +252,175 @@ impl Render for AccountPage {
                         crate::account_dialogs::sign_out_other_devices(window, cx, done)
                     })
                 }));
-            devices.push(div().px(px(14.0)).py(px(10.0)).child(everywhere).into_any_element());
+            rows.push(row_box().child(everywhere).into_any_element());
         }
-        div()
-            .child(eyebrow("Sign-in methods", false, &t))
-            .child(spot("set-account-methods", card(methods, &t)))
-            .child(eyebrow("Devices", false, &t))
-            .child(spot("set-account-devices", card(devices, &t)))
+        rows
+    }
+
+    fn waiting(&self) -> &'static str {
+        self.error.unwrap_or("Loading\u{2026}")
     }
 }
 
-/// The Trunkr account: an offer while signed out, who and how while signed in.
-pub(super) fn trunkr_account(t: &ChromeTheme, cx: &App) -> Div {
-    let state = crate::account::state(cx);
-    let rows = if state.status == AuthStatus::LoggedOut {
-        let buttons = div()
-            .flex()
-            .gap(px(8.0))
-            .child(
-                Button::new("set-account-signin", "Sign in")
-                    .size(Size::Compact)
-                    .variant(ButtonVariant::Primary)
-                    .on_press(|_, window, cx| crate::account_card::open(Mode::Login, window, cx)),
-            )
-            .child(
-                Button::new("set-account-register", "Create account")
-                    .size(Size::Compact)
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(|_, window, cx| {
-                        crate::account_card::open(Mode::Register, window, cx)
-                    }),
-            );
-        vec![irow("set-account-signedout", buttons, t)]
-    } else {
-        let value = |text: String| {
-            div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child(text)
+impl Render for AccountPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let (methods, devices) = match self.email {
+            Some(_) => (self.methods_part(&t, cx), self.devices_part(&t, cx)),
+            None => Default::default(),
         };
-        let email = state.email.clone().unwrap_or_else(|| "\u{2026}".into());
-        let logout = Button::new("set-account-logout", "Log out\u{2026}")
+        trunkr_account(methods, devices, &t, cx)
+    }
+}
+
+/// The Trunkr account: one line and Sign in while signed out; who and how while signed in, with the
+/// `methods` and `devices` rows among the others.
+fn trunkr_account(
+    methods: Vec<AnyElement>,
+    devices: Vec<AnyElement>,
+    t: &ChromeTheme,
+    cx: &App,
+) -> Div {
+    let state = crate::account::state(cx);
+    let title = heading("Trunkr account", true, t);
+    if state.status == AuthStatus::LoggedOut {
+        let sign_in = Button::new("set-account-signin", "Sign in")
+            .size(Size::Compact)
+            .variant(ButtonVariant::Primary)
+            .on_press(|_, window, cx| crate::account_card::open(Mode::Login, window, cx));
+        return div().child(title).child(card(vec![irow("set-account-signedout", sign_in, t)], t));
+    }
+    let email = state.email.clone().unwrap_or_else(|| "\u{2026}".into());
+    let logout = Button::new("set-account-logout", "Log out\u{2026}")
+        .size(Size::Compact)
+        .variant(ButtonVariant::Ghost)
+        .on_press(|_, window, cx| crate::account::ask_logout(window, cx));
+    let delete = Button::new("set-account-delete", "Delete\u{2026}")
+        .size(Size::Compact)
+        .on_press(|_, window, cx| crate::account_dialogs::delete_account(window, cx));
+    // Unknown profile (offline, an older server): a placeholder, and nothing to change,
+    // as the server cannot take a change now anyway.
+    let known = state.username.is_some();
+    let initial = state.username.clone().flatten().unwrap_or_default();
+    let change =
+        Button::new("set-account-username-change", row_of("set-account-username-change").label)
             .size(Size::Compact)
             .variant(ButtonVariant::Ghost)
-            .on_press(|_, window, cx| crate::account::ask_logout(window, cx));
-        let delete = Button::new("set-account-delete", "Delete\u{2026}")
-            .size(Size::Compact)
-            .on_press(|_, window, cx| crate::account_dialogs::delete_account(window, cx));
-        // Unknown profile (offline, an older server): a placeholder, and nothing to change,
-        // as the server cannot take a change now anyway.
-        let known = state.username.is_some();
-        let initial = state.username.clone().flatten().unwrap_or_default();
-        let change =
-            Button::new("set-account-username-change", row_of("set-account-username-change").label)
-                .size(Size::Compact)
-                .variant(ButtonVariant::Ghost)
-                .disabled(!known)
-                .on_press(move |_, window, cx| {
-                    crate::account_dialogs::username(true, &initial, window, cx)
-                });
-        // Who (the leaderboard name over the email), and whether the server answers.
-        let m = crate::account::button_model(cx);
-        let under = match &state.username {
-            Some(Some(_)) => email,
-            Some(None) => "No username yet".into(),
-            None => String::new(),
-        };
-        // With Premium (#695): the ring, whose tooltip says which Premium and its term, and
-        // a small label beside the name.
-        let ring = m.premium.as_ref().map(|_| "set-account-ring");
-        let avatar = crate::account::avatar(m.initial, ring, 32.0, tokens::UI_FONT_MD, t);
-        let avatar = match m.premium.clone() {
-            Some(line) => {
-                Tip::new("set-account-premium-tip", line, avatar).flex_none().into_any_element()
-            }
-            None => avatar.into_any_element(),
-        };
-        let name = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .text_size(px(tokens::UI_FONT_MD))
-            .text_color(hsla(t.text))
-            .child(m.name)
-            .children(m.premium.is_some().then(|| crate::account::premium_label(t)));
-        let who = div().min_w(px(0.0)).flex().flex_col().gap(px(2.0)).child(name).child(
-            div().text_size(px(tokens::UI_FONT_XS)).text_color(hsla(t.text_dim)).child(under),
-        );
-        let online = if state.status == AuthStatus::Offline { "Offline" } else { "Online" };
-        let online = Tip::new("set-account-online", status_line(&state), value(online.into()));
-        let identity = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(24.0))
-            .px(px(14.0))
-            .py(px(12.0))
-            .child(
-                div().flex().items_center().gap(px(12.0)).min_w(px(0.0)).child(avatar).child(who),
-            )
-            .child(
-                div().flex_none().flex().items_center().gap(px(8.0)).child(online).child(change),
-            );
-        // Shown = not hidden.
-        let shown = !state.leaderboard_hidden.unwrap_or(false);
-        let leaderboard =
-            icheck("set-account-leaderboard", shown, crate::account_dialogs::set_leaderboard)
-                .disabled(!known);
-        let unsupported =
-            cx.try_global::<crate::account::Account>().is_some_and(|a| a.totp_unsupported);
-        let totp = totp_row(&state, unsupported);
-        let totp_ctrl = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(value(totp.status.into()))
-            .when(totp.enable_shown, |d| {
-                d.child(
-                    Button::new("set-totp-enable", "Set up\u{2026}")
-                        .size(Size::Compact)
-                        .variant(ButtonVariant::Standard)
-                        .disabled(totp.enable_disabled)
-                        .on_press(|_, window, cx| crate::account_dialogs::enable_totp(window, cx)),
-                )
-            })
-            .when(totp.disable_shown, |d| {
-                d.child(
-                    Button::new("set-totp-disable", "Turn off\u{2026}")
-                        .size(Size::Compact)
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(|_, window, cx| crate::account_dialogs::disable_totp(window, cx)),
-                )
+            .disabled(!known)
+            .on_press(move |_, window, cx| {
+                crate::account_dialogs::username(true, &initial, window, cx)
             });
-        // Two-factor's line says what holds it back when something does.
-        let r = row_of("set-totp");
-        let two_factor =
-            row(r.label, totp.note.or(r.desc), r.tip.map(|tip| (r.id, tip)), totp_ctrl, t);
-        vec![
-            spot("set-account-username-change", identity),
-            leaderboard.into_any_element(),
-            spot(r.id, two_factor),
-            irow("set-account-logout", logout, t),
-            irow("set-account-delete", delete, t),
-        ]
+    // Who (the leaderboard name over the email), and whether the server answers.
+    let m = crate::account::button_model(cx);
+    let under = match &state.username {
+        Some(Some(_)) => email,
+        Some(None) => "No username yet".into(),
+        None => String::new(),
     };
-    // Premium (#636): what the server says and one line when there is one. With Premium its
-    // term; without it, Redeem code (#695: a code is for an account that has none).
-    let premium = state.premium.as_ref().map(|p| {
-        let shown = premium_row(p, crate::account::date_label);
-        let redeem = (!p.active).then(|| {
-            let redeem = Button::new("set-premium-redeem", "Redeem code\u{2026}")
-                .size(Size::Compact)
-                .variant(ButtonVariant::Ghost)
-                .on_press(|_, window, cx| crate::account_dialogs::redeem_code(window, cx));
-            div().debug_selector(|| "set-premium-redeem".into()).child(redeem)
+    // With Premium (#695): the ring, whose tooltip says which Premium and its term, and
+    // a small label beside the name.
+    let ring = m.premium.as_ref().map(|_| "set-account-ring");
+    let avatar = crate::account::avatar(m.initial, ring, 32.0, tokens::UI_FONT_MD, t);
+    let avatar = match m.premium.clone() {
+        Some(line) => {
+            Tip::new("set-account-premium-tip", line, avatar).flex_none().into_any_element()
+        }
+        None => avatar.into_any_element(),
+    };
+    let name = div()
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_SM))
+        .text_size(px(tokens::UI_FONT_MD))
+        .text_color(hsla(t.text))
+        .child(m.name)
+        .children(m.premium.is_some().then(|| crate::account::premium_label(t)));
+    let words =
+        div().min_w(px(0.0)).flex().flex_col().gap(px(2.0)).child(name).child(
+            div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child(under),
+        );
+    let online = if state.status == AuthStatus::Offline { "Offline" } else { "Online" };
+    let online = Tip::new("set-account-online", status_line(&state), value(online, t));
+    let identity = row_box()
+        .justify_between()
+        .child(div().flex().items_center().gap(px(12.0)).min_w(px(0.0)).child(avatar).child(words))
+        .child(div().flex_none().flex().items_center().gap(px(8.0)).child(online).child(change));
+    // Shown = not hidden.
+    let shown = !state.leaderboard_hidden.unwrap_or(false);
+    let leaderboard =
+        icheck("set-account-leaderboard", shown, crate::account_dialogs::set_leaderboard)
+            .disabled(!known);
+    let unsupported =
+        cx.try_global::<crate::account::Account>().is_some_and(|a| a.totp_unsupported);
+    let totp = totp_row(&state, unsupported);
+    let totp_ctrl = div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(value(totp.status, t))
+        .when(totp.enable_shown, |d| {
+            d.child(
+                Button::new("set-totp-enable", "Set up\u{2026}")
+                    .size(Size::Compact)
+                    .variant(ButtonVariant::Standard)
+                    .disabled(totp.enable_disabled)
+                    .on_press(|_, window, cx| crate::account_dialogs::enable_totp(window, cx)),
+            )
+        })
+        .when(totp.disable_shown, |d| {
+            d.child(
+                Button::new("set-totp-disable", "Turn off\u{2026}")
+                    .size(Size::Compact)
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|_, window, cx| crate::account_dialogs::disable_totp(window, cx)),
+            )
         });
-        let small = |size: f32| div().text_size(px(size)).text_color(hsla(t.text_dim));
-        let term = shown.term.map(|term| {
-            small(tokens::UI_FONT_SM).debug_selector(|| "set-premium-term".into()).child(term)
-        });
-        let ctrl = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(small(tokens::UI_FONT_SM).text_color(hsla(t.text)).child(shown.status))
-            .children(term)
-            .children(redeem);
-        let note =
-            shown.note.map(|line| small(tokens::UI_FONT_XS).px(px(14.0)).pb(px(12.0)).child(line));
-        let body = div().child(irow("set-account-premium", ctrl, t)).children(note);
-        div().child(eyebrow("Premium", false, t)).child(card(vec![body.into_any_element()], t))
-    });
+    // Two-factor's line says what holds it back when something does.
+    let r = row_of("set-totp");
+    let two_factor = row(r.label, totp.note.or(r.desc), r.tip.map(|tip| (r.id, tip)), totp_ctrl, t);
+    // Who it is, how to get in, and the ways out.
+    let mut who = vec![spot("set-account-username-change", identity)];
+    who.extend(state.premium.as_ref().map(|p| premium_part(p, t)));
+    who.push(leaderboard.into_any_element());
+    let mut ways_in = vec![spot(r.id, two_factor)];
+    ways_in.extend(methods);
+    ways_in.extend(devices);
+    let ways_out =
+        vec![irow("set-account-logout", logout, t), irow("set-account-delete", delete, t)];
     // #635: until the address is confirmed, one quiet line above the account, with Send again.
     let unconfirmed = address_unconfirmed(&state).then(|| {
         let again = Button::new("set-account-confirm", "Send again")
             .size(Size::Compact)
             .variant(ButtonVariant::Ghost)
             .on_press(|_, window, cx| crate::account_dialogs::resend_confirmation(window, cx));
-        card(vec![irow("set-account-confirm", again, t)], t).mb(px(18.0))
+        card(vec![irow("set-account-confirm", again, t)], t).mb(px(tokens::SPACE_SM))
     });
-    div().children(unconfirmed).child(card(rows, t)).children(premium)
+    let groups = cards(vec![who, ways_in, ways_out], t);
+    div().child(title).children(unconfirmed).child(groups)
+}
+
+/// Premium (#636): what the server says and one line when there is one. With Premium its term;
+/// without it, Redeem code (#695: a code is for an account that has none).
+fn premium_part(p: &Premium, t: &ChromeTheme) -> AnyElement {
+    let shown = premium_row(p, crate::account::date_label);
+    let redeem = (!p.active).then(|| {
+        let redeem = Button::new("set-premium-redeem", "Redeem code\u{2026}")
+            .size(Size::Compact)
+            .variant(ButtonVariant::Ghost)
+            .on_press(|_, window, cx| crate::account_dialogs::redeem_code(window, cx));
+        div().debug_selector(|| "set-premium-redeem".into()).child(redeem)
+    });
+    let term = shown.term.map(|term| value(term, t).debug_selector(|| "set-premium-term".into()));
+    let ctrl = div()
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_SM))
+        .child(value(shown.status, t).text_color(hsla(t.text)))
+        .children(term)
+        .children(redeem);
+    let note =
+        shown.note.map(|line| value(line, t).px(px(tokens::SPACE_LG)).pb(px(tokens::SPACE_MD)));
+    div().child(irow("set-account-premium", ctrl, t)).children(note).into_any_element()
 }
 
 #[cfg(test)]
@@ -473,8 +494,9 @@ mod tests {
         cx.update(|_, cx| account::run(cx, |m| m.login("ann@b.de", "a-long-password", false)))
             .detach();
         settle(cx, |cx| account::state(cx).status == AuthStatus::LoggedIn);
-        let (_, cx) = cx.add_window_view(|_, cx| AccountPage::new(cx));
+        let (page, cx) = cx.add_window_view(|_, cx| AccountPage::new(cx));
         cx.run_until_parked();
+        page.update(cx, |p, _| p.methods_open = true);
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);

@@ -1,62 +1,47 @@
-//! Settings' Discord Rich Presence: what the user's Discord status says.
+//! Settings › Account's Discord section: what the user's Discord status says.
 
 use std::time::Duration;
 
-use gpui::{Context, Div, div, prelude::*, px};
+use gpui::{App, Context, Div, div, prelude::*};
 use serde_json::json;
-use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::chrome::ChromeTheme;
 use trunkr_discord::presence_enabled;
-use trunkr_ui::{hsla, info_tip};
 
-use super::rows::{card, eyebrow, icheck, irow};
+use super::rows::{card, icheck, irow, section, value};
 use super::{Cat, SettingsPanel, config_of, set_setting};
 
-impl SettingsPanel {
-    pub(super) fn render_discord(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let on = config_of(cx).is_none_or(presence_enabled);
-        let workspace = config_of(cx).is_some_and(trunkr_discord::show_workspace);
-        let tokens = config_of(cx).is_some_and(trunkr_discord::show_tokens);
-        let status = cx.try_global::<crate::Discord>().map_or("Off", |d| d.0.status().label());
-        let rows = vec![
-            icheck("set-discord-presence", on, |on, _, cx| {
-                set_setting(cx, "discordPresence", json!(on))
-            })
-            .into_any_element(),
-            icheck("set-discord-workspace", workspace, |on, _, cx| {
-                set_setting(cx, "discordShowWorkspace", json!(on))
-            })
-            .under(on)
-            .into_any_element(),
-            icheck("set-discord-tokens", tokens, |on, _, cx| {
-                set_setting(cx, "discordShowTokens", json!(on))
-            })
-            .under(on)
-            .into_any_element(),
-            irow(
-                "set-discord-status",
-                div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text)).child(status),
-                t,
-            ),
-        ];
-        let note = div()
-            .mt(px(8.0))
-            .mx(px(2.0))
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text_faint))
-            .child("Connected but nothing shows?")
-            .child(info_tip(
-                "set-discord-note",
-                "In Discord, open Settings \u{2192} Activity Privacy and turn on sharing your \
-                 detected activity.",
-            ));
-        div().child(eyebrow("Rich Presence", true, t)).child(card(rows, t)).child(note)
-    }
+/// Where the section starts.
+pub(super) const SECTION: &str = "sec-discord";
 
-    /// The Discord page came up: a connection in its backoff tries once now, and the status line
-    /// follows every change while it shows.
+/// What Discord shows, each part of it a switch, and whether it is connected.
+pub(super) fn render(t: &ChromeTheme, cx: &App) -> Div {
+    let on = config_of(cx).is_none_or(presence_enabled);
+    let project = config_of(cx).is_some_and(trunkr_discord::show_workspace);
+    let tokens = config_of(cx).is_some_and(trunkr_discord::show_tokens);
+    let status = cx.try_global::<crate::Discord>().map_or("Off", |d| d.0.status().label());
+    let rows = vec![
+        icheck("set-discord-presence", on, |on, _, cx| {
+            set_setting(cx, "discordPresence", json!(on))
+        })
+        .into_any_element(),
+        icheck("set-discord-workspace", project, |on, _, cx| {
+            set_setting(cx, "discordShowWorkspace", json!(on))
+        })
+        .under(on)
+        .into_any_element(),
+        icheck("set-discord-tokens", tokens, |on, _, cx| {
+            set_setting(cx, "discordShowTokens", json!(on))
+        })
+        .under(on)
+        .into_any_element(),
+        irow("set-discord-status", value(status, t), t),
+    ];
+    div().child(section(SECTION, "Discord", false, t)).child(card(rows, t))
+}
+
+impl SettingsPanel {
+    /// The Account page came up: a connection to Discord in its backoff tries once now, and the
+    /// status line follows every change while it shows.
     pub(super) fn follow_discord(&mut self, cx: &mut Context<Self>) {
         if let Some(discord) = cx.try_global::<crate::Discord>() {
             discord.0.poke();
@@ -72,7 +57,7 @@ impl SettingsPanel {
                         shown = now;
                         cx.notify();
                     }
-                    panel.cat == Cat::Discord
+                    panel.cat == Cat::Account
                 });
                 if !matches!(still, Ok(true)) {
                     return;

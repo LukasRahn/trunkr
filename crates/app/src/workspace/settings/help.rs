@@ -4,10 +4,10 @@
 use gpui::{AnyElement, Context, Div, div, prelude::*, px};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::onboarding::COMMUNITY_DISCORD_URL;
-use trunkr_ui::{Button, ButtonVariant, Size, hsla};
+use trunkr_ui::{Button, ButtonVariant, Size};
 use trunkr_update::status::Phase;
 
-use super::rows::{card, eyebrow, irow};
+use super::rows::{card, heading, irow, value};
 use super::{SettingsEvent, SettingsPanel};
 
 /// The third-party notices' file (#776).
@@ -41,16 +41,13 @@ pub(super) fn notices_beside(exe: &std::path::Path) -> Option<std::path::PathBuf
 }
 
 impl SettingsPanel {
-    /// Updates & help: the version and the updater, the release notes, the tour, a bug report.
+    /// Updates & help: the version and the updater, the release notes, a bug report and
+    /// the notices.
     pub(super) fn render_help(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let report = Button::new("set-bug-report", "Open Discord")
             .size(Size::Compact)
             .variant(ButtonVariant::Ghost)
             .on_press(|_, _, cx| cx.open_url(COMMUNITY_DISCORD_URL));
-        let replay = Button::new("set-tour-replay", "Replay")
-            .size(Size::Compact)
-            .variant(ButtonVariant::Ghost)
-            .on_press(cx.listener(|this, _, _, cx| this.leave(SettingsEvent::ReplayTour, cx)));
         let show = Button::new("set-whats-new", "Show")
             .size(Size::Compact)
             .variant(ButtonVariant::Ghost)
@@ -60,7 +57,6 @@ impl SettingsPanel {
         if !trunkr_core::onboarding::CHANGELOG.is_empty() {
             help.push(irow("set-whats-new", show, t));
         }
-        help.push(irow("set-tour-replay", replay, t));
         help.push(irow("set-bug-report", report, t));
         // #776: in the system's own viewer; no file beside the app, no button that shows nothing.
         if let Some(file) = notices_file() {
@@ -71,9 +67,9 @@ impl SettingsPanel {
             help.push(irow("set-notices", open, t));
         }
         div()
-            .child(eyebrow("Updates", true, t))
+            .child(heading("Updates", true, t))
             .child(card(self.updates_rows(t, cx), t))
-            .child(eyebrow("Help", false, t))
+            .child(heading("Help", false, t))
             .child(card(help, t))
     }
 
@@ -81,9 +77,6 @@ impl SettingsPanel {
     /// "Restart & install" once an update is staged, else "Check now" where anything checks.
     fn updates_rows(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let s = crate::updates::status(cx);
-        let value = |text: String| {
-            div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim)).child(text)
-        };
         let button = if s.phase == Phase::Downloaded {
             let restart = Button::new("set-update-restart", "Restart & install")
                 .size(Size::Compact)
@@ -99,7 +92,9 @@ impl SettingsPanel {
                 .on_press(|_, _, cx| crate::updates::check_now(cx));
             s.unavailable.is_none().then_some(check)
         };
-        let line = div().flex().items_center().gap(px(8.0)).child(value(s.line())).children(button);
-        vec![irow("set-version", value(s.current_version.clone()), t), irow("set-update", line, t)]
+        let line = value(s.line(), t);
+        let line = div().flex().items_center().gap(px(tokens::SPACE_MD)).child(line);
+        let version = value(s.current_version.clone(), t);
+        vec![irow("set-version", version, t), irow("set-update", line.children(button), t)]
     }
 }
