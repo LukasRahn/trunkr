@@ -43,6 +43,12 @@ const BELL_MS: u64 = 900;
 /// A line this long may not fit its two rows: it shows whole on hover.
 const LINE_FITS: usize = 70;
 
+/// The pane a message is about.
+fn pane_of(target: &Target) -> Option<PaneId> {
+    let Target::Pane(leaf) = target else { return None };
+    layout::pane_of(leaf)
+}
+
 /// What a message's button runs.
 pub(super) type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
@@ -178,16 +184,16 @@ impl Workspace {
     /// [`Self::say`], and the message's id.
     pub(super) fn put(&mut self, m: Message, cx: &mut Context<Self>) -> u64 {
         let now = mono_ms();
-        let place = match &m.target {
-            Target::Pane(leaf) => layout::pane_of(leaf).map(|id| self.place_label(id, cx)),
-            _ => None,
-        };
-        let place = place.unwrap_or_default();
+        let pane = pane_of(&m.target);
+        let place = pane.map(|id| self.place_label(id, cx)).unwrap_or_default();
+        let by_pane = pane.is_some_and(|id| *self.pane_label(id, cx) == *m.title);
         let listed = m.kind != Kind::News || m.action.is_none();
         let (bell, read) = (&mut self.messages.bell, m.counted);
         let entry = listed
             .then(|| bell.add(m.kind, m.target.clone(), &m.title, &place, &m.line, read, now));
+        entry.filter(|_| by_pane).into_iter().for_each(|entry| bell.goes_by_pane(entry));
         let mut card = Card::new(m.kind, m.target, &m.title, &m.line);
+        card.by_pane = by_pane;
         card.action = m.action.map(|(label, run)| (label.to_owned(), run));
         card.key = m.key.map(str::to_owned);
         card.entry = entry;
@@ -233,16 +239,24 @@ impl Workspace {
         let entry = (notice.kind != Kind::NeedsYou).then(|| {
             bell.add(notice.kind, target.clone(), &title, &place, &notice.line, seen, now)
         });
+        entry.into_iter().for_each(|entry| bell.goes_by_pane(entry));
         match channel {
             Some(Channel::Os) => self.notify_system(id, title, notice.line, cx),
             Some(Channel::InApp) => {
                 let mut card = Card::new(notice.kind, target, &title, &notice.line);
+                card.by_pane = true;
                 card.entry = entry;
                 self.show_message(card, now);
             }
             None => {}
         }
         cx.notify();
+    }
+
+    /// What a message about `target` is titled: by its pane's name of now where `title` was that.
+    fn title_now(&self, target: &Target, by_pane: bool, title: &str, cx: &App) -> SharedString {
+        let pane = pane_of(target).filter(|&id| by_pane && self.leaf(id).is_some());
+        pane.map_or_else(|| title.to_owned().into(), |id| self.pane_label(id, cx))
     }
 
     /// A system notification about pane `id`. It can show on a lock screen: names and one of the
@@ -464,7 +478,8 @@ impl Workspace {
         let pointed = hsla(t.active_frame());
         let mark = mark_of(card.kind, t)
             .map(|(shape, colour)| trunkr_ui::mark(shape, colour, t.bg_elev, 9.0));
-        let title = cut_text(("message-title", id), card.title.clone())
+        let title = self.title_now(&card.target, card.by_pane, &card.title, cx);
+        let title = cut_text(("message-title", id), title)
             .flex_1()
             .text_size(px(tokens::UI_FONT_MD))
             .font_weight(FontWeight::SEMIBOLD)
@@ -719,7 +734,10 @@ impl Workspace {
         if !news.is_empty() {
             items.push(MenuItem::Caption("Earlier".into()));
             items.extend(news.iter().map(|e| {
-                let said = (e.title.clone(), e.line.clone(), e.place.clone());
+                let title = self.title_now(&e.target, e.by_pane, &e.title, cx).to_string();
+                let pane = pane_of(&e.target).filter(|&id| self.leaf(id).is_some());
+                let place = pane.map_or_else(|| e.place.clone(), |id| self.place_label(id, cx));
+                let said = (title, e.line.clone(), place);
                 row(e.kind, e.target.clone(), said, now.saturating_sub(e.at), e.read)
             }));
             items.push(MenuItem::Separator);
@@ -950,6 +968,27 @@ mod tests {
         let news = cx.update(|_, cx| view.read(cx).messages.bell.news().len());
         assert_eq!(news, 0, "Clear left them");
         assert!(at("tool-bell-count", cx).is_some());
+    }
+
+    /// A message about a pane is titled as the pane is called now; one about what the user did there
+    /// keeps its own title.
+    #[gpui::test]
+    fn a_message_goes_by_the_name_its_pane_has_now(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 3);
+        set_status(&view, 3, Status::Done, cx);
+        tell(&view, Message::failed("Hand off", "No room").pane(2), cx);
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.converse(3, "a", Some("Fix login"), cx);
+                ws.converse(2, "b", Some("Cart"), cx);
+            })
+        });
+        let titles = cx.update(|_, cx| {
+            let ws = view.read(cx);
+            let title = |e: &bell::Entry| ws.title_now(&e.target, e.by_pane, &e.title, cx);
+            ws.messages.bell.news().iter().map(title).collect::<Vec<_>>()
+        });
+        assert_eq!(titles, ["Hand off", "Fix login"]);
     }
 
     /// The open list says what the messages said, so none lies half under it.

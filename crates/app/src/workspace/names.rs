@@ -113,9 +113,12 @@ impl Workspace {
         if let Some(title) = self.tabs.given_title(index) {
             return title.to_owned().into();
         }
-        let panes = self.panes_in_tab(index);
-        match panes.first() {
-            Some(&first) => and_more(&self.plain_label(first, cx), panes.len()).into_owned().into(),
+        // Those out in windows of their own are not in it, unless all of them are.
+        let there = self.tabs.tab(index).map_or(0, |tab| layout::panes(&tab.tree).len());
+        match self.panes_in_tab(index).first() {
+            Some(&first) => {
+                and_more(&self.plain_label(first, cx), there.max(1)).into_owned().into()
+            }
             None => self.tabs.title(index).to_owned().into(),
         }
     }
@@ -426,6 +429,17 @@ mod tests {
                 ws.name_taken(1, "claude code 2", cx) && !ws.name_taken(2, "claude code 2", cx)
             );
         });
+    }
+
+    /// A pane in a window of its own is still one of its tab's: its number stays, while the tab
+    /// counts only those in it.
+    #[gpui::test]
+    fn a_pane_in_a_window_of_its_own_keeps_its_number(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx);
+        crate::workspace::tearoff::tests::tear_off(&view, 2, cx);
+        assert_eq!(labels(&view, cx), [1, 2, 3].map(|n| format!("{} {n}", SHELL.1)));
+        let tab = change(&view, cx, |ws, _, cx| ws.tab_label(0, cx));
+        assert_eq!(tab, format!("{} +1", SHELL.1));
     }
 
     /// The user's name stands over all others; an empty one brings back what the pane is called by
