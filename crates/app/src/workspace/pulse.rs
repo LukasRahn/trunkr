@@ -403,8 +403,11 @@ impl Workspace {
         if notify_channel(&settings(cx).0, active, self.is_watched(id)) == Some(Channel::Os) {
             self.notify_system(id, title.clone(), line.clone(), cx);
         }
+        let message = Message::failed(title, line);
+        // One that does not wait is not known to be the one: the message leads nowhere, and what
+        // that pane has to say stands beside it.
         let waits = self.failover_holds(id);
-        self.say(Message::failed(title, line).pane(id).counted(waits), cx);
+        self.say(if waits { message.pane(id).counted() } else { message }, cx);
         self.bell_rings += 1;
         self.sound(Kind::NeedsYou, cx);
     }

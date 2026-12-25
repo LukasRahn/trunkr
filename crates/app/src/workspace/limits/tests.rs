@@ -99,7 +99,7 @@ fn a_proven_limit_is_said_in_place_of_done(cx: &mut TestAppContext) {
     write_row(&profile.folder, "row-1", Some(until), 0);
     look_out(cx);
     let said = format!("Limit reached. {resets}");
-    assert_eq!(lines(&view, cx), [said.clone()]);
+    assert_eq!(lines(&view, cx), std::slice::from_ref(&said));
     assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
     assert!(is_full("claude:system", cx) && !is_full("w", cx));
     cx.update(|_, cx| {
@@ -123,7 +123,7 @@ fn a_proven_limit_is_said_in_place_of_done(cx: &mut TestAppContext) {
     // A kept terminal paints the same line again: nothing new.
     set_info(&view, 2, claude(Status::Done, true), cx);
     look_out(cx);
-    assert_eq!(lines(&view, cx), [said.clone()]);
+    assert_eq!(lines(&view, cx), std::slice::from_ref(&said));
     assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
 
     std::thread::sleep(Duration::from_millis(5));
@@ -169,13 +169,13 @@ fn a_passing_rush_is_no_limit(cx: &mut TestAppContext) {
     assert_eq!((told(cx), state(&view, cx)), (second, Some(AgentState::Working)));
 }
 
-/// A Codex conversation in `home` that began its turn now, in `folder`.
-fn begin(home: &Path, folder: &Path) -> PathBuf {
+/// Codex's conversation `id` in `home` begins its turn now, in `folder`.
+fn begin(id: &str, home: &Path, folder: &Path) -> PathBuf {
     let day = home.join("sessions").join("2026").join("12").join("25");
     std::fs::create_dir_all(&day).unwrap();
-    let file = day.join(format!("rollout-2026-12-25T01-00-00-{THREAD}.jsonl"));
+    let file = day.join(format!("rollout-2026-12-25T01-00-00-{id}.jsonl"));
     let row = |kind: &str, payload: Value| json!({"timestamp": stamp(0), "type": kind, "payload": payload});
-    let meta = json!({"id": THREAD, "cwd": folder, "source": "cli"});
+    let meta = json!({"id": id, "cwd": folder, "source": "cli"});
     let message = json!({"type": "user_message", "message": "go"});
     append(&file, &[row("session_meta", meta), row("event_msg", message)]);
     file
@@ -197,6 +197,15 @@ fn end(file: &Path, until: Option<u64>) {
     );
 }
 
+/// What pane 2's program reports, and the title it sets.
+fn hears(view: &Entity<Workspace>, report: &str, title: &str, cx: &mut Cx) {
+    cx.update(|_, cx| {
+        let pane = view.read(cx).panes[&2].view.clone();
+        pane.update(cx, |pane, cx| pane.hear(report, title, cx));
+    });
+    cx.run_until_parked();
+}
+
 /// Codex only says that it stopped: its conversation's file says why. A question in the middle of a
 /// turn ends none.
 #[gpui::test]
@@ -204,16 +213,10 @@ fn codexs_own_file_says_what_ended_its_turn(cx: &mut TestAppContext) {
     let (view, cx, two) = window(cx);
     let home = cx.update(|_, cx| view.read(cx).launcher.codex_home(None).unwrap());
     assert!(home.starts_with(two.tmp.path()), "not the user's own");
-    let hears = |report: &str, title: &str, cx: &mut Cx| {
-        cx.update(|_, cx| {
-            let pane = view.read(cx).panes[&2].view.clone();
-            pane.update(cx, |pane, cx| pane.hear(report, title, cx));
-        });
-        cx.run_until_parked();
-    };
+    let hears = |report: &str, title: &str, cx: &mut Cx| hears(&view, report, title, cx);
     let (until, resets) = reset(2);
     hears("state=working", "\u{2819} shop", cx);
-    let file = begin(&home, &two.work);
+    let file = begin(THREAD, &home, &two.work);
     hears("state=blocked", "shop", cx);
     let asked = lines(&view, cx);
     assert_eq!(asked.len(), 1, "its question: {asked:?}");
@@ -237,6 +240,28 @@ fn codexs_own_file_says_what_ended_its_turn(cx: &mut TestAppContext) {
     assert!(!is_full("codex:system", cx), "it works there again");
 }
 
+/// Of two Codex in one folder nobody can tell which is in the pane: only that their account is full.
+#[gpui::test]
+fn a_limit_of_one_of_several_codex_holds_no_pane(cx: &mut TestAppContext) {
+    let (view, cx, two) = window(cx);
+    let home = cx.update(|_, cx| view.read(cx).launcher.codex_home(None).unwrap());
+    let (until, resets) = reset(2);
+    hears(&view, "state=working", "\u{2819} shop", cx);
+    let [one, other] =
+        [THREAD, "019b5a00-8888-7222-8333-94445555aaaa"].map(|id| begin(id, &home, &two.work));
+    end(&one, Some(until));
+    end(&other, None);
+    hears(&view, "state=done", "shop", cx);
+    let mut said = cx.update(|_, cx| view.read(cx).messages());
+    let name = cx.update(|_, cx| view.read(cx).name_or_terminal(2));
+    said.sort();
+    let mut both = [("Codex limit reached".to_owned(), resets), (name, "Done".to_owned())];
+    both.sort();
+    assert_eq!(said, both);
+    assert_eq!(state(&view, cx), Some(AgentState::Done));
+    assert!(is_full("codex:system", cx));
+}
+
 /// OpenCode goes on trying and says so: told once, whatever time it names next.
 #[gpui::test]
 fn opencodes_retries_are_one_limit(cx: &mut TestAppContext) {
@@ -253,7 +278,7 @@ fn opencodes_retries_are_one_limit(cx: &mut TestAppContext) {
     };
     set_info(&view, 2, tries(until), cx);
     let said = format!("Limit reached. {resets}");
-    assert_eq!(lines(&view, cx), [said.clone()]);
+    assert_eq!(lines(&view, cx), std::slice::from_ref(&said));
     assert_eq!(state(&view, cx), Some(AgentState::NeedsYou));
     set_info(&view, 2, tries(until + HOUR), cx);
     assert_eq!(lines(&view, cx), [said]);

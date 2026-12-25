@@ -93,8 +93,8 @@ impl Message {
     }
 
     /// Its pane needs the user, who finds it among those in the bell: it is no news beside that.
-    pub(super) fn counted(self, counted: bool) -> Self {
-        Message { counted, ..self }
+    pub(super) fn counted(self) -> Self {
+        Message { counted: true, ..self }
     }
 
     /// It shows until [`Workspace::unsay`] with `key`, or its ×: what it says still holds.
