@@ -39,6 +39,8 @@ const TICK: Duration = Duration::from_millis(250);
 /// How often it is looked whether Codex has answered. It takes 8 s at most.
 const ANSWER: Duration = Duration::from_millis(100);
 const ANSWERS: usize = 90;
+/// The height of the card's one line.
+const LINE: f32 = 20.0;
 /// How long the agent may take under the new account until it works.
 const WORD: Duration = Duration::from_secs(30);
 /// No limit lasts longer: a turn that ended before met none that still holds.
@@ -477,12 +479,25 @@ pub(in crate::workspace) fn render_count(
     // A name that is cut on the card is whole here.
     let tip =
         format!("The same conversation goes on under {to}. Commands running in this pane end.");
+    // Two parts in a row one line high: in a pane with no room for both, the second goes onto a
+    // line of its own and pushes the first out of sight, so a narrow pane still names the account.
     let line = div()
-        .min_w(px(0.0))
+        .h(px(LINE))
+        .line_height(px(LINE))
+        .flex()
+        .flex_wrap()
+        .content_end()
         .overflow_hidden()
         .whitespace_nowrap()
-        .text_ellipsis()
-        .child(format!("Limit reached. Switching to {to}"));
+        .child(div().flex_none().pr(px(4.0)).child("Limit reached."))
+        .child(
+            div()
+                .max_w_full()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(format!("Switching to {to}")),
+        );
     let cancel = Button::new(("switch-cancel", id), "Cancel").size(Size::Compact).on_press(
         move |_, window, cx| {
             let _ = workspace.update(cx, |ws, cx| ws.cancel_switch(id, window, cx));
