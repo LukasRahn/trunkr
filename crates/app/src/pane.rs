@@ -415,6 +415,9 @@ struct CwdLook {
 /// How long after output it is looked what the pane's shell runs, and how long that must run on to
 /// name the pane: most commands are over before.
 const COMMAND_LOOK: Duration = Duration::from_secs(1);
+/// How often it is looked while the pane has its name from that and its shell had no prompt since:
+/// each look reads the system's list of processes, and a server may print without end.
+const COMMAND_KEEP: Duration = Duration::from_secs(5);
 /// How much sooner than the prompt was read a program can have started that was typed at it: one
 /// that started before runs beside the shell.
 #[cfg(windows)]
@@ -428,8 +431,12 @@ struct CommandLook {
     running: bool,
     /// Output came during it: one more after it.
     again: bool,
+    /// The program ran on while the app was closed: the first look is at once, and holds.
+    ran_on: bool,
     /// What the last look saw.
     seen: Option<String>,
+    /// When it was, and the shell's prompt before it.
+    last: Option<(Instant, Option<std::time::SystemTime>)>,
 }
 
 /// What the shell with process id `pid` runs in front, in the words that name its pane. Asks the
@@ -735,7 +742,7 @@ impl TerminalView {
         };
         let cell = cell_size(&fonts.regular, font_size, window);
 
-        let Shell { terminal, program, woken, lines, started, on_holder, .. } = shell;
+        let Shell { terminal, program, woken, lines, started, on_holder, attached, .. } = shell;
         let on_a_holder = on_holder.is_some();
         // `settings.scrollback`; the repair on load keeps it to the choices Settings has.
         let scrollback = crate::config::setting_value(cx, "scrollback").and_then(|v| v.as_u64());
@@ -819,7 +826,7 @@ impl TerminalView {
             program_watch: false,
             cwd_look: CwdLook::default(),
             command: None,
-            command_look: CommandLook::default(),
+            command_look: CommandLook { ran_on: attached, ..CommandLook::default() },
             draft: Cell::new(false),
             busy: Cell::new(None),
             started,
@@ -837,7 +844,8 @@ impl TerminalView {
     /// [`Shell::pending`] takes its place, in the pane's theme of now and sized at the next
     /// frame. What the user typed meanwhile follows the run-on-open lines.
     pub fn started(&mut self, shell: Shell, window: &mut Window, cx: &mut Context<Self>) {
-        let Shell { terminal, program, woken, lines, started, on_holder, .. } = shell;
+        let Shell { terminal, program, woken, lines, started, on_holder, attached, .. } = shell;
+        self.command_look.ran_on = attached;
         terminal.set_theme(self.terminal.theme());
         let typed = self.terminal.take_typed();
         (self.program, self.started, self.on_holder) = (program, started, on_holder.is_some());
@@ -1001,7 +1009,8 @@ impl TerminalView {
     }
 
     /// After output, what the pane's shell runs now. One look at a time, off the UI thread. A
-    /// program is told once a second look sees it still; that none runs any more at once. Nothing to
+    /// program is told once a second look sees it still, one that ran on while the app was closed by
+    /// the first, which waits for nothing; that none runs any more at once. Nothing to
     /// look for while an agent speaks: the pane goes by that one.
     fn look_command(&mut self, cx: &mut Context<Self>) {
         let agent = |info: &PulseInfo| info.status != Status::Exited && info.key != Some(Key::Idle);
@@ -1014,18 +1023,33 @@ impl TerminalView {
         }
         let Some(pid) = self.terminal.pid() else { return };
         self.command_look.running = true;
+        let mut at_once = std::mem::take(&mut self.command_look.ran_on);
         cx.spawn(async move |view, cx| {
             loop {
-                cx.background_executor().timer(COMMAND_LOOK).await;
-                let Ok(prompt) = view.update(cx, |view, _| {
-                    view.command_look.again = false;
-                    view.terminal.prompt_at()
+                if !at_once {
+                    cx.background_executor().timer(COMMAND_LOOK).await;
+                }
+                let Ok((early, prompt)) = view.update(cx, |view, _| {
+                    let prompt = view.terminal.prompt_at();
+                    let (look, named) = (&mut view.command_look, view.command.is_some());
+                    let early = look.last.is_some_and(|(at, before)| {
+                        named && prompt.is_some() && prompt == before && at.elapsed() < COMMAND_KEEP
+                    });
+                    if !early {
+                        look.again = false;
+                        look.last = Some((Instant::now(), prompt));
+                    }
+                    (early, prompt)
                 }) else {
                     return;
                 };
+                if early {
+                    continue;
+                }
                 let runs = cx.background_spawn(async move { command_of(pid, prompt) }).await;
+                let holds = std::mem::take(&mut at_once);
                 let again = view.update(cx, |view, cx| {
-                    let settled = runs.is_none() || runs == view.command_look.seen;
+                    let settled = holds || runs.is_none() || runs == view.command_look.seen;
                     view.command_look.seen = runs.clone();
                     if settled && view.command.as_deref() != runs.as_deref() {
                         view.command = runs.map(SharedString::from);

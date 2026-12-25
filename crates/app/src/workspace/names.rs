@@ -39,6 +39,11 @@ fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// Whether a pane with leaf `leaf` shows a block, and which one this version knows.
+fn block_of(leaf: Option<&Node>) -> Option<Option<Block>> {
+    leaf.filter(|leaf| is_block_leaf(leaf)).map(pane_block)
+}
+
 impl Workspace {
     /// Pane `pane`'s leaf, in its tab or in the window of its own it is out in.
     pub(super) fn leaf(&self, pane: PaneId) -> Option<&Node> {
@@ -58,18 +63,26 @@ impl Workspace {
         leaves.filter_map(move |leaf| Some((id(leaf)?, leaf))).filter(move |(id, _)| *id != pane)
     }
 
-    /// Whether `pane` shows a block, and which one this version knows, wherever the pane is.
-    fn shows_block(&self, pane: PaneId) -> Option<Option<Block>> {
-        let leaf = self.leaf(pane).filter(|leaf| is_block_leaf(leaf))?;
-        Some(pane_block(leaf))
+    /// The panes of tab `index` by their leaves, those out in windows of their own too.
+    fn leaves_in_tab(&self, index: usize) -> impl Iterator<Item = (PaneId, &Node)> {
+        let key = self.tabs.tab_key(index);
+        let out = self.detached.panes.iter().filter(move |(_, d)| key == Some(d.tab));
+        let leaves = self.tabs.tab(index).map(|tab| all_leaves(&tab.tree)).unwrap_or_default();
+        let there = leaves.into_iter().filter_map(|l| Some((layout::pane_of(id_of(l))?, l)));
+        there.chain(out.map(|(&id, d)| (id, &d.leaf)))
     }
 
-    /// What pane `pane` is, for one nobody named.
-    fn by_itself(&self, pane: PaneId, cx: &App) -> SharedString {
-        if let Some(block) = self.shows_block(pane) {
+    /// Whether `pane` shows a block, and which one this version knows, wherever the pane is.
+    fn shows_block(&self, pane: PaneId) -> Option<Option<Block>> {
+        block_of(self.leaf(pane))
+    }
+
+    /// What pane `pane` with leaf `leaf` is, for one nobody named.
+    fn by_itself(&self, pane: PaneId, leaf: Option<&Node>, cx: &App) -> SharedString {
+        if let Some(block) = block_of(leaf) {
             return block.map_or("Terminal", Block::name).into();
         }
-        if self.leaf(pane).is_some_and(is_browser_leaf) {
+        if leaf.is_some_and(is_browser_leaf) {
             return self.page_name(pane, cx);
         }
         if let Some(agent) = self.agent_of(pane, cx) {
@@ -83,25 +96,30 @@ impl Workspace {
         }
     }
 
-    /// What pane `pane` is called, without a number where another one in its tab is the same.
-    fn plain_label(&self, pane: PaneId, cx: &App) -> SharedString {
+    /// What pane `pane` with leaf `leaf` is called, without a number where another one in its tab is
+    /// the same.
+    fn plain_label(&self, pane: PaneId, leaf: Option<&Node>, cx: &App) -> SharedString {
         // A block is what it shows, whatever its leaf says.
-        let given = self.given_name(pane).filter(|_| self.shows_block(pane).is_none());
-        given.map_or_else(|| self.by_itself(pane, cx), |name| name.to_owned().into())
+        let given = leaf.and_then(given_name).filter(|_| block_of(leaf).is_none());
+        given.map_or_else(|| self.by_itself(pane, leaf, cx), |name| name.to_owned().into())
     }
 
     /// What pane `pane` is called wherever the user reads it. Two of a tab that nobody named and that
     /// would read the same have their number, which is the one in their handle.
+    ///
+    /// Every row, tab and header asks in every frame, so the window's panes are gone through once.
     pub(super) fn pane_label(&self, pane: PaneId, cx: &App) -> SharedString {
-        let label = self.plain_label(pane, cx);
-        if self.given_name(pane).is_some() || self.shows_block(pane).is_some() {
+        let leaf = self.leaf(pane);
+        let label = self.plain_label(pane, leaf, cx);
+        if leaf.and_then(given_name).is_some() || block_of(leaf).is_some() {
             return label;
         }
-        let beside = self.tab_index_of_pane(pane).map(|tab| self.panes_in_tab(tab));
-        let twin =
-            |&other: &PaneId| other != pane && same(&self.plain_label(other, cx), label.as_ref());
-        let number = self.leaf(pane).and_then(number_of);
-        match number.filter(|_| beside.is_some_and(|panes| panes.iter().any(twin))) {
+        let twin = |tab| {
+            self.leaves_in_tab(tab).any(|(other, leaf)| {
+                other != pane && same(&self.plain_label(other, Some(leaf), cx), &label)
+            })
+        };
+        match leaf.and_then(number_of).filter(|_| self.tab_index_of_pane(pane).is_some_and(twin)) {
             Some(number) => format!("{label} {number}").into(),
             None => label,
         }
@@ -117,7 +135,8 @@ impl Workspace {
         let there = self.tabs.tab(index).map_or(0, |tab| layout::panes(&tab.tree).len());
         match self.panes_in_tab(index).first() {
             Some(&first) => {
-                and_more(&self.plain_label(first, cx), there.max(1)).into_owned().into()
+                let first = self.plain_label(first, self.leaf(first), cx);
+                and_more(&first, there.max(1)).into_owned().into()
             }
             None => self.tabs.title(index).to_owned().into(),
         }
