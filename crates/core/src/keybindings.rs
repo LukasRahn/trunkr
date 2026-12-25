@@ -1,6 +1,6 @@
 //! Custom keybindings: the actions, the chord string, the platform defaults, the overrides the config
-//! keeps, what the Settings recorder may store, and the rows the chord HUD, the Settings grid and
-//! the tour show. All of them read [`resolve_bindings`], so a rebinding shows everywhere.
+//! keeps, what the Settings recorder may store, and the rows the chord HUD and the Settings grid
+//! show. All of them read [`resolve_bindings`], so a rebinding shows everywhere.
 //!
 //! A chord is the modifier tokens in the fixed order `Ctrl`, `Alt`, `Shift`, `Cmd`, then exactly
 //! one key token, joined by `+`. Letters are upper case and name what the key types (#855), so a
@@ -522,7 +522,7 @@ pub fn record_verdict(
     Verdict::Ok
 }
 
-/// One display row of the chord HUD, the Settings grid and the tour.
+/// One display row of the chord HUD and the Settings grid.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindingRow {
     /// The row's first bound action: a key to pick the row by, not meaningful on its own.
@@ -568,7 +568,7 @@ fn mods_of(combo: &[String]) -> &[String] {
     &combo[..combo.len() - 1]
 }
 
-/// A row of the Settings "Keyboard" grid, which the tour shows too.
+/// A row of the Settings "Keyboard" grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneRow {
     Split,
@@ -588,7 +588,7 @@ pub struct PaneKeymapRow {
     pub desc: &'static str,
 }
 
-/// The pane rows of [`binding_rows`] for the Settings grid and the tour. Two HUD labels read too
+/// The pane rows of [`binding_rows`] for the Settings grid. Two HUD labels read too
 /// tersely there and get a longer one.
 pub fn pane_keymap_rows(bindings: &ResolvedBindings) -> Vec<PaneKeymapRow> {
     let mut out = Vec::new();
