@@ -306,7 +306,8 @@ pub(super) fn render_ssh_ended(
         .items_center()
         .justify_center()
         .gap(px(12.0))
-        .bg(hsla(t.bg.with_alpha(0.9)))
+        // What the pane showed last stays readable under a question, an empty one's cursor not.
+        .bg(hsla(if any { t.bg.with_alpha(0.9) } else { t.bg }))
         .text_size(px(tokens::UI_FONT_MD))
         .text_color(hsla(t.text_dim))
         // The screen under it takes no clicks while it shows.

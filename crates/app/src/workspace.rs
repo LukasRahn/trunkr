@@ -1754,9 +1754,14 @@ impl Workspace {
         let profiles = crate::config::ssh_profiles(cx);
         let mut launched = self.launcher.launch_pane(id, &launch, &workspace, &profiles);
         let thread = on.zip(launched.as_mut().ok()).and_then(|(on, launch)| on.apply(launch));
+        let agent = thread.as_ref().and_then(|t| trunkr_core::agents::find(t.agent.name()));
         let label = self.launcher.ssh_label(&launch, &profiles);
         let pending = Shell::pending(&launched, label.clone(), theme).resumed(thread);
         self.new_pane(id, pending, launch, window, cx);
+        // Typed by hand the first time, so the pane's picks do not name it.
+        if agent.is_some() {
+            self.started_with(id, agent, cx);
+        }
         // This pane only: a launch of 8 must not start 8 rounds over every pane.
         self.refresh_panes(Some(id), cx).detach();
         self.start_shell(id, launched, label, theme, window, cx);

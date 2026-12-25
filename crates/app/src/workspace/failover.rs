@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::{App, Context, EntityId, Window};
-use trunkr_core::agents;
+use trunkr_core::agents::{self, AgentDef};
 use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_pulse::Agent;
@@ -271,6 +271,12 @@ impl Workspace {
     /// Whether pane `pane` is between two programs, on its way to another account.
     pub(super) fn moving(&self, pane: PaneId) -> bool {
         matches!(self.failover.get(&pane), Some(Phase::Moving { .. }))
+    }
+
+    /// The agent pane `pane` is on its way with: its place looks no other meanwhile.
+    pub(super) fn moving_agent(&self, pane: PaneId) -> Option<&'static AgentDef> {
+        let thread = self.panes.get(&pane).filter(|_| self.moving(pane))?.agent.remembered.as_ref();
+        agents::find(thread?.agent.name())
     }
 
     /// Pane `pane`'s program ends; an empty terminal holds its place, which remembers the
