@@ -28,16 +28,42 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
-use crate::layout::Rect;
+use crate::home::{path_key, same_path};
+use crate::layout::{PaneId, Rect};
 use crate::tree::Node;
 
-/// How many browser panes may exist at once, across every tab. A fifth is refused.
-pub const MAX_BROWSER_PANES: usize = 4;
+/// How many pages are loaded at once, across every tab. A pane beyond it still opens: the page
+/// hidden longest goes to sleep for it ([`sleeps`]).
+pub const MAX_LIVE_PAGES: usize = 8;
+
+/// A pane whose page is loaded, as [`sleeps`] looks at it.
+#[derive(Clone, Copy, Debug)]
+pub struct LivePage {
+    pub pane: PaneId,
+    /// Since when its page is off the screen; `None` while the page is on it.
+    pub hidden: Option<Instant>,
+    /// It does something that would end with it: it plays sound, downloads, has a pop-up or a
+    /// question open, or an agent's running tool call reads it.
+    pub busy: bool,
+}
+
+/// The pane whose page goes to sleep before one more is loaded: the one hidden longest that does
+/// nothing. `None` while there is room, and where every page is on screen or busy: then there is
+/// one more than [`MAX_LIVE_PAGES`].
+pub fn sleeps(pages: &[LivePage]) -> Option<PaneId> {
+    if pages.len() < MAX_LIVE_PAGES {
+        return None;
+    }
+    let idle = pages.iter().filter(|page| !page.busy);
+    let hidden = idle.filter_map(|page| Some((page.hidden?, page.pane)));
+    hidden.min_by_key(|(since, _)| *since).map(|(_, pane)| pane)
+}
 
 /// Whether a leaf is a browser pane: it carries `browser` (any value but `null`). Such a leaf never
 /// gets a shell, in any build.
@@ -105,21 +131,31 @@ impl Zone {
 }
 
 /// The profile a page lives in: its cookies, logins and storage.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Store {
     /// The one every page shares, so a login is made once. A local app is in it too, as in any
     /// browser: it and the provider it signs in with must share it.
     Shared,
-    /// A project's own, by the project's folder.
+    /// A project's own, by the project's folder ([`Store::project`]).
     Project(String),
     /// A file page's, by the pane's slot: empty at every start, and nothing of it is kept.
     Private(usize),
 }
 
 impl Store {
-    /// The store the page of `url` lives in, in the pane on `slot`.
-    pub fn of(url: &str, slot: usize) -> Store {
-        if file_page_url(url).is_some() { Store::Private(slot) } else { Store::Shared }
+    /// The store the page of `url` lives in, in the pane on `slot`; `own` is the pane's project,
+    /// where that one keeps its data apart ([`has_own_data`]).
+    pub fn of(url: &str, slot: usize, own: Option<&str>) -> Store {
+        match own {
+            _ if file_page_url(url).is_some() => Store::Private(slot),
+            Some(folder) => Store::project(folder, cfg!(windows)),
+            None => Store::Shared,
+        }
+    }
+
+    /// The store of the project in `folder`: one for every spelling of it ([`same_path`]).
+    fn project(folder: &str, windows: bool) -> Store {
+        Store::Project(path_key(folder, windows))
     }
 
     /// Whether what a page leaves in it stays for the next start.
@@ -160,6 +196,25 @@ impl Store {
 fn project_name(folder: &str) -> String {
     let hash = Sha256::digest(folder.as_bytes());
     hash[..8].iter().fold("project-".to_owned(), |name, b| format!("{name}{b:02x}"))
+}
+
+/// The folders of the projects whose pages keep their data apart, `["/work/shop"]`: this device's,
+/// as the data is.
+pub const OWN_DATA_KEY: &str = "browserOwnData";
+
+fn own_data_folders(setting: Option<&Value>) -> impl Iterator<Item = &str> {
+    setting.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)
+}
+
+/// Whether the project in `folder` keeps its data apart, by the setting [`OWN_DATA_KEY`].
+pub fn has_own_data(setting: Option<&Value>, folder: &str, windows: bool) -> bool {
+    own_data_folders(setting).any(|own| same_path(own, folder, windows))
+}
+
+/// The setting [`OWN_DATA_KEY`] with the project in `folder` in it or not.
+pub fn with_own_data(setting: Option<&Value>, folder: &str, on: bool, windows: bool) -> Value {
+    let others = own_data_folders(setting).filter(|own| !same_path(own, folder, windows));
+    others.chain(on.then_some(folder)).collect()
 }
 
 /// Whether a host, as the URL parser gives it (lower case, IPv4 as four decimal octets, IPv6
@@ -1679,22 +1734,26 @@ mod tests {
 
     #[test]
     fn each_store_has_its_place_on_every_system() {
-        let shared = Store::of("https://example.com/", 2);
-        assert_eq!((&shared, Store::of("http://localhost/", 1)), (&Store::Shared, Store::Shared));
+        let shared = Store::of("https://example.com/", 2, None);
+        let local = Store::of("http://localhost/", 1, None);
+        assert_eq!((&shared, local), (&Store::Shared, Store::Shared));
         assert_eq!(shared.windows_profile(), "browser-feeds");
         assert_eq!(shared.mac_id_file().as_deref(), Some("feed-store-id"));
         assert_eq!(shared.linux_folder().as_deref(), Some("feeds"));
-        let private = Store::of(mockup().1, 2);
-        assert_eq!(private, Store::Private(2));
+        let private = Store::of(mockup().1, 2, Some("/work/shop"));
+        assert_eq!(private, Store::Private(2), "a file page's, in a project with its own data too");
         assert_eq!(private.windows_profile(), "browser-pane-2");
         assert_eq!((private.mac_id_file(), private.linux_folder()), (None, None));
-        let project = Store::Project("/work/shop".into());
+        let project = Store::of("https://example.com/", 1, Some("/work/shop"));
         let name = project.windows_profile();
         let hash = name.strip_prefix("project-").unwrap();
         assert!(hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
         assert_eq!(project.mac_id_file(), Some(format!("{name}-id")));
         assert_eq!(project.linux_folder(), Some(name.clone()));
-        assert_ne!(Store::Project("/work/other".into()).windows_profile(), name);
+        assert_ne!(Store::project("/work/other", false).windows_profile(), name);
+        let spelled = |folder| Store::project(folder, true);
+        assert_eq!(spelled("C:\\Work\\Shop"), spelled("c:/work/shop/"), "one folder, one store");
+        assert_ne!(Store::project("/work/Shop", false), Store::project("/work/shop", false));
         assert!(shared.is_kept() && project.is_kept() && !private.is_kept());
     }
 
@@ -1897,7 +1956,45 @@ mod tests {
         {
             assert!(host_of(&long).chars().count() <= HOST_LABEL_MAX + 1, "{}", &long[..20]);
         }
-        assert_eq!(MAX_BROWSER_PANES, 4);
+    }
+
+    #[test]
+    fn the_page_hidden_longest_goes_to_sleep_for_a_ninth() {
+        let start = Instant::now();
+        let hidden = |pane: PaneId, secs| LivePage {
+            pane,
+            hidden: Some(start + std::time::Duration::from_secs(secs)),
+            busy: false,
+        };
+        let mut pages: Vec<LivePage> = (1..=7).map(|pane| hidden(pane, 20 - pane)).collect();
+        assert_eq!(sleeps(&pages), None, "seven leave room for one more");
+        pages.push(LivePage { pane: 8, hidden: None, busy: false });
+        assert_eq!(sleeps(&pages), Some(7));
+        pages[6].busy = true;
+        assert_eq!(sleeps(&pages), Some(6), "a page that plays or downloads stays");
+        pages[5].hidden = None;
+        assert_eq!(sleeps(&pages), Some(5), "and so does one on the screen");
+        pages.iter_mut().for_each(|page| page.hidden = None);
+        assert_eq!(sleeps(&pages), None, "with all on screen there is one more");
+        pages.push(hidden(9, 1));
+        assert_eq!(sleeps(&pages), Some(9), "and a hidden one goes as soon as there is one");
+    }
+
+    #[test]
+    fn a_projects_own_data_is_kept_by_its_folder() {
+        let on = with_own_data(None, "C:\\Work\\Shop", true, true);
+        assert_eq!(on, json!(["C:\\Work\\Shop"]));
+        assert!(has_own_data(Some(&on), "c:/work/shop/", true), "as projects compare folders");
+        assert!(!has_own_data(Some(&on), "C:\\Work", true) && !has_own_data(None, "/work", false));
+        let two = with_own_data(Some(&on), "D:\\Site", true, true);
+        assert_eq!(
+            with_own_data(Some(&two), "c:/work/shop", true, true),
+            json!(["D:\\Site", "c:/work/shop"])
+        );
+        assert_eq!(with_own_data(Some(&two), "c:/work/shop", false, true), json!(["D:\\Site"]));
+        let broken = json!({"a": 1});
+        assert!(!has_own_data(Some(&broken), "/work", false));
+        assert_eq!(with_own_data(Some(&broken), "/work", true, false), json!(["/work"]));
     }
 
     /// An absolute path in this platform's form, and its `file:` address.

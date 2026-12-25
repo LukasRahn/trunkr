@@ -21,6 +21,12 @@ struct Permitted(std::collections::HashMap<(String, String), bool>);
 
 impl gpui::Global for Permitted {}
 
+/// Every site in `store` asks again.
+pub(super) fn forget_permissions(store: &Store, cx: &mut App) {
+    let of = store.windows_profile();
+    cx.default_global::<Permitted>().0.retain(|(profile, _), _| *profile != of);
+}
+
 /// The questions of one pane's page.
 pub(super) struct Asking {
     queue: AskQueue,
@@ -261,10 +267,7 @@ impl BrowserPane {
     /// What a permission is remembered by: who asks, in whose page, for what, in which profile.
     fn permission_key(&self, ask: &Ask) -> Option<(String, String)> {
         let Ask::Permission { origin, page, kind } = ask else { return None };
-        #[cfg(page)]
-        let profile = self.page.as_ref().map(|page| page.store().windows_profile());
-        #[cfg(not(page))]
-        let profile = None::<String>;
+        let profile = self.store().map(Store::windows_profile);
         Some((profile.unwrap_or_default(), format!("{kind:?} {origin} {page}")))
     }
 

@@ -117,9 +117,8 @@ const UNSEEN: RECT = RECT { left: 0, top: 0, right: 1280, bottom: 800 };
 type Searched = Rc<Cell<Option<Instant>>>;
 const SEARCH_ENDS: Duration = Duration::from_secs(1);
 
-/// The engine has dev tools, and the shared profile's logins can be forgotten.
+/// The engine has dev tools.
 pub const DEV_TOOLS: bool = true;
-pub const SIGN_OUT: bool = true;
 /// A failed load leaves a document of its own, so Back leads to the page before it.
 pub const ERROR_IS_A_PAGE: bool = true;
 /// The app's drawing lies over the page, which goes on showing beneath it.
@@ -130,6 +129,49 @@ pub const MAY_TRUST: bool = true;
 pub const PICKS: bool = true;
 /// What [`Page::console`] hears.
 pub const CONSOLE: &str = "errors and warnings";
+
+/// Whether every [`Store`] is one of its own: a profile each.
+pub fn keeps_apart() -> bool {
+    true
+}
+
+/// What a store holds but the saved passwords: "all" would take those too.
+const DATA: COREWEBVIEW2_BROWSING_DATA_KINDS = COREWEBVIEW2_BROWSING_DATA_KINDS(
+    COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE.0
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE.0
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL.0
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY.0
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY.0
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_SETTINGS.0,
+);
+
+/// Empties the store of a page that is closed for it. The engine reaches a profile only through
+/// a page, so this one stays, empty and out of sight, until it is done.
+pub struct Emptier(Rc<Page>);
+
+impl Emptier {
+    pub fn of(page: Rc<Page>) -> Emptier {
+        page.retire();
+        Emptier(page)
+    }
+
+    /// Takes everything out of the store. `told` hears whether it is empty; nothing, where the
+    /// engine did not begin.
+    pub fn empty(&self, told: Sender<bool>) {
+        self.0.with(|l| unsafe {
+            let done = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                if let Err(e) = &result {
+                    log::error!("browser pane: its data is not cleared: {e}");
+                }
+                let _ = told.try_send(result.is_ok());
+                Ok(())
+            }));
+            let profile: ICoreWebView2Profile2 =
+                l.webview.cast::<ICoreWebView2_13>()?.Profile()?.cast()?;
+            profile.ClearBrowsingData(DATA, &done)
+        });
+    }
+}
 
 /// Deletes the profile claude.ai had for itself in older versions: its pages are in the shared one
 /// now. A folder that is in use or gone stays as it is.
@@ -410,19 +452,6 @@ impl Page {
         self.with(|l| unsafe { l.webview.OpenDevToolsWindow() });
     }
 
-    /// Forgets the profile's cookies, so every site's login, then loads the page again. Saved
-    /// passwords stay.
-    pub fn sign_out(&self) {
-        self.with(|l| unsafe {
-            let view = l.webview.clone();
-            let cleared =
-                ClearBrowsingDataCompletedHandler::create(Box::new(move |_| view.Reload()));
-            let profile: ICoreWebView2Profile2 =
-                l.webview.cast::<ICoreWebView2_13>()?.Profile()?.cast()?;
-            profile.ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES, &cleared)
-        });
-    }
-
     /// Its address, title and history, once it exists.
     pub fn state(&self) -> Option<PageState> {
         let live = self.live.borrow();
@@ -488,6 +517,13 @@ impl Page {
     /// Silences the page, or gives it its sound back.
     pub fn mute(&self, muted: bool) {
         self.with(|l| unsafe { l.webview.cast::<ICoreWebView2_8>()?.SetIsMuted(muted) });
+    }
+
+    /// Whether it plays a sound, muted or not.
+    pub fn plays(&self) -> bool {
+        let live = self.live.borrow();
+        let view = live.as_ref().and_then(|l| l.webview.cast::<ICoreWebView2_8>().ok());
+        view.is_some_and(|view| says(|yes| unsafe { view.IsDocumentPlayingAudio(yes) }))
     }
 
     /// The window moved: the page's own popups (a `<select>`) follow it.

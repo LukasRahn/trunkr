@@ -108,7 +108,8 @@ impl Workspace {
         if picture && let Err(why) = window_picture::pages(cx) {
             return self.refuse(pane, &reply, why);
         }
-        if picture && !view.in_sight() {
+        // Of one that sleeps there is nothing to read either.
+        if view.sleeps() || picture && !view.in_sight() {
             let at = free.then(|| look.place());
             return self.refuse(pane, &reply, out_of_sight(&name, at.as_deref()));
         }

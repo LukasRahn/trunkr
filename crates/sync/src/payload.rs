@@ -46,8 +46,9 @@ pub const SCHEMA: u64 = 5;
 /// this device's themes folder, and this device's floor), what only an earlier version read: its
 /// layout file, mods and gallery packages, which a config may still name, which account of
 /// Codex and OpenCode a new pane gets and which accounts may be switched to (those agents' accounts
-/// are logins of this device), and the zoom of each site in the browser panes (for this screen).
-const LOCAL_SETTINGS: [&str; 30] = [
+/// are logins of this device), the zoom of each site in the browser panes (for this screen), and
+/// the projects whose pages keep their data apart (folders and logins of this device).
+const LOCAL_SETTINGS: [&str; 31] = [
     "shell",
     "paneModifier",
     "scrollback",
@@ -78,6 +79,7 @@ const LOCAL_SETTINGS: [&str; 30] = [
     "defaultAccounts",
     "failoverAccounts",
     trunkr_core::browser_pane::ZOOM_KEY,
+    trunkr_core::browser_pane::OWN_DATA_KEY,
 ];
 /// The list fields, in the order a merged payload holds them.
 pub(crate) const LISTS: [&str; 7] =

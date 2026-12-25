@@ -32,7 +32,7 @@ impl FlagState {
 
 /// The browser pane: a pane that shows any http(s) page or a local HTML file instead of a terminal,
 /// in the system's own engine: address bar, back, forward, reload and a responsive preview
-/// (`trunkr_core::browser_pane`, where a page may go too). At most four at once.
+/// (`trunkr_core::browser_pane`, where a page may go too).
 ///
 /// `On` since #478 (its page is a native
 /// window under the app's own drawing, whose placement only an eye can check). Gated at the ways

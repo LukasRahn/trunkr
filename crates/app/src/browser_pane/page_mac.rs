@@ -35,10 +35,11 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSMenu, NSResponder, NSView};
 use objc2_foundation::{
-    NSDictionary, NSError, NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration,
-    NSPoint, NSRect, NSSize, NSString, NSURL, NSURLAuthenticationChallenge,
-    NSURLAuthenticationMethodClientCertificate, NSURLAuthenticationMethodServerTrust,
-    NSURLCredential, NSURLErrorDomain, NSURLRequest, NSURLSessionAuthChallengeDisposition, NSUUID,
+    NSDate, NSDictionary, NSError, NSKeyValueObservingOptions,
+    NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURL,
+    NSURLAuthenticationChallenge, NSURLAuthenticationMethodClientCertificate,
+    NSURLAuthenticationMethodServerTrust, NSURLCredential, NSURLErrorDomain, NSURLRequest,
+    NSURLSessionAuthChallengeDisposition, NSUUID,
 };
 use objc2_web_kit::{
     WKAudiovisualMediaTypes, WKContentRuleList, WKContentRuleListStore, WKFrameInfo,
@@ -85,10 +86,8 @@ pub struct Page {
     muted: Cell<bool>,
 }
 
-/// WebKit opens its inspector from its own menu only, and the shared store is not cleared from
-/// here yet: the pane's menu offers neither.
+/// WebKit opens its inspector from its own menu only: the pane's menu does not offer it.
 pub const DEV_TOOLS: bool = false;
-pub const SIGN_OUT: bool = false;
 /// A failed load leaves the page before it as it was.
 pub const ERROR_IS_A_PAGE: bool = false;
 /// The page is a view over gpui's: it hides while something of the app lies over it.
@@ -103,6 +102,35 @@ pub const CONSOLE: &str = "not read here";
 /// Whether `url` shows past a certificate the user waved through ([`MAY_TRUST`]).
 pub fn is_unchecked(_store: &Store, _url: &str) -> bool {
     false
+}
+
+/// Whether every [`Store`] is one of its own: before macOS 14 the app has one that is kept.
+pub fn keeps_apart() -> bool {
+    store_class_has(sel!(dataStoreForIdentifier:))
+}
+
+/// Empties the store of a page that is closed for it.
+pub struct Emptier(Retained<WKWebsiteDataStore>, MainThreadMarker);
+
+impl Emptier {
+    pub fn of(page: Rc<Page>) -> Emptier {
+        let store = unsafe { page.view.configuration().websiteDataStore() };
+        Emptier(store, page.view.mtm())
+    }
+
+    /// Takes everything out of the store; `told` hears that it is empty.
+    pub fn empty(&self, told: Sender<bool>) {
+        let done = RcBlock::new(move || {
+            let _ = told.try_send(true);
+        });
+        unsafe {
+            self.0.removeDataOfTypes_modifiedSince_completionHandler(
+                &WKWebsiteDataStore::allWebsiteDataTypes(self.1),
+                &NSDate::distantPast(),
+                &done,
+            );
+        }
+    }
 }
 
 /// Deletes the store claude.ai had for itself in older versions: its pages are in the shared one
@@ -283,10 +311,13 @@ impl Page {
         done(Vec::new());
     }
 
-    /// Not here ([`DEV_TOOLS`], [`SIGN_OUT`]).
+    /// Not here ([`DEV_TOOLS`]).
     pub fn dev_tools(&self) {}
 
-    pub fn sign_out(&self) {}
+    /// Whether it plays a sound: what a hidden page plays is paused ([`Page::mute`]).
+    pub fn plays(&self) -> bool {
+        false
+    }
 
     /// Its address, title and history.
     pub fn state(&self) -> Option<PageState> {

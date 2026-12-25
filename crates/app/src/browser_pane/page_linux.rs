@@ -51,7 +51,8 @@ use webkit2gtk::{
     PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType, PolicyError,
     ResponsePolicyDecision, ResponsePolicyDecisionExt, ScriptDialogType, SettingsExt,
     URIRequestExt, UserContentManager, WebContext, WebContextExt, WebView, WebViewExt,
-    WebsiteDataManager, WebsitePolicies, ffi as webkit,
+    WebsiteDataManager, WebsiteDataManagerExtManual, WebsiteDataTypes, WebsitePolicies,
+    ffi as webkit,
 };
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
@@ -277,10 +278,9 @@ fn lock_context(ctx: &WebContext) -> Result<(), String> {
     Ok(())
 }
 
-/// The inspector of a page in an unmanaged window and the clearing of the shared context are
-/// not built here yet: the pane's menu offers neither.
+/// The inspector of a page in an unmanaged window is not built here yet: the pane's menu does not
+/// offer it.
 pub const DEV_TOOLS: bool = false;
-pub const SIGN_OUT: bool = false;
 /// A failed load leaves the page before it as it was.
 pub const ERROR_IS_A_PAGE: bool = false;
 /// The page is a window over gpui's: it hides while something of the app lies over it.
@@ -295,6 +295,35 @@ pub const CONSOLE: &str = "not read here";
 /// Whether `url` shows past a certificate the user waved through ([`MAY_TRUST`]).
 pub fn is_unchecked(_store: &Store, _url: &str) -> bool {
     false
+}
+
+/// Whether every [`Store`] is one of its own: a folder each.
+pub fn keeps_apart() -> bool {
+    true
+}
+
+/// Empties the store of a page that is closed for it.
+pub struct Emptier(Option<WebsiteDataManager>);
+
+impl Emptier {
+    pub fn of(page: Rc<Page>) -> Emptier {
+        Emptier(page.view.website_data_manager())
+    }
+
+    /// Takes everything out of the store. `told` hears whether it is empty; nothing, where the
+    /// engine names no store.
+    pub fn empty(&self, told: Sender<bool>) {
+        let Some(store) = &self.0 else { return };
+        let done = move |result: Result<(), glib::Error>| {
+            if let Err(e) = &result {
+                log::error!("browser pane: its data is not cleared: {e}");
+            }
+            let _ = told.try_send(result.is_ok());
+        };
+        // Whatever its age.
+        let ever = glib::TimeSpan(0);
+        store.clear(WebsiteDataTypes::ALL, ever, gio::Cancellable::NONE, done);
+    }
 }
 
 /// Deletes the context claude.ai had for itself in older versions (#691): its pages are in the
@@ -516,10 +545,13 @@ impl Page {
         done(Vec::new());
     }
 
-    /// Not here ([`DEV_TOOLS`], [`SIGN_OUT`]).
+    /// Not here ([`DEV_TOOLS`]).
     pub fn dev_tools(&self) {}
 
-    pub fn sign_out(&self) {}
+    /// Whether it plays a sound.
+    pub fn plays(&self) -> bool {
+        self.view.is_playing_audio()
+    }
 
     /// Its address, title and history.
     pub fn state(&self) -> Option<PageState> {

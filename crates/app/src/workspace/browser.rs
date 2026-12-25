@@ -3,9 +3,11 @@
 //! cannot show the page, the pane says so in its place.
 //!
 //! A pane is made the first time its leaf is drawn and goes with its leaf, however that leaves (a
-//! close, its tab closing). The limit is counted here, across every tab: a fifth "Browser pane"
-//! is refused before the split; a restored layout with more shows "Too many browser panes" in the
-//! extra ones.
+//! close, its tab closing). How many have their page loaded is counted here, across every tab: a
+//! page that is shown is always there, and beyond [`MAX_LIVE_PAGES`] the one hidden longest goes
+//! to sleep for it, until its pane is shown again.
+//!
+//! [`MAX_LIVE_PAGES`]: trunkr_core::browser_pane::MAX_LIVE_PAGES
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -14,7 +16,7 @@ use gpui::{
     WindowBackgroundAppearance, actions, div, prelude::*, px,
 };
 use serde_json::json;
-use trunkr_core::browser_pane::{MAX_BROWSER_PANES, is_browser_leaf, stored_url};
+use trunkr_core::browser_pane::{LivePage, Store, is_browser_leaf, sleeps, stored_url};
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, Dir, PaneId};
 use trunkr_core::page_downloads::State;
@@ -22,7 +24,7 @@ use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
 
 use super::{Boot, Message, Workspace};
-use crate::browser_pane::{BrowserEvent, BrowserPane, Holes};
+use crate::browser_pane::{self, BrowserEvent, BrowserPane, Holes};
 
 // The picker's "Browser pane" and the pane menu's "Browser beside": one beside the active pane.
 actions!(workspace, [SplitBrowser]);
@@ -40,12 +42,14 @@ pub(super) struct Browsers {
     /// The panes opened by an agent's `open_url` and that agent's pane, the last one last; and
     /// whether the user clicked for one not made yet.
     pub(super) by_agent: BTreeMap<PaneId, (PaneId, bool)>,
+    /// The stores the user has emptied, until they are: no page is made in one meanwhile.
+    clearing: Vec<Store>,
 }
 
 struct Browser {
     view: Entity<BrowserPane>,
-    /// Its page's profile slot, 1 to 4; `None` for a fifth.
-    slot: Option<usize>,
+    /// Its slot, from 1, which no other pane has.
+    slot: usize,
     /// The browser pane whose page opened it in a tab of its own.
     opener: Option<PaneId>,
     _events: Subscription,
@@ -83,8 +87,9 @@ impl Workspace {
         div().flex_1().min_h(px(0.0)).relative().children(view)
     }
 
-    /// Before the panes are drawn: a pane for each browser leaf drawn now, told whether anything
-    /// of the app lies over it; every other page hides, and the pane of a leaf that left goes.
+    /// Before the panes are drawn: a pane for each browser leaf drawn now, with its page and told
+    /// whether anything of the app lies over it; every other page hides, and the pane of a leaf
+    /// that left goes.
     pub(super) fn prepare_browsers(
         &mut self,
         drawn: &[PaneId],
@@ -95,10 +100,10 @@ impl Workspace {
         let tabs = &self.tabs;
         self.browsers.panes.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
         self.browsers.by_agent.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
-        for &id in drawn {
-            if self.is_browser(id) && !self.browsers.panes.contains_key(&id) {
-                self.make_browser(id, window, cx);
-            }
+        let is_new = |ws: &Self, id| ws.is_browser(id) && !ws.browsers.panes.contains_key(&id);
+        let new: Vec<PaneId> = drawn.iter().copied().filter(|id| is_new(self, *id)).collect();
+        for &id in &new {
+            self.make_browser(id, window, cx);
         }
         let covered = self.browsers_covered(cx);
         let cards = self.cards_over(cx);
@@ -107,7 +112,9 @@ impl Workspace {
             let shown = drawn.contains(id);
             let working = self.agent_working_beside(*id, cx);
             let agents = b.view.read(cx).wants_agents().then(|| self.pick_targets(*id, cx));
+            let project = self.browser_project(*id, cx);
             b.view.update(cx, |pane, cx| {
+                pane.set_project(project, window, cx);
                 if let Some((agents, first)) = agents {
                     pane.set_agents(agents, first);
                 }
@@ -120,6 +127,17 @@ impl Workspace {
                 }
             });
         }
+        // Once every other one is known to be hidden: one of those may have to go for it.
+        for &id in drawn {
+            self.wake_browser(id, window, cx);
+        }
+        // A new pane opens with its address bar taking the keys.
+        if new.contains(&self.active) {
+            let target = self.browser_view_of(self.active);
+            if let Some(target) = target.and_then(|view| view.read(cx).focus_target(cx)) {
+                window.focus(&target, cx);
+            }
+        }
         let see_through = self.browsers.panes.values().any(|b| b.view.read(cx).has_page());
         // Opaque is where a window starts: asked only once something else was.
         if std::mem::replace(&mut self.browsers.see_through, see_through) != see_through {
@@ -129,6 +147,72 @@ impl Workspace {
                 WindowBackgroundAppearance::Opaque
             });
         }
+    }
+
+    /// The project of browser pane `pane`'s tab.
+    fn browser_project(&self, pane: PaneId, cx: &App) -> Option<browser_pane::Project> {
+        let place = self.place_of_pane(pane)?;
+        Some(browser_pane::Project::of(place.project, cx))
+    }
+
+    /// The browser panes whose page is loaded.
+    fn live_pages(&self, cx: &App) -> Vec<LivePage> {
+        let page =
+            |(id, b): (&PaneId, &Browser)| b.view.read(cx).live(*id, self.asks_for_page(*id));
+        self.browsers.panes.iter().filter_map(page).collect()
+    }
+
+    /// Loads the page of browser pane `id` if it sleeps. Where that is one too many, another goes
+    /// to sleep.
+    fn wake_browser(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.browser_view_of(id).filter(|view| view.read(cx).sleeps()) else {
+            return;
+        };
+        if self.browsers.clearing.iter().any(|store| view.read(cx).goes_into(store)) {
+            return;
+        }
+        while let Some(longest) = sleeps(&self.live_pages(cx)) {
+            let Some(longest) = self.browser_view_of(longest) else { break };
+            longest.update(cx, |pane, cx| pane.sleep(window, cx));
+        }
+        view.update(cx, |pane, cx| pane.wake(window, cx));
+    }
+
+    /// Empties `store`, which the user agreed to in browser pane `from`. Its pages are closed for
+    /// that, and those on screen come back once it is done.
+    fn clear_browsing(
+        &mut self,
+        store: &Store,
+        from: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let there = self.browser_view_of(from).filter(|view| view.read(cx).is_in(store));
+        let Some(asked) = there else {
+            return trunkr_ui::flash_refused(window, cx, "Not cleared: the page is gone");
+        };
+        for b in self.browsers.panes.values().filter(|b| b.view != asked) {
+            if b.view.read(cx).is_in(store) {
+                b.view.update(cx, |pane, cx| pane.sleep(window, cx));
+            }
+        }
+        let cleared = asked.update(cx, |pane, cx| pane.clear_store(window, cx));
+        browser_pane::forget(store, cx);
+        self.browsers.clearing.push(store.clone());
+        let store = store.clone();
+        cx.spawn(async move |this, cx| {
+            let cleared = cleared.await;
+            let _ = this.update(cx, |this, cx| {
+                this.browsers.clearing.retain(|clearing| *clearing != store);
+                if !cleared {
+                    let message = Message::failed("Browsing data", "Not all of it was cleared");
+                    this.say(message.pane(from), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Whether an agent in `pane`'s tab is at work (#513).
@@ -184,6 +268,7 @@ impl Workspace {
         (!page.is_empty()).then_some(page)
     }
 
+    /// The pane of browser leaf `id`, which sleeps.
     fn make_browser(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let mut raw =
             self.tabs.leaf(id).and_then(|l| l.get("browser")).cloned().unwrap_or_default();
@@ -191,8 +276,8 @@ impl Workspace {
         if let (Some(url), Some(state)) = (&first, raw.as_object_mut()) {
             state.insert("url".into(), url.as_str().into());
         }
-        let taken: Vec<Option<usize>> = self.browsers.panes.values().map(|b| b.slot).collect();
-        let slot = (1..=MAX_BROWSER_PANES).find(|s| !taken.contains(&Some(*s)));
+        let taken: Vec<usize> = self.browsers.panes.values().map(|b| b.slot).collect();
+        let slot = (1..).find(|slot| !taken.contains(slot)).unwrap_or_default();
         let holes = self.browsers.holes.clone();
         let view = cx.new(|cx| BrowserPane::new(&raw, slot, holes, window, cx));
         let clicked = self.browsers.by_agent.get_mut(&id).map(|(_, clicked)| clicked);
@@ -226,13 +311,8 @@ impl Workspace {
                         Err(why) => trunkr_ui::flash_refused(window, cx, why),
                     }
                 }
+                BrowserEvent::Clear(store) => this.clear_browsing(store, id, window, cx),
             });
-        // A new pane opens with its address bar taking the keys.
-        if id == self.active
-            && let Some(target) = view.read(cx).focus_target(cx)
-        {
-            window.focus(&target, cx);
-        }
         self.browsers.panes.insert(id, Browser { view, slot, opener: None, _events: events });
     }
 
@@ -249,17 +329,25 @@ impl Workspace {
         let tab = self.tab_index_of_pane(beside);
         let place = tab.and_then(|tab| self.place_of_tab(tab));
         let was = self.tabs.active_index();
-        let Some(id) = self.browser_tab(url, place, window, cx) else { return };
-        if background {
-            self.tabs.select(was);
-            cx.notify();
-        } else {
-            self.activate(id, window, cx);
-        }
+        let id = self.browser_tab(url, place, cx);
         self.make_browser(id, window, cx);
         if let Some(browser) = self.browsers.panes.get_mut(&id) {
             browser.opener = Some(beside);
         }
+        if !background {
+            // Its page is made as it is drawn.
+            return self.activate(id, window, cx);
+        }
+        self.tabs.select(was);
+        let project = self.browser_project(id, cx);
+        if let Some(view) = self.browser_view_of(id) {
+            view.update(cx, |pane, cx| {
+                pane.set_project(project, window, cx);
+                pane.set_hidden(true);
+            });
+        }
+        self.wake_browser(id, window, cx);
+        cx.notify();
     }
 
     /// Browser pane `id` has a download and no page. One that a link opened for that goes, and
@@ -287,7 +375,7 @@ impl Workspace {
     }
 
     /// "Browser pane": a browser pane beside the active pane, asking for nothing; its address bar
-    /// has the keys. Refused without the flag, without a pane, and past the limit.
+    /// has the keys. Refused without the flag and without a pane.
     pub(super) fn split_browser(
         &mut self,
         _: &SplitBrowser,
@@ -301,7 +389,7 @@ impl Workspace {
         if self.on_empty_place() {
             return self.browser_tab_in(self.chosen_place(), window, cx);
         }
-        if layout::panes(self.tabs.active()).is_empty() || !self.browser_fits(window, cx) {
+        if layout::panes(self.tabs.active()).is_empty() {
             return;
         }
         self.restore();
@@ -313,16 +401,6 @@ impl Workspace {
         self.activate(id, window, cx);
     }
 
-    /// Whether there may be one browser pane more; says so where not.
-    fn browser_fits(&self, window: &Window, cx: &mut App) -> bool {
-        let open = self.tabs.iter().flat_map(layout::panes).filter(|p| self.is_browser(*p)).count();
-        if open >= MAX_BROWSER_PANES {
-            let full = format!("At most {MAX_BROWSER_PANES} browser panes");
-            trunkr_ui::flash_refused(window, cx, full);
-        }
-        open < MAX_BROWSER_PANES
-    }
-
     /// A browser pane in a tab of its own, which belongs to `place`.
     pub(super) fn browser_tab_in(
         &mut self,
@@ -330,22 +408,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = self.browser_tab("", place, window, cx) {
-            self.activate(id, window, cx);
-        }
+        let id = self.browser_tab("", place, cx);
+        self.activate(id, window, cx);
     }
 
     /// The same with a page at `url` in it, once it is shown. Its tab is the one that shows.
-    fn browser_tab(
-        &mut self,
-        url: &str,
-        place: Option<Place>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<PaneId> {
-        if !self.browser_fits(window, cx) {
-            return None;
-        }
+    fn browser_tab(&mut self, url: &str, place: Option<Place>, cx: &mut Context<Self>) -> PaneId {
         let id = self.tabs.next_pane_id();
         self.tabs.open_tab(id, &PaneLaunch::default());
         self.tabs.set_browser(id, json!({"url": stored_url(url)}));
@@ -354,7 +422,7 @@ impl Workspace {
         }
         self.tabs.set_place(self.tabs.active_index(), place);
         self.refresh_projects(cx);
-        Some(id)
+        id
     }
 
     /// Browser pane `pane`'s view.
@@ -565,14 +633,197 @@ mod tests {
         assert_eq!(title(cx), "Docs");
     }
 
+    /// The browser panes whose page is loaded.
+    #[cfg(page)]
+    fn loaded(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<PaneId> {
+        view.update(cx, |ws, cx| {
+            let mut loaded: Vec<_> = ws.live_pages(cx).into_iter().map(|page| page.pane).collect();
+            loaded.sort_unstable();
+            loaded
+        })
+    }
+
+    #[cfg(page)]
+    fn show_tab(view: &Entity<Workspace>, index: usize, cx: &mut VisualTestContext) {
+        view.update(cx, |ws, cx| {
+            ws.tabs.select(index);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    /// Eight pages are loaded at once: a ninth puts the one hidden longest to sleep, which keeps
+    /// its title and its address and loads again as it is shown. One that downloads stays.
+    #[cfg(page)]
     #[gpui::test]
-    fn browser_panes_open_beside_the_active_one_up_to_four(cx: &mut TestAppContext) {
+    fn a_ninth_page_puts_the_one_hidden_longest_to_sleep(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::browser_pane::look::TestEngine));
+        let (view, cx) = setup_tabs(cx, 10);
+        for index in 1..8 {
+            show_tab(&view, index, cx);
+        }
+        assert_eq!(loaded(&view, cx), [1, 2, 3, 4, 5, 6, 7, 8]);
+        let (first, second) = view.update(cx, |ws, _| (ws.browser_view(1), ws.browser_view(2)));
+        let token = "http://localhost:5173/a?token=1";
+        first.update(cx, |p, cx| p.page_went(token.into(), cx));
+        let _running = second.update(cx, |p, _| p.loads("a.zip"));
+        cx.run_until_parked();
+
+        show_tab(&view, 8, cx);
+        assert_eq!(loaded(&view, cx), [2, 3, 4, 5, 6, 7, 8, 9]);
+        first.update(cx, |p, _| {
+            assert!(p.sleeps());
+            assert_eq!((p.title().as_deref(), p.url()), (Some("Shop"), token));
+        });
+        show_tab(&view, 9, cx);
+        assert_eq!(loaded(&view, cx), [2, 4, 5, 6, 7, 8, 9, 10], "the second one downloads");
+
+        show_tab(&view, 0, cx);
+        assert_eq!(loaded(&view, cx), [1, 2, 5, 6, 7, 8, 9, 10]);
+        first.update(cx, |p, _| assert_eq!((p.sleeps(), p.url()), (false, token)));
+    }
+
+    /// Pages on the screen are all loaded, however many; the next that is hidden goes.
+    #[cfg(page)]
+    #[gpui::test]
+    fn pages_on_the_screen_never_sleep(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::browser_pane::look::TestEngine));
+        let (view, cx) = setup_tabs(cx, 2);
+        view.update(cx, |ws, cx| {
+            ws.tabs.select(1);
+            let mut last = 2;
+            for _ in 0..9 {
+                let id = ws.tabs.next_pane_id();
+                ws.tabs.split(last, Dir::Row, id, &PaneLaunch::default());
+                ws.tabs.set_browser(id, json!({"url": "http://localhost:5173/"}));
+                last = id;
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let shown = view.update(cx, |ws, _| layout::panes(ws.tabs.active()));
+        assert!(shown.len() > 8, "{shown:?}");
+        assert_eq!(loaded(&view, cx), shown);
+    }
+
+    /// Two projects' tabs and a loose one, a browser pane in each.
+    #[cfg(page)]
+    fn in_projects(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+        use super::super::projects::tests::{tab, window};
+        cx.update(|cx| cx.set_global(crate::browser_pane::look::TestEngine));
+        let entry = |id: &str, folder: &str| json!({"id": id, "name": id, "rootCwd": folder});
+        let page = |pane, folder: &str, entry| {
+            let mut tab = tab(pane, "Web", folder, entry);
+            tab.tree["browser"] = json!({"url": "https://example.com/in"});
+            tab
+        };
+        let tabs = vec![
+            page(1, "/shop", Some("shop")),
+            page(2, "/docs", Some("docs")),
+            page(3, "/elsewhere", None),
+        ];
+        let (view, cx) = window(json!([entry("shop", "/shop"), entry("docs", "/docs")]), tabs, cx);
+        for index in [1, 2, 0] {
+            show_tab(&view, index, cx);
+        }
+        (view, cx)
+    }
+
+    #[cfg(page)]
+    fn is_in(
+        view: &Entity<Workspace>,
+        pane: PaneId,
+        store: &Store,
+        cx: &mut VisualTestContext,
+    ) -> bool {
+        view.update(cx, |ws, cx| ws.browser_view(pane).read(cx).is_in(store))
+    }
+
+    /// A project with its own data has its pages in its own store, each at its address; the
+    /// others stay where they are.
+    #[cfg(page)]
+    #[gpui::test]
+    fn a_projects_own_data_moves_its_pages_alone(cx: &mut TestAppContext) {
+        use trunkr_core::browser_pane::{OWN_DATA_KEY, with_own_data};
+        let (view, cx) = in_projects(cx);
+        assert!([1, 2, 3].iter().all(|pane| is_in(&view, *pane, &Store::Shared, cx)));
+        let switch = |on, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let kept = with_own_data(None, "/shop/", on, cfg!(windows));
+                crate::config::set_setting(cx, OWN_DATA_KEY, kept);
+                cx.refresh_windows();
+            });
+            cx.run_until_parked();
+        };
+        switch(true, cx);
+        let own = Store::of("https://example.com/", 1, Some("/shop"));
+        assert!(is_in(&view, 1, &own, cx));
+        assert!([2, 3].iter().all(|pane| is_in(&view, *pane, &Store::Shared, cx)));
+        view.update(cx, |ws, cx| {
+            assert_eq!(ws.browser_view(1).read(cx).url(), "https://example.com/in");
+        });
+        // So has a tab that comes to it from another project, or from none.
+        view.update(cx, |ws, cx| {
+            let shop = ws.place_of_tab(0);
+            ws.tabs.set_place(2, shop);
+            ws.refresh_projects(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        show_tab(&view, 2, cx);
+        let own = |pane, cx: &mut VisualTestContext| {
+            let store = Store::of("https://example.com/", 1, Some("/shop"));
+            is_in(&view, pane, &store, cx)
+        };
+        assert!(own(1, cx) && own(3, cx) && !own(2, cx));
+        show_tab(&view, 0, cx);
+        switch(false, cx);
+        assert!(is_in(&view, 1, &Store::Shared, cx));
+        show_tab(&view, 2, cx);
+        assert!(is_in(&view, 3, &Store::Shared, cx));
+        assert_eq!(loaded(&view, cx), [1, 2, 3]);
+    }
+
+    /// Clearing closes every page of the store and no other's; meanwhile none is made there. What
+    /// shows comes back once it is empty, the rest as it is shown.
+    #[cfg(page)]
+    #[gpui::test]
+    fn clearing_makes_the_pages_of_one_store_anew(cx: &mut TestAppContext) {
+        use trunkr_core::browser_pane::{OWN_DATA_KEY, with_own_data};
+        let (view, cx) = in_projects(cx);
+        cx.update(|_, cx| {
+            let kept = with_own_data(None, "/docs", true, cfg!(windows));
+            crate::config::set_setting(cx, OWN_DATA_KEY, kept);
+            cx.refresh_windows();
+        });
+        show_tab(&view, 1, cx);
+        show_tab(&view, 0, cx);
+        assert_eq!(loaded(&view, cx), [1, 2, 3]);
+        view.update_in(cx, |ws, window, cx| {
+            ws.clear_browsing(&Store::Shared, 1, window, cx);
+            // Nor does a frame that comes meanwhile make one.
+            ws.prepare_browsers(&[1], window, cx);
+            let asleep = |pane| ws.browser_view(pane).read(cx).sleeps();
+            assert_eq!([1, 2, 3].map(asleep), [true, false, true]);
+        });
+        cx.run_until_parked();
+        assert_eq!(loaded(&view, cx), [1, 2]);
+        show_tab(&view, 2, cx);
+        assert_eq!(loaded(&view, cx), [1, 2, 3]);
+        view.update(cx, |ws, cx| {
+            assert_eq!(ws.browser_view(3).read(cx).url(), "https://example.com/in");
+            assert!(ws.browsers.clearing.is_empty() && ws.messages.stack.visible().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn browser_panes_open_beside_the_active_one(cx: &mut TestAppContext) {
         // Off Windows no way in opens one (#487).
         if !Flags::this_build().browser_pane {
             return;
         }
         let (view, cx) = setup(cx);
-        for _ in 0..4 {
+        for _ in 0..3 {
             cx.update(|window, cx| {
                 view.update(cx, |ws, cx| ws.split_browser(&SplitBrowser, window, cx))
             });
@@ -581,7 +832,6 @@ mod tests {
         cx.update(|_, cx| {
             let ws = view.read(cx);
             let panes = layout::panes(ws.tabs.active());
-            // The fourth split was refused: four is the limit.
             assert_eq!(panes.len(), 4);
             assert!(panes.iter().all(|p| ws.is_browser(*p)));
             assert_eq!(ws.active, panes[3]);
