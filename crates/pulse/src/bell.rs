@@ -142,7 +142,9 @@ type Said<'a> = (Kind, &'a Target, &'a str, &'a str);
 /// pane (it went on under another account) stays when its agent is done: that says nothing of it.
 fn replaces(new: Said, old: Said) -> bool {
     match (new.1, old.1) {
-        (Target::Pane(a), Target::Pane(b)) => a == b && (old.0 != Kind::News || new.0 == Kind::News),
+        (Target::Pane(a), Target::Pane(b)) => {
+            a == b && (old.0 != Kind::News || new.0 == Kind::News)
+        }
         (Target::Pane(_), _) | (_, Target::Pane(_)) => false,
         _ => (new.2, new.3) == (old.2, old.3),
     }

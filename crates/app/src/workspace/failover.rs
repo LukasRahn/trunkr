@@ -17,9 +17,9 @@ use gpui::{App, Context, EntityId, Window};
 use trunkr_core::agents;
 use trunkr_core::layout::PaneId;
 use trunkr_core::shell::PaneLaunch;
+use trunkr_pulse::Agent;
 use trunkr_pulse::accounts::Prepare;
 pub(super) use trunkr_pulse::agent_session::Say;
-use trunkr_pulse::Agent;
 use trunkr_pulse::agent_session::{Thread, move_lines};
 use trunkr_pulse::carry::{Move, Refused, Side};
 
