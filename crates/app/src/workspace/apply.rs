@@ -137,8 +137,15 @@ impl Workspace {
             // A rename shows in the header of every pane on that profile at once; a new host or
             // port takes effect at the next connect.
             let profiles = crate::config::list(cx, "sshProfiles");
-            for pane in self.panes.values_mut().filter(|p| p.ssh_label.is_some()) {
+            let on_servers = self.panes.iter().filter(|(_, pane)| pane.ssh_label.is_some());
+            let ids: Vec<_> = on_servers.map(|(&id, _)| id).collect();
+            for id in ids {
+                let Some(pane) = self.panes.get_mut(&id) else { continue };
                 pane.ssh_label = self.launcher.ssh_label(&pane.launch, &profiles);
+                let label = pane.ssh_label.clone();
+                self.edit_leaf(id, |tabs| {
+                    tabs.name_by_server(id, label.as_deref());
+                });
             }
             cx.notify();
         }

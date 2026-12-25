@@ -8340,7 +8340,9 @@ pub(super) mod tests {
             let ssh = serde_json::json!({"kind": "profile", "id": "p1"});
             view.update(cx, |ws, _| ws.panes.get_mut(&3).unwrap().launch.ssh = Some(ssh));
         });
-        let heard = asked(&view, close(&names[2]), cx);
+        cx.run_until_parked();
+        assert_eq!(pane_name(&view, 3, cx), "Box", "it does not go by its server");
+        let heard = asked(&view, close("box"), cx);
         click("Close", cx);
         let kept = Outcome::ok(format!("The user agreed: the pane is closed.{KEPT_ON_SERVER}"));
         assert_eq!(heard.try_recv().unwrap(), kept);

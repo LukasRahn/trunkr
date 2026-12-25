@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use crate::pane_names::{clamp_pane_name, is_first_name, name_note, pick_name};
 use crate::projects::Place;
+use crate::sftp::visible_name;
 use crate::shell::PaneLaunch;
 use crate::tree::{self, Edge, Ids, Node};
 
@@ -367,6 +368,33 @@ impl Tabs {
         true
     }
 
+    /// Names `pane` after the server it runs on (`None`: on this computer) as long as nobody gave
+    /// it a name: "Web server", and "Web server (2)" while another pane has that ("Web server 2"
+    /// could be another server's). A name from a server goes once the pane runs elsewhere, so none
+    /// says a server it is not on. True if the leaf changed.
+    pub fn name_by_server(&mut self, pane: PaneId, server: Option<&str>) -> bool {
+        let given = self.named_by(pane) == Some("server");
+        let nobodys = self.named_by(pane).is_none() && !self.user_named(pane);
+        let server = server.map(|name| clamp_pane_name(&visible_name(name)));
+        match server.filter(|name| !name.is_empty()) {
+            Some(server) if given || nobodys => {
+                let others = self.tabs.iter().flat_map(|t| panes(&t.tree)).filter(|&p| p != pane);
+                let used: HashSet<&str> = others.filter_map(|p| self.name_of(p)).collect();
+                let numbered = (2..).map(|n| format!("{server} ({n})"));
+                let mut names = std::iter::once(server.clone()).chain(numbered);
+                let name = names.find(|name| !used.contains(name.as_str())).unwrap_or_default();
+                self.rename_by(pane, &name, "server", None)
+            }
+            None if given => {
+                let gone = ["name", "nameBy"].map(|key| (key.to_owned(), Value::Null));
+                self.set_meta(pane, Map::from_iter(gone));
+                self.name_new();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The leaf's note on who named `pane`, while it is about the name the pane has.
     fn name_note_of(&self, pane: PaneId) -> Option<&Value> {
         let leaf = self.leaf(pane)?;
@@ -374,8 +402,9 @@ impl Tabs {
         (note.get("name")?.as_str()? == leaf.get("name")?.as_str()?).then_some(note)
     }
 
-    /// Who named `pane`: `"user"`, `"agent"` or `"title"` ([`Tabs::rename_by`]). `None` without a
-    /// note on its name: one from before #553, or given by a rename that knows no note.
+    /// Who named `pane`: `"user"`, `"agent"` or `"title"` ([`Tabs::rename_by`]), or `"server"`
+    /// ([`Tabs::name_by_server`]). `None` without a note on its name: one from before #553, or
+    /// given by a rename that knows no note.
     pub fn named_by(&self, pane: PaneId) -> Option<&str> {
         self.name_note_of(pane)?.get("by")?.as_str()
     }
@@ -1886,6 +1915,27 @@ mod tests {
         tabs.reopen();
         let got = tabs.name_of(90).unwrap();
         assert!(crate::pane_names::PANE_NAMES.contains(&got) && !before.contains(got), "{got}");
+    }
+
+    #[test]
+    fn a_pane_on_a_server_goes_by_it_until_somebody_names_it() {
+        let mut tabs = Tabs::new(&plain(&[1, 2, 3]), 8);
+        assert!(!tabs.name_by_server(1, None), "a pane here lost its name");
+        assert!(tabs.name_by_server(1, Some("Web server")) && tabs.name_by_server(2, Some("web")));
+        assert_eq!((tabs.name_of(1), tabs.name_of(2)), (Some("Web server"), Some("web")));
+        assert!(!tabs.user_named(1) && !tabs.name_by_server(2, Some("web")), "named once more");
+        // A second one is told apart, but not as the server "web 2" would be.
+        assert!(tabs.name_by_server(3, Some("web")));
+        assert_eq!(tabs.name_of(3), Some("web (2)"));
+        // Moved to another server, and back to this computer: never the server it was on.
+        assert!(tabs.name_by_server(3, Some("db")));
+        assert_eq!(tabs.name_of(3), Some("db"));
+        assert!(tabs.name_by_server(3, None));
+        assert!(is_first_name(tabs.name_of(3).unwrap()) && tabs.named_by(3).is_none());
+        // A name the user or an agent gave stays.
+        assert!(tabs.rename(1, "Deploys") && !tabs.name_by_server(1, Some("db")));
+        assert!(tabs.rename_by(2, "Logs", "agent", None) && !tabs.name_by_server(2, Some("db")));
+        assert_eq!((tabs.name_of(1), tabs.name_of(2)), (Some("Deploys"), Some("Logs")));
     }
 
     #[test]
