@@ -482,6 +482,10 @@ fn tick(cx: &mut App) {
         return;
     }
     ssh_ask::ask_next(cx);
+    // Four times a second, with no forward on: the settings are not read for that.
+    if cx.global::<PortForwards>().slots.is_empty() {
+        return;
+    }
     let list = forwards(cx);
     let profiles = config::ssh_profiles(cx);
     let (mut gone, mut stopped, mut due) = (Vec::new(), Vec::new(), Vec::new());

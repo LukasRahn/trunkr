@@ -312,6 +312,16 @@ impl Workspace {
                 }
                 BrowserEvent::Clear(store) => this.clear_browsing(store, id, window, cx),
             });
+        // The rows, the chips and the window's title say what the page is called.
+        let mut named = None;
+        let follow = move |this: &mut Self, _: Entity<BrowserPane>, cx: &mut Context<Self>| {
+            let name = Some(this.page_name(id, cx));
+            if name != named {
+                named = name;
+                cx.notify();
+            }
+        };
+        cx.observe(&view, follow).detach();
         self.browsers.panes.insert(id, Browser { view, slot, opener: None, _events: events });
     }
 
