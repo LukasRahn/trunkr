@@ -104,6 +104,14 @@ pub fn flash_by(
     }
 }
 
+/// [`flash`] under `at`, wherever the last press was: for what took so long that the mouse is
+/// somewhere else by now.
+pub fn flash_at(window: &Window, cx: &mut App, at: Bounds<Pixels>, text: impl Into<SharedString>) {
+    if let Some(host) = OverlayHost::for_window(window, cx) {
+        host.update(cx, |h, cx| h.show_flash_at(text.into(), false, at, cx));
+    }
+}
+
 fn show(
     window: &Window,
     cx: &mut App,

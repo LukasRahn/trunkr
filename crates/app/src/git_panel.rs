@@ -40,7 +40,7 @@ use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_ui::{
     AreaLook, Button, Problem, Size, TextArea, TextFieldEvent, Tip, chrome, confirm, cut_text,
-    flash_by, flash_refused, hsla, mono_ms, motion,
+    flash_at, flash_by, flash_refused, hsla, mono_ms, motion,
 };
 
 use crate::workspace::side_panel::{DocEvent, GitWhere, SideContext, SideTabView};
@@ -70,8 +70,8 @@ const PATIENCE: Duration = Duration::from_millis(300);
 /// How many checkouts keep what was read of them, so that going back to one shows it at once.
 const KEPT: usize = 12;
 
-/// What took longer is not said at the press any more: the hand is somewhere else by then, and the
-/// tab shows it.
+/// What took longer is not said at the press any more, as the hand is somewhere else by then, but
+/// under the branch.
 const QUICK_MS: u64 = 3000;
 
 /// What git's side says of a job the user ended.
@@ -875,8 +875,8 @@ impl GitPanel {
         flash_by(window, cx, self.name_at.get(), said.map(own).map_err(own));
     }
 
-    /// Says that a job begun at `began` worked: at the press while that was just now, with nothing
-    /// where the tab shows it by itself, and as a message where nobody sees the tab.
+    /// Says that a job begun at `began` worked: at the press while that was just now, later under
+    /// the branch, and as a message where nobody sees the tab.
     fn worked(
         &self,
         what: &'static str,
@@ -890,6 +890,8 @@ impl GitPanel {
             say(window, cx, Message::news(what, said));
         } else if mono_ms().saturating_sub(began) < QUICK_MS {
             self.tell(Ok(said), window, cx);
+        } else {
+            flash_at(window, cx, self.name_at.get(), said.to_owned());
         }
     }
 

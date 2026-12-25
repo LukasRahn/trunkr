@@ -478,6 +478,16 @@ impl OverlayHost {
         cx: &mut Context<Self>,
     ) {
         let anchor = self.flash_anchor(by, window);
+        self.show_flash_at(text, refused, anchor, cx);
+    }
+
+    pub(crate) fn show_flash_at(
+        &mut self,
+        text: SharedString,
+        refused: bool,
+        anchor: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let seq = self.flash.as_ref().map_or(0, |f| f.seq + 1);
         let mut clock = HoldClock::default();
         clock.show(mono_ms(), &text);
