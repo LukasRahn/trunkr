@@ -647,6 +647,8 @@ impl SettingsPanel {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
+                    // Its text begins where the page's does.
+                    .pl(px(page_edge(narrow) + tokens::SPACE_XS - tokens::SPACE_MD))
                     .debug_selector(|| "settings-problem".into())
                     .children(problem),
             )
@@ -688,7 +690,7 @@ impl SettingsPanel {
             ("settings-cat", self.cat as usize),
             cx,
         );
-        let edge = if narrow { tokens::SPACE_LG } else { 32.0 };
+        let edge = page_edge(narrow);
         // A short page is as wide as a long one: the bar's room stays.
         let body = div()
             .pl(px(edge))
@@ -834,6 +836,11 @@ fn place_of(name: &str) -> Option<(Cat, Option<&'static str>)> {
     let page = Cat::ALL.into_iter().find(|page| page.label() == name).map(|page| (page, None));
     let section = || SECTIONS.iter().find(|(_, title, _)| *title == name);
     page.or_else(|| section().map(|&(page, _, spot)| (page, Some(spot))))
+}
+
+/// The room beside the page.
+fn page_edge(narrow: bool) -> f32 {
+    if narrow { tokens::SPACE_LG } else { 32.0 }
 }
 
 /// What failed on the page or the section called `name` (as [`Target::Page`] has it), later than
