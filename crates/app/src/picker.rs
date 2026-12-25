@@ -34,7 +34,7 @@ use trunkr_ui::{
 };
 
 use crate::config::AppConfig;
-use crate::icons::PaneMark;
+use crate::icons::{self, PaneMark};
 use crate::workspace::library;
 use crate::workspace::projects::{ShowProject, ShowWorktree};
 use crate::workspace::{
@@ -338,18 +338,23 @@ impl Render for Picker {
             .collect();
         let add = div()
             .id("picker-add")
+            .flex()
             .flex_none()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(tokens::SIDE_ROW_H))
             .mt(px(8.0))
             .px(px(8.0))
-            .py(px(8.0))
-            .rounded(trunkr_ui::rpx(6.0))
-            .text_size(px(tokens::UI_FONT_MD))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+            .cursor_pointer()
+            .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_dim))
             .hover(|s| s.bg(hsla(t.hover_on(t.bg_elev))).text_color(hsla(t.text)))
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                 cx.emit(PickerEvent::Closed(Some(Box::new(AddProject))));
             }))
-            .child("+ Add project…");
+            .child(icons::icon(icons::PLUS, 14.0).text_color(hsla(t.text_faint)))
+            .child("Add project…");
         // It stands in the list already, among the actions.
         let listed = self.rows.iter().any(
             |row| matches!(row, Row::Entry(entry) if matches!(entry.target, Target::Action { id: "add-project", .. })),
@@ -419,7 +424,7 @@ pub(crate) fn place_card(
         .w(px(560.0))
         .max_w(view.width - px(40.0))
         .max_h(view.height - px(2.0 * 56.0))
-        .p(px(10.0))
+        .p(px(tokens::SPACE_MD))
         .bg(hsla(t.bg_elev))
         .border_1()
         .border_color(hsla(t.border))
@@ -444,9 +449,8 @@ pub(crate) fn place_card(
 pub(crate) fn heading(title: &str, first: bool, colour: Rgba) -> Div {
     div()
         .mt(px(if first { 4.0 } else { 12.0 }))
-        .mr(px(2.0))
+        .mx(px(8.0))
         .mb(px(4.0))
-        .ml(px(8.0))
         .text_size(px(tokens::UI_FONT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(colour))

@@ -26,7 +26,7 @@ struct Remember(bool);
 impl Render for Remember {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
-        div().mb(px(14.0)).child(
+        div().mb(px(16.0)).child(
             Checkbox::new("quit-remember", self.0).dense().title("Remember").on_toggle(
                 move |on, _, cx| {
                     let _ = this.update(cx, |remember, cx| {

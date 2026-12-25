@@ -52,7 +52,7 @@ struct Answer(Entity<TextField>);
 
 impl Render for Answer {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().pb(px(18.0)).child(self.0.clone())
+        div().pb(px(trunkr_core::chrome::tokens::SPACE_LG)).child(self.0.clone())
     }
 }
 

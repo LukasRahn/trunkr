@@ -7,6 +7,7 @@ use gpui::{
     actions, div, prelude::*, px,
 };
 use trunkr_core::chrome::tokens;
+use trunkr_ui::icons;
 use trunkr_ui::{
     Button, ButtonVariant, Checkbox, Choice, ChoiceKind, DialogOptions, ForcedState, IconButton,
     IconKind, ListRow, MenuFamily, MenuItem, OverlayHost, PickerRow, Problem, ScrollArea, Select,
@@ -546,7 +547,7 @@ impl Gallery {
 
     fn icon_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut row = div().flex().items_center().gap(px(10.0));
-        for (kind, glyph) in [(IconKind::Close, "✕"), (IconKind::Nav, "+")] {
+        for (kind, icon) in [(IconKind::Close, icons::CLOSE), (IconKind::Nav, crate::icons::PLUS)] {
             for (force, state) in [
                 (ForcedState::None, "normal"),
                 (ForcedState::Hover, "hover"),
@@ -554,7 +555,7 @@ impl Gallery {
             ] {
                 let id = SharedString::from(format!("icon-{kind:?}-{state}"));
                 row =
-                    row.child(IconButton::new(id, kind, glyph).force(force).on_press(cx.listener(
+                    row.child(IconButton::svg(id, kind, icon).force(force).on_press(cx.listener(
                         move |this, _, _, cx| this.set_status(format!("pressed: {kind:?}"), cx),
                     )));
             }
@@ -563,7 +564,7 @@ impl Gallery {
         row.child(Tip::new(
             "tip-close",
             "Close (Esc)",
-            IconButton::new("icon-tip", IconKind::Close, "✕"),
+            IconButton::close("icon-tip", IconKind::Close),
         ))
         .into_any_element()
     }

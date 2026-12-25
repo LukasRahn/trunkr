@@ -18,6 +18,7 @@ use trunkr_ui::{
 };
 
 use super::{card, heading, section};
+use crate::icons;
 use crate::theme_gallery::{self as gallery, Shelf};
 use crate::workspace::Workspace;
 use crate::workspace::library::size_of;
@@ -146,7 +147,7 @@ impl Row {
         let title = div()
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .text_size(px(tokens::UI_FONT_MD))
             .text_color(hsla(t.text))
             .child(name);
@@ -169,7 +170,7 @@ impl Row {
         });
         // The dot stands beside the name; the lines under it start where the name does.
         let dot = dot.map(|colour| {
-            div().flex_none().mt(px(6.0)).size(px(7.0)).rounded_full().bg(hsla(colour))
+            div().flex_none().mt(px(8.0)).size(px(7.0)).rounded_full().bg(hsla(colour))
         });
         let text = div().min_w(px(0.0)).flex_1().flex().flex_col().child(title);
         let text = text.children(line).children(from).children(note);
@@ -179,7 +180,7 @@ impl Row {
             .items_center()
             .justify_between()
             .gap(px(24.0))
-            .px(px(14.0))
+            .px(px(16.0))
             .py(px(12.0))
             .child(
                 div()
@@ -238,7 +239,7 @@ fn found_line(
     let about = div()
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(t.text_dim))
         .child(div().text_color(hsla(t.text)).child(found))
@@ -265,7 +266,7 @@ fn tagged(name: impl Into<String>, el: impl IntoElement) -> Div {
 
 fn field_label(text: impl Into<SharedString>, t: &ChromeTheme) -> Div {
     div()
-        .mb(px(6.0))
+        .mb(px(8.0))
         .text_size(px(tokens::UI_FONT_XS))
         .text_color(hsla(t.text_dim))
         .child(text.into())
@@ -294,6 +295,18 @@ enum Tried {
     Shown,
 }
 
+/// A word with a check mark before it.
+fn ticked(word: &'static str, t: &ChromeTheme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_XS))
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text_dim))
+        .child(icons::icon(icons::CHECK, 14.0).text_color(hsla(t.text_dim)))
+        .child(word)
+}
+
 /// An entry of the list: its picture, what it is and who made it, and Try (Back while it is
 /// tried) and Install, or how its install goes.
 fn entry_row(
@@ -307,10 +320,7 @@ fn entry_row(
     let id = entry.item.id.as_str();
     let action = match state {
         Some(None) => dim("Installing\u{2026}", t).into_any_element(),
-        _ if installed => {
-            let mark = div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim));
-            mark.child("\u{2713} Installed").into_any_element()
-        }
+        _ if installed => ticked("Installed", t).into_any_element(),
         _ => {
             let ws = workspace.clone();
             let (try_tag, try_it) = match tried {
@@ -377,12 +387,11 @@ fn installed_row(
     });
     let using = match in_use {
         true => {
-            let mark = div().text_size(px(tokens::UI_FONT_SM)).text_color(hsla(t.text_dim));
-            let mark = mark.debug_selector({
+            let mark = ticked("In use", t).debug_selector({
                 let tag = name("in-use", id);
                 move || tag.clone()
             });
-            mark.child("\u{2713} In use").into_any_element()
+            mark.into_any_element()
         }
         false => {
             let (file, ws) = (theme.file.clone(), workspace.clone());
@@ -496,12 +505,12 @@ fn trial_bar(
     let ctrl = div().flex().items_center().gap(px(8.0));
     div()
         .debug_selector(|| "lib-theme-trial".into())
-        .mt(px(10.0))
+        .mt(px(12.0))
         .flex()
         .items_center()
         .justify_between()
         .gap(px(12.0))
-        .pl(px(14.0))
+        .pl(px(16.0))
         .pr(px(8.0))
         .py(px(8.0))
         .bg(hsla(t.bg_active))
@@ -574,7 +583,7 @@ fn part(
     let faint = |tag: &'static str, text: String| {
         div()
             .debug_selector(move || tag.into())
-            .mt(px(14.0))
+            .mt(px(16.0))
             .mx(px(2.0))
             .text_size(px(tokens::UI_FONT_SM))
             .text_color(hsla(t.text_faint))
@@ -584,7 +593,7 @@ fn part(
     let none = matching.is_empty().then(|| faint("lib-themes-none", nothing.into()));
     let cut = format!("{SHOWN} of {} shown \u{b7} search for more", matching.len());
     let more = (matching.len() > SHOWN).then(|| faint("lib-themes-more", cut));
-    let rows = (!rows.is_empty()).then(|| div().mt(px(14.0)).child(card(rows, t)));
+    let rows = (!rows.is_empty()).then(|| div().mt(px(16.0)).child(card(rows, t)));
     div()
         .children(trial)
         .children(mine)
@@ -608,7 +617,7 @@ impl Render for InstallTheme {
         let item = &self.entry.item;
         let source = div()
             .debug_selector(|| "lib-theme-source".into())
-            .px(px(10.0))
+            .px(px(12.0))
             .py(px(8.0))
             .bg(hsla(t.bg))
             .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))

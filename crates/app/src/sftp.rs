@@ -10,14 +10,16 @@
 pub(crate) mod column;
 mod editor;
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, Global, Render,
+    App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Global, Pixels, Render,
     StyleRefinement, Task, WeakEntity, Window, WindowBounds, WindowOptions, actions, div, point,
     prelude::*, px, size,
 };
@@ -28,8 +30,8 @@ use trunkr_core::ssh::SshRef;
 use trunkr_core::window_layout::Block;
 use trunkr_sftp::engine::{Ask, ConflictAction, Endpoint, Engine, Snapshot, State};
 use trunkr_ui::{
-    Checkbox, Choice, ChoiceKind, DialogOptions, OverlayHost, Tip, chrome, flash_refused, hsla,
-    open_dialog, ui_font,
+    Button, ButtonVariant, Checkbox, Choice, ChoiceKind, DialogOptions, IconButton, IconKind,
+    OverlayHost, Pressed, Tip, chrome, flash_refused, hsla, open_dialog, ui_font,
 };
 
 pub use column::{Column, Place, bindings as column_bindings};
@@ -99,6 +101,28 @@ fn prompter_for(tx: Sender<Question>, label: String) -> Prompter {
     crate::ssh_ask::prompter_for(tx, Question::Ssh, label)
 }
 
+/// Under this width the two sides stand one over the other: a pane beside others.
+const STACK_BELOW: f32 = 620.0;
+
+/// Notes in `width` how wide the view it lies in was drawn, and has it drawn again when that changed:
+/// what a view shows by its width is one frame behind it.
+fn measured<V: 'static>(
+    width: &Rc<Cell<Pixels>>,
+    cx: &mut Context<V>,
+) -> impl IntoElement + use<V> {
+    let (width, view) = (width.clone(), cx.entity_id());
+    gpui::canvas(
+        move |bounds, window, _| {
+            if width.replace(bounds.size.width) != bounds.size.width {
+                window.on_next_frame(move |_, cx| cx.notify(view));
+            }
+        },
+        |_, _, _, _| (),
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// A question that waits for the user.
 pub(crate) enum Question {
     Ssh(crate::ssh_ask::SshQuestion),
@@ -131,6 +155,8 @@ pub struct SftpWindow {
     focus: FocusHandle,
     /// Drawn in a pane of the main window (#940): no window of its own.
     embedded: bool,
+    /// How wide it was drawn last.
+    width: Rc<Cell<Pixels>>,
     _tick: Task<()>,
 }
 
@@ -298,6 +324,7 @@ impl SftpWindow {
             overlay,
             focus,
             embedded,
+            width: Rc::default(),
             _tick: tick,
         };
         // Unsaved edits are not lost with the window: the editor is asked first. Embedded, the main
@@ -600,28 +627,24 @@ impl SftpWindow {
         let any_done = self.snaps.iter().any(|s| s.state.finished());
         let rows: Vec<gpui::AnyElement> =
             self.snaps.iter().map(|s| self.render_transfer(s, t, cx)).collect();
-        let clear = div()
-            .id("sftp-clear")
-            .px(px(8.0))
-            .rounded(trunkr_ui::rpx(4.0))
-            .cursor_pointer()
-            .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text_dim))
-            .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
-            .child("Clear finished")
-            .on_click(cx.listener(|w, _: &ClickEvent, _, cx| {
+        let clear = Button::new("sftp-clear", "Clear finished")
+            .variant(ButtonVariant::Text)
+            .on_press(cx.listener(|w, _: &Pressed, _, cx| {
                 w.engine.clear_finished();
                 w.snaps.retain(|s| !s.state.finished());
                 cx.notify();
             }));
         let head = div()
             .flex()
+            .flex_none()
             .items_center()
             .justify_between()
-            .px(px(10.0))
-            .py(px(4.0))
+            .h(px(tokens::SIDE_HEAD_H))
+            .pl(px(tokens::SPACE_MD))
+            .pr(px(tokens::SPACE_XS))
             .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text_faint))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(hsla(t.text_dim))
             .child("Transfers")
             .when(any_done, |d| d.child(clear));
         Some(
@@ -629,13 +652,12 @@ impl SftpWindow {
                 .flex()
                 .flex_col()
                 .flex_none()
-                .max_h(px(180.0))
-                .mx(px(8.0))
-                .mb(px(8.0))
-                .rounded(trunkr_ui::rpx(8.0))
-                .border_1()
-                .border_color(hsla(t.border))
-                .bg(hsla(t.bg))
+                .max_h(px(200.0))
+                .mx(px(tokens::SPACE_SM))
+                .mb(px(tokens::SPACE_SM))
+                .pb(px(tokens::SPACE_XS))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+                .bg(hsla(t.bg_elev))
                 .overflow_hidden()
                 .child(head)
                 .child(
@@ -687,11 +709,11 @@ impl SftpWindow {
             _ => t.text,
         };
         let bar = div()
-            .w(px(140.0))
+            .w(px(120.0))
             .flex_none()
             .h(px(4.0))
             .rounded(trunkr_ui::rpx(2.0))
-            .bg(hsla(t.hover))
+            .bg(hsla(t.button()))
             .child(
                 div()
                     .h_full()
@@ -701,18 +723,12 @@ impl SftpWindow {
             );
         let id = s.id;
         let cancel = (!s.state.finished()).then(|| {
-            div()
-                .id(("sftp-cancel-transfer", id as usize))
-                .px(px(5.0))
-                .rounded(trunkr_ui::rpx(4.0))
-                .cursor_pointer()
-                .text_color(hsla(t.text_dim))
-                .hover(|st| st.bg(hsla(t.hover)).text_color(hsla(t.text)))
-                .child("\u{2715}")
-                .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+            let button = IconButton::close(("sftp-cancel-transfer", id as usize), IconKind::Nav)
+                .on_press(cx.listener(move |w, _: &Pressed, _, cx| {
                     w.engine.cancel(id);
                     cx.notify();
-                }))
+                }));
+            Tip::new(("sftp-cancel-tip", id as usize), "Cancel", button).flex_none()
         });
         let what = format!(
             "{}  {} \u{2192} {}",
@@ -725,14 +741,14 @@ impl SftpWindow {
             .id(("sftp-transfer", id as usize))
             .flex()
             .items_center()
-            .gap(px(10.0))
-            .px(px(10.0))
-            .py(px(4.0))
+            .gap(px(tokens::SPACE_MD))
+            .h(px(tokens::ROW_H))
+            .pl(px(tokens::SPACE_MD))
+            .pr(px(tokens::SPACE_SM))
             .text_size(px(tokens::UI_FONT_SM))
             .child(
                 trunkr_ui::cut_text(("sftp-transfer-what", id as usize), what)
-                    .w(px(260.0))
-                    .flex_none()
+                    .flex_1()
                     .text_color(hsla(t.text)),
             )
             .child(bar)
@@ -771,7 +787,7 @@ impl Render for ApplyToAll {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let checked = self.0;
         let this = cx.weak_entity();
-        div().mb(px(14.0)).child(
+        div().mb(px(tokens::SPACE_LG)).child(
             Checkbox::new("sftp-apply-all", checked)
                 .dense()
                 .title("Do the same for every other conflict in this transfer")
@@ -790,25 +806,47 @@ impl Render for SftpWindow {
         let t = *chrome(cx);
         let transfers = self.render_transfers(&t, cx);
         // The window's title bar (`body.sftp-window .settings-header`): it moves the window.
-        let header = window_chrome::drag_bar(&t, window_chrome::TITLE_BAR_HEIGHT, 14.0)
-            .gap(px(10.0))
-            .text_size(px(tokens::UI_FONT_LG))
+        let header = window_chrome::drag_bar(&t, window_chrome::TITLE_BAR_HEIGHT, 12.0)
+            .gap(px(tokens::SPACE_SM))
+            .text_size(px(tokens::UI_FONT_MD))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(crate::icons::mark(16.0))
             .child("SFTP browser");
-        // The two sides flush in the window, split by the right side's line. Cached: a transfer's
-        // tick draws the transfer rows again, not every row of both sides (#416).
-        let side = |column: &Entity<Column>| {
+        // In a window of its own the two sides are cards on the ground, as the panes are; in a pane
+        // they are the pane's, with a line between them. Cached: a transfer's tick draws the transfer
+        // rows again, not every row of both sides (#416).
+        let stacked = (1.0..STACK_BELOW).contains(&f32::from(self.width.get()));
+        let side = |column: &Entity<Column>, second: bool| {
             let cached = column.clone().cached(StyleRefinement::default().size_full());
-            div().flex_1().min_w(px(0.0)).child(cached)
+            let line = self.embedded && second;
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .border_color(hsla(t.border))
+                .when(line && stacked, |d| d.border_t_1())
+                .when(line && !stacked, |d| d.border_l_1())
+                .when(!self.embedded, |d| {
+                    d.bg(hsla(t.bg))
+                        .border(trunkr_ui::line())
+                        .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+                        .overflow_hidden()
+                })
+                .child(cached)
         };
         let columns = div()
+            .relative()
             .flex()
+            .when(stacked, |d| d.flex_col())
             .flex_1()
             .min_h(px(0.0))
-            .bg(hsla(t.bg))
-            .child(side(&self.columns[0]))
-            .child(side(&self.columns[1]));
+            .when(self.embedded, |d| d.bg(hsla(t.bg)))
+            .when(!self.embedded, |d| {
+                d.gap(px(tokens::SPACE_SM)).px(px(tokens::SPACE_SM)).pb(px(tokens::SPACE_SM))
+            })
+            .child(measured(&self.width, cx))
+            .child(side(&self.columns[0], false))
+            .child(side(&self.columns[1], true));
         // Everything under the title bar. The editor lies over all of it (`.sf-editor`, inset 0),
         // never over the title bar and the window's buttons in it.
         let body = div()
@@ -827,7 +865,20 @@ impl Render for SftpWindow {
                     .left_0()
                     .size_full()
                     .occlude()
-                    .child(e)
+                    .bg(hsla(t.ground))
+                    // As the cards it covers.
+                    .when(self.embedded, |d| d.child(e.clone()))
+                    .when(!self.embedded, |d| {
+                        d.px(px(tokens::SPACE_SM)).pb(px(tokens::SPACE_SM)).child(
+                            div()
+                                .size_full()
+                                .border(trunkr_ui::line())
+                                .border_color(hsla(t.border))
+                                .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
+                                .overflow_hidden()
+                                .child(e),
+                        )
+                    })
             }));
         let content = div()
             .track_focus(&self.focus)

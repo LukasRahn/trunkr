@@ -141,6 +141,18 @@ fn field_box(t: &ChromeTheme, radius: f32, invalid: bool, focused: bool) -> gpui
         .text_color(hsla(t.text))
 }
 
+/// The compact field's box round a bare `input`, for a view that keeps the input itself.
+pub fn input_box(input: &Entity<TextInput>, focused: bool, t: &ChromeTheme) -> gpui::Div {
+    field_box(t, tokens::CTL_RADIUS_SM, false, focused)
+        .h(px(tokens::CTL_H_SM))
+        .items_center()
+        .px(px(tokens::SPACE_SM))
+        .font_family(ui_font())
+        .text_size(px(tokens::CTL_FONT_SM))
+        .line_height(relative(tokens::LINE_HEIGHT))
+        .child(div().flex_1().min_w(px(0.0)).child(input.clone()))
+}
+
 impl TextField {
     /// A click on the padding around the text works as one on the text (the nearest place).
     fn padding_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {

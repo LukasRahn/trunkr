@@ -409,7 +409,7 @@ impl Render for DialogView {
             .children(self.close.clone().map(|handle| {
                 // Level with the title, its glyph above the last button's edge.
                 div().absolute().top(px(20.0)).right(px(tokens::SPACE_LG)).child(
-                    IconButton::new("dialog-close", IconKind::Close, "✕")
+                    IconButton::close("dialog-close", IconKind::Close)
                         .chrome(t)
                         .focus_handle(&handle)
                         .on_press(cx.listener(|this, _, window, cx| {

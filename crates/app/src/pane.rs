@@ -17,7 +17,6 @@ use gpui::{
     actions, canvas, div, fill, font, outline, point, prelude::*, px, rgb, size,
 };
 use trunkr_core::agents::TitleRule;
-use trunkr_core::chrome::tokens;
 use trunkr_core::claude_models::{
     ConfirmMatcher, MODEL_SWITCH_CONFIRM_ANSWER, MODEL_SWITCH_CONFIRM_WINDOW_MS, composer_row,
     model_switch_input, model_switch_sequence,
@@ -45,6 +44,7 @@ use trunkr_term::mouse::{Action, Button, MouseEvent as Report, Tracking};
 use trunkr_term::{CursorShape, Frame, Style, Terminal, WindowSize};
 use trunkr_ui::{FieldLook, Size as UiSize, TextField, TextFieldEvent, TextFieldOptions, Tip};
 
+use crate::find_bar::{FindPress, find_bar};
 use crate::holders::{Kept, OnHolder};
 use crate::launch::Launch;
 use crate::paste_confirm::{Answer, confirm_multiline_paste};
@@ -2064,43 +2064,27 @@ impl TerminalView {
     fn find_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let bar = self.find.as_ref()?;
         let t = *trunkr_ui::chrome(cx);
-        let ui = trunkr_ui::hsla;
-        // Never past the pane's left edge (`max-width: calc(100% - 28px)`): the field gives way,
-        // and below 420 px of pane the key hint goes first.
+        // Never past the pane's left edge: the field gives way, and in a small pane the arrows go.
         let measured = self.placement.get().width;
         let pane = measured + px(2.0 * crate::theme::frame(cx).pad);
-        let bar_ui = div()
-            .id("find")
-            .debug_selector(|| "find-bar".into())
-            .absolute()
-            .top(px(8.0))
-            .right(px(20.0))
-            .when(measured > px(0.0), |d| d.max_w((pane - px(28.0)).max(px(0.0))))
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .px(px(10.0))
-            .py(px(6.0))
-            .bg(ui(t.bg_elev))
-            .border_1()
-            .border_color(ui(t.border))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
-            .shadow(vec![trunkr_ui::shadow(tokens::SHADOW_POPOVER)])
-            // Clicks on the bar stay on it, never reach the terminal under it.
-            .occlude()
-            .on_key_down(cx.listener(Self::find_key))
-            .child(div().w(px(220.0)).min_w(px(0.0)).child(bar.field.clone()))
-            .when(measured == px(0.0) || pane >= px(420.0), |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .font_family(trunkr_ui::ui_font())
-                        .text_size(px(tokens::UI_FONT_XS))
-                        .text_color(ui(t.text_faint))
-                        .child("\u{21b5} next\u{a0}\u{a0}\u{21e7}\u{21b5} prev\u{a0}\u{a0}esc"),
-                )
+        let wide = measured == px(0.0) || pane >= px(300.0);
+        let this = cx.weak_entity();
+        let pressed = move |press, window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let Some(field) = this.find.as_ref().map(|bar| bar.field.clone()) else { return };
+                if press == FindPress::Close {
+                    return this.close_find(window, cx);
+                }
+                // The keyboard stays in the field.
+                window.focus(&field.focus_handle(cx), cx);
+                let text = field.read(cx).text(cx).to_string();
+                this.find_step(&text, press == FindPress::Previous, cx);
             });
+        };
+        let bar_ui = find_bar("find", bar.field.clone(), None, wide, &t, pressed)
+            .debug_selector(|| "find-bar".into())
+            .when(measured > px(0.0), |d| d.max_w((pane - px(28.0)).max(px(0.0))))
+            .on_key_down(cx.listener(Self::find_key));
         // It fades in when it opens.
         Some(trunkr_ui::motion::fade_in(bar_ui, "find-in", cx))
     }

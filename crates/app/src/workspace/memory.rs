@@ -31,15 +31,16 @@ use trunkr_pulse::notes::{
 };
 use trunkr_pulse::send::note_line;
 use trunkr_ui::{
-    Choice, ChoiceKind, DialogOptions, IconButton, IconKind, MenuFamily, MenuItem, Pressed,
-    Problem, ScrollArea, TextField, TextFieldEvent, TextFieldOptions, TextInput, Tip, chrome,
-    confirm, flash, flash_result, hsla, open_dialog, open_menu,
+    Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, IconButton, IconKind, MenuFamily,
+    MenuItem, Pressed, Problem, ScrollArea, Size, TextField, TextFieldEvent, TextFieldOptions,
+    TextInput, Tip, chrome, confirm, flash, flash_result, hsla, open_dialog, open_menu,
 };
 
 use super::Workspace;
 use super::send::{AgentPane, send_text};
 use super::side_panel::{DocEvent, SideContext, SideTabView};
 use crate::config::AppConfig;
+use crate::doc_head::{DocHead, EDGE, save_button};
 use crate::editor_dialogs::{Conflict, ask_conflict, ask_discard};
 use crate::icons::{self, icon};
 
@@ -1277,7 +1278,7 @@ impl MemoryPanel {
             )
             .children(caret);
         let scope = own.then(|| {
-            let dot = div().flex_none().size(px(7.0)).rounded_full().bg(hsla(t.text_dim));
+            let dot = div().flex_none().size(px(8.0)).rounded_full().bg(hsla(t.text_dim));
             Tip::new("memory-scope", "This pane's folder", dot).flex_none()
         });
         let (new_tip, reveal_tip) = ("New note", "Reveal in file manager");
@@ -1318,7 +1319,7 @@ impl MemoryPanel {
                 "No notes yet"
             };
             let empty = div()
-                .p(px(12.0))
+                .p(px(tokens::SPACE_MD))
                 .text_size(px(tokens::UI_FONT_SM))
                 .text_color(hsla(t.text_faint))
                 .child(text);
@@ -1411,23 +1412,20 @@ impl MemoryPanel {
             return None;
         }
         let s = if n == 1 { "" } else { "s" };
-        let text = format!("⚠ {n} note{s} hidden by a clashing note id");
+        let text = format!("{n} note{s} hidden by a clashing note id");
         let tip = clashes
             .iter()
             .map(|c| format!("“{}” has the same note id as “{}”", c.dropped, c.kept))
             .collect::<Vec<_>>();
-        let hidden = div()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(trunkr_ui::rpx(4.0))
-            .bg(hsla(t.bg_elev))
-            .border_1()
-            .border_color(hsla(t.border))
+        let line = div()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
             .text_size(px(tokens::UI_FONT_XS))
-            .text_color(hsla(t.text_dim))
+            .text_color(hsla(t.warning))
             .child(text);
-        let hidden = Tip::new("memory-collisions", tip.join("; "), hidden);
-        Some(div().pt(px(8.0)).px(px(8.0)).child(hidden).into_any_element())
+        let line = Tip::new("memory-collisions", tip.join("; "), line);
+        Some(line.px(px(tokens::SPACE_MD)).py(px(tokens::SPACE_XS)).into_any_element())
     }
 }
 
@@ -1471,17 +1469,11 @@ impl Render for MemoryPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
         let focused = self.search.read(cx).is_focused(window);
-        let search = div()
-            .m(px(8.0))
-            .px(px(8.0))
-            .py(px(6.0))
-            .bg(hsla(t.bg_elev))
-            .border_1()
-            .border_color(hsla(if focused { t.field_focus() } else { t.field_line() }))
-            .rounded(trunkr_ui::rpx(tokens::CTL_RADIUS_SM))
-            .text_size(px(tokens::UI_FONT_SM))
-            .text_color(hsla(t.text))
-            .child(self.search.clone());
+        let search = trunkr_ui::input_box(&self.search, focused, &t)
+            .flex_none()
+            .mx(px(tokens::SPACE_SM))
+            .mt(px(tokens::SPACE_XS))
+            .mb(px(tokens::SPACE_SM));
         let rows = self.render_rows(&t, cx);
         let clear = cx.listener(|this, _: &Pressed, _, cx| {
             this.problem.clear();
@@ -1507,8 +1499,8 @@ impl Render for MemoryPanel {
     }
 }
 
-/// The open note over the panes: its bar (unsaved dot, name, ✎ or Save and Cancel, ✕) over the
-/// text, or the editor. The note's state is the panel's; this only draws it.
+/// The open note over the panes: its head (name, unsaved dot, Edit or Cancel and Save, Close) over
+/// the text, or the editor. The note's state is the panel's; this only draws it.
 pub struct NoteDoc {
     panel: WeakEntity<MemoryPanel>,
     focus: FocusHandle,
@@ -1533,7 +1525,7 @@ impl NoteDoc {
     fn act(
         &self,
         f: impl Fn(&mut MemoryPanel, &mut Window, &mut Context<MemoryPanel>) + 'static,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    ) -> impl Fn(&Pressed, &mut Window, &mut App) + 'static {
         let panel = self.panel.clone();
         move |_, window, cx| {
             let _ = panel.update(cx, |p, cx| f(p, window, cx));
@@ -1569,91 +1561,57 @@ impl Render for NoteDoc {
         let Some(open) = &p.open else { return root };
         let dirty = p.dirty(cx);
         let title = p.title_of(&open.slug);
+        let place = p.place_of(&open.at);
         let found = open.stamp.is_some();
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .flex_none()
-                .px(px(5.0))
-                .rounded(trunkr_ui::rpx(4.0))
-                .cursor_pointer()
-                .text_size(px(14.0))
-                .text_color(hsla(t.text_dim))
-                .hover(|s| s.bg(hsla(t.hover)).text_color(hsla(t.text)))
-                .child(label)
-        };
-        let save = div()
-            .id("note-save")
-            .flex_none()
-            .px(px(12.0))
-            .py(px(4.0))
-            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
-            .bg(hsla(if dirty { t.accent } else { t.button() }))
-            .text_color(hsla(if dirty { t.accent_contrast } else { t.text }))
-            .text_size(px(tokens::UI_FONT_XS))
-            .font_weight(FontWeight::SEMIBOLD)
-            .when(!dirty, |d| d.opacity(0.45))
-            .when(dirty, |d| d.cursor_pointer())
-            .on_click(self.act(|p, window, cx| {
+        let mut buttons: Vec<AnyElement> = Vec::new();
+        if open.editing {
+            let cancel = Button::new("note-cancel", "Cancel")
+                .variant(ButtonVariant::Ghost)
+                .size(Size::Compact)
+                .on_press(self.act(|p, window, cx| p.cancel_edit(window, cx)));
+            let save = save_button("note-save", dirty).on_press(self.act(|p, window, cx| {
+                // The keyboard stays with the text.
+                window.focus(&p.editor.focus_handle(cx), cx);
                 p.save(window, cx);
-            }))
-            .child("Save");
-        let bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.0))
-            .py(px(6.0))
-            .px(px(10.0))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(7.0))
-                    .rounded_full()
-                    .bg(hsla(t.text_dim))
-                    .when(!dirty, |d| d.invisible()),
-            )
-            .child(
-                trunkr_ui::cut_text("memory-doc-title", title)
-                    .flex_1()
-                    .text_size(px(tokens::UI_FONT_XS))
-                    .text_color(hsla(t.text_dim)),
-            )
-            .when(!open.editing && found, |d| {
-                d.child(
-                    button("note-edit", "✎").on_click(self.act(|p, window, cx| p.edit(window, cx))),
-                )
-            })
-            .when(open.editing, |d| {
-                d.child(save).child(
-                    button("note-cancel", "Cancel")
-                        .text_size(px(tokens::UI_FONT_SM))
-                        .on_click(self.act(|p, window, cx| p.cancel_edit(window, cx))),
-                )
-            })
-            .child(
-                button("note-close", "✕").on_click(self.act(|p, window, cx| p.close(window, cx))),
-            );
+            }));
+            buttons.push(cancel.into_any_element());
+            buttons.push(Tip::new("note-save-tip", "Save (Ctrl+S)", save).into_any_element());
+        } else if found {
+            let edit = IconButton::svg("note-edit", IconKind::Header, icons::PENCIL)
+                .on_press(self.act(|p, window, cx| p.edit(window, cx)));
+            buttons.push(Tip::new("note-edit-tip", "Edit", edit).into_any_element());
+        }
+        let close = IconButton::close("note-close", IconKind::Header)
+            .on_press(self.act(|p, window, cx| p.close(window, cx)));
+        buttons.push(Tip::new("note-close-tip", "Close (Esc)", close).into_any_element());
+        let head = DocHead {
+            id: "memory-doc-title",
+            name: title.into(),
+            place: Some(place.into()),
+            dirty,
+        };
+        let bar = head.draw(&t, buttons);
         let body = if open.editing {
             div()
                 .flex_1()
                 .min_h(px(0.0))
-                .py(px(8.0))
-                .px(px(10.0))
+                .py(px(tokens::SPACE_SM))
+                .px(px(EDGE))
                 .font_family(trunkr_ui::mono_font())
                 .text_size(px(tokens::UI_FONT_SM))
                 .line_height(relative(1.5))
                 .child(p.editor.clone())
         } else {
-            // A note is prose: the column stops at 860 px and sits in the middle.
+            // A note is prose: the column stops where a line is easy to read, and sits in the middle.
             let column = div()
                 .w_full()
-                .max_w(px(860.0))
+                .max_w(px(760.0))
                 .mx_auto()
-                .py(px(12.0))
-                .px(px(12.0))
+                .pt(px(tokens::SPACE_SM))
+                .pb(px(tokens::SPACE_XL))
+                .px(px(EDGE))
                 .text_size(px(tokens::UI_FONT_MD))
-                .line_height(relative(1.5))
+                .line_height(relative(1.6))
                 .map(|d| match blocks {
                     Some(blocks) if found => {
                         d.child(note_body(&blocks, &real, self.panel.clone(), &t))
@@ -1696,55 +1654,76 @@ fn note_body(
     t: &ChromeTheme,
 ) -> Div {
     let text = |i: usize, r: &Rich| rich_text(("md", i), r, false, real, panel.clone(), t);
-    div().flex().flex_col().gap(px(10.0)).children(blocks.iter().enumerate().map(|(i, b)| {
-        match b {
-            Block::Heading { level, text: r } => {
-                // The browser's h1 to h6: 2em down to .67em, bold.
-                let scale = [2.0, 1.5, 1.17, 1.0, 0.83, 0.67][usize::from(*level).clamp(1, 6) - 1];
-                div()
-                    .mt(px(10.0))
-                    .mb(px(-4.0))
-                    .text_size(px(tokens::UI_FONT_MD * scale))
-                    .line_height(relative(1.3))
-                    .child(rich_text(("md", i), r, true, real, panel.clone(), t))
-                    .into_any_element()
-            }
-            Block::Para(r) => div().child(text(i, r)).into_any_element(),
-            Block::List { ordered, items } => div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .pl(px(18.0))
-                .children(items.iter().enumerate().map(|(n, item)| {
-                    let marker = if *ordered { format!("{}.", n + 1) } else { "\u{2022}".into() };
+    div().flex().flex_col().gap(px(tokens::SPACE_MD)).children(blocks.iter().enumerate().map(
+        |(i, b)| {
+            match b {
+                Block::Heading { level, text: r } => {
+                    // Three sizes are enough to see what stands under what.
+                    let size = match level {
+                        1 => 20.0,
+                        2 => tokens::UI_FONT_LG,
+                        _ => tokens::UI_FONT_MD,
+                    };
                     div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(div().flex_none().min_w(px(14.0)).child(marker))
-                        .child(div().flex_1().min_w(px(0.0)).child(rich_text(
-                            ("md-item", i * 10_000 + n),
-                            item,
-                            false,
-                            real,
-                            panel.clone(),
-                            t,
-                        )))
-                }))
-                .into_any_element(),
-            Block::Quote(r) => div().ml(px(24.0)).child(text(i, r)).into_any_element(),
-            Block::Rule => div().h(px(1.0)).bg(hsla(t.border)).into_any_element(),
-            Block::Code(code) => div()
-                .id(("md-code", i))
-                .overflow_x_scroll()
-                .p(px(8.0))
-                .rounded(trunkr_ui::rpx(4.0))
-                .bg(hsla(t.bg_elev))
-                .font_family(trunkr_ui::mono_font())
-                .whitespace_nowrap()
-                .child(code.clone())
-                .into_any_element(),
-        }
-    }))
+                        .when(i > 0, |d| d.mt(px(tokens::SPACE_MD)))
+                        .text_size(px(size))
+                        .line_height(relative(1.4))
+                        .child(rich_text(("md", i), r, true, real, panel.clone(), t))
+                        .into_any_element()
+                }
+                Block::Para(r) => div().child(text(i, r)).into_any_element(),
+                Block::List { ordered, items } => div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::SPACE_XS))
+                    .children(items.iter().enumerate().map(|(n, item)| {
+                        let marker =
+                            if *ordered { format!("{}.", n + 1) } else { "\u{2022}".into() };
+                        div()
+                            .flex()
+                            .gap(px(tokens::SPACE_SM))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .min_w(px(16.0))
+                                    .text_right()
+                                    .text_color(hsla(t.text_dim))
+                                    .child(marker),
+                            )
+                            .child(div().flex_1().min_w(px(0.0)).child(rich_text(
+                                ("md-item", i * 10_000 + n),
+                                item,
+                                false,
+                                real,
+                                panel.clone(),
+                                t,
+                            )))
+                    }))
+                    .into_any_element(),
+                // A bar beside it, which says where it ends.
+                Block::Quote(r) => div()
+                    .border_l_2()
+                    .border_color(hsla(t.field_line()))
+                    .pl(px(tokens::SPACE_MD))
+                    .child(text(i, r))
+                    .into_any_element(),
+                Block::Rule => {
+                    div().my(px(tokens::SPACE_XS)).h(px(1.0)).bg(hsla(t.border)).into_any_element()
+                }
+                Block::Code(code) => div()
+                    .id(("md-code", i))
+                    .overflow_x_scroll()
+                    .p(px(tokens::SPACE_MD))
+                    .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
+                    .bg(hsla(t.bg_elev))
+                    .font_family(trunkr_ui::mono_font())
+                    .text_size(px(tokens::UI_FONT_SM))
+                    .whitespace_nowrap()
+                    .child(code.clone())
+                    .into_any_element(),
+            }
+        },
+    ))
 }
 
 /// One block's styled text: bold, italic, code in the monospace font, and underlined links
@@ -1792,8 +1771,13 @@ fn rich_text(
                 len: run.range.len(),
                 font,
                 color: hsla(colour),
-                background_color: None,
-                underline: None,
+                // Code in a line lies on a ground of its own, as a block of it does.
+                background_color: run.code.then(|| hsla(t.bg_elev)),
+                underline: run.link.as_ref().map(|_| gpui::UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(hsla(t.link().1)),
+                    wavy: false,
+                }),
                 strikethrough: None,
             }
         })
@@ -1836,12 +1820,12 @@ impl Render for NewNoteForm {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(tokens::SPACE_SM))
             .child(self.title.clone())
             .child(self.description.clone())
             .child(
                 div()
-                    .mb(px(12.0))
+                    .mb(px(tokens::SPACE_MD))
                     .min_h(px(tokens::UI_FONT_SM * tokens::LINE_HEIGHT))
                     .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.danger))

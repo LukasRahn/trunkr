@@ -76,7 +76,7 @@ fn status_value(
     let line = div()
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .max_w(px(220.0))
         .text_size(px(tokens::UI_FONT_SM))
         .text_color(hsla(colour))
