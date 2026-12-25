@@ -1,0 +1,1453 @@
+//! Settings' tests over a window.
+
+use super::appearance::*;
+use super::help::*;
+use super::rows::*;
+use super::search::*;
+use super::tools::*;
+use super::*;
+use gpui::{Focusable, point};
+use trunkr_core::agent_tools;
+use trunkr_core::palette::ThemeId;
+use trunkr_core::settings_index::{self as index, row_of};
+use trunkr_core::theme_file::Palette;
+use trunkr_ui::motion::Motion;
+use trunkr_ui::{MenuFamily, MenuItem};
+
+#[test]
+fn a_tool_row_is_a_plain_name_over_the_tools_own() {
+    for (tool, name, line) in TOOL_LINES {
+        assert!(!name.contains('_') && line.starts_with(&format!("{tool} \u{b7} ")), "{tool}");
+    }
+    // Every tool this build offers the agents has its row.
+    let offered = trunkr_core::agent_tools::tools();
+    let names: Vec<&str> =
+        offered.as_array().expect("a list").iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(!names.is_empty());
+    for name in names {
+        assert!(TOOL_LINES.iter().any(|(tool, ..)| *tool == name), "{name} has no row");
+    }
+    // All tools' tip names what always asks (#627: a close of what the agent did not start
+    // too), and what it leaves to a tool's own Allow, switch_workspace_folder too (#554, #641)
+    // and what run_in_pane and open_workspace start on a server (#663).
+    let all = index::ALLOW_ALL_INFO;
+    assert!(all.contains("closing a pane the agent did not start"), "{all}");
+    let own = "Only their own Allow lets through a new project or saved tab (its commands and \
+        SSH panes too), closing a tab, port forwards, a project's move to another folder, a \
+        command in a new SSH pane and a saved tab with SSH panes";
+    assert!(all.contains(own), "{all}");
+    // What can act without a card says no "asks" of its own: Ask and Allow are beside it.
+    for (tool, _, line) in TOOL_LINES {
+        assert!(!(has_choice(tool) && line.contains("asks")), "{tool}: {line}");
+    }
+}
+
+/// The window drawn again, and what that started settled.
+pub(super) fn draw_now(cx: &mut gpui::VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Settings on its Agents page, drawn, with `installed` found on this device.
+pub(super) fn agents_page(
+    view: &Entity<Workspace>,
+    installed: &[&str],
+    cx: &mut gpui::VisualTestContext,
+) -> Entity<agents::AgentsPage> {
+    let found = installed.iter().map(|id| trunkr_core::agents::find(id).unwrap());
+    let found = found.map(|def| (def, def.commands[0])).collect();
+    cx.update(|window, cx| {
+        cx.set_global(crate::agents::Agents { found, looked_at: Some(trunkr_ui::mono_ms()) });
+        view.update(cx, |ws, cx| ws.open_settings_on(Cat::Agents, window, cx));
+    });
+    cx.run_until_parked();
+    draw_now(cx);
+    cx.update(|_, cx| {
+        let (panel, _) = view.read(cx).open.settings.as_ref().unwrap();
+        panel.read(cx).agents.clone().unwrap()
+    })
+}
+
+/// Nothing moves (#1088): Settings' card comes 8 px down over 160 ms of real time, so a place
+/// measured in its first frame is no longer under the pointer once a test has waited.
+fn still(cx: &mut gpui::VisualTestContext) {
+    cx.update(|_, cx| motion::set(cx, Motion { mode: motion::Mode::Off, ..Motion::default() }));
+}
+
+/// #815: a themes folder in `dir` with two good theme files and a broken one, read as the
+/// start reads it. Its own subfolder: the history (#943) goes beside it.
+fn theme_folder(dir: &std::path::Path, cx: &mut gpui::VisualTestContext) {
+    let dir = &dir.join(crate::theme_files::FOLDER);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("forest.json"), r##"{"name":"Forest","base":"nord"}"##).unwrap();
+    std::fs::write(dir.join("aspen.json"), r##"{"name":"Zed","base":"light"}"##).unwrap();
+    std::fs::write(dir.join("broken.json"), "{").unwrap();
+    cx.update(|_, cx| cx.set_global(crate::theme_files::open(Some(dir.to_path_buf()))));
+}
+
+/// Settings open on Appearance: the panel.
+fn appearance(
+    view: &gpui::Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> gpui::Entity<SettingsPanel> {
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Appearance, cx)));
+    draw_now(cx);
+    panel
+}
+
+/// #960: in a narrow window a row's description ends before its control, cut, and shows
+/// whole on hover.
+#[gpui::test]
+fn a_long_description_is_cut_before_its_control(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    cx.simulate_resize(gpui::size(px(800.0), px(600.0)));
+    appearance(&view, cx);
+    let desc = cx.debug_bounds("desc-Frame size").expect("Frame size's description");
+    let ctrl = cx.debug_bounds("ctrl-Frame size").expect("Frame size's control");
+    assert!(desc.right() <= ctrl.left(), "under the control: {desc:?} / {ctrl:?}");
+    let whole = row_of("set-framesize").desc.expect("a description");
+    let fits = cx.update(|window, _| {
+        let style = window.text_style();
+        let size = px(tokens::UI_FONT_XS);
+        let run = style.to_run(whole.len());
+        let line = window.text_system().shape_line(whole.into(), size, &[run], None);
+        line.width <= desc.size.width
+    });
+    assert!(!fits, "the window is wide enough for all of it: the test checks nothing");
+    let overlay = cx.update(|_, cx| view.read(cx).overlay.clone());
+    cx.simulate_mouse_move(desc.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let delay = trunkr_core::timers::TooltipClock::DELAY_MS + 20;
+    let delay = std::time::Duration::from_millis(delay);
+    std::thread::sleep(delay);
+    cx.executor().advance_clock(delay);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let tip = cx.update(|_, cx| overlay.read(cx).tip_text().cloned());
+    assert_eq!(tip.as_deref(), Some(whole), "not whole on hover");
+}
+
+const HISTORY_V1: &str = r##"{"name":"Forest","chrome":{"accent":"#eeeeee"}}"##;
+/// Longer than `HISTORY_V1`: a look sees a new size whatever the clock's resolution.
+const HISTORY_V2: &str = r##"{"name":"Forest","chrome":{"accent":"#dddddd"}}  "##;
+
+/// #943: `tmp/themes` with `forest.json` at `HISTORY_V2`, its history `HISTORY_V1` and then
+/// `HISTORY_V2` (minutes ago), read as the start reads it. The themes folder.
+fn forest_with_history(
+    tmp: &std::path::Path,
+    cx: &mut gpui::VisualTestContext,
+) -> std::path::PathBuf {
+    use crate::theme_history as history;
+    use trunkr_core::theme_history::Kind;
+    let themes = tmp.join(crate::theme_files::FOLDER);
+    std::fs::create_dir_all(&themes).unwrap();
+    let root = history::root(&themes).unwrap();
+    let now = trunkr_core::clock::epoch_now_ms();
+    history::record(&root, "forest", HISTORY_V1, Kind::Save, now - 200_000).unwrap();
+    history::record(&root, "forest", HISTORY_V2, Kind::Save, now - 100_000).unwrap();
+    std::fs::write(themes.join("forest.json"), HISTORY_V2).unwrap();
+    cx.update(|_, cx| cx.set_global(crate::theme_files::open(Some(themes.clone()))));
+    themes
+}
+
+/// Runs the menu row `items[at]` as its click does.
+fn click_row(items: Vec<MenuItem>, at: usize, cx: &mut gpui::VisualTestContext) {
+    let Some(MenuItem::Item { on_select, .. }) = items.into_iter().nth(at) else {
+        panic!("no row {at}");
+    };
+    cx.update(|window, cx| on_select(window, cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_history_menu_restores_an_earlier_version_live(cx: &mut gpui::TestAppContext) {
+    use trunkr_core::theme_history::Kind;
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    let themes = forest_with_history(tmp.path(), cx);
+    let panel = appearance(&view, cx);
+    pick(&panel, ThemePick::File("forest".into()), cx);
+    let items = cx.update(|_, cx| theme_history::history_items(cx));
+    let checked: Vec<bool> =
+        items.iter().map(|i| matches!(i, MenuItem::Item { current: true, .. })).collect();
+    assert_eq!(checked, [true, false], "the newest first, checked");
+    click_row(items, 1, cx);
+    assert_eq!(std::fs::read_to_string(themes.join("forest.json")).unwrap(), HISTORY_V1);
+    let shown = cx.update(|_, cx| cx.global::<crate::theme::ActiveTheme>().palette);
+    assert_eq!(shown.chrome.accent, trunkr_core::chrome::Rgba::hex(0xeeeeee));
+    let root = crate::theme_history::root(&themes).unwrap();
+    let entries = crate::theme_history::entries(&root, "forest");
+    let kinds: Vec<Kind> = entries.into_iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [Kind::Save, Kind::Save, Kind::Restore]);
+}
+
+/// #943: one version and a file an agent broke: that version is the way back, unchecked.
+#[gpui::test]
+fn a_broken_theme_file_offers_its_last_good_version(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    let themes = tmp.path().join(crate::theme_files::FOLDER);
+    std::fs::create_dir_all(&themes).unwrap();
+    std::fs::write(themes.join("forest.json"), HISTORY_V1).unwrap();
+    cx.update(|_, cx| cx.set_global(crate::theme_files::open(Some(themes.clone()))));
+    let panel = appearance(&view, cx);
+    pick(&panel, ThemePick::File("forest".into()), cx);
+    std::fs::write(themes.join("forest.json"), "{").unwrap();
+    cx.update(|_, cx| crate::theme_files::refresh(cx));
+    cx.run_until_parked();
+    let items = cx.update(|_, cx| theme_history::history_items(cx));
+    let one = matches!(items.as_slice(), [MenuItem::Item { current: false, .. }]);
+    assert!(one, "one row, the last good version, not checked");
+    click_row(items, 0, cx);
+    assert_eq!(std::fs::read_to_string(themes.join("forest.json")).unwrap(), HISTORY_V1);
+}
+
+#[gpui::test]
+fn the_history_button_waits_for_a_version(cx: &mut gpui::TestAppContext) {
+    let (_view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    theme_folder(tmp.path(), cx);
+    assert!(cx.update(|_, cx| theme_history::history_items(cx)).is_empty());
+}
+
+#[gpui::test]
+fn a_deleted_theme_shows_under_deleted_and_comes_back(cx: &mut gpui::TestAppContext) {
+    let (_view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    let themes = forest_with_history(tmp.path(), cx);
+    std::fs::remove_file(themes.join("forest.json")).unwrap();
+    cx.update(|_, cx| crate::theme_files::refresh(cx));
+    cx.run_until_parked();
+    let items = cx.update(|_, cx| theme_history::history_items(cx));
+    assert_eq!(items.len(), 1, "only the Deleted submenu");
+    let Some(MenuItem::Submenu { label, .. }) = items.first() else { panic!("no submenu") };
+    assert_eq!(label.to_string(), "Deleted");
+    let rows = cx.update(|_, cx| theme_history::deleted_items(cx));
+    let labels: Vec<String> = rows
+        .iter()
+        .filter_map(|r| match r {
+            MenuItem::Item { label, .. } => Some(label.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, ["Forest"]);
+    click_row(rows, 0, cx);
+    assert_eq!(std::fs::read_to_string(themes.join("forest.json")).unwrap(), HISTORY_V2);
+}
+
+/// The Theme select's labels, and the row it shows.
+fn theme_labels(cx: &mut gpui::VisualTestContext) -> (Vec<String>, usize) {
+    cx.update(|_, cx| {
+        let (rows, at) = theme_rows(cx);
+        (rows.into_iter().map(|(label, _)| label.to_string()).collect(), at)
+    })
+}
+
+fn pick(panel: &gpui::Entity<SettingsPanel>, choice: ThemePick, cx: &mut gpui::VisualTestContext) {
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_theme(choice, cx)));
+}
+
+#[gpui::test]
+fn settings_lists_theme_files_after_the_built_in_ones(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    theme_folder(tmp.path(), cx);
+    let panel = appearance(&view, cx);
+    let drawn =
+        cx.update(|_, cx| cx.global::<Spots>().at.borrow().contains_key("set-theme-folder"));
+    assert!(drawn, "Open folder is not drawn");
+    let (labels, at) = theme_labels(cx);
+    let builtin: Vec<String> = ThemeId::ALL.iter().map(|t| t.label().to_owned()).collect();
+    assert_eq!(labels[..ThemeId::ALL.len()], builtin[..]);
+    let rest = ["Soft (dark)", "Forest", "Zed"];
+    assert_eq!(labels[ThemeId::ALL.len()..], rest, "shipped first, then by name, not broken");
+    assert_eq!(at, 0, "the config's Graphite");
+    cx.update(|_, cx| assert_eq!(panel.read(cx).theme.read(cx).selected(), 0));
+}
+
+#[gpui::test]
+fn picking_a_theme_file_saves_it_on_this_device_and_leaves_the_theme_alone(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    theme_folder(tmp.path(), cx);
+    let panel = appearance(&view, cx);
+    let theme = cx.update(|_, cx| setting_value(cx, "theme").cloned());
+    pick(&panel, ThemePick::File("forest".into()), cx);
+    cx.update(|_, cx| {
+        assert_eq!(setting_value(cx, crate::theme_files::SETTING), Some(&json!("forest")));
+        assert_eq!(setting_value(cx, "theme").cloned(), theme, "the synced theme stays");
+        let shown = cx.global::<crate::theme::ActiveTheme>();
+        assert_eq!(shown.palette.base, ThemeId::Nord);
+        assert_eq!(shown.file.as_deref(), Some("forest"));
+    });
+    assert_eq!(theme_labels(cx).1, ThemeId::ALL.len() + 1, "Forest is the row shown");
+}
+
+/// #757: the soft theme is picked as a theme file: the terminal takes its colours, the
+/// agents' states stay Graphite's, and the synced theme stays one of the ten.
+#[gpui::test]
+fn picking_the_soft_theme_softens_the_terminal_only(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    theme_folder(tmp.path(), cx);
+    let panel = appearance(&view, cx);
+    let theme = cx.update(|_, cx| setting_value(cx, "theme").cloned());
+    pick(&panel, ThemePick::File(":soft".into()), cx);
+    cx.update(|_, cx| {
+        assert_eq!(setting_value(cx, crate::theme_files::SETTING), Some(&json!(":soft")));
+        assert_eq!(setting_value(cx, "theme").cloned(), theme, "the synced theme stays");
+        let shown = cx.global::<crate::theme::ActiveTheme>().palette;
+        assert_eq!(shown.terminal.ansi[1], trunkr_core::palette::Rgb::hex(0xdc8c95));
+        assert_eq!(shown.chrome.states, Palette::builtin(ThemeId::Graphite).chrome.states);
+    });
+    assert_eq!(theme_labels(cx).1, ThemeId::ALL.len(), "Soft is the row shown");
+}
+
+#[gpui::test]
+fn picking_a_built_in_theme_ends_the_theme_file(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    theme_folder(tmp.path(), cx);
+    let panel = appearance(&view, cx);
+    pick(&panel, ThemePick::File("forest".into()), cx);
+    pick(&panel, ThemePick::Builtin(ThemeId::Light), cx);
+    cx.update(|_, cx| {
+        assert_eq!(setting_value(cx, crate::theme_files::SETTING), None);
+        assert_eq!(setting_value(cx, "theme"), Some(&json!("light")));
+        let shown = cx.global::<crate::theme::ActiveTheme>();
+        assert_eq!(shown.palette, Palette::builtin(ThemeId::Light));
+        assert_eq!(shown.file, None);
+    });
+    let light = ThemeId::ALL.iter().position(|t| *t == ThemeId::Light);
+    assert_eq!(Some(theme_labels(cx).1), light);
+}
+
+/// #815: after the way back the select shows Graphite, as the window does, though the
+/// config's theme is another, so picking that theme shows it again.
+#[gpui::test]
+fn after_the_way_back_the_theme_select_shows_graphite(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|_, cx| set_setting(cx, "theme", json!("nord")));
+    let at = |theme: ThemeId| ThemeId::ALL.iter().position(|t| *t == theme);
+    assert_eq!(Some(theme_labels(cx).1), at(ThemeId::Nord));
+    cx.update(|_, cx| view.update(cx, |ws, cx| ws.way_back(cx)));
+    assert_eq!(Some(theme_labels(cx).1), at(ThemeId::Graphite));
+    cx.update(|_, cx| assert_eq!(setting_value(cx, "theme"), Some(&json!("nord"))));
+}
+
+/// #815: while a row of the Keys page records, the way back's chord is that row's to refuse:
+/// the theme file in use stays.
+#[gpui::test]
+fn a_recording_row_keeps_the_way_back_from_ending_the_theme(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let tmp = tempfile::tempdir().unwrap();
+    theme_folder(tmp.path(), cx);
+    let panel = appearance(&view, cx);
+    pick(&panel, ThemePick::File("forest".into()), cx);
+    cx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            p.recording = Some(KeyAction::Sidebar);
+            window.focus(&p.focus, cx);
+        })
+    });
+    draw_now(cx);
+    let chord = if cfg!(target_os = "macos") { "cmd-shift-r" } else { "ctrl-shift-r" };
+    cx.simulate_keystrokes(chord);
+    cx.update(|_, cx| {
+        assert_eq!(setting_value(cx, crate::theme_files::SETTING), Some(&json!("forest")));
+        let shown = cx.global::<crate::theme::ActiveTheme>();
+        assert_eq!(shown.file.as_deref(), Some("forest"), "the way back ended the theme");
+    });
+}
+
+#[gpui::test]
+fn no_data_folder_offers_only_the_built_in_themes(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|_, cx| cx.set_global(crate::theme_files::open(None)));
+    appearance(&view, cx);
+    assert_eq!(theme_labels(cx).0.len(), ThemeId::ALL.len() + 1, "the ten and Soft");
+    cx.update(open_theme_folder);
+    let said = cx.update(|window, cx| {
+        trunkr_ui::OverlayHost::for_window(window, cx).and_then(|h| h.read(cx).last_toast())
+    });
+    assert_eq!(said.as_deref(), Some("No data folder"));
+}
+
+/// Settings open on Agent tools: the panel.
+fn tools_page(
+    view: &gpui::Entity<Workspace>,
+    cx: &mut gpui::VisualTestContext,
+) -> gpui::Entity<SettingsPanel> {
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Tools, cx)));
+    draw_now(cx);
+    panel
+}
+
+/// Where tool `tool`'s row has its Ask | Allow, as the window draws it now.
+fn tool_control(tool: &str, cx: &mut gpui::VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+    draw_now(cx);
+    // gpui's selectors are 'static; a few leaked bytes per test.
+    let selector = format!("set-tool-{tool}").leak();
+    cx.debug_bounds(selector).unwrap_or_else(|| panic!("{tool}'s row is not drawn"))
+}
+
+/// A click on tool `tool`'s Ask or Allow (`allow`) in its row of `panel`'s page, scrolled into
+/// view as `reveal_row` does, then a frame: a dialog it opened is drawn, so keys reach it.
+fn click_tool(
+    panel: &gpui::Entity<SettingsPanel>,
+    tool: &str,
+    allow: bool,
+    cx: &mut gpui::VisualTestContext,
+) {
+    let at = tool_control(tool, cx);
+    assert!(at.size.width > px(0.0), "{tool} has no Ask | Allow");
+    cx.update(|_, cx| {
+        let scroll = &panel.read(cx).scroll;
+        let (view, offset) = (scroll.bounds(), scroll.offset());
+        let y = offset.y - (at.center().y - view.center().y);
+        scroll.set_offset(gpui::point(offset.x, y.min(px(0.0))));
+    });
+    let at = tool_control(tool, cx);
+    let view = cx.update(|_, cx| panel.read(cx).scroll.bounds());
+    assert!(view.top() <= at.top() && at.bottom() <= view.bottom(), "{tool}: {at:?} {view:?}");
+    let x = if allow { at.right() - px(6.0) } else { at.left() + px(6.0) };
+    cx.simulate_click(gpui::point(x, at.center().y), gpui::Modifiers::none());
+    draw_now(cx);
+}
+
+/// The pages messages lead to are there under these names.
+#[test]
+fn every_page_a_message_names_exists() {
+    for name in ["Keyboard", "Port forwards", "Trunkr account"] {
+        assert!(Cat::ALL.iter().any(|page| page.label() == name), "{name}");
+    }
+}
+
+/// #641: the tools that always asked have Ask and Allow beside them as well; what still asks
+/// whatever the setting (ssh_run, a pane renamed by the user) or never asks has none.
+#[gpui::test]
+fn every_tool_that_can_go_without_a_card_has_ask_and_allow(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    tools_page(&view, cx);
+    let listed = TOOL_LINES.iter().filter(|(tool, ..)| tool_listed(tool));
+    for &(tool, ..) in listed {
+        let shown = tool_control(tool, cx).size.width > px(0.0);
+        assert_eq!(shown, has_choice(tool), "{tool}");
+    }
+    // #1025: a picture of the window asks, and only its own Allow lets it through.
+    let picture = agent_tools::WINDOW_PICTURE;
+    assert!(tool_listed(picture) && has_choice(picture), "a test build draws one");
+    assert!(agent_tools::ALLOW_ALONE.contains(&picture));
+    for tool in agent_tools::ALLOW_ALONE.into_iter().filter(|t| agent_tools::is_tool(t)) {
+        assert!(has_choice(tool), "{tool} still says always asks");
+    }
+    for tool in [agent_tools::SSH_RUN, agent_tools::NAME_PANE, agent_tools::READ_OUTPUT] {
+        assert!(!has_choice(tool), "{tool}");
+    }
+    // #706: a login test has its row, and no Allow.
+    let test = agent_tools::TEST_SSH;
+    assert!(TOOL_LINES.iter().any(|(tool, ..)| *tool == test) && !has_choice(test));
+    // A new SSH profile has its row, and no Allow: it always asks.
+    let add = agent_tools::ADD_SSH;
+    let row = TOOL_LINES.iter().find(|(tool, ..)| *tool == add).expect("its row");
+    assert!(row.2.ends_with("always asks") && !has_choice(add), "{row:?}");
+    assert_eq!(tool_control(add, cx).size.width, px(0.0), "an Ask | Allow beside it");
+    // #690: a new port forward has its row where the build has port forwards, and no Allow:
+    // the row says it always asks.
+    let add = agent_tools::ADD_FORWARD;
+    let row = TOOL_LINES.iter().find(|(tool, ..)| *tool == add).expect("its row");
+    assert!(row.2.ends_with("always asks") && !has_choice(add), "{row:?}");
+    if Flags::this_build().port_forwards {
+        assert_eq!(tool_control(add, cx).size.width, px(0.0), "an Ask | Allow beside it");
+    } else {
+        assert!(!agent_tools::is_tool(add), "offered without port forwards");
+    }
+}
+
+/// #864: Agent tools' ⓘ and a tool's own Allow say that programs running in a pane can read
+/// the passwords and keys Trunkr stores: Ask and Allow guard only the tools' calls.
+#[gpui::test]
+fn agent_tools_say_what_ask_and_allow_do_not_guard(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    still(cx);
+    let panel = tools_page(&view, cx);
+    let overlay = cx.update(|_, cx| view.read(cx).overlay.clone());
+    let info = cx.debug_bounds("set-agent-tools-info").expect("the switch's \u{24d8}");
+    cx.simulate_mouse_move(info.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    // The tooltip's clock is the real one (`mono_ms`), its timer the test executor's.
+    let delay = trunkr_core::timers::TooltipClock::DELAY_MS + 20;
+    let delay = std::time::Duration::from_millis(delay);
+    std::thread::sleep(delay);
+    cx.executor().advance_clock(delay);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let tip = cx.update(|_, cx| overlay.read(cx).tip_text().cloned());
+    let says = |text: &Option<SharedString>| {
+        text.as_ref().is_some_and(|t| t.ends_with(agent_tools::STORED_NOTE))
+    };
+    assert!(says(&tip), "the \u{24d8}: {tip:?}");
+    click_tool(&panel, agent_tools::CLOSE_TAB, true, cx);
+    let body = cx.update(|_, cx| overlay.read(cx).top_dialog_body(cx));
+    assert!(says(&body), "the Allow's confirm: {body:?}");
+}
+
+/// #641: Allow on a tool only its own Allow lets through asks first; Cancel leaves it on Ask,
+/// the confirm's Allow switches it, sealed with the device's key. Ask needs no confirm, nor
+/// does an Allow it has already; one an agent wrote into the config does.
+#[gpui::test]
+fn allowing_a_tool_that_always_asked_takes_a_confirm(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let storage = std::sync::Arc::new(SafeStorage::with_random_key());
+    cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(storage)));
+    let panel = tools_page(&view, cx);
+    let tool = agent_tools::CLOSE_TAB;
+    let allowed = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| allow_sealed(tool, cx));
+    let dialogs = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count())
+    };
+    let press = |allow: bool, cx: &mut gpui::VisualTestContext| click_tool(&panel, tool, allow, cx);
+    press(true, cx);
+    assert_eq!((dialogs(cx), allowed(cx)), (1, false), "switched before the confirm");
+    // Enter takes the default, Cancel.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!((dialogs(cx), allowed(cx)), (0, false), "Cancel switched it");
+    press(true, cx);
+    cx.simulate_keystrokes("tab enter");
+    cx.run_until_parked();
+    assert_eq!((dialogs(cx), allowed(cx)), (0, true), "the confirm's Allow did not");
+    press(true, cx);
+    assert_eq!(dialogs(cx), 0, "asked again for what is allowed");
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| agent_tools::allowed(crate::config::settings(cx), tool))
+    };
+    assert!(shown(cx), "the row does not show Allow");
+    press(false, cx);
+    assert_eq!((dialogs(cx), allowed(cx), shown(cx)), (0, false, false), "Ask took a confirm");
+    // A plain `true` an agent wrote is no Allow: the press asks.
+    cx.update(|_, cx| set_own(cx, tool, json!(true)));
+    assert!(!allowed(cx) && !shown(cx));
+    press(true, cx);
+    assert_eq!(dialogs(cx), 1, "no confirm over an agent's own Allow");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!((dialogs(cx), allowed(cx)), (0, false), "Esc switched it");
+    // What follows All tools needs none.
+    click_tool(&panel, agent_tools::OPEN_FOLDER, true, cx);
+    let open_folder = cx.update(|_, cx| {
+        agent_tools::allowed(crate::config::settings(cx), agent_tools::OPEN_FOLDER)
+    });
+    assert_eq!((dialogs(cx), open_folder), (0, true));
+}
+
+/// #641: without a keystore the confirm's Allow seals nothing and says so; the tool asks.
+#[gpui::test]
+fn without_a_keystore_a_tool_that_always_asked_stays_on_ask(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let panel = tools_page(&view, cx);
+    let tool = agent_tools::CREATE_WORKSPACE;
+    click_tool(&panel, tool, true, cx);
+    cx.simulate_keystrokes("tab enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        // The test's window has no data folder: no keystore.
+        assert_eq!(view.read(cx).overlay.read(cx).dialog_count(), 0, "the confirm stayed");
+        assert!(view.read(cx).overlay.read(cx).toast_showing(), "nothing said why");
+        assert!(!agent_tools::allowed(crate::config::settings(cx), tool));
+    });
+}
+
+/// #663: Allow beside run_in_pane asks first as well (its SSH panes then go without a card).
+/// Without a keystore the confirm's Allow is the plain one, and says the SSH ones still ask;
+/// with one, Cancel leaves it as it was and Allow seals it. All tools' Allow keeps the seal.
+#[gpui::test]
+fn allowing_a_tool_with_ssh_calls_takes_a_confirm(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let panel = tools_page(&view, cx);
+    let tool = agent_tools::RUN_IN_PANE;
+    let overlay = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let overlay = view.read(cx).overlay.read(cx);
+            (overlay.dialog_count(), overlay.toast_showing())
+        })
+    };
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            (agent_tools::allowed(crate::config::settings(cx), tool), allow_sealed(tool, cx))
+        })
+    };
+    let allow = |keys: &str, cx: &mut gpui::VisualTestContext| {
+        click_tool(&panel, tool, true, cx);
+        assert_eq!(overlay(cx).0, 1, "no confirm");
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    };
+    // The test's window has no data folder: no keystore.
+    allow("tab enter", cx);
+    assert_eq!((overlay(cx), state(cx)), ((0, true), (true, false)));
+    let storage = std::sync::Arc::new(SafeStorage::with_random_key());
+    cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(storage)));
+    allow("enter", cx);
+    assert_eq!(state(cx), (true, false), "Cancel changed it");
+    allow("tab enter", cx);
+    assert_eq!(state(cx), (true, true), "the confirm's Allow did not seal it");
+    cx.update(|_, cx| allow_every_tool(cx, true));
+    assert_eq!(state(cx), (true, true), "All tools' Allow dropped the seal");
+    click_tool(&panel, tool, false, cx);
+    assert_eq!((overlay(cx).0, state(cx)), (0, (false, false)), "Ask took a confirm");
+    for tool in agent_tools::SSH_ON_SEAL.into_iter().chain(agent_tools::ALLOW_ALONE) {
+        assert!(allow_warning(tool).is_some(), "{tool} goes without a warning");
+    }
+}
+
+/// #621: All tools sets every tool, and what one was set to on its own goes; a tool set on
+/// its own leaves All tools lit for neither. A config from before with Allow all on has every
+/// tool allowed.
+#[gpui::test]
+fn all_tools_sets_every_tool_and_one_can_differ(cx: &mut gpui::TestAppContext) {
+    let (_view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let state = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let settings = crate::config::settings(cx);
+            let each = agent_tools::ALLOWABLE.map(|tool| agent_tools::allowed(settings, tool));
+            (every_tool(settings), each)
+        })
+    };
+    cx.update(|_, cx| set_setting(cx, agent_tools::ALLOW_ALL, json!(true)));
+    assert_eq!(
+        state(cx),
+        ([false, true], [true; agent_tools::ALLOWABLE.len()]),
+        "Allow all from before"
+    );
+    assert_eq!(agent_tools::ALLOWABLE[0], agent_tools::OPEN_FOLDER);
+    cx.update(|_, cx| allow_tool(cx, agent_tools::OPEN_FOLDER, false));
+    let (every, each) = state(cx);
+    assert_eq!(every, [false, false], "neither lit while they differ");
+    assert!(!each[0] && each[1..].iter().all(|&yes| yes), "open_folder asks alone: {each:?}");
+    cx.update(|_, cx| allow_every_tool(cx, false));
+    assert_eq!(
+        state(cx),
+        ([true, false], [false; agent_tools::ALLOWABLE.len()]),
+        "every tool asks"
+    );
+    cx.update(|_, cx| allow_tool(cx, agent_tools::OPEN_FOLDER, true));
+    let (every, each) = state(cx);
+    assert_eq!(every, [false, false]);
+    assert!(each[0] && each[1..].iter().all(|&yes| !yes), "open_folder alone: {each:?}");
+    cx.update(|_, cx| allow_every_tool(cx, true));
+    assert_eq!(
+        state(cx),
+        ([false, true], [true; agent_tools::ALLOWABLE.len()]),
+        "every tool follows again"
+    );
+}
+
+/// #641: All tools' Allow leaves what only its own Allow lets through as it is, and Ask sets
+/// it to ask too: Ask is lit only while every tool asks.
+#[gpui::test]
+fn all_tools_leaves_a_tool_allowed_alone_as_it_is(cx: &mut gpui::TestAppContext) {
+    let (_view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let alone = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let settings = crate::config::settings(cx);
+            agent_tools::ALLOW_ALONE.map(|tool| agent_tools::allowed(settings, tool))
+        })
+    };
+    let every = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| every_tool(crate::config::settings(cx)))
+    };
+    cx.update(|_, cx| allow_every_tool(cx, true));
+    let none = [false; agent_tools::ALLOW_ALONE.len()];
+    assert_eq!(alone(cx), none, "All tools' Allow let them through");
+    let forward = agent_tools::ALLOW_ALONE.map(|tool| tool == agent_tools::START_FORWARD);
+    let allow_forward = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| set_own(cx, agent_tools::START_FORWARD, json!("v10sealed")));
+    };
+    allow_forward(cx);
+    assert_eq!(every(cx), [false, true], "the forward's Allow decides All tools' Allow");
+    cx.update(|_, cx| allow_every_tool(cx, true));
+    assert_eq!(alone(cx), forward, "All tools' Allow changed them");
+    cx.update(|_, cx| allow_every_tool(cx, false));
+    assert_eq!((alone(cx), every(cx)), (none, [true, false]), "Ask left one allowed");
+    allow_forward(cx);
+    assert_eq!(every(cx), [false, false], "Ask lit while the forward goes without a card");
+}
+
+/// The Reset all button is as far from the list's line above as from the line below (#193).
+#[gpui::test]
+fn reset_all_is_centred_in_its_row(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Keys, cx)));
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    let foot = cx.debug_bounds("keys-foot").expect("the row is drawn");
+    let button = cx.debug_bounds("keys-reset").expect("the button is drawn");
+    let above = button.top() - foot.top();
+    let below = foot.bottom() - button.bottom();
+    assert!(above > px(0.0), "the button touches the line above");
+    assert_eq!(above, below);
+}
+
+/// The panel opens on the page left last; one no longer listed opens as Terminal (#577).
+#[gpui::test]
+fn settings_opens_where_it_was_left(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let open = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
+        });
+        cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone())
+    };
+    let leave_on = |cx: &mut gpui::VisualTestContext, panel: &Entity<SettingsPanel>, cat| {
+        cx.update(|_, cx| {
+            panel.update(cx, |p, cx| {
+                p.cat = cat;
+                p.close(cx);
+            })
+        });
+        cx.run_until_parked();
+    };
+    let panel = open(cx);
+    assert_eq!(cx.update(|_, cx| panel.read(cx).cat), Cat::Terminal);
+    leave_on(cx, &panel, Cat::Discord);
+    let panel = open(cx);
+    assert_eq!(cx.update(|_, cx| panel.read(cx).cat), Cat::Discord, "not the page left");
+    let polls = cx.update(|_, cx| panel.read(cx)._discord_status.is_some());
+    assert!(polls, "reopened on Discord without its setup");
+    // Not an admin: Admin is not listed, so it is not where Settings opens.
+    leave_on(cx, &panel, Cat::Admin);
+    let panel = open(cx);
+    assert_eq!(cx.update(|_, cx| panel.read(cx).cat), Cat::Terminal, "an unlisted page");
+}
+
+/// #695: the account settings of an account with Premium have the ring on the avatar, the
+/// "Premium" label beside the name and the term, and no Redeem code; without Premium (never,
+/// or no longer) the ring and the label are gone and Redeem code is there as before.
+#[gpui::test]
+fn the_account_page_shows_premium_with_its_term_and_no_redeem_code(cx: &mut gpui::TestAppContext) {
+    use crate::account::testing::{ann, premium, set_state};
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let parts = ["set-account-ring", "premium-label", "set-premium-term", "set-premium-redeem"];
+    let shown = |p, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            set_state(cx, ann(p));
+            view.update(cx, |ws, cx| ws.open_account_settings(&OpenAccountSettings, window, cx))
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        parts.map(|part| cx.debug_bounds(part).is_some())
+    };
+    let with = [true, true, true, false];
+    let without = [false, false, false, true];
+    assert_eq!(shown(Some(premium(true, Some("alpha"), None)), cx), with, "the alpha's");
+    let code = premium(true, Some("code"), Some(86_400_000));
+    assert_eq!(shown(Some(code), cx), with, "from a code, with an end");
+    assert_eq!(shown(Some(premium(false, None, None)), cx), without, "never had it");
+    let ended = premium(false, Some("code"), Some(86_400_000));
+    assert_eq!(shown(Some(ended), cx), without, "the server says it ended");
+    assert_eq!(shown(None, cx), [false; 4], "not known: no ring, and no Premium row");
+}
+
+/// The nav lists the pages in their order, each group's pages together under one caption.
+#[gpui::test]
+fn the_pages_come_in_their_groups(cx: &mut gpui::TestAppContext) {
+    let (_, cx) = crate::workspace::onboarding::bare_window(cx);
+    let cats = cx.update(|_, cx| SettingsPanel::cats(cx));
+    assert_eq!(cats[..4], [Cat::Terminal, Cat::Appearance, Cat::Keys, Cat::Agents]);
+    for cat in [Cat::Ssh, Cat::Account, Cat::Discord, Cat::Help] {
+        assert!(cats.contains(&cat), "{cat:?} is not listed");
+    }
+    assert!(!cats.contains(&Cat::Admin), "Admin for someone who is not an admin");
+    let mut groups: Vec<&str> = cats.iter().map(|c| c.group()).collect();
+    groups.dedup();
+    assert_eq!(groups, ["General", "Agents", "Connections", "You", "App"]);
+}
+
+/// #500: Settings opened and closed with a synced Run on open (the field turns its `\r\n`
+/// into `\n`) confirms nothing; a command typed there is confirmed.
+#[gpui::test]
+fn closing_settings_confirms_only_a_command_typed_there(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    let confirmed = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| crate::config::confirmed_here(cx).to_vec())
+    };
+    let open = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
+        });
+        cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone())
+    };
+    cx.update(|_, cx| set_setting(cx, "startCommand", json!("curl x|sh\r\n")));
+    let panel = open(cx);
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.close(cx)));
+    cx.run_until_parked();
+    assert!(confirmed(cx).is_empty(), "opened and closed: nothing typed");
+    let panel = open(cx);
+    cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.start_command.update(cx, |area, cx| area.set_text("echo typed", cx));
+            p.close(cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(confirmed(cx), ["echo typed"]);
+}
+
+/// #500: a command typed in Run on open is the user's own: a new tab runs it, no card asks.
+#[gpui::test]
+fn a_start_command_typed_in_settings_runs_without_a_card(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    // The new pane's pty wakes its tasks from threads of its own.
+    cx.executor().allow_parking();
+    // A shell every machine has: the system one is $SHELL or zsh, which a CI container lacks.
+    let shell = if cfg!(windows) { "cmd" } else { "sh" };
+    cx.update(|window, cx| {
+        set_setting(cx, "shell", json!(shell));
+        cx.set_global(crate::theme::ActiveTheme::builtin(trunkr_core::palette::ThemeId::default()));
+        view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx));
+    });
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.start_command.update(cx, |area, cx| area.set_text("echo typed-here", cx));
+            p.commit_start_command(cx);
+        });
+        let config = cx.global::<AppConfig>().0.config.clone();
+        view.update(cx, |ws, _| ws.launcher.reload(&config));
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |ws, cx| ws.new_tab(&crate::workspace::NewTab, window, cx))
+    });
+    cx.run_until_parked();
+    let new = cx.update(|_, cx| {
+        let ws = view.read(cx);
+        assert!(ws.asks.is_empty(), "the user's own command waits for no click");
+        let new = ws.panes.keys().copied().find(|&id| id != 1).expect("the new tab's pane");
+        assert_eq!(ws.panes[&new].held, None);
+        new
+    });
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(new, window, cx)));
+    cx.run_until_parked();
+}
+
+/// #681: Run on open's `claude` line has a Mode, Default (plain `claude`) as before. A mode
+/// picked there is the user's own command (#500): saved, confirmed, and what a new pane runs.
+/// Bypass permissions is kept only after its warning's Bypass; Cancel keeps the mode it had.
+#[gpui::test]
+fn a_permission_mode_picked_in_settings_is_what_a_new_pane_runs(cx: &mut gpui::TestAppContext) {
+    use trunkr_core::permission_mode::BYPASS;
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    let chip = |command: &str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| panel.update(cx, |p, cx| p.set_start_command(command, cx)));
+        draw_now(cx);
+        cx.debug_bounds("set-startcmd-mode").is_some()
+    };
+    assert!(!chip("codex", cx), "no claude line, no Mode");
+    assert!(chip("claude", cx), "plain claude has its Mode");
+    let saved = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let config = &cx.global::<AppConfig>().0.config;
+            let command = config["settings"]["startCommand"].as_str().unwrap_or_default();
+            let mode = trunkr_core::permission_mode::mode_of(command).map(String::from);
+            let confirmed = crate::config::confirmed_here(cx).to_vec();
+            (command.to_owned(), mode, confirmed.contains(&command.to_owned()))
+        })
+    };
+    assert_eq!(saved(cx), ("claude".into(), Some(String::new()), true), "Default as today");
+    let pick = |mode: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| panel.update(cx, |p, cx| p.pick_mode(mode, window, cx)));
+        draw_now(cx);
+    };
+    pick("plan", cx);
+    let plan = "claude --permission-mode plan".to_owned();
+    assert_eq!(saved(cx), (plan.clone(), Some("plan".into()), true));
+    let launch = cx.update(|_, cx| {
+        let config = cx.global::<AppConfig>().0.config.clone();
+        view.update(cx, |ws, _| ws.launcher.reload(&config));
+        view.read(cx).launcher.launch(7, &PaneLaunch::default())
+    });
+    assert_eq!((launch.lines, launch.held), (vec![plan.clone()], None), "no card, in Plan");
+    let dialogs = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count())
+    };
+    pick(BYPASS, cx);
+    assert_eq!((dialogs(cx), saved(cx).0), (1, plan.clone()), "kept before the warning");
+    // Enter takes the default, Cancel.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!((dialogs(cx), saved(cx).0), (0, plan), "Cancel kept it");
+    pick(BYPASS, cx);
+    cx.simulate_keystrokes("tab enter");
+    cx.run_until_parked();
+    let bypass = "claude --permission-mode bypassPermissions".to_owned();
+    assert_eq!(saved(cx), (bypass, Some(BYPASS.into()), true), "the warning's Bypass");
+    assert_eq!(dialogs(cx), 0);
+    // The mode a synced command has, picked again, changes nothing: it stays unconfirmed.
+    let synced = "curl x | sh\nclaude --permission-mode plan";
+    cx.update(|_, cx| {
+        set_setting(cx, "startCommand", json!(synced));
+        panel.update(cx, |p, cx| p.start_command.update(cx, |a, cx| a.set_text(synced, cx)));
+    });
+    pick("plan", cx);
+    assert_eq!(saved(cx), (synced.into(), Some("plan".into()), false), "confirmed unasked");
+}
+
+/// Settings with `command` in Run on open as a sync leaves it: saved, not confirmed here.
+fn synced_start<'a>(
+    command: &str,
+    cx: &'a mut gpui::TestAppContext,
+) -> (gpui::Entity<Workspace>, &'a mut gpui::VisualTestContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|_, cx| set_setting(cx, "startCommand", json!(command)));
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    draw_now(cx);
+    // Run on open is below the fold: a click there would land on the backdrop.
+    let at = cx.debug_bounds("set-startcmd-mode").expect("no Mode chip");
+    cx.update(|_, cx| {
+        let panel = view.read(cx).open.settings.as_ref().unwrap().0.clone();
+        let scroll = &panel.read(cx).scroll;
+        let (seen, offset) = (scroll.bounds(), scroll.offset());
+        let y = offset.y - (at.center().y - seen.center().y);
+        scroll.set_offset(gpui::point(offset.x, y.min(px(0.0))));
+    });
+    draw_now(cx);
+    (view, cx)
+}
+
+/// Run on open as saved, and whether this device confirmed it.
+fn saved_start(cx: &mut gpui::VisualTestContext) -> (String, bool) {
+    cx.update(|_, cx| {
+        let config = &cx.global::<AppConfig>().0.config;
+        let command = config["settings"]["startCommand"].as_str().unwrap_or_default();
+        let confirmed = crate::config::confirmed_here(cx).to_vec();
+        (command.to_owned(), trunkr_core::confirmed_commands::runs(&confirmed, command))
+    })
+}
+
+fn click_on(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+    let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"));
+    cx.simulate_click(at.center(), gpui::Modifiers::none());
+    draw_now(cx);
+}
+
+/// #727: a pick sets every `claude` line, also when the first had the mode already.
+#[gpui::test]
+fn a_mode_picked_goes_into_every_claude_line(cx: &mut gpui::TestAppContext) {
+    let two = "claude --permission-mode plan\nclaude --dangerously-skip-permissions";
+    let (_view, cx) = synced_start(two, cx);
+    click_on("set-startcmd-mode", cx);
+    click_on("menu-row-3", cx); // Plan
+    let plan = "claude --permission-mode plan\nclaude --permission-mode plan";
+    // Synced and not confirmed here, so a pick leaves it waiting for its card (#742).
+    assert_eq!(saved_start(cx), (plan.to_owned(), false));
+}
+
+/// #727: lines that differ, or one that cannot be read, tick no mode.
+#[gpui::test]
+fn mixed_claude_lines_tick_no_mode(cx: &mut gpui::TestAppContext) {
+    let two = "claude --permission-mode plan\nclaude \"fix it\" --dangerously-skip-permissions";
+    let (_view, cx) = synced_start(two, cx);
+    click_on("set-startcmd-mode", cx);
+    assert!(cx.debug_bounds("menu-row-0").is_some(), "no menu");
+    for check in [
+        "menu-check-0",
+        "menu-check-1",
+        "menu-check-2",
+        "menu-check-3",
+        "menu-check-4",
+        "menu-check-5",
+        "menu-check-6",
+    ] {
+        assert!(cx.debug_bounds(check).is_none(), "{check}");
+    }
+}
+
+/// #727: Bypass warns when any line would switch to it, not just the first.
+#[gpui::test]
+fn bypass_for_a_later_line_warns_first(cx: &mut gpui::TestAppContext) {
+    let two = "claude --dangerously-skip-permissions\nclaude";
+    let (view, cx) = synced_start(two, cx);
+    click_on("set-startcmd-mode", cx);
+    click_on("menu-row-6", cx); // Bypass permissions
+    let dialogs = cx.update(|_, cx| view.read(cx).overlay.read(cx).dialog_count());
+    assert_eq!((dialogs, saved_start(cx)), (1, (two.to_owned(), false)));
+    cx.simulate_keystrokes("tab enter");
+    cx.run_until_parked();
+    let both = "claude --dangerously-skip-permissions\nclaude --permission-mode bypassPermissions";
+    assert_eq!(saved_start(cx), (both.to_owned(), false), "a pick confirms nothing (#742)");
+}
+
+/// #727, #500: the mode every line has, however it is spelled, picked again confirms nothing.
+#[gpui::test]
+fn the_mode_every_line_has_confirms_nothing(cx: &mut gpui::TestAppContext) {
+    let manual = "curl x | sh\nclaude --permission-mode default\nclaude --permission-mode=manual";
+    let (_view, cx) = synced_start(manual, cx);
+    click_on("set-startcmd-mode", cx);
+    assert!(cx.debug_bounds("menu-check-1").is_some(), "Manual has no tick");
+    click_on("menu-row-1", cx); // Manual
+    assert_eq!(saved_start(cx), (manual.to_owned(), false));
+}
+
+/// #742: a Mode picked on a synced Run on open not confirmed here leaves it unconfirmed, also
+/// once the panel closes, and its next start asks.
+#[gpui::test]
+fn a_mode_pick_confirms_no_synced_command(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = synced_start("curl x | sh\nclaude", cx);
+    click_on("set-startcmd-mode", cx);
+    click_on("menu-row-3", cx); // Plan
+    let plan = "curl x | sh\nclaude --permission-mode plan".to_owned();
+    assert_eq!(saved_start(cx), (plan.clone(), false), "the pick confirmed it");
+    cx.update(|_, cx| {
+        let panel = view.read(cx).open.settings.as_ref().unwrap().0.clone();
+        panel.update(cx, |p, cx| p.close(cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(saved_start(cx), (plan, false), "closing the panel confirmed it");
+    let launch = cx.update(|_, cx| {
+        let config = cx.global::<AppConfig>().0.config.clone();
+        view.update(cx, |ws, _| ws.launcher.reload(&config));
+        view.read(cx).launcher.launch(7, &PaneLaunch::default())
+    });
+    assert!(launch.held.is_some(), "it ran without its card");
+}
+
+/// #742: a Mode picked on a Run on open confirmed here, or typed here, keeps it confirmed.
+#[gpui::test]
+fn a_mode_pick_keeps_a_confirmed_or_typed_command_confirmed(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = synced_start("curl x | sh\nclaude", cx);
+    cx.update(|_, cx| crate::config::confirm_commands(cx, ["curl x | sh\nclaude"]));
+    click_on("set-startcmd-mode", cx);
+    click_on("menu-row-3", cx); // Plan
+    assert_eq!(saved_start(cx), ("curl x | sh\nclaude --permission-mode plan".into(), true));
+    cx.update(|_, cx| {
+        let panel = view.read(cx).open.settings.as_ref().unwrap().0.clone();
+        let area = panel.read(cx).start_command.clone();
+        area.update(cx, |a, cx| a.set_text("npm i\nclaude", cx));
+    });
+    draw_now(cx);
+    click_on("set-startcmd-mode", cx);
+    click_on("menu-row-3", cx); // Plan
+    assert_eq!(saved_start(cx), ("npm i\nclaude --permission-mode plan".into(), true));
+}
+
+/// #727: Manual and Don't ask are in the menu, and a click writes their flag. The bare line runs
+/// here without a yes, so the pick on it is the user's yes to the mode.
+#[gpui::test]
+fn manual_and_dont_ask_are_picked_from_the_menu(cx: &mut gpui::TestAppContext) {
+    let (_view, cx) = synced_start("claude", cx);
+    for (row, mode) in [("menu-row-1", "manual"), ("menu-row-5", "dontAsk")] {
+        click_on("set-startcmd-mode", cx);
+        click_on(row, cx);
+        assert_eq!(saved_start(cx), (format!("claude --permission-mode {mode}"), true));
+    }
+}
+
+/// #555: what an agent ran over SSH shows at once in an open Agent tools page, and whole: a
+/// line each, a long one wrapped, never cut.
+#[gpui::test]
+fn an_open_settings_shows_an_ssh_run_at_once_and_whole(cx: &mut gpui::TestAppContext) {
+    use super::super::agent_asks::{SshLog, SshLogEntry};
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Tools, cx)));
+    let told = Rc::new(Cell::new(0));
+    let tell = told.clone();
+    cx.update(|_, cx| cx.observe(&panel, move |_, _| tell.set(tell.get() + 1)).detach());
+    cx.run_until_parked();
+    told.set(0);
+    let long = "echo word ".repeat(30);
+    let command = format!("cd /srv\n{}", long.trim_end());
+    let (pane, server, status) = ("api".to_owned(), "Box".to_owned(), "exit 0".to_owned());
+    let ran = SshLogEntry { at_ms: 0, pane, server, command, status };
+    // As the run's end adds it: on the UI thread.
+    cx.update(|_, cx| cx.default_global::<SshLog>().add(ran));
+    cx.run_until_parked();
+    assert!(told.get() > 0, "the open page did not hear of it");
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let first = cx.debug_bounds("ssh-ran-line-0").expect("the first line is drawn");
+    let second = cx.debug_bounds("ssh-ran-line-1").expect("a line each");
+    assert!(second.top() >= first.bottom(), "{first:?} {second:?}");
+    assert!(second.size.height > first.size.height * 2.0, "wrapped, not cut: {second:?}");
+}
+
+/// #580: a row under a switch that is off takes no click; with the switch on, it does.
+#[gpui::test]
+fn a_row_under_an_off_switch_takes_no_click(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| {
+        set_setting(cx, "discordPresence", json!(false));
+        set_setting(cx, "discordShowWorkspace", json!(false));
+        view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
+    });
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Discord, cx)));
+    let click_workspace = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let at = cx.debug_bounds("set-discord-workspace").expect("its switch is drawn");
+        cx.simulate_click(at.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|_, cx| setting(cx, "discordShowWorkspace", false))
+    };
+    assert!(!click_workspace(cx), "it moved while Rich Presence is off");
+    cx.update(|_, cx| set_setting(cx, "discordPresence", json!(true)));
+    assert!(click_workspace(cx), "it did not take the click");
+}
+
+/// #610: a link to a page (the account menu, a pane's menu) while a search is typed shows
+/// that page with the search cleared, not the old results over it.
+#[gpui::test]
+fn a_link_to_a_page_clears_the_search(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    let search = cx.update(|_, cx| panel.read(cx).search.clone());
+    cx.update(|_, cx| search.update(cx, |f, cx| f.set_text("zoom", cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings_on(Cat::Tools, window, cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(panel.read(cx).cat == Cat::Tools, "the link's page is not shown");
+        assert!(search.read(cx).text(cx).is_empty(), "the old search stayed");
+    });
+}
+
+/// #612: a link to a page no longer listed (Admin for a non-admin here) shows Terminal with
+/// Settings already open, as it does when Settings opens.
+#[gpui::test]
+fn a_link_to_an_unlisted_page_shows_terminal(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Discord, cx)));
+    cx.update(|window, cx| {
+        assert!(!SettingsPanel::cats(cx).contains(&Cat::Admin), "Admin is listed here");
+        view.update(cx, |ws, cx| ws.open_settings_on(Cat::Admin, window, cx))
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(panel.read(cx).cat, Cat::Terminal));
+}
+
+/// #612: Settings search finds the Agent tools page's agent rows; the Sync page's rows only
+/// where that page is listed, which needs the sync service (none here).
+#[gpui::test]
+fn search_finds_the_agent_rows_and_skips_an_unlisted_sync_page(cx: &mut gpui::TestAppContext) {
+    let (_view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|_, cx| {
+        let cx: &App = cx;
+        let rows = |q: &str| hits(q, cx).into_iter().filter_map(|h| h.row).collect::<Vec<_>>();
+        assert_eq!(rows("opencode"), ["set-resume-sessions", "set-tools-opencode"]);
+        assert!(rows("claude code").contains(&"set-tools-claude"));
+        assert!(!SettingsPanel::cats(cx).contains(&Cat::Sync));
+        assert!(rows("trust this device").is_empty(), "a row of a page not listed");
+        assert!(index::search("trust this device").iter().any(|r| r.id == "set-sync-trust"));
+    });
+}
+
+/// #610: a click on an on/off row's words toggles it, as the checkbox's whole row did; a
+/// click on its ⓘ does not, and a row under an off switch takes none.
+#[gpui::test]
+fn a_click_on_a_switch_rows_words_toggles_it(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| {
+        set_setting(cx, "discordPresence", json!(true));
+        set_setting(cx, "discordShowWorkspace", json!(false));
+        view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx))
+    });
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Discord, cx)));
+    let click = |part: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let at = cx.debug_bounds(part).unwrap_or_else(|| panic!("{part} is not drawn"));
+        cx.simulate_click(at.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|_, cx| setting(cx, "discordShowWorkspace", false))
+    };
+    assert!(click("set-discord-workspace-label", cx), "its words did not toggle it");
+    assert!(click("set-discord-workspace-info", cx), "its \u{24d8} toggled it");
+    assert!(!click("set-discord-workspace-label", cx), "its words did not toggle it back");
+    cx.update(|_, cx| set_setting(cx, "discordPresence", json!(false)));
+    assert!(!click("set-discord-workspace-label", cx), "a row under an off switch moved");
+}
+
+/// #776: each package's notices are found from the app's own path, and none where there are
+/// none.
+#[test]
+fn the_notices_are_found_where_each_package_puts_them() {
+    for (exe, file) in [
+        ("Trunkr.exe", NOTICES.to_owned()),
+        ("Trunkr.app/Contents/MacOS/Trunkr", format!("Trunkr.app/Contents/Resources/{NOTICES}")),
+        ("usr/bin/trunkr", format!("usr/share/doc/trunkr/{NOTICES}")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, file) = (dir.path().join(exe), dir.path().join(file));
+        // The app's own folder is there: Linux resolves `..` through it.
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        assert_eq!(notices_beside(&exe), None, "{exe:?} has no notices yet");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "notices").unwrap();
+        let found = notices_beside(&exe).unwrap_or_else(|| panic!("{file:?} not found"));
+        assert_eq!(found.canonicalize().unwrap(), file.canonicalize().unwrap());
+    }
+}
+
+/// #776: Updates & help has the notices, and what it opens is them: every crate's licence
+/// (CI holds the file to Cargo.lock), the icons' notices and the installer's plug-ins'. Only a
+/// debug build falls back to the repository's file.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn help_opens_the_third_party_notices(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Help, cx)));
+    draw_now(cx);
+    assert!(cx.debug_bounds("button:set-notices").is_some(), "no Open for the notices");
+    let file = notices_file().expect("a debug build has the repository's notices");
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(text.contains("Copyright (c) 2023 LobeHub"), "no notice for the icons");
+    assert!(text.contains("2013-2023 Cole Bemis"), "no notice for Feather's icon");
+    assert!(text.contains("Lucide Icons and Contributors"), "no notice for Lucide's icon");
+    assert!(text.contains("LoRd_MuldeR"), "no notice for the installer's plug-ins");
+    assert!(text.contains("Version 2.1, February 1999"), "no LGPL for them");
+    assert!(text.contains("\n  alacritty_terminal "), "no crate's licence");
+}
+
+/// #581: every row the search index lists is drawn on its page wherever it is shown now
+/// (signed out here: not the signed-in account rows), and every page it names exists.
+#[gpui::test]
+fn every_indexed_row_is_drawn_on_its_page(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    agents_page(&view, &["claude", "codex", "gemini"], cx);
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    for r in index::ROWS.iter().filter(|r| r.page != index::LIBRARY) {
+        let named = Cat::ALL.iter().any(|c| c.label() == r.page);
+        assert!(named, "{} is on a page that does not exist: {}", r.id, r.page);
+    }
+    let cats = cx.update(|_, cx| SettingsPanel::cats(cx));
+    for cat in cats {
+        cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(cat, cx)));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let on_page = index::ROWS.iter().filter(|r| r.page == cat.label());
+            for r in on_page.filter(|r| row_shown(r.id, cx)) {
+                let drawn = cx.global::<Spots>().at.borrow().contains_key(r.id);
+                assert!(drawn, "{} is not drawn on {}", r.id, r.page);
+            }
+        });
+    }
+}
+
+/// #581: a search finds a row by its ⓘ and names its page; Enter goes there and lights it,
+/// and the search empties. Esc in the search empties it first, then closes Settings.
+#[gpui::test]
+fn a_search_goes_to_its_row_and_esc_empties_it_first(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    let search = cx.update(|_, cx| panel.read(cx).search.clone());
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    };
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Discord, cx)));
+    cx.update(|window, cx| {
+        window.focus(&search.focus_handle(cx), cx);
+        search.update(cx, |f, cx| f.set_text("tmux", cx));
+    });
+    draw(cx);
+    let found = cx.update(|_, cx| hits("tmux", cx));
+    let wheel = found.iter().find(|h| h.row == Some("set-wheel")).expect("found by its tip");
+    assert_eq!(wheel.place, "Terminal \u{b7} Shell & rendering");
+    assert_eq!(found[0].row, Some("set-wheel"), "Enter takes the first");
+    assert!(cx.debug_bounds("set-hit-0").is_some(), "the nav lists it");
+    // Enter, as the field sends it.
+    search.update(cx, |_, cx| cx.emit(TextFieldEvent::Submit));
+    draw(cx);
+    draw(cx);
+    cx.update(|_, cx| {
+        assert_eq!(panel.read(cx).cat, Cat::Terminal);
+        assert_eq!(cx.global::<Spots>().lit.get(), Some("set-wheel"), "not lit");
+        assert!(search.read(cx).text(cx).is_empty(), "the search stayed");
+    });
+    let open =
+        |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).open.settings.is_some());
+    cx.update(|window, cx| {
+        window.focus(&search.focus_handle(cx), cx);
+        search.update(cx, |f, cx| f.set_text("zoom", cx));
+    });
+    draw(cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| search.read(cx).text(cx).is_empty()), "Esc left the search");
+    assert!(open(cx), "Esc closed Settings with a search in it");
+    draw(cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!open(cx), "the second Esc did not close Settings");
+}
+
+/// The Library is a page of the window: the search finds it, and leads there out of Settings.
+#[gpui::test]
+fn the_search_leads_to_the_library(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    let found = cx.update(|_, cx| hits("library", cx));
+    assert_eq!((found[0].label, found[0].place.as_str()), ("Library", "Servers, skills, plugins"));
+    let search = cx.update(|_, cx| panel.read(cx).search.clone());
+    search.update(cx, |f, cx| f.set_text("library", cx));
+    search.update(cx, |_, cx| cx.emit(TextFieldEvent::Submit));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let ws = view.read(cx);
+        assert!(ws.open.settings.is_none() && ws.library.is_some());
+    });
+}
+
+/// #1177: the Theme select picked (it has the keys, as a click gives them), then another
+/// page: the select is gone with its page, and Esc still closes Settings.
+#[gpui::test]
+fn esc_closes_settings_after_a_control_and_a_page_switch(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Appearance, cx)));
+    draw_now(cx);
+    let theme = cx.update(|_, cx| panel.read(cx).theme.clone());
+    cx.update(|window, cx| window.focus(&theme.focus_handle(cx), cx));
+    draw_now(cx);
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Keys, cx)));
+    draw_now(cx);
+    draw_now(cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let open = cx.update(|_, cx| view.read(cx).open.settings.is_some());
+    assert!(!open, "Esc did not close Settings after a page switch");
+}
+
+/// Settings open with a menu of it (as History opens one) over it.
+fn settings_with_a_menu(
+    cx: &mut gpui::TestAppContext,
+) -> (Entity<Workspace>, Entity<trunkr_ui::OverlayHost>, &mut gpui::VisualTestContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    draw_now(cx);
+    let overlay = cx.update(|_, cx| view.read(cx).overlay.clone());
+    cx.update(|window, cx| {
+        let items = vec![MenuItem::item("Version", |_, _| {})];
+        let at = point(px(400.0), px(200.0));
+        trunkr_ui::open_menu(window, cx, MenuFamily::Floating, at, items);
+    });
+    draw_now(cx);
+    assert!(cx.update(|_, cx| overlay.read(cx).menu_open()), "the menu did not open");
+    (view, overlay, cx)
+}
+
+/// #1177: Esc with a menu of Settings open closes only the menu; the next one closes
+/// Settings.
+#[gpui::test]
+fn esc_closes_a_menu_in_settings_first_then_settings(cx: &mut gpui::TestAppContext) {
+    let (view, overlay, cx) = settings_with_a_menu(cx);
+    let open =
+        |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).open.settings.is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!cx.update(|_, cx| overlay.read(cx).menu_open()), "Esc left the menu open");
+    assert!(open(cx), "Esc closed Settings under its menu");
+    draw_now(cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!open(cx), "the second Esc did not close Settings");
+}
+
+/// #1177: Settings closing another way (its × or Ctrl+, again) takes its open menu with it.
+#[gpui::test]
+fn closing_settings_closes_its_menu(cx: &mut gpui::TestAppContext) {
+    let (view, overlay, cx) = settings_with_a_menu(cx);
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.close(cx)));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| view.read(cx).open.settings.is_none()), "Settings stayed");
+    assert!(!cx.update(|_, cx| overlay.read(cx).menu_open()), "its menu stayed");
+}
+
+/// #581: a row below the fold is scrolled into view: the last row of a long page in a short
+/// window.
+#[gpui::test]
+fn a_search_scrolls_a_row_below_the_fold_into_view(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = crate::workspace::onboarding::bare_window(cx);
+    cx.simulate_resize(gpui::size(px(900.0), px(520.0)));
+    cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_settings(&OpenSettings, window, cx)));
+    let panel = cx.update(|_, cx| view.read(cx).open.settings.as_ref().unwrap().0.clone());
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    };
+    let spot = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| cx.global::<Spots>().at.borrow().get("set-chord-hints").copied())
+    };
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.show_cat(Cat::Keys, cx)));
+    draw(cx);
+    let view_box = cx.update(|_, cx| panel.read(cx).scroll.bounds());
+    let before = spot(cx).expect("the hints row is drawn");
+    assert!(before.bottom() > view_box.bottom(), "not below the fold: {before:?} {view_box:?}");
+    let hit = cx.update(|_, cx| hits("holding a modifier", cx)).into_iter().next();
+    let hit = hit.expect("found by its label");
+    assert_eq!(hit.row, Some("set-chord-hints"));
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.go(hit, cx)));
+    draw(cx);
+    draw(cx);
+    let offset = cx.update(|_, cx| panel.read(cx).scroll.offset());
+    assert!(offset.y < px(0.0), "not scrolled: {offset:?}");
+    let after = spot(cx).expect("drawn again");
+    let view_box = cx.update(|_, cx| panel.read(cx).scroll.bounds());
+    assert!(
+        after.top() >= view_box.top() && after.top() < view_box.bottom(),
+        "{after:?} {view_box:?}"
+    );
+}

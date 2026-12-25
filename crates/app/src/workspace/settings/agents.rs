@@ -31,9 +31,8 @@ use trunkr_ui::{
 };
 
 use super::account_store::{accounts, moved, set_default, set_entry, without_account};
-use super::{
-    SettingsEvent, SettingsPanel, card, check, config_of, eyebrow, hash, irow, row, spot, text,
-};
+use super::rows::hash;
+use super::{SettingsEvent, SettingsPanel, card, check, config_of, eyebrow, irow, row, spot, text};
 use crate::agents::{Agents, Plans, ask_codex, codex_used, found, full};
 use crate::config::{AppConfig, set_setting, setting, setting_value};
 use crate::icons::agent_mark;

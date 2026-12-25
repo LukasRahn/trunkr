@@ -34,7 +34,8 @@ use trunkr_ui::{
     info_tip, open_dialog, open_dialog_handle, toast_refused,
 };
 
-use super::{SettingsPanel, card, eyebrow, hash, spot};
+use super::rows::hash;
+use super::{SettingsPanel, card, eyebrow, spot};
 use crate::config::data_dir;
 use crate::workspace::OpenSsh;
 use crate::workspace::Workspace;

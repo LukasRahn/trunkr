@@ -13,7 +13,7 @@ use trunkr_ui::{
 
 use super::account_store::add_account;
 use super::agents::AgentsPage;
-use super::seg;
+use super::rows::seg;
 
 /// What the button that adds says: for a login, and for an API key, which needs no tab.
 const SIGN_IN: &str = "Add and sign in";

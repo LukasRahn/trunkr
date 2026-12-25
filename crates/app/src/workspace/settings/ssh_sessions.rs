@@ -15,7 +15,8 @@ use trunkr_core::ssh::identity_file_on_disk;
 use trunkr_core::ssh_tmux::{self, RemoteSession};
 use trunkr_ui::{Button, ButtonVariant, Pressed, Size, Tip, confirm, hsla};
 
-use super::{SettingsPanel, config_of, hash};
+use super::rows::hash;
+use super::{SettingsPanel, config_of};
 
 /// How long a one-off ssh may take in all: ConnectTimeout covers the handshake only, this also a
 /// connection that stalls after it.

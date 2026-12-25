@@ -1,0 +1,180 @@
+//! Settings › Appearance: the theme and the theme files, the panes' headers, motion, the title-bar cat
+//! and the gallery's themes.
+
+use gpui::{App, Context, Div, Entity, SharedString, Subscription, Window, div, prelude::*, px};
+use serde_json::{Value, json};
+use trunkr_core::cat as title_cat;
+use trunkr_core::chrome::ChromeTheme;
+use trunkr_core::flags::Flags;
+use trunkr_core::frame_size::FrameSize;
+use trunkr_core::palette::ThemeId;
+use trunkr_core::theme_file::Palette;
+use trunkr_ui::motion::{self, Motion};
+use trunkr_ui::{Button, Select, SelectEvent, Size, toast_refused};
+
+use super::rows::{card, eyebrow, icheck, irow, seg};
+use super::{SettingsPanel, config_of, set_setting, setting, setting_value, theme_history};
+
+/// A row of the Theme select (#815): a built-in theme, or a theme file by its id.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ThemePick {
+    Builtin(ThemeId),
+    File(String),
+}
+
+/// The Theme select's rows, and the one it shows.
+pub(super) type ThemeRows = (Vec<(SharedString, ThemePick)>, usize);
+
+const FRAMES: [(&str, FrameSize); 3] =
+    [("Compact", FrameSize::Compact), ("Normal", FrameSize::Normal), ("Large", FrameSize::Large)];
+
+/// The ten built-in themes, the ones the app ships (#757), then the theme files read good, by
+/// name. It shows what the window shows: the theme file in front, else its built-in theme
+/// (Graphite after the way back, though the config's theme is another), else the config's.
+pub(super) fn theme_rows(cx: &App) -> ThemeRows {
+    let files = cx.try_global::<crate::theme_files::ThemeFiles>().map(|f| &f.look.good);
+    let files = files.into_iter().flatten().map(|(id, f)| (f.name.clone(), id.clone()));
+    let mut files: Vec<(String, String)> = files.collect();
+    // The themes the app ships (#757) right after the ten, then the folder's by name.
+    files.sort_by_key(|(name, id)| (!trunkr_core::theme_file::is_bundled(id), name.clone()));
+    let builtin = ThemeId::ALL.iter().map(|t| (t.label().into(), ThemePick::Builtin(*t)));
+    let files = files.into_iter().map(|(name, id)| (name.into(), ThemePick::File(id)));
+    let rows: Vec<(SharedString, ThemePick)> = builtin.chain(files).collect();
+    let at = |pick: &ThemePick| rows.iter().position(|(_, p)| p == pick);
+    let shown = cx.try_global::<crate::theme::ActiveTheme>();
+    let file = shown.and_then(|s| s.file.clone()).and_then(|id| at(&ThemePick::File(id)));
+    let config = || config_of(cx).map(crate::theme::from_config).unwrap_or_default();
+    let builtin = shown.filter(|s| s.file.is_none()).map_or_else(config, |s| s.palette.base);
+    let at = file.or_else(|| at(&ThemePick::Builtin(builtin))).unwrap_or(0);
+    (rows, at)
+}
+
+/// Settings' Open folder (#815): the themes folder in the system's file manager, with its guide.
+pub(super) fn open_theme_folder(window: &mut Window, cx: &mut App) {
+    let Some(dir) = crate::theme_files::folder(cx) else {
+        return toast_refused(window, cx, "No data folder");
+    };
+    match crate::theme_files::ensure(&dir) {
+        Ok(()) => cx.open_with_system(&dir),
+        Err(e) => toast_refused(window, cx, format!("Themes folder: {e}")),
+    }
+}
+
+impl SettingsPanel {
+    /// The Theme select, its rows as [`theme_rows`] has them now.
+    pub(super) fn theme_select(cx: &mut Context<Self>) -> (Entity<Select>, Subscription) {
+        let (rows, at) = theme_rows(cx);
+        let labels = rows.iter().map(|(label, _)| label.clone()).collect();
+        let select = cx.new(|cx| Select::new(Size::Compact, labels, at, cx));
+        let changed = cx.subscribe(&select, move |this, _, SelectEvent::Changed(i), cx| {
+            if let Some((_, pick)) = rows.get(*i) {
+                this.pick_theme(pick.clone(), cx);
+            }
+        });
+        (select, changed)
+    }
+
+    /// The theme files or the config's theme changed: the Theme select follows.
+    pub(super) fn themes_changed(&mut self, cx: &mut Context<Self>) {
+        (self.theme, self._theme_changed) = Self::theme_select(cx);
+        self.theme_from = theme_rows(cx);
+        cx.notify();
+    }
+
+    /// #815: a built-in theme is the config's `theme` and ends this device's theme file; a theme
+    /// file is this device's `themeFile`, the config's theme left as it is. Either shows at once.
+    pub(super) fn pick_theme(&mut self, pick: ThemePick, cx: &mut Context<Self>) {
+        let (palette, file) = match pick {
+            ThemePick::Builtin(theme) => {
+                crate::theme_files::set_in_use(cx, None);
+                set_setting(cx, "theme", json!(theme.id()));
+                (Palette::builtin(theme), None)
+            }
+            ThemePick::File(id) => {
+                let files = cx.try_global::<crate::theme_files::ThemeFiles>();
+                let Some(palette) = files.and_then(|f| Some(f.look.good.get(&id)?.palette)) else {
+                    return;
+                };
+                crate::theme_files::set_in_use(cx, Some(&id));
+                (palette, Some(id))
+            }
+        };
+        if let Some(workspace) = self.workspace.upgrade() {
+            workspace.update(cx, |ws, cx| ws.apply_theme(palette, file, cx));
+        }
+        self.theme_from = theme_rows(cx);
+    }
+
+    pub(super) fn render_appearance(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let frame = FrameSize::parse(setting_value(cx, "frameSize").and_then(Value::as_str));
+        let rows = vec![
+            irow(
+                "set-theme",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().w(px(220.0)).child(self.theme.clone()))
+                    .child(theme_history::history_button(cx)),
+                t,
+            ),
+            irow(
+                "set-theme-folder",
+                Button::new("set-theme-folder-button", "Open folder")
+                    .size(Size::Compact)
+                    .on_press(|_, window, cx| open_theme_folder(window, cx)),
+                t,
+            ),
+            irow(
+                "set-framesize",
+                seg("set-framesize", &FRAMES.map(|(l, f)| (l, f == frame)), t, |i, cx| {
+                    set_setting(cx, "frameSize", json!(FRAMES[i].1.as_str()))
+                }),
+                t,
+            ),
+        ];
+        // Motion (#192): its two settings.
+        let now = Motion::from_settings(config_of(cx).and_then(|c| c.get("settings")));
+        let modes = motion::Mode::ALL.map(|m| (m.label(), m == now.mode));
+        let speeds = motion::Speed::ALL.map(|s| (s.label(), s == now.speed));
+        let motion_rows = vec![
+            irow(
+                "set-motion",
+                seg("set-motion", &modes, t, |i, cx| {
+                    set_setting(cx, motion::MODE_KEY, json!(motion::Mode::ALL[i].id()))
+                }),
+                t,
+            ),
+            irow(
+                "set-motion-speed",
+                seg("set-motion-speed", &speeds, t, |i, cx| {
+                    set_setting(cx, motion::SPEED_KEY, json!(motion::Speed::ALL[i].id()))
+                }),
+                t,
+            ),
+        ];
+        // The title-bar cat (#748, flag `TITLE_BAR_CAT`): her switch, her sound under it.
+        let cat_rows = Flags::this_build().title_bar_cat.then(|| {
+            let on = setting(cx, title_cat::KEY, true);
+            let sound = setting(cx, title_cat::SOUND_KEY, true);
+            vec![
+                icheck("set-cat", on, |on, _, cx| set_setting(cx, title_cat::KEY, json!(on)))
+                    .into_any_element(),
+                icheck("set-cat-sound", sound, |on, _, cx| {
+                    set_setting(cx, title_cat::SOUND_KEY, json!(on))
+                })
+                .under(on)
+                .into_any_element(),
+            ]
+        });
+        div()
+            .child(eyebrow("Theme", true, t))
+            .child(card(rows, t))
+            .child(eyebrow("Motion", false, t))
+            .child(card(motion_rows, t))
+            .when_some(cat_rows, |d, rows| {
+                d.child(eyebrow("Title-bar cat", false, t)).child(card(rows, t))
+            })
+            .children(self.gallery.clone())
+    }
+}

@@ -1,0 +1,182 @@
+//! Settings › Agents, under the agents: what tells the user of one that waits.
+
+use std::io::Read;
+
+use gpui::{AnyElement, App, Context, Div, PathPromptOptions, Window, div, prelude::*, px};
+use serde_json::{Value, json};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::settings_index::{self as index, row_of};
+use trunkr_core::sound::{self, Sound};
+use trunkr_ui::{Button, ButtonVariant, Size, Tip, hsla, toast_refused};
+
+use super::rows::{card, eyebrow, icheck, label_block, spot};
+use super::{SettingsPanel, config_of, set_setting, setting, setting_value};
+
+/// `settings.pulse`'s switches; their words are the index's `set-pulse-<n>`.
+const PULSE: [&str; 3] = ["enabled", "notifications", "inAppNotifications"];
+
+impl SettingsPanel {
+    /// The agents, and under them what tells the user that one waits: agent status, its
+    /// notifications, messages and sounds, and Resume agent sessions.
+    pub(super) fn render_agents(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let pulse = setting_value(cx, "pulse").cloned().unwrap_or(Value::Null);
+        // The rest only works with agent status (`PULSE[0]`): indented under it.
+        let live = pulse[PULSE[0]] == true;
+        let ids: [&str; PULSE.len()] = ["set-pulse-0", "set-pulse-1", "set-pulse-2"];
+        let mut switches: Vec<AnyElement> = PULSE
+            .iter()
+            .zip(ids)
+            .enumerate()
+            .map(|(i, (key, id))| {
+                let key = *key;
+                let row = icheck(id, pulse[key] == true, move |on, window, cx| {
+                    set_pulse(window, cx, key, on)
+                });
+                if i == 0 { row } else { row.under(live) }.into_any_element()
+            })
+            .collect();
+        // The sounds (#758), after the notifications.
+        let sounds = crate::sound::on(cx);
+        let switch =
+            icheck("set-sounds", sounds, |on, _, cx| set_setting(cx, sound::KEY, json!(on)));
+        let own = Sound::ALL.map(|s| sound_row(s, live && sounds, t, cx));
+        switches.push(switch.under(live).into_any_element());
+        switches.extend(own);
+        // Resume agent sessions: absent means on.
+        let on = setting(cx, "resumeAgentSessions", true);
+        let resume = icheck("set-resume-sessions", on, |on, _, cx| {
+            set_setting(cx, "resumeAgentSessions", json!(on))
+        });
+        switches.push(resume.under(live).into_any_element());
+        div()
+            .children(self.agents.clone())
+            .child(eyebrow(index::NEEDS_YOU, false, t))
+            .child(card(switches, t))
+    }
+}
+
+/// One of `settings.pulse`'s switches. The first one also adds Pulse's hook to Claude Code, or
+/// takes it out again; when that fails, the switch goes back and says so.
+fn set_pulse(window: &mut Window, cx: &mut App, key: &str, on: bool) {
+    save_pulse(cx, key, on);
+    if key != "enabled" {
+        return;
+    }
+    let Some(config) = config_of(cx) else { return };
+    let hook = crate::pulse::set_hook(config, on, cx);
+    let window = window.window_handle();
+    cx.spawn(async move |cx| {
+        let Err(failed) = hook.await else { return };
+        cx.update(|cx| {
+            if !failed.is_latest() {
+                return;
+            }
+            save_pulse(cx, "enabled", failed.back_to);
+            let _ = window.update(cx, |_, window, cx| {
+                toast_refused(window, cx, "Pulse could not change Claude Code's settings")
+            });
+        });
+    })
+    .detach();
+}
+
+fn save_pulse(cx: &mut App, key: &str, on: bool) {
+    let mut pulse = setting_value(cx, "pulse").cloned().filter(Value::is_object);
+    let pulse = pulse.get_or_insert_with(|| json!({}));
+    pulse[key] = json!(on);
+    let pulse = pulse.clone();
+    set_setting(cx, "pulse", pulse);
+}
+
+/// One of the agents' sounds (#758): its own file (whole on hover) or Built-in, ✕ back to that,
+/// Choose… and Play. Indented under agent status as the switch is, still while the sounds are
+/// off.
+fn sound_row(which: Sound, enabled: bool, t: &ChromeTheme, cx: &App) -> AnyElement {
+    let id = match which {
+        Sound::NeedsYou => "set-sound-needs",
+        Sound::Done => "set-sound-done",
+        // Not in `Sound::ALL`: never listed here.
+        Sound::Meow => return div().into_any_element(),
+    };
+    let r = row_of(id);
+    let own = setting_value(cx, sound::FILES_KEY).and_then(|f| f[which.id()].as_str());
+    let name = trunkr_ui::cut_text((id, 0usize), own.unwrap_or("Built-in").to_owned())
+        .max_w(px(180.0))
+        .text_ellipsis_start()
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(if own.is_some() { t.text } else { t.text_dim }));
+    let clear = own.filter(|_| enabled).map(|_| {
+        let x = div()
+            .id((id, 1usize))
+            .cursor_pointer()
+            .text_color(hsla(t.text_faint))
+            .on_click(move |_, _, cx| set_sound_file(cx, which, None))
+            .child("\u{2715}");
+        Tip::new((id, 2usize), "Back to built-in", x)
+    });
+    let choose = Button::new((id, 3usize), "Choose\u{2026}")
+        .size(Size::Compact)
+        .variant(ButtonVariant::Ghost)
+        .disabled(!enabled)
+        .on_press(move |_, window, cx| pick_sound(which, window, cx));
+    let play = Button::new((id, 4usize), "Play")
+        .size(Size::Compact)
+        .disabled(!enabled)
+        .on_press(move |_, _, cx| crate::sound::play(which, cx));
+    let label = label_block(r.label, r.desc, r.tip.map(|tip| (id, tip)), t);
+    let controls = div().flex_none().flex().items_center().gap(px(8.0)).child(name).children(clear);
+    let row = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(24.0))
+        .px(px(14.0))
+        .py(px(12.0))
+        .pl(px(38.0))
+        .child(label.when(!enabled, |d| d.opacity(0.5)))
+        .child(controls.child(choose).child(play));
+    spot(id, row)
+}
+
+/// Choose… for `which` (#758): a WAV file on this device becomes its own, anything else is
+/// refused with a toast.
+fn pick_sound(which: Sound, window: &mut Window, cx: &mut App) {
+    let picked = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: None,
+    });
+    let window = window.window_handle();
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(paths))) = picked.await else { return };
+        let Some(path) = paths.into_iter().next() else { return };
+        // Checked before it is opened: a share is never read (`playable_path`).
+        let wav = sound::playable_path(&path) && {
+            let mut head = [0; 12];
+            let read = std::fs::File::open(&path).and_then(|mut f| f.read_exact(&mut head));
+            read.is_ok() && sound::is_wav(&head)
+        };
+        cx.update(|cx| {
+            if wav {
+                set_sound_file(cx, which, Some(path.to_string_lossy().into_owned()));
+            } else {
+                let _ = window.update(cx, |_, window, cx| {
+                    toast_refused(window, cx, "Not a WAV file on this device")
+                });
+            }
+        });
+    })
+    .detach();
+}
+
+/// `which`'s own file in `settings.soundFiles` (on this device only), or none: the built-in one.
+fn set_sound_file(cx: &mut App, which: Sound, path: Option<String>) {
+    let files = setting_value(cx, sound::FILES_KEY).and_then(Value::as_object);
+    let mut files = files.cloned().unwrap_or_default();
+    match path {
+        Some(path) => files.insert(which.id().into(), json!(path)),
+        None => files.remove(which.id()),
+    };
+    set_setting(cx, sound::FILES_KEY, Value::Object(files));
+}
