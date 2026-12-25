@@ -619,12 +619,12 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(px(tokens::ROW_H))
-                .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+                .h(px(tokens::SIDE_ROW_H))
+                .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
                 .cursor_pointer()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_size(px(tokens::UI_FONT_SM))
+                .text_size(px(tokens::UI_FONT_MD))
                 .text_color(hsla(colour))
                 .child(tab.label())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -633,7 +633,7 @@ impl Workspace {
                 }));
             // The picked one is filled; the others' fill eases in.
             let look = match active {
-                true => HoverLook::bg(t.bg_active, t.bg_active),
+                true => HoverLook::bg(t.bg_active, t.hover_on(t.bg_active)),
                 false => HoverLook::bg(Rgba::hexa(0, 0.0), t.hover),
             };
             hovering(tab_id, el, look)

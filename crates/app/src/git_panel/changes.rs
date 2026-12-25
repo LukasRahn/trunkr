@@ -24,7 +24,7 @@ use super::read::native;
 use super::{Commit, GitPanel, Job, MESSAGE, NOT_READ, Open, Shows, keeps_keys, middle};
 use crate::icons;
 use crate::workspace::onboarding::probe;
-use crate::workspace::{ROW, git_service, nav_button, row_button, swap};
+use crate::workspace::{BUTTON, ROW, git_service, nav_button, row_button, swap};
 
 /// The changes in the order they are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -591,14 +591,13 @@ impl GitPanel {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .h(px(tokens::ROW_H))
+            .h(px(tokens::SIDE_ROW_H))
             .pl(px(tokens::SPACE_SM))
             .pr(px(tokens::SPACE_XS))
-            .text_size(px(tokens::UI_FONT_XS))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(hsla(t.text_faint))
+            .text_size(px(tokens::UI_FONT_SM))
+            .text_color(hsla(t.text_dim))
             .child(group.label())
-            .child(div().font_weight(FontWeight::NORMAL).child(grouped(count)))
+            .child(div().text_color(hsla(t.text_faint)).child(grouped(count)))
             .child(div().flex_1())
             .child(div().flex().children(discard).children(all))
             .into_any_element()
@@ -630,7 +629,7 @@ impl GitPanel {
                 lines(counts.get(&entry.path).copied(), t)
             }
         };
-        let end = end.whitespace_nowrap().text_size(px(tokens::UI_FONT_XS));
+        let end = end.whitespace_nowrap().text_size(px(tokens::UI_FONT_SM));
         let end = match group {
             Group::Conflicts => {
                 let resolve = self.resolve_button(id("resolve"), entry, cx);
@@ -655,15 +654,14 @@ impl GitPanel {
             .flex()
             .items_center()
             .gap(px(tokens::SPACE_SM))
-            .h(px(tokens::ROW_H))
+            .h(px(tokens::SIDE_ROW_H))
             .pl(px(tokens::SPACE_SM))
             .pr(px(tokens::SPACE_XS))
-            .rounded(rpx(tokens::RADIUS_XS))
+            .rounded(rpx(tokens::RADIUS_SM))
             .cursor_pointer()
-            .map(|d| match shown {
-                true => d.bg(hsla(t.bg_active)),
-                false => d.hover(|s| s.bg(hsla(t.hover))),
-            })
+            .text_size(px(tokens::UI_FONT_MD))
+            .when(shown, |d| d.bg(hsla(t.bg_active)))
+            .hover(|s| s.bg(hsla(if shown { t.hover_on(t.bg_active) } else { t.hover })))
             .child(Tip::new(id("letter"), word, mark).flex_none())
             .child(name(id("name"), entry, t))
             .child(end)
@@ -842,8 +840,6 @@ impl GitPanel {
     }
 }
 
-/// The room a row's button takes.
-const BUTTON: f32 = 22.0;
 /// The room "Resolve" takes.
 const RESOLVE: f32 = 56.0;
 
@@ -883,7 +879,7 @@ pub(super) fn letter_mark(entry: &Entry, group: Group, t: &ChromeTheme) -> Div {
         .flex_none()
         .w(px(12.0))
         .text_center()
-        .text_size(px(tokens::UI_FONT_XS))
+        .text_size(px(tokens::UI_FONT_SM))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(letter_colour(letter, t)))
         .child(letter.to_string())
@@ -915,7 +911,7 @@ fn name(id: SharedString, entry: &Entry, t: &ChromeTheme) -> Tip {
         .text_ellipsis_start()
         // Before the name loses a letter, the folder has none left.
         .flex_shrink(10_000.0)
-        .text_size(px(tokens::UI_FONT_XS))
+        .text_size(px(tokens::UI_FONT_SM))
         .text_color(hsla(t.text_dim))
         .child(visible_name(folder));
     let both = div().flex().items_center().gap(px(tokens::SPACE_SM)).child(name).child(folder);

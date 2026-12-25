@@ -55,7 +55,7 @@ pub(crate) use memory::bindings as memory_bindings;
 pub(crate) use projects::bindings as project_bindings;
 pub use settings::{OpenSettings, bindings as settings_bindings};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
-pub(crate) use sidebar::{ROW, nav_button, row_button, swap};
+pub(crate) use sidebar::{BUTTON, ROW, nav_button, row_button, swap};
 
 pub use block_pane::OpenBlockPane;
 pub(crate) use block_pane::pane_blocks;

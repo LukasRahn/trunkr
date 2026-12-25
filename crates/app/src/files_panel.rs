@@ -33,6 +33,7 @@ use trunkr_ui::{
 
 use crate::config::AppConfig;
 use crate::editor_dialogs::{ask_discard, unreadable};
+use crate::icons;
 use crate::workspace::Message;
 use crate::workspace::side_panel::{DocEvent, SideContext, SideTabView};
 use doc::{DocOut, FileDoc};
@@ -68,6 +69,13 @@ pub fn pane_folder_key(dir: &Path) -> Option<String> {
 fn pane_folder(id: &str) -> Option<PathBuf> {
     id.strip_prefix(PANE_FOLDER).map(PathBuf::from)
 }
+
+/// How tall a row of the tree is, what it keeps free at the panel's edges, how much further in each
+/// level begins, and the side of a folder's chevron.
+const ROW: f32 = 30.0;
+const EDGE: f32 = tokens::SPACE_XS;
+const IN: f32 = 14.0;
+const FOLD: f32 = 14.0;
 
 /// How often the folder and the open file are looked at again.
 // shortcut: a poll of the open folders, not a file system watcher (none is in Cargo.lock); a
@@ -957,10 +965,10 @@ impl FilesPanel {
         let (rel, name, dir, depth, expanded) = match row {
             Row::Note { text, depth } => {
                 return div()
-                    .pl(px(*depth as f32 * 12.0 + 8.0))
+                    .pl(px(EDGE + *depth as f32 * IN + 8.0))
                     .pr(px(10.0))
-                    .py(px(3.0))
-                    .text_size(px(tokens::UI_FONT_XS))
+                    .py(px(5.0))
+                    .text_size(px(tokens::UI_FONT_SM))
                     .text_color(hsla(t.text_faint))
                     .child(*text)
                     .into_any_element();
@@ -968,17 +976,12 @@ impl FilesPanel {
             Row::Entry { rel, name, dir, depth, open } => (rel, name, *dir, *depth, *open),
         };
         let active = !dir && open == Some(rel.as_str());
-        let pad = depth as f32 * 12.0 + 8.0 + if dir { 0.0 } else { 15.0 };
+        // A file's name begins below those of the folders beside it.
+        let pad = depth as f32 * IN + 8.0 + if dir { 0.0 } else { FOLD + 4.0 };
         let (click, menu) = (rel.clone(), rel.clone());
         let chevron = dir.then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .justify_center()
-                .w(px(12.0))
-                .text_size(px(tokens::UI_FONT_XS))
-                .text_color(hsla(t.text_faint))
-                .child(if expanded { "▾" } else { "▸" })
+            let glyph = if expanded { icons::CHEVRON } else { icons::RIGHT };
+            icons::icon(glyph, FOLD).flex_none().text_color(hsla(t.text_faint))
         });
         div()
             .id(("files-row", ix))
@@ -986,16 +989,18 @@ impl FilesPanel {
             .flex()
             .items_center()
             .gap(px(4.0))
+            .h(px(ROW))
+            .mx(px(EDGE))
             .pl(px(pad))
-            .pr(px(10.0))
-            .py(px(3.0))
+            .pr(px(8.0))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_SM))
             .cursor_pointer()
-            .text_size(px(tokens::UI_FONT_SM))
+            .text_size(px(tokens::UI_FONT_MD))
             .text_color(hsla(t.text))
             .whitespace_nowrap()
             .overflow_hidden()
             .when(active, |d| d.bg(hsla(t.bg_active)))
-            .when(!active, |d| d.hover(|s| s.bg(hsla(t.hover))))
+            .hover(|s| s.bg(hsla(if active { t.hover_on(t.bg_active) } else { t.hover })))
             .children(chevron)
             .child(trunkr_ui::cut_text(("files-row-name", ix), name.clone()))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {

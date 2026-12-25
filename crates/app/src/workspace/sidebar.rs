@@ -821,6 +821,7 @@ fn library_row(t: &ChromeTheme, cx: &mut Context<Workspace>) -> Stateful<Div> {
 fn name(text: SharedString, cut: &Cut, folded: bool, t: &ChromeTheme) -> Div {
     let more = folded.then(|| {
         icon(icons::RIGHT, 12.0)
+            .debug_selector(|| "folded".into())
             .flex_none()
             .text_color(hsla(t.text_faint))
             .group_hover(ROW, |s| s.invisible())
@@ -874,7 +875,7 @@ const BETWEEN: f32 = 12.0;
 const TRUNK: f32 = 2.0;
 
 /// The side of a row's button.
-pub(super) const BUTTON: f32 = 24.0;
+pub(crate) const BUTTON: f32 = 24.0;
 
 /// What the list keeps free at its sides.
 const LIST_PAD: f32 = 8.0;

@@ -979,6 +979,81 @@ mod tests {
         assert_eq!(shown(cx), [true, false]);
     }
 
+    /// One row is filled: the active pane's, or while that is not listed the one that holds it. The
+    /// accent is on the node of the checkout the user is in alone, and what is folded says so without
+    /// the pointer.
+    #[gpui::test]
+    fn one_row_is_filled_and_one_node_has_the_accent(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let all = folders(&root, ["shop", "fix"]);
+        repository(&all, true, cx);
+        let [shop, fix] = &all;
+        let entries = json!([{"id": "shop", "name": "Shop", "rootCwd": shop,
+            "grid": {"rows": 1, "cols": 1}}]);
+        let (view, cx) = window(entries, vec![tab(1, "1", shop, None), tab(2, "2", fix, None)], cx);
+        let of = |folder: &str| format!("checkout-shop-{folder}");
+        let filled = |cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(gpui::point(px(900.0), px(500.0)), None, Modifiers::none());
+            draw(cx);
+            let at = cx.update(|_, cx| view.read(cx).sidebar.active_row.get());
+            let panes = ["pane-row-1", "pane-row-2"].map(str::to_owned);
+            let mut rows = ["project-shop".to_owned(), of(shop), of(fix)].into_iter().chain(panes);
+            rows.find(|row| row_of(row, cx) == Some(at)).expect("no row is filled")
+        };
+        let node = |cx: &mut VisualTestContext| row_of("node-chosen", cx);
+        let row = |name: &str, cx: &mut VisualTestContext| row_of(name, cx).unwrap();
+        click("pane-row-1", cx);
+        assert_eq!(filled(cx), "pane-row-1");
+        let (shop_row, fix_row) = (row(&of(shop), cx), row(&of(fix), cx));
+        assert!(shop_row.contains(&node(cx).unwrap().center()));
+        assert!(row_of("folded", cx).is_none());
+
+        click(&format!("fold-shop-{shop}"), cx);
+        assert_eq!(filled(cx), of(shop), "its panes are folded");
+        assert!(shop_row.contains(&row_of("folded", cx).unwrap().center()));
+        click(&of(fix), cx);
+        assert_eq!(filled(cx), "pane-row-2");
+        let moved = row(&of(fix), cx);
+        assert_eq!(fix_row.top() - moved.top(), px(tokens::SIDE_ROW_H), "one row is folded");
+        assert!(moved.contains(&node(cx).unwrap().center()));
+
+        click("fold-shop", cx);
+        assert_eq!(filled(cx), "project-shop");
+        assert!(node(cx).is_none(), "a folded project has no node");
+    }
+
+    /// A row's tooltip stands right of the sidebar, level with its row, and says only what the row
+    /// does not: where the folder is, and a name that is cut there.
+    #[gpui::test]
+    fn a_rows_tooltip_stands_beside_the_sidebar(cx: &mut TestAppContext) {
+        use crate::workspace::pulse::tests::tip_at;
+        let root = tempfile::tempdir().unwrap();
+        let [shop, long] = &folders(&root, ["shop", "long"]);
+        let one = json!({"rows": 1, "cols": 1});
+        let name = "Customer portal: internationalisation and accessibility";
+        let entries = json!([
+            {"id": "shop", "name": "Shop", "rootCwd": shop, "grid": one},
+            {"id": "long", "name": name, "rootCwd": long, "grid": one},
+        ]);
+        let (view, cx) = window(entries, vec![tab(1, "1", shop, None)], cx);
+        draw(cx);
+        let says = |selector: &str, cx: &mut VisualTestContext| {
+            let row = row_of(selector, cx).unwrap();
+            let tip = tip_at(&view, gpui::point(row.left() + px(90.0), row.center().y), cx);
+            draw(cx);
+            (tip, row, row_of("tooltip", cx))
+        };
+        let (tip, row, at) = says("project-shop", cx);
+        assert_eq!(tip.unwrap(), shown_folder(shop));
+        let (at, right) = (at.unwrap(), cx.update(|_, cx| view.read(cx).sidebar.width()));
+        assert!(at.left() >= px(right), "{at:?} lies over the list");
+        assert!(at.top() < row.center().y && row.center().y < at.bottom(), "{at:?} {row:?}");
+        let (tip, _, _) = says("project-long", cx);
+        assert_eq!(tip.unwrap(), format!("{name}\n{}", shown_folder(long)));
+        // Its name is in the row.
+        assert_eq!(says("pane-row-1", cx).0.unwrap(), "Ended");
+    }
+
     /// Hidden projects are at the foot of the list, under a row that opens them.
     #[gpui::test]
     fn hidden_projects_wait_under_their_row(cx: &mut TestAppContext) {

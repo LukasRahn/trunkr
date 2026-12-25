@@ -707,6 +707,7 @@ impl OverlayHost {
         Some(
             Popup::new(place).paint_if(reported).child(
                 div()
+                    .debug_selector(|| "tooltip".into())
                     .max_w(px(tip.says.width))
                     .px(px(10.0))
                     .py(px(PAD))
