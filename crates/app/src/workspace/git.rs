@@ -34,7 +34,10 @@ use super::side_panel::{GitWhere, SideTab, SideTabView};
 use crate::git_panel::Wanted;
 
 // The tab Git with the keyboard in the commit's message (the picker's Commit), or at one of its steps.
-actions!(workspace, [WriteCommit, GitPull, GitPush, GitFetch, GitHistory, SwitchBranch]);
+actions!(
+    workspace,
+    [WriteCommit, GitPull, GitPush, GitFetch, GitHistory, GitPullRequest, SwitchBranch]
+);
 
 /// How often every pane's repository is asked again.
 const POLL: Duration = Duration::from_secs(10);
@@ -425,6 +428,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.want_git(Wanted::History, window, cx);
+    }
+
+    pub(super) fn git_pull_request(
+        &mut self,
+        _: &GitPullRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.want_git(Wanted::PullRequest, window, cx);
     }
 
     pub(super) fn switch_branch(

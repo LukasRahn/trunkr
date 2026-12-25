@@ -986,15 +986,16 @@ pub struct Pace {
     unsettled: u8,
 }
 
-/// What an answer says about the next question.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Moves {
-    /// Nothing happens by itself.
-    No,
-    /// A check runs. `changed`: it is not what the answer before said.
-    Runs { changed: bool },
+/// What an answer says about the next question. Nothing: it stays as it is until somebody does
+/// something.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Moves {
     /// GitHub knows more in a moment.
-    Unsettled,
+    pub unsettled: bool,
+    /// A check runs.
+    pub runs: bool,
+    /// It is not what the answer before said.
+    pub changed: bool,
 }
 
 impl Pace {
@@ -1028,21 +1029,19 @@ impl Pace {
     pub fn answered(&mut self, now: u64, moves: Moves) {
         self.running = false;
         self.asked = Some(now);
-        if moves != Moves::Unsettled {
+        let pause = if moves.unsettled && self.unsettled < 3 {
+            self.unsettled += 1;
+            Self::SOON
+        } else if moves.runs {
+            let same = !moves.changed && self.pause > 0;
+            self.pause = if same { (self.pause * 2).min(Self::LONGEST) } else { Self::FIRST };
+            self.pause
+        } else {
+            Self::REST
+        };
+        if !moves.unsettled {
             self.unsettled = 0;
         }
-        let pause = match moves {
-            Moves::Unsettled if self.unsettled < 3 => {
-                self.unsettled += 1;
-                Self::SOON
-            }
-            Moves::Runs { changed } => {
-                let same = !changed && self.pause > 0;
-                self.pause = if same { (self.pause * 2).min(Self::LONGEST) } else { Self::FIRST };
-                self.pause
-            }
-            Moves::No | Moves::Unsettled => Self::REST,
-        };
         self.next = (!std::mem::take(&mut self.again)).then_some(now + pause);
     }
 
@@ -1308,13 +1307,13 @@ mod tests {
         for (changed, pause) in
             [(true, 30), (false, 60), (false, 120), (false, 120), (true, 30), (false, 60)]
         {
-            pace.answered(now, Moves::Runs { changed });
+            pace.answered(now, Moves { runs: true, changed, ..Moves::default() });
             assert!(!pace.due(now + pause * 1_000 - 1), "{pause}");
             now += pause * 1_000;
             assert!(pace.due(now), "{pause}");
         }
         // Nothing moves.
-        pace.answered(now, Moves::No);
+        pace.answered(now, Moves::default());
         assert!(!pace.due(now + 299_000));
         // A look right after it shows the same, a later one asks.
         pace.show(now + 9_000);
@@ -1323,15 +1322,15 @@ mod tests {
         assert!(pace.due(now + 10_000));
         // Something was done while a question ran: its answer is older.
         pace.hint();
-        pace.answered(now, Moves::No);
+        pace.answered(now, Moves::default());
         assert!(pace.due(now));
-        // Three more looks at one that is not decided.
-        for _ in 0..3 {
-            pace.answered(now, Moves::Unsettled);
-            now += 5_000;
+        // Three more looks at one that is not decided, then as often as its checks want.
+        let undecided = Moves { unsettled: true, runs: true, changed: true };
+        for pause in [5_000, 5_000, 5_000, 30_000] {
+            pace.answered(now, undecided);
+            assert!(!pace.due(now + pause - 1));
+            now += pause;
             assert!(pace.due(now));
         }
-        pace.answered(now, Moves::Unsettled);
-        assert!(!pace.due(now + 5_000));
     }
 }

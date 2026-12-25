@@ -1,0 +1,619 @@
+//! What the part "Pull request" looks like: one line and a button where there is none and none can be
+//! made, the form for a new one, and the one there is with its checks.
+
+use super::*;
+
+/// A line in the middle, and the button that helps.
+struct Say {
+    line: String,
+    tip: Option<String>,
+    help: Option<Help>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Help {
+    TryAgain,
+    GetGh,
+    /// The command that signs in, to be run by the user.
+    SignIn(String),
+    Publish,
+}
+
+impl Help {
+    fn label(&self) -> &'static str {
+        match self {
+            Help::TryAgain => "Try again",
+            Help::GetGh => "Get gh",
+            Help::SignIn(_) => "Copy command",
+            Help::Publish => "Publish branch",
+        }
+    }
+}
+
+fn say(line: impl Into<String>, help: Option<Help>) -> Say {
+    Say { line: line.into(), tip: None, help }
+}
+
+/// Why nothing was found out.
+fn say_trouble(trouble: &Trouble) -> Say {
+    let line = trouble.line();
+    match trouble {
+        Trouble::NoGh => say(line, Some(Help::GetGh)),
+        Trouble::SignedOut(host) => {
+            let command = format!("gh auth login --hostname {host}");
+            Say { tip: Some(command.clone()), ..say(line, Some(Help::SignIn(command))) }
+        }
+        Trouble::Limited(until) => say(limited(*until), None),
+        Trouble::Offline | Trouble::Failed(_) | Trouble::Cancelled => {
+            say(line, Some(Help::TryAgain))
+        }
+        Trouble::NoAccess(_) => say(line, Some(Help::TryAgain)),
+    }
+}
+
+fn limited(until: u64) -> String {
+    let at = clock_label(i64::try_from(until).unwrap_or_default());
+    format!("GitHub limits requests. Next try {at}")
+}
+
+impl PullRequests {
+    /// The one line that stands for all, while there is no pull request and no form.
+    fn say(&self) -> Option<Say> {
+        let here = self.here.as_ref()?;
+        if here.head.is_none() {
+            return Some(say("No commits yet", None));
+        }
+        if here.branch.is_none() {
+            return Some(say("No branch here", None));
+        }
+        let kept = self.now()?;
+        match (&kept.found, &kept.trouble) {
+            (None, None) => None,
+            (None, Some(trouble)) => Some(say_trouble(trouble)),
+            (Some(Found::NoGitHub), _) => Some(say("No GitHub remote", None)),
+            (Some(Found::Default), _) => Some(say("On the default branch", None)),
+            (Some(Found::Unpublished), _) if here.standing.fresh => {
+                Some(say("No commits on this branch yet", None))
+            }
+            (Some(Found::Unpublished), _) => {
+                Some(say("Publish the branch first", Some(Help::Publish)))
+            }
+            (Some(Found::None(_) | Found::Pull(_)), _) => None,
+        }
+    }
+
+    fn render_say(&self, say: Say, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let line = match say.tip {
+            Some(tip) => Tip::new("pull-say", tip, say.line),
+            None => cut_text("pull-say", say.line),
+        };
+        let button = say.help.map(|help| {
+            let selector = help.label();
+            Button::new("pull-help", selector).size(Size::Compact).on_press(cx.listener(
+                move |this, _: &Pressed, window, cx| match &help {
+                    Help::TryAgain => this.refresh(cx),
+                    Help::GetGh => open_link(GET_GH, cx),
+                    Help::SignIn(command) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                        flash(window, cx, "Copied");
+                    }
+                    Help::Publish => cx.emit(PullOut::Push),
+                },
+            ))
+        });
+        middle().child(line.max_w_full().text_color(hsla(t.text_faint))).children(button)
+    }
+
+    /// Why what is on screen is not the newest.
+    fn render_stale(&self, kept: &Kept, t: &ChromeTheme) -> Option<Div> {
+        let line = match kept.trouble.as_ref()? {
+            Trouble::Limited(until) => limited(*until),
+            trouble => format!("Not up to date: {}", trouble.line()),
+        };
+        let line = cut_text("pull-stale", line).text_color(hsla(t.warning));
+        Some(div().flex().text_size(px(tokens::UI_FONT_XS)).child(line))
+    }
+
+    /// ⟳, or that it asks.
+    fn render_refresh(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+        if self.by_hand {
+            let ring = motion::spinner("pull-asks", 14.0, hsla(t.text_dim), cx);
+            let room = div().flex().flex_none().items_center().justify_center();
+            return room.size(px(BUTTON)).child(ring).into_any_element();
+        }
+        let button = nav_button("pull-refresh", icons::RELOAD, t)
+            .debug_selector(|| "pull-refresh".into())
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx)));
+        Tip::new("pull-refresh-tip", "Refresh", button).flex_none().into_any_element()
+    }
+
+    fn render_form(
+        &self,
+        here: &Here,
+        kept: &Kept,
+        blank: &Blank,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let new = &kept.form.as_ref()?.new;
+        let base = visible_name(&new.base);
+        let into = div()
+            .id("pull-base")
+            .debug_selector(|| "pull-base".into())
+            .relative()
+            .flex()
+            .items_center()
+            .min_w(px(0.0))
+            .gap(px(tokens::SPACE_XS))
+            .h(px(tokens::ROW_H))
+            .px(px(tokens::SPACE_SM))
+            .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+            .cursor_pointer()
+            .hover(|s| s.bg(hsla(t.hover)))
+            .child(cut_text("pull-base-name", format!("Into {base}")))
+            .child(icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)))
+            .child(menu_anchor(Align::Left))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    this.base_menu(e.position, window, cx)
+                }),
+            );
+        let draft = Checkbox::new("pull-draft", new.draft).title("Draft").dense().on_toggle(
+            cx.listener(|this, draft: &bool, _, cx| {
+                if let Some(form) = this.form() {
+                    form.new.draft = *draft;
+                    cx.notify();
+                }
+            }),
+        );
+        let nothing = blank.proposal.commits == Some(0) && here.to_push() == 0;
+        let label = match kept.does {
+            Some(Does::Push) => "Pushing\u{2026}",
+            Some(_) => "Creating\u{2026}",
+            None if here.to_push() > 0 => "Push and create",
+            None => "Create pull request",
+        };
+        let create = Button::new("pull-create", label)
+            .variant(ButtonVariant::Primary)
+            .size(Size::Compact)
+            .busy(kept.does.is_some())
+            .disabled(nothing)
+            .on_press(cx.listener(|this, _: &Pressed, window, cx| this.create(window, cx)));
+        let note = nothing.then(|| {
+            let line = format!("{base} has all of its commits");
+            cut_text("pull-nothing", line).max_w_full().text_color(hsla(t.text_faint))
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::SPACE_SM))
+                .px(px(tokens::SPACE_MD))
+                .pt(px(tokens::SPACE_XS))
+                .child(self.title.clone())
+                .child(self.text.clone())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(tokens::SPACE_SM))
+                        // The words stand under the fields, their ground beside them.
+                        .ml(px(-tokens::SPACE_SM))
+                        .child(into)
+                        .child(div().flex_none().child(draft)),
+                )
+                .children(note)
+                .child(div().flex().child(create))
+                .children(self.render_stale(kept, t)),
+        )
+    }
+
+    fn base_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        /// More are not chosen from a menu.
+        const MOST: usize = 30;
+        let Some(kept) = self.now() else { return };
+        let (Some(blank), Some(form)) = (kept.blank(), &kept.form) else { return };
+        let this = cx.weak_entity();
+        let item = |name: &String| {
+            let (this, base) = (this.clone(), name.clone());
+            let item = MenuItem::item(visible_name(name), move |_, cx| {
+                let _ = this.update(cx, |this, cx| this.choose_base(base.clone(), cx));
+            });
+            item.current(*name == form.new.base)
+        };
+        let items = blank.bases.iter().take(MOST).map(item).collect();
+        open_dropdown(window, cx, MenuFamily::Floating, at, items);
+    }
+
+    fn render_pull(
+        &self,
+        here: &Here,
+        kept: &Kept,
+        shown: &Shown,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let pull = &shown.pull;
+        let open = pull.stage == Stage::Open;
+        let url = pull.url();
+        let page = nav_button("pull-open", icons::OUTSIDE, t)
+            .debug_selector(|| "pull-open".into())
+            .on_click(move |_, _, cx| open_link(&url, cx));
+        let title = div()
+            .flex()
+            .items_start()
+            .gap(px(tokens::SPACE_XS))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .pt(px(3.0))
+                    .line_clamp(3)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("#{} {}", pull.number, visible_name(&pull.title))),
+            )
+            .child(Tip::new("pull-open-tip", "Open on GitHub", page).flex_none());
+        let (word, colour) = match pull.stage {
+            Stage::Open if pull.draft => ("Draft", t.text_dim),
+            Stage::Open => ("Open", t.text),
+            Stage::Merged => ("Merged", t.text),
+            Stage::Closed => ("Closed", t.text),
+        };
+        let way = format!("{} \u{2192} {}", visible_name(&pull.branch), visible_name(&pull.base));
+        let state = div()
+            .flex()
+            .gap(px(tokens::SPACE_SM))
+            .child(div().flex_none().text_color(hsla(colour)).child(word))
+            .child(cut_text("pull-way", way));
+        let review = pull.review.filter(|_| open).map(|review| {
+            let bad = review == "Changes requested";
+            div().text_color(hsla(if bad { t.warning } else { t.text_dim })).child(review)
+        });
+        let about = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .pb(px(tokens::SPACE_SM))
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_dim))
+            .child(state)
+            .children(review)
+            .children(self.render_stale(kept, t));
+        let head = div().px(px(tokens::SPACE_MD)).child(title).child(about);
+        let steps = open.then(|| self.render_steps(here, kept, shown, t, cx));
+        div()
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(self.render_checks(pull, kept, t, cx))
+            .children(steps)
+    }
+
+    fn render_checks(
+        &self,
+        pull: &PullRequest,
+        kept: &Kept,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let tally = Tally::of(&pull.checks);
+        let said = if pull.checks.is_empty() { "No checks".into() } else { tally.line() };
+        let colour = if tally.failed > 0 { t.text } else { t.text_dim };
+        let head = div()
+            .flex()
+            .items_center()
+            .h(px(tokens::ROW_H))
+            .pl(px(tokens::SPACE_MD))
+            .pr(px(tokens::SPACE_XS))
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(colour))
+            .child(cut_text("pull-tally", said).flex_1())
+            .child(self.render_refresh(t, cx));
+        let over = |check: &&Check| matches!(check.state, State::Passed | State::Skipped);
+        let now = pull.checks.iter().enumerate().filter(|(_, check)| !over(check));
+        let mut rows: Vec<AnyElement> =
+            now.map(|(at, check)| self.render_check(at, check, kept, t, cx)).collect();
+        if tally.passed + tally.skipped > 0 {
+            rows.push(self.render_fold(&tally, t, cx));
+            if self.all {
+                let rest = pull.checks.iter().enumerate().filter(|(_, check)| over(check));
+                rows.extend(rest.map(|(at, check)| self.render_check(at, check, kept, t, cx)));
+            }
+        }
+        div().flex().flex_col().child(head).children(rows)
+    }
+
+    /// The row that stands for what needs nobody.
+    fn render_fold(&self, tally: &Tally, t: &ChromeTheme, cx: &mut Context<Self>) -> AnyElement {
+        let rest = Tally { passed: tally.passed, skipped: tally.skipped, ..Tally::default() };
+        let glyph = if self.all { icons::CHEVRON } else { icons::RIGHT };
+        row("pull-passed".into(), t)
+            .text_color(hsla(t.text_dim))
+            .child(icon(glyph, SIGN).flex_none().text_color(hsla(t.text_faint)))
+            .child(cut_text("pull-passed-name", rest.line()))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.all = !this.all;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    fn render_check(
+        &self,
+        at: usize,
+        check: &Check,
+        kept: &Kept,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = SharedString::from(format!("pull-check-{at}"));
+        let (glyph, colour) = match check.state {
+            State::Failed => (icons::CLOSE, t.danger),
+            State::Running => (icons::RUNS, t.warning),
+            State::Cancelled => (icons::OFF, t.text_faint),
+            State::Passed => (icons::CHECK, t.added),
+            State::Skipped => (icons::MINUS, t.text_faint),
+        };
+        let again = check.job.filter(|_| check.state == State::Failed);
+        let runs = again.is_some_and(|job| kept.does == Some(Does::Again(job.run)));
+        let mut end = Vec::new();
+        end.extend(check.workflow.as_deref().map(visible_name));
+        end.extend(check.took.map(duration));
+        let end = div()
+            .flex()
+            .flex_none()
+            .max_w(gpui::relative(0.5))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(tokens::UI_FONT_XS))
+            .text_color(hsla(t.text_faint))
+            .child(end.join(" \u{b7} "));
+        let end = match again {
+            Some(_) if runs => {
+                let ring = motion::spinner(
+                    SharedString::from(format!("{id}-runs")),
+                    14.0,
+                    hsla(t.text_dim),
+                    cx,
+                );
+                div().flex_none().child(ring).into_any_element()
+            }
+            Some(job) => {
+                let press = SharedString::from(format!("{id}-again"));
+                let selector = press.clone();
+                let button = row_button(press.clone(), icons::RELOAD, t)
+                    .debug_selector(move || selector.to_string())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        let shown = this.now().and_then(Kept::shown);
+                        if let Some(pull) = shown.map(|shown| shown.pull.clone()) {
+                            this.again(&pull, job, cx);
+                        }
+                    }));
+                let tip = SharedString::from(format!("{press}-tip"));
+                swap(BUTTON, end, Tip::new(tip, AGAIN, button)).into_any_element()
+            }
+            None => end.into_any_element(),
+        };
+        let name = visible_name(&check.name);
+        let tip = match (&check.note, check.state) {
+            (Some(note), _) => format!("{name} \u{b7} {note}"),
+            (None, State::Running) => format!("{name} \u{b7} running"),
+            (None, _) => name.clone(),
+        };
+        let name = div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name);
+        let name = Tip::new(SharedString::from(format!("{id}-name")), tip, name);
+        // With a word of its own it is told, else only a name that is cut.
+        let name = if check.note.is_some() { name } else { name.when_cut() };
+        let (own, menu) = (check.clone(), check.clone());
+        let opens = check.page.is_some();
+        row(id, t)
+            .when(!opens, |d| d.cursor_default())
+            .child(icon(glyph, SIGN).flex_none().text_color(hsla(colour)))
+            .child(name.flex_1().min_w(px(0.0)))
+            .child(end)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_check(&own, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    this.check_menu(menu.clone(), e.position, window, cx)
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// What can be done with an open one, and why it cannot be merged.
+    fn render_steps(
+        &self,
+        here: &Here,
+        kept: &Kept,
+        shown: &Shown,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let pull = &shown.pull;
+        let busy = kept.does;
+        let failed = !pull.failed().is_empty();
+        let agents = self.panel.upgrade().filter(|_| failed);
+        let tell = agents.map(|panel| {
+            let all = panel.read(cx).agents(cx);
+            let agents = all.len();
+            let button =
+                Button::new("pull-tell", notes::with_arrow("Send failures to the agent", agents))
+                    .size(Size::Compact)
+                    .busy(busy == Some(Does::Logs))
+                    .disabled(agents == 0)
+                    .on_press(cx.listener(|this, _: &Pressed, _, cx| {
+                        if this.does().is_none() {
+                            cx.emit(PullOut::Agent);
+                        }
+                    }));
+            let button = div()
+                .relative()
+                .child(probe(&self.tell_at))
+                .child(button)
+                .children(notes::anchor(agents));
+            let tip = notes::tip_of(&all, "Their names and the ends of their logs");
+            Tip::new("pull-tell-tip", tip, button)
+        });
+        let press = |id: &'static str, label: SharedString, does: Does| {
+            Button::new(id, label).size(Size::Compact).busy(busy == Some(does))
+        };
+        let to_push = here.to_push();
+        let (merge, why) = match pull.merge(&shown.rules, to_push) {
+            Merge::Draft => {
+                let button = press("pull-finish", "Ready for review".into(), Does::Finish);
+                let button = button
+                    .on_press(cx.listener(|this, _: &Pressed, _, cx| this.finish(cx)))
+                    .into_any_element();
+                (Some(button), None)
+            }
+            Merge::Now => {
+                let sure = pull.doubts().is_none();
+                (Some(self.merge_button(&shown.rules.ways, sure, busy, cx)), None)
+            }
+            Merge::Not(why) => {
+                // What the user can do about it stands there in its place.
+                let push = (to_push > 0).then(|| {
+                    press("pull-push", format!("Push {to_push}").into(), Does::Push)
+                        .on_press(cx.listener(|_, _: &Pressed, _, cx| cx.emit(PullOut::Push)))
+                        .into_any_element()
+                });
+                (push, Some(why))
+            }
+        };
+        let why = why.map(|why| {
+            div()
+                .flex()
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.text_dim))
+                .child(cut_text("pull-why-not", why))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(tokens::SPACE_SM))
+            .px(px(tokens::SPACE_MD))
+            .pt(px(tokens::SPACE_SM))
+            .children(why)
+            .child(
+                div().flex().flex_wrap().gap(px(tokens::SPACE_SM)).children(tell).children(merge),
+            )
+    }
+
+    /// The one way the repository allows, or the menu of several. `sure`: nothing speaks against it.
+    fn merge_button(
+        &self,
+        ways: &[Way],
+        sure: bool,
+        busy: Option<Does>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let button = |label: SharedString| {
+            Button::new("pull-merge", label)
+                .variant(if sure { ButtonVariant::Primary } else { ButtonVariant::Standard })
+                .size(Size::Compact)
+                .busy(busy == Some(Does::Merge))
+        };
+        if let &[way] = ways {
+            let button = button(way_name(way).into()).on_press(
+                cx.listener(move |this, _: &Pressed, window, cx| this.ask_merge(way, window, cx)),
+            );
+            return button.into_any_element();
+        }
+        let button = button("Merge \u{25be}".into()).on_press(cx.listener(
+            |this, _: &Pressed, window, cx| this.merge_menu(window.mouse_position(), window, cx),
+        ));
+        div().relative().child(button).child(menu_anchor(Align::Left)).into_any_element()
+    }
+}
+
+/// The size of the sign in front of a row.
+const SIGN: f32 = 14.0;
+
+fn row(id: SharedString, t: &ChromeTheme) -> gpui::Stateful<Div> {
+    let selector = id.clone();
+    div()
+        .id(id)
+        .debug_selector(move || selector.to_string())
+        .group(ROW)
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_SM))
+        .h(px(tokens::ROW_H))
+        .mx(px(tokens::SPACE_XS))
+        .px(px(tokens::SPACE_SM))
+        .rounded(trunkr_ui::rpx(tokens::RADIUS_XS))
+        .cursor_pointer()
+        .hover(|s| s.bg(hsla(t.hover)))
+}
+
+impl Render for PullRequests {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let kept = self.now();
+        let content = match (self.say(), kept, &self.here) {
+            (Some(say), ..) => self.render_say(say, &t, cx),
+            (None, Some(kept), Some(here)) => {
+                let content = match &kept.found {
+                    Some(Found::Pull(shown)) => Some(self.render_pull(here, kept, shown, &t, cx)),
+                    Some(Found::None(blank)) => self.render_form(here, kept, blank, &t, cx),
+                    _ => None,
+                };
+                match content {
+                    Some(content) => div().flex_1().min_h(px(0.0)).child(
+                        ScrollArea::new("pull-scroll", &self.scroll)
+                            .padding(0.0, tokens::SPACE_MD)
+                            .child(content),
+                    ),
+                    None => {
+                        let wait = || running("pull-reading", "Reading\u{2026}", &t, cx);
+                        middle().children(self.slow.then(wait))
+                    }
+                }
+            }
+            (None, ..) => middle(),
+        };
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .on_action(cx.listener(Self::create_by_key))
+            .on_action(cx.listener(Self::leave))
+            .child(content)
+    }
+}
+
+#[cfg(test)]
+impl PullRequests {
+    /// What it shows, line by line: the one line and its button, else the form or the pull request.
+    pub(in crate::git_panel) fn says(&self) -> Vec<String> {
+        if let Some(say) = self.say() {
+            let help = say.help.map(|help| help.label().to_owned());
+            return [say.line].into_iter().chain(help).collect();
+        }
+        let Some((here, kept)) = self.here.as_ref().zip(self.now()) else { return Vec::new() };
+        let stale = kept.trouble.as_ref().map(|trouble| trouble.line());
+        let mut lines = match &kept.found {
+            Some(Found::None(_)) => {
+                let new = &kept.form.as_ref().unwrap().new;
+                vec!["New".into(), new.title.clone(), new.text.clone(), new.base.clone()]
+            }
+            Some(Found::Pull(shown)) => {
+                let pull = &shown.pull;
+                let mut lines = vec![format!("#{} {:?}", pull.number, pull.stage)];
+                lines.push(Tally::of(&pull.checks).line());
+                lines.push(format!("{:?}", pull.merge(&shown.rules, here.to_push())));
+                lines
+            }
+            _ => vec!["Reading".into()],
+        };
+        lines.extend(stale);
+        lines
+    }
+}

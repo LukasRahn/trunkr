@@ -39,10 +39,10 @@ use crate::workspace::library;
 use crate::workspace::projects::{ShowProject, ShowWorktree};
 use crate::workspace::{
     AddProject, CloneRepository, ClosePane, CloseTab, EvenPanes, FindInPane, FlipSplit, GitFetch,
-    GitHistory, GitPull, GitPush, HideProject, NewAgent, NewSavedTab, NewTab, NewWorktree,
-    OpenBlockPane, OpenFolder, OpenHome, OpenSettings, OpenSsh, OpenWorkspace, ReopenTab, ShowPane,
-    ShowSideTab, SplitBrowser, SplitDown, SplitRight, SwitchBranch, SwitchPaneSsh, ToggleMaximize,
-    ToggleSidePanel, ToggleSidebar, WriteCommit,
+    GitHistory, GitPull, GitPullRequest, GitPush, HideProject, NewAgent, NewSavedTab, NewTab,
+    NewWorktree, OpenBlockPane, OpenFolder, OpenHome, OpenSettings, OpenSsh, OpenWorkspace,
+    ReopenTab, ShowPane, ShowSideTab, SplitBrowser, SplitDown, SplitRight, SwitchBranch,
+    SwitchPaneSsh, ToggleMaximize, ToggleSidePanel, ToggleSidebar, WriteCommit,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -505,6 +505,7 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "git-push" => Box::new(GitPush),
         "git-fetch" => Box::new(GitFetch),
         "git-history" => Box::new(GitHistory),
+        "git-pull-request" => Box::new(GitPullRequest),
         "git-switch" => Box::new(SwitchBranch),
         "memory" => Box::new(ShowSideTab { tab: "memory".into() }),
         "files" => Box::new(ShowSideTab { tab: "files".into() }),

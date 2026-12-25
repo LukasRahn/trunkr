@@ -142,12 +142,12 @@ impl GitPanel {
             .child(Tip::new("git-more-tip", "More", more).flex_none())
     }
 
-    /// Changes and History under the branch, and beside the history which commits it lists.
+    /// The parts of the tab under the branch, and beside the history which commits it lists.
     pub(super) fn render_parts(&self, open: &Open, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let history = self.part == Part::History;
         // The changes carry their own counts.
         let count = open.changes.entries.len();
-        let count = (history && count > 0).then(|| grouped(count));
+        let count = (self.part != Part::Changes && count > 0).then(|| grouped(count));
         let part = |id: &'static str, label: &'static str, part: Part| {
             let on = self.part == part;
             div()
@@ -207,6 +207,7 @@ impl GitPanel {
             .text_size(px(tokens::UI_FONT_XS))
             .child(changes)
             .child(part("git-part-history", "History", Part::History))
+            .child(part("git-part-pull", "Pull request", Part::PullRequest))
             .child(div().flex_1())
             .children(scope)
     }

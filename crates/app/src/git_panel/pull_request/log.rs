@@ -1,0 +1,338 @@
+//! The end of a failed check's log, as a document over the panes: read step by step, copied, or handed
+//! to an agent. It is asked for once, and its text is only ever shown.
+
+use super::*;
+
+actions!(git_log, [CloseLog, LineUp, LineDown, PageUp, PageDown, ToStart, ToEnd]);
+
+const LOG: &str = "GitLog";
+
+pub(super) fn bindings() -> Vec<KeyBinding> {
+    let c = Some(LOG);
+    vec![
+        KeyBinding::new("escape", CloseLog, c),
+        KeyBinding::new("up", LineUp, c),
+        KeyBinding::new("down", LineDown, c),
+        KeyBinding::new("pageup", PageUp, c),
+        KeyBinding::new("pagedown", PageDown, c),
+        KeyBinding::new("home", ToStart, c),
+        KeyBinding::new("end", ToEnd, c),
+    ]
+}
+
+/// The height of a line.
+const LINE: f32 = 18.0;
+/// Below this width the head leaves out what the keyboard does too.
+const ROOM_FOR_COPY: f32 = 520.0;
+
+/// What the document asks of the panel.
+pub(in crate::git_panel) enum LogOut {
+    Close,
+    /// The jobs that failed in the check's run, once more.
+    Again(Box<PullRequest>, Job),
+    /// Which agent is meant? It gets [`LogDoc::told`].
+    Agent,
+}
+
+/// The check it is of.
+struct Subject {
+    pull: PullRequest,
+    check: Check,
+    job: Job,
+}
+
+/// A log, ready to be drawn.
+struct Read {
+    log: Log,
+    /// The text of each step.
+    steps: Vec<(SharedString, Entity<ReadText>)>,
+}
+
+pub(in crate::git_panel) struct LogDoc {
+    focus: FocusHandle,
+    subject: Option<Subject>,
+    read: Option<Read>,
+    failed: Option<String>,
+    /// Counts the logs shown: an answer about an earlier one is dropped.
+    epoch: u64,
+    watch: Watch,
+    /// "Reading…" is said by now.
+    slow: bool,
+    scroll: ScrollHandle,
+    /// How many frames it still starts at its end, where the reason is: its lines wrap to the width
+    /// of the first one.
+    to_end: u8,
+    head_at: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl EventEmitter<LogOut> for LogDoc {}
+
+impl LogDoc {
+    pub(in crate::git_panel) fn new(cx: &mut Context<Self>) -> Self {
+        LogDoc {
+            focus: cx.focus_handle(),
+            subject: None,
+            read: None,
+            failed: None,
+            epoch: 0,
+            watch: Watch::default(),
+            slow: false,
+            scroll: ScrollHandle::new(),
+            to_end: 0,
+            head_at: Rc::default(),
+        }
+    }
+
+    pub(in crate::git_panel) fn focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    /// Shows the log of `check`, and says what its tab does.
+    pub(in crate::git_panel) fn open(
+        &mut self,
+        pull: PullRequest,
+        check: Check,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, String)> {
+        let job = check.job?;
+        let name = visible_name(&check.name);
+        let named = (name.clone(), format!("{name} \u{b7} log of #{}", pull.number));
+        let same = |it: &Subject| it.job == job && it.pull.repository == pull.repository;
+        if self.subject.as_ref().is_some_and(same) && self.failed.is_none() {
+            return Some(named);
+        }
+        self.forget();
+        self.scroll = ScrollHandle::new();
+        self.subject = Some(Subject { pull, check, job });
+        self.look(cx);
+        Some(named)
+    }
+
+    pub(in crate::git_panel) fn close(&mut self, cx: &mut Context<Self>) {
+        self.forget();
+        self.subject = None;
+        cx.notify();
+    }
+
+    fn forget(&mut self) {
+        self.epoch += 1;
+        self.watch.cancel();
+        (self.read, self.failed, self.slow) = (None, None, false);
+    }
+
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let Some(subject) = &self.subject else { return };
+        self.watch = Watch::default();
+        let (gh, watch, epoch) = (gh_service(cx), self.watch.clone(), self.epoch);
+        let (repository, job) = (subject.pull.repository.clone(), subject.job);
+        let log = cx.background_executor().spawn(async move { gh.log(&repository, job, &watch) });
+        cx.spawn(async move |this, cx| {
+            let log = log.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                match log {
+                    Ok(log) if log.is_empty() => this.failed = Some("The log is empty".into()),
+                    Ok(log) => {
+                        let step = |step: &trunkr_git::checks::Step| {
+                            let text = step.lines.join("\n");
+                            let text = cx.new(|cx| ReadText::new(&text, cx));
+                            (SharedString::from(step.name.clone()), text)
+                        };
+                        let steps = log.steps.iter().map(step).collect();
+                        this.read = Some(Read { log, steps });
+                        this.to_end = 3;
+                    }
+                    Err(why) => this.failed = Some(why.line()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch == epoch {
+                    this.slow = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// What an agent is told of this check.
+    pub(in crate::git_panel) fn told(&self) -> Option<String> {
+        let (subject, read) = (self.subject.as_ref()?, self.read.as_ref()?);
+        let pull = &subject.pull;
+        Some(failures(pull.number, &pull.branch, &[&subject.check], &[Some(read.log.clone())]))
+    }
+
+    fn scroll_by(&mut self, by: f32, cx: &mut Context<Self>) {
+        let least = -self.scroll.max_offset().y.max(px(0.0));
+        let offset = self.scroll.offset();
+        let y = (offset.y - px(by)).clamp(least, px(0.0));
+        self.scroll.set_offset(gpui::point(offset.x, y));
+        cx.notify();
+    }
+
+    fn page(&self) -> f32 {
+        (f32::from(self.scroll.bounds().size.height) - LINE).max(LINE)
+    }
+
+    fn render_head(&self, subject: &Subject, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let width = f32::from(self.head_at.get().size.width);
+        let check = &subject.check;
+        let mut about = vec![check.note.clone().unwrap_or_else(|| "failed".into())];
+        about.extend(check.workflow.as_deref().map(visible_name));
+        about.extend(check.took.map(duration));
+        let press = |id: &'static str, label: &'static str, on: bool| {
+            Button::new(id, label).size(Size::Compact).disabled(!on)
+        };
+        let there = self.read.is_some();
+        let copy = (width == 0.0 || width >= ROOM_FOR_COPY).then(|| {
+            press("log-copy", "Copy", there).on_press(cx.listener(
+                |this, _: &Pressed, window, cx| {
+                    let Some(read) = &this.read else { return };
+                    cx.write_to_clipboard(ClipboardItem::new_string(read.log.text()));
+                    flash(window, cx, "Copied");
+                },
+            ))
+        });
+        let (pull, job) = (subject.pull.clone(), subject.job);
+        let again = press("log-again", "Run again", true).on_press(cx.listener(
+            move |_, _: &Pressed, _, cx| cx.emit(LogOut::Again(Box::new(pull.clone()), job)),
+        ));
+        let tell = press("log-tell", "Send to the agent", there)
+            .on_press(cx.listener(|_, _: &Pressed, _, cx| cx.emit(LogOut::Agent)));
+        let close = nav_button("log-close", icons::CLOSE, t)
+            .debug_selector(|| "log-close".into())
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(LogOut::Close)));
+        div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(tokens::SPACE_SM))
+            .px(px(10.0))
+            .py(px(6.0))
+            .text_size(px(tokens::UI_FONT_XS))
+            .child(probe(&self.head_at))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM))
+                    .child(cut_text("log-name", visible_name(&check.name)))
+                    .child(
+                        cut_text("log-about", about.join(" \u{b7} ")).text_color(hsla(t.text_dim)),
+                    ),
+            )
+            .children(copy)
+            .child(Tip::new("log-again-tip", AGAIN, again).flex_none())
+            .child(tell)
+            .child(Tip::new("log-close-tip", "Close (Esc)", close).flex_none())
+    }
+
+    fn render_read(&self, read: &Read, t: &ChromeTheme) -> AnyElement {
+        let faint = |text: String| div().text_color(hsla(t.text_faint)).child(text);
+        let cut =
+            read.log.cut.then(|| faint("Only the last lines".into()).pb(px(tokens::SPACE_SM)));
+        let steps = read.steps.iter().map(|(name, text)| {
+            let name = div()
+                .pb(px(tokens::SPACE_XS))
+                .font_family(trunkr_ui::ui_font())
+                .font_weight(FontWeight::MEDIUM)
+                .child(name.clone());
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .pb(px(tokens::SPACE_MD))
+                .child(name)
+                .child(div().flex().flex_col().text_color(hsla(t.text_dim)).child(text.clone()))
+        });
+        let rows = div()
+            .flex()
+            .flex_col()
+            .px(px(10.0))
+            .font_family(trunkr_ui::term_font())
+            .text_size(px(tokens::UI_FONT_XS))
+            .line_height(px(LINE))
+            .children(cut)
+            .children(steps);
+        div()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(ScrollArea::new("log-lines", &self.scroll).child(rows))
+            .into_any_element()
+    }
+}
+
+impl Render for LogDoc {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let Some(subject) = &self.subject else { return div().into_any_element() };
+        let body = match (&self.read, &self.failed) {
+            (Some(read), _) => self.render_read(read, &t),
+            (None, Some(why)) => {
+                let line = cut_text("log-failed", why.clone()).max_w_full();
+                middle().child(line.text_color(hsla(t.text_faint))).into_any_element()
+            }
+            (None, None) => {
+                let wait = || running("log-reading", "Reading\u{2026}", &t, cx);
+                middle().children(self.slow.then(wait)).into_any_element()
+            }
+        };
+        let head = self.render_head(subject, &t, cx);
+        if self.read.is_some() && self.to_end > 0 {
+            self.to_end -= 1;
+            self.scroll.scroll_to_bottom();
+            let view = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(view));
+        }
+        let line = div().flex_none().h(trunkr_ui::line()).bg(hsla(t.border));
+        let focus = self.focus.clone();
+        div()
+            .key_context(LOG)
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_color(hsla(t.text))
+            // As in the diff: a press anywhere in here gives the document the keys, and none of its
+            // buttons. A press on the text takes them from there, to select and copy.
+            .capture_any_mouse_down(move |_, window, cx| {
+                window.prevent_default();
+                window.focus(&focus, cx);
+            })
+            .on_action(cx.listener(|_, _: &CloseLog, _, cx| cx.emit(LogOut::Close)))
+            .on_action(cx.listener(|this, _: &LineUp, _, cx| this.scroll_by(-LINE, cx)))
+            .on_action(cx.listener(|this, _: &LineDown, _, cx| this.scroll_by(LINE, cx)))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_by(-this.page(), cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_by(this.page(), cx)))
+            .on_action(cx.listener(|this, _: &ToStart, _, cx| this.scroll_by(-1e9, cx)))
+            .on_action(cx.listener(|this, _: &ToEnd, _, cx| this.scroll_by(1e9, cx)))
+            .child(head)
+            .child(line)
+            .child(body)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+impl LogDoc {
+    /// What it shows, line by line; `None` while it is closed.
+    pub(in crate::git_panel) fn says(&self) -> Option<Vec<String>> {
+        self.subject.as_ref()?;
+        Some(match (&self.read, &self.failed) {
+            (Some(read), _) => read.log.text().lines().map(str::to_owned).collect(),
+            (None, Some(why)) => vec![why.clone()],
+            (None, None) => vec!["Reading".into()],
+        })
+    }
+}
