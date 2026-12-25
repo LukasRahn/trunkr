@@ -1345,12 +1345,13 @@ impl BrowserPane {
 
     pub(crate) fn page_has_keys(&self) -> bool {
         #[cfg(page)]
-        {
+        let has = {
             let popup = self.popup.as_ref().and_then(|popup| popup.page.as_ref());
-            return self.page.iter().chain(popup).any(|page| page.focused());
-        }
+            self.page.iter().chain(popup).any(|page| page.focused())
+        };
         #[cfg(not(page))]
-        false
+        let has = false;
+        has
     }
 
     /// The keyboard back to the window, if the page has it: a click anywhere on the app.
