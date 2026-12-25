@@ -16,6 +16,7 @@ pub mod motion;
 mod overlay;
 mod popup;
 mod problem;
+mod read_text;
 mod scroll;
 mod segmented;
 mod select;
@@ -63,6 +64,7 @@ pub use menu::{
 pub use overlay::{OverlayHost, mono_ms, toast, toast_refused, toast_result, window_root};
 pub use popup::{Place, Popup};
 pub use problem::Problem;
+pub use read_text::ReadText;
 pub use scroll::{GUTTER, ScrollArea, UniformScroll, offset_for_thumb, page, thumb_metrics};
 pub use segmented::{Segmented, segmented};
 pub use select::{Select, SelectEvent, step, typeahead_char};
