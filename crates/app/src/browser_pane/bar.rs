@@ -44,7 +44,7 @@ const ROWS_BESIDE: f32 = 480.0;
 pub(super) const BAR_H: f32 = tokens::CTL_H_SM + 8.0;
 
 /// What a row of the More menu is made with: its words, the key that does the same, what it does.
-type MakeRow<'a> = &'a dyn Fn(&'static str, Option<PageKey>, Act) -> MenuItem;
+pub(super) type MakeRow<'a> = &'a dyn Fn(&'static str, Option<PageKey>, Act) -> MenuItem;
 
 /// The browser's own keys and those a page never gets, as the keyboard's settings have them.
 pub struct PageKeys {
@@ -128,7 +128,7 @@ struct BarAct {
     run: Act,
 }
 
-type Act = fn(&mut BrowserPane, &mut Window, &mut Context<BrowserPane>);
+pub(super) type Act = fn(&mut BrowserPane, &mut Window, &mut Context<BrowserPane>);
 
 impl BrowserPane {
     fn back_act(&self) -> BarAct {
@@ -625,12 +625,7 @@ impl BrowserPane {
                        works again.";
             items.push(switch.current(follow).tip(tip));
         }
-        if SIGN_OUT && !self.shown.url.is_empty() && self.files.is_none() {
-            let ask = act("Sign out of all sites\u{2026}", None, |p, window, cx| {
-                p.ask_sign_out(window, cx)
-            });
-            items.push(ask.danger());
-        }
+        items.extend(self.data_items(act));
         items
     }
 

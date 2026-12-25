@@ -15,6 +15,8 @@ use trunkr_core::web_history::{self, Row, Visit};
 
 /// The engine a search goes to: `settings.browserSearch`, an [`Engine::id`]. Synced.
 const ENGINE: &str = "browserSearch";
+/// The recent pages of an older version, in the data folder.
+const OLDER: &str = "browser-recent.json";
 /// How long after its last change the history is written.
 const SAVE_AFTER: Duration = Duration::from_secs(2);
 
@@ -50,7 +52,7 @@ fn read(folder: &std::path::Path) -> Vec<Visit> {
         std::fs::read(file).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok())
     };
     let now = epoch_now_ms();
-    let (file, older) = (folder.join("browser-history.json"), folder.join("browser-recent.json"));
+    let (file, older) = (folder.join("browser-history.json"), folder.join(OLDER));
     if file.exists() {
         return json(&file).map(|raw| web_history::parse(&raw, now)).unwrap_or_default();
     }
@@ -107,6 +109,18 @@ pub fn remove(url: &str, cx: &mut App) {
     change(cx, |pages| web_history::remove(pages, url));
 }
 
+/// Takes every page out of the history, on the disk at once, and with them what an older version
+/// kept there.
+pub fn clear(cx: &mut App) {
+    let history = history(cx);
+    history.pages.clear();
+    history.changed = true;
+    history.saving = Task::ready(());
+    let Some(unsaved) = history.unsaved() else { return };
+    let _ = std::fs::remove_file(unsaved.0.with_file_name(OLDER));
+    save(unsaved);
+}
+
 /// The start page's rows: the dev servers that answer, then the last pages.
 pub fn start_rows(servers: &[u16], cx: &mut App) -> Vec<Row> {
     let recent = web_history::recent(&history(cx).pages, 6).into_iter().map(Row::page);
@@ -128,6 +142,13 @@ pub fn set_engine(engine: Engine, cx: &mut App) {
     crate::config::set_setting(cx, ENGINE, engine.id().into());
 }
 
+/// The history of a test, read from `folder` and written there.
+#[cfg(test)]
+pub(super) fn keep_in(folder: &std::path::Path, cx: &mut App) {
+    let file = Some(folder.join("browser-history.json"));
+    cx.set_global(History { pages: read(folder), file, changed: false, saving: Task::ready(()) });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,7 +158,7 @@ mod tests {
     fn the_older_recent_pages_are_read_until_there_is_a_history() {
         let folder = tempfile::tempdir().unwrap();
         assert!(read(folder.path()).is_empty());
-        let older = folder.path().join("browser-recent.json");
+        let older = folder.path().join(OLDER);
         std::fs::write(&older, r#"[{"url":"http://localhost:5173/","title":"Shop"}]"#).unwrap();
         let pages = read(folder.path());
         assert_eq!((pages.len(), pages[0].count), (1, 1));

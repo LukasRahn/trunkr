@@ -25,7 +25,6 @@ use trunkr_core::agent_tools::{
     opens_on_allow, output_text, ssh_command_whole, ssh_host_user, ssh_login, ssh_profile_there,
     ssh_profiles_text, ssh_run_outcome, ssh_run_status, ssh_test_outcome,
 };
-use trunkr_core::browser_pane::MAX_BROWSER_PANES;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::confirmed_commands::fingerprint;
 use trunkr_core::dialog::close_tab_question;
@@ -1666,6 +1665,11 @@ impl Workspace {
     /// sees which pane a card at the top right belongs to.
     pub(super) fn asking_pane(&self, id: PaneId) -> bool {
         self.asks.iter().any(|a| a.pane == id)
+    }
+
+    /// Whether a card asks to show an agent the page of browser pane `id`.
+    pub(super) fn asks_for_page(&self, id: PaneId) -> bool {
+        self.asks.iter().any(|a| matches!(&a.card, Card::ShowPage(page) if page.browser == id))
     }
 
     /// Whether pane `id` is dimmed (#557): the pointer is over another pane's card, a question or
@@ -3826,10 +3830,6 @@ impl Workspace {
         clicked: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let open = self.tabs.iter().flat_map(layout::panes).filter(|p| self.is_browser(*p)).count();
-        if open >= MAX_BROWSER_PANES {
-            return Err(format!("At most {MAX_BROWSER_PANES} browser panes"));
-        }
         let id = self.tabs.next_pane_id();
         if !self.tabs.split_beside(pane, Dir::Row, id, &PaneLaunch::default()) {
             // Too small to use (#1187).

@@ -54,6 +54,8 @@ pub(super) struct Seen {
     opened: Option<String>,
     /// Counts the pages: one that came meanwhile is not the one looked at.
     pages: usize,
+    /// An agent's call that looks at the page holds this too, until its answer is there.
+    under_way: Rc<()>,
     /// A test's console and picture, in place of an engine's.
     #[cfg(test)]
     fake: (Vec<String>, Option<Vec<u8>>),
@@ -69,11 +71,23 @@ impl Seen {
         self.opened = self.opened.take().filter(|opened| *opened == origin_of(url));
     }
 
+    /// Whether an agent's call looks at the page now.
+    pub fn is_looked_at(&self) -> bool {
+        Rc::strong_count(&self.under_way) > 1
+    }
+
     /// The user went elsewhere by themselves.
     pub fn users_own(&mut self) {
         self.opened = None;
     }
 }
+
+/// With it the panes of a test have pages no engine made.
+#[cfg(all(test, page))]
+pub(crate) struct TestEngine;
+
+#[cfg(all(test, page))]
+impl gpui::Global for TestEngine {}
 
 impl BrowserPane {
     /// The user clicked Open on an agent's card for `url`, and the card said the agent sees it.
@@ -129,7 +143,9 @@ impl BrowserPane {
             Err(why) => return Task::ready(Err(why)),
         };
         let console = self.console(there).with_timeout(WAIT, cx.background_executor());
+        let looks = self.seen.under_way.clone();
         cx.spawn(async move |this, cx| {
+            let _looks = looks;
             let lines = console.await.ok().flatten().unwrap_or_default();
             let look = this.read_with(cx, |this, _| this.look_again(&place, pages));
             let look = look.unwrap_or(Err(CHANGED))?;
@@ -151,7 +167,9 @@ impl BrowserPane {
             Err(why) => return Task::ready(Err(why)),
         }
         let picture = self.shot().with_timeout(WAIT, cx.background_executor());
+        let looks = self.seen.under_way.clone();
         cx.spawn(async move |this, cx| {
+            let _looks = looks;
             let png = picture.await.ok().flatten().flatten();
             let look = this.read_with(cx, |this, _| this.look_again(&place, pages));
             look.unwrap_or(Err(CHANGED))?;
@@ -194,6 +212,15 @@ impl BrowserPane {
     #[cfg(not(page))]
     fn shot(&self) -> impl Future<Output = Option<Option<Vec<u8>>>> + use<> {
         async { None }
+    }
+
+    /// The page [`TestEngine`] has for what is asked for: there at once.
+    #[cfg(all(test, page))]
+    pub(super) fn open_in_test(&mut self, store: Store, cx: &mut Context<Self>) -> Made {
+        let asked = self.asked.as_ref().map(|asked| asked.url.clone()).unwrap_or_default();
+        self.on_test_page(&asked, (&[], None), cx);
+        self.fake_store = Some(store);
+        Made::Ready
     }
 
     /// The pane on a page no engine has, with its console and its picture.

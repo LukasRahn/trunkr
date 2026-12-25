@@ -11,8 +11,12 @@
 //! the same rectangle, and hides then, as under the address field's rows. Everywhere it hides
 //! while its tab is not shown.
 //!
-//! Where there is no page (no flag, Linux, no WebView2, a fifth pane) the stage says
-//! why, and the pane never becomes a terminal either.
+//! A pane has no page before it is shown, and one hidden long loses it to another
+//! ([`BrowserPane::sleep`]): the workspace says when. Whose cookies and logins a page has, and how
+//! they go, is `data`.
+//!
+//! Where there is no page (no flag, Linux, no WebView2) the stage says why, and the pane never
+//! becomes a terminal either.
 
 // Where a build has no page, what takes in a page's word is there without one.
 #![cfg_attr(not(page), allow(dead_code))]
@@ -21,6 +25,7 @@ mod asks;
 mod bar;
 #[cfg(windows)]
 mod cdp;
+mod data;
 mod downloads;
 #[cfg(page)]
 mod guard;
@@ -53,8 +58,8 @@ use gpui::{
 };
 use serde_json::Value;
 use trunkr_core::browser_pane::{
-    Device, Engine, FEEDS, Go, LeafState, LoadError, PageBox, Refusal, Store, Zone, address,
-    allowed_url, around, error_text, file_input, file_page_parts, here_addresses, host_of,
+    Device, Engine, FEEDS, Go, LeafState, LivePage, LoadError, PageBox, Refusal, Store, Zone,
+    address, allowed_url, around, error_text, file_input, file_page_parts, here_addresses, host_of,
     is_feed_url, is_here, may_trust, preview_viewport, scheme_guessed, search_url, shown_address,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -72,6 +77,7 @@ use trunkr_ui::{
 use crate::icons::{self, icon};
 
 pub use bar::bind_keys;
+pub use data::{Project, forget};
 
 use asks::Asking;
 use popup::Popup;
@@ -81,7 +87,7 @@ use strips::Found;
 #[cfg(page)]
 use guard::{NO_RULES, PageEvent, PageState};
 #[cfg(page)]
-use page::{DEV_TOOLS, ERROR_IS_A_PAGE, LIES_UNDER, MAY_TRUST, PICKS, SIGN_OUT};
+use page::{DEV_TOOLS, ERROR_IS_A_PAGE, LIES_UNDER, MAY_TRUST, PICKS};
 #[cfg(not(page))]
 const DEV_TOOLS: bool = false;
 #[cfg(not(page))]
@@ -92,8 +98,6 @@ const LIES_UNDER: bool = false;
 const MAY_TRUST: bool = false;
 #[cfg(not(page))]
 const PICKS: bool = false;
-#[cfg(not(page))]
-const SIGN_OUT: bool = false;
 
 /// The browser panes' folder in the data folder: WebView2's profile, macOS' stores' ids.
 pub const FOLDER: &str = "browser-panes";
@@ -175,17 +179,19 @@ pub enum BrowserEvent {
     /// The user wants a picked element in the prompt of agent pane `to`, its picture (PNG) too.
     /// [`BrowserPane::pick_is_added`] hears that it is there.
     Pick { to: PaneId, text: String, picture: Option<Vec<u8>> },
+    /// The user wants everything gone that the pages in this store left there.
+    Clear(Store),
 }
 
 /// Whether the pane has its page.
 enum Made {
+    /// Not yet, or not any more: it is made as the pane is shown ([`BrowserPane::wake`]).
+    Asleep,
     /// Asked for, not there yet.
     Pending,
     Ready,
     /// None, and the reason in the ⓘ.
     Off(SharedString),
-    /// Four have one already.
-    Limit,
     /// Its browser ended: Reload makes a new page.
     Gone,
 }
@@ -193,7 +199,7 @@ enum Made {
 impl Made {
     /// Without a page to come: the pane takes no address and not the keyboard.
     fn without_page(&self) -> bool {
-        matches!(self, Made::Off(_) | Made::Limit)
+        matches!(self, Made::Off(_))
     }
 }
 
@@ -248,6 +254,10 @@ pub struct BrowserPane {
     pub page_at: Rc<Cell<Bounds<Pixels>>>,
     /// Its tab is not shown, or another pane fills it ([`BrowserPane::set_hidden`]).
     pub hidden: bool,
+    /// Since when it is hidden, while it is.
+    hidden_since: Instant,
+    /// The project of its tab.
+    project: Option<data::Project>,
     /// An agent in its tab was at work when the workspace last said ([`Self::set_agent_working`]).
     agent_worked: bool,
     /// The last agent in its tab finished: a feed stops until one works again, or a click.
@@ -267,8 +277,8 @@ pub struct BrowserPane {
     /// What the page asks.
     asking: Asking,
     card_scroll: ScrollHandle,
-    /// Its page's profile slot, 1 to 4; `None` for a fifth.
-    slot: Option<usize>,
+    /// Its slot, from 1: a file's page has a profile of its own by it.
+    slot: usize,
     /// What serves the folder of the HTML file it shows (#691); `None` on any other page.
     files: Option<FileServer>,
     /// How often an agent's `open_url` reloaded it.
@@ -305,6 +315,9 @@ pub struct BrowserPane {
     /// What a page would say, where a test has none, and what it was answered: a yes or a no.
     #[cfg(all(test, page))]
     fake: Option<PageState>,
+    /// The store that page is in, where a test cares.
+    #[cfg(all(test, page))]
+    fake_store: Option<Store>,
     #[cfg(test)]
     answered: Vec<(trunkr_core::page_asks::AskId, bool)>,
     _subscriptions: Vec<Subscription>,
@@ -313,11 +326,11 @@ pub struct BrowserPane {
 impl EventEmitter<BrowserEvent> for BrowserPane {}
 
 impl BrowserPane {
-    /// The pane of a leaf whose `browser` is `raw` (untrusted: from disk or another device). With
-    /// `slot` it makes its page in that profile slot (1 to 4); without, it is a fifth.
+    /// The pane of a leaf whose `browser` is `raw` (untrusted: from disk or another device), in
+    /// the window's free `slot`. It sleeps until [`Self::wake`].
     pub fn new(
         raw: &Value,
-        slot: Option<usize>,
+        slot: usize,
         holes: Holes,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -407,7 +420,7 @@ impl BrowserPane {
             put: Some(state.url.clone()),
             state,
             shown: Shown::default(),
-            made: Made::Pending,
+            made: Made::Asleep,
             asked,
             under_way: None,
             finding_out: None,
@@ -422,6 +435,8 @@ impl BrowserPane {
             over: Vec::new(),
             page_at: Rc::default(),
             hidden: false,
+            hidden_since: Instant::now(),
+            project: None,
             agent_worked: false,
             paused: false,
             muted: false,
@@ -458,6 +473,8 @@ impl BrowserPane {
             known: Default::default(),
             #[cfg(all(test, page))]
             fake: None,
+            #[cfg(all(test, page))]
+            fake_store: None,
             #[cfg(test)]
             answered: Vec::new(),
             _subscriptions: vec![submit, found, noted, focused, blurred, own, front],
@@ -469,9 +486,22 @@ impl BrowserPane {
         }));
         #[cfg(page)]
         this.listen_to_loads(window, cx);
-        this.made = match slot {
+        this
+    }
+
+    /// Whether its page waits for the pane to be shown.
+    pub fn sleeps(&self) -> bool {
+        matches!(self.made, Made::Asleep)
+    }
+
+    /// Makes the page of a pane that sleeps, which loads what is asked for.
+    pub fn wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sleeps() {
+            return;
+        }
+        self.made = match () {
             // Where no page can be, `open` says why (#487).
-            _ if !cfg!(page) => this.open(0, window, cx),
+            _ if !cfg!(page) => self.open(window, cx),
             // Behind the ways in, the pane refuses too: without the flag no page is made. Under
             // Wayland the flag is off too, and the page says why.
             _ if !Flags::this_build().browser_pane && !page_session(window) => {
@@ -482,17 +512,56 @@ impl BrowserPane {
             _ if !Flags::this_build().browser_pane => {
                 Made::Off("This build has no browser panes.".into())
             }
-            None => Made::Limit,
-            Some(slot) => this.open(slot, window, cx),
+            _ => self.open(window, cx),
         };
-        if this.made.without_page() {
-            this.asked = None;
+        if self.made.without_page() {
+            self.asked = None;
         }
-        this
+        cx.notify();
+    }
+
+    /// Closes the page of a pane nobody looks at. The pane keeps its title and its address, and
+    /// loads that once it is shown again ([`Self::wake`]): the leaf's own, as after a start.
+    pub fn sleep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.title();
+        let failed = self.shown.error.take().map(|failed| (failed.url, failed.typed));
+        let asked = self.asked.take().map(|asked| (asked.url, asked.typed)).or(failed);
+        let (url, typed) = asked.unwrap_or_else(|| (self.state.url.clone(), None));
+        self.asked = (!url.is_empty()).then_some(Asked { url, typed, begun: false });
+        self.drop_page(window, cx);
+        self.shown.title = title.map(String::from).unwrap_or_default();
+        self.put_address(window, cx);
+    }
+
+    /// Its page goes. A new one loads what is asked for, as soon as the pane is drawn.
+    fn drop_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popup(window, cx);
+        self.no_to_all(cx);
+        self.drop_pick();
+        self.set_found(None, cx);
+        self.files = None;
+        self.shown = Shown::default();
+        self.under_way = None;
+        self.finding_out = None;
+        self.settled = false;
+        self.seen.page_came();
+        #[cfg(page)]
+        {
+            self.loads.outlive(self.page.take());
+            // What the old one still says is not heard.
+            self.page_count += 1;
+        }
+        #[cfg(all(test, page))]
+        {
+            self.fake = None;
+            self.fake_store = None;
+        }
+        self.made = Made::Asleep;
+        cx.notify();
     }
 
     #[cfg(not(page))]
-    fn open(&mut self, _slot: usize, _: &mut Window, _: &mut Context<Self>) -> Made {
+    fn open(&mut self, _: &mut Window, _: &mut Context<Self>) -> Made {
         Made::Off(if cfg!(target_os = "linux") {
             "This build has no browser panes.".into()
         } else {
@@ -503,7 +572,12 @@ impl BrowserPane {
     /// Makes the page for the address asked for, in its store under the data folder, and takes in
     /// what it reports.
     #[cfg(page)]
-    fn open(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) -> Made {
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Made {
+        let store = self.store_for(self.asked.as_ref().map_or("", |asked| &asked.url));
+        #[cfg(test)]
+        if cx.has_global::<look::TestEngine>() {
+            return self.open_in_test(store, cx);
+        }
         let Some(folder) = crate::config::data_dir(cx).map(|d| d.join(FOLDER)) else {
             return Made::Off("This run has no data folder.".into());
         };
@@ -513,7 +587,6 @@ impl BrowserPane {
         static OLDER: std::sync::Once = std::sync::Once::new();
         OLDER.call_once(|| page::forget_claude(&folder));
         let (tx, rx) = async_channel::unbounded();
-        let store = Store::of(self.asked.as_ref().map_or("", |asked| &asked.url), slot);
         let (known, loads) = (self.known.clone(), &self.loads);
         let chords = cx.try_global::<bar::PageKeys>().map(|keys| keys.chords.clone());
         let chords = chords.unwrap_or_default();
@@ -786,7 +859,7 @@ impl BrowserPane {
     /// store's. And a file's page (#691) shares its page with no other address: Back would lead
     /// to its server's address, and its cookies would be a local server's too.
     fn needs_new_page(&self, held: &Store, url: &str) -> bool {
-        *held != Store::of(url, self.slot.unwrap_or_default()) || self.files.is_some()
+        *held != self.store_for(url) || self.files.is_some()
     }
 
     /// The page is on `url` now, and so is the leaf. A page moves by itself too, and then two do
@@ -1093,20 +1166,6 @@ impl BrowserPane {
         self.bar_url().is_empty()
     }
 
-    /// A new page in the place of this one, which loads what is asked for once it is there.
-    fn renew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(slot) = self.slot else { return };
-        self.close_popup(window, cx);
-        self.no_to_all(cx);
-        self.files = None;
-        self.shown = Shown::default();
-        self.under_way = None;
-        self.settled = false;
-        #[cfg(page)]
-        self.loads.outlive(self.page.take());
-        self.made = self.open(slot, window, cx);
-    }
-
     /// Whether Back does something.
     fn can_go_back(&self) -> bool {
         self.shown.can_back || self.page_under_error()
@@ -1203,21 +1262,6 @@ impl BrowserPane {
         }
     }
 
-    /// Asks before every site's login goes.
-    fn ask_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        let body = "Signs you out of every site in the browser panes. Saved passwords stay.";
-        let asked = move |yes: bool, _: &mut Window, cx: &mut App| {
-            if yes {
-                let _ = this.update(cx, |_this, _| {
-                    #[cfg(page)]
-                    _this.with_page(|p| p.sign_out());
-                });
-            }
-        };
-        trunkr_ui::confirm(window, cx, "Sign out of all sites?", body, "Sign out", "Cancel", asked);
-    }
-
     /// Goes where `text` leads, as typed into the address field: to an address, to a search for
     /// it, or to an HTML file (#691), as its `file:` address once found on the disk. Whether it
     /// did; else the refusal says why, and the text stays.
@@ -1247,11 +1291,7 @@ impl BrowserPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(page)]
-        let held = self.page.as_ref().map(|page| page.store().clone());
-        #[cfg(not(page))]
-        let held = None::<Store>;
-        let fresh = held.is_some_and(|held| self.needs_new_page(&held, &url));
+        let fresh = self.store().is_some_and(|held| self.needs_new_page(held, &url));
         self.seen.users_own();
         self.close_popup(window, cx);
         self.ask(url, typed, fresh, window, cx);
@@ -1275,7 +1315,7 @@ impl BrowserPane {
         }
         self.asked = Some(Asked { url, typed, begun: false });
         if fresh || matches!(self.made, Made::Gone) {
-            self.renew(window, cx);
+            self.drop_page(window, cx);
         } else if self.ready() {
             self.load(window, cx);
         }
@@ -1328,6 +1368,7 @@ impl BrowserPane {
     pub fn set_hidden(&mut self, hidden: bool) {
         if hidden != self.hidden {
             self.hidden = hidden;
+            self.hidden_since = Instant::now();
             self.asking.came_back();
             self.sound();
         }
@@ -1388,11 +1429,36 @@ impl BrowserPane {
         self.each_page(|p| p.release_keys());
     }
 
-    /// Whether this pane has a page (made or being made): one of the four.
+    /// Whether this pane has a page (made or being made).
     pub fn has_page(&self) -> bool {
+        #[cfg(all(test, page))]
+        if self.fake.is_some() {
+            return true;
+        }
         #[cfg(page)]
         if self.page.is_some() {
             return true;
+        }
+        false
+    }
+
+    /// Its page as pane `pane`'s, for who sleeps next. `wanted`: an agent's call waits for it.
+    pub fn live(&self, pane: PaneId, wanted: bool) -> Option<LivePage> {
+        let hidden = self.hidden.then_some(self.hidden_since);
+        // What it plays is asked for only where that keeps it.
+        let busy = || {
+            let asks = self.popup.is_some() || self.asking.front().is_some();
+            asks || self.downloads.running() > 0 || self.seen.is_looked_at() || self.plays()
+        };
+        let busy = hidden.is_some() && (wanted || busy());
+        self.has_page().then_some(LivePage { pane, hidden, busy })
+    }
+
+    /// The page plays a sound, muted or not.
+    fn plays(&self) -> bool {
+        #[cfg(page)]
+        if let Some(page) = &self.page {
+            return page.plays();
         }
         false
     }
@@ -1429,10 +1495,6 @@ impl BrowserPane {
     fn note(&self) -> Option<(&'static str, SharedString)> {
         match &self.made {
             Made::Off(why) => Some(("Browser unavailable", why.clone())),
-            Made::Limit => Some((
-                "Too many browser panes",
-                "At most four at a time. Close one, then reopen this layout.".into(),
-            )),
             _ => None,
         }
     }
@@ -1464,9 +1526,14 @@ impl BrowserPane {
         let over = self.over.clone();
         let rows = self.render_rows(width, t, cx);
         let error = self.render_error(t, cx);
-        let starting = matches!(self.made, Made::Pending) && self.slow_start && self.rows.is_none();
-        let starting = starting.then_some(("Starting the browser\u{2026}", None));
-        let note = self.note().map(|(text, tip)| (text, Some(tip))).or(starting);
+        let waits = match self.made {
+            Made::Pending if self.slow_start => Some("Starting the browser\u{2026}"),
+            // A pane that shows is woken, but for this.
+            Made::Asleep => Some("Clearing browsing data\u{2026}"),
+            _ => None,
+        };
+        let waits = waits.filter(|_| self.rows.is_none()).map(|text| (text, None));
+        let note = self.note().map(|(text, tip)| (text, Some(tip))).or(waits);
         let note = note.map(|(text, tip)| {
             div()
                 .absolute()
@@ -1812,7 +1879,9 @@ mod tests {
         cx.update(trunkr_ui::init);
         let raw = serde_json::json!({"url": url});
         cx.add_window_view(|window, cx| {
-            BrowserPane::new(&raw, Some(1), Holes::default(), window, cx)
+            let mut pane = BrowserPane::new(&raw, 1, Holes::default(), window, cx);
+            pane.wake(window, cx);
+            pane
         })
     }
 
@@ -1842,7 +1911,8 @@ mod tests {
             overlay: trunkr_ui::OverlayHost::install(window, cx),
             pane: cx.new(|cx| {
                 let raw = serde_json::json!({"url": local});
-                let mut pane = BrowserPane::new(&raw, Some(1), Holes::default(), window, cx);
+                let mut pane = BrowserPane::new(&raw, 1, Holes::default(), window, cx);
+                pane.wake(window, cx);
                 pane.made = Made::Ready;
                 pane.shown.url = local.into();
                 pane.state.device = Some(device);
@@ -1876,7 +1946,7 @@ mod tests {
         let (host, cx) = narrow_pane(Device::Fit, cx);
         let pane = host.update(cx, |h, _| h.pane.clone());
         pane.update(cx, |p, cx| {
-            p.made = Made::Limit;
+            p.made = Made::Off("Only a test".into());
             cx.notify();
         });
         let overlay = host.update(cx, |h, _| h.overlay.clone());
@@ -1912,7 +1982,11 @@ mod tests {
     const NARROWEST: u16 = 40;
 
     /// The labels of the More menu in a bar `width` wide.
-    fn more_in(pane: &Entity<BrowserPane>, width: f32, cx: &mut VisualTestContext) -> Vec<String> {
+    pub(super) fn more_in(
+        pane: &Entity<BrowserPane>,
+        width: f32,
+        cx: &mut VisualTestContext,
+    ) -> Vec<String> {
         let label = |item: &MenuItem| match item {
             MenuItem::Item { label, .. } | MenuItem::Submenu { label, .. } => label.to_string(),
             _ => "-".into(),
@@ -1969,7 +2043,6 @@ mod tests {
         page.extend(["Open in your browser", "Hard reload"]);
         page.extend(DEV_TOOLS.then_some("Developer tools"));
         page.extend(["-", "Search with"]);
-        page.extend(SIGN_OUT.then_some("Sign out of all sites\u{2026}"));
         assert_eq!(more_in(&pane, 900.0, cx), page);
         let pick = |row: &'static str, cx: &mut VisualTestContext| {
             drawn_wide(&host, 120.0, cx);
@@ -2070,7 +2143,7 @@ mod tests {
         // Another pane on the same profile.
         let raw = serde_json::json!({"url": site});
         let other = cx.update(|window, cx| {
-            cx.new(|cx| BrowserPane::new(&raw, Some(2), Holes::default(), window, cx))
+            cx.new(|cx| BrowserPane::new(&raw, 2, Holes::default(), window, cx))
         });
         other.update_in(cx, |p, window, cx| {
             p.on_ask(AskId(1), camera(site), true, window, cx);
@@ -2205,7 +2278,7 @@ mod tests {
         let (host, cx) = narrow_pane(Device::Fit, cx);
         let pane = host.update(cx, |h, _| h.pane.clone());
         pane.update(cx, |p, cx| {
-            p.made = Made::Limit;
+            p.made = Made::Off("Only a test".into());
             cx.notify();
         });
         for width in NARROWEST..=900 {
@@ -2297,7 +2370,7 @@ mod tests {
         let local = "http://localhost:5173/";
         let (pane, cx) = pane_on("", cx);
         pane.update_in(cx, |p, window, cx| {
-            let shared = Store::of(local, 1);
+            let shared = Store::of(local, 1, None);
             assert!(p.needs_new_page(&shared, &file));
             for other in [local, "https://www.youtube.com/", "https://example.com/"] {
                 assert!(!p.needs_new_page(&shared, other), "{other}");
@@ -2306,7 +2379,7 @@ mod tests {
             // On a file: nothing else in its page, and no address but a file's of its folder.
             p.made = Made::Ready;
             p.go(file.clone(), None, window, cx);
-            let private = Store::of(&file, 1);
+            let private = Store::of(&file, 1, None);
             assert!(p.needs_new_page(&private, local) && p.needs_new_page(&private, &file));
             let server = p.files.as_ref().expect("its folder's server");
             let (at, base) = (server.url_of("a.html"), server.zone().file_base().unwrap());
