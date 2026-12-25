@@ -83,10 +83,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(from) = self.plan_of(pane, hit.agent) else { return };
-        if !self.switches(hit.agent, cx) {
-            return self.tell_reset(pane, hit.until, window, cx);
-        }
         let stop = Stop { hit, from };
+        if !self.switches(stop.hit.agent, cx) {
+            // One that was announced before the switch in Settings went off is not announced again.
+            if let Some(thread) = stop.thread() {
+                agents::settle_switch(&thread, cx);
+            }
+            return self.tell_reset(pane, stop.hit.until, window, cx);
+        }
         self.failover.insert(pane, Phase::Checking(stop.clone()));
         self.look_for_room(pane, stop, cx);
     }
@@ -345,9 +349,11 @@ impl Workspace {
             return;
         };
         let (to, told, its_own) = (to.clone(), *told, *agent == info.agent);
-        // That it is there, at its prompt, is not that it goes on.
-        let works = matches!(info.status, Status::Working | Status::Waiting | Status::Done)
-            && (its_own || self.codex_speaks(pane, info, cx));
+        // That it is there, at its prompt, is not that it goes on. Working is, whoever reports it:
+        // Claude Code also does as any program (OSC 7501), and that can come before its hook's word.
+        let works = info.status == Status::Working
+            || matches!(info.status, Status::Waiting | Status::Done)
+                && (its_own || self.codex_speaks(pane, info, cx));
         if gone {
             self.no_word(pane, window, cx);
         } else if !works {
