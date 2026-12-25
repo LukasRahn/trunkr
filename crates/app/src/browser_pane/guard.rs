@@ -20,6 +20,9 @@ use trunkr_core::browser_pane::{
 use trunkr_core::page_asks::{Answer, Ask, AskId};
 use trunkr_core::page_downloads::{MAX_RUNNING, State};
 
+/// What takes an answer of a page, once. Dropped, it says that none will come.
+pub type Done<T> = Box<dyn FnOnce(T)>;
+
 /// Why there is no page where WebKit takes no rules for what a page may ask for.
 #[cfg_attr(windows, allow(dead_code))]
 pub const NO_RULES: &str = "WebKit took no rules that keep pages off this computer.";

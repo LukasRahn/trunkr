@@ -199,7 +199,7 @@ const PULSE: [&str; 3] = ["enabled", "notifications", "inAppNotifications"];
 /// Settings' list of the agent tools (#472): each tool, its plain name, and under it the tool's own
 /// name and, short, what it does; "asks" where a card asks the user first whatever the setting
 /// (#621, #641: one that can act without a card has Ask and Allow beside it instead).
-const TOOL_LINES: [(&str, &str, &str); 24] = [
+const TOOL_LINES: [(&str, &str, &str); 26] = [
     ("open_folder", "Open a folder", "open_folder \u{b7} Opens a folder in a new tab"),
     (
         "run_in_pane",
@@ -208,7 +208,13 @@ const TOOL_LINES: [(&str, &str, &str); 24] = [
     ),
     ("read_output", "Read output", "read_output \u{b7} Reads the panes it started"),
     ("open_file", "Open a file", "open_file \u{b7} Shows a file at a line"),
-    ("open_url", "Open a page", "open_url \u{b7} Opens a local page or HTML file beside it"),
+    (
+        "open_url",
+        "Open a page",
+        "open_url \u{b7} Opens a page beside it \u{b7} Allow: pages of this computer",
+    ),
+    ("read_page", "Read a page", "read_page \u{b7} Reads a page's title, address and console"),
+    ("page_picture", "See a page", "page_picture \u{b7} Gets a picture of a page"),
     (
         "name_pane",
         "Name its pane",
@@ -2401,6 +2407,14 @@ fn allow_warning(tool: &str) -> Option<(&'static str, &'static str)> {
             "An agent gets a picture of this window at once, with all it shows then: every \
              pane's output, what you type there, and what is open in Settings.",
         ),
+        agent_tools::READ_PAGE => (
+            "Let agents read pages without asking?",
+            "An agent reads any page open in Trunkr, also where you are signed in.",
+        ),
+        agent_tools::PAGE_PICTURE => (
+            "Show pages without asking?",
+            "An agent gets a picture of any page open in Trunkr, also where you are signed in.",
+        ),
         _ => return None,
     })
 }
@@ -3849,9 +3863,9 @@ mod tests {
             cx.update(|_, cx| every_tool(crate::config::settings(cx)))
         };
         cx.update(|_, cx| allow_every_tool(cx, true));
-        assert_eq!(alone(cx), [false; 5], "All tools' Allow let them through");
-        let forward = [false, false, true, false, false];
-        assert_eq!(agent_tools::ALLOW_ALONE[2], agent_tools::START_FORWARD);
+        let none = [false; agent_tools::ALLOW_ALONE.len()];
+        assert_eq!(alone(cx), none, "All tools' Allow let them through");
+        let forward = agent_tools::ALLOW_ALONE.map(|tool| tool == agent_tools::START_FORWARD);
         let allow_forward = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| set_own(cx, agent_tools::START_FORWARD, json!("v10sealed")));
         };
@@ -3860,7 +3874,7 @@ mod tests {
         cx.update(|_, cx| allow_every_tool(cx, true));
         assert_eq!(alone(cx), forward, "All tools' Allow changed them");
         cx.update(|_, cx| allow_every_tool(cx, false));
-        assert_eq!((alone(cx), every(cx)), ([false; 5], [true, false]), "Ask left one allowed");
+        assert_eq!((alone(cx), every(cx)), (none, [true, false]), "Ask left one allowed");
         allow_forward(cx);
         assert_eq!(every(cx), [false, false], "Ask lit while the forward goes without a card");
     }

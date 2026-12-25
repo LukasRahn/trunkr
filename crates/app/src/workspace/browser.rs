@@ -7,7 +7,7 @@
 //! is refused before the split; a restored layout with more shows "Too many browser panes" in the
 //! extra ones.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use gpui::{
     App, Bounds, Context, Div, Entity, FocusHandle, Pixels, SharedString, Subscription, Window,
@@ -37,6 +37,9 @@ pub(super) struct Browsers {
     /// The whole address an agent's `open_url` gave a pane not made yet: its leaf keeps none of
     /// its secrets ([`trunkr_core::browser_pane::stored_url`]).
     pub(super) first_url: HashMap<PaneId, String>,
+    /// The panes opened by an agent's `open_url` and that agent's pane, the last one last; and
+    /// whether the user clicked for one not made yet.
+    pub(super) by_agent: BTreeMap<PaneId, (PaneId, bool)>,
 }
 
 struct Browser {
@@ -91,6 +94,7 @@ impl Workspace {
         self.browsers.holes.borrow_mut().clear();
         let tabs = &self.tabs;
         self.browsers.panes.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
+        self.browsers.by_agent.retain(|id, _| tabs.leaf(*id).is_some_and(is_browser_leaf));
         for &id in drawn {
             if self.is_browser(id) && !self.browsers.panes.contains_key(&id) {
                 self.make_browser(id, window, cx);
@@ -102,7 +106,11 @@ impl Workspace {
         for (id, b) in &self.browsers.panes {
             let shown = drawn.contains(id);
             let working = self.agent_working_beside(*id, cx);
+            let agents = b.view.read(cx).wants_agents().then(|| self.pick_targets(*id, cx));
             b.view.update(cx, |pane, cx| {
+                if let Some((agents, first)) = agents {
+                    pane.set_agents(agents, first);
+                }
                 pane.set_covered(covered, cards.clone(), window, cx);
                 pane.set_hidden(!shown);
                 if follow {
@@ -179,17 +187,22 @@ impl Workspace {
     fn make_browser(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let mut raw =
             self.tabs.leaf(id).and_then(|l| l.get("browser")).cloned().unwrap_or_default();
-        if let Some(url) = self.browsers.first_url.remove(&id)
-            && let Some(state) = raw.as_object_mut()
-        {
-            state.insert("url".into(), url.into());
+        let first = self.browsers.first_url.remove(&id);
+        if let (Some(url), Some(state)) = (&first, raw.as_object_mut()) {
+            state.insert("url".into(), url.as_str().into());
         }
         let taken: Vec<Option<usize>> = self.browsers.panes.values().map(|b| b.slot).collect();
         let slot = (1..=MAX_BROWSER_PANES).find(|s| !taken.contains(&Some(*s)));
         let holes = self.browsers.holes.clone();
         let view = cx.new(|cx| BrowserPane::new(&raw, slot, holes, window, cx));
+        let clicked = self.browsers.by_agent.get_mut(&id).map(|(_, clicked)| clicked);
+        if clicked.is_some_and(std::mem::take)
+            && let Some(url) = first
+        {
+            view.update(cx, |pane, _| pane.opened_for_agent(&url));
+        }
         let events =
-            cx.subscribe_in(&view, window, move |this, _, event, window, cx| match event {
+            cx.subscribe_in(&view, window, move |this, view, event, window, cx| match event {
                 BrowserEvent::Save(state) => {
                     this.tabs.set_browser(id, state.clone());
                     cx.notify();
@@ -207,6 +220,12 @@ impl Workspace {
                     this.say(message.pane(id), cx);
                 }
                 BrowserEvent::OnlyDownload => this.only_downloads(id, window, cx),
+                BrowserEvent::Pick { to, text, picture } => {
+                    match this.add_pick(*to, text, picture.clone(), window, cx) {
+                        Ok(()) => view.update(cx, |pane, cx| pane.pick_is_added(cx)),
+                        Err(why) => trunkr_ui::flash_refused(window, cx, why),
+                    }
+                }
             });
         // A new pane opens with its address bar taking the keys.
         if id == self.active
@@ -342,6 +361,12 @@ impl Workspace {
     #[cfg(test)]
     pub(super) fn browser_view(&self, pane: PaneId) -> Entity<BrowserPane> {
         self.browsers.panes[&pane].view.clone()
+    }
+
+    /// The browser panes the agent in `pane` opened, the last one last.
+    pub(super) fn pages_opened_by(&self, pane: PaneId) -> impl Iterator<Item = PaneId> + '_ {
+        let by = self.browsers.by_agent.iter().filter(move |(_, (by, _))| *by == pane);
+        by.map(|(id, _)| *id).filter(|id| self.is_browser(*id))
     }
 
     /// Browser pane `pane`'s view, once it was drawn.

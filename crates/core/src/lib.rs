@@ -48,6 +48,7 @@ pub mod page_asks;
 pub mod page_downloads;
 pub mod page_files;
 pub mod page_keys;
+pub mod page_pick;
 pub mod palette;
 pub mod pane_drop;
 pub mod pane_names;

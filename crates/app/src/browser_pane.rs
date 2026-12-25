@@ -19,10 +19,13 @@
 
 mod asks;
 mod bar;
+#[cfg(windows)]
+mod cdp;
 mod downloads;
 #[cfg(page)]
 mod guard;
 mod history;
+pub(crate) mod look;
 #[cfg(windows)]
 mod page;
 #[cfg(target_os = "macos")]
@@ -33,6 +36,7 @@ mod page;
 mod page;
 #[cfg(page)]
 mod page_menu;
+mod pick;
 mod popup;
 mod start;
 mod strips;
@@ -55,7 +59,7 @@ use trunkr_core::browser_pane::{
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::flags::Flags;
-use trunkr_core::layout::Rect;
+use trunkr_core::layout::{PaneId, Rect};
 use trunkr_core::page_downloads::Downloads;
 use trunkr_core::page_files::{FileServer, html_file};
 use trunkr_core::web_history::{Row, RowKind};
@@ -77,7 +81,7 @@ use strips::Found;
 #[cfg(page)]
 use guard::{NO_RULES, PageEvent, PageState};
 #[cfg(page)]
-use page::{DEV_TOOLS, ERROR_IS_A_PAGE, LIES_UNDER, MAY_TRUST, SIGN_OUT};
+use page::{DEV_TOOLS, ERROR_IS_A_PAGE, LIES_UNDER, MAY_TRUST, PICKS, SIGN_OUT};
 #[cfg(not(page))]
 const DEV_TOOLS: bool = false;
 #[cfg(not(page))]
@@ -86,6 +90,8 @@ const ERROR_IS_A_PAGE: bool = false;
 const LIES_UNDER: bool = false;
 #[cfg(not(page))]
 const MAY_TRUST: bool = false;
+#[cfg(not(page))]
+const PICKS: bool = false;
 #[cfg(not(page))]
 const SIGN_OUT: bool = false;
 
@@ -166,6 +172,9 @@ pub enum BrowserEvent {
     /// What the pane was opened with is a file, and its download has begun: it has no page.
     #[cfg_attr(not(page), allow(dead_code))]
     OnlyDownload,
+    /// The user wants a picked element in the prompt of agent pane `to`, its picture (PNG) too.
+    /// [`BrowserPane::pick_is_added`] hears that it is there.
+    Pick { to: PaneId, text: String, picture: Option<Vec<u8>> },
 }
 
 /// Whether the pane has its page.
@@ -251,6 +260,10 @@ pub struct BrowserPane {
     finding: bool,
     find: Entity<TextField>,
     found: Option<Found>,
+    /// The element the user picks.
+    pick: pick::Picker,
+    /// What an agent may see of it.
+    seen: look::Seen,
     /// What the page asks.
     asking: Asking,
     card_scroll: ScrollHandle,
@@ -357,6 +370,8 @@ impl BrowserPane {
             // Enter is the strip's.
             TextFieldEvent::Submit => {}
         });
+        let pick = pick::Picker::new(cx);
+        let noted = cx.subscribe(pick.note(), |this, _, event, cx| this.note_event(event, cx));
         // The pane's own keys are its page's: they come back with the window, and once a menu or a
         // dialog over it is gone.
         let focus = cx.focus_handle();
@@ -414,6 +429,8 @@ impl BrowserPane {
             finding: false,
             find,
             found: None,
+            pick,
+            seen: look::Seen::default(),
             asking: Asking::new(cx),
             card_scroll: ScrollHandle::new(),
             slot,
@@ -443,7 +460,7 @@ impl BrowserPane {
             fake: None,
             #[cfg(test)]
             answered: Vec::new(),
-            _subscriptions: vec![submit, found, focused, blurred, own, front],
+            _subscriptions: vec![submit, found, noted, focused, blurred, own, front],
         };
         // The window moved: the page's own popups follow it.
         #[cfg(page)]
@@ -590,6 +607,8 @@ impl BrowserPane {
                 if self.popup.is_none() {
                     self.new_page_asks();
                 }
+                self.pick_lost_page();
+                self.seen.page_came();
                 self.set_found(None, cx);
                 self.page_there(window, cx);
             }
@@ -641,6 +660,7 @@ impl BrowserPane {
             PageEvent::Gone => {
                 self.lose_downloads(cx);
                 self.close_popup(window, cx);
+                self.seen.page_came();
                 self.page = None;
                 self.made = Made::Gone;
                 if let Some(asked) = &mut self.asked {
@@ -774,6 +794,7 @@ impl BrowserPane {
     /// is not written per swipe nor the tab reopened on an old video (#310); and an HTML file
     /// (#691), whose folder is the opened file's, which a page of a subfolder is not.
     pub(crate) fn page_went(&mut self, url: String, cx: &mut Context<Self>) {
+        self.seen.went(&url);
         self.shown.url = url.clone();
         let by_user = self.asked.as_ref().is_some_and(|asked| asked.begun);
         let swiped = is_feed_url(&url) && is_feed_url(&self.state.url);
@@ -1051,6 +1072,11 @@ impl BrowserPane {
         self.ask(self.url().to_owned(), None, false, window, cx);
     }
 
+    /// Whether the page is on exactly `url`, or on its way there.
+    pub(crate) fn is_on(&self, url: &str) -> bool {
+        self.bar_url() == url
+    }
+
     #[cfg(page)]
     fn with_page(&self, f: impl FnOnce(&page::Page)) {
         if let Some(page) = &self.page {
@@ -1226,6 +1252,7 @@ impl BrowserPane {
         #[cfg(not(page))]
         let held = None::<Store>;
         let fresh = held.is_some_and(|held| self.needs_new_page(&held, &url));
+        self.seen.users_own();
         self.close_popup(window, cx);
         self.ask(url, typed, fresh, window, cx);
     }
@@ -1305,6 +1332,7 @@ impl BrowserPane {
             self.sound();
         }
         if hidden {
+            self.drop_pick();
             self.hide();
         }
     }
@@ -1605,6 +1633,11 @@ impl Render for BrowserPane {
         let bar = self.render_bar(&t, cx);
         self.listen_to_keys(div(), cx)
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" && this.escape_pick(window, cx).is_break() {
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -1884,7 +1917,7 @@ mod tests {
             MenuItem::Item { label, .. } | MenuItem::Submenu { label, .. } => label.to_string(),
             _ => "-".into(),
         };
-        let fit = bar_fit(width - 12.0, 28.0, 2.0, 90.0);
+        let fit = bar_fit(width - 12.0, 28.0, 2.0, 90.0, PICKS);
         pane.update(cx, |p, cx| p.more_items(fit, cx).iter().map(label).collect())
     }
 
@@ -1894,17 +1927,19 @@ mod tests {
     fn the_bars_buttons_are_whole_or_in_more_at_every_width(cx: &mut TestAppContext) {
         let (host, cx) = narrow_pane(Device::Laptop, cx);
         let pane = host.update(cx, |h, _| h.pane.clone());
-        let row = ["bp-back", "bp-forward", "bp-reload", "bp-address", "bp-device", "bp-more"];
-        let gone = [
+        let nav = ["bp-back", "bp-forward", "bp-reload", "bp-address"];
+        let row = nav.into_iter().chain(["bp-pick", "bp-device", "bp-more"]);
+        let mut gone = vec![
             ("bp-back", "Back"),
             ("bp-forward", "Forward"),
             ("bp-reload", "Reload"),
             ("bp-device", "Preview size"),
         ];
+        gone.extend(PICKS.then_some(("bp-pick", "Pick an element")));
         for width in NARROWEST..=700 {
             drawn_wide(&host, width.into(), cx);
             let mut end = px(0.0);
-            for name in row {
+            for name in row.clone() {
                 let Some(b) = cx.debug_bounds(name).filter(|b| b.size.width > px(0.0)) else {
                     continue;
                 };
@@ -1917,7 +1952,7 @@ mod tests {
             assert!(cx.debug_bounds("bp-more").is_some(), "no More at {width}");
             assert!(end <= px(width.into()), "cut at {width}");
             let more = more_in(&pane, width.into(), cx);
-            for (name, label) in gone {
+            for &(name, label) in &gone {
                 let shown = cx.debug_bounds(name).is_some();
                 assert_ne!(shown, more.iter().any(|l| l == label), "{name} at {width}");
             }
@@ -2299,7 +2334,7 @@ mod tests {
                 MenuItem::Item { label, .. } => label.as_ref() == "Open in your browser",
                 _ => false,
             };
-            p.more_items(bar_fit(900.0, 28.0, 2.0, 90.0), cx).iter().any(named)
+            p.more_items(bar_fit(900.0, 28.0, 2.0, 90.0, PICKS), cx).iter().any(named)
         };
         pane.update_in(cx, |p, window, cx| {
             // The page came, and the user clicked on to b.html: the leaf stays on the file the

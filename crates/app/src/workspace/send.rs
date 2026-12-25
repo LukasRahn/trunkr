@@ -33,6 +33,8 @@ const TAKES_NONE: &str = "The agent does not take text now";
 pub(super) enum Put {
     /// Into the agent's input, for the user's Enter.
     Insert,
+    /// The same on a line of its own, under what waits there.
+    Below,
     /// Sent, where the app can see that it reaches the agent's prompt; inserted elsewhere.
     Send,
 }
@@ -131,6 +133,14 @@ impl Workspace {
             return Err(TAKES_NONE);
         }
         let draft = view.has_draft();
+        if put == Put::Below {
+            // Outside of a bracketed paste the line break is an Enter.
+            if !view.bracketed_paste() {
+                return Err(TAKES_NONE);
+            }
+            view.paste_whole(&format!("\n{text}"));
+            return Ok(Delivered::Inserted);
+        }
         view.paste_whole(&text);
         // An Enter would send the user's words with it.
         let main = self.main_window.downcast::<Workspace>().filter(|_| !draft);
@@ -450,12 +460,12 @@ pub(super) async fn press_enter(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
     use trunkr_pulse::{Agent, PulseInfo, Status};
 
-    const CLAUDE: &str = "\x1b[2J\x1b[H\u{25cf} ok\r\n\r\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\r\n\u{276f} \r\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
+    pub(in crate::workspace) const CLAUDE: &str = "\x1b[2J\x1b[H\u{25cf} ok\r\n\r\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\r\n\u{276f} \r\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
 
     /// A text of ours into pane 1, which shows `screen` and reported `info`; what came back, and
     /// what its program got, before and after the Enter's gap.
@@ -484,7 +494,9 @@ mod tests {
         (said, sent)
     }
 
-    fn setup(cx: &mut TestAppContext) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
+    pub(in crate::workspace) fn setup(
+        cx: &mut TestAppContext,
+    ) -> (gpui::Entity<Workspace>, &mut VisualTestContext) {
         let (view, cx) = crate::workspace::saved::tests::setup(cx, false);
         // Even a terminal that runs nothing has a thread of its own.
         cx.executor().allow_parking();
@@ -502,7 +514,7 @@ mod tests {
         (view, cx)
     }
 
-    fn reports(agent: Agent, status: Status, key: Key) -> PulseInfo {
+    pub(in crate::workspace) fn reports(agent: Agent, status: Status, key: Key) -> PulseInfo {
         PulseInfo { agent, status, key: Some(key), ..Default::default() }
     }
 

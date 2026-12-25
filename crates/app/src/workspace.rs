@@ -30,6 +30,8 @@ mod memory;
 mod messages;
 mod names;
 pub(crate) mod onboarding;
+mod page_pick;
+mod page_tools;
 mod pane_agent;
 mod parts;
 pub(crate) mod projects;

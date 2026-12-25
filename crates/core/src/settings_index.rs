@@ -30,9 +30,10 @@ pub const ALLOW_ALL_INFO: &str = "Allow: what an agent asks for runs at once, wi
     own Allow lets through a new project or saved tab (its commands and SSH panes too), closing a \
     tab, port forwards, a project's move to another folder, a command in a new SSH pane and a \
     saved tab with SSH panes (they log in with what Trunkr keeps, to a server you allowed on a \
-    card while its settings stay the same). Always asking: other commands on your SSH servers, a \
-    new SSH profile or port forward, closing a pane the agent did not start, a message to one \
-    and switching off a port forward it did not switch on. On this device only.";
+    card while its settings stay the same), and a look at a web page. Always asking: opening a \
+    website, other commands on your SSH servers, a new SSH profile or port forward, closing a \
+    pane the agent did not start, a message to one and switching off a port forward it did not \
+    switch on. On this device only.";
 
 /// Settings › Agents: what tells the user of an agent that waits.
 pub const NEEDS_YOU: &str = "When an agent needs you";

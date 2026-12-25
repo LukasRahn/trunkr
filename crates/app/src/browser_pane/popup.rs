@@ -104,6 +104,7 @@ impl BrowserPane {
         let keys = self.page_has_keys() || self.focus.contains_focused(window, cx);
         // Whoever asked is behind it now, and what was looked for too.
         self.no_to_all(cx);
+        self.drop_pick();
         self.finding = false;
         self.set_found(None, cx);
         self.with_page(|p| p.end_find());
