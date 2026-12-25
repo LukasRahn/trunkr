@@ -5,6 +5,10 @@
 //! The same tells whether a pane's shell still runs a program ([`has_children`], #759); on
 //! Windows that reads one list of every process with its parent and start (#1083).
 
+#[cfg(any(windows, target_os = "linux"))]
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
 use trunkr_core::askpass::descends;
 
 /// Process `pid` as a token's root: its id and start. `None` when it cannot be read (it is gone).
@@ -19,9 +23,56 @@ pub fn made_for(peer: Option<u32>, root: Option<(u32, u64)>) -> bool {
 }
 
 /// Whether process `pid` (a pane's shell) has a child running: a program it started. Where that
-/// cannot be read, yes, so a program's status stays rather than going while it runs.
-pub fn has_children(pid: u32) -> bool {
-    sys::has_children(pid)
+/// cannot be read, yes, so a program's status stays rather than going while it runs. The answer is
+/// from `since` or later: every pane asks, and those that ask at about the same time share one list
+/// of the system's processes.
+pub fn has_children(pid: u32, since: Instant) -> bool {
+    #[cfg(any(windows, target_os = "linux"))]
+    return list_since(since).is_none_or(|list| has_child(pid, &list));
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = since;
+        sys::has_children(pid)
+    }
+}
+
+/// [`has_children`] for a holder, which asks for its one shell again and again: the child it found
+/// is asked by itself, and the whole list is read again only once that one ended.
+#[derive(Default)]
+pub struct ChildWatch {
+    #[cfg(any(windows, target_os = "linux"))]
+    child: Option<(u32, u64)>,
+}
+
+impl ChildWatch {
+    pub fn has_children(&mut self, pid: u32) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            if self.child.is_some_and(|(child, start)| sys::runs(child, start)) {
+                return true;
+            }
+            let Some(list) = sys::processes() else { return true };
+            self.child = children_in(pid, &list).first().map(|p| (p.pid, p.start));
+            has_child(pid, &list)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        sys::has_children(pid)
+    }
+}
+
+/// The running processes as they were at `since` or later, `None` where they cannot be read. The
+/// last list is kept for whoever asks next.
+#[cfg(any(windows, target_os = "linux"))]
+fn list_since(since: Instant) -> Option<Arc<Vec<Listed>>> {
+    static LAST: Mutex<Option<(Instant, Arc<Vec<Listed>>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, list)) = last.as_ref().filter(|(at, _)| *at >= since) {
+        return Some(list.clone());
+    }
+    let at = Instant::now();
+    let list = Arc::new(sys::processes()?);
+    *last = Some((at, list.clone()));
+    Some(list)
 }
 
 /// A program a shell started that still runs.
@@ -33,11 +84,12 @@ pub struct Child {
     pub line: String,
 }
 
-/// What process `pid` (a pane's shell) runs now, the newest first, for its pane's name. Elsewhere
-/// than on Windows the terminal itself knows which one is in front (`trunkr_term::foreground`).
+/// What process `pid` (a pane's shell) runs at `since` or later, the newest first, for its pane's
+/// name. Elsewhere than on Windows the terminal itself knows which one is in front
+/// (`trunkr_term::foreground`).
 #[cfg(windows)]
-pub fn children(pid: u32) -> Vec<Child> {
-    let mut found = sys::processes().map(|list| children_in(pid, &list)).unwrap_or_default();
+pub fn children(pid: u32, since: Instant) -> Vec<Child> {
+    let mut found = list_since(since).map(|list| children_in(pid, &list)).unwrap_or_default();
     found.sort_by_key(|p| std::cmp::Reverse(p.start));
     let child = |p: &Listed| {
         // In units of 100 ns since the year 1601.
@@ -49,7 +101,7 @@ pub fn children(pid: u32) -> Vec<Child> {
 }
 
 /// A process as a list of all of them names it: its id, its parent's and its start.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 #[derive(Clone, Copy, Debug)]
 struct Listed {
     pid: u32,
@@ -60,12 +112,12 @@ struct Listed {
 /// Whether `pid` has a child in `list`: a process that names it as parent and started no sooner
 /// than it. Windows keeps a dead parent's id on its children, so one that started before `pid`
 /// did names the process that had the id before (#1083). `pid` not in the list: yes.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn has_child(pid: u32, list: &[Listed]) -> bool {
     !list.iter().any(|p| p.pid == pid) || !children_in(pid, list).is_empty()
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn children_in(pid: u32, list: &[Listed]) -> Vec<Listed> {
     let Some(born) = list.iter().find(|p| p.pid == pid).map(|p| p.start) else { return Vec::new() };
     let own = |p: &&Listed| p.parent == pid && p.pid != pid && p.start >= born;
@@ -97,6 +149,17 @@ mod sys {
 
     /// When process `pid` was created, in 100 ns units.
     pub fn start(pid: u32) -> Option<u64> {
+        Some(times(pid)?.0)
+    }
+
+    /// Whether process `pid` that was created at `start` runs. One that ended is there as long as
+    /// somebody holds it open.
+    pub fn runs(pid: u32, start: u64) -> bool {
+        times(pid) == Some((start, 0))
+    }
+
+    /// When process `pid` was created and when it ended (0: it runs), in 100 ns units.
+    fn times(pid: u32) -> Option<(u64, u64)> {
         // SAFETY: plain call; a null handle is a failure.
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if process.is_null() {
@@ -109,8 +172,8 @@ mod sys {
             unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) };
         // SAFETY: opened above, closed once.
         unsafe { CloseHandle(process) };
-        let (high, low) = (u64::from(created.dwHighDateTime), u64::from(created.dwLowDateTime));
-        (ok != 0).then_some((high << 32) | low)
+        let units = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+        (ok != 0).then(|| (units(created), units(exited)))
     }
 
     /// The command line process `pid` was started with; `None` for one that is gone, or of another
@@ -183,16 +246,11 @@ mod sys {
         move |pid| Some(Proc { parent: *parents.get(&pid)?, start: start(pid)? })
     }
 
-    /// The list read at once names every child with its start, also one this user may not open
-    /// (another user's, the system's) and one that ended since: an open per child could not tell
-    /// those from the shell's own and counted them (#1083).
-    pub fn has_children(pid: u32) -> bool {
-        processes().is_none_or(|list| super::has_child(pid, &list))
-    }
-
     /// Every running process with its parent and start (in [`start`]'s units: the same creation
     /// time), from one list taken now: `NtQuerySystemInformation`'s, which a Toolhelp snapshot is
-    /// made of. `None` when it cannot be read.
+    /// made of. It names every child, also one this user may not open (another user's, the
+    /// system's) and one that ended since: an open per child could not tell those from the shell's
+    /// own and counted them (#1083). `None` when it cannot be read.
     pub fn processes() -> Option<Vec<super::Listed>> {
         // Room for a desktop's processes with their threads (it needs some 512 KiB), so one call
         // is enough; u64s, so each entry is aligned.
@@ -281,13 +339,20 @@ mod sys {
         super::parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
     }
 
-    /// An orphan goes to init (or a subreaper), so a child named here is the shell's own.
-    pub fn has_children(pid: u32) -> bool {
-        let Ok(entries) = std::fs::read_dir("/proc") else { return true };
-        entries.flatten().any(|e| {
-            let child = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok());
-            child.and_then(read).is_some_and(|p| p.parent == pid)
-        })
+    pub fn runs(pid: u32, start: u64) -> bool {
+        self::start(pid) == Some(start)
+    }
+
+    /// Every running process. An orphan goes to init (or a subreaper), so a child named here is the
+    /// shell's own.
+    pub fn processes() -> Option<Vec<super::Listed>> {
+        let entries = std::fs::read_dir("/proc").ok()?;
+        let listed = entries.flatten().filter_map(|e| {
+            let pid = e.file_name().to_str()?.parse().ok()?;
+            let Proc { parent, start } = read(pid)?;
+            Some(super::Listed { pid, parent, start })
+        });
+        Some(listed.collect())
     }
 }
 
@@ -407,10 +472,58 @@ mod tests {
     #[test]
     fn a_process_running_a_child_has_one() {
         let mut child = sleeper();
-        let checks = [has_children(std::process::id()), !has_children(child.id())];
+        let now = Instant::now();
+        let checks = [has_children(std::process::id(), now), !has_children(child.id(), now)];
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(checks, [true, true]);
+    }
+
+    /// Panes that ask at about the same time read the system's list once, and nobody gets one from
+    /// before the time they name.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn askers_share_a_list_that_is_new_enough_for_them() {
+        // The other tests here ask too, and may put a newer list there in between.
+        let shared = (0..50).any(|_| {
+            let since = Instant::now();
+            let (first, second) = (list_since(since).unwrap(), list_since(since).unwrap());
+            Arc::ptr_eq(&first, &second)
+        });
+        assert!(shared, "each asker read a list of its own");
+        let first = list_since(Instant::now()).unwrap();
+        let mut child = sleeper();
+        let later = list_since(Instant::now()).unwrap();
+        let named = |list: &[Listed]| list.iter().any(|p| p.pid == child.id());
+        let seen = (named(&first), named(&later));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(seen, (false, true));
+    }
+
+    /// A holder's watch goes on after the child it found ended, and says so once none is left.
+    #[test]
+    fn a_watched_child_that_ended_is_no_child() {
+        let mut child = sleeper();
+        let (mut mine, mut theirs) = (ChildWatch::default(), ChildWatch::default());
+        let checks = [
+            mine.has_children(std::process::id()),
+            mine.has_children(std::process::id()),
+            !theirs.has_children(child.id()),
+        ];
+        #[cfg(any(windows, target_os = "linux"))]
+        let id = {
+            let id = (child.id(), sys::start(child.id()).unwrap());
+            assert!(sys::runs(id.0, id.1));
+            id
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(checks, [true; 3]);
+        // `child` still holds the ended process open, as the shell that started it can.
+        #[cfg(any(windows, target_os = "linux"))]
+        assert!(!sys::runs(id.0, id.1));
+        drop(child);
     }
 
     /// What a pane is named after: the program its shell runs, with its line and its start.
@@ -419,7 +532,7 @@ mod tests {
     fn a_child_tells_its_line_and_when_it_started() {
         let before = std::time::SystemTime::now();
         let mut child = sleeper();
-        let found = children(std::process::id());
+        let found = children(std::process::id(), Instant::now());
         let _ = child.kill();
         let _ = child.wait();
         let own = found.iter().find(|c| c.line.contains("127.0.0.1")).expect("the sleeper");

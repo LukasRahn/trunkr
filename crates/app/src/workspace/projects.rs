@@ -487,12 +487,14 @@ impl Workspace {
 
     /// The panes with a running agent in the tabs of `place`, in the tabs' order.
     pub(super) fn agents_in(&self, place: &Place, cx: &App) -> Vec<PaneId> {
+        self.panes_of(place).filter(|pane| self.runs_agent(*pane, cx)).collect()
+    }
+
+    /// The panes in the tabs of `place`, in the tabs' order.
+    pub(super) fn panes_of(&self, place: &Place) -> impl Iterator<Item = PaneId> {
         let here =
             |&index: &usize| self.place_of_tab(index).is_some_and(|at| at.same(place, WINDOWS));
-        let tabs = (0..self.tabs.count()).filter(here);
-        tabs.flat_map(|index| self.panes_in_tab(index))
-            .filter(|pane| self.runs_agent(*pane, cx))
-            .collect()
+        (0..self.tabs.count()).filter(here).flat_map(|index| self.panes_in_tab(index))
     }
 
     /// A terminal in a tab of its own, in the folder of `place`; without one in the home folder.

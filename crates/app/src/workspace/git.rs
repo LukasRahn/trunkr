@@ -551,11 +551,13 @@ impl Workspace {
     /// they are called: those in the tabs of its project, or the loose ones that are in it. None on
     /// another machine, which has other files.
     pub(crate) fn agents_at(&self, root: &str, cx: &App) -> Vec<(PaneId, gpui::SharedString)> {
-        let panes = match self.chosen_place() {
-            Some(place) => self.agents_in(&place, cx),
+        // Asked as the tab draws.
+        let agent = |&pane: &PaneId| self.ran_agent(pane, cx);
+        let panes: Vec<PaneId> = match self.chosen_place() {
+            Some(place) => self.panes_of(&place).filter(agent).collect(),
             None => (0..self.tabs.count())
                 .flat_map(|index| self.panes_in_tab(index))
-                .filter(|&pane| self.runs_agent(pane, cx) && self.is_on(pane, root))
+                .filter(|pane| agent(pane) && self.is_on(*pane, root))
                 .collect(),
         };
         let local = |id: &PaneId| self.panes.get(id).is_some_and(|pane| pane.launch.ssh.is_none());

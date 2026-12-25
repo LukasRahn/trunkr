@@ -30,7 +30,6 @@ use trunkr_ui::{
     open_dropdown_above, turn, ui_font,
 };
 
-use super::pane_agent::BUSY_MS;
 use super::pulse::state_mark;
 use super::{CARD_RADIUS, Drag, GUTTER, PaneDrag, Rename, Renamed, Workspace};
 use crate::config::AppConfig;
@@ -626,7 +625,7 @@ impl Workspace {
         let info = self.pulse_of(id, cx)?;
         let ran = info.agent == trunkr_pulse::Agent::Program && info.key != Some(Key::Idle);
         let view = self.panes.get(&id).filter(|_| ran)?.view.read(cx);
-        (view.runs_program(BUSY_MS) != Some(false)).then_some(PaneMark::Icon(icons::AGENT))
+        (view.ran_program() != Some(false)).then_some(PaneMark::Icon(icons::AGENT))
     }
 
     /// A tab row's title: the inline field while it is being renamed, else the name, which a

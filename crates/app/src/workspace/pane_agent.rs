@@ -16,6 +16,7 @@ use trunkr_ui::flash_refused;
 use super::Workspace;
 use super::conversation::in_codex;
 use crate::agents::{default_agent, found, look_if_old};
+use crate::pane::{LIST_AGE, TerminalView, lately};
 
 /// A new tab with the agent `id` (`trunkr_core::agents`; the default one without), in the checkout
 /// the user is in. Under `account`, else the one its new panes get.
@@ -27,9 +28,6 @@ pub struct NewAgent {
     #[serde(default)]
     pub account: Option<String>,
 }
-
-/// How old an answer of the system's process list may be for [`Workspace::runs_agent`].
-pub(super) const BUSY_MS: u64 = 2_000;
 
 /// What a pane's status says of its agent running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,15 +135,29 @@ impl Workspace {
 
     /// Whether an agent runs in pane `pane` right now: its status says so, or, where nobody says
     /// that it ended (Codex, a program's report, an agent without any), the pane's shell still has
-    /// a program running. That answer may be 2 s old, so a row can ask as it draws.
+    /// a program running. That answer may be 2 s old.
     pub(super) fn runs_agent(&self, pane: PaneId, cx: &App) -> bool {
+        self.agent_runs(pane, |view| view.runs_program(lately(LIST_AGE)), cx)
+    }
+
+    /// The same as it was last seen, for what is drawn: it asks the system for nothing.
+    pub(super) fn ran_agent(&self, pane: PaneId, cx: &App) -> bool {
+        self.agent_runs(pane, TerminalView::ran_program, cx)
+    }
+
+    fn agent_runs(
+        &self,
+        pane: PaneId,
+        busy: impl FnOnce(&TerminalView) -> Option<bool>,
+        cx: &App,
+    ) -> bool {
         let Some(p) = self.panes.get(&pane) else { return false };
         let view = p.view.read(cx);
         match runs(view.pulse(), p.by_line.is_some()) {
             Runs::Yes => true,
             Runs::No => false,
             // An SSH pane's program is ssh itself, which runs as long as the pane does.
-            Runs::IfBusy => p.launch.ssh.is_none() && view.runs_program(BUSY_MS) == Some(true),
+            Runs::IfBusy => p.launch.ssh.is_none() && busy(view) == Some(true),
         }
     }
 

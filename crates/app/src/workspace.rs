@@ -78,7 +78,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Action, AnyElement, AnyView, AnyWindowHandle, Bounds, Context, Div, DragMoveEvent, ElementId,
@@ -1055,11 +1055,17 @@ impl Workspace {
         let live: Vec<PaneId> = self.panes.keys().copied().filter(|&p| self.is_live(p)).collect();
         let unsaved = self.unsaved_docs(cx);
         let (kept, _) = self.quit_counts(&live, cx);
-        // Of what ends, only a terminal that runs something is worth a question.
-        let busy: Vec<PaneId> =
-            live.iter().copied().filter(|&p| self.runs_something(p, cx)).collect();
-        let (busy_kept, busy) = self.quit_counts(&busy, cx);
         let keep = choice.unwrap_or_else(|| KeepTerminals::of(crate::config::settings(cx)));
+        // Ending them (the setting, macOS's menu) ends every holder, those no tab shows too
+        // (#809).
+        let end = keep == KeepTerminals::Never;
+        // Of what ends, only a terminal that runs something is worth a question. One list of the
+        // processes answers for all of them, and none is read for those that run on.
+        let since = Instant::now();
+        let ends = |p: &PaneId| end || !self.on_holder(*p, cx);
+        let asked = live.iter().copied().filter(ends);
+        let busy: Vec<PaneId> = asked.filter(|&p| self.runs_something(p, since, cx)).collect();
+        let (busy_kept, busy) = self.quit_counts(&busy, cx);
         if kept > 0 && keep == KeepTerminals::Ask && !self.quit.under_way {
             window.activate_window();
             if !self.quit.asking {
@@ -1069,9 +1075,6 @@ impl Workspace {
             }
             return false;
         }
-        // Ending them (the setting, macOS's menu) ends every holder, those no tab shows too
-        // (#809).
-        let end = keep == KeepTerminals::Never;
         let ending = if end { busy } else { busy - busy_kept };
         let body = self.with_pending(quit_question(ending, &unsaved));
         let Some(body) = body.filter(|_| !self.quit.under_way) else {
@@ -1099,26 +1102,29 @@ impl Workspace {
     }
 
     /// Whether ending pane `pane` ends more than a shell at its prompt: a program its shell
-    /// started, a connection, an agent of its own.
-    fn runs_something(&self, pane: PaneId, cx: &gpui::App) -> bool {
+    /// started, a connection, an agent of its own. It is asked anew, or was since `since`.
+    fn runs_something(&self, pane: PaneId, since: Instant, cx: &gpui::App) -> bool {
         // Where nothing can say so, yes (WSL's programs run where no list of processes shows
         // them): a question too many ends nothing.
         let Some(p) = self.panes.get(&pane) else { return false };
         let kind = self.launcher.shell_kind(&p.launch, &self.workspace_launch(pane, cx));
         let tells = p.launch.ssh.is_none() && kind != ShellKind::Wsl;
-        !tells || p.view.read(cx).runs_program(0).unwrap_or(true)
+        !tells || p.view.read(cx).runs_program(since).unwrap_or(true)
     }
 
     /// What a quit counts of `panes` (#765): the terminals in their holders, which run on unless
     /// the user says otherwise, and all of them. The terminals no tab shows (one that could not
     /// be attached to) are kept or end with the others (#809), so they count among both (#837).
     pub(crate) fn quit_counts(&self, live: &[PaneId], cx: &gpui::App) -> (usize, usize) {
-        let on_holder = |p: &PaneId| self.panes.get(p).is_some_and(|p| p.view.read(cx).on_holder());
         let leaves: Vec<String> =
             self.panes.keys().map(|id| trunkr_core::layout::leaf_id(*id)).collect();
         let untabbed = self.launcher.holders().map_or(0, |h| h.running_except(&leaves));
-        let kept = live.iter().filter(|p| on_holder(p)).count() + untabbed;
+        let kept = live.iter().filter(|p| self.on_holder(**p, cx)).count() + untabbed;
         (kept, live.len() + untabbed)
+    }
+
+    fn on_holder(&self, pane: PaneId, cx: &gpui::App) -> bool {
+        self.panes.get(&pane).is_some_and(|p| p.view.read(cx).on_holder())
     }
 
     /// Saves the session now and not with the next autosave, and does `then` once it is on the
