@@ -1077,11 +1077,38 @@ impl Launcher {
         command: &str,
         prompter: trunkr_askpass::Prompter,
     ) -> Result<SftpStart, String> {
+        self.command_start(p, prompter, |keys| {
+            trunkr_core::agent_tools::ssh_run_argv(p, command, keys)
+        })
+    }
+
+    /// The ssh for profile `p`'s one lasting connection (its git, the look at what is there):
+    /// `command` is what it runs, `trunkr_core::server_place::sh_command`'s text. Made as
+    /// [`Launcher::ssh_run_start`]'s, but it notices a dead line, and an unknown host key is one of
+    /// the questions `prompter` gets. Its environment and its lease come from the
+    /// [`SftpStart`], off the UI thread.
+    // Its caller is the servers' connection (`crate::servers`).
+    #[allow(dead_code)]
+    pub fn server_start(
+        &self,
+        p: &Value,
+        command: &str,
+        prompter: trunkr_askpass::Prompter,
+    ) -> Result<SftpStart, String> {
+        self.command_start(p, prompter, |keys| trunkr_core::ssh::server_args(p, command, keys))
+    }
+
+    /// An ssh on profile `p` with the arguments `args` makes, told which key files are here.
+    fn command_start(
+        &self,
+        p: &Value,
+        prompter: trunkr_askpass::Prompter,
+        args: impl FnOnce(&dyn Fn(&str) -> bool) -> Result<Vec<String>, String>,
+    ) -> Result<SftpStart, String> {
         if let Some(problem) = key_folder_problem(p, &self.home, Path::is_dir) {
             return Err(problem.to_owned());
         }
-        let key_exists = |file: &str| identity_file_on_disk(file, &self.home, Path::exists);
-        let args = trunkr_core::agent_tools::ssh_run_argv(p, command, &key_exists)?;
+        let args = args(&|file: &str| identity_file_on_disk(file, &self.home, Path::exists))?;
         let text = |key: &str| p.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
         let name = text("name").unwrap_or("ssh").to_owned();
         let secret = |key: &str| text(key).map(str::to_owned);

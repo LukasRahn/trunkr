@@ -359,6 +359,80 @@ pub fn build_args(p: &Value, key_exists: &dyn Fn(&str) -> bool, defaults: &[&str
     args
 }
 
+/// What an ssh that runs one command without a terminal gets first (ssh keeps the first value it
+/// sees, so a profile's own options cannot undo them): no terminal, no forwards, X11 or agent, no
+/// local command and no configured remote one, no connection master, neither its own nor one
+/// already running (a `ControlPath` from the user's config).
+pub const COMMAND_OPTIONS: [&str; 17] = [
+    "-T",
+    "-o",
+    "ClearAllForwardings=yes",
+    "-o",
+    "ForwardX11=no",
+    "-o",
+    "ForwardAgent=no",
+    "-o",
+    "PermitLocalCommand=no",
+    "-o",
+    "RemoteCommand=none",
+    "-o",
+    "RequestTTY=no",
+    "-o",
+    "ControlMaster=no",
+    "-o",
+    "ControlPath=none",
+];
+
+/// What such an ssh does about a host key this device does not know. A changed one is refused
+/// either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnknownKey {
+    Refuse,
+    /// ssh asks, through whoever answers its questions.
+    Ask,
+}
+
+/// The ssh argv (without the program) that runs `command` on profile `p` without a terminal, or
+/// why the profile cannot be used. `defaults` give way to the profile's own options. `--` ends
+/// ssh's options before the destination: ssh reads options after the destination too.
+pub fn command_args(
+    p: &Value,
+    command: &str,
+    unknown: UnknownKey,
+    defaults: &[&str],
+    key_exists: &dyn Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
+    if let Some(problem) = field_error(p) {
+        return Err(problem);
+    }
+    if field(p, "host").is_none_or(|h| h.trim().is_empty()) {
+        return Err("The profile has no host".into());
+    }
+    let mut args: Vec<String> = COMMAND_OPTIONS.iter().map(|a| a.to_string()).collect();
+    let keys = match unknown {
+        UnknownKey::Refuse => "StrictHostKeyChecking=yes",
+        UnknownKey::Ask => "StrictHostKeyChecking=ask",
+    };
+    args.extend(["-o".to_owned(), keys.to_owned()]);
+    args.extend(build_args(p, key_exists, defaults));
+    let destination = args.pop().unwrap_or_default();
+    args.extend(["--".to_owned(), destination, command.to_owned()]);
+    Ok(args)
+}
+
+/// The argv for a server's one lasting connection, which runs `command` there
+/// ([`crate::server_place::sh_command`]'s text): the keep-alive probes notice a dead line, and an
+/// unknown host key is asked about.
+pub fn server_args(
+    p: &Value,
+    command: &str,
+    key_exists: &dyn Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
+    let mut defaults = KEEPALIVE_ARGS.to_vec();
+    defaults.extend(CONNECT_TIMEOUT);
+    command_args(p, command, UnknownKey::Ask, &defaults, key_exists)
+}
+
 /// The `-p` value, whatever the port is. A port ssh cannot read (a hand-edited `"22x"` or `22.5`)
 /// makes ssh fail visibly, never quietly connect to 22, where a stored password would then be
 /// offered.
