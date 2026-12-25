@@ -75,8 +75,8 @@ pub fn topic_branch(topic: &str) -> Option<String> {
         match (c.is_ascii_alphanumeric(), ascii_of(c)) {
             (true, _) => plain.push(c),
             (_, Some(ascii)) => plain.push_str(ascii),
-            // "don't" is one word.
-            _ if matches!(c, '\'' | '\u{2019}') => {}
+            // "don't" is one word, and an accent on its own belongs to the letter before it.
+            _ if matches!(c, '\'' | '\u{2019}' | '\u{300}'..='\u{36f}') => {}
             _ => plain.push(' '),
         }
     }
@@ -92,7 +92,9 @@ pub fn topic_branch(topic: &str) -> Option<String> {
             break;
         }
     }
-    let slug = if is_device_name(&slug) { format!("{slug}-1") } else { slug };
+    // On Windows and macOS `head` is git's own HEAD.
+    let taken = is_device_name(&slug) || slug == "head";
+    let slug = if taken { format!("{slug}-1") } else { slug };
     validate_branch_name(&slug).is_none().then_some(slug)
 }
 
@@ -216,6 +218,10 @@ mod tests {
         assert_eq!(branch("--force").as_deref(), Some("force"), "never an option");
         assert_eq!(branch("a\nb; rm -rf ~").as_deref(), Some("a-b-rm-rf"));
         assert_eq!(branch("con").as_deref(), Some("con-1"));
+        assert_eq!(branch("HEAD").as_deref(), Some("head-1"));
+        assert_eq!(branch("Cafe\u{301} \u{130}list").as_deref(), Some("cafe-ilist"));
+        assert_eq!(branch("../../etc/passwd").as_deref(), Some("etc-passwd"));
+        assert_eq!(branch("\u{1f680}\u{1f525}"), None, "only emoji");
     }
 
     #[test]

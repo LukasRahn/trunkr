@@ -113,17 +113,48 @@ fn plain(word: &str) -> Option<&str> {
     }
     let word = if path { file(word) } else { word };
     let fits = !word.is_empty() && word.chars().count() <= WORD_LEN && word.chars().all(is_plain);
-    (fits && !is_key(word)).then_some(word)
+    (fits && !is_key(word) && !has_password(word)).then_some(word)
 }
 
-/// Whether `word` looks made by a machine: letters and digits in no order a person types.
+/// Whether `word` looks made by a machine, or like a password: letters and digits in no order a
+/// person types.
 fn is_key(word: &str) -> bool {
     let has = |of: fn(&char) -> bool| word.chars().any(|c| of(&c));
     let digits = word.chars().filter(char::is_ascii_digit).count();
-    let mixed = has(|c| c.is_uppercase()) && has(|c| c.is_lowercase());
+    let capitals = has(|c| c.is_uppercase());
     let hex = word.len() >= 10 && word.chars().all(|c| c.is_ascii_hexdigit());
-    let long = word.len() >= 8 && mixed || word.len() >= 16;
-    digits > 0 && (hex || long || digits >= 6)
+    let long = word.len() >= 8 && capitals || word.len() >= 16;
+    digits > 0 && (hex || long || digits >= 6 || word.split(SIGNS).any(is_woven))
+}
+
+/// The signs that part the words of a name.
+const SIGNS: [char; 6] = ['.', '_', '-', ':', '/', '+'];
+
+/// Whether letters and digits change places in `part` more often than in a name ("k8s", "x64"):
+/// "s3cr3t", "a8f3k2m9".
+fn is_woven(part: &str) -> bool {
+    let digits: Vec<bool> = part.chars().map(|c| c.is_ascii_digit()).collect();
+    digits.windows(2).filter(|two| two[0] != two[1]).count() > 2
+}
+
+/// Whether `word` is a user with a password behind it: "admin:hunter2", not "build:dev".
+fn has_password(word: &str) -> bool {
+    word.split_once(':').is_some_and(|(_, rest)| {
+        rest.chars().any(|c| c.is_ascii_digit()) && rest.chars().any(char::is_alphabetic)
+    })
+}
+
+/// `text` (a title, or what somebody asked first) without the words that could open something: it
+/// names a pane, a worktree and even its branch, which may be pushed. An address with a user in it,
+/// and what a machine made.
+pub fn without_keys(text: &str) -> String {
+    let made = |part: &str| part.len() >= 16 && part.contains(|c: char| c.is_ascii_digit());
+    let opens = |word: &&str| {
+        let host = word.split_once("//").and_then(|(_, rest)| rest.split(['/', '?']).next());
+        host.is_some_and(|host| host.contains('@'))
+            || word.split(|c: char| !c.is_ascii_alphanumeric()).any(made)
+    };
+    text.split_whitespace().filter(|word| !opens(word)).collect::<Vec<_>>().join(" ")
 }
 
 /// Whether what follows `word` may be the secret itself: `passwd`, `login`, `token`.
@@ -193,6 +224,9 @@ mod tests {
             (&["git", "switch", "feature/login"], "git switch feature/login"),
             (&["cmd.exe", "/d", "/c", r"C:\My tools\gradlew.bat build -x lint"], "gradlew build"),
             (&["cmd", "/k"], "cmd"),
+            (&["npm", "run", "build:e2e-x64"], "npm run"),
+            (&["npm", "run", "build:dev"], "npm run build:dev"),
+            (&["helm", "k8s-x86_64"], "helm k8s-x86_64"),
         ] {
             assert_eq!(name(args).as_deref(), Some(want), "{args:?}");
         }
@@ -215,11 +249,39 @@ mod tests {
             &["deploy", "123456"],
             &["deploy", "a\u{202e}b"],
             &["deploy", r"\\host\share"],
+            &["deploy", "s3cr3t"],
+            &["deploy", "a8f3k2m9"],
+            &["deploy", "JBSW2DPE"],
+            &["deploy", "admin:hunter2"],
         ] {
             assert_eq!(name(args).as_deref(), Some("deploy"), "{args:?}");
         }
         assert_eq!(name(&["vault", "login", "hunter2"]).as_deref(), Some("vault login"));
         assert_eq!(name(&["sshpass", "hunter2", "ssh"]).as_deref(), Some("sshpass"));
+    }
+
+    #[test]
+    fn a_title_goes_without_what_could_open_something() {
+        for (title, want) in [
+            ("Fix the login redirect", "Fix the login redirect"),
+            ("Push to https://mara:pw@host/x.git now", "Push to now"),
+            ("Use ghp_16C7e42F292c6912E7710c838347Ae178B4a, then test", "Use then test"),
+            (
+                "Read https://example.test/docs/2026-12-25",
+                "Read https://example.test/docs/2026-12-25",
+            ),
+            ("with token=\"0123456789abcdef0123\"", "with"),
+            ("Move crates/core/src/base64_encode.rs", "Move crates/core/src/base64_encode.rs"),
+            ("Cut release-2026-12-25", "Cut release-2026-12-25"),
+            ("Add https://x.test/@scope/name", "Add https://x.test/@scope/name"),
+            (
+                "\u{7b2c}3\u{56db}\u{534a}\u{671f}\u{306e}\u{58f2}\u{4e0a}",
+                "\u{7b2c}3\u{56db}\u{534a}\u{671f}\u{306e}\u{58f2}\u{4e0a}",
+            ),
+            ("Upgrade node 18 to 22, issue 1234", "Upgrade node 18 to 22, issue 1234"),
+        ] {
+            assert_eq!(without_keys(title), want);
+        }
     }
 
     #[test]

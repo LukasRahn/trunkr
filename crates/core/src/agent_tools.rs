@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
 use crate::browser_pane::{Go, Refusal, address, file_input, is_claude_artifact_url, is_local_url};
+use crate::command_name::without_keys;
 use crate::flags::Flags;
 use crate::js::js_space;
 use crate::names;
@@ -1624,8 +1625,10 @@ pub fn pane_name_arg(args: &Value) -> Result<String, String> {
 
 /// A pane's name from its session's title (#553), which Claude Code writes and any agent could:
 /// what [`pane_name_arg`] takes of it. Anything else in it becomes a space, and a title longer
-/// than a name ends at its last whole word. `None` when nothing is left.
+/// than a name ends at its last whole word. A key or an address with a password in it goes
+/// ([`without_keys`]). `None` when no letter or digit is left.
 pub fn title_pane_name(title: &str) -> Option<String> {
+    let title = without_keys(title);
     let plain: String = title.chars().map(|c| if plain_name_char(c) { c } else { ' ' }).collect();
     let words = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut = clamp_agent_pane_name(&words);
@@ -1634,7 +1637,7 @@ pub fn title_pane_name(title: &str) -> Option<String> {
     let name =
         if whole { cut.as_str() } else { cut.rsplit_once(' ').map_or(cut.as_str(), |w| w.0) };
     let name = name.trim();
-    (!name.is_empty()).then(|| name.to_owned())
+    name.contains(char::is_alphanumeric).then(|| name.to_owned())
 }
 
 /// What an agent may put in a pane name: ASCII letters and digits, a plain space, a few signs, and

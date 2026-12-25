@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::agent_tools::title_pane_name;
 use crate::browser_pane::needs_no_shell;
+use crate::command_name::without_keys;
 use crate::home::{inside, path_key, same_path};
 use crate::js::js_truthy;
 use crate::pane_names::{clamp_agent_pane_name, is_first_name};
@@ -194,8 +195,9 @@ pub struct Topic {
 
 /// A worktree's name from the title of its agent's conversation: the words a pane takes of it
 /// ([`title_pane_name`]), so that the two read the same. A title in another script has none of
-/// those, and is taken as it is.
+/// those, and is taken as it is; one of signs alone says nothing, and the next one may.
 pub fn topic_name(title: &str) -> Option<String> {
+    let title = &without_keys(title);
     let plain = title_pane_name(title);
     let letters = |text: &str| text.chars().filter(|c| c.is_alphabetic()).count();
     let foreign = |c: char| c.is_alphabetic() && !matches!(c, '\0'..='\u{24F}');
@@ -205,7 +207,7 @@ pub fn topic_name(title: &str) -> Option<String> {
     let drawn = |c: char| visible_name(c.encode_utf8(&mut [0; 4])).starts_with(c);
     let shown: String = title.chars().map(|c| if drawn(c) { c } else { ' ' }).collect();
     let name = clamp_agent_pane_name(&shown.split_whitespace().collect::<Vec<_>>().join(" "));
-    (!name.is_empty()).then_some(name)
+    name.contains(char::is_alphanumeric).then_some(name)
 }
 
 /// What a worktree is called until its agent says what it works on.
@@ -374,6 +376,12 @@ impl Kept {
         let moved = order.remove(from);
         order.insert(to, moved);
         self.order = order;
+    }
+
+    /// The worktree in `folder` was removed: what it was called goes.
+    pub fn forget(&mut self, folder: &str, windows: bool) {
+        self.names.retain(|(f, _)| !same_path(f, folder, windows));
+        self.topics.retain(|(f, _)| !same_path(f, folder, windows));
     }
 
     /// Without what no longer exists: projects that are gone and, once git has said what there is
@@ -852,6 +860,7 @@ mod tests {
                 Some("\u{30ed}\u{30b0}\u{30a4}\u{30f3}\u{3092}\u{76f4}\u{3059}"),
             ),
             ("  \u{200b} ", None),
+            ("\u{1f680}\u{1f525} -> ...", None),
         ] {
             assert_eq!(topic_name(title).as_deref(), want, "{title:?}");
         }
