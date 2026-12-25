@@ -11,6 +11,7 @@ use gpui::{App, Context, Window};
 use trunkr_core::claude_models::{MODEL_CHOICES, ModelChoice, label_for_model, plan_readout};
 use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::layout::{self, PaneId};
+use trunkr_core::sftp::visible_name;
 use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::context::{ContextSchedule, context_readout};
 use trunkr_pulse::state::{TipFacts, tip};
@@ -97,6 +98,7 @@ impl Workspace {
         facts.queued = p.agent.queued.len();
         if p.launch.ssh.is_some() {
             facts.connection = Some(p.ssh_label.clone().unwrap_or_else(|| "ssh".into()));
+            facts.folder = p.launch.ssh_folder.as_deref().map(visible_name);
         } else {
             // The program in the pane says it, so it may hold what would draw lines of its own.
             let folder = p.git.works_in(&p.cwd).to_string_lossy();

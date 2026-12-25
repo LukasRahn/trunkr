@@ -229,6 +229,17 @@ pub struct OpenSsh {
     pub name: String,
 }
 
+/// A new tab with one pane in the folder `folder` of the server of SSH profile `profile`: with the
+/// agent `agent` (`trunkr_core::agents`), else a terminal.
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = workspace)]
+pub struct OpenOnServer {
+    pub profile: String,
+    pub folder: String,
+    #[serde(default)]
+    pub agent: Option<String>,
+}
+
 /// Pane `pane` restarts on `target` (a leaf's `ssh`) named `name`, after the question its
 /// target list asks: a pick in that list's "All SSH targets…" (#606).
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
@@ -293,6 +304,19 @@ struct Pane {
     /// it is on.
     shell: SharedString,
     _events: Subscription,
+}
+
+impl Pane {
+    /// The server it is called after while nobody named it.
+    fn named_after(&self) -> Option<&str> {
+        named_after(&self.launch, self.ssh_label.as_deref())
+    }
+}
+
+/// The server a pane that starts as `launch` is called after, `label` its target's name. One in a
+/// folder there goes by what it runs, as a pane in a folder here.
+fn named_after<'a>(launch: &PaneLaunch, label: Option<&'a str>) -> Option<&'a str> {
+    label.filter(|_| launch.ssh.is_some() && launch.ssh_folder.is_none())
 }
 
 enum Drag {
@@ -1295,7 +1319,7 @@ impl Workspace {
         let cwd = shell.cwd.clone();
         let account_error = shell.account_error.clone();
         let ssh_label = shell.ssh_label.clone();
-        let server = ssh_label.as_deref().filter(|_| launch.ssh.is_some());
+        let server = named_after(&launch, ssh_label.as_deref());
         self.edit_leaf(id, |tabs| {
             tabs.name_by_server(id, server);
         });
@@ -2735,6 +2759,7 @@ impl Workspace {
             .on_action(cx.listener(Self::open_home))
             .on_action(cx.listener(Self::open_folder))
             .on_action(cx.listener(Self::open_ssh))
+            .on_action(cx.listener(Self::open_on_server))
             .on_action(cx.listener(Self::switch_pane_ssh))
             .on_action(cx.listener(Self::find_in_pane))
             .on_action(cx.listener(Self::split_browser))

@@ -8,11 +8,13 @@ use gpui::{AnyElement, App, Context, Task, WeakEntity, Window, div, prelude::*, 
 use serde_json::Value;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::layout::PaneId;
+use trunkr_core::shell::PaneLaunch;
 use trunkr_core::ssh::SshRef;
 use trunkr_core::ssh_reconnect::{Decision, Evidence, Reconnect, Stopped, ended_message};
 use trunkr_pulse::{PulseInfo, Status};
 use trunkr_ui::{Button, hsla};
 
+use super::pulse::PanePulse;
 use super::{Message, Workspace};
 
 /// An SSH pane's status once no reconnect follows.
@@ -41,6 +43,9 @@ enum EndedState {
 pub(super) struct SshPaneState {
     ladder: Reconnect,
     pub(super) ended: Option<Ended>,
+    /// What the user has seen and heard of its agent, whose session runs on on the server: the
+    /// state it still has after the reconnect is no news.
+    known: Option<PanePulse>,
 }
 
 impl Workspace {
@@ -95,11 +100,11 @@ impl Workspace {
         last_line: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(pane) = self.panes.get(&id) else { return };
+        let Some(pane) = self.panes.get_mut(&id) else { return };
         let connected_ms = pane.started.elapsed().as_millis() as u64;
         let reason = last_line.filter(|_| code != Some(0));
-        let keep_alive =
-            keeps_alive(pane.launch.ssh.as_ref(), &crate::config::list(cx, "sshProfiles"));
+        let keep_alive = keeps_alive(&pane.launch, &crate::config::list(cx, "sshProfiles"));
+        let known = keep_alive.then(|| std::mem::take(&mut pane.pulse));
         // ssh's own stderr when the relay captured it, else the screen. The screen's line stays
         // the overlay's detail either way: it is what the pane already shows.
         let evidence = match self.launcher.ssh_ended(id) {
@@ -108,6 +113,7 @@ impl Workspace {
         };
         let refusal = pane.refusal.clone();
         let entry = self.ssh_panes.entry(id).or_default();
+        entry.known = known;
         // It never connected: it says why and waits for the button.
         if let Some(message) = refusal {
             let state = EndedState::Stopped { message, retry: true };
@@ -184,10 +190,14 @@ impl Workspace {
         }
         // Dropping the timer cancels a pending attempt.
         entry.ended = None;
+        let known = entry.known.take();
         // A click focuses the pane it brought back; the ladder's own attempt only the active one.
         let focused = !auto || self.active == id;
         // A pane always starts, if only to say why it did not start or connect.
         self.start_pane(id, launch, window, cx);
+        if let Some((known, pane)) = known.zip(self.panes.get_mut(&id)) {
+            pane.pulse = known;
+        }
         if focused {
             self.activate_unless_detached(id, window, cx);
         }
@@ -344,18 +354,21 @@ pub(super) fn wait_until_ended(view: &gpui::Entity<Workspace>, cx: &mut gpui::Vi
     panic!("a pane whose shell never started did not end within 5 s");
 }
 
-/// Whether the pane on leaf `ssh` reconnects by itself: a profile that keeps the session alive,
-/// read at the exit, so an edit since the spawn counts. Truthy as the spawn reads it. A close
-/// through an agent's tool asks the same (#627): such a session may go on on the server.
-pub(super) fn keeps_alive(ssh: Option<&Value>, profiles: &[Value]) -> bool {
-    let Some(SshRef::Profile { id }) = ssh.and_then(SshRef::from_json) else { return false };
+/// Whether the pane that started as `launch` reconnects by itself: one in a folder of a server, or
+/// on a profile that keeps the session alive, read at the exit, so an edit since the spawn counts.
+/// Truthy as the spawn reads it. A close through an agent's tool asks the same (#627): such a
+/// session may go on on the server.
+pub(super) fn keeps_alive(launch: &PaneLaunch, profiles: &[Value]) -> bool {
+    let reference = launch.ssh.as_ref().and_then(SshRef::from_json);
+    let Some(SshRef::Profile { id }) = reference else { return false };
     let profile = profiles.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(&id));
-    profile.is_some_and(trunkr_core::ssh_tmux::keep_alive)
+    let keeps = |p| launch.ssh_folder.is_some() || trunkr_core::ssh_tmux::keep_alive(p);
+    profile.is_some_and(keeps)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::keeps_alive;
+    use super::{PaneLaunch, keeps_alive};
     use serde_json::json;
 
     #[test]
@@ -462,7 +475,8 @@ mod tests {
             json!({"id": "c", "keepAlive": 1}),
             json!({"id": "d", "keepAlive": ""}),
         ];
-        let on = |v| keeps_alive(Some(&v), &profiles);
+        let of = |v| PaneLaunch { ssh: Some(v), ..PaneLaunch::default() };
+        let on = |v| keeps_alive(&of(v), &profiles);
         assert!(on(json!({"kind": "profile", "id": "a"})));
         assert!(!on(json!({"kind": "profile", "id": "b"})));
         // A hand-edited `1` spawns tmux, so it reconnects too.
@@ -470,7 +484,81 @@ mod tests {
         assert!(!on(json!({"kind": "profile", "id": "d"})));
         assert!(!on(json!({"kind": "profile", "id": "gone"})));
         assert!(!on(json!({"kind": "config-host", "host": "a"})));
-        assert!(!keeps_alive(None, &profiles));
+        assert!(!keeps_alive(&PaneLaunch::default(), &profiles));
+        // A pane in a folder of the server is in tmux on any profile there still is.
+        let there = |id| keeps_alive(&PaneLaunch::on_server(&place(id)), &profiles);
+        assert!(there("b") && !there("gone"));
+    }
+
+    fn place(profile: &str) -> trunkr_core::server_place::ServerPlace {
+        trunkr_core::server_place::ServerPlace::new(profile, "/srv/api").unwrap()
+    }
+
+    /// The agent of a pane in a server's folder goes on there while the connection is gone: the
+    /// state it has after the reconnect is its last one, which the user saw and was told of.
+    #[gpui::test]
+    fn a_reconnect_brings_back_the_state_without_telling_it_again(cx: &mut gpui::TestAppContext) {
+        use trunkr_pulse::state::AgentState;
+        let (view, cx) = setup(cx);
+        // The profile refuses, so no ssh runs in this test.
+        let profile = json!([{"id": "a", "name": "Box", "host": "-x"}]);
+        cx.update(|_, cx| {
+            cx.set_global(crate::pulse::PulseSettings(json!({"enabled": true})));
+            crate::config::update(cx, |c| {
+                let mut c = c.clone();
+                c.insert("sshProfiles".into(), profile);
+                c
+            });
+            view.update(cx, |ws, _| {
+                let pane = ws.panes.get_mut(&1).unwrap();
+                pane.refusal = None;
+                pane.launch = PaneLaunch {
+                    start_command: Some("claude".into()),
+                    ssh_session: Some("abcd1234".into()),
+                    ..PaneLaunch::on_server(&place("a"))
+                };
+            });
+        });
+        // Its connection goes and comes back, then its agent's line is `line`: its state, whether the
+        // pane is still an agent's, and how often the user was told so far. Then the user looks.
+        let reports = |line: &str, looks: bool, cx: &mut gpui::VisualTestContext| {
+            let info = trunkr_pulse::parse_pulse_osc(&format!("trunkr;{line}")).unwrap();
+            let shows = cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    if ws.ssh_panes[&1].known.is_none() {
+                        ws.panes.get_mut(&1).unwrap().refusal = None;
+                        ws.ssh_ended_with(1, Some(255), None, cx);
+                    }
+                    ws.restart_ended(1, true, window, cx);
+                    let pane = ws.panes[&1].view.clone();
+                    pane.update(cx, |pane, cx| pane.set_status(info.clone(), cx));
+                    ws.on_pane_status(1, &info, window, cx);
+                    let agent = ws.agent_of(1, cx).is_some();
+                    let shows = (ws.pane_state(1, cx), agent, ws.bell_rings);
+                    if looks {
+                        ws.pulse_seen(1, cx);
+                    }
+                    shows
+                })
+            });
+            super::wait_until_ended(&view, cx);
+            cx.update(|_, cx| {
+                view.update(cx, |ws, _| {
+                    ws.ssh_panes.get_mut(&1).unwrap().ladder = Default::default()
+                })
+            });
+            shows
+        };
+        let asks = r#"{"k":"input","label":"Needs input","needsApproval":true}"#;
+        let needs = Some(AgentState::NeedsYou);
+        assert_eq!(reports(asks, false, cx), (needs, true, 1));
+        assert_eq!(reports(asks, false, cx), (needs, true, 1), "told already");
+        let done = r#"{"k":"done","label":"Done"}"#;
+        assert_eq!(reports(done, true, cx), (Some(AgentState::Done), true, 1), "news");
+        assert_eq!(reports(done, false, cx), (None, true, 1), "looked at already");
+        // It ended while nobody was connected.
+        let ended = r#"{"k":"idle","label":"Idle"}"#;
+        assert_eq!(reports(ended, false, cx), (None, false, 1));
     }
 
     /// Pane 1 in a window, its shell one that never started (the test runs it again itself).
