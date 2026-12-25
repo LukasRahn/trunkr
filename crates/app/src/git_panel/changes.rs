@@ -21,7 +21,7 @@ use super::diff::{Place, Subject};
 use super::discard::why_not_discard;
 use super::operation::conflict_text;
 use super::read::native;
-use super::{Commit, GitPanel, Job, MESSAGE, NOT_READ, Open, Shows, keeps_keys, middle};
+use super::{Commit, GitPanel, Job, MESSAGE, NOT_READ, Open, Part, Shows, keeps_keys, middle};
 use crate::icons;
 use crate::workspace::onboarding::probe;
 use crate::workspace::{ROW, git_service, nav_button, swap};
@@ -160,7 +160,7 @@ pub(super) fn split(path: &str) -> (&str, &str) {
 }
 
 /// "1,234".
-fn grouped(n: usize) -> String {
+pub(super) fn grouped(n: usize) -> String {
     let digits = n.to_string();
     let mut said = String::new();
     for (at, digit) in digits.chars().enumerate() {
@@ -417,6 +417,7 @@ impl GitPanel {
     /// The keyboard in the message, for Ctrl+K's Commit: once there is something to commit, as far as
     /// a look right now says.
     pub fn write_message(&mut self, cx: &mut Context<Self>) {
+        self.show_part(Part::Changes, cx);
         self.wants_keys = true;
         self.look_again(cx);
         cx.notify();
@@ -808,7 +809,7 @@ impl GitPanel {
         }
         let Some(open) = self.open() else { return };
         let (place, _) = find(open, group, &entry.path);
-        let subject = Subject { at: open.at.clone(), group, entry: entry.clone() };
+        let subject = Subject { at: open.at.clone(), group, entry: entry.clone(), commit: None };
         self.show_diff(subject, place, cx);
     }
 
@@ -817,6 +818,9 @@ impl GitPanel {
         let Some(open) = self.open() else { return };
         let doc = self.doc.read(cx);
         let (Some(subject), Some(to)) = (doc.subject(), doc.place().step(forward)) else { return };
+        if let Some(commit) = subject.commit.clone() {
+            return self.open_commit_file(commit, to, cx);
+        }
         let group = subject.group;
         let Some(entry) = with_diff(open, group).nth(to).cloned() else { return };
         let row = open.rows.iter().position(|row| match *row {
@@ -890,7 +894,7 @@ pub(super) fn letter_mark(entry: &Entry, group: Group, t: &ChromeTheme) -> Div {
 }
 
 /// `+12 −3`; "binary"; nothing while they are not counted.
-fn lines(lines: Option<Lines>, t: &ChromeTheme) -> Div {
+pub(super) fn lines(lines: Option<Lines>, t: &ChromeTheme) -> Div {
     let end = div().flex().gap(px(tokens::SPACE_XS));
     match lines {
         None => end,
@@ -907,7 +911,7 @@ fn lines(lines: Option<Lines>, t: &ChromeTheme) -> Div {
 
 /// The file's name and its folder, which gives way first, from its left end. The whole path shows on
 /// hover while a part of it is cut, and always for one that was called something else.
-fn name(id: SharedString, entry: &Entry, t: &ChromeTheme) -> Tip {
+pub(super) fn name(id: SharedString, entry: &Entry, t: &ChromeTheme) -> Tip {
     let (name, folder) = split(&entry.path);
     let one_line = |d: Div| d.min_w(px(0.0)).overflow_hidden().whitespace_nowrap();
     let name = one_line(div()).text_ellipsis().flex_shrink(1.0).child(visible_name(name));

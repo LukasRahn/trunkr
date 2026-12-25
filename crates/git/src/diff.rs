@@ -156,7 +156,10 @@ impl Git {
         if out.code != 0 {
             return Err(failure(&out.stderr, "git diff failed"));
         }
-        Ok(if out.cut { noted(TOO_LARGE) } else { file_diff(out.stdout) })
+        let mut diff = if out.cut { noted(TOO_LARGE) } else { file_diff(out.stdout) };
+        // Of a commit there is nothing to stage.
+        diff.patch = diff.patch.filter(|_| !matches!(side, Side::Commit { .. }));
+        Ok(diff)
     }
 
     /// Stages the hunk number `hunk` of an unstaged diff, or takes that one of a staged diff back.

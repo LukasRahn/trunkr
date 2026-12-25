@@ -11,6 +11,7 @@ use trunkr_core::home::age;
 use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::branches::Branch;
+use trunkr_git::graph::Oid;
 use trunkr_git::remote::{Apart, Standing, There};
 use trunkr_git::service::{Git, RepoAt};
 use trunkr_git::status::RepoStatus;
@@ -20,8 +21,10 @@ use trunkr_ui::{
 };
 
 use super::branch_list::{BranchList, Pick};
+use super::changes::grouped;
+use super::history::scope_name;
 use super::remote::{why_not_force, why_not_pull, why_not_push};
-use super::{GitPanel, Job, Open, Shows, keeps_keys};
+use super::{GitPanel, Job, Open, Part, Shows, keeps_keys};
 use crate::icons::{self, icon};
 use crate::workspace::onboarding::probe;
 use crate::workspace::{branch_check, git_service, nav_button};
@@ -136,6 +139,75 @@ impl GitPanel {
             .children(end)
             .child(self.render_fetch(open, fetched, t, cx))
             .child(Tip::new("git-more-tip", "More", more).flex_none())
+    }
+
+    /// Changes and History under the branch, and beside the history which commits it lists.
+    pub(super) fn render_parts(&self, open: &Open, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let history = self.part == Part::History;
+        // The changes carry their own counts.
+        let count = open.changes.entries.len();
+        let count = (history && count > 0).then(|| grouped(count));
+        let part = |id: &'static str, label: &'static str, part: Part| {
+            let on = self.part == part;
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(24.0))
+                .px(px(tokens::SPACE_SM))
+                .rounded(rpx(tokens::RADIUS_XS))
+                .cursor_pointer()
+                .text_color(hsla(if on { t.text } else { t.text_dim }))
+                .map(|d| match on {
+                    true => d.bg(hsla(t.bg_active)),
+                    false => d.hover(|s| s.bg(hsla(t.hover))),
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_part(part, cx)))
+        };
+        let faint = |text: String| div().text_color(hsla(t.text_faint)).child(text);
+        let changes = part("git-part-changes", "Changes", Part::Changes).children(count.map(faint));
+        let scope = history.then(|| {
+            let name = scope_name(self.history.read(cx).scope());
+            div()
+                .id("git-history-scope")
+                .debug_selector(|| "git-history-scope".into())
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(tokens::SPACE_XS))
+                .h(px(24.0))
+                .px(px(tokens::SPACE_SM))
+                .rounded(rpx(tokens::RADIUS_XS))
+                .cursor_pointer()
+                .text_color(hsla(t.text_dim))
+                .hover(|s| s.bg(hsla(t.hover)))
+                .child(name)
+                .child(icon(icons::CHEVRON, 12.0).flex_none().text_color(hsla(t.text_faint)))
+                .child(menu_anchor(Align::Right))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                        let at = e.position;
+                        this.history.update(cx, |history, cx| history.scope_menu(at, window, cx));
+                    }),
+                )
+        });
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(px(tokens::SPACE_XS))
+            .px(px(tokens::SPACE_XS))
+            .pb(px(tokens::SPACE_XS))
+            .text_size(px(tokens::UI_FONT_XS))
+            .child(changes)
+            .child(part("git-part-history", "History", Part::History))
+            .child(div().flex_1())
+            .children(scope)
     }
 
     /// ⟳: what is new at the remote. Without one it looks at the files again.
@@ -351,6 +423,45 @@ impl GitPanel {
                 let _ = this.update(cx, |this, cx| this.switch(To::New(name), window, cx));
             }
         });
+    }
+
+    /// Makes a branch at a commit of the history. The one checked out stays.
+    pub(super) fn ask_branch_at(&mut self, id: Oid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root().map(str::to_owned) else { return };
+        let opts = PromptOptions {
+            title: format!("New branch at {}", id.short()).into(),
+            initial: "".into(),
+            placeholder: "Branch name".into(),
+            ok_label: "Create".into(),
+            cancel_label: "Cancel".into(),
+            validate: Some(branch_check()),
+        };
+        let this = cx.weak_entity();
+        prompt(window, cx, opts, move |name, window, cx| {
+            let Some(name) = name else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.may_start(&root, window, cx) {
+                    this.branch_at(name, id, window, cx);
+                }
+            });
+        });
+    }
+
+    fn branch_at(&mut self, name: String, id: Oid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.open().map(|open| open.at.clone()) else { return };
+        let (said, began) = (format!("Created {}", visible_name(&name)), mono_ms());
+        let work = move |git: &Git, at: &RepoAt| git.branch_at(at, &name, id);
+        self.run(
+            at,
+            Job::quiet(),
+            window,
+            cx,
+            work,
+            move |this, done, here, window, cx| match done {
+                Ok(()) => this.worked("New branch", &said, began, here, window, cx),
+                Err(why) => this.failed("New branch", why, here, window, cx),
+            },
+        );
     }
 
     fn switch_now(&mut self, to: To, window: &mut Window, cx: &mut Context<Self>) {
