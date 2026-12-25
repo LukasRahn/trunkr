@@ -37,7 +37,7 @@ use trunkr_ui::{
 
 use super::{DraggedFiles, SftpWindow};
 use crate::icons::{self, icon};
-use crate::workspace::Workspace;
+use crate::workspace::{Message, Workspace, say_in_main};
 
 actions!(
     sftp,
@@ -670,7 +670,8 @@ impl Column {
     }
 
     /// Runs `op` on this side's file system off the UI thread; a failure is said under
-    /// the path, and the folder is read again either way.
+    /// the path, or as a message where this side has left that place or closed meanwhile. The
+    /// folder is read again either way.
     fn run(
         &mut self,
         cx: &mut Context<Self>,
@@ -682,19 +683,22 @@ impl Column {
         let id = place.id.clone();
         let task = cx.background_executor().spawn(async move { op(place.fs.as_ref()) });
         cx.spawn(async move |this, cx| {
-            let done = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Err(e) = done
-                    && this.place.as_ref().is_some_and(|p| p.id == id)
-                {
-                    this.problem.set(visible_name(&e.message));
+            let why = task.await.err().map(|e| visible_name(&e.message));
+            let here = this.update(cx, |this, cx| {
+                let here = this.place.as_ref().is_some_and(|p| p.id == id);
+                if let Some(why) = why.clone().filter(|_| here) {
+                    this.problem.set(why);
                 }
                 // The last delete is over: an op lets go of its Stop when it returns.
                 if this.deleting.as_ref().is_some_and(|stop| Arc::strong_count(stop) == 1) {
                     this.deleting = None;
                 }
                 this.refresh(cx);
+                here
             });
+            if let Some(why) = why.filter(|_| !here.unwrap_or_default()) {
+                cx.update(|cx| say_in_main(cx, Message::failed("SFTP browser", why)));
+            }
         })
         .detach();
     }
@@ -1942,6 +1946,24 @@ mod tests {
             assert!(!c.problem.is_set(), "what went wrong in the folder left stayed");
             assert_eq!(c.order(), ["b.txt"]);
         });
+    }
+
+    /// WHEN an action fails after its side left the place it was for THEN a message says it.
+    #[gpui::test]
+    fn a_failure_in_a_place_left_is_a_message(cx: &mut TestAppContext) {
+        let (workspace, cx) = crate::workspace::onboarding::bare_window(cx);
+        let (win, cx, _dirs) = two_sides(cx);
+        let left = column(&win, 0, cx);
+        cx.update(|_, cx| {
+            left.update(cx, |c, cx| {
+                c.run(cx, |fs| fs.list("no such folder", 1).map(drop));
+                c.place = None;
+            })
+        });
+        cx.run_until_parked();
+        let said = cx.update(|_, cx| workspace.read(cx).messages());
+        assert!(said.len() == 1 && said[0].0 == "SFTP browser", "{said:?}");
+        cx.update(|_, cx| assert!(!left.read(cx).problem.is_set(), "said on another place"));
     }
 
     /// The name in `text` with its controls as marks: nothing reordered, no line broken.

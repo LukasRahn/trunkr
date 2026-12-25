@@ -218,7 +218,7 @@ impl Render for WhatsNew {
 /// A window with a workspace of one pane that has no terminal (nothing is spawned), drawn and
 /// active, its root focused: for the window tests of Settings, the HUD and more.
 #[cfg(test)]
-pub(super) fn bare_window(
+pub(crate) fn bare_window(
     cx: &mut gpui::TestAppContext,
 ) -> (gpui::Entity<Workspace>, &mut gpui::VisualTestContext) {
     let file =
