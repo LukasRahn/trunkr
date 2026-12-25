@@ -148,7 +148,7 @@ pub(super) mod tests {
             place: None,
         };
         let tabs = vec![tab("Plain", "pane-1", None), tab("Proj", "pane-2", Some("w1"))];
-        let tabs = Tabs::from_session(tabs, 0, 1).unwrap();
+        let tabs = Tabs::from_session(tabs, 0).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut ws = Workspace::new(tabs, vec![], launcher, false, window, cx);
             // The boot screen's fade waits on a timer the test clock never runs: gone at once.

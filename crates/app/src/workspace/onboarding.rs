@@ -978,7 +978,7 @@ fn window_on(
         crate::bind_all_keys(cx);
     });
     let (view, cx) = cx.add_window_view(|window, cx| {
-        let tabs = Tabs::new(&[(1, PaneLaunch::default())], 1);
+        let tabs = Tabs::new(&[(1, PaneLaunch::default())]);
         let mut ws = Workspace::new(tabs, vec![], launcher, autosave, window, cx);
         ws.boot = super::Boot::Gone;
         ws

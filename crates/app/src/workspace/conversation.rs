@@ -50,7 +50,14 @@ impl Workspace {
         let codex = self.codex_speaks(pane, info, cx);
         let Some(p) = self.panes.get_mut(&pane) else { return };
         let ssh = p.launch.ssh.is_some();
-        p.agent.remembered = next_agent_session(p.agent.remembered.as_ref(), Some(info), ssh);
+        let next = next_agent_session(p.agent.remembered.as_ref(), Some(info), ssh);
+        if next.is_none() && info.status == Status::Exited {
+            // Its shell ended: the last screen stays, and the name it is known by.
+            p.agent.remembered = None;
+        } else {
+            self.set_conversation(pane, next, info.cwd.as_deref(), cx);
+        }
+        let Some(p) = self.panes.get_mut(&pane) else { return };
         // A question in the middle of a turn does not end it.
         let asks = info.status == Status::Waiting && p.agent.codex_turn.is_some();
         let works = codex && (info.status == Status::Working || asks) && !ssh;
@@ -67,6 +74,7 @@ impl Workspace {
                         self.look_for_thread(pane, turn.began, Duration::ZERO, cx);
                     }
                     self.codex_turn_over(pane, turn.began, cx);
+                    self.look_for_title(pane, cx);
                 }
             }
             _ => {}
@@ -169,7 +177,7 @@ impl Workspace {
         if let Some(turn) = p.agent.codex_turn.as_mut().filter(|turn| turn.began == began) {
             turn.found = thread.is_some();
         }
-        p.agent.remembered = thread;
+        self.set_conversation(pane, thread, None, cx);
         self.watch_end(pane, true, cx);
     }
 
@@ -204,25 +212,25 @@ impl Workspace {
                 let late = started.elapsed() > START;
                 if !runs && (seen || late) {
                     let _ = this.update(cx, |ws, cx| {
-                        ws.codex_ended(pane, started);
+                        ws.codex_ended(pane, started, cx);
                         ws.agent_ended(pane, started, seen, cx);
                     });
                     return;
                 }
                 if !runs && ran {
-                    let _ = this.update(cx, |ws, _| ws.codex_ended(pane, started));
+                    let _ = this.update(cx, |ws, cx| ws.codex_ended(pane, started, cx));
                 }
             }
         })
         .detach();
     }
 
-    fn codex_ended(&mut self, pane: PaneId, started: Instant) {
+    fn codex_ended(&mut self, pane: PaneId, started: Instant, cx: &mut Context<Self>) {
         let quits = self.quit.under_way;
         let Some(p) = self.panes.get_mut(&pane).filter(|p| p.started == started) else { return };
         if in_codex(p) && !quits {
-            p.agent.remembered = None;
             p.limit.over();
+            self.set_conversation(pane, None, None, cx);
         }
     }
 }
@@ -347,7 +355,7 @@ mod tests {
         says(Agent::Codex, Status::Working, None, cx);
         assert!(leaf(cx).contains(&thread(SECOND)), "{}", leaf(cx));
 
-        view.update(cx, |ws, _| ws.codex_ended(1, ws.panes[&1].started));
+        view.update(cx, |ws, cx| ws.codex_ended(1, ws.panes[&1].started, cx));
         assert!(!leaf(cx).contains("agentThread"), "Codex ended");
         says(Agent::Claude, Status::Done, Some("claudes-own"), cx);
         assert!(leaf(cx).contains(r#""agentSession":"claudes-own""#), "{}", leaf(cx));

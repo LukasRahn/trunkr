@@ -195,8 +195,8 @@ impl Workspace {
                 if self.runs_agent(pane, cx) {
                     agents.push(AgentPane {
                         pane,
-                        name: self.pane_label(pane).to_string(),
-                        tab: self.tabs.title(index).to_owned(),
+                        name: self.pane_label(pane, cx).to_string(),
+                        tab: self.tab_label(index, cx).to_string(),
                         can_send: self.send_route(pane, cx).is_some(),
                     });
                 }

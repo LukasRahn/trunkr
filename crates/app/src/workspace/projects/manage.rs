@@ -249,8 +249,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A name for the row of the checkout in `folder`, on this device; blank brings its branch
-    /// back. The branch itself keeps its name.
+    /// A name for the row of the checkout in `folder`, on this device: the one in use to begin with,
+    /// which is not the user's while they leave it so. Blank brings the automatic one back. The
+    /// branch keeps its name.
     pub(in crate::workspace) fn ask_rename_checkout(
         &mut self,
         folder: &str,
@@ -259,21 +260,20 @@ impl Workspace {
     ) {
         let mut all = self.projects.built.iter().flat_map(|p| &p.checkouts);
         let Some(checkout) = all.find(|c| c.folder == folder) else { return };
-        let mut unnamed = checkout.clone();
-        let initial = unnamed.name.take().unwrap_or_default();
+        let name = visible_name(&checkout_name(checkout, false).unwrap_or_default());
         let opts = PromptOptions {
             title: "Rename worktree".into(),
-            initial: initial.into(),
-            placeholder: visible_name(&checkout_name(&unnamed, false).unwrap_or_default()).into(),
+            initial: name.clone().into(),
+            placeholder: "Automatic name".into(),
             ok_label: "Rename".into(),
             cancel_label: "Cancel".into(),
             validate: Some(Rc::new(|_| Ok(()))),
         };
         let (this, folder) = (cx.weak_entity(), folder.to_owned());
-        prompt(window, cx, opts, move |name, _, cx| {
-            let Some(name) = name else { return };
+        prompt(window, cx, opts, move |typed, _, cx| {
+            let Some(typed) = typed.filter(|typed| typed.trim() != name) else { return };
             let _ = this.update(cx, |ws, cx| {
-                ws.keep(|kept, _| kept.set_name(&folder, &name, WINDOWS), cx);
+                ws.keep(|kept, _| kept.set_name(&folder, &typed, WINDOWS), cx);
             });
         });
     }

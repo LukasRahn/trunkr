@@ -17,7 +17,6 @@ use serde_json::json;
 use trunkr_core::browser_pane::{MAX_BROWSER_PANES, is_browser_leaf, stored_url};
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, Dir, PaneId};
-use trunkr_core::pane_names::is_first_name;
 use trunkr_core::projects::Place;
 use trunkr_core::shell::PaneLaunch;
 
@@ -65,15 +64,11 @@ impl Workspace {
         target.unwrap_or_else(|| self.focus.clone())
     }
 
-    /// The name in its header: the one the user gave it, else the page's title, which can be its
-    /// address, else the one the sidebar has for it (#1188), or where it is while that is only
-    /// the name every new pane gets: a page is no terminal to call Gustav.
-    pub(super) fn browser_title(&self, pane: PaneId, cx: &App) -> SharedString {
-        let label = self.pane_label(pane);
-        let page = self.browsers.panes.get(&pane).filter(|_| !self.tabs.user_named(pane));
-        let Some(page) = page.map(|b| b.view.read(cx)) else { return label };
-        let place = || if is_first_name(&label) { page.place() } else { label.clone() };
-        page.title().unwrap_or_else(place)
+    /// What the page of browser pane `pane` is called: its title, which can be its address, else
+    /// where it is.
+    pub(super) fn page_name(&self, pane: PaneId, cx: &App) -> SharedString {
+        let page = self.browsers.panes.get(&pane).map(|b| b.view.read(cx));
+        page.map_or_else(|| "Browser".into(), |page| page.title().unwrap_or_else(|| page.place()))
     }
 
     /// What its card shows under the header.
@@ -337,7 +332,7 @@ mod tests {
                 Tab { title: "Web".into(), tree, workspace_id: None, open_root: None, place: None }
             })
             .collect();
-        let tabs = Tabs::from_session(tabs, 0, 1).unwrap();
+        let tabs = Tabs::from_session(tabs, 0).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
             Workspace::new(tabs, vec![], launcher, false, window, cx)
         });
@@ -415,29 +410,25 @@ mod tests {
         cx.update(|_, cx| assert!(!view.read(cx).browser_paused(1, cx)));
     }
 
-    /// #1188: a page without a title has the sidebar's name in the header; a page's title gives
-    /// way only to a name the user typed.
+    /// A page goes by its title, without one by where it is; a name somebody gave the pane stands
+    /// over both.
     #[gpui::test]
-    fn a_browser_panes_header_falls_back_to_the_sidebars_name(cx: &mut TestAppContext) {
+    fn a_page_is_called_by_its_title_until_somebody_names_the_pane(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
         let title = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).browser_title(1, cx).to_string())
+            cx.update(|_, cx| view.read(cx).pane_label(1, cx).to_string())
         };
-        // Nobody named it: where it is.
-        cx.update(|_, cx| {
-            view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Gustav 2", "agent", None)));
-        });
         assert_eq!(title(cx), "localhost:5173");
         let rename = |name: &str, by: &str, cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, name, by, None)));
             });
         };
-        rename("Vega", "agent", cx);
-        assert_eq!(title(cx), "Vega");
         let pane = cx.update(|_, cx| view.read(cx).browsers.panes[&1].view.clone());
         pane.update(cx, |pane, _| pane.set_title_for_test("Port forwards"));
         assert_eq!(title(cx), "Port forwards");
+        rename("Vega", "agent", cx);
+        assert_eq!(title(cx), "Vega");
         rename("Docs", "user", cx);
         assert_eq!(title(cx), "Docs");
     }
@@ -503,7 +494,7 @@ mod tests {
             "sizes": [0.5, 0.5], "children": [leaf("pane-1"), leaf("pane-2")]});
         let tab =
             Tab { title: "Web".into(), tree, workspace_id: None, open_root: None, place: None };
-        let tabs = Tabs::from_session(vec![tab], 0, 1).unwrap();
+        let tabs = Tabs::from_session(vec![tab], 0).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut ws = Workspace::new(tabs, vec![], launcher, false, window, cx);
             ws.boot = Boot::Gone;

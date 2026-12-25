@@ -1,15 +1,13 @@
-//! Pane names: an old German first name for every new pane, so panes in a grid are easy to tell
-//! apart ("the Gustav terminal"), and the rule for a name the user types. Plus the session colours
-//! of the pane header menu.
-
-use std::collections::HashSet;
+//! Pane names: the rules for one somebody gives, the handle agents call a pane by, and the first
+//! names every new pane had before they came from the work. Plus the session colours of the pane
+//! header menu.
 
 use serde_json::{Value, json};
 
 use crate::chrome::Rgba;
 
-/// Names with Nazi-era associations are left out on purpose.
-pub const PANE_NAMES: [&str; 64] = [
+/// What a new pane was called until names came from the work: a layout saved then still has them.
+const FIRST_NAMES: [&str; 64] = [
     "Gustav",
     "Friedrich",
     "Wilhelm",
@@ -76,23 +74,10 @@ pub const PANE_NAMES: [&str; 64] = [
     "Walburga",
 ];
 
-/// A name not in `used`: a random free one while there is one, else a random base with the next
-/// free number ("Gustav 2", "Gustav 3", ...). `rand` gives a number in `0..1`, as `Math.random`.
-pub fn pick_name(used: &HashSet<String>, rand: impl FnOnce() -> f64) -> String {
-    let free: Vec<&str> = PANE_NAMES.iter().copied().filter(|n| !used.contains(*n)).collect();
-    let pool: &[&str] = if free.is_empty() { &PANE_NAMES } else { &free };
-    let at = ((rand().clamp(0.0, 1.0) * pool.len() as f64) as usize).min(pool.len() - 1);
-    let base = pool[at];
-    if !free.is_empty() {
-        return base.to_owned();
-    }
-    (2..).map(|n| format!("{base} {n}")).find(|name| !used.contains(name)).unwrap_or_default()
-}
-
 /// The note a leaf keeps beside its name (`nameBy`, #553): who gave it (`"user"`: typed it;
 /// `"agent"`: its `name_pane`; `"title"`: Trunkr, from a session's title or a hand-off;
-/// `"server"`: Trunkr, from the server the pane is on), the name itself, and for an agent's the
-/// session it was given in. The name is in it so that the note ends with the name: a rename that
+/// `"server"`: Trunkr, from the server the pane is on), the name itself, and for one that is about a
+/// conversation that one's id: the name goes with it. The name is in it so that the note ends with the name: a rename that
 /// knows no note leaves it in the leaf, where it then says nothing.
 pub fn name_note(by: &str, name: &str, sid: Option<&str>) -> Value {
     match sid {
@@ -101,10 +86,29 @@ pub fn name_note(by: &str, name: &str, sid: Option<&str>) -> Value {
     }
 }
 
-/// Whether `name` is one a new pane gets ([`pick_name`]): nobody chose it.
+/// Whether `name` is one a new pane got before names came from the work ("Gustav", "Gustav 2"): with
+/// no note on it nobody chose it, and the pane counts as unnamed.
 pub fn is_first_name(name: &str) -> bool {
     let numbered = name.rsplit_once(' ').filter(|(_, n)| n.parse::<u32>().is_ok());
-    PANE_NAMES.contains(&numbered.map_or(name, |(base, _)| base))
+    FIRST_NAMES.contains(&numbered.map_or(name, |(base, _)| base))
+}
+
+/// What agents call a pane by: the `given` name while no other pane has it (`alone`), else what kind
+/// of pane it is with its `number`, which no other pane of the window has ("Terminal 1",
+/// "Claude Code 2").
+pub fn handle(given: Option<&str>, alone: bool, kind: &str, number: u64) -> String {
+    match given {
+        Some(name) if alone => name.to_owned(),
+        Some(name) => format!("{name} {number}"),
+        None => format!("{kind} {number}"),
+    }
+}
+
+/// `name`, or with a number behind it that `taken` has not: "Fix login (2)".
+pub fn free_pane_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let numbered = (2..).map(|n| format!("{name} ({n})"));
+    let mut names = std::iter::once(name.to_owned()).chain(numbered);
+    names.find(|name| !taken(name)).unwrap_or_default()
 }
 
 /// The longest name the user can give a pane (`MAX_PANE_NAME_LEN`), in UTF-16 units as JavaScript
@@ -181,49 +185,21 @@ pub fn session_rgba(color: &str) -> Option<Rgba> {
 mod tests {
     use super::*;
 
-    fn set(names: &[&str]) -> HashSet<String> {
-        names.iter().map(|n| n.to_string()).collect()
-    }
-
     #[test]
-    fn a_first_name_is_one_a_new_pane_gets() {
+    fn the_first_names_of_old_are_told_from_given_ones() {
         assert!(is_first_name("Gustav") && is_first_name("Käthe") && is_first_name("Gustav 12"));
         assert!(!is_first_name("Backend") && !is_first_name("Gustav x") && !is_first_name(""));
         assert!(!is_first_name("gustav"), "typed by the user");
     }
 
     #[test]
-    fn a_name_is_never_one_in_use() {
-        assert_eq!(pick_name(&set(&[]), || 0.0), "Gustav");
-        // rand 0 picks the first FREE name.
-        assert_eq!(pick_name(&set(&["Gustav"]), || 0.0), "Friedrich");
-        assert_eq!(pick_name(&set(&[]), || 0.999_999), "Walburga");
-        // Out-of-range randomness still picks a name of the list.
-        assert_eq!(pick_name(&set(&[]), || 1.0), "Walburga");
-        assert_eq!(pick_name(&set(&[]), || f64::NAN), "Gustav");
-        let mut used = HashSet::new();
-        let mut seed = 0.37;
-        for _ in 0..PANE_NAMES.len() {
-            seed = (seed * 7.13) % 1.0;
-            let name = pick_name(&used, || seed);
-            assert!(used.insert(name));
-        }
-        assert_eq!(used.len(), PANE_NAMES.len());
-    }
-
-    #[test]
-    fn once_all_are_taken_a_base_is_numbered() {
-        let mut used: HashSet<String> = PANE_NAMES.iter().map(|n| n.to_string()).collect();
-        let first = pick_name(&used, || 0.0);
-        assert_eq!(first, "Gustav 2");
-        used.insert(first);
-        assert_eq!(pick_name(&used, || 0.0), "Gustav 3");
-    }
-
-    #[test]
-    fn the_list_has_no_duplicates() {
-        let unique: HashSet<&str> = PANE_NAMES.iter().copied().collect();
-        assert_eq!(unique.len(), PANE_NAMES.len());
+    fn a_handle_names_one_pane() {
+        assert_eq!(handle(Some("Backend"), true, "Terminal", 3), "Backend");
+        assert_eq!(handle(Some("Backend"), false, "Terminal", 3), "Backend 3");
+        assert_eq!(handle(None, true, "Claude Code", 2), "Claude Code 2");
+        let taken = |name: &str| ["Fix login", "Fix login (2)"].contains(&name);
+        assert_eq!(free_pane_name("Fix login", taken), "Fix login (3)");
+        assert_eq!(free_pane_name("Fix", taken), "Fix");
     }
 
     #[test]

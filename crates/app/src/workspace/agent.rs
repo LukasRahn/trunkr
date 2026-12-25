@@ -3,7 +3,9 @@
 //! is delivered by the Pulse hook at the agent's Stop, never typed into the pty
 //! (`trunkr_pulse::queue`), so model and queue are Claude Code's alone.
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{App, Context, Window};
 use trunkr_core::claude_models::{MODEL_CHOICES, ModelChoice, label_for_model, plan_readout};
@@ -41,6 +43,15 @@ pub(super) struct PaneAgent {
     /// The conversation the session snapshot records for it, for a resume at the next start: it
     /// follows whether the agent is still in the pane ([`super::conversation`]).
     pub(super) remembered: Option<Thread>,
+    /// Where that conversation began, and when this pane was first seen in it.
+    pub(super) began: Option<(Instant, PathBuf)>,
+    /// What its agent calls that conversation ([`super::titles`]).
+    pub(super) title: Option<String>,
+    /// Somebody looks for that title.
+    pub(super) title_watched: bool,
+    /// It named the pane while nobody knew its conversation: the name is about the next one that
+    /// is known.
+    pub(super) named_itself: bool,
     /// The turn its Codex is in.
     pub(super) codex_turn: Option<CodexTurn>,
     /// Somebody looks whether it still runs ([`Workspace::watch_end`]).
@@ -50,8 +61,17 @@ pub(super) struct PaneAgent {
 impl PaneAgent {
     /// A pane whose start resumed `session`: it remembers that one from the start, since no status
     /// reaches it before the user's first prompt, and a quit before that must still find it.
-    pub(super) fn resuming(session: Option<Thread>) -> PaneAgent {
-        PaneAgent { remembered: session, ..PaneAgent::default() }
+    pub(super) fn resuming(session: Option<Thread>, folder: &Path) -> PaneAgent {
+        let mut agent = PaneAgent::default();
+        agent.on(session, folder.to_path_buf());
+        agent
+    }
+
+    /// The pane is in conversation `thread` from now on, which began in `folder`.
+    pub(super) fn on(&mut self, thread: Option<Thread>, folder: PathBuf) {
+        self.began = thread.is_some().then(|| (Instant::now(), folder));
+        self.remembered = thread;
+        self.title = None;
     }
 }
 
@@ -59,9 +79,9 @@ impl Workspace {
     /// What pane `pane`'s header says on hover ([`tip`]): its `name` where the header cuts it, and
     /// all that the header leaves out.
     pub(super) fn header_tip(&self, pane: PaneId, name: Option<String>, cx: &App) -> String {
-        let place = self.place_label(pane);
+        let place = self.place_label(pane, cx);
         // A loose tab goes by its pane's name, which the header already says.
-        let place = (place != *self.pane_label(pane)).then_some(place);
+        let place = (place != *self.pane_label(pane, cx)).then_some(place);
         let mut facts = TipFacts { name, place, ..TipFacts::default() };
         let Some(p) = self.panes.get(&pane) else { return tip(&facts) };
         let view = p.view.read(cx);
@@ -100,6 +120,7 @@ impl Workspace {
             p.agent.model = Some(label);
         }
         self.follow_conversation(pane, info, cx);
+        self.title_from_status(pane, info, cx);
         self.refresh_queue(pane, cx);
         self.context_status(pane, info, cx);
     }

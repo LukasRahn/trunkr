@@ -160,7 +160,7 @@ impl Workspace {
         entry.ended = Some(Ended { detail: reason, state });
         // One that connects again by itself is no news, nor is the end the user typed.
         if !waiting && code != 0 && !self.looked_at(id, cx) {
-            let name = self.name_or_terminal(id);
+            let name = self.pane_label(id, cx).to_string();
             self.say(Message::failed(name, "Connection lost").pane(id), cx);
         }
         self.mark_ended(id, if waiting { "Reconnecting\u{2026}" } else { DISCONNECTED }, cx);
@@ -498,7 +498,7 @@ mod tests {
         // A real shell starts below, whose pty threads wake its tasks from outside the test's.
         cx.executor().allow_parking();
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let tabs = Tabs::new(&[(1, PaneLaunch::default())], 1);
+            let tabs = Tabs::new(&[(1, PaneLaunch::default())]);
             let none = || "none".to_owned();
             let shell = Shell::start_pane(
                 Err(none()),

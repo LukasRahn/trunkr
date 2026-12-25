@@ -23,6 +23,7 @@ use trunkr_core::claude_models::{
     model_switch_input, model_switch_sequence,
 };
 use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::command_name;
 use trunkr_core::drop_path_quote::{PasteTarget, PathPasteRefusal};
 use trunkr_core::osc::osc7_path_plausible;
 use trunkr_core::palette::{Rgb, Theme};
@@ -129,6 +130,8 @@ pub struct Shell {
     /// Its program's holder, when it runs in one (#765): attached to again if the connection is
     /// lost while the program runs.
     on_holder: Option<OnHolder>,
+    /// Its program ran on while the app was closed ([`Shell::kept`]).
+    pub attached: bool,
 }
 
 impl Shell {
@@ -180,6 +183,7 @@ impl Shell {
             resumed: None,
             held: launch.held,
             on_holder,
+            attached: false,
         })
     }
 
@@ -202,6 +206,7 @@ impl Shell {
             resumed: None,
             held: None,
             on_holder: Some(on_holder),
+            attached: true,
         })
     }
 
@@ -244,6 +249,7 @@ impl Shell {
             resumed: None,
             held: None,
             on_holder: None,
+            attached: false,
         })
     }
 
@@ -277,6 +283,7 @@ impl Shell {
             resumed: None,
             held: launch.and_then(|l| l.held.clone()),
             on_holder: None,
+            attached: false,
         }
     }
 
@@ -334,6 +341,7 @@ impl Shell {
             resumed: None,
             held: None,
             on_holder: None,
+            attached: false,
         }
     }
 }
@@ -358,6 +366,8 @@ pub enum PaneEvent {
     /// Its agent's status changed to this ([`TerminalView::pulse`]). Carried along: the events of
     /// one batch of output arrive after it, each with its own status.
     Status(PulseInfo),
+    /// Another program runs in its shell, or none any more ([`TerminalView::command`]).
+    Command,
     /// Its shell reported a new local folder (OSC 7): terminal output, so untrusted.
     Cwd(std::path::PathBuf),
     /// A printed file path was clicked (#848): `rel` is a file under workspace `workspace`'s
@@ -391,8 +401,6 @@ const PATH_ANSWER_TTL: Duration = Duration::from_secs(2);
 /// Answers remembered at once.
 const PATH_ANSWERS_MAX: usize = 256;
 
-/// The answers about printed paths, for one [`PathContext`]: whether each is a file of it, and
-/// its path from the root.
 /// [`TerminalView::look_cwd`]'s state.
 #[derive(Default)]
 struct CwdLook {
@@ -404,6 +412,46 @@ struct CwdLook {
     last: Option<PathBuf>,
 }
 
+/// How long after output it is looked what the pane's shell runs, and how long that must run on to
+/// name the pane: most commands are over before.
+const COMMAND_LOOK: Duration = Duration::from_secs(1);
+/// How much sooner than the prompt was read a program can have started that was typed at it: one
+/// that started before runs beside the shell.
+#[cfg(windows)]
+const PROMPT_LAG: Duration = Duration::from_millis(100);
+
+/// [`TerminalView::look_command`]'s state.
+#[derive(Default)]
+struct CommandLook {
+    /// The pane goes by its command.
+    on: bool,
+    running: bool,
+    /// Output came during it: one more after it.
+    again: bool,
+    /// What the last look saw.
+    seen: Option<String>,
+}
+
+/// What the shell with process id `pid` runs in front, in the words that name its pane. Asks the
+/// system: off the UI thread.
+#[cfg(windows)]
+fn command_of(pid: u32, prompt: Option<std::time::SystemTime>) -> Option<String> {
+    let front = |c: &trunkr_askpass::peer::Child| {
+        prompt.is_none_or(|prompt| c.started + PROMPT_LAG > prompt)
+    };
+    let children = trunkr_askpass::peer::children(pid).into_iter().filter(front);
+    let mut names =
+        children.filter_map(|c| command_name::command_name(&command_name::split_line(&c.line)));
+    names.next()
+}
+
+#[cfg(not(windows))]
+fn command_of(pid: u32, _: Option<std::time::SystemTime>) -> Option<String> {
+    command_name::command_name(&trunkr_term::foreground::foreground_args(pid)?)
+}
+
+/// The answers about printed paths, for one [`PathContext`]: whether each is a file of it, and
+/// its path from the root.
 #[derive(Default)]
 struct PathAnswers {
     context: Option<PathContext>,
@@ -571,6 +619,9 @@ pub struct TerminalView {
     program_watch: bool,
     /// The look at the foreground process's folder (#1036): one at a time, again after output.
     cwd_look: CwdLook,
+    /// What its shell runs, as the pane's name says it, and the look at that.
+    command: Option<SharedString>,
+    command_look: CommandLook,
     /// Text the user typed that no Enter took yet ([`Self::has_draft`]).
     draft: Cell<bool>,
     /// When the system was last asked whether the pane's shell runs a program, and its answer
@@ -767,6 +818,8 @@ impl TerminalView {
             codex: false,
             program_watch: false,
             cwd_look: CwdLook::default(),
+            command: None,
+            command_look: CommandLook::default(),
             draft: Cell::new(false),
             busy: Cell::new(None),
             started,
@@ -834,6 +887,7 @@ impl TerminalView {
                         view.check_cwd(dir, cx);
                     }
                     view.look_cwd(cx);
+                    view.look_command(cx);
                     // Output can move the text under a resting pointer.
                     if let Some(at) = view.pointer {
                         view.hover_link(at, cx);
@@ -924,6 +978,66 @@ impl TerminalView {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Whether this pane goes by the program its shell runs: not over SSH nor in WSL, where that
+    /// is ssh or the way into Linux.
+    pub fn goes_by_command(&mut self, on: bool) {
+        self.command_look.on = on;
+    }
+
+    /// The program its shell runs, "npm run dev".
+    pub fn command(&self) -> Option<SharedString> {
+        self.command.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn runs_for_test(&mut self, command: Option<&str>, cx: &mut Context<Self>) {
+        self.command = command.map(|command| command.to_owned().into());
+        cx.emit(PaneEvent::Command);
+    }
+
+    /// After output, what the pane's shell runs now. One look at a time, off the UI thread. A
+    /// program is told once a second look sees it still; that none runs any more at once. Nothing to
+    /// look for while an agent speaks: the pane goes by that one.
+    fn look_command(&mut self, cx: &mut Context<Self>) {
+        let agent = |info: &PulseInfo| info.status != Status::Exited && info.key != Some(Key::Idle);
+        if !self.command_look.on || self.pulse.as_ref().is_some_and(agent) {
+            return;
+        }
+        if self.command_look.running {
+            self.command_look.again = true;
+            return;
+        }
+        let Some(pid) = self.terminal.pid() else { return };
+        self.command_look.running = true;
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(COMMAND_LOOK).await;
+                let Ok(prompt) = view.update(cx, |view, _| {
+                    view.command_look.again = false;
+                    view.terminal.prompt_at()
+                }) else {
+                    return;
+                };
+                let runs = cx.background_spawn(async move { command_of(pid, prompt) }).await;
+                let again = view.update(cx, |view, cx| {
+                    let settled = runs.is_none() || runs == view.command_look.seen;
+                    view.command_look.seen = runs.clone();
+                    if settled && view.command.as_deref() != runs.as_deref() {
+                        view.command = runs.map(SharedString::from);
+                        cx.emit(PaneEvent::Command);
+                    }
+                    let look = &mut view.command_look;
+                    look.running = !settled || std::mem::take(&mut look.again);
+                    look.running
+                });
+                if !again.unwrap_or(false) {
+                    return;
+                }
             }
         })
         .detach();

@@ -68,7 +68,7 @@ pub(in crate::workspace) fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>
     let folder = work.clone();
     let (view, cx) = cx.add_window_view(|window, cx| {
         let launch = PaneLaunch { cwd: Some(folder.clone()), ..PaneLaunch::default() };
-        let mut tabs = Tabs::new(&[(1, launch.clone())], 1);
+        let mut tabs = Tabs::new(&[(1, launch.clone())]);
         assert!(tabs.split(1, Dir::Row, 2, &launch) && tabs.rename(1, "fix"));
         let shells = [1, 2].map(|id| {
             let (mut shell, runs) = Shell::silent("");
@@ -237,7 +237,7 @@ fn a_picked_account_goes_on_with_the_conversation(cx: &mut TestAppContext) {
     assert_eq!(leaf_account(&view, 1, cx), "w");
     cx.update(|window, cx| {
         let ws = view.read(cx);
-        assert_eq!(ws.pane_label(1), "fix");
+        assert_eq!(ws.pane_label(1, cx), "fix");
         let pane = &ws.panes[&1];
         assert_eq!(pane.launch.account.as_deref(), Some("w"));
         assert!(pane.held.is_none(), "the card asks for a command that is not typed");

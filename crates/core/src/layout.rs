@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use crate::pane_names::{clamp_pane_name, is_first_name, name_note, pick_name};
+use crate::pane_names::{clamp_pane_name, free_pane_name, is_first_name, name_note};
 use crate::projects::Place;
 use crate::sftp::visible_name;
 use crate::shell::PaneLaunch;
@@ -219,6 +219,58 @@ fn carried_meta(leaf: &Node, skip_null: bool) -> Map<String, Value> {
         .collect()
 }
 
+/// The number of a pane's leaf, by which an unnamed one is told from the others of the window.
+const NUMBER: &str = "number";
+
+pub fn number_of(leaf: &Node) -> Option<u64> {
+    leaf.get(NUMBER)?.as_u64().filter(|&n| n > 0)
+}
+
+/// The name somebody gave the pane of `leaf`: its user, its agent, its session's title, the server
+/// it is on. `None` while it goes by what it is.
+pub fn given_name(leaf: &Node) -> Option<&str> {
+    leaf.get("name")?.as_str().filter(|n| !n.is_empty())
+}
+
+/// The leaf's note on who gave the name, while it is about the name the pane has.
+fn note_of(leaf: &Node) -> Option<&Value> {
+    let note = leaf.get("nameBy")?;
+    (note.get("name")?.as_str()? == leaf.get("name")?.as_str()?).then_some(note)
+}
+
+/// Who named the pane of `leaf`: `"user"`, `"agent"` or `"title"` ([`Tabs::rename_by`]), or
+/// `"server"` ([`Tabs::name_by_server`]). `None` without a note on its name: one from before #553, or
+/// given by a rename that knows no note.
+pub fn named_by(leaf: &Node) -> Option<&str> {
+    note_of(leaf)?.get("by")?.as_str()
+}
+
+/// The conversation the name of a leaf is about, where that is known.
+pub fn named_in(leaf: &Node) -> Option<&str> {
+    note_of(leaf)?.get("sid")?.as_str()
+}
+
+/// Whether the name of `leaf` is the user's own: typed by them ([`Tabs::rename`]), or without a note
+/// on it. Such a name is replaced only with their leave (#553).
+pub fn user_named(leaf: &Node) -> bool {
+    match named_by(leaf) {
+        Some(by) => by == "user",
+        None => given_name(leaf).is_some_and(|n| !is_first_name(n)),
+    }
+}
+
+/// `tree` without the first names of old that nobody chose ([`is_first_name`]).
+fn without_first_names(tree: &Node) -> Node {
+    tree::map_leaves(tree, &|leaf| {
+        let named = |note: &Value| note.get("name") == leaf.get("name");
+        let first = leaf.get("name").and_then(Value::as_str).is_some_and(is_first_name);
+        if first && !leaf.get("nameBy").is_some_and(named) {
+            leaf.shift_remove("name");
+            leaf.shift_remove("nameBy");
+        }
+    })
+}
+
 /// A plain tab (no workspace) with this title and tree.
 fn plain_tab(title: String, tree: Node) -> Tab {
     Tab { title, tree, workspace_id: None, open_root: None, place: None }
@@ -251,10 +303,9 @@ pub struct Tabs {
     /// The tabs closed last, newest at the end, for Alt+T. Session-only.
     closed: Vec<Tab>,
     /// The panes out in a window of their own ([`Tabs::detach_pane`]), each with the tab it comes
-    /// back to: that tab stays open while one is out, also with no pane left in its tree.
-    torn_off: Vec<(TabKey, PaneId)>,
-    /// The state of the random numbers new pane names are drawn with.
-    rng: u64,
+    /// back to: that tab stays open while one is out, also with no pane left in its tree. And its
+    /// number, which stays its own.
+    torn_off: Vec<(TabKey, PaneId, Option<u64>)>,
 }
 
 /// A new tab's title: its place among the tabs once it is open.
@@ -280,15 +331,13 @@ pub fn and_more(first: &str, panes: usize) -> Cow<'_, str> {
 
 impl Tabs {
     /// One tab holding `panes` (ids the app already handed out, each with its picks) in an even
-    /// grid; the counter goes on after them. `panes` must not be empty. `seed` makes the names
-    /// new panes get (the app passes something random, a test a constant).
-    pub fn new(panes: &[(PaneId, PaneLaunch)], seed: u64) -> Tabs {
+    /// grid; the counter goes on after them. `panes` must not be empty.
+    pub fn new(panes: &[(PaneId, PaneLaunch)]) -> Tabs {
         let mut ids = Ids::default();
         let leaves: Vec<String> = panes.iter().map(|(p, _)| leaf_id(*p)).collect();
         ids.seed(leaves.iter().map(String::as_str));
         let tree = grid(panes, &mut ids);
         let tab = plain_tab(new_title(0), tree);
-        // xorshift must not start at 0, where it stays.
         let mut tabs = Tabs {
             tabs: vec![tab],
             keys: vec![TabKey(1)],
@@ -297,44 +346,26 @@ impl Tabs {
             ids,
             closed: Vec::new(),
             torn_off: Vec::new(),
-            rng: seed | 1,
         };
-        tabs.name_new();
+        tabs.number_new();
         tabs
     }
 
-    /// A number in `0..1` (xorshift64*), for [`pick_name`].
-    fn random(&mut self) -> f64 {
-        self.rng ^= self.rng >> 12;
-        self.rng ^= self.rng << 25;
-        self.rng ^= self.rng >> 27;
-        (self.rng.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    /// Every name a pane of any tab has, the tabs Alt+T can bring back included, so a new name
-    /// is unique in the window and stays so after a reopen.
-    pub fn used_names(&self) -> HashSet<String> {
-        let trees = self.tabs.iter().chain(&self.closed).flat_map(|t| tree::all_leaves(&t.tree));
-        trees.filter_map(|l| l.get("name")?.as_str().map(Into::into)).collect()
-    }
-
-    /// Names every pane that has none (or an empty one) with a free old German name the first time
-    /// it appears; the name stays in its leaf.
-    fn name_new(&mut self) {
-        let mut used = self.used_names();
-        for t in 0..self.tabs.len() {
-            let unnamed: Vec<String> = tree::all_leaves(&self.tabs[t].tree)
-                .into_iter()
-                .filter(|l| l.get("name").and_then(Value::as_str).is_none_or(str::is_empty))
-                .map(|l| tree::id_of(l).to_owned())
-                .collect();
-            for id in unnamed {
-                let r = self.random();
-                let name = pick_name(&used, || r);
-                used.insert(name.clone());
-                let patch = Map::from_iter([("name".to_owned(), Value::from(name))]);
-                self.tabs[t].tree = tree::set_leaf_meta(&self.tabs[t].tree, &id, &patch);
+    /// Gives every pane without a number one no other pane of the window has, the smallest that is
+    /// free: agents call an unnamed pane by it ([`crate::pane_names::handle`]), and it stays the
+    /// pane's while it is there. Of two with one number (a tab that comes back) the later gets
+    /// another.
+    fn number_new(&mut self) {
+        let mut used: HashSet<u64> = self.torn_off.iter().filter_map(|&(.., n)| n).collect();
+        let mut without = Vec::new();
+        for leaf in self.tabs.iter().flat_map(|t| tree::all_leaves(&t.tree)) {
+            if number_of(leaf).is_none_or(|n| !used.insert(n)) {
+                without.extend(pane_of(tree::id_of(leaf)));
             }
+        }
+        let mut free = (1..).filter(|n| !used.contains(n));
+        for (pane, number) in without.into_iter().zip(&mut free) {
+            self.set_meta(pane, Map::from_iter([(NUMBER.to_owned(), Value::from(number))]));
         }
     }
 
@@ -347,14 +378,14 @@ impl Tabs {
     }
 
     /// Renames `pane` to what the user typed, trimmed and cut ([`clamp_pane_name`]). A blank
-    /// name changes nothing, so a pane is never nameless. True if the leaf changed. A new name is
-    /// the user's from now on ([`Tabs::user_named`]); the one it had changes nothing.
+    /// name changes nothing ([`Tabs::unname`] takes one away). True if the leaf changed. A new name
+    /// is the user's from now on ([`Tabs::user_named`]); the one it had changes nothing.
     pub fn rename(&mut self, pane: PaneId, typed: &str) -> bool {
         self.rename_by(pane, typed, "user", None)
     }
 
     /// [`Tabs::rename`] by `by` (#553): `"user"`, `"agent"` or `"title"`, and `sid` the session
-    /// an agent gave it in ([`name_note`]). The name the pane has already becomes an agent's or
+    /// it is about ([`name_note`]). The name the pane has already becomes an agent's or
     /// the title's too, unless it is the user's ([`Tabs::user_named`]).
     pub fn rename_by(&mut self, pane: PaneId, name: &str, by: &str, sid: Option<&str>) -> bool {
         let name = clamp_pane_name(name);
@@ -377,6 +408,16 @@ impl Tabs {
         true
     }
 
+    /// Takes `pane`'s name away, whoever gave it: it goes by what it is. True if it had one.
+    pub fn unname(&mut self, pane: PaneId) -> bool {
+        let named = self.name_of(pane).is_some();
+        if named {
+            let gone = ["name", "nameBy"].map(|key| (key.to_owned(), Value::Null));
+            self.set_meta(pane, Map::from_iter(gone));
+        }
+        named
+    }
+
     /// Names `pane` after the server it runs on (`None`: on this computer) as long as nobody gave
     /// it a name: "Web server", and "Web server (2)" while another pane has that ("Web server 2"
     /// could be another server's). A name from a server goes once the pane runs elsewhere, so none
@@ -389,48 +430,32 @@ impl Tabs {
             Some(server) if given || nobodys => {
                 let others = self.tabs.iter().flat_map(|t| panes(&t.tree)).filter(|&p| p != pane);
                 let used: HashSet<&str> = others.filter_map(|p| self.name_of(p)).collect();
-                let numbered = (2..).map(|n| format!("{server} ({n})"));
-                let mut names = std::iter::once(server.clone()).chain(numbered);
-                let name = names.find(|name| !used.contains(name.as_str())).unwrap_or_default();
+                let name = free_pane_name(&server, |name| used.contains(name));
                 self.rename_by(pane, &name, "server", None)
             }
-            None if given => {
-                let gone = ["name", "nameBy"].map(|key| (key.to_owned(), Value::Null));
-                self.set_meta(pane, Map::from_iter(gone));
-                self.name_new();
-                true
-            }
+            None if given => self.unname(pane),
             _ => false,
         }
     }
 
-    /// The leaf's note on who named `pane`, while it is about the name the pane has.
+    /// The leaf's note on who named `pane` ([`note_of`]).
     fn name_note_of(&self, pane: PaneId) -> Option<&Value> {
-        let leaf = self.leaf(pane)?;
-        let note = leaf.get("nameBy")?;
-        (note.get("name")?.as_str()? == leaf.get("name")?.as_str()?).then_some(note)
+        note_of(self.leaf(pane)?)
     }
 
-    /// Who named `pane`: `"user"`, `"agent"` or `"title"` ([`Tabs::rename_by`]), or `"server"`
-    /// ([`Tabs::name_by_server`]). `None` without a note on its name: one from before #553, or
-    /// given by a rename that knows no note.
+    /// Who named `pane` ([`named_by`]).
     pub fn named_by(&self, pane: PaneId) -> Option<&str> {
-        self.name_note_of(pane)?.get("by")?.as_str()
+        named_by(self.leaf(pane)?)
     }
 
-    /// The session `pane`'s agent named it in, where that is known.
+    /// The session `pane`'s name is about, where that is known.
     pub fn named_in(&self, pane: PaneId) -> Option<&str> {
-        self.name_note_of(pane)?.get("sid")?.as_str()
+        named_in(self.leaf(pane)?)
     }
 
-    /// Whether `pane`'s name is the user's own: typed by them ([`Tabs::rename`]), or, with no note
-    /// on it, not the one a new pane gets ([`is_first_name`]). Such a name is replaced only with
-    /// their leave (#553).
+    /// Whether `pane`'s name is the user's own ([`user_named`]).
     pub fn user_named(&self, pane: PaneId) -> bool {
-        match self.named_by(pane) {
-            Some(by) => by == "user",
-            None => self.name_of(pane).is_some_and(|n| !is_first_name(n)),
-        }
+        self.leaf(pane).is_some_and(user_named)
     }
 
     /// Renames tab `index` to what the user typed, trimmed (`renameTab`); a blank title changes
@@ -515,15 +540,14 @@ impl Tabs {
             ids: Ids::default(),
             closed: Vec::new(),
             torn_off: Vec::new(),
-            rng: 1,
         };
         edit(&mut lone);
         lone.tabs.swap_remove(0).tree
     }
 
-    /// `pane`'s name; `None` without one.
+    /// The name somebody gave `pane`; `None` without one.
     pub fn name_of(&self, pane: PaneId) -> Option<&str> {
-        self.leaf(pane)?.get("name")?.as_str().filter(|n| !n.is_empty())
+        given_name(self.leaf(pane)?)
     }
 
     /// `pane`'s session colour as its leaf stores it; `None` without one.
@@ -532,9 +556,9 @@ impl Tabs {
     }
 
     /// The tabs of a saved session ([`crate::session::restore`]), `active` selected. A leaf this
-    /// app cannot name (no `pane-<n>` id, or one seen before) gets a fresh id, a pane without a
-    /// name a name; the counter goes on after every id kept. `None` without a tab.
-    pub fn from_session(tabs: Vec<Tab>, active: usize, seed: u64) -> Option<Tabs> {
+    /// app cannot name (no `pane-<n>` id, or one seen before) gets a fresh id; the counter goes on
+    /// after every id kept. `None` without a tab.
+    pub fn from_session(tabs: Vec<Tab>, active: usize) -> Option<Tabs> {
         if tabs.is_empty() {
             return None;
         }
@@ -546,7 +570,6 @@ impl Tabs {
             ids: Ids::default(),
             closed: Vec::new(),
             torn_off: Vec::new(),
-            rng: seed | 1,
         };
         for tab in &tabs {
             out.ids.seed(tree::all_node_ids(&tab.tree));
@@ -558,7 +581,7 @@ impl Tabs {
             out.keys.push(key);
         }
         out.active = active.min(out.tabs.len() - 1);
-        out.name_new();
+        out.number_new();
         Some(out)
     }
 
@@ -587,7 +610,7 @@ impl Tabs {
         let leaf = key.split_once('@').map_or(key, |(leaf, _)| leaf);
         let open = |p: PaneId| {
             self.tabs.iter().any(|t| panes(&t.tree).contains(&p))
-                || self.torn_off.iter().any(|&(_, q)| q == p)
+                || self.torn_off.iter().any(|&(_, q, _)| q == p)
         };
         // An id past the counter's is none it gave.
         const MAX_SAFE: PaneId = (1 << 53) - 1;
@@ -605,20 +628,13 @@ impl Tabs {
         self.tabs.get(index).map_or("", |t| t.title.as_str())
     }
 
-    /// Tab `index`'s name where the app shows it (#976): a plain tab that still has the title a new
-    /// tab gets ([`is_new_title`]) is named as its first pane is, "Web +1" with one more in it, so
-    /// one thing has one name wherever it shows; otherwise its title. The stored title stays as it
-    /// is.
-    pub fn shown_title(&self, index: usize) -> Cow<'_, str> {
-        let Some(tab) = self.tabs.get(index) else { return "".into() };
-        if tab.workspace_id.is_some() || !is_new_title(&tab.title) {
-            return tab.title.as_str().into();
-        }
-        let panes = panes(&tab.tree);
-        match panes.first().and_then(|&first| self.name_of(first)) {
-            Some(name) => and_more(name, panes.len()),
-            None => tab.title.as_str().into(),
-        }
+    /// The title of tab `index` where somebody gave it one: the user's, or the saved workspace's it
+    /// shows. `None` for one that still has the title a new tab gets ([`is_new_title`]): that is
+    /// named as its first pane is, "Web +1" with one more in it ([`and_more`]), so one thing has one
+    /// name wherever it shows (#976).
+    pub fn given_title(&self, index: usize) -> Option<&str> {
+        let tab = self.tabs.get(index)?;
+        (tab.workspace_id.is_some() || !is_new_title(&tab.title)).then_some(&*tab.title)
     }
 
     pub fn count(&self) -> usize {
@@ -655,7 +671,7 @@ impl Tabs {
         let leaf = tree::create_leaf(&leaf_id(pane), cwd_of(launch).as_deref());
         self.tabs[self.active].tree =
             tree::set_leaf_meta(&leaf, &leaf_id(pane), &launch.leaf_meta());
-        self.name_new();
+        self.number_new();
         true
     }
 
@@ -665,7 +681,7 @@ impl Tabs {
         self.tabs.push(tab);
         self.keys.push(key);
         self.active = self.tabs.len() - 1;
-        self.name_new();
+        self.number_new();
     }
 
     /// Swaps tab `index`'s tree for `tree` with fresh leaf ids, its panes now running under
@@ -684,6 +700,7 @@ impl Tabs {
         let tab = &mut self.tabs[index];
         tab.tree = fresh;
         tab.open_root = Some(open_root.to_owned());
+        self.number_new();
         Some((old, new))
     }
 
@@ -712,6 +729,7 @@ impl Tabs {
         else {
             return Vec::new();
         };
+        let tree = without_first_names(&tree);
         let panes = panes(&tree);
         self.open_tab_as(Tab { tree, ..tab });
         panes
@@ -750,12 +768,13 @@ impl Tabs {
     /// Whether tab `index` holds no pane, neither in its tree nor out in a window of its own.
     fn is_empty_tab(&self, index: usize) -> bool {
         let key = self.keys[index];
-        panes(&self.tabs[index].tree).is_empty() && self.torn_off.iter().all(|&(k, _)| k != key)
+        let out = || self.torn_off.iter().any(|&(k, ..)| k == key);
+        panes(&self.tabs[index].tree).is_empty() && !out()
     }
 
     /// `pane`, out in a window of its own, ended there without coming back to its tab.
     pub fn forget_torn_off(&mut self, pane: PaneId) {
-        self.torn_off.retain(|&(_, p)| p != pane);
+        self.torn_off.retain(|&(_, p, _)| p != pane);
     }
 
     /// Takes `pane` out of tab `index`'s tree, as a close or a move does. A tab left with no pane
@@ -856,11 +875,12 @@ impl Tabs {
     ) -> Option<(TabKey, crate::tearoff::Detached)> {
         let index = self.tab_of(pane)?;
         let key = self.keys[index];
+        let number = self.leaf(pane).and_then(number_of);
         let detached =
             crate::tearoff::detach(&self.tabs[index].tree, &leaf_id(active), &leaf_id(pane), root)?;
         self.tabs[index].tree =
             detached.rest.as_ref().map_or(Value::Null, |(tree, _)| tree.clone());
-        self.torn_off.push((key, pane));
+        self.torn_off.push((key, pane, number));
         Some((key, detached))
     }
 
@@ -898,7 +918,7 @@ impl Tabs {
         let patch = carried_meta(leaf, false);
         next = tree::set_leaf_meta(&next, &leaf_id(id), &patch);
         self.tabs[index].tree = next;
-        self.name_new();
+        self.number_new();
         Some(id)
     }
 
@@ -925,7 +945,7 @@ impl Tabs {
             return false;
         }
         *self.active_tree_mut() = tree::set_leaf_meta(&next, &new_leaf, &launch.leaf_meta());
-        self.name_new();
+        self.number_new();
         true
     }
 
@@ -1023,10 +1043,12 @@ impl Tabs {
 
     /// `tree` with every leaf this app can run: a leaf whose id is no `pane-<n>`, or one that is
     /// already open (in a tab or out in a window of its own, or twice in `tree`), gets a fresh
-    /// id. The counter moves past the ids it keeps, so later ids never meet them.
+    /// id. The counter moves past the ids it keeps, so later ids never meet them. A first name from
+    /// before names came from the work goes ([`is_first_name`]).
     fn adopt(&mut self, tree: &Node) -> Node {
+        let tree = &without_first_names(tree);
         let open = self.tabs.iter().flat_map(|t| panes(&t.tree));
-        let mut taken: Vec<PaneId> = open.chain(self.torn_off.iter().map(|&(_, p)| p)).collect();
+        let mut taken: Vec<PaneId> = open.chain(self.torn_off.iter().map(|&(_, p, _)| p)).collect();
         self.ids.seed(tree::all_node_ids(tree));
         let ids = &mut self.ids;
         tree::remint_leaf_ids_where(tree, &mut |leaf| match pane_of(leaf) {
@@ -1042,7 +1064,7 @@ impl Tabs {
     fn remove_tab(&mut self, index: usize) {
         self.tabs.remove(index);
         let key = self.keys.remove(index);
-        self.torn_off.retain(|&(k, _)| k != key);
+        self.torn_off.retain(|&(k, ..)| k != key);
         // The active tab keeps being active when one before it goes.
         if index < self.active || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
@@ -1165,39 +1187,21 @@ mod tests {
         (a - b).abs() < 1e-3
     }
 
-    /// #976: a plain tab is shown by its first pane's name and how many more it holds, and by its
-    /// title when the user gave it one or it shows a saved workspace. The stored title stays.
+    /// #976: a plain tab has a title only once the user gave it one or it shows a saved workspace;
+    /// until then it goes by its panes. The stored title stays.
     #[test]
-    fn a_tab_of_one_named_pane_shows_the_pane_s_name() {
-        let mut tabs = Tabs::new(&plain(&[1]), 7);
-        // A first name, as a new pane gets.
-        assert!(is_first_name(tabs.name_of(1).unwrap()));
-        assert_eq!(tabs.shown_title(0), tabs.name_of(1).unwrap());
-        // Named by its agent, its session's title, the user: that name, and the next one.
-        assert!(tabs.rename_by(1, "Fix login", "agent", Some("s1")));
-        assert_eq!(tabs.shown_title(0), "Fix login");
-        assert!(tabs.rename_by(1, "Login flow", "title", None));
-        assert_eq!(tabs.shown_title(0), "Login flow");
-        assert!(tabs.rename(1, "Mine"));
-        assert_eq!(tabs.shown_title(0), "Mine");
-        // The user named the pane a first name: theirs all the same.
-        assert!(tabs.rename(1, "Gustav"));
-        assert_eq!(tabs.shown_title(0), "Gustav");
-        assert_eq!(tabs.title(0), "Tab 1", "the stored title stays");
-        assert!(tabs.split(1, Dir::Row, 2, &none()));
-        assert_eq!(tabs.shown_title(0), "Gustav +1");
-        // A tab the user renamed keeps its title.
+    fn a_plain_tab_has_no_title_until_somebody_gives_it_one() {
+        let mut tabs = Tabs::new(&plain(&[1]));
+        assert_eq!((tabs.given_title(0), tabs.title(0)), (None, "Tab 1"));
+        assert_eq!(and_more("Web", 1), "Web");
+        assert_eq!(and_more("Web", 3), "Web +2");
         tabs.open_tab(3, &none());
-        assert!(tabs.rename(3, "Agent"));
-        assert_eq!(tabs.shown_title(1), "Agent");
         assert!(tabs.rename_tab(1, "Backend"));
-        assert_eq!(tabs.shown_title(1), "Backend");
-        // A saved workspace's tab keeps its title.
+        assert_eq!(tabs.given_title(1), Some("Backend"));
         tabs.open_tab(4, &none());
-        assert!(tabs.rename(4, "Worker"));
         tabs.set_workspace(2, Some(("ws1".into(), "/w".into())));
-        assert_eq!(tabs.shown_title(2), "Tab 3");
-        assert_eq!(tabs.shown_title(9), "");
+        assert_eq!(tabs.given_title(2), Some("Tab 3"));
+        assert_eq!(tabs.given_title(9), None);
     }
 
     #[test]
@@ -1210,7 +1214,7 @@ mod tests {
 
     #[test]
     fn a_grid_tab_opens_its_cells_as_new_panes() {
-        let mut tabs = Tabs::new(&plain(&[1]), 7);
+        let mut tabs = Tabs::new(&plain(&[1]));
         let cell = |cwd: &str, name: &str| {
             Some(Map::from_iter([("cwd".into(), json!(cwd)), ("name".into(), json!(name))]))
         };
@@ -1231,7 +1235,7 @@ mod tests {
     /// reopened under it unless an open pane has it.
     #[test]
     fn a_kept_terminal_without_a_tab_keeps_its_pane_id() {
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 7);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         tabs.reserve_ids(["pane-9@4321", "pane-5", "weird@1"]);
         let fresh = tabs.next_pane_id();
         assert!(fresh > 9, "{fresh}");
@@ -1253,7 +1257,7 @@ mod tests {
     /// #425: a pane's own zoom is its leaf's `fontSize`; a global zoom clears it in every tab.
     #[test]
     fn a_panes_zoom_is_its_leafs_font_size_until_a_global_zoom() {
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 7);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         tabs.open_tab(3, &none());
         tabs.set_font_size(1, Some(16.0));
         tabs.set_font_size(3, Some(9.0));
@@ -1276,7 +1280,7 @@ mod tests {
 
     #[test]
     fn a_split_joins_a_row_flat_and_evens_it_out() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         let two = tabs.next_pane_id();
         assert_eq!(two, 2);
         assert!(tabs.split(1, Dir::Row, two, &none()));
@@ -1322,7 +1326,7 @@ mod tests {
         assert_eq!(drag_pair(f64::NAN, 0.5, 0.1), None);
         assert_eq!(drag_pair(0.5, 0.5, f64::INFINITY), None);
 
-        let mut tabs = Tabs::new(&plain(&[1, 2, 3]), 0);
+        let mut tabs = Tabs::new(&plain(&[1, 2, 3]));
         let tree = tabs.active().clone();
         let split = tree::id_of(&tree::children(&tree)[0]).to_owned();
         tabs.set_sizes(&split, 0, 0.75, 0.25);
@@ -1336,7 +1340,7 @@ mod tests {
     fn grid_makes_equal_cells() {
         let sizes = |n: u64| {
             let panes_in: Vec<u64> = (1..=n).collect();
-            let tabs = Tabs::new(&plain(&panes_in), 0);
+            let tabs = Tabs::new(&plain(&panes_in));
             assert_eq!(panes(tabs.active()), panes_in);
             assert!(tree::normalize_tree(tabs.active()).as_ref() == Some(tabs.active()));
             rects(tabs.active(), Rect { x: 0.0, y: 0.0, w: 120.0, h: 60.0 })
@@ -1359,7 +1363,7 @@ mod tests {
     /// #1187: WHEN a split would make a pane too small to use THEN it is refused.
     #[test]
     fn a_split_that_leaves_a_sliver_is_refused() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         // One row evens out: eleven fit, the twelfth would get less than a twelfth.
         for p in 2..=12 {
             assert!(tabs.split(1, Dir::Row, p, &none()), "pane {p} refused");
@@ -1367,7 +1371,7 @@ mod tests {
         assert!(!tabs.split(1, Dir::Row, 13, &none()), "a sliver");
         assert_eq!(panes(tabs.active()).len(), 12);
         // Alternating splits halve the last pane each time, until it would be too small.
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         let mut made = 0;
         for p in 2..30 {
             let dir = if p % 2 == 0 { Dir::Row } else { Dir::Column };
@@ -1384,7 +1388,7 @@ mod tests {
 
     #[test]
     fn even_resets_every_divider() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         let p = tabs.next_pane_id();
         tabs.split(1, Dir::Row, p, &none());
         let q = tabs.next_pane_id();
@@ -1398,7 +1402,7 @@ mod tests {
 
     #[test]
     fn swap_and_flip_change_only_the_active_tab() {
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         let before = rects(tabs.active(), AREA);
         assert!(tabs.swap(1, 2));
         assert_eq!(panes(tabs.active()), [2, 1]);
@@ -1415,7 +1419,7 @@ mod tests {
 
     #[test]
     fn tabs_open_cycle_and_close() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         tabs.open_tab(3, &none());
         assert_eq!(tabs.count(), 3);
@@ -1436,7 +1440,7 @@ mod tests {
     /// when it is closed and opened again.
     #[test]
     fn next_and_previous_tab_stay_in_the_place_and_a_tab_keeps_its_own() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         for pane in 2..=5 {
             tabs.open_tab(pane, &none());
         }
@@ -1474,7 +1478,7 @@ mod tests {
     /// Home shows then, and the window's chords still reach the tabs: none may fall over.
     #[test]
     fn closing_every_pane_of_every_tab_leaves_no_tab_and_nothing_to_act_on() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         assert!(!tabs.close_pane(1));
         assert_eq!(tabs.count(), 0);
         tabs.next(|_| true);
@@ -1493,7 +1497,7 @@ mod tests {
 
     #[test]
     fn a_pane_closes_in_a_background_tab_too() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.split(1, Dir::Row, 2, &none());
         tabs.open_tab(3, &none());
         assert!(tabs.close_pane(2));
@@ -1507,14 +1511,14 @@ mod tests {
 
     #[test]
     fn closing_a_tab_before_the_active_one_keeps_it_in_front() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         tabs.open_tab(3, &none());
         tabs.select(1);
         assert_eq!(tabs.close_tab(0), [1]);
         assert_eq!(panes(tabs.active()), [2]);
 
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         tabs.open_tab(3, &none());
         tabs.select(1);
@@ -1524,7 +1528,7 @@ mod tests {
 
     #[test]
     fn closing_the_active_last_tab_selects_the_one_before() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         tabs.open_tab(3, &none());
         tabs.select(1);
@@ -1539,7 +1543,7 @@ mod tests {
 
     #[test]
     fn tabs_are_titled_by_their_place() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         tabs.open_tab(3, &none());
         assert_eq!((tabs.title(0), tabs.title(1), tabs.title(2)), ("Tab 1", "Tab 2", "Tab 3"));
@@ -1553,7 +1557,7 @@ mod tests {
     #[test]
     fn moving_a_tab_keeps_the_active_one_active() {
         let moved = |active: usize, from: usize, to: usize| {
-            let mut tabs = Tabs::new(&plain(&[1]), 0);
+            let mut tabs = Tabs::new(&plain(&[1]));
             for p in 2..=4 {
                 tabs.open_tab(p, &none());
             }
@@ -1576,7 +1580,7 @@ mod tests {
 
     #[test]
     fn a_tab_key_survives_reordering_and_goes_with_the_tab() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         tabs.open_tab(3, &none());
         let key = tabs.tab_key(1).unwrap();
@@ -1589,7 +1593,7 @@ mod tests {
 
     #[test]
     fn a_last_pane_can_leave_and_return_to_the_same_tab() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         let (key, detached) = tabs.detach_pane(1, 1, "/root").unwrap();
         assert!(panes(tabs.active()).is_empty());
         assert_eq!(tabs.count(), 1);
@@ -1601,7 +1605,7 @@ mod tests {
     /// #268: a tab left with only a browser pane is not empty: the pane coming back joins it.
     #[test]
     fn a_pane_returning_to_a_tab_of_only_a_browser_pane_keeps_that_pane() {
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         tabs.set_browser(2, json!({"url": "http://localhost:5173/"}));
         let (key, detached) = tabs.detach_pane(1, 2, "/root").unwrap();
         assert_eq!(panes(tabs.active()), [2]);
@@ -1612,7 +1616,7 @@ mod tests {
 
     #[test]
     fn a_split_beside_a_pane_in_another_tab_leaves_the_tab_on_screen() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         assert_eq!(tabs.active_index(), 1);
         assert!(tabs.split_beside(1, Dir::Row, 3, &none()));
@@ -1625,7 +1629,7 @@ mod tests {
 
     #[test]
     fn a_detached_pane_returns_beside_the_tabs_live_selection() {
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         let (key, detached) = tabs.detach_pane(2, 2, "/root").unwrap();
         tabs.open_tab(3, &none());
         tabs.move_tab(0, 1);
@@ -1638,7 +1642,7 @@ mod tests {
     /// pane: the sidebar's workspace row indexes its panes (`panes[0]` in `tab_rows`) and panics.
     #[test]
     fn a_tab_closed_while_its_pane_is_out_does_not_come_back_empty() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         tabs.set_workspace(1, Some(("ws".into(), "/root".into())));
         tabs.detach_pane(2, 2, "/root").unwrap();
@@ -1654,7 +1658,7 @@ mod tests {
     /// Alt+T: a second tab of it must not open.
     #[test]
     fn a_workspace_lives_in_one_tab_also_after_alt_t() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         let saved = || Tab {
             title: "W".into(),
             tree: tree::create_leaf("pane-5", None),
@@ -1676,7 +1680,7 @@ mod tests {
     /// pane must still find its tab, or closing that window kills its shell without a word.
     #[test]
     fn a_pane_out_in_its_window_can_always_come_back() {
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         tabs.open_tab(3, &none());
         let (key, detached) = tabs.detach_pane(2, 1, "/root").unwrap();
         tabs.close_pane(1);
@@ -1687,7 +1691,7 @@ mod tests {
     /// ended there goes with its last docked pane after all.
     #[test]
     fn a_tab_with_a_pane_out_stays_through_a_move_and_goes_once_none_is_out() {
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         tabs.open_tab(3, &none());
         let (key, detached) = tabs.detach_pane(2, 1, "/root").unwrap();
         assert!(tabs.move_pane(1, 1, 3));
@@ -1701,7 +1705,7 @@ mod tests {
 
     #[test]
     fn a_torn_off_leaf_takes_the_setters_outside_every_tab() {
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         let (_, detached) = tabs.detach_pane(2, 1, "/root").unwrap();
         let leaf = Tabs::edit_lone(&detached.leaf, |t| {
             t.set_color(2, Some("#5fa3a3"));
@@ -1718,7 +1722,7 @@ mod tests {
     /// app keys a pane's shell by its id, so a shared one would end the window's shell.
     #[test]
     fn a_saved_tab_never_takes_the_id_of_a_pane_out_in_its_window() {
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         tabs.detach_pane(2, 1, "/root").unwrap();
         let saved = Tab {
             title: "W".into(),
@@ -1734,7 +1738,7 @@ mod tests {
 
     #[test]
     fn a_leaf_id_spelled_otherwise_gets_one_lookups_find() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         let tree = tree::create_leaf("pane-07", None);
         let started = tabs.open_saved(plain_tab("T".into(), tree));
         assert_eq!(started.len(), 1);
@@ -1743,7 +1747,7 @@ mod tests {
 
     #[test]
     fn a_closed_tab_comes_back_with_its_layout_newest_first() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         let p = tabs.next_pane_id();
         tabs.split(1, Dir::Row, p, &none());
         let id = tree::id_of(tabs.active()).to_owned();
@@ -1766,7 +1770,7 @@ mod tests {
 
     #[test]
     fn a_forgotten_tab_is_not_reopened() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         for _ in 0..2 {
             let pane = tabs.next_pane_id();
             tabs.open_tab(pane, &none());
@@ -1782,7 +1786,7 @@ mod tests {
 
     #[test]
     fn a_reopened_tab_never_shares_a_pane_id() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         tabs.close_tab(1);
         // Pane 2's id is handed out again before the reopen (it cannot be by the counter, but a
@@ -1793,7 +1797,7 @@ mod tests {
         assert_ne!(back[0], 2);
         assert_eq!(tabs.tab_of(back[0]), Some(2));
         // Leaves this app cannot name are renamed too, and the counter moves past what is kept.
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         let tree = json!({"type": "split", "id": "split-40", "direction": "row", "sizes": [0.5, 0.5],
             "children": [{"type": "leaf", "id": "placeholder", "name": "Anna"},
                          {"type": "leaf", "id": "pane-30"}]});
@@ -1805,7 +1809,7 @@ mod tests {
 
     #[test]
     fn at_most_ten_closed_tabs_are_kept() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         for p in 2..=13 {
             tabs.open_tab(p, &none());
         }
@@ -1830,20 +1834,18 @@ mod tests {
             ssh_session: Some("abcd1234".into()),
             project: Vec::new(),
         };
-        let mut tabs = Tabs::new(&[(1, own.clone())], 0);
-        // The name comes last: it is added after the leaf is made.
-        let name = tabs.name_of(1).unwrap().to_owned();
+        let mut tabs = Tabs::new(&[(1, own.clone())]);
+        // The number comes last: it is added after the leaf is made.
         assert_eq!(
             tabs.active(),
             &json!({"type": "leaf", "id": "pane-1", "cwd": "C:\\x", "accountId": "acc-1",
                 "ssh": {"kind": "config-host", "host": "box"}, "sshSession": "abcd1234",
-                "startCommand": "ls", "shell": "cmd", "name": name})
+                "startCommand": "ls", "shell": "cmd", "number": 1})
         );
         // A split takes the folder, the account and the shell, not the command.
         assert!(tabs.split(1, Dir::Row, 2, &own.split()));
-        let name = tabs.name_of(2).unwrap().to_owned();
         let want = json!({"type": "leaf", "id": "pane-2", "cwd": "C:\\x", "accountId": "acc-1",
-            "shell": "cmd", "name": name});
+            "shell": "cmd", "number": 2});
         assert_eq!(tabs.leaf(2), Some(&want));
         // Back to System: the leaf drops its account.
         tabs.set_account(2, None);
@@ -1858,12 +1860,11 @@ mod tests {
         assert_eq!(tabs.leaf(2).unwrap()["shell"], "pwsh");
         tabs.set_shell(2, Some("cmd"));
         tabs.open_tab(3, &none());
-        let name = tabs.name_of(3).unwrap().to_owned();
-        assert_eq!(tabs.leaf(3), Some(&json!({"type": "leaf", "id": "pane-3", "name": name})));
+        assert_eq!(tabs.leaf(3), Some(&json!({"type": "leaf", "id": "pane-3", "number": 3})));
         // A session id made later is appended.
         tabs.set_ssh_session(3, "s9");
         let keys: Vec<&String> = tabs.leaf(3).unwrap().as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["type", "id", "name", "sshSession"]);
+        assert_eq!(keys, ["type", "id", "number", "sshSession"]);
         tabs.set_meta(3, Map::from_iter([("sshSession".to_owned(), Value::Null)]));
         // A target switch sets both, and back to local takes both off.
         let target = json!({"kind": "config-host", "host": "box"});
@@ -1880,7 +1881,7 @@ mod tests {
             none()
         );
         // A grid of several keeps each pane's own.
-        let tabs = Tabs::new(&[(1, own.clone()), (2, none()), (3, own.split())], 0);
+        let tabs = Tabs::new(&[(1, own.clone()), (2, none()), (3, own.split())]);
         assert_eq!(PaneLaunch::of_leaf(tabs.leaf(1).unwrap()), own);
         assert_eq!(PaneLaunch::of_leaf(tabs.leaf(2).unwrap()), none());
         assert_eq!(PaneLaunch::of_leaf(tabs.leaf(3).unwrap()), own.split());
@@ -1911,7 +1912,7 @@ mod tests {
 
     #[test]
     fn sizes_go_only_to_a_divider_that_is_still_there() {
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         let id = tree::id_of(tabs.active()).to_owned();
         let before = tabs.active().clone();
         // A drag that began over a row of three, after its third pane went.
@@ -1924,38 +1925,66 @@ mod tests {
         assert_eq!(find_split(tabs.active(), "pane-1"), None);
     }
 
+    /// A new pane has no name, and a number of its own as long as it is there: also out in its own
+    /// window, and after its tab came back.
     #[test]
-    fn every_new_pane_gets_a_name_no_other_pane_has() {
-        let mut tabs = Tabs::new(&plain(&[1, 2, 3, 4]), 7);
-        let p = tabs.next_pane_id();
-        tabs.split(1, Dir::Column, p, &none());
-        let q = tabs.next_pane_id();
-        tabs.open_tab(q, &none());
-        let names: Vec<&str> =
-            [1, 2, 3, 4, p, q].iter().map(|&x| tabs.name_of(x).unwrap()).collect();
-        let unique: HashSet<&str> = names.iter().copied().collect();
-        assert_eq!(unique.len(), 6, "{names:?}");
-        assert!(names.iter().all(|n| crate::pane_names::PANE_NAMES.contains(n)), "{names:?}");
-        // Another seed, other names: they are drawn, not handed out in list order.
-        let other = Tabs::new(&plain(&[1, 2, 3, 4]), 8);
-        let theirs: Vec<&str> = (1..=4).map(|x| other.name_of(x).unwrap()).collect();
-        assert_ne!(theirs, names[..4]);
-        // A reopened tab keeps its names; a tree without them gets some.
-        let kept = tabs.name_of(q).unwrap().to_owned();
-        tabs.close_tab(1);
-        assert_eq!(tabs.reopen(), Some(vec![q]));
-        assert_eq!(tabs.name_of(q), Some(kept.as_str()));
-        let before: HashSet<String> = tabs.used_names();
-        tabs.closed
-            .push(plain_tab("T".into(), json!({"type": "leaf", "id": "pane-90", "name": ""})));
+    fn a_new_pane_has_a_number_and_no_name() {
+        let mut tabs = Tabs::new(&plain(&[1, 2, 3]));
+        let number = |tabs: &Tabs, pane| tabs.leaf(pane).and_then(number_of);
+        assert_eq!([1, 2, 3].map(|p| number(&tabs, p)), [Some(1), Some(2), Some(3)]);
+        assert!([1, 2, 3].iter().all(|&p| tabs.name_of(p).is_none()));
+        tabs.close_pane(2);
+        tabs.open_tab(9, &none());
+        assert_eq!(number(&tabs, 9), Some(2), "the smallest that is free");
+        let (key, detached) = tabs.detach_pane(9, 9, "/w").unwrap();
+        tabs.open_tab(10, &none());
+        assert_eq!(number(&tabs, 10), Some(4), "2 is still pane 9's");
+        tabs.attach_pane(key, None, &detached.leaf);
+        assert_eq!(number(&tabs, 9), Some(2));
+        // Another pane took the number meanwhile: the one that comes back gets a new one.
+        let index = tabs.tab_of(10).unwrap();
+        tabs.close_tab(index);
+        tabs.open_tab(11, &none());
+        assert_eq!(number(&tabs, 11), Some(4));
         tabs.reopen();
-        let got = tabs.name_of(90).unwrap();
-        assert!(crate::pane_names::PANE_NAMES.contains(&got) && !before.contains(got), "{got}");
+        assert_eq!((number(&tabs, 11), number(&tabs, 10)), (Some(4), Some(5)));
+    }
+
+    /// The names every pane had before they came from the work go as a layout is opened, unless
+    /// somebody chose one.
+    #[test]
+    fn the_first_names_of_old_are_no_names() {
+        let leaf = |id: u64, name: &str, by: Option<&str>| {
+            let mut leaf = json!({"type": "leaf", "id": leaf_id(id), "name": name});
+            if let Some(by) = by {
+                leaf["nameBy"] = name_note(by, name, None);
+            }
+            leaf
+        };
+        let leaves = vec![
+            leaf(1, "Horst", None),
+            leaf(2, "Gudrun 2", None),
+            leaf(3, "Otto", Some("user")),
+            leaf(4, "Backend", None),
+        ];
+        let tree = json!({"type": "split", "id": "split-1", "direction": "row",
+            "sizes": [0.25, 0.25, 0.25, 0.25], "children": leaves});
+        let named = |tabs: &Tabs, panes: Vec<PaneId>| {
+            panes.iter().map(|&p| tabs.name_of(p).map(str::to_owned)).collect::<Vec<_>>()
+        };
+        let want = [None, None, Some("Otto".to_owned()), Some("Backend".to_owned())];
+        let restored = Tabs::from_session(vec![plain_tab("T".into(), tree.clone())], 0).unwrap();
+        assert_eq!(named(&restored, vec![1, 2, 3, 4]), want);
+        let mut tabs = Tabs::new(&plain(&[9]));
+        let opened = tabs.open_saved(plain_tab("T".into(), tree));
+        assert_eq!(named(&tabs, opened), want);
+        assert!(tabs.rename(9, "Horst") && tabs.name_of(9).is_some(), "typed by the user");
+        assert!(tabs.unname(9) && !tabs.unname(9) && tabs.name_of(9).is_none());
     }
 
     #[test]
     fn a_pane_on_a_server_goes_by_it_until_somebody_names_it() {
-        let mut tabs = Tabs::new(&plain(&[1, 2, 3]), 8);
+        let mut tabs = Tabs::new(&plain(&[1, 2, 3]));
         assert!(!tabs.name_by_server(1, None), "a pane here lost its name");
         assert!(tabs.name_by_server(1, Some("Web server")) && tabs.name_by_server(2, Some("web")));
         assert_eq!((tabs.name_of(1), tabs.name_of(2)), (Some("Web server"), Some("web")));
@@ -1967,7 +1996,7 @@ mod tests {
         assert!(tabs.name_by_server(3, Some("db")));
         assert_eq!(tabs.name_of(3), Some("db"));
         assert!(tabs.name_by_server(3, None));
-        assert!(is_first_name(tabs.name_of(3).unwrap()) && tabs.named_by(3).is_none());
+        assert!(tabs.name_of(3).is_none() && tabs.named_by(3).is_none());
         // A name the user or an agent gave stays.
         assert!(tabs.rename(1, "Deploys") && !tabs.name_by_server(1, Some("db")));
         assert!(tabs.rename_by(2, "Logs", "agent", None) && !tabs.name_by_server(2, Some("db")));
@@ -1975,25 +2004,8 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_tabs_names_stay_taken_until_it_comes_back() {
-        let mut tabs = Tabs::new(&plain(&[1]), 3);
-        tabs.open_tab(2, &none());
-        let gone = tabs.name_of(2).unwrap().to_owned();
-        tabs.close_tab(1);
-        assert!(tabs.used_names().contains(&gone));
-        // Every free name is drawn by new panes; none of them is the closed tab's.
-        // In tabs of their own: one row of them would refuse a split long before (#1187).
-        for p in 3..70 {
-            tabs.open_tab(p, &none());
-            assert_ne!(tabs.name_of(p), Some(gone.as_str()));
-        }
-        tabs.reopen();
-        assert_eq!(tabs.name_of(2), Some(gone.as_str()));
-    }
-
-    #[test]
     fn rename_and_colour_patch_the_leaf_wherever_it_is() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         // Pane 1 is in the background tab now.
         assert!(tabs.rename(1, "  Frontend UI  "));
@@ -2005,8 +2017,8 @@ mod tests {
         assert!(tabs.rename(1, &"x".repeat(150)));
         assert_eq!(tabs.name_of(1).unwrap().len(), 100);
         assert!(!tabs.rename(9, "Nobody"));
-        // Whose a name is (#553): a typed one the user's, a first name nobody's, and one an
-        // agent or the session's title gave says so until the user types a name.
+        // Whose a name is (#553): a typed one the user's, and one an agent or the session's title
+        // gave says so until the user types a name.
         assert!(tabs.user_named(1) && !tabs.user_named(2) && !tabs.user_named(9));
         assert!(tabs.rename_by(1, "fixing login", "agent", Some("s1")));
         assert_eq!((tabs.named_by(1), tabs.named_in(1)), (Some("agent"), Some("s1")));
@@ -2046,7 +2058,7 @@ mod tests {
 
     #[test]
     fn a_pane_moves_to_an_edge_of_another() {
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         assert!(tabs.move_to_edge(2, 1, Edge::Top));
         let r = rects(tabs.active(), AREA);
         // 2 above 1, each the full width.
@@ -2055,23 +2067,23 @@ mod tests {
         assert!(!tabs.move_to_edge(1, 1, Edge::Left));
         assert!(!tabs.move_to_edge(1, 9, Edge::Left));
         // Names travel with the leaf.
-        let name = tabs.name_of(2).unwrap().to_owned();
+        assert!(tabs.rename(2, "Api"));
         tabs.move_to_edge(2, 1, Edge::Right);
-        assert_eq!(tabs.name_of(2), Some(name.as_str()));
+        assert_eq!(tabs.name_of(2), Some("Api"));
     }
 
     #[test]
     fn a_pane_moves_to_another_tab_with_what_it_carries() {
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         tabs.open_tab(3, &none());
         tabs.set_color(1, Some("#5fa3a3"));
-        let name = tabs.name_of(1).unwrap().to_owned();
+        assert!(tabs.rename(1, "Api"));
         // Into tab 1, beside 3: the active tab becomes tab 1, pane 1 to the right of 3.
         assert!(tabs.move_pane(1, 1, 3));
         assert_eq!(tabs.active_index(), 1);
         assert_eq!(panes(tabs.active()), [3, 1]);
         assert_eq!(panes(tabs.iter().next().unwrap()), [2]);
-        assert_eq!(tabs.name_of(1), Some(name.as_str()));
+        assert_eq!((tabs.name_of(1), tabs.leaf(1).and_then(number_of)), (Some("Api"), Some(1)));
         assert_eq!(tabs.color_of(1), Some("#5fa3a3"));
         assert_eq!(tree::find_leaf(tabs.active(), "pane-1").unwrap()["color"], "#5fa3a3");
         // Its own tab, a tab out of range, a beside elsewhere: nothing.
@@ -2091,7 +2103,7 @@ mod tests {
     #[test]
     fn a_block_pane_moves_with_its_block() {
         use crate::window_layout::{Block, pane_block};
-        let mut tabs = Tabs::new(&plain(&[1, 2]), 0);
+        let mut tabs = Tabs::new(&plain(&[1, 2]));
         tabs.open_tab(3, &none());
         tabs.set_block(1, Block::Files);
         assert!(tabs.move_pane(1, 1, 3));
@@ -2101,7 +2113,7 @@ mod tests {
 
     #[test]
     fn a_moved_leaf_keeps_what_it_carries_in_order() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         let leaf = json!({"type": "leaf", "id": "pane-1", "cwd": "C:\\x", "agentSession": "s",
             "shell": "cmd", "name": "Otto", "fontSize": 15, "color": "#9a9a9a"});
@@ -2118,7 +2130,7 @@ mod tests {
             &json!({"type": "leaf", "id": "pane-5", "name": "Emil"})
         );
         // An earlier tab that empties shifts the target's index.
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         tabs.open_tab(3, &none());
         assert!(tabs.move_pane(1, 2, 3));
@@ -2129,7 +2141,7 @@ mod tests {
 
     #[test]
     fn a_tab_is_renamed_to_the_trimmed_title() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         tabs.open_tab(2, &none());
         assert!(tabs.rename_tab(0, "  Backend  "));
         assert_eq!(tabs.title(0), "Backend");
@@ -2150,17 +2162,17 @@ mod tests {
         let ws_tab = Tab {
             title: "Web".into(),
             tree: json!({"type": "split", "id": "split-7", "direction": "row", "sizes": [0.3, 0.7],
-                "children": [{"type": "leaf", "id": "pane-5", "cwd": "/w", "name": "Otto"},
-                             {"type": "leaf", "id": "pane-6", "cwd": "/w/x", "name": "Emil",
+                "children": [{"type": "leaf", "id": "pane-5", "cwd": "/w", "name": "Api",
+                              "number": 2},
+                             {"type": "leaf", "id": "pane-6", "cwd": "/w/x", "number": 1,
                               "color": "#5fa3a3"}]}),
             workspace_id: Some("ws-1".into()),
             open_root: Some("/w".into()),
             place: None,
         };
-        let plain =
-            plain_tab("Tab 2".into(), json!({"type": "leaf", "id": "pane-9", "name": "Hugo"}));
+        let plain = plain_tab("Tab 2".into(), json!({"type": "leaf", "id": "pane-9", "number": 3}));
         let saved = vec![ws_tab.clone(), plain.clone()];
-        let tabs = Tabs::from_session(saved.clone(), 1, 0).unwrap();
+        let tabs = Tabs::from_session(saved.clone(), 1).unwrap();
         // Nothing changes on the way in: what is written back is what was read.
         assert_eq!(tabs.session_tabs(), saved.as_slice());
         assert_eq!(tabs.active_index(), 1);
@@ -2175,31 +2187,30 @@ mod tests {
         let mut tabs = tabs;
         assert_eq!(tabs.next_pane_id(), 10);
         // An active index past the end is the last tab; no tab is no session.
-        assert_eq!(Tabs::from_session(saved, 9, 0).unwrap().active_index(), 1);
-        assert!(Tabs::from_session(Vec::new(), 0, 0).is_none());
+        assert_eq!(Tabs::from_session(saved, 9).unwrap().active_index(), 1);
+        assert!(Tabs::from_session(Vec::new(), 0).is_none());
     }
 
     #[test]
-    fn a_session_with_odd_or_twice_used_ids_gets_fresh_ones_and_names() {
+    fn a_session_with_odd_or_twice_used_ids_gets_fresh_ones() {
         let a = plain_tab("A".into(), json!({"type": "leaf", "id": "pane-3"}));
         let b = plain_tab(
             "B".into(),
             json!({"type": "split", "id": "s", "direction": "row",
-            "sizes": [0.5, 0.5], "children": [{"type": "leaf", "id": "pane-3", "name": "Kurt"},
+            "sizes": [0.5, 0.5], "children": [{"type": "leaf", "id": "pane-3", "name": "Api"},
                                               {"type": "leaf", "id": "x"}]}),
         );
-        let tabs = Tabs::from_session(vec![a, b], 0, 0).unwrap();
+        let tabs = Tabs::from_session(vec![a, b], 0).unwrap();
         let all: Vec<PaneId> = tabs.iter().flat_map(panes).collect();
         assert_eq!(all, [3, 4, 5]);
-        assert_eq!(tabs.name_of(4), Some("Kurt"));
-        assert!(tabs.name_of(3).is_some() && tabs.name_of(5).is_some());
-        let names: HashSet<String> = tabs.used_names();
-        assert_eq!(names.len(), 3);
+        assert_eq!(tabs.name_of(4), Some("Api"));
+        let numbers = all.iter().map(|&p| tabs.leaf(p).and_then(number_of));
+        assert_eq!(numbers.collect::<Vec<_>>(), [Some(1), Some(2), Some(3)]);
     }
 
     #[test]
     fn a_grid_opens_with_its_cells_picks() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         let cell = |cwd: &str| Some(Map::from_iter([("cwd".to_owned(), Value::from(cwd))]));
         let tab = Tab {
             title: "W".into(),
@@ -2218,9 +2229,9 @@ mod tests {
 
     #[test]
     fn a_saved_workspace_opens_as_a_linked_tab_with_free_ids() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         let tree = json!({"type": "split", "id": "split-9", "direction": "row", "sizes": [0.5, 0.5],
-            "children": [{"type": "leaf", "id": "pane-1", "cwd": "/w", "name": "Otto"},
+            "children": [{"type": "leaf", "id": "pane-1", "cwd": "/w", "name": "Api"},
                          {"type": "leaf", "id": "pane-7", "cwd": "/w/x"}]});
         let link = (Some("ws-1".to_string()), Some("/w".to_string()));
         let tab =
@@ -2229,8 +2240,8 @@ mod tests {
         let opened = tabs.open_saved(tab);
         assert_eq!(opened, [10, 7]);
         assert_eq!((tabs.active_index(), tabs.title(1)), (1, "Web"));
-        assert_eq!(tabs.name_of(10), Some("Otto"));
-        assert!(tabs.name_of(7).is_some());
+        assert_eq!(tabs.name_of(10), Some("Api"));
+        assert_eq!(tabs.name_of(7), None);
         assert_eq!(tabs.tab_of_workspace("ws-1"), Some(1));
         assert_eq!(tabs.tab_of_workspace("nope"), None);
         tabs.set_workspace(1, None);
@@ -2245,9 +2256,9 @@ mod tests {
 
     #[test]
     fn a_rerooted_tab_stays_where_it_is_with_fresh_panes() {
-        let mut tabs = Tabs::new(&plain(&[1]), 0);
+        let mut tabs = Tabs::new(&plain(&[1]));
         let tree = json!({"type": "split", "id": "split-9", "direction": "row", "sizes": [0.5, 0.5],
-            "children": [{"type": "leaf", "id": "pane-4", "cwd": "/w", "name": "Otto"},
+            "children": [{"type": "leaf", "id": "pane-4", "cwd": "/w", "name": "Api"},
                          {"type": "leaf", "id": "pane-5", "cwd": "/w/x"}]});
         let tab = Tab {
             title: "Web".into(),
@@ -2270,7 +2281,7 @@ mod tests {
             (tabs.tab_key(1), tabs.tab_of_workspace("ws-1"), tabs.active_index()),
             (key, Some(1), 0)
         );
-        assert_eq!(tabs.name_of(new[0]), Some("Otto"));
+        assert_eq!(tabs.name_of(new[0]), Some("Api"));
         assert_eq!(
             tabs.leaf(new[1]).and_then(|l| l.get("cwd")).and_then(|c| c.as_str()),
             Some("/v/x")

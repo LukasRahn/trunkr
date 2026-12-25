@@ -144,7 +144,7 @@ impl Workspace {
         let active = self.is_front_tab(index);
         let own = self.panes_in_tab(index);
         let fill = tab_fill(active, t, cx);
-        let title = self.row_title(index, &own, cx);
+        let title = self.tab_label(index, cx);
         let glyph = |glyph| icon(glyph, 12.0).flex_none().text_color(hsla(t.text_faint));
         let saved = self.tabs.tab(index).is_some_and(|tab| tab.workspace_id.is_some()).then(|| {
             let project = self.spot_of_tab(index).and_then(|at| self.projects.built.get(at.0));
@@ -310,7 +310,7 @@ impl Workspace {
             Chip::Tab { index, first } => {
                 let first = *first;
                 let own = self.panes_in_tab(*index);
-                let title = self.row_title(*index, &own, cx);
+                let title = self.tab_label(*index, cx);
                 let row = item(
                     title,
                     Box::new(move |ws, window, cx| ws.show_tab_of(first, window, cx)),
@@ -593,7 +593,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| {
             let ws = view.read(cx);
-            assert_eq!(ws.tabs.shown_title(2), "Server");
+            assert_eq!(ws.tab_label(2, cx), "Server");
             assert!(ws.renaming.is_none());
         });
     }

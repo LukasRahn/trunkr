@@ -1,0 +1,186 @@
+//! What a pane's conversation is about, in its agent's own words: the title each agent keeps of it.
+//! Claude Code writes it into the transcript, Codex into its own records
+//! (`trunkr_pulse::codex::title_of`); both are looked at while the conversation has none yet, so the
+//! name is there early in a long first turn. OpenCode's comes with its status. The title names the
+//! pane ([`Workspace::name_from_title`]) and the worktree its agent works in
+//! ([`Workspace::follow_topics`]).
+//!
+//! A title is text from outside. shortcut: any program of the user's can write those records, so one
+//! pane's agent could give another pane its title (never a pane the user named). Bind it to the pane
+//! once agents are seen doing that.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{App, AppContext as _, Context};
+use trunkr_core::layout::PaneId;
+use trunkr_pulse::agent_session::Thread;
+use trunkr_pulse::codex::title_of;
+use trunkr_pulse::context::ContextReader;
+use trunkr_pulse::{Agent, PulseInfo, Status};
+
+use super::{Workspace, context};
+
+/// How long, in seconds, until each look at a conversation's records for its title; the last one
+/// for as long as its agent works on without one.
+const LOOKS: [u64; 6] = [2, 3, 5, 10, 20, 30];
+
+/// Where a conversation's title is.
+enum Records {
+    Transcript(Arc<ContextReader>),
+    Codex(PathBuf),
+}
+
+impl Records {
+    /// The title of conversation `id`. Touches the disk.
+    fn title(&self, id: &str) -> Option<String> {
+        match self {
+            // The read finds the transcript.
+            Records::Transcript(reader) => reader.title(id).or_else(|| {
+                reader.read(id);
+                reader.title(id)
+            }),
+            Records::Codex(home) => title_of(home, id),
+        }
+    }
+}
+
+impl Workspace {
+    /// Pane `pane` is in conversation `thread` from now on, or in none: that is what the snapshot
+    /// records, and what a name can be about. `folder`: where it began, where its agent says so.
+    pub(super) fn set_conversation(
+        &mut self,
+        pane: PaneId,
+        thread: Option<Thread>,
+        folder: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.panes.get_mut(&pane) else { return };
+        if p.agent.remembered == thread {
+            return;
+        }
+        let folder = folder.map(PathBuf::from);
+        let folder = folder.or_else(|| p.git.reported().map(PathBuf::from));
+        let folder = folder.unwrap_or_else(|| p.cwd.clone());
+        p.agent.on(thread, folder);
+        let on = p.agent.remembered.as_ref().map(|thread| thread.id.clone());
+        self.name_is_about(pane, on.as_deref());
+        self.look_for_title(pane, cx);
+        self.follow_topics(cx);
+        cx.notify();
+    }
+
+    /// OpenCode's status `info` says what pane `pane`'s conversation is called.
+    pub(super) fn title_from_status(
+        &mut self,
+        pane: PaneId,
+        info: &PulseInfo,
+        cx: &mut Context<Self>,
+    ) {
+        let said = info.sid.as_deref().and_then(|sid| Thread::new(info.agent, sid));
+        if let Some((thread, title)) = said.zip(info.title.clone()) {
+            self.title_known(pane, &thread, title, cx);
+        }
+    }
+
+    /// The conversation `thread` is called `title`: so is pane `pane` while it is on it.
+    pub(super) fn title_known(
+        &mut self,
+        pane: PaneId,
+        thread: &Thread,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.panes.get_mut(&pane) else { return };
+        if p.agent.remembered.as_ref() != Some(thread) || p.agent.title.as_ref() == Some(&title) {
+            return;
+        }
+        p.agent.title = Some(title);
+        self.name_from_title(pane);
+        self.follow_topics(cx);
+        cx.notify();
+    }
+
+    /// Looks for the title of pane `pane`'s conversation in its agent's records: once soon, and on
+    /// while the agent works without one. One such look at a time.
+    pub(super) fn look_for_title(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let Some(p) = self.panes.get_mut(&pane) else { return };
+        if p.agent.title_watched || p.agent.remembered.is_none() || p.launch.ssh.is_some() {
+            return;
+        }
+        p.agent.title_watched = true;
+        let started = p.started;
+        cx.spawn(async move |this, cx| {
+            for look in 0.. {
+                let wait = LOOKS[usize::min(look, LOOKS.len() - 1)];
+                cx.background_executor().timer(Duration::from_secs(wait)).await;
+                let records = this.update(cx, |ws, cx| ws.records_of(pane, started, cx));
+                let Ok(Some((thread, records))) = records else { return };
+                let id = thread.id.clone();
+                let title = cx.background_spawn(async move { records.title(&id) }).await;
+                let more = this.update(cx, |ws, cx| {
+                    if let Some(title) = title {
+                        ws.title_known(pane, &thread, title, cx);
+                    }
+                    ws.looks_on(pane, started, &thread, cx)
+                });
+                if !more.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The conversation pane `pane` is in and where its title would be; `None` ends the look.
+    fn records_of(
+        &mut self,
+        pane: PaneId,
+        started: Instant,
+        cx: &mut App,
+    ) -> Option<(Thread, Records)> {
+        let p = self.panes.get_mut(&pane).filter(|p| p.started == started)?;
+        let account = p.launch.account.clone().filter(|_| p.account_error.is_none());
+        let found = p.agent.remembered.clone().and_then(|thread| {
+            let records = match thread.agent {
+                Agent::Claude => Records::Transcript(context::reader(cx)),
+                Agent::Codex => Records::Codex(self.launcher.codex_home(account.as_deref())?),
+                Agent::OpenCode | Agent::Program => return None,
+            };
+            Some((thread, records))
+        });
+        p.agent.title_watched = found.is_some();
+        found
+    }
+
+    /// Whether the look for a title goes on: its agent works and has not named it, or pane `pane`
+    /// is on another conversation than `thread` by now.
+    fn looks_on(&mut self, pane: PaneId, started: Instant, thread: &Thread, cx: &App) -> bool {
+        let Some(p) = self.panes.get_mut(&pane).filter(|p| p.started == started) else {
+            return false;
+        };
+        let other = p.agent.remembered.as_ref() != Some(thread);
+        let works = p.view.read(cx).pulse().is_some_and(|info| info.status == Status::Working);
+        p.agent.title_watched = other || p.agent.title.is_none() && works;
+        p.agent.title_watched
+    }
+}
+
+#[cfg(test)]
+impl Workspace {
+    /// Pane `pane`'s Claude Code is in conversation `sid`, which it calls `title`.
+    pub(super) fn converse(
+        &mut self,
+        pane: PaneId,
+        sid: &str,
+        title: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let thread = Thread::new(Agent::Claude, sid).unwrap();
+        self.set_conversation(pane, Some(thread.clone()), None, cx);
+        if let Some(title) = title {
+            self.title_known(pane, &thread, title.to_owned(), cx);
+        }
+    }
+}

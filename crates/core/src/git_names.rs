@@ -63,6 +63,71 @@ pub fn worktree_slug(branch: &str) -> String {
     if slug.is_empty() { "work".to_owned() } else { slug.to_owned() }
 }
 
+/// The longest branch name made of a topic.
+const TOPIC_BRANCH_LEN: usize = 40;
+
+/// The branch a topic becomes ("Fix the login redirect": `fix-the-login-redirect`): its words in
+/// lower case, plain ASCII, cut after a whole one. `None` where nothing is left of it, or that is
+/// still no branch: a topic is text from outside.
+pub fn topic_branch(topic: &str) -> Option<String> {
+    let mut plain = String::new();
+    for c in topic.chars().flat_map(char::to_lowercase) {
+        match (c.is_ascii_alphanumeric(), ascii_of(c)) {
+            (true, _) => plain.push(c),
+            (_, Some(ascii)) => plain.push_str(ascii),
+            // "don't" is one word.
+            _ if matches!(c, '\'' | '\u{2019}') => {}
+            _ => plain.push(' '),
+        }
+    }
+    let mut slug = String::new();
+    for word in plain.split_whitespace() {
+        let room = TOPIC_BRANCH_LEN - slug.len();
+        if slug.is_empty() {
+            slug.push_str(&word[..word.len().min(room)]);
+        } else if word.len() < room {
+            slug.push('-');
+            slug.push_str(word);
+        } else {
+            break;
+        }
+    }
+    let slug = if is_device_name(&slug) { format!("{slug}-1") } else { slug };
+    validate_branch_name(&slug).is_none().then_some(slug)
+}
+
+/// The lower-case Latin letters with accents, and how plain ASCII writes them.
+const ACCENTS: [(&str, &str); 24] = [
+    ("äæ", "ae"),
+    ("öøœ", "oe"),
+    ("ü", "ue"),
+    ("ß", "ss"),
+    ("þ", "th"),
+    ("àáâãåāăą", "a"),
+    ("çćĉċč", "c"),
+    ("ðďđ", "d"),
+    ("èéêëēĕėęě", "e"),
+    ("ĝğġģ", "g"),
+    ("ĥħ", "h"),
+    ("ìíîïĩīĭįı", "i"),
+    ("ĵ", "j"),
+    ("ķ", "k"),
+    ("ĺļľŀł", "l"),
+    ("ñńņň", "n"),
+    ("òóôõōŏő", "o"),
+    ("ŕŗř", "r"),
+    ("śŝşš", "s"),
+    ("ţťŧ", "t"),
+    ("ùúûũūŭůűų", "u"),
+    ("ŵ", "w"),
+    ("ýÿŷ", "y"),
+    ("źżž", "z"),
+];
+
+fn ascii_of(c: char) -> Option<&'static str> {
+    ACCENTS.iter().find(|(accented, _)| accented.contains(c)).map(|&(_, ascii)| ascii)
+}
+
 /// Where the worktree for `branch` of the repo at `root` goes: `<parent>/<repo>.worktrees/<slug>`.
 /// Outside the repo, so it shows in neither its status nor the Files watcher, yet right beside it.
 ///
@@ -134,6 +199,23 @@ mod tests {
         assert_eq!(worktree_slug("com1"), "com1-");
         assert_eq!(worktree_slug("feat/con"), "feat-con");
         assert_eq!(worktree_slug("console"), "console");
+    }
+
+    #[test]
+    fn a_topic_becomes_a_plain_branch_name() {
+        let branch = |topic: &str| topic_branch(topic);
+        assert_eq!(branch("Fix login redirect").as_deref(), Some("fix-login-redirect"));
+        assert_eq!(branch("  Don\u{2019}t (re)load #12! ").as_deref(), Some("dont-re-load-12"));
+        assert_eq!(branch("Größe der Café-Liste").as_deref(), Some("groesse-der-cafe-liste"));
+        let long = "Rework the settings page so that every section can be found";
+        assert_eq!(branch(long).as_deref(), Some("rework-the-settings-page-so-that-every"));
+        assert_eq!(branch(&"x".repeat(60)).map(|b| b.len()), Some(TOPIC_BRANCH_LEN));
+        for nothing in ["", "  ", "\u{65e5}\u{672c}", "--", "\u{1b}\u{202e}"] {
+            assert_eq!(branch(nothing), None, "{nothing:?}");
+        }
+        assert_eq!(branch("--force").as_deref(), Some("force"), "never an option");
+        assert_eq!(branch("a\nb; rm -rf ~").as_deref(), Some("a-b-rm-rf"));
+        assert_eq!(branch("con").as_deref(), Some("con-1"));
     }
 
     #[test]

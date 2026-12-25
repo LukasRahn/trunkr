@@ -2,7 +2,6 @@
 //! agent or terminal starts in the checkout it was asked for. The dialog closes at once; that git is
 //! at work stands under the project in the sidebar ([`super::pending`]).
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -15,7 +14,9 @@ use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::git_names::{validate_branch_name, worktree_path};
 use trunkr_core::home::same_path;
 use trunkr_core::layout::PaneId;
-use trunkr_core::projects::{Checkout, GitState, Place, Project, listing_key};
+use trunkr_core::projects::{
+    Checkout, GitState, Kept, NEW_WORK, Place, Project, Topic, listing_key,
+};
 use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_git::branches::{Branch, Branches};
@@ -51,6 +52,9 @@ const NOTHING: &str = "nothing";
 
 const NO_COMMIT: &str = "This repository has no commit yet";
 pub(super) const NO_GIT: &str = "git has no answer for this project";
+/// The empty field of a branch the user has to name, and of one the agent gives its name.
+const BRANCH: &str = "Branch name";
+const BY_AGENT: &str = "Named by its agent";
 /// The rows the message grows to.
 const MESSAGE_ROWS: usize = 4;
 
@@ -89,7 +93,7 @@ impl Start {
 /// What the fields say.
 #[derive(Clone)]
 struct Form {
-    /// Empty: a free name is offered.
+    /// Empty: its agent gives it a name.
     branch: String,
     /// The full name of the branch a new one starts from; `None`: the usual one.
     from: Option<String>,
@@ -136,17 +140,19 @@ pub(super) fn short(folder: &str) -> String {
     visible_name(&parts[parts.len().saturating_sub(2)..].join("/"))
 }
 
+/// The last part of path `folder`.
+fn last_part(folder: &str) -> String {
+    folder.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or_default().to_owned()
+}
+
 struct NewDialog {
     workspace: WeakEntity<Workspace>,
     /// One of its saved entries' ids: the project itself can change while this is open.
     project: String,
     root: String,
     branch: Entity<TextField>,
-    /// The name filled in here: another one in the field is the user's.
-    offered: String,
-    /// The names the panes have.
-    used: HashSet<String>,
-    seed: f64,
+    /// The branch while the user names none, once git answered.
+    unnamed: String,
     /// `None` until git answered.
     repo: Option<Repo>,
     /// What a new branch can start from, and the control that says which. Not there without a commit.
@@ -171,28 +177,17 @@ struct NewDialog {
 }
 
 impl NewDialog {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         workspace: WeakEntity<Workspace>,
         (project, root): (String, String),
         form: Form,
         why: Option<&str>,
         again: Option<u64>,
-        used: HashSet<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let seed = (crate::name_seed() % 1_000_003) as f64 / 1_000_003.0;
-        let offered = if form.branch.is_empty() {
-            free_branch(used.clone(), &Branches::default(), seed)
-        } else {
-            form.branch.clone()
-        };
-        let opts = TextFieldOptions {
-            placeholder: "Branch name".into(),
-            initial: offered.clone().into(),
-            ..TextFieldOptions::default()
-        };
+        let opts =
+            TextFieldOptions { initial: form.branch.clone().into(), ..TextFieldOptions::default() };
         let branch = cx.new(|cx| {
             let mut field = TextField::new(opts, cx);
             field.select_all(cx);
@@ -218,7 +213,7 @@ impl NewDialog {
                 TextFieldEvent::Changed => this.changed(cx),
                 TextFieldEvent::Submit => this.submit(window, cx),
             }),
-            cx.subscribe(&start, |_, _, _: &SelectEvent, cx| cx.notify()),
+            cx.subscribe(&start, |this, _, _: &SelectEvent, cx| this.changed(cx)),
         ];
         let mut problem = Problem::default();
         if let Some(why) = why {
@@ -229,9 +224,7 @@ impl NewDialog {
             project,
             root,
             branch,
-            offered,
-            used,
-            seed,
+            unnamed: String::new(),
             repo: None,
             bases: Vec::new(),
             from: None,
@@ -247,6 +240,7 @@ impl NewDialog {
             card: None,
             _events: events,
         };
+        this.show_placeholder(cx);
         this.look_for_folder(cx);
         this.ask_git(window, cx);
         this
@@ -282,17 +276,16 @@ impl NewDialog {
                 Select::new(Size::Regular, labels, at, cx).with_search("Search branches", cx)
             }));
         }
-        // The offered name, as long as it is that and nobody asked for just that one.
-        if self.again.is_none() && self.typed(cx) == self.offered {
-            let free = free_branch(self.used.clone(), &repo.branches, self.seed);
-            if free != self.offered {
-                self.offered = free.clone();
-                self.branch.update(cx, |field, cx| {
-                    field.set_text(&free, cx);
-                    field.select_all(cx);
-                });
-            }
-        }
+        // A folder keeps the name its branch had at first.
+        let folders: Vec<String> =
+            repo.entries.iter().map(|entry| last_part(&entry.path)).collect();
+        let pending = |name: &str| {
+            let folder = worktree_path(Path::new(&self.root), name);
+            let there = self.workspace.upgrade();
+            there.is_some_and(|ws| ws.read(cx).is_pending(&folder.to_string_lossy()))
+        };
+        let used = |name: &str| folders.iter().any(|folder| folder == name) || pending(name);
+        self.unnamed = free_branch(&repo.branches, used);
         self.repo = Some(repo);
         self.look_for_folder(cx);
         cx.notify();
@@ -309,9 +302,26 @@ impl NewDialog {
         self.starts[self.start.read(cx).selected()]
     }
 
+    /// Whether the user leaves the name to the agent that starts there.
+    fn is_unnamed(&self, cx: &Context<Self>) -> bool {
+        matches!(self.started(cx), Start::Agent(_)) && self.typed(cx).is_empty()
+    }
+
+    /// The new worktree's branch, as far as it is known.
+    fn name(&self, cx: &Context<Self>) -> String {
+        if self.is_unnamed(cx) { self.unnamed.clone() } else { self.typed(cx) }
+    }
+
+    fn show_placeholder(&self, cx: &mut Context<Self>) {
+        let agent = matches!(self.started(cx), Start::Agent(_));
+        let says = if agent { BY_AGENT } else { BRANCH };
+        self.branch.update(cx, |field, cx| field.set_placeholder(says.into(), cx));
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.problem.clear();
         self.early = false;
+        self.show_placeholder(cx);
         self.look_for_folder(cx);
         cx.notify();
     }
@@ -320,7 +330,7 @@ impl NewDialog {
     /// the disk said that there is something.
     fn look_for_folder(&mut self, cx: &mut Context<Self>) {
         self.seq += 1;
-        let name = self.typed(cx);
+        let name = self.name(cx);
         let entries = self.repo.as_ref().map(|repo| repo.entries.clone()).unwrap_or_default();
         let main = entries.first().map_or(self.root.as_str(), |main| &main.path);
         self.folder = worktree_path(Path::new(main), &name).to_string_lossy().into_owned();
@@ -343,9 +353,9 @@ impl NewDialog {
         .detach();
     }
 
-    /// What the typed name leads to; `None` while that is not known, or for no name at all.
+    /// What its name leads to; `None` while that is not known, or for no name at all.
     fn leads_to(&self, cx: &Context<Self>) -> Option<Named<'_>> {
-        let name = self.typed(cx);
+        let name = self.name(cx);
         let repo = self.repo.as_ref().filter(|_| validate_branch_name(&name).is_none())?;
         Some(named(&repo.branches, &name))
     }
@@ -364,8 +374,10 @@ impl NewDialog {
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let field = self.branch.read(cx).focus_handle(cx);
-        let name = self.typed(cx);
-        if let Some(why) = validate_branch_name(&name) {
+        let (name, unnamed) = (self.name(cx), self.is_unnamed(cx));
+        // Its agent's is known once git answered.
+        let why = validate_branch_name(&name).filter(|_| !unnamed || self.repo.is_some());
+        if let Some(why) = why {
             return self.refuse(why, field, window, cx);
         }
         let make = match self.leads_to(cx) {
@@ -398,14 +410,16 @@ impl NewDialog {
             Make::From(base) => Some(base.full.clone()),
             Make::Local | Make::Remote(_) => None,
         };
-        let form = Form { branch, from, start: Some(start), message };
+        // Tried again, an unnamed one is free to become another.
+        let typed = if unnamed { String::new() } else { branch.clone() };
+        let form = Form { branch: typed, from, start: Some(start), message };
         self.close(window, cx);
         let (project, again) = (self.project.clone(), self.again);
         let _ = self.workspace.update(cx, |ws, cx| {
             if let Some(key) = again {
                 ws.drop_pending(key, cx);
             }
-            ws.create_worktree(project, folder, make, form, window, cx);
+            ws.create_worktree(project, folder, (branch, make), form, window, cx);
         });
     }
 
@@ -550,8 +564,8 @@ impl Workspace {
             Err(why) => return flash_refused(window, cx, why),
         };
         let title = format!("New worktree \u{b7} {}", visible_name(&project.name));
-        let (at, used, this) = ((id.to_owned(), root), self.tabs.used_names(), cx.weak_entity());
-        let dialog = cx.new(|cx| NewDialog::new(this, at, form, why, again, used, window, cx));
+        let (at, this) = ((id.to_owned(), root), cx.weak_entity());
+        let dialog = cx.new(|cx| NewDialog::new(this, at, form, why, again, window, cx));
         let focus = dialog.read(cx).branch.focus_handle(cx);
         let opts = CardOptions {
             title: title.into(),
@@ -570,7 +584,7 @@ impl Workspace {
         &mut self,
         id: String,
         folder: String,
-        make: Make,
+        (branch, make): (String, Make),
         form: Form,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -586,9 +600,10 @@ impl Workspace {
         if self.projects.kept.is_folded(&project) {
             self.fold_project(&id, cx);
         }
-        let (again, name) = (form.clone(), form.branch.clone());
+        let again = form.clone();
+        let unnamed = form.branch.is_empty();
         let begin = Begin {
-            name: name.clone(),
+            name: if unnamed { NEW_WORK.to_owned() } else { branch.clone() },
             folder,
             project: Some(project.folder.clone()),
             words: &WORDS,
@@ -602,9 +617,9 @@ impl Workspace {
             begin,
             move |git, watch| {
                 let new = match &make {
-                    Make::From(base) => NewBranch::From { name: &name, base },
-                    Make::Local => NewBranch::Local { name: &name },
-                    Make::Remote(remote) => NewBranch::Remote { name: &name, remote },
+                    Make::From(base) => NewBranch::From { name: &branch, base },
+                    Make::Local => NewBranch::Local { name: &branch },
+                    Make::Remote(remote) => NewBranch::Remote { name: &branch, remote },
                 };
                 git.add_worktree(&root, &new, watch)
             },
@@ -627,11 +642,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = visible_name(&new.branch);
+        let unnamed = form.branch.is_empty();
+        let name = if unnamed { NEW_WORK.to_owned() } else { visible_name(&new.branch) };
         if !self.projects.built.iter().any(|p| same_path(&p.folder, project, WINDOWS)) {
             return self.say(Message::news(name, format!("Created. {REMOVED}")), cx);
         }
         self.list_checkout(project, &new, cx);
+        // The user's own word for it is the branch; without one its agent names both.
+        let made = |kept: &mut Kept| {
+            let topic = kept.topic_mut(&new.path, WINDOWS);
+            *topic = Topic {
+                branch: unnamed.then(|| new.branch.clone()),
+                fixed: !unnamed,
+                ..Topic::default()
+            };
+        };
+        self.keep(|kept, _| made(kept), cx);
         let place = Place::here(project, &new.path);
         let stayed = self.stayed(stand);
         let start = form.start.unwrap_or(Start::Nothing);
@@ -850,6 +876,110 @@ mod tests {
             assert!(start.as_deref().is_some_and(|line| !line.contains("login")), "{start:?}");
             ws.close_pane(ws.active, window, cx);
         });
+    }
+
+    /// Where the user is, in words, and the branch checked out there.
+    fn called(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> (String, String) {
+        let [_, folder] = chosen(view, cx).unwrap();
+        let label = change(view, cx, |ws, _, cx| ws.place_label(ws.active, cx));
+        (label, plain(&folder, &["branch", "--show-current"]))
+    }
+
+    /// Without a branch name the worktree is "New work" until its agent says what it works on: that
+    /// is its name then, once, and its branch's. The user's own name stands over it.
+    #[gpui::test]
+    fn an_agent_names_its_worktree(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        real_repository(shop, true, cx);
+        let found = vec![(trunkr_core::agents::find("claude").unwrap(), "echo claude")];
+        cx.update(|cx| cx.set_global(Agents { found, looked_at: Some(trunkr_ui::mono_ms()) }));
+        let (view, cx) = on(shop, "claude", cx);
+        ask(&view, "", cx);
+        assert!(has(BY_AGENT, cx) && has("Folder shop.worktrees/work-1", cx), "{:?}", shown(cx));
+        enter(cx);
+        assert!(has(NEW_WORK, cx) && !has("work-1", cx), "{:?}", shown(cx));
+        until(&view, cx, all_made);
+        let agent = cx.update(|_, cx| view.read(cx).active);
+        change(&view, cx, |ws, _, cx| ws.converse(agent, "a", None, cx));
+        assert!(has(NEW_WORK, cx), "{:?}", shown(cx));
+        assert_eq!(called(&view, cx), ("Shop \u{b7} New work".into(), "work-1".into()));
+
+        let named = |ws: &Workspace| ws.projects.kept.topics[0].1.branch.is_none();
+        change(&view, cx, |ws, _, cx| ws.converse(agent, "a", Some("Fix the login"), cx));
+        until(&view, cx, named);
+        let (name, branch) = ("Shop \u{b7} Fix the login".to_owned(), "fix-the-login".to_owned());
+        assert_eq!(called(&view, cx), (name.clone(), branch.clone()));
+        let [_, folder] = chosen(&view, cx).unwrap();
+        assert_eq!(short(&folder), "shop.worktrees/work-1", "programs run in it");
+
+        // Neither a later title nor another agent changes it; its own word does.
+        change(&view, cx, |ws, _, cx| ws.converse(agent, "a", Some("Write the tests"), cx));
+        change(&view, cx, |ws, _, cx| ws.converse(agent, "b", Some("Cart"), cx));
+        assert_eq!(called(&view, cx), (name.clone(), branch.clone()));
+        change(&view, cx, |ws, _, cx| {
+            ws.converse(agent, "a", None, cx);
+            ws.name_pane_by(agent, "Login", "agent", Some("a"));
+            ws.follow_topics(cx);
+        });
+        assert_eq!(called(&view, cx), ("Shop \u{b7} Login".into(), branch));
+
+        // "Rename\u{2026}": the name in use to begin with, left alone it is nobody's, blank it is gone.
+        let rename = |typed: Option<&str>, cx: &mut VisualTestContext| {
+            change(&view, cx, |ws, window, cx| ws.ask_rename_checkout(&folder, window, cx));
+            assert_eq!(title(&view, cx).as_deref(), Some("Rename worktree"));
+            if let Some(typed) = typed {
+                cx.simulate_keystrokes("backspace");
+                cx.simulate_input(typed);
+            }
+            enter(cx);
+            called(&view, cx).0
+        };
+        assert_eq!(rename(None, cx), "Shop \u{b7} Login");
+        change(&view, cx, |ws, _, _| assert!(ws.projects.kept.names.is_empty()));
+        assert_eq!(rename(Some("Mine"), cx), "Shop \u{b7} Mine");
+        assert_eq!(rename(Some(""), cx), "Shop \u{b7} Login");
+
+        // The folder is still called work-1. Nothing starts without a name but an agent.
+        ask(&view, "", cx);
+        assert!(has("Folder shop.worktrees/work-2", cx), "{:?}", shown(cx));
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| config::update(cx, |c| with_ui(c, LAST, NOTHING)));
+        ask(&view, "", cx);
+        assert!(has(BRANCH, cx) && !has(BY_AGENT, cx), "{:?}", shown(cx));
+        enter(cx);
+        assert!(has("Enter a branch name", cx), "{:?}", shown(cx));
+        cx.simulate_keystrokes("escape");
+        change(&view, cx, |ws, window, cx| ws.close_pane(agent, window, cx));
+    }
+
+    /// A branch the user typed is the worktree's name: no agent changes either. One made elsewhere
+    /// takes the name of its first agent, and keeps its branch.
+    #[gpui::test]
+    fn a_branch_that_has_a_name_keeps_it(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&root, ["shop"]);
+        real_repository(shop, true, cx);
+        let (view, cx) = on(shop, TERMINAL, cx);
+        ask(&view, "fix/login", cx);
+        enter(cx);
+        until(&view, cx, all_made);
+        change(&view, cx, |ws, _, cx| ws.converse(ws.active, "a", Some("Cart"), cx));
+        assert_eq!(called(&view, cx), ("Shop \u{b7} fix/login".into(), "fix/login".into()));
+
+        plain(shop, &["worktree", "add", "-q", "-b", "theirs", "../theirs"]);
+        let theirs = Path::new(shop).with_file_name("theirs").to_string_lossy().into_owned();
+        change(&view, cx, |ws, window, cx| {
+            let launch = PaneLaunch { cwd: Some(theirs.clone().into()), ..PaneLaunch::default() };
+            ws.open_tab_at(launch, None, window, cx);
+            // Before git listed it.
+            ws.converse(ws.active, "b", Some("Search"), cx);
+            ws.look_at_projects(cx);
+        });
+        let listed = |ws: &Workspace| ws.projects.built[0].checkouts.len() == 3;
+        until(&view, cx, listed);
+        assert_eq!(called(&view, cx), ("Shop \u{b7} Search".into(), "theirs".into()));
+        change(&view, cx, |ws, window, cx| ws.close_pane(ws.active, window, cx));
     }
 
     /// The branch a new one starts from is found by typing, with the app's own keys.

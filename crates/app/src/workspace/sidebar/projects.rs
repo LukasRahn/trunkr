@@ -314,7 +314,8 @@ impl Workspace {
                 folds: (!below.is_empty()).then_some(folded),
                 chosen: chosen == Some(c),
                 probed: chosen == Some(c) && (folded || !self.lists_active(panes_in(c))),
-                panes: if folded { panes_in(c) } else { &[] },
+                // One whose agent has yet to say what it does shows that it is at work.
+                panes: if folded || checkout.waits { panes_in(c) } else { &[] },
             };
             rows.push(self.checkout_row((at, c), line, rail, cx));
             if !folded {
@@ -1120,12 +1121,12 @@ mod tests {
         draw(cx);
         change(&view, cx, |ws, window, cx| ws.open_block_pane(Block::Files, window, cx));
         change(&view, cx, |ws, window, cx| {
-            assert_eq!(ws.row_label(ws.active, cx), Block::Files.name());
+            assert_eq!(ws.pane_label(ws.active, cx), Block::Files.name());
             ws.close_pane(1, window, cx);
         });
         cx.update(|_, cx| {
             let ws = view.read(cx);
-            assert_eq!(ws.row_title(0, &ws.panes_in_tab(0), cx), Block::Files.name());
+            assert_eq!(ws.tab_label(0, cx), Block::Files.name());
         });
     }
 }

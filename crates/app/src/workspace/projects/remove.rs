@@ -299,7 +299,7 @@ impl Workspace {
         let Some(pane) = used.into_iter().map(|(pane, _)| pane).min() else { return false };
         let line = format!(
             "\u{201c}{}\u{201d} still works in this folder",
-            visible_name(&self.name_or_terminal(pane))
+            visible_name(&self.pane_label(pane, cx))
         );
         let said = Message::failed(target.name.clone(), line);
         let show = move |ws: &mut Self, window: &mut Window, cx: &mut Context<Self>| {

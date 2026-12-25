@@ -179,7 +179,7 @@ impl Workspace {
     pub(super) fn put(&mut self, m: Message, cx: &mut Context<Self>) -> u64 {
         let now = mono_ms();
         let place = match &m.target {
-            Target::Pane(leaf) => layout::pane_of(leaf).map(|id| self.place_label(id)),
+            Target::Pane(leaf) => layout::pane_of(leaf).map(|id| self.place_label(id, cx)),
             _ => None,
         };
         let place = place.unwrap_or_default();
@@ -226,7 +226,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let now = mono_ms();
-        let (title, place) = (self.name_or_terminal(id), self.place_label(id));
+        let (title, place) = (self.pane_label(id, cx).to_string(), self.place_label(id, cx));
         let leaf = layout::leaf_id(id);
         let target = Target::Pane(leaf.clone());
         let bell = &mut self.messages.bell;
@@ -257,11 +257,6 @@ impl Workspace {
             body: line.into(),
             actions: Vec::new(),
         });
-    }
-
-    pub(super) fn name_or_terminal(&self, id: PaneId) -> String {
-        let name = self.pane_label(id);
-        if name.is_empty() { "Terminal".into() } else { name.to_string() }
     }
 
     /// A tab with `panes` panes closed: a layout is worth an Undo, a single pane is not. The
@@ -715,7 +710,7 @@ impl Workspace {
             let kind = self.pulse_of(id, cx).and_then(|info| wait_kind_of(Some(&info)));
             let line = || kind.map_or(AgentState::NeedsYou.word(), |kind| kind.text()).to_owned();
             let line = self.limit_line(id).unwrap_or_else(line);
-            let said = (self.name_or_terminal(id), line, self.place_label(id));
+            let said = (self.pane_label(id, cx).to_string(), line, self.place_label(id, cx));
             let target = Target::Pane(layout::leaf_id(id));
             let held = self.held_ms(id, now).unwrap_or(0);
             items.push(row(Kind::NeedsYou, target, said, held, false));

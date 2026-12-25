@@ -357,6 +357,7 @@ impl Workspace {
             self.tell_git_panel(cx);
             cx.notify();
         }
+        self.follow_topics(cx);
     }
 
     /// The worktrees git lists for `root` take its trust, each after a look at its own git files

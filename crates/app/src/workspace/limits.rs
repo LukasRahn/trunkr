@@ -257,7 +257,7 @@ impl Workspace {
             self.account_full(pane, hit, cx);
             if !waits {
                 let line = format!("Limit reached. {}", reset_line(hit.until, epoch_now_ms()));
-                self.tell_limit(pane, self.name_or_terminal(pane), line, window, cx);
+                self.tell_limit(pane, self.pane_label(pane, cx).to_string(), line, window, cx);
             }
         }
         self.keep_blinking(window, cx);

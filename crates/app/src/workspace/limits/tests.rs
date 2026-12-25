@@ -253,7 +253,7 @@ fn a_limit_of_one_of_several_codex_holds_no_pane(cx: &mut TestAppContext) {
     end(&other, None);
     hears(&view, "state=done", "shop", cx);
     let mut said = cx.update(|_, cx| view.read(cx).messages());
-    let name = cx.update(|_, cx| view.read(cx).name_or_terminal(2));
+    let name = cx.update(|_, cx| view.read(cx).pane_label(2, cx).to_string());
     said.sort();
     let mut both = [("Codex limit reached".to_owned(), resets), (name, "Done".to_owned())];
     both.sort();
