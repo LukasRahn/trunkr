@@ -59,6 +59,8 @@ const SAID: Duration = Duration::from_secs(2);
 const LOOK: Duration = Duration::from_secs(2);
 /// The room a card gets under its line: what it takes with a text of many lines.
 const CARD_ROOM: f32 = 220.0;
+/// How wide it is at least: its three buttons side by side.
+const CARD_LEAST: f32 = 240.0;
 /// Of a note's text its row in the list shows no more.
 const SHORT: usize = 60;
 /// The most files a request names.
@@ -469,8 +471,8 @@ impl DiffDoc {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (list, height) = (self.list.0.borrow().base_handle.clone(), self.rows_at.get());
-        let height = f32::from(height.size.height);
+        let (list, rows_at) = (self.list.0.borrow().base_handle.clone(), self.rows_at.get());
+        let (width, height) = (f32::from(rows_at.size.width), f32::from(rows_at.size.height));
         let card = self.noted.card.as_mut()?;
         if std::mem::take(&mut card.wants_keys) {
             window.focus(&card.area.focus_handle(cx), cx);
@@ -512,6 +514,12 @@ impl DiffDoc {
             .child(div().flex_1().min_w(px(0.0)).truncate().children(said))
             .child(cancel)
             .child(Tip::new("note-save-tip", key, save));
+        // Beside the line numbers, over them where the document is narrow.
+        let left = columns.map_or(tokens::SPACE_MD, |columns| f32::from(columns.gutter));
+        let (left, right) = match width == 0.0 || width - left - tokens::SPACE_XL >= CARD_LEAST {
+            true => (left, tokens::SPACE_XL),
+            false => (tokens::SPACE_SM, tokens::SPACE_SM),
+        };
         let box_ = div()
             .id("diff-card")
             .debug_selector(|| "diff-card".into())
@@ -521,8 +529,8 @@ impl DiffDoc {
             // What lies under it is not pressed, and a press on it leaves it the keyboard.
             .occlude()
             .absolute()
-            .left(columns.map_or(px(tokens::SPACE_MD), |columns| columns.gutter))
-            .right(px(tokens::SPACE_XL))
+            .left(px(left))
+            .right(px(right))
             .max_w(px(560.0))
             .flex()
             .flex_col()
@@ -719,6 +727,7 @@ impl GitPanel {
         let strip = div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
             .gap(px(tokens::SPACE_XS))
             // The count stands under the path in the head.
