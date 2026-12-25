@@ -479,11 +479,18 @@ impl Workspace {
         }
     }
 
-    /// Whether an agent works in the checkout on `root`.
+    /// Whether an agent works in the checkout on `root`. Where git has not told a pane's repository
+    /// (yet), its folder decides.
     pub(crate) fn agent_works_in(&self, root: &str, cx: &App) -> bool {
+        let here = |id: PaneId, pane: &super::Pane| match pane.git.root() {
+            Some(at) => same_path(at, root, cfg!(windows)),
+            None => {
+                let folder = self.pane_folder(id).filter(|_| pane.launch.ssh.is_none());
+                folder.is_some_and(|at| inside(&at.to_string_lossy(), root, cfg!(windows)))
+            }
+        };
         self.panes.iter().any(|(&id, pane)| {
-            pane.git.root().is_some_and(|at| same_path(at, root, cfg!(windows)))
-                && self.pane_state(id, cx) == Some(AgentState::Working)
+            self.pane_state(id, cx) == Some(AgentState::Working) && here(id, pane)
         })
     }
 
@@ -647,10 +654,13 @@ mod tests {
     use super::*;
     use crate::workspace::ShowSideTab;
     use crate::workspace::projects::tests::{change, folders, tab, window};
+    use crate::workspace::pulse::tests::set_status;
+    use crate::workspace::ssh_exit::wait_until_ended;
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
     use serde_json::json;
     use std::sync::Mutex;
     use trunkr_git::run::{Call, Failed, Output};
+    use trunkr_pulse::Status;
 
     type Calls = Arc<Mutex<Vec<String>>>;
 
@@ -1249,6 +1259,64 @@ mod tests {
         draw(cx);
         click("menu-row-0", cx);
         assert_eq!(git(shop, &["branch", "--format=%(refname:short)"]), "main");
+    }
+
+    /// A switch changes the files under an agent at work, and leaves commits no branch has: both only
+    /// after a question.
+    #[gpui::test]
+    fn a_switch_asks_while_an_agent_works_and_before_commits_are_lost(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        git(shop, &["branch", "login"]);
+        let (view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        let on = || git(shop, &["branch", "--show-current"]);
+        let pick = |branch: &'static str, cx: &mut VisualTestContext| {
+            click("git-branch", cx);
+            click(branch, cx);
+        };
+        let (main, login) = ("git-branch-refs/heads/main", "git-branch-refs/heads/login");
+        // The end of the pane's own program would end the state too.
+        wait_until_ended(&view, cx);
+        set_status(&view, 1, Status::Working, cx);
+        // At work in another repository, then here: once git told so, and before it did.
+        pick(login, cx);
+        assert_eq!((question(cx), on().as_str()), (None, "login"));
+        pick(main, cx);
+        change(&view, cx, |ws, _, cx| ws.pane_reported_cwd(1, Path::new(shop), cx));
+        draw(cx);
+        for told in [true, false] {
+            if !told {
+                change(&view, cx, |ws, _, _| ws.panes.get_mut(&1).unwrap().git.root = None);
+            }
+            assert_eq!(cx.update(|_, cx| view.read(cx).panes[&1].git.root().is_some()), told);
+            pick(login, cx);
+            assert_eq!(question(cx).as_deref(), Some("An agent is working here"));
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            assert_eq!((question(cx), on().as_str()), (None, "main"));
+        }
+        pick(login, cx);
+        click("button:dialog-choice-1", cx);
+        assert_eq!((question(cx), on().as_str()), (None, "login"));
+        set_status(&view, 1, Status::Idle, cx);
+        pick(main, cx);
+        assert_eq!((question(cx), on().as_str()), (None, "main"));
+
+        git(shop, &["checkout", "-q", "--detach"]);
+        commit(shop, "a.txt", "b\n", "On no branch");
+        let adrift = head(shop);
+        look_again(&view, cx);
+        pick(main, cx);
+        assert_eq!(question(cx).as_deref(), Some("These commits are on no branch"));
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert_eq!((question(cx), head(shop)), (None, adrift.clone()));
+        pick(main, cx);
+        click("button:dialog-choice-1", cx);
+        assert_eq!((question(cx), on().as_str()), (None, "main"));
+        assert_ne!(head(shop), adrift);
     }
 
     /// Everything is put aside with one item and comes back with another, and a dropped one with the
