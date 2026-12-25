@@ -697,7 +697,8 @@ impl SettingsPanel {
         crate::config::confirm_typed(cx, &self.shown_start, &typed);
     }
 
-    /// The pages listed: Agent tools and Port forwards in a build with them, Sync where its service runs, Admin only for an admin (the server checks every call anyway).
+    /// The pages listed: Agent tools and Port forwards in a build with them, Sync where its
+    /// service runs, Admin only for an admin (the server checks every call anyway).
     pub(super) fn cats(cx: &App) -> Vec<Cat> {
         let flags = Flags::this_build();
         let admin = crate::account::state(cx).is_admin;

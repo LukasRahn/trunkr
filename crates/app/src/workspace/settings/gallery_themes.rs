@@ -411,7 +411,6 @@ fn installed_row(
         // Why its last update failed, here where it was clicked.
         note: state.cloned().flatten().map(|why| (why, t.warning)),
         lead: listed.map(|e| picture(&e.preview, 96.0).into_any_element()),
-        ..Row::default()
     };
     row.draw(ctrl.children(remove), t)
 }
