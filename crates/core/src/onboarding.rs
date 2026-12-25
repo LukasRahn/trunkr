@@ -839,7 +839,7 @@ mod tests {
             ]
         );
         // The mouse-driven steps and the bookends teach no chord; every other step does one.
-        let no_keys = ["welcome", "layout", "git", "agents", "finish"];
+        let no_keys = ["welcome", "layout", "agents", "finish"];
         for s in &steps {
             assert!(!s.title.is_empty() && !s.body.is_empty());
             // One short line, two at most on the 360 px card: ~200 characters read as a wall of
@@ -857,7 +857,7 @@ mod tests {
             assert!(layout.body.contains(term), "{term}");
         }
         let git = by_id(&steps, "git");
-        for term in ["header", "branches", "worktrees"] {
+        for term in ["changed", "staged", "committed"] {
             assert!(git.body.contains(term), "{term}");
         }
         assert!(!by_id(&steps, "settings").body.contains("Knowledge"));
@@ -893,7 +893,7 @@ mod tests {
                 Pane,
                 Sidebar,
                 Center,
-                Pane,
+                PanelButton,
                 Pane,
                 PanelButton,
                 SettingsNav,

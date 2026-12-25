@@ -181,7 +181,7 @@ struct Bar {
 }
 
 impl Bar {
-    /// `content`, which scrolls by the handle, with the bar beside it while it overflows.
+    /// `inside`, which scrolls by the handle, with the bar beside it while it overflows.
     fn beside(self, inside: impl IntoElement, window: &mut Window, cx: &mut App) -> AnyElement {
         let t = self.t;
         let handle = self.handle.clone();
@@ -294,7 +294,61 @@ impl Bar {
 
 #[cfg(test)]
 mod tests {
-    use super::{offset_for_thumb, page, thumb_metrics};
+    use super::*;
+    use gpui::{Context, Modifiers, TestAppContext};
+    use std::{cell::Cell, rc::Rc};
+
+    struct List {
+        handle: UniformListScrollHandle,
+        /// The rows made last.
+        made: Rc<Cell<(usize, usize)>>,
+    }
+
+    impl Render for List {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let made = self.made.clone();
+            let row = |_| div().h(px(20.0)).child("row").into_any_element();
+            div().size_full().child(UniformScroll::new(
+                "list",
+                &self.handle,
+                5000,
+                move |rows, _, _| {
+                    // The list makes its first row alone to measure it.
+                    if rows.len() > 1 {
+                        made.set((rows.start, rows.end));
+                    }
+                    rows.map(row).collect()
+                },
+            ))
+        }
+    }
+
+    /// Of thousands of rows only those in view are made, and the bar beside them moves them.
+    #[gpui::test]
+    fn a_long_list_makes_the_rows_in_view(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let made = Rc::new(Cell::default());
+        let list = List { handle: UniformListScrollHandle::new(), made: made.clone() };
+        let (_, cx) = cx.add_window_view(|_, _| list);
+        cx.simulate_resize(gpui::size(px(200.0), px(200.0)));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        draw(cx);
+        let (first, last) = made.get();
+        assert!(first == 0 && (10..20).contains(&last), "{first}..{last}");
+        // Under the thumb: a page down.
+        let gutter = gpui::point(px(200.0 - GUTTER / 2.0), px(190.0));
+        cx.simulate_click(gutter, Modifiers::none());
+        draw(cx);
+        assert_eq!(made.get().0, 10);
+    }
 
     #[test]
     fn the_thumb_shows_the_visible_part() {
