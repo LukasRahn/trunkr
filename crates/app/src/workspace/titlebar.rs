@@ -504,7 +504,8 @@ impl Workspace {
             Some(_) => quit_question(self.live_outside_holders(cx), &[]).map(|s| format!(" {s}")),
             None => None,
         };
-        let ending = ending.unwrap_or_default();
+        let pending = self.with_pending(None).map(|line| format!(" {line}"));
+        let ending = ending.unwrap_or_default() + &pending.unwrap_or_default();
         Some(format!("Update{version} is ready. {body}{ending}{lost} Continue?"))
     }
 

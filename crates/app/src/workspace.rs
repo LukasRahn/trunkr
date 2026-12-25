@@ -48,6 +48,7 @@ mod titlebar;
 mod worktrees;
 
 pub(crate) use memory::bindings as memory_bindings;
+pub(crate) use projects::bindings as project_bindings;
 pub use settings::{OpenSettings, bindings as settings_bindings};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
 
@@ -151,10 +152,9 @@ pub struct SetFrameSize {
     pub size: String,
 }
 
-// Home (#14), the workspaces with their wizard (#15) and the Ctrl+K picker (#16) reach each other
-// through these actions, so none calls into another's module. Each handler comes with its issue;
-// until then the action does nothing.
-actions!(workspace, [OpenHome, NewWorkspace]);
+// Home, the projects and the Ctrl+K picker reach each other through these actions, so none calls
+// into another's module.
+actions!(workspace, [OpenHome, AddProject, CloneRepository]);
 
 /// Opens the Ctrl+K picker (#16), its field filled with `query` (Home's SSH action passes `@`).
 #[derive(Clone, Default, PartialEq, Deserialize, JsonSchema, Action)]
@@ -1016,7 +1016,8 @@ impl Workspace {
         // (#809).
         let end = keep == KeepTerminals::Never;
         let ending = if end { running } else { running - kept };
-        let Some(body) = quit_question(ending, &unsaved).filter(|_| !self.quit.under_way) else {
+        let body = self.with_pending(quit_question(ending, &unsaved));
+        let Some(body) = body.filter(|_| !self.quit.under_way) else {
             self.quit_now(end, cx);
             return true;
         };
@@ -1100,6 +1101,7 @@ impl Workspace {
     /// Writes the session now, on this thread: the app is about to end.
     fn flush(&mut self, cx: &mut Context<Self>) {
         self.finish_starts();
+        self.quit_pending();
         // #765: the panes' programs run on in their holders, whatever ends the panes now.
         if let Some(holders) = self.launcher.holders() {
             holders.keep();
@@ -2648,7 +2650,8 @@ impl Workspace {
             .on_action(cx.listener(Self::new_agent))
             .on_action(cx.listener(Self::open_prompts))
             .on_action(cx.listener(Self::new_workspace_pane))
-            .on_action(cx.listener(Self::new_workspace))
+            .on_action(cx.listener(Self::add_project))
+            .on_action(cx.listener(Self::clone_repository))
             .on_action(cx.listener(Self::edit_workspace))
             .on_action(cx.listener(Self::split_right))
             .on_action(cx.listener(Self::split_down))

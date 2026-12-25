@@ -416,6 +416,7 @@ fn bind_all_keys(cx: &mut App) {
     cx.bind_keys(sftp::column_bindings());
     cx.bind_keys(sftp::editor_bindings());
     cx.bind_keys(workspace::memory_bindings());
+    cx.bind_keys(workspace::project_bindings());
     cx.bind_keys(settings);
     cx.bind_keys(workspace::onboarding::bindings());
     if cfg!(target_os = "macos") {

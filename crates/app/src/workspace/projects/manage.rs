@@ -7,11 +7,10 @@ use std::rc::Rc;
 
 use gpui::{Context, PathPromptOptions, Window};
 use serde_json::Value;
-use trunkr_core::clock::epoch_now_ms;
 use trunkr_core::path_links::{is_network_path, remap_path};
 use trunkr_core::projects::{self, GitState, Place, Project, checkout_name};
 use trunkr_core::sftp::visible_name;
-use trunkr_core::workspaces::{self, MAX_WORKSPACES};
+use trunkr_core::workspaces;
 use trunkr_core::{home::same_path, layout::PaneId};
 use trunkr_git::service::{Git, PaneRoot, Trust};
 use trunkr_ui::{CheckText, PromptOptions, confirm, flash, flash_refused, prompt};
@@ -21,7 +20,7 @@ use super::watch::is_whole;
 use crate::config::{self, AppConfig};
 use crate::workspace::Workspace;
 use crate::workspace::git::ask_trust;
-use crate::workspace::saved::{names, new_id};
+use crate::workspace::saved::names;
 
 const REMOVED: &str = "This project was removed";
 
@@ -47,7 +46,7 @@ impl Workspace {
     }
 
     /// The user vouched for the repository on `folder`, the one the question was about.
-    fn trust_project(
+    pub(super) fn trust_project(
         &mut self,
         id: &str,
         folder: String,
@@ -402,24 +401,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(folder) = self.addable_folder(pane) else { return };
-        let Some(config) = cx.try_global::<AppConfig>().map(|c| &c.0.config) else { return };
-        let taken = names(config, None);
-        if taken.len() >= MAX_WORKSPACES {
-            let full = format!("At most {MAX_WORKSPACES} projects and saved tabs");
-            return flash_refused(window, cx, full);
-        }
-        let last = Path::new(&folder).file_name().map(|name| name.to_string_lossy().into_owned());
-        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-        // A drive has no name of its own.
-        let name = projects::free_name(last.as_deref().unwrap_or(&folder), &taken);
-        let id = new_id();
-        let now = epoch_now_ms();
-        let entry = workspaces::new_workspace(&id, &name, &folder, (1, 1), now, None, None, None);
-        let open = self.open_workspaces();
-        config::update(cx, |c| workspaces::upsert(c, &entry, MAX_WORKSPACES, &open));
-        self.refresh_projects(cx);
-        self.look_at_project(&folder, true, cx);
-        cx.notify();
+        self.add_projects(vec![folder], window, cx);
     }
 
     /// The root git works in for project `id`: only a repository the user trusted has one here.

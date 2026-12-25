@@ -35,12 +35,14 @@ use trunkr_ui::{
 };
 
 use super::sidebar::{BUTTON, ROW, nav_button, swap};
-use super::{NewWorkspace, OpenFolder, OpenHome, OpenPicker, Workspace};
+use super::{AddProject, CloneRepository, OpenFolder, OpenHome, OpenPicker, Workspace};
 use crate::config::{self, AppConfig};
 use crate::icons::{self, icon};
 use trunkr_core::clock::epoch_now_ms;
 
 mod calendar;
+
+pub(super) use calendar::worked_folders;
 
 /// How many recent folders the column lists, and how many the config keeps (`addRecent`).
 const RECENTS: usize = 20;
@@ -638,7 +640,9 @@ impl Home {
         }
         let row = |id, glyph, label, sub| action_row(id, glyph, label, sub, false, t);
         let add = row("add-project", icons::PLUS, "Add project", "A folder on this PC")
-            .on_click(ask(NewWorkspace));
+            .on_click(ask(AddProject));
+        let clone = row("clone", icons::BRANCH, "Clone repository", "From an address")
+            .on_click(ask(CloneRepository));
         let terminal = row("terminal", icons::SHELL, "Empty terminal", "In your home folder")
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.in_window(|ws, window, cx| ws.new_tab_in(None, window, cx), window, cx)
@@ -648,6 +652,7 @@ impl Home {
             .on_click(ask(OpenPicker { query: "@".into() }));
         let actions = actions
             .child(hovering("add-project", add, action_look(t)))
+            .child(hovering("clone", clone, action_look(t)))
             .child(hovering("terminal", terminal, action_look(t)))
             .child(hovering("ssh", ssh, action_look(t)));
         // A short window scrolls the column, with the slim bar.

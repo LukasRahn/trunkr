@@ -9,8 +9,9 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    Action, AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, MouseButton,
-    MouseDownEvent, Pixels, Point, SharedString, Stateful, Window, div, prelude::*, px,
+    Action, AnyElement, App, Bounds, ClickEvent, Context, Div, ExternalPaths, FontWeight,
+    MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, Window, div, prelude::*,
+    px,
 };
 use trunkr_account::AuthStatus;
 use trunkr_account::copy::SyncShown;
@@ -217,7 +218,7 @@ impl Workspace {
                 .child(super::onboarding::probe(&self.onboarding.spots.account))
                 .child(account_button(&t, cx)),
         );
-        rail_card(&t, cx)
+        takes_folders(rail_card(&t, cx), &t, cx)
             .child(super::onboarding::probe(&self.onboarding.spots.sidebar))
             .child(div().flex_1().min_h(px(0.0)).child(list))
             .child(foot)
@@ -232,7 +233,7 @@ impl Workspace {
             .children(self.hidden_rows(&tabs, &t, cx));
         let scroll = &self.block_panes.scroll;
         let list = trunkr_ui::ScrollArea::new("block-workspaces", scroll).child(rows);
-        rail_card(&t, cx).child(div().flex_1().min_h(px(0.0)).child(list))
+        takes_folders(rail_card(&t, cx), &t, cx).child(div().flex_1().min_h(px(0.0)).child(list))
     }
 
     fn panes_by_tab(&self) -> Vec<Vec<PaneId>> {
@@ -804,6 +805,14 @@ fn rail_card(t: &ChromeTheme, cx: &App) -> Div {
             let corners = gpui::Corners::all(trunkr_ui::rpx(CARD_RADIUS));
             trunkr_ui::fill_layer(fill, corners).debug_selector(|| "sidebar-fill".into())
         }))
+}
+
+/// `card` lights up under folders from the system's file manager and takes them as projects.
+fn takes_folders(card: Div, t: &ChromeTheme, cx: &mut Context<Workspace>) -> Div {
+    let over = hsla(t.hover);
+    card.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(over)).on_drop(
+        cx.listener(|ws, paths: &ExternalPaths, window, cx| ws.drop_folders(paths, window, cx)),
+    )
 }
 
 /// The account button: avatar · name · one status line · ▾, at the foot of the sidebar. A click
