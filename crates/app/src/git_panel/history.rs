@@ -654,8 +654,12 @@ impl History {
     fn pick(&mut self, at: usize, pause: Duration, cx: &mut Context<Self>) {
         let (Some(here), Some(read)) = (&self.here, &self.listed.read) else { return };
         let Some(commit) = read.commits.get(at).cloned() else { return };
-        // The changes show with the first one.
-        let row = if at == 0 { 0 } else { at + read.above() };
+        // The changes show with the first one, and the line under the list with the last.
+        let row = match at {
+            0 => 0,
+            _ if at + 1 == read.commits.len() => read.count() - 1,
+            _ => at + read.above(),
+        };
         self.listed.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         cx.notify();
         if self
