@@ -25,7 +25,7 @@ use trunkr_core::placement::Align;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::checks::{Check, Job, Log, State, TOLD, Tally, duration, failures};
 use trunkr_git::github::{
-    Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, Shown, Stage, Trouble, Way,
+    Ask, Blank, Found, Gh, Merge, Moves, New, Pace, PullRequest, Shown, Stage, Taken, Trouble, Way,
     installed,
 };
 use trunkr_git::graph::Oid;
@@ -667,9 +667,14 @@ impl PullRequests {
         if self.kept.get(&key).is_none_or(|kept| kept.does.is_some()) {
             return;
         }
-        let (said, began) = (format!("Merged #{}", pull.number), mono_ms());
+        let (number, began) = (pull.number, mono_ms());
         let work = move |gh: &Gh| gh.merge(&pull, way);
-        self.start(key, Does::Merge, "Merge", cx, work, move |_, _, (), here, cx| {
+        self.start(key, Does::Merge, "Merge", cx, work, move |_, _, taken, here, cx| {
+            let said = match taken {
+                Taken::Merged => format!("Merged #{number}"),
+                Taken::Queued => format!("Sent #{number} to the merge queue"),
+                Taken::Sent => format!("Sent #{number} to GitHub"),
+            };
             cx.emit(PullOut::Worked { what: "Pull request", said, began, here })
         });
     }
