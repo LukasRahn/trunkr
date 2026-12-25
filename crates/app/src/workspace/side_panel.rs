@@ -1,12 +1,12 @@
-//! The right side panel with its tabs Git, Files and Memory, and the documents (#1215): a file or a
-//! note a tab opened, drawn over the panes while it is in front. The tab underneath stays active and
+//! The right side panel with its tabs Git, Files and Memory, and the documents (#1215): a diff, a
+//! file or a note a tab opened, drawn over the panes while it is in front. The tab underneath stays active and
 //! running, as under Home. The panel shows the checkout the user is in, whichever of its panes is
 //! active; for a tab of no project its active pane's folder.
 //!
-//! A tab with a document is mounted with [`Workspace::mount_side_tab`]: its view implements
-//! [`SideTabView`] and reports the document with [`DocEvent`]. What it shows and when its document
-//! closes stay with it; this module only knows which documents are open and which one is in front
-//! ([`trunkr_core::doc_tabs`]). One without is mounted with [`Workspace::mount_plain_tab`].
+//! A tab is mounted with [`Workspace::mount_side_tab`]: its view implements [`SideTabView`] and
+//! reports its document with [`DocEvent`]. What it shows and when its document closes stay with it;
+//! this module only knows which documents are open and which one is in front
+//! ([`trunkr_core::doc_tabs`]).
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -87,9 +87,10 @@ impl SideTab {
         }
     }
 
-    /// The tab a document is from: a note from Memory, a file from Files.
+    /// The tab a document is from.
     fn of(kind: DocKind) -> SideTab {
         match kind {
+            DocKind::Diff => SideTab::Git,
             DocKind::Note => SideTab::Memory,
             DocKind::File => SideTab::Files,
         }
@@ -136,9 +137,12 @@ pub struct SideContext {
     pub files: Option<String>,
     /// What Git shows; the other tabs are not told.
     pub git: GitWhere,
+    /// Git's diff is in front of the panes: it is read on while the panel is shut. The other tabs
+    /// are not told either.
+    pub diff: bool,
 }
 
-/// The view of a side tab with a document: it draws the panel's body and owns the document.
+/// The view of a side tab: it draws the panel's body and owns the tab's document.
 pub trait SideTabView: Render + EventEmitter<DocEvent> {
     /// The open document's view, drawn over the panes while it is in front.
     fn doc_view(&self) -> AnyView;
@@ -160,7 +164,7 @@ struct Mount {
     tab: SideTab,
     view: AnyView,
     set_context: SetContext,
-    doc: Option<MountedDoc>,
+    doc: MountedDoc,
 }
 
 /// The way to a mounted tab's document.
@@ -283,7 +287,7 @@ impl SidePanel {
     }
 
     fn mounted_doc(&self, kind: DocKind) -> Option<&MountedDoc> {
-        self.mount(SideTab::of(kind))?.doc.as_ref()
+        Some(&self.mount(SideTab::of(kind))?.doc)
     }
 }
 
@@ -315,7 +319,7 @@ impl Workspace {
                 };
                 this.doc_effects(kind, doc, window, cx);
             });
-        let (a, b, c) = (view.clone(), view.clone(), view.clone());
+        let (a, b, c, tell) = (view.clone(), view.clone(), view.clone(), view.clone());
         let doc = MountedDoc {
             view: Box::new(move |cx: &App| a.read(cx).doc_view()),
             focus: Box::new(move |cx: &App| b.read(cx).doc_focus(cx)),
@@ -324,33 +328,10 @@ impl Workspace {
             }),
             _events: events,
         };
-        self.mount(SideTab::of(kind), view, V::set_context, Some(doc), cx);
-    }
-
-    /// Hangs `view` on the right panel as `tab`, which opens no document. `told` hears what to look
-    /// at.
-    pub fn mount_plain_tab<V: Render>(
-        &mut self,
-        tab: SideTab,
-        view: Entity<V>,
-        told: impl Fn(&mut V, &SideContext, &mut Window, &mut Context<V>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        self.mount(tab, view, told, None, cx);
-    }
-
-    fn mount<V: Render>(
-        &mut self,
-        tab: SideTab,
-        view: Entity<V>,
-        told: impl Fn(&mut V, &SideContext, &mut Window, &mut Context<V>) + 'static,
-        doc: Option<MountedDoc>,
-        cx: &mut Context<Self>,
-    ) {
-        let tell = view.clone();
         let set_context = move |context: &SideContext, window: &mut Window, cx: &mut App| {
-            tell.update(cx, |v, cx| told(v, context, window, cx))
+            tell.update(cx, |v, cx| v.set_context(context, window, cx))
         };
+        let tab = SideTab::of(kind);
         let mount = Mount { tab, view: view.into(), set_context: Box::new(set_context), doc };
         self.side.mounts.retain(|m| m.tab != tab);
         self.side.told.remove(&tab);
@@ -558,6 +539,8 @@ impl Workspace {
     /// What `tab` is to look at now.
     pub(super) fn side_context(&self, tab: SideTab) -> SideContext {
         let shown = self.side.drawn.contains(&tab) && self.page.is_none();
+        let diff = self.side.front() == Some(DocKind::Diff) && self.page.is_none();
+        let diff = diff && tab == SideTab::Git;
         let open = self.tabs.count() > 0;
         // A block pane has no folder: the terminal beside it speaks (#940).
         let at = self.context_pane();
@@ -579,6 +562,7 @@ impl Workspace {
                     false => account,
                 },
                 git,
+                diff,
             };
         }
         let leaf_cwd = self.tabs.leaf(at).filter(|_| open).and_then(|l| l.get("cwd"));
@@ -590,6 +574,7 @@ impl Workspace {
             account,
             files: self.files_id(at).filter(|_| open),
             git,
+            diff,
         }
     }
 

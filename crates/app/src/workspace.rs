@@ -878,8 +878,7 @@ impl Workspace {
         let workspace = cx.weak_entity();
         let git = cx.new(|cx| crate::git_panel::GitPanel::new(workspace.clone(), window, cx));
         self.git_panel = Some(git.clone());
-        let told = crate::git_panel::GitPanel::set_context;
-        self.mount_plain_tab(side_panel::SideTab::Git, git, told, cx);
+        self.mount_side_tab(DocKind::Diff, git, window, cx);
         let memory = cx.new(|cx| memory::MemoryPanel::new(workspace, cx));
         self.memory = Some(memory.clone());
         self.mount_side_tab(DocKind::Note, memory, window, cx);

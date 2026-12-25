@@ -863,6 +863,165 @@ mod tests {
         });
     }
 
+    /// A repository in `folder` with a real git, trusted, its `files` committed.
+    fn real_repository(folder: &str, files: &[(&str, &str)], cx: &mut TestAppContext) {
+        let git = |args: &[&str]| {
+            let ran = std::process::Command::new("git").args(args).current_dir(folder).output();
+            assert!(ran.unwrap().status.success(), "git {args:?}");
+        };
+        git(&["-c", "init.defaultBranch=main", "init", "-q"]);
+        for (key, value) in [
+            ("user.name", "t"),
+            ("user.email", "t@t"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "false"),
+        ] {
+            git(&["config", key, value]);
+        }
+        for (path, text) in files {
+            std::fs::write(PathBuf::from(folder).join(path), text).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        let mut store = TrustStore::open(None, Platform::current());
+        store.trust(folder);
+        cx.update(|cx| use_git(Git::new(Box::new(run_git), store), cx));
+    }
+
+    fn diff(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Vec<String>> {
+        draw(cx);
+        cx.update(|_, cx| view.read(cx).git_panel.as_ref().unwrap().read(cx).diff_says(cx))
+    }
+
+    /// The panel reads the checkout again, as it does by itself after a moment.
+    fn look_again(view: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        let panel = cx.update(|_, cx| view.read(cx).git_panel.clone().unwrap());
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.look_again(cx)));
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    /// A row shows its diff over the panes, the keys lead on through the list, an edit shows in the
+    /// open one, and Esc gives the keyboard back to the pane.
+    #[gpui::test]
+    fn a_row_shows_what_changed(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "one\ntwo\n"), ("b.txt", "b\n")], cx);
+        let file = |name: &str| PathBuf::from(shop).join(name);
+        std::fs::write(file("a.txt"), "one\n2\n").unwrap();
+        std::fs::write(file("b.txt"), "b\nc\n").unwrap();
+        std::fs::write(file("new.txt"), "n\n").unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        assert_eq!(says(&view, cx), ["Changes 3", "a.txt", "b.txt", "new.txt"]);
+        click("git-row-Changes-a.txt", cx);
+        let shown = |rows: &[&str]| Some(rows.iter().map(|row| (*row).to_owned()).collect());
+        assert_eq!(diff(&view, cx), shown(&["@Line 1", " one", "-two", "+2"]));
+        let front = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let docs = view.read(cx).side.docs_in(view.read(cx).chosen_place().as_ref());
+                docs.first().map(|doc| (doc.info.title.clone(), doc.info.tip.clone(), doc.active))
+            })
+        };
+        let said = |title: &str, tip: &str| Some((title.to_owned(), tip.to_owned(), true));
+        assert_eq!(front(cx), said("a.txt", "a.txt \u{b7} Unstaged"));
+        // On through the list, where it ends too.
+        cx.simulate_keystrokes("alt-right");
+        assert_eq!(diff(&view, cx), shown(&["@Line 1", " b", "+c"]));
+        cx.simulate_keystrokes("alt-right alt-right");
+        assert_eq!(diff(&view, cx), shown(&["+n"]));
+        assert_eq!(front(cx), said("new.txt", "new.txt \u{b7} New"));
+        cx.simulate_keystrokes("alt-left");
+        assert_eq!(front(cx), said("b.txt", "b.txt \u{b7} Unstaged"));
+        // An agent goes on writing.
+        std::fs::write(file("b.txt"), "b\nc\nd\n").unwrap();
+        look_again(&view, cx);
+        assert_eq!(diff(&view, cx), shown(&["@Line 1", " b", "+c", "+d"]));
+        // And takes it back: the document stays, and leads on to the others.
+        std::fs::write(file("b.txt"), "b\n").unwrap();
+        look_again(&view, cx);
+        assert_eq!(diff(&view, cx), shown(&["No changes left"]));
+        cx.simulate_keystrokes("alt-right");
+        assert_eq!(front(cx), said("new.txt", "new.txt \u{b7} New"));
+        cx.simulate_keystrokes("escape");
+        assert_eq!((diff(&view, cx), front(cx)), (None, None));
+        cx.update(|window, cx| {
+            let pane = view.read(cx).panes[&1].view.read(cx).focus_handle();
+            assert!(pane.is_focused(window));
+        });
+    }
+
+    /// "Stage hunk" stages the change it stands over and leaves the others, and "Unstage hunk" takes
+    /// it back.
+    #[gpui::test]
+    fn one_change_of_a_file_is_staged(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        let text: String = (1..=30).map(|n| format!("{n}\n")).collect();
+        real_repository(shop, &[("a.txt", &text)], cx);
+        let edited = text.replace("\n2\n", "\ntwo\n").replace("\n29\n", "\nlast\n");
+        std::fs::write(PathBuf::from(shop).join("a.txt"), &edited).unwrap();
+        let (view, cx) = tabs_in(&[shop], cx);
+        click("git-row-Changes-a.txt", cx);
+        let changed = |cx: &mut VisualTestContext| {
+            let rows = diff(&view, cx).unwrap().into_iter();
+            rows.filter(|row| row.starts_with(['+', '-'])).collect::<Vec<_>>()
+        };
+        assert_eq!(changed(cx), ["-2", "+two", "-29", "+last"]);
+        click("diff-hunk-1", cx);
+        assert_eq!(changed(cx), ["-2", "+two"]);
+        assert_eq!(says(&view, cx), ["Staged 1", "a.txt", "Changes 1", "a.txt"]);
+        click("git-row-Staged-a.txt", cx);
+        assert_eq!(changed(cx), ["-29", "+last"]);
+        click("diff-hunk-0", cx);
+        assert_eq!(diff(&view, cx).unwrap(), ["No changes left"]);
+        assert_eq!(says(&view, cx), ["Changes 1", "a.txt"]);
+        assert_eq!(std::fs::read_to_string(PathBuf::from(shop).join("a.txt")).unwrap(), edited);
+    }
+
+    /// Discard asks first, and a no changes nothing. Undo on the message brings every file back as it
+    /// was.
+    #[gpui::test]
+    fn what_was_discarded_comes_back(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n"), ("gone.txt", "g\n")], cx);
+        let file = |name: &str| PathBuf::from(shop).join(name);
+        std::fs::write(file("a.txt"), "mine\n").unwrap();
+        std::fs::write(file("new.txt"), "all mine\n").unwrap();
+        std::fs::remove_file(file("gone.txt")).unwrap();
+        let read = |name: &str| std::fs::read_to_string(file(name)).ok();
+        let all = |cx: &mut VisualTestContext| {
+            draw(cx);
+            (read("a.txt"), read("new.txt"), read("gone.txt"))
+        };
+        let text = |text: &str| Some(text.to_owned());
+        let mine = (text("mine\n"), text("all mine\n"), None);
+        let (view, cx) = tabs_in(&[shop], cx);
+        let rows = ["Changes 3", "a.txt", "gone.txt", "new.txt"];
+        assert_eq!(says(&view, cx), rows);
+        click("git-discard-all-Changes", cx);
+        // Cancel has the keyboard.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(all(cx), mine);
+        click("git-discard-all-Changes", cx);
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(all(cx), (text("a\n"), None, text("g\n")));
+        assert_eq!(says(&view, cx), Vec::<String>::new());
+        let message = cx.update(|_, cx| view.read(cx).messages());
+        assert_eq!(message, [("Discarded 3 files".to_owned(), "Kept for 7 days".to_owned())]);
+        click("button:message-action-1", cx);
+        assert_eq!(all(cx), mine);
+        assert_eq!(says(&view, cx), rows);
+        // A row's own.
+        let row = cx.debug_bounds("git-row-Changes-a.txt").expect("no row");
+        cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+        draw(cx);
+        click("git-discard-Changes-a.txt", cx);
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(all(cx), (text("a\n"), text("all mine\n"), None));
+    }
+
     fn ask(pane: PaneId, cwd: &str) -> Ask {
         Ask { pane, cwd: cwd.into(), reported: false, root: None, last: None }
     }

@@ -1,0 +1,1126 @@
+//! What changed in one file, as a document over the panes: the lines with their numbers and colours,
+//! steps to the next file of the same list and to the next change, and "Stage hunk".
+//!
+//! The document reads its diff itself and draws it; which file it shows, and what a press does to the
+//! repository, is the panel's ([`DiffOut`]). A diff is made ready off the UI thread ([`Sheet`]): its
+//! texts as they are drawn, their colours, where the changes begin. The rows are of one height and
+//! only those in view are made, so 20,000 of them scroll as 20 do. For that no line wraps: a long one
+//! is moved sideways, the numbers stay.
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    Action, AnyElement, Bounds, ClickEvent, Context, DispatchPhase, Div, EventEmitter, FocusHandle,
+    FontWeight, HitboxBehavior, KeyBinding, Pixels, Point, ScrollStrategy, ScrollWheelEvent,
+    SharedString, StyledText, UniformListScrollHandle, Window, actions, canvas, div, font, point,
+    prelude::*, px,
+};
+use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_core::diff_lines::{DiffKind, DiffLine, hunk_start};
+use trunkr_core::sftp::visible_name;
+use trunkr_core::syntax::{Lang, Token, highlight};
+use trunkr_core::theme_file::Palette;
+use trunkr_git::changes::Entry;
+use trunkr_git::diff::{FileDiff, Side};
+use trunkr_git::run::Watch;
+use trunkr_git::service::{Git, RepoAt};
+use trunkr_ui::{Button, Pressed, Size, Tip, UniformScroll, chrome, cut_text, hsla, rpx};
+
+use super::changes::{Group, why_not_open};
+use super::{PATIENCE, middle, running};
+use crate::files_panel::doc::{HIGHLIGHT_MAX, token_style};
+use crate::icons;
+use crate::workspace::onboarding::probe;
+use crate::workspace::{git_service, nav_button};
+
+actions!(
+    git_diff,
+    [
+        CloseDiff, PrevFile, NextFile, PrevHunk, NextHunk, LineUp, LineDown, PageUp, PageDown,
+        ToStart, ToEnd, MoveLeft, MoveRight,
+    ]
+);
+
+const CONTEXT: &str = "GitDiff";
+
+/// Esc goes back to the panes, Alt+Left and Alt+Right to the file before and after, Shift+F7 and F7
+/// to the change before and after; the rest scrolls. Bound with the app's own keys (`bind_all_keys`).
+pub(super) fn bindings() -> Vec<KeyBinding> {
+    let c = Some(CONTEXT);
+    vec![
+        KeyBinding::new("escape", CloseDiff, c),
+        KeyBinding::new("alt-left", PrevFile, c),
+        KeyBinding::new("alt-right", NextFile, c),
+        KeyBinding::new("shift-f7", PrevHunk, c),
+        KeyBinding::new("f7", NextHunk, c),
+        KeyBinding::new("up", LineUp, c),
+        KeyBinding::new("down", LineDown, c),
+        KeyBinding::new("pageup", PageUp, c),
+        KeyBinding::new("pagedown", PageDown, c),
+        KeyBinding::new("home", ToStart, c),
+        KeyBinding::new("end", ToEnd, c),
+        KeyBinding::new("left", MoveLeft, c),
+        KeyBinding::new("right", MoveRight, c),
+    ]
+}
+
+/// The height of a row.
+const LINE: f32 = 20.0;
+/// How far one press of an arrow key moves the text sideways, in characters.
+const SIDESTEP: f32 = 8.0;
+/// Longer lines end in "…": what comes after so many characters is data, not text to read.
+const MAX_LINE: usize = 1000;
+/// Below these widths the head leaves out the lines' count, then what "Open file" does too.
+const ROOM_FOR_COUNTS: f32 = 620.0;
+const ROOM_FOR_OPEN: f32 = 440.0;
+
+/// The file a diff is of: a row of the panel's list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Subject {
+    pub(super) at: RepoAt,
+    pub(super) group: Group,
+    /// The row as it was last listed.
+    pub(super) entry: Entry,
+}
+
+impl Subject {
+    pub(super) fn side(&self) -> Side {
+        match self.group {
+            Group::Staged => Side::Staged,
+            Group::Changes if self.entry.is_new() => Side::New,
+            Group::Changes | Group::Conflicts => Side::Unstaged,
+        }
+    }
+
+    /// The old path, of a file that has a new one on this side.
+    fn from(&self) -> Option<&str> {
+        let letter = if self.group == Group::Staged { self.entry.index } else { self.entry.tree };
+        self.entry.from.as_deref().filter(|_| letter == 'R')
+    }
+
+    /// Which of its two diffs it is.
+    pub(super) fn word(&self) -> &'static str {
+        match self.side() {
+            Side::New => "New",
+            Side::Staged => "Staged",
+            Side::Unstaged | Side::Commit { .. } => "Unstaged",
+        }
+    }
+
+    fn is(&self, root: &str, group: Group, path: &str) -> bool {
+        self.group == group && self.entry.path == path && self.at.root == root
+    }
+
+    /// Its diff, ready to be drawn. The one on screen, `last`, is kept when nothing changed.
+    pub(super) fn read(
+        &self,
+        git: &Git,
+        last: Option<Arc<Sheet>>,
+        watch: &Watch,
+    ) -> Result<Arc<Sheet>, String> {
+        let path = &self.entry.path;
+        let diff = git.file_diff(&self.at, &self.side(), path, self.from(), watch)?;
+        Ok(match last {
+            Some(last) if last.diff == diff => last,
+            _ => Arc::new(Sheet::new(diff, Lang::for_path(path))),
+        })
+    }
+}
+
+/// Where the file stands in the list it is from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Place {
+    /// For one that is not listed any more: where it would stand.
+    pub(super) index: usize,
+    pub(super) count: usize,
+    pub(super) listed: bool,
+}
+
+impl Place {
+    /// Where a step leads. `None` at the end of the list.
+    pub(super) fn step(self, forward: bool) -> Option<usize> {
+        let to = match (forward, self.listed) {
+            (false, _) => self.index.checked_sub(1)?,
+            (true, true) => self.index + 1,
+            // The next one has moved up into its place.
+            (true, false) => self.index,
+        };
+        (to < self.count).then_some(to)
+    }
+}
+
+/// What the document asks of the panel.
+pub(super) enum DiffOut {
+    /// To the file before or after in the same list.
+    Step {
+        forward: bool,
+    },
+    OpenFile,
+    /// Stage the file, or take it back.
+    StageFile,
+    /// The same with one of its changes, by its number.
+    StageHunk(usize),
+    Close,
+}
+
+/// A diff ready to be drawn.
+pub(super) struct Sheet {
+    pub(super) diff: FileDiff,
+    /// As `diff.rows`.
+    lines: Vec<Line>,
+    /// The rows the changes begin at.
+    hunks: Vec<usize>,
+    added: usize,
+    removed: usize,
+    /// The most characters a line has.
+    widest: usize,
+    /// How many digits the largest number of the old and of the new file has. 0: there is none.
+    digits: (usize, usize),
+}
+
+struct Line {
+    text: SharedString,
+    /// In bytes of `text`.
+    tokens: Vec<Token>,
+    /// It ends in a carriage return, and that is a part of the change.
+    ends_in_cr: bool,
+}
+
+impl Sheet {
+    fn new(diff: FileDiff, lang: Lang) -> Sheet {
+        let texts: Vec<String> = diff.rows.iter().map(row_text).collect();
+        let colours = colours(&diff.rows, &texts, lang);
+        let count = |kind| diff.rows.iter().filter(|row| row.kind == kind).count();
+        let digits = |numbers: &dyn Fn(&DiffLine) -> Option<u32>| {
+            diff.rows.iter().filter_map(numbers).max().map_or(0, |n| n.to_string().len())
+        };
+        // A sign of an east Asian script takes the room of two others.
+        let columns = |text: &String| text.chars().map(|c| 1 + usize::from(c >= '\u{1100}')).sum();
+        let begins = |(at, row): (usize, &DiffLine)| (row.kind == DiffKind::Hunk).then_some(at);
+        Sheet {
+            hunks: diff.rows.iter().enumerate().filter_map(begins).collect(),
+            added: count(DiffKind::Add),
+            removed: count(DiffKind::Del),
+            widest: texts.iter().map(columns).max().unwrap_or(0),
+            digits: (digits(&|row| row.old_line), digits(&|row| row.new_line)),
+            lines: diff
+                .rows
+                .iter()
+                .zip(texts)
+                .zip(colours)
+                .map(|((row, text), tokens)| Line {
+                    text: text.into(),
+                    tokens,
+                    ends_in_cr: is_change(row.kind) && row.text.ends_with('\r'),
+                })
+                .collect(),
+            diff,
+        }
+    }
+}
+
+/// A row's text as it is drawn: without its sign, tabs as blanks, no longer than [`MAX_LINE`]. What
+/// would show as nothing, or turn the text around it, shows as a sign: a diff is read to see what is
+/// there.
+fn row_text(row: &DiffLine) -> String {
+    let line = match row.kind {
+        DiffKind::Hunk => return heading(&row.text),
+        DiffKind::Meta => return "No line break at the end".into(),
+        DiffKind::Add | DiffKind::Del | DiffKind::Ctx => row.text.get(1..).unwrap_or_default(),
+    };
+    let mut chars = line.strip_suffix('\r').unwrap_or(line).chars();
+    let text: String = chars.by_ref().take(MAX_LINE).collect();
+    let mut text = visible_name(&text.replace('\t', "    "));
+    if chars.next().is_some() {
+        text.push('\u{2026}');
+    }
+    text
+}
+
+fn is_change(kind: DiffKind) -> bool {
+    matches!(kind, DiffKind::Add | DiffKind::Del)
+}
+
+/// What stands over a change: the function git says it is in, else its line.
+fn heading(header: &str) -> String {
+    let inside = header.splitn(3, "@@").nth(2).unwrap_or_default().trim();
+    match hunk_start(header) {
+        _ if !inside.is_empty() => {
+            visible_name(&inside.chars().take(MAX_LINE).collect::<String>().replace('\t', " "))
+        }
+        // A file that is gone has no new line.
+        Some((old, new)) => format!("Line {}", if new == 0 { old } else { new }),
+        None => String::new(),
+    }
+}
+
+/// The colours of each row's text. Each change is read as the two pieces of code it is: with its
+/// added lines, and with its removed ones.
+fn colours(rows: &[DiffLine], texts: &[String], lang: Lang) -> Vec<Vec<Token>> {
+    let mut colours = vec![Vec::new(); rows.len()];
+    if lang == Lang::Plain {
+        return colours;
+    }
+    let mut from = 0;
+    while from < rows.len() {
+        let next = rows[from + 1..].iter().position(|row| row.kind == DiffKind::Hunk);
+        let to = next.map_or(rows.len(), |next| from + 1 + next);
+        let side = |own: DiffKind| -> Vec<usize> {
+            (from..to).filter(|&at| [DiffKind::Ctx, own].contains(&rows[at].kind)).collect()
+        };
+        let new = side(DiffKind::Add);
+        for (&at, tokens) in new.iter().zip(line_tokens(&new, texts, lang)) {
+            colours[at] = tokens;
+        }
+        let gone = |at: &usize| rows[*at].kind == DiffKind::Del;
+        let old = side(DiffKind::Del);
+        if old.iter().any(gone) {
+            let read = old.iter().zip(line_tokens(&old, texts, lang));
+            read.filter(|(at, _)| gone(at)).for_each(|(&at, tokens)| colours[at] = tokens);
+        }
+        from = to;
+    }
+    colours
+}
+
+/// The tokens of `side`'s lines, read as one text. None of a text too large to colour.
+fn line_tokens(side: &[usize], texts: &[String], lang: Lang) -> Vec<Vec<Token>> {
+    let mut lines = vec![Vec::new(); side.len()];
+    if side.iter().map(|&at| texts[at].len() + 1).sum::<usize>() > HIGHLIGHT_MAX {
+        return lines;
+    }
+    let code: Vec<&str> = side.iter().map(|&at| texts[at].as_str()).collect();
+    let (mut line, mut start) = (0, 0);
+    for token in highlight(&code.join("\n"), lang) {
+        // One may reach over several lines.
+        let mut from = token.range.start.max(start);
+        while from < token.range.end {
+            while from > start + code[line].len() {
+                start += code[line].len() + 1;
+                line += 1;
+            }
+            let to = token.range.end.min(start + code[line].len());
+            if from < to {
+                lines[line].push(Token { range: from - start..to - start, kind: token.kind });
+            }
+            // Over the line break.
+            from = to + 1;
+        }
+    }
+    lines
+}
+
+/// The change a step leads to. `hunks`: the rows they begin at, `view`: the rows on screen, `cursor`:
+/// the one stepped to last. While that one is on screen the step goes on from it, else from the top
+/// of what is on screen.
+fn next_hunk(
+    hunks: &[usize],
+    view: Range<usize>,
+    cursor: Option<usize>,
+    forward: bool,
+) -> Option<usize> {
+    let last = hunks.len().checked_sub(1)?;
+    let on_screen = |at: &usize| hunks.get(*at).is_some_and(|row| view.contains(row));
+    Some(match (cursor.filter(on_screen), forward) {
+        (Some(at), true) => (at + 1).min(last),
+        (Some(at), false) => at.saturating_sub(1),
+        (None, true) => hunks.iter().position(|&row| row > view.start).unwrap_or(last),
+        (None, false) => hunks.iter().rposition(|&row| row < view.start).unwrap_or(0),
+    })
+}
+
+/// How far a turn of the wheel moves the text sideways: with Shift, or on a wheel that turns that way.
+fn sideways(delta: Point<Pixels>, shift: bool) -> Option<Pixels> {
+    if delta.x.abs() > delta.y.abs() {
+        return Some(delta.x);
+    }
+    (shift && delta.y != px(0.0)).then_some(delta.y)
+}
+
+pub(super) struct DiffDoc {
+    /// Takes the keys when the document comes in front.
+    focus: FocusHandle,
+    subject: Option<Subject>,
+    place: Place,
+    sheet: Option<Arc<Sheet>>,
+    /// Why the last read failed. What was read before that stays on screen.
+    failed: Option<String>,
+    /// Counts the files shown: an answer about an earlier one is dropped.
+    epoch: u64,
+    /// Ends the read that runs.
+    watch: Watch,
+    reading: bool,
+    /// The file is to be read once more after that.
+    again: bool,
+    /// "Reading…" is said by now.
+    slow: bool,
+    list: UniformListScrollHandle,
+    /// The change stepped to last.
+    cursor: Option<usize>,
+    /// How far the text is moved to the left.
+    x: Pixels,
+    /// Where the head and the rows were painted last.
+    head_at: Rc<Cell<Bounds<Pixels>>>,
+    rows_at: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl EventEmitter<DiffOut> for DiffDoc {}
+
+impl DiffDoc {
+    pub(super) fn new(cx: &mut Context<Self>) -> Self {
+        DiffDoc {
+            focus: cx.focus_handle(),
+            subject: None,
+            place: Place::default(),
+            sheet: None,
+            failed: None,
+            epoch: 0,
+            watch: Watch::default(),
+            reading: false,
+            again: false,
+            slow: false,
+            list: UniformListScrollHandle::new(),
+            cursor: None,
+            x: px(0.0),
+            head_at: Rc::default(),
+            rows_at: Rc::default(),
+        }
+    }
+
+    pub(super) fn focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    /// The file shown; `None` while the document is closed.
+    pub(super) fn subject(&self) -> Option<&Subject> {
+        self.subject.as_ref()
+    }
+
+    pub(super) fn place(&self) -> Place {
+        self.place
+    }
+
+    /// Whether it shows this row of the list.
+    pub(super) fn shows(&self, root: &str, group: Group, path: &str) -> bool {
+        self.subject.as_ref().is_some_and(|subject| subject.is(root, group, path))
+    }
+
+    /// What is on screen, for a step on a part of it, and the number it goes back by.
+    pub(super) fn on_screen(&self) -> Option<(Subject, Arc<Sheet>, u64)> {
+        Some((self.subject.clone()?, self.sheet.clone()?, self.epoch))
+    }
+
+    /// Shows `subject`. The file that is open already stays where it is scrolled to.
+    pub(super) fn open(&mut self, subject: Subject, place: Place, cx: &mut Context<Self>) {
+        if !self.shows(&subject.at.root, subject.group, &subject.entry.path) {
+            self.forget();
+            self.list = UniformListScrollHandle::new();
+            (self.cursor, self.x) = (None, px(0.0));
+        }
+        self.subject = Some(subject);
+        self.place = place;
+        self.read(cx);
+        cx.notify();
+    }
+
+    /// The list was read again: the file as it is there now. `None`: it is not any more.
+    pub(super) fn follow(&mut self, entry: Option<Entry>, place: Place, cx: &mut Context<Self>) {
+        let Some(subject) = &mut self.subject else { return };
+        self.place = place;
+        match entry {
+            Some(entry) => {
+                subject.entry = entry;
+                self.read(cx);
+            }
+            None => self.forget(),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close(&mut self, cx: &mut Context<Self>) {
+        self.forget();
+        self.subject = None;
+        cx.notify();
+    }
+
+    /// Drops what was read, and the read that runs.
+    fn forget(&mut self) {
+        self.epoch += 1;
+        self.watch.cancel();
+        (self.reading, self.again, self.slow) = (false, false, false);
+        (self.sheet, self.failed) = (None, None);
+    }
+
+    fn read(&mut self, cx: &mut Context<Self>) {
+        let Some(subject) = self.subject.clone() else { return };
+        if self.reading {
+            self.again = true;
+            return;
+        }
+        self.reading = true;
+        self.watch = Watch::default();
+        let (git, watch, last) = (git_service(cx), self.watch.clone(), self.sheet.clone());
+        let epoch = self.epoch;
+        let read = cx.background_executor().spawn(async move { subject.read(&git, last, &watch) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                this.reading = false;
+                this.take(read, cx);
+                if std::mem::take(&mut this.again) {
+                    this.read(cx);
+                }
+            });
+        })
+        .detach();
+        if self.sheet.is_some() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch == epoch && this.sheet.is_none() {
+                    this.slow = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The file number `epoch` as a step on a part of it left it. A read that runs is older.
+    pub(super) fn replace(&mut self, epoch: u64, sheet: Arc<Sheet>, cx: &mut Context<Self>) {
+        if self.epoch == epoch {
+            self.forget();
+            self.take(Ok(sheet), cx);
+        }
+    }
+
+    /// Shows what was read.
+    fn take(&mut self, read: Result<Arc<Sheet>, String>, cx: &mut Context<Self>) {
+        match read {
+            Ok(sheet) => {
+                self.cursor = self.cursor.filter(|&at| at < sheet.hunks.len());
+                self.sheet = Some(sheet);
+                self.failed = None;
+            }
+            Err(why) => self.failed = Some(why),
+        }
+        cx.notify();
+    }
+
+    /// The first row on screen that shows whole, and the one after the last.
+    fn view(&self) -> Range<usize> {
+        let list = self.list.0.borrow().base_handle.clone();
+        let rows = |pixels: Pixels| f32::from(pixels) / LINE;
+        let top = rows(-list.offset().y);
+        let end = top + rows(list.bounds().size.height);
+        // Half a pixel more or less is the same row.
+        let slack = 0.5 / LINE;
+        (top - slack).ceil().max(0.0) as usize..(end + slack).floor().max(0.0) as usize
+    }
+
+    fn step_hunk(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(sheet) = &self.sheet else { return };
+        let Some(to) = next_hunk(&sheet.hunks, self.view(), self.cursor, forward) else { return };
+        self.cursor = Some(to);
+        self.list.scroll_to_item_strict(sheet.hunks[to], ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn scroll_by(&self, rows: f32, cx: &mut Context<Self>) {
+        let list = self.list.0.borrow().base_handle.clone();
+        let (offset, least) = (list.offset(), -list.max_offset().y.max(px(0.0)));
+        list.set_offset(point(offset.x, (offset.y - px(rows * LINE)).clamp(least, px(0.0))));
+        cx.notify();
+    }
+
+    fn page(&self) -> f32 {
+        (f32::from(self.list.0.borrow().base_handle.bounds().size.height) / LINE - 1.0).max(1.0)
+    }
+
+    /// Moves the text by `by` to the left, as far as the longest line goes.
+    fn move_text(&mut self, by: Pixels, window: &Window, cx: &mut Context<Self>) {
+        let Some(sheet) = &self.sheet else { return };
+        let most = self.columns(sheet, window).most;
+        let x = (self.x + by).clamp(px(0.0), most);
+        if x != self.x {
+            self.x = x;
+            cx.notify();
+        }
+    }
+
+    fn columns(&self, sheet: &Sheet, window: &Window) -> Columns {
+        let text = window.text_system();
+        let size = px(tokens::UI_FONT_SM);
+        let id = text.resolve_font(&font(trunkr_ui::term_font()));
+        let sign = text.em_advance(id, size).unwrap_or(size * 0.6);
+        let number = |digits: usize| match digits {
+            0 => px(0.0),
+            // Room for three from the start: a short file and a long one look alike.
+            digits => sign * digits.max(3) as f32 + px(tokens::SPACE_SM),
+        };
+        let numbers = (number(sheet.digits.0), number(sheet.digits.1));
+        let gutter = numbers.0 + numbers.1 + sign * 2.0 + px(tokens::SPACE_SM);
+        let room = self.rows_at.get().size.width - gutter - px(tokens::SPACE_MD);
+        let most = (sign * sheet.widest as f32 - room).max(px(0.0));
+        Columns { sign, numbers, gutter, most }
+    }
+
+    /// A button in the head that is off at the end of its way.
+    #[allow(clippy::too_many_arguments)]
+    fn step_button(
+        &self,
+        id: &'static str,
+        glyph: &'static [u8],
+        tip: &'static str,
+        on: bool,
+        press: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        t: &ChromeTheme,
+        cx: &mut Context<Self>,
+    ) -> Tip {
+        let button = nav_button(id, glyph, t).debug_selector(move || id.into());
+        let button = match on {
+            true => {
+                button.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| press(this, cx)))
+            }
+            false => button.opacity(0.45).cursor_default(),
+        };
+        Tip::new((id, 1u32), tip, button).flex_none()
+    }
+
+    fn render_head(&self, subject: &Subject, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
+        let width = f32::from(self.head_at.get().size.width);
+        // Nothing was painted yet: as if there were room.
+        let fits = |room: f32| width == 0.0 || width >= room;
+        let quiet = |text: String| {
+            div().flex_none().text_color(hsla(t.text_dim)).whitespace_nowrap().child(text)
+        };
+        let sheet = self.sheet.as_ref();
+        let counts = sheet.filter(|sheet| sheet.diff.note.is_none()).map(|sheet| {
+            let count = |sign: &str, n: usize, colour| {
+                (n > 0).then(|| div().text_color(hsla(colour)).child(format!("{sign}{n}")))
+            };
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(tokens::SPACE_XS))
+                .children(count("+", sheet.added, t.added))
+                .children(count("\u{2212}", sheet.removed, t.danger))
+        });
+        let place = self.place;
+        let step = |forward: bool| {
+            move |_: &mut Self, cx: &mut Context<Self>| cx.emit(DiffOut::Step { forward })
+        };
+        let files =
+            (place.count > 1 || place.step(false).or(place.step(true)).is_some()).then(|| {
+                let (back, on) = (place.step(false).is_some(), place.step(true).is_some());
+                let said = match place.listed {
+                    true => format!("{} of {}", place.index + 1, place.count),
+                    false => format!("{} left", place.count),
+                };
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(self.step_button(
+                        "diff-prev-file",
+                        icons::LEFT,
+                        "Previous file (Alt+Left)",
+                        back,
+                        step(false),
+                        t,
+                        cx,
+                    ))
+                    .child(quiet(said))
+                    .child(self.step_button(
+                        "diff-next-file",
+                        icons::RIGHT,
+                        "Next file (Alt+Right)",
+                        on,
+                        step(true),
+                        t,
+                        cx,
+                    ))
+            });
+        let hunks = sheet.filter(|sheet| sheet.hunks.len() > 1).map(|_| {
+            let up = self.step_button(
+                "diff-prev-hunk",
+                icons::UP,
+                "Previous change (Shift+F7)",
+                true,
+                |this, cx| this.step_hunk(false, cx),
+                t,
+                cx,
+            );
+            let down = self.step_button(
+                "diff-next-hunk",
+                icons::DOWN,
+                "Next change (F7)",
+                true,
+                |this, cx| this.step_hunk(true, cx),
+                t,
+                cx,
+            );
+            div().flex().flex_none().child(up).child(down)
+        });
+        let press = |id: &'static str, label: &'static str, out: fn() -> DiffOut| {
+            Button::new(id, label)
+                .size(Size::Compact)
+                .on_press(cx.listener(move |_, _: &Pressed, _, cx| cx.emit(out())))
+        };
+        let there = place.listed && why_not_open(&subject.entry, subject.group).is_none();
+        let open = (there && fits(ROOM_FOR_OPEN))
+            .then(|| press("diff-open-file", "Open file", || DiffOut::OpenFile));
+        let label = if subject.group == Group::Staged { "Unstage" } else { "Stage" };
+        let stage = place.listed.then(|| press("diff-stage", label, || DiffOut::StageFile));
+        let close = self.step_button(
+            "diff-close",
+            icons::CLOSE,
+            "Close (Esc)",
+            true,
+            |_, cx| cx.emit(DiffOut::Close),
+            t,
+            cx,
+        );
+        div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(tokens::SPACE_SM))
+            .px(px(10.0))
+            .py(px(6.0))
+            .text_size(px(tokens::UI_FONT_XS))
+            .child(probe(&self.head_at))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM))
+                    .child(
+                        cut_text("diff-path", visible_name(&subject.entry.path))
+                            .text_ellipsis_start()
+                            .text_color(hsla(t.text)),
+                    )
+                    .children(fits(ROOM_FOR_OPEN).then(|| quiet(subject.word().into())))
+                    .children(counts.filter(|_| fits(ROOM_FOR_COUNTS))),
+            )
+            .children(files)
+            .children(hunks)
+            .children(open)
+            .children(stage)
+            .child(close)
+    }
+
+    /// The rows, or the one line that stands for them.
+    fn render_body(
+        &mut self,
+        t: &ChromeTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let said = |line: SharedString| {
+            let line = cut_text("diff-note", line).max_w_full().text_color(hsla(t.text_faint));
+            middle().child(line).into_any_element()
+        };
+        if !self.place.listed {
+            return said("No changes left".into());
+        }
+        let Some(sheet) = self.sheet.clone() else {
+            return match &self.failed {
+                Some(why) => said(why.clone().into()),
+                None if self.slow => {
+                    let wait = running("diff-reading", "Reading\u{2026}", t, cx);
+                    middle().child(wait).into_any_element()
+                }
+                None => middle().into_any_element(),
+            };
+        };
+        if let Some(note) = sheet.diff.note {
+            return said(note.into());
+        }
+        // The document became wider, or the long line is gone.
+        self.x = self.x.min(self.columns(&sheet, window).most);
+        let count = sheet.lines.len();
+        let rows = cx.processor(move |this, range: Range<usize>, window, cx| {
+            let look = Look {
+                columns: this.columns(&sheet, window),
+                t: *chrome(cx),
+                palette: crate::theme::palette(cx),
+            };
+            range.map(|at| this.render_line(&sheet, at, &look, cx)).collect()
+        });
+        let stale = self.failed.as_ref().map(|why| {
+            cut_text("diff-stale", format!("Not up to date: {why}"))
+                .flex_none()
+                .px(px(10.0))
+                .text_size(px(tokens::UI_FONT_XS))
+                .text_color(hsla(t.warning))
+        });
+        div()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .children(stale)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .font_family(trunkr_ui::term_font())
+                    .text_size(px(tokens::UI_FONT_SM))
+                    .line_height(px(LINE))
+                    .child(UniformScroll::new("diff-rows", &self.list, count, rows))
+                    .child(self.wheel(cx)),
+            )
+            .into_any_element()
+    }
+
+    /// Takes the turns of the wheel that go sideways, before the list takes them as up and down.
+    fn wheel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (this, rows_at) = (cx.weak_entity(), self.rows_at.clone());
+        canvas(
+            move |bounds, window, _| {
+                if rows_at.replace(bounds).size.width != bounds.size.width {
+                    // A notify while drawing is dropped; ask for the next frame.
+                    let view = window.current_view();
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+                window.insert_hitbox(bounds, HitboxBehavior::Normal)
+            },
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                        return;
+                    }
+                    let delta = e.delta.pixel_delta(px(LINE));
+                    let Some(by) = sideways(delta, e.modifiers.shift) else { return };
+                    cx.stop_propagation();
+                    let _ = this.update(cx, |this, cx| this.move_text(-by, window, cx));
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    fn render_line(
+        &self,
+        sheet: &Sheet,
+        at: usize,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (row, line) = (&sheet.diff.rows[at], &sheet.lines[at]);
+        let (t, columns) = (&look.t, &look.columns);
+        let (sign, colour) = match row.kind {
+            DiffKind::Hunk => return self.render_heading(sheet, at, look, cx),
+            DiffKind::Add => ("+", Some(t.added)),
+            DiffKind::Del => ("-", Some(t.danger)),
+            DiffKind::Ctx | DiffKind::Meta => ("", None),
+        };
+        let number = |width: Pixels, number: Option<u32>| {
+            (width > px(0.0)).then(|| {
+                div()
+                    .flex_none()
+                    .w(width)
+                    .text_right()
+                    .text_color(hsla(t.text_faint))
+                    .children(number.map(|n| n.to_string()))
+            })
+        };
+        let styles = line.tokens.iter().map(|token| {
+            let style = token_style(&look.palette, token.kind);
+            (token.range.clone(), style)
+        });
+        let text = StyledText::new(line.text.clone()).with_highlights(styles);
+        div()
+            .flex()
+            .w_full()
+            .h(px(LINE))
+            .whitespace_nowrap()
+            .when_some(colour, |d, colour| d.bg(hsla(colour).opacity(CHANGED)))
+            .children(number(columns.numbers.0, row.old_line))
+            .children(number(columns.numbers.1, row.new_line))
+            .child(
+                div()
+                    .flex_none()
+                    .w(columns.sign * 2.0 + px(tokens::SPACE_SM))
+                    .pl(px(tokens::SPACE_SM))
+                    .text_color(colour.map_or(hsla(t.text_faint), hsla))
+                    .child(sign),
+            )
+            .child(
+                div().flex_1().min_w(px(0.0)).overflow_hidden().child(
+                    div()
+                        .flex()
+                        .ml(-self.x)
+                        .text_color(hsla(match row.kind {
+                            DiffKind::Meta => t.text_faint,
+                            _ => t.text,
+                        }))
+                        .child(div().flex_none().child(text))
+                        .children(line.ends_in_cr.then(|| {
+                            div().flex_none().text_color(hsla(t.text_faint)).child("\u{240d}")
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// The row over a change: where it is, and the button that stages it.
+    fn render_heading(
+        &self,
+        sheet: &Sheet,
+        at: usize,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = &look.t;
+        let number = sheet.hunks.partition_point(|&row| row < at);
+        let here = self.cursor == Some(number);
+        let staged = self.subject.as_ref().is_some_and(|subject| subject.group == Group::Staged);
+        let stage =
+            sheet.diff.patch.is_some().then(|| {
+                div()
+                    .id(("diff-hunk", number))
+                    .debug_selector(move || format!("diff-hunk-{number}"))
+                    .flex_none()
+                    .px(px(tokens::SPACE_SM))
+                    .rounded(rpx(tokens::RADIUS_XS))
+                    .cursor_pointer()
+                    .text_color(hsla(t.text))
+                    .hover(|s| s.bg(hsla(t.hover)))
+                    .child(if staged { "Unstage hunk" } else { "Stage hunk" })
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(DiffOut::StageHunk(number))
+                    }))
+            });
+        div()
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(LINE))
+            .pl(look.columns.gutter)
+            .pr(px(tokens::SPACE_XS))
+            .gap(px(tokens::SPACE_SM))
+            .bg(hsla(if here { t.bg_active } else { t.bg_elev }))
+            .text_color(hsla(if here { t.text } else { t.text_dim }))
+            .child(cut_text(("diff-heading", number), sheet.lines[at].text.clone()).flex_1())
+            .children(stage.map(|stage| {
+                stage
+                    .font_family(trunkr_ui::ui_font())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(tokens::UI_FONT_XS))
+            }))
+            .into_any_element()
+    }
+}
+
+/// How strong the ground of an added or a removed line is.
+const CHANGED: f32 = 0.12;
+
+/// The widths of the rows' parts.
+struct Columns {
+    /// One character.
+    sign: Pixels,
+    /// The old file's numbers and the new one's.
+    numbers: (Pixels, Pixels),
+    /// All that stays while the text moves.
+    gutter: Pixels,
+    /// How far the text can be moved.
+    most: Pixels,
+}
+
+/// What every row of a frame is drawn with.
+struct Look {
+    columns: Columns,
+    t: ChromeTheme,
+    palette: Palette,
+}
+
+impl Render for DiffDoc {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *chrome(cx);
+        let focus = self.focus.clone();
+        let doc = div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_color(hsla(t.text))
+            // A press anywhere in here gives the document the keys, and none of its buttons, which
+            // may be gone after it.
+            .capture_any_mouse_down(move |_, window, cx| {
+                window.prevent_default();
+                window.focus(&focus, cx);
+            });
+        let doc = hears::<CloseDiff>(doc, cx, |_, _, cx| cx.emit(DiffOut::Close));
+        let doc = hears::<PrevFile>(doc, cx, |_, _, cx| cx.emit(DiffOut::Step { forward: false }));
+        let doc = hears::<NextFile>(doc, cx, |_, _, cx| cx.emit(DiffOut::Step { forward: true }));
+        let doc = hears::<PrevHunk>(doc, cx, |this, _, cx| this.step_hunk(false, cx));
+        let doc = hears::<NextHunk>(doc, cx, |this, _, cx| this.step_hunk(true, cx));
+        let doc = hears::<LineUp>(doc, cx, |this, _, cx| this.scroll_by(-1.0, cx));
+        let doc = hears::<LineDown>(doc, cx, |this, _, cx| this.scroll_by(1.0, cx));
+        let doc = hears::<PageUp>(doc, cx, |this, _, cx| this.scroll_by(-this.page(), cx));
+        let doc = hears::<PageDown>(doc, cx, |this, _, cx| this.scroll_by(this.page(), cx));
+        let doc = hears::<ToStart>(doc, cx, |this, _, cx| this.scroll_by(-1e6, cx));
+        let doc = hears::<ToEnd>(doc, cx, |this, _, cx| this.scroll_by(1e6, cx));
+        let step = px(SIDESTEP * tokens::UI_FONT_SM * 0.6);
+        let doc = hears::<MoveLeft>(doc, cx, move |this, w, cx| this.move_text(-step, w, cx));
+        let doc = hears::<MoveRight>(doc, cx, move |this, w, cx| this.move_text(step, w, cx));
+        let Some(subject) = self.subject.clone() else { return doc };
+        let head = self.render_head(&subject, &t, cx);
+        let line = div().flex_none().h(trunkr_ui::line()).bg(hsla(t.border));
+        doc.child(head).child(line).child(self.render_body(&t, window, cx))
+    }
+}
+
+/// `d` doing `act` when the action `A` reaches it.
+fn hears<A: Action>(
+    d: Div,
+    cx: &mut Context<DiffDoc>,
+    act: impl Fn(&mut DiffDoc, &mut Window, &mut Context<DiffDoc>) + 'static,
+) -> Div {
+    d.on_action(cx.listener(move |this, _: &A, window, cx| act(this, window, cx)))
+}
+
+#[cfg(test)]
+impl DiffDoc {
+    /// What it shows, row by row: a sign and the text, or the line that stands for the rows.
+    pub(crate) fn says(&self) -> Vec<String> {
+        if !self.place.listed {
+            return vec!["No changes left".into()];
+        }
+        let Some(sheet) = &self.sheet else { return self.failed.clone().into_iter().collect() };
+        if let Some(note) = sheet.diff.note {
+            return vec![note.into()];
+        }
+        let sign = |row: &DiffLine| match row.kind {
+            DiffKind::Hunk => "@",
+            DiffKind::Add => "+",
+            DiffKind::Del => "-",
+            DiffKind::Ctx | DiffKind::Meta => " ",
+        };
+        let rows = sheet.diff.rows.iter().zip(&sheet.lines);
+        rows.map(|(row, line)| format!("{}{}", sign(row), line.text)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trunkr_core::diff_lines::diff_lines;
+    use trunkr_core::syntax::Kind;
+
+    fn sheet(text: &str, lang: Lang) -> Sheet {
+        Sheet::new(FileDiff { rows: diff_lines(text), ..FileDiff::default() }, lang)
+    }
+
+    #[test]
+    fn a_row_shows_what_is_there() {
+        let long = "x".repeat(MAX_LINE);
+        let text = format!(
+            "@@ -7,2 +7,4 @@ fn send(\n \tlet a;\r\n-old\n+new\r\n+{long}\n+{long}y\n+a\u{202e}b\n\\ No newline at end of file\n@@ -0,0 +90 @@\n"
+        );
+        let sheet = sheet(&text, Lang::Plain);
+        let texts: Vec<&str> = sheet.lines.iter().map(|line| &*line.text).collect();
+        assert_eq!(texts[..4], ["fn send(", "    let a;", "old", "new"]);
+        // As long as it may be, and one longer.
+        assert_eq!((texts[4], texts[5]), (&*long, &*format!("{long}\u{2026}")));
+        // What turns the text around is said, not done.
+        assert_eq!(texts[6..], ["a\\u{202E}b", "No line break at the end", "Line 90"]);
+        // The line end counts where it changed.
+        let ends: Vec<bool> = sheet.lines.iter().map(|line| line.ends_in_cr).collect();
+        assert_eq!(ends[..4], [false, false, false, true]);
+        assert_eq!((sheet.added, sheet.removed), (4, 1));
+        assert_eq!(sheet.hunks, [0, 8]);
+        assert_eq!(sheet.widest, MAX_LINE + 2, "the sign at the end counts for two");
+    }
+
+    /// Each side is read as the code it is: a comment that one side opens colours no line of the
+    /// other.
+    #[test]
+    fn the_colours_are_of_the_lines_own_side() {
+        let text = "@@ -1,3 +1,3 @@\n let a = 1;\n-/* old\n+let b = 2;\n let c = 3;\n@@ -9 +9 @@\n-let \"x\n+let \"y\"\n";
+        let sheet = sheet(text, Lang::for_path("a.rs"));
+        let kinds = |at: usize| {
+            let line = &sheet.lines[at];
+            let one = |token: &Token| (&line.text[token.range.clone()], token.kind);
+            line.tokens.iter().map(one).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(1), [("let", Kind::Keyword), ("1", Kind::Number)]);
+        assert_eq!(kinds(2), [("/* old", Kind::Comment)]);
+        assert_eq!(kinds(3), [("let", Kind::Keyword), ("2", Kind::Number)]);
+        // After the comment the old side opened, on the new side.
+        assert_eq!(kinds(4), [("let", Kind::Keyword), ("3", Kind::Number)]);
+        // The next change starts afresh.
+        assert_eq!(kinds(6)[0], ("let", Kind::Keyword));
+        assert_eq!(kinds(7), [("let", Kind::Keyword), ("\"y\"", Kind::String)]);
+    }
+
+    #[test]
+    fn a_colour_over_several_lines_is_cut_at_their_ends() {
+        let text = "@@ -0,0 +1,4 @@\n+a /* one\n+\n+ü two */ b\n+c\n";
+        let sheet = sheet(text, Lang::for_path("a.rs"));
+        let ranges: Vec<Vec<Range<usize>>> = sheet
+            .lines
+            .iter()
+            .map(|line| line.tokens.iter().map(|token| token.range.clone()).collect())
+            .collect();
+        assert_eq!(ranges, [vec![], vec![2..8], vec![], vec![0..9], vec![]]);
+    }
+
+    #[test]
+    fn a_step_goes_to_the_next_change() {
+        let hunks = [0, 30, 40, 200];
+        let step = |view, cursor, forward| next_hunk(&hunks, view, cursor, forward);
+        // Just opened: the first one is what is looked at.
+        assert_eq!(step(0..35, None, true), Some(1));
+        assert_eq!(step(0..35, None, false), Some(0));
+        // On from the last step, while it is on screen; at the end it stays.
+        assert_eq!(step(30..65, Some(1), true), Some(2));
+        assert_eq!(step(30..65, Some(2), false), Some(1));
+        assert_eq!(step(180..215, Some(3), true), Some(3));
+        // Scrolled away since: on from there.
+        assert_eq!(step(100..135, Some(0), true), Some(3));
+        assert_eq!(step(100..135, Some(0), false), Some(2));
+        assert_eq!(next_hunk(&[], 0..35, None, true), None);
+    }
+
+    #[test]
+    fn a_step_goes_to_the_next_file() {
+        let at = |index, listed| Place { index, count: 3, listed };
+        let ways = |place: Place| (place.step(false), place.step(true));
+        assert_eq!(ways(at(0, true)), (None, Some(1)));
+        assert_eq!(ways(at(2, true)), (Some(1), None));
+        // It was staged: the next one stands in its place now.
+        assert_eq!(ways(at(1, false)), (Some(0), Some(1)));
+        assert_eq!(ways(at(3, false)), (Some(2), None));
+        assert_eq!(ways(Place::default()), (None, None));
+    }
+
+    #[test]
+    fn the_wheel_moves_the_text_with_shift_or_by_itself() {
+        let turn = |x: f32, y: f32, shift| sideways(point(px(x), px(y)), shift);
+        assert_eq!(turn(0.0, 60.0, false), None);
+        assert_eq!(turn(0.0, 60.0, true), Some(px(60.0)));
+        assert_eq!(turn(60.0, 0.0, true), Some(px(60.0)));
+        assert_eq!(turn(-9.0, 2.0, false), Some(px(-9.0)));
+        assert_eq!(turn(1.0, 9.0, false), None);
+    }
+}
