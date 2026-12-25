@@ -75,9 +75,8 @@ pub(super) const GONE: &str = "That saved tab is gone";
 struct ProjectRow {
     id: String,
     name: String,
-    /// "3 worktrees · ~/code/shop", and with the folder whole.
+    /// "3 worktrees · ~/code/shop".
     line: String,
-    whole: String,
     /// The saved tab it began with: its layout is the row's picture.
     lead: Value,
     opened: u64,
@@ -105,9 +104,9 @@ impl FolderRow {
     }
 
     fn tip(&self) -> String {
-        let path = visible_name(&self.path);
-        let path = if self.missing { Trouble::Missing.tip(&path, false) } else { path };
-        format!("{}\n{path}", self.label)
+        let folder = self.short.clone();
+        let folder = if self.missing { Trouble::Missing.tip(&folder, false) } else { folder };
+        format!("{}\n{folder}", self.label)
     }
 }
 
@@ -226,13 +225,11 @@ impl Home {
         }
         let row = |at: usize| {
             let project = &built[at];
-            let line =
-                |folder: &str| visible_name(&lists::project_line(project.checkouts.len(), folder));
+            let folder = lists::short_path(&project.folder, &self.home_dir, WINDOWS);
             ProjectRow {
                 id: project.id.clone(),
                 name: visible_name(&project.name),
-                line: line(&lists::short_path(&project.folder, &self.home_dir, WINDOWS)),
-                whole: line(&project.folder),
+                line: visible_name(&lists::project_line(project.checkouts.len(), &folder)),
                 lead: workspaces::find(config, &project.id).cloned().unwrap_or_default(),
                 opened: lists::last_opened(config, project),
                 missing: ws.and_then(|ws| ws.trouble((at, 0))) == Some(Trouble::Missing),
@@ -704,11 +701,7 @@ impl Home {
                 cx.listener(|this, _: &Right, _, cx| this.search_arrow(NavKey::Right, cx)),
             )
             .child(
-                div()
-                    .flex_none()
-                    .text_size(px(19.0))
-                    .text_color(hsla(t.text_faint))
-                    .child("\u{2315}"),
+                div().flex_none().child(icon(icons::SEARCH, 16.0).text_color(hsla(t.text_faint))),
             )
             .child(
                 div()
@@ -894,7 +887,7 @@ impl ProjectRow {
     /// Everything the row may cut.
     fn tip(&self) -> String {
         let open = if self.open { " \u{b7} open" } else { "" };
-        let mut tip = format!("{}{open}\n{}", self.name, self.whole);
+        let mut tip = format!("{}{open}\n{}", self.name, self.line);
         if self.missing {
             tip.push_str("\nThe folder is not on this PC");
         }
