@@ -310,6 +310,7 @@ impl Guard {
     }
 
     /// The load under way.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn under_way(&self) -> String {
         self.under_way.borrow().clone()
     }

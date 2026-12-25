@@ -44,6 +44,7 @@ use gtk::glib::translate::{ToGlibPtr, from_glib_full};
 use gtk::glib::{self, Propagation, gobject_ffi};
 use gtk::prelude::*;
 use trunkr_core::browser_pane::{CertificateWhy, LoadError, Store, Zone, webkit_rules};
+use trunkr_core::page_asks::{Answer, AskId};
 use webkit2gtk::{
     AuthenticationRequestExt, AutoplayPolicy, DownloadExt, FileChooserRequestExt, LoadEvent,
     NavigationPolicyDecision, NavigationPolicyDecisionExt, NetworkError, PermissionRequestExt,
@@ -56,7 +57,7 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
 use x11rb::rust_connection::RustConnection;
 
-use super::guard::{Guard, Known, NO_RULES, PageEvent, PageState, Redirect};
+use super::guard::{Chords, Guard, Known, NO_RULES, PageEvent, PageState, Redirect};
 
 // Exported by libgdk-3, which gtk links already: the X window behind a GDK window.
 unsafe extern "C" {
@@ -280,6 +281,15 @@ pub const DEV_TOOLS: bool = false;
 pub const SIGN_OUT: bool = false;
 /// A failed load leaves the page before it as it was.
 pub const ERROR_IS_A_PAGE: bool = false;
+/// The page is a window over gpui's: it hides while something of the app lies over it.
+pub const LIES_UNDER: bool = false;
+/// A certificate WebKit refuses has no way past it here.
+pub const MAY_TRUST: bool = false;
+
+/// Whether `url` shows past a certificate the user waved through ([`MAY_TRUST`]).
+pub fn is_unchecked(_store: &Store, _url: &str) -> bool {
+    false
+}
 
 /// Deletes the context claude.ai had for itself in older versions (#691): its pages are in the
 /// shared one now.
@@ -313,6 +323,7 @@ impl Page {
         folder: &Path,
         store: Store,
         known: Known,
+        _chords: Chords,
         events: Sender<PageEvent>,
         cx: &mut App,
     ) -> Result<Page, String> {
@@ -441,6 +452,33 @@ impl Page {
         self.view.reload_bypass_cache();
     }
 
+    /// The user's answer to a question of the page.
+    pub fn answer(&self, id: AskId, answer: Answer) {
+        self.guard.answer(id, answer);
+    }
+
+    /// Whether the page may lead to `url` without a question.
+    pub fn leads_to(&self, url: &str) -> bool {
+        self.guard.leads_to(url)
+    }
+
+    /// Not here ([`MAY_TRUST`]).
+    pub fn trust_host(&self) {}
+
+    /// The next match of `text` in the page (the one before, not `forward`), round its end.
+    /// WebKit selects it; how many there are nobody hears.
+    pub fn find(&self, text: &str, forward: bool) {
+        if text.is_empty() {
+            return self.end_find();
+        }
+        self.script(&super::find_script(text, forward));
+    }
+
+    /// Nothing is looked for any more.
+    pub fn end_find(&self) {
+        self.script("getSelection().removeAllRanges()");
+    }
+
     /// Runs `js` in the page, whose answer nobody reads: the page gets no way back to the app.
     pub fn script(&self, js: &str) {
         self.view.evaluate_javascript(js, None, None, None::<&gtk::gio::Cancellable>, |_| {});
@@ -463,8 +501,8 @@ impl Page {
 
     /// Puts the page at `at` (the window's logical pixels and gpui's scale) at `zoom`, or hides it.
     /// A page that had the keyboard gives it back to gpui's window as it hides, so a dialog over
-    /// it gets Enter and Esc.
-    pub fn place(&self, at: Option<Placement>) {
+    /// it gets Enter and Esc. The pane never shows it beneath something ([`LIES_UNDER`]).
+    pub fn place(&self, at: Option<Placement>, _under: bool, _over: &[(Bounds<Pixels>, f32)]) {
         if self.placed.get() == at {
             return;
         }
@@ -526,6 +564,7 @@ impl Page {
 
 impl Drop for Page {
     fn drop(&mut self) {
+        self.guard.no_more();
         self.release_keys();
         self.view.stop_loading();
         // SAFETY: the window is ours alone; nothing of it is used after this.

@@ -545,9 +545,9 @@ impl Workspace {
     /// Where the messages stand: at the window's right under the title bar, clear of what lies in
     /// their column: the agents' questions, the update card, the tab strip and the shown panes'
     /// headers with their buttons (#1182), and the lines the user types in. They stay where they
-    /// are while that is free, until the next one comes: nothing moves under the pointer. A web
-    /// page that has the keyboard shows only a still picture under what covers it: they stand left
-    /// of it, where there is room. Every spot is the last frame's.
+    /// are while that is free, until the next one comes: nothing moves under the pointer. Where the
+    /// user types in a web page nobody knows: they stand left of one that has the keyboard, where
+    /// there is room. Every spot is the last frame's.
     fn messages_place(&self, window: &Window, cx: &App) -> (f32, f32) {
         let view = window.viewport_size();
         let (width, height) = (f32::from(view.width), f32::from(view.height));
