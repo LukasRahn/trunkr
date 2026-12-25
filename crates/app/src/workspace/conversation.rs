@@ -246,9 +246,20 @@ mod tests {
     use std::io::Write as _;
     use std::path::Path;
 
-    const FIRST: &str = "019b5a00-1111-7222-8333-94445555aaaa";
-    const SECOND: &str = "019b5a00-2222-7222-8333-94445555aaaa";
-    const THIRD: &str = "019b5a00-3333-7222-8333-94445555aaaa";
+    /// Conversation `n` of this run: Codex's home is one for all runs of the tests, so another
+    /// run's file must never be taken for it.
+    fn id(n: u16) -> String {
+        format!("019b5a00-{n:04}-7222-8333-{:012x}", std::process::id())
+    }
+
+    /// A conversation's file, there as long as the test wants it, a failed one too.
+    struct Begun(PathBuf);
+
+    impl Drop for Begun {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
 
     /// A window whose pane 1 works in the folder, and Codex's own home there.
     fn pane_in<'a>(
@@ -274,7 +285,7 @@ mod tests {
     }
 
     /// Conversation `id` begins its turn now, in `folder`: its file.
-    fn begin(home: &Path, folder: &Path, id: &str) -> PathBuf {
+    fn begin(home: &Path, folder: &Path, id: &str) -> Begun {
         let day = home.join("sessions").join("2026").join("12").join("25");
         std::fs::create_dir_all(&day).unwrap();
         let file = day.join(format!("rollout-2026-12-25T01-00-00-{id}.jsonl"));
@@ -286,7 +297,7 @@ mod tests {
             let row = serde_json::json!({"timestamp": at, "type": kind, "payload": payload});
             writeln!(rows, "{row}").unwrap();
         }
-        file
+        Begun(file)
     }
 
     /// Codex as it is since 0.166, typed by hand: its own report has no name, the title has. A
@@ -311,15 +322,14 @@ mod tests {
                 (ws.agent_of(1, cx).map(|def| def.id), thread.map(|t| t.id))
             })
         };
-        let found = (Some("codex"), Some(THIRD.to_owned()));
+        let found = (Some("codex"), Some(id(3)));
         assert_eq!(hears("state=idle", "shop", cx), (None, None));
-        let file = begin(&home, folder.path(), THIRD);
+        let _file = begin(&home, folder.path(), &id(3));
         assert_eq!(hears("state=working", "shop", cx), (None, None), "it may be any program");
         assert_eq!(hears("", "\u{2819} shop", cx), found);
         assert_eq!(hears("state=error", "shop", cx), found);
         assert_eq!(hears("state=done", "shop", cx), found);
         assert_eq!(hears("state=clear", "shop", cx), (None, None));
-        std::fs::remove_file(file).unwrap();
     }
 
     /// The snapshot records the conversation a pane's Codex began its turn in, follows it into a
@@ -344,21 +354,21 @@ mod tests {
         };
         let thread = |id: &str| format!(r#""agentThread":{{"agent":"codex","id":"{id}"}}"#);
 
-        let mut files = vec![begin(FIRST)];
+        let (first, second) = (id(1), id(2));
+        let file = begin(&first);
         says(Agent::Codex, Status::Working, None, cx);
-        assert!(leaf(cx).contains(&thread(FIRST)), "{}", leaf(cx));
+        assert!(leaf(cx).contains(&thread(&first)), "{}", leaf(cx));
         says(Agent::Codex, Status::Done, None, cx);
-        assert!(leaf(cx).contains(&thread(FIRST)), "its end keeps it");
+        assert!(leaf(cx).contains(&thread(&first)), "its end keeps it");
         // `/new`: the first one's file goes, as its turn would be old by then.
-        std::fs::remove_file(files.remove(0)).unwrap();
-        files.push(begin(SECOND));
+        drop(file);
+        let _file = begin(&second);
         says(Agent::Codex, Status::Working, None, cx);
-        assert!(leaf(cx).contains(&thread(SECOND)), "{}", leaf(cx));
+        assert!(leaf(cx).contains(&thread(&second)), "{}", leaf(cx));
 
         view.update(cx, |ws, cx| ws.codex_ended(1, ws.panes[&1].started, cx));
         assert!(!leaf(cx).contains("agentThread"), "Codex ended");
         says(Agent::Claude, Status::Done, Some("claudes-own"), cx);
         assert!(leaf(cx).contains(r#""agentSession":"claudes-own""#), "{}", leaf(cx));
-        std::fs::remove_file(files.remove(0)).unwrap();
     }
 }
