@@ -316,7 +316,8 @@ impl LibraryPage {
                 next.set_project(&ids, *on);
                 set_scope(&mine, next, cx);
             });
-            tagged(format!("lib-tick-{key}"), tick)
+            // Its own width: a checkbox keeps room for a title.
+            tagged(format!("lib-tick-{key}"), tick).w(px(15.0))
         });
         let switch = on.filter(|_| project.is_none()).map(|on| {
             let Mine::Server(id) = mine.clone() else { return div() };

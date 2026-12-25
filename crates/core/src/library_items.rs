@@ -987,6 +987,15 @@ impl Installed {
                 || self.manifest.as_ref().is_some_and(|had| *had != listed.manifest))
     }
 
+    /// What it brings, as installed: what was kept of the list then, else what `listed`, its entry
+    /// in this build's list, says of the very same commit. Of another nothing is known.
+    pub fn brought(&self, listed: Option<&Item>) -> Vec<String> {
+        if self.manifest.is_some() {
+            return self.brings.clone();
+        }
+        listed.filter(|item| !self.has_update(item)).map(Item::brings).unwrap_or_default()
+    }
+
     /// What installing `listed` over it changes in what it brings. Of an install that did not
     /// keep that ([`Installed::manifest`]) nothing is known to be new or gone.
     pub fn changed(&self, listed: &Item) -> Changed {
@@ -1727,6 +1736,8 @@ mod tests {
             changed.brings.iter().filter(|(_, new)| *new).map(|(l, _)| l.as_str()).collect();
         assert_eq!(new, ["Monitors: commands that run in the background"]);
         assert_eq!(changed.gone, ["MCP servers of its own"]);
+        assert_eq!(had.brought(Some(&other)), listed.brings(), "what is installed, not the newer");
+        assert_eq!(had.brought(None), listed.brings());
         // From before the manifest and what it brings were kept: by its commit, and nothing told.
         (had.manifest, had.brings) = (None, Vec::new());
         let stored = to_setting(std::slice::from_ref(&had));
@@ -1734,6 +1745,8 @@ mod tests {
         assert_eq!(read, std::slice::from_ref(&had));
         assert!(!had.has_update(&other) && had.has_update(&newer));
         assert!(had.changed(&other).brings.iter().all(|(_, new)| !new));
+        assert_eq!(had.brought(Some(&listed)), listed.brings());
+        assert!(had.brought(Some(&newer)).is_empty() && had.brought(None).is_empty());
         assert!(!had.has_update(&one(Kind::Skill, skill()).unwrap()), "another entry");
     }
 

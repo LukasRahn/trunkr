@@ -190,6 +190,7 @@ impl LibraryPage {
         let rows = agents.into_iter().map(|(id, name)| {
             // Not written into Codex's file, whatever its switch says.
             let never = id == "codex" && shown.online;
+            let gets = scope.for_agent(id) && shown.on != Some(false);
             let (mine, was) = (mine.clone(), scope.clone());
             let switch = Switch::new(SharedString::from(format!("lib-agent-{id}")), {
                 scope.for_agent(id) && !never
@@ -201,11 +202,12 @@ impl LibraryPage {
                 set_scope(&mine, next, cx);
             });
             let codex = id == "codex";
-            let note = codex.then(|| match (never, self.stock.codex) {
-                (true, _) => "Not for a server at an address",
-                (false, true) => "In its config.toml",
-                (false, false) => "Its config.toml is not up to date",
-            });
+            let note = match (never, self.stock.codex) {
+                _ if !codex => None,
+                (true, _) => Some("Not for a server at an address"),
+                (false, false) => Some("Its config.toml is not up to date"),
+                (false, true) => gets.then_some("In its config.toml"),
+            };
             let note = note.map(|note| {
                 let tag = format!("lib-agent-note-{id}");
                 cut_text(SharedString::from(tag.clone()), note)
@@ -302,7 +304,7 @@ impl LibraryPage {
                     .child(div().text_color(hsla(t.text_faint)).child("\u{2022}\u{2022}\u{2022}"))
             });
             let keys = div().debug_selector(|| "lib-detail-keys".into()).children(keys);
-            setting_row("Keys", keys.into_any_element(), None, t)
+            setting_lines("Keys", keys, t)
         });
         Shown {
             state: self.state_of(&server, cx),
@@ -330,11 +332,12 @@ impl LibraryPage {
             // Its words stand over the rows already.
             state.line = "Installed".into();
         }
-        let brings = entry.map(|entry| entry.brings()).unwrap_or_default();
+        // Of what is installed, not of the newer one an update would bring.
+        let brings = item.brought(entry);
         let brings = (!brings.is_empty()).then(|| {
             let lines = brings.into_iter().map(|line| div().child(line));
             let lines = div().min_w(px(0.0)).text_size(px(tokens::UI_FONT_SM)).children(lines);
-            setting_row("Brings", lines.into_any_element(), None, t)
+            setting_lines("Brings", lines, t)
         });
         let path = entry.map_or("", |entry| entry.path.as_str());
         Shown {
@@ -447,6 +450,26 @@ fn words(text: impl Into<SharedString>, t: &ChromeTheme) -> Div {
         .child(text.into())
 }
 
+/// A row of the details that has a line or more: its name stands beside the first.
+fn setting_lines(label: &'static str, lines: Div, t: &ChromeTheme) -> AnyElement {
+    div()
+        .flex()
+        .gap(px(tokens::SPACE_MD))
+        .py(px(tokens::SPACE_XS))
+        .child(setting_label(label, t))
+        .child(lines.flex_1().min_w(px(0.0)))
+        .into_any_element()
+}
+
+fn setting_label(label: &'static str, t: &ChromeTheme) -> Div {
+    div()
+        .flex_none()
+        .w(px(LABEL))
+        .text_size(px(tokens::UI_FONT_SM))
+        .text_color(hsla(t.text_faint))
+        .child(label)
+}
+
 /// A row of the details: its name, what it says, and its button.
 fn setting_row(
     label: &'static str,
@@ -454,18 +477,12 @@ fn setting_row(
     button: Option<Div>,
     t: &ChromeTheme,
 ) -> AnyElement {
-    let label = div()
-        .flex_none()
-        .w(px(LABEL))
-        .text_size(px(tokens::UI_FONT_SM))
-        .text_color(hsla(t.text_faint))
-        .child(label);
     div()
         .flex()
         .items_center()
         .gap(px(tokens::SPACE_MD))
         .min_h(px(tokens::CTL_H_SM))
-        .child(label)
+        .child(setting_label(label, t))
         .child(div().flex_1().min_w(px(0.0)).child(what))
         .children(button)
         .into_any_element()
