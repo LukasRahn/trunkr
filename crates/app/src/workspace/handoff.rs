@@ -68,7 +68,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Vec<MenuItem>> {
         // A removed account's pane runs as System, and Claude account ▸ ticks that (#608).
-        let current = self.running_account(self.panes.get(&pane)?).map(str::to_owned);
+        let current = self.running_account(self.panes.get(&pane)?, "claude").map(str::to_owned);
         let this = cx.entity().downgrade();
         let choices = std::iter::once((None, "System".to_owned()))
             .chain(self.launcher.accounts("claude").into_iter().map(|(id, name)| (Some(id), name)));

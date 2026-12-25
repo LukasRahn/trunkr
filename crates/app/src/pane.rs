@@ -279,6 +279,13 @@ impl Shell {
         }
     }
 
+    /// The shell of a pane between two programs, the last one in `cwd`: it runs nothing until
+    /// another start takes its place, and remembers the conversation `thread` meanwhile.
+    pub fn waiting(cwd: PathBuf, thread: Thread, palette: Palette) -> Shell {
+        let pending = Shell::pending(&Err(String::new()), None, palette);
+        Shell { cwd, refusal: None, resumed: Some(thread), ..pending }
+    }
+
     /// The run-on-open lines it types once its pane exists.
     #[cfg(test)]
     pub(crate) fn lines(&self) -> &[String] {

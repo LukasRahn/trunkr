@@ -27,7 +27,7 @@ use trunkr_config::format::to_pretty;
 use trunkr_core::home;
 use trunkr_git::agent_folder::checkout_of;
 
-use crate::accounts::{SystemHomes, read_json};
+use crate::accounts::{SystemHomes, agent_of, read_json};
 use crate::agent_session::{Thread, profile_root};
 use crate::codex;
 use crate::hooks::read_object;
@@ -89,14 +89,15 @@ pub struct Side {
 }
 
 impl Side {
-    /// The one `account` (its entry in the config; `None`: System) keeps `agent`'s conversations
-    /// in. `None` for an entry whose id is no folder's name.
+    /// The one `account` (its entry in the config; `None`, and one of another agent's: System)
+    /// keeps `agent`'s conversations in. `None` for an entry whose id is no folder's name.
     pub fn of(
         agent: Agent,
         account: Option<&Value>,
         trunkr_home: &Path,
         system: &SystemHomes,
     ) -> Option<Side> {
+        let account = account.filter(|account| agent_of(account) == agent.name());
         let folder = match agent {
             Agent::Claude => profile_root(account, trunkr_home, &system.claude)?,
             Agent::Codex => codex::home_of(account, trunkr_home, &system.codex)?,
@@ -192,6 +193,10 @@ impl Move {
             Agent::OpenCode | Agent::Program => None,
         };
         Ok(it)
+    }
+
+    pub fn thread(&self) -> &Thread {
+        &self.thread
     }
 
     /// Whether both accounts keep it in one place: System and an API key of Claude Code's, all of

@@ -48,7 +48,8 @@ use trunkr_pulse::accounts::{
     Prepare, SystemHomes, Vars, account_env, accounts_of, agent_of, default_of,
     home_has_project_settings, home_settings_win,
 };
-use trunkr_pulse::{codex, opencode};
+use trunkr_pulse::carry::Side;
+use trunkr_pulse::{Agent, codex, opencode};
 use trunkr_secrets::{SafeStorage, decode_stored_key};
 use trunkr_term::SpawnSpec;
 use zeroize::Zeroizing;
@@ -412,6 +413,32 @@ impl Launcher {
     pub fn codex_home(&self, id: Option<&str>) -> Option<PathBuf> {
         let homes = self.home.join(home_name());
         codex::home_of(id.and_then(|id| self.account(id)), &homes, &self.system.codex)
+    }
+
+    /// The folder `agent` keeps its conversations in under account `id`; `None`: that is no
+    /// folder's name.
+    pub fn side(&self, agent: Agent, id: Option<&str>) -> Option<Side> {
+        let homes = self.home.join(home_name());
+        Side::of(agent, id.and_then(|id| self.account(id)), &homes, &self.system)
+    }
+
+    /// What account `id` needs on the disk before a pane starts on it. An error says why none can.
+    pub fn prepare_account(&self, id: Option<&str>) -> Result<Option<Prepare>, String> {
+        let account = match id {
+            Some(id) => Some(self.account(id).ok_or("The account was removed")?),
+            None => None,
+        };
+        let homes = self.home.join(home_name());
+        let decrypt = |enc: &str| (self.decrypt)(enc).map(|key| key.as_str().to_owned());
+        account_env(account, &homes, &self.system, decrypt)?;
+        Ok(Prepare::of(account, &homes, &self.system))
+    }
+
+    /// The agents' folders in a test's own home, never the user's.
+    #[cfg(test)]
+    pub fn set_home(&mut self, home: PathBuf) {
+        self.system = SystemHomes::of(&home, &[], |_| None);
+        self.home = home;
     }
 
     /// The commands confirmed on this device ([`crate::config::Confirmed`], fingerprints): the

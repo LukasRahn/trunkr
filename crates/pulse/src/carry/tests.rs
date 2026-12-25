@@ -392,6 +392,9 @@ fn an_accounts_folder_is_the_one_its_agent_runs_with() {
     let codex = json!({"id": "work", "agent": "codex", "kind": "login"});
     assert!(side(Agent::Codex, Some(codex)).unwrap().folder.starts_with("/home/.trunkr"));
     assert_eq!(side(Agent::Codex, None).unwrap().folder, Path::new("/home/.codex"));
+    // A Claude Code typed into a pane on a Codex account runs as System's.
+    let codex = json!({"id": "work", "agent": "codex", "kind": "login"});
+    assert_eq!(side(Agent::Claude, Some(codex)), own);
 }
 
 #[test]

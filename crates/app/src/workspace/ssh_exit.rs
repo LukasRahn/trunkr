@@ -203,8 +203,12 @@ impl Workspace {
         }
     }
 
-    /// What the overlay over pane `id` shows, if its shell or ssh ended.
+    /// What the overlay over pane `id` shows, if its shell or ssh ended, or it is on its way to
+    /// another account.
     pub(super) fn ssh_ended_look(&self, id: PaneId) -> Option<EndedLook> {
+        if let Some(message) = self.cover_text(id) {
+            return Some(EndedLook { message, detail: None, buttons: Vec::new() });
+        }
         Some(look_of(self.ssh_panes.get(&id)?.ended.as_ref()?))
     }
 
@@ -279,6 +283,7 @@ pub(super) fn render_ssh_ended(
     t: &ChromeTheme,
     cx: &App,
 ) -> AnyElement {
+    let any = !look.buttons.is_empty();
     let buttons = look.buttons.into_iter().map(|(press, label)| {
         let key = match press {
             Press::Now => "ssh-now",
@@ -317,7 +322,7 @@ pub(super) fn render_ssh_ended(
                     .child(detail),
             )
         })
-        .child(div().flex().gap(px(10.0)).children(buttons));
+        .when(any, |d| d.child(div().flex().gap(px(10.0)).children(buttons)));
     trunkr_ui::motion::fade_in(overlay, ("ssh-ended-in", id as usize), cx).into_any_element()
 }
 

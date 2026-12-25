@@ -79,11 +79,13 @@ impl Workspace {
         }
         let Some(agent) = self.agent_of(pane, cx) else { return tip(&facts) };
         facts.agent = Some(agent.name.to_owned());
-        // The rest is Claude Code's, on this machine: only that says it, and only that has accounts.
+        if p.launch.ssh.is_none() {
+            facts.account = self.account_value(pane, cx);
+            facts.trouble = self.account_trouble(pane);
+        }
+        // The rest is Claude Code's, on this machine: only that says it.
         if agent.id == Agent::Claude.name() && p.launch.ssh.is_none() {
             facts.model = p.agent.model.clone();
-            facts.account = self.account_value(pane);
-            facts.trouble = self.account_trouble(pane);
             facts.context = p.agent.context.reading.as_ref().map(context_readout);
             facts.plan = info.and_then(|i| fresh_plan(i, view.status_at(), epoch_now_ms()));
         }
