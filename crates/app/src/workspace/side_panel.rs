@@ -1,7 +1,7 @@
 //! The right side panel with its tabs Git, Files and Memory, and the documents (#1215): a diff, a
-//! file or a note a tab opened, drawn over the panes while it is in front. The tab underneath stays active and
-//! running, as under Home. The panel shows the checkout the user is in, whichever of its panes is
-//! active; for a tab of no project its active pane's folder.
+//! file or a note a tab opened, drawn over the panes while it is in front. The tab underneath stays
+//! active and running, as under Home. The panel shows the checkout the user is in, whichever of its
+//! panes is active; for a tab of no project its active pane's folder.
 //!
 //! A tab is mounted with [`Workspace::mount_side_tab`]: its view implements [`SideTabView`] and
 //! reports its document with [`DocEvent`]. What it shows and when its document closes stay with it;

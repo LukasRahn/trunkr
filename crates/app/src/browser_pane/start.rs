@@ -218,7 +218,7 @@ impl BrowserPane {
             drawn.push(title("FEEDS"));
             drawn.push(self.render_feeds(t, cx).into_any_element());
         }
-        if LIES_UNDER && !rows.start && self.shows_page() {
+        if LIES_UNDER && self.shows_page() {
             let (left, right) = Self::beside_address(width);
             let rows = drawn.into_iter().map(|part| div().flex_none().w_full().child(part));
             let area = ScrollArea::new("bp-rows", &self.rows_scroll).fit();

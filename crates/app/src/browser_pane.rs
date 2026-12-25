@@ -2252,9 +2252,12 @@ mod tests {
         cx.simulate_click(address.center(), gpui::Modifiers::none());
         assert!(shows(cx));
         pane.update_in(cx, |p, window, cx| assert!(p.field.read(cx).is_focused(window)));
+        let panel = |cx: &mut VisualTestContext| cx.debug_bounds("bp-rows-panel").is_some();
+        // The start page's rows, in a field that is empty: not bare over the page either.
+        cx.simulate_keystrokes("backspace");
+        assert_eq!((shows(cx), panel(cx)), (LIES_UNDER, LIES_UNDER));
         cx.simulate_input("exa");
-        assert_eq!(shows(cx), LIES_UNDER);
-        assert_eq!(cx.debug_bounds("bp-rows-panel").is_some(), LIES_UNDER);
+        assert_eq!((shows(cx), panel(cx)), (LIES_UNDER, LIES_UNDER));
         assert!(cx.debug_bounds("bp-row-0").is_some());
         pane.update(cx, |p, cx| assert_eq!(p.field.read(cx).text(), "exa"));
 

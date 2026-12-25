@@ -1,6 +1,7 @@
-//! Worktree housekeeping: the parse of `git worktree list --porcelain -z`, its rows, what a name typed
-//! for a new one means, and the one decision of what a removal runs. No I/O here; [`crate::service`] runs the argv. Nothing is ever removed on its own: from the outside a worktree the user parked
-//! looks exactly like one an agent abandoned.
+//! Worktree housekeeping: the parse of `git worktree list --porcelain -z`, its rows, what a name
+//! typed for a new one means, and the one decision of what a removal runs. No I/O here;
+//! [`crate::service`] runs the argv. Nothing is ever removed on its own: from the outside a worktree
+//! the user parked looks exactly like one an agent abandoned.
 
 use std::collections::HashSet;
 

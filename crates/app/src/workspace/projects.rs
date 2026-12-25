@@ -544,7 +544,6 @@ pub(super) mod tests {
         cx.update(|cx| crate::workspace::git::use_git(git, cx));
     }
 
-    /// `names` as folders in `root`, as paths.
     /// git in `folder` as a user's shell runs it, without the app's guard.
     pub(super) fn plain(folder: &str, args: &[&str]) -> String {
         let identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
@@ -578,6 +577,7 @@ pub(super) mod tests {
         })
     }
 
+    /// `names` as folders in `root`, as paths.
     pub(in crate::workspace) fn folders<const N: usize>(
         root: &tempfile::TempDir,
         names: [&str; N],

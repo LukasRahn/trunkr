@@ -498,6 +498,8 @@ impl Workspace {
         self.refresh_projects(cx);
         self.project_changed(project, cx);
         self.tell_git_panel(cx);
+        // Its saved tabs stay, in a folder that is no more.
+        self.refresh_missing(cx);
         cx.notify();
         let title = format!("Removed {}", target.name);
         if removed.left {

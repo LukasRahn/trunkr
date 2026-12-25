@@ -27,7 +27,10 @@ pub fn validate_branch_name(name: &str) -> Option<&'static str> {
     if n.contains("..") || n.contains("@{") {
         return Some("Branch name has an invalid sequence");
     }
-    let bad = |c: char| matches!(c, ' ' | '~' | '^' | ':' | '?' | '*' | '[' | ']' | '\\');
+    if n.contains(' ') {
+        return Some("A branch name has no spaces");
+    }
+    let bad = |c: char| matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | ']' | '\\');
     if n.chars().any(|c| bad(c) || c.is_ascii_control()) {
         return Some("Branch name has an invalid character");
     }
@@ -108,6 +111,7 @@ mod tests {
         let dot = Some(r#"Branch name cannot end with "." or ".lock""#);
         assert_eq!(validate_branch_name("x."), dot);
         assert_eq!(validate_branch_name("a@{b"), Some("Branch name has an invalid sequence"));
+        assert_eq!(validate_branch_name("a b"), Some("A branch name has no spaces"));
         assert_eq!(validate_branch_name("a^b"), Some("Branch name has an invalid character"));
     }
 

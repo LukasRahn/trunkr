@@ -460,7 +460,10 @@ impl Render for NewDialog {
             None => div().h(px(tokens::CTL_H)).into_any_element(),
         };
         let from = has_base.then(|| field_row("From", &t).child(fill(from)));
-        let message = self.started(cx).takes_message().then(|| {
+        // Nothing starts in a worktree that is only shown.
+        let start = fill(self.start.clone().into_any_element());
+        let start = (!open).then(|| field_row("Start", &t).child(start));
+        let message = (!open && self.started(cx).takes_message()).then(|| {
             let area = self.message.clone().into_any_element();
             // One line in the end: Enter creates, as in the field above.
             let area = fill(area).capture_action(cx.listener(|this, _: &Enter, window, cx| {
@@ -491,7 +494,7 @@ impl Render for NewDialog {
             .child(field_row("Branch", &t).child(fill(self.branch.clone().into_any_element())))
             .child(div().ml(px(LABEL + tokens::SPACE_SM)).child(line))
             .children(from)
-            .child(field_row("Start", &t).child(fill(self.start.clone().into_any_element())))
+            .children(start)
             .children(message)
             .child(
                 div()
@@ -793,6 +796,7 @@ mod tests {
         assert_eq!(chosen(&view, cx), None);
         ask(&view, "fix/login", cx);
         assert!(has("Open in another worktree already", cx) && has("Show it", cx));
+        assert!(!has("Start", cx), "nothing starts in it");
         enter(cx);
         assert!(says(&view, cx).is_empty());
         assert_eq!(chosen(&view, cx), Some([project, folder]));
