@@ -15,7 +15,9 @@
 // shared database as `OPENCODE_DB`. Both are for OpenCode alone: a shell it starts gets back what
 // the pane had before (`TRUNKR_XDG_DATA_HOME`), as other programs keep their data there too.
 //
-// Its lines name the conversation the pane is in (`sid`), so a restart of Trunkr goes on with it.
+// Its lines name the conversation the pane is in (`sid`), so a restart of Trunkr goes on with it,
+// and say when the account's plan is used up: `limit`, with the provider that said so and the time of
+// the next try (`until`). A turn that broke off ends with `failed`.
 //
 // OpenCode loads every exported function of a plugin file as a plugin: export nothing else.
 
@@ -71,6 +73,17 @@ function shellEnv(env) {
   return account ? { XDG_DATA_HOME: env.TRUNKR_XDG_DATA_HOME || '', OPENCODE_DB: '' } : {}
 }
 
+// What a retry says of a plan that is used up; nothing for any other one. Only some providers give
+// a reason, and a text of theirs is not one.
+function limitOf(status) {
+  const action = status.action || {}
+  if (action.reason !== 'account_rate_limit' && action.reason !== 'free_tier_limit') return undefined
+  const limit = { limit: true }
+  if (typeof status.next === 'number') limit.until = status.next
+  if (typeof action.provider === 'string') limit.provider = action.provider
+  return limit
+}
+
 // The hooks for one OpenCode process, writing to `out` (its stdout) with `env` (its environment);
 // `proc` (the process) says when it exits, `formerBeside` whether the former plugin runs too.
 function pulseHooks(env, out, proc, formerBeside) {
@@ -86,6 +99,10 @@ function pulseHooks(env, out, proc, formerBeside) {
   // (`session.status` idle and `session.idle`).
   const busy = new Set()
   const aborted = new Set()
+  const failed = new Set()
+  // Sessions whose plan is used up: OpenCode tries again and again, and is `busy` for a moment each
+  // time, which is no work before an answer comes.
+  const limited = new Set()
   // The conversation the pane is in: the one whose turn began last, never a subagent's.
   let main = ''
   let last = ''
@@ -111,7 +128,7 @@ function pulseHooks(env, out, proc, formerBeside) {
         return
       }
       case 'session.error':
-        if (sid && p.error && p.error.name === 'MessageAbortedError') aborted.add(sid)
+        if (sid && p.error) (p.error.name === 'MessageAbortedError' ? aborted : failed).add(sid)
         return
       // A subagent's question blocks the pane's turn as well: it is the pane's.
       case 'permission.asked': case 'permission.updated':
@@ -122,9 +139,18 @@ function pulseHooks(env, out, proc, formerBeside) {
     switch (event.type) {
       case 'session.status': {
         const type = p.status && p.status.type
-        if (type === 'busy') working(sid, 'thinking')
-        else if (type === 'retry') working(sid, 'thinking', { label: 'Retrying' })
-        else if (type === 'idle') turnEnded(sid)
+        if (type === 'busy') {
+          if (!limited.has(sid)) working(sid, 'thinking')
+        } else if (type === 'retry') {
+          const limit = limitOf(p.status)
+          working(sid, 'thinking', Object.assign({ label: 'Retrying' }, limit))
+          if (limit) limited.add(sid)
+        } else if (type === 'idle') turnEnded(sid)
+        return
+      }
+      case 'message.part.updated': {
+        const of = sid || (p.part && p.part.sessionID)
+        if (p.part && p.part.type === 'step-start' && limited.has(of)) working(of, 'thinking')
         return
       }
       case 'session.idle': return turnEnded(sid)
@@ -133,7 +159,9 @@ function pulseHooks(env, out, proc, formerBeside) {
 
   function working(sid, k, extra) {
     if (sid && !busy.has(sid)) main = sid
+    if (!busy.has(sid)) failed.delete(sid)
     busy.add(sid)
+    limited.delete(sid)
     send(k, extra)
   }
 
@@ -146,8 +174,10 @@ function pulseHooks(env, out, proc, formerBeside) {
   // Idle after the user stopped the turn is back at the prompt, not a finished turn.
   function turnEnded(sid) {
     if (!busy.delete(sid)) return
+    limited.delete(sid)
+    const broke = failed.delete(sid)
     if (aborted.delete(sid)) send('ready')
-    else send('done')
+    else send('done', broke ? { failed: true } : undefined)
   }
 
   send('ready')

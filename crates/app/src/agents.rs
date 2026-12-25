@@ -1,18 +1,37 @@
 //! Which coding agents are installed here (`trunkr_core::agents`). They are looked for on the
 //! background executor, at the start and again when a list of them opens; nothing is ever run to
 //! find out. And where they keep the user's own logins ([`system_homes`]).
+//!
+//! What their accounts' plans have left ([`Plans`]): which accounts are full, kept over a restart,
+//! and what Codex says that its accounts have used. That one is asked: `codex app-server` runs for a
+//! moment with an account's folder and answers two questions, no turn. It signs in with its own
+//! login; the app sees no token.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
+use async_channel::TryRecvError;
 use gpui::{App, Global};
 use trunkr_config::paths::{home_dir, home_env, trunkr_homes};
-use trunkr_core::agents::{AgentDef, installed};
+use trunkr_core::agent_tools::{HELPER_VAR, SOCK_VAR, TOKEN_VAR};
+use trunkr_core::agents::{AgentDef, installed, usual_folders};
+use trunkr_core::clock::epoch_now_ms;
+use trunkr_core::names;
+use trunkr_core::shell::find_in_path;
+use trunkr_process::{Io, Launch, spawn};
 use trunkr_pulse::accounts::SystemHomes;
+use trunkr_pulse::codex;
+use trunkr_pulse::codex::plan::{self, Answer, Used};
+use trunkr_pulse::failover::{self, Mark, Memory};
+use trunkr_pulse::limits::Hit;
 use trunkr_ui::mono_ms;
 
-/// How old the last look may be when a list of the agents opens.
+/// How old the last look may be when a list of the agents opens, and what Codex said.
 const FRESH_MS: u64 = 60_000;
+/// How long Codex may take to say what an account has used.
+const CODEX_WAIT: Duration = Duration::from_secs(8);
 
 /// What the last look found: each agent with the command that starts it, in the catalog's order.
 #[derive(Default)]
@@ -68,10 +87,15 @@ pub fn system_homes() -> SystemHomes {
     SystemHomes::of(&home_dir().unwrap_or_default(), &trunkr_homes(), var)
 }
 
+/// The `PATH` a pane's shell gets.
+fn pane_path() -> String {
+    let own = home_env().into_iter().find(|(key, _)| key == "PATH").and_then(|(_, path)| path);
+    own.or_else(trunkr_term::pane_path).unwrap_or_default()
+}
+
 /// The agents on the `PATH` a pane's shell gets.
 fn look_here() -> Vec<(&'static AgentDef, &'static str)> {
-    let own = home_env().into_iter().find(|(key, _)| key == "PATH").and_then(|(_, path)| path);
-    let path = own.or_else(trunkr_term::pane_path).unwrap_or_default();
+    let path = pane_path();
     let home = home_dir().unwrap_or_default();
     // Some 60 names in each folder: one that is not there, a network drive out of reach above
     // all, is asked for once.
@@ -87,6 +111,166 @@ fn look_here() -> Vec<(&'static AgentDef, &'static str)> {
         folder_there && trunkr_term::is_program(file)
     };
     installed(&path, &home.to_string_lossy(), cfg!(windows), there)
+}
+
+/// What is known of the accounts' plans, by `trunkr_pulse::accounts::account_key`.
+#[derive(Default)]
+pub struct Plans {
+    /// The full ones, and the hits that were dealt with.
+    memory: Memory,
+    /// Where that is kept; `None`: only for this run.
+    file: Option<PathBuf>,
+    codex: HashMap<String, Asked>,
+}
+
+impl Global for Plans {}
+
+/// A question to Codex about one of its accounts.
+#[derive(Default)]
+struct Asked {
+    /// When ([`mono_ms`]).
+    at: u64,
+    /// The answer is still to come.
+    waits: bool,
+    /// What it said last.
+    used: Option<Used>,
+}
+
+/// The full accounts as this device's last run left them; from here on they are kept there.
+pub fn remember_plans(cx: &mut App) {
+    let Some(file) = crate::config::data_dir(cx).map(|dir| dir.join(failover::FILE)) else {
+        return;
+    };
+    let memory = Memory::read(&file, epoch_now_ms());
+    cx.set_global(Plans { memory, file: Some(file), ..Plans::default() });
+}
+
+/// The mark on account `key` while it is full.
+pub fn full(key: &str, cx: &App) -> Option<Mark> {
+    cx.try_global::<Plans>()?.memory.marks.of(key, epoch_now_ms()).cloned()
+}
+
+/// Whether `hit` was dealt with before.
+pub fn knows_hit(hit: &Hit, cx: &App) -> bool {
+    cx.try_global::<Plans>().is_some_and(|plans| plans.memory.knows(hit))
+}
+
+/// Account `key` met `hit` now.
+pub fn met_limit(key: &str, hit: &Hit, cx: &mut App) {
+    let plans = cx.default_global::<Plans>();
+    plans.memory.take(key, hit, epoch_now_ms());
+    plans.save();
+}
+
+/// An agent on account `key` finished a turn that began at `began` (ms) without an error: the
+/// account has room again.
+pub fn finished_turn(key: &str, began: u64, cx: &mut App) {
+    // Nearly every turn: nothing is full, and nobody is told anything.
+    if full(key, cx).is_none() {
+        return;
+    }
+    let plans = cx.default_global::<Plans>();
+    if plans.memory.worked(key, began) {
+        plans.save();
+    }
+}
+
+impl Plans {
+    /// A few hundred bytes, once per hit.
+    fn save(&self) {
+        let Some(file) = &self.file else { return };
+        if let Err(e) = self.memory.write(file) {
+            log::warn!("the full accounts are not saved: {e}");
+        }
+    }
+}
+
+/// What Codex said that its account `key` has used, and whether a first answer is still to come.
+pub fn codex_used<'a>(key: &str, cx: &'a App) -> (Option<&'a Used>, bool) {
+    let asked = cx.try_global::<Plans>().and_then(|plans| plans.codex.get(key));
+    asked.map_or((None, false), |asked| (asked.used.as_ref(), asked.waits && asked.used.is_none()))
+}
+
+/// Asks Codex what `accounts` (each its key and its folder) have used, all at once; not one that
+/// was asked within the last minute. Without an answer what was known stays.
+pub fn ask_codex(accounts: Vec<(String, PathBuf)>, cx: &mut App) {
+    for (key, folder) in accounts {
+        let now = mono_ms();
+        let asked = cx.default_global::<Plans>().codex.entry(key.clone()).or_default();
+        if asked.waits || asked.at != 0 && now.saturating_sub(asked.at) < FRESH_MS {
+            continue;
+        }
+        (asked.at, asked.waits) = (now, true);
+        // A thread of its own: it waits for as long as Codex takes.
+        let (tx, rx) = async_channel::bounded(1);
+        let ask = move || drop(tx.send_blocking(ask_codex_here(&folder)));
+        if let Err(e) = thread::Builder::new().name("codex-plan".into()).spawn(ask) {
+            log::warn!("codex: not asked for its plan: {e}");
+        }
+        cx.spawn(async move |cx| {
+            let used = rx.recv().await.ok().flatten();
+            cx.update_global::<Plans, _>(|plans, _| {
+                let Some(asked) = plans.codex.get_mut(&key) else { return };
+                asked.waits = false;
+                asked.used = used.or(asked.used.take());
+            });
+        })
+        .detach();
+    }
+}
+
+/// What the Codex installed here says that the account in `folder` has used. Blocks for up to
+/// [`CODEX_WAIT`]; what it started has ended by then.
+fn ask_codex_here(folder: &Path) -> Option<Used> {
+    let mut path = pane_path();
+    if !cfg!(windows) {
+        // As for [`installed`]: an app started from the desktop has a shorter one.
+        let home = home_dir().unwrap_or_default();
+        for dir in usual_folders(&home.to_string_lossy()) {
+            path = format!("{path}:{}", dir.display());
+        }
+    }
+    let exts = Some(".EXE;.CMD");
+    let program = find_in_path("codex", &path, exts, cfg!(windows), trunkr_term::is_program)?;
+    let mut env = home_env();
+    // Never the way into the Trunkr this app was started from.
+    let ways_in = [HELPER_VAR, SOCK_VAR, TOKEN_VAR].into_iter().chain(names::OLD_VARS);
+    env.extend(ways_in.map(|key| (key.to_owned(), None)));
+    // From npm it is a script that looks for `node` there.
+    env.push(("PATH".to_owned(), Some(path)));
+    env.push((codex::HOME_VAR.to_owned(), Some(folder.to_string_lossy().into_owned())));
+    let launch = Launch { program, args: plan::ARGS.map(str::to_owned).to_vec() };
+    let codex = match spawn(&launch, folder, &env) {
+        Ok(codex) => codex,
+        Err(e) => {
+            log::info!("codex: no word on its plan, it did not start: {e}");
+            return None;
+        }
+    };
+    codex.send(plan::hello(crate::updates::VERSION));
+    let until = Instant::now() + CODEX_WAIT;
+    // Its lines as they come. Dropping `codex` ends all it started.
+    while Instant::now() < until {
+        match codex.events.try_recv() {
+            Ok(Io::Line(line)) => match plan::answer(&line, epoch_now_ms() as f64) {
+                Answer::Ready(lines) => lines.into_iter().for_each(|line| codex.send(line)),
+                Answer::Used(used) => return Some(used),
+                Answer::Refused => return None,
+                Answer::Other => {}
+            },
+            Ok(Io::Exited(_)) | Err(TryRecvError::Closed) => return None,
+            Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    log::info!("codex: no word on its plan in time");
+    None
+}
+
+/// As if Codex had said that account `key` has used `used`; `None`: it is still asked.
+#[cfg(test)]
+pub fn codex_says(key: &str, used: Option<Used>, cx: &mut App) {
+    let asked = Asked { at: mono_ms(), waits: used.is_none(), used };
+    cx.default_global::<Plans>().codex.insert(key.to_owned(), asked);
 }
 
 #[cfg(test)]

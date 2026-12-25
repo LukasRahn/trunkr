@@ -55,12 +55,14 @@ pub struct Message {
     target: Target,
     action: Option<(&'static str, Run)>,
     key: Option<&'static str>,
+    /// The bell counts what it is about already.
+    counted: bool,
 }
 
 impl Message {
     fn new(kind: Kind, title: impl Into<String>, line: impl Into<String>) -> Self {
         let (title, line) = (title.into(), line.into());
-        Message { kind, title, line, target: Target::None, action: None, key: None }
+        Message { kind, title, line, target: Target::None, action: None, key: None, counted: false }
     }
 
     pub fn news(title: impl Into<String>, line: impl Into<String>) -> Self {
@@ -88,6 +90,11 @@ impl Message {
         run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Self {
         Message { action: Some((label, Rc::new(run))), ..self }
+    }
+
+    /// Its pane needs the user, who finds it among those in the bell: it is no news beside that.
+    pub(super) fn counted(self) -> Self {
+        Message { counted: true, ..self }
     }
 
     /// It shows until [`Workspace::unsay`] with `key`, or its ×: what it says still holds.
@@ -177,9 +184,9 @@ impl Workspace {
         };
         let place = place.unwrap_or_default();
         let listed = m.kind != Kind::News || m.action.is_none();
-        let bell = &mut self.messages.bell;
+        let (bell, read) = (&mut self.messages.bell, m.counted);
         let entry = listed
-            .then(|| bell.add(m.kind, m.target.clone(), &m.title, &place, &m.line, false, now));
+            .then(|| bell.add(m.kind, m.target.clone(), &m.title, &place, &m.line, read, now));
         let mut card = Card::new(m.kind, m.target, &m.title, &m.line);
         card.action = m.action.map(|(label, run)| (label.to_owned(), run));
         card.key = m.key.map(str::to_owned);
@@ -227,17 +234,7 @@ impl Workspace {
             bell.add(notice.kind, target.clone(), &title, &place, &notice.line, seen, now)
         });
         match channel {
-            // It can show on a lock screen: names and one of the app's own lines, nothing an agent
-            // wrote. A newer one about the same pane replaces the older.
-            Some(Channel::Os) => cx.show_system_notification(SystemNotification {
-                tag: leaf.into(),
-                title: match self.project_of_pane(id) {
-                    Some(project) => format!("{title} \u{b7} {project}").into(),
-                    None => title.into(),
-                },
-                body: notice.line.into(),
-                actions: Vec::new(),
-            }),
+            Some(Channel::Os) => self.notify_system(id, title, notice.line, cx),
             Some(Channel::InApp) => {
                 let mut card = Card::new(notice.kind, target, &title, &notice.line);
                 card.entry = entry;
@@ -246,6 +243,20 @@ impl Workspace {
             None => {}
         }
         cx.notify();
+    }
+
+    /// A system notification about pane `id`. It can show on a lock screen: names and one of the
+    /// app's own lines, nothing an agent wrote. A newer one about the same pane replaces the older.
+    pub(super) fn notify_system(&self, id: PaneId, title: String, line: String, cx: &mut App) {
+        cx.show_system_notification(SystemNotification {
+            tag: layout::leaf_id(id).into(),
+            title: match self.project_of_pane(id) {
+                Some(project) => format!("{title} \u{b7} {project}").into(),
+                None => title.into(),
+            },
+            body: line.into(),
+            actions: Vec::new(),
+        });
     }
 
     pub(super) fn name_or_terminal(&self, id: PaneId) -> String {
@@ -702,8 +713,9 @@ impl Workspace {
         }
         for id in needing {
             let kind = self.pulse_of(id, cx).and_then(|info| wait_kind_of(Some(&info)));
-            let line = kind.map_or(AgentState::NeedsYou.word(), |kind| kind.text());
-            let said = (self.name_or_terminal(id), line.to_owned(), self.place_label(id));
+            let line = || kind.map_or(AgentState::NeedsYou.word(), |kind| kind.text()).to_owned();
+            let line = self.limit_line(id).unwrap_or_else(line);
+            let said = (self.name_or_terminal(id), line, self.place_label(id));
             let target = Target::Pane(layout::leaf_id(id));
             let held = self.held_ms(id, now).unwrap_or(0);
             items.push(row(Kind::NeedsYou, target, said, held, false));

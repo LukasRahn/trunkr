@@ -49,7 +49,9 @@ impl Workspace {
         let Some(p) = self.panes.get_mut(&pane) else { return };
         let ssh = p.launch.ssh.is_some();
         p.agent.remembered = next_agent_session(p.agent.remembered.as_ref(), Some(info), ssh);
-        let works = codex && info.status == Status::Working && !ssh;
+        // A question in the middle of a turn does not end it.
+        let asks = info.status == Status::Waiting && p.agent.codex_turn.is_some();
+        let works = codex && (info.status == Status::Working || asks) && !ssh;
         match (works, p.agent.codex_turn) {
             (true, None) => {
                 let began = SystemTime::now();
@@ -58,8 +60,11 @@ impl Workspace {
             }
             (false, Some(turn)) => {
                 p.agent.codex_turn = None;
-                if !turn.found && codex {
-                    self.look_for_thread(pane, turn.began, Duration::ZERO, cx);
+                if codex {
+                    if !turn.found {
+                        self.look_for_thread(pane, turn.began, Duration::ZERO, cx);
+                    }
+                    self.codex_turn_over(pane, turn.began, cx);
                 }
             }
             _ => {}
@@ -105,7 +110,7 @@ impl Workspace {
 
     /// Where that look goes and what it is for; `None` once the pane started again (`started`: when
     /// it had) or another agent is in it.
-    fn codex_look(
+    pub(super) fn codex_look(
         &self,
         pane: PaneId,
         started: Instant,
@@ -205,6 +210,7 @@ impl Workspace {
         p.agent.codex_watched = false;
         if in_codex(p) && !quits {
             p.agent.remembered = None;
+            p.limit.over();
         }
     }
 }
@@ -237,7 +243,10 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |ws, cx| {
                 let launch = trunkr_core::shell::PaneLaunch::default();
-                ws.new_pane(1, crate::pane::Shell::idle(), launch, window, cx);
+                // One that ended would end its agent's session at any moment.
+                let (shell, runs) = crate::pane::Shell::silent("");
+                std::mem::forget(runs);
+                ws.new_pane(1, shell, launch, window, cx);
                 ws.panes.get_mut(&1).unwrap().cwd = folder.to_path_buf();
             })
         });

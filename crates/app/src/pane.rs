@@ -16,6 +16,7 @@ use gpui::{
     TextAlign, TextInputConfiguration, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
     actions, canvas, div, fill, font, outline, point, prelude::*, px, rgb, size,
 };
+use trunkr_core::agents::TitleRule;
 use trunkr_core::chrome::tokens;
 use trunkr_core::claude_models::{
     ConfirmMatcher, MODEL_SWITCH_CONFIRM_ANSWER, MODEL_SWITCH_CONFIRM_WINDOW_MS, composer_row,
@@ -36,7 +37,7 @@ use trunkr_pulse::agent_session::Thread;
 use trunkr_pulse::program::{self, program_status};
 use trunkr_pulse::start::{is_new_start, open_for_start, start_info};
 use trunkr_pulse::state::AgentState;
-use trunkr_pulse::title::{spinner_title, title_status};
+use trunkr_pulse::title::{rule_status, spinner_title, title_status};
 use trunkr_pulse::{Agent, Key, PulseInfo, parse_pulse_osc, status_after_key};
 use trunkr_term::link::{Link, LogicalLine, Target};
 use trunkr_term::mouse::{Action, Button, MouseEvent as Report, Tracking};
@@ -560,8 +561,10 @@ pub struct TerminalView {
     scroll_rest: f32,
     /// The agent's status as the last Pulse line, an Esc, or Codex's title left it.
     pulse: Option<PulseInfo>,
-    /// The title the program set, as last read for Codex's status.
+    /// The title the program set, as last read for its status.
     title: Option<String>,
+    /// What the title's first character says of the agent this pane was started with.
+    title_rule: Option<&'static TitleRule>,
     /// The program in here is Codex: its title spun as Codex's does ([`Self::is_codex`]).
     codex: bool,
     /// A look is under way whether a program's working or blocked status still has its program.
@@ -760,6 +763,7 @@ impl TerminalView {
             scroll_rest: 0.0,
             pulse: None,
             title: None,
+            title_rule: None,
             codex: false,
             program_watch: false,
             cwd_look: CwdLook::default(),
@@ -1178,8 +1182,14 @@ impl TerminalView {
         .detach();
     }
 
-    /// Codex's status from the title the program set, when that changed (`trunkr_pulse::title`).
-    /// After the Pulse lines of the same output: an agent that reports itself wins.
+    /// The pane was started with an agent whose title says what `rule` tells of it.
+    pub fn read_title_by(&mut self, rule: Option<&'static TitleRule>) {
+        self.title_rule = rule;
+    }
+
+    /// The status from the title the program set, when that changed (`trunkr_pulse::title`):
+    /// Codex's, or that of the agent the pane was started with. After the Pulse lines of the same
+    /// output: an agent that reports itself wins.
     fn take_title(&mut self, cx: &mut Context<Self>) {
         if !crate::pulse::enabled(cx) {
             return;
@@ -1188,10 +1198,18 @@ impl TerminalView {
         if title == self.title {
             return;
         }
+        let spins = title.as_deref().is_some_and(spinner_title);
+        // Codex, typed into the pane later, is none of them.
+        let rule = self.title_rule.filter(|_| !spins && !self.codex);
+        let pulse = self.pulse.as_ref();
+        if let Some(info) = rule.and_then(|rule| rule_status(rule, title.as_deref(), pulse)) {
+            self.title = title;
+            self.set_status(info, cx);
+            return self.watch_program(cx);
+        }
         let info = title_status(title.as_deref(), self.pulse.as_ref());
         // A status that names no program: the title does.
         let unnamed = self.pulse.as_ref().filter(|info| info.agent == Agent::Program).cloned();
-        let spins = title.as_deref().is_some_and(spinner_title);
         let named = spins && !self.codex && (info.is_some() || unnamed.is_some());
         self.codex |= named;
         self.title = title;

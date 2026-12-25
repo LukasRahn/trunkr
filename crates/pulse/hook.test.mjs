@@ -102,8 +102,20 @@ test('a turn that ends on an API error is Done, and a queued prompt waits for a 
   const failed = pane.event('stop-failure', { error: 'rate_limit', last_assistant_message: 'API Error: Rate limit reached' })
   assert.deepEqual([failed.state.k, failed.state.label, failed.out.decision], ['done', 'Done', undefined])
   assert.match(failed.state.dur, /^\d+s$/, 'the turn is over')
+  assert.deepEqual([failed.state.failed, failed.state.limit], [true, true], 'it may be a limit')
+  const other = pane.event('stop-failure', { error: 'server_error' }).state
+  assert.deepEqual([other.failed, other.limit], [true, undefined])
   assert.deepEqual(fs.readdirSync(pane.queue), ['0000000001-aaa111.txt'], 'StopFailure takes no decision')
-  assert.match(pane.event('stop').out.reason, /next$/)
+  // What a subagent's calls repeat of the main agent's line says nothing of how its turn ended.
+  pane.event('subagent-start', { agent_id: 'a1' })
+  const mid = pane.event('stop-failure', { error: 'rate_limit' }).state
+  assert.deepEqual([mid.k, mid.limit], ['subagent', true])
+  const repeated = pane.event('pre', { agent_id: 'a1', tool_name: 'Read' }).state
+  assert.deepEqual([repeated.k, repeated.failed, repeated.limit], ['subagent', undefined, undefined])
+  pane.event('subagent-stop', { agent_id: 'a1' })
+  const ended = pane.event('stop')
+  assert.equal(ended.state.failed, undefined)
+  assert.match(ended.out.reason, /next$/)
 })
 
 test("a Stop counts the subagents Claude Code lists, not the markers an internal agent took (#418)", (t) => {

@@ -675,6 +675,7 @@ fn main() {
             account::start(cx);
             updates::start(options.data_dir, cx);
             agents::look(cx);
+            agents::remember_plans(cx);
         }
         // Before any window or notification: Windows shows a notification under this identity.
         cx.set_app_identity(APP_ID, "Trunkr");

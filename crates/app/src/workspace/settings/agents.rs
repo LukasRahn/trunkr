@@ -3,6 +3,7 @@
 //! the other agents found here, and the ones that are not. What happens when an agent needs the
 //! user is the panel's own part under it.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,10 +17,12 @@ use trunkr_core::agents::{AGENTS, AgentDef, Home, Mode, is_bare_line, start_line
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::permission_mode::{self, BYPASS};
 use trunkr_core::settings_index::row_of;
-use trunkr_pulse::account_card::{CardResets, USAGE_PAGE, usage_line};
+use trunkr_pulse::account_card::{CardResets, USAGE_PAGE, UsageLine, usage_line};
 use trunkr_pulse::accounts::{
     AccountStatus, account_dir, account_key, account_statuses, default_of, used_when_full,
 };
+use trunkr_pulse::codex;
+use trunkr_pulse::failover::Mark;
 use trunkr_pulse::plugins_copy::CopyResult;
 use trunkr_ui::{
     Button, ButtonVariant, Choice, ChoiceKind, DialogOptions, MenuFamily, MenuItem, Pressed,
@@ -31,7 +34,7 @@ use super::account_store::{accounts, moved, set_default, set_entry, without_acco
 use super::{
     SettingsEvent, SettingsPanel, card, check, config_of, eyebrow, hash, irow, row, spot, text,
 };
-use crate::agents::{Agents, found};
+use crate::agents::{Agents, Plans, ask_codex, codex_used, found, full};
 use crate::config::{AppConfig, set_setting, setting, setting_value};
 use crate::icons::agent_mark;
 
@@ -39,9 +42,8 @@ use crate::icons::agent_mark;
 const SIGN_IN_LOOK: Duration = Duration::from_secs(2);
 /// The switch "Switch at a limit": absent means on.
 const FAILOVER: &str = "failover";
-/// Its ⓘ while agent status is off and Codex, which needs none, is here.
-const FAILOVER_CODEX: &str = "When an account is full, the pane goes on with the same \
-    conversation on your next account. Claude Code and OpenCode need agent status for it.";
+/// How often the page looks at the clock: an account is full until a time.
+const TICK: Duration = Duration::from_secs(30);
 
 /// A sign-in the page asks the window for: a tab on an account that runs the agent's own.
 pub(in crate::workspace) struct SignIn {
@@ -111,16 +113,53 @@ fn save_mode(def: &AgentDef, command: &str, mode: &str, cx: &mut App) {
     }
 }
 
-/// An account's faint second line: who is signed in, and on which plan.
-fn who(status: &AccountStatus) -> String {
+/// An account's faint second line: who is signed in, and on which plan: what its login says, else
+/// what the agent does (`said`).
+fn who(status: &AccountStatus, said: Option<&String>) -> String {
     match status {
         AccountStatus::ApiKey { .. } => "API key".to_owned(),
         AccountStatus::Login { signed_in: false, .. } => "Not signed in".to_owned(),
         AccountStatus::Login { email, plan, .. } => {
             let who = email.as_deref().unwrap_or("Signed in");
-            plan.as_ref().map_or_else(|| who.to_owned(), |plan| format!("{who} \u{b7} {plan}"))
+            plan.as_ref()
+                .or(said)
+                .map_or_else(|| who.to_owned(), |plan| format!("{who} \u{b7} {plan}"))
         }
     }
+}
+
+/// The Codex folder of System and of each of `accounts`, with the account's key. One whose id is no
+/// folder's name has none.
+fn codex_homes(accounts: &[Value], home: &Path, system: &Path) -> Vec<(String, PathBuf)> {
+    let folder = |account: Option<&Value>| {
+        let key = account_key("codex", account.map(|account| text(account, "id")));
+        Some((key, codex::home_of(account, home, system)?))
+    };
+    std::iter::once(None).chain(accounts.iter().map(Some)).filter_map(folder).collect()
+}
+
+/// What an account's row says of its plan at `now`: when it has room again, else what it has used,
+/// else that this is still being asked (`reading`).
+fn room_line(
+    usage: Option<UsageLine>,
+    reading: bool,
+    full: Option<&Mark>,
+    now: u64,
+) -> Option<UsageLine> {
+    let say = |text: String, tip: String| UsageLine { text, tip, resets: None };
+    let Some(mark) = full else {
+        let asked = "Codex is asked what its plan has left";
+        return usage.or_else(|| reading.then(|| say("Reading\u{2026}".into(), asked.into())));
+    };
+    let until = mark.until_label(now);
+    let mut tip = vec![match &until {
+        Some(_) => "Its plan is used up until then".to_owned(),
+        None => "Its plan is used up. Reset time unknown".to_owned(),
+    }];
+    let (used, resets) = usage.map(|usage| (usage.tip, usage.resets)).unzip();
+    tip.extend(used);
+    let text = until.map_or("Full".to_owned(), |until| format!("Full {until}"));
+    Some(UsageLine { resets: resets.flatten(), ..say(text, tip.join("\n")) })
 }
 
 /// What Copy plugins says when it is done.
@@ -264,7 +303,8 @@ pub(super) struct AgentsPage {
     problem: Problem,
     /// Looks at the logins; gone with the page.
     _look: Option<Task<()>>,
-    _changed: [Subscription; 2],
+    _tick: Task<()>,
+    _changed: [Subscription; 3],
 }
 
 impl AgentsPage {
@@ -280,10 +320,19 @@ impl AgentsPage {
             asked_at: 0,
             problem: Problem::default(),
             _look: None,
+            _tick: cx.spawn(async move |page, cx| {
+                loop {
+                    cx.background_executor().timer(TICK).await;
+                    if page.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            }),
             // The selects follow at the next frame, a sync's change too.
             _changed: [
                 cx.observe_global::<AppConfig>(|_, cx| cx.notify()),
                 cx.observe_global::<Agents>(|_, cx| cx.notify()),
+                cx.observe_global::<Plans>(|_, cx| cx.notify()),
             ],
         }
     }
@@ -403,13 +452,15 @@ impl AgentsPage {
         })
     }
 
-    /// Reads who is signed in, now and then every 2 s for as long as someone is not.
+    /// Reads who is signed in, now and then every 2 s for as long as someone is not, and asks Codex
+    /// what its accounts have used.
     fn look_at_logins(&mut self, cx: &mut Context<Self>) {
         let Some(home) = trunkr_home() else { return };
         let with_accounts = self.installed.iter().filter(|agent| agent.def.home.is_some());
         let agents: Vec<(&str, Vec<Value>)> =
             with_accounts.map(|agent| (agent.def.id, accounts(agent.def.id, cx))).collect();
         let system = crate::agents::system_homes();
+        let codex_homes = codex_homes(&accounts("codex", cx), &home, &system.codex);
         let read = Arc::new(move || {
             let of =
                 |(agent, list): &(&str, Vec<Value>)| account_statuses(agent, list, &home, &system);
@@ -424,6 +475,12 @@ impl AgentsPage {
                     if page.statuses != statuses {
                         page.statuses = statuses;
                         cx.notify();
+                        let here = |key: &String| {
+                            let of = page.statuses.iter().find(|status| status.key() == key);
+                            matches!(of, Some(AccountStatus::Login { signed_in: true, .. }))
+                        };
+                        let ask = codex_homes.iter().filter(|(key, _)| here(key)).cloned();
+                        ask_codex(ask.collect(), cx);
                     }
                 });
                 if shown.is_err() || !waits {
@@ -529,21 +586,16 @@ impl AgentsPage {
         });
     }
 
-    /// "Switch at a limit". Claude Code and OpenCode say through agent status that they stopped, so
-    /// without it only Codex switches.
+    /// "Switch at a limit". That an agent stopped is read off its status: with agent status off
+    /// nobody notices.
     fn failover_row(&self, cx: &App) -> AnyElement {
         let r = row_of("set-failover");
         let status = setting_value(cx, "pulse").is_some_and(|pulse| pulse["enabled"] == true);
-        let codex = self.installed.iter().any(|agent| agent.def.home == Some(Home::Codex));
-        let tip = match (status, codex) {
-            (true, _) => r.tip,
-            (false, true) => Some(FAILOVER_CODEX),
-            (false, false) => Some("Needs agent status"),
-        };
+        let tip = if status { r.tip } else { Some("Needs agent status") };
         check(r.id, setting(cx, FAILOVER, true), r.label, r.desc, tip, |on, _, cx| {
             set_setting(cx, FAILOVER, json!(on))
         })
-        .disabled(!status && !codex)
+        .disabled(!status)
         .into_any_element()
     }
 
@@ -608,18 +660,25 @@ impl AgentsPage {
         let name = cut_text(("set-account-name", n), account.name.clone())
             .text_size(px(tokens::UI_FONT_MD))
             .text_color(hsla(t.text));
-        let line = cut_text(("set-account-who", n), status.map(who).unwrap_or_default())
+        let (said, reading) = codex_used(&key, cx);
+        let plan = said.and_then(|said| said.plan.as_ref());
+        let line = status.map(|status| who(status, plan)).unwrap_or_default();
+        let line = cut_text(("set-account-who", n), line)
             .min_h(px(tokens::UI_FONT_XS * tokens::LINE_HEIGHT))
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_faint));
+        let now = trunkr_core::clock::epoch_now_ms();
         let usage = match status {
-            Some(AccountStatus::Login { signed_in: true, usage: Some(usage), .. }) => {
-                usage_line(usage, trunkr_core::clock::epoch_now_ms() as f64)
+            Some(AccountStatus::Login { signed_in: true, usage, .. }) => {
+                let usage = usage.as_ref().or(said.and_then(|said| said.usage.as_ref()));
+                let usage = usage.and_then(|usage| usage_line(usage, now as f64));
+                room_line(usage, reading, full(&key, cx).as_ref(), now)
             }
             _ => None,
         };
         let usage = usage.map(|usage| {
             let limits = div()
+                .debug_selector(|| "set-account-usage".into())
                 .whitespace_nowrap()
                 .text_size(px(tokens::UI_FONT_XS))
                 .text_color(hsla(t.text_dim))
@@ -865,20 +924,43 @@ mod tests {
     #[test]
     fn an_accounts_line_says_who_is_signed_in_and_on_which_plan() {
         let login = |signed_in, email: Option<&str>, plan: Option<&str>| {
-            who(&AccountStatus::Login {
-                key: "w".into(),
-                signed_in,
-                email: email.map(Into::into),
-                plan: plan.map(Into::into),
-                usage: None,
-            })
+            who(
+                &AccountStatus::Login {
+                    key: "w".into(),
+                    signed_in,
+                    email: email.map(Into::into),
+                    plan: plan.map(Into::into),
+                    usage: None,
+                },
+                None,
+            )
         };
         let ann = "ann@example.com";
         assert_eq!(login(true, Some(ann), Some("Max")), "ann@example.com \u{b7} Max");
         assert_eq!(login(true, Some(ann), None), ann);
         assert_eq!(login(true, None, None), "Signed in");
         assert_eq!(login(false, Some(ann), None), "Not signed in");
-        assert_eq!(who(&AccountStatus::ApiKey { key: "k".into() }), "API key");
+        assert_eq!(who(&AccountStatus::ApiKey { key: "k".into() }, None), "API key");
+    }
+
+    /// An account's room: when it has some again, else what is used, else that Codex is asked.
+    #[test]
+    fn a_full_account_says_until_when_in_place_of_its_usage() {
+        let now = 1_798_200_000_000;
+        let used = || Some(UsageLine { text: "5 h 42 %".into(), tip: "A".into(), resets: None });
+        let mark = |guess| Mark { until: now + 3_600_000, set: now, meter: None, guess };
+        let line = |usage, reading, full: Option<&Mark>| {
+            room_line(usage, reading, full, now).map(|line| (line.text, line.tip))
+        };
+        assert_eq!(line(None, false, None), None);
+        assert_eq!(line(None, true, None).unwrap().0, "Reading\u{2026}");
+        assert_eq!(line(used(), true, None).unwrap(), ("5 h 42 %".into(), "A".into()));
+        let until = mark(false).until_label(now).unwrap();
+        let (text, tip) = line(used(), false, Some(&mark(false))).unwrap();
+        assert_eq!(text, format!("Full {until}"));
+        assert_eq!(tip, "Its plan is used up until then\nA");
+        let (text, tip) = line(None, false, Some(&mark(true))).unwrap();
+        assert_eq!((&*text, &*tip), ("Full", "Its plan is used up. Reset time unknown"));
     }
 
     #[test]
@@ -1065,6 +1147,62 @@ mod tests {
         cx.simulate_click(at.center(), gpui::Modifiers::none());
         draw_now(cx);
         assert_eq!(cx.opened_url().as_deref(), Some(USAGE_PAGE));
+    }
+
+    /// A Codex account's row while Codex is asked about it, once it answered, and once a pane met
+    /// its limit; with agent status off nobody would notice that.
+    #[gpui::test]
+    fn a_codex_accounts_row_says_what_its_plan_has_left(cx: &mut gpui::TestAppContext) {
+        use trunkr_pulse::accounts::{Limit, Usage};
+        use trunkr_pulse::codex::plan::Used;
+        use trunkr_pulse::limits::Hit;
+        let (view, cx) = bare_window(cx);
+        let page = agents_page(&view, &["codex"], cx);
+        let key = "codex:system";
+        page.update(cx, |page, _| {
+            let login = AccountStatus::Login {
+                key: key.into(),
+                signed_in: true,
+                email: None,
+                plan: None,
+                usage: None,
+            };
+            page.statuses = vec![login];
+        });
+        let wide = |cx: &mut VisualTestContext| {
+            draw_now(cx);
+            cx.debug_bounds("set-account-usage").map(|at| f32::from(at.size.width))
+        };
+        assert_eq!(wide(cx), None, "nobody asked yet");
+        cx.update(|_, cx| crate::agents::codex_says(key, None, cx));
+        let reading = wide(cx).expect("it says that it reads");
+        let now = trunkr_core::clock::epoch_now_ms();
+        let limit = |key: &str| Limit { key: key.into(), pct: 41, resets_at: None };
+        let limits = vec![limit("five_hour"), limit("seven_day")];
+        let usage = Some(Usage { at: now as f64, limits, resets: vec![] });
+        let used = Used { plan: Some("Plus".into()), usage };
+        cx.update(|_, cx| crate::agents::codex_says(key, Some(used), cx));
+        let used = wide(cx).expect("what is used");
+        assert!(used > reading, "{used} {reading}");
+        let hit = Hit {
+            agent: trunkr_pulse::Agent::Codex,
+            sid: "s".into(),
+            event: "codex:s:1".into(),
+            meter: None,
+            provider: None,
+            until: None,
+        };
+        cx.update(|_, cx| crate::agents::met_limit(key, &hit, cx));
+        assert!(wide(cx).expect("that it is full") < reading);
+
+        let press = |cx: &mut VisualTestContext| {
+            click("set-failover", cx);
+            cx.update(|_, cx| setting(cx, FAILOVER, true))
+        };
+        cx.update(|_, cx| set_setting(cx, "pulse", json!({"enabled": false})));
+        assert!(press(cx), "it takes no click without agent status");
+        cx.update(|_, cx| set_setting(cx, "pulse", json!({"enabled": true})));
+        assert!(!press(cx));
     }
 
     /// An agent that is not installed has no part of its own, only a line under "Not installed",

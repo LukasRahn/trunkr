@@ -304,12 +304,14 @@ impl Workspace {
         Some(format!("Switching to {to}\u{2026}"))
     }
 
-    /// Whether a switch the user did not ask for holds pane `pane`: it needs them until it is
-    /// through. One they picked themselves asks nothing more of them.
+    /// Whether pane `pane` waits at its plan's limit, or a switch the user did not ask for holds it:
+    /// it needs them until its agent works again. One they picked themselves asks nothing more of
+    /// them.
     pub(super) fn failover_holds(&self, pane: PaneId) -> bool {
-        matches!(self.failover.get(&pane), Some(Phase::Moving { say: Say::Continue, .. }))
+        self.panes.get(&pane).is_some_and(|p| p.limit.is_met())
+            || matches!(self.failover.get(&pane), Some(Phase::Moving { say: Say::Continue, .. }))
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
