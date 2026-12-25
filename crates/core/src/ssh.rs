@@ -1735,8 +1735,10 @@ mod profile_tests {
         let vars = script.lines().next().unwrap();
         assert_eq!(
             vars,
-            "d='/srv/it'\\''s $(x)' n=trunkr-abc12345 o=manifold-abc12345 h=$HOME/.trunkr \
-             f=claude-status.json s=@trunkr c='{\"a\":\"'\\''\"}'"
+            format!(
+                "d='/srv/it'\\''s $(x)' n=trunkr-abc12345 o={OLD_TMUX_PREFIX}abc12345 \
+                 h=$HOME/.trunkr f=claude-status.json s=@trunkr c='{{\"a\":\"'\\''\"}}'"
+            )
         );
         // The rest of it is the same for every pane.
         assert_eq!(script[vars.len() + 1..], *PROJECT_SCRIPT);
@@ -1813,8 +1815,8 @@ mod profile_tests {
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&status), mode(status.parent().unwrap())), (0o600, 0o700));
         // Under either name of the app: the state comes before the screen.
-        for name in ["trunkr-abc12345", "manifold-abc12345"] {
-            let said = in_folder_on_a_host(&home, folder, name);
+        for name in [TMUX_PREFIX, OLD_TMUX_PREFIX].map(|prefix| format!("{prefix}abc12345")) {
+            let said = in_folder_on_a_host(&home, folder, &name);
             let want = format!(
                 "{REATTACH_MARKER} to the running tmux session.\n\
                  \u{1b}]777;trunkr;state of {name}:\u{7}ran -u attach-session -t {name} in "
