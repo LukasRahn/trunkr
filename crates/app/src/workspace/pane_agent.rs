@@ -54,8 +54,9 @@ fn runs(info: Option<&PulseInfo>, by_line: bool) -> Runs {
 }
 
 impl Workspace {
-    /// The agent the start command of a pane with the picks `launch` starts. Not on another
-    /// machine, whose command is typed after the login.
+    /// The agent the start command of a pane with the picks `launch` starts. On a server only in a
+    /// folder there, which the pane was opened for with that command; any other SSH pane is a
+    /// login first.
     pub(super) fn agent_by_line(
         &self,
         pane: PaneId,
@@ -63,7 +64,8 @@ impl Workspace {
         cx: &App,
     ) -> Option<&'static AgentDef> {
         if launch.ssh.is_some() {
-            return None;
+            launch.ssh_folder.as_ref()?;
+            return of_line(launch.start_command.as_deref()?);
         }
         let line = self.launcher.start_command(launch, &self.workspace_launch(pane, cx))?;
         of_line(&line)
@@ -128,11 +130,12 @@ impl Workspace {
         let view = p.view.read(cx);
         // The app's own word that the shell ended names no agent. Nor does, over SSH, that of an
         // agent that it ended: nothing here sees the shell it leaves behind.
-        let left = |info: &&PulseInfo| p.launch.ssh.is_some() && info.key == Some(Key::Idle);
-        let reported = view.pulse().filter(|info| info.status != Status::Exited && !left(info));
+        let left = |info: &PulseInfo| p.launch.ssh.is_some() && info.key == Some(Key::Idle);
+        let left = view.pulse().is_some_and(left);
+        let reported = view.pulse().filter(|info| info.status != Status::Exited && !left);
         let reported = reported.and_then(|info| find(info.agent.name()));
         let codex = || find(Agent::Codex.name()).filter(|_| view.is_codex());
-        reported.or_else(codex).or(p.by_line)
+        reported.or_else(codex).or(p.by_line.filter(|_| !left))
     }
 
     /// Whether an agent runs in pane `pane` right now: its status says so, or, where nobody says

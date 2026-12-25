@@ -4,11 +4,11 @@
 use std::fs;
 use std::path::Path;
 
-use trunkr_core::diff_lines::{DiffLine, added_lines, diff_lines};
+use trunkr_core::diff_lines::{DiffKind, DiffLine, added_lines, diff_lines};
 use trunkr_core::home::same_path;
 
 use crate::run::{Call, FILE, LOCAL, WRITE, Watch};
-use crate::service::{Git, RepoAt, failure, not_run};
+use crate::service::{Disk, Git, RepoAt, failure, not_run};
 
 /// In front of every diff. `--no-optional-locks`: no `index.lock`, which would race an agent's own
 /// git in the worktree. The others keep a repository's config from starting a program, from
@@ -34,11 +34,11 @@ pub const GIT_DIRS_ARGS: [&str; 4] =
 /// files. A `.git` file can name any folder, and with `extensions.worktreeConfig` on, a
 /// `config.worktree` there is read, however right its `commondir` is. Compared as the system
 /// compares names: this decides about trust, so a folder that differs only in case is another one
-/// where it can be.
-pub fn is_linked_git_dir(git_dir: &str, common: &str) -> bool {
+/// where it can be. `windows`: the folders are a Windows system's.
+pub fn is_linked_git_dir(git_dir: &str, common: &str, windows: bool) -> bool {
     let parent = git_dir.trim_end_matches('/').rsplit_once('/').map(|(parent, _)| parent);
     let worktrees = format!("{}/worktrees", common.trim_end_matches('/'));
-    parent.is_some_and(|parent| same_path(parent, &worktrees, cfg!(windows)))
+    parent.is_some_and(|parent| same_path(parent, &worktrees, windows))
 }
 
 /// Above this a diff is not shown ([`FILE`] keeps no more).
@@ -131,6 +131,9 @@ impl Git {
         self.gate(&at.root)?;
         let between = match side {
             Side::New => {
+                if at.disk != Disk::Here {
+                    return self.new_there(at, path, watch);
+                }
                 return Ok(match untracked_lines(&at.root, path) {
                     Ok(rows) if rows.is_empty() => noted(EMPTY),
                     Ok(rows) => FileDiff { rows, ..FileDiff::default() },
@@ -165,6 +168,37 @@ impl Git {
         let mut diff = if out.cut { noted(TOO_LARGE) } else { file_diff(out.stdout) };
         // Of a commit there is nothing to stage.
         diff.patch = diff.patch.filter(|_| !matches!(side, Side::Commit { .. }));
+        Ok(diff)
+    }
+
+    /// The diff of a file git does not track yet on a server, with [`untracked_lines`]' refusals: git
+    /// reads it there. It lists only what lies in the checkout itself, never something behind a link.
+    fn new_there(&self, at: &RepoAt, path: &str, watch: &Watch) -> Result<FileDiff, String> {
+        let list = ["--literal-pathspecs", "ls-files", "-z", "--others", "--", path];
+        let call = Call { watch: Some(watch), ..Call::new(&list, &at.root, &LOCAL) };
+        let listed = self.run(&call).map_err(not_run)?;
+        if listed.stdout.strip_suffix('\0') != Some(path) {
+            return Ok(noted(UNREADABLE));
+        }
+        // A file called `-` would be git's stdin.
+        let own = format!("./{path}");
+        let args = [&DIFF_ARGS[..], &["--no-index", "--", "/dev/null", &own]].concat();
+        let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &FILE) };
+        let out = self.run(&call).map_err(not_run)?;
+        // 1: the two differ.
+        if out.code != 1 {
+            return Ok(noted(UNREADABLE));
+        }
+        if out.cut {
+            return Ok(noted(TOO_LARGE));
+        }
+        let mode = out.stdout.lines().find_map(|line| line.strip_prefix("new file mode "));
+        if mode.is_some_and(|mode| !mode.starts_with("100")) {
+            return Ok(noted("Not a plain file"));
+        }
+        let mut diff = file_diff(out.stdout);
+        diff.rows.retain(|row| row.kind == DiffKind::Add);
+        diff.patch = None;
         Ok(diff)
     }
 
@@ -279,6 +313,8 @@ pub fn hunk_patch(patch: &str, hunk: usize) -> Option<String> {
 mod tests {
     use super::*;
 
+    const WINDOWS: bool = cfg!(windows);
+
     #[test]
     fn only_a_full_id_is_a_commit() {
         assert!(is_object_id(&"a".repeat(40)));
@@ -290,12 +326,12 @@ mod tests {
 
     #[test]
     fn a_linked_worktree_keeps_its_git_folder_in_the_repository() {
-        assert!(is_linked_git_dir("/r/.git/worktrees/x", "/r/.git"));
-        assert!(is_linked_git_dir("/r/.git/worktrees/x/", "/r/.git/"));
+        assert!(is_linked_git_dir("/r/.git/worktrees/x", "/r/.git", WINDOWS));
+        assert!(is_linked_git_dir("/r/.git/worktrees/x/", "/r/.git/", WINDOWS));
         for no in ["/r/.git", "/w/x/G", "/r/.git/worktrees/x/y", "/other/.git/worktrees/x", "x"] {
-            assert!(!is_linked_git_dir(no, "/r/.git"), "{no}");
+            assert!(!is_linked_git_dir(no, "/r/.git", WINDOWS), "{no}");
         }
-        let shouted = is_linked_git_dir("C:/R/.git/worktrees/x", "c:\\r\\.git");
+        let shouted = is_linked_git_dir("C:/R/.git/worktrees/x", "c:\\r\\.git", WINDOWS);
         assert_eq!(
             shouted,
             cfg!(windows),

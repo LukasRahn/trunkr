@@ -35,7 +35,7 @@ use super::changes::{Group, find as find_file, grouped, split};
 use super::diff::{Columns, DiffDoc, DiffOut, LINE, Subject};
 use super::history::Picked;
 use super::{GitPanel, keeps_keys};
-use crate::workspace::git_service;
+use crate::workspace::git_on;
 
 actions!(git_notes, [SaveNote, DropNote]);
 
@@ -178,7 +178,7 @@ pub(super) fn watch(cx: &mut Context<DiffDoc>) {
     cx.observe_global::<Store>(|doc, cx| doc.look_at_notes(cx)).detach();
 }
 
-/// The checkout at `root` is gone. Another one may get its folder, and these notes are not for it.
+/// The checkout `root` ([`RepoAt::key`]) is gone. Another one may get its folder, and these notes are not for it.
 pub(crate) fn forget_notes(root: &str, cx: &mut App) {
     if all(cx).of(root).next().is_some() {
         change(cx, |notes| notes.clear(root));
@@ -251,7 +251,7 @@ impl DiffDoc {
         };
         let (rows, commit) = (&sheet.diff.rows, subject.commit.as_ref().map(|c| c.id.to_string()));
         let (mut marks, mut moved) = (Vec::new(), Vec::new());
-        for note in all(cx).of(&subject.at.root) {
+        for note in all(cx).of(&subject.at.key()) {
             let of = note.commit.as_ref().map(|commit| &commit.id);
             if note.path != subject.entry.path || of != commit.as_ref() {
                 continue;
@@ -364,7 +364,7 @@ impl DiffDoc {
         });
         let note = Note {
             id: 0,
-            root: subject.at.root.clone(),
+            root: subject.at.key(),
             path: subject.entry.path.clone(),
             commit,
             lines: card.lines.clone(),
@@ -614,10 +614,10 @@ type Opens = fn(&Window, &mut App, MenuFamily, Point<Pixels>, Vec<MenuItem>);
 impl GitPanel {
     /// The panes an agent of this checkout runs in, and their names.
     pub(super) fn agents(&self, cx: &App) -> Vec<(PaneId, SharedString)> {
-        let (Some(root), Some(ws)) = (self.root(), self.workspace.upgrade()) else {
+        let (Some(at), Some(ws)) = (self.checkout(), self.workspace.upgrade()) else {
             return Vec::new();
         };
-        ws.read(cx).agents_at(root, cx)
+        ws.read(cx).agents_at(at, cx)
     }
 
     /// `send` with the agent the user means: the only one here, else the one picked in a menu.
@@ -691,7 +691,7 @@ impl GitPanel {
     /// `None`: it has none.
     pub(super) fn render_notes(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = *chrome(cx);
-        let root = self.root()?.to_owned();
+        let root = self.key()?;
         let sent = all(cx).of(&root).map(|note| note.sent_at.is_some()).collect::<Vec<_>>();
         let (count, sent) = (sent.len(), sent.iter().filter(|sent| **sent).count());
         if count == 0 {
@@ -746,8 +746,8 @@ impl GitPanel {
 
     /// The notes a press sends or copies: those that were not sent yet, else all of them again.
     fn to_send(&self, cx: &mut Context<Self>) -> Vec<Note> {
-        let Some(root) = self.root() else { return Vec::new() };
-        let notes: Vec<Note> = all(cx).of(root).cloned().collect();
+        let Some(root) = self.key() else { return Vec::new() };
+        let notes: Vec<Note> = all(cx).of(&root).cloned().collect();
         let new: Vec<Note> = notes.iter().filter(|note| note.sent_at.is_none()).cloned().collect();
         if new.is_empty() { notes } else { new }
     }
@@ -787,7 +787,7 @@ impl GitPanel {
     }
 
     fn clear_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root().map(str::to_owned) else { return };
+        let Some(root) = self.key() else { return };
         let notes: Vec<bool> = all(cx).of(&root).map(|note| note.sent_at.is_some()).collect();
         let (count, unsent) = (notes.len(), notes.iter().filter(|sent| !**sent).count());
         if unsent == 0 {
@@ -819,12 +819,12 @@ impl GitPanel {
         let at = open.at.clone();
         // By file, and in which diffs that one is.
         let mut files: BTreeMap<String, Vec<(u64, Lines)>> = BTreeMap::new();
-        for note in all(cx).of(&at.root).filter(|note| note.commit.is_none()) {
+        for note in all(cx).of(&at.key()).filter(|note| note.commit.is_none()) {
             files.entry(note.path.clone()).or_default().push((note.id, note.lines.clone()));
         }
         let files: Vec<_> =
             files.into_iter().map(|(path, notes)| (self.subjects(&path), notes)).collect();
-        let git = git_service(cx);
+        let git = git_on(&at.disk, cx);
         let look = cx.background_executor().spawn(async move {
             let (mut stand, began) = (HashMap::new(), Instant::now());
             for (subjects, notes) in files {
@@ -858,7 +858,7 @@ impl GitPanel {
             let stand = look.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.set_busy(false, cx);
-                if this.root() != Some(&at.root) {
+                if !this.is_at(&at) {
                     return;
                 }
                 change(cx, |notes| {
@@ -894,8 +894,8 @@ impl GitPanel {
         let at = window.mouse_position();
         self.doc.update(cx, |doc, cx| doc.keep_card(cx));
         self.locate(window, cx, move |this, stand, window, cx| {
-            let Some(root) = this.root() else { return };
-            let mut notes: Vec<Note> = all(cx).of(root).cloned().collect();
+            let Some(root) = this.key() else { return };
+            let mut notes: Vec<Note> = all(cx).of(&root).cloned().collect();
             notes.sort_by(|a, b| {
                 (&a.path, a.lines.first, a.id).cmp(&(&b.path, b.lines.first, b.id))
             });
@@ -954,15 +954,15 @@ impl GitPanel {
     ) {
         let (Some(open), Some(of)) = (self.open(), Oid::parse(&commit.id)) else { return };
         let parent = commit.parent.as_deref().and_then(Oid::parse);
-        let (git, at) = (git_service(cx), open.at.clone());
-        let root = at.root.clone();
+        let (git, at) = (git_on(&open.at.disk, cx), open.at.clone());
+        let on = at.clone();
         let read = cx
             .background_executor()
-            .spawn(async move { git.details(&at, of, parent, &Watch::default()) });
+            .spawn(async move { git.details(&on, of, parent, &Watch::default()) });
         cx.spawn_in(window, async move |this, cx| {
             let details = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.root() != Some(&root) {
+                if !this.is_at(&at) {
                     return;
                 }
                 let files = match details {
@@ -984,12 +984,12 @@ impl GitPanel {
 impl GitPanel {
     /// The notes of the checkout: the lines, the text, and whether it was sent.
     pub(crate) fn notes_say(&self, cx: &mut App) -> Vec<String> {
-        let Some(root) = self.root() else { return Vec::new() };
+        let Some(root) = self.key() else { return Vec::new() };
         let sent = |note: &Note| if note.sent_at.is_some() { " (sent)" } else { "" };
         let say = |note: &Note| {
             format!("{}:{} {}{}", note.path, numbers(&note.lines), note.text, sent(note))
         };
-        all(cx).of(root).map(say).collect()
+        all(cx).of(&root).map(say).collect()
     }
 }
 

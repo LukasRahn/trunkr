@@ -532,13 +532,17 @@ impl Tabs {
         self.set_meta(pane, Map::from_iter([("shell".to_owned(), value)]));
     }
 
-    /// Points `pane` at an SSH target with its tmux session id, or back to local (both gone).
-    pub fn set_ssh(&mut self, pane: PaneId, ssh: Option<&Value>, session: Option<&str>) {
-        let ssh = ssh.cloned().unwrap_or(Value::Null);
-        let session = session.map_or(Value::Null, Value::from);
+    /// Points `pane` at the SSH target of `launch` with its tmux session id and its folder there,
+    /// or back to local (all gone).
+    pub fn set_ssh(&mut self, pane: PaneId, launch: &PaneLaunch) {
+        let text = |v: &Option<String>| v.as_deref().map_or(Value::Null, Value::from);
         self.set_meta(
             pane,
-            Map::from_iter([("ssh".to_owned(), ssh), ("sshSession".to_owned(), session)]),
+            Map::from_iter([
+                ("ssh".to_owned(), launch.ssh.clone().unwrap_or(Value::Null)),
+                ("sshSession".to_owned(), text(&launch.ssh_session)),
+                ("sshFolder".to_owned(), text(&launch.ssh_folder)),
+            ]),
         );
     }
 
@@ -1236,6 +1240,7 @@ impl Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server_place::ServerPlace;
     use serde_json::json;
     use std::path::PathBuf;
 
@@ -1932,6 +1937,7 @@ mod tests {
             account: Some("acc-1".into()),
             ssh: Some(json!({"kind": "config-host", "host": "box"})),
             ssh_session: Some("abcd1234".into()),
+            ssh_folder: Some("/srv/api".into()),
             project: Vec::new(),
         };
         let mut tabs = Tabs::new(&[(1, own.clone())]);
@@ -1940,7 +1946,7 @@ mod tests {
             tabs.active(),
             &json!({"type": "leaf", "id": "pane-1", "cwd": "C:\\x", "accountId": "acc-1",
                 "ssh": {"kind": "config-host", "host": "box"}, "sshSession": "abcd1234",
-                "startCommand": "ls", "shell": "cmd", "number": 1})
+                "sshFolder": "/srv/api", "startCommand": "ls", "shell": "cmd", "number": 1})
         );
         // A split takes the folder, the account and the shell, not the command.
         assert!(tabs.split(1, Dir::Row, 2, &own.split()));
@@ -1966,13 +1972,15 @@ mod tests {
         let keys: Vec<&String> = tabs.leaf(3).unwrap().as_object().unwrap().keys().collect();
         assert_eq!(keys, ["type", "id", "number", "sshSession"]);
         tabs.set_meta(3, Map::from_iter([("sshSession".to_owned(), Value::Null)]));
-        // A target switch sets both, and back to local takes both off.
-        let target = json!({"kind": "config-host", "host": "box"});
-        tabs.set_ssh(3, Some(&target), Some("s1"));
-        assert_eq!(PaneLaunch::of_leaf(tabs.leaf(3).unwrap()).ssh, Some(target));
-        tabs.set_ssh(3, None, None);
-        let leaf = tabs.leaf(3).unwrap();
-        assert!(leaf.get("ssh").is_none() && leaf.get("sshSession").is_none());
+        // A target switch sets all of the target, and back to local takes all of it off.
+        let place = ServerPlace::new("p1", "/srv/api").unwrap();
+        let there =
+            PaneLaunch { ssh_session: Some("abcd1234".into()), ..PaneLaunch::on_server(&place) };
+        tabs.set_ssh(3, &there);
+        let leaf = PaneLaunch::of_leaf(tabs.leaf(3).unwrap());
+        assert_eq!((&leaf, leaf.server_place()), (&there, Some(place)));
+        tabs.set_ssh(3, &none());
+        assert_eq!(PaneLaunch::of_leaf(tabs.leaf(3).unwrap()), none());
         // And back out, as a reopen starts them.
         assert_eq!(PaneLaunch::of_leaf(tabs.leaf(1).unwrap()), own);
         assert_eq!(PaneLaunch::of_leaf(tabs.leaf(2).unwrap()), own.split());

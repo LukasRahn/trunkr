@@ -64,6 +64,7 @@ pub mod projects;
 pub mod rename;
 pub mod scenario;
 pub mod seen_text;
+pub mod server_place;
 pub mod session;
 pub mod settings_index;
 pub mod sftp;

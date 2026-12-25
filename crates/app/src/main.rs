@@ -29,6 +29,7 @@ mod pulse;
 mod rename;
 mod resume;
 mod script;
+mod servers;
 mod sftp;
 mod shared_skills;
 mod sound;
@@ -798,6 +799,7 @@ fn main() {
             if trunkr_core::flags::Flags::this_build().port_forwards {
                 port_forward::PortForwards::install(workspace, cx);
             }
+            servers::Servers::install(workspace, cx);
             // A click on an agent's notification brings its pane forward.
             cx.on_system_notification_response(move |response, cx| {
                 let _ = workspace.update(cx, |ws, window, cx| {

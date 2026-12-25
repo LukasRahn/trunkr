@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use crate::js::js_truthy;
 use crate::names;
+use crate::server_place::ServerPlace;
+use crate::ssh::SshRef;
 
 /// The shells a setting can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,6 +439,9 @@ pub struct PaneLaunch {
     pub ssh: Option<serde_json::Value>,
     /// Its tmux session id (`sshSession`), made once for every ssh pane and kept with the leaf.
     pub ssh_session: Option<String>,
+    /// The folder on the server the pane runs in (`sshFolder`), in tmux whatever the profile says.
+    /// Raw as well: a path that cannot be one refuses ([`crate::ssh::spawn_refusal`]).
+    pub ssh_folder: Option<String>,
     /// A tab's level only: the ids of all entries of its project, the first one leading; none
     /// for a tab outside every project. What of the Library its agents get goes by them
     /// ([`crate::library_scope::Scope::in_project`]).
@@ -444,11 +449,33 @@ pub struct PaneLaunch {
 }
 
 impl PaneLaunch {
+    /// A pane in the folder `at` of a server.
+    pub fn on_server(at: &ServerPlace) -> PaneLaunch {
+        PaneLaunch {
+            ssh: Some(serde_json::json!({"kind": "profile", "id": at.profile})),
+            ssh_folder: Some(at.folder.clone()),
+            ..PaneLaunch::default()
+        }
+    }
+
+    /// The folder of a server this pane runs in; `None` for any other pane, also an SSH pane that
+    /// starts where the login puts it.
+    pub fn server_place(&self) -> Option<ServerPlace> {
+        let SshRef::Profile { id } = SshRef::from_json(self.ssh.as_ref()?)? else { return None };
+        ServerPlace::new(&id, self.ssh_folder.as_deref()?)
+    }
+
     /// The pane a split opens beside this one: in the same folder, with the same shell and account.
     /// The run-on-open command is this pane's own and stays with it, and so does its SSH target: a
     /// split never opens a connection the user did not ask for.
     pub fn split(&self) -> PaneLaunch {
-        PaneLaunch { start_command: None, ssh: None, ssh_session: None, ..self.clone() }
+        PaneLaunch {
+            start_command: None,
+            ssh: None,
+            ssh_session: None,
+            ssh_folder: None,
+            ..self.clone()
+        }
     }
 
     /// A leaf's own picks: a blank `startCommand`, an empty `shell` or `cwd` and a field that is no
@@ -463,14 +490,15 @@ impl PaneLaunch {
             // Any value JavaScript takes for true (`if (req.ssh)`) is a target.
             ssh: leaf.get("ssh").filter(|v| js_truthy(v)).cloned(),
             ssh_session: text("sshSession").filter(|s| !s.is_empty()).map(Into::into),
+            ssh_folder: text("sshFolder").filter(|s| !s.is_empty()).map(Into::into),
             // The tab's, never a leaf's.
             project: Vec::new(),
         }
     }
 
     /// The fields a leaf carries for these picks, for [`crate::tree::set_leaf_meta`]: `accountId`,
-    /// `ssh`, `sshSession`, `startCommand` and `shell` when set (the folder is the leaf's `cwd`, which a patch
-    /// never moves).
+    /// `ssh`, `sshSession`, `sshFolder`, `startCommand` and `shell` when set (the folder here is
+    /// the leaf's `cwd`, which a patch never moves).
     pub fn leaf_meta(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut meta = serde_json::Map::new();
         if let Some(account) = &self.account {
@@ -481,6 +509,9 @@ impl PaneLaunch {
         }
         if let Some(session) = &self.ssh_session {
             meta.insert("sshSession".into(), session.clone().into());
+        }
+        if let Some(folder) = &self.ssh_folder {
+            meta.insert("sshFolder".into(), folder.clone().into());
         }
         if let Some(command) = &self.start_command {
             meta.insert("startCommand".into(), command.clone().into());
@@ -915,6 +946,7 @@ mod tests {
             account: Some("acc-1".into()),
             ssh: Some(serde_json::json!({"kind": "profile", "id": "p"})),
             ssh_session: Some("abcd1234".into()),
+            ssh_folder: Some("/srv/api".into()),
             project: Vec::new(),
         };
         let child = pane.split();
@@ -923,7 +955,7 @@ mod tests {
         assert_eq!(child.cwd, Some(PathBuf::from("C:\\work")));
         assert_eq!(child.start_command, None);
         // No surprise connection: the new pane is local.
-        assert_eq!((child.ssh, child.ssh_session), (None, None));
+        assert_eq!((child.ssh, child.ssh_session, child.ssh_folder), (None, None, None));
     }
 
     #[test]

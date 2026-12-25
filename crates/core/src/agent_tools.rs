@@ -23,7 +23,9 @@ use crate::osc::{decode_uri_component, osc7_path_plausible};
 use crate::page_files::html_file;
 use crate::pane_names::clamp_agent_pane_name;
 use crate::port_forward::PortForward;
-use crate::ssh::{CONNECT_TIMEOUT, build_args, field_error, parse_destination, port_arg};
+use crate::ssh::{
+    CONNECT_TIMEOUT, UnknownKey, command_args, field_error, parse_destination, port_arg,
+};
 use crate::ssh_form::{PasswordChange, ProfileDraft, save_profile};
 use crate::ssh_guard::strip_terminal_noise;
 use crate::ssh_tmux::{HOST_KEY_HINT, host_key_refusal};
@@ -2359,52 +2361,15 @@ pub fn ssh_run_args(args: &Value) -> Result<(String, String), String> {
     Ok((profile, command.to_owned()))
 }
 
-/// What every `ssh_run`'s ssh gets first (ssh keeps the first value it sees, so a profile's own
-/// options cannot undo them): no terminal, no forwards, X11 or agent, no local command and no
-/// configured remote one, no connection master, neither its own nor one already running (a
-/// ControlPath from the user's config), and never a host key it does not know already (one is
-/// accepted in a pane, where the user sees it).
-const SSH_RUN_OPTIONS: [&str; 19] = [
-    "-T",
-    "-o",
-    "StrictHostKeyChecking=yes",
-    "-o",
-    "ClearAllForwardings=yes",
-    "-o",
-    "ForwardX11=no",
-    "-o",
-    "ForwardAgent=no",
-    "-o",
-    "PermitLocalCommand=no",
-    "-o",
-    "RemoteCommand=none",
-    "-o",
-    "RequestTTY=no",
-    "-o",
-    "ControlMaster=no",
-    "-o",
-    "ControlPath=none",
-];
-
 /// The ssh argv (without the program) that runs `command` on profile `p`, or why the profile
-/// cannot be used. `--` ends ssh's options before the destination: ssh reads options after the
-/// destination too, and the command is the agent's.
+/// cannot be used ([`command_args`]). A host key it does not know already is refused: one is
+/// accepted in a pane, where the user sees it.
 pub fn ssh_run_argv(
     p: &Value,
     command: &str,
     key_exists: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<String>, String> {
-    if let Some(problem) = field_error(p) {
-        return Err(problem);
-    }
-    if p.get("host").and_then(Value::as_str).is_none_or(|h| h.trim().is_empty()) {
-        return Err("The profile has no host".into());
-    }
-    let mut args: Vec<String> = SSH_RUN_OPTIONS.iter().map(|a| a.to_string()).collect();
-    args.extend(build_args(p, key_exists, &CONNECT_TIMEOUT));
-    let destination = args.pop().unwrap_or_default();
-    args.extend(["--".to_owned(), destination, command.to_owned()]);
-    Ok(args)
+    command_args(p, command, UnknownKey::Refuse, &CONNECT_TIMEOUT, key_exists)
 }
 
 /// The most `list_ssh_profiles` answers with, in bytes: well inside what the helper reads.
@@ -2588,6 +2553,7 @@ pub fn with_earlier(earlier: &Outcome, now: Outcome) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ssh::COMMAND_OPTIONS;
     use crate::ssh_tmux::HOST_KEY_CHANGED;
 
     fn call_none(_: &str, _: &Value) -> Outcome {
@@ -2960,7 +2926,7 @@ mod tests {
         let p = json!({"name": "box", "host": "example.com", "user": "me", "port": 2222,
             "extraOptions": ["ConnectTimeout=60"]});
         let argv = ssh_run_argv(&p, "-oProxyCommand=calc", &|_| false).unwrap();
-        assert_eq!(argv[..SSH_RUN_OPTIONS.len()], SSH_RUN_OPTIONS);
+        assert_eq!(argv[..COMMAND_OPTIONS.len()], COMMAND_OPTIONS);
         // #706: it, and the login test with it, accepts no host key it does not know.
         assert!(argv.windows(2).any(|o| o == ["-o", "StrictHostKeyChecking=yes"]), "{argv:?}");
         assert!(argv.windows(2).any(|w| w == ["-o", "ControlPath=none"]), "no master's socket");

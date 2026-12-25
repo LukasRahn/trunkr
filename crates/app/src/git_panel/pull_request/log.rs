@@ -36,6 +36,8 @@ pub(in crate::git_panel) enum LogOut {
 
 /// The check it is of.
 struct Subject {
+    /// Whose gh knows it.
+    disk: Disk,
     pull: PullRequest,
     check: Check,
     job: Job,
@@ -90,9 +92,10 @@ impl LogDoc {
         self.focus.clone()
     }
 
-    /// Shows the log of `check`, and says what its tab does.
+    /// Shows the log of `check`, as the gh of `disk` gets it, and says what its tab does.
     pub(in crate::git_panel) fn open(
         &mut self,
+        disk: Disk,
         pull: PullRequest,
         check: Check,
         cx: &mut Context<Self>,
@@ -106,7 +109,7 @@ impl LogDoc {
         }
         self.forget();
         self.scroll = ScrollHandle::new();
-        self.subject = Some(Subject { pull, check, job });
+        self.subject = Some(Subject { disk, pull, check, job });
         self.look(cx);
         Some(named)
     }
@@ -126,7 +129,7 @@ impl LogDoc {
     fn look(&mut self, cx: &mut Context<Self>) {
         let Some(subject) = &self.subject else { return };
         self.watch = Watch::default();
-        let (gh, watch, epoch) = (gh_service(cx), self.watch.clone(), self.epoch);
+        let (gh, watch, epoch) = (gh_on(&subject.disk, cx), self.watch.clone(), self.epoch);
         let (repository, job) = (subject.pull.repository.clone(), subject.job);
         let log = cx.background_executor().spawn(async move { gh.log(&repository, job, &watch) });
         cx.spawn(async move |this, cx| {
