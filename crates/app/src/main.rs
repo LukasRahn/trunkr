@@ -659,9 +659,12 @@ fn main() {
     let (wake, woken) = async_channel::bounded::<()>(1);
     // Bring to front only for the run that owns the folder: one beside it would take its key.
     let owns_folder = instance.is_some();
-    if let Some(instance) = instance {
+    if let (Some(instance), Some(dir)) = (instance, data_dir.clone()) {
+        if !instance.is_reachable() {
+            log::warn!("a later start cannot bring this one forward yet");
+        }
         std::thread::spawn(move || {
-            instance.serve(|| {
+            instance.serve(&dir, || {
                 let _ = wake.try_send(());
             })
         });
