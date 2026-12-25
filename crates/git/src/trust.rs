@@ -6,19 +6,21 @@
 //! the only answer is to run no git in a folder the user has not vouched for.
 //!
 //! The list lives in `repo-trust.json` beside the config, never in the config itself: the config
-//! syncs, and the same absolute path is a different folder on another device.
+//! syncs, and the same absolute path is a different folder on another device. The repositories on
+//! servers have a list of their own ([`ServerTrust`]): of the first one the start forgets what is
+//! gone from this disk, where a server's folder never was.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Value, json};
 use trunkr_config::atomic::write_atomic;
 use trunkr_config::format::{parse, to_pretty};
 use trunkr_config::repair::Platform;
 use trunkr_config::store::backup_path;
-use trunkr_core::git_names::worktrees_folder;
+use trunkr_core::git_names::{worktrees_folder, worktrees_folder_there};
 
 /// What a menu action answers in a repository that is not trusted yet.
 pub const UNTRUSTED_ACTION_MESSAGE: &str =
@@ -74,6 +76,47 @@ pub fn is_repo_trusted<'a>(
     trusted.into_iter().any(|t| is_usable_trust_path(t) && trust_key(t, platform) == key)
 }
 
+/// The key of the folder `folder` on the server `destination` (`user@host:port`,
+/// `trunkr_core::ssh::profile_destination`): `<destination>:<folder>`, so a profile that points to
+/// another machine asks again. There a `\` is a part of a name, and so is the case of a letter. `None`
+/// for what can be no repository's root there.
+fn server_key(destination: &str, folder: &str) -> Option<String> {
+    if destination.is_empty() || destination.contains('/') || folder.contains('\0') {
+        return None;
+    }
+    let parts: Vec<&str> = folder.strip_prefix('/')?.split('/').filter(|p| !p.is_empty()).collect();
+    (!parts.is_empty()).then(|| format!("{destination}:/{}", parts.join("/")))
+}
+
+/// How a list spells the roots it is asked about.
+#[derive(Clone, Debug)]
+enum Rule {
+    Here(Platform),
+    /// Those of one server, by its destination.
+    Server(Arc<str>),
+}
+
+impl Rule {
+    /// The key of `root`, which may be a key already. `None` for a path that could never be a root.
+    fn key(&self, root: &str) -> Option<String> {
+        match self {
+            Rule::Here(platform) => is_usable_trust_path(root).then(|| trust_key(root, *platform)),
+            Rule::Server(at) => {
+                let own = root.strip_prefix(&**at).and_then(|rest| rest.strip_prefix(':'));
+                server_key(at, own.unwrap_or(root))
+            }
+        }
+    }
+
+    /// The key of the folder that keeps the app's own worktrees of the repository at `root`.
+    fn worktrees(&self, root: &str) -> Option<String> {
+        match self {
+            Rule::Here(_) => self.key(&worktrees_folder(Path::new(root)).to_string_lossy()),
+            Rule::Server(_) => self.key(&worktrees_folder_there(root)),
+        }
+    }
+}
+
 /// What the store may do with `repo-trust.json` (#255). A file it could not take in is never
 /// written over with only the decisions made since: those would replace every earlier one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,14 +135,22 @@ struct Written {
     file: FileState,
 }
 
-/// The trusted roots, read from `repo-trust.json` at the start and written back on each new one.
+/// The trusted roots, read from a file at the start and written back on each new one.
 pub struct TrustStore {
-    /// `None`: nowhere to save (no config folder), so decisions last this session.
-    path: Option<PathBuf>,
-    platform: Platform,
-    keys: Vec<String>,
+    rule: Rule,
+    list: Arc<Mutex<List>>,
     /// The keys read from the file, until [`Self::take_read`] hands them on.
     read: Vec<String>,
+}
+
+/// The trusted repositories on servers, one file for all of them. Each server's git gets its own view
+/// ([`Self::on`]), which sees and changes that server's alone.
+pub struct ServerTrust(Arc<Mutex<List>>);
+
+struct List {
+    /// `None`: nowhere to save (no config folder), so decisions last this session.
+    path: Option<PathBuf>,
+    keys: Vec<String>,
     /// Numbers the writes in the order decided.
     seq: u64,
     /// An older list never lands over a newer one, nor any over a file it must not replace.
@@ -159,23 +210,79 @@ fn read_file(path: &Path) -> (Vec<String>, FileState) {
     let Some(entries) = file.get("trusted").and_then(Value::as_array) else {
         return (Vec::new(), FileState::Corrupt);
     };
-    let entries = entries.iter().filter_map(Value::as_str).filter(|e| is_usable_trust_path(e));
-    (entries.map(str::to_string).collect(), FileState::Ok)
+    (entries.iter().filter_map(Value::as_str).map(str::to_owned).collect(), FileState::Ok)
+}
+
+impl List {
+    /// Reads the file, each entry as `key` spells it. Anything unreadable trusts nothing: the cost is
+    /// asking again, the alternative is guessing about code execution. Reading never writes.
+    fn open(path: Option<PathBuf>, key: impl Fn(&str) -> Option<String>) -> List {
+        let (entries, file) = path.as_deref().map_or((Vec::new(), FileState::Ok), read_file);
+        let written = Arc::new(Mutex::new(Written { seq: 0, file }));
+        let mut list = List { path, keys: Vec::new(), seq: 0, written };
+        for entry in entries.iter().filter_map(|entry| key(entry)) {
+            list.add(entry);
+        }
+        list
+    }
+
+    fn add(&mut self, key: String) -> bool {
+        let new = !self.keys.contains(&key);
+        if new {
+            self.keys.push(key);
+        }
+        new
+    }
+
+    /// Drops the keys `gone` names; the write that saves it, unless there was none.
+    fn drop_keys(&mut self, gone: impl Fn(&str) -> bool) -> Option<PendingWrite> {
+        let before = self.keys.len();
+        self.keys.retain(|key| !gone(key));
+        if self.keys.len() < before { self.pending() } else { None }
+    }
+
+    fn pending(&mut self) -> Option<PendingWrite> {
+        let path = self.path.clone()?;
+        self.seq += 1;
+        let file = json!({"version": 1, "trusted": self.keys});
+        Some(PendingWrite {
+            path,
+            text: to_pretty(&file),
+            seq: self.seq,
+            written: self.written.clone(),
+        })
+    }
+}
+
+fn lock(list: &Mutex<List>) -> MutexGuard<'_, List> {
+    list.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl ServerTrust {
+    /// Reads the file, as [`TrustStore::open`] does its own.
+    pub fn open(path: Option<PathBuf>) -> ServerTrust {
+        // A destination has no `/`, so the first one begins the folder.
+        let key = |entry: &str| {
+            let at = entry.find(":/")?;
+            server_key(&entry[..at], &entry[at + 1..])
+        };
+        ServerTrust(Arc::new(Mutex::new(List::open(path, key))))
+    }
+
+    /// The list as the server `destination` has it (`trunkr_core::ssh::profile_destination`).
+    pub fn on(&self, destination: &str) -> TrustStore {
+        let rule = Rule::Server(destination.into());
+        TrustStore { rule, list: self.0.clone(), read: Vec::new() }
+    }
 }
 
 impl TrustStore {
-    /// Reads the file. Anything unreadable trusts nothing: the cost is asking again, the
-    /// alternative is guessing about code execution. Reading never writes.
+    /// Reads the file. Anything unreadable trusts nothing. Reading never writes.
     pub fn open(path: Option<PathBuf>, platform: Platform) -> TrustStore {
-        let (entries, file) = path.as_deref().map_or((Vec::new(), FileState::Ok), read_file);
-        let written = Arc::new(Mutex::new(Written { seq: 0, file }));
-        let mut store =
-            TrustStore { path, platform, keys: Vec::new(), read: Vec::new(), seq: 0, written };
-        for entry in entries {
-            store.add(trust_key(&entry, platform));
-        }
-        store.read = store.keys.clone();
-        store
+        let rule = Rule::Here(platform);
+        let list = List::open(path, |entry| rule.key(entry));
+        let read = list.keys.clone();
+        TrustStore { rule, list: Arc::new(Mutex::new(list)), read }
     }
 
     /// The keys read from the file, once: whether their folders are still there is for the
@@ -185,7 +292,13 @@ impl TrustStore {
     }
 
     pub fn is_trusted(&self, root: &str) -> bool {
-        is_repo_trusted(root, self.keys.iter().map(String::as_str), self.platform)
+        let list = lock(&self.list);
+        match self.rule {
+            Rule::Here(platform) => {
+                is_repo_trusted(root, list.keys.iter().map(String::as_str), platform)
+            }
+            Rule::Server(_) => self.key(root).is_some_and(|key| list.keys.contains(&key)),
+        }
     }
 
     /// Records trust for a root and writes it. False for a path that could never be one.
@@ -199,64 +312,40 @@ impl TrustStore {
 
     /// [`Self::trust`], handing the write back for after the lock.
     pub fn record(&mut self, root: &str) -> (bool, Option<PendingWrite>) {
-        if !is_usable_trust_path(root) {
-            return (false, None);
-        }
-        let new = self.add(trust_key(root, self.platform));
-        (true, if new { self.pending() } else { None })
+        let Some(key) = self.key(root) else { return (false, None) };
+        let mut list = lock(&self.list);
+        let write = if list.add(key) { list.pending() } else { None };
+        (true, write)
     }
 
     /// Takes the trust of `root` back, handing the write back for after the lock; `None` when it
     /// was not trusted.
     pub fn forget(&mut self, root: &str) -> Option<PendingWrite> {
-        let key = trust_key(root, self.platform);
-        let before = self.keys.len();
-        self.keys.retain(|k| *k != key);
-        if self.keys.len() < before { self.pending() } else { None }
+        let key = self.key(root)?;
+        lock(&self.list).drop_keys(|k| k == key)
     }
 
     /// Takes the trust of a whole repository back: of each of `folders` (its checkouts) and of what
     /// was trusted in the folder that keeps the app's own worktrees of one ([`worktrees_folder`]).
     pub fn forget_all(&mut self, folders: &[String]) -> Option<PendingWrite> {
-        let gone: Vec<String> = folders.iter().map(|f| trust_key(f, self.platform)).collect();
+        let gone: Vec<String> = folders.iter().filter_map(|f| self.key(f)).collect();
         let below: Vec<String> = folders
             .iter()
-            .map(|f| trust_key(&worktrees_folder(Path::new(f)).to_string_lossy(), self.platform))
+            .filter_map(|f| self.rule.worktrees(f))
             .map(|folder| format!("{folder}/"))
             .collect();
-        let before = self.keys.len();
-        self.keys.retain(|k| !gone.contains(k) && !below.iter().any(|b| k.starts_with(b)));
-        if self.keys.len() < before { self.pending() } else { None }
+        lock(&self.list)
+            .drop_keys(|k| gone.iter().any(|g| g == k) || below.iter().any(|b| k.starts_with(b)))
     }
 
     /// The key `root` is kept under; `None` for a path that could never be one.
     pub fn key(&self, root: &str) -> Option<String> {
-        is_usable_trust_path(root).then(|| trust_key(root, self.platform))
+        self.rule.key(root)
     }
 
-    /// Every trusted key, in the order trusted.
-    pub fn list(&self) -> &[String] {
-        &self.keys
-    }
-
-    fn add(&mut self, key: String) -> bool {
-        let new = !self.keys.contains(&key);
-        if new {
-            self.keys.push(key);
-        }
-        new
-    }
-
-    fn pending(&mut self) -> Option<PendingWrite> {
-        let path = self.path.clone()?;
-        self.seq += 1;
-        let file = json!({"version": 1, "trusted": self.keys});
-        Some(PendingWrite {
-            path,
-            text: to_pretty(&file),
-            seq: self.seq,
-            written: self.written.clone(),
-        })
+    /// Every trusted key of the file, in the order trusted.
+    pub fn list(&self) -> Vec<String> {
+        lock(&self.list).keys.clone()
     }
 }
 
@@ -473,6 +562,53 @@ mod tests {
         let kept: Vec<String> = kept.collect();
         assert_eq!(kept.len(), 1);
         assert_eq!(fs::read_to_string(dir.path().join(&kept[0])).unwrap(), "second {");
+    }
+
+    /// Every server has its own answers in the one file, spelled as its system does.
+    #[test]
+    fn a_repository_on_a_server_is_trusted_there_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("repo-trust-servers.json");
+        let servers = ServerTrust::open(Some(file.clone()));
+        let (mut a, b) = (servers.on("me@a.example:2222"), servers.on("me@b.example"));
+        assert!(a.trust("/srv//Api/"));
+        assert!(a.is_trusted("/srv/Api") && a.is_trusted("me@a.example:2222:/srv/Api"));
+        for other in ["/srv/api", "/srv/Api/sub", "/srv", "srv/Api", "me@b.example:/srv/Api"] {
+            assert!(!a.is_trusted(other), "{other}");
+        }
+        assert!(!b.is_trusted("/srv/Api") && !b.is_trusted("me@a.example:2222:/srv/Api"));
+        // The same profile on another port, or as another user, is another place.
+        assert!(!servers.on("me@a.example").is_trusted("/srv/Api"));
+        for bad in ["/", "//", "", "srv", "/a\0b"] {
+            assert!(!a.trust(bad), "{bad:?}");
+        }
+        assert!(!servers.on("").trust("/srv/Api") && !servers.on("a/b").trust("/srv/Api"));
+        // A `\` is a letter there.
+        assert!(a.trust(r"/srv/a\b") && !a.is_trusted("/srv/a/b"));
+
+        let again = ServerTrust::open(Some(file.clone()));
+        assert!(again.on("me@a.example:2222").is_trusted("/srv/Api"));
+        let mut b = again.on("me@b.example");
+        for root in ["/srv/Api", "/srv/Api.worktrees/x", "/srv/Api-two"] {
+            assert!(b.trust(root));
+        }
+        assert!(b.forget_all(&["/srv/Api".into()]).unwrap().write());
+        assert!(again.on("me@a.example:2222").is_trusted("/srv/Api"), "the other server's stays");
+        let text = fs::read_to_string(&file).unwrap();
+        let entries: Value = serde_json::from_str(&text).unwrap();
+        let want = [
+            r"me@a.example:2222:/srv/Api",
+            r"me@a.example:2222:/srv/a\b",
+            "me@b.example:/srv/Api-two",
+        ];
+        assert_eq!(entries["trusted"], json!(want));
+        // What names no folder of a server vouches for nothing.
+        fs::write(
+            &file,
+            r#"{"version": 1, "trusted": ["/srv/x", ":/srv/x", "a:", "a:/", "a:/x"]}"#,
+        )
+        .unwrap();
+        assert_eq!(ServerTrust::open(Some(file)).on("a").list(), ["a:/x"]);
     }
 
     #[test]

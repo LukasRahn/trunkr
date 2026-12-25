@@ -11,7 +11,7 @@
 use crate::askpass::{matches_password_prompt, passphrase_prompts};
 use crate::js::js_space;
 use crate::shell::start_command_lines;
-use crate::ssh::REATTACH_MARKER;
+use crate::ssh::{NO_FOLDER_MARKER, REATTACH_MARKER};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use zeroize::Zeroizing;
@@ -314,7 +314,7 @@ pub struct InitGuard {
     steps: Vec<String>,
     /// A step went out: the next prompt counts only after a line break.
     needs_line: bool,
-    /// The user typed, or the session was re-attached: done.
+    /// The user typed, the session was re-attached, or its folder is not there: done.
     pub disarmed: bool,
 }
 
@@ -336,7 +336,9 @@ impl InitGuard {
         let scan = format!("{}{chunk}", self.tail);
         let visible = strip_terminal_noise(&scan);
         // Before the prompt: tmux repaints a re-attached session in the same chunk.
-        if visible.split(['\r', '\n']).any(|line| line.starts_with(REATTACH_MARKER)) {
+        let stops =
+            |line: &str| [REATTACH_MARKER, NO_FOLDER_MARKER].iter().any(|m| line.starts_with(m));
+        if visible.split(['\r', '\n']).any(stops) {
             self.tail.clear();
             self.disarmed = true;
             return None;
@@ -925,6 +927,14 @@ mod tests {
         assert_eq!(init(&[&wrapper, "user@host:~$ "], both()).1, [(1, PROFILE.to_owned())]);
         assert!(!disarmed_at_some_cut(&wrapper));
         assert!(disarmed_at_some_cut(&title(&format!("\r\n{REATTACH_MARKER} x"))));
+    }
+
+    /// The agent's line is not typed into a shell that is not in its folder.
+    #[test]
+    fn a_folder_that_is_not_there_disarms_the_steps() {
+        let said = format!("{NO_FOLDER_MARKER}: /srv/api\r\n");
+        assert_eq!(sent(&[&said, "user@host:~$ "], one()), Vec::<String>::new());
+        assert_eq!(sent(&["user@host:~$ "], one()), [PROFILE]);
     }
 
     #[test]

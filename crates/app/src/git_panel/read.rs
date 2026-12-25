@@ -6,30 +6,43 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use gpui::App;
 use trunkr_core::home::same_path;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::Changes;
-use trunkr_git::operation::{self, Kind, Operation};
+use trunkr_git::operation::{Kind, Operation, merge_message};
 use trunkr_git::preflight;
 use trunkr_git::refresh::Stamp;
 use trunkr_git::remote::Standing;
 use trunkr_git::run::Watch;
-use trunkr_git::service::{Git, NoRepo, NoRoot, RepoAt};
+use trunkr_git::service::{Disk, Git, NoRepo, NoRoot, RepoAt};
 use trunkr_git::status::RepoStatus;
+use trunkr_git::worktrees::within;
+
+use crate::servers::{self, Link};
 
 /// Why the tab shows one line in place of the changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Off {
     /// Nothing is open.
     Nowhere,
-    /// The pane is on another machine.
-    Server,
+    /// The pane is on another machine, and nobody knows where.
+    Elsewhere,
+    /// There is no connection to the server of this name.
+    Offline(String),
+    Connecting(String),
+    /// Why it did not connect.
+    NoConnection(String),
+    /// This device does not have the server.
+    NoServer,
     /// A folder on a network share: nothing looks at one by itself.
     Share,
     Gone,
     NotRepo,
     NoGit,
+    /// The server of this name has none.
+    NoGitOn(String),
     /// The version found.
     OldGit(Option<String>),
     NoAnswer,
@@ -48,6 +61,9 @@ pub(super) enum Off {
 pub(super) enum Help {
     TryAgain,
     Trust,
+    Connect,
+    /// Connecting no more.
+    Cancel,
 }
 
 impl Off {
@@ -58,6 +74,7 @@ impl Off {
             NoRepo::No(NoRoot::Unknown) => Off::NoAnswer,
             NoRepo::No(NoRoot::Unsafe) => Off::Outside,
             NoRepo::No(NoRoot::Owner) => Off::Owner,
+            NoRepo::No(NoRoot::NoFolder) => Off::Gone,
             NoRepo::Untrusted { root } => Off::Untrusted { root },
             NoRepo::OldGit => Off::OldGit(git.version(path)),
         }
@@ -65,17 +82,26 @@ impl Off {
 
     /// Whether the next look may well find something: what the tab shows stays until then.
     pub(super) fn passes(&self) -> bool {
-        matches!(self, Off::NoAnswer | Off::Failed(_))
+        matches!(self, Off::NoAnswer | Off::Failed(_) | Off::Connecting(_))
     }
 
     /// The line.
     pub(super) fn line(&self) -> String {
         match self {
             Off::Nowhere => "No folder open".into(),
-            Off::Server => "This folder is on a server".into(),
+            Off::Elsewhere => "This pane is on a server".into(),
+            Off::Offline(name) => format!("Not connected to {name}"),
+            Off::Connecting(name) => format!("Connecting to {name}\u{2026}"),
+            // ssh names the host in front of what went wrong: the tooltip has all of it.
+            Off::NoConnection(why) => {
+                let short = why.rsplit(": ").next().unwrap_or(why);
+                visible_name(short.trim_end_matches('.'))
+            }
+            Off::NoServer => "Server not on this device".into(),
             Off::Gone => "This folder is gone".into(),
             Off::NotRepo => "Not a git repository".into(),
             Off::NoGit => "git not found".into(),
+            Off::NoGitOn(name) => format!("git not found on {name}"),
             Off::OldGit(_) => "Git 2.31 or newer is needed".into(),
             Off::NoAnswer => "git did not answer".into(),
             Off::Owner => "This folder belongs to another user".into(),
@@ -88,8 +114,13 @@ impl Off {
     pub(super) fn tip(&self, path: &str) -> Option<String> {
         let shown = || visible_name(path);
         match self {
-            Off::Nowhere | Off::NoAnswer | Off::Failed(_) | Off::OldGit(None) => None,
-            Off::Server => Some("Changes show for folders on this PC".into()),
+            Off::Nowhere | Off::NoAnswer | Off::Failed(_) | Off::OldGit(None) | Off::NoGitOn(_) => {
+                None
+            }
+            Off::Elsewhere => Some("Changes show for a project's folder on a server".into()),
+            Off::Offline(name) | Off::Connecting(name) => Some(format!("On {name}: {}", shown())),
+            Off::NoConnection(why) => Some(visible_name(why)),
+            Off::NoServer => Some("Add it in Settings under Servers".into()),
             Off::Share => Some("This folder is on a network share".into()),
             Off::Gone | Off::NotRepo => Some(shown()),
             Off::NoGit => Some("Install git, then start Trunkr again".into()),
@@ -105,16 +136,31 @@ impl Off {
 
     pub(super) fn help(&self) -> Option<Help> {
         match self {
-            Off::NoAnswer | Off::Failed(_) => Some(Help::TryAgain),
+            Off::NoAnswer | Off::Failed(_) | Off::NoGitOn(_) => Some(Help::TryAgain),
+            Off::Offline(_) | Off::NoConnection(_) => Some(Help::Connect),
+            Off::Connecting(_) => Some(Help::Cancel),
             Off::Untrusted { .. } => Some(Help::Trust),
             _ => None,
         }
     }
 }
 
-/// A path as this system writes it: git has a `/` in all of them.
+/// Why git cannot be asked on the server of SSH profile `id`. `None`: it is connected.
+pub(super) fn off_line(id: &str, cx: &App) -> Option<Off> {
+    let Some(name) = servers::name(id, cx) else { return Some(Off::NoServer) };
+    match servers::link(id, cx) {
+        Link::On => None,
+        Link::Off | Link::Held => Some(Off::Offline(name)),
+        Link::Connecting | Link::Retry { .. } => Some(Off::Connecting(name)),
+        Link::Failed(why) => Some(Off::NoConnection(why)),
+    }
+}
+
+/// A path as its system writes it: git has a `/` in all of them. One that begins with a single `/` is
+/// a server's, on Windows.
 pub(super) fn native(path: &str) -> String {
-    if cfg!(windows) { path.replace('/', "\\") } else { path.to_owned() }
+    let there = path.starts_with('/') && !path.starts_with("//");
+    if cfg!(windows) && !there { path.replace('/', "\\") } else { path.to_owned() }
 }
 
 /// One look at a checkout.
@@ -142,11 +188,11 @@ pub(super) fn look(
     known: Option<(RepoAt, RepoStatus)>,
     watch: &Watch,
 ) -> Result<Found, Off> {
-    // Windows logs in to a share whose folder it looks at.
-    if is_network_path(path) {
+    // Windows logs in to a share whose folder it looks at. On a server git says what is there.
+    if git.is_here() && is_network_path(path) {
         return Err(Off::Share);
     }
-    if !Path::new(path).is_dir() {
+    if git.is_here() && !Path::new(path).is_dir() {
         return Err(Off::Gone);
     }
     if let Some((at, status)) = known
@@ -155,12 +201,20 @@ pub(super) fn look(
         return Ok(found);
     }
     let at = git.repo_at(path).map_err(|no| Off::of(no, git, path))?;
-    let real = preflight::real(Path::new(path));
-    let own = [path, &real.to_string_lossy()].iter().any(|p| same_path(&at.root, p, cfg!(windows)));
-    if whole && !own {
+    if whole && !is_own(&at, path) {
         return Err(Off::NotRepo);
     }
     look_in(git, at, &RepoStatus::default(), watch).map_err(Off::Failed)
+}
+
+/// Whether `path` is the checkout `at` itself, not a folder in it.
+fn is_own(at: &RepoAt, path: &str) -> bool {
+    if at.disk != Disk::Here {
+        // Another spelling of it, through a link, is not below it.
+        return path == at.root || !within(path, &at.root);
+    }
+    let real = preflight::real(Path::new(path));
+    [path, &real.to_string_lossy()].iter().any(|p| same_path(&at.root, p, cfg!(windows)))
 }
 
 fn look_in(git: &Git, at: RepoAt, last: &RepoStatus, watch: &Watch) -> Result<Found, String> {
@@ -171,12 +225,13 @@ fn look_in(git: &Git, at: RepoAt, last: &RepoStatus, watch: &Watch) -> Result<Fo
     let same = status.branch == last.branch && status.upstream == last.upstream;
     let stamp = if same { before } else { Stamp::read(&at, status) };
     let standing = git.standing(&at, status.branch.as_deref()).ok();
-    let operation = operation::read(&at.git_dir);
+    let operation = git.operation(&at);
     let merging = operation.as_ref().is_some_and(|open| open.kind == Kind::Merge);
-    let merge_message = merging.then(|| operation::merge_message(&at.git_dir)).flatten();
+    let merge_message = merging.then(|| merge_message(&at)).flatten();
     // A fetch in the main checkout brings its worktrees the same commits.
     let when = |dir: &Path| fs::symlink_metadata(dir.join("FETCH_HEAD")).ok()?.modified().ok();
-    let fetched = when(&at.git_dir).max(when(&at.common_dir));
+    let fetched =
+        (at.disk == Disk::Here).then(|| when(&at.git_dir).max(when(&at.common_dir))).flatten();
     let changes = Arc::new(changes);
     Ok(Found { changes, at, operation, standing, merge_message, fetched, stamp })
 }
@@ -230,5 +285,21 @@ mod tests {
         let old = Off::OldGit(Some("2.25.1".into()));
         assert_eq!(old.tip(&root).as_deref(), Some("Found 2.25.1"));
         assert_eq!(found(&inside, &root, false, true).0, Err(old));
+    }
+
+    #[test]
+    fn a_failed_connection_says_what_went_wrong_in_a_few_words() {
+        for (why, short) in [
+            (
+                "ssh: connect to host build.example port 22: Connection refused",
+                "Connection refused",
+            ),
+            ("me@build.example: Permission denied (publickey).", "Permission denied (publickey)"),
+            ("Host key verification failed.", "Host key verification failed"),
+            ("Login needed", "Login needed"),
+        ] {
+            let off = Off::NoConnection(why.into());
+            assert_eq!((off.line(), off.tip("/srv/shop")), (short.into(), Some(why.into())));
+        }
     }
 }

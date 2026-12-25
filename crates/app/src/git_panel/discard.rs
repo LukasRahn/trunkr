@@ -11,7 +11,7 @@ use trunkr_core::home::age;
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{Entry, EntryKind, say_left};
 use trunkr_git::discard::{Discarded, Kept, Undone};
-use trunkr_git::service::RepoAt;
+use trunkr_git::service::{Disk, NOT_ON_A_SERVER, RepoAt};
 use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, MenuItem, UniformScroll, chrome, cut_text, flash,
     flash_refused, hsla, open_dialog,
@@ -19,7 +19,7 @@ use trunkr_ui::{
 
 use super::changes::{Group, Later, NO_NAME, letter_mark, split};
 use super::{GitPanel, Job, Shows};
-use crate::workspace::{Message, git_service, say};
+use crate::workspace::{Message, git_on, say};
 
 /// The list in the question.
 const ROW: f32 = 24.0;
@@ -27,8 +27,9 @@ const ROWS: usize = 8;
 
 /// Why the changes of a row cannot be discarded. A conflict has two versions, and neither is the one
 /// before.
-pub(super) fn why_not_discard(entry: &Entry) -> Option<&'static str> {
+pub(super) fn why_not_discard(entry: &Entry, at: &RepoAt) -> Option<&'static str> {
     match entry.kind {
+        _ if at.disk != Disk::Here => Some(NOT_ON_A_SERVER),
         _ if !entry.has_valid_name() => Some(NO_NAME),
         _ if entry.conflict.is_some() => Some("Resolve the conflict first"),
         EntryKind::Folder => Some("A whole folder is not discarded here"),
@@ -155,13 +156,13 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) {
         let Some(at) = self.open().map(|open| open.at.clone()) else { return };
-        let why = rows.iter().find_map(why_not_discard);
+        let why = rows.iter().find_map(|row| why_not_discard(row, &at));
         let (rows, stay): (Vec<_>, Vec<_>) =
-            rows.into_iter().partition(|row| why_not_discard(row).is_none());
+            rows.into_iter().partition(|row| why_not_discard(row, &at).is_none());
         if rows.is_empty() {
             return flash_refused(window, cx, why.unwrap_or("There is nothing to discard"));
         }
-        let (title, body) = question(&rows, &stay, self.agent_works(&at.root, cx));
+        let (title, body) = question(&rows, &stay, self.agent_works(&at, cx));
         let choices = vec![
             Choice::new("Cancel", ChoiceKind::Normal, false),
             Choice::new("Discard", ChoiceKind::Danger, true),
@@ -242,12 +243,16 @@ impl GitPanel {
         });
     }
 
-    /// "Discarded files": what can still be brought back here, the last one first.
+    /// "Discarded files": what can still be brought back here, the last one first. None on a server,
+    /// where nothing can be discarded.
     pub(super) fn discarded_menu(&self, cx: &mut Context<Self>) -> Option<MenuItem> {
         let at = self.open()?.at.clone();
+        if at.disk != Disk::Here {
+            return None;
+        }
         let this = cx.weak_entity();
         Some(MenuItem::submenu_lazy("Discarded files", move |menu, window, cx| {
-            let (git, on) = (git_service(cx), at.clone());
+            let (git, on) = (git_on(&at.disk, cx), at.clone());
             let kept = cx.background_executor().spawn(async move { git.discarded(&on) });
             let (this, at) = (this.clone(), at.clone());
             window
@@ -361,12 +366,14 @@ mod tests {
     fn a_folder_and_a_conflict_are_not_discarded() {
         let conflict = "u UU N... 100644 100644 100644 100644 a b c both.rs";
         let all = entries(&["? docs/", conflict, "? new.md", &changed(".M", "a")]);
-        let can: Vec<&str> = all
-            .iter()
-            .filter(|entry| why_not_discard(entry).is_none())
-            .map(|entry| &*entry.path)
-            .collect();
-        assert_eq!(can, ["new.md", "a"]);
+        let can = |disk: Disk| -> Vec<&str> {
+            let git = || PathBuf::from("/app/.git");
+            let at = RepoAt { root: "/app".into(), git_dir: git(), common_dir: git(), disk };
+            let can = all.iter().filter(|entry| why_not_discard(entry, &at).is_none());
+            can.map(|entry| &*entry.path).collect()
+        };
+        assert_eq!(can(Disk::Here), ["new.md", "a"]);
+        assert!(can(Disk::Server("p1".into())).is_empty(), "its copies are kept on this disk");
     }
 
     #[test]

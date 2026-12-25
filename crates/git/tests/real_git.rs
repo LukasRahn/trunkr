@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use trunkr_config::repair::Platform;
 use trunkr_git::run::{Call, Failed, LOCAL, Opts, Output, WRITE, Watch, run_git};
-use trunkr_git::service::{Git, NewBranch, NoRepo, NoRoot, RepoAt};
+use trunkr_git::service::{Disk, Git, NewBranch, NoRepo, NoRoot, RepoAt};
 use trunkr_git::status::GitStatus;
 use trunkr_git::trust::TrustStore;
 
@@ -286,7 +286,10 @@ fn a_worktree_made_by_hand_takes_its_repository_s_trust_for_this_run() {
     assert!(git.adopt_linked(&root, &wt) && git.is_trusted(&wt));
     let common_dir = dir.join(".git");
     let git_dir = common_dir.join("worktrees").join("by-hand");
-    assert_eq!(git.repo_at(&wt), Ok(RepoAt { root: wt.clone(), git_dir, common_dir }));
+    assert_eq!(
+        git.repo_at(&wt),
+        Ok(RepoAt { root: wt.clone(), git_dir, common_dir, disk: Disk::Here })
+    );
     let kept = TrustStore::open(Some(file.clone()), Platform::current());
     assert_eq!(kept.list().len(), 1, "a worktree's trust is never written down");
 

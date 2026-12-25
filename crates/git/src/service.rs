@@ -14,6 +14,10 @@
 //!   share there is an SMB login on Windows. [`preflight`] reads all that first, and in a folder
 //!   whose files name anything outside the probe does not run.
 //!
+//! A server's git ([`Git::on_server`]) is the same service: the guard and the gate hold as they do
+//! here. What reads this disk does not, [`preflight`] among it: a config that names a share makes
+//! only Windows log in somewhere. Where a function needs a look at files, [`Disk`] says whose they are.
+//!
 //! What the gate cannot cover: a `git status` the user types in the pane (their own shell), and
 //! filters and hooks in a TRUSTED repository, which run as git runs them.
 //!
@@ -30,7 +34,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use trunkr_core::git_names::{validate_branch_name, worktree_path, worktrees_folder};
+use trunkr_core::git_names::{
+    validate_branch_name, worktree_path, worktree_path_there, worktrees_folder,
+};
 use trunkr_core::js::js_space;
 use trunkr_core::path_links::is_network_path;
 use trunkr_core::projects::free_folder;
@@ -74,6 +80,9 @@ const LOCKED: &str = "Another git command is running here. Try again";
 const NOT_ADDED: &str = "git worktree add failed";
 const IN_USE: &str = "A program still uses the folder";
 
+/// What an action answers that works on this disk alone.
+pub const NOT_ON_A_SERVER: &str = "Not on a server yet";
+
 /// How long the branch a new worktree starts from may take to fetch.
 const FETCH_FIRST: Duration = Duration::from_secs(20);
 
@@ -90,6 +99,8 @@ pub(crate) fn not_run(failed: Failed) -> String {
         Failed::Spawn => COULD_NOT_RUN.into(),
         Failed::TimedOut => DID_NOT_FINISH.into(),
         Failed::Cancelled => "Cancelled".into(),
+        Failed::NoFolder => NoRoot::NoFolder.message().into(),
+        Failed::Lost => "Connection lost".into(),
     }
 }
 
@@ -104,6 +115,8 @@ pub enum NoRoot {
     Unsafe,
     /// git refuses a repository that belongs to another user, until its `safe.directory` names it.
     Owner,
+    /// A server says that there is no such folder.
+    NoFolder,
 }
 
 impl NoRoot {
@@ -115,8 +128,18 @@ impl NoRoot {
             NoRoot::Unknown => "git has not responded here yet. Try again",
             NoRoot::Unsafe => "This repository's git files point outside it",
             NoRoot::Owner => "This folder belongs to another user",
+            NoRoot::NoFolder => "The folder is not there",
         }
     }
+}
+
+/// Whose disk a checkout is on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Disk {
+    #[default]
+    Here,
+    /// A server's, by the id of its SSH profile. Every look at it goes through git.
+    Server(Arc<str>),
 }
 
 /// A checkout git may be asked about: where it starts, and the two folders git keeps its files in.
@@ -128,6 +151,21 @@ pub struct RepoAt {
     /// The repository's, which all its worktrees share: branches, stashes, the config. The same as
     /// `git_dir` in the main one.
     pub common_dir: PathBuf,
+    pub disk: Disk,
+}
+
+/// What the key of a checkout on a server begins with ([`RepoAt::key`]). No whole path here does.
+pub(crate) const THERE: &str = "ssh:";
+
+impl RepoAt {
+    /// What tells it from every other checkout, on this disk and on any server: a map's key, never
+    /// opened.
+    pub fn key(&self) -> String {
+        match &self.disk {
+            Disk::Here => self.root.clone(),
+            Disk::Server(profile) => format!("{THERE}{profile}:{}", self.root),
+        }
+    }
 }
 
 /// Why git is not asked about a folder.
@@ -209,6 +247,7 @@ pub struct RemoveFailed {
 
 pub struct Git {
     run: Run,
+    disk: Disk,
     trust: Arc<Mutex<TrustStore>>,
     /// Locked before `trust` where both are needed.
     linked: Mutex<Linked>,
@@ -250,7 +289,31 @@ impl Git {
             let store = trust.clone();
             thread::spawn(move || forget_gone(&store, &read));
         }
-        Git { run, trust, linked: Mutex::default(), whole_folders: Mutex::default() }
+        Git::make(run, Disk::Here, trust)
+    }
+
+    /// The git of the server SSH profile `profile` names, over a [`Run`] that reaches it. `trust` is that
+    /// server's view of the list ([`crate::trust::ServerTrust::on`]). Nothing here looks at this disk.
+    pub fn on_server(run: Run, trust: TrustStore, profile: &str) -> Git {
+        Git::make(run, Disk::Server(profile.into()), Arc::new(Mutex::new(trust)))
+    }
+
+    fn make(run: Run, disk: Disk, trust: Arc<Mutex<TrustStore>>) -> Git {
+        Git { run, disk, trust, linked: Mutex::default(), whole_folders: Mutex::default() }
+    }
+
+    /// Whether the folders it works in are on this disk.
+    pub fn is_here(&self) -> bool {
+        self.disk == Disk::Here
+    }
+
+    /// Whether something is at `path`, and on a server a folder: git is started there. What cannot be
+    /// looked at is there.
+    pub(crate) fn is_there(&self, path: &str) -> bool {
+        if self.is_here() {
+            return !is_missing(path);
+        }
+        self.run(&Call::new(&["--version"], path, &LOCAL)) != Err(Failed::NoFolder)
     }
 
     /// The ONLY way to git: every call gets the guard in front.
@@ -284,7 +347,8 @@ impl Git {
     /// Whether the user set up the ssh git runs, or git cannot say. `scope` is whose settings count
     /// (`--global`); none: those of `cwd`'s repository too.
     pub(crate) fn has_own_ssh(&self, scope: &[&str], cwd: &str) -> bool {
-        if ["GIT_SSH", "GIT_SSH_COMMAND"].iter().any(|var| std::env::var_os(var).is_some()) {
+        let own = ["GIT_SSH", "GIT_SSH_COMMAND"];
+        if self.is_here() && own.iter().any(|var| std::env::var_os(var).is_some()) {
             return true;
         }
         let ask = ["--get-regexp", "-z", r"^core\.sshcommand$"];
@@ -332,13 +396,14 @@ impl Git {
     ///
     /// Not even this runs in a folder whose git files name a path outside ([`preflight`]), and it
     /// runs where that look went: the cwd with its links resolved, not a link that may lead
-    /// elsewhere by now.
+    /// elsewhere by now. A server's folder has no such look: see the module's own words.
     pub fn resolve_root(&self, cwd: &str) -> Result<String, NoRoot> {
-        let real = preflight::real(Path::new(cwd));
-        let real = real.to_str().ok_or(NoRoot::Unsafe)?;
-        if preflight::check(Path::new(real)).is_err() {
-            return Err(NoRoot::Unsafe);
+        let mut real = PathBuf::from(cwd);
+        if self.is_here() {
+            real = preflight::real(&real);
+            preflight::check(&real).map_err(|_| NoRoot::Unsafe)?;
         }
+        let real = real.to_str().ok_or(NoRoot::Unsafe)?;
         let out = self.run(&Call::new(&ROOT_PROBE, real, &LOCAL)).map_err(no_answer)?;
         match out.stdout.split('\n').collect::<Vec<_>>().as_slice() {
             [root, "true", ""] if out.code == 0 && !root.is_empty() => Ok((*root).to_owned()),
@@ -355,7 +420,8 @@ impl Git {
             return Err(NoRepo::Untrusted { root });
         }
         let (git_dir, common_dir) = self.git_dirs(&root)?;
-        Ok(RepoAt { root, git_dir: git_dir.into(), common_dir: common_dir.into() })
+        let (git_dir, common_dir) = (git_dir.into(), common_dir.into());
+        Ok(RepoAt { root, git_dir, common_dir, disk: self.disk.clone() })
     }
 
     /// `dir`'s own git folder and the repository's ([`GIT_DIRS_ARGS`]). Like the root probe it
@@ -457,8 +523,9 @@ impl Git {
         else {
             return false;
         };
+        let windows = cfg!(windows) && self.is_here();
         let its_place =
-            if at == 0 { same(&own, &shared) } else { is_linked_git_dir(&own, &shared) };
+            if at == 0 { same(&own, &shared) } else { is_linked_git_dir(&own, &shared, windows) };
         if !its_place || !same(&common, &shared) {
             return false;
         }
@@ -539,7 +606,7 @@ impl Git {
         let id = start.map(|start| self.commit_of(root, &start.full)).transpose()?;
 
         let entries = self.worktree_entries(root)?;
-        let path = free_worktree_dir(root, name, &entries);
+        let path = self.free_worktree_dir(root, name, &entries);
         let args = match (new, start, &id) {
             (NewBranch::From { .. }, _, Some(id)) => {
                 vec!["worktree", "add", "-b", name, "--", &path, id]
@@ -617,8 +684,10 @@ impl Git {
             // Twice: a git that was ended leaves the lock it works under.
             let args = ["worktree", "remove", "--force", "--force", "--", path];
             let _ = self.run(&Call::new(&args, root, &WRITE));
-            remove_made(Path::new(path));
-        } else {
+            if self.is_here() {
+                remove_made(Path::new(path));
+            }
+        } else if self.is_here() {
             // Only an empty one goes.
             let _ = fs::remove_dir(path);
         }
@@ -673,8 +742,8 @@ impl Git {
         let mut rows = build_rows(entries, &merged, panes);
         for row in &mut rows {
             // A git before 2.31 does not say so. A locked one may be on a drive that is not there
-            // now, which is what the lock is for.
-            row.gone |= row.entry.locked.is_none() && is_missing(&row.entry.path);
+            // now, which is what the lock is for. A server is not asked about each of them.
+            row.gone |= self.is_here() && row.entry.locked.is_none() && is_missing(&row.entry.path);
         }
         self.saw_rows(root, &rows);
         Ok((rows, main))
@@ -695,11 +764,12 @@ impl Git {
 
     /// A number that changes when a worktree of `root`'s repository was added, removed, moved or
     /// locked, or switched its branch: a look at a few small files instead of a git process, so it can
-    /// be asked every few seconds. `None` when there is nothing to compare (not trusted, no answer).
+    /// be asked every few seconds. `None` when there is nothing to compare (not trusted, no answer,
+    /// a repository on a server).
     /// Repositories that keep their refs in another format say less here; a listing now and then
     /// covers those.
     pub fn worktrees_stamp(&self, root: &str) -> Option<u64> {
-        self.trusted_by(root)?;
+        self.trusted_by(root).filter(|_| self.is_here())?;
         let key = self.key(root)?;
         let known = lock(&self.linked).common.get(&key).cloned();
         let common = match known {
@@ -734,7 +804,8 @@ impl Git {
         self.gate(root).map_err(refused)?;
         let (rows, main) = self.worktree_rows(root, panes).map_err(refused)?;
         let plan = plan_removal(&rows, path, force).map_err(|e| refused(e.into()))?;
-        if !is_missing(&plan.path) && !gets_free(Path::new(&plan.path)) {
+        let here = self.is_here();
+        if here && !is_missing(&plan.path) && !gets_free(Path::new(&plan.path)) {
             return Err(RemoveFailed { in_use: true, ..refused(IN_USE.into()) });
         }
         let args: Vec<&str> = plan.remove_args.iter().map(String::as_str).collect();
@@ -749,10 +820,14 @@ impl Git {
                 let needs_force = removal_needs_force(&out.stderr);
                 return Err(RemoveFailed { needs_force, ..refused(error) });
             }
-            remove_made(Path::new(&plan.path));
-            left = !is_missing(&plan.path);
+            if here {
+                remove_made(Path::new(&plan.path));
+            }
+            left = self.is_there(&plan.path);
         }
-        clear_folder_of(Path::new(&main), Path::new(&plan.path));
+        if here {
+            clear_folder_of(Path::new(&main), Path::new(&plan.path));
+        }
         // The folder is gone, and its name is predictable: a repository put there later is
         // another one, and asks again.
         let write = self.store().forget(&plan.path);
@@ -784,7 +859,8 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn no_answer(failed: Failed) -> NoRoot {
     match failed {
         Failed::Spawn => NoRoot::NoGit,
-        Failed::TimedOut | Failed::Cancelled => NoRoot::Unknown,
+        Failed::TimedOut | Failed::Cancelled | Failed::Lost => NoRoot::Unknown,
+        Failed::NoFolder => NoRoot::NoFolder,
     }
 }
 
@@ -895,20 +971,33 @@ fn last_line(stderr: &str) -> Option<String> {
     stderr.lines().map(str::trim).rfind(|line| !line.is_empty()).map(one_line)
 }
 
-/// Where [`Git::add_worktree`] puts the worktree for `branch`, as the string git is handed: beside the
-/// main checkout, also when `root` is a worktree itself, and with a number where there is something.
-pub fn free_worktree_dir(root: &str, branch: &str, entries: &[Entry]) -> String {
-    let linked = entries.iter().skip(1).any(|e| same_path(&e.path, root));
-    let main = if linked { entries[0].path.as_str() } else { root };
-    let first = worktree_path(Path::new(main), branch);
-    let at = |name: &str| first.with_file_name(name).to_string_lossy().into_owned();
-    // One whose folder is gone is still git's.
-    let taken = |name: &str| {
-        let path = at(name);
-        let there = !is_network_path(&path) && fs::symlink_metadata(&path).is_ok();
-        there || entries.iter().any(|e| same_path(&e.path, &path))
-    };
-    at(&free_folder(&first.file_name().unwrap_or_default().to_string_lossy(), taken))
+impl Git {
+    /// Where [`Self::add_worktree`] puts the worktree for `branch`, as the string git is handed: beside
+    /// the main checkout, also when `root` is a worktree itself, and with a number where there is
+    /// something.
+    pub fn free_worktree_dir(&self, root: &str, branch: &str, entries: &[Entry]) -> String {
+        let linked = entries.iter().skip(1).any(|e| same_path(&e.path, root));
+        let main = if linked { entries[0].path.as_str() } else { root };
+        let first = if self.is_here() {
+            worktree_path(Path::new(main), branch).to_string_lossy().into_owned()
+        } else {
+            worktree_path_there(main, branch)
+        };
+        let is_separator = |c: char| c == '/' || (self.is_here() && std::path::is_separator(c));
+        let (folder, name) = first.split_at(first.rfind(is_separator).map_or(0, |at| at + 1));
+        let at = |name: &str| format!("{folder}{name}");
+        // One whose folder is gone is still git's.
+        let taken = |name: &str| {
+            let path = at(name);
+            let there = if self.is_here() {
+                !is_network_path(&path) && fs::symlink_metadata(&path).is_ok()
+            } else {
+                self.is_there(&path)
+            };
+            there || entries.iter().any(|e| same_path(&e.path, &path))
+        };
+        at(&free_folder(name, taken))
+    }
 }
 
 /// Waits until no program works in `folder` any more, five seconds at most: one that was just ended
@@ -936,7 +1025,7 @@ mod tests {
     use crate::remote::{Apart, Overwrites, Pulled, Pushed, There};
     use crate::stash::Stash;
     use crate::status::RepoStatus;
-    use crate::trust::trust_key;
+    use crate::trust::{ServerTrust, trust_key};
     use crate::worktrees::SHOW_UNTRACKED;
     use std::time::Instant;
     use trunkr_config::repair::Platform;
@@ -1018,6 +1107,7 @@ mod tests {
             root: "/repo".into(),
             git_dir: "/repo/.git".into(),
             common_dir: "/repo/.git".into(),
+            disk: Disk::Here,
         }
     }
 
@@ -1061,6 +1151,14 @@ mod tests {
         let all = git.branches("/repo")?.all;
         let base = all.iter().find(|b| b.full == full).unwrap();
         git.add_worktree("/repo", &NewBranch::From { name, base }, &Watch::default())
+    }
+
+    fn add_to(git: &Git, name: &str) -> Result<NewWorktree, String> {
+        git.add_worktree(
+            "/repo",
+            &NewBranch::From { name, base: &branch("develop") },
+            &Watch::default(),
+        )
     }
 
     /// The new worktree's folder, as git is handed it.
@@ -1346,19 +1444,63 @@ mod tests {
     #[test]
     fn a_worktree_goes_beside_the_main_checkout_under_a_name_that_is_free() {
         let list = parse_list(WT_LIST);
-        assert_eq!(free_worktree_dir("/repo", "feat", &list), beside("feat"));
+        let (git, _) = make(&[], repo);
+        assert_eq!(git.free_worktree_dir("/repo", "feat", &list), beside("feat"));
         // From a worktree too, and never where git lists one, there or not.
-        assert_eq!(free_worktree_dir("/repo.worktrees/open", "feat", &list), beside("feat"));
-        assert_eq!(free_worktree_dir("/repo", "open", &list), beside("open-2"));
+        assert_eq!(git.free_worktree_dir("/repo.worktrees/open", "feat", &list), beside("feat"));
+        assert_eq!(git.free_worktree_dir("/repo", "open", &list), beside("open-2"));
         // A root git does not list as such (a submodule's) is its own main checkout.
         let other = worktree_path(Path::new("/app/lib"), "feat");
-        assert_eq!(Path::new(&free_worktree_dir("/app/lib", "feat", &list)), other);
+        assert_eq!(Path::new(&git.free_worktree_dir("/app/lib", "feat", &list)), other);
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("app");
         fs::create_dir_all(tmp.path().join("app.worktrees/feat")).unwrap();
         fs::create_dir_all(tmp.path().join("app.worktrees/feat-2")).unwrap();
-        let path = free_worktree_dir(root.to_str().unwrap(), "feat", &[]);
+        let path = git.free_worktree_dir(root.to_str().unwrap(), "feat", &[]);
         assert_eq!(Path::new(&path), tmp.path().join("app.worktrees").join("feat-3"));
+    }
+
+    /// The guard and the gate hold on a server as they do here, and its paths have `/` on every system.
+    #[test]
+    fn a_server_s_git_has_the_same_guard_and_gate() {
+        let calls = Calls::default();
+        let seen = calls.clone();
+        let run: Run = Box::new(move |call: &Call| {
+            let argv = call.args.iter().map(|a| a.to_string()).collect();
+            seen.lock().unwrap().push(Seen { argv, cwd: call.cwd.into(), opts: *call.opts });
+            match &call.args[2..] {
+                ["--version"] if call.cwd != "/repo.worktrees/feat" => Err(Failed::NoFolder),
+                args => worktrees(args.strip_prefix(&SHOW_UNTRACKED[..]).unwrap_or(args), call.cwd),
+            }
+        });
+        let git = Git::on_server(run, ServerTrust::open(None).on("me@box"), "p1");
+        assert_eq!(git.resolve_root("/repo/sub"), Ok("/repo".into()));
+        assert_eq!(git.status("/repo", None), GitStatus::Untrusted { root: "/repo".into() });
+        assert_eq!(git.repo_at("/repo"), Err(NoRepo::Untrusted { root: "/repo".into() }));
+        assert_eq!(add_to(&git, "feat"), Err(UNTRUSTED_ACTION_MESSAGE.into()));
+        let at = RepoAt { disk: Disk::Server("p1".into()), ..at_repo() };
+        assert_eq!(git.operation(&at), None);
+        assert!(only(&calls, "").iter().all(|line| *line == ROOT_PROBE.join(" ")));
+
+        assert!(git.trust_root("/repo"));
+        assert_eq!(git.worktrees_stamp("/repo"), None);
+        assert_eq!(add_to(&git, "feat").unwrap().path, "/repo.worktrees/feat-2");
+        for call in calls.lock().unwrap().iter() {
+            assert_eq!(call.argv[..2], UNTRUSTED_REPO_ARGS, "{}", call.line());
+        }
+
+        let lost = Git::on_server(
+            Box::new(|_: &Call| Err(Failed::Lost)),
+            ServerTrust::open(None).on("me@box"),
+            "p1",
+        );
+        assert_eq!(lost.resolve_root("/repo"), Err(NoRoot::Unknown));
+        lost.trust_root("/repo");
+        let to =
+            There { full: FAR.into(), remote: Some("o".into()), name: "x".into(), apart: None };
+        let pushed = lost.push(&at, "x", &to, false, &Watch::default());
+        assert_eq!(pushed, Err("Connection lost. The push may have gone through".into()));
+        assert_eq!(lost.switch(&at, &branch("x")), Err("Connection lost".into()));
     }
 
     #[test]
@@ -1536,6 +1678,7 @@ mod tests {
             root: "/repo".into(),
             git_dir: "/repo/.git/worktrees/x".into(),
             common_dir: "/repo/.git".into(),
+            disk: Disk::Here,
         };
         assert_eq!(make(&["/repo"], answer).0.repo_at("/repo/sub"), Ok(at));
         let (git, calls) = make(&[], answer);

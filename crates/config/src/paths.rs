@@ -15,6 +15,8 @@ use trunkr_core::names;
 pub const CONFIG_FILE: &str = names::CONFIG_FILE;
 /// The repos the user trusted, device-local.
 pub const TRUST_FILE: &str = "repo-trust.json";
+/// Those on servers, device-local too.
+pub const SERVER_TRUST_FILE: &str = "repo-trust-servers.json";
 /// The folder of the sync vaults' local stores, one sealed file per account (`trunkr_sync`).
 pub const SYNC_VAULTS_DIR: &str = "sync-vaults";
 

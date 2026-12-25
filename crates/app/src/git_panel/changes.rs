@@ -11,7 +11,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{Changes, Conflict, Entry, EntryKind, Lines, MAX_ROWS, say_left};
 use trunkr_git::operation::Kind;
 use trunkr_git::run::Watch;
-use trunkr_git::service::RepoAt;
+use trunkr_git::service::{Disk, NOT_ON_A_SERVER, RepoAt};
 use trunkr_ui::{
     Button, ButtonVariant, MenuFamily, MenuItem, Pressed, Size, Tip, UniformScroll, confirm, flash,
     flash_by, flash_refused, hsla, open_menu, rpx,
@@ -24,7 +24,7 @@ use super::read::native;
 use super::{Commit, GitPanel, Job, MESSAGE, NOT_READ, Open, Part, Shows, keeps_keys, middle};
 use crate::icons;
 use crate::workspace::onboarding::probe;
-use crate::workspace::{BUTTON, ROW, git_service, nav_button, row_button, swap};
+use crate::workspace::{BUTTON, ROW, git_on, nav_button, row_button, swap};
 
 /// The changes in the order they are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -246,10 +246,10 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.root() == Some(&at.root) {
+        if self.is_at(&at) {
             self.problem.clear();
         }
-        match self.busy.get_mut(&at.root) {
+        match self.busy.get_mut(&at.key()) {
             Some(busy) => busy.waits.push_back(press),
             None => self.run_press(at, press, window, cx),
         }
@@ -295,7 +295,7 @@ impl GitPanel {
     }
 
     fn next(&self, open: &Open) -> Next {
-        let draft = self.drafts.get(&open.at.root);
+        let draft = self.drafts.get(&open.at.key());
         let written = draft.is_some_and(|draft| !draft.text.trim().is_empty());
         let amend = draft.is_some_and(|draft| draft.amend.is_some());
         next_commit(&open.changes, open.operation.as_ref().map(|open| open.kind), amend, written)
@@ -316,7 +316,7 @@ impl GitPanel {
         let Some(text) = self.draft().map(|draft| draft.text.clone()) else { return };
         self.problem.clear();
         let watch = Watch::default();
-        let (root, message, how) = (at.root.clone(), text.clone(), next.how);
+        let (key, message, how) = (at.key(), text.clone(), next.how);
         let says = if how == How::Amend { "Amending\u{2026}" } else { "Committing\u{2026}" };
         let job = Job::watched(Shows::Commit, says, &watch);
         let work = move |git: &trunkr_git::service::Git, at: &RepoAt| match how {
@@ -332,7 +332,7 @@ impl GitPanel {
                 Err(why) => return this.failed("Commit", why, here, window, cx),
             };
             // What was typed meanwhile is the next one's.
-            let draft = this.drafts.entry(root).or_default();
+            let draft = this.drafts.entry(key).or_default();
             draft.amend = None;
             draft.filled = None;
             if draft.text == text {
@@ -375,13 +375,13 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (git, on) = (git_service(cx), at.clone());
+        let (git, on) = (git_on(&at.disk, cx), at.clone());
         let message = cx.background_executor().spawn(async move { git.last_message(&on) });
         cx.spawn_in(window, async move |this, cx| {
             let message = message.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let still =
-                    |open: &Open| open.at.root == at.root && open.changes.status.oid == head;
+                    |open: &Open| open.at.key() == at.key() && open.changes.status.oid == head;
                 // Another checkout was chosen, or an agent committed.
                 if !this.open().is_some_and(still) {
                     return;
@@ -390,7 +390,7 @@ impl GitPanel {
                     Ok(message) => message,
                     Err(why) => return this.failed("Amend", why, true, window, cx),
                 };
-                let draft = this.drafts.entry(at.root).or_default();
+                let draft = this.drafts.entry(at.key()).or_default();
                 draft.amend = Some(head);
                 if draft.text.trim().is_empty() {
                     draft.text = message.clone();
@@ -405,8 +405,8 @@ impl GitPanel {
     }
 
     fn stop_amend(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.root().map(str::to_owned) else { return };
-        if let Some(draft) = self.drafts.get_mut(&root) {
+        let Some(key) = self.key() else { return };
+        if let Some(draft) = self.drafts.get_mut(&key) {
             draft.amend = None;
             draft.unfill();
         }
@@ -559,10 +559,12 @@ impl GitPanel {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let button = |id: &str, glyph, tip: &'static str| {
+        // `why_not` is the hover of a button that cannot do it, whose press says the same.
+        let button = |id: &str, glyph, tip: &'static str, why_not: Option<&'static str>| {
             let id = format!("{id}-{}", group.label());
             let (selector, tip_id) = (id.clone(), SharedString::from(format!("{id}-tip")));
             let button = nav_button(SharedString::from(id), glyph, t)
+                .when(why_not.is_some(), |d| d.opacity(0.45))
                 .debug_selector(move || selector.clone());
             move |press: PressAll, cx: &mut Context<Self>| {
                 let button =
@@ -570,7 +572,7 @@ impl GitPanel {
                         let rows = this.all(group);
                         press(this, rows, window, cx)
                     }));
-                Tip::new(tip_id, tip, button)
+                Tip::new(tip_id, why_not.unwrap_or(tip), button)
             }
         };
         let (glyph, tip) = match group {
@@ -579,14 +581,16 @@ impl GitPanel {
         };
         let whole = group != Group::Conflicts && !open.changes.cut;
         let discard = (whole && group == Group::Changes).then(|| {
-            button("git-discard-all", icons::DISCARD, "Discard all\u{2026}")(Self::ask_discard, cx)
+            let why_not = (open.at.disk != Disk::Here).then_some(NOT_ON_A_SERVER);
+            let button = button("git-discard-all", icons::DISCARD, "Discard all\u{2026}", why_not);
+            button(Self::ask_discard, cx)
         });
         let all = whole.then(|| {
             let press: PressAll = match group {
                 Group::Changes => |this, rows, window, cx| this.step(true, rows, window, cx),
                 _ => |this, rows, window, cx| this.step(false, rows, window, cx),
             };
-            button("git-all", glyph, tip)(press, cx)
+            button("git-all", glyph, tip, None)(press, cx)
         });
         div()
             .flex()
@@ -644,7 +648,7 @@ impl GitPanel {
             }
         };
         let (menu, click) = (entry.clone(), entry.clone());
-        let shown = self.doc.read(cx).shows(&open.at.root, group, &entry.path);
+        let shown = self.doc.read(cx).shows(&open.at, group, &entry.path);
         div()
             .id(id("row"))
             .debug_selector({
@@ -719,7 +723,8 @@ impl GitPanel {
         t: &ChromeTheme,
         cx: &mut Context<Self>,
     ) -> Tip {
-        let (selector, row, why) = (id.clone(), entry.clone(), why_not_discard(entry));
+        let (selector, row, why) =
+            (id.clone(), entry.clone(), self.checkout().and_then(|at| why_not_discard(entry, at)));
         let button = row_button(id.clone(), icons::DISCARD, t)
             .debug_selector(move || selector.to_string())
             .when(why.is_some(), |d| d.opacity(0.45))
@@ -739,7 +744,7 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.root().map(str::to_owned) else { return };
+        let Some(checkout) = self.checkout().cloned() else { return };
         let this = cx.weak_entity();
         let bad_name = (!entry.has_valid_name()).then_some(NO_NAME);
         let item = |label: &'static str, why_not: Option<&'static str>, press: PressRow| {
@@ -759,9 +764,11 @@ impl GitPanel {
         } else {
             items.push(item("Open diff", why_no_diff(&entry), Self::open_diff));
         }
-        items.push(item("Open file", why_not_open(&entry, group), |this, _, entry, window, cx| {
-            this.open_file(entry, window, cx)
-        }));
+        items.push(item(
+            "Open file",
+            why_not_open(&entry, group, &checkout),
+            |this, _, entry, window, cx| this.open_file(entry, window, cx),
+        ));
         match group {
             Group::Conflicts => {}
             Group::Staged => items.push(item("Unstage", bad_name, |this, _, entry, window, cx| {
@@ -771,13 +778,14 @@ impl GitPanel {
                 items.push(item("Stage", bad_name, |this, _, entry, window, cx| {
                     this.step(true, vec![entry.clone()], window, cx)
                 }));
-                let why_not = why_not_discard(&entry);
+                let why_not = why_not_discard(&entry, &checkout);
                 items.push(item("Discard\u{2026}", why_not, |this, _, entry, window, cx| {
                     this.ask_discard(vec![entry.clone()], window, cx)
                 }));
             }
         }
-        let path = native(&format!("{}/{}", root.trim_end_matches('/'), entry.path));
+        let path = format!("{}/{}", checkout.root.trim_end_matches('/'), entry.path);
+        let path = native(&path);
         let copy = MenuItem::item("Copy path", move |window, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
             flash(window, cx, "Copied");
@@ -835,12 +843,12 @@ impl GitPanel {
     /// its first mark.
     pub(super) fn open_file(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         let group = if entry.is_unstaged() { Group::Changes } else { Group::Staged };
-        if let Some(why) = why_not_open(entry, group) {
+        let Some(at) = self.checkout().cloned() else { return };
+        if let Some(why) = why_not_open(entry, group, &at) {
             return flash_refused(window, cx, why);
         }
-        let Some(root) = self.root().map(str::to_owned) else { return };
         let (path, marks) = (entry.path.clone(), entry.conflict.is_some());
-        let _ = self.workspace.update(cx, |ws, cx| ws.open_from_git(root, path, marks, window, cx));
+        let _ = self.workspace.update(cx, |ws, cx| ws.open_from_git(at, path, marks, window, cx));
     }
 }
 
@@ -861,8 +869,8 @@ fn why_no_diff(entry: &Entry) -> Option<&'static str> {
     }
 }
 
-/// Why the file of a row cannot be opened, as far as the row says.
-pub(super) fn why_not_open(entry: &Entry, group: Group) -> Option<&'static str> {
+/// Why the file of a row of the checkout `at` cannot be opened, as far as the row says.
+pub(super) fn why_not_open(entry: &Entry, group: Group, at: &RepoAt) -> Option<&'static str> {
     let gone = match group {
         Group::Staged => entry.index == 'D' && !entry.is_unstaged(),
         Group::Changes => entry.tree == 'D',
@@ -872,7 +880,8 @@ pub(super) fn why_not_open(entry: &Entry, group: Group) -> Option<&'static str> 
         _ if !entry.has_valid_name() => Some(NO_NAME),
         EntryKind::Folder => Some("This is a folder"),
         EntryKind::Submodule => Some("This is a repository of its own"),
-        EntryKind::File => gone.then_some("This file is deleted"),
+        EntryKind::File if gone => Some("This file is deleted"),
+        EntryKind::File => (at.disk != Disk::Here).then_some(NOT_ON_A_SERVER),
     }
 }
 

@@ -36,6 +36,7 @@ pub mod plugins_copy;
 pub mod program;
 pub mod prompts;
 pub mod queue;
+pub mod remote_hooks;
 pub mod scan;
 pub mod send;
 pub mod start;

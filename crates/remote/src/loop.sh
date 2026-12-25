@@ -1,0 +1,137 @@
+# What runs on the server for as long as the connection stands: a POSIX sh, nothing installed.
+# `loop_command` in lib.rs sends it without these comments and the indents; `answer.rs` reads what
+# it says. A word that comes from the app is `_` and its bytes in printf's `\0ooo`, so none of them
+# is ever a part of a command.
+
+set -f
+export LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true
+export SSH_ASKPASS_REQUIRE=never
+unset CDPATH DISPLAY WAYLAND_DISPLAY @REPO@
+
+# Whole folders alone: a program is looked for after the change into a checkout, whose own `git` a
+# `.` in PATH would find.
+P=
+IFS=:
+for v in $PATH "$HOME/.local/bin" /usr/local/bin /opt/homebrew/bin /usr/bin /bin; do
+  case $v in /*) P=$P:$v ;; esac
+done
+IFS=' '
+export PATH="${P#:}"
+
+d=$(mktemp -d 2>/dev/null) || d=$(mktemp -d /tmp/trunkr.XXXXXX 2>/dev/null) || {
+  printf '\ntrunkr-runner no-tmp\n'
+  exit 1
+}
+trap 'rm -rf "$d"' EXIT
+trap 'exit 1' HUP INT PIPE TERM
+
+# The word $1 as it was, into v. The `_` at its end keeps a line break there.
+word() {
+  v=$(printf %b_ "${1#_}")
+  v=${v%_}
+}
+
+# Ends the program that runs: git takes its locks back on the first signal.
+end() {
+  [ -s "$d/pid" ] || return
+  read -r q <"$d/pid"
+  kill "$q"
+  for v in 1 2 3; do
+    kill -0 "$q" || return
+    sleep 1
+  done
+  kill -9 "$q"
+}
+
+# One request: number, most bytes to send, whether the end of them, stdin or `-`, folder, program,
+# how many variables, these, the arguments. The answer: number, exit code or why there is none,
+# bytes of stdout and of stderr that follow, bytes there were on stdout.
+job() {
+  n=$1 m=$2 t=$3 i=$4 f=$5 g=$6 e=$7
+  shift 7
+  [ -d "$d" ] || mkdir -m 700 "$d"
+  case $i in
+    -) i=/dev/null ;;
+    *)
+      printf %b "${i#_}" >"$d/in" || {
+        printf '%s tmp 0 0 0\n' "$n"
+        return
+      }
+      i=$d/in
+      ;;
+  esac
+  k=$#
+  while [ "$k" -gt 0 ]; do
+    word "$1"
+    shift
+    k=$((k-1))
+    if [ "$e" -gt 0 ]; then
+      export "$v"
+      e=$((e-1))
+    else
+      set -- "$@" "$v"
+    fi
+  done
+  word "$f"
+  cd "$v" 2>/dev/null || {
+    printf '%s folder 0 0 0\n' "$n"
+    return
+  }
+  case $g in
+    agents)
+      # The user's own shell knows where they are: it reads the files that set its PATH.
+      q=
+      for v in "$@"; do
+        case $v in
+          ''|-*|*[!A-Za-z0-9._-]*) ;;
+          *) q="$q command -v $v >/dev/null 2>&1 && echo $v;" ;;
+        esac
+      done
+      "${SHELL:-sh}" -lic "echo trunkr-agents; $q echo trunkr-agents-end" <"$i" >"$d/out" 2>"$d/err" &
+      ;;
+    git|gh|tmux)
+      case $(command -v "$g") in
+        /*) ;;
+        *)
+          printf '%s program 0 0 0\n' "$n"
+          return
+          ;;
+      esac
+      [ "$g" = gh ] && unset @GH@
+      "$g" "$@" <"$i" >"$d/out" 2>"$d/err" &
+      ;;
+    *) return ;;
+  esac
+  p=$!
+  echo "$p" >"$d/pid"
+  wait "$p"
+  c=$?
+  rm -f "$d/pid"
+  # Something it left running may still write: no more goes out than was said.
+  a=$(($(wc -c <"$d/out")))
+  b=$(($(wc -c <"$d/err")))
+  x=$a
+  [ "$x" -gt "$m" ] && x=$m
+  [ "$b" -gt "$m" ] && b=$m
+  printf '%s %s %s %s %s\n' "$n" "$c" "$x" "$b" "$a"
+  if [ "$x" -gt 0 ]; then
+    if [ "$t" = 1 ]; then
+      tail -c "$x" "$d/out" | head -c "$x"
+    else
+      head -c "$x" "$d/out"
+    fi
+  fi
+  [ "$b" -gt 0 ] && head -c "$b" "$d/err"
+}
+
+printf '\ntrunkr-runner 1 %s\n' "$(uname -s)"
+# Beside the job, so that the end of the connection, or a `stop`, reaches what runs.
+while read -r l; do
+  set -- $l
+  case $1 in
+    stop) end 2>/dev/null ;;
+    [1-9]*) job "$@" </dev/null & ;;
+  esac
+done
+end 2>/dev/null
+wait

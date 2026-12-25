@@ -27,7 +27,7 @@ use trunkr_core::ssh_form::{
     picked_profiles, profile_meta, remove_profile, remove_profile_text, save_group, save_profile,
     toggle_member,
 };
-use trunkr_core::ssh_tmux::{self, HOST_KEY_CHANGED};
+use trunkr_core::ssh_tmux::HOST_KEY_CHANGED;
 use trunkr_secrets::{SafeStorage, encrypt_secret};
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, Checkbox, Choice, ChoiceKind, DialogOptions, MenuItem,
@@ -115,21 +115,20 @@ impl SettingsPanel {
                     .is_some_and(|m| m.iter().any(|x| x.as_str() == Some(&id)))
             })
             .count();
-        // Panes that reconnect leave their terminals running on their host: this lists them.
-        let kept = ssh_tmux::keep_alive(p).then(|| self.lists_kept_of(&id));
+        // Panes that reconnect leave their terminals running on their host, and so do the panes in a
+        // folder there, which every profile can have: this lists them.
+        let kept = self.lists_kept_of(&id);
         let panel = cx.weak_entity();
         let more = more(("set-ssh-more", hash(&id)), move |_| {
             let of = id.clone();
             let mut items = vec![MenuItem::item("Duplicate", move |window, cx| {
                 duplicate_profile(&of, window, cx)
             })];
-            if let Some(open) = kept {
-                let (panel, of) = (panel.clone(), id.clone());
-                let list = MenuItem::item("Kept terminals", move |_, cx| {
-                    let _ = panel.update(cx, |panel, cx| panel.toggle_ssh_sessions(&of, cx));
-                });
-                items.push(list.current(open).tip("What runs on in tmux on this server"));
-            }
+            let (panel, of) = (panel.clone(), id.clone());
+            let list = MenuItem::item("Kept terminals", move |_, cx| {
+                let _ = panel.update(cx, |panel, cx| panel.toggle_ssh_sessions(&of, cx));
+            });
+            items.push(list.current(kept).tip("What runs on in tmux on this server"));
             let (of, name) = (id.clone(), name.clone());
             let remove = MenuItem::item("Remove\u{2026}", move |window, cx| {
                 let (title, body) = remove_profile_text(&name, in_groups);

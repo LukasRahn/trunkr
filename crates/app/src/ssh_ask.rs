@@ -1,13 +1,14 @@
 //! ssh's questions as a window's dialogs, for the ssh that runs without a terminal (SFTP, port
 //! forwards): the askpass broker's asking lease calls a [`Prompter`], which hands the question to
-//! the window that reads its channel, one dialog at a time.
+//! the window that reads its channel, one dialog at a time. What has no window of its own (a port
+//! forward, a server's connection) asks in the main one ([`Questions`]).
 
 use std::sync::Arc;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
-    Window, div, px,
+    AnyWindowHandle, App, AppContext, Context, Entity, Focusable, Global, IntoElement,
+    ParentElement, Render, Styled, Window, WindowHandle, div, px,
 };
 use trunkr_askpass::Prompter;
 use trunkr_core::askpass::{question_body, question_title, relay_echo};
@@ -45,6 +46,64 @@ pub fn prompter_for<Q: Send + 'static>(
         }
         rx.recv().ok().flatten()
     })
+}
+
+/// The questions for the main window, one dialog at a time however many connections ask.
+pub struct Questions {
+    main: WindowHandle<Workspace>,
+    tx: Sender<SshQuestion>,
+    rx: Receiver<SshQuestion>,
+    /// A question's dialog is up: the next waits.
+    asking: bool,
+}
+
+impl Global for Questions {}
+
+impl Questions {
+    /// The first caller's window is the main one.
+    pub fn install(main: WindowHandle<Workspace>, cx: &mut App) {
+        if !cx.has_global::<Questions>() {
+            let (tx, rx) = mpsc::channel();
+            cx.set_global(Questions { main, tx, rx, asking: false });
+        }
+    }
+}
+
+/// What answers the questions of connection `label`'s ssh with dialogs of the main window.
+pub fn main_prompter(label: String, cx: &App) -> Option<Prompter> {
+    let tx = cx.try_global::<Questions>()?.tx.clone();
+    Some(prompter_for(tx, |q| q, label))
+}
+
+/// The next of ssh's questions as a dialog in the main window, once the one before is answered.
+/// With the main window gone it is dropped, which ssh hears as a Cancel. Called by every tick of
+/// those that ask.
+pub fn ask_next(cx: &mut App) {
+    let Some(this) = cx.try_global::<Questions>() else { return };
+    let (main, asking) = (this.main, this.asking);
+    // A dialog is up, unless the window went with it (the app is quitting): then the queue moves
+    // on, and each question in it is dropped.
+    if asking && main.is_active(cx).is_some() {
+        return;
+    }
+    let Ok(q) = cx.global::<Questions>().rx.try_recv() else { return };
+    let done = |cx: &mut App| cx.global_mut::<Questions>().asking = false;
+    // The app in front in another of its windows (a torn-off pane's): the question comes forward
+    // too. Never over another app, where a password being typed would land in its field.
+    let other = cx.active_window().filter(|w| *w != AnyWindowHandle::from(main));
+    let in_front =
+        other.is_some_and(|w| w.update(cx, |_, w, _| w.is_window_active()).unwrap_or(false));
+    let question = q.hint != "none";
+    let asking = main.update(cx, |_, window, cx| {
+        if question && in_front {
+            window.activate_window();
+        } else if question && !window.is_window_active() {
+            // Out of sight: the taskbar flashes, the Dock bounces.
+            window.request_attention();
+        }
+        ask(q, window, cx, done)
+    });
+    cx.global_mut::<Questions>().asking = asking.unwrap_or(false);
 }
 
 /// The answer's field, the dialog's gap over its buttons as under a body (#675).

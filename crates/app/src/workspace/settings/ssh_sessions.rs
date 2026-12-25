@@ -130,7 +130,7 @@ impl SettingsPanel {
         ssh_tmux::live_session_ids(config_of(cx).unwrap_or(&none), running)
     }
 
-    /// The list under `p`'s row while it is open; a profile that is no longer keep-alive has none.
+    /// The list under `p`'s row while it is open.
     pub(super) fn ssh_sessions_box(
         &self,
         p: &Value,
@@ -139,7 +139,7 @@ impl SettingsPanel {
     ) -> Option<AnyElement> {
         let open = self.ssh_sessions.as_ref()?;
         let profile = p.get("id").and_then(Value::as_str)?;
-        if open.profile != profile || !ssh_tmux::keep_alive(p) {
+        if open.profile != profile {
             return None;
         }
         let rows: Vec<AnyElement> = match &open.view {

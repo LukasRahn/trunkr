@@ -113,6 +113,10 @@ pub const SOCKET_DIR: &str = "trunkr-";
 pub const TMUX_PREFIX: &str = "trunkr-";
 /// The app's folder in the home folder of an SSH host: pasted images.
 pub const HOST_DIR: &str = ".trunkr";
+/// In [`HOST_DIR`]: the hooks a `claude` started on a server reports its state through.
+pub const CLAUDE_STATUS: &str = "claude-status.json";
+/// The option of a tmux session on a server that keeps its agent's last state.
+pub const TMUX_STATE: &str = "@trunkr";
 /// The account's API, no trailing slash.
 pub const PROD_API_URL: &str = "https://api.trunkr.dev";
 /// The website, which has the library's lists.
