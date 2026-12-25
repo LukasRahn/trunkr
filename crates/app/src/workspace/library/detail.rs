@@ -553,7 +553,11 @@ fn agent_says(
     }
     let wrong = |note: String| Says { note: Some(note), bad: true, asks: true, switch: Some(true) };
     match &file.holds {
-        Holds::Unread(why) => wrong(why.clone()),
+        // The row begins with the agent's name.
+        Holds::Unread(why) => {
+            let own = format!("{}'s ", file.name);
+            wrong(why.strip_prefix(&own).unwrap_or(why).to_owned())
+        }
         Holds::Old { .. } => wrong("Not up to date".into()),
         Holds::All { .. } if gets && file.has_another(server) => {
             plain(Some(format!("Has its own server named {server}")))
@@ -699,7 +703,8 @@ mod tests {
         assert_eq!(says(&old, true, false), row("Not up to date", true, true, Some(true)));
         let why = "Codex's config.toml could not be read: left as it is";
         let unread = file(true, Holds::Unread(why.into()));
-        assert_eq!(says(&unread, false, false), row(why, true, true, Some(true)));
+        let short = "config.toml could not be read: left as it is";
+        assert_eq!(says(&unread, false, false), row(short, true, true, Some(true)));
         // At an address, and switched off: nothing to do at the row.
         let online = agent_says("git", Some(&good), true, true, true, false);
         assert_eq!((online.asks, online.switch), (false, Some(false)));

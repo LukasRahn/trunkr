@@ -517,8 +517,13 @@ impl LibraryPage {
         tag: String,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (label, file) =
-            (if file.allowed { "Write again" } else { "Allow\u{2026}" }, file.clone());
+        let label = match &file.holds {
+            _ if !file.allowed => "Allow\u{2026}",
+            // The user puts the file right first.
+            Holds::Unread(_) => "Try again",
+            _ => "Write again",
+        };
+        let file = file.clone();
         let button = Button::new(SharedString::from(tag.clone()), label).size(Size::Compact);
         let press = cx.listener(move |page, _: &Pressed, window, cx| {
             if !file.allowed {

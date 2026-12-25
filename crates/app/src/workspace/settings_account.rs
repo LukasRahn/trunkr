@@ -252,6 +252,8 @@ impl AccountPage {
                         crate::account_dialogs::sign_out_other_devices(window, cx, done)
                     })
                 }));
+            // Its words stand under the rows' above: its padding hangs out.
+            let everywhere = div().ml(px(-tokens::SPACE_MD)).child(everywhere);
             rows.push(row_box().child(everywhere).into_any_element());
         }
         rows
