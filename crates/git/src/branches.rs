@@ -1,10 +1,13 @@
 //! The repository's branches, local and remote, from one `for-each-ref`: the branch list of the Git
-//! tab and of "New worktree".
+//! tab and of "New worktree". And what that list does with them: switch, make, delete.
 
 use std::collections::HashSet;
 
-use crate::run::{Call, SCAN};
-use crate::service::{Git, failure, not_run};
+use trunkr_core::git_names::validate_branch_name;
+
+use crate::remote::why;
+use crate::run::{Call, HOOKS, LOCAL, SCAN, WRITE};
+use crate::service::{Git, RepoAt, failure, not_run};
 
 /// How many fields [`ARGS`] asks for, each ended by a NUL.
 const FIELDS: usize = 10;
@@ -65,6 +68,61 @@ impl Git {
             return Err(failure(&out.stderr, "git for-each-ref failed"));
         }
         Ok(parse(&out.stdout))
+    }
+
+    /// Switches the checkout to a branch. One of a remote gets a local one of its name, which
+    /// follows it. git refuses when that would write over something that is not committed.
+    ///
+    /// The `--` at the end means refs only: without it a name that is also a file's would be that
+    /// file, and `git checkout README.md` silently reverts it.
+    pub fn switch(&self, at: &RepoAt, to: &Branch) -> Result<(), String> {
+        let name = to.name.as_str();
+        match to.remote {
+            None => self.check_out(at, &["checkout", name, "--"], name),
+            Some(_) => {
+                self.check_out(at, &["checkout", "--track", "-b", name, &to.full, "--"], name)
+            }
+        }
+    }
+
+    /// Makes the branch `name` at the commit checked out, and switches to it.
+    pub fn new_branch(&self, at: &RepoAt, name: &str) -> Result<(), String> {
+        self.check_out(at, &["checkout", "-b", name, "--"], name)
+    }
+
+    fn check_out(&self, at: &RepoAt, args: &[&str], name: &str) -> Result<(), String> {
+        self.gate(&at.root)?;
+        if let Some(invalid) = validate_branch_name(name) {
+            return Err(invalid.into());
+        }
+        let out = self.write(&Call::new(args, &at.root, &HOOKS)).map_err(not_run)?;
+        if out.code != 0 {
+            return Err(why(&out.stderr, "git checkout failed"));
+        }
+        Ok(())
+    }
+
+    /// Deletes a local branch whose commits are all in another one.
+    pub fn delete_branch(&self, at: &RepoAt, name: &str) -> Result<(), String> {
+        self.gate(&at.root)?;
+        let out = self.write(&Call::new(&["branch", "-d", "--", name], &at.root, &WRITE));
+        let out = out.map_err(not_run)?;
+        if out.stderr.contains("not fully merged") {
+            return Err("Not merged. Delete it in a terminal".into());
+        }
+        if out.code != 0 {
+            return Err(failure(&out.stderr, "git branch failed"));
+        }
+        Ok(())
+    }
+
+    /// Whether the commit checked out is on no branch and has no tag, so that switching away loses it
+    /// from sight. Yes too when git cannot say.
+    pub fn is_adrift(&self, at: &RepoAt) -> Result<bool, String> {
+        self.gate(&at.root)?;
+        let args = ["rev-list", "-n1", "HEAD", "--not", "--branches", "--remotes", "--tags", "--"];
+        let out = self.run(&Call::new(&args, &at.root, &LOCAL)).map_err(not_run)?;
+        Ok(out.code != 0 || !out.stdout.trim().is_empty())
     }
 }
 

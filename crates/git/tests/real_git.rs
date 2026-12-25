@@ -159,12 +159,6 @@ fn the_menu_works_on_a_real_repository() {
     assert_eq!((removed.branch.as_deref(), removed.branch_error), (Some("feat/x"), None));
     assert!(!beside.exists());
     assert_eq!(branches(), ["main"].map(String::from).into());
-
-    plain(&dir, &["branch", "other"]);
-    plain(&dir, &["tag", "v1"]);
-    assert!(!git.checkout_branch(root, "other").unwrap().detached);
-    assert!(git.checkout_branch(root, "v1").unwrap().detached);
-    assert!(git.checkout_branch(root, "no-such-branch").is_err());
 }
 
 #[test]

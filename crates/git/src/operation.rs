@@ -1,13 +1,41 @@
 //! What git is in the middle of in a checkout: a merge, a rebase, a pick that stopped at a conflict.
-//! Read from the files git leaves in the checkout's git folder, without a git process.
+//! Read from the files git leaves in the checkout's git folder, without a git process. And the way
+//! out of it: a side for each conflict, then on, over or back.
 
 use std::fs;
 use std::path::Path;
 
+use crate::changes::{self, BAD_NAME, Conflict, Entry, EntryKind};
+use crate::discard::is_plain_path;
 use crate::preflight;
+use crate::remote::{Ended, why};
+use crate::run::{Call, HOOKS, SCAN};
+use crate::service::{Git, RepoAt, failure, not_run};
 
 /// The most a file read here may hold: a list of picks has a line for each commit.
 const MAX_FILE: u64 = 1 << 20;
+
+/// Past this a file is not searched for the marks of a conflict.
+const MAX_MARKED: u64 = 16 << 20;
+
+const MOVED_ON: &str = "This moved on. Look again";
+const FILE_MOVED: &str = "This file changed. Look again";
+const EMPTY: &str = "Nothing is left of this commit. Skip it";
+
+/// One path as git sees it now, by its name and not as a pattern.
+const STATUS_OF_ONE: [&str; 11] = [
+    "--literal-pathspecs",
+    "--no-optional-locks",
+    "-c",
+    "core.quotepath=false",
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "-z",
+    "--ignore-submodules=dirty",
+    "--untracked-files=no",
+    "--",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -30,6 +58,46 @@ impl Kind {
             Kind::Revert => "Finish the revert first",
         }
     }
+
+    /// git's command, which also ends it.
+    fn command(self) -> &'static str {
+        match self {
+            Kind::Rebase => "rebase",
+            Kind::Am => "am",
+            Kind::Merge => "merge",
+            Kind::CherryPick => "cherry-pick",
+            Kind::Revert => "revert",
+        }
+    }
+}
+
+/// How an open operation goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Go {
+    On,
+    /// Without the commit it stopped at. Not for a merge.
+    Over,
+    /// To where it began.
+    Back,
+}
+
+/// What becomes of a file in conflict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// git's `--ours`: in a rebase the side the commits go on top of, not the user's.
+    Ours,
+    /// git's `--theirs`.
+    Theirs,
+    /// The file as it stands in the checkout.
+    AsItIs,
+    Delete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolved {
+    Done,
+    /// A line of the file still starts with a conflict mark, so nothing was done.
+    MarksLeft,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +171,102 @@ pub fn merge_message(git_dir: &Path) -> Option<String> {
     let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
     let message = lines.join("\n").trim().to_owned();
     (!message.is_empty()).then_some(message)
+}
+
+impl Git {
+    /// Takes the operation `shown` one step on, over or back, if it is still where it was.
+    pub fn go(&self, at: &RepoAt, shown: &Operation, how: Go) -> Result<Ended, String> {
+        self.gate(&at.root)?;
+        if read(&at.git_dir).as_ref() != Some(shown) {
+            return Err(MOVED_ON.into());
+        }
+        let how = match how {
+            Go::On if self.has_conflicts(at) => return Err("Resolve the conflicts first".into()),
+            Go::On => "--continue",
+            Go::Over => "--skip",
+            Go::Back => "--abort",
+        };
+        let command = shown.kind.command();
+        let out = self.write(&Call::new(&[command, how], &at.root, &HOOKS)).map_err(not_run)?;
+        match read(&at.git_dir) {
+            None => Ok(Ended::Done),
+            // At the next commit.
+            Some(now) if now != *shown => Ok(Ended::Stopped(self.why_stopped(at, &out))),
+            Some(_) => {
+                let said = [out.stdout.as_str(), &out.stderr].concat();
+                let empty = ["is now empty", "No changes - did you forget"];
+                if empty.iter().any(|sign| said.contains(sign)) {
+                    return Err(EMPTY.into());
+                }
+                Err(why(&out.stderr, &format!("git {command} failed")))
+            }
+        }
+    }
+
+    /// Resolves the conflict in the file `shown`, if it is still the same one. A file that is
+    /// written over or deleted goes where discarded files go first. `sure`: also with conflict marks
+    /// left in it.
+    pub fn resolve(
+        &self,
+        at: &RepoAt,
+        shown: &Entry,
+        choice: Choice,
+        sure: bool,
+    ) -> Result<Resolved, String> {
+        self.gate(&at.root)?;
+        if !shown.has_valid_name() || !is_plain_path(&shown.path) {
+            return Err(BAD_NAME.into());
+        }
+        let args = [&STATUS_OF_ONE[..], &[&shown.path]].concat();
+        let out = self.run(&Call::new(&args, &at.root, &SCAN)).map_err(not_run)?;
+        if out.code != 0 {
+            return Err(failure(&out.stderr, "git status failed"));
+        }
+        let now = changes::parse(&out.stdout);
+        let Some(conflict) = shown.conflict.filter(|_| now.entries.contains(shown)) else {
+            return Err(FILE_MOVED.into());
+        };
+        let path = &[shown.path.as_str()];
+        let there = fs::symlink_metadata(Path::new(&at.root).join(&shown.path)).is_ok();
+        let side = match (choice, conflict) {
+            (Choice::Ours, _) => Some("--ours"),
+            (Choice::Theirs, _) => Some("--theirs"),
+            // It was deleted by hand meanwhile: git still has the side that changed it.
+            (Choice::AsItIs, Conflict::DeletedHere) if !there => Some("--theirs"),
+            (Choice::AsItIs, Conflict::DeletedThere) if !there => Some("--ours"),
+            _ => None,
+        };
+        let one = |verb: &[&str]| self.over_paths(at, verb, path);
+        let branch = now.status.branch;
+        if side.is_some() || choice == Choice::Delete {
+            if shown.kind != EntryKind::File {
+                return Err("Resolve a repository of its own in a terminal".into());
+            }
+            self.keep_while(at, branch, &shown.path, side.is_none(), || match side {
+                Some(side) => one(&["checkout", side]),
+                None => one(&["rm", "-q"]),
+            })?;
+        } else if !sure && first_mark(at, &shown.path).is_some() {
+            return Ok(Resolved::MarksLeft);
+        }
+        if choice != Choice::Delete {
+            // `-A`: a file that is not there any more is resolved as deleted.
+            one(&["add", "-A"])?;
+        }
+        Ok(Resolved::Done)
+    }
+}
+
+/// The line of the first conflict mark in a file of the checkout, from 1. `None` for none, and for a
+/// file that cannot be read or is too long.
+pub fn first_mark(at: &RepoAt, path: &str) -> Option<u32> {
+    if !is_plain_path(path) {
+        return None;
+    }
+    let text = preflight::read(&Path::new(&at.root).join(path), MAX_MARKED).ok()?;
+    let is_mark = |line: &[u8]| line.starts_with(b"<<<<<<< ") || line.starts_with(b">>>>>>> ");
+    let line = text.split(|byte| *byte == b'\n').position(is_mark)?;
+    u32::try_from(line + 1).ok()
 }
 
 /// What a file of git's says. Only a plain file, never through a link.

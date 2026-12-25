@@ -1,0 +1,687 @@
+//! What goes to a remote and comes from it: fetch, pull, push, and where the branch checked out
+//! stands to them.
+//!
+//! A push names the branch at both ends, so it goes where the panel said, whatever is checked out
+//! by then. It never forces but by [`Git::force_push`], which takes only what was shown away, and
+//! never from the remote's default branch.
+
+use crate::operation;
+use crate::run::{Call, HOOKS, LOCAL, Opts, Output, SCAN, Watch, one_line};
+use crate::service::{Git, RepoAt, failure, not_run};
+
+/// The branch itself, what it follows and where git would push it, each with how far apart they are.
+const FORMAT: &str = "--format=%(refname)%00%(upstream)%00%(upstream:remotename)%00\
+                      %(upstream:track,nobracket)%00%(push)%00%(push:remotename)%00\
+                      %(push:track,nobracket)%00";
+const FIELDS: usize = 7;
+
+/// How many of the commits a forced push takes away are named.
+const SUBJECTS: usize = 5;
+
+const PULL_FIRST: &str = "The remote has new commits. Pull first";
+const REMOTE_MOVED: &str = "The remote moved since. Look again";
+const NOT_ON_DEFAULT: &str = "Not on the default branch. Use a terminal";
+const COMMIT_FIRST: &str = "Commit or stash your changes first";
+pub const SIGN_IN: &str = "Sign-in failed. Push once in a terminal";
+pub const SSH_SIGN_IN: &str = "SSH sign-in failed";
+
+/// What git and the programs it asks say for each cause, the first that fits.
+const CAUSES: [(&str, &[&str]); 4] = [
+    (
+        SIGN_IN,
+        &[
+            "could not read Username",
+            "could not read Password",
+            "Authentication failed",
+            "terminal prompts disabled",
+            "error: 401",
+            "error: 403",
+        ],
+    ),
+    (SSH_SIGN_IN, &["Permission denied (", "Host key verification failed"]),
+    (
+        "The remote was not reached",
+        &["Could not resolve host", "unable to access", "timed out", "Connection refused"],
+    ),
+    (COMMIT_FIRST, &["would be overwritten", "commit or stash them"]),
+];
+
+/// How many commits only one of the two has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Apart {
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+/// A ref the branch checked out goes by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct There {
+    /// `refs/remotes/origin/feat/x`, or `refs/heads/dev` for a branch that follows a local one.
+    pub full: String,
+    /// `None`: a local branch.
+    pub remote: Option<String>,
+    /// Its name there, without the remote.
+    pub name: String,
+    /// `None`: there is no such ref.
+    pub apart: Option<Apart>,
+}
+
+impl There {
+    /// `origin/feat/x`.
+    pub fn shown(&self) -> &str {
+        let short = |start| self.full.strip_prefix(start);
+        short("refs/remotes/").or_else(|| short("refs/heads/")).unwrap_or(&self.full)
+    }
+}
+
+/// Where a checkout stands to its remotes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    /// The remotes' names. Only looked up where the branch does not name one itself.
+    pub remotes: Vec<String>,
+    /// The branch checked out. `None`: a detached HEAD, or one without a commit yet.
+    pub branch: Option<String>,
+    pub upstream: Option<There>,
+    /// Where a push goes. `None`: there is no remote, or nothing says which of several.
+    pub target: Option<There>,
+    /// A push there also makes the branch follow it.
+    pub set_upstream: bool,
+    /// It followed the target, which is gone from the remote: its work was taken in there.
+    pub removed: bool,
+}
+
+/// What is next once everything is committed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The branch is not there yet.
+    Publish,
+    Pull(u32),
+    Push(u32),
+    /// Both sides have commits of their own.
+    Sync(Apart),
+}
+
+impl Standing {
+    pub fn next_step(&self) -> Option<Step> {
+        self.branch.as_ref()?;
+        let Some(target) = &self.target else {
+            return self.has_remote().then_some(Step::Publish);
+        };
+        let Some(apart) = target.apart else {
+            return (!self.removed).then_some(Step::Publish);
+        };
+        match (apart.ahead, apart.behind) {
+            (0, 0) => {
+                // A branch pushed to one place that follows another: only what can simply come in.
+                let upstream = self.upstream.as_ref().filter(|it| it.full != target.full)?;
+                let apart = upstream.apart.filter(|apart| apart.ahead == 0 && apart.behind > 0)?;
+                Some(Step::Pull(apart.behind))
+            }
+            (0, behind) => Some(Step::Pull(behind)),
+            (ahead, 0) => Some(Step::Push(ahead)),
+            _ => Some(Step::Sync(apart)),
+        }
+    }
+
+    pub fn has_remote(&self) -> bool {
+        !self.remotes.is_empty() || self.fetch_from().is_some()
+    }
+
+    /// The remote a fetch asks. `None` with [`Self::has_remote`]: all of them.
+    pub fn fetch_from(&self) -> Option<&str> {
+        let followed = remote_of(&self.upstream);
+        followed.or_else(|| remote_of(&self.target)).or_else(|| usual(&self.remotes))
+    }
+
+    /// What a pull takes in: the branch pushed to while that has something new, else the one it
+    /// follows. `None`: there is neither.
+    pub fn pull_from(&self) -> Option<&There> {
+        let there = |it: &&There| it.apart.is_some();
+        let target = self.target.as_ref().filter(there);
+        let has_new = |it: &&There| it.apart.is_some_and(|apart| apart.behind > 0);
+        target.filter(has_new).or_else(|| self.upstream.as_ref().filter(there)).or(target)
+    }
+}
+
+fn remote_of(there: &Option<There>) -> Option<&str> {
+    there.as_ref()?.remote.as_deref()
+}
+
+/// The remote to take where nothing names one.
+fn usual(remotes: &[String]) -> Option<&str> {
+    let only = || remotes.first().filter(|_| remotes.len() == 1);
+    remotes.iter().find(|name| *name == "origin").or_else(only).map(String::as_str)
+}
+
+/// What git's own settings say about one branch.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Own {
+    upstream: Option<There>,
+    push: Option<There>,
+    push_remote: Option<String>,
+}
+
+/// One record of [`FORMAT`]. `None`: there is no such branch.
+fn own(stdout: &str, full: &str) -> Option<Own> {
+    let fields: Vec<&str> = stdout.split('\0').collect();
+    let (records, _) = fields.as_chunks::<FIELDS>();
+    let record = records.iter().find(|r| r[0].trim_start_matches('\n') == full)?;
+    let given = |field: &str| (!field.is_empty() && field != ".").then(|| field.to_owned());
+    let there = |full: &str, remote: &str, track: &str| {
+        let full = given(full)?;
+        let remote = given(remote);
+        let start = match &remote {
+            Some(remote) => format!("refs/remotes/{remote}/"),
+            None => "refs/heads/".into(),
+        };
+        // Kept under a name that says nothing about the one at the remote.
+        let name = full.strip_prefix(&start)?.to_owned();
+        Some(There { full, remote, name, apart: apart(track) })
+    };
+    Some(Own {
+        upstream: there(record[1], record[2], record[3]),
+        push: there(record[4], record[5], record[6]).filter(|it| it.remote.is_some()),
+        push_remote: given(record[5]),
+    })
+}
+
+/// `ahead 2, behind 1`, nothing for neither. `None` for `gone`.
+fn apart(track: &str) -> Option<Apart> {
+    let mut found = Apart::default();
+    for part in track.split(", ").filter(|part| !part.is_empty()) {
+        let (word, count) = part.split_once(' ')?;
+        let count = count.parse().ok()?;
+        match word {
+            "ahead" => found.ahead = count,
+            "behind" => found.behind = count,
+            _ => return None,
+        }
+    }
+    Some(found)
+}
+
+/// Where the branch goes when git's settings name no ref for it: to its own name, never to the one
+/// it was made from.
+fn own_name(branch: &str, own: &Own, remotes: &[String]) -> Option<There> {
+    let remote = match own.push_remote.as_deref() {
+        // Not a remote but an address: nothing here says what is known of it.
+        Some(address) if address.contains(':') || address.starts_with(['/', '.']) => return None,
+        Some(remote) => remote,
+        None => usual(remotes)?,
+    };
+    let full = format!("refs/remotes/{remote}/{branch}");
+    Some(There { full, remote: Some(remote.into()), name: branch.into(), apart: None })
+}
+
+/// What a pull did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pulled {
+    UpToDate,
+    /// So many commits came in.
+    New(u32),
+    /// Both sides have commits of their own, so nothing was done.
+    Apart(Apart),
+}
+
+/// How a merge, a rebase or a step of one ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Done,
+    /// It is open now, for the user to go on with. With a reason where that is no conflict.
+    Stopped(Option<String>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pushed {
+    UpToDate,
+    Sent,
+}
+
+/// What a forced push takes away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overwrites {
+    /// The commit the branch there is at, as far as this repository knows. The push goes through
+    /// only while it still is.
+    pub id: String,
+    pub commits: u32,
+    /// The newest first, not all of them.
+    pub subjects: Vec<String>,
+}
+
+impl Git {
+    /// Where `branch`, the one checked out, stands to its remotes. Nothing goes over the network: it
+    /// is what the last fetch or push left.
+    pub fn standing(&self, at: &RepoAt, branch: Option<&str>) -> Result<Standing, String> {
+        self.gate(&at.root)?;
+        let none = |remotes| Standing { remotes, ..Standing::default() };
+        let Some(branch) = branch else { return Ok(none(self.remotes(at)?)) };
+        let full = format!("refs/heads/{branch}");
+        let out = self.ask(at, &["for-each-ref", FORMAT, &full])?;
+        let Some(own) = own(&out, &full) else { return Ok(none(self.remotes(at)?)) };
+
+        // Settings may send every branch to the one it follows: the default branch still gets no
+        // push from a branch of another name.
+        let named = own.push.clone();
+        let mut target = named.filter(|to| to.name == branch || !self.is_default(at, to));
+        // One that takes its commits from another branch than it is pushed to goes on doing so.
+        let mut set_upstream = target.is_none() || own.upstream.is_none();
+        let mut remotes = Vec::new();
+        if target.is_none() {
+            if own.push_remote.is_none() {
+                remotes = self.remotes(at)?;
+            }
+            target = own_name(branch, &own, &remotes);
+            if let Some(target) = &mut target {
+                target.apart = match own.upstream.as_ref().filter(|it| it.full == target.full) {
+                    Some(upstream) => upstream.apart,
+                    None => self.apart(at, &full, &target.full)?,
+                };
+            } else if remotes.is_empty() {
+                remotes = self.remotes(at)?;
+            }
+        }
+        if let Some(remote) = remote_of(&own.upstream) {
+            set_upstream &= Some(remote) == remote_of(&target);
+        }
+        let mut removed = false;
+        if let (Some(target), Some(upstream)) = (&target, &own.upstream)
+            && target.apart.is_none()
+            && target.full == upstream.full
+        {
+            let others = format!("refs/remotes/{}", upstream.remote.as_deref().unwrap_or_default());
+            let args = ["for-each-ref", "--count=1", "--format=%(refname)", &others];
+            // Without any this is the clone of an empty repository.
+            removed = !self.ask(at, &args)?.trim().is_empty();
+        }
+        let branch = Some(branch.to_owned());
+        Ok(Standing { remotes, branch, upstream: own.upstream, target, set_upstream, removed })
+    }
+
+    /// The answer of a call that only reads refs.
+    fn ask(&self, at: &RepoAt, args: &[&str]) -> Result<String, String> {
+        let out = self.run(&Call::new(args, &at.root, &LOCAL)).map_err(not_run)?;
+        if out.code != 0 {
+            return Err(failure(&out.stderr, &format!("git {} failed", args[0])));
+        }
+        Ok(out.stdout)
+    }
+
+    fn remotes(&self, at: &RepoAt) -> Result<Vec<String>, String> {
+        Ok(self.ask(at, &["remote"])?.lines().map(str::to_owned).collect())
+    }
+
+    /// How far the two refs are apart. `None` when one is not there.
+    fn apart(&self, at: &RepoAt, ours: &str, theirs: &str) -> Result<Option<Apart>, String> {
+        let between = format!("{ours}...{theirs}");
+        let args = ["rev-list", "--left-right", "--count", &between, "--"];
+        let out = self.run(&Call::new(&args, &at.root, &SCAN)).map_err(not_run)?;
+        let mut counts = out.stdout.split_whitespace().map_while(|count| count.parse().ok());
+        let (ahead, behind) = (counts.next(), counts.next());
+        Ok(ahead.zip(behind).map(|(ahead, behind)| Apart { ahead, behind }))
+    }
+
+    /// Whether this is the branch everybody's work goes to: what the remote names as its default,
+    /// as far as known, else one of the usual two.
+    fn is_default(&self, at: &RepoAt, there: &There) -> bool {
+        let head = format!("refs/remotes/{}/HEAD", there.remote.as_deref().unwrap_or_default());
+        match self.ask(at, &["symbolic-ref", "-q", &head]) {
+            Ok(default) => default.trim() == there.full,
+            Err(_) => ["main", "master"].contains(&there.name.as_str()),
+        }
+    }
+
+    /// Asks `remote`, or all of them, what is new. Branches gone there go here too, not the local
+    /// ones.
+    pub fn fetch(&self, at: &RepoAt, remote: Option<&str>, watch: &Watch) -> Result<(), String> {
+        self.gate(&at.root)?;
+        let from = remote.map_or(vec!["--all"], |remote| vec!["--", remote]);
+        let opts = self.net(&at.root);
+        self.over(at, &[&["fetch", "--prune"], &from[..]].concat(), &opts, watch)
+    }
+
+    /// One call that has nothing to answer but that it worked.
+    fn over(&self, at: &RepoAt, args: &[&str], opts: &Opts, watch: &Watch) -> Result<(), String> {
+        let call = Call { watch: Some(watch), ..Call::new(args, &at.root, opts) };
+        let out = self.write(&call).map_err(not_run)?;
+        if out.code != 0 {
+            return Err(why(&out.stderr, &format!("git {} failed", args[0])));
+        }
+        Ok(())
+    }
+
+    /// Takes in what `from` has, if that is all there is to do. [`Self::fetch`] comes first.
+    pub fn pull(&self, at: &RepoAt, from: &str) -> Result<Pulled, String> {
+        self.gate(&at.root)?;
+        let Some(apart) = self.apart(at, "HEAD", from)? else {
+            return Err("That branch is gone from the remote".into());
+        };
+        match (apart.ahead, apart.behind) {
+            (_, 0) => Ok(Pulled::UpToDate),
+            (0, new) => {
+                let args = ["merge", "--ff-only", from];
+                self.over(at, &args, &HOOKS, &Watch::default()).map(|()| Pulled::New(new))
+            }
+            _ => Ok(Pulled::Apart(apart)),
+        }
+    }
+
+    /// Merges `from` into the branch checked out.
+    pub fn merge(&self, at: &RepoAt, from: &str) -> Result<Ended, String> {
+        self.join(at, &["merge", "--no-edit", from])
+    }
+
+    /// Puts the commits of the branch checked out on top of `onto`.
+    pub fn rebase(&self, at: &RepoAt, onto: &str) -> Result<Ended, String> {
+        self.join(at, &["rebase", onto])
+    }
+
+    fn join(&self, at: &RepoAt, args: &[&str]) -> Result<Ended, String> {
+        self.gate(&at.root)?;
+        if let Some(open) = operation::read(&at.git_dir) {
+            return Err(open.kind.finish_first().into());
+        }
+        let out = self.write(&Call::new(args, &at.root, &HOOKS)).map_err(not_run)?;
+        if out.code == 0 {
+            return Ok(Ended::Done);
+        }
+        if operation::read(&at.git_dir).is_none() {
+            return Err(why(&out.stderr, &format!("git {} failed", args[0])));
+        }
+        Ok(Ended::Stopped(self.why_stopped(at, &out)))
+    }
+
+    /// Why an operation stopped, where no conflict says it already.
+    pub(crate) fn why_stopped(&self, at: &RepoAt, out: &Output) -> Option<String> {
+        if self.has_conflicts(at) {
+            return None;
+        }
+        Some(failure(&out.stderr, "It stopped. See what git status says"))
+    }
+
+    pub(crate) fn has_conflicts(&self, at: &RepoAt) -> bool {
+        let args = ["ls-files", "--unmerged", "-z"];
+        let out = self.run(&Call::new(&args, &at.root, &SCAN));
+        out.is_ok_and(|out| !out.stdout.is_empty())
+    }
+
+    /// Pushes `branch` to `to`. With `set_upstream` it follows that from then on.
+    pub fn push(
+        &self,
+        at: &RepoAt,
+        branch: &str,
+        to: &There,
+        set_upstream: bool,
+        watch: &Watch,
+    ) -> Result<Pushed, String> {
+        self.send(at, branch, to, set_upstream, None, watch)
+    }
+
+    /// What a forced push of `branch` would take away at `to`. `Err` where there will be none.
+    pub fn overwrites(&self, at: &RepoAt, branch: &str, to: &There) -> Result<Overwrites, String> {
+        self.gate(&at.root)?;
+        if self.is_default(at, to) {
+            return Err(NOT_ON_DEFAULT.into());
+        }
+        let id = self.ask(at, &["rev-parse", "--verify", "-q", &format!("{}^{{commit}}", to.full)]);
+        let Ok(id) = id.map(|id| id.trim().to_owned()) else {
+            return Err("There is nothing to overwrite".into());
+        };
+        let lost = format!("refs/heads/{branch}..{id}");
+        let commits = self.ask(at, &["rev-list", "--count", &lost, "--"])?;
+        let count = format!("--max-count={SUBJECTS}");
+        let args =
+            ["log", "--no-show-signature", "--encoding=UTF-8", "--format=%s", &count, &lost, "--"];
+        let subjects = self.ask(at, &args)?.lines().map(one_line).collect();
+        Ok(Overwrites { id, commits: commits.trim().parse().unwrap_or(0), subjects })
+    }
+
+    /// Pushes `branch` over what is at `to`, if that is still the commit `shown` was about.
+    pub fn force_push(
+        &self,
+        at: &RepoAt,
+        branch: &str,
+        to: &There,
+        set_upstream: bool,
+        shown: &Overwrites,
+        watch: &Watch,
+    ) -> Result<Pushed, String> {
+        if self.is_trusted(&at.root) && self.is_default(at, to) {
+            return Err(NOT_ON_DEFAULT.into());
+        }
+        self.send(at, branch, to, set_upstream, Some(&shown.id), watch)
+    }
+
+    fn send(
+        &self,
+        at: &RepoAt,
+        branch: &str,
+        to: &There,
+        set_upstream: bool,
+        over: Option<&str>,
+        watch: &Watch,
+    ) -> Result<Pushed, String> {
+        self.gate(&at.root)?;
+        let remote = to.remote.as_deref().ok_or("It goes to no remote")?;
+        let refs = format!("refs/heads/{branch}:refs/heads/{}", to.name);
+        let lease = over.map(|id| format!("--force-with-lease=refs/heads/{}:{id}", to.name));
+        let mut args = vec!["push", "--porcelain"];
+        args.extend(set_upstream.then_some("--set-upstream"));
+        args.extend(lease.as_deref());
+        args.extend(["--", remote, &refs]);
+        let opts = self.net(&at.root);
+        let call = Call { watch: Some(watch), ..Call::new(&args, &at.root, &opts) };
+        let pushed = answer(&self.write(&call).map_err(not_run)?)?;
+        if to.apart.is_none() {
+            self.follow(at, remote, to);
+        }
+        Ok(pushed)
+    }
+
+    /// A clone of one branch asks for no other one, so git would not know what was just pushed. It
+    /// asks for this one too from now on.
+    fn follow(&self, at: &RepoAt, remote: &str, to: &There) {
+        if self.ask(at, &["rev-parse", "--verify", "-q", &to.full]).is_ok() {
+            return;
+        }
+        let add = ["remote", "set-branches", "--add", "--", remote, &to.name];
+        if self.ask(at, &add).is_ok() {
+            // Should it fail, the next one does it.
+            let _ = self.fetch(at, Some(remote), &Watch::default());
+        }
+    }
+}
+
+/// What `git push --porcelain` says about the one ref it was given: a flag, the ref at both ends and
+/// a summary, with the reason of a refusal in brackets behind it.
+fn answer(out: &Output) -> Result<Pushed, String> {
+    let mut lines = out.stdout.lines().filter_map(|line| {
+        let mut fields = line.splitn(3, '\t');
+        Some((fields.next()?, fields.next()?, fields.next()?))
+    });
+    let said = lines.find(|(flag, refs, _)| flag.chars().count() == 1 && refs.contains(':'));
+    match said {
+        Some(("!", _, summary)) => Err(refused(summary, &out.stderr)),
+        Some(("=", ..)) if out.code == 0 => Ok(Pushed::UpToDate),
+        _ if out.code == 0 => Ok(Pushed::Sent),
+        // A hook of the repository, or no way to the remote.
+        _ => Err(why(&out.stderr, "git push failed")),
+    }
+}
+
+fn refused(summary: &str, stderr: &str) -> String {
+    let reason = summary.rsplit_once(" (").map_or(summary, |(_, reason)| reason);
+    let reason = reason.trim().trim_end_matches(')');
+    if ["fetch first", "non-fast-forward", "needs force"].contains(&reason) {
+        return PULL_FIRST.into();
+    }
+    if reason == "stale info" {
+        return REMOTE_MOVED.into();
+    }
+    if !summary.contains("[remote rejected]") {
+        return format!("Not pushed: {}", one_line(reason));
+    }
+    // A hook there says why in lines of its own, git only that there was one.
+    let said = stderr.lines().filter_map(|line| line.strip_prefix("remote:")).map(str::trim);
+    let said: Vec<&str> = said.filter(|line| !line.is_empty()).collect();
+    let error = said.iter().find(|line| line.starts_with("error:")).or(said.last());
+    let reason = error.filter(|_| reason.ends_with("hook declined")).copied().unwrap_or(reason);
+    format!("Refused by the server: {}", one_line(reason.trim_start_matches("error:").trim()))
+}
+
+/// What to say of a call that failed, without the remote's address, which may hold a password.
+pub(crate) fn why(stderr: &str, fallback: &str) -> String {
+    let known = CAUSES.iter().find(|(_, signs)| signs.iter().any(|sign| stderr.contains(sign)));
+    if let Some((cause, _)) = known {
+        return (*cause).into();
+    }
+    let address = |line: &&str| {
+        line.starts_with("To ") || line.starts_with("error: failed to push some refs to")
+    };
+    let rest: Vec<&str> = stderr.lines().filter(|line| !address(line)).collect();
+    failure(&rest.join("\n"), fallback)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn there(remote: &str, name: &str, apart: Option<(u32, u32)>) -> There {
+        There {
+            full: format!("refs/remotes/{remote}/{name}"),
+            remote: Some(remote.into()),
+            name: name.into(),
+            apart: apart.map(|(ahead, behind)| Apart { ahead, behind }),
+        }
+    }
+
+    /// A branch `x` that goes to `target`, which it follows.
+    fn on(target: There) -> Standing {
+        Standing {
+            branch: Some("x".into()),
+            upstream: Some(target.clone()),
+            target: Some(target),
+            ..Standing::default()
+        }
+    }
+
+    #[test]
+    fn the_next_step_follows_from_where_the_branch_stands() {
+        let apart = |ahead, behind| on(there("origin", "x", Some((ahead, behind)))).next_step();
+        assert_eq!(apart(0, 0), None);
+        assert_eq!(apart(2, 0), Some(Step::Push(2)));
+        assert_eq!(apart(0, 3), Some(Step::Pull(3)));
+        assert_eq!(apart(2, 3), Some(Step::Sync(Apart { ahead: 2, behind: 3 })));
+        let missing = on(there("origin", "x", None));
+        assert_eq!(missing.next_step(), Some(Step::Publish));
+        assert_eq!(Standing { removed: true, ..missing.clone() }.next_step(), None);
+        // No branch, no remote, and several of which none is named.
+        assert_eq!(Standing { branch: None, ..missing }.next_step(), None);
+        let several = |remotes: &[&str]| Standing {
+            remotes: remotes.iter().map(|name| (*name).into()).collect(),
+            branch: Some("x".into()),
+            ..Standing::default()
+        };
+        assert_eq!(several(&[]).next_step(), None);
+        let two = several(&["me", "you"]);
+        assert_eq!((two.next_step(), two.fetch_from()), (Some(Step::Publish), None));
+        assert!(two.has_remote());
+        assert_eq!(several(&["me"]).fetch_from(), Some("me"));
+        assert_eq!(several(&["me", "origin"]).fetch_from(), Some("origin"));
+    }
+
+    #[test]
+    fn a_branch_that_follows_another_remote_than_it_pushes_to_goes_by_both() {
+        let with = |mine: (u32, u32), theirs: (u32, u32)| Standing {
+            upstream: Some(there("origin", "main", Some(theirs))),
+            ..on(there("fork", "x", Some(mine)))
+        };
+        let from = |standing: &Standing| standing.pull_from().unwrap().shown().to_owned();
+        let level = with((0, 0), (0, 2));
+        assert_eq!((level.next_step(), from(&level)), (Some(Step::Pull(2)), "origin/main".into()));
+        assert_eq!(level.fetch_from(), Some("origin"));
+        // Work of its own on top: that is not over with every commit of the others.
+        assert_eq!(with((0, 0), (3, 2)).next_step(), None);
+        assert_eq!(with((1, 0), (3, 2)).next_step(), Some(Step::Push(1)));
+        let behind = with((0, 1), (0, 2));
+        assert_eq!((behind.next_step(), from(&behind)), (Some(Step::Pull(1)), "fork/x".into()));
+    }
+
+    #[test]
+    fn what_git_says_of_a_branch_is_read_field_by_field() {
+        let raw =
+            "refs/heads/x\0refs/remotes/me/fork/x\0me/fork\0ahead 2, behind 1\0\0me/fork\0\0\n";
+        let read = own(raw, "refs/heads/x").unwrap();
+        let upstream = read.upstream.unwrap();
+        assert_eq!((upstream.name.as_str(), upstream.shown()), ("x", "me/fork/x"));
+        assert_eq!(upstream.apart, Some(Apart { ahead: 2, behind: 1 }));
+        assert_eq!((read.push, read.push_remote.as_deref()), (None, Some("me/fork")));
+        assert_eq!(own(raw, "refs/heads/y"), None);
+        // It follows a local branch, and is pushed nowhere.
+        let raw = "refs/heads/x\0refs/heads/dev\0.\0behind 4\0\0\0\0\n";
+        let read = own(raw, "refs/heads/x").unwrap();
+        let upstream = read.upstream.unwrap();
+        assert_eq!((upstream.remote, upstream.name.as_str()), (None, "dev"));
+        assert_eq!((read.push, read.push_remote), (None, None));
+        assert_eq!(apart("gone"), None);
+        assert_eq!(apart(""), Some(Apart::default()));
+    }
+
+    #[test]
+    fn a_push_without_a_ref_of_its_own_goes_to_the_branch_s_own_name() {
+        let to = |push_remote: Option<&str>, remotes: &[&str]| {
+            let own = Own {
+                upstream: Some(there("origin", "main", Some((1, 0)))),
+                push_remote: push_remote.map(str::to_owned),
+                push: None,
+            };
+            let remotes: Vec<String> = remotes.iter().map(|name| (*name).into()).collect();
+            own_name("feat/x", &own, &remotes).map(|it| it.full)
+        };
+        assert_eq!(to(Some("fork"), &[]).as_deref(), Some("refs/remotes/fork/feat/x"));
+        assert_eq!(to(None, &["a", "origin"]).as_deref(), Some("refs/remotes/origin/feat/x"));
+        assert_eq!(to(None, &["a"]).as_deref(), Some("refs/remotes/a/feat/x"));
+        assert_eq!(to(None, &["a", "b"]), None);
+        assert_eq!(to(Some("https://t:s@example.com/x.git"), &["origin"]), None);
+    }
+
+    #[test]
+    fn each_answer_of_a_push_has_its_words() {
+        let said = |line: &str, code: i32, stderr: &str| {
+            let refs = "refs/heads/x:refs/heads/x";
+            let stdout = format!("To /tmp/s.git\n{}\nDone\n", line.replace("REFS", refs));
+            answer(&Output { code, stdout, stderr: stderr.into(), cut: false })
+        };
+        assert_eq!(said("*\tREFS\t[new branch]", 0, ""), Ok(Pushed::Sent));
+        assert_eq!(said(" \tREFS\t1a..2b", 0, ""), Ok(Pushed::Sent));
+        assert_eq!(said("=\tREFS\t[up to date]", 0, ""), Ok(Pushed::UpToDate));
+        let no = |summary: &str, stderr: &str| {
+            said(&format!("!\tREFS\t{summary}"), 1, stderr).unwrap_err()
+        };
+        assert_eq!(no("[rejected] (fetch first)", ""), PULL_FIRST);
+        assert_eq!(no("[rejected] (non-fast-forward)", ""), PULL_FIRST);
+        assert_eq!(no("[rejected] (stale info)", ""), REMOTE_MOVED);
+        let hook = "remote: \nremote: no pushes on Fridays        \nTo /tmp/s.git\n";
+        let declined = "[remote rejected] (pre-receive hook declined)";
+        assert_eq!(no(declined, hook), "Refused by the server: no pushes on Fridays");
+        let two = "remote: error: main is protected\nremote: See the rules\n";
+        assert_eq!(no(declined, two), "Refused by the server: main is protected");
+        assert_eq!(no("[remote rejected] (locked)", hook), "Refused by the server: locked");
+    }
+
+    #[test]
+    fn a_failure_has_its_words_and_never_the_address() {
+        let address = "error: failed to push some refs to 'https://me:secret@example.com/x.git'";
+        let read = "fatal: could not read Username for 'https://example.com': terminal prompts \
+                    disabled";
+        assert_eq!(why(read, "x"), SIGN_IN);
+        assert_eq!(why("git@example.com: Permission denied (publickey).", "x"), SSH_SIGN_IN);
+        assert_eq!(why("ssh: Could not resolve host", "x"), "The remote was not reached");
+        let merge = "error: Your local changes to the following files would be overwritten by \
+                     merge:\n\ta.txt";
+        assert_eq!(why(merge, "x"), COMMIT_FIRST);
+        // A hook here says why, and git only that it failed.
+        let hook = format!("tests are red\n{address}\n");
+        assert_eq!(why(&hook, "x"), "tests are red");
+        assert_eq!(why(address, "git push failed"), "git push failed");
+    }
+}
