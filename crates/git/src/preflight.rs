@@ -168,10 +168,19 @@ fn look(path: &Path) -> Result<Kind, Unsafe> {
     }
 }
 
-/// A file [`look`] found, opened again without following a link and without waiting, and read
-/// only when the handle shows a plain file: it may have been swapped since (a FIFO would hold the
-/// open, and with it every pane's git). One longer than `max` is refused.
+/// A file [`look`] found, opened again and read ([`open`]). One longer than `max` is refused.
 pub(crate) fn read(path: &Path, max: u64) -> Result<Vec<u8>, Unsafe> {
+    let mut bytes = Vec::new();
+    match open(path)?.take(max + 1).read_to_end(&mut bytes) {
+        Ok(n) if n as u64 <= max => Ok(bytes),
+        _ => Err(Unsafe::Unreadable),
+    }
+}
+
+/// Opens a file without following a link and without waiting, and only when the handle shows a plain
+/// one: it may have been swapped since it was looked at (a FIFO would hold the open, and with it every
+/// pane's git).
+pub(crate) fn open(path: &Path) -> Result<fs::File, Unsafe> {
     let mut open = fs::OpenOptions::new();
     open.read(true);
     #[cfg(unix)]
@@ -194,20 +203,14 @@ pub(crate) fn read(path: &Path, max: u64) -> Result<Vec<u8>, Unsafe> {
     // A plain file that is a reparse point all the same (a OneDrive placeholder, a deduplicated
     // file) reads only through its filter, which the flag above skips: opened the normal way.
     #[cfg(windows)]
-    let file = {
+    {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            fs::File::open(path).map_err(|_| Unsafe::Unreadable)?
-        } else {
-            file
+            return fs::File::open(path).map_err(|_| Unsafe::Unreadable);
         }
-    };
-    let mut bytes = Vec::new();
-    match file.take(max + 1).read_to_end(&mut bytes) {
-        Ok(n) if n as u64 <= max => Ok(bytes),
-        _ => Err(Unsafe::Unreadable),
     }
+    Ok(file)
 }
 
 /// The path in a `.git` file (after `gitdir: `) or `commondir`, as git reads it: line ends off
