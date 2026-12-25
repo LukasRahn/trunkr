@@ -19,7 +19,7 @@ use crate::window_picture;
 /// A page an agent asks to see.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PageAsk {
-    browser: PaneId,
+    pub browser: PaneId,
     /// Its address as the card shows it, without what it may keep secret.
     pub address: String,
     /// The site the user agrees to: another one is not shown.
@@ -28,9 +28,11 @@ pub(super) struct PageAsk {
     pub picture: bool,
 }
 
-/// What an agent hears of a page it cannot look at now.
-fn out_of_sight(name: &str) -> String {
-    format!("Not on screen. Ask the user to show pane \"{name}\".")
+/// What an agent hears of a page it cannot look at now. The user knows a page by its title, so one
+/// the agent may see is named by its site (`at`), too; of any other the agent hears no site.
+fn out_of_sight(name: &str, at: Option<&str>) -> String {
+    let at = at.filter(|at| *at != "file:").map(|at| format!(" ({at})")).unwrap_or_default();
+    format!("Not on screen. Ask the user to show pane \"{name}\"{at}.")
 }
 
 /// The size of a PNG, by its header.
@@ -96,20 +98,21 @@ impl Workspace {
         let name = visible_name(&self.pane_label(browser));
         // One never drawn has no page yet: its tab was not shown.
         let Some(view) = self.browser_view_of(browser) else {
-            return self.refuse(pane, &reply, out_of_sight(&name));
+            return self.refuse(pane, &reply, out_of_sight(&name, None));
         };
         let view = view.read(cx);
-        if picture && let Err(why) = window_picture::pages(cx) {
-            return self.refuse(pane, &reply, why);
-        }
-        if picture && !view.in_sight() {
-            return self.refuse(pane, &reply, out_of_sight(&name));
-        }
         let Some(look) = view.look() else {
             return self.refuse(pane, &reply, format!("No page is open in pane \"{name}\"."));
         };
         let own = self.pages_opened_by(pane).any(|id| id == browser) && view.is_agents(&look);
         let free = own || look.is_file();
+        if picture && let Err(why) = window_picture::pages(cx) {
+            return self.refuse(pane, &reply, why);
+        }
+        if picture && !view.in_sight() {
+            let at = free.then(|| look.place());
+            return self.refuse(pane, &reply, out_of_sight(&name, at.as_deref()));
+        }
         let ask = PageAsk {
             browser,
             address: visible_name(&stored_url(&look.url)),
@@ -160,7 +163,7 @@ impl Workspace {
         let (picture, folder) = match window_picture::pages(cx) {
             // A card can wait a while: the pane may have gone out of sight.
             Ok(_) if !view.read(cx).in_sight() => {
-                let _ = reply.try_send(failed(&out_of_sight(&name)));
+                let _ = reply.try_send(failed(&out_of_sight(&name, Some(&ask.place))));
                 return;
             }
             Ok(folder) => {

@@ -1641,10 +1641,14 @@ impl Workspace {
     /// a message (#688), whose pane stands out that way. Only then: a card takes no focus, and a
     /// pane the user types in must stay readable. A card whose pane is not on screen (another
     /// tab, a window of its own, behind a maximized pane) dims nothing: there is nothing to stand
-    /// out.
+    /// out. The page a card asks to show stands out too: it is what the user agrees to.
     pub(super) fn dimmed_by_card(&self, id: PaneId) -> bool {
         self.pointed_pane().is_some_and(|over| {
+            let shown = |a: &AgentAsk| {
+                a.pane == over && matches!(&a.card, Card::ShowPage(p) if p.browser == id)
+            };
             over != id
+                && !self.asks.iter().any(shown)
                 && self.tabs.tab_of(over) == Some(self.tabs.active_index())
                 && self.maximized_in_tab().is_none()
         })
@@ -6897,6 +6901,15 @@ pub(super) mod tests {
         let (title, lines, yes) = cx.update(|_, cx| card_text(&view.read(cx).asks[0].card));
         assert_eq!((title.as_str(), yes), ("Show the agent this page?", "Show"));
         assert_eq!(lines[0], second);
+        // The pointer on the card dims the panes but for that page.
+        cx.update(|_, cx| {
+            view.update(cx, |ws, _| {
+                ws.ask_hover = Some(1);
+                assert!(ws.dimmed_by_card(2) && ws.dimmed_by_card(ids[0]));
+                assert!(!ws.dimmed_by_card(ids[1]));
+                ws.ask_hover = None;
+            })
+        });
         click("No", cx);
         let several = done(&view, see(2, None, false), cx);
         assert!(several.is_error && names.iter().all(|n| several.text.contains(n)), "{several:?}");
@@ -6921,7 +6934,9 @@ pub(super) mod tests {
         cx.update(|_, cx| cx.set_global(AppConfig(crate::config::load_isolated(data.path()))));
         clicked.update(cx, |p, _| p.covered = true);
         let covered = done(&view, see(1, named(0), true), cx);
-        assert!(covered.is_error && covered.text.starts_with("Not on screen."), "{covered:?}");
+        // It is the user's page by now: its pane's name alone, not where it is.
+        let hidden = format!("Not on screen. Ask the user to show pane \"{}\".", names[0]);
+        assert_eq!(covered, Outcome::error(&hidden));
         clicked.update(cx, |p, _| p.covered = false);
         let heard = asked(&view, see(1, named(0), true), cx);
         assert!(heard.try_recv().is_err() && !folder.exists(), "a picture before the yes");
