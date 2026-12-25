@@ -272,7 +272,7 @@ mod tests {
 
     use super::*;
     use crate::browser_pane::guard::{Loads, PageEvent};
-    use crate::browser_pane::page::Page;
+    use crate::browser_pane::page::{Emptier, Page};
     use crate::browser_pane::pick;
     use trunkr_core::browser_pane::{Store, Zone};
     use trunkr_core::page_pick::{Pick, label, parse};
@@ -288,13 +288,21 @@ mod tests {
         String::from_utf16_lossy(&name).trim_end_matches('\0').to_owned()
     }
 
+    struct Window(HWND);
+
+    impl Drop for Window {
+        fn drop(&mut self) {
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+
     /// A page of the real engine in a window of its own, on `html` from a server of this computer.
     struct Real {
-        window: HWND,
-        page: Page,
+        page: Rc<Page>,
         events: async_channel::Receiver<PageEvent>,
         url: String,
-        _folder: tempfile::TempDir,
+        window: Rc<Window>,
+        folder: Rc<tempfile::TempDir>,
     }
 
     impl Real {
@@ -324,19 +332,35 @@ mod tests {
             let window = unsafe {
                 CreateWindowExW(ex, class, title, style, 0, 0, 900, 700, none, None, None, None)
             };
-            let window = window.expect("a window");
-            let folder = tempfile::tempdir().expect("a folder");
-            let (tx, events) = async_channel::unbounded();
-            let (loads, _) = Loads::new();
-            let known = Default::default();
-            let chords = Default::default();
-            let page = Page::open(window, folder.path(), Store::Shared, known, &loads, chords, tx)
-                .unwrap();
-            let real = Real { window, page, events, url, _folder: folder };
-            real.until(|e| matches!(e, PageEvent::Ready));
+            let window = Rc::new(Window(window.expect("a window")));
+            let folder = Rc::new(tempfile::tempdir().expect("a folder"));
+            let real = Real::made(window, folder, Store::Shared, url);
             real.place(1.0);
             real.load();
             real
+        }
+
+        fn made(
+            window: Rc<Window>,
+            folder: Rc<tempfile::TempDir>,
+            store: Store,
+            url: String,
+        ) -> Real {
+            let (tx, events) = async_channel::unbounded();
+            let (loads, _) = Loads::new();
+            let (known, chords) = Default::default();
+            let page = Page::open(window.0, folder.path(), store, known, &loads, chords, tx);
+            let real = Real { page: Rc::new(page.unwrap()), events, url, window, folder };
+            real.until(|e| matches!(e, PageEvent::Ready));
+            real
+        }
+
+        /// Another page beside it, in `store`, on this one's address with `after`.
+        fn beside(&self, store: Store, after: &str) -> Real {
+            let url = format!("{}{after}", self.url);
+            let other = Real::made(self.window.clone(), self.folder.clone(), store, url);
+            other.load();
+            other
         }
 
         fn place(&self, zoom: f64) {
@@ -465,9 +489,54 @@ mod tests {
         there.take()
     }
 
-    impl Drop for Real {
-        fn drop(&mut self) {
-            let _ = unsafe { DestroyWindow(self.window) };
+    /// Clearing leaves nothing of a store, though its pages wrote until they were closed, and
+    /// touches no other. Whether a page plays a sound is known of a muted one too.
+    #[test]
+    #[ignore = "opens a page of the real engine: run it on a desktop of its own"]
+    fn clearing_empties_one_store_alone() {
+        let html = r##"<title>Writes</title><script>
+            if (location.hash != "#quiet") setInterval(() => {
+                localStorage.kept = "yes";
+                document.cookie = "kept=yes; max-age=9999";
+            }, 1);
+            onclick = () => {
+                const audio = new AudioContext(), sound = new OscillatorNode(audio);
+                sound.connect(new GainNode(audio, {gain: 0.002})).connect(audio.destination);
+                sound.start();
+            };
+        </script>"##;
+        let first = Real::on(html);
+        let project = || Store::Project("/shop".into());
+        let (second, other) = (first.beside(Store::Shared, ""), first.beside(project(), ""));
+        Real::rest(300);
+        let kept = "localStorage.kept + ' ' + document.cookie";
+        for page in [&first, &second, &other] {
+            assert_eq!(page.run(kept).as_deref(), Some("yes kept=yes"));
+        }
+
+        first.page.mute(true);
+        assert!(!first.page.plays());
+        for kind in ["mousePressed", "mouseReleased"] {
+            first.mouse(kind, 50.0, 50.0);
+        }
+        Real::wait(|| first.page.plays());
+
+        // As the panes do it: the others go, and the last one's page does the rest.
+        drop(second);
+        let Real { page, url, window, folder, .. } = first;
+        let store = Emptier::of(page);
+        Real::rest(300);
+        let (told, heard) = async_channel::bounded(1);
+        store.empty(told);
+        let empty = Cell::new(false);
+        Real::wait(|| heard.try_recv().inspect(|yes| empty.set(*yes)).is_ok());
+        assert!(empty.get());
+        drop(store);
+        let quiet = format!("{url}#quiet");
+        for (store, there) in [(Store::Shared, "undefined "), (project(), "yes kept=yes")] {
+            let page = Real::made(window.clone(), folder.clone(), store, quiet.clone());
+            page.load();
+            assert_eq!(page.run(kept).as_deref(), Some(there));
         }
     }
 
