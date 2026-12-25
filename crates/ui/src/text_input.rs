@@ -1357,7 +1357,8 @@ impl Element for TextElement {
         }
         let caret_row =
             Bounds::new(point(origin.x + caret_x, origin.y + caret_y), size(px(1.0), line_height));
-        let caret = (sel.is_empty() && input.caret_on && !input.read_only).then(|| fill(caret_row, hsla(t.text)));
+        let caret = (sel.is_empty() && input.caret_on && !input.read_only)
+            .then(|| fill(caret_row, hsla(t.text)));
         let thumb = bar.then(|| {
             let (top, length) =
                 thumb_metrics(view.height.as_f32(), content_h.as_f32(), scroll.y.as_f32());
