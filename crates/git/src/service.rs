@@ -1077,7 +1077,7 @@ fn gets_free(folder: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::changes::{self, Changes};
+    use crate::changes::{self, BRANCH_MOVED, Changes};
     use crate::graph::Oid;
     use crate::history::{NoPage, Part};
     use crate::operation::{Choice, Go, Kind, Operation};
@@ -1159,6 +1159,10 @@ mod tests {
     const ID: &str = "1111111111111111111111111111111111111111";
 
     const FAR: &str = "refs/remotes/origin/far";
+
+    fn overwrites(commits: u32) -> Overwrites {
+        Overwrites { ours: ID.into(), id: ID.into(), commits, subjects: Vec::new() }
+    }
 
     fn at_repo() -> RepoAt {
         // No git folder is there: nothing is open.
@@ -1398,8 +1402,8 @@ mod tests {
             apart: None,
         };
         assert_eq!(git.push(&at, "main", &to, true, &watch).err(), refused);
-        assert_eq!(git.overwrites(&at, "main", &to).err(), refused);
-        let shown = Overwrites { id: ID.into(), commits: 1, subjects: Vec::new() };
+        assert_eq!(git.overwrites(&at, "main", &to, &watch).err(), refused);
+        let shown = overwrites(1);
         assert_eq!(git.force_push(&at, "main", &to, false, &shown, &watch).err(), refused);
         assert_eq!(git.switch(&at, &branch("main")).err(), refused);
         assert_eq!(git.new_branch(&at, "feat").err(), refused);
@@ -1660,7 +1664,9 @@ mod tests {
         let sent = |answer: &'static str| {
             make(&["/repo"], move |args, _| match args {
                 ["push", ..] => ok(answer),
-                ["config" | "symbolic-ref", ..] => fail(1, ""),
+                ["symbolic-ref", ..] => ok("refs/remotes/origin/main\n"),
+                ["rev-parse", ..] => ok(ID),
+                ["config", ..] => fail(1, ""),
                 _ => ok(""),
             })
         };
@@ -1676,13 +1682,17 @@ mod tests {
         let refs = "refs/heads/x:refs/heads/x";
         let push = format!("push --porcelain --set-upstream -- origin {refs}");
         assert_eq!(only(&calls, "push"), [push]);
-        let shown = Overwrites { id: ID.into(), commits: 2, subjects: Vec::new() };
+        let shown = overwrites(2);
         git.force_push(&at, "x", &to("x"), false, &shown, &watch).unwrap();
         let lease = format!("--force-with-lease=refs/heads/x:{ID}");
         let push = format!("push --porcelain {lease} -- origin {refs}");
         assert_eq!(only(&calls, "push")[1..], [push]);
         assert!(git.force_push(&at, "main", &to("main"), false, &shown, &watch).is_err());
         assert_eq!(only(&calls, "push").len(), 2, "never on the default branch");
+        let moved = Overwrites { ours: "2".repeat(40), ..shown };
+        let ran = git.force_push(&at, "x", &to("x"), false, &moved, &watch);
+        assert_eq!(ran, Err(BRANCH_MOVED.into()));
+        assert_eq!(only(&calls, "push").len(), 2, "not what was asked about");
     }
 
     #[test]

@@ -19,7 +19,7 @@ use trunkr_ui::{
 
 use super::changes::Later;
 use super::{GitPanel, Job, Open, Shows};
-use crate::workspace::{Message, git_on, say};
+use crate::workspace::{Message, say};
 
 /// A detached HEAD, or a branch nothing was committed on yet.
 const NO_BRANCH: &str = "No branch with commits here";
@@ -449,43 +449,38 @@ impl GitPanel {
             return self.tell(Err(why), window, cx);
         }
         let (Some(branch), Some(to)) = (standing.branch, standing.target) else { return };
-        let (git, epoch) = (git_on(&at.disk, cx), self.epoch);
-        let lost = {
+        let (watch, epoch) = (Watch::default(), self.epoch);
+        // Over the network where nothing here says which branch is the remote's default.
+        let job = Job::watched(Shows::Late, "Looking\u{2026}", &watch);
+        let work = {
             let (branch, to) = (branch.clone(), to.clone());
-            cx.background_executor().spawn(async move { git.overwrites(&at, &branch, &to) })
+            move |git: &Git, at: &RepoAt| git.overwrites(at, &branch, &to, &watch)
         };
-        cx.spawn_in(window, async move |this, cx| {
-            let lost = lost.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.epoch != epoch {
-                    return;
-                }
-                let lost = match lost {
-                    Ok(lost) => lost,
-                    Err(why) => {
-                        this.failed("Force push", why, true, window, cx);
-                        return cx.notify();
+        self.run(at, job, window, cx, work, move |this, lost, _, window, cx| {
+            if this.epoch != epoch {
+                return;
+            }
+            let lost = match lost {
+                Ok(lost) => lost,
+                Err(why) => return this.failed("Force push", why, true, window, cx),
+            };
+            let choices = vec![
+                Choice::new("Cancel", ChoiceKind::Normal, false),
+                Choice::new("Overwrite", ChoiceKind::Danger, true),
+            ];
+            let title = format!("Overwrite {}?", visible_name(to.shown()));
+            let mut ask = DialogOptions::new(title, choices);
+            ask.body = Some(lost_line(lost.commits).into());
+            ask.content = Some(cx.new(|_| Lost(lost.clone())).into());
+            let (this, upstream) = (cx.weak_entity(), standing.set_upstream);
+            open_dialog(window, cx, ask, move |yes, window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if yes && this.epoch == epoch {
+                        this.force_push(branch, to, upstream, lost, shows, window, cx);
                     }
-                };
-                let choices = vec![
-                    Choice::new("Cancel", ChoiceKind::Normal, false),
-                    Choice::new("Overwrite", ChoiceKind::Danger, true),
-                ];
-                let title = format!("Overwrite {}?", visible_name(to.shown()));
-                let mut ask = DialogOptions::new(title, choices);
-                ask.body = Some(lost_line(lost.commits).into());
-                ask.content = Some(cx.new(|_| Lost(lost.clone())).into());
-                let (this, upstream) = (cx.weak_entity(), standing.set_upstream);
-                open_dialog(window, cx, ask, move |yes, window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        if yes && this.epoch == epoch {
-                            this.force_push(branch, to, upstream, lost, shows, window, cx);
-                        }
-                    });
                 });
             });
-        })
-        .detach();
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
