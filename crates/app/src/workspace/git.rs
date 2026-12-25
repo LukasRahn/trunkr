@@ -1148,6 +1148,46 @@ mod tests {
         assert_eq!(git(shop, &["branch", "--show-current"]), "main");
     }
 
+    /// The next pages come in on the way down, and a parent that is far below is read and picked.
+    #[gpui::test]
+    fn a_parent_far_below_is_read_and_picked(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        real_repository(shop, &[("a.txt", "a\n")], cx);
+        // 3,000 in a line, and beside it one from the first of them.
+        let mut lines = String::new();
+        let mut commit = |mark: usize, branch: &str, from: &str| {
+            let head = format!("commit refs/heads/{branch}\nmark :{mark}\n");
+            let who = format!("committer t <t@t> {} +0000\n", 1_800_000_000 + mark);
+            let said = format!("Number {mark}");
+            lines += &format!("{head}{who}data {}\n{said}\n{from}\n", said.len());
+        };
+        commit(1, "main", "from refs/heads/main^0\n");
+        (2..=3_000).for_each(|mark| commit(mark, "main", ""));
+        commit(3_001, "side", "from :1\n");
+        let file = dir.path().join("commits");
+        std::fs::write(&file, lines).unwrap();
+        let ran = std::process::Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .current_dir(shop)
+            .stdin(std::fs::File::open(&file).unwrap())
+            .status();
+        assert!(ran.unwrap().success());
+        let (view, cx) = tabs_in(&[shop], cx);
+        draw(cx);
+        click("git-part-history", cx);
+        let (rows, _) = history(&view, cx);
+        assert_eq!((rows.len(), rows[0].as_str()), (1_001, "[side] Number 3001"));
+        assert_eq!(rows[1_000], "End");
+        click(of_commit("git-commit", shop, "side"), cx);
+        click(of_commit("git-parent", shop, "side^"), cx);
+        let (rows, picked) = history(&view, cx);
+        assert_eq!((rows.len(), rows[3_001].as_str()), (3_002, "first"));
+        assert_eq!(picked.unwrap().0, "Number 1");
+        let row = cx.debug_bounds(of_commit("git-commit", shop, "side^"));
+        assert!(row.is_some(), "it is not in view");
+    }
+
     #[gpui::test]
     fn a_repository_without_a_commit_has_no_history(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

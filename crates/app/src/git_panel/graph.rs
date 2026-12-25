@@ -23,8 +23,9 @@ const LINE: f32 = 1.5;
 const COMMIT: f32 = 8.0;
 const MERGE: f32 = 6.0;
 const RING: f32 = 13.0;
-/// One whose column is not shown.
+/// One whose column is not shown, and how far it stands from the text.
 const BEYOND: f32 = 4.0;
+const BESIDE: f32 = 8.0;
 
 /// The kinds of code whose colours the lines take, the best to tell apart first. Not a number's: in
 /// some themes that is the colour of a state.
@@ -52,6 +53,8 @@ pub(super) struct Look {
     dim: Hsla,
     /// How many columns are shown.
     columns: u16,
+    /// The room these take, with the edges.
+    width: f32,
 }
 
 /// What a row's dot stands for.
@@ -65,14 +68,17 @@ pub(super) enum Dot {
 }
 
 impl Look {
-    pub(super) fn new(palette: &Palette, t: &ChromeTheme, columns: u16) -> Look {
+    /// For a history of `widest` columns in a list `room` wide.
+    pub(super) fn new(palette: &Palette, t: &ChromeTheme, widest: u16, room: f32) -> Look {
         let lanes = lanes(palette, t).map(hsla);
-        Look { lanes, text: hsla(t.text), dim: hsla(t.text_faint), columns }
+        let columns = columns(widest, room);
+        let beside = if widest > columns { BEYOND } else { 0.0 };
+        let width = EDGE * 2.0 + LANE * f32::from(columns - 1) + beside;
+        Look { lanes, text: hsla(t.text), dim: hsla(t.text_faint), columns, width }
     }
 
-    /// The room the lines take.
     pub(super) fn width(&self) -> f32 {
-        EDGE * 2.0 + LANE * f32::from(self.columns.saturating_sub(1))
+        self.width
     }
 
     pub(super) fn colour(&self, lane: u8) -> Hsla {
@@ -97,7 +103,7 @@ fn lanes(palette: &Palette, t: &ChromeTheme) -> [Rgba; COLOURS as usize] {
 }
 
 /// How many of a history's columns fit beside its texts in a list `width` wide.
-pub(super) fn columns(widest: u16, width: f32) -> u16 {
+fn columns(widest: u16, width: f32) -> u16 {
     let fit = (width * 0.24 - EDGE * 2.0) / LANE + 1.0;
     widest.clamp(1, COLUMNS).min((fit as u16).max(3))
 }
@@ -144,7 +150,7 @@ pub(super) fn paint_row(
             }
         }
         let is_shown = row.column < look.columns;
-        let at = if is_shown { x(row.column) } else { bounds.right() - px(BEYOND) };
+        let at = if is_shown { x(row.column) } else { bounds.right() - px(BESIDE) };
         paint_dot(row, dot, look, ground, (at, middle), window);
     });
 }
