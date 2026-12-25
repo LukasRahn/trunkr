@@ -23,6 +23,8 @@ const BEFORE: [&str; 11] =
     ["cd", "chdir", "pushd", "set-location", "sl", "set", "export", "source", ".", "chcp", "title"];
 /// Words that only start the command behind them.
 const STARTS: [&str; 3] = ["call", "exec", "command"];
+/// PowerShell's options that take no value.
+const BARE: [&str; 7] = ["nologo", "noexit", "noprofile", "noninteractive", "sta", "mta", "login"];
 /// How many shells deep a command is looked for.
 const DEPTH: u8 = 3;
 
@@ -61,27 +63,45 @@ fn name_within(args: &[String], depth: u8) -> Option<String> {
     named(&program, rest.iter().map(String::as_str))
 }
 
-/// The command that shell `shell` was started for with these arguments.
+/// The command that shell `shell` was started for with these arguments. Only among its own options: what
+/// follows a script is that one's, and may be anything (`-c hunter2`).
 fn given_command(shell: &str, args: &[String]) -> Option<String> {
-    let is = |arg: &String, of: &dyn Fn(&str) -> bool| of(&arg.to_ascii_lowercase());
-    let after = |of: &dyn Fn(&str) -> bool| args.iter().position(|arg| is(arg, of)).map(|i| i + 1);
-    match shell {
-        "cmd" => after(&|arg| arg == "/c").map(|at| args[at..].join(" ")),
-        // It takes any beginning of an option's name.
-        "powershell" | "pwsh" => {
-            let at = after(&|arg| arg.len() > 1 && "-command".starts_with(arg))?;
-            Some(args[at..].join(" "))
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let option = arg.to_ascii_lowercase();
+        let line = |rest: std::slice::Iter<String>| rest.as_slice().join(" ");
+        match shell {
+            "cmd" if option == "/c" => return Some(line(args)),
+            // One that stays open (`/k`) is a shell all the same.
+            "cmd" if option.starts_with('/') && option != "/k" => {}
+            // It takes any beginning of an option's name.
+            "powershell" | "pwsh" => {
+                let name = option.strip_prefix('-').filter(|name| !name.is_empty())?;
+                let is = |of: &&str| of.starts_with(name);
+                if is(&"command") {
+                    return Some(line(args));
+                }
+                if ["file", "encodedcommand"].iter().any(is) {
+                    return None;
+                }
+                if !BARE.iter().any(is) {
+                    args.next();
+                }
+            }
+            // "-lc" too; what follows the command is its own arguments.
+            _ if SHELLS.contains(&shell) => {
+                let option = arg.strip_prefix('-')?;
+                match option.chars().last()? {
+                    'c' if !option.starts_with('-') => return args.next().cloned(),
+                    'o' | 'O' if !option.starts_with('-') => _ = args.next(),
+                    _ if option.ends_with("-file") || option == "-rcfile" => _ = args.next(),
+                    _ => {}
+                }
+            }
+            _ => return None,
         }
-        // "-lc" too; what follows the command is its own arguments.
-        _ if SHELLS.contains(&shell) => {
-            let short = |arg: &str| {
-                let letters = arg.strip_prefix('-').unwrap_or_default();
-                letters.ends_with('c') && letters.chars().all(|c| c.is_ascii_alphabetic())
-            };
-            args.get(after(&short)?).cloned()
-        }
-        _ => None,
     }
+    None
 }
 
 /// The commands of a shell's `line`, each in its words, without those that only lead to the next
@@ -185,7 +205,9 @@ fn program_name(path: &str) -> Option<String> {
     fits.then(|| name.to_owned())
 }
 
-/// The program that `line` begins with by its file, and what follows it.
+/// The program that `line` begins with by its file, and what follows it. Blanks may be in its path,
+/// which nothing quotes any more: a program by its name alone has none, nor does a second path belong
+/// to the first.
 fn file_at(line: &str) -> Option<(String, String)> {
     let line = line.replace('"', "");
     let line = line.trim_start_matches(['&', ' ']);
@@ -193,7 +215,11 @@ fn file_at(line: &str) -> Option<(String, String)> {
     let ends = [".cmd", ".bat", ".exe"].iter().filter_map(|e| Some(lower.find(e)? + e.len()));
     let end =
         ends.min().filter(|&end| lower[end..].chars().next().is_none_or(char::is_whitespace))?;
-    Some((program_name(&line[..end])?, line[end..].to_owned()))
+    let mut parts = line[..end].split_whitespace();
+    let path = parts.next()?.contains(['\\', '/']);
+    let more = |part: &str| path && !part.contains(':') && !part.starts_with(['\\', '/', '-']);
+    let one = parts.all(more);
+    Some((program_name(&line[..end]).filter(|_| one)?, line[end..].to_owned()))
 }
 
 fn is_plain(c: char) -> bool {
@@ -333,11 +359,15 @@ mod tests {
             (&["bash", "-lc", "PORT=3 exec npm run dev", "x"], "npm run dev"),
             (&["sh", "-c", "bash -c 'cargo test'"], "cargo test"),
             (&["bash", "build.sh"], "bash build.sh"),
+            (&["bash", "--norc", "-eo", "pipefail", "-c", "npm test"], "npm test"),
+            (&["pwsh", "-ExecutionPolicy", "Bypass", "-c", "npm test"], "npm test"),
             (
                 &["powershell", "-Command", r"& C:\Program Files\nodejs\npm.cmd run dev"],
                 "npm run dev",
             ),
             (&["cmd", "/c", "C:\\My tools\\serve.exe", "--port", "3"], "serve"),
+            (&["cmd", "/c", "C:\\w\\deploy C:\\w\\prices.bat"], "deploy prices.bat"),
+            (&["cmd", "/c", "deploy C:\\w\\prices.bat"], "deploy prices.bat"),
             (&["bash", "-c", "cd web"], "bash"),
             (&["npm", "run", "build:e2e-x64"], "npm run"),
             (&["npm", "run", "build:dev"], "npm run build:dev"),
@@ -384,6 +414,15 @@ mod tests {
             (&["cmd", "/c", "set TOKEN=abc&& deploy user:pw@host"], "deploy"),
             (&["powershell", "-Command", "$env:TOKEN = 'hunter2'; deploy"], "deploy"),
             (&["powershell", "-EncodedCommand", "aHVudGVyMg=="], "powershell"),
+            // A script's own options are none of its shell's.
+            (&["bash", "--rcfile", "x", "deploy.sh", "-c", "hunter2"], "bash"),
+            (
+                &["powershell", "-ep", "Bypass", "-File", "deploy.ps1", "-c", "hunter2"],
+                "powershell",
+            ),
+            (&["powershell", "deploy.ps1", "-c", "hunter2"], "powershell deploy.ps1"),
+            (&["cmd", "/k", "deploy", "/c", "hunter2"], "cmd"),
+            (&["cmd", "/c", "deploy --with hunter2.exe"], "deploy"),
         ] {
             assert_eq!(name(args).as_deref(), Some(want), "{args:?}");
         }
