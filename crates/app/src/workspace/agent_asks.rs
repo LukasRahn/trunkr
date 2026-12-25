@@ -2769,11 +2769,13 @@ impl Workspace {
         self.refuse(pane, &reply, why);
     }
 
-    /// Whether pane `id` is on an SSH profile that keeps its sessions on the server (`keepAlive`:
-    /// they run in tmux there, and nothing ends one): closing the pane ends nothing on the server.
+    /// Whether pane `id` keeps its session on the server (it is in a folder there, or its profile
+    /// has `keepAlive`: it runs in tmux, and nothing ends one): closing the pane ends nothing there.
     fn keeps_session(&self, id: PaneId, cx: &App) -> bool {
-        let ssh = self.panes.get(&id).and_then(|p| p.launch.ssh.as_ref());
-        super::ssh_exit::keeps_alive(ssh, &crate::config::list(cx, "sshProfiles"))
+        let keeps = |p: &super::Pane| {
+            super::ssh_exit::keeps_alive(&p.launch, &crate::config::list(cx, "sshProfiles"))
+        };
+        self.panes.get(&id).is_some_and(keeps)
     }
 
     /// `close_tab` (#627): the asking pane's own tab, or the open one titled `wanted` (exactly,

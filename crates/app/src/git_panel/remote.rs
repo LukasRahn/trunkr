@@ -19,7 +19,7 @@ use trunkr_ui::{
 
 use super::changes::Later;
 use super::{GitPanel, Job, Open, Shows};
-use crate::workspace::{Message, git_service, say};
+use crate::workspace::{Message, git_on, say};
 
 /// A detached HEAD, or a branch nothing was committed on yet.
 const NO_BRANCH: &str = "No branch with commits here";
@@ -152,15 +152,15 @@ impl GitPanel {
 
     /// ⟳ and Fetch: what is new at the remote.
     pub(super) fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root().map(str::to_owned) else { return };
-        if !self.may_start(&root, window, cx) {
+        let Some(at) = self.checkout().cloned() else { return };
+        if !self.may_start(&at, window, cx) {
             return;
         }
         let Some(open) = self.open() else { return };
         if !open.standing.has_remote() {
             return self.tell(Err(NO_REMOTE), window, cx);
         }
-        let (at, from) = (open.at.clone(), open.standing.fetch_from().map(str::to_owned));
+        let from = open.standing.fetch_from().map(str::to_owned);
         let (watch, began) = (Watch::default(), mono_ms());
         let job = Job::watched(Shows::Line, "Fetching\u{2026}", &watch);
         let work = move |git: &Git, at: &RepoAt| git.fetch(at, from.as_deref(), &watch);
@@ -191,14 +191,14 @@ impl GitPanel {
             Some(remote) => git.fetch(at, Some(remote), &watch),
             None => Ok(()),
         };
-        let root = at.root.clone();
+        let key = at.key();
         self.run(at, job, window, cx, work, move |this, done, here, window, cx| match done {
             Ok(()) => {
                 let next = Later::Do(Box::new(move |this, at, window, cx| {
                     this.take_in(at, shows, branch, from, began, window, cx)
                 }));
                 // Before what was pressed meanwhile.
-                if let Some(busy) = this.busy.get_mut(&root) {
+                if let Some(busy) = this.busy.get_mut(&key) {
                     busy.waits.push_front(next);
                 }
             }
@@ -250,7 +250,7 @@ impl GitPanel {
     ) {
         let Some(open) = self.open() else { return };
         let mut body = format!("{}.", both_sides(apart, &visible_name(from.shown())));
-        if self.agent_works(&open.at.root, cx) {
+        if self.agent_works(&open.at, cx) {
             body.push_str(" An agent is working here.");
         }
         let mut choices = vec![Choice::new("Cancel", ChoiceKind::Normal, None)];
@@ -327,14 +327,14 @@ impl GitPanel {
         else {
             return Vec::new();
         };
-        let root = open.at.root.clone();
+        let at = open.at.clone();
         let item = |label: &'static str, how: Join, what: &'static str, yes: &'static str| {
-            let (this, root) = (cx.weak_entity(), root.clone());
+            let (this, at) = (cx.weak_entity(), at.clone());
             let (branch, from) = (branch.clone(), from.clone());
             MenuItem::item(label, move |window, cx| {
                 let (branch, from) = (branch.clone(), from.clone());
                 let _ = this.update(cx, |this, cx| {
-                    this.past_agent(&root, what, yes, window, cx, move |this, window, cx| {
+                    this.past_agent(&at, what, yes, window, cx, move |this, window, cx| {
                         this.join(how, branch, from, window, cx)
                     })
                 });
@@ -449,7 +449,7 @@ impl GitPanel {
             return self.tell(Err(why), window, cx);
         }
         let (Some(branch), Some(to)) = (standing.branch, standing.target) else { return };
-        let (git, epoch) = (git_service(cx), self.epoch);
+        let (git, epoch) = (git_on(&at.disk, cx), self.epoch);
         let lost = {
             let (branch, to) = (branch.clone(), to.clone());
             cx.background_executor().spawn(async move { git.overwrites(&at, &branch, &to) })

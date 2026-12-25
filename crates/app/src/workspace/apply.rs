@@ -143,7 +143,7 @@ impl Workspace {
             for id in ids {
                 let Some(pane) = self.panes.get_mut(&id) else { continue };
                 pane.ssh_label = self.launcher.ssh_label(&pane.launch, &profiles);
-                let label = pane.ssh_label.clone();
+                let label = pane.named_after().map(str::to_owned);
                 self.edit_leaf(id, |tabs| {
                     tabs.name_by_server(id, label.as_deref());
                 });

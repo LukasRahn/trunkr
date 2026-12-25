@@ -4,8 +4,9 @@
 //! `~/.ssh/config` aliases and groups.
 
 use crate::js::{js_space, js_truthy};
-use crate::names::{OLD_TMUX_PREFIX, TMUX_PREFIX};
+use crate::names::{CLAUDE_STATUS, HOST_DIR, OLD_TMUX_PREFIX, TMUX_PREFIX, TMUX_STATE};
 use crate::picker::ssh_key;
+use crate::server_place::{folder_ok, sh_command};
 use crate::ssh_options;
 use serde_json::{Map, Value, json};
 
@@ -359,6 +360,84 @@ pub fn build_args(p: &Value, key_exists: &dyn Fn(&str) -> bool, defaults: &[&str
     args
 }
 
+/// What an ssh that runs one command without a terminal gets first (ssh keeps the first value it
+/// sees, so a profile's own options cannot undo them): no terminal, no forwards, X11 or agent, no
+/// local command and no configured remote one, no connection master, neither its own nor one
+/// already running (a `ControlPath` from the user's config).
+pub const COMMAND_OPTIONS: [&str; 17] = [
+    "-T",
+    "-o",
+    "ClearAllForwardings=yes",
+    "-o",
+    "ForwardX11=no",
+    "-o",
+    "ForwardAgent=no",
+    "-o",
+    "PermitLocalCommand=no",
+    "-o",
+    "RemoteCommand=none",
+    "-o",
+    "RequestTTY=no",
+    "-o",
+    "ControlMaster=no",
+    "-o",
+    "ControlPath=none",
+];
+
+/// What such an ssh does about a host key this device does not know. A changed one is refused
+/// either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnknownKey {
+    Refuse,
+    /// ssh asks, through whoever answers its questions.
+    Ask,
+}
+
+/// The ssh argv (without the program) that runs `command` on profile `p` without a terminal, or
+/// why the profile cannot be used. `defaults` give way to the profile's own options. `--` ends
+/// ssh's options before the destination: ssh reads options after the destination too.
+pub fn command_args(
+    p: &Value,
+    command: &str,
+    unknown: UnknownKey,
+    defaults: &[&str],
+    key_exists: &dyn Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
+    if let Some(problem) = field_error(p) {
+        return Err(problem);
+    }
+    if field(p, "host").is_none_or(|h| h.trim().is_empty()) {
+        return Err("The profile has no host".into());
+    }
+    let mut args: Vec<String> = COMMAND_OPTIONS.iter().map(|a| a.to_string()).collect();
+    let keys = match unknown {
+        UnknownKey::Refuse => "StrictHostKeyChecking=yes",
+        UnknownKey::Ask => "StrictHostKeyChecking=ask",
+    };
+    args.extend(["-o".to_owned(), keys.to_owned()]);
+    args.extend(build_args(p, key_exists, defaults));
+    let destination = args.pop().unwrap_or_default();
+    args.extend(["--".to_owned(), destination, command.to_owned()]);
+    Ok(args)
+}
+
+/// The argv for a server's one lasting connection, which runs `command` there
+/// ([`crate::server_place::sh_command`]'s text): the keep-alive probes notice a dead line, and an
+/// unknown host key is asked about.
+pub fn server_args(
+    p: &Value,
+    command: &str,
+    key_exists: &dyn Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
+    let mut defaults = KEEPALIVE_ARGS.to_vec();
+    defaults.extend(CONNECT_TIMEOUT);
+    // First, so that it holds whatever the profile's own options say: at this level ssh tells when
+    // the login went through ([`crate::port_forward::connected`]).
+    let mut args = vec!["-o".to_owned(), "LogLevel=VERBOSE".to_owned()];
+    args.extend(command_args(p, command, UnknownKey::Ask, &defaults, key_exists)?);
+    Ok(args)
+}
+
 /// The `-p` value, whatever the port is. A port ssh cannot read (a hand-edited `"22x"` or `22.5`)
 /// makes ssh fail visibly, never quietly connect to 22, where a stored password would then be
 /// offered.
@@ -462,6 +541,91 @@ pub fn keep_alive_command(session_id: &str) -> Option<String> {
         id = session_id
     ))
 }
+
+/// What the wrapper of a pane in a server's folder prints when that folder is not there: the init
+/// guard then types nothing, since the agent would start in the wrong place.
+pub const NO_FOLDER_MARKER: &str = "[Trunkr] Folder not found";
+
+/// The folder of a server a pane starts in.
+#[derive(Clone, Copy, Debug)]
+pub struct InFolder<'a> {
+    /// The path there, as the pane's leaf has it.
+    pub folder: &'a str,
+    /// The settings a `claude` there reports its state through, put in place before the shell
+    /// starts; `None` for a pane that starts none.
+    pub claude_status: Option<&'a str>,
+}
+
+/// `text` in single quotes, for a POSIX shell.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The remote command of a pane in a server's folder, as one argv element. It runs in tmux, also
+/// where the profile does not ask for that. A session that runs already is attached, after a line
+/// that says so and its agent's last state. Without tmux the pane is a plain login shell in the
+/// folder. A folder that is not there leaves a shell in the home folder and types nothing.
+///
+/// The folder is data only: it never stands in an option tmux expands formats in (`-c`), and the
+/// agent's state is not part of what is typed. `None` for an invalid id or folder.
+pub fn project_command(session_id: &str, place: &InFolder) -> Option<String> {
+    if !is_valid_session_id(session_id) || !folder_ok(place.folder) {
+        return None;
+    }
+    let vars = format!(
+        "d={} n={TMUX_PREFIX}{session_id} o={OLD_TMUX_PREFIX}{session_id} h=$HOME/{HOST_DIR} \
+         f={CLAUDE_STATUS} s={TMUX_STATE} c={}\n",
+        quoted(place.folder),
+        quoted(place.claude_status.unwrap_or_default()),
+    );
+    Some(sh_command(&(vars + PROJECT_SCRIPT)))
+}
+
+/// The shell script of [`project_command`], the same for every pane: `d` the folder, `n` the tmux
+/// session and `o` its name under the app's former name, `h` the app's folder there, `f` the file
+/// in it that gets the settings `c`, `s` the option with the agent's last state. In a folder that is
+/// not there no agent runs, which the pane is told as by an agent that ended. A shell that is no
+/// login shell seldom has the folders of `brew` in its `PATH`.
+const PROJECT_SCRIPT: &str = r#"
+PATH=$PATH:/usr/local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin
+say() { printf '[Trunkr] %s\n' "$1"; }
+state() { printf '\033]777;trunkr;%s\007' "$1"; }
+put_status() {
+  [ -n "$c" ] || return 0
+  [ ! -L "$h" ] && [ "$(cat "$h/$f" 2>/dev/null)" = "$c" ] && return 0
+  t=$h/.$f.$$
+  if [ ! -L "$h" ] && (umask 077; mkdir -p "$h" && printf '%s\n' "$c" >"$t") 2>/dev/null &&
+    mv -f "$t" "$h/$f" 2>/dev/null; then return 0; fi
+  rm -f "$t" 2>/dev/null
+  say "Could not write ~/.trunkr/$f"
+}
+go() {
+  cd "$d" 2>/dev/null && return
+  say "Folder not found: $d"
+  state '{"k":"idle","label":"Idle"}'
+  cd
+  return 1
+}
+if ! command -v tmux >/dev/null 2>&1; then
+  say "tmux not found on this server: this terminal is not kept."
+  put_status
+  go
+  exec "${SHELL:-sh}" -l
+fi
+runs() { tmux has-session -t "$1" 2>/dev/null; }
+runs "$n" || { runs "$o" && n=$o; }
+if runs "$n"; then
+  say "Re-attached to the running tmux session."
+  l=$(tmux show-options -qv -t "$n:" "$s" 2>/dev/null)
+  [ -n "$l" ] && state "$l"
+  exec tmux -u attach-session -t "$n"
+fi
+put_status
+set -- -u new-session -s "$n"
+go || set -- "$@" sh -c 'printf "[Trunkr] Folder not found: %s\n" "${1%/}"; exec "${SHELL:-sh}" -l' sh "$d/"
+exec tmux "$@" \; set-option status off \; set-option set-titles on \; \
+  set-option set-titles-string '#T' \; set-option -q allow-passthrough on
+"#;
 
 /// The host aliases of an ssh_config: every `Host` line's names (separated by whitespace or `=`,
 /// double-quoted ones whole, up to a word starting with `#`, as OpenSSH reads a trailing comment),
@@ -870,10 +1034,15 @@ pub struct Spawn {
 /// pane then says why, [`spawn_refusal`]). A keep-alive profile with a valid session id runs inside
 /// tmux, with a connect timeout and `-t`; without an id it connects plainly. An ad-hoc destination
 /// is checked again here and gets no key, password, keep-alive or init command.
+///
+/// A pane in a folder of the server (`place`) always runs in tmux ([`project_command`]), and only
+/// on a saved profile. The profile's "On connect" command is not for it: that could leave the
+/// folder.
 pub fn resolve_spawn(
     reference: &SshRef,
     profiles: &[Value],
     session_id: Option<&str>,
+    place: Option<&InFolder>,
     key_exists: &dyn Fn(&str) -> bool,
 ) -> Option<Spawn> {
     let plain = |args: Vec<String>, label: String| Spawn {
@@ -885,6 +1054,7 @@ pub fn resolve_spawn(
         proxy_jump: false,
     };
     match reference {
+        SshRef::ConfigHost { .. } | SshRef::Adhoc(_) if place.is_some() => None,
         SshRef::ConfigHost { host } => {
             if host.starts_with('-') || shell_host(host) {
                 return None;
@@ -905,11 +1075,20 @@ pub fn resolve_spawn(
             if unsafe_fields(p) {
                 return None;
             }
-            let keep_alive = js_truthy(&p["keepAlive"]);
-            let tmux = session_id.filter(|_| keep_alive).and_then(keep_alive_command);
             let mut defaults: Vec<&str> = KEEPALIVE_ARGS.to_vec();
+            let tmux = match place {
+                Some(place) => {
+                    // A command of the user's ssh_config for this host would refuse this one.
+                    defaults.extend(["-o", "RemoteCommand=none"]);
+                    Some(project_command(session_id?, place)?)
+                }
+                None => {
+                    session_id.filter(|_| js_truthy(&p["keepAlive"])).and_then(keep_alive_command)
+                }
+            };
             if tmux.is_some() {
-                defaults.extend(["-o", "ConnectTimeout=15", "-t"]);
+                defaults.extend(CONNECT_TIMEOUT);
+                defaults.push("-t");
             }
             let mut args = build_args(p, key_exists, &defaults);
             args.extend(tmux);
@@ -918,11 +1097,19 @@ pub fn resolve_spawn(
                 label: field(p, "name").unwrap_or_default().into(),
                 password_enc: set(p, "passwordEnc").map(str::to_string),
                 identity_file: set(p, "identityFile").map(str::to_string),
-                init_command: init_command(p),
+                init_command: init_command(p).filter(|_| place.is_none()),
                 proxy_jump: ssh_options::has_proxy_jump(p.get("extraOptions")),
             })
         }
     }
+}
+
+/// Why a pane in `folder` of `reference`'s server never starts ([`resolve_spawn`] says no too).
+pub fn folder_refusal(reference: &SshRef, folder: &str) -> Option<&'static str> {
+    if !matches!(reference, SshRef::Profile { .. }) {
+        return Some("Only a saved SSH profile opens a folder of its server");
+    }
+    (!folder_ok(folder)).then_some("This pane's folder on the server is not a valid path")
 }
 
 /// Why [`resolve_spawn`] said no, in the words the pane shows: a profile that still exists but
@@ -1168,7 +1355,7 @@ mod profile_tests {
 
     /// The spawn of profile p1 when it is `p`, no session id, no key file here.
     fn spawn(p: Value) -> Option<Spawn> {
-        resolve_spawn(&profile("p1"), &[p], None, &no_key)
+        resolve_spawn(&profile("p1"), &[p], None, None, &no_key)
     }
 
     fn args(p: &Value) -> Vec<String> {
@@ -1262,14 +1449,14 @@ mod profile_tests {
         assert_eq!(port(json!(0)), ["example.com"]);
         assert_eq!(port(json!(null)), ["example.com"]);
         let ka = with(base(), "keepAlive", json!(1));
-        let tmux = resolve_spawn(&profile("p1"), &[ka], Some("abc12345"), &no_key).unwrap();
+        let tmux = resolve_spawn(&profile("p1"), &[ka], Some("abc12345"), None, &no_key).unwrap();
         assert!(tmux.args.last().unwrap().starts_with("sh -c"));
     }
 
     #[test]
     fn a_config_alias_that_looks_like_an_option_is_refused() {
         let alias = SshRef::ConfigHost { host: "-v".into() };
-        assert_eq!(resolve_spawn(&alias, &[], None, &no_key), None);
+        assert_eq!(resolve_spawn(&alias, &[], None, None, &no_key), None);
         let refusal = spawn_refusal(&alias, &[]);
         assert_eq!(refusal, "SSH profile no longer exists. Pick another target for this pane");
     }
@@ -1278,7 +1465,8 @@ mod profile_tests {
     fn user_options_lead_even_in_a_keep_alive_pane() {
         let p = with(base(), "extraOptions", json!(["ConnectTimeout=5"]));
         let p = with(p, "keepAlive", json!(true));
-        let args = resolve_spawn(&profile("p1"), &[p], Some("abcd1234"), &no_key).unwrap().args;
+        let args =
+            resolve_spawn(&profile("p1"), &[p], Some("abcd1234"), None, &no_key).unwrap().args;
         assert_eq!(args[..2], ["-o", "ConnectTimeout=5"]);
         let at = |a: &str| args.iter().position(|x| x == a).unwrap();
         assert!(at("ConnectTimeout=5") < at("ConnectTimeout=15"));
@@ -1335,7 +1523,7 @@ mod profile_tests {
         }
         let only = "IdentitiesOnly=yes".to_string();
         let profiles = std::slice::from_ref(&keyed);
-        let here = resolve_spawn(&profile("p1"), profiles, None, &present).unwrap();
+        let here = resolve_spawn(&profile("p1"), profiles, None, None, &present).unwrap();
         assert!(here.args.contains(&only));
         assert!(!spawn(keyed).unwrap().args.contains(&only));
     }
@@ -1362,7 +1550,7 @@ mod profile_tests {
         let home = std::path::Path::new(if cfg!(windows) { r"C:\Users\u" } else { "/home/u" });
         let look = |f: &str| identity_file_on_disk(f, home, |p: &std::path::Path| p.is_absolute());
         let keyed = with(base(), "identityFile", json!(r"D:\keys\id"));
-        let drive = resolve_spawn(&profile("p1"), &[keyed], None, &look).unwrap().args;
+        let drive = resolve_spawn(&profile("p1"), &[keyed], None, None, &look).unwrap().args;
         assert_eq!(drive.contains(&"-i".to_string()), cfg!(windows));
     }
 
@@ -1376,7 +1564,7 @@ mod profile_tests {
         let p = with_device_key(&synced, Some(&mine));
         let want = ["-i", "/this-pc/id", "-o", "IdentitiesOnly=yes", "example.com"];
         assert_eq!(build_args(&p, &here, &[]), want);
-        let spawn = resolve_spawn(&profile("p1"), &[p], None, &here).unwrap();
+        let spawn = resolve_spawn(&profile("p1"), &[p], None, None, &here).unwrap();
         assert_eq!(spawn.identity_file.as_deref(), Some("/this-pc/id"), "askpass answers it");
         // `""`: no key file on this device, whatever the synced profile names.
         let none_here = with_device_key(&synced, Some(&json!({DEVICE_KEYS: {"p1": ""}})));
@@ -1439,7 +1627,7 @@ mod profile_tests {
         assert_eq!(stored.args, want);
         assert_eq!((stored.label.as_str(), stored.password_enc.as_deref()), ("web", Some("abc==")));
         let host = SshRef::ConfigHost { host: "web".into() };
-        let alias = resolve_spawn(&host, &[], None, &no_key).unwrap();
+        let alias = resolve_spawn(&host, &[], None, None, &no_key).unwrap();
         assert_eq!((alias.password_enc, alias.args.last().unwrap().as_str()), (None, "web"));
         let keyed = with(base(), "identityFile", json!("~/.ssh/work"));
         let keyed = spawn(with(keyed, "passwordEnc", json!("x"))).unwrap();
@@ -1451,14 +1639,15 @@ mod profile_tests {
     fn keep_alive_runs_in_tmux_only_with_a_valid_session_id() {
         let ka = with(base(), "keepAlive", json!(true));
         let profiles = std::slice::from_ref(&ka);
-        let tmux = resolve_spawn(&profile("p1"), profiles, Some("abc12345"), &no_key).unwrap();
+        let tmux =
+            resolve_spawn(&profile("p1"), profiles, Some("abc12345"), None, &no_key).unwrap();
         assert!(tmux.args.contains(&"-t".to_string()));
         assert!(tmux.args.join(" ").contains("-o ConnectTimeout=15"));
         let n = tmux.args.len();
         assert_eq!(tmux.args[n - 2], "example.com");
         assert_eq!(Some(&tmux.args[n - 1]), keep_alive_command("abc12345").as_ref());
         for (p, id) in [(base(), Some("abc12345")), (ka.clone(), None), (ka, Some("BAD ID"))] {
-            let args = resolve_spawn(&profile("p1"), &[p], id, &no_key).unwrap().args;
+            let args = resolve_spawn(&profile("p1"), &[p], id, None, &no_key).unwrap().args;
             assert_eq!(args.last().unwrap(), "example.com");
             assert!(!args.contains(&"-t".to_string()));
         }
@@ -1524,6 +1713,130 @@ mod profile_tests {
         assert_eq!(keep_alive_on_a_host(&former), (ran(&former), true));
         assert_eq!(keep_alive_on_a_host(&new), (ran(&new), true));
         assert_eq!(keep_alive_on_a_host(&format!("{former} {new}")), (ran(&new), true));
+    }
+
+    /// The words of the script a pane in a server's folder runs there.
+    fn project_script(folder: &str, status: Option<&str>) -> Option<String> {
+        let command = project_command("abc12345", &InFolder { folder, claude_status: status })?;
+        let word = command.strip_prefix("exec sh -c 'eval \"$(printf %b \"$1\")\"' sh '")?;
+        let mut bytes = Vec::new();
+        let mut rest = word.strip_suffix('\'')?.as_bytes();
+        while let Some((&b, tail)) = rest.split_first() {
+            let octal = (b == b'\\').then(|| std::str::from_utf8(&tail[1..4]).unwrap());
+            bytes.push(octal.map_or(b, |o| u8::from_str_radix(o, 8).unwrap()));
+            rest = if octal.is_some() { &tail[4..] } else { tail };
+        }
+        Some(String::from_utf8(bytes).unwrap())
+    }
+
+    #[test]
+    fn a_pane_in_a_servers_folder_runs_in_tmux_there() {
+        let script = project_script("/srv/it's $(x)", Some("{\"a\":\"'\"}")).unwrap();
+        let vars = script.lines().next().unwrap();
+        assert_eq!(
+            vars,
+            format!(
+                "d='/srv/it'\\''s $(x)' n=trunkr-abc12345 o={OLD_TMUX_PREFIX}abc12345 \
+                 h=$HOME/.trunkr f=claude-status.json s=@trunkr c='{{\"a\":\"'\\''\"}}'"
+            )
+        );
+        // The rest of it is the same for every pane.
+        assert_eq!(script[vars.len() + 1..], *PROJECT_SCRIPT);
+        for bad in ["", "srv", "/srv/../etc", "/srv\n", "~/x"] {
+            assert_eq!(project_script(bad, None), None, "{bad:?}");
+        }
+        let p = with(with(base(), "initCommand", json!("cd /tmp")), "keepAlive", json!(false));
+        let place = InFolder { folder: "/srv/api", claude_status: None };
+        let look = |reference: &SshRef, id: Option<&str>, place: &InFolder| {
+            resolve_spawn(reference, std::slice::from_ref(&p), id, Some(place), &no_key)
+        };
+        let there = look(&profile("p1"), Some("abc12345"), &place).unwrap();
+        let command = project_command("abc12345", &place).unwrap();
+        assert_eq!(there.args.last(), Some(&command), "whatever its keep-alive says");
+        assert!(there.args.contains(&"-t".to_owned()));
+        assert!(there.args.contains(&"RemoteCommand=none".to_owned()));
+        assert_eq!(there.init_command, None);
+        // No session to come back to, no folder, no saved profile: no start in another place.
+        assert_eq!(look(&profile("p1"), None, &place), None);
+        assert_eq!(
+            look(&profile("p1"), Some("abc12345"), &InFolder { folder: "x", ..place }),
+            None
+        );
+        let host = SshRef::ConfigHost { host: "box".into() };
+        assert_eq!(look(&host, Some("abc12345"), &place), None);
+        assert!(folder_refusal(&host, "/srv").is_some_and(|why| why.starts_with("Only a saved")));
+        assert!(folder_refusal(&profile("p1"), "x").is_some());
+        assert_eq!(folder_refusal(&profile("p1"), "/srv"), None);
+    }
+
+    /// [`project_command`] on a host with a tmux that says what it is asked for. It runs the
+    /// sessions `running`, each with a state of its agent.
+    #[cfg(unix)]
+    fn in_folder_on_a_host(home: &std::path::Path, folder: &str, running: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let tmux = home.join("tmux");
+        let script = "#!/bin/sh\n\
+            case $1 in\n\
+            has-session) for s in $RUNNING; do [ \"$s\" = \"$3\" ] && exit 0; done; exit 1;;\n\
+            show-options) echo \"state of $4\";;\n\
+            *) echo \"ran $* in $(pwd)\";;\n\
+            esac\n";
+        std::fs::write(&tmux, script).unwrap();
+        std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let place = InFolder { folder, claude_status: Some("{\"it's\":1}") };
+        let out = std::process::Command::new("sh")
+            .args(["-c", &project_command("abc12345", &place).unwrap()])
+            .env("PATH", format!("{}:{}", home.display(), std::env::var("PATH").unwrap()))
+            .env("HOME", home)
+            .env("RUNNING", running)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_starts_in_its_folder_once_and_is_attached_after_its_state() {
+        use std::os::unix::fs::PermissionsExt;
+        let keep = tempfile::tempdir().unwrap();
+        let home = keep.path().canonicalize().unwrap();
+        let folder = home.join("it's $(touch made) #{pid};");
+        std::fs::create_dir(&folder).unwrap();
+        let folder = folder.to_str().unwrap();
+        let starts = "ran -u new-session -s trunkr-abc12345";
+        let options = "; set-option status off ; set-option set-titles on ; set-option \
+                       set-titles-string #T ; set-option -q allow-passthrough on in";
+        assert_eq!(
+            in_folder_on_a_host(&home, folder, "trunkr-other"),
+            format!("{starts} {options} {folder}\n")
+        );
+        let status = home.join(".trunkr/claude-status.json");
+        assert_eq!(std::fs::read_to_string(&status).unwrap(), "{\"it's\":1}\n");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&status), mode(status.parent().unwrap())), (0o600, 0o700));
+        // Under either name of the app: the state comes before the screen.
+        for name in [TMUX_PREFIX, OLD_TMUX_PREFIX].map(|prefix| format!("{prefix}abc12345")) {
+            let said = in_folder_on_a_host(&home, folder, &name);
+            let want = format!(
+                "{REATTACH_MARKER} to the running tmux session.\n\
+                 \u{1b}]777;trunkr;state of {name}:\u{7}ran -u attach-session -t {name} in "
+            );
+            assert!(said.starts_with(&want), "{said:?}");
+        }
+        // Not there: said before tmux takes the screen and again in it, by a shell at home.
+        let gone = format!("{folder}/gone;");
+        let said = in_folder_on_a_host(&home, &gone, "");
+        assert!(said.starts_with(&format!("{NO_FOLDER_MARKER}: {gone}\n\u{1b}]777;")), "{said:?}");
+        assert!(said.contains(&format!("{starts} sh -c printf")), "{said:?}");
+        assert!(said.ends_with(&format!(" in {}\n", home.display())), "{said:?}");
+        // Nothing is written through a link.
+        std::fs::remove_dir_all(home.join(".trunkr")).unwrap();
+        std::fs::create_dir(home.join("else")).unwrap();
+        std::os::unix::fs::symlink(home.join("else"), home.join(".trunkr")).unwrap();
+        let said = in_folder_on_a_host(&home, folder, "");
+        assert!(said.starts_with("[Trunkr] Could not write ~/.trunkr/claude-status.json\n"));
+        assert_eq!(std::fs::read_dir(home.join("else")).unwrap().count(), 0);
+        assert!(!home.join("made").exists() && !std::path::Path::new(folder).join("made").exists());
     }
 
     /// #1042: one rule at every sink, with the reason in words.
@@ -1648,14 +1961,14 @@ mod profile_tests {
             assert_eq!(field_error(&p), shell, "{host:?}");
             assert_eq!(spawn(p), None, "{host:?}");
             let alias = SshRef::ConfigHost { host: host.into() };
-            assert_eq!(resolve_spawn(&alias, &[], None, &no_key), None, "{host:?}");
+            assert_eq!(resolve_spawn(&alias, &[], None, None, &no_key), None, "{host:?}");
         }
         // An alias also gets the rest of OpenSSH's host rule: no whitespace, no control character.
         // A quoted alias with blanks would reach Windows' flattened command line as three ssh
         // arguments, the middle one an option (#272).
         for host in ["h x", "h\tx", "h\nx", "\"x -oProxyCommand=probe-marker.exe y\"", "\"x\""] {
             let alias = SshRef::ConfigHost { host: host.into() };
-            assert_eq!(resolve_spawn(&alias, &[], None, &no_key), None, "{host:?}");
+            assert_eq!(resolve_spawn(&alias, &[], None, None, &no_key), None, "{host:?}");
         }
         let user = with(jump, "user", json!("u$(id)"));
         assert_eq!(field_error(&user).as_deref(), Some("User must not contain shell characters"));
@@ -1746,14 +2059,14 @@ mod profile_tests {
     #[test]
     fn an_adhoc_ref_is_checked_again_and_carries_nothing_but_the_destination() {
         let d = Destination { host: "127.0.0.1".into(), user: Some("u".into()), port: Some(1) };
-        let adhoc = resolve_spawn(&SshRef::Adhoc(d), &[], None, &present).unwrap();
+        let adhoc = resolve_spawn(&SshRef::Adhoc(d), &[], None, None, &present).unwrap();
         let mut want = KEEPALIVE_ARGS.to_vec();
         want.extend(["-p", "1", "u@127.0.0.1"]);
         assert_eq!(adhoc.args, want);
         assert_eq!(adhoc.label, "u@127.0.0.1:1");
         assert_eq!((adhoc.password_enc, adhoc.identity_file), (None, None));
         let bad = SshRef::Adhoc(Destination { host: "-oX=y".into(), user: None, port: None });
-        assert_eq!(resolve_spawn(&bad, &[], None, &no_key), None);
+        assert_eq!(resolve_spawn(&bad, &[], None, None, &no_key), None);
         assert!(spawn_refusal(&bad, &[]).starts_with("This SSH address is not valid"));
     }
 

@@ -1,0 +1,579 @@
+//! The one lasting connection to each server ([`trunkr_remote`]), app-wide, and the git and the gh
+//! that go over it.
+//!
+//! Only a click connects, and only then ssh's questions come up, as dialogs of the main window. One
+//! that dropped is tried again by itself, while something of that server is in view and ssh has
+//! nothing to ask. What the user disconnected stays so until the user connects it.
+
+use std::collections::{HashMap, HashSet};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use gpui::{App, Global, WindowHandle};
+use serde_json::Value;
+use trunkr_askpass::{Prompter, tether};
+use trunkr_config::paths::SERVER_TRUST_FILE;
+use trunkr_core::sftp::visible_name;
+use trunkr_core::ssh::{connection_of, hidden_command, profile_destination};
+use trunkr_core::ssh_reconnect::{Decision, Evidence, Reconnect, exit_reason_from_log};
+use trunkr_git::github::Gh;
+use trunkr_git::run::{Call, Failed, GH_ENV, Output, Run, UNTRUSTED_REPO_ARGS, Watch};
+use trunkr_git::service::Git;
+use trunkr_git::trust::ServerTrust;
+use trunkr_remote::{Ended, Program, Request, Runner, StartError, loop_command};
+
+use crate::config;
+use crate::ssh_ask::{self, Questions};
+use crate::ssh_exec::lease_or_no_questions;
+use crate::workspace::Workspace;
+
+/// How often the connections are looked at.
+const TICK: Duration = Duration::from_millis(250);
+/// How long one is kept that nothing open needs any more.
+const IDLE: Duration = Duration::from_secs(60);
+
+const LOGIN_NEEDED: &str = "Login needed";
+
+/// Where the connection to a server is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// There is none.
+    Off,
+    Connecting,
+    On,
+    /// It dropped. The next try is at `at`, or as soon after as something of the server is in view.
+    Retry {
+        at: Instant,
+    },
+    /// Why there is none.
+    Failed(String),
+    /// The user disconnected it.
+    Held,
+}
+
+/// What git and gh there go through: empty while there is no connection.
+type Line = Arc<Mutex<Option<Arc<Runner>>>>;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One ssh on its way up.
+#[derive(Default)]
+struct Attempt {
+    /// Nobody clicked: it may ask nothing.
+    automatic: bool,
+    /// ssh had a question that got no answer: there was nobody to ask, or the user cancelled it.
+    unanswered: AtomicBool,
+    /// Nobody waits for it any more.
+    stop: AtomicBool,
+}
+
+impl Attempt {
+    /// What ssh's questions go to: `by_hand`, the user's dialogs. A question without an answer ends the
+    /// attempt, as ssh would ask it again.
+    fn prompter(self: &Arc<Self>, by_hand: Option<Prompter>) -> Prompter {
+        let attempt = self.clone();
+        Arc::new(move |prompt: &str, hint: &str| {
+            let answer = by_hand.as_ref().and_then(|ask| ask(prompt, hint));
+            // A notice needs none.
+            if answer.is_none() && hint != "none" {
+                attempt.unanswered.store(true, Ordering::SeqCst);
+                attempt.stop.store(true, Ordering::SeqCst);
+            }
+            answer
+        })
+    }
+}
+
+/// A server, by one way to connect to it.
+struct Server {
+    link: Link,
+    /// How it is connected ([`connection_of`]).
+    connection: Value,
+    line: Line,
+    git: Arc<Git>,
+    gh: Arc<Gh>,
+    ladder: Reconnect,
+    attempt: Option<Arc<Attempt>>,
+    /// Since when nothing open needs it.
+    idle: Option<Instant>,
+}
+
+impl Server {
+    fn new(profile: &Value, trust: &ServerTrust) -> Server {
+        let line = Line::default();
+        let id = id_of(profile).unwrap_or_default();
+        let trust = trust.on(&profile_destination(profile));
+        let git = Git::on_server(run_over(&line, Program::Git), trust, id);
+        Server {
+            link: Link::Off,
+            connection: connection_of(profile),
+            git: Arc::new(git),
+            // gh is told of the repository by name and runs in none.
+            gh: Arc::new(Gh::new(run_over(&line, Program::Gh), "/")),
+            line,
+            ladder: Reconnect::default(),
+            attempt: None,
+            idle: None,
+        }
+    }
+
+    /// Ends what there is of a connection. From here on it is `link`.
+    fn end(&mut self, link: Link) {
+        if let Some(attempt) = self.attempt.take() {
+            attempt.stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(runner) = lock(&self.line).take() {
+            runner.close();
+        }
+        self.link = link;
+    }
+
+    /// What became of the attempt that ran, for the server called `name`.
+    fn answered(&mut self, made: Result<Runner, StartError>, name: &str, now: Instant) {
+        let Some(attempt) = self.attempt.take() else { return };
+        let unanswered = attempt.unanswered.load(Ordering::SeqCst);
+        self.link = match made {
+            _ if unanswered && attempt.automatic => Link::Failed(LOGIN_NEEDED.into()),
+            _ if unanswered => Link::Off,
+            Ok(runner) => {
+                *lock(&self.line) = Some(Arc::new(runner));
+                Link::On
+            }
+            Err(StartError::Ended(ended)) if attempt.automatic => return self.dropped(&ended, now),
+            Err(why) => Link::Failed(why.text(name)),
+        };
+    }
+
+    /// Its ssh ended by itself: another try in a while, unless that cannot help. A refused login is
+    /// one that cannot.
+    fn dropped(&mut self, ended: &Ended, now: Instant) {
+        lock(&self.line).take();
+        // Nobody ends the loop there by hand, so a clean exit is a drop too.
+        let code = if ended.code == 0 { 255 } else { ended.code };
+        let why = Evidence::Log(exit_reason_from_log(&ended.stderr));
+        self.link = match self.ladder.on_exit(code, why, ended.ran_ms) {
+            Decision::Retry { delay_s, state, .. } => {
+                self.ladder = state;
+                Link::Retry { at: now + Duration::from_secs(delay_s) }
+            }
+            Decision::Manual(_) => Link::Failed(ended.text()),
+        };
+    }
+
+    /// Whether it dropped, and the wait for the next try is over.
+    fn is_due(&self, now: Instant) -> bool {
+        matches!(self.link, Link::Retry { at } if now >= at)
+    }
+
+    /// A look at it. `open`: something open needs it. True when its link changed.
+    fn look(&mut self, open: bool, now: Instant) -> bool {
+        let ended = lock(&self.line).as_ref().and_then(|runner| runner.ended());
+        if let Some(ended) = &ended {
+            self.dropped(ended, now);
+        }
+        if open {
+            self.idle = None;
+            return ended.is_some();
+        }
+        let since = *self.idle.get_or_insert(now);
+        let waits = matches!(self.link, Link::On | Link::Retry { .. });
+        if waits && now.duration_since(since) >= IDLE {
+            self.end(Link::Off);
+            return true;
+        }
+        ended.is_some()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.end(Link::Off);
+    }
+}
+
+/// git or gh on the server `line` leads to.
+fn run_over(line: &Line, program: Program) -> Run {
+    let line = line.clone();
+    Box::new(move |call: &Call| {
+        let runner = lock(&line).clone().ok_or(Failed::Lost)?;
+        // The guard once more, as for the git of this device.
+        let (guard, own): (&[&str], &[(&str, &str)]) = match program {
+            Program::Git => (&UNTRUSTED_REPO_ARGS, &[]),
+            _ => (&[], &GH_ENV),
+        };
+        let args: Vec<&str> = guard.iter().chain(call.args).copied().collect();
+        let env: Vec<(&str, &str)> = own.iter().chain(call.opts.env).copied().collect();
+        let out = runner.run(&Request {
+            program,
+            args: &args,
+            folder: call.cwd,
+            env: &env,
+            stdin: call.stdin,
+            limit: call.opts.timeout,
+            max_out: call.opts.max_out,
+            tail: call.tail,
+            cancelled: &|| call.watch.is_some_and(Watch::cancelled),
+        });
+        let out = out.map_err(|failed| match failed {
+            trunkr_remote::Failed::NoProgram | trunkr_remote::Failed::NoTemp => Failed::Spawn,
+            trunkr_remote::Failed::NoFolder => Failed::NoFolder,
+            trunkr_remote::Failed::TimedOut => Failed::TimedOut,
+            trunkr_remote::Failed::Cancelled => Failed::Cancelled,
+            trunkr_remote::Failed::Lost => Failed::Lost,
+        })?;
+        let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+        Ok(Output {
+            code: out.code,
+            stdout: text(out.stdout),
+            stderr: text(out.stderr),
+            cut: out.cut,
+        })
+    })
+}
+
+/// The connections, by the id of the SSH profile.
+pub struct Servers {
+    /// The main window: its launcher starts ssh, and it hears of every change.
+    main: WindowHandle<Workspace>,
+    trust: ServerTrust,
+    by_profile: HashMap<String, Server>,
+    /// The servers something open is on, and the one of what the user looks at.
+    open: HashSet<String>,
+    in_view: Option<String>,
+}
+
+impl Global for Servers {}
+
+fn id_of(profile: &Value) -> Option<&str> {
+    profile.get("id").and_then(Value::as_str)
+}
+
+fn profile(id: &str, cx: &App) -> Option<Value> {
+    config::ssh_profiles(cx).into_iter().find(|p| id_of(p) == Some(id))
+}
+
+/// What the server of SSH profile `id` is called. `None`: this device has no such profile.
+pub fn name(id: &str, cx: &App) -> Option<String> {
+    let p = profile(id, cx)?;
+    let name = p.get("name").and_then(Value::as_str).filter(|name| !name.is_empty());
+    Some(visible_name(&name.map_or_else(|| profile_destination(&p), str::to_owned)))
+}
+
+/// The connection to server `id`.
+pub fn link(id: &str, cx: &App) -> Link {
+    let server = cx.try_global::<Servers>().and_then(|this| this.by_profile.get(id));
+    server.map_or(Link::Off, |server| server.link.clone())
+}
+
+/// The git of server `id`. While it is not connected every call of it is [`Failed::Lost`].
+pub fn git(id: &str, cx: &mut App) -> Arc<Git> {
+    on(id, cx, |server| server.git.clone())
+}
+
+/// The gh of server `id`, with the sign-in it has there.
+pub fn gh(id: &str, cx: &mut App) -> Arc<Gh> {
+    on(id, cx, |server| server.gh.clone())
+}
+
+/// `of` the server `id`; of one never connected where this device does not know it.
+fn on<T>(id: &str, cx: &mut App, of: impl FnOnce(&mut Server) -> T) -> T {
+    match profile(id, cx).filter(|_| cx.has_global::<Servers>()) {
+        Some(p) => {
+            let Servers { by_profile, trust, .. } = cx.global_mut::<Servers>();
+            of(by_profile.entry(id.to_owned()).or_insert_with(|| Server::new(&p, trust)))
+        }
+        None => of(&mut Server::new(&serde_json::json!({"id": id}), &ServerTrust::open(None))),
+    }
+}
+
+impl Servers {
+    /// Starts the look at the connections, for the app's life. Nothing connects by itself.
+    pub fn install(main: WindowHandle<Workspace>, cx: &mut App) {
+        Questions::install(main, cx);
+        let file = config::data_dir(cx).map(|dir| dir.join(SERVER_TRUST_FILE));
+        cx.set_global(Servers {
+            main,
+            trust: ServerTrust::open(file),
+            by_profile: HashMap::new(),
+            open: HashSet::new(),
+            in_view: None,
+        });
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                cx.update(tick);
+            }
+        })
+        .detach();
+        cx.on_app_quit(|cx| {
+            if cx.has_global::<Servers>() {
+                cx.global_mut::<Servers>().by_profile.clear();
+            }
+            async {}
+        })
+        .detach();
+    }
+
+    /// Connects server `id`, by the user's click: ssh's questions are the main window's dialogs.
+    pub fn connect(id: &str, cx: &mut App) {
+        let Some(name) = name(id, cx) else { return };
+        let Some(prompter) = ssh_ask::main_prompter(name, cx) else { return };
+        let id = id.to_owned();
+        // The click may be in the main window's own update, and its launcher is asked.
+        cx.defer(move |cx| {
+            let busy = on(&id, cx, |server| {
+                let by_hand = server.attempt.as_ref().is_some_and(|attempt| !attempt.automatic);
+                server.ladder = Reconnect::default();
+                by_hand || server.link == Link::On
+            });
+            if !busy {
+                start(&id, Some(prompter), cx);
+            }
+        });
+    }
+
+    /// Ends the connection to server `id` until the user connects it again.
+    pub fn disconnect(id: &str, cx: &mut App) {
+        on(id, cx, |server| server.end(Link::Held));
+        changed(cx);
+    }
+
+    /// What is open: the servers it is on, and the one of what the user looks at. A connection nothing
+    /// needs any more ends after a minute, and only the one in view is tried again.
+    pub fn in_use(open: HashSet<String>, in_view: Option<String>, cx: &mut App) {
+        let Some(this) = cx.try_global::<Servers>() else { return };
+        if (&this.open, &this.in_view) != (&open, &in_view) {
+            let this = cx.global_mut::<Servers>();
+            (this.open, this.in_view) = (open, in_view);
+        }
+    }
+}
+
+/// Starts the ssh of server `id`. `by_hand`: what the user is asked with; `None` for a try by itself.
+fn start(id: &str, by_hand: Option<Prompter>, cx: &mut App) {
+    let Some(p) = profile(id, cx).filter(|_| cx.has_global::<Servers>()) else { return };
+    let attempt = Arc::new(Attempt { automatic: by_hand.is_none(), ..Attempt::default() });
+    let prompter = attempt.prompter(by_hand);
+    let main = cx.global::<Servers>().main;
+    let made = main.update(cx, |ws, _, _| ws.server_start(&p, &loop_command(), prompter));
+    let made = made.unwrap_or_else(|_| Err("The main window is closed".into()));
+    let ssh = on(id, cx, |server| {
+        server.end(Link::Connecting);
+        server.attempt = Some(attempt.clone());
+        made.map_err(|why| server.end(Link::Failed(why))).ok()
+    });
+    changed(cx);
+    let Some(mut ssh) = ssh else { return };
+    // The lease may wait for the `ssh -V` verdict, and on Linux ssh ends with the thread that
+    // started it: this one stays.
+    let spawned = cx.background_executor().spawn(async move {
+        let lease = lease_or_no_questions(&mut ssh);
+        let mut command = hidden_command(&ssh.program, &ssh.args, &ssh.env);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = tether::spawn(&mut command)?;
+        if let Some(lease) = &lease {
+            lease.bind(child.id());
+        }
+        Ok::<_, std::io::Error>((lease, child))
+    });
+    let id = id.to_owned();
+    cx.spawn(async move |cx| {
+        let made = match spawned.await {
+            Ok((lease, child)) => {
+                let (say, said) = async_channel::bounded(1);
+                let waits = attempt.clone();
+                // Somebody may think about a password for long.
+                thread::spawn(move || {
+                    let made = Runner::start(child, &waits.stop);
+                    drop(lease);
+                    let _ = say.send_blocking(made);
+                });
+                said.recv().await.unwrap_or(Err(StartError::Stopped))
+            }
+            Err(e) => {
+                let stderr = format!("Could not start ssh: {e}");
+                Err(StartError::Ended(Ended { code: -1, stderr, ran_ms: 0 }))
+            }
+        };
+        cx.update(|cx| {
+            let name = name(&id, cx).unwrap_or_default();
+            let ours = on(&id, cx, |server| {
+                // Disconnected, or started anew, meanwhile: what came up goes again.
+                let ours = server.attempt.as_ref().is_some_and(|now| Arc::ptr_eq(now, &attempt));
+                if ours {
+                    server.answered(made, &name, Instant::now());
+                }
+                ours
+            });
+            if ours {
+                changed(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// The window shows what became of a connection.
+fn changed(cx: &mut App) {
+    // Who changed it may be a click in that window.
+    cx.defer(|cx| {
+        if let Some(main) = cx.try_global::<Servers>().map(|this| this.main) {
+            let _ = main.update(cx, |ws, _, cx| ws.servers_changed(cx));
+        }
+    });
+}
+
+/// Looks at every connection: dropped, due to be tried again, needed by nothing, or to a server whose
+/// profile is gone or says another one now.
+fn tick(cx: &mut App) {
+    ssh_ask::ask_next(cx);
+    if cx.try_global::<Servers>().is_none_or(|this| this.by_profile.is_empty()) {
+        return;
+    }
+    let profiles = config::ssh_profiles(cx);
+    let now = Instant::now();
+    let Servers { by_profile, open, in_view, .. } = cx.global_mut::<Servers>();
+    let before = by_profile.len();
+    by_profile.retain(|id, server| {
+        let p = profiles.iter().find(|p| id_of(p) == Some(id));
+        p.is_some_and(|p| connection_of(p) == server.connection)
+    });
+    let mut news = by_profile.len() != before;
+    let mut due = None;
+    for (id, server) in by_profile {
+        news |= server.look(open.contains(id), now);
+        if in_view.as_ref() == Some(id) && server.is_due(now) {
+            due = Some(id.clone());
+        }
+    }
+    if news {
+        changed(cx);
+    }
+    if let Some(id) = due {
+        start(&id, None, cx);
+    }
+}
+
+#[cfg(test)]
+impl Servers {
+    /// From here on server `id` is `link`, and its git is `git` where one is given. No ssh is behind it.
+    pub(crate) fn fake(id: &str, link: Link, git: Option<Git>, cx: &mut App) {
+        on(id, cx, |server| {
+            server.link = link;
+            if let Some(git) = git {
+                server.git = Arc::new(git);
+            }
+        });
+        changed(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn server() -> Server {
+        let profile = json!({"id": "p1", "name": "build-box", "host": "build.example"});
+        Server::new(&profile, &ServerTrust::open(None))
+    }
+
+    fn ended(stderr: &str) -> Ended {
+        Ended { code: 255, stderr: stderr.into(), ran_ms: 5_000 }
+    }
+
+    const DROP: &str = "client_loop: send disconnect: Connection reset by peer";
+    const REFUSED: &str = "me@build.example: Permission denied (publickey,password).";
+
+    /// What the user disconnected stays so, whatever its ssh says while it ends, and however often the
+    /// connections are looked at.
+    #[test]
+    fn a_disconnect_is_not_undone_by_a_look() {
+        let mut server = server();
+        let (now, attempt) = (Instant::now(), Arc::new(Attempt::default()));
+        server.attempt = Some(attempt.clone());
+        server.end(Link::Held);
+        assert!(attempt.stop.load(Ordering::SeqCst), "its ssh ends");
+        server.answered(Err(StartError::Ended(ended(DROP))), "build-box", now);
+        for wait in [0, 1, 3600] {
+            let later = now + Duration::from_secs(wait);
+            assert!(!server.look(true, later) && !server.is_due(later));
+            assert_eq!(server.link, Link::Held);
+        }
+    }
+
+    #[test]
+    fn a_drop_is_tried_again_and_a_refused_login_is_not() {
+        let (mut server, now) = (server(), Instant::now());
+        server.dropped(&ended(DROP), now);
+        assert!(!server.is_due(now) && server.is_due(now + Duration::from_secs(2)));
+        // A try by itself that finds the network still down waits longer.
+        let by_itself = || Some(Arc::new(Attempt { automatic: true, ..Attempt::default() }));
+        server.attempt = by_itself();
+        server.answered(Err(StartError::Ended(ended(DROP))), "build-box", now);
+        assert!(!server.is_due(now + Duration::from_secs(2)));
+        assert!(server.is_due(now + Duration::from_secs(4)));
+        server.attempt = by_itself();
+        server.answered(Err(StartError::Ended(ended(REFUSED))), "build-box", now);
+        assert_eq!(server.link, Link::Failed(REFUSED.into()));
+        assert!(!server.is_due(now + Duration::from_secs(3600)));
+        // And the first try, by hand, says at once why it failed.
+        server.attempt = Some(Arc::default());
+        server.answered(Err(StartError::Ended(ended(DROP))), "build-box", now);
+        assert_eq!(server.link, Link::Failed(DROP.into()));
+    }
+
+    /// Only a try by hand may ask. One that finds nobody to ask says so; one the user cancelled is no
+    /// failure.
+    #[test]
+    fn a_question_without_an_answer_ends_the_try() {
+        let user = |answer: Option<&'static str>| -> Option<Prompter> {
+            Some(Arc::new(move |_: &str, _: &str| answer.map(str::to_owned)))
+        };
+        let cases = [
+            (None, None, Link::Failed(LOGIN_NEEDED.into())),
+            (user(None), None, Link::Off),
+            (user(Some("yes")), Some("yes"), Link::Failed(REFUSED.into())),
+        ];
+        for (by_hand, answer, link) in cases {
+            let mut server = server();
+            let automatic = by_hand.is_none();
+            let attempt = Arc::new(Attempt { automatic, ..Attempt::default() });
+            let ask = attempt.prompter(by_hand);
+            assert_eq!(ask("Touch your key", "none"), answer.map(str::to_owned));
+            assert!(!attempt.stop.load(Ordering::SeqCst), "a notice needs no answer");
+            assert_eq!(ask("Password:", "").as_deref(), answer);
+            assert_eq!(attempt.stop.load(Ordering::SeqCst), answer.is_none());
+            server.attempt = Some(attempt);
+            server.answered(Err(StartError::Ended(ended(REFUSED))), "build-box", Instant::now());
+            assert_eq!(server.link, link);
+        }
+    }
+
+    #[test]
+    fn what_nothing_needs_ends_after_a_minute() {
+        let (mut server, now) = (server(), Instant::now());
+        let at = |secs| now + Duration::from_secs(secs);
+        server.link = Link::On;
+        assert!(!server.look(false, at(0)) && !server.look(false, at(50)));
+        // Something on it was opened again meanwhile.
+        assert!(!server.look(true, at(55)));
+        assert!(!server.look(false, at(60)) && !server.look(false, at(119)));
+        assert!(server.look(false, at(120)));
+        assert_eq!(server.link, Link::Off);
+        // A line that says why there is none stays.
+        server.link = Link::Failed("No".into());
+        assert!(!server.look(false, at(9_000)));
+    }
+
+    #[test]
+    fn git_without_a_connection_says_that_it_is_lost() {
+        let answer = server().git.resolve_root("/srv/app");
+        assert_eq!(answer, Err(trunkr_git::service::NoRoot::Unknown));
+    }
+}
