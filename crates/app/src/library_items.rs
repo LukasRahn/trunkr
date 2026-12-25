@@ -366,7 +366,7 @@ pub fn skills_folder(data: &Path, all: usize, chosen: &[Installed]) -> Option<Pa
     let there: Vec<&Installed> = chosen.iter().filter(|s| s.folder(data).is_dir()).collect();
     let set = items::set_dir(data, &there);
     if there.is_empty() || set.is_dir() {
-        return Some(set).filter(|_| !there.is_empty());
+        return (!there.is_empty()).then_some(set);
     }
     let staging = beside(&set, PART);
     let _placing = placing();

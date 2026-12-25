@@ -926,8 +926,8 @@ impl Gh {
         self.over(&pull.repository, &["pr", "ready", &pull.number.to_string()])
     }
 
-    /// Merges it as it was shown: GitHub refuses when the branch moved since. When gh fails, or gives no
-    /// answer, it may be merged all the same.
+    /// Merges it as it was shown: GitHub refuses when the branch moved since. When gh fails, or
+    /// gives no answer, it may be merged all the same.
     pub fn merge(&self, pull: &PullRequest, way: Way) -> Result<(), Trouble> {
         let (number, head) =
             (pull.number.to_string(), format!("--match-head-commit={}", pull.head));

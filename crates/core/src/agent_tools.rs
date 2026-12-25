@@ -1229,11 +1229,11 @@ pub const ALLOW_ALL: &str = "agentToolsAllowAll";
 /// through.
 pub const ALLOWED: &str = "agentToolsAllowed";
 /// The tools a setting can let through without a card (#621), `open_url` for what
-/// [`opens_on_allow`] only. What else asks always does: it logs in over SSH with what Trunkr keeps (#510: `ssh_run`), it lasts, reaches the user's other
-/// devices with the next sync and logs in (`add_port_forward`, #690; `add_ssh_profile` names a
-/// server for every later login, #706), or it ends a session that is
-/// not the agent's (`close_pane` on a pane it did not start, #627; `stop_port_forward` on a
-/// forward it did not switch on, #667); [`ALLOW_ALONE`] and what of
+/// [`opens_on_allow`] only. What else asks always does: it logs in over SSH with what Trunkr keeps
+/// (#510: `ssh_run`), it lasts, reaches the user's other devices with the next sync and logs in
+/// (`add_port_forward`, #690; `add_ssh_profile` names a server for every later login, #706), or it
+/// ends a session that is not the agent's (`close_pane` on a pane it did not start, #627;
+/// `stop_port_forward` on a forward it did not switch on, #667); [`ALLOW_ALONE`] and what of
 /// [`SSH_ON_SEAL`] logs in but for their own sealed Allow.
 pub const ALLOWABLE: [&str; 9] = [
     OPEN_FOLDER,
@@ -1728,9 +1728,9 @@ fn plain_name_char(c: char) -> bool {
 pub const MAX_ADDRESS: usize = 500;
 
 /// `open_url`'s address, as the browser pane's address bar takes it (a bare `localhost:5173` gets
-/// `http://`), in its canonical form; never words to search for. Or an HTML file's path or `file:` address (#691), as its
-/// `file:` address once found on the disk; `wide`: the folders never served whole
-/// ([`html_file`]).
+/// `http://`), in its canonical form; never words to search for. Or an HTML file's path or `file:`
+/// address (#691), as its `file:` address once found on the disk; `wide`: the folders never served
+/// whole ([`html_file`]).
 pub fn open_url_arg(args: &Value, wide: &[PathBuf]) -> Result<String, String> {
     let raw = args.get("url").and_then(Value::as_str).unwrap_or_default();
     // An HTML file (#691): its `file:` address as the disk resolves it, which the card shows.

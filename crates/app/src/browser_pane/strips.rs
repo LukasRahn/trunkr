@@ -1,7 +1,7 @@
 //! The strips under a browser pane's bar, each one line on the bar's ground: what the page asks,
-//! the pop-up it did not get, the element to pick ([`super::pick`]), "Find on page" and its downloads. They are the app's own drawing,
-//! never over the page's, so a page cannot paint one; and they take no more of a small pane than
-//! leaves the page [`STAGE_LEAST`].
+//! the pop-up it did not get, the element to pick ([`super::pick`]), "Find on page" and its
+//! downloads. They are the app's own drawing, never over the page's, so a page cannot paint one;
+//! and they take no more of a small pane than leaves the page [`STAGE_LEAST`].
 
 use trunkr_ui::plain_font;
 

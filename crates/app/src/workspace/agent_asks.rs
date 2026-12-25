@@ -629,9 +629,9 @@ const TOOLS_NOTE: &str = "Tools in without_card run at once, as the user allowed
     close_pane or stop_port_forward reaches a pane or forward you did not start, or a pane the \
     user typed into or kept. ssh_run asks once per server while this pane is open; \
     test_ssh_profile asks each time unless ssh_run is allowed there. send_to_pane asks for a pane \
-    you did not start, or one whose user gave it a task of their own. read_page and page_picture need no card for an \
-    HTML file or a page of this computer the user opened on your card. Tools in neither list need \
-    no answer.";
+    you did not start, or one whose user gave it a task of their own. read_page and page_picture \
+    need no card for an HTML file or a page of this computer the user opened on your card. Tools \
+    in neither list need no answer.";
 
 /// Whether `card` goes through only on its tool's own Allow as Settings' confirm sealed it: a
 /// tool of `ALLOW_ALONE` (#641), or any call that logs in over SSH (#663), a value in a file the
@@ -712,8 +712,8 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
 /// Whether `card` goes when its pane starts again (`forget_started`): the old session's card for
 /// an SSH server, a pane it reads back or an entry it adds (#724), a saved tab it creates or opens
 /// or a forward it switches on (#740), whose click would hold for the new one, and a page or a
-/// picture of the window nobody is left to look at (#1025). Every card is named, no `_`: a new one says here
-/// whether it stays (#865).
+/// picture of the window nobody is left to look at (#1025). Every card is named, no `_`: a new one
+/// says here whether it stays (#865).
 fn session_bound(card: &Card) -> bool {
     match card {
         Card::SshRun(_)
@@ -6904,6 +6904,13 @@ pub(super) mod tests {
         let says: (&[&str], _) = (&[log], Some(b"png".as_slice()));
         clicked.update(cx, |p, cx| p.on_test_page(first, says, cx));
         allowed.update(cx, |p, cx| p.on_test_page(second, says, cx));
+
+        // The user reads the page's title, an agent only its pane's name.
+        let shown = cx.update(|_, cx| view.read(cx).pane_label(ids[0], cx));
+        assert!(shown.starts_with("Shop"), "{shown}");
+        let context = done(&view, |reply| ToolRequest::GetContext { pane: 1, reply }, cx).text;
+        assert!(names.iter().all(|name| context.contains(name)), "{context}");
+        assert!(!context.contains("Shop") && !context.contains(":5173"), "{context}");
 
         // Its own page, at once, with its secrets left out.
         let said = done(&view, see(1, named(0), false), cx);

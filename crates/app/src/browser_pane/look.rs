@@ -217,6 +217,7 @@ impl BrowserPane {
         });
         self.asked = None;
         self.seen.page_came();
+        self.shown.title = "Shop".into();
         self.page_went(url.to_owned(), cx);
     }
 }
