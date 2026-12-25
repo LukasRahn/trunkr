@@ -15,7 +15,8 @@ use trunkr_core::session::Conversation;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_git::agent_folder::checkout_of;
 use trunkr_pulse::agent_session::{
-    Say, Thread, TranscriptCheck, resume_lines, resume_sessions_on, session_transcript_exists,
+    Say, Thread, TranscriptCheck, kept_for, resume_lines, resume_sessions_on,
+    session_transcript_exists,
 };
 use trunkr_pulse::{Agent, codex};
 
@@ -25,6 +26,9 @@ use crate::launch::Launch;
 /// those would be.
 pub struct Resumes {
     sessions: HashMap<PaneId, Thread>,
+    /// The worktree a pane's agent was in that is gone by now: Claude Code finds what it kept for
+    /// that one from the project's own folder too.
+    left: HashMap<PaneId, String>,
     accounts: Vec<Value>,
     trunkr_home: PathBuf,
     system_dir: PathBuf,
@@ -34,9 +38,14 @@ pub struct Resumes {
 }
 
 impl Resumes {
-    /// For the restored `sessions`, under the user's setting; nothing resumes without it, or
-    /// where the app cannot tell where Claude Code keeps its sessions.
-    pub fn plan(config: &Config, sessions: HashMap<PaneId, Conversation>) -> Option<Resumes> {
+    /// For the restored `sessions` of panes that `left` a worktree since
+    /// ([`trunkr_core::session::Restored::leave_gone`]) or did not, under the user's setting; nothing
+    /// resumes without it, or where the app cannot tell where Claude Code keeps its sessions.
+    pub fn plan(
+        config: &Config,
+        sessions: HashMap<PaneId, Conversation>,
+        left: HashMap<PaneId, String>,
+    ) -> Option<Resumes> {
         if !resume_sessions_on(config.get("settings")) {
             return None;
         }
@@ -46,6 +55,7 @@ impl Resumes {
         };
         Some(Resumes {
             sessions: sessions.into_iter().filter_map(thread).collect(),
+            left,
             accounts: accounts.cloned().unwrap_or_default(),
             trunkr_home: trunkr_config::paths::trunkr_home()?,
             system_dir: crate::pulse::claude_dir()?,
@@ -71,7 +81,7 @@ impl Resumes {
             return None;
         }
         let there = match thread.agent {
-            Agent::Claude => self.claude_finds(&thread.id, pane, launch),
+            Agent::Claude => self.claude_finds(id, &thread.id, pane, launch),
             Agent::Codex => codex::has_thread(self.codex_home(launch), &thread.id),
             // One database for all accounts; only OpenCode reads it.
             Agent::OpenCode => true,
@@ -89,10 +99,10 @@ impl Resumes {
         named.and_then(|(_, dir)| dir.as_deref()).map_or(&self.codex_dir, Path::new)
     }
 
-    /// Whether Claude Code would find session `sid`; it looks for it by the folder `launch`'s shell
-    /// starts in, in a linked worktree by its main checkout too: a session that went into the
-    /// worktree may be kept there.
-    fn claude_finds(&self, sid: &str, pane: &PaneLaunch, launch: &Launch) -> bool {
+    /// Whether Claude Code would find session `sid` of pane `id`; it looks for it by the folder
+    /// `launch`'s shell starts in, in a linked worktree by its main checkout too: a session that went
+    /// into the worktree may be kept there. And by the worktree the pane left.
+    fn claude_finds(&self, id: PaneId, sid: &str, pane: &PaneLaunch, launch: &Launch) -> bool {
         let Some(cwd) = launch.spec.cwd.to_str() else { return false };
         let check = TranscriptCheck {
             accounts: &self.accounts,
@@ -104,7 +114,8 @@ impl Resumes {
         let there =
             |cwd: &str| session_transcript_exists(sid, pane.account.as_deref(), cwd, &check);
         let main = || checkout_of(cwd).is_some_and(|main| main.to_str().is_some_and(there));
-        there(cwd) || main()
+        let gone = |folder: &String| kept_for(sid, pane.account.as_deref(), folder, &check);
+        there(cwd) || main() || self.left.get(&id).is_some_and(gone)
     }
 }
 
@@ -139,6 +150,7 @@ mod tests {
                 (3, thread(Agent::Codex)),
                 (4, thread(Agent::OpenCode)),
             ]),
+            left: HashMap::new(),
             accounts: vec![json!({"id": "acc-1", "kind": "login"})],
             trunkr_home: tmp.path().join("trunkr-home"),
             system_dir: system,
@@ -185,6 +197,20 @@ mod tests {
         let mut own = launch(&m.project, &["claude --model opus"]);
         assert!(m.resumes.apply(1, &pane(), &mut own).is_some());
         assert_eq!(own.lines, [format!("claude --model opus --resume {SID}")]);
+    }
+
+    /// The worktree a session went into is gone: Claude Code goes on with it in the project's folder.
+    #[test]
+    fn a_session_whose_worktree_is_gone_goes_on_where_it_came_from() {
+        let mut m = machine();
+        let shop = m.tmp.path().join("shop");
+        fs::create_dir_all(&shop).unwrap();
+        fs::remove_dir(&m.project).unwrap();
+        assert_eq!(m.resumes.apply(1, &pane(), &mut launch(&shop, &["claude"])), None);
+        m.resumes.left = HashMap::from([(1, m.project.to_string_lossy().into_owned())]);
+        let mut back = launch(&shop, &["claude"]);
+        assert!(m.resumes.apply(1, &pane(), &mut back).is_some());
+        assert_eq!(back.lines, [format!("claude --resume {SID}")]);
     }
 
     /// Codex by the conversation's file in the folder the pane's account names, OpenCode always: its

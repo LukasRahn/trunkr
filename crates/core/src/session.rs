@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::js::js_truthy;
-use crate::layout::{PaneId, pane_of};
+use crate::layout::{PaneId, pane_of, panes};
 use crate::path_links::{effective_path, is_under, reroot_tree, ws_link_key};
 use crate::projects::Place;
 use crate::tree::{Node, all_leaf_ids, all_leaves, map_leaves, normalize_tree};
@@ -92,8 +92,10 @@ pub struct Restored {
 impl Restored {
     /// A tab that its agent took along into a worktree which is gone by now (`there`: a folder is on
     /// the disk) is back where it came from. Its shell would start in the home folder instead, where
-    /// no agent finds the conversation again.
-    pub fn leave_gone(&mut self, there: impl Fn(&str) -> bool) {
+    /// no agent finds the conversation again. Which worktree each of its panes was in: that one's
+    /// name is still where Claude Code keeps the conversation.
+    pub fn leave_gone(&mut self, there: impl Fn(&str) -> bool) -> HashMap<PaneId, String> {
+        let mut left = HashMap::new();
         for tab in &mut self.tabs {
             let Some(Place { project, folder, from: Some(from) }) = &tab.place else { continue };
             if !there(folder) && there(from) {
@@ -103,9 +105,11 @@ impl Restored {
                         leaf.insert("cwd".into(), from.as_str().into());
                     }
                 });
+                left.extend(panes(&tab.tree).into_iter().map(|pane| (pane, folder.clone())));
                 tab.place = Some(Place::here(project, from));
             }
         }
+        left
     }
 }
 
@@ -240,9 +244,10 @@ mod tests {
         let config = config(json!({"lastLayout": snapshot(&[placed, own], 0)}));
         let mut restored = restore(&config).unwrap();
         let as_saved = restored.clone();
-        restored.leave_gone(|_| true);
+        assert!(restored.leave_gone(|_| true).is_empty());
         assert_eq!(restored, as_saved);
-        restored.leave_gone(|folder| folder == shop);
+        let left = restored.leave_gone(|folder| folder == shop);
+        assert_eq!(left, HashMap::from([(1, fix.to_owned())]));
         assert_eq!(restored.tabs[0].tree["cwd"], shop);
         let place = restored.tabs[0].place.as_ref().map(Place::to_json);
         assert_eq!(place, Some(Place::here(shop, shop).to_json()));

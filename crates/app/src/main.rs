@@ -629,9 +629,7 @@ fn main() {
     // The gallery shows no terminal, so it starts no shell.
     let start = (!options.gallery).then(|| {
         let mut saved = own_session.then(|| session::restore(&config.config)).flatten();
-        if let Some(saved) = &mut saved {
-            saved.leave_gone(|folder| Path::new(folder).is_dir());
-        }
+        let left = saved.as_mut().map(|s| s.leave_gone(|folder| Path::new(folder).is_dir()));
         // As this device connects with them: its own SSH key files (#569).
         let settings = config.config.get("settings");
         let profiles = config.config.get("sshProfiles").and_then(|p| p.as_array());
@@ -640,8 +638,9 @@ fn main() {
             .flatten()
             .map(|p| trunkr_core::ssh::with_device_key(p, settings))
             .collect();
-        let resumes =
-            saved.as_ref().and_then(|s| resume::Resumes::plan(&config.config, s.sessions.clone()));
+        let resumes = saved.as_ref().and_then(|s| {
+            resume::Resumes::plan(&config.config, s.sessions.clone(), left.unwrap_or_default())
+        });
         let start = (&launcher, profiles.as_slice(), resumes.as_ref(), &config.config);
         start_panes(saved, options.panes as PaneId, &own, start, palette)
     });

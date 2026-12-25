@@ -340,12 +340,17 @@ pub fn session_transcript_exists(
     cwd: &str,
     check: &TranscriptCheck,
 ) -> bool {
-    if !is_session_id(sid) || cwd.is_empty() {
+    let spawn = resolve_spawn_cwd(Some(Path::new(cwd)), Path::is_dir, check.home);
+    !cwd.is_empty() && kept_for(sid, account, &spawn.to_string_lossy(), check)
+}
+
+/// Whether Claude Code keeps session `sid` under the name of `folder`, which may be gone.
+pub fn kept_for(sid: &str, account: Option<&str>, folder: &str, check: &TranscriptCheck) -> bool {
+    if !is_session_id(sid) {
         return false;
     }
     let Some(root) = check.profile_root(account) else { return false };
-    let spawn = resolve_spawn_cwd(Some(Path::new(cwd)), Path::is_dir, check.home);
-    let project = mangle_project_dir(&spawn.to_string_lossy());
+    let project = mangle_project_dir(folder);
     if project.is_empty() {
         return false;
     }
