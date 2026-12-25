@@ -16,21 +16,41 @@ const ENTRIES: [&str; 6] = ["cli", "index", "main", "bin", "start", "run"];
 /// Programs a shell starts without the user: a console's own host.
 const HOSTS: [&str; 3] = ["conhost", "openconsole", "wslhost"];
 
+/// Shells that take the command to run as one argument after `-c`.
+const SHELLS: [&str; 6] = ["bash", "sh", "zsh", "dash", "ksh", "fish"];
+/// What stands before the command a shell was given, and is not it: where it runs, and with what.
+const BEFORE: [&str; 11] =
+    ["cd", "chdir", "pushd", "set-location", "sl", "set", "export", "source", ".", "chcp", "title"];
+/// Words that only start the command behind them.
+const STARTS: [&str; 3] = ["call", "exec", "command"];
+/// How many shells deep a command is looked for.
+const DEPTH: u8 = 3;
+
 /// The name of the program with these arguments, its own path or name the first. `None` for one that
-/// has none to show.
+/// has none to show. A shell that was started for one command is that command.
 pub fn command_name(args: &[String]) -> Option<String> {
+    name_within(args, DEPTH)
+}
+
+fn name_within(args: &[String], depth: u8) -> Option<String> {
     let (first, rest) = args.split_first()?;
     let program = program_name(first)?;
     let lower = program.to_lowercase();
     if HOSTS.contains(&lower.as_str()) {
         return None;
     }
-    // A batch file, which the console's own interpreter runs.
-    if lower == "cmd"
-        && let Some(at) = rest.iter().position(|arg| arg.eq_ignore_ascii_case("/c"))
-        && let Some((batch, rest)) = batch_file(&rest[at + 1..].join(" "))
-    {
-        return named(&batch, rest.split_whitespace());
+    if let Some(line) = given_command(&lower, rest) {
+        // A program by its path, a batch file mostly, which the console's own interpreter runs: that
+        // may hold blanks, which nothing quotes any more.
+        if !SHELLS.contains(&lower.as_str())
+            && let Some((file, rest)) = file_at(&line)
+        {
+            return named(&file, rest.split_whitespace());
+        }
+        let inner = depth.checked_sub(1).and_then(|depth| {
+            commands_in(&line).iter().find_map(|command| name_within(command, depth))
+        });
+        return inner.or(Some(program));
     }
     if RUNNERS.contains(&lower.as_str())
         && let Some((script, rest)) = rest.split_first()
@@ -39,6 +59,81 @@ pub fn command_name(args: &[String]) -> Option<String> {
         return named(&script, rest.iter().map(String::as_str));
     }
     named(&program, rest.iter().map(String::as_str))
+}
+
+/// The command that shell `shell` was started for with these arguments.
+fn given_command(shell: &str, args: &[String]) -> Option<String> {
+    let is = |arg: &String, of: &dyn Fn(&str) -> bool| of(&arg.to_ascii_lowercase());
+    let after = |of: &dyn Fn(&str) -> bool| args.iter().position(|arg| is(arg, of)).map(|i| i + 1);
+    match shell {
+        "cmd" => after(&|arg| arg == "/c").map(|at| args[at..].join(" ")),
+        // It takes any beginning of an option's name.
+        "powershell" | "pwsh" => {
+            let at = after(&|arg| arg.len() > 1 && "-command".starts_with(arg))?;
+            Some(args[at..].join(" "))
+        }
+        // "-lc" too; what follows the command is its own arguments.
+        _ if SHELLS.contains(&shell) => {
+            let short = |arg: &str| {
+                let letters = arg.strip_prefix('-').unwrap_or_default();
+                letters.ends_with('c') && letters.chars().all(|c| c.is_ascii_alphabetic())
+            };
+            args.get(after(&short)?).cloned()
+        }
+        _ => None,
+    }
+}
+
+/// The commands of a shell's `line`, each in its words, without those that only lead to the next
+/// ([`BEFORE`]) and without the variables set for one. None of a line that says more than words,
+/// quotes and signs between commands (an escape, a command in a command): what a value ends with
+/// there could be taken for a program.
+fn commands_in(line: &str) -> Vec<Vec<String>> {
+    let mut commands = vec![Vec::new()];
+    let (mut word, mut begun, mut quote) = (String::new(), false, None);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied().unwrap_or('x');
+        if "`(^".contains(c) || c == '\\' && (next.is_whitespace() || "\"'&|;".contains(next)) {
+            return Vec::new();
+        }
+        let parts = quote.is_none() && "&|;\n".contains(c);
+        match quote {
+            Some(open) if c == open => quote = None,
+            None if c == '"' || c == '\'' => (quote, begun) = (Some(c), true),
+            None if parts || c.is_whitespace() => {
+                if std::mem::take(&mut begun) {
+                    commands.last_mut().unwrap().push(std::mem::take(&mut word));
+                }
+            }
+            _ => {
+                begun = true;
+                word.push(c);
+            }
+        }
+        if parts {
+            commands.push(Vec::new());
+        }
+    }
+    if quote.is_some() {
+        return Vec::new();
+    }
+    if begun {
+        commands.last_mut().unwrap().push(word);
+    }
+    let is = |word: &str, of: &[&str]| of.contains(&word.to_lowercase().as_str());
+    let sets = |word: &str| {
+        let name = word.split_once('=').map_or("", |(name, _)| name);
+        !name.is_empty() && name.chars().all(|c| c == '_' || c.is_alphanumeric())
+    };
+    for command in &mut commands {
+        let lead = command.iter().take_while(|word| sets(word) || is(word, &STARTS)).count();
+        command.drain(..lead);
+    }
+    // PowerShell sets a variable with a command of its own.
+    let runs = |first: &String| !first.starts_with('$') && !is(first, &BEFORE);
+    commands.retain(|command| command.first().is_some_and(runs));
+    commands
 }
 
 fn named<'a>(program: &str, rest: impl Iterator<Item = &'a str>) -> Option<String> {
@@ -90,11 +185,14 @@ fn program_name(path: &str) -> Option<String> {
     fits.then(|| name.to_owned())
 }
 
-/// The batch file that `line` begins with, and what follows it.
-fn batch_file(line: &str) -> Option<(String, String)> {
+/// The program that `line` begins with by its file, and what follows it.
+fn file_at(line: &str) -> Option<(String, String)> {
     let line = line.replace('"', "");
+    let line = line.trim_start_matches(['&', ' ']);
     let lower = line.to_ascii_lowercase();
-    let end = [".cmd", ".bat"].iter().filter_map(|ext| Some(lower.find(ext)? + ext.len())).min()?;
+    let ends = [".cmd", ".bat", ".exe"].iter().filter_map(|e| Some(lower.find(e)? + e.len()));
+    let end =
+        ends.min().filter(|&end| lower[end..].chars().next().is_none_or(char::is_whitespace))?;
     Some((program_name(&line[..end])?, line[end..].to_owned()))
 }
 
@@ -224,6 +322,23 @@ mod tests {
             (&["git", "switch", "feature/login"], "git switch feature/login"),
             (&["cmd.exe", "/d", "/c", r"C:\My tools\gradlew.bat build -x lint"], "gradlew build"),
             (&["cmd", "/k"], "cmd"),
+            (&["cmd", "/c", "npm", "run", "dev"], "npm run dev"),
+            (&["cmd.exe", "/d", "/s", "/c", "npm run dev -- --port 3"], "npm run dev"),
+            (&["cmd", "/c", "cd web && call npm run dev"], "npm run dev"),
+            (&["npm.cmd", "run", "dev"], "npm run dev"),
+            (&["cmd", "/c", "npx.cmd vite"], "npx vite"),
+            (&["powershell", "-NoProfile", "-Command", "npm", "test"], "npm test"),
+            (&["pwsh.exe", "-c", "$env:CI='1'; & npm test"], "npm test"),
+            (&["bash", "-c", "npm test"], "npm test"),
+            (&["bash", "-lc", "PORT=3 exec npm run dev", "x"], "npm run dev"),
+            (&["sh", "-c", "bash -c 'cargo test'"], "cargo test"),
+            (&["bash", "build.sh"], "bash build.sh"),
+            (
+                &["powershell", "-Command", r"& C:\Program Files\nodejs\npm.cmd run dev"],
+                "npm run dev",
+            ),
+            (&["cmd", "/c", "C:\\My tools\\serve.exe", "--port", "3"], "serve"),
+            (&["bash", "-c", "cd web"], "bash"),
             (&["npm", "run", "build:e2e-x64"], "npm run"),
             (&["npm", "run", "build:dev"], "npm run build:dev"),
             (&["helm", "k8s-x86_64"], "helm k8s-x86_64"),
@@ -255,6 +370,22 @@ mod tests {
             &["deploy", "admin:hunter2"],
         ] {
             assert_eq!(name(args).as_deref(), Some("deploy"), "{args:?}");
+        }
+        // Nor of what a shell was given to run.
+        for (args, want) in [
+            (&["bash", "-c", "deploy --password hunter2"][..], "deploy"),
+            (&["bash", "-c", "PASS='my hunter2 word' deploy s3cr3t"], "deploy"),
+            (&["bash", "-c", "TOKEN=\"a b\" deploy ghp_16C7e42F292c6912E7710c838347"], "deploy"),
+            (&["bash", "-c", "PASS='hunter2 deploy"], "bash"),
+            (&["bash", "-c", "PASS=my\\ hunter2 deploy"], "bash"),
+            (&["bash", "-c", "PASS=\"a\\\" hunter2 b\" deploy"], "bash"),
+            (&["bash", "-c", "PASS=$(vault read hunter2) deploy"], "bash"),
+            (&["cmd", "/c", "set P=a^&hunter2&deploy"], "cmd"),
+            (&["cmd", "/c", "set TOKEN=abc&& deploy user:pw@host"], "deploy"),
+            (&["powershell", "-Command", "$env:TOKEN = 'hunter2'; deploy"], "deploy"),
+            (&["powershell", "-EncodedCommand", "aHVudGVyMg=="], "powershell"),
+        ] {
+            assert_eq!(name(args).as_deref(), Some(want), "{args:?}");
         }
         assert_eq!(name(&["vault", "login", "hunter2"]).as_deref(), Some("vault login"));
         assert_eq!(name(&["sshpass", "hunter2", "ssh"]).as_deref(), Some("sshpass"));
