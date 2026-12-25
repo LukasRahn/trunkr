@@ -25,15 +25,16 @@ use url::Url;
 
 use crate::agent_tools::{HELPER_VAR, Outcome, PLUGIN, SOCK_VAR, TOKEN_VAR};
 use crate::browser_pane::is_local_url;
+use crate::library_scope::{ForProjects, PROJECTS, Scope};
 use crate::names;
 use crate::shell::find_in_path;
 
 /// `settings.mcpServers`: the servers installed on this device, never synced.
 pub const KEY: &str = "mcpServers";
 
-/// `settings.mcpWorkspaces` (#631): which of the installed servers a saved workspace's agents
-/// get, by the workspace's id. This device's, as the servers are; a workspace without an entry
-/// gets every server that is switched on.
+/// `settings.mcpWorkspaces`: which of the installed servers a saved workspace's agents get, by
+/// the workspace's id, as it was kept before a server had its own [`Scope`]. Only read ([`servers`]):
+/// the first change in the Library puts it into the servers and removes it.
 pub const WORKSPACES_KEY: &str = "mcpWorkspaces";
 
 /// The helper's first argument that makes it a library server's launcher: `--mcp-run <id>`. Two
@@ -106,6 +107,8 @@ pub struct Server {
     pub on: bool,
     /// The catalog entry it was installed from.
     pub catalog: Option<String>,
+    /// Which agents and projects get it.
+    pub scope: Scope,
 }
 
 /// Whether `id` can name a server: lowercase letters, digits and dashes, a letter or digit
@@ -337,7 +340,7 @@ impl Server {
         };
         let on = v.get("on").and_then(Value::as_bool).unwrap_or(true);
         let catalog = text(v, "catalog").filter(|c| valid_id(c)).map(str::to_owned);
-        Some(Server { id, name, run, on, catalog })
+        Some(Server { id, name, run, on, catalog, scope: Scope::from_json(v) })
     }
 
     /// The server for the config.
@@ -367,6 +370,7 @@ impl Server {
         if let Some(catalog) = &self.catalog {
             out.insert("catalog".into(), json!(catalog));
         }
+        self.scope.put(&mut out);
         Value::Object(out)
     }
 
@@ -392,14 +396,25 @@ fn stored(settings: Option<&Value>) -> &[Value] {
 }
 
 /// The servers installed here, as `settings` has them, in its order. One that is out of shape,
-/// or whose id an earlier one has, is left out: it never runs.
+/// or whose id an earlier one has, is left out: it never runs. One without projects of its own
+/// has the ones the workspaces' choices left it ([`WORKSPACES_KEY`]).
 pub fn servers(settings: Option<&Value>) -> Vec<Server> {
     let list = stored(settings);
+    let choices = workspace_choices(settings);
     let mut seen = HashSet::new();
-    list.iter()
-        .filter_map(|v| Server::from_json(v, list))
-        .filter(|s| seen.insert(s.id.clone()))
-        .collect()
+    let server = |v: &Value| {
+        let mut server = Server::from_json(v, list)?;
+        if v.get(PROJECTS).is_none() {
+            let without = choices.iter().filter(|(_, chosen)| !chosen.contains(&server.id));
+            let without = without.map(|(id, _)| (*id).to_owned());
+            // `agentsOff` out of shape has closed it already.
+            if let ForProjects::AllBut(but) = &mut server.scope.projects {
+                but.extend(without);
+            }
+        }
+        Some(server)
+    };
+    list.iter().filter_map(server).filter(|s| seen.insert(s.id.clone())).collect()
 }
 
 /// `servers` for the config ([`KEY`]).
@@ -407,34 +422,21 @@ pub fn to_setting(servers: &[Server]) -> Value {
     Value::Array(servers.iter().map(Server::to_json).collect())
 }
 
-/// The servers workspace `id` chose for its agents, as `settings` has them; `None`: no choice,
-/// every server that is switched on.
-pub fn workspace_choice(settings: Option<&Value>, id: &str) -> Option<Vec<String>> {
-    let list = settings?.get(WORKSPACES_KEY)?.get(id)?.as_array()?;
-    let ids = list.iter().filter_map(Value::as_str);
-    Some(ids.map(|id| id_beside_own(id, stored(settings))).filter(|id| valid_id(id)).collect())
-}
-
-/// [`WORKSPACES_KEY`] with workspace `id`'s choice set to `choice` (`None`: no choice any more).
-pub fn with_workspace_choice(
-    settings: Option<&Value>,
-    id: &str,
-    choice: Option<&[String]>,
-) -> Value {
-    let now = settings.and_then(|s| s.get(WORKSPACES_KEY)).and_then(Value::as_object);
-    let mut all = now.cloned().unwrap_or_default();
-    match choice {
-        Some(choice) => all.insert(id.to_owned(), json!(choice)),
-        None => all.shift_remove(id),
+/// Each workspace that chose its servers, and the ones it chose ([`WORKSPACES_KEY`]).
+fn workspace_choices(settings: Option<&Value>) -> Vec<(&str, Vec<String>)> {
+    let all = settings.and_then(|s| s.get(WORKSPACES_KEY)).and_then(Value::as_object);
+    let ids = |list: &Value| -> Option<Vec<String>> {
+        let ids = list.as_array()?.iter().filter_map(Value::as_str);
+        Some(ids.map(|id| id_beside_own(id, stored(settings))).collect())
     };
-    Value::Object(all)
+    all.into_iter().flatten().filter_map(|(id, list)| Some((id.as_str(), ids(list)?))).collect()
 }
 
-/// The servers a pane gets whose workspace chose `choice`: every one without a choice, else the
-/// ones it names, in the library's order. A name of a server that is gone names nothing.
-pub fn chosen(servers: &[Server], choice: Option<&[String]>) -> Vec<Server> {
-    let Some(choice) = choice else { return servers.to_vec() };
-    servers.iter().filter(|s| choice.contains(&s.id)).cloned().collect()
+/// `settings` with `servers` in place of the ones it has. Their scopes hold all that the
+/// workspaces' choices said, so those go.
+pub fn put_servers(settings: &mut Map<String, Value>, servers: &[Server]) {
+    settings.insert(KEY.into(), to_setting(servers));
+    settings.shift_remove(WORKSPACES_KEY);
 }
 
 /// `base` as an id no server in `taken` has: itself, else with `-2`, `-3`, … after it.
@@ -723,7 +725,7 @@ impl Planned {
                 Run::Program { command, args, env, secrets }
             }
         };
-        Ok(Server { id, name, run, on: true, catalog })
+        Ok(Server { id, name, run, on: true, catalog, scope: Scope::default() })
     }
 }
 
@@ -871,7 +873,7 @@ pub fn edit_entry<'a>(catalog: &'a Catalog, server: &Server) -> Option<&'a Entry
 }
 
 /// `server` as an edit of its install from `entry` leaves it: `values` as [`plan`] takes them,
-/// except that a key left empty stays as it is stored. Its id, name and switch stay.
+/// except that a key left empty stays as it is stored. Its id, name, switch and scope stay.
 pub fn edited(
     entry: &Entry,
     values: &[(String, String)],
@@ -886,7 +888,7 @@ pub fn edited(
     let planned = plan_keeping(entry, values, &kept)?;
     let mut next =
         planned.server(server.id.clone(), server.name.clone(), server.catalog.clone(), seal)?;
-    next.on = server.on;
+    (next.on, next.scope) = (server.on, server.scope.clone());
     if let Run::Program { secrets, .. } = &mut next.run {
         // A key of the entry that was not typed again: the stored one, in its place.
         let asked = |key: &str| entry.inputs.iter().any(|i| i.secret && i.key == key);
@@ -925,8 +927,8 @@ pub fn edit_target(server: &Server) -> String {
     }
 }
 
-/// `server` as an edit in the custom dialog leaves it ([`custom`]'s fields): its id and switch
-/// stay, and with no variable entered the stored ones do too. It is no longer the catalog's.
+/// `server` as an edit in the custom dialog leaves it ([`custom`]'s fields): its id, switch and
+/// scope stay, and with no variable entered the stored ones do too. It is no longer the catalog's.
 pub fn custom_edited(
     server: &Server,
     name: &str,
@@ -936,7 +938,7 @@ pub fn custom_edited(
 ) -> Result<Server, String> {
     let (name, planned) = custom(name, target, env)?;
     let mut next = planned.server(server.id.clone(), name, None, seal)?;
-    next.on = server.on;
+    (next.on, next.scope) = (server.on, server.scope.clone());
     if let (true, Run::Program { env, secrets, .. }, Run::Program { env: had, secrets: kept, .. }) =
         (env.trim().is_empty(), &mut next.run, &server.run)
     {
@@ -1139,18 +1141,24 @@ pub fn spawn_args(id: &str) -> Value {
 
 /// What a helper asking for a server is told ([`SPAWN`]): the command, its arguments and its
 /// variables with the keys opened by `open`, as JSON; or, as an error, why it does not start (not
-/// installed any more, switched off, a key that cannot be read). `args`: [`spawn_args`]'.
+/// installed any more, switched off, not for this project, a key that cannot be read). `args`:
+/// [`spawn_args`]'; `project`: all ids of the project of the pane that asks.
 pub fn spawn_reply(
     servers: &[Server],
+    project: &[String],
     args: &Value,
     open: impl Fn(&str) -> Option<String>,
 ) -> Outcome {
     let id = text(args, "id").unwrap_or_default();
     let Some(server) = servers.iter().find(|s| s.id == id) else {
-        return Outcome::error("This server is not in Trunkr's MCP library any more.");
+        return Outcome::error("This server is not in Trunkr's Library any more.");
     };
     if !server.on {
-        return Outcome::error(format!("{} is switched off in Trunkr's MCP library.", server.name));
+        return Outcome::error(format!("{} is switched off in Trunkr's Library.", server.name));
+    }
+    if !server.scope.in_project(project) {
+        let name = &server.name;
+        return Outcome::error(format!("{name} is not for this project in Trunkr's Library."));
     }
     let Run::Program { command, args, env, secrets } = &server.run else {
         return Outcome::error(format!("{} is not a program.", server.name));
@@ -1163,7 +1171,7 @@ pub fn spawn_reply(
         let opened = open(sealed).and_then(|v| v.strip_prefix(SEAL_TAG).map(str::to_owned));
         let Some(value) = opened else {
             return Outcome::error(format!(
-                "Trunkr could not read the key {key} stored for {}: enter it again in Settings.",
+                "Trunkr could not read the key {key} stored for {}: enter it again in the Library.",
                 server.name
             ));
         };
@@ -1214,6 +1222,7 @@ mod tests {
             },
             on: true,
             catalog: Some(id.into()),
+            scope: Scope::default(),
         }
     }
 
@@ -1224,6 +1233,7 @@ mod tests {
             run: Run::Url(url.into()),
             on: true,
             catalog: None,
+            scope: Scope::default(),
         }
     }
 
@@ -1277,7 +1287,10 @@ mod tests {
         let ids = |s: &Value| servers(Some(s)).into_iter().map(|s| s.id).collect::<Vec<_>>();
         let now = stored(&[PLUGIN, ABOUT_SERVER, "git"]);
         assert_eq!(ids(&now), ["trunkr-1", "trunkr-about-1", "git"]);
-        let choice = |s: &Value| workspace_choice(Some(s), "w1").unwrap();
+        let choice = |s: &Value| {
+            let of_w1 = |s: &Server| s.scope.in_project(&["w1".into()]);
+            servers(Some(s)).into_iter().filter(of_w1).map(|s| s.id).collect::<Vec<_>>()
+        };
         assert_eq!(choice(&now), ["trunkr-1", "git"]);
         // Saved since, under the new ids.
         let mut saved = now.clone();
@@ -1286,7 +1299,7 @@ mod tests {
         // The number is taken: the next one.
         let taken = stored(&[PLUGIN, "trunkr-1"]);
         assert_eq!(ids(&taken), ["trunkr-2", "trunkr-1"]);
-        assert_eq!(choice(&taken), ["trunkr-2", "git"]);
+        assert_eq!(choice(&taken), ["trunkr-2"]);
         // The former names are free again.
         assert!(valid_id(crate::names::OLD_TOOLS_PLUGIN));
     }
@@ -1836,10 +1849,12 @@ mod tests {
     fn the_helper_hears_what_a_live_server_runs_with_its_keys_opened() {
         let mut off = program("off");
         off.on = false;
-        let list = [program("obsidian"), off, at("linear", "https://mcp.linear.app/mcp")];
+        let mut shop = program("shop");
+        shop.scope.projects = ForProjects::Only(["w1".to_owned()].into());
+        let list = [program("obsidian"), off, at("linear", "https://mcp.linear.app/mcp"), shop];
         let open =
             |sealed: &str| sealed.strip_prefix("sealed:").map(|k| format!("{SEAL_TAG}opened-{k}"));
-        let told = spawn_reply(&list, &spawn_args("obsidian"), open);
+        let told = spawn_reply(&list, &[], &spawn_args("obsidian"), open);
         assert!(!told.is_error, "{}", told.text);
         let spawn = parse_spawn(&told.text).unwrap();
         assert_eq!(spawn.command, "npx");
@@ -1853,17 +1868,24 @@ mod tests {
         );
         for (id, why) in [("gone", "not in"), ("off", "switched off"), ("linear", "not a program")]
         {
-            let told = spawn_reply(&list, &spawn_args(id), open);
+            let told = spawn_reply(&list, &[], &spawn_args(id), open);
             assert!(told.is_error && told.text.contains(why), "{id}: {}", told.text);
             assert_eq!(parse_spawn(&told.text), None);
         }
+        // Not outside its project.
+        let shop = |project: &[String]| spawn_reply(&list, project, &spawn_args("shop"), open);
+        assert!(!shop(&["w2".into(), "w1".into()]).is_error);
+        for project in [vec![], vec!["w2".to_owned()]] {
+            let told = shop(&project);
+            assert!(told.is_error && told.text.contains("not for this project"), "{}", told.text);
+        }
         // A key that cannot be read starts nothing, and the answer holds no sealed text.
-        let told = spawn_reply(&list, &spawn_args("obsidian"), |_| None);
+        let told = spawn_reply(&list, &[], &spawn_args("obsidian"), |_| None);
         assert!(told.is_error && told.text.contains("API_KEY") && !told.text.contains("sealed"));
-        assert!(spawn_reply(&list, &json!({}), open).is_error);
+        assert!(spawn_reply(&list, &[], &json!({}), open).is_error);
         // A value sealed for anything else, an SSH password an agent copied into the entry, opens
         // to no key: the answer does not hold it (#510).
-        let told = spawn_reply(&list, &spawn_args("obsidian"), |_| Some("hunter2".into()));
+        let told = spawn_reply(&list, &[], &spawn_args("obsidian"), |_| Some("hunter2".into()));
         assert!(told.is_error && !told.text.contains("hunter2"), "{}", told.text);
     }
 
@@ -1900,32 +1922,40 @@ mod tests {
         assert_eq!(needs("my-server"), None);
     }
 
-    /// #631: a workspace with a choice gets only the servers it names; one without, every one.
+    /// The choices saved workspaces made before a server had its own scope: read as the projects
+    /// that go without it, and the same servers for each project once they are saved.
     #[test]
-    fn a_workspace_gets_the_servers_it_chose_or_all_without_a_choice() {
+    fn a_workspaces_former_choice_reads_as_the_servers_projects_and_saves_the_same() {
         let list =
             [program("git"), program("obsidian"), at("linear", "https://mcp.linear.app/mcp")];
-        let ids =
-            |servers: Vec<Server>| -> Vec<String> { servers.into_iter().map(|s| s.id).collect() };
-        assert_eq!(ids(chosen(&list, None)), ["git", "obsidian", "linear"]);
-        let choice = ["linear".to_owned(), "git".to_owned(), "gone".to_owned()];
-        assert_eq!(ids(chosen(&list, Some(&choice))), ["git", "linear"], "the library's order");
-        assert_eq!(ids(chosen(&list, Some(&[]))), Vec::<String>::new(), "a choice of none");
-        // The setting: per workspace id, set and taken back.
-        assert_eq!(workspace_choice(None, "w1"), None);
-        let all = with_workspace_choice(None, "w1", Some(&choice[..2]));
-        let settings = json!({WORKSPACES_KEY: all});
-        assert_eq!(workspace_choice(Some(&settings), "w1"), Some(choice[..2].to_vec()));
-        assert_eq!(workspace_choice(Some(&settings), "w2"), None);
-        let both = json!({WORKSPACES_KEY: with_workspace_choice(Some(&settings), "w2", Some(&[]))});
-        assert_eq!(workspace_choice(Some(&both), "w2"), Some(Vec::new()));
-        assert_eq!(workspace_choice(Some(&both), "w1"), Some(choice[..2].to_vec()));
-        let back = json!({WORKSPACES_KEY: with_workspace_choice(Some(&both), "w1", None)});
-        assert_eq!(workspace_choice(Some(&back), "w1"), None);
-        // Anything out of shape is no choice, or names nothing.
-        let odd = json!({WORKSPACES_KEY: {"w1": "git", "w2": ["git", 7, "Not An Id"]}});
-        assert_eq!(workspace_choice(Some(&odd), "w1"), None);
-        assert_eq!(workspace_choice(Some(&odd), "w2"), Some(vec!["git".to_owned()]));
+        let mut settings = settings(&list).as_object().unwrap().clone();
+        settings.insert(
+            WORKSPACES_KEY.into(),
+            json!({"w1": ["linear", "git", "gone"], "w2": [], "odd": "git"}),
+        );
+        let of = |settings: &Map<String, Value>, project: &[&str]| -> Vec<String> {
+            let project: Vec<String> = project.iter().map(|id| (*id).to_owned()).collect();
+            let all = servers(Some(&json!(settings)));
+            all.into_iter().filter(|s| s.scope.in_project(&project)).map(|s| s.id).collect()
+        };
+        let every = |settings: &Map<String, Value>| {
+            assert_eq!(of(settings, &["w1"]), ["git", "linear"]);
+            assert_eq!(of(settings, &["w2"]), [""; 0], "it chose none");
+            assert_eq!(of(settings, &["w1", "w2"]), [""; 0], "one entry left out is enough");
+            for all in [&["w3"][..], &["odd"], &[]] {
+                assert_eq!(of(settings, all), ["git", "obsidian", "linear"], "{all:?}");
+            }
+        };
+        every(&settings);
+        let now = servers(Some(&json!(settings)));
+        put_servers(&mut settings, &now);
+        assert!(!settings.contains_key(WORKSPACES_KEY));
+        every(&settings);
+        // Its own projects count, whatever an old choice says.
+        let mut own = program("own");
+        own.scope.projects = ForProjects::Only(["w2".to_owned()].into());
+        let both = json!({KEY: [own.to_json()], WORKSPACES_KEY: {"w2": []}});
+        assert_eq!(servers(Some(&both)), [own]);
     }
 
     /// #631: an edit shows what was entered apart from keys, and a key left empty stays as stored.
@@ -2052,12 +2082,14 @@ mod tests {
                 },
                 on: false,
                 catalog: None,
+                scope: Scope { agents_off: ["codex".into()].into(), ..Scope::default() },
             };
             let line = edit_target(&server);
             assert_eq!(split_command(&line).unwrap(), words, "{line}");
             // Saved as shown, with another name: the same command, the stored variable, the switch.
             let next = custom_edited(&server, "Renamed", &line, "", seal).unwrap();
             assert_eq!((next.id.as_str(), next.name.as_str(), next.on), ("mine", "Renamed", false));
+            assert_eq!(next.scope, server.scope, "who gets it is not the dialog's");
             let (Run::Program { command, args, secrets, .. }, Run::Program { args: had, .. }) =
                 (&next.run, &server.run)
             else {

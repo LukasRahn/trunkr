@@ -602,6 +602,7 @@ pub enum Flag {
     Sftp,
     BrowserPane,
     PortForwards,
+    Library,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -643,7 +644,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 30] = [
+pub static ACTIONS: [ActionDef; 35] = [
     act("new-tab", "New tab", "terminal", Needs::Nothing, None),
     act("new-worktree", "New worktree\u{2026}", "branch git checkout", Needs::Repo, None),
     act("add-project", "Add project\u{2026}", "open folder workspace", Needs::Nothing, None),
@@ -681,6 +682,23 @@ pub static ACTIONS: [ActionDef; 30] = [
     act("git-switch", "Switch branch\u{2026}", "git checkout new branch", Needs::Nothing, None),
     act("memory", "Memory panel", "claude notes side panel", Needs::Nothing, None),
     act("files", "Files panel", "editor side panel", Needs::Nothing, None),
+    act("library", "Library", "installed mcp", Needs::Nothing, Some(Flag::Library)),
+    act(
+        "library-servers",
+        "Library: Servers",
+        "mcp install tools",
+        Needs::Nothing,
+        Some(Flag::Library),
+    ),
+    act("library-skills", "Library: Skills", "install", Needs::Nothing, Some(Flag::Library)),
+    act("library-plugins", "Library: Plugins", "install", Needs::Nothing, Some(Flag::Library)),
+    act(
+        "library-import",
+        "Import MCP servers\u{2026}",
+        "library claude desktop cursor codex",
+        Needs::Nothing,
+        Some(Flag::Library),
+    ),
     act("settings", "Settings", "preferences options", Needs::Nothing, None),
     act("home", "Home", "start screen projects", Needs::Nothing, None),
     act("hide-project", "Hide project", "sidebar", Needs::Project, None),
@@ -1387,7 +1405,9 @@ mod tests {
         available_actions(s).iter().map(|a| a.id).collect()
     }
 
-    const ALL_FLAGS: [Flag; 3] = [Flag::Sftp, Flag::BrowserPane, Flag::PortForwards];
+    const ALL_FLAGS: [Flag; 4] = [Flag::Sftp, Flag::BrowserPane, Flag::PortForwards, Flag::Library];
+    const LIBRARY: [&str; 5] =
+        ["library", "library-servers", "library-skills", "library-plugins", "library-import"];
 
     #[test]
     fn action_ids_are_unique_and_all_are_offered_when_allowed() {
@@ -1397,23 +1417,23 @@ mod tests {
     }
 
     #[test]
-    fn a_flag_gates_exactly_its_own_action() {
+    fn a_flag_gates_exactly_its_own_actions() {
         let off = ids(&state(&[]));
-        let flagged = ["sftp", "browser-pane", "port-forwards"];
-        for id in flagged {
-            assert!(!off.contains(&id), "{id}");
-        }
-        assert_eq!(off.len(), ACTIONS.len() - flagged.len());
         let gated = [
-            (Flag::Sftp, "sftp"),
-            (Flag::BrowserPane, "browser-pane"),
-            (Flag::PortForwards, "port-forwards"),
+            (Flag::Sftp, &["sftp"][..]),
+            (Flag::BrowserPane, &["browser-pane"]),
+            (Flag::PortForwards, &["port-forwards"]),
+            (Flag::Library, &LIBRARY),
         ];
-        for (flag, id) in gated {
+        let flagged: usize = gated.iter().map(|(_, own)| own.len()).sum();
+        assert_eq!(off.len(), ACTIONS.len() - flagged);
+        for (flag, own) in gated {
             let others: Vec<Flag> = ALL_FLAGS.into_iter().filter(|f| *f != flag).collect();
             let got = ids(&state(&others));
-            assert!(!got.contains(&id), "{id}");
-            assert_eq!(got.len(), ACTIONS.len() - 1);
+            for id in own {
+                assert!(!off.contains(id) && !got.contains(id), "{id}");
+            }
+            assert_eq!(got.len(), ACTIONS.len() - own.len());
         }
     }
 
@@ -1453,6 +1473,7 @@ mod tests {
             "git-switch",
             "memory",
             "files",
+            "library",
         ] {
             assert!(no_tab.contains(&id), "{id}");
         }

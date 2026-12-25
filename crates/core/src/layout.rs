@@ -1828,7 +1828,7 @@ mod tests {
             account: Some("acc-1".into()),
             ssh: Some(json!({"kind": "config-host", "host": "box"})),
             ssh_session: Some("abcd1234".into()),
-            mcp_servers: None,
+            project: Vec::new(),
         };
         let mut tabs = Tabs::new(&[(1, own.clone())], 0);
         // The name comes last: it is added after the leaf is made.

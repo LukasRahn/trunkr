@@ -40,12 +40,13 @@ use zeroize::Zeroizing;
 pub type Open = Arc<dyn Fn(&str) -> Option<Zeroizing<String>> + Send + Sync>;
 
 /// The MCP library as the listener's thread reads it (#629): the servers installed here, as the
-/// settings have them now, and which of them each pane's workspace chose (#631; a pane without
-/// an entry: all of them).
+/// settings have them now, and the project each pane is in, by all its entries' ids (none: a pane
+/// outside every project). What a pane may start is read off both when it asks, so a server that
+/// was taken from a project starts no more in its open panes.
 #[derive(Clone, Default)]
 struct Library {
     servers: Arc<Mutex<Vec<Server>>>,
-    choices: Arc<Mutex<HashMap<PaneId, Vec<String>>>>,
+    projects: Arc<Mutex<HashMap<PaneId, Vec<String>>>>,
 }
 
 impl Library {
@@ -53,16 +54,13 @@ impl Library {
         self.servers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn choices(&self) -> MutexGuard<'_, HashMap<PaneId, Vec<String>>> {
-        self.choices.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The servers pane `pane` gets: the ones its workspace chose.
-    fn of(&self, pane: PaneId) -> Vec<Server> {
-        let choice = self.choices().get(&pane).cloned();
-        mcp_library::chosen(&self.lock(), choice.as_deref())
+    fn projects(&self) -> MutexGuard<'_, HashMap<PaneId, Vec<String>>> {
+        self.projects.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+/// Claude Code's id in a [`trunkr_core::library_scope::Scope`].
+const CLAUDE: &str = "claude";
 
 /// The panes whose question the user has not answered yet, and each pane's call that stopped
 /// waiting for its card (#639).
@@ -333,8 +331,8 @@ pub struct AgentTools {
     /// The MCP library's servers (#629, flag `MCP_LIBRARY`), and what opens their keys.
     library: Library,
     open: Open,
-    /// The plugin folders of workspaces that chose their servers (#631): each choice, and the
-    /// folder a pane of such a workspace is given in place of [`AgentTools::plugin`].
+    /// The plugin folders of projects that do not get every server: each project, and the folder
+    /// its panes are given in place of [`AgentTools::plugin`].
     sets: Mutex<Vec<(Vec<String>, PathBuf)>>,
     /// The listener's name, the same for each run on the data folder (#765,
     /// `net::listen_named`): a shell that ran on in its holder calls the next run there. `None`:
@@ -383,13 +381,12 @@ impl AgentTools {
     }
 
     /// Pane `id`'s shell ran on through a restart in its holder (#765): the token its agents hold,
-    /// for `address`, answers again, for the process it was bound to (`root`), with its
-    /// workspace's `choice` as at its start. `false` when it cannot (another address this run,
-    /// that process gone).
+    /// for `address`, answers again, for the process it was bound to (`root`), as a pane of
+    /// `project`. `false` when it cannot (another address this run, that process gone).
     pub fn restore(
         &self,
         id: PaneId,
-        choice: Option<&[String]>,
+        project: &[String],
         address: &str,
         token: &str,
         root: (u32, u64),
@@ -397,21 +394,16 @@ impl AgentTools {
         let Some(server) = self.server.get_or_init(|| self.start()).as_ref() else {
             return false;
         };
-        // The choice first, as `pane_env` sets it: the token never answers without it.
-        match choice {
-            Some(choice) => self.library.choices().insert(id, choice.to_vec()),
-            None => self.library.choices().remove(&id),
-        };
+        // The project first, as `pane_env` sets it: the token never answers without it.
+        self.library.projects().insert(id, project.to_vec());
         if !server.restore(id, address, token, root) {
-            self.library.choices().remove(&id);
+            self.library.projects().remove(&id);
             return false;
         }
         self.asking.unheard().new_session(id);
-        // Its plugin folder, which this run's start swept: named by the choice, so the same.
-        // shortcut: a workspace whose servers were edited since the pane started gets the folder
-        // of its choice now, and the one the pane names stays gone; keep restored panes' folders
-        // if a `claude` started there later is seen without Trunkr's plugin.
-        let _ = self.plugin_for(choice);
+        // Its project's plugin folder, which this run's start swept: the pane names it when a
+        // server was not for the project as it started, whatever it gets now.
+        let _ = self.project_plugin(project);
         true
     }
 
@@ -449,71 +441,88 @@ impl AgentTools {
         }
     }
 
-    /// The library's servers a pane gets whose workspace chose `choice` (#631; `None`: no
-    /// choice, all of them).
-    pub fn library_for(&self, choice: Option<&[String]>) -> Vec<Server> {
-        mcp_library::chosen(&self.library.lock(), choice)
+    /// The library's servers `agent` gets in a pane of `project`.
+    pub fn library_for(&self, project: &[String], agent: &str) -> Vec<Server> {
+        let library = self.library.lock();
+        let gets = |s: &&Server| s.scope.in_project(project) && s.scope.for_agent(agent);
+        library.iter().filter(gets).cloned().collect()
     }
 
-    /// Whether a pane starting now gets anything, its workspace having chosen `choice`:
-    /// Trunkr's own tools, or a server of the library.
-    pub fn serves_for(&self, choice: Option<&[String]>) -> bool {
-        self.is_on() || self.library_for(choice).iter().any(|s| s.on)
+    /// Whether a pane of `project` starting now gets anything: Trunkr's own tools, or a server of
+    /// the library, whichever agent has it.
+    pub fn serves_for(&self, project: &[String]) -> bool {
+        self.is_on() || self.library.lock().iter().any(|s| s.on && s.scope.in_project(project))
     }
 
-    /// The plugin's `.mcp.json` for a pane whose workspace chose `choice`.
-    fn mcp_json(&self, choice: Option<&[String]>) -> String {
+    /// The plugin's `.mcp.json` with `servers`.
+    fn mcp_json(&self, servers: &[Server]) -> String {
         // Without the library the file is what it always was, the switch on or off.
         let own = self.is_on() || !Flags::this_build().mcp_library;
-        mcp_library::mcp_json(own, &self.library_for(choice))
+        mcp_library::mcp_json(own, servers)
     }
 
     fn sets(&self) -> MutexGuard<'_, Vec<(Vec<String>, PathBuf)>> {
         self.sets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Where the choices' plugin folders are: beside the plugin's own. Each is named as the
+    /// Where the projects' plugin folders are: beside the plugin's own. Each is named as the
     /// plugin is, so a Trunkr started from a pane drops it as it drops the plugin
     /// (`trunkr_core::agent_tools::plugin_dirs`).
     fn sets_root(&self) -> PathBuf {
         self.plugin.with_file_name(format!("{PLUGIN_DIR}-sets"))
     }
 
-    /// The plugin folder for a pane whose workspace chose `choice` (#631): the plugin's own
-    /// without a choice, else one that names only the chosen servers, made at the first pane of
-    /// that choice. `None`: it could not be written, and the pane gets no plugin.
-    pub fn plugin_for(&self, choice: Option<&[String]>) -> Option<PathBuf> {
-        let Some(choice) = choice else { return Some(self.plugin.clone()) };
-        let mut key = choice.to_vec();
-        key.sort();
-        key.dedup();
-        let known = self.sets().iter().find(|(k, _)| *k == key).map(|(_, dir)| dir.clone());
-        if known.is_some() {
-            return known;
+    /// The plugin folder for a pane of `project`: the plugin's own, which names every server
+    /// Claude Code is to have, unless one of them is not for this project. `None`: it could not be
+    /// written, and the pane gets no plugin.
+    pub fn plugin_for(&self, project: &[String]) -> Option<PathBuf> {
+        let everything = {
+            let library = self.library.lock();
+            let mut claudes = library.iter().filter(|s| s.scope.for_agent(CLAUDE));
+            claudes.all(|s| s.scope.in_project(project))
+        };
+        if everything { Some(self.plugin.clone()) } else { self.project_plugin(project) }
+    }
+
+    /// The plugin folder that names only what `project` gets, made at its first pane. It goes by
+    /// the project and not by the servers: it follows the library, so a Claude Code started in an
+    /// open pane has what is in there now.
+    fn project_plugin(&self, project: &[String]) -> Option<PathBuf> {
+        let known = |(of, dir): &(Vec<String>, PathBuf)| (of == project).then(|| dir.clone());
+        if let Some(dir) = self.sets().iter().find_map(known) {
+            return Some(dir);
         }
-        let mcp_json = self.mcp_json(Some(&key));
-        let mut sets = self.sets();
-        // Named by the choice: a pane that ran on through a restart (#765) still names its own.
-        let hash = Sha256::digest(key.join("\n").as_bytes());
+        let mcp_json = self.mcp_json(&self.library_for(project, CLAUDE));
+        // Named by the project's id: a pane that ran on through a restart (#765) still names its
+        // own, with another tab saved in the project since.
+        let lead = project.first().map_or("", String::as_str);
+        let hash = Sha256::digest(lead.as_bytes());
         let name: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
         let dir = self.sets_root().join(name).join(PLUGIN_DIR);
         install_plugin(&dir, &mcp_json)
-            .inspect_err(|e| log::warn!("agent tools: a workspace's plugin was not written: {e}"))
+            .inspect_err(|e| log::warn!("agent tools: a project's plugin was not written: {e}"))
             .ok()?;
-        sets.push((key, dir.clone()));
+        let mut sets = self.sets();
+        sets.retain(|(_, d)| *d != dir);
+        sets.push((project.to_vec(), dir.clone()));
         Some(dir)
     }
 
-    /// The plugin's files as the switch and the library are now, each workspace's choice of them
-    /// too; `false` when the plugin's own could not be written.
+    /// The plugin's files as the switch and the library are now, each project's too; `false` when
+    /// the plugin's own could not be written.
     fn write_plugin(&self) -> bool {
         let known: Vec<(Vec<String>, PathBuf)> = self.sets().clone();
-        for (choice, dir) in known {
-            if let Err(e) = install_plugin(&dir, &self.mcp_json(Some(&choice))) {
-                log::warn!("agent tools: a workspace's plugin was not written: {e}");
+        for (project, dir) in known {
+            let mcp_json = self.mcp_json(&self.library_for(&project, CLAUDE));
+            if let Err(e) = install_plugin(&dir, &mcp_json) {
+                log::warn!("agent tools: a project's plugin was not written: {e}");
             }
         }
-        install_plugin(&self.plugin, &self.mcp_json(None))
+        let every: Vec<Server> = {
+            let library = self.library.lock();
+            library.iter().filter(|s| s.scope.for_agent(CLAUDE)).cloned().collect()
+        };
+        install_plugin(&self.plugin, &self.mcp_json(&every))
             .inspect_err(|e| log::warn!("agent tools: the plugin was not put in place: {e}"))
             .is_ok()
     }
@@ -526,18 +535,11 @@ impl AgentTools {
     /// Pane `id`'s variables with a fresh token; `None`: this pane gets no tools (no helper beside
     /// the app, a plugin folder that cannot be written, no listener). A new session: what the old
     /// one's card answers is not its to hear (#639).
-    /// `choice`: the servers its workspace chose (#631; `None`: all), the only ones its helper
-    /// is told how to start.
-    pub fn pane_env(
-        &self,
-        id: PaneId,
-        choice: Option<&[String]>,
-    ) -> Option<[(&'static str, String); 3]> {
+    /// `project`: the project it is in, whose servers are the only ones its helper is told how to
+    /// start.
+    pub fn pane_env(&self, id: PaneId, project: &[String]) -> Option<[(&'static str, String); 3]> {
         self.asking.unheard().new_session(id);
-        match choice {
-            Some(choice) => self.library.choices().insert(id, choice.to_vec()),
-            None => self.library.choices().remove(&id),
-        };
+        self.library.projects().insert(id, project.to_vec());
         self.server.get_or_init(|| self.start()).as_ref()?.pane_env(id)
     }
 
@@ -546,7 +548,7 @@ impl AgentTools {
     /// cannot put up a second dialog beside the first. That answer reaches no call (#639).
     pub fn drop_pane(&self, id: PaneId) {
         self.asking.unheard().new_session(id);
-        self.library.choices().remove(&id);
+        self.library.projects().remove(&id);
         if let Some(Some(server)) = self.server.get() {
             server.drop_pane(id);
         }
@@ -568,7 +570,7 @@ impl AgentTools {
             log::warn!("no trunkr-askpass beside the app: the panes get no agent tools");
             return None;
         }
-        // What an earlier run left of its workspaces' choices: no pane of this run names one.
+        // What an earlier run left of its projects' plugins: a pane that ran on gets its own back.
         let _ = fs::remove_dir_all(self.sets_root());
         if !self.write_plugin() {
             return None;
@@ -595,12 +597,12 @@ impl AgentTools {
 impl AgentTools {
     /// The library's servers ([`AgentTools::set_library`]).
     pub fn library(&self) -> Vec<Server> {
-        self.library_for(None)
+        self.library.lock().clone()
     }
 
-    /// [`AgentTools::serves_for`] a pane outside a workspace with a choice.
+    /// [`AgentTools::serves_for`] a pane outside every project.
     pub fn serves(&self) -> bool {
-        self.serves_for(None)
+        self.serves_for(&[])
     }
 
     /// As the listener marks a pane once its request is on its way to the window.
@@ -755,9 +757,10 @@ fn handler(
             if !Flags::this_build().mcp_library {
                 return Outcome::error(format!("Unknown tool: {tool}"));
             }
-            // Only what this pane's workspace chose: another server is not its to start.
-            let servers = library.of(pane);
-            return mcp_library::spawn_reply(&servers, args, |sealed| {
+            // Only what this pane's project gets: another server is not its to start.
+            let servers = library.lock().clone();
+            let project = library.projects().get(&pane).cloned().unwrap_or_default();
+            return mcp_library::spawn_reply(&servers, &project, args, |sealed| {
                 open(sealed).map(|key| key.as_str().to_owned())
             });
         }
@@ -1057,7 +1060,16 @@ mod tests {
             },
             on,
             catalog: None,
+            scope: Default::default(),
         }
+    }
+
+    /// `library_server`, for the projects that have one of `ids`.
+    fn only(id: &str, ids: &[&str]) -> Server {
+        let ids = ids.iter().map(|id| (*id).to_owned()).collect();
+        let mut server = library_server(id, true);
+        server.scope.projects = trunkr_core::library_scope::ForProjects::Only(ids);
+        server
     }
 
     /// #629: a helper asking for a library server hears its command with the key opened, with
@@ -1088,12 +1100,16 @@ mod tests {
         }
         assert!(handler(1, SPAWN, &mcp_library::spawn_args("off")).is_error);
         assert!(handler(1, SPAWN, &mcp_library::spawn_args("gone")).is_error);
-        // A pane whose workspace chose other servers is not told how to start this one (#630).
-        library.choices().insert(2, vec!["time".to_owned()]);
-        assert!(handler(2, SPAWN, &mcp_library::spawn_args("obsidian")).is_error);
-        library.choices().insert(2, vec!["obsidian".to_owned()]);
+        // A pane of another project is not told how to start this one (#630), at the next start
+        // after a change of its projects as well.
+        library.projects().insert(2, vec!["shop".to_owned(), "agents".to_owned()]);
         assert!(!handler(2, SPAWN, &mcp_library::spawn_args("obsidian")).is_error);
-        // Removed in Settings: the very next start gets nothing.
+        *library.lock() = vec![only("obsidian", &["docs"])];
+        assert!(handler(2, SPAWN, &mcp_library::spawn_args("obsidian")).is_error);
+        *library.lock() = vec![only("obsidian", &["agents"])];
+        assert!(!handler(2, SPAWN, &mcp_library::spawn_args("obsidian")).is_error);
+        assert!(handler(1, SPAWN, &mcp_library::spawn_args("obsidian")).is_error, "no project");
+        // Removed: the very next start gets nothing.
         library.lock().clear();
         assert!(handler(1, SPAWN, &mcp_library::spawn_args("obsidian")).is_error);
         assert!(rx.try_recv().is_err(), "the window was asked");
@@ -1379,66 +1395,56 @@ mod tests {
         assert_eq!(window.join().unwrap(), [6, 6]);
     }
 
-    /// #631: a workspace that chose its servers gets a plugin folder of its own, naming only
-    /// those, which follows the library as the plugin's own does; a workspace without a choice
-    /// gets the plugin's own folder with every server.
+    /// A project that does not get every server has a plugin folder of its own, naming only its
+    /// servers, which follows the library as the plugin's own does; the plugin's own names every
+    /// server Claude Code is to have.
     #[test]
-    fn a_workspaces_choice_gets_a_plugin_folder_of_its_own() {
+    fn a_project_without_a_server_gets_a_plugin_folder_of_its_own() {
         let data = tempfile::tempdir().unwrap();
         let plugin = data.path().join(PLUGIN_DIR);
         let tools = AgentTools::new(plugin.clone(), data.path().join("socks"), opener());
-        tools.set_library(vec![
-            library_server("git", true),
-            library_server("obsidian", true),
-            library_server("off", false),
-        ]);
+        let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|i| (*i).to_owned()).collect() };
+        let (shop, docs) = (ids(&["shop", "agents"]), ids(&["docs"]));
+        let mut codexs = library_server("codexs", true);
+        codexs.scope.set_agent(CLAUDE, false);
+        let notes = only("notes", &["agents"]);
+        let library =
+            vec![library_server("git", true), notes, codexs, library_server("off", false)];
+        tools.set_library(library);
         assert!(tools.write_plugin());
         let listed = |dir: &Path| -> Vec<String> {
             let text = fs::read_to_string(dir.join(".mcp.json")).unwrap();
             let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
             about_with_own(doc["mcpServers"].as_object().unwrap().keys().cloned().collect())
         };
-        let choice =
-            |ids: &[&str]| -> Vec<String> { ids.iter().map(|i| (*i).to_owned()).collect() };
-        assert_eq!(tools.plugin_for(None), Some(plugin.clone()));
-        assert_eq!(listed(&plugin), [names::TOOLS_PLUGIN, "git", "obsidian"]);
-        let git = tools.plugin_for(Some(&choice(&["git", "off", "gone"]))).unwrap();
-        assert_ne!(git, plugin);
-        assert_eq!(
-            git.file_name().unwrap(),
-            PLUGIN_DIR,
-            "named as the plugin, so a child drops it"
-        );
-        assert_eq!(
-            listed(&git),
-            [names::TOOLS_PLUGIN, "git"],
-            "its own tools, and the one chosen that is on"
-        );
-        assert!(git.join(".claude-plugin/plugin.json").is_file());
-        // The same choice, in whatever order: the same folder.
-        assert_eq!(
-            tools.plugin_for(Some(&choice(&["gone", "off", "git", "git"]))),
-            Some(git.clone())
-        );
-        let none = tools.plugin_for(Some(&[])).unwrap();
-        assert_ne!(none, git);
-        assert_eq!(listed(&none), [names::TOOLS_PLUGIN]);
-        assert_eq!(tools.library_for(Some(&choice(&["obsidian"]))).len(), 1);
+        // Every server Claude Code is to have: the plugin's own folder.
+        assert_eq!(tools.plugin_for(&shop), Some(plugin.clone()));
+        assert_eq!(listed(&plugin), [names::TOOLS_PLUGIN, "git", "notes"]);
+        let of_docs = tools.plugin_for(&docs).unwrap();
+        assert_ne!(of_docs, plugin);
+        assert_eq!(of_docs.file_name().unwrap(), PLUGIN_DIR, "named so that a child drops it");
+        assert_eq!(listed(&of_docs), [names::TOOLS_PLUGIN, "git"]);
+        assert!(of_docs.join(".claude-plugin/plugin.json").is_file());
+        // The same folder with another tab saved in the project since, and one of its own for a
+        // tab outside every project.
+        assert_eq!(tools.plugin_for(&ids(&["docs", "more"])), Some(of_docs.clone()));
+        let loose = tools.plugin_for(&[]).unwrap();
+        assert!(loose != of_docs && loose != plugin);
+        let names_of = |servers: Vec<Server>| servers.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(names_of(tools.library_for(&shop, "codex")), ["git", "notes", "codexs", "off"]);
         // The library changes, the tools go: every folder follows.
-        tools.set_library(vec![library_server("git", false), library_server("off", true)]);
+        tools.set_library(vec![library_server("git", false), only("notes", &["docs"])]);
         tools.set_on(false);
         assert!(tools.write_plugin());
-        assert_eq!(listed(&plugin), ["off"]);
-        assert_eq!(listed(&git), ["off"]);
-        assert_eq!(listed(&none), Vec::<String>::new());
+        assert_eq!(listed(&plugin), ["notes"]);
+        assert_eq!(listed(&of_docs), ["notes"]);
+        assert_eq!(listed(&loose), Vec::<String>::new());
         // A pane is served only where something is left for it.
-        assert!(tools.serves_for(None) && tools.serves_for(Some(&choice(&["off"]))));
-        assert!(!tools.serves_for(Some(&choice(&["git"]))) && !tools.serves_for(Some(&[])));
-        // The next run (#765): each choice gets the same folder, which a pane whose shell ran on
-        // through the restart still names, whatever order the choices come in now.
-        let next = AgentTools::new(plugin.clone(), data.path().join("socks"), opener());
-        assert_eq!(next.plugin_for(Some(&[])), Some(none));
-        assert_eq!(next.plugin_for(Some(&choice(&["off", "gone", "git"]))), Some(git));
+        assert!(tools.serves_for(&docs) && !tools.serves_for(&shop) && !tools.serves_for(&[]));
+        // The next run (#765): the project's folder is where a pane that ran on names it, with
+        // everything given to the project since.
+        let next = AgentTools::new(plugin, data.path().join("socks"), opener());
+        assert_eq!(next.project_plugin(&docs), Some(of_docs));
     }
 
     /// The entries from before the rename are replaced by the same click: Trunkr's own and the

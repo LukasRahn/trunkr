@@ -39,6 +39,9 @@ pub const NEEDS_YOU: &str = "When an agent needs you";
 const PERMISSIONS: Option<&str> =
     Some("How much it does without asking, in panes that start from now on.");
 
+/// The page a row names that is no page of Settings: the window's Library.
+pub const LIBRARY: &str = "Library";
+
 pub const ROWS: &[Row] = &[
     // Terminal
     row(
@@ -374,94 +377,14 @@ pub const ROWS: &[Row] = &[
              nothing.",
         ),
     ),
-    // MCP library
+    // The Library: a page of the window, which a search only leads to.
     row(
-        "MCP library",
+        LIBRARY,
+        "",
+        "set-library",
         "Library",
-        "set-mcp-part",
-        "Library",
-        // None: the part switch beside it names them, and a line would run under it.
+        Some("MCP servers, skills and plugins for your agents."),
         None,
-        Some(
-            "Skills and plugins are for Claude Code: every Claude Code started in Trunkr from \
-             now on has the ones installed here. Their files come from their publishers' \
-             repositories on GitHub, at the commit the list names, and each is checked before \
-             it is put in place. A plugin can run code on this computer. On this device only, \
-             never synced.",
-        ),
-    ),
-    row(
-        "MCP library",
-        "Active",
-        "set-mcp-tools",
-        "Trunkr",
-        Some("Agents ask Trunkr for things."),
-        Some(
-            "Trunkr's own tools: open folders, files and pages, run commands in new panes, \
-             use your SSH profiles. What they may do without asking is set under Agent tools.",
-        ),
-    ),
-    row(
-        "MCP library",
-        "Active",
-        "set-mcp-agents",
-        "Agents",
-        Some("Claude Code and OpenCode."),
-        Some(
-            "Every agent started in Trunkr from now on has the servers that are switched on; \
-             one already running keeps what it started with. Nothing is written into an \
-             agent's own settings. A saved workspace can choose its servers in its menu, MCP \
-             servers.",
-        ),
-    ),
-    row(
-        "MCP library",
-        "Active",
-        "set-mcp-codex",
-        "Codex",
-        Some("On a click, in its config."),
-        Some(
-            "Codex reads servers only from its own config.toml. Update writes an entry for \
-             every program that is switched on and removes the ones that left; only entries \
-             that are Trunkr's are touched. A server at an address is not written there, \
-             and a workspace's choice does not reach Codex.",
-        ),
-    ),
-    row(
-        "MCP library",
-        "Active",
-        "set-mcp-custom",
-        "Custom server",
-        Some("A command or an address of your own."),
-        Some(
-            "A program that speaks MCP on its standard input and output (npx, uvx, docker, \
-             your own), or an https address. Its variables are stored encrypted.",
-        ),
-    ),
-    row(
-        "MCP library",
-        "Active",
-        "set-mcp-import",
-        "Import",
-        Some("From Claude Code, Claude Desktop, Cursor or Codex."),
-        Some(
-            "Lists the servers those apps have on this computer with what each runs, and \
-             installs the ones you tick, their variables stored encrypted. Their files are \
-             only read. An address that needs a header or a token there cannot be taken over.",
-        ),
-    ),
-    row(
-        "MCP library",
-        "Add",
-        "set-mcp-list",
-        "Server list",
-        Some("Ships with Trunkr."),
-        Some(
-            "The list ships with Trunkr, each package at one version. An install \
-             shows what it runs and copies it: a later change of the list changes nothing you \
-             installed. A search also asks the MCP Registry with what you type. On this device \
-             only, never synced.",
-        ),
     ),
     // SSH
     row(

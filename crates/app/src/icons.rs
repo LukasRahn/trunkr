@@ -193,6 +193,14 @@ pub const PROMPT: &[u8] =
 /// A magnifier: Ctrl+K's search (#986).
 pub const SEARCH: &[u8] =
     line_icon!(r#"<circle cx="11" cy="11" r="7"/>"#, r#"<path d="m20 20-4.3-4.3"/>"#);
+/// A plug: what connects agents to an app, an MCP server.
+pub const PLUG: &[u8] = line_icon!(
+    r#"<path d="M9 3v5M15 3v5M12 17.5V21"/>"#,
+    r#"<path d="M6.5 8h11v4a5.5 5.5 0 0 1-11 0z"/>"#
+);
+/// A piece of a puzzle: a plugin.
+pub const PIECE: &[u8] =
+    line_icon!(r#"<path d="M4 8h4.5a2.2 2.2 0 1 1 4 0H17v4.5a2.2 2.2 0 1 1 0 4V21H4z"/>"#);
 /// What's new: a bolt for an improvement, a wrench for a fix, a lock for security (a feature
 /// takes the spark, `AGENT`).
 pub const BOLT: &[u8] = line_icon!(r#"<path d="M13 2 4 14h8l-1 8 9-12h-8l1-8Z"/>"#);
@@ -290,7 +298,7 @@ pub const NAV_ACCOUNT: &[u8] = nav_icon!(
 pub const NAV_TOOLS: &[u8] = nav_icon!(
     r#"<path d="M10.5 1.8a3.5 3.5 0 0 0-3.9 4.6L1.9 11.1a1.4 1.4 0 0 0 2 2l4.7-4.7a3.5 3.5 0 0 0 4.6-3.9l-2 2-1.9-.5-.5-1.9z"/>"#
 );
-/// Books on a shelf: Settings' MCP library (#629).
+/// Books on a shelf: the Library (#629).
 pub const NAV_LIBRARY: &[u8] =
     nav_icon!(r#"<path d="M2.5 2.5v11M5.5 2.5v11M8.5 4.5v9M10.6 4.2l2.9 9.1M1.5 13.5h13"/>"#);
 /// A keyboard: Settings' Keyboard.

@@ -1,22 +1,23 @@
 //! The MCP library in the app (#629, flag `MCP_LIBRARY`; its rules are
-//! `trunkr_core::mcp_library`'s): the catalog Settings shows, and the installed servers in the
+//! `trunkr_core::mcp_library`'s): the catalog the Library shows, and the installed servers in the
 //! config.
 //!
 //! The catalog is the one this build ships until the first look. A look happens when the user
-//! opens the library's page, once per run, and on their Refresh: the website's list, kept in the
+//! opens the Library, once per run, and on their Refresh: the website's list, kept in the
 //! data folder for the next start once it reads. Nothing is fetched before that page is opened,
 //! and a list that does not read changes nothing. The look blocks, so it runs on a thread of its
 //! own.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gpui::{App, Global};
+use gpui::{App, Global, Task};
 use trunkr_account::transport::{HttpTransport, Method, Request, Transport};
 use trunkr_config::atomic::write_atomic;
-use trunkr_core::agent_tools::{HELPER_VAR, SOCK_VAR, TOKEN_VAR};
+use trunkr_core::agent_tools::{HELPER_VAR, Outcome, SOCK_VAR, TOKEN_VAR};
+use trunkr_core::library_scope::Scope;
 use trunkr_core::mcp_import::{self, Found, Import};
 use trunkr_core::mcp_library::{
     self as library, CATALOG_FILE, CATALOG_URL, Catalog, MAX_CATALOG, RUNNERS, Run, Server,
@@ -38,7 +39,7 @@ pub enum Source {
     Fetched,
 }
 
-/// The catalog Settings shows, and what it knows about this computer.
+/// The catalog the Library shows, and what it knows about this computer.
 pub struct McpCatalog {
     pub catalog: Catalog,
     pub source: Source,
@@ -52,22 +53,6 @@ pub struct McpCatalog {
 }
 
 impl Global for McpCatalog {}
-
-impl McpCatalog {
-    /// The line beside Refresh: where the list is from, and of which day.
-    pub fn line(&self) -> String {
-        if self.looking {
-            return "Looking\u{2026}".into();
-        }
-        let day = Some(self.catalog.updated.as_str()).filter(|d| !d.is_empty());
-        let list = match (self.source, day) {
-            (Source::Bundled, _) => "Built-in list".to_owned(),
-            (_, Some(day)) => format!("List of {day}"),
-            (_, None) => "Latest list".to_owned(),
-        };
-        if self.failed { format!("{list} \u{b7} offline") } else { list }
-    }
-}
 
 /// The catalog's runners this computer lacks ([`McpCatalog::missing`]).
 fn missing() -> Vec<&'static str> {
@@ -207,8 +192,15 @@ pub fn servers(cx: &App) -> Vec<Server> {
     library::servers(crate::config::settings(cx))
 }
 
+/// `servers` in place of the installed ones, with who gets each.
 fn save(cx: &mut App, servers: &[Server]) {
-    crate::config::set_setting(cx, library::KEY, library::to_setting(servers));
+    crate::config::update(cx, |config| {
+        let mut next = config.clone();
+        if let Some(settings) = next.get_mut("settings").and_then(|s| s.as_object_mut()) {
+            library::put_servers(settings, servers);
+        }
+        next
+    });
 }
 
 /// `server` joins the installed ones; one of its id is replaced.
@@ -223,6 +215,7 @@ pub fn add(cx: &mut App, server: Server) {
 pub fn replace(cx: &mut App, server: Server) {
     let mut list = servers(cx);
     if let Some(at) = list.iter().position(|s| s.id == server.id) {
+        forget_test(cx, &server.id);
         list[at] = server;
         save(cx, &list);
     }
@@ -232,6 +225,7 @@ pub fn replace(cx: &mut App, server: Server) {
 pub fn remove(cx: &mut App, id: &str) {
     let mut list = servers(cx);
     list.retain(|s| s.id != id);
+    forget_test(cx, id);
     save(cx, &list);
 }
 
@@ -242,6 +236,15 @@ pub fn switch(cx: &mut App, id: &str, on: bool) {
         server.on = on;
     }
     save(cx, &list);
+}
+
+/// Who gets server `id` is `scope` from now on.
+pub fn set_scope(cx: &mut App, id: &str, scope: Scope) {
+    let mut list = servers(cx);
+    if let Some(server) = list.iter_mut().find(|s| s.id == id) {
+        server.scope = scope;
+        save(cx, &list);
+    }
 }
 
 /// A typed key sealed with the keystore of the run's data folder, as an SSH password is: never
@@ -260,22 +263,22 @@ pub fn seal(cx: &App, key: &str) -> Result<String, String> {
     storage.encrypt_string(&tagged).map_err(|e| e.to_string())
 }
 
-/// Which of the installed servers workspace `id`'s agents get (#631); `None`: every server.
-pub fn workspace_choice(cx: &App, id: &str) -> Option<Vec<String>> {
-    library::workspace_choice(crate::config::settings(cx), id)
-}
-
-/// Workspace `id`'s choice set (`None`: no choice any more): the panes its tab opens from now
-/// on get those servers.
-pub fn set_workspace_choice(cx: &mut App, id: &str, choice: Option<&[String]>) {
-    let all = library::with_workspace_choice(crate::config::settings(cx), id, choice);
-    crate::config::set_setting(cx, library::WORKSPACES_KEY, all);
+/// The project of all the entries `project` gets the servers `chosen` and no others.
+pub fn choose_for_project(cx: &mut App, project: &[String], chosen: &[String]) {
+    let mut list = servers(cx);
+    for server in &mut list {
+        server.scope.set_project(project, chosen.contains(&server.id));
+    }
+    save(cx, &list);
 }
 
 /// The tests of installed servers (#631): each one's last result, or that it runs.
 #[derive(Default)]
 pub struct McpTests {
     results: HashMap<String, Option<Verdict>>,
+    /// Which test of a server is its last one: an older one's result comes too late.
+    last: HashMap<String, u64>,
+    count: u64,
 }
 
 impl Global for McpTests {}
@@ -296,6 +299,35 @@ fn opener(cx: &App) -> impl Fn(&str) -> Option<String> + Send + 'static {
     }
 }
 
+/// The servers with a key this device's keystore does not open, looked for on a thread of the
+/// executor: such a server does not start until its key is entered again.
+pub fn locked(cx: &App) -> Task<HashSet<String>> {
+    let servers = servers(cx);
+    let open = opener(cx);
+    cx.background_executor().spawn(async move {
+        let keyed = servers.into_iter().filter(|s| {
+            matches!(&s.run,
+            Run::Program { secrets, .. } if !secrets.is_empty())
+        });
+        let shut = keyed.filter(|s| told(s, &open).is_error);
+        shut.map(|s| s.id).collect()
+    })
+}
+
+/// What a helper that asks for `server` is told, switched off or for some projects alone too.
+fn told(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Outcome {
+    let live = Server { on: true, scope: Scope::default(), ..server.clone() };
+    library::spawn_reply(&[live], &[], &library::spawn_args(&server.id), open)
+}
+
+/// The test after an install or an edit: a program is started once, so that its row says at once
+/// whether it works. An address is the agent's to reach, and a test's window starts nothing.
+pub fn check(cx: &mut App, server: &Server) {
+    if !cfg!(test) && matches!(server.run, Run::Program { .. }) {
+        test(cx, server);
+    }
+}
+
 /// The user's Test on `server`: it is started as an agent's helper would start it and asked for
 /// its tools, on a thread of its own, and the row says what came of it. One test of a server at
 /// a time.
@@ -308,6 +340,15 @@ pub fn test(cx: &mut App, server: &Server) {
     });
 }
 
+/// Server `id` is another one now, or gone: what its tests said, or are about to, is not of it.
+fn forget_test(cx: &mut App, id: &str) {
+    if cx.has_global::<McpTests>() {
+        let tests = cx.global_mut::<McpTests>();
+        tests.results.remove(id);
+        tests.last.remove(id);
+    }
+}
+
 /// [`test`] with `run` as what the test does, on the thread.
 pub fn test_with(cx: &mut App, id: &str, run: impl FnOnce() -> Verdict + Send + 'static) {
     let tests = cx.default_global::<McpTests>();
@@ -315,6 +356,9 @@ pub fn test_with(cx: &mut App, id: &str, run: impl FnOnce() -> Verdict + Send + 
         return;
     }
     tests.results.insert(id.to_owned(), None);
+    tests.count += 1;
+    let test = tests.count;
+    tests.last.insert(id.to_owned(), test);
     let (tx, rx) = async_channel::bounded(1);
     let started = thread::Builder::new().name("mcp-test".into()).spawn(move || {
         let _ = tx.send_blocking(run());
@@ -326,7 +370,11 @@ pub fn test_with(cx: &mut App, id: &str, run: impl FnOnce() -> Verdict + Send + 
             Ok(_) => rx.recv().await.unwrap_or_else(|_| failed()),
             Err(_) => failed(),
         };
-        cx.update_global::<McpTests, _>(|tests, _| tests.results.insert(id, Some(verdict)));
+        cx.update_global::<McpTests, _>(|tests, _| {
+            if tests.last.get(&id) == Some(&test) {
+                tests.results.insert(id, Some(verdict));
+            }
+        });
     })
     .detach();
 }
@@ -349,9 +397,8 @@ fn test_address(url: &str) -> Verdict {
 /// A program's test: started with its variables and opened keys, asked `initialize` and
 /// `tools/list` on its stdio, and ended with everything it started. Bounded by [`PROBE_SECS`].
 fn test_program(server: &Server, open: &dyn Fn(&str) -> Option<String>) -> Verdict {
-    // Switched off, it is tested all the same: the row's switch is not what is asked here.
-    let live = Server { on: true, ..server.clone() };
-    let told = library::spawn_reply(&[live], &library::spawn_args(&server.id), open);
+    // Switched off or for some projects alone, it is tested all the same.
+    let told = told(server, open);
     let Some(run) = library::parse_spawn(&told.text).filter(|_| !told.is_error) else {
         return Verdict::Failed(probe::one_line(&told.text));
     };
@@ -528,6 +575,7 @@ mod tests {
             },
             on,
             catalog: None,
+            scope: Default::default(),
         }
     }
 
@@ -606,20 +654,5 @@ mod tests {
         assert!(read_source("Cursor", toml, false).import.found.is_empty(), "TOML is no JSON");
         let apps: Vec<&str> = sources().iter().map(|(app, ..)| *app).collect();
         assert_eq!(apps, ["Claude Code", "Claude Desktop", "Cursor", "Codex"]);
-    }
-
-    #[test]
-    fn the_line_says_where_the_list_is_from() {
-        let state = |source, looking, failed| McpCatalog {
-            catalog: Catalog { updated: "2026-11-14".into(), entries: Vec::new() },
-            source,
-            looking,
-            failed,
-            missing: Vec::new(),
-        };
-        assert_eq!(state(Source::Bundled, false, false).line(), "Built-in list");
-        assert_eq!(state(Source::Fetched, false, false).line(), "List of 2026-11-14");
-        assert_eq!(state(Source::Kept, false, true).line(), "List of 2026-11-14 \u{b7} offline");
-        assert_eq!(state(Source::Bundled, true, false).line(), "Looking\u{2026}");
     }
 }

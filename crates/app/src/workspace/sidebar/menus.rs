@@ -351,10 +351,11 @@ impl Workspace {
         if !Flags::this_build().mcp_library {
             return None;
         }
-        let chosen = crate::mcp_library::workspace_choice(cx, id);
-        let value = chosen.map_or_else(|| "All".to_owned(), |chosen| chosen.len().to_string());
+        let project = self.projects.built.iter().find(|p| p.entries.iter().any(|e| e == id))?;
+        let gets = self.project_servers(&project.entries, cx);
+        let value = gets.map_or_else(|| "All".to_owned(), |n| n.to_string());
         let id = id.to_owned();
-        let act: Act = Box::new(move |ws, window, cx| ws.ask_mcp_servers(&id, window, cx));
+        let act: Act = Box::new(move |ws, window, cx| ws.ask_project_servers(&id, window, cx));
         Some(item("MCP servers\u{2026}", act, cx).right(value))
     }
 }
@@ -470,8 +471,11 @@ mod tests {
         };
         assert_eq!(row(cx), ["MCP servers\u{2026} [All]"]);
         cx.update(|_, cx| {
+            let server = |id: &str| json!({"id": id, "name": id, "url": "https://mcp.example.com"});
+            let servers = ["git", "time", "notes"].map(server);
+            crate::config::set_setting(cx, trunkr_core::mcp_library::KEY, json!(servers));
             let chosen = ["git".to_owned(), "time".to_owned()];
-            crate::mcp_library::set_workspace_choice(cx, "a", Some(&chosen));
+            crate::mcp_library::choose_for_project(cx, &["a".to_owned()], &chosen);
         });
         assert_eq!(row(cx), ["MCP servers\u{2026} [2]"]);
         let items = change(&view, cx, |ws, _, cx| ws.workspace_menu_items("a", cx));

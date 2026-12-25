@@ -1,5 +1,5 @@
 //! The library's skills and Claude Code plugins in the app (#637, flag `MCP_LIBRARY`; the rules
-//! are `trunkr_core::library_items`'): the lists Settings shows, an install, and what is
+//! are `trunkr_core::library_items`'): the lists the Library shows, an install, and what is
 //! installed in the config and in the data folder.
 //!
 //! The lists are the ones this build ships until the first look, which happens when the
@@ -9,21 +9,22 @@
 //! manifest names. The files gather in a folder beside their place and are moved there whole,
 //! so a failed install leaves nothing, and what was there before stays until the new is whole.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
-use gpui::{App, Global};
+use gpui::{App, Global, Task};
 use sha2::{Digest, Sha256};
 use trunkr_config::atomic::write_atomic;
 use trunkr_core::library_items::{
     self as items, Catalog, Installed, Item, Kind, MAX_CATALOG, MAX_MANIFEST, skills_plugin_json,
 };
+use trunkr_core::library_scope::Scope;
 use trunkr_update::updater::{Fetch, HttpFetch};
 
-/// The lists Settings shows, and the installs under way.
+/// The lists the Library shows, and the installs under way.
 pub struct Lists {
     pub skills: Catalog,
     pub plugins: Catalog,
@@ -53,20 +54,6 @@ impl Lists {
     /// Entry `id`'s install: `None` none, `Some(None)` under way, else why it failed.
     pub fn install_of(&self, kind: Kind, id: &str) -> Option<&Option<String>> {
         self.busy.get(&(kind, id.to_owned()))
-    }
-
-    /// The line beside Refresh: where the list of `kind` is from, and of which day.
-    pub fn line(&self, kind: Kind) -> String {
-        if self.looking {
-            return "Looking\u{2026}".into();
-        }
-        let day = Some(self.of(kind).updated.as_str()).filter(|d| !d.is_empty());
-        let list = match (self.fetched, day) {
-            (false, _) => "Built-in list".to_owned(),
-            (true, Some(day)) => format!("List of {day}"),
-            (true, None) => "Latest list".to_owned(),
-        };
-        if self.failed { format!("{list} \u{b7} offline") } else { list }
     }
 }
 
@@ -392,16 +379,18 @@ fn installing(cx: &App, item: &Item) -> Option<String> {
 }
 
 /// The user's Install of `item`: fetched from the website and GitHub on a thread of its own,
-/// then listed as installed. The row says that it runs, and why it failed when it did.
-pub fn install(cx: &mut App, item: &Item) {
+/// then listed as installed, for who `scope` says. The row says that it runs, and why it failed
+/// when it did.
+pub fn install(cx: &mut App, item: &Item, scope: Scope) {
     let data = crate::config::data_dir(cx);
-    install_in(cx, item, data, Arc::new(HttpFetch::new()), site());
+    install_in(cx, item, scope, data, Arc::new(HttpFetch::new()), site());
 }
 
 /// [`install`] into the data folder `data`, through `fetch`, from the lists' `site`.
 pub fn install_in(
     cx: &mut App,
     item: &Item,
+    scope: Scope,
     data: Option<PathBuf>,
     fetch: Arc<dyn Fetch>,
     site: String,
@@ -423,7 +412,7 @@ pub fn install_in(
     let (tx, rx) = async_channel::bounded(1);
     let job = item.clone();
     let spawned = thread::Builder::new().name("library-install".into()).spawn(move || {
-        let done = Installed::of(&job);
+        let done = Installed { scope, ..Installed::of(&job) };
         let fetched = fetch_into(fetch.as_ref(), &site, &job, &done.folder(&data));
         let ready = fetched.and_then(|()| match job.kind {
             Kind::Skill => skills_plugin(&data).map_err(|e| {
@@ -443,9 +432,11 @@ pub fn install_in(
             let said = match outcome {
                 Ok(done) => {
                     let mut list = installed(cx, done.kind);
-                    list.retain(|i| i.id != done.id);
                     let kind = done.kind;
-                    list.push(done);
+                    match list.iter_mut().find(|i| i.id == done.id) {
+                        Some(there) => *there = done,
+                        None => list.push(done),
+                    }
                     save(cx, kind, &list);
                     None
                 }
@@ -459,6 +450,27 @@ pub fn install_in(
         });
     })
     .detach();
+}
+
+/// Who gets entry `id` of `kind` is `scope` from now on.
+pub fn set_scope(cx: &mut App, kind: Kind, id: &str, scope: Scope) {
+    let mut list = installed(cx, kind);
+    if let Some(item) = list.iter_mut().find(|i| i.id == id) {
+        item.scope = scope;
+        save(cx, kind, &list);
+    }
+}
+
+/// The installed skills and plugins whose folder is not there any more, looked for on a thread of
+/// the executor.
+pub fn gone(cx: &App) -> Task<HashSet<(Kind, String)>> {
+    let data = crate::config::data_dir(cx);
+    let all = [Kind::Skill, Kind::Plugin].map(|kind| installed(cx, kind)).concat();
+    cx.background_executor().spawn(async move {
+        let Some(data) = data else { return HashSet::new() };
+        let gone = all.into_iter().filter(|i| !i.folder(&data).is_dir());
+        gone.map(|i| (i.kind, i.id)).collect()
+    })
 }
 
 /// Entry `id` of `kind` is removed: off the list at once, so no pane started from now names it,
@@ -869,7 +881,7 @@ pub mod tests {
         let item = skill(&FILES);
         let fetch: Arc<dyn Fetch> = Arc::new(web(&item, &FILES));
         let into = Some(data.path().to_path_buf());
-        cx.update(|cx| install_in(cx, &item, into, fetch, SITE.into()));
+        cx.update(|cx| install_in(cx, &item, Scope::default(), into, fetch, SITE.into()));
         assert_eq!(installed_after(cx, &item), None, "the install failed");
         let listed = cx.update(|cx| installed(cx, Kind::Skill));
         assert_eq!(listed, [Installed::of(&item)]);
@@ -902,7 +914,7 @@ pub mod tests {
         assert_eq!(first.dir, second.dir);
         let under_way = (Kind::Skill, first.id.clone());
         cx.update(|cx| cx.global_mut::<Lists>().busy.insert(under_way, None));
-        cx.update(|cx| install(cx, &second));
+        cx.update(|cx| install(cx, &second, Scope::default()));
         let id = second.id.clone();
         let said = cx.update(|cx| cx.global::<Lists>().install_of(Kind::Skill, &id).cloned());
         let why = said.flatten().expect("refused");
@@ -931,11 +943,13 @@ pub mod tests {
             assert!(!lists.looking, "the look never ended");
             assert_eq!(lists.skills, items::bundled(Kind::Skill));
             assert_eq!(lists.plugins, items::bundled(Kind::Plugin));
-            assert_eq!(lists.line(Kind::Skill), "Built-in list \u{b7} offline");
+            assert!(lists.failed && !lists.fetched, "a list nobody sent counts as fetched");
         });
         let item = skill(&FILES);
         let into = Some(data.path().to_path_buf());
-        cx.update(|cx| install_in(cx, &item, into, Arc::new(Web::default()), SITE.into()));
+        cx.update(|cx| {
+            install_in(cx, &item, Scope::default(), into, Arc::new(Web::default()), SITE.into())
+        });
         let said = installed_after(cx, &item).flatten().expect("why it was not installed");
         assert!(said.contains("website did not answer") && said.contains("needs it"), "{said}");
         assert_eq!(cx.update(|cx| installed(cx, Kind::Skill)), []);

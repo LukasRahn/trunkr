@@ -31,7 +31,7 @@ use trunkr_core::agents::{AGENTS, AgentDef, start_line_as_set};
 use trunkr_core::confirmed_commands;
 use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, PaneId};
-use trunkr_core::library_items::{self, Kind};
+use trunkr_core::library_items::{self, Installed, Kind};
 use trunkr_core::mcp_library;
 use trunkr_core::shell::{
     CachedWhich, PaneLaunch, Pulse, ShellEnv, ShellKind, pane_env, resolve_shell,
@@ -189,10 +189,11 @@ pub struct Launcher {
     agents: Vec<(&'static AgentDef, &'static str)>,
     /// `settings.agentModes`: how much an agent may do without asking, by its id.
     agent_modes: Map<String, Value>,
-    /// The data folder of the library's skills and plugins ([`Machine::library`]), and the
-    /// plugin folders of what is installed there (#637): a local pane's Claude Code loads them.
+    /// The data folder of the library's skills and plugins ([`Machine::library`]), and what is
+    /// installed there (#637): a local pane's Claude Code loads what its project gets.
     library: Option<PathBuf>,
-    library_dirs: Vec<PathBuf>,
+    skills: Vec<Installed>,
+    plugins: Vec<Installed>,
     /// The data folder's holders (#765, flag `KEEP_TERMINALS`), for the run that owns it: every
     /// pane's program runs in one. `None`: in the app's pty.
     holders: Option<Arc<Holders>>,
@@ -309,7 +310,8 @@ impl Launcher {
             agents: Vec::new(),
             agent_modes: Map::new(),
             library: machine.library,
-            library_dirs: Vec::new(),
+            skills: Vec::new(),
+            plugins: Vec::new(),
             holders: None,
         };
         launcher.reload(config);
@@ -341,10 +343,8 @@ impl Launcher {
             tools.set_library(if library { mcp_library::servers(settings) } else { Vec::new() });
         }
         // The library's skills and plugins (#637): no disk here, the autosave reloads often.
-        self.library_dirs = self.library.as_deref().map_or_else(Vec::new, |data| {
-            let installed = |kind| library_items::installed(settings, kind);
-            library_items::plugin_folders(data, &installed(Kind::Skill), &installed(Kind::Plugin))
-        });
+        self.skills = library_items::installed(settings, Kind::Skill);
+        self.plugins = library_items::installed(settings, Kind::Plugin);
         // One that came, by Settings or a sync, cannot wait for the next start.
         let accounts = every_account(config);
         if accounts != self.accounts {
@@ -543,10 +543,10 @@ impl Launcher {
             env.push((opencode::CONFIG_DIR_VAR.into(), Some(dir.to_string_lossy().into_owned())));
         }
         let inherited = |key: &str| std::env::var(key).ok();
-        // The MCP servers its workspace chose (#631), or all of them.
-        let choice = workspace.mcp_servers.as_deref();
-        let tools = self.tools.as_ref().filter(|t| t.serves_for(choice));
-        env.extend(tools_env(tools, id, choice, &self.library_dirs(), inherited));
+        // What of the Library its project gets.
+        let project = &workspace.project;
+        let tools = self.tools.as_ref().filter(|t| t.serves_for(project));
+        env.extend(tools_env(tools, id, project, &self.library_dirs(project), inherited));
         let ready = prepare.map(|prepare| {
             let mut without = env.clone();
             self.scrub(&mut without, &[]);
@@ -599,9 +599,8 @@ impl Launcher {
     /// Pane `id`'s agent tools from before the restart (#765), its shell having run on in its
     /// holder; `workspace`: its workspace's picks, as at a launch.
     pub fn restore_tools(&self, id: PaneId, workspace: &PaneLaunch, kept: &KeptTools) -> bool {
-        let choice = workspace.mcp_servers.as_deref();
-        let tools = self.tools.as_ref();
-        tools.is_some_and(|t| t.restore(id, choice, &kept.address, &kept.token, kept.root))
+        let (tools, project) = (self.tools.as_ref(), &workspace.project);
+        tools.is_some_and(|t| t.restore(id, project, &kept.address, &kept.token, kept.root))
     }
 
     /// The data folder's holders, when pane programs run in them.
@@ -616,11 +615,18 @@ impl Launcher {
         env.extend(self.system.scrub.iter().filter(|(key, _)| !set(key)).cloned());
     }
 
-    /// The plugin folders of the library's skills and plugins a pane starting now names (#637):
-    /// only the ones there (a folder an install has not put in place yet would be named for
-    /// nothing).
-    fn library_dirs(&self) -> Vec<&Path> {
-        self.library_dirs.iter().map(PathBuf::as_path).filter(|dir| dir.is_dir()).collect()
+    /// The plugin folders of the library's skills and plugins a pane of `project` starting now
+    /// names (#637): only the ones there (a folder an install has not put in place yet would be
+    /// named for nothing).
+    /// shortcut: the skills are one folder, so a project that gets one of them gets them all;
+    /// a folder per set of skills once a skill's projects can be picked.
+    fn library_dirs(&self, project: &[String]) -> Vec<PathBuf> {
+        let Some(data) = &self.library else { return Vec::new() };
+        let gets = |i: &&Installed| i.scope.in_project(project) && i.scope.for_agent("claude");
+        let [skills, plugins] = [&self.skills, &self.plugins]
+            .map(|list| list.iter().filter(gets).cloned().collect::<Vec<Installed>>());
+        let dirs = library_items::plugin_folders(data, &skills, &plugins);
+        dirs.into_iter().filter(|dir| dir.is_dir()).collect()
     }
 
     /// The OpenCode plugin's folder for a pane starting now: with Pulse on, or on an account
@@ -847,54 +853,55 @@ impl Launcher {
 /// A local pane's agent tools: its plugin folder after the user's own in `CLAUDE_CODE_PLUGIN_DIRS`,
 /// OpenCode's way to the servers, and its token (`inherited`: the app's own environment). `tools`:
 /// `None` when a pane starting now gets none (the tools switched off and no library server);
-/// `choice`: the servers its workspace chose (#631; `None`: all). A pane
+/// `project`: the pane's project, by all its ids, which decides what of the library it gets. A pane
 /// that gets none (flag off, no helper, no listener) still loses what it inherited from the
 /// Trunkr this app was started from: that one's plugin, server and token. `library`: the
 /// plugin folders of the library's skills and plugins (#637), named whether tools come or not.
 fn tools_env(
     tools: Option<&AgentTools>,
     id: PaneId,
-    choice: Option<&[String]>,
-    library: &[&Path],
+    project: &[String],
+    library: &[PathBuf],
     inherited: impl Fn(&str) -> Option<String>,
 ) -> Vec<(String, Option<String>)> {
     let given = tools.and_then(|tools| {
         // The token first: it starts the listener, which puts the plugin in place.
-        let vars = tools.pane_env(id, choice)?;
-        let plugin = tools.plugin_for(choice)?;
-        Some(Given { plugin, vars, own: tools.is_on(), library: tools.library_for(choice) })
+        let vars = tools.pane_env(id, project)?;
+        let plugin = tools.plugin_for(project)?;
+        let opencode = tools.library_for(project, "opencode");
+        Some(Given { plugin, vars, own: tools.is_on(), opencode })
     });
     given_env(given, library, inherited)
 }
 
 /// What a pane's agents are given: the plugin's folder, the pane's way to the app (`vars`),
-/// whether Trunkr's own tools are on, and the MCP library's servers (#629), the ones the
-/// pane's workspace chose (#631).
+/// whether Trunkr's own tools are on, and the MCP library's servers (#629) OpenCode gets in the
+/// pane's project. Claude Code's are in the plugin's folder.
 struct Given {
     plugin: PathBuf,
     vars: [(&'static str, String); 3],
     own: bool,
-    library: Vec<mcp_library::Server>,
+    opencode: Vec<mcp_library::Server>,
 }
 
 /// [`tools_env`] for what the pane is `given` (`None`: nothing) and the `library`'s folders.
 fn given_env(
     given: Option<Given>,
-    library: &[&Path],
+    library: &[PathBuf],
     inherited: impl Fn(&str) -> Option<String>,
 ) -> Vec<(String, Option<String>)> {
     use trunkr_core::agent_tools::{opencode_content_of, plugin_dirs_of};
     let mut env = Vec::new();
     let dirs = inherited(PLUGIN_DIRS_VAR);
     let tools = given.as_ref().map(|g| g.plugin.as_path());
-    let ours: Vec<&Path> = tools.into_iter().chain(library.iter().copied()).collect();
+    let ours: Vec<&Path> = tools.into_iter().chain(library.iter().map(PathBuf::as_path)).collect();
     if let Some(dirs) = plugin_dirs_of(dirs.as_deref(), &ours, cfg!(windows)) {
         env.push((PLUGIN_DIRS_VAR.to_owned(), dirs));
     }
     // OpenCode's servers: Trunkr's own while it is on, and the MCP library's (#629).
     let config = given.as_ref().and_then(|g| {
         let (_, helper) = g.vars.iter().find(|(k, _)| *k == HELPER_VAR)?;
-        mcp_library::opencode_config(helper, g.own, &g.library)
+        mcp_library::opencode_config(helper, g.own, &g.opencode)
     });
     let content = inherited(OPENCODE_CONTENT_VAR);
     if let Some(content) = opencode_content_of(content.as_deref(), config) {
@@ -1463,7 +1470,7 @@ mod tests {
             super::OPENCODE_CONTENT_VAR => Some(opencode.clone()),
             _ => None,
         };
-        let env = super::tools_env(None, 1, None, &[], inherited);
+        let env = super::tools_env(None, 1, &[], &[], inherited);
         let dirs = (super::PLUGIN_DIRS_VAR.to_owned(), Some(mine.to_owned()));
         assert!(env.contains(&dirs), "{env:?}");
         assert!(env.contains(&(super::OPENCODE_CONTENT_VAR.to_owned(), None)), "{env:?}");
@@ -1487,6 +1494,7 @@ mod tests {
             },
             on: true,
             catalog: None,
+            scope: Default::default(),
         };
         let linear = Server {
             id: "linear".into(),
@@ -1494,6 +1502,7 @@ mod tests {
             run: Run::Url("https://mcp.linear.app/mcp".into()),
             on: true,
             catalog: None,
+            scope: Default::default(),
         };
         let plugin = std::path::absolute(Path::new("data").join(PLUGIN_DIR)).unwrap();
         let given = |own: bool| super::Given {
@@ -1504,7 +1513,7 @@ mod tests {
                 (TOKEN_VAR, "token".to_owned()),
             ],
             own,
-            library: vec![obsidian.clone(), linear.clone()],
+            opencode: vec![obsidian.clone(), linear.clone()],
         };
         for own in [true, false] {
             let env = super::given_env(Some(given(own)), &[], |_| None);
@@ -1527,23 +1536,6 @@ mod tests {
             // The key is in no variable of the pane.
             assert!(!env.iter().any(|(_, v)| v.as_deref().is_some_and(|v| v.contains("sealed"))));
         }
-    }
-
-    /// #631: a workspace's choice of servers is its launch pick, read from this device's
-    /// settings; a workspace without one, or one that is gone, has none.
-    #[test]
-    fn a_workspaces_choice_is_among_its_launch_picks() {
-        use trunkr_core::workspaces::launch_of;
-        let config = json!({
-            "workspaces": [{"id": "w1", "name": "Net"}, {"id": "w2", "name": "Notes"}],
-            "settings": {"mcpWorkspaces": {"w1": ["git", "grafana"], "gone": ["git"]}}
-        });
-        let config = config.as_object().unwrap();
-        let picked = Some(vec!["git".to_owned(), "grafana".to_owned()]);
-        assert_eq!(launch_of(config, "w1").mcp_servers, picked);
-        assert_eq!(launch_of(config, "w2").mcp_servers, None, "no choice: every server");
-        assert_eq!(launch_of(config, "gone").mcp_servers, None, "a workspace that is gone");
-        assert_eq!(PaneLaunch::default().mcp_servers, None);
     }
 
     /// #629: `settings.mcpServers` reaches the launcher's tools at every reload, under the flag.
@@ -1600,6 +1592,20 @@ mod tests {
         let pane = dirs(&l.launch(1, &PaneLaunch::default()).spec.env);
         assert!(pane.ends_with(&ours), "{pane:?}");
         assert!(!pane.iter().any(|d| d.ends_with("half")), "{pane:?}");
+        // For one project alone: its panes, by any of its entries, and no others.
+        let mut shops = entry("acme");
+        shops["projects"] = json!({"only": ["agents"]});
+        l.reload(&config(vec![entry("pdf")], vec![shops]));
+        let of = |ids: &[&str]| {
+            let project = ids.iter().map(|id| (*id).to_owned()).collect();
+            let tab = PaneLaunch { project, ..PaneLaunch::default() };
+            dirs(&l.launch_in(3, &PaneLaunch::default(), &tab).spec.env)
+        };
+        assert!(of(&["shop", "agents"]).ends_with(&ours));
+        for other in [&["docs"][..], &[]] {
+            let pane = of(other);
+            assert!(pane.contains(&ours[0]) && !pane.contains(&ours[1]), "{other:?}: {pane:?}");
+        }
         // Removed: the panes started from now on do not name them.
         l.reload(&config(Vec::new(), Vec::new()));
         let pane = dirs(&l.launch(2, &PaneLaunch::default()).spec.env);
