@@ -70,7 +70,7 @@ impl Resumes {
             return None;
         }
         let there = match thread.agent {
-            Agent::Claude => self.claude_finds(&thread.id, pane),
+            Agent::Claude => self.claude_finds(&thread.id, pane, launch),
             Agent::Codex => codex::has_thread(self.codex_home(launch), &thread.id),
             // One database for all accounts; only OpenCode reads it.
             Agent::OpenCode => true,
@@ -88,9 +88,10 @@ impl Resumes {
         named.and_then(|(_, dir)| dir.as_deref()).map_or(&self.codex_dir, Path::new)
     }
 
-    /// Whether Claude Code would find session `sid`; it looks for it by the pane's folder.
-    fn claude_finds(&self, sid: &str, pane: &PaneLaunch) -> bool {
-        let Some(cwd) = pane.cwd.as_deref().and_then(Path::to_str) else { return false };
+    /// Whether Claude Code would find session `sid`; it looks for it by the folder `launch`'s shell
+    /// starts in.
+    fn claude_finds(&self, sid: &str, pane: &PaneLaunch, launch: &Launch) -> bool {
+        let Some(cwd) = launch.spec.cwd.to_str() else { return false };
         let check = TranscriptCheck {
             accounts: &self.accounts,
             trunkr_home: &self.trunkr_home,
@@ -146,16 +147,17 @@ mod tests {
         Thread::new(agent, SID).unwrap()
     }
 
-    fn pane(cwd: &Path) -> PaneLaunch {
-        PaneLaunch { cwd: Some(cwd.to_owned()), ..PaneLaunch::default() }
+    fn pane() -> PaneLaunch {
+        PaneLaunch::default()
     }
 
-    fn launch(lines: &[&str]) -> Launch {
+    /// A shell in the folder `cwd`.
+    fn launch(cwd: &Path, lines: &[&str]) -> Launch {
         Launch {
             spec: SpawnSpec {
                 program: PathBuf::from("/bin/bash"),
                 args: Vec::new(),
-                cwd: PathBuf::from("/"),
+                cwd: cwd.to_owned(),
                 env: Vec::new(),
             },
             lines: lines.iter().map(|l| (*l).to_owned()).collect(),
@@ -171,12 +173,12 @@ mod tests {
     #[test]
     fn a_pane_whose_session_claude_code_will_find_types_the_resume() {
         let m = machine();
-        let mut started = launch(&[]);
-        let resumed = m.resumes.apply(1, &pane(&m.project), &mut started);
+        let mut started = launch(&m.project, &[]);
+        let resumed = m.resumes.apply(1, &pane(), &mut started);
         assert_eq!(resumed, Some(thread(Agent::Claude)));
         assert_eq!(started.lines, [format!("claude --resume {SID}")]);
-        let mut own = launch(&["claude --model opus"]);
-        assert!(m.resumes.apply(1, &pane(&m.project), &mut own).is_some());
+        let mut own = launch(&m.project, &["claude --model opus"]);
+        assert!(m.resumes.apply(1, &pane(), &mut own).is_some());
         assert_eq!(own.lines, [format!("claude --model opus --resume {SID}")]);
     }
 
@@ -185,8 +187,8 @@ mod tests {
     #[test]
     fn codex_and_opencode_panes_resume_theirs() {
         let m = machine();
-        let resumed = |id, started: &mut Launch| m.resumes.apply(id, &pane(&m.project), started);
-        let mut opencode = launch(&["opencode --auto"]);
+        let resumed = |id, started: &mut Launch| m.resumes.apply(id, &pane(), started);
+        let mut opencode = launch(&m.project, &["opencode --auto"]);
         assert_eq!(resumed(4, &mut opencode), Some(thread(Agent::OpenCode)));
         assert_eq!(opencode.lines, [format!("opencode --auto --session {SID}")]);
 
@@ -197,13 +199,13 @@ mod tests {
         };
         let account = m.tmp.path().join("account");
         let on_account = || {
-            let mut started = launch(&["codex"]);
+            let mut started = launch(&m.project, &["codex"]);
             let dir = account.to_string_lossy().into_owned();
             started.spec.env = vec![("CODEX_HOME".into(), Some(dir))];
             started
         };
         has_it(&m.tmp.path().join("dot-codex"));
-        let mut codex = launch(&["codex"]);
+        let mut codex = launch(&m.project, &["codex"]);
         assert_eq!(resumed(3, &mut codex), Some(thread(Agent::Codex)));
         assert_eq!(codex.lines, [format!("codex resume {SID}")]);
         let mut other = on_account();
@@ -237,29 +239,26 @@ mod tests {
             assert_eq!((resumed, &started.lines), (None, &before));
         };
         // Another pane, which remembers nothing.
-        unchanged(2, pane(&m.project), launch(&[]));
+        unchanged(2, pane(), launch(&m.project, &[]));
         // An SSH pane.
-        let ssh =
-            PaneLaunch { ssh: Some(json!({"kind": "profile", "id": "p"})), ..pane(&m.project) };
-        unchanged(1, ssh, launch(&[]));
-        // No folder of its own.
-        unchanged(1, PaneLaunch::default(), launch(&[]));
+        let ssh = PaneLaunch { ssh: Some(json!({"kind": "profile", "id": "p"})), ..pane() };
+        unchanged(1, ssh, launch(&m.project, &[]));
         // A pane that runs without its account: no claude may run there at all.
-        let mut failed = launch(&[]);
+        let mut failed = launch(&m.project, &[]);
         failed.account_error = Some("The stored API key cannot be read".into());
-        unchanged(1, pane(&m.project), failed);
+        unchanged(1, pane(), failed);
         // #500: one that starts without its command, which waits for a click here.
-        let mut held = launch(&[]);
+        let mut held = launch(&m.project, &[]);
         held.held = Some("claude".into());
-        unchanged(1, pane(&m.project), held);
+        unchanged(1, pane(), held);
         // A start command the resume cannot join.
-        unchanged(1, pane(&m.project), launch(&["npm run dev"]));
+        unchanged(1, pane(), launch(&m.project, &["npm run dev"]));
         // Under another account than the one the session ran under.
-        let login = PaneLaunch { account: Some("acc-1".into()), ..pane(&m.project) };
-        unchanged(1, login, launch(&[]));
+        let login = PaneLaunch { account: Some("acc-1".into()), ..pane() };
+        unchanged(1, login, launch(&m.project, &[]));
         // In another folder.
         let other = m.tmp.path().join("other");
         fs::create_dir_all(&other).unwrap();
-        unchanged(1, pane(&other), launch(&[]));
+        unchanged(1, pane(), launch(&other, &[]));
     }
 }
