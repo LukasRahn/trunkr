@@ -454,6 +454,7 @@ impl Render for AddDialog {
 #[derive(Debug, PartialEq)]
 enum Found {
     Gone,
+    Home,
     /// `untrusted`: it is a repository the user has not vouched for.
     Own {
         folder: String,
@@ -468,6 +469,9 @@ enum Found {
 }
 
 fn look_into(git: &Git, folder: &str, home: &str) -> Found {
+    if same_path(folder, home, WINDOWS) {
+        return Found::Home;
+    }
     let own = |folder: String, untrusted| Found::Own { folder, untrusted };
     if is_network_path(folder) {
         return own(folder.to_owned(), false);
@@ -619,6 +623,7 @@ impl Workspace {
     ) {
         match found {
             Found::Gone => flash_refused(window, cx, GONE),
+            Found::Home => flash_refused(window, cx, HOME),
             Found::Own { folder, untrusted } => {
                 if let Err(why) = self.add_folder(&folder, untrusted, &mut adding, window, cx) {
                     flash_refused(window, cx, why);
@@ -705,10 +710,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        if same_path(folder, &home(), WINDOWS) {
-            flash_refused(window, cx, HOME);
-            return Ok(());
-        }
         if let Some(place) = self.checkout_with(folder, folder) {
             adding.place = Some(self.shown(place, window, cx));
             return Ok(());
