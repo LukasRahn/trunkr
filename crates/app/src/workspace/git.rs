@@ -20,6 +20,7 @@ use trunkr_core::layout::PaneId;
 use trunkr_core::picker::label_from_cwd;
 use trunkr_core::projects::{GitState, Project, Trouble};
 use trunkr_core::sftp::visible_name;
+use trunkr_git::operation::first_mark;
 use trunkr_git::preflight;
 use trunkr_git::run::run_git;
 use trunkr_git::service::{Git, NoRoot, PaneRoot, Trust};
@@ -30,9 +31,10 @@ use trunkr_ui::{CheckText, MenuItem, agree, flash_refused};
 
 use super::Workspace;
 use super::side_panel::{GitWhere, SideTab, SideTabView};
+use crate::git_panel::Wanted;
 
-// The tab Git with the keyboard in the commit's message (the picker's Commit).
-actions!(workspace, [WriteCommit]);
+// The tab Git with the keyboard in the commit's message (the picker's Commit), or at one of its steps.
+actions!(workspace, [WriteCommit, GitPull, GitPush, GitFetch, SwitchBranch]);
 
 /// How often every pane's repository is asked again.
 const POLL: Duration = Duration::from_secs(10);
@@ -398,6 +400,35 @@ impl Workspace {
         }
     }
 
+    pub(super) fn git_pull(&mut self, _: &GitPull, _: &mut Window, cx: &mut Context<Self>) {
+        self.want_git(Wanted::Pull, cx);
+    }
+
+    pub(super) fn git_push(&mut self, _: &GitPush, _: &mut Window, cx: &mut Context<Self>) {
+        self.want_git(Wanted::Push, cx);
+    }
+
+    pub(super) fn git_fetch(&mut self, _: &GitFetch, _: &mut Window, cx: &mut Context<Self>) {
+        self.want_git(Wanted::Fetch, cx);
+    }
+
+    pub(super) fn switch_branch(
+        &mut self,
+        _: &SwitchBranch,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.want_git(Wanted::Branches, cx);
+    }
+
+    fn want_git(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
+        self.show_tab(SideTab::Git);
+        cx.notify();
+        if let Some(panel) = self.git_panel.clone() {
+            panel.update(cx, |panel, cx| panel.want(wanted, cx));
+        }
+    }
+
     /// Where the tab Git looks: the checkout the user is in, else the folder of the pane that speaks
     /// for a loose tab.
     pub(super) fn git_where(&self) -> GitWhere {
@@ -558,11 +589,13 @@ impl Workspace {
     }
 
     /// The file `path` of the repository `root` as Files' document over the panes, while the panel
-    /// stays on Git. Only a file under the folder Files shows: that one's guards read it.
+    /// stays on Git, with `at_mark` at its first conflict mark. Only a file under the folder Files
+    /// shows: that one's guards read it.
     pub(crate) fn open_from_git(
         &mut self,
         root: String,
         path: String,
+        at_mark: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -578,11 +611,12 @@ impl Workspace {
             let real = preflight::real(&under);
             let folders = [under.to_string_lossy(), real.to_string_lossy()];
             let below = folders.iter().find_map(|folder| below(&root, &path, folder));
-            below.ok_or("It is outside the folder Files shows")
+            let below = below.ok_or("It is outside the folder Files shows")?;
+            Ok((below, at_mark.then(|| first_mark(&root, &path)).flatten()))
         };
         self.in_background(window, cx, look, move |ws, found, window, cx| {
-            let rel = match found {
-                Ok(rel) => rel,
+            let (rel, line) = match found {
+                Ok(found) => found,
                 Err(why) => return flash_refused(window, cx, why),
             };
             let context = ws.side_context(SideTab::Files);
@@ -593,7 +627,7 @@ impl Workspace {
             };
             files.update(cx, |files, cx| {
                 files.set_context(&context, window, cx);
-                files.open_at(&id, rel, None, None, window, cx);
+                files.open_at(&id, rel, line, None, window, cx);
             });
         });
     }

@@ -130,6 +130,13 @@ impl Standing {
         }
     }
 
+    /// Whether the last commit is at a remote already.
+    pub fn is_pushed(&self) -> bool {
+        let there = [&self.target, &self.upstream].into_iter().flatten();
+        let mut remote = there.filter(|there| there.remote.is_some());
+        remote.any(|there| there.apart.is_some_and(|apart| apart.ahead == 0))
+    }
+
     pub fn has_remote(&self) -> bool {
         !self.remotes.is_empty() || self.fetch_from().is_some()
     }

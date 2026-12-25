@@ -9,7 +9,7 @@ use gpui::{
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::sftp::visible_name;
 use trunkr_git::changes::{Changes, Conflict, Entry, EntryKind, Lines, MAX_ROWS, say_left};
-use trunkr_git::operation::{Kind, Operation};
+use trunkr_git::operation::Kind;
 use trunkr_git::run::Watch;
 use trunkr_git::service::RepoAt;
 use trunkr_ui::{
@@ -19,8 +19,9 @@ use trunkr_ui::{
 
 use super::diff::{Place, Subject};
 use super::discard::why_not_discard;
+use super::operation::conflict_text;
 use super::read::native;
-use super::{Commit, GitPanel, Job, MESSAGE, NOT_READ, Open, keeps_keys, middle};
+use super::{Commit, GitPanel, Job, MESSAGE, NOT_READ, Open, Shows, keeps_keys, middle};
 use crate::icons;
 use crate::workspace::onboarding::probe;
 use crate::workspace::{ROW, git_service, nav_button, swap};
@@ -151,18 +152,6 @@ fn letter_colour(letter: char, t: &ChromeTheme) -> Rgba {
     }
 }
 
-fn conflict_text(conflict: Conflict) -> &'static str {
-    match conflict {
-        Conflict::BothChanged => "both changed",
-        Conflict::BothAdded => "both added",
-        Conflict::BothDeleted => "both deleted",
-        Conflict::AddedHere => "added here",
-        Conflict::AddedThere => "added there",
-        Conflict::DeletedHere => "deleted here",
-        Conflict::DeletedThere => "deleted there",
-    }
-}
-
 /// A path as its name and the folder it is in. A folder keeps the `/` at its end.
 pub(super) fn split(path: &str) -> (&str, &str) {
     let end = path.trim_end_matches('/').len();
@@ -183,26 +172,6 @@ fn grouped(n: usize) -> String {
     said
 }
 
-/// What an operation other than a plain commit is at: "Merging", "Rebasing feat/x · 2 of 5".
-fn operation_line(open: &Operation, conflicts: usize) -> String {
-    let what = match open.kind {
-        Kind::Merge => "Merging",
-        Kind::Rebase => "Rebasing",
-        Kind::Am => "Applying patches",
-        Kind::CherryPick => "Cherry-picking",
-        Kind::Revert => "Reverting",
-    };
-    let branch = open.branch.as_deref().map(|name| format!(" {}", visible_name(name)));
-    let step = open.step.map(|(now, all)| format!("{now} of {all}"));
-    let conflicts = match conflicts {
-        0 => None,
-        1 => Some("1 conflict".to_owned()),
-        n => Some(format!("{n} conflicts")),
-    };
-    let first = format!("{what}{}", branch.unwrap_or_default());
-    [Some(first), step, conflicts].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
-}
-
 /// Rows to stage, or to take back, as they were on screen.
 pub(super) struct Step {
     stage: bool,
@@ -218,7 +187,11 @@ pub(super) enum Later {
         id: String,
         first: String,
     },
+    Do(Do),
 }
+
+/// Any other step, for the checkout it was pressed in.
+type Do = Box<dyn FnOnce(&mut GitPanel, RepoAt, &mut Window, &mut Context<GitPanel>)>;
 
 /// The files of `group` a diff can be shown of, in the order of the list.
 fn with_diff(open: &Open, group: Group) -> impl Iterator<Item = &Entry> {
@@ -251,7 +224,6 @@ fn key(path: &str) -> (String, String) {
 }
 
 pub(super) const NO_NAME: &str = "This name is not valid text";
-const WHO_ARE_YOU: &str = "Set your git name and email first";
 
 impl GitPanel {
     /// A press on + or −.
@@ -295,6 +267,7 @@ impl GitPanel {
             Later::Step(step) => self.run_step(at, step, window, cx),
             Later::Discard(rows) => self.run_discard(at, rows, window, cx),
             Later::Undo { id, first } => self.run_undo(at, id, first, window, cx),
+            Later::Do(go) => go(self, at, window, cx),
         }
     }
 
@@ -304,7 +277,7 @@ impl GitPanel {
             true => git.stage(at, &rows),
             false => git.unstage(at, &rows),
         };
-        self.run(at, Job::Stage, window, cx, work, move |this, done, here, window, cx| {
+        self.run(at, Job::quiet(), window, cx, work, move |this, done, here, window, cx| {
             let why = match done {
                 Ok(left) => say_left(&left),
                 Err(why) => Some(why),
@@ -344,7 +317,8 @@ impl GitPanel {
         self.problem.clear();
         let watch = Watch::default();
         let (root, message, how) = (at.root.clone(), text.clone(), next.how);
-        let job = Job::Commit(watch.clone());
+        let says = if how == How::Amend { "Amending\u{2026}" } else { "Committing\u{2026}" };
+        let job = Job::watched(Shows::Commit, says, &watch);
         let work = move |git: &trunkr_git::service::Git, at: &RepoAt| match how {
             How::All => git.commit_all(at, &message, &shown, &watch).map(|done| done.left),
             How::Staged | How::Merge | How::Amend => {
@@ -355,12 +329,6 @@ impl GitPanel {
         self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
             let left = match done {
                 Ok(left) => left,
-                // The user ended it.
-                Err(why) if why == "Cancelled" => return,
-                Err(why) if why == WHO_ARE_YOU => {
-                    let how = "git config --global user.name \"Your Name\", then user.email";
-                    return this.failed("Commit", format!("{why}: {how}"), here, window, cx);
-                }
                 Err(why) => return this.failed("Commit", why, here, window, cx),
             };
             // What was typed meanwhile is the next one's.
@@ -386,9 +354,8 @@ impl GitPanel {
     /// in the field until then.
     pub(super) fn start_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.open() else { return };
-        let (at, status) = (open.at.clone(), &open.changes.status);
-        let head = status.oid.clone();
-        let pushed = status.upstream.is_some() && status.ahead == Some(0);
+        let (at, head) = (open.at.clone(), open.changes.status.oid.clone());
+        let pushed = open.standing.is_pushed();
         if !pushed {
             return self.fill_amend(at, head, window, cx);
         }
@@ -463,28 +430,22 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> Div {
         let (next, amend) = (self.next(open), self.draft().is_some_and(|d| d.amend.is_some()));
-        let watch = match self.job() {
-            Some(Job::Commit(watch)) => Some(watch.clone()),
-            _ => None,
-        };
-        let label = match (&watch, next.how) {
-            (None, _) => next.label,
-            (Some(_), How::Amend) => "Amending\u{2026}".into(),
-            (Some(_), _) => "Committing\u{2026}".into(),
-        };
-        let ready = watch.is_none() && next.why_not.is_none();
+        let running = self.job().filter(|job| job.shows == Shows::Commit);
+        let label = running.map_or(next.label, |job| job.says.to_owned());
+        let watch = running.and_then(|job| job.watch.clone());
+        let ready = running.is_none() && next.why_not.is_none();
         let button = Button::new("git-commit", label)
             // The accent only once it can be pressed: a faded one can not be read in the dark.
             .variant(if ready { ButtonVariant::Primary } else { ButtonVariant::Standard })
             .size(Size::Compact)
-            .busy(watch.is_some())
+            .busy(running.is_some())
             .disabled(!ready)
             .on_press(cx.listener(|this, _: &Pressed, window, cx| this.commit(window, cx)));
         // An amend may change the message alone, which is not to come as a surprise.
         let staged = open.changes.status.staged > 0;
         let alone = next.how == How::Amend && !staged && !open.is_clean();
         let why = next.why_not.or(alone.then_some("Nothing is staged. Only the message changes"));
-        let why = why.filter(|_| watch.is_none());
+        let why = why.filter(|_| running.is_none());
         let button = match why {
             Some(why) => Tip::new("git-commit-tip", why, button).into_any_element(),
             None => button.into_any_element(),
@@ -520,38 +481,16 @@ impl GitPanel {
             .child(
                 keeps_keys(div())
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(tokens::SPACE_XS))
                     .child(button)
                     .children(cancel)
+                    // What comes after the commit, and first once there is none to make.
+                    .children(self.render_next(open, !ready && open.is_clean(), cx))
                     .relative()
                     .child(probe(&self.commit_at)),
             )
-    }
-
-    /// What git is in the middle of here, while it is.
-    pub(super) fn render_operation(&self, open: &Open, t: &ChromeTheme) -> Option<Div> {
-        let operation = open.operation.as_ref()?;
-        let conflicts = open.changes.status.conflicts;
-        let line = operation_line(operation, conflicts);
-        let tip = match (conflicts, operation.kind) {
-            (0, Kind::Merge) => "Commit the merge to finish it",
-            (0, _) => "Finish it in the terminal",
-            _ => "Resolve the files, then add them with git add",
-        };
-        let colour = if conflicts > 0 { t.warning } else { t.text_dim };
-        let text = div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(line);
-        let line = Tip::new("git-operation", tip, text).min_w(px(0.0));
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(tokens::ROW_H))
-                .px(px(tokens::SPACE_MD))
-                .text_color(hsla(colour))
-                .child(line),
-        )
     }
 
     /// The list, or that there is nothing in it.
@@ -678,7 +617,10 @@ impl GitPanel {
         let mark = letter_mark(entry, group, t);
         let word = letter(entry, group).1;
         let end = match entry.conflict {
-            Some(conflict) => div().text_color(hsla(t.text_dim)).child(conflict_text(conflict)),
+            Some(conflict) => {
+                let during = open.operation.as_ref().map(|open| open.kind);
+                div().text_color(hsla(t.text_dim)).child(conflict_text(conflict, during))
+            }
             None => {
                 let counts = if group == Group::Staged {
                     &open.counts.staged
@@ -690,7 +632,10 @@ impl GitPanel {
         };
         let end = end.whitespace_nowrap().text_size(px(tokens::UI_FONT_XS));
         let end = match group {
-            Group::Conflicts => div().flex_none().child(end),
+            Group::Conflicts => {
+                let resolve = self.resolve_button(id("resolve"), entry, cx);
+                swap(RESOLVE, div().px(px(tokens::SPACE_XS)).child(end), resolve)
+            }
             Group::Staged => swap(BUTTON, end, self.step_button(id("step"), group, entry, t, cx)),
             Group::Changes => {
                 let discard = self.discard_button(id("discard"), entry, t, cx);
@@ -809,7 +754,10 @@ impl GitPanel {
             }
         };
         let mut items = Vec::new();
-        if group != Group::Conflicts {
+        if group == Group::Conflicts {
+            items = self.conflict_items(&entry, cx);
+            items.push(MenuItem::Separator);
+        } else {
             items.push(item("Open diff", why_no_diff(&entry), Self::open_diff));
         }
         items.push(item("Open file", why_not_open(&entry, group), |this, _, entry, window, cx| {
@@ -881,20 +829,23 @@ impl GitPanel {
         self.open_diff(group, &entry, window, cx);
     }
 
-    /// The file in Files' document over the panes; the list stays beside it.
+    /// The file in Files' document over the panes; the list stays beside it. One in conflict opens at
+    /// its first mark.
     pub(super) fn open_file(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         let group = if entry.is_unstaged() { Group::Changes } else { Group::Staged };
         if let Some(why) = why_not_open(entry, group) {
             return flash_refused(window, cx, why);
         }
         let Some(root) = self.root().map(str::to_owned) else { return };
-        let path = entry.path.clone();
-        let _ = self.workspace.update(cx, |ws, cx| ws.open_from_git(root, path, window, cx));
+        let (path, marks) = (entry.path.clone(), entry.conflict.is_some());
+        let _ = self.workspace.update(cx, |ws, cx| ws.open_from_git(root, path, marks, window, cx));
     }
 }
 
 /// The room a row's button takes.
 const BUTTON: f32 = 22.0;
+/// The room "Resolve" takes.
+const RESOLVE: f32 = 56.0;
 
 /// What an "all" button does with the rows of its group.
 type PressAll = fn(&mut GitPanel, Vec<Entry>, &mut Window, &mut Context<GitPanel>);
@@ -1066,18 +1017,5 @@ mod tests {
         assert_eq!(split("src/new/"), ("new/", "src"));
         assert_eq!(split("new/"), ("new/", ""));
         assert_eq!([grouped(7), grouped(5000), grouped(1234567)], ["7", "5,000", "1,234,567"]);
-    }
-
-    #[test]
-    fn an_operation_says_how_far_it_is() {
-        let open = |kind, branch: Option<&str>, step| Operation {
-            kind,
-            id: String::new(),
-            branch: branch.map(str::to_owned),
-            step,
-        };
-        assert_eq!(operation_line(&open(Kind::Merge, None, None), 1), "Merging \u{b7} 1 conflict");
-        let rebase = open(Kind::Rebase, Some("feat/x"), Some((2, 5)));
-        assert_eq!(operation_line(&rebase, 0), "Rebasing feat/x \u{b7} 2 of 5");
     }
 }
