@@ -905,6 +905,8 @@ fn start_shells(
         };
         let resumed = match (&mut launched, resumes) {
             (Ok(started), Some(resumes)) => resumes.apply(id, &launch, started),
+            // It waits in the pane until that starts.
+            (Err(_), Some(resumes)) => resumes.session(id),
             _ => None,
         };
         let label = launcher.ssh_label(&launch, profiles);
@@ -934,6 +936,7 @@ fn start_shells(
                 if let Some(pid) = shell.pid() {
                     launcher.bind_pane(id, pid);
                 }
+                let shell = shell.named(&launch);
                 shells.push((id, launch, shell.resumed(resumed)));
             }
             Err(e) => {

@@ -71,14 +71,17 @@ impl Resumes {
     }
 
     /// Pane `id` resumes its conversation: `launch`'s lines become the resume, and the
-    /// conversation is handed back. `None` leaves the pane as it was: no conversation, an SSH pane,
-    /// one that runs without its account (no agent may run there at all) or without its start
-    /// command (not confirmed here, #500), a start command the resume cannot join, or a
-    /// conversation the agent would not find.
+    /// conversation is handed back. So it is, with nothing changed, by a pane that runs without its
+    /// account (no agent may run there at all) or without its start command (not confirmed here,
+    /// #500): it waits for a later start. `None` leaves the pane as it was: no conversation, an SSH
+    /// pane, a start command the resume cannot join, or a conversation the agent would not find.
     pub fn apply(&self, id: PaneId, pane: &PaneLaunch, launch: &mut Launch) -> Option<Thread> {
         let thread = self.sessions.get(&id)?;
-        if pane.ssh.is_some() || launch.account_error.is_some() || launch.held.is_some() {
+        if pane.ssh.is_some() {
             return None;
+        }
+        if launch.account_error.is_some() || launch.held.is_some() {
+            return Some(thread.clone());
         }
         let there = match thread.agent {
             Agent::Claude => self.claude_finds(id, &thread.id, pane, launch),
@@ -116,6 +119,23 @@ impl Resumes {
         let main = || checkout_of(cwd).is_some_and(|main| main.to_str().is_some_and(there));
         let gone = |folder: &String| kept_for(sid, pane.account.as_deref(), folder, &check);
         there(cwd) || main() || self.left.get(&id).is_some_and(gone)
+    }
+}
+
+/// Pane `id`, which did not start its agent before, starts again: the conversation `thread` that
+/// waited in it goes on as after a restart of the app.
+pub fn again(
+    config: &Config,
+    id: PaneId,
+    thread: Thread,
+    pane: &PaneLaunch,
+    launched: &mut Result<Launch, String>,
+) -> Option<Thread> {
+    let conversation = (thread.agent.name().to_owned(), thread.id.clone());
+    let resumes = Resumes::plan(config, HashMap::from([(id, conversation)]), HashMap::new())?;
+    match launched {
+        Ok(launch) => resumes.apply(id, pane, launch),
+        Err(_) => Some(thread),
     }
 }
 
@@ -199,6 +219,22 @@ mod tests {
         assert_eq!(own.lines, [format!("claude --model opus --resume {SID}")]);
     }
 
+    /// A pane that starts without its agent types no resume, and its conversation is not forgotten.
+    #[test]
+    fn a_conversation_waits_in_a_pane_that_starts_without_its_agent() {
+        let m = machine();
+        // It runs without its account: no claude may run there at all.
+        let mut failed = launch(&m.project, &[]);
+        failed.account_error = Some("The stored API key cannot be read".into());
+        // #500: it starts without its command, which waits for a click here.
+        let mut held = launch(&m.project, &[]);
+        held.held = Some("claude".into());
+        for mut started in [failed, held] {
+            let waits = m.resumes.apply(1, &pane(), &mut started);
+            assert_eq!((waits, started.lines), (Some(thread(Agent::Claude)), Vec::new()));
+        }
+    }
+
     /// The worktree a session went into is gone: Claude Code goes on with it in the project's folder.
     #[test]
     fn a_session_whose_worktree_is_gone_goes_on_where_it_came_from() {
@@ -274,14 +310,6 @@ mod tests {
         // An SSH pane.
         let ssh = PaneLaunch { ssh: Some(json!({"kind": "profile", "id": "p"})), ..pane() };
         unchanged(1, ssh, launch(&m.project, &[]));
-        // A pane that runs without its account: no claude may run there at all.
-        let mut failed = launch(&m.project, &[]);
-        failed.account_error = Some("The stored API key cannot be read".into());
-        unchanged(1, pane(), failed);
-        // #500: one that starts without its command, which waits for a click here.
-        let mut held = launch(&m.project, &[]);
-        held.held = Some("claude".into());
-        unchanged(1, pane(), held);
         // A start command the resume cannot join.
         unchanged(1, pane(), launch(&m.project, &["npm run dev"]));
         // Under another account than the one the session ran under.

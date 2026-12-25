@@ -28,6 +28,7 @@ use trunkr_core::drop_path_quote::{PasteTarget, PathPasteRefusal};
 use trunkr_core::osc::osc7_path_plausible;
 use trunkr_core::palette::{Rgb, Theme};
 use trunkr_core::paste::{has_paste_controls, needs_multiline_paste_warning};
+use trunkr_core::shell::PaneLaunch;
 use trunkr_core::terminal_paths::{PATH_OPEN_DELAY_MS, path_link_hint, should_open_path_click};
 use trunkr_core::theme_file::Palette;
 use trunkr_core::timers::CursorBlink;
@@ -293,6 +294,18 @@ impl Shell {
     pub fn waiting(cwd: PathBuf, thread: Thread, palette: Palette) -> Shell {
         let pending = Shell::pending(&Err(String::new()), None, palette);
         Shell { cwd, refusal: None, resumed: Some(thread), ..pending }
+    }
+
+    /// This shell in the folder that `pane` names, where it did not start: its header says which
+    /// one that is, not the home folder.
+    pub fn named(mut self, pane: &PaneLaunch) -> Shell {
+        if self.refusal.is_some()
+            && pane.ssh.is_none()
+            && let Some(folder) = &pane.cwd
+        {
+            self.cwd.clone_from(folder);
+        }
+        self
     }
 
     /// The run-on-open lines it types once its pane exists.

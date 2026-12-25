@@ -111,6 +111,9 @@ pub struct Keep {
     pub account: Option<String>,
 }
 
+/// Why a pane whose folder is not there does not start: its commands would run in the home folder.
+pub const NOT_HERE: &str = "The folder is not on this PC";
+
 type Which = Box<dyn Fn(&str) -> Option<PathBuf>>;
 /// Opens a stored secret (`apiKeyEnc`, `passwordEnc`). Shared with askpass, which opens a
 /// password on its own thread at the moment of the answer.
@@ -668,7 +671,7 @@ impl Launcher {
 
     /// Pane `id` as [`Launcher::launch_in`] starts it, or with the system ssh when it has an SSH
     /// target; `Err` says why it does not start: that target does not connect (it never falls back
-    /// to a shell), or its terminal from before runs on.
+    /// to a shell), or its folder is not there (it never falls back to the home folder).
     /// `profiles`: `sshProfiles` as the config has them now.
     pub fn launch_pane(
         &self,
@@ -680,8 +683,10 @@ impl Launcher {
         if self.runs_on.runs(&layout::leaf_id(id)) {
             return Err(MAY_RUN.into());
         }
+        let named = pane.cwd.as_deref().filter(|cwd| !cwd.as_os_str().is_empty());
         match &pane.ssh {
             Some(ssh) => self.launch_ssh(id, pane, ssh, profiles),
+            None if named.is_some_and(|cwd| !cwd.is_dir()) => Err(NOT_HERE.into()),
             None => Ok(self.launch_in(id, pane, workspace)),
         }
     }
@@ -1263,6 +1268,22 @@ mod tests {
         l.keep_terminals(Some(crate::holders::tests::fake(dir.path())));
         let keep = l.launch(4, &PaneLaunch::default()).keep.expect("in a holder");
         assert_eq!(keep.leaf, "pane-4");
+    }
+
+    /// WHEN a pane's folder is not there THEN nothing of it starts: its command never runs in the
+    /// home folder.
+    #[test]
+    fn a_pane_without_its_folder_starts_nothing() {
+        let l = confirmed(launcher(json!({"settings": {"startCommand": "ls"}}), None), &["ls"]);
+        let here = tempfile::tempdir().unwrap();
+        let start = |cwd: Option<&Path>| {
+            let pane = PaneLaunch { cwd: cwd.map(Into::into), ..PaneLaunch::default() };
+            l.launch_pane(1, &pane, &PaneLaunch::default(), &[]).map(|launch| launch.lines)
+        };
+        assert_eq!(start(Some(&here.path().join("gone"))), Err(super::NOT_HERE.into()));
+        for cwd in [Some(here.path()), Some(Path::new("")), None] {
+            assert_eq!(start(cwd), Ok(vec!["ls".into()]));
+        }
     }
 
     /// A run without holders of its own cannot show a terminal that runs on from before: its pane

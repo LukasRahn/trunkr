@@ -139,6 +139,12 @@ impl Workspace {
             toast_refused(window, cx, super::home::GONE);
             return;
         };
+        // Nothing of it could start: its place says so, with "Find folder…". It is looked for
+        // again, should it have come since the last look.
+        if let Some(place) = self.folder_missing(id, cx) {
+            self.refresh_missing(cx);
+            return self.show_empty(place, window, cx);
+        }
         let canonical = text(w, "rootCwd");
         let root = effective_path(&config, canonical, &ws_link_key(id)).to_owned();
         let tab = Tab {
@@ -1054,7 +1060,9 @@ pub(super) mod tests {
             beta["rootCwd"] = json!(folder.path().to_string_lossy().into_owned());
             beta["shell"] = json!(shell);
             beta["tree"] = json!({"type": "split", "children": []});
+            view.update(cx, |ws, cx| ws.refresh_missing(cx));
         });
+        cx.run_until_parked();
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_or_focus("b", window, cx)));
         cx.run_until_parked();
         let pane = cx.update(|_, cx| {
@@ -1697,8 +1705,10 @@ pub(super) mod tests {
             view.update(cx, |ws, cx| {
                 ws.launcher = crate::launch::Launcher::without_shells(&config);
                 ws.close_tab_at(0, window, cx);
+                ws.refresh_missing(cx);
             });
         });
+        cx.run_until_parked();
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.open_or_focus("b", window, cx)));
         cx.run_until_parked();
         let panes = cx.update(|_, cx| {
