@@ -762,13 +762,14 @@ impl SettingsPanel {
         self.reveal = hit.row;
     }
 
-    /// Row `id` was drawn on the page now shown: into view, lit for a moment.
+    /// Row `id` was drawn on the page now shown: into view, with what it belongs to above it, lit
+    /// for a moment.
     fn reveal_row(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = cx.global::<Spots>().at.borrow().get(id).copied() else { return };
         let view = self.scroll.bounds();
         let offset = self.scroll.offset();
         if row.top() < view.top() || row.bottom() > view.bottom() {
-            let y = offset.y - (row.top() - view.top()) + px(24.0);
+            let y = offset.y - (row.top() - view.top()) + view.size.height * 0.4;
             self.scroll.set_offset(point(offset.x, y.min(px(0.0))));
         }
         cx.global::<Spots>().lit.set(Some(id));

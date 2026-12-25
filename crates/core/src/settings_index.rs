@@ -283,8 +283,8 @@ pub const ROWS: &[Row] = &[
         "Agents",
         NEEDS_YOU,
         "set-pulse-1",
-        "OS notification when unfocused",
-        Some("needs you / done"),
+        "System notifications",
+        Some("While Trunkr is not in front."),
         None,
     ),
     row(
@@ -292,7 +292,7 @@ pub const ROWS: &[Row] = &[
         NEEDS_YOU,
         "set-pulse-2",
         "Messages for agents",
-        Some("needs you / done"),
+        Some("When one needs you or is done."),
         Some(
             "At the top right when an agent in another pane needs you or is done. Off: only the \
              bell shows it.",
@@ -304,7 +304,7 @@ pub const ROWS: &[Row] = &[
         NEEDS_YOU,
         "set-sounds",
         "Sounds",
-        Some("needs you / done"),
+        Some("When one needs you or is done."),
         Some(
             "A short sound when an agent needs you, and when one finishes in a pane you are not \
              looking at.",
@@ -671,10 +671,18 @@ pub fn matches(query: &str, texts: &[&str]) -> bool {
     !query.is_empty() && texts.iter().any(|t| t.to_lowercase().contains(&query))
 }
 
-/// The rows whose label, line under it or ⓘ holds `query`, in the table's order.
+/// The rows whose label, line under it or ⓘ holds `query`, in the table's order; then the ones that
+/// hold each of its words, there or in their section's title ("codex account").
 pub fn search(query: &str) -> Vec<&'static Row> {
-    let words = |r: &Row| [r.label, r.desc.unwrap_or_default(), r.tip.unwrap_or_default()];
-    ROWS.iter().filter(|r| matches(query, &words(r))).collect()
+    let texts = |r: &Row| [r.label, r.desc.unwrap_or_default(), r.tip.unwrap_or_default()];
+    let whole = |r: &&Row| matches(query, &texts(r));
+    let by_word = |r: &&Row| {
+        let [label, desc, tip] = texts(r);
+        let mut words = query.split_whitespace().peekable();
+        words.peek().is_some() && words.all(|word| matches(word, &[r.section, label, desc, tip]))
+    };
+    let rest = ROWS.iter().filter(|r| !whole(r) && by_word(r));
+    ROWS.iter().filter(whole).chain(rest).collect()
 }
 
 #[cfg(test)]
@@ -704,5 +712,7 @@ mod tests {
         assert!(ids("tmux").contains(&"set-wheel"), "an \u{24d8}");
         assert!(ids("  ").is_empty() && ids("").is_empty(), "a blank query finds nothing");
         assert!(ids("no such words anywhere").is_empty());
+        assert_eq!(ids("codex add")[0], "set-account-add-codex", "a section and a label");
+        assert_eq!(ids("claude accounts")[0], "set-new-panes-claude", "a phrase first");
     }
 }
