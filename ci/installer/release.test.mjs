@@ -11,12 +11,14 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { loadChangelog, NOTE_KINDS, ONBOARDING_RS, parseChangelog } from './changelog.mjs'
 import { releaseTagProblem, versionFromTag } from './check-release-tag.mjs'
-import { extractPublicKeyPems } from './sign-release.mjs'
+import { extractPublicKeyPems, readFeedManifest, tokenFields, verifyTokenWithPems } from './sign-release.mjs'
 import {
   FEED_MANIFESTS,
   NOTE_KINDS as SECTION_KINDS,
+  OLDER_MAC_FEED,
   inputProblem,
   manifestProblem,
+  olderMacFeedProblem,
   publishRelease,
   renderReleaseNotes
 } from './publish-github-release.mjs'
@@ -94,7 +96,7 @@ test('every CHANGELOG kind has a section on the public page', () => {
 
 test('the manifests a release needs are the ones the clients read', () => {
   const feed = readFileSync(new URL('../../crates/update/src/feed.rs', import.meta.url), 'utf8')
-  const read = [...feed.matchAll(/releases!\("latest\/download\/(latest[a-z-]*\.yml)"\)/g)].map((m) => m[1])
+  const read = [...feed.matchAll(/releases!\("latest\/download\/([a-z-]+\.yml)"\)/g)].map((m) => m[1])
   assert.deepEqual([...new Set(read)].sort(), [...FEED_MANIFESTS].sort())
 })
 
@@ -224,6 +226,7 @@ test('the invocation and the manifest are checked before anything is sent', () =
   assert.match(inputProblem({ ...base, tag: 'v0.58.0-rc.1' }), /not a release tag/)
   assert.match(inputProblem({ ...base, repo: 'no slash' }), /RELEASES_REPO/)
   assert.match(inputProblem({ ...base, manifestPath: join(a.dir, 'feed.yml') }), /not a feed manifest/)
+  assert.match(inputProblem({ ...base, manifestPath: join(a.dir, 'latest-mac.yml') }), /former name.* trunkr-mac\.yml/)
   assert.match(inputProblem({ ...base, assetPaths: [join(a.dir, 'a b.exe')] }), /rewrites/)
   assert.equal(manifestProblem({ manifestText: a.text, version: '0.58.0', assetPaths: a.assets }), null)
   assert.match(manifestProblem({ manifestText: a.text.replace(/^releaseSignature.*$/m, ''), version: '0.58.0', assetPaths: a.assets }), /unsigned/)
@@ -231,6 +234,28 @@ test('the invocation and the manifest are checked before anything is sent', () =
   assert.match(manifestProblem({ manifestText: a.text, version: '0.58.0', assetPaths: [`${a.exe}.blockmap`] }), /not among the files/)
   writeFileSync(a.exe, 'other bytes!!!!')
   assert.match(manifestProblem({ manifestText: a.text, version: '0.58.0', assetPaths: a.assets }), /sha512 .* does not match/)
+})
+
+// A Mac with the app under its former name reads latest-mac.yml of the Latest release and can
+// install nothing but a dmg of its own name: it must find its own last feed there, still signed.
+test('every release carries the older app\'s macOS feed, and never one that names this app', () => {
+  assert.equal(basename(OLDER_MAC_FEED), 'latest-mac.yml')
+  assert.ok(!FEED_MANIFESTS.includes('latest-mac.yml'))
+  assert.equal(olderMacFeedProblem(OLDER_MAC_FEED), null)
+  const text = readFileSync(OLDER_MAC_FEED, 'utf8')
+  const token = /^releaseSignature: (.*)$/m.exec(text)[1]
+  const { version, sha512, size } = readFeedManifest(text)
+  assert.deepEqual(tokenFields(token), { version, sha512, size })
+  const keys = readFileSync(new URL('../../crates/update/src/keys.rs', import.meta.url), 'utf8')
+  assert.ok(verifyTokenWithPems(token, extractPublicKeyPems(keys)), 'signed with a key the clients know')
+
+  const dir = mkdtempSync(join(tmpdir(), 'release-older-'))
+  const other = join(dir, 'latest-mac.yml')
+  assert.match(olderMacFeedProblem(other), /missing/)
+  writeFileSync(other, text.replaceAll(/\S+\.dmg/g, 'Trunkr-0.70.0-universal.dmg'))
+  assert.match(olderMacFeedProblem(other), /names Trunkr-0\.70\.0-universal\.dmg/)
+  writeFileSync(other, text.replace(/^releaseSignature.*$/m, ''))
+  assert.match(olderMacFeedProblem(other), /no releaseSignature/)
 })
 
 test('release notes come from the changelog, Windows and macOS downloads', () => {
@@ -286,7 +311,7 @@ function fakeGh({ assets = null, latest = 'v0.57.0', createFails = false, prerel
 
 const publish = (gh, a, version = '0.58.0', log = () => {}) => publishRelease({
   tag: `v${version}`, version, repo: REPO, manifestPath: a.manifest,
-  assetPaths: a.assets, notesFile: join(a.dir, 'notes.md'), gh, log
+  assetPaths: a.assets, olderMacFeed: OLDER_MAC_FEED, notesFile: join(a.dir, 'notes.md'), gh, log
 })
 
 test('a Windows-only release stays a pre-release and names the by-hand promote', () => {
@@ -294,19 +319,20 @@ test('a Windows-only release stays a pre-release and names the by-hand promote',
   const { gh, state } = fakeGh()
   const lines = []
   const result = publish(gh, a, '0.58.0', (l) => lines.push(l))
-  assert.deepEqual(result, { latest: false, missing: ['latest-linux.yml', 'latest-mac.yml'] })
+  assert.deepEqual(result, { latest: false, missing: ['latest-linux.yml', 'trunkr-mac.yml'] })
   assert.equal(state.prerelease, true)
   assert.equal(state.latest, 'v0.57.0')
   const uploads = state.calls.filter((c) => c[1] === 'upload')
     .map((c) => c.slice(3).filter((x) => !x.startsWith('--') && x !== REPO).map((p) => basename(p)))
-  assert.deepEqual(uploads, [['Trunkr-0.58.0-setup.exe', 'Trunkr-0.58.0-setup.exe.blockmap'], ['latest.yml']], 'artifacts first, the manifest last')
+  assert.deepEqual(uploads, [['latest-mac.yml'], ['Trunkr-0.58.0-setup.exe', 'Trunkr-0.58.0-setup.exe.blockmap'], ['latest.yml']],
+    'the older app\'s feed, then the artifacts, the manifest last')
   assert.ok(lines.some((l) => l.includes(`gh release edit v0.58.0 --repo ${REPO} --prerelease=false --latest`)))
   assert.ok(!state.calls.some((c) => c[1] === 'edit'), 'nothing is promoted')
 })
 
 test('a complete, newer release becomes Latest in one call; an older one never does', () => {
   const a = artifacts()
-  const full = ['latest-linux.yml', 'latest-mac.yml']
+  const full = ['latest-linux.yml', 'trunkr-mac.yml']
   const newer = fakeGh({ assets: [...full], latest: 'v0.57.0' })
   assert.deepEqual(publish(newer.gh, a), { latest: true, missing: [] })
   assert.equal(newer.state.latest, 'v0.58.0')
@@ -314,6 +340,18 @@ test('a complete, newer release becomes Latest in one call; an older one never d
   assert.deepEqual(publish(older.gh, a), { latest: false, missing: [] })
   assert.equal(older.state.latest, 'v0.60.0')
   assert.ok(older.state.calls.some((c) => c[1] === 'edit' && c.includes('--latest=false')))
+})
+
+test('the older app\'s feed may be the other run\'s, but a release without it is not published', () => {
+  const a = artifacts()
+  // GitHub refuses this run's upload of it.
+  const refusing = (fake) => (args) =>
+    (args[1] === 'upload' && args.includes(OLDER_MAC_FEED) ? { status: 1, stdout: '', stderr: 'already_exists' } : fake.gh(args))
+  const other = fakeGh({ assets: ['latest-linux.yml', 'trunkr-mac.yml', 'latest-mac.yml'] })
+  assert.deepEqual(publish(refusing(other), a), { latest: true, missing: [] })
+  const none = fakeGh({ assets: ['latest-linux.yml', 'trunkr-mac.yml'] })
+  assert.throws(() => publish(refusing(none), a), /older app's latest-mac\.yml failed: already_exists/)
+  assert.equal(none.state.latest, 'v0.57.0')
 })
 
 test('a create lost to another run adds to that release; any other failure throws', () => {
@@ -345,13 +383,14 @@ test('a create lost to another run adds to that release; any other failure throw
 // rerun after a failed publish) takes any file.
 test('a live release never gets a file replaced; a missing platform or a pre-release still uploads', () => {
   const a = artifacts()
-  const live = fakeGh({ assets: ['latest-mac.yml', 'Trunkr-0.58.0-setup.exe'], prerelease: false })
+  const live = fakeGh({ assets: ['trunkr-mac.yml', 'Trunkr-0.58.0-setup.exe'], prerelease: false })
   assert.throws(() => publish(live.gh, a), /v0\.58\.0 .* is live and already has Trunkr-0\.58\.0-setup\.exe:/)
   assert.ok(!live.state.calls.some((c) => c[0] === 'release'), 'nothing created, uploaded or edited')
-  const lacking = fakeGh({ assets: ['latest-mac.yml', 'Trunkr-0.58.0-arm64.dmg'], prerelease: false })
+  const lacking = fakeGh({ assets: ['trunkr-mac.yml', 'latest-mac.yml', 'Trunkr-0.58.0-arm64.dmg'], prerelease: false })
   assert.deepEqual(publish(lacking.gh, a), { latest: false, missing: ['latest-linux.yml'] })
   assert.ok(lacking.state.assets.includes('latest.yml'))
-  const building = fakeGh({ assets: ['latest-mac.yml', 'Trunkr-0.58.0-setup.exe'] })
+  assert.ok(!lacking.state.calls.some((c) => c[1] === 'upload' && c.includes(OLDER_MAC_FEED)), 'the older app\'s feed stays')
+  const building = fakeGh({ assets: ['trunkr-mac.yml', 'Trunkr-0.58.0-setup.exe'] })
   assert.deepEqual(publish(building.gh, a), { latest: false, missing: ['latest-linux.yml'] })
   assert.ok(building.state.calls.some((c) => c[1] === 'upload' && c.includes('--clobber')))
 })
@@ -373,6 +412,9 @@ test('the uninstall deletes the user data only when asked, never at an update or
   const ask = body.split('\n').find((l) => l.includes('MessageBox MB_YESNO'))
   assert.match(ask, /\/SD IDNO/)
   assert.match(ask, /MB_DEFBUTTON2/)
+  // Kept terminals run from the data folder, outside of what the uninstaller removes: every other
+  // uninstall that is no update ends them.
+  assert.match(body, /\$\{ElseIfNot\} \$\{isUpdated\}[^$]*"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}" --end-kept-terminals/)
   // The app deletes, by its own flag; never electron-builder's, which knows only one folder and does not ask.
   assert.match(body, /--delete-user-data/)
   const code = nsh.split('\n').filter((l) => !l.trim().startsWith(';'))

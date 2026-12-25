@@ -26,10 +26,19 @@ const TOKEN_WAIT: Duration = Duration::from_millis(500);
 const ADDRESS_WAIT: Duration = Duration::from_secs(1);
 /// The longest line read: a token is 32 hex digits.
 const MAX_LINE: usize = 64;
+/// How long until the running instance tries again to be reachable for later starts.
+const DOOR_AGAIN: Duration = Duration::from_secs(30);
 
 /// The folder's running instance: this process, as long as it holds this.
 pub struct Instance {
     _lock: File,
+    /// `None` while no later start can reach it (a full disk, a blocked loopback): the folder is
+    /// its own all the same, and [`Instance::serve`] tries again.
+    door: Option<Door>,
+}
+
+/// Where the running instance listens for later starts.
+struct Door {
     listener: TcpListener,
     token: String,
 }
@@ -60,11 +69,12 @@ pub fn claim_existing(dir: &Path, wait: bool) -> io::Result<Option<Instance>> {
             Err(TryLockError::Error(e)) => return Err(e),
         }
     }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let token = new_token()?;
-    let address = format!("{} {token}\n", listener.local_addr()?.port());
-    crate::atomic::write_atomic(&dir.join(ADDRESS_FILE), address.as_bytes())?;
-    Ok(Some(Instance { _lock: lock, listener, token }))
+    let door = Door::open(dir);
+    if door.is_err() {
+        // The last run's: whatever has its port now is not this app.
+        let _ = fs::remove_file(dir.join(ADDRESS_FILE));
+    }
+    Ok(Some(Instance { _lock: lock, door: door.ok() }))
 }
 
 /// Whether an app holds `dir`'s instance lock. Opened, never created: a folder without the file
@@ -107,19 +117,41 @@ fn send_token(dir: &Path) -> io::Result<()> {
 }
 
 impl Instance {
-    /// Answers the later starts, for good: `come_forward` for each one that brings this
+    /// Whether a later start can reach this one.
+    pub fn is_reachable(&self) -> bool {
+        self.door.is_some()
+    }
+
+    /// Answers the later starts on `dir`, for good: `come_forward` for each one that brings this
     /// instance's token. On a thread of its own; the lock stays held while this runs.
-    pub fn serve(self, come_forward: impl Fn()) {
-        for stream in self.listener.incoming() {
+    pub fn serve(mut self, dir: &Path, come_forward: impl Fn()) {
+        let door = loop {
+            match self.door.take().or_else(|| Door::open(dir).ok()) {
+                Some(door) => break door,
+                None => std::thread::sleep(DOOR_AGAIN),
+            }
+        };
+        for stream in door.listener.incoming() {
             let Ok(stream) = stream else {
                 // A lasting accept error (out of handles) must not spin.
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             };
-            if self.is_handover(stream) {
+            if door.is_handover(stream) {
                 come_forward();
             }
         }
+    }
+}
+
+impl Door {
+    /// A port to listen on, its address written into `dir`.
+    fn open(dir: &Path) -> io::Result<Door> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let token = new_token()?;
+        let address = format!("{} {token}\n", listener.local_addr()?.port());
+        crate::atomic::write_atomic(&dir.join(ADDRESS_FILE), address.as_bytes())?;
+        Ok(Door { listener, token })
     }
 
     /// The connection's first line is this instance's token, complete within [`TOKEN_WAIT`] (an
@@ -172,6 +204,18 @@ mod tests {
         assert!(claim(a.path(), false).unwrap().is_some(), "free again once the first is gone");
     }
 
+    /// The folder stays this start's own where its address cannot be written (a full disk): a
+    /// second start would undo its changes, and find none of its terminals.
+    #[test]
+    fn a_start_no_other_can_reach_still_owns_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder with something in it, which no write and no removal replaces.
+        std::fs::create_dir_all(dir.path().join(super::ADDRESS_FILE).join("x")).unwrap();
+        let first = claim(dir.path(), false).unwrap().expect("the lock is free");
+        assert!(!first.is_reachable());
+        assert!(claim(dir.path(), false).unwrap().is_none(), "the folder's lock is held");
+    }
+
     #[test]
     fn a_folder_that_went_is_not_made_again() {
         let gone = tempfile::tempdir().unwrap().path().join("gone");
@@ -194,7 +238,7 @@ mod tests {
     #[test]
     fn a_handover_needs_the_token() {
         let dir = tempfile::tempdir().unwrap();
-        let instance = claim(dir.path(), false).unwrap().unwrap();
+        let instance = claim(dir.path(), false).unwrap().unwrap().door.unwrap();
         // The connection waits in the listen queue, so no thread is needed.
         hand_over(dir.path()).unwrap();
         let (stream, _) = instance.listener.accept().unwrap();
@@ -218,7 +262,7 @@ mod tests {
         let path = dir.path().to_path_buf();
         let early = std::thread::spawn(move || hand_over(&path));
         std::thread::sleep(Duration::from_millis(200));
-        let instance = claim(dir.path(), false).unwrap().unwrap();
+        let instance = claim(dir.path(), false).unwrap().unwrap().door.unwrap();
         early.join().unwrap().expect("handed over once the address was there");
         let (stream, _) = instance.listener.accept().unwrap();
         assert!(instance.is_handover(stream));

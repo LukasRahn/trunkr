@@ -184,6 +184,9 @@ pub struct Kept {
     pub names: Vec<(String, String)>,
     /// What the agents in the worktrees work on, by the worktree's folder.
     pub topics: Vec<(String, Topic)>,
+    /// The worktrees with saved tabs, each with the folder of the project that git last listed it
+    /// for: until git says so again, its tabs are that project's.
+    pub hosts: Vec<(String, String)>,
 }
 
 /// What a worktree gets its name from while the user gives it none: the work of the first agent
@@ -261,12 +264,14 @@ impl Kept {
             |(folder, name): (&String, &Value)| Some((folder.clone(), name.as_str()?.into()));
         let topics = kept.and_then(|kept| kept.get("topics")?.as_object()).into_iter().flatten();
         let topics = topics.map(|(folder, topic)| (folder.clone(), Topic::from_json(topic)));
+        let hosts = kept.and_then(|kept| kept.get("hosts")?.as_object()).into_iter().flatten();
         Kept {
             order: list("order"),
             folded: list("folded"),
             folded_checkouts: list("foldedCheckouts"),
             names: names.filter_map(name).collect(),
             topics: topics.collect(),
+            hosts: hosts.filter_map(name).collect(),
         }
     }
 
@@ -286,7 +291,36 @@ impl Kept {
             let topics = self.topics.iter().map(|(folder, t)| (folder.clone(), t.to_json()));
             json["topics"] = topics.collect::<Map<String, Value>>().into();
         }
+        if !self.hosts.is_empty() {
+            let hosts = self.hosts.iter().map(|(at, host)| (at.clone(), host.as_str().into()));
+            json["hosts"] = hosts.collect::<Map<String, Value>>().into();
+        }
         json
+    }
+
+    /// Writes down which of `projects` the worktrees with saved tabs are part of: those of a project
+    /// git has not spoken of yet stay as they are. Whether anything changed.
+    pub fn note_hosts(&mut self, projects: &[Project], windows: bool) -> bool {
+        let mut hosts = Vec::new();
+        for project in projects {
+            match project.git {
+                GitState::Unknown => {
+                    let its =
+                        |(_, host): &&(String, String)| same_path(host, &project.folder, windows);
+                    hosts.extend(self.hosts.iter().filter(its).cloned());
+                }
+                _ => {
+                    let saved = project.checkouts[1..].iter().filter(|c| !c.saved.is_empty());
+                    hosts.extend(saved.map(|c| (c.folder.clone(), project.folder.clone())));
+                }
+            }
+        }
+        // As the map in the config has them, or every start would find them changed.
+        hosts.sort();
+        hosts.dedup_by(|a, b| a.0 == b.0);
+        let changed = hosts != self.hosts;
+        self.hosts = hosts;
+        changed
     }
 
     /// Whether `project` is folded: under any of its ids, as its lead may have gone since.
@@ -489,13 +523,20 @@ pub fn build(look: &Look) -> Vec<Project> {
 
     let listing = |p: &Project| look.listings.get(&listing_key(&p.folder, look.windows));
     let repo = |p: &Project| listing(p).filter(|l| l.state == GitState::Repo);
-    // A project on a linked worktree is a checkout of the one on the repository's main folder.
+    // A project on a linked worktree is a checkout of the one on the repository's main folder: as
+    // git lists it, or did the last time until it answers again.
+    let was = |p: &Project| {
+        let (_, host) = look.kept.hosts.iter().find(|(at, _)| same(at, &p.folder))?;
+        let unasked = |h: &Project| listing(h).is_none_or(|l| l.state == GitState::Unknown);
+        found.iter().position(|h| same(&h.folder, host) && unasked(h))
+    };
     let host = |p: &Project| {
-        found.iter().position(|h| {
+        let listed = found.iter().position(|h| {
             let rows = repo(h).map(|l| l.rows.as_slice()).unwrap_or_default();
             rows.iter().any(|r| r.main && same(&r.folder, &h.folder))
                 && rows.iter().any(|r| !r.main && same(&r.folder, &p.folder))
-        })
+        });
+        listed.or_else(|| was(p))
     };
     let hosts: Vec<Option<usize>> =
         found.iter().map(|p| host(p).filter(|_| groups(&p.folder))).collect();
@@ -510,16 +551,16 @@ pub fn build(look: &Look) -> Vec<Project> {
     }
     for (i, project) in &mut projects {
         let mut moved_in = guests.remove(i).unwrap_or_default();
-        let Some(said) = listing(project) else { continue };
-        project.git = said.state;
+        let said = listing(project);
+        project.git = said.map_or(GitState::Unknown, |said| said.state);
         // The project's own row, whatever its folder is to git; the others only of a repository.
-        for row in &said.rows {
+        for row in said.into_iter().flat_map(|said| &said.rows) {
             if same(&row.folder, &project.folder) {
                 let own = &mut project.checkouts[0];
                 let (folder, saved) =
                     (std::mem::take(&mut own.folder), std::mem::take(&mut own.saved));
                 *own = Checkout { folder, saved, ..row.clone() };
-            } else if said.state == GitState::Repo {
+            } else if project.git == GitState::Repo {
                 let mut saved = Vec::new();
                 for guest in moved_in.iter_mut().filter(|g| same(&g.folder, &row.folder)) {
                     project.entries.append(&mut guest.entries);
@@ -527,6 +568,11 @@ pub fn build(look: &Look) -> Vec<Project> {
                 }
                 project.checkouts.push(Checkout { saved, ..row.clone() });
             }
+        }
+        // Those git has yet to list again.
+        for guest in moved_in.iter_mut().filter(|g| !g.entries.is_empty()) {
+            project.entries.append(&mut guest.entries);
+            project.checkouts.append(&mut guest.checkouts);
         }
     }
 
@@ -959,6 +1005,33 @@ mod tests {
         let all = built(&alone, &listed(vec![("/code/shop.worktrees/fix", shop())]));
         assert_eq!(ids(&all), [["fix"]]);
         assert_eq!(folders(&all[0]), ["/code/shop.worktrees/fix", "/code/shop"]);
+    }
+
+    /// WHEN the app starts again, or git does not answer, THEN a saved tab on a worktree is still its
+    /// project's, with that project's settings, until git says otherwise.
+    #[test]
+    fn a_worktrees_saved_tab_stays_its_projects_until_git_answers() {
+        let c =
+            workspaces(vec![entry("fix", "/code/shop.worktrees/fix"), entry("shop", "/code/shop")]);
+        let with = |kept: &Kept, listings: &HashMap<String, Listing>| {
+            build(&Look { config: &c, listings, used: &[], kept, home: HOME, windows: false })
+        };
+        let mut kept = Kept::default();
+        let answered = listed(vec![("/code/shop", shop())]);
+        assert!(kept.note_hosts(&with(&kept, &answered), false));
+        let next = Kept::load(&config(json!({"ui": {"projects": kept.to_json()}})));
+        let silent = listed(vec![("/code/shop", Listing { state: GitState::Unknown, ..shop() })]);
+        for listings in [HashMap::new(), silent] {
+            let all = with(&next, &listings);
+            assert_eq!(ids(&all), [["shop", "fix"]]);
+            assert_eq!(folders(&all[0]), ["/code/shop", "/code/shop.worktrees/fix"]);
+            assert_eq!(all[0].checkouts[1].saved[0].id, "fix");
+            assert!(!next.clone().note_hosts(&all, false), "git said nothing new");
+        }
+        let gone = listed(vec![("/code/shop", repo(vec![row("/code/shop", "main", true)]))]);
+        let all = with(&next, &gone);
+        assert_eq!(ids(&all), [["fix"], ["shop"]], "no worktree of it any more");
+        assert!(next.clone().note_hosts(&all, false));
     }
 
     /// Only a trusted repository's own root shows its worktrees.

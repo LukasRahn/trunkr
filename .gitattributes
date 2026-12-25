@@ -12,3 +12,5 @@ ci/notices/** text eol=lf
 /THIRD-PARTY-NOTICES.txt text eol=lf
 # The loop that runs on a server: a shell there reads it.
 crates/remote/src/loop.sh text eol=lf
+# A release's own file, carried on unchanged.
+ci/installer/older-app/** -text
