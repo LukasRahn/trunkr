@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 trunkr_account = { path = "../account" }
+# The test of a Library server at an address.
+trunkr_mcp = { path = "../mcp" }
 trunkr_askpass = { path = "../askpass" }
 trunkr_config = { path = "../config" }
 trunkr_core = { path = "../core" }

@@ -12,10 +12,12 @@ use trunkr_core::frame_size::FrameSize;
 use trunkr_core::palette::ThemeId;
 use trunkr_core::theme_file::Palette;
 use trunkr_ui::motion::{self, Motion};
-use trunkr_ui::{Button, MenuItem, Select, SelectEvent, Size, toast_refused};
+use trunkr_ui::{Button, MenuItem, Select, SelectEvent, Size, flash_refused};
 
 use super::rows::{card, heading, icheck, irow, more, seg};
-use super::{SettingsPanel, config_of, set_setting, setting, setting_value, theme_history};
+use super::{
+    Cat, SettingsPanel, config_of, page_failed, set_setting, setting, setting_value, theme_history,
+};
 
 /// A row of the Theme select (#815): a built-in theme, or a theme file by its id.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,11 +56,11 @@ pub(super) fn theme_rows(cx: &App) -> ThemeRows {
 /// Settings' Open folder (#815): the themes folder in the system's file manager, with its guide.
 pub(super) fn open_theme_folder(window: &mut Window, cx: &mut App) {
     let Some(dir) = crate::theme_files::folder(cx) else {
-        return toast_refused(window, cx, "No data folder");
+        return flash_refused(window, cx, "No data folder");
     };
     match crate::theme_files::ensure(&dir) {
         Ok(()) => cx.open_with_system(&dir),
-        Err(e) => toast_refused(window, cx, format!("Themes folder: {e}")),
+        Err(e) => page_failed(Cat::Appearance.label(), format!("Themes folder: {e}"), window, cx),
     }
 }
 

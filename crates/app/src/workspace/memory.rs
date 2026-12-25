@@ -32,8 +32,8 @@ use trunkr_pulse::notes::{
 use trunkr_pulse::send::note_line;
 use trunkr_ui::{
     Choice, ChoiceKind, DialogOptions, IconButton, IconKind, MenuFamily, MenuItem, Pressed,
-    ScrollArea, TextField, TextFieldEvent, TextFieldOptions, TextInput, Tip, chrome, confirm, hsla,
-    open_dialog, open_menu, toast, toast_refused, toast_result,
+    Problem, ScrollArea, TextField, TextFieldEvent, TextFieldOptions, TextInput, Tip, chrome,
+    confirm, flash, flash_result, hsla, open_dialog, open_menu,
 };
 
 use super::Workspace;
@@ -79,6 +79,8 @@ struct OpenNote {
     /// guessing one (#541).
     stamp: Option<Stamp>,
     editing: bool,
+    /// What the last save or reload failed at, under the note's bar until the next one.
+    problem: Problem,
 }
 
 pub struct MemoryPanel {
@@ -100,8 +102,8 @@ pub struct MemoryPanel {
     /// The full-text hits of the last search; `None` while none is in.
     matches: Option<HashSet<String>>,
     list: ScrollHandle,
-    /// A move that was refused, said over the list until the next one.
-    warning: Option<String>,
+    /// What the last action on a note here failed at, under the header until the next one.
+    problem: Problem,
     open: Option<OpenNote>,
     editor: Entity<TextInput>,
     doc: Entity<NoteDoc>,
@@ -162,7 +164,7 @@ impl MemoryPanel {
             query: String::new(),
             matches: None,
             list: ScrollHandle::new(),
-            warning: None,
+            problem: Problem::default(),
             open: None,
             editor,
             doc,
@@ -297,7 +299,7 @@ impl MemoryPanel {
         self.all = None;
         self.bucket = r;
         self.close_now(cx);
-        self.warning = None;
+        self.problem.clear();
         self.graph = Graph::default();
         self.reload(cx);
         self.rewatch(cx);
@@ -331,7 +333,7 @@ impl MemoryPanel {
         self.after_discard(window, cx, |p, _, cx| {
             p.close_now(cx);
             p.all = Some(AllView::default());
-            p.warning = None;
+            p.problem.clear();
             p.graph = Graph::default();
             p.rewatch(cx);
             p.load_all(cx);
@@ -410,8 +412,6 @@ impl MemoryPanel {
                 if p.bucket.as_ref() != Some(&r) || p.all.is_some() {
                     return;
                 }
-                // A refused move is said until the list is drawn again.
-                p.warning = None;
                 p.graph = graph;
                 p.refresh_open(cx);
                 p.changed(cx);
@@ -562,6 +562,7 @@ impl MemoryPanel {
                 raw: String::new(),
                 stamp: None,
                 editing: false,
+                problem: Problem::default(),
             });
             p.read_into_open(&slug, &at);
             p.rewatch(cx);
@@ -634,7 +635,7 @@ impl MemoryPanel {
         let (slug, at) = (open.slug.clone(), open.at.clone());
         // No version known: refuse rather than write over whatever is there.
         let (Some(stamp), Some(dir)) = (open.stamp, self.dir_of(&at)) else {
-            toast_refused(window, cx, "Couldn’t save the note");
+            self.note_failed("Couldn’t save the note", cx);
             return false;
         };
         let text = self.editor.read(cx).text().to_string();
@@ -648,7 +649,7 @@ impl MemoryPanel {
                 false
             }
             Err(NoteError::Failed(e)) => {
-                toast_refused(window, cx, e);
+                self.note_failed(e, cx);
                 false
             }
             Err(NoteError::Collision) => false,
@@ -659,8 +660,23 @@ impl MemoryPanel {
         if let Some(open) = &mut self.open {
             open.raw = text;
             open.stamp = Some(stamp);
+            open.problem.clear();
         }
         self.reload(cx);
+    }
+
+    /// The open note's save or reload failed: said under its bar.
+    fn note_failed(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open {
+            open.problem.set(why);
+        }
+        self.changed(cx);
+    }
+
+    /// An action on a note of the list failed: said over it.
+    fn failed(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.problem.set(why);
+        self.changed(cx);
     }
 
     /// The note changed on disk since it was opened (the Files editor's dialog): Cancel leaves both
@@ -674,16 +690,14 @@ impl MemoryPanel {
         cx: &mut Context<Self>,
     ) {
         let this = cx.weak_entity();
-        ask_conflict(&slug.clone(), window, cx, move |choice, window, cx| {
+        ask_conflict(&slug.clone(), window, cx, move |choice, _, cx| {
             let _ = this.update(cx, |p, cx| match choice {
-                Conflict::Cancel => {
-                    toast_refused(window, cx, format!("Not saved: “{slug}” changed on disk"))
-                }
+                Conflict::Cancel => p.note_failed("Not saved: the note changed on disk", cx),
                 // The one place a save writes regardless, and only once asked for by name.
                 Conflict::Overwrite => {
                     match write_note_in_dir(&dir, &slug, &text, Expect::Overwrite) {
                         Ok(stamp) => p.saved(text, stamp, cx),
-                        Err(e) => toast_refused(window, cx, error_text(e)),
+                        Err(e) => p.note_failed(error_text(e), cx),
                     }
                 }
                 Conflict::Reload => match read_note_from_dir(&dir, &slug) {
@@ -692,11 +706,11 @@ impl MemoryPanel {
                         if let Some(open) = &mut p.open {
                             open.raw = disk;
                             open.stamp = Some(stamp);
+                            open.problem.clear();
                         }
-                        toast(window, cx, format!("Reloaded “{slug}”"));
                         p.changed(cx);
                     }
-                    None => toast_refused(window, cx, "Couldn’t reload the note"),
+                    None => p.note_failed("Couldn’t reload the note", cx),
                 },
             });
         });
@@ -838,9 +852,9 @@ impl MemoryPanel {
         cx: &mut Context<Self>,
     ) {
         let slug = slug.to_owned();
+        self.problem.clear();
         if let Err(e) = create_memory_note(target, &slug, title, description, &self.profiles) {
-            toast_refused(window, cx, error_text(e));
-            return;
+            return self.failed(error_text(e), cx);
         }
         // Read at once, so the list and the note do not wait for the watcher. All is rebuilt.
         if self.all.is_some() {
@@ -855,6 +869,7 @@ impl MemoryPanel {
             raw: String::new(),
             stamp: None,
             editing: false,
+            problem: Problem::default(),
         });
         self.read_into_open(&slug, target);
         self.rewatch(cx);
@@ -873,31 +888,24 @@ impl MemoryPanel {
         let label = self.title_of(&slug);
         let body = format!("“{label}” will be deleted for good.");
         let this = cx.weak_entity();
-        confirm(window, cx, "Delete note?", body, "Delete", "Cancel", move |ok, window, cx| {
+        confirm(window, cx, "Delete note?", body, "Delete", "Cancel", move |ok, _, cx| {
             if ok {
-                let _ = this.update(cx, |p, cx| p.delete_now(&slug, &from, window, cx));
+                let _ = this.update(cx, |p, cx| p.delete_now(&slug, &from, cx));
             }
         });
     }
 
-    fn delete_now(
-        &mut self,
-        slug: &str,
-        from: &BucketRef,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn delete_now(&mut self, slug: &str, from: &BucketRef, cx: &mut Context<Self>) {
         let file = self.note_file(slug, from);
+        self.problem.clear();
         if let Err(e) = delete_memory_note(from, slug, &self.profiles) {
-            toast_refused(window, cx, error_text(e));
-            return;
+            return self.failed(error_text(e), cx);
         }
         self.meant(file, cx);
         if self.open.as_ref().is_some_and(|o| o.slug == slug && o.at == *from) {
             self.close_now(cx);
         }
         self.after_change(cx);
-        toast(window, cx, "Deleted");
     }
 
     /// The memory folder and file name of the note `slug` in `at`, while it is there.
@@ -951,15 +959,15 @@ impl MemoryPanel {
         // A move takes the note out of its bucket: there it is a delete the user meant.
         let file = self.note_file(&slug, &from).filter(|_| !copy);
         match move_memory_note(&from, &to, &slug, copy, &self.profiles) {
-            Err(e) => self.warning = Some(error_text(e)),
+            Err(e) => self.problem.set(error_text(e)),
             Ok(()) => {
                 self.meant(file, cx);
-                self.warning = None;
+                self.problem.clear();
                 if !copy && self.open.as_ref().is_some_and(|o| o.slug == slug && o.at == from) {
                     self.close_now(cx);
                 }
                 self.after_change(cx);
-                toast(window, cx, if copy { "Copied" } else { "Moved" });
+                flash(window, cx, if copy { "Copied" } else { "Moved" });
             }
         }
         self.changed(cx);
@@ -1102,7 +1110,7 @@ impl MemoryPanel {
     /// The line that points the agent in `pane` at the note: typed at its prompt, else through its
     /// queue.
     fn send_note(
-        &self,
+        &mut self,
         slug: String,
         from: BucketRef,
         pane: PaneId,
@@ -1110,7 +1118,7 @@ impl MemoryPanel {
         cx: &mut Context<Self>,
     ) {
         let Some(line) = self.line_for(&slug, &from) else {
-            return toast_refused(window, cx, "Note no longer exists");
+            return self.failed("That note no longer exists", cx);
         };
         self.send_line(line, pane, window, cx);
     }
@@ -1125,7 +1133,7 @@ impl MemoryPanel {
         let Some(main) = window.window_handle().downcast::<Workspace>() else { return };
         cx.spawn_in(window, async move |_, cx| {
             let said = send_text(main, pane, &line, cx).await;
-            let _ = cx.update(|window, cx| toast_result(window, cx, said));
+            let _ = cx.update(|window, cx| flash_result(window, cx, said));
         })
         .detach();
     }
@@ -1395,26 +1403,20 @@ impl MemoryPanel {
             )
     }
 
-    fn render_warning(&self, t: &ChromeTheme) -> Option<AnyElement> {
-        let n = self.graph.collisions.len();
-        let (text, tip) = match (&self.warning, n) {
-            (Some(w), _) => (w.clone(), None),
-            (None, 0) => return None,
-            (None, n) => {
-                let s = if n == 1 { "" } else { "s" };
-                // Which file lost to which: the names only fit in the tooltip.
-                let tip = self
-                    .graph
-                    .collisions
-                    .iter()
-                    .map(|c| format!("“{}” has the same note id as “{}”", c.dropped, c.kept));
-                (
-                    format!("⚠ {n} note{s} hidden by a clashing note id"),
-                    Some(tip.collect::<Vec<_>>()),
-                )
-            }
-        };
-        let warning = div()
+    /// How many notes a clashing id hides: which lost to which only fits in the tooltip.
+    fn render_hidden(&self, t: &ChromeTheme) -> Option<AnyElement> {
+        let clashes = &self.graph.collisions;
+        let n = clashes.len();
+        if n == 0 {
+            return None;
+        }
+        let s = if n == 1 { "" } else { "s" };
+        let text = format!("⚠ {n} note{s} hidden by a clashing note id");
+        let tip = clashes
+            .iter()
+            .map(|c| format!("“{}” has the same note id as “{}”", c.dropped, c.kept))
+            .collect::<Vec<_>>();
+        let hidden = div()
             .px(px(8.0))
             .py(px(4.0))
             .rounded(trunkr_ui::rpx(4.0))
@@ -1424,11 +1426,8 @@ impl MemoryPanel {
             .text_size(px(tokens::UI_FONT_XS))
             .text_color(hsla(t.text_dim))
             .child(text);
-        let warning = match tip {
-            Some(tip) => Tip::new("memory-collisions", tip.join("; "), warning).into_any_element(),
-            None => warning.into_any_element(),
-        };
-        Some(div().pt(px(8.0)).px(px(8.0)).child(warning).into_any_element())
+        let hidden = Tip::new("memory-collisions", tip.join("; "), hidden);
+        Some(div().pt(px(8.0)).px(px(8.0)).child(hidden).into_any_element())
     }
 }
 
@@ -1484,6 +1483,10 @@ impl Render for MemoryPanel {
             .text_color(hsla(t.text))
             .child(self.search.clone());
         let rows = self.render_rows(&t, cx);
+        let clear = cx.listener(|this, _: &Pressed, _, cx| {
+            this.problem.clear();
+            cx.notify();
+        });
         div()
             .key_context("MemoryPanel")
             .on_action(cx.listener(|this, _: &CloseNote, window, cx| this.close(window, cx)))
@@ -1492,7 +1495,8 @@ impl Render for MemoryPanel {
             .flex_col()
             .min_h(px(0.0))
             .child(self.render_header(&t, cx))
-            .children(self.render_warning(&t))
+            .children(self.problem.row("memory-problem", &t, clear))
+            .children(self.render_hidden(&t))
             .child(search)
             .child(
                 div()
@@ -1661,6 +1665,15 @@ impl Render for NoteDoc {
                 .min_h(px(0.0))
                 .child(ScrollArea::new("note-body", &self.body).child(column))
         };
+        let panel = self.panel.clone();
+        let problem = open.problem.row("note-problem", &t, move |_, _, cx| {
+            let _ = panel.update(cx, |p, cx| {
+                if let Some(open) = &mut p.open {
+                    open.problem.clear();
+                }
+                p.changed(cx);
+            });
+        });
         root.on_action(cx.listener(|this, _: &CloseNote, window, cx| {
             let _ = this.panel.update(cx, |p, cx| p.close(window, cx));
         }))
@@ -1668,6 +1681,7 @@ impl Render for NoteDoc {
             let _ = this.panel.update(cx, |p, cx| p.save(window, cx));
         }))
         .child(bar)
+        .children(problem)
         .child(body)
     }
 }
@@ -2156,10 +2170,10 @@ B
         let key = cx.update(|_, cx| panel.read(cx).sync_key.clone().and_then(|(_, key)| key));
         assert_eq!(key.as_deref(), Some("ws:w1"));
 
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             panel.update(cx, |p, cx| {
                 for slug in ["a", "b", "c", "d"] {
-                    p.delete_now(slug, &at, window, cx);
+                    p.delete_now(slug, &at, cx);
                 }
             })
         });

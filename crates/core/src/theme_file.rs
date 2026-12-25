@@ -203,7 +203,7 @@ pub fn parse(id: &str, text: &str) -> Parsed {
 }
 
 fn read(id: &str, text: &str, warnings: &mut Vec<Problem>) -> Result<ThemeFile, Problem> {
-    // Where, not serde's sentence: the problem is a toast's line too (#938).
+    // Where, not serde's sentence: the problem is a message's line too (#938).
     let not_json =
         |e: serde_json::Error| format!("not JSON at line {}, column {}", e.line(), e.column());
     let value: Value = serde_json::from_str(text).map_err(|e| Problem(not_json(e)))?;
@@ -213,7 +213,7 @@ fn read(id: &str, text: &str, warnings: &mut Vec<Problem>) -> Result<ThemeFile, 
     let name = match top.get("name") {
         None => id.to_owned(),
         Some(Value::String(name)) if name.trim().is_empty() => id.to_owned(),
-        // The select, a card and a toast show it: one short line, whatever the file holds.
+        // The select, a card and a message show it: one short line, whatever the file holds.
         Some(Value::String(name)) => cut(crate::sftp::visible_name(name.trim())),
         Some(other) => return Err(Problem(format!("name: {} is not a text", shown(other)))),
     };
@@ -371,7 +371,7 @@ fn legible(c: &ChromeTheme) -> Result<(), Problem> {
     Ok(())
 }
 
-/// The value a problem quotes, as JSON, cut after 40 characters: the line stays short (a toast
+/// The value a problem quotes, as JSON, cut after 40 characters: the line stays short (a message
 /// says it), whatever a file holds.
 pub(crate) fn shown(value: &Value) -> String {
     cut(value.to_string())

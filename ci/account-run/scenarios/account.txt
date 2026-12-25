@@ -8,7 +8,7 @@ type "flow@example.test"
 keys tab
 type "first-pass-1234"
 keys enter
-wait "Welcome, Flow!" 20s
+gone "Create account" 20s
 picture signed-up
 
 action settings::OpenAccountSettings
@@ -16,7 +16,7 @@ wait "Log out…"
 click "Log out…"
 wait "Sync pauses on this device."
 click "Log out"
-wait "Signed out. Settings Sync is paused." 20s
+wait "Not signed in" 20s
 picture signed-out
 
 click "Sign in"
@@ -32,7 +32,7 @@ picture signed-in
 click "Log out…"
 wait "Sync pauses on this device."
 click "Log out"
-wait "Signed out. Settings Sync is paused." 20s
+wait "Not signed in" 20s
 
 click "Sign in"
 wait "Forgot password?" 20s
@@ -55,7 +55,7 @@ keys enter
 wait "Enter your Trunkr account password."
 type "second-pass-5678"
 keys enter
-# The toast "Account deleted" can be replaced by the sign-out's own at once, so the run waits
-# for the signed-out state; check.mjs reads the delete in api.jsonl.
+# "Account deleted" is a message under Settings, so the run waits for the signed-out state;
+# check.mjs reads the delete in api.jsonl.
 wait "Not signed in" 20s
 picture deleted

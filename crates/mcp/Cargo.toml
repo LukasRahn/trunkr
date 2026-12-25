@@ -1,0 +1,21 @@
+[package]
+name = "trunkr_mcp"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# A server on this computer for the tests of crates that build on this one.
+test-support = []
+
+[dependencies]
+# What an argument is in a header that takes plain letters only.
+base64 = "0.22"
+# What an address may be, the test's questions and words.
+trunkr_core = { path = "../core" }
+serde_json = "1"
+# HTTPS with the system's certificate store and its proxy.
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
+# Where a redirect leads.
+url = "2"

@@ -1571,7 +1571,7 @@ mod tests {
         let linear = Server {
             id: "linear".into(),
             name: "Linear".into(),
-            run: Run::Url("https://mcp.linear.app/mcp".into()),
+            run: Run::Url { url: "https://mcp.linear.app/mcp".into(), secrets: Vec::new() },
             on: true,
             catalog: None,
             at: None,

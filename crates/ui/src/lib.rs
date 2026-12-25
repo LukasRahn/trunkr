@@ -1,5 +1,5 @@
 //! The app's building blocks: buttons, checkboxes, text fields, selects, dialogs, tooltips, menus,
-//! scroll areas, flashes and the toast. Colours and sizes come from `trunkr_core::chrome`; the logic
+//! scroll areas and flashes. Colours and sizes come from `trunkr_core::chrome`; the logic
 //! behind them lives in `trunkr_core` too.
 
 mod button;
@@ -49,7 +49,7 @@ pub use checkbox::Checkbox;
 pub use dialog::{
     CanDismiss, CardHandle, CardOptions, CheckText, Choice, DialogOptions, DialogView, GUARD,
     PromptContent, PromptOptions, Validate, agree, confirm, open_card, open_dialog,
-    open_dialog_handle, prompt,
+    open_dialog_handle, open_work, prompt,
 };
 pub use drag::{AtPointer, drag_chip};
 pub use flash::{flash, flash_at, flash_by, flash_refused, flash_result};
@@ -61,7 +61,7 @@ pub use menu::{
     MenuFamily, MenuItem, OnPick, SubmenuHandle, menu_anchor, open_dropdown, open_dropdown_above,
     open_menu,
 };
-pub use overlay::{OverlayHost, mono_ms, toast, toast_refused, toast_result, window_root};
+pub use overlay::{OverlayHost, mono_ms, window_root};
 pub use popup::{Place, Popup};
 pub use problem::Problem;
 pub use read_text::ReadText;

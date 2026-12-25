@@ -6,12 +6,12 @@ use serde_json::{Value, json};
 use trunkr_core::agent_tools;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::row_of;
-use trunkr_ui::{Button, Size, Tip, hsla, toast_refused};
+use trunkr_ui::{Button, Size, Tip, flash, flash_refused, hsla};
 
 use super::rows::{
     card, heading, icheck, irow, irow_with, note_row, off_while, row_box, seg, spot, value,
 };
-use super::{SettingsPanel, own_tools, set_setting, setting, setting_value};
+use super::{Cat, SettingsPanel, own_tools, page_failed, set_setting, setting, setting_value};
 use crate::config::keystore;
 use crate::workspace::agent_asks;
 
@@ -136,7 +136,11 @@ impl SettingsPanel {
         let panel = cx.weak_entity();
         let codex = Button::new("set-codex-tools", label).size(Size::Compact).on_press(
             move |_, window, cx| {
-                agent_asks::add_to_codex(window, cx);
+                match agent_asks::add_to_codex() {
+                    Ok((true, _)) => flash(window, cx, "Added: from Codex's next start"),
+                    Ok((false, _)) => flash(window, cx, "Codex has the tools already"),
+                    Err(why) => page_failed(Cat::Tools.label(), why, window, cx),
+                }
                 let _ = panel.update(cx, |panel, cx| {
                     panel.codex_former = crate::agent_tools::codex_uses_former();
                     cx.notify();
@@ -403,9 +407,9 @@ fn pick_tool(tool: &'static str, allow: bool, window: &mut Window, cx: &mut App)
             Some(sealed) => set_own(cx, tool, sealed.into()),
             None if agent_tools::SSH_ON_SEAL.contains(&tool) => {
                 allow_tool(cx, tool, true);
-                toast_refused(window, cx, "SSH still asks: no secure storage");
+                flash_refused(window, cx, "SSH still asks: no secure storage");
             }
-            None => toast_refused(window, cx, "Not allowed: no secure storage"),
+            None => flash_refused(window, cx, "Not allowed: no secure storage"),
         }
     });
 }

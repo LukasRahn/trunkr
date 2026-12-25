@@ -18,7 +18,7 @@ pub enum Flow {
     Reset,
 }
 
-/// The one short toast line for a failed setup or reset. A code the flow has no line for (the
+/// The one short line for a failed setup or reset. A code the flow has no line for (the
 /// account changed meanwhile, the other flow's code) gets the flow's generic line.
 pub fn setup_error_text(flow: Flow, error: SetupError) -> String {
     let shared = match error {
