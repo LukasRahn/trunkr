@@ -76,10 +76,14 @@ fn test_binary_home() -> Option<PathBuf> {
     test.then(|| std::env::temp_dir().join("trunkr-test-home"))
 }
 
+/// Codex's folder in a home.
+const CODEX_FOLDER: &str = ".codex";
+
 /// `home` as an absolute path, with the folders the system's programs expect in it.
 fn made(home: PathBuf) -> Option<PathBuf> {
     let home = std::path::absolute(&home).unwrap_or(home);
-    for dir in [config_below(&home), local_data_below(&home)] {
+    // Codex takes no `CODEX_HOME` that is not there.
+    for dir in [config_below(&home), local_data_below(&home), home.join(CODEX_FOLDER)] {
         // Without them its programs make their own; the home stays this one either way.
         let _ = std::fs::create_dir_all(dir);
     }
@@ -146,11 +150,12 @@ fn env_below(home: &Path) -> Vec<(String, Option<String>)> {
         ("XDG_CACHE_HOME".to_owned(), text(home.join(".cache"))),
         // Each would lead an agent out of that home again.
         ("CLAUDE_CONFIG_DIR".to_owned(), None),
-        ("CODEX_HOME".to_owned(), None),
         ("OPENCODE_CONFIG".to_owned(), None),
         ("OPENCODE_CONFIG_DIR".to_owned(), None),
         ("OPENCODE_DB".to_owned(), None),
         ("OPENCODE_AUTH_CONTENT".to_owned(), None),
+        // Codex asks Windows for the home, whatever `USERPROFILE` says.
+        ("CODEX_HOME".to_owned(), text(home.join(CODEX_FOLDER))),
     ];
     if cfg!(windows) {
         env.push(("USERPROFILE".to_owned(), text(home.to_path_buf())));
@@ -334,9 +339,8 @@ mod tests {
         let env = super::env_below(&home);
         let var = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
         assert_eq!(var("HOME"), Some(home.to_str().map(Into::into)));
-        for gone in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
-            assert_eq!(var(gone), Some(None), "{gone}");
-        }
+        assert_eq!(var("CLAUDE_CONFIG_DIR"), Some(None));
+        assert_eq!(var("CODEX_HOME"), Some(home.join(".codex").to_str().map(Into::into)));
         for (key, value) in env.iter().filter(|(k, _)| !k.starts_with("HOME")) {
             assert!(value.as_ref().is_none_or(|v| Path::new(v).starts_with(&home)), "{key}");
         }
