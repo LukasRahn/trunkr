@@ -1361,9 +1361,9 @@ mod tests {
             "Connection",
             "Close pane",
         ]);
-        // The shell runs in this checkout, and git may have told already that nobody trusts it.
+        // The shell runs in this checkout, and git may have told of it already.
         let mut shown = labels(&items);
-        shown.retain(|row| *row != "Trust this folder\u{2026}");
+        shown.retain(|row| *row != "Git");
         assert_eq!(shown, want);
         let right_of = |name: &str| {
             items.iter().find_map(|i| match i {
