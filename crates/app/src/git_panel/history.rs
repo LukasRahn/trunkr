@@ -1132,14 +1132,18 @@ fn short_age(when: i64, now_ms: u64) -> String {
 /// line's.
 fn render_labels(labels: &[Label], colour: gpui::Hsla, plain: gpui::Hsla, t: &ChromeTheme) -> Div {
     let (shown, more) = labels.split_at(labels.len().min(2));
-    let label = |label: &Label| {
+    let brief = |label: &Label| label.text.chars().count() <= 8;
+    let label = |at: usize| {
+        let label = &shown[at];
         let short = label.kind == LabelKind::Remote && !label.text.contains('/');
+        // A brief name stays whole; beside one that does the second gives way.
+        let whole = brief(label) && (at == 0 || !brief(&shown[0]));
         div()
             .min_w(px(0.0))
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .when(short, |d| d.flex_none())
+            .when(whole, |d| d.flex_none())
             .text_color(match label.kind {
                 LabelKind::Here | LabelKind::Branch => colour,
                 LabelKind::Remote if short => hsla(t.text_dim),
@@ -1157,12 +1161,13 @@ fn render_labels(labels: &[Label], colour: gpui::Hsla, plain: gpui::Hsla, t: &Ch
         .items_center()
         .gap(px(tokens::SPACE_XS))
         .max_w(relative(0.5))
+        .overflow_hidden()
         .text_size(px(tokens::UI_FONT_XS));
-    for (at, one) in shown.iter().enumerate() {
+    for at in 0..shown.len() {
         if at > 0 {
             row = row.child(faint().child("\u{b7}"));
         }
-        row = row.child(label(one));
+        row = row.child(label(at));
     }
     row.when(!more.is_empty(), |d| d.child(faint().child(format!("+{}", more.len()))))
 }
