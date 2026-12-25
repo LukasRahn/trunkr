@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::Path;
 
 use gpui::{Entity, TestAppContext};
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ fn claude(status: Status, limit: bool) -> PulseInfo {
 }
 
 /// Pane 1's Claude Code, whose conversation is in `file`, works, and stops at a limit.
-fn meet(view: &Entity<Workspace>, file: &PathBuf, event: &str, until: u64, cx: &mut Cx) {
+fn meet(view: &Entity<Workspace>, file: &Path, event: &str, until: u64, cx: &mut Cx) {
     set_info(view, 1, claude(Status::Working, false), cx);
     append(file, &[claude_row(event, Some(until), 0)]);
     set_info(view, 1, claude(Status::Done, true), cx);
@@ -113,6 +113,8 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
     let ready = PulseInfo { key: Some(Key::Ready), ..claude(Status::Idle, false) };
     set_info(&view, 1, ready, cx);
     assert_eq!((lines(&view, cx), state(&view, cx)), (vec![], Some(AgentState::NeedsYou)));
+    // Its word counts whatever the pane remembers of its conversation by then.
+    view.update(cx, |ws, _| ws.panes.get_mut(&1).unwrap().agent.remembered = None);
     set_info(&view, 1, claude(Status::Working, false), cx);
     assert_eq!(lines(&view, cx), ["Limit reached. Now on Work"]);
     assert_eq!(state(&view, cx), Some(AgentState::Working));
@@ -134,7 +136,7 @@ fn a_full_account_hands_the_pane_to_the_next_one(cx: &mut TestAppContext) {
 
     // Another pane there meets it: that is no news.
     let before = lines(&view, cx).len();
-    let hit = claude_hit(&to.ancestors().nth(3).unwrap().to_path_buf(), SID, 0.0).unwrap();
+    let hit = claude_hit(to.ancestors().nth(3).unwrap(), SID, 0.0).unwrap();
     let hit = Hit { event: "claude:row-3".into(), ..hit };
     cx.update(|window, cx| view.update(cx, |ws, cx| ws.limit_met(2, &hit, window, cx)));
     cx.run_until_parked();
