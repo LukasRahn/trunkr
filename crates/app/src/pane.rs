@@ -318,7 +318,7 @@ impl Shell {
         terminal: Terminal,
         woken: async_channel::Receiver<()>,
     ) -> Shell {
-        Shell { terminal, woken: Some(woken), ..Shell::idle() }
+        Shell { terminal, woken: Some(woken), started: 1, ..Shell::idle() }
     }
 
     /// A shell that runs nothing, for the window tests: its terminal ends at once.
@@ -369,6 +369,9 @@ pub enum PaneEvent {
     /// Another program runs in its shell, or none any more ([`TerminalView::command`],
     /// [`TerminalView::ran_program`]).
     Command,
+    /// Output came a second ago and no agent has spoken yet: one may have started, and left its
+    /// start report ([`TerminalView::wants_start_report`]).
+    MayHaveStarted,
     /// Its shell reported a new local folder (OSC 7): terminal output, so untrusted.
     Cwd(std::path::PathBuf),
     /// A printed file path was clicked (#848): `rel` is a file under workspace `workspace`'s
@@ -442,6 +445,9 @@ pub fn lately(ago: Duration) -> Instant {
     let now = Instant::now();
     now.checked_sub(ago.min(LIST_AGE)).unwrap_or(now)
 }
+
+/// How long after output it is looked for an agent's start report.
+const START_LOOK: Duration = Duration::from_secs(1);
 
 /// How long after output it is looked what the pane's shell runs, and how long that must run on to
 /// name the pane: most commands are over before.
@@ -666,6 +672,8 @@ pub struct TerminalView {
     busy: Cell<bool>,
     /// The look whether a program that rests is still there ([`Self::look_rested`]).
     rest_look: Look,
+    /// The look for the start report of an agent ([`Self::look_start`]).
+    start_look: Look,
     /// A window drew it last time, and no frame since was without it.
     on_screen: Cell<bool>,
     /// When the shell started and when the last status came, in ms since the epoch (0: none).
@@ -864,6 +872,7 @@ impl TerminalView {
             draft: Cell::new(false),
             busy: Cell::new(true),
             rest_look: Look::default(),
+            start_look: Look::default(),
             on_screen: Cell::new(false),
             started,
             status_at: 0,
@@ -939,6 +948,7 @@ impl TerminalView {
                     view.take_pulse(cx);
                     view.take_program(cx);
                     view.take_title(cx);
+                    view.look_start(cx);
                     view.look_rested(cx);
                     // One in a tab behind another is drawn anew when it is shown again. A notify
                     // would draw the window, which reads every pane, for output nobody sees.
@@ -1414,6 +1424,28 @@ impl TerminalView {
                         view.note_program(busy, cx);
                     }
                     view.rest_look.ended()
+                });
+                if !again.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// After output, while no agent has spoken here: one that starts prints right after its hook
+    /// left the start report, so a second later the workspace looks for that.
+    fn look_start(&mut self, cx: &mut Context<Self>) {
+        if !self.wants_start_report() || self.start_look.asked() {
+            return;
+        }
+        self.start_look.running = true;
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(START_LOOK).await;
+                let again = view.update(cx, |view, cx| {
+                    cx.emit(PaneEvent::MayHaveStarted);
+                    view.start_look.ended()
                 });
                 if !again.unwrap_or(false) {
                     return;

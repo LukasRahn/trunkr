@@ -869,7 +869,6 @@ impl Workspace {
         Self::start_git_poll(cx);
         Self::watch_projects(cx);
         Self::start_wait_sweep(window, cx);
-        this.start_report_poll(cx);
         this.observe_workspace_layouts(cx);
         this.refresh_projects(cx);
         this.show_last_chosen(window, cx);
@@ -1400,6 +1399,7 @@ impl Workspace {
                 this.activate(id, window, cx)
             }
             PaneEvent::Looked => this.pulse_seen(id, cx),
+            PaneEvent::MayHaveStarted => this.look_for_start(id, cx),
             PaneEvent::Typed => {
                 this.typed_at_limit(id, window, cx);
                 this.typed_in_started(id, cx);
