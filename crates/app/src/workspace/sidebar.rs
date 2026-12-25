@@ -551,23 +551,25 @@ impl Workspace {
 
 impl Workspace {
     /// The mark pane `id` shows in its sidebar row, its header and Ctrl+K: what it is, an agent's
-    /// own, else a shell's.
+    /// own, else a server's or a shell's.
     pub(super) fn pane_mark(&self, id: PaneId, cx: &App) -> PaneMark {
         let glyph = if self.is_browser(id) {
             icons::GLOBE
         } else if let Some(block) = self.block_of(id) {
             super::block_pane::block_glyph(block)
+        } else if let Some(agent) = self.agent_mark_of(id, cx) {
+            return agent;
         } else if self.panes.get(&id).is_some_and(|p| p.launch.ssh.is_some()) {
             icons::SERVER
         } else {
-            return self.agent_mark_of(id, cx).unwrap_or(PaneMark::Icon(icons::SHELL));
+            icons::SHELL
         };
         PaneMark::Icon(glyph)
     }
 
     /// Pane `id`'s agent by its mark ([`Workspace::agent_of`]); the spark for a program that
     /// reports its status and is none of the catalog's (#759). `None`: no agent.
-    pub(super) fn agent_mark_of(&self, id: PaneId, cx: &App) -> Option<PaneMark> {
+    fn agent_mark_of(&self, id: PaneId, cx: &App) -> Option<PaneMark> {
         if let Some(def) = self.agent_of(id, cx) {
             return Some(PaneMark::Agent(def.id));
         }

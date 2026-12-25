@@ -85,9 +85,11 @@ use trunkr_core::keep_terminals::KeepTerminals;
 use trunkr_core::layout::{self, Dir, PaneId, Rect, TabKey, Tabs, Toward, drag_pair, neighbor};
 use trunkr_core::palette::ThemeId;
 use trunkr_core::pane_drop::DropZone;
+use trunkr_core::pane_names::is_first_name;
 use trunkr_core::picker::{ActionState, Flag};
 use trunkr_core::projects::Place;
 use trunkr_core::session;
+use trunkr_core::sftp::visible_name;
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::sidebar::{PanelDrag, SidebarDrag};
 use trunkr_core::timers::{EscPair, EscPress};
@@ -2325,9 +2327,11 @@ impl Workspace {
         }
     }
 
-    /// What a pane is called: its name (every pane gets one when it opens).
+    /// What a pane is called: its name (every pane gets one when it opens), and for one on a
+    /// server that nobody named, the server.
     fn pane_label(&self, id: PaneId) -> SharedString {
-        self.tabs
+        let name = self
+            .tabs
             .name_of(id)
             .or_else(|| {
                 self.detached_leaf(id)?
@@ -2335,9 +2339,12 @@ impl Workspace {
                     .and_then(Value::as_str)
                     .filter(|n| !n.is_empty())
             })
-            .unwrap_or_default()
-            .to_owned()
-            .into()
+            .unwrap_or_default();
+        let server = self.panes.get(&id).and_then(|p| p.ssh_label.as_deref());
+        match server.filter(|_| is_first_name(name) && !self.tabs.user_named(id)) {
+            Some(server) => visible_name(server).into(),
+            None => name.to_owned().into(),
+        }
     }
 
     /// A divider's slim pill (`.divider::after`): faint under the pointer, strong while held.
