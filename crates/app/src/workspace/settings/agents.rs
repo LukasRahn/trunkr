@@ -119,7 +119,8 @@ fn save_mode(def: &AgentDef, command: &str, mode: &str, cx: &mut App) {
 /// what the agent does (`said`).
 fn who(status: &AccountStatus, said: Option<&String>) -> String {
     match status {
-        AccountStatus::ApiKey { .. } => "API key".to_owned(),
+        AccountStatus::ApiKey { here: true, .. } => "API key".to_owned(),
+        AccountStatus::ApiKey { .. } => "No key on this device".to_owned(),
         AccountStatus::Login { signed_in: false, .. } => "Not signed in".to_owned(),
         AccountStatus::Login { email, plan, .. } => {
             let who = email.as_deref().unwrap_or("Signed in");
@@ -911,7 +912,8 @@ mod tests {
         assert_eq!(login(true, Some(ann), None), ann);
         assert_eq!(login(true, None, None), "Signed in");
         assert_eq!(login(false, Some(ann), None), "Not signed in");
-        assert_eq!(who(&AccountStatus::ApiKey { key: "k".into() }, None), "API key");
+        let key = |here| who(&AccountStatus::ApiKey { key: "k".into(), here }, None);
+        assert_eq!((&*key(true), &*key(false)), ("API key", "No key on this device"));
     }
 
     /// An account's room: when it has some again, else what is used, else that Codex is asked.

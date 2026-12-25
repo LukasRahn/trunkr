@@ -1721,6 +1721,7 @@ mod tests {
                     {"id": "work", "name": "Work", "kind": "login"},
                     {"id": "api", "name": "Billing", "kind": "api-key", "apiKeyEnc": "enc:sk-1"},
                     {"id": "old", "name": "Old", "kind": "api-key", "apiKeyEnc": "plain:sk-2"},
+                    {"id": "bare", "name": "Synced", "kind": "api-key"},
                     {"id": "../x", "name": "Odd", "kind": "login"}
                 ],
                 "settings": {"defaultClaudeAccountId": "work", "startCommand": "claude"}
@@ -1764,9 +1765,9 @@ mod tests {
     #[test]
     fn an_account_that_cannot_run_as_itself_says_so_and_types_nothing() {
         let l = with_accounts(false);
-        // A key that does not open (here a legacy `plain:` one), an id that would leave the
-        // profiles folder.
-        for id in ["old", "../x"] {
+        // A key that does not open (here a legacy `plain:` one), one that did not come with the
+        // sync, an id that would leave the profiles folder.
+        for id in ["old", "bare", "../x"] {
             let launch = l.launch(1, &on(id));
             assert!(launch.account_error.is_some(), "{id}");
             assert!(!has(&launch, "ANTHROPIC_API_KEY") && !has(&launch, "CLAUDE_CONFIG_DIR"));
@@ -1836,7 +1837,7 @@ mod tests {
         assert_eq!(launcher(json!({}), None).fresh(), PaneLaunch::default());
         assert_eq!(l.account_name("api"), Some("Billing"));
         assert_eq!(l.account_name("gone"), None);
-        assert_eq!(l.accounts("claude").len(), 4);
+        assert_eq!(l.accounts("claude").len(), 5);
         assert_eq!(l.accounts("claude")[0], ("work".to_owned(), "Work".to_owned()));
         assert_eq!(l.default_account_name(), "Work");
         assert_eq!(launcher(json!({}), None).default_account_name(), "System");
