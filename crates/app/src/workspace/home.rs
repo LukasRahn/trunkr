@@ -640,14 +640,14 @@ impl Home {
             actions = actions.child(hovering("resume", resume, action_look(t)));
         }
         let row = |id, glyph, label, sub| action_row(id, glyph, label, sub, false, t);
-        let add = row("add-project", icons::PLUS, "Add project", "a folder on this PC")
+        let add = row("add-project", icons::PLUS, "Add project", "A folder on this PC")
             .on_click(ask(NewWorkspace));
-        let terminal = row("terminal", icons::SHELL, "Empty terminal", "shell in your home")
+        let terminal = row("terminal", icons::SHELL, "Empty terminal", "In your home folder")
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.in_window(|ws, window, cx| ws.new_tab_in(None, window, cx), window, cx)
             }));
         // The launcher's own SSH scope: hosts, profiles and ad-hoc user@host in one place.
-        let ssh = row("ssh", icons::SERVER, "SSH", "connect to a host")
+        let ssh = row("ssh", icons::SERVER, "SSH", "Connect to a host")
             .on_click(ask(OpenPicker { query: "@".into() }));
         let actions = actions
             .child(hovering("add-project", add, action_look(t)))

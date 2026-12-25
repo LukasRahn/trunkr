@@ -11,6 +11,7 @@ use trunkr_core::sftp::visible_name;
 use trunkr_ui::{Button, ButtonVariant, open_dropdown};
 
 use super::*;
+use crate::workspace::projects::shown_folder;
 use crate::workspace::{NewWorkspace, onboarding};
 
 /// The buttons of a project's or a checkout's row: ＋ and "…".
@@ -280,7 +281,7 @@ impl Workspace {
         // A heading's checkouts say it themselves.
         let trouble = self.trouble((at, 0)).filter(|_| alone);
         let branch = branch_name(own).filter(|_| alone && trouble.is_none());
-        let mut tip = vec![title.to_string(), visible_name(&project.folder)];
+        let mut tip = vec![title.to_string(), shown_folder(&project.folder)];
         if alone {
             tip.extend(checkout_tip(own));
         }
@@ -334,7 +335,7 @@ impl Workspace {
                 icon(icons::BRANCH, tokens::ICON).text_color(hsla(t.text_faint)).into_any_element()
             }
         };
-        let mut tip = vec![title.to_string(), visible_name(&checkout.folder)];
+        let mut tip = vec![title.to_string(), shown_folder(&checkout.folder)];
         tip.extend(checkout_tip(checkout).into_iter().filter(|says| *says != title.as_ref()));
         let tip = self.with_trouble(tip, trouble, &checkout.folder, spot);
         let menu = RowMenu::Checkout(project.id.clone(), checkout.folder.clone());
@@ -542,9 +543,9 @@ impl Workspace {
         if let Some(trouble) = trouble {
             if trouble == Trouble::Missing {
                 // It names the folder itself.
-                tip.retain(|line| *line != visible_name(folder));
+                tip.retain(|line| *line != shown_folder(folder));
             }
-            tip.push(trouble.tip(&visible_name(folder), tabs()));
+            tip.push(trouble.tip(&shown_folder(folder), tabs()));
         }
         tip.join("\n").into()
     }

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use gpui::{App, Context, Window};
 use serde_json::Value;
 use trunkr_config::repair::Config;
-use trunkr_core::home::same_path;
+use trunkr_core::home::{same_path, short_path};
 use trunkr_core::layout::{PaneId, Tabs};
 use trunkr_core::path_links::ws_link_key;
 use trunkr_core::projects::{
@@ -83,6 +83,12 @@ pub(super) struct Level {
 
 fn home() -> String {
     trunkr_config::paths::home_dir().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// `folder` as the window says it, one spelling everywhere: the home folder as `~`, and nothing in
+/// it that would draw lines of its own.
+pub(super) fn shown_folder(folder: &str) -> String {
+    visible_name(&short_path(folder, &home(), cfg!(windows)))
 }
 
 fn facts<'a>(tab: &'a Tab, folder: Option<&'a str>) -> TabFacts<'a> {

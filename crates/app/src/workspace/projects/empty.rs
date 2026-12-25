@@ -11,6 +11,7 @@ use trunkr_ui::{
 
 use crate::icons::{self, icon};
 use crate::workspace::Workspace;
+use crate::workspace::projects::shown_folder;
 
 /// How wide the list of the saved tabs is, about as the two buttons over it.
 const SAVED_W: f32 = 220.0;
@@ -100,8 +101,8 @@ impl Workspace {
                 .children(saved)
         });
         let line = match trouble.filter(|_| away) {
-            Some(trouble) => trouble.tip(&visible_name(&folder), false),
-            None => visible_name(&folder),
+            Some(trouble) => trouble.tip(&shown_folder(&folder), false),
+            None => shown_folder(&folder),
         };
         let view = div()
             .debug_selector(|| "empty-checkout".into())
