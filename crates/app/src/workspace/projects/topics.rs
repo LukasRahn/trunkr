@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use gpui::{AppContext as _, Context};
 use trunkr_core::git_names::topic_branch;
+use trunkr_core::home::same_path;
 use trunkr_core::layout::{given_name, named_by, named_in};
 use trunkr_core::projects::{TabFacts, place_of, topic_name};
 use trunkr_core::session::Conversation;
@@ -88,7 +89,7 @@ impl Workspace {
         });
         for (folder, made, name) in unnamed.collect::<Vec<_>>() {
             let there = |p: &&trunkr_core::projects::Project| {
-                p.checkouts.iter().any(|checkout| checkout.folder == folder)
+                p.checkouts.iter().any(|checkout| same_path(&checkout.folder, &folder, WINDOWS))
             };
             let Some(project) = self.projects.built.iter().find(there).map(|p| p.folder.clone())
             else {

@@ -352,12 +352,30 @@ impl Workspace {
             self.adopt_worktrees(root, &listing, cx);
         }
         if self.projects.listings.get(key) != Some(&listing) {
-            self.projects.listings.insert(key.to_owned(), listing);
+            let was = self.projects.listings.insert(key.to_owned(), listing);
             self.refresh_projects(cx);
+            self.forget_removed(key, was);
             self.tell_git_panel(cx);
             cx.notify();
         }
         self.follow_topics(cx);
+    }
+
+    /// The worktrees that git listed for a project in `was` and no longer does are over, and what
+    /// they were called with them: another one made in such a folder has a name of its own. One with
+    /// a tab still has its row.
+    fn forget_removed(&mut self, key: &str, was: Option<Listing>) {
+        let projects = &mut self.projects;
+        let now = projects.listings.get(key);
+        if now.is_none_or(|now| now.state != GitState::Repo || now.error.is_some()) {
+            return;
+        }
+        for row in was.into_iter().flat_map(|was| was.rows) {
+            let mut there = projects.built.iter().flat_map(|project| &project.checkouts);
+            if !there.any(|checkout| same_path(&checkout.folder, &row.folder, WINDOWS)) {
+                projects.kept.forget(&row.folder, WINDOWS);
+            }
+        }
     }
 
     /// The worktrees git lists for `root` take its trust, each after a look at its own git files
