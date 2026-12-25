@@ -16,7 +16,7 @@ use gpui::{
 };
 use trunkr_account::contract::Code;
 use trunkr_account::copy::{
-    self, Mode, RESET_CODE_FAILED, Stage, display_name, error_text, login_error_text, precheck,
+    self, Mode, RESET_CODE_FAILED, Stage, error_text, login_error_text, precheck,
     provider_error_text, reset_precheck, reset_sent, submit_label, totp_value,
 };
 use trunkr_account::manager::link_kept;
@@ -27,7 +27,7 @@ use trunkr_core::motion::shake_x;
 use trunkr_ui::motion::{self, Curve};
 use trunkr_ui::{
     Button, ButtonVariant, CardHandle, CardOptions, Checkbox, Size, TextField, TextFieldEvent,
-    TextFieldOptions, chrome, hsla, open_card, toast,
+    TextFieldOptions, chrome, hsla, open_card,
 };
 
 use crate::account::{self, Account};
@@ -157,12 +157,7 @@ impl AccountCard {
             let signed_in = account::state(cx).status != trunkr_account::AuthStatus::LoggedOut;
             if signed_in && !this.settled && this.busy.is_none() {
                 this.abandon_totp(cx);
-                let name = account::state(cx).email.map(|e| display_name(&e));
-                let line = match name {
-                    Some(name) => this.fresh_greeting(&name, cx),
-                    None => "Welcome back".into(),
-                };
-                this.leave(line, window, cx);
+                this.leave(window, cx);
             }
         }));
         // The provider buttons come when the server names them; an older server names none.
@@ -275,18 +270,8 @@ impl AccountCard {
         cx.notify();
     }
 
-    fn fresh_greeting(&self, name: &str, cx: &mut Context<Self>) -> String {
-        let last = cx.try_global::<Account>().map(|a| a.last_greeting.clone()).unwrap_or_default();
-        let seed = trunkr_ui::mono_ms();
-        let line = copy::greeting(name, account::local_hour(), seed, &last);
-        if cx.has_global::<Account>() {
-            cx.update_global::<Account, _>(|a, _| a.last_greeting = line.clone());
-        }
-        line
-    }
-
-    /// Through, signed in: the card goes and says hello.
-    fn leave(&mut self, greeting: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Through, signed in: the card goes.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settled {
             return;
         }
@@ -294,7 +279,6 @@ impl AccountCard {
         if let Some(handle) = self.handle.take() {
             handle.close(window, cx);
         }
-        toast(window, cx, greeting);
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -325,20 +309,18 @@ impl AccountCard {
         let task = match mode {
             Mode::Login => {
                 self.busy = Some("Signing in…");
-                let email = email.clone();
                 account::run(cx, move |m| m.login(&email, &password, remember))
             }
             // The account at once, no code (#635): the mailed link confirms the address later.
             Mode::Register => {
                 self.busy = Some("Creating account…");
-                let email = email.clone();
                 account::run(cx, move |m| m.register(&email, &password, Some(&username), remember))
             }
         };
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let r = task.await;
-            this.update_in(cx, |this, window, cx| this.signed(mode, &email, r, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.signed(mode, r, window, cx)).ok();
         })
         .detach();
     }
@@ -346,12 +328,10 @@ impl AccountCard {
     fn signed(
         &mut self,
         mode: Mode,
-        email: &str,
         r: Option<LoginResult>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = display_name(email);
         match r {
             // The password was right and the account wants its second factor: not done yet.
             Some(Ok(LoginOk::TotpRequired)) => self.enter_totp(window, cx),
@@ -361,11 +341,7 @@ impl AccountCard {
             }
             Some(Ok(LoginOk::SignedIn)) => {
                 self.busy = None;
-                let line = match mode {
-                    Mode::Login => self.fresh_greeting(&name, cx),
-                    Mode::Register => format!("Welcome, {name}!"),
-                };
-                self.leave(line, window, cx);
+                self.leave(window, cx);
             }
             // A newer submit owns the card.
             Some(Err(e)) if e.code == Code::Superseded => {}
@@ -390,12 +366,9 @@ impl AccountCard {
         };
         self.busy = Some("Verifying…");
         cx.notify();
-        let typed = Self::text(&self.email, cx);
-        // The address that signed in: a provider sign-in typed none.
-        let task = account::run(cx, move |m| (m.submit_totp(&value), m.state().email));
+        let task = account::run(cx, move |m| m.submit_totp(&value));
         cx.spawn_in(window, async move |this, cx| {
-            let (r, email) = task.await.map_or((None, None), |(r, e)| (Some(r), e));
-            let email = email.unwrap_or(typed);
+            let r = task.await;
             this.update_in(cx, |this, window, cx| {
                 let focus = this.totp.focus_handle(cx);
                 match r {
@@ -403,8 +376,7 @@ impl AccountCard {
                         // Redeemed: no way out may cancel the proof now.
                         this.stage = Stage::Details;
                         this.busy = None;
-                        let line = this.fresh_greeting(&display_name(&email), cx);
-                        this.leave(line, window, cx);
+                        this.leave(window, cx);
                     }
                     Some(Err(e)) if e.code == Code::Superseded => {}
                     // The proof is still held: stay on the code. A wrong code is cleared, one that
@@ -506,8 +478,7 @@ impl AccountCard {
         self.busy = Some("Setting password\u{2026}");
         cx.notify();
         let remember = self.remember;
-        let to = email.clone();
-        let task = account::run(cx, move |m| m.reset_password(&to, &code, &password, remember));
+        let task = account::run(cx, move |m| m.reset_password(&email, &code, &password, remember));
         cx.spawn_in(window, async move |this, cx| {
             let r = task.await;
             this.update_in(cx, |this, window, cx| match r {
@@ -515,8 +486,7 @@ impl AccountCard {
                 Some(Ok(_)) => {
                     this.busy = None;
                     this.stage = Stage::Details;
-                    let line = this.fresh_greeting(&display_name(&email), cx);
-                    this.leave(line, window, cx);
+                    this.leave(window, cx);
                 }
                 Some(Err(e)) if e.code == Code::Superseded => {}
                 Some(Err(e)) if e.code == Code::InvalidCode => {
@@ -554,8 +524,7 @@ impl AccountCard {
         cx.open_url(&flow.url);
         cx.notify();
         let remember = self.remember;
-        let task =
-            account::run(cx, move |m| (m.oauth_sign_in(&flow, remember, &cancel), m.state().email));
+        let task = account::run(cx, move |m| m.oauth_sign_in(&flow, remember, &cancel));
         cx.spawn_in(window, async move |this, cx| {
             let r = task.await;
             this.update_in(cx, |this, window, cx| this.provider_signed(r, window, cx)).ok();
@@ -573,20 +542,19 @@ impl AccountCard {
     /// or why not.
     fn provider_signed(
         &mut self,
-        r: Option<(LoginResult, Option<String>)>,
+        r: Option<LoginResult>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.waiting = None;
         match r {
-            Some((Ok(LoginOk::SignedIn), email)) => {
+            Some(Ok(LoginOk::SignedIn)) => {
                 self.stage = Stage::Details;
                 self.busy = None;
-                let line = self.fresh_greeting(&display_name(&email.unwrap_or_default()), cx);
-                self.leave(line, window, cx);
+                self.leave(window, cx);
             }
-            Some((Ok(LoginOk::TotpRequired), _)) => self.enter_totp(window, cx),
-            Some((Ok(LoginOk::LinkRequired(email)), _)) => {
+            Some(Ok(LoginOk::TotpRequired)) => self.enter_totp(window, cx),
+            Some(Ok(LoginOk::LinkRequired(email))) => {
                 self.busy = None;
                 self.stage = Stage::Link;
                 let name = self.via.and_then(provider_name).unwrap_or("it");
@@ -599,11 +567,11 @@ impl AccountCard {
                 cx.notify();
             }
             // Stopped here, or replaced by a newer sign-in: nothing to say.
-            Some((Err(e), _)) if matches!(e.code, Code::Cancelled | Code::Superseded) => {
+            Some(Err(e)) if matches!(e.code, Code::Cancelled | Code::Superseded) => {
                 self.busy = None;
                 cx.notify();
             }
-            Some((Err(e), _)) => self.fail(login_error_text(&e), None, window, cx),
+            Some(Err(e)) => self.fail(login_error_text(&e), None, window, cx),
             None => self.fail(error_text(&Code::Network), None, window, cx),
         }
     }
@@ -617,7 +585,7 @@ impl AccountCard {
         }
         self.busy = Some("Linking\u{2026}");
         cx.notify();
-        let task = account::run(cx, move |m| (m.submit_link(&password), m.state().email));
+        let task = account::run(cx, move |m| m.submit_link(&password));
         cx.spawn_in(window, async move |this, cx| {
             let r = task.await;
             this.update_in(cx, |this, window, cx| this.linked(r, window, cx)).ok();
@@ -627,25 +595,20 @@ impl AccountCard {
 
     /// The link's answer: the password again while the server keeps the link, else on as a
     /// provider sign-in's answer.
-    fn linked(
-        &mut self,
-        r: Option<(LoginResult, Option<String>)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn linked(&mut self, r: Option<LoginResult>, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.password.focus_handle(cx);
         match r {
             // The link is still held: stay on the password.
-            Some((Err(e), _)) if e.code == Code::InvalidCredentials => {
+            Some(Err(e)) if e.code == Code::InvalidCredentials => {
                 self.password.update(cx, |f, cx| f.set_text("", cx));
                 self.fail("Wrong password. Try again.", Some(focus), window, cx);
             }
             // Too many tries (#654), or no decision: held too, for a try later.
-            Some((Err(e), _)) if link_kept(&e.code) => {
+            Some(Err(e)) if link_kept(&e.code) => {
                 self.fail(error_text(&e.code), Some(focus), window, cx);
             }
             // The link is gone: back to the start, and say why.
-            Some((Err(e), _)) if e.code != Code::Superseded => {
+            Some(Err(e)) if e.code != Code::Superseded => {
                 self.abandon_totp(cx);
                 self.fail(provider_error_text(&e.code), None, window, cx);
             }
@@ -1023,13 +986,13 @@ mod tests {
         card(cx).update_in(cx, |c, window, cx| {
             c.via = Some("google");
             let found = Ok(LoginOk::LinkRequired(Some("ann@b.de".into())));
-            c.provider_signed(Some((found, None)), window, cx);
+            c.provider_signed(Some(found), window, cx);
         });
         (dir, cx)
     }
 
-    fn link_failed(code: Code) -> Option<(LoginResult, Option<String>)> {
-        Some((Err(trunkr_account::LoginError { code, retry: false, providers: Vec::new() }), None))
+    fn link_failed(code: Code) -> Option<LoginResult> {
+        Some(Err(trunkr_account::LoginError { code, retry: false, providers: Vec::new() }))
     }
 
     fn stage(cx: &mut VisualTestContext) -> Stage {

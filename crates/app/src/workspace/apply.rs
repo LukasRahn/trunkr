@@ -12,10 +12,11 @@ use trunkr_core::theme_file::Palette;
 use trunkr_core::zoom::{DEFAULT_FONT_SIZE, clamp_to_range};
 use trunkr_discord::presence_enabled;
 use trunkr_discord::service::Options;
+use trunkr_pulse::bell::Target;
 use trunkr_ui::motion::{self, Motion};
 
-use super::Workspace;
 use super::settings::config_of;
+use super::{Message, Workspace};
 use crate::theme::{ActiveFrame, ActiveTheme};
 
 /// A gallery theme on screen for a look before its install (#942): nothing of it is saved.
@@ -73,8 +74,8 @@ impl Applied {
     }
 }
 
-/// What the way back says it brought back.
-pub(super) const WAY_BACK_SAID: &str = "Back to Graphite";
+/// The key of the message that the theme file in use is broken.
+const THEME_BROKEN: &str = "theme";
 
 /// Whether `e` is the way back's key (#815): `Ctrl+Shift+R`, on a Mac `Shift+Cmd+R`.
 pub(super) fn is_way_back(e: &KeyDownEvent) -> bool {
@@ -176,9 +177,9 @@ impl Workspace {
     }
 
     /// #815: the theme file in use as the themes folder has it after a look. A good new version is
-    /// shown; a broken one keeps what is shown and says why, once per look that read it; a gone
+    /// shown; a broken one keeps what is shown and says why for as long as it is broken; a gone
     /// one leaves the config's built-in theme, the setting kept, so the file shows when it is back.
-    pub(super) fn follow_theme_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn follow_theme_files(&mut self, cx: &mut Context<Self>) {
         // A trial stays on screen; its end reads the new version (#942).
         if self.open.trial.is_some() {
             return;
@@ -194,15 +195,18 @@ impl Workspace {
         let read = files.look.problems.get(&id).map(|(result, _)| result.clone());
         match read {
             Some(Ok(())) => {
+                self.unsay(THEME_BROKEN, cx);
                 if let Some(file) = good {
                     self.apply_theme(file.palette, Some(id), cx);
                 }
             }
             Some(Err(problem)) => {
                 let name = good.map_or(id, |file| file.name);
-                trunkr_ui::toast_refused(window, cx, format!("{name}: {problem}"));
+                let said = Message::failed("Theme", format!("{name}: {problem}"));
+                self.say(said.at(Target::Page("Appearance")).stays(THEME_BROKEN), cx);
             }
             None => {
+                self.unsay(THEME_BROKEN, cx);
                 let shown = cx.try_global::<ActiveTheme>().and_then(|t| t.file.clone());
                 if shown.as_deref() == Some(id.as_str()) {
                     let theme = config_of(cx).map(crate::theme::from_config);
@@ -289,14 +293,13 @@ impl Workspace {
     pub(super) fn way_back_key(
         &mut self,
         e: &KeyDownEvent,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // A row of the Keys page that records takes the chord, and refuses it (`Refusal::WayBack`).
         let recording = self.open.settings.as_ref().is_some_and(|(p, _)| p.read(cx).is_recording());
         if is_way_back(e) && !recording {
             self.way_back(cx);
-            trunkr_ui::toast(window, cx, WAY_BACK_SAID);
             cx.stop_propagation();
         }
     }
@@ -432,11 +435,9 @@ mod tests {
         })
     }
 
-    fn last_toast(cx: &mut VisualTestContext) -> Option<String> {
-        cx.update(|window, cx| {
-            let host = trunkr_ui::OverlayHost::for_window(window, cx)?;
-            host.read(cx).last_toast().map(|text| text.to_string())
-        })
+    /// The lines of the messages on screen.
+    fn told(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|_, cx| view.read(cx).messages().into_iter().map(|(_, line)| line).collect())
     }
 
     /// #815: the theme file in use, changed on disk, reaches the window and every terminal.
@@ -455,13 +456,14 @@ mod tests {
             assert_eq!(shown.file.as_deref(), Some("forest"));
             assert_eq!(shown.palette.base, ThemeId::Nord);
         });
-        assert_eq!(last_toast(cx), None);
+        assert!(told(&view, cx).is_empty());
     }
 
-    /// #815: a broken save of the theme in use keeps its last good version and says why, and a
-    /// save half written when the look came applies whole at the next one.
+    /// #815: a broken save of the theme in use keeps its last good version and says why
+    /// for as long as it is broken, and a save half written when the look came applies whole at the
+    /// next one.
     #[gpui::test]
-    fn a_broken_theme_in_use_keeps_the_last_good_and_toasts(cx: &mut TestAppContext) {
+    fn a_broken_theme_in_use_keeps_the_last_good_and_says_why(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx);
         let tmp = tempfile::tempdir().unwrap();
         write_forest(tmp.path(), FOREST);
@@ -469,12 +471,12 @@ mod tests {
         write_forest(tmp.path(), r#"{"terminal":{"backg"#);
         look_again(tmp.path(), cx);
         assert_eq!(backgrounds(&view, cx), [Rgb::hex(0x010203); 2], "the last good");
-        let said = last_toast(cx).expect("a toast says why");
         // #938: one short line, not serde's whole sentence.
-        assert_eq!(said, "forest: not JSON at line 1, column 19");
+        assert_eq!(told(&view, cx), ["forest: not JSON at line 1, column 19"]);
         write_forest(tmp.path(), FOREST_LATER);
         look_again(tmp.path(), cx);
         assert_eq!(backgrounds(&view, cx), [Rgb::hex(0x040506); 2], "the whole save");
+        assert!(told(&view, cx).is_empty(), "it reads again, and is still told as broken");
     }
 
     /// #815: the theme file in use deleted: the config's built-in theme shows, and the file
@@ -524,8 +526,8 @@ mod tests {
         let graphite = Palette::builtin(ThemeId::Graphite);
         assert_eq!(backgrounds(&view, cx), [graphite.terminal.background; 2]);
         cx.update(|_, cx| assert_eq!(crate::theme::palette(cx), graphite));
-        let said = last_toast(cx).expect("a toast says why");
-        assert!(said.starts_with("forest: "), "{said}");
+        let said = told(&view, cx);
+        assert!(said.len() == 1 && said[0].starts_with("forest: "), "{said:?}");
     }
 
     /// The way back's keys as a test window takes them.

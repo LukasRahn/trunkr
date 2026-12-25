@@ -11,9 +11,9 @@ use trunkr_core::theme_file;
 use trunkr_core::theme_history::{Entry, Kind};
 use trunkr_ui::{
     Align, Button, MenuFamily, MenuItem, Pressed, Size, Tip, menu_anchor, open_dropdown,
-    toast_refused,
 };
 
+use super::{Cat, page_failed};
 use crate::theme_files::{self, ThemeFiles};
 use crate::theme_history::{self as history, Gone};
 
@@ -106,6 +106,6 @@ fn restore_version(id: &str, e: Entry, window: &mut Window, cx: &mut App) {
     let (Some(themes), Some(root)) = (files.dir.clone(), files.history.clone()) else { return };
     match history::restore(&root, &themes, id, e, epoch_now_ms()) {
         Ok(()) => theme_files::refresh(cx),
-        Err(err) => toast_refused(window, cx, format!("Restore failed: {err}")),
+        Err(e) => page_failed(Cat::Appearance.label(), format!("Restore failed: {e}"), window, cx),
     }
 }

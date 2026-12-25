@@ -4,7 +4,7 @@
 //! one; what answers a click is a flash. It never asks for a yes, its texts are cleaned and cut,
 //! and a click only goes where the app itself pointed it ([`Target`]).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::rc::Rc;
 use std::time::Duration;
@@ -16,7 +16,7 @@ use gpui::{
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::layout::{self, PaneId};
 use trunkr_pulse::Channel;
-use trunkr_pulse::bell::{self, Bell, Card, Kind, Stack, Target};
+use trunkr_pulse::bell::{self, Bell, Card, Column, Kind, Stack, Target};
 use trunkr_pulse::display::{Notice, age};
 use trunkr_pulse::state::AgentState;
 use trunkr_pulse::wait::wait_kind_of;
@@ -30,12 +30,19 @@ use super::{ReopenTab, Workspace};
 use crate::icons;
 use crate::window_chrome::TITLE_BAR_HEIGHT;
 
-/// A message's width, its room from the window's edge, and the one to what is over it.
+/// A message's width and the least it takes beside the side panel, its room from the edge, and the
+/// one to what is over it.
 const WIDTH: f32 = 320.0;
+const LEAST: f32 = 220.0;
 const EDGE: f32 = 12.0;
-const GAP: f32 = 8.0;
-/// How high the messages count before they were drawn once: about one.
-const ONE_HIGH: f32 = 60.0;
+const GAP: f32 = Column::GAP;
+/// How high the `+n` under the messages is.
+const MORE_HIGH: f32 = 26.0;
+/// How long the messages keep their place whatever lies there, once one was clicked away: a second
+/// click lands where the first did.
+const STILL_MS: u64 = 1_000;
+/// How high the head of a document over the panes is, with its buttons.
+const DOC_HEAD: f32 = 40.0;
 /// A message's way in.
 pub(super) const MESSAGE_IN_MS: u64 = 180;
 /// The bell's swing when an agent comes to need the user (#687).
@@ -135,6 +142,10 @@ pub(super) struct Messages {
     pub(super) at: Rc<Cell<Bounds<Pixels>>>,
     /// How far down the window they stand while any shows.
     top: Cell<Option<f32>>,
+    /// Which of them stands where from there down.
+    column: Rc<RefCell<Column>>,
+    /// Until when they keep their place: one was just clicked away.
+    still: u64,
     /// When the next one goes, and what waits for that.
     timer: Option<(u64, Task<()>)>,
     /// The message that offers the tab closed last again.
@@ -351,7 +362,9 @@ impl Workspace {
 
     /// Takes message `id` away, clicked, closed or over, and returns it: it is read.
     pub(super) fn take_message(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Card<Run>> {
-        let card = self.messages.stack.take(id, mono_ms())?;
+        let now = mono_ms();
+        let card = self.messages.stack.take(id, now)?;
+        self.messages.still = now + STILL_MS;
         if let Some(entry) = card.entry {
             self.messages.bell.read(entry);
         }
@@ -410,13 +423,22 @@ impl Workspace {
     ) -> Option<Div> {
         self.hold_messages(window, cx);
         let visible = self.messages.stack.visible();
+        let ids: Vec<u64> = visible.iter().map(|card| card.id).collect();
+        let lower = self.messages.column.borrow_mut().settle(&ids);
         if visible.is_empty() {
             self.messages.at.set(Default::default());
             self.messages.top.set(None);
             return None;
         }
-        let cards: Vec<AnyElement> =
-            visible.iter().enumerate().map(|(i, card)| self.message_card(i, card, t, cx)).collect();
+        self.messages.top.set(self.messages.top.get().map(|top| top + lower));
+        let mut shown = visible.iter().enumerate().peekable();
+        let mut cards: Vec<AnyElement> = Vec::new();
+        for spot in self.messages.column.borrow().spots() {
+            cards.push(match shown.next_if(|_| !spot.gone) {
+                Some((i, card)) => self.message_card(i, card, t, cx),
+                None => div().h(px(spot.high)).into_any_element(),
+            });
+        }
         let waiting = self.messages.stack.waiting();
         let more = (waiting > 0).then(|| {
             div()
@@ -431,8 +453,10 @@ impl Workspace {
                 .debug_selector(|| "messages-more".into())
                 .child(format!("+{waiting}"))
         });
-        let (left, top) = self.messages_place(window, cx);
-        let at = self.messages.at.clone();
+        let (left, wide) = self.messages_column(window, cx);
+        let top = self.messages_top(left, wide, window, cx);
+        let (at, beside) = (self.messages.at.clone(), self.panes_area());
+        let panes = self.panes_area_cell();
         let typed = trunkr_ui::typing_at(window, cx);
         // Where they lie, for the agents' questions under them (`message_gone`), the browser pages
         // they cover (`cards_over`), and their own place in the next frame. Drawn last, so this
@@ -440,7 +464,8 @@ impl Workspace {
         let probe = gpui::canvas(
             move |area, _, _| area,
             move |_, area, window, cx| {
-                if at.replace(area) != area || trunkr_ui::typing_at(window, cx) != typed {
+                let moved = at.replace(area) != area || panes.get() != beside;
+                if moved || trunkr_ui::typing_at(window, cx) != typed {
                     window.on_next_frame(|window, _| window.refresh());
                 }
             },
@@ -451,7 +476,7 @@ impl Workspace {
                 .absolute()
                 .left(px(left))
                 .top(px(top))
-                .w(px(WIDTH))
+                .w(px(wide))
                 .flex()
                 .flex_col()
                 .items_end()
@@ -521,6 +546,11 @@ impl Workspace {
             Button::new(("message-action", id), label.clone()).size(Size::Compact).on_press(press)
         });
         let row = || div().flex().items_center().gap(px(8.0));
+        let column = self.messages.column.clone();
+        let high = gpui::canvas(
+            move |area, _, _| column.borrow_mut().drawn(id, area.size.height.into()),
+            |_, _, _, _| {},
+        );
         let el = div()
             .id(("message", id))
             .group(group)
@@ -545,6 +575,8 @@ impl Workspace {
                     ws.go_to(&card.target, window, cx);
                 }
             }))
+            // Its border is outside of what a child fills.
+            .child(high.absolute().top(px(-1.0)).bottom(px(-1.0)).left_0().w(px(1.0)))
             // The mark in the middle of the title's line; news keeps its room.
             .child(div().flex().flex_none().items_center().w(px(9.0)).h(px(20.0)).children(mark))
             .child(
@@ -562,25 +594,49 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Where the messages stand: at the window's right under the title bar, clear of what lies in
-    /// their column: the agents' questions, the update card, the tab strip and the shown panes'
-    /// headers with their buttons (#1182), and the lines the user types in. They stay where they
-    /// are while that is free, until the next one comes: nothing moves under the pointer. Where the
-    /// user types in a web page nobody knows: they stand left of one that has the keyboard, where
-    /// there is room. Every spot is the last frame's.
-    fn messages_place(&self, window: &Window, cx: &App) -> (f32, f32) {
-        let view = window.viewport_size();
-        let (width, height) = (f32::from(view.width), f32::from(view.height));
-        let mut left = width - EDGE - WIDTH;
-        if let Some(page) = self.typed_page(cx).map(|page| (page.left(), page.right()))
-            && f32::from(page.1) > left
-            && f32::from(page.0) >= WIDTH + 2.0 * EDGE
-        {
-            left = f32::from(page.0) - EDGE - WIDTH;
+    /// How far from the window's right edge what lies over the window at the top right stands: beside
+    /// the side panel, whose controls no card covers, while the panes left of it have the room.
+    pub(super) fn cards_right(&self, window: &Window) -> f32 {
+        let panes = self.panes_area();
+        let beside = f32::from(window.viewport_size().width - panes.right());
+        let room = f32::from(panes.size.width) >= LEAST + 2.0 * EDGE;
+        // The gutter alone is no panel.
+        if self.page.is_none() && room && beside > 2.0 * EDGE { beside + EDGE } else { EDGE }
+    }
+
+    /// The same for the agents' questions, whose stack keeps the edge's room itself.
+    pub(super) fn asks_right(&self, window: &Window) -> f32 {
+        self.cards_right(window) - EDGE
+    }
+
+    /// The left edge of the messages' column and its width: at the top right of the panes, narrower
+    /// where they are. Where the user types in a web page nobody knows: they stand left of one that
+    /// has the keyboard, where there is room. Every spot is the last frame's.
+    fn messages_column(&self, window: &Window, cx: &App) -> (f32, f32) {
+        let (width, right) = (f32::from(window.viewport_size().width), self.cards_right(window));
+        let wide = match right > EDGE {
+            true => WIDTH.min(f32::from(self.panes_area().size.width) - 2.0 * EDGE),
+            false => WIDTH,
+        };
+        let left = width - right - wide;
+        match self.typed_page(cx).map(|page| (f32::from(page.left()), f32::from(page.right()))) {
+            Some((from, to)) if to > left && from < left + wide && from >= wide + 2.0 * EDGE => {
+                (from - EDGE - wide, wide)
+            }
+            _ => (left, wide),
         }
+    }
+
+    /// How far down the messages stand: right under the title bar, clear of what lies in their
+    /// column (`wide` from `left` on): the agents' questions, the update card, the tab strip, the
+    /// shown panes' headers and a document's head with their buttons (#1182), and the lines the
+    /// user types in. They stay where they are while that is free, until the next one comes: nothing
+    /// moves under the pointer.
+    fn messages_top(&self, left: f32, wide: f32, window: &Window, cx: &App) -> f32 {
+        let height = f32::from(window.viewport_size().height);
         let taken = |spots: Vec<Bounds<Pixels>>| -> Vec<(f32, f32)> {
             let reaches = |b: &&Bounds<Pixels>| {
-                !b.is_empty() && f32::from(b.left()) < left + WIDTH && f32::from(b.right()) > left
+                !b.is_empty() && f32::from(b.left()) < left + wide && f32::from(b.right()) > left
             };
             let tall = |b: &Bounds<Pixels>| (f32::from(b.top()), f32::from(b.bottom()));
             spots.iter().filter(reaches).map(tall).collect()
@@ -591,17 +647,21 @@ impl Workspace {
         let mut all = taken(self.pane_headers_at(cx));
         all.extend(&must);
         let from = TITLE_BAR_HEIGHT + GAP;
-        let high = f32::from(self.messages.at.get().size.height).max(ONE_HIGH);
+        let more = if self.messages.stack.waiting() > 0 { GAP + MORE_HIGH } else { 0.0 };
+        let high = self.messages.column.borrow().high() + more;
         let floor = height - EDGE;
-        let stays = |top: &f32| *top >= from && top + high <= floor && clear(*top, high, &all);
+        let still = mono_ms() < self.messages.still;
+        let stays =
+            |top: &f32| still || *top >= from && top + high <= floor && clear(*top, high, &all);
         let top = self.messages.top.get().filter(stays);
         let top = top.or_else(|| free_top(from, high, floor, &all));
         let top = top.or_else(|| free_top(from, high, floor, &must)).unwrap_or(from);
         self.messages.top.set(Some(top));
-        (left, top)
+        top
     }
 
-    /// Where the shown tab's pane headers were drawn last, and after them the tab strip.
+    /// Where the shown tab's pane headers were drawn last, after them the head of a document over
+    /// them and the tab strip.
     fn pane_headers_at(&self, cx: &App) -> Vec<Bounds<Pixels>> {
         if self.page.is_some() {
             return Vec::new();
@@ -615,7 +675,9 @@ impl Workspace {
         let cards = panes.iter().filter_map(|id| self.drags.pane_bounds.get(id));
         let cards = cards.map(|spot| spot.bounds.get()).filter(|b| !b.is_empty());
         let headers = cards.map(|b| Bounds::new(b.origin, gpui::size(b.size.width, high)));
-        headers.chain([self.strip_at.get()]).collect()
+        let doc =
+            self.doc_over().map(|b| Bounds::new(b.origin, gpui::size(b.size.width, px(DOC_HEAD))));
+        headers.chain(doc).chain([self.strip_at.get()]).collect()
     }
 
     /// The panes whose agent needs the user, the one that has waited longest first.
@@ -1067,6 +1129,68 @@ mod tests {
         assert_eq!(at("message-0", cx), Some(card));
     }
 
+    /// Two messages with a button each, and a hasty second click where the first
+    /// one's was presses nothing: the second message stays where it is.
+    #[gpui::test]
+    fn a_second_click_presses_no_other_messages_button(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        let pressed = Rc::new(RefCell::new(Vec::new()));
+        for name in ["one", "two"] {
+            let pressed = pressed.clone();
+            let undo = Message::news(name, "Discarded")
+                .action("Undo", move |_, _, _| pressed.borrow_mut().push(name));
+            tell(&view, undo, cx);
+        }
+        let below = at("message-1", cx).expect("two messages");
+        let id = cx.update(|_, cx| view.read(cx).messages.stack.visible()[0].id);
+        let button = at(format!("button:message-action-{id}").leak(), cx).expect("its button");
+        for _ in 0..2 {
+            cx.simulate_click(button.center(), gpui::Modifiers::none());
+            draw(cx);
+        }
+        assert_eq!(*pressed.borrow(), ["two"]);
+        assert_eq!(at("message-0", cx), Some(below), "the second one moved");
+        // The next one begins the column anew, under the title bar.
+        tell(&view, Message::news("three", "Discarded"), cx);
+        assert!(at("message-0", cx).expect("the third").top() < below.top());
+    }
+
+    /// The messages and the agents' questions stand beside the side panel, so its
+    /// head with the menu button and the field for the commit message stay free. The panes left of it
+    /// make room, a narrow window narrower messages.
+    #[gpui::test]
+    fn messages_stand_clear_of_the_side_panel(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, 1);
+        tell(&view, Message::news("Files", "Something happened"), cx);
+        let free = at("message-0", cx).expect("the message is drawn");
+        cx.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.side.show(super::super::side_panel::SideTab::Git);
+                cx.notify();
+            })
+        });
+        for wide in [1100.0, 760.0, 700.0] {
+            cx.simulate_resize(gpui::size(px(wide), px(600.0)));
+            draw(cx);
+            draw(cx);
+            // A narrow window puts the panel away: it stays where the user opens it again.
+            cx.update(|_, cx| {
+                view.update(cx, |ws, cx| {
+                    ws.side.show(super::super::side_panel::SideTab::Git);
+                    cx.notify();
+                })
+            });
+            draw(cx);
+            draw(cx);
+            let panes = cx.update(|_, cx| view.read(cx).panes_area());
+            assert!(f32::from(panes.right()) < wide - 100.0, "no side panel at {wide}: {panes:?}");
+            let card = at("message-0", cx).expect("the message is drawn");
+            assert!(card.right() <= panes.right(), "over the panel at {wide}: {card:?} {panes:?}");
+            assert!(card.left() >= panes.left(), "over the sidebar at {wide}: {card:?} {panes:?}");
+            assert!(card.size.width <= free.size.width);
+        }
+    }
+
     /// A message's time runs only while the user can see it: not in a window behind another, nor
     /// under Settings.
     #[gpui::test]
@@ -1210,7 +1334,7 @@ mod tests {
         failed(cx);
         failed(cx);
         assert_eq!(lines(&view, cx), [said], "said once");
-        cx.update(|_, cx| assert!(!view.read(cx).overlay.read(cx).toast_showing(), "a toast"));
+        cx.update(|_, cx| assert!(!view.read(cx).overlay.read(cx).flash_showing(), "a flash"));
         cx.executor().advance_clock(Duration::from_secs(600));
         assert_eq!(lines(&view, cx), [said], "it went by itself");
         cx.update(|_, cx| view.update(cx, |ws, cx| ws.session_saved("saved".into(), cx)));
@@ -1240,9 +1364,9 @@ mod tests {
     }
 
     /// #394: a sign-out by the server comes on its own and stays until the user is signed in
-    /// again; a click opens the account's page. The user's own Log out is answered at once.
+    /// again; a click opens the account's page. The user's own Log out needs no word.
     #[gpui::test]
-    fn a_sign_out_by_the_server_stays_and_ones_own_is_answered(cx: &mut TestAppContext) {
+    fn a_sign_out_by_the_server_stays_and_ones_own_says_nothing(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 1);
         let said = super::super::SIGNED_OUT;
         sign_in(cx);
@@ -1256,8 +1380,7 @@ mod tests {
         sign_in(cx);
         cx.update(|_, cx| crate::account::mark_logout_by_hand(cx));
         sign_out(cx);
-        assert!(lines(&view, cx).is_empty(), "the user's own Log out stays");
-        cx.update(|_, cx| assert!(view.read(cx).overlay.read(cx).toast_showing(), "nothing said"));
+        assert!(lines(&view, cx).is_empty(), "the user's own Log out is told");
         sign_in(cx);
         sign_out(cx);
         assert_eq!(lines(&view, cx), [said], "the old Log out hid the server's");
@@ -1266,45 +1389,32 @@ mod tests {
     }
 
     /// #1087: a deletion's sign-out leaves "Account deleted" standing, whether the server's answer
-    /// or the sign-out comes first; a Log out still says it signed out, and after a failed deletion
-    /// the server's sign-out is a message.
+    /// or the sign-out comes first; after a failed deletion the server's sign-out is a message.
     #[gpui::test]
     fn a_deleted_account_is_said_whichever_comes_first(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, 1);
-        let answered = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| trunkr_ui::toast(window, cx, "Account deleted"));
-            draw(cx);
+        let deleted = |cx: &mut VisualTestContext| {
+            tell(&view, Message::news("Account", "Account deleted"), cx);
         };
-        let last = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).overlay.read(cx).last_toast().map(|t| t.to_string()))
+        let by_hand = |cx: &mut VisualTestContext| {
+            sign_in(cx);
+            cx.update(|_, cx| crate::account::mark_logout_by_hand(cx));
         };
-        let deleted = Some("Account deleted".to_owned());
         // The answer, then the sign-out.
-        sign_in(cx);
-        cx.update(|_, cx| crate::account::mark_delete(cx));
-        answered(cx);
+        by_hand(cx);
+        deleted(cx);
         sign_out(cx);
-        assert_eq!(last(cx), deleted, "the sign-out's answer replaced it");
+        assert_eq!(lines(&view, cx), ["Account deleted"]);
         // The sign-out, then the answer.
-        sign_in(cx);
-        cx.update(|_, cx| crate::account::mark_delete(cx));
+        by_hand(cx);
         sign_out(cx);
-        answered(cx);
-        assert_eq!(last(cx), deleted);
-        assert!(lines(&view, cx).is_empty(), "a message for one's own deletion");
-        // A Log out by hand is still said.
-        sign_in(cx);
-        cx.update(|_, cx| crate::account::mark_logout_by_hand(cx));
-        sign_out(cx);
-        assert_eq!(last(cx).as_deref(), Some(super::super::SIGNED_OUT));
+        deleted(cx);
+        assert_eq!(lines(&view, cx), ["Account deleted"], "told twice, or the sign-out too");
         // A failed deletion takes its mark: the server's next sign-out is a message.
-        sign_in(cx);
-        cx.update(|_, cx| {
-            crate::account::mark_delete(cx);
-            crate::account::take_logout_by_hand(cx);
-        });
+        by_hand(cx);
+        cx.update(|_, cx| crate::account::take_logout_by_hand(cx));
         sign_out(cx);
-        assert_eq!(lines(&view, cx), [super::super::SIGNED_OUT]);
+        assert_eq!(lines(&view, cx), [super::super::SIGNED_OUT, "Account deleted"]);
     }
 
     /// From a view that is not the workspace, after its own update: the newest three on top, a

@@ -63,10 +63,10 @@ impl Stock {
         let own = matches!(way(agent)?, Way::File(_));
         let file = self.files.iter().find(|file| file.agent == agent);
         let gets = |scope: &Scope| scope.for_agent(agent) && scope.in_project(project);
-        // Only a program is written into a file, and not under a name the agent has already.
+        // Only what the helper stands for is written into a file, and not under a name the agent has
+        // already.
         let reaches = |s: &Server| {
-            !own || matches!(s.run, Run::Program { .. })
-                && !file.is_some_and(|file| file.has_another(&s.id))
+            !own || s.has_launcher() && !file.is_some_and(|file| file.has_another(&s.id))
         };
         let servers = self.servers.iter().filter(|s| s.on && gets(&s.scope) && reaches(s));
         let items = self.items.iter().filter_map(|i| match &i.shared {
@@ -238,7 +238,7 @@ mod tests {
         Server {
             id: "time".into(),
             name: "Time".into(),
-            run: Run::Url("https://mcp.example.com/mcp".into()),
+            run: Run::Url { url: "https://mcp.example.com/mcp".into(), secrets: Vec::new() },
             on: true,
             catalog: None,
             at: None,
@@ -357,9 +357,14 @@ mod tests {
         let (old, new) = (stock(added.clone(), false), stock(added.clone(), true));
         assert_ne!(loads(&none, "codex"), loads(&new, "codex"));
         assert!(!loads(&old, "codex").unwrap().written && loads(&old, "claude").unwrap().written);
-        let online = stock(vec![time()], true);
-        assert_eq!(loads(&none, "codex"), loads(&online, "codex"), "not written there");
-        assert_ne!(loads(&none, "opencode"), loads(&online, "opencode"));
+        let online = |url: &str| {
+            let run = Run::Url { url: url.into(), secrets: Vec::new() };
+            stock(vec![Server { run, ..time() }], true)
+        };
+        assert_ne!(loads(&none, "codex"), loads(&online("https://a.example/mcp"), "codex"));
+        let old = online("https://a.example/sse");
+        assert_eq!(loads(&none, "codex"), loads(&old, "codex"), "not written there");
+        assert_ne!(loads(&none, "opencode"), loads(&old, "opencode"));
         assert_eq!(loads(&new, Agent::Program.name()), None);
         let mut its_own = stock(added, true);
         its_own.files[0].holds = Holds::All { taken: vec!["time".into()] };
