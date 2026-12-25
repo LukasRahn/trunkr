@@ -1,6 +1,6 @@
 //! A text into a pane's agent. [`Workspace::deliver`] is the way for every text a part of the app
-//! puts there; [`send_line`] types one line for whoever waits for the outcome (a memory note, a
-//! hand-off, an agent's message): at the agent's own prompt, queued while it works. A brief for a
+//! puts there; [`send_line`] types one line for whoever waits for the outcome (a hand-off, an
+//! agent's message): at the agent's own prompt, queued while it works. A brief for a
 //! pane just opened is typed in once its agent reports ready.
 
 use std::borrow::Cow;
@@ -9,10 +9,10 @@ use std::time::Duration;
 use gpui::{App, AsyncWindowContext, ClipboardItem, Context, Window, WindowHandle};
 use trunkr_core::layout::{self, PaneId};
 use trunkr_pulse::prompts::agent_text;
-use trunkr_pulse::send::{Route, SUBMIT_GAP_MS, agent_line, agent_route};
+use trunkr_pulse::queue;
+use trunkr_pulse::send::{Route, SUBMIT_GAP_MS, agent_route};
 use trunkr_pulse::state::AgentState;
 use trunkr_pulse::wait::wait_kind_of;
-use trunkr_pulse::{Key, queue};
 use trunkr_ui::{flash_refused, mono_ms};
 
 use super::{Message, Workspace};
@@ -276,8 +276,14 @@ impl Workspace {
             if !self.panes.contains_key(&brief.pane) {
                 continue;
             }
+            // An Enter would send the user's words with it: it goes once theirs went.
+            let draft = self.panes[&brief.pane].view.read(cx).has_draft();
             if now.saturating_sub(brief.since) >= BRIEF_WAIT_MS {
-                let said = Message::failed(brief.name, "Task not sent: no Claude prompt came up");
+                let why = match draft {
+                    true => "Task not sent: your own text is in the prompt",
+                    false => "Task not sent: no Claude prompt came up",
+                };
+                let said = Message::failed(brief.name, why);
                 let said = said.pane(brief.pane);
                 let line = ClipboardItem::new_string(brief.line);
                 let said = match brief.done {
@@ -289,9 +295,7 @@ impl Workspace {
                 self.say(said, cx);
                 continue;
             }
-            let pulse = self.pulse_of(brief.pane, cx);
-            let ready = pulse.as_ref().is_some_and(|p| p.key == Some(Key::Ready))
-                && self.at_claudes_prompt(brief.pane, cx);
+            let ready = !draft && self.at_claudes_prompt(brief.pane, cx);
             if ready && brief.seen_ready && !self.agent_gone(brief.pane, cx) {
                 due.push(brief);
             } else {
@@ -314,15 +318,18 @@ impl Workspace {
 
     /// Types the brief into its pane's agent, and Enter on its own a moment later, only if that
     /// agent still sits at its prompt then (`sendToAgent`): one large write would be read as a
-    /// paste, and an Enter must never answer a question that came up in between.
+    /// paste, and an Enter must never answer a question that came up in between, nor send what the
+    /// user typed behind it.
     fn hand_over(&mut self, brief: Brief, cx: &mut Context<Self>) {
         let Some(pane) = self.panes.get(&brief.pane) else { return };
+        let typed = trunkr_core::clock::epoch_now_ms();
         pane.view.read(cx).type_text(&brief.line);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(SUBMIT_GAP_MS)).await;
             let _ = this.update(cx, |ws, cx| {
-                let at_prompt = ws.at_claudes_prompt(brief.pane, cx);
-                match ws.panes.get(&brief.pane).filter(|_| at_prompt) {
+                let user = ws.typed_at.get(&brief.pane).is_some_and(|at| *at >= typed);
+                let free = !user && ws.at_claudes_prompt(brief.pane, cx);
+                match ws.panes.get(&brief.pane).filter(|_| free) {
                     Some(pane) => {
                         pane.view.read(cx).type_text("\r");
                         if let Some(done) = brief.done {
@@ -375,17 +382,6 @@ impl Sent {
             _ => Err(self.words()),
         }
     }
-}
-
-/// `text` to the agent in `pane`, and how it went in a few words: `Err` for a refusal.
-pub(super) async fn send_text(
-    main: WindowHandle<Workspace>,
-    pane: PaneId,
-    text: &str,
-    cx: &mut AsyncWindowContext,
-) -> Result<&'static str, &'static str> {
-    let Some(line) = agent_line(text) else { return Err("Not sent: Nothing to send") };
-    send_line(main, pane, &line, false, cx).await.said()
 }
 
 /// One line ([`agent_line`]) to the agent in `pane` (`sendToAgent`): typed only while it sits at
@@ -457,7 +453,7 @@ pub(super) async fn press_enter(
 pub(super) mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
-    use trunkr_pulse::{Agent, PulseInfo, Status};
+    use trunkr_pulse::{Agent, Key, PulseInfo, Status};
 
     pub(in crate::workspace) const CLAUDE: &str = "\x1b[2J\x1b[H\u{25cf} ok\r\n\r\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\r\n\u{276f} \r\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
 
@@ -677,6 +673,18 @@ pub(super) mod tests {
         cx.update(|_, cx| assert_eq!(view.read(cx).briefs.len(), 1, "the brief still waits"));
         let rule = "─".repeat(30);
         let claude = format!("\u{25cf} ok\r\n\r\n{rule}\r\n\u{276f} \r\n{rule}");
+        // Nor behind the user's own words: it goes once theirs went, after a turn of their own.
+        let draft = |draft, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| view.read(cx).panes[&1].view.read(cx).set_draft(draft))
+        };
+        draft(true, cx);
+        assert_eq!(look(&claude, cx), "", "typed behind the user's words");
+        draft(false, cx);
+        cx.update(|_, cx| {
+            let done = reports(Agent::Claude, Status::Done, Key::Done);
+            let pane = view.read(cx).panes[&1].view.clone();
+            pane.update(cx, |pane, cx| pane.set_status(done, cx));
+        });
         assert_eq!(look(&claude, cx), "fix it\r");
         cx.update(|_, cx| assert!(view.read(cx).briefs.is_empty()));
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_pane(1, window, cx)));

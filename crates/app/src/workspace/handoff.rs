@@ -97,6 +97,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The request's Enter would send the user's words with it.
+        let draft = self.panes.get(&pane).is_some_and(|p| p.view.read(cx).has_draft());
+        if draft && self.send_route(pane, cx) == Some(Route::Type) {
+            return flash_refused(window, cx, "Your own text waits in the prompt");
+        }
         if !self.handoffs.insert(pane) {
             return flash_refused(window, cx, "Already handing off");
         }
