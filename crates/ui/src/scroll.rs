@@ -2,9 +2,12 @@
 //! thumb 6 px wide inside it (2 px transparent all round), brighter under the pointer. Drag the
 //! thumb, click the gutter to page.
 
+use std::ops::Range;
+
 use gpui::{
     AnyElement, App, ElementId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    ScrollHandle, Window, canvas, div, point, prelude::*, px,
+    ScrollHandle, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px,
+    uniform_list,
 };
 use trunkr_core::chrome::ChromeTheme;
 
@@ -115,7 +118,72 @@ impl ParentElement for ScrollArea {
 
 impl RenderOnce for ScrollArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let content = div()
+            .id("content")
+            .flex_1()
+            .min_w(px(0.0))
+            .when(!self.fit, |d| d.h_full())
+            .overflow_y_scroll()
+            .track_scroll(&self.handle)
+            .pr(px(self.pad.0))
+            .children(self.children)
+            .when(self.pad.1 > 0.0, |d| d.child(div().h(px(self.pad.1))));
         let t = self.chrome.unwrap_or(*chrome(cx));
+        let bar = Bar { id: self.id, handle: self.handle, fit: self.fit, stable: self.stable, t };
+        bar.beside(content, window, cx)
+    }
+}
+
+/// Makes the rows of a range.
+type Rows = Box<dyn Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement>>;
+
+/// [`ScrollArea`] for any number of rows of one height: only those in view are made. It fills its
+/// parent. The caller keeps the handle.
+#[derive(IntoElement)]
+pub struct UniformScroll {
+    id: ElementId,
+    handle: UniformListScrollHandle,
+    count: usize,
+    rows: Rows,
+}
+
+impl UniformScroll {
+    pub fn new(
+        id: impl Into<ElementId>,
+        handle: &UniformListScrollHandle,
+        count: usize,
+        rows: impl Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
+    ) -> Self {
+        UniformScroll { id: id.into(), handle: handle.clone(), count, rows: Box::new(rows) }
+    }
+}
+
+impl RenderOnce for UniformScroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let content = uniform_list("content", self.count, self.rows)
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .track_scroll(&self.handle);
+        let handle = self.handle.0.borrow().base_handle.clone();
+        let bar = Bar { id: self.id, handle, fit: false, stable: false, t: *chrome(cx) };
+        bar.beside(content, window, cx)
+    }
+}
+
+/// The scrollbar both kinds draw, and what it needs to follow.
+struct Bar {
+    id: ElementId,
+    handle: ScrollHandle,
+    fit: bool,
+    stable: bool,
+    t: ChromeTheme,
+}
+
+impl Bar {
+    /// `content`, which scrolls by the handle, with the bar beside it while it overflows.
+    fn beside(self, inside: impl IntoElement, window: &mut Window, cx: &mut App) -> AnyElement {
+        let t = self.t;
         let handle = self.handle.clone();
         // Sizes from the last frame; the first frame has none and shows no bar yet.
         let viewport = handle.bounds().size.height.as_f32();
@@ -186,18 +254,7 @@ impl RenderOnce for ScrollArea {
             .flex()
             .when(!self.fit, |d| d.size_full())
             .when(self.fit, |d| d.w_full().min_h(px(0.0)).flex_shrink(1.0))
-            .child(
-                div()
-                    .id("content")
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .when(!self.fit, |d| d.h_full())
-                    .overflow_y_scroll()
-                    .track_scroll(&self.handle)
-                    .pr(px(self.pad.0))
-                    .children(self.children)
-                    .when(self.pad.1 > 0.0, |d| d.child(div().h(px(self.pad.1)))),
-            )
+            .child(inside)
             .when(overflows, |d| d.child(gutter))
             .when(!overflows && self.stable, |d| d.child(div().flex_none().w(px(GUTTER))))
             .child(
@@ -231,6 +288,7 @@ impl RenderOnce for ScrollArea {
                 .absolute()
                 .size_0(),
             )
+            .into_any_element()
     }
 }
 

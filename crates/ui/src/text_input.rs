@@ -406,6 +406,12 @@ impl TextInput {
         self.rows(layout.wrap, &layout.font, layout.font_size, window)
     }
 
+    /// How many rows the text takes, as wide as it was drawn last.
+    pub(crate) fn row_count(&self, window: &Window) -> usize {
+        let rows = self.layout.as_ref().map(|layout| self.rows_of(layout, window));
+        rows.unwrap_or_else(|| self.line_ranges()).len()
+    }
+
     /// Before a key that moves by rows: what the rows are, in a field that wraps.
     fn tell_rows(&mut self, window: &Window) {
         if self.wrap
