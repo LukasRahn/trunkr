@@ -14,7 +14,7 @@ use trunkr_core::flags::Flags;
 use trunkr_core::layout::{self, Dir, PaneId};
 use trunkr_core::shell::PaneLaunch;
 use trunkr_core::window_layout::{Block, is_block_leaf, pane_block};
-use trunkr_ui::{Button, ButtonVariant, Pressed, chrome, cut_text, hsla, toast_refused};
+use trunkr_ui::{Button, ButtonVariant, Pressed, chrome, cut_text, flash_refused, hsla};
 
 use super::Workspace;
 use super::side_panel::SideTab;
@@ -215,10 +215,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(block) = self.block_of(pane) else {
-            return toast_refused(window, cx, "Not in this version");
+            return flash_refused(window, cx, "Not in this version");
         };
         if let Some(why) = stays(block) {
-            return toast_refused(window, cx, why);
+            return flash_refused(window, cx, why);
         }
         let refused = self.sftp_view.as_ref().and_then(|v| {
             let v = v.read(cx);
@@ -229,7 +229,7 @@ impl Workspace {
             }
         });
         if let Some(why) = refused {
-            return toast_refused(window, cx, why);
+            return flash_refused(window, cx, why);
         }
         self.close_pane(pane, window, cx);
         self.open_sftp_window(None, window, cx);
@@ -413,10 +413,10 @@ mod tests {
         assert!(!gone, "Home covers the panes");
     }
 
-    fn last_toast(cx: &mut VisualTestContext) -> Option<String> {
+    fn last_flash(cx: &mut VisualTestContext) -> Option<String> {
         cx.update(|window, cx| {
             let host = trunkr_ui::OverlayHost::for_window(window, cx)?;
-            host.read(cx).last_toast().map(|text| text.to_string())
+            host.read(cx).last_flash().map(|text| text.to_string())
         })
     }
 
@@ -464,7 +464,7 @@ mod tests {
             let pane = open_block(&view, block, cx);
             assert!(!window_row(&view, pane, cx), "{block:?}: a row that does nothing");
             tear_off(&view, pane, cx);
-            assert_eq!(last_toast(cx).as_deref(), Some(why), "{block:?}");
+            assert_eq!(last_flash(cx).as_deref(), Some(why), "{block:?}");
             assert_eq!(cx.update(|_, cx| view.read(cx).block_of(pane)), Some(block));
         }
         assert_eq!(cx.update(|_, cx| cx.windows().len()), windows, "a window opened");
@@ -486,7 +486,7 @@ mod tests {
         cx.run_until_parked();
         sftp.update(cx, |w, cx| w.type_for_test("x", cx));
         tear_off(&view, pane, cx);
-        assert_eq!(last_toast(cx).as_deref(), Some("Save the open file first"));
+        assert_eq!(last_flash(cx).as_deref(), Some("Save the open file first"));
         assert_eq!(cx.update(|_, cx| view.read(cx).block_of(pane)), Some(Block::Sftp));
         assert_eq!(cx.update(|_, cx| cx.windows().len()), windows, "a window opened");
     }

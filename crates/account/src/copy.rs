@@ -137,16 +137,7 @@ pub fn premium_welcome_due(auth: &AuthState, welcomed: &[i64]) -> Option<i64> {
     auth.id.filter(|id| !welcomed.contains(id))
 }
 
-/// A redeemed code, as a toast.
-pub fn redeemed_text(p: &Premium, date: impl Fn(i64) -> String) -> String {
-    match p.until {
-        Some(t) => format!("Premium until {}", date(t)),
-        None => "Premium for good".to_owned(),
-    }
-}
-
-/// "Redeem code…" on an account that got Premium meanwhile, as a toast: what keeps it, or what
-/// it has.
+/// "Redeem code…" on an account that got Premium meanwhile: what keeps it, or what it has.
 pub fn premium_had_text(p: &Premium, date: impl Fn(i64) -> String) -> String {
     if p.confirm_to_keep {
         return "Confirm your address to keep Premium.".to_owned();
@@ -157,7 +148,7 @@ pub fn premium_had_text(p: &Premium, date: impl Fn(i64) -> String) -> String {
     }
 }
 
-/// A refused code, as a toast.
+/// Why a code was refused.
 pub fn redeem_error_text(code: &Code) -> &'static str {
     match code {
         Code::InvalidCode | Code::InvalidRequest => "That code is not valid, or it was used.",
@@ -170,43 +161,6 @@ pub fn redeem_error_text(code: &Code) -> &'static str {
 
 /// Settings Sync without Premium (#636).
 pub const SYNC_NEEDS_PREMIUM: &str = "Settings Sync is part of Premium. Redeem a code to use it.";
-
-/// The name a greeting uses: the email's local part, first letter up ("support+x@y" → "Support+x").
-pub fn display_name(email: &str) -> String {
-    let email = email.trim();
-    let local = email.split('@').next().filter(|l| !l.is_empty()).unwrap_or(email);
-    let mut chars = local.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
-/// The welcome lines after a sign-in at `hour` (0–23, local). The time-of-day line is in twice, so
-/// it comes up more often; the caller picks one that is not the last one shown.
-pub fn greetings(name: &str, hour: u32) -> [String; 6] {
-    let tod = match hour {
-        0..=4 => "Good evening",
-        5..=11 => "Good morning",
-        12..=17 => "Good afternoon",
-        _ => "Good evening",
-    };
-    [
-        format!("Welcome back, {name}"),
-        format!("{tod}, {name}"),
-        format!("{tod}, {name}"),
-        format!("Hello again, {name}"),
-        format!("Good to see you, {name}"),
-        format!("Ready when you are, {name}"),
-    ]
-}
-
-/// One of [`greetings`] other than `last`, by `seed` (any number; the app passes the clock).
-pub fn greeting(name: &str, hour: u32, seed: u64, last: &str) -> String {
-    let all = greetings(name, hour);
-    let fresh: Vec<&String> = all.iter().filter(|g| g.as_str() != last).collect();
-    fresh[(seed % fresh.len() as u64) as usize].clone()
-}
 
 /// The sync facts the account button reads; `None` there means sync is off.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -497,7 +451,7 @@ pub fn resend_text(r: &Result<bool, Code>) -> &'static str {
     }
 }
 
-/// A failed two-factor call as a toast.
+/// Why a two-factor call failed.
 pub fn totp_error_text(code: &Code) -> &'static str {
     match code {
         Code::Network => "Server unreachable. Check your connection.",
@@ -519,7 +473,7 @@ pub fn same_address(typed: &str, email: &str) -> bool {
     !typed.is_empty() && typed.to_lowercase() == email.trim().to_lowercase()
 }
 
-/// A failed account deletion as a toast.
+/// Why an account was not deleted.
 pub fn delete_error_text(code: &Code) -> &'static str {
     match code {
         Code::Forbidden => "An admin account cannot delete itself. Remove the admin rights first.",
@@ -605,7 +559,7 @@ pub fn device_rows(devices: &[Device], date: impl Fn(i64) -> String) -> Vec<Devi
     rows
 }
 
-/// A failed change of a sign-in method or a device as a toast (#634).
+/// Why a sign-in method or a device was not changed (#634).
 pub fn methods_error_text(code: &Code) -> &'static str {
     match code {
         Code::AccountExists => "That account belongs to another Trunkr account.",
@@ -1054,25 +1008,6 @@ mod tests {
         assert_eq!(totp_error_text(&Code::ServerError), line);
         assert_eq!(admin_error_text(&Code::ServerError), line);
         assert_eq!(username_save(&Err(Code::ServerError)), UsernameSave::Retry(line));
-    }
-
-    #[test]
-    fn display_name_is_the_local_part_capitalised() {
-        assert_eq!(display_name(" support+claude@x.de "), "Support+claude");
-        assert_eq!(display_name("@x.de"), "@x.de");
-        assert_eq!(display_name(""), "");
-    }
-
-    #[test]
-    fn greeting_never_repeats_the_last_one() {
-        let all = greetings("Ann", 9);
-        assert_eq!(all[1], "Good morning, Ann");
-        assert_eq!(greetings("Ann", 3)[1], "Good evening, Ann");
-        assert_eq!(greetings("Ann", 13)[1], "Good afternoon, Ann");
-        for seed in 0..20 {
-            assert_ne!(greeting("Ann", 9, seed, "Good morning, Ann"), "Good morning, Ann");
-            assert_ne!(greeting("Ann", 9, seed, "Welcome back, Ann"), "Welcome back, Ann");
-        }
     }
 
     #[test]

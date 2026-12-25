@@ -11,15 +11,18 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use chrono::{Local, TimeZone, Timelike};
+use chrono::{Local, TimeZone};
 use gpui::{App, Div, FontWeight, Global, Task, Window, div, prelude::*, px};
 use trunkr_account::copy::{self, ButtonModel};
 use trunkr_account::manager::{AuthOptions, STATE_TICK_MS, system_clock};
 use trunkr_account::transport::HttpTransport;
 use trunkr_account::{AuthManager, AuthState, AuthStatus, Endpoint};
 use trunkr_core::chrome::{ChromeTheme, tokens};
+use trunkr_pulse::bell::Target;
 use trunkr_secrets::SafeStorage;
-use trunkr_ui::{hsla, toast_refused};
+use trunkr_ui::hsla;
+
+use crate::workspace::{Message, say};
 
 /// The account's file in the data folder, next to the config.
 const STORE_FILE: &str = "auth-store.json";
@@ -28,8 +31,6 @@ pub struct Account {
     /// `None` without a data folder: nothing could be stored, so there is no account either.
     manager: Option<Arc<AuthManager>>,
     pub state: AuthState,
-    /// The last greeting shown, so the next sign-in says something else.
-    pub last_greeting: String,
     /// A two-factor enrollment or turn-off is running: a second click starts nothing.
     pub totp_busy: bool,
     /// The server answered a two-factor call with 404: it has no such thing yet.
@@ -136,18 +137,12 @@ fn device_name() -> String {
     format!("{os} \u{b7} Trunkr {}", crate::updates::VERSION)
 }
 
-/// The hour of day here, for the greeting.
-pub fn local_hour() -> u32 {
-    Local::now().hour()
-}
-
 /// Builds the manager on the data folder, tells its state, and keeps the session fresh.
 pub fn start(cx: &mut App) {
     let Some(dir) = crate::config::data_dir(cx) else {
         cx.set_global(Account {
             manager: None,
             state: AuthState::logged_out(),
-            last_greeting: String::new(),
             totp_busy: false,
             totp_unsupported: false,
             on_state: AuthHook::default(),
@@ -203,7 +198,6 @@ pub(crate) fn install(cx: &mut App, options: impl FnOnce(OnState) -> AuthOptions
     cx.set_global(Account {
         state: manager.state(),
         manager: Some(manager.clone()),
-        last_greeting: String::new(),
         totp_busy: false,
         totp_unsupported: false,
         on_state: hook,
@@ -326,40 +320,28 @@ pub fn logout(window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             if task.await == Some(false) {
-                cx.update(|window, cx| {
-                    toast_refused(window, cx, "Signed out here. The server did not hear of it")
-                })
-                .ok();
+                let why = "Signed out here. The server did not hear of it";
+                let said = Message::failed("Account", why).at(Target::Page("Account"));
+                cx.update(|window, cx| say(window, cx, said)).ok();
             }
         })
         .detach();
 }
 
-/// The next sign-out is the user's own (Log out, Delete account): the window answers a Log out
-/// with a toast and leaves a deletion's to the deletion (#1087), where one by the server comes as
-/// a notice that stays (#394).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ByHand {
-    #[default]
-    No,
-    LogOut,
-    Delete,
-}
+/// The next sign-out is the user's own (Log out, Delete account): they see it happen, where one by
+/// the server comes as a message that stays (#394).
+#[derive(Default)]
+struct ByHand(bool);
 
 impl Global for ByHand {}
 
 pub(crate) fn mark_logout_by_hand(cx: &mut App) {
-    cx.set_global(ByHand::LogOut);
+    cx.set_global(ByHand(true));
 }
 
-/// The next sign-out is the account's deletion: "Account deleted" says it, whichever comes first.
-pub(crate) fn mark_delete(cx: &mut App) {
-    cx.set_global(ByHand::Delete);
-}
-
-/// Whose the sign-out just seen was; it is forgotten.
-pub(crate) fn take_logout_by_hand(cx: &mut App) -> ByHand {
-    std::mem::take(cx.default_global::<ByHand>())
+/// Whether the sign-out just seen was the user's own; the mark is gone.
+pub(crate) fn take_logout_by_hand(cx: &mut App) -> bool {
+    std::mem::take(&mut cx.default_global::<ByHand>().0)
 }
 
 /// A fake server and a window for the account's view tests.
@@ -481,7 +463,6 @@ pub(crate) mod testing {
         cx.set_global(super::Account {
             manager: None,
             state,
-            last_greeting: String::new(),
             totp_busy: false,
             totp_unsupported: false,
             on_state: super::AuthHook::default(),

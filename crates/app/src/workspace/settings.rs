@@ -5,9 +5,9 @@
 
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
-    FontWeight, KeyBinding, MouseButton, MouseDownEvent, Point, ScrollHandle, SharedString,
-    Stateful, Subscription, Task, WeakEntity, WeakFocusHandle, Window, actions, div, prelude::*,
-    px, relative,
+    FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, Point, ScrollHandle,
+    SharedString, Stateful, Subscription, Task, WeakEntity, WeakFocusHandle, Window, actions, div,
+    prelude::*, px, relative,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -19,14 +19,16 @@ use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::Action as KeyAction;
 use trunkr_core::shell::{PaneLaunch, shell_options};
+use trunkr_pulse::bell::Target;
 use trunkr_ui::motion::{self, Curve, Side};
 use trunkr_ui::{
-    HoverLook, Hovering, IconButton, IconKind, ScrollArea, Select, SelectEvent, Size, TextArea,
-    TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, hovering, hsla, shadow, ui_font,
+    HoverLook, Hovering, IconButton, IconKind, Pressed, Problem, ScrollArea, Select, SelectEvent,
+    Size, TextArea, TextField, TextFieldEvent, TextFieldOptions, Tip, chrome, hovering, hsla,
+    shadow, ui_font,
 };
 use trunkr_update::status::Phase;
 
-use super::{Workspace, keys_back};
+use super::{Message, Workspace, keys_back};
 use crate::config::{AppConfig, set_setting, setting, setting_value};
 use crate::icons;
 
@@ -231,6 +233,8 @@ pub(super) struct SettingsPanel {
     restore: Option<WeakFocusHandle>,
     /// The page shown.
     pub(super) cat: Cat,
+    /// What went wrong on it ([`page_failed`]), until its next press.
+    problem: Problem,
     scroll: ScrollHandle,
     shell: Entity<Select>,
     theme: Entity<Select>,
@@ -375,6 +379,7 @@ impl SettingsPanel {
             focus,
             restore,
             cat: Cat::Terminal,
+            problem: Problem::default(),
             scroll: ScrollHandle::new(),
             shell,
             theme,
@@ -443,6 +448,7 @@ impl SettingsPanel {
     /// The page of `cat`, from its top.
     fn show_cat(&mut self, cat: Cat, cx: &mut Context<Self>) {
         self.cat = cat;
+        self.problem.clear();
         // A gallery theme tried on Appearance shows only there (#942). Deferred: the
         // workspace may be the one that called.
         end_trial_soon(&self.workspace, cx);
@@ -596,8 +602,17 @@ impl SettingsPanel {
         nav
     }
 
-    /// The title and the ×.
-    fn render_header(cx: &mut Context<Self>) -> Div {
+    /// What went wrong on the page is over: the next try begins.
+    fn tried_again(&mut self, cx: &mut Context<Self>) {
+        if self.problem.is_set() {
+            self.problem.clear();
+            cx.notify();
+        }
+    }
+
+    /// The title, what went wrong on the page and the ×. The problem stands here, over the page's
+    /// column: in view however far the page is scrolled, and nothing moves as it comes and goes.
+    fn render_header(&self, narrow: bool, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
         let panel = cx.weak_entity();
         let close = IconButton::svg("settings-close", IconKind::Close, icons::CLOSE).on_press(
             move |_, _, cx| {
@@ -606,23 +621,34 @@ impl SettingsPanel {
         );
         let close = Tip::new("settings-close-tip", "Close", close);
         let close = div().flex_none().debug_selector(|| "settings-close".into()).child(close);
+        let over = cx.listener(|this, _: &Pressed, _, cx| this.tried_again(cx));
+        let problem = self.problem.row("settings-problem", t, over);
+        let nav = if narrow { NAV_W_NARROW } else { NAV_W };
         div()
             .flex_none()
             .flex()
             .items_center()
-            .justify_between()
             .h(px(HEAD_H))
             .pl(px(tokens::SPACE_XL))
             .pr(px(tokens::SPACE_LG))
             .child(
                 div()
                     .flex()
+                    .flex_none()
+                    .w(px(nav - tokens::SPACE_XL))
                     .items_center()
                     .gap(px(tokens::SPACE_MD))
                     .text_size(px(tokens::UI_FONT_LG))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(icons::mark(16.0))
                     .child("Settings"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .debug_selector(|| "settings-problem".into())
+                    .children(problem),
             )
             .child(close)
     }
@@ -674,6 +700,12 @@ impl SettingsPanel {
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.tried_again(cx)))
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                    this.tried_again(cx);
+                }
+            }))
             .child(ScrollArea::new("settings-content", &self.scroll).stable_gutter().child(body))
     }
 
@@ -726,7 +758,7 @@ impl Render for SettingsPanel {
         let width = CARD_W.min(f32::from(view.width) - 32.0);
         let narrow = width < NARROW;
         let nav = self.render_nav(narrow, &t, cx);
-        let header = Self::render_header(cx);
+        let header = self.render_header(narrow, &t, cx);
         let content = self.render_content(narrow, &t, cx);
         let height = CARD_H.min(f32::from(view.height) - 88.0).max(0.0);
         let card = div()
@@ -802,6 +834,36 @@ fn place_of(name: &str) -> Option<(Cat, Option<&'static str>)> {
     let page = Cat::ALL.into_iter().find(|page| page.label() == name).map(|page| (page, None));
     let section = || SECTIONS.iter().find(|(_, title, _)| *title == name);
     page.or_else(|| section().map(|&(page, _, spot)| (page, Some(spot))))
+}
+
+/// What failed on the page or the section called `name` (as [`Target::Page`] has it), later than
+/// the press that began it: a line beside Settings' title while the page shows, else a message that
+/// leads there. Without a workspace (a test's window) a flash in `window`.
+pub(crate) fn page_failed(
+    name: &'static str,
+    why: impl Into<SharedString>,
+    window: &Window,
+    cx: &mut App,
+) {
+    let why = why.into();
+    let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()) else {
+        return trunkr_ui::flash_refused(window, cx, why);
+    };
+    // It may come from inside the workspace's own update, or the panel's.
+    cx.defer(move |cx| {
+        let _ = main.update(cx, |ws, _, cx| {
+            let page = place_of(name).map(|(page, _)| page);
+            match &ws.open.settings {
+                Some((panel, _)) if Some(panel.read(cx).cat) == page => {
+                    panel.update(cx, |p, cx| {
+                        p.problem.set(why);
+                        cx.notify();
+                    })
+                }
+                _ => ws.say(Message::failed(name, why).at(Target::Page(name)), cx),
+            }
+        });
+    });
 }
 
 /// Ends `workspace`'s trial of a gallery theme (#942) once the update under way is done.
