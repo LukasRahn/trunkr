@@ -7,6 +7,7 @@
 
 use serde_json::{Map, Value, json};
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::pane_names::{clamp_pane_name, is_first_name, name_note, pick_name};
@@ -267,6 +268,14 @@ pub fn is_new_title(title: &str) -> bool {
     title.strip_prefix("Tab ").is_some_and(|n| {
         !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
     })
+}
+
+/// The name of a tab after the first of its `panes` panes.
+pub fn and_more(first: &str, panes: usize) -> Cow<'_, str> {
+    match panes {
+        0 | 1 => first.into(),
+        n => format!("{first} +{}", n - 1).into(),
+    }
 }
 
 impl Tabs {
@@ -597,15 +606,19 @@ impl Tabs {
     }
 
     /// Tab `index`'s name where the app shows it (#976): a plain tab that still has the title a new
-    /// tab gets ([`is_new_title`]) and holds one pane is named as that pane is, so one thing has
-    /// one name wherever it shows; otherwise its title. The stored title stays as it is.
-    pub fn shown_title(&self, index: usize) -> &str {
-        let Some(tab) = self.tabs.get(index) else { return "" };
+    /// tab gets ([`is_new_title`]) is named as its first pane is, "Web +1" with one more in it, so
+    /// one thing has one name wherever it shows; otherwise its title. The stored title stays as it
+    /// is.
+    pub fn shown_title(&self, index: usize) -> Cow<'_, str> {
+        let Some(tab) = self.tabs.get(index) else { return "".into() };
         if tab.workspace_id.is_some() || !is_new_title(&tab.title) {
-            return &tab.title;
+            return tab.title.as_str().into();
         }
-        let [pane] = panes(&tab.tree)[..] else { return &tab.title };
-        self.name_of(pane).unwrap_or(&tab.title)
+        let panes = panes(&tab.tree);
+        match panes.first().and_then(|&first| self.name_of(first)) {
+            Some(name) => and_more(name, panes.len()),
+            None => tab.title.as_str().into(),
+        }
     }
 
     pub fn count(&self) -> usize {
@@ -1152,8 +1165,8 @@ mod tests {
         (a - b).abs() < 1e-3
     }
 
-    /// #976: a plain tab of one pane is shown by its pane's name, and by its title while it holds
-    /// more panes, was titled by the user or shows a saved workspace. The stored title stays.
+    /// #976: a plain tab is shown by its first pane's name and how many more it holds, and by its
+    /// title when the user gave it one or it shows a saved workspace. The stored title stays.
     #[test]
     fn a_tab_of_one_named_pane_shows_the_pane_s_name() {
         let mut tabs = Tabs::new(&plain(&[1]), 7);
@@ -1171,9 +1184,8 @@ mod tests {
         assert!(tabs.rename(1, "Gustav"));
         assert_eq!(tabs.shown_title(0), "Gustav");
         assert_eq!(tabs.title(0), "Tab 1", "the stored title stays");
-        // Several panes: the title.
         assert!(tabs.split(1, Dir::Row, 2, &none()));
-        assert_eq!(tabs.shown_title(0), "Tab 1");
+        assert_eq!(tabs.shown_title(0), "Gustav +1");
         // A tab the user renamed keeps its title.
         tabs.open_tab(3, &none());
         assert!(tabs.rename(3, "Agent"));

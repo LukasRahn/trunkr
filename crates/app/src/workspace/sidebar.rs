@@ -18,7 +18,7 @@ use trunkr_account::copy::SyncShown;
 use trunkr_core::chrome::{ChromeTheme, Rgba, tokens};
 use trunkr_core::flags::Flags;
 use trunkr_core::keybindings::Action as KeyAction;
-use trunkr_core::layout::{Dir, PaneId, TabKey, is_new_title};
+use trunkr_core::layout::{Dir, PaneId, TabKey, and_more, is_new_title};
 use trunkr_core::onboarding::COMMUNITY_DISCORD_URL;
 use trunkr_core::sidebar::{SidebarDrag, clamp_sidebar_width};
 use trunkr_pulse::state::{AgentState, roll_up};
@@ -381,17 +381,18 @@ impl Workspace {
         rows
     }
 
-    /// The name of tab `index`: that of the block or the page it is, unless somebody gave it one.
+    /// The name of tab `index`: that of the block or the page it is or begins with, unless somebody
+    /// gave it one.
     pub(super) fn row_title(&self, index: usize, panes: &[PaneId], cx: &App) -> SharedString {
         let title = self.tabs.shown_title(index);
         let own = self.tabs.tab(index).is_some_and(|tab| {
-            tab.workspace_id.is_none() && (is_new_title(title) || *title != tab.title)
+            tab.workspace_id.is_none() && (is_new_title(&title) || *title != tab.title)
         });
-        match panes {
-            &[only] if own && self.no_shell(only) && !self.tabs.user_named(only) => {
-                self.row_label(only, cx)
+        match panes.first() {
+            Some(&first) if own && self.no_shell(first) && !self.tabs.user_named(first) => {
+                and_more(&self.row_label(first, cx), panes.len()).into_owned().into()
             }
-            _ => title.to_owned().into(),
+            _ => title.into_owned().into(),
         }
     }
 

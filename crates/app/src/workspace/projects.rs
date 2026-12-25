@@ -435,7 +435,7 @@ impl Workspace {
         let Some(index) = self.tab_index_of_pane(pane) else { return String::new() };
         match self.spot_of_tab(index) {
             Some(spot) => projects::label(&self.projects.built, spot),
-            None => self.tabs.shown_title(index).to_owned(),
+            None => self.tabs.shown_title(index).into_owned(),
         }
     }
 

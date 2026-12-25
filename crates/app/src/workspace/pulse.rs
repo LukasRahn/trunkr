@@ -592,7 +592,7 @@ impl Workspace {
                 open.push(OpenPane {
                     id,
                     name: if name.is_empty() { "Terminal".into() } else { name.to_string() },
-                    tab: self.tabs.shown_title(index).to_owned(),
+                    tab: self.tabs.shown_title(index).into_owned(),
                     place: match self.spot_of_tab(index) {
                         Some(_) => self.place_label(id),
                         None => self.folder_label(id).unwrap_or_default(),

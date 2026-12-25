@@ -910,7 +910,7 @@ pub(super) mod tests {
     fn a_tab_of_one_named_pane_is_named_as_its_pane(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, false);
         let shown = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).tabs.shown_title(0).to_owned())
+            cx.update(|_, cx| view.read(cx).tabs.shown_title(0).into_owned())
         };
         let place = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).place_label(1));
         // What Enter or a click away does: the field commits its text.

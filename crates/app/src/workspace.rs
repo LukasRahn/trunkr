@@ -1859,7 +1859,7 @@ impl Workspace {
                 self.abandon_detached(pane, cx);
             }
         }
-        let title = self.tabs.shown_title(index).to_owned();
+        let title = self.tabs.shown_title(index).into_owned();
         let was = self.tabs.tab_key(index).map(|key| self.closing_in(key));
         let closed = self.tabs.close_tab(index);
         for &id in &closed {
@@ -1923,7 +1923,7 @@ impl Workspace {
         let live = self.running_in_tab(index);
         // As the sidebar names it.
         let shown = self.tabs.shown_title(index);
-        let Some((title, body)) = close_tab_question(shown, live) else {
+        let Some((title, body)) = close_tab_question(&shown, live) else {
             self.close_tab_at(index, window, cx);
             return;
         };
@@ -2546,7 +2546,7 @@ impl Workspace {
     ) {
         let Some(index) = self.tab_index_of_pane(pane) else { return };
         // As its row shows it (#976): a tab of one named pane by that name.
-        let value = self.tabs.shown_title(index).to_owned();
+        let value = self.tabs.shown_title(index).into_owned();
         let borrowed = (value != self.tabs.title(index)).then(|| value.clone());
         self.begin_inline_edit(Renamed::Tab(pane), &value, borrowed, window, cx);
     }

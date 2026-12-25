@@ -1701,7 +1701,7 @@ impl Workspace {
     fn ask_from(&self, ask: &AgentAsk) -> (String, Option<String>) {
         let tab = self.tabs.tab_of(ask.pane).filter(|&tab| tab != self.tabs.active_index());
         // As the sidebar names it (#976).
-        let tab = tab.map(|tab| visible_name(self.tabs.shown_title(tab)));
+        let tab = tab.map(|tab| visible_name(&self.tabs.shown_title(tab)));
         let tab = tab.filter(|tab| !tab.is_empty() && *tab != ask.from);
         (format!("From {}", ask.from), tab.map(|tab| format!("in {tab}")))
     }
@@ -2723,7 +2723,7 @@ impl Workspace {
         };
         let live = self.running_in_tab(index);
         // As the sidebar names it (#976).
-        let title = self.tabs.shown_title(index).to_owned();
+        let title = self.tabs.shown_title(index).into_owned();
         let workspace = self.workspace_name(index, cx).is_some();
         self.put_card(pane, Card::CloseTab { key, title, workspace, live }, Some(reply), cx);
     }
@@ -5178,7 +5178,7 @@ pub(super) mod tests {
         change(&view, cx, |ws, window, cx| ws.new_tab(&super::super::NewTab, window, cx));
         let from = cx.update(|_, cx| {
             let ws = view.read(cx);
-            (ws.tabs.shown_title(0).to_owned(), ws.ask_from(&ws.asks[0]))
+            (ws.tabs.shown_title(0).into_owned(), ws.ask_from(&ws.asks[0]))
         });
         assert_eq!(from, ("Fix login".into(), ("From Fix login".into(), None)));
         // A title the user typed: the card says it.
@@ -8964,7 +8964,7 @@ pub(super) mod tests {
         assert_eq!(titles(cx), ["W1", "Tab 2"]);
         // A tab of one pane goes by that pane's name.
         let shown = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| view.read(cx).tabs.shown_title(1).to_owned())
+            cx.update(|_, cx| view.read(cx).tabs.shown_title(1).into_owned())
         };
         let none = format!("No open tab is named \"web\". Open tabs: \"W1\", \"{}\".", shown(cx));
         assert_eq!(done(&view, close(1, Some("web")), cx), Outcome::error(none));
@@ -8982,7 +8982,8 @@ pub(super) mod tests {
         click_of(beside, "Run", cx);
         let stale = asked(&view, close(1, Some("tab 2")), cx);
         let two = "This tab has 2 running sessions that will be terminated.".to_owned();
-        assert_eq!(card_up(&view, cx), ("Close tab Tab 2?".to_owned(), plain(vec![two]), "Close"));
+        let asks = format!("Close tab {}?", shown(cx));
+        assert_eq!(card_up(&view, cx), (asks, plain(vec![two]), "Close"));
         // Gone before the click: nothing else closes.
         cx.update(|window, cx| view.update(cx, |ws, cx| ws.close_tab_at(1, window, cx)));
         click("Close", cx);

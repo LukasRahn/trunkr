@@ -320,7 +320,7 @@ impl Workspace {
         let title = match self.chosen_spot() {
             _ if self.page.is_some() || nowhere => "Trunkr".to_owned(),
             Some(spot) => projects::label(&self.projects.built, spot),
-            None => self.tabs.shown_title(self.tabs.active_index()).to_owned(),
+            None => self.tabs.shown_title(self.tabs.active_index()).into_owned(),
         };
         if self.window_title != title {
             window.set_window_title(&title);
