@@ -51,7 +51,7 @@ pub use dialog::{
     open_dialog_handle, prompt,
 };
 pub use drag::{AtPointer, drag_chip};
-pub use flash::{flash, flash_refused, flash_result};
+pub use flash::{flash, flash_by, flash_refused, flash_result};
 pub use hover::{Grow, HoverFade, HoverLook, Hovering, Turn, between, grow, hovering, turn};
 pub use inline_edit::{InlineEdit, InlineEditEvent};
 pub use list::{ListRow, PickerRow};

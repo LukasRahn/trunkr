@@ -153,7 +153,7 @@ impl Onboarding {
 /// Records where its parent is drawn, for the tour's spotlight. The parent must be `relative`.
 /// Pinned to the parent's corner: an absolute child without insets sits at its static position,
 /// inside the parent's padding or below an in-flow sibling, and would report bounds shifted by it.
-pub(super) fn probe(cell: &Rc<Cell<Bounds<Pixels>>>) -> Canvas<()> {
+pub(crate) fn probe(cell: &Rc<Cell<Bounds<Pixels>>>) -> Canvas<()> {
     let cell = cell.clone();
     canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
 }

@@ -13,12 +13,13 @@ use trunkr_git::run::Watch;
 use trunkr_git::service::RepoAt;
 use trunkr_ui::{
     Button, ButtonVariant, MenuFamily, MenuItem, Pressed, Size, Tip, UniformScroll, confirm, flash,
-    flash_refused, hsla, open_menu, rpx,
+    flash_by, flash_refused, hsla, open_menu, rpx,
 };
 
 use super::read::native;
 use super::{Commit, GitPanel, Job, MESSAGE, NOT_READ, Open, keeps_keys, middle};
 use crate::icons;
+use crate::workspace::onboarding::probe;
 use crate::workspace::{ROW, git_service, nav_button, swap};
 
 /// The changes in the order they are shown.
@@ -271,7 +272,7 @@ impl GitPanel {
             why_not => why_not,
         };
         if let Some(why) = why_not {
-            return flash_refused(window, cx, why);
+            return flash_by(window, cx, self.commit_at.get(), Err::<&str, _>(why));
         }
         let (at, shown) = (open.at.clone(), open.changes.clone());
         let Some(text) = self.draft().map(|draft| draft.text.clone()) else { return };
@@ -307,7 +308,8 @@ impl GitPanel {
             if here {
                 this.committed = true;
                 this.show_draft(cx);
-                flash(window, cx, if how == How::Amend { "Amended" } else { "Committed" });
+                let said = if how == How::Amend { "Amended" } else { "Committed" };
+                flash_by(window, cx, this.commit_at.get(), Ok::<_, &str>(said));
             }
             if let Some(why) = say_left(&left) {
                 this.failed("Commit", why, here, window, cx);
@@ -456,7 +458,9 @@ impl GitPanel {
                     .items_center()
                     .gap(px(tokens::SPACE_XS))
                     .child(button)
-                    .children(cancel),
+                    .children(cancel)
+                    .relative()
+                    .child(probe(&self.commit_at)),
             )
     }
 

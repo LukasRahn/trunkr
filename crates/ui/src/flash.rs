@@ -70,12 +70,12 @@ impl Flash {
 
 /// Says `text` where the user just pressed, for its reading time. One flash replaces the other.
 pub fn flash(window: &Window, cx: &mut App, text: impl Into<SharedString>) {
-    show(window, cx, text.into(), false);
+    show(window, cx, text.into(), false, None);
 }
 
 /// [`flash`] for a refusal or a failure: with a dot in front.
 pub fn flash_refused(window: &Window, cx: &mut App, text: impl Into<SharedString>) {
-    show(window, cx, text.into(), true);
+    show(window, cx, text.into(), true, None);
 }
 
 /// [`flash`] for `Ok`, [`flash_refused`] for `Err`.
@@ -90,8 +90,28 @@ pub fn flash_result(
     }
 }
 
-fn show(window: &Window, cx: &mut App, text: SharedString, refused: bool) {
+/// [`flash_result`] of a control that is away from the panes: after a key it hangs under `by`,
+/// not under the window's home.
+pub fn flash_by(
+    window: &Window,
+    cx: &mut App,
+    by: Bounds<Pixels>,
+    said: Result<impl Into<SharedString>, impl Into<SharedString>>,
+) {
+    match said {
+        Ok(text) => show(window, cx, text.into(), false, Some(by)),
+        Err(text) => show(window, cx, text.into(), true, Some(by)),
+    }
+}
+
+fn show(
+    window: &Window,
+    cx: &mut App,
+    text: SharedString,
+    refused: bool,
+    by: Option<Bounds<Pixels>>,
+) {
     if let Some(host) = OverlayHost::for_window(window, cx) {
-        host.update(cx, |h, cx| h.show_flash(text, refused, window, cx));
+        host.update(cx, |h, cx| h.show_flash(text, refused, by, window, cx));
     }
 }

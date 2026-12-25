@@ -473,10 +473,11 @@ impl OverlayHost {
         &mut self,
         text: SharedString,
         refused: bool,
+        by: Option<Bounds<Pixels>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let anchor = self.flash_anchor(window);
+        let anchor = self.flash_anchor(by, window);
         let seq = self.flash.as_ref().map_or(0, |f| f.seq + 1);
         let mut clock = HoldClock::default();
         clock.show(mono_ms(), &text);
@@ -485,14 +486,14 @@ impl OverlayHost {
         cx.notify();
     }
 
-    /// The last press; after a key the top dialog's card, else the window's home, else the middle
-    /// of its title bar.
-    fn flash_anchor(&self, window: &Window) -> Bounds<Pixels> {
+    /// The last press; after a key the top dialog's card, else `by`, else the window's home, else
+    /// the middle of its title bar.
+    fn flash_anchor(&self, by: Option<Bounds<Pixels>>, window: &Window) -> Bounds<Pixels> {
         if let Some(at) = self.last_press {
             return Bounds::new(at, gpui::size(px(0.0), px(POINTER)));
         }
         let card = self.card.filter(|(id, _)| self.is_top_dialog(*id)).map(|(_, card)| card);
-        card.or_else(|| self.home.as_ref()?()).unwrap_or_else(|| {
+        card.or(by).or_else(|| self.home.as_ref()?()).unwrap_or_else(|| {
             let bar = gpui::size(px(0.0), px(self.title_bar));
             Bounds::new(gpui::point(window.viewport_size().width / 2.0, px(0.0)), bar)
         })

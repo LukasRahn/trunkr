@@ -705,6 +705,10 @@ fn a_flash_hangs_under_the_press_or_after_a_key_under_the_dialog_or_the_home(
 
     cx.simulate_keystrokes("a");
     assert_eq!(said(cx), point(px(200.0), px(76.0)), "a key, yet not under the home");
+    let by = gpui::Bounds::new(point(px(20.0), px(90.0)), gpui::size(px(80.0), px(24.0)));
+    cx.update(|window, cx| trunkr_ui::flash_by(window, cx, by, Ok::<_, String>("Committed")));
+    frame(cx);
+    assert_eq!(bounds(cx, "flash").origin, point(px(20.0), px(120.0)), "not under its control");
     open_confirm(cx, Rc::default());
     cx.simulate_keystrokes("tab");
     let dialog = said(cx);

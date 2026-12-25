@@ -11,14 +11,17 @@ mod branch;
 mod changes;
 mod read;
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable, FontWeight, KeyBinding, SharedString,
-    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions, div, prelude::*, px,
+    AnyElement, Bounds, Context, Div, Entity, Focusable, FontWeight, KeyBinding, Pixels,
+    SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions, div,
+    prelude::*, px,
 };
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::home::{inside, same_path};
@@ -184,6 +187,8 @@ pub struct GitPanel {
     wants_keys: bool,
     /// A commit was made: with nothing left the message goes, and the keyboard back to the panes.
     committed: bool,
+    /// Where the commit button was last painted: what a commit by key says is said there.
+    commit_at: Rc<Cell<Bounds<Pixels>>>,
     list: UniformListScrollHandle,
     _typed: Subscription,
     _front: Subscription,
@@ -231,6 +236,7 @@ impl GitPanel {
             message_of: None,
             wants_keys: false,
             committed: false,
+            commit_at: Rc::default(),
             list: UniformListScrollHandle::new(),
             _typed: typed,
             _front: front,
