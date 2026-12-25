@@ -12,12 +12,13 @@ use crate::tree::{Node, children, is_split};
 use crate::wizard::MAX_GRID;
 use crate::workspace_about;
 use serde_json::{Map, Value};
-use std::collections::HashSet;
 
 type Config = Map<String, Value>;
 
-/// How many workspaces a config keeps; adding past it evicts one.
+/// How many workspaces a config keeps. Adding past it is refused ([`upsert`]).
 pub const MAX_WORKSPACES: usize = 50;
+/// What the user hears then.
+pub const FULL: &str = "50 projects and saved tabs at most. Remove one first.";
 /// The most panes a saved workspace opens (#500): the wizard's largest grid. A synced tree with
 /// more opens its first ones, not a shell for each of thousands.
 pub const MAX_PANES: usize = MAX_GRID * MAX_GRID;
@@ -35,11 +36,6 @@ fn list(config: &Config) -> &[Value] {
 
 fn id_of(w: &Value) -> Option<&str> {
     w.get("id").and_then(Value::as_str)
-}
-
-/// `lastOpenedAt`; 0 where a hand-edited entry has none: it is the oldest.
-fn opened_at(w: &Value) -> f64 {
-    w.get("lastOpenedAt").and_then(Value::as_f64).unwrap_or(0.0)
 }
 
 /// `{...config, workspaces}`.
@@ -104,12 +100,14 @@ fn without_sessions(w: &Value) -> Value {
     w
 }
 
-/// Adds `incoming`, or replaces the workspace with its id where it stands. Past `max` the least
-/// recently opened goes: first among those neither pinned nor hidden, then among the hidden (a
-/// resting project is the one nobody opens, so on age alone hiding would delete it), and only then
-/// among the pinned. A workspace in `open` goes only when nothing else is left: its tab would run
-/// on unsaved, with every later layout change lost. The newcomer is never its own victim.
-pub fn upsert(config: &Config, incoming: &Value, max: usize, open: &HashSet<String>) -> Config {
+/// Whether there is no room for one more workspace ([`MAX_WORKSPACES`]).
+pub fn is_full(config: &Config) -> bool {
+    list(config).len() >= MAX_WORKSPACES
+}
+
+/// Adds `incoming`, or replaces the workspace with its id where it stands. A full list takes no new
+/// one: another would have to go for it, on every device, without the user having said so.
+pub fn upsert(config: &Config, incoming: &Value) -> Result<Config, &'static str> {
     let ws = without_sessions(incoming);
     let existing = list(config);
     // JavaScript's `w.id === ws.id`: the raw values, so an entry without a string id never
@@ -117,34 +115,14 @@ pub fn upsert(config: &Config, incoming: &Value, max: usize, open: &HashSet<Stri
     let same_id = |w: &Value| w.get("id") == ws.get("id");
     if existing.iter().any(same_id) {
         let replaced = existing.iter().map(|w| if same_id(w) { ws.clone() } else { w.clone() });
-        return with_list(config, replaced.collect());
+        return Ok(with_list(config, replaced.collect()));
+    }
+    if is_full(config) {
+        return Err(FULL);
     }
     let mut combined = existing.to_vec();
     combined.push(ws);
-    if combined.len() > max {
-        let closed = |w: &Value| !id_of(w).is_some_and(|id| open.contains(id));
-        let plain = |w: &Value| closed(w) && !is_pinned(w) && !is_hidden(w);
-        let victim = least_recent(existing, plain)
-            .or_else(|| least_recent(existing, |w| closed(w) && is_hidden(w)))
-            .or_else(|| least_recent(existing, closed))
-            .or_else(|| least_recent(existing, |_| true));
-        if let Some(i) = victim {
-            combined.remove(i);
-        }
-        // #1091: an evicted workspace's About goes with it.
-        return workspace_about::prune(&with_list(config, combined));
-    }
-    with_list(config, combined)
-}
-
-fn least_recent(workspaces: &[Value], eligible: impl Fn(&Value) -> bool) -> Option<usize> {
-    let mut found: Option<usize> = None;
-    for (i, w) in workspaces.iter().enumerate() {
-        if eligible(w) && found.is_none_or(|j| opened_at(w) < opened_at(&workspaces[j])) {
-            found = Some(i);
-        }
-    }
-    found
+    Ok(with_list(config, combined))
 }
 
 /// Hides or shows every one of `ids` (#1228), the entries of a project; those no workspace has are
@@ -364,8 +342,8 @@ mod tests {
         assert_eq!(linked_tab_name_error(&config, None, "Beta"), None);
     }
 
-    fn upsert(config: &Config, incoming: &Value, max: usize) -> Config {
-        super::upsert(config, incoming, max, &HashSet::new())
+    fn upsert(config: &Config, incoming: &Value) -> Config {
+        super::upsert(config, incoming).unwrap()
     }
 
     fn cfg(workspaces: Vec<Value>) -> Config {
@@ -450,15 +428,6 @@ mod tests {
         assert_eq!(text(a), text(b));
     }
 
-    /// The newcomer is never its own victim, among hidden and pinned ones alike.
-    #[test]
-    fn a_plain_newcomer_survives_a_full_list_of_hidden_or_pinned() {
-        let hidden = cfg(vec![hidden_ws("h1", 20), hidden_ws("h2", 10)]);
-        assert_eq!(ids(&upsert(&hidden, &ws("n", 99), 2)), ["h1", "n"]);
-        let mixed = cfg(vec![pinned_ws("p", 0), hidden_ws("h", 50)]);
-        assert_eq!(ids(&upsert(&mixed, &ws("n", 99), 2)), ["p", "n"]);
-    }
-
     /// A new `startCommand` and `shell` go last, in that order, as the spread puts them.
     #[test]
     fn edit_appends_new_keys_in_spread_order() {
@@ -472,7 +441,7 @@ mod tests {
     #[test]
     fn odd_entries_are_handled_as_javascript_handles_them() {
         let c = cfg(vec![json!({"name": "x"})]);
-        let out = upsert(&c, &json!({"id": 5, "name": "y"}), 50);
+        let out = upsert(&c, &json!({"id": 5, "name": "y"}));
         assert_eq!(list(&out).len(), 2);
         let no_children = json!({"type": "split", "id": "s", "children": "junk"});
         same(&strip_agent_sessions(&no_children), &no_children);
@@ -489,19 +458,27 @@ mod tests {
 
     #[test]
     fn upsert_adds_or_replaces_in_place() {
-        assert_eq!(ids(&upsert(&cfg(vec![]), &ws("a", 0), MAX_WORKSPACES)), ["a"]);
+        assert_eq!(ids(&upsert(&cfg(vec![]), &ws("a", 0))), ["a"]);
         let c = cfg(vec![ws("a", 0), ws("b", 0)]);
         let renamed = with(ws("a", 0), "name", json!("Renamed"));
-        let out = upsert(&c, &renamed, MAX_WORKSPACES);
+        let out = upsert(&c, &renamed);
         assert_eq!(ids(&out), ["a", "b"]);
         assert_eq!(find(&out, "a").unwrap()["name"], "Renamed");
     }
 
-    /// #160: the cap evicts the least recently opened, not the first created.
+    /// 8. A full list takes no new one and loses none; what is on it can still change.
     #[test]
-    fn the_cap_evicts_the_least_recently_opened() {
-        let c = cfg(vec![ws("a", 1_000), ws("b", 1)]);
-        assert_eq!(ids(&upsert(&c, &ws("c", 2_000), 2)), ["a", "c"]);
+    fn a_full_list_takes_no_new_workspace_and_loses_none() {
+        let full = cfg((0..MAX_WORKSPACES as u64).map(|n| ws(&format!("w{n}"), n)).collect());
+        assert!(is_full(&full));
+        assert_eq!(super::upsert(&full, &ws("new", 99)), Err(FULL));
+        assert!(FULL.starts_with(&MAX_WORKSPACES.to_string()));
+        let renamed = upsert(&full, &with(ws("w3", 3), "name", json!("Renamed")));
+        assert_eq!(ids(&renamed), ids(&full));
+        assert_eq!(find(&renamed, "w3").unwrap()["name"], "Renamed");
+        let room = remove(&full, "w0");
+        assert!(!is_full(&room));
+        assert_eq!(ids(&upsert(&room, &ws("new", 99))).last(), Some(&"new"));
     }
 
     #[test]
@@ -515,7 +492,7 @@ mod tests {
         assert_eq!(ids(&c), ["a", "b", "c"]);
     }
 
-    /// #1091: WHEN a saved workspace is deleted (or evicted past the cap) THEN its About goes.
+    /// #1091: WHEN a saved workspace is deleted THEN its About goes.
     #[test]
     fn a_workspace_takes_its_about_along() {
         let c = cfg(vec![ws("a", 10), ws("b", 30)]);
@@ -523,10 +500,7 @@ mod tests {
         let removed = remove(&c, "a");
         assert_eq!(workspace_about::text(&removed, "a"), None);
         assert_eq!(workspace_about::text(&removed, "b"), Some("B"));
-        let evicted = upsert(&c, &ws("c", 50), 2);
-        assert_eq!(ids(&evicted), ["b", "c"]);
-        assert_eq!(evicted[workspace_about::KEY], json!([{"id": "b", "text": "B"}]));
-        let replaced = upsert(&c, &ws("a", 60), 2);
+        let replaced = upsert(&c, &ws("a", 60));
         assert_eq!(workspace_about::text(&replaced, "a"), Some("A"), "a replace keeps it");
     }
 
@@ -547,13 +521,13 @@ mod tests {
     /// #1224: a workspace's tree syncs, so a session id from this device never goes into it.
     #[test]
     fn upsert_stores_no_session_ids() {
-        let added = upsert(&cfg(vec![]), &with(ws("a", 0), "tree", tree_with_sessions()), 50);
+        let added = upsert(&cfg(vec![]), &with(ws("a", 0), "tree", tree_with_sessions()));
         assert!(!text(&added["workspaces"]).contains(SID));
         let replaced = with(with(ws("a", 0), "name", json!("A2")), "tree", tree_with_sessions());
-        let out = upsert(&cfg(vec![ws("a", 0)]), &replaced, 50);
+        let out = upsert(&cfg(vec![ws("a", 0)]), &replaced);
         assert!(!text(&out["workspaces"]).contains("agentSession"));
         assert_eq!(find(&out, "a").unwrap()["name"], "A2");
-        same(&list(&upsert(&cfg(vec![]), &ws("a", 0), 50))[0], &ws("a", 0));
+        same(&list(&upsert(&cfg(vec![]), &ws("a", 0)))[0], &ws("a", 0));
     }
 
     /// The wizard's workspace, through the grid and the list, is this JSON, key for key.
@@ -576,7 +550,7 @@ mod tests {
         let tree = crate::tree::build_grid(1, 2, &["pane-1", "pane-2"], &mut next, &grid_cells);
         let w =
             new_workspace("w1", "Web", "C:\\code", (1, 2), 7, Some(" npm i "), None, tree.as_ref());
-        let out = upsert(&cfg(vec![]), &w, MAX_WORKSPACES);
+        let out = upsert(&cfg(vec![]), &w);
         let want = r#"[{"id":"w1","name":"Web","rootCwd":"C:\\code","grid":{"rows":1,"cols":2},"lastOpenedAt":7,"startCommand":"npm i","tree":{"type":"split","id":"split-1","direction":"row","children":[{"type":"leaf","id":"pane-1","cwd":"C:\\code","name":"api"},{"type":"leaf","id":"pane-2","cwd":"C:\\code","ssh":{"kind":"profile","id":"p1"}}],"sizes":[0.5,0.5]}}]"#;
         assert_eq!(text(&out["workspaces"]), want);
         // A plain grid has no tree; a saved tab is its tree.
@@ -639,43 +613,6 @@ mod tests {
             assert_eq!(find(&sync_layout(&c, "a", &leaf, "N"), "a").unwrap()[key], true);
             assert_eq!(find(&edit(&c, "a", "N", Some(""), None), "a").unwrap()[key], true);
         }
-    }
-
-    #[test]
-    fn eviction_spares_an_open_workspace_until_nothing_else_is_left() {
-        fn add(c: &Config, spared: &[&str]) -> Vec<String> {
-            let open = spared.iter().map(|id| id.to_string()).collect();
-            ids(&super::upsert(c, &ws("n", 99), 2, &open)).into_iter().map(Into::into).collect()
-        }
-        // The daily one is the oldest: a plain one goes instead.
-        assert_eq!(add(&cfg(vec![ws("daily", 1), ws("x", 50)]), &["daily"]), ["daily", "n"]);
-        // Before a hidden and a pinned one too, whatever their age.
-        assert_eq!(add(&cfg(vec![ws("daily", 1), hidden_ws("h", 50)]), &["daily"]), ["daily", "n"]);
-        assert_eq!(add(&cfg(vec![ws("daily", 1), pinned_ws("p", 50)]), &["daily"]), ["daily", "n"]);
-        // An open pin is spared as well, and all open: the least recent goes as ever.
-        assert_eq!(add(&cfg(vec![pinned_ws("p", 1), ws("x", 2)]), &["p"]), ["p", "n"]);
-        assert_eq!(add(&cfg(vec![ws("a", 5), ws("b", 1)]), &["a", "b"]), ["a", "n"]);
-    }
-
-    #[test]
-    fn eviction_spares_pinned_then_hidden() {
-        let spare_pin = cfg(vec![pinned_ws("old", 1), ws("mid", 50)]);
-        assert_eq!(ids(&upsert(&spare_pin, &ws("new", 100), 2)), ["old", "new"]);
-        let spare_hidden = cfg(vec![hidden_ws("parked", 1), ws("mid", 50)]);
-        assert_eq!(ids(&upsert(&spare_hidden, &ws("new", 100), 2)), ["parked", "new"]);
-        let plain =
-            cfg(vec![hidden_ws("h", 0), pinned_ws("p", 1), ws("x", 30), ws("y", 10), ws("z", 20)]);
-        assert_eq!(ids(&upsert(&plain, &ws("n", 99), 5)), ["h", "p", "x", "z", "n"]);
-        // No plain one left: the least recent hidden goes before any pinned one.
-        let tiers = cfg(vec![pinned_ws("p", 0), hidden_ws("h1", 20), hidden_ws("h2", 10)]);
-        assert_eq!(ids(&upsert(&tiers, &hidden_ws("n", 99), 3)), ["p", "h1", "n"]);
-        // Both flags: evicted as hidden, not spared as pinned.
-        let mixed = cfg(vec![both_ws("b", 0), pinned_ws("p", 1)]);
-        assert_eq!(ids(&upsert(&mixed, &pinned_ws("n", 99), 2)), ["p", "n"]);
-        // All pinned: the least recent pin goes, never the newcomer.
-        let pins = cfg(vec![pinned_ws("a", 5), pinned_ws("b", 1)]);
-        assert_eq!(ids(&upsert(&pins, &ws("n", 99), 2)), ["a", "n"]);
-        assert_eq!(ids(&upsert(&pins, &pinned_ws("c", 9), 2)), ["a", "c"]);
     }
 
     #[test]
