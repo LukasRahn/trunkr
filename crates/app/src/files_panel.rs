@@ -479,7 +479,10 @@ impl FilesPanel {
         self.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
-                let Ok(look) = this.update(cx, |this, cx| this.look(cx)) else { break };
+                let look = |this: &mut Self, cx: &mut Context<Self>| {
+                    cx.active_window().and_then(|_| this.look(cx))
+                };
+                let Ok(look) = this.update(cx, look) else { break };
                 let Some(look) = look else { continue };
                 let seen = cx.background_executor().spawn(async move { look.run() }).await;
                 if this.update(cx, |this, cx| this.seen(seen, cx)).is_err() {
@@ -490,7 +493,6 @@ impl FilesPanel {
     }
 
     fn look(&self, cx: &App) -> Option<Look> {
-        cx.active_window()?;
         let root = self.root.clone()?;
         let file = self.doc.read(cx).clean_file();
         Some(Look { generation: self.generation, root, dirs: self.open_dirs(), file })

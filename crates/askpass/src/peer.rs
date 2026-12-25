@@ -28,7 +28,11 @@ pub fn made_for(peer: Option<u32>, root: Option<(u32, u64)>) -> bool {
 /// of the system's processes.
 pub fn has_children(pid: u32, since: Instant) -> bool {
     #[cfg(any(windows, target_os = "linux"))]
-    return list_since(since).is_none_or(|list| has_child(pid, &list));
+    {
+        // One that started after the list was taken is not in it.
+        let old = list_since(since).filter(|list| list.iter().any(|p| p.pid == pid));
+        old.or_else(|| list_since(Instant::now())).is_none_or(|list| has_child(pid, &list))
+    }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = since;
@@ -491,14 +495,17 @@ mod tests {
             Arc::ptr_eq(&first, &second)
         });
         assert!(shared, "each asker read a list of its own");
-        let first = list_since(Instant::now()).unwrap();
+        let before = Instant::now();
+        let first = list_since(before).unwrap();
         let mut child = sleeper();
+        // One that is not in the shared list yet is no reason to say yes.
+        let runs = has_children(child.id(), before);
         let later = list_since(Instant::now()).unwrap();
         let named = |list: &[Listed]| list.iter().any(|p| p.pid == child.id());
-        let seen = (named(&first), named(&later));
+        let seen = (named(&first), named(&later), runs);
         let _ = child.kill();
         let _ = child.wait();
-        assert_eq!(seen, (false, true));
+        assert_eq!(seen, (false, true, false));
     }
 
     /// A holder's watch goes on after the child it found ended, and says so once none is left.
