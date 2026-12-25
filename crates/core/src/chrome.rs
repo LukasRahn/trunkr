@@ -401,10 +401,10 @@ impl ChromeTheme {
         self.danger.mix(self.text, 0.9)
     }
 
-    /// The focus ring, and the frame of what something is dragged over: the text at 56 %, just
+    /// The focus ring, and the frame of what something is dragged over: the text at 57 %, just
     /// enough for 3:1 on every theme's darkest row.
     pub fn ring(&self) -> Rgba {
-        self.text.mix(Rgba::hexa(0, 0.0), 0.56)
+        self.text.mix(Rgba::hexa(0, 0.0), 0.57)
     }
 
     /// Behind selected text in a field: the text at 22 %, so the words on it stay readable.
@@ -574,7 +574,7 @@ mod tests {
         assert_eq!(G.button().over(G.bg_elev), Rgba::hex(0x33363b));
         assert_eq!(G.primary_hover(), Rgba::hex(0xfd6848));
         assert_eq!(G.danger_hover(), Rgba::hex(0xe16d85));
-        assert_eq!(G.ring(), Rgba::hexa(0xe6e6e6, 0.56));
+        assert_eq!(G.ring(), Rgba::hexa(0xe6e6e6, 0.57));
         assert_eq!(G.selection(), Rgba::hexa(0xe6e6e6, 0.22));
         assert_eq!(G.link(), (G.text, Rgba::hexa(0xe6e6e6, 0.4)));
         assert_eq!(G.field_line(), Rgba::hexa(0xe6e6e6, 0.16));
