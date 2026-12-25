@@ -396,7 +396,7 @@ pub enum TourTarget {
     Pane,
     Sidebar,
     AccountButton,
-    /// The title bar's Memory & Files button.
+    /// The title bar's button for the right sidebar.
     PanelButton,
     SettingsNav,
 }
@@ -516,10 +516,10 @@ pub fn tour_steps(
         ),
         step(
             "git",
-            "Git, in the pane menu",
-            "Right-click a pane's header: Git has its branches and worktrees.",
-            vec![],
-            Pane,
+            "Git beside your work",
+            "What the agents changed, staged and committed in the right sidebar.",
+            app_key("side-panel", "right sidebar"),
+            PanelButton,
         ),
         step(
             "agents",
@@ -530,9 +530,9 @@ pub fn tour_steps(
         ),
         step(
             "panels",
-            "Memory & Files",
-            "Claude's memory notes and a file editor, behind this button.",
-            app_key("side-panel", "Memory & Files panel"),
+            "Files and memory",
+            "A file editor and Claude's memory notes, in the same sidebar.",
+            app_key("side-panel", "right sidebar"),
             PanelButton,
         ),
         step(

@@ -1,4 +1,4 @@
-//! Branch and worktree names, checked before they reach `git`: the checks of the git menu and of
+//! Branch and worktree names, checked before they reach `git`: the checks of the tab Git and of
 //! `trunkr_git`.
 
 use crate::js::js_space;

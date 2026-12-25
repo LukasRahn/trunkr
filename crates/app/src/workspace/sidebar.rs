@@ -120,7 +120,7 @@ impl SidebarState {
 type Spot = (PaneId, Option<(usize, usize)>);
 
 /// The group of a row or a tab's chip, whose buttons show while the mouse is on it.
-pub(super) const ROW: &str = "nav-row";
+pub(crate) const ROW: &str = "nav-row";
 
 /// A tab being dragged to another place among the tabs, by its row or its chip in the strip.
 #[derive(Clone)]
@@ -712,7 +712,7 @@ const LIST_PAD: f32 = 6.0;
 
 /// A row's tail: what it shows at rest, and its buttons in the same place while the mouse is on
 /// the row, so the name keeps its box. `min` is the room the buttons take.
-pub(super) fn swap(min: f32, rest: Div, acts: impl IntoElement) -> Div {
+pub(crate) fn swap(min: f32, rest: Div, acts: impl IntoElement) -> Div {
     div()
         .relative()
         .flex()
@@ -737,7 +737,7 @@ pub(super) fn swap(min: f32, rest: Div, acts: impl IntoElement) -> Div {
 }
 
 /// A row's button: ×, ＋ or "…".
-pub(super) fn nav_button(
+pub(crate) fn nav_button(
     id: impl Into<gpui::ElementId>,
     glyph: &'static [u8],
     t: &ChromeTheme,

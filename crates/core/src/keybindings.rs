@@ -100,7 +100,7 @@ pub static ACTIONS: [ActionDef; N] = [
     // The prompt list (#355).
     def(Action::Prompts, "prompts", "Prompts", Group::App, "prompts"),
     def(Action::Sidebar, "sidebar", "Toggle sidebar", Group::App, "sidebar"),
-    def(Action::SidePanel, "side-panel", "Memory & Files", Group::App, "memory & files"),
+    def(Action::SidePanel, "side-panel", "Toggle right sidebar", Group::App, "right sidebar"),
     def(Action::Settings, "settings", "Settings", Group::App, "settings"),
     def(Action::Find, "find", "Find", Group::App, "find"),
     def(Action::NextSession, "next-session", "Next session", Group::App, "next session"),

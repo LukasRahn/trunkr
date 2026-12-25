@@ -10,6 +10,7 @@ mod config;
 mod editor_dialogs;
 mod files_panel;
 mod gallery;
+mod git_panel;
 mod global_key;
 mod holders;
 mod icons;
@@ -413,6 +414,7 @@ fn bind_all_keys(cx: &mut App) {
     cx.bind_keys(prompts);
     cx.bind_keys(wizard::bindings());
     cx.bind_keys(files_panel::bindings());
+    cx.bind_keys(git_panel::bindings());
     cx.bind_keys(sftp::column_bindings());
     cx.bind_keys(sftp::editor_bindings());
     cx.bind_keys(workspace::memory_bindings());

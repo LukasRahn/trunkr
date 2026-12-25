@@ -687,7 +687,7 @@ impl Workspace {
                 let _ = this.update(cx, |ws, cx| ws.hint(pane, "Copied", false, cx));
             })
         });
-        section([self.git_item(pane, at, cx), folder].into_iter().flatten().collect());
+        section([self.git_item(pane, cx), folder].into_iter().flatten().collect());
         // What restarts the terminal.
         let mut restarts = Vec::new();
         if let Some(value) = self.account_value(pane) {

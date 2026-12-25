@@ -580,7 +580,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 19] = [
+pub static ACTIONS: [ActionDef; 21] = [
     act("new-tab", "New tab", "", Needs::Nothing, None),
     act("close-tab", "Close tab", "", Needs::Tab, None),
     act("reopen-tab", "Reopen closed tab", "", Needs::ClosedTab, None),
@@ -599,7 +599,9 @@ pub static ACTIONS: [ActionDef; 19] = [
     ),
     act("find", "Find", "search in terminal", Needs::Tab, None),
     act("sidebar", "Toggle sidebar", "", Needs::Nothing, None),
-    act("side-panel", "Memory & Files", "toggle side right panel", Needs::Nothing, None),
+    act("side-panel", "Toggle right sidebar", "side panel git files memory", Needs::Nothing, None),
+    act("git", "Git", "changes stage branch side panel", Needs::Nothing, None),
+    act("commit", "Commit", "git message changes", Needs::Nothing, None),
     act("memory", "Memory panel", "claude notes side panel", Needs::Nothing, None),
     act("files", "Files panel", "editor side panel", Needs::Nothing, None),
     act("settings", "Settings", "preferences options", Needs::Nothing, None),
@@ -1020,7 +1022,8 @@ mod tests {
         finds("tidy panes", "Even out panes");
         finds("split top/bottom", "Split down");
         finds("split side by side", "Split right");
-        finds("toggle side panel", "Memory & Files");
+        finds("toggle side panel", "Toggle right sidebar");
+        finds("git", "Git");
         finds("find in terminal", "Find");
         assert_eq!(shape(&rows(&entries, "trunkr", &[]))[0], "# Folders");
         assert!(shape(&rows(&entries, "settings", &[])).contains(&"action:Settings".to_string()));
@@ -1249,7 +1252,17 @@ mod tests {
         for id in tab_only {
             assert!(!no_tab.contains(&id), "{id}");
         }
-        for id in ["new-tab", "home", "settings", "sidebar", "side-panel", "memory", "files"] {
+        for id in [
+            "new-tab",
+            "home",
+            "settings",
+            "sidebar",
+            "side-panel",
+            "git",
+            "commit",
+            "memory",
+            "files",
+        ] {
             assert!(no_tab.contains(&id), "{id}");
         }
         let no_flip = ids(&ActionState { can_flip: false, ..state(&ALL_FLAGS) });

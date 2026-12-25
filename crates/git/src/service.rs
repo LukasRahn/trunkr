@@ -341,6 +341,12 @@ impl Git {
         }
     }
 
+    /// Which git this is ("2.25.1"), for the line that asks for a newer one. It reads no repository.
+    pub fn version(&self, cwd: &str) -> Option<String> {
+        let out = self.run(&Call::new(&["--version"], cwd, &LOCAL)).ok()?;
+        Some(out.stdout.trim().strip_prefix("git version ")?.to_owned())
+    }
+
     /// The state of a repository. In an untrusted one nothing runs: `git status` is what
     /// starts a hostile clean filter. A failed run keeps `last`, but never a trust prompt: by now
     /// the repository IS trusted.
@@ -493,18 +499,6 @@ impl Git {
             return Err(failure(&out.stderr, "git pull failed"));
         }
         Ok(out.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("Pulled").into())
-    }
-
-    /// The local branches, for the switch list. `lstrip=2`, not `:short`: a tag of the same name
-    /// makes `:short` print `heads/x`, and checking THAT out detaches HEAD.
-    pub fn list_branches(&self, root: &str) -> Result<Vec<String>, String> {
-        self.gate(root)?;
-        let args = ["for-each-ref", "refs/heads", "--format=%(refname:lstrip=2)"];
-        let out = self.run(&Call::new(&args, root, &LOCAL)).map_err(not_run)?;
-        if out.code != 0 {
-            return Err(failure(&out.stderr, "git for-each-ref failed"));
-        }
-        Ok(parse_names(&out.stdout))
     }
 
     /// Switches to an existing branch. The trailing `--` means refs only: without it a name that
@@ -1003,7 +997,7 @@ mod tests {
     fn every_menu_action_refuses_an_untrusted_repository_without_running_git() {
         let (git, calls) = make(&[], repo);
         let refused = Some(UNTRUSTED_ACTION_MESSAGE.to_owned());
-        assert_eq!(git.list_branches("/repo").err(), refused);
+        assert_eq!(git.branches("/repo").err(), refused);
         assert_eq!(git.checkout_branch("/repo", "main").err(), refused);
         assert_eq!(git.pull("/repo").err(), refused);
         assert_eq!(git.add_worktree("/repo", "feat").err(), refused);
@@ -1133,16 +1127,6 @@ mod tests {
         assert_eq!(git.pull("/repo"), Err("fatal: Not possible to fast-forward, aborting.".into()));
         let (git, _) = make(&["/repo"], |_, _| Err(Failed::TimedOut));
         assert_eq!(git.pull("/repo"), Err("git pull did not finish".into()));
-    }
-
-    #[test]
-    fn branches_come_from_for_each_ref_with_lstrip() {
-        let (git, calls) = make(&["/repo"], |_, _| ok("develop\nfeat/x\nmain\n"));
-        let names = vec!["develop".to_owned(), "feat/x".into(), "main".into()];
-        assert_eq!(git.list_branches("/repo"), Ok(names));
-        assert_eq!(lines(&calls), ["for-each-ref refs/heads --format=%(refname:lstrip=2)"]);
-        let (git, _) = make(&["/repo"], |_, _| fail(128, "fatal: broken ref\n"));
-        assert_eq!(git.list_branches("/repo"), Err("fatal: broken ref".into()));
     }
 
     fn attached(args: &[&str], _: &str) -> Result<Output, Failed> {
@@ -1324,7 +1308,6 @@ mod tests {
         let (git, calls) = make(&["/repo"], worktrees);
         git.resolve_root("/repo/sub").unwrap();
         git.status("/repo", None);
-        git.list_branches("/repo").unwrap();
         git.checkout_branch("/repo", "main").unwrap();
         git.add_worktree("/repo", "feat-x").unwrap();
         git.pull("/repo").unwrap();

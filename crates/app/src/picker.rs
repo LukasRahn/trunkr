@@ -38,6 +38,7 @@ use crate::workspace::{
     ClosePane, CloseTab, EvenPanes, FindInPane, FlipSplit, NewTab, OpenBlockPane, OpenFolder,
     OpenHome, OpenSettings, OpenSsh, OpenWorkspace, ReopenTab, ShowPane, ShowSideTab, SplitBrowser,
     SplitDown, SplitRight, SwitchPaneSsh, ToggleMaximize, ToggleSidePanel, ToggleSidebar,
+    WriteCommit,
 };
 
 actions!(picker, [SelectUp, SelectDown, PageUp, PageDown, Dismiss]);
@@ -480,6 +481,8 @@ fn action_for(id: &str) -> Option<Box<dyn Action>> {
         "find" => Box::new(FindInPane),
         "sidebar" => Box::new(ToggleSidebar),
         "side-panel" => Box::new(ToggleSidePanel),
+        "git" => Box::new(ShowSideTab { tab: "git".into() }),
+        "commit" => Box::new(WriteCommit),
         "memory" => Box::new(ShowSideTab { tab: "memory".into() }),
         "files" => Box::new(ShowSideTab { tab: "files".into() }),
         "home" => Box::new(OpenHome),

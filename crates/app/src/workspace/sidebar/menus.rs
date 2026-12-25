@@ -151,8 +151,7 @@ impl Workspace {
         self.trusted_root(&id)?;
         let act: Act = Box::new(move |ws, window, cx| {
             if let Some(root) = ws.trusted_root(&id) {
-                // No pane it hangs on: it opens a tab.
-                ws.new_worktree(0, root, true, window, cx);
+                ws.new_worktree(root, window, cx);
             }
         });
         Some(item("New worktree\u{2026}", act, cx))

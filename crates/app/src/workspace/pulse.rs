@@ -310,6 +310,8 @@ impl Workspace {
         let state = shown_state(info, false);
         let held = state.filter(|_| first).map_or(0, |s| pane.view.read(cx).held(s)) as i64;
         let began = mono_ms() as i64 - held;
+        let rested = pane.pulse.since.is_some_and(|(s, _)| s == AgentState::Working)
+            && state != Some(AgentState::Working);
         if pane.pulse.since.map(|(s, _)| s) != state {
             pane.pulse.since = state.map(|s| (s, began));
         }
@@ -325,6 +327,9 @@ impl Workspace {
         pane.pulse.seen &= repeated && state == Some(AgentState::Done);
         let notice = display::next_notice(info, &mut pane.pulse.last_notice);
         let news = !again || before != drawn(&pane.pulse) || notice.is_some();
+        if rested {
+            self.agent_rested(id, cx);
+        }
         if let Some(notice) = notice {
             let asks = notice.kind == Kind::NeedsYou;
             let (pulse, kind) = (settings(cx), notice.kind);

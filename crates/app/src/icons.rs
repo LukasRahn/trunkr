@@ -25,6 +25,7 @@ macro_rules! line_icon {
 pub const CHEVRON: &[u8] = line_icon!(r#"<path d="m6 9 6 6 6-6"/>"#);
 pub const CLOSE: &[u8] = line_icon!(r#"<path d="M18 6 6 18"/>"#, r#"<path d="m6 6 12 12"/>"#);
 pub const PLUS: &[u8] = line_icon!(r#"<path d="M12 5v14"/>"#, r#"<path d="M5 12h14"/>"#);
+pub const MINUS: &[u8] = line_icon!(r#"<path d="M5 12h14"/>"#);
 /// A prompt: what a plain shell pane runs.
 pub const SHELL: &[u8] = line_icon!(r#"<path d="m5 7 5 5-5 5"/>"#, r#"<path d="M12 17h7"/>"#);
 /// A four-pointed spark with hollow sides: a pane an agent works in.

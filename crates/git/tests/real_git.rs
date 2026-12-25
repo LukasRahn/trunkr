@@ -53,7 +53,7 @@ fn an_untrusted_repository_runs_no_clean_filter() {
     let root = git.resolve_root(path(&dir)).unwrap();
     assert_eq!(root, spelled(&dir));
     assert_eq!(git.status(&root, None), GitStatus::Untrusted { root: root.clone() });
-    assert!(git.list_branches(&root).is_err() && git.add_worktree(&root, "x").is_err());
+    assert!(git.branches(&root).is_err() && git.add_worktree(&root, "x").is_err());
     assert!(!marker.exists(), "an untrusted repository ran its clean filter");
 }
 
@@ -143,7 +143,11 @@ fn the_menu_works_on_a_real_repository() {
     let beside = real(tmp.path()).join("app.worktrees").join("feat-x");
     assert_eq!(new.path, path(&beside));
     assert!(beside.is_dir() && git.is_trusted(&new.path));
-    assert_eq!(git.list_branches(root).unwrap(), ["feat/x", "main"]);
+    let branches = || {
+        let all = git.branches(root).unwrap().all;
+        all.into_iter().map(|branch| branch.name).collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(branches(), ["feat/x", "main"].map(String::from).into());
     let rows = git.list_worktrees(root, &[]).unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows[0].main && !rows[1].main && rows[1].merged);
@@ -151,7 +155,7 @@ fn the_menu_works_on_a_real_repository() {
     let removed = git.remove_worktree(root, &[], &new.path, false).unwrap();
     assert_eq!((removed.branch.as_deref(), removed.branch_error), (Some("feat/x"), None));
     assert!(!beside.exists());
-    assert_eq!(git.list_branches(root).unwrap(), ["main"]);
+    assert_eq!(branches(), ["main"].map(String::from).into());
 
     plain(&dir, &["branch", "other"]);
     plain(&dir, &["tag", "v1"]);

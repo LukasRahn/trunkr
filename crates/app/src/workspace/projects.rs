@@ -147,6 +147,11 @@ impl Projects {
         Projects { kept: Kept::load(config), keeps, ..Projects::default() }
     }
 
+    /// Whether the worktree in `folder` is looked at, to give it its repository's trust.
+    pub(super) fn is_adopting(&self, folder: &str) -> bool {
+        self.watch.is_adopting(folder)
+    }
+
     /// `ui.projects` as the session saves it; `None` while there is nothing to save.
     pub(super) fn to_save(&self) -> Option<Value> {
         self.keeps.then(|| self.kept.to_json())

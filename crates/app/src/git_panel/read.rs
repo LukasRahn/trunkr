@@ -1,0 +1,172 @@
+//! What the tab Git finds in a folder: its changes, or why there are none to show. Off the UI
+//! thread, and without a window.
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use trunkr_core::home::same_path;
+use trunkr_core::path_links::is_network_path;
+use trunkr_core::sftp::visible_name;
+use trunkr_git::changes::Changes;
+use trunkr_git::operation::{self, Kind, Operation};
+use trunkr_git::preflight;
+use trunkr_git::refresh::Stamp;
+use trunkr_git::run::Watch;
+use trunkr_git::service::{Git, NoRepo, NoRoot, RepoAt};
+use trunkr_git::status::RepoStatus;
+
+/// Why the tab shows one line in place of the changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Off {
+    /// Nothing is open.
+    Nowhere,
+    /// The pane is on another machine.
+    Server,
+    /// A folder on a network share: nothing looks at one by itself.
+    Share,
+    Gone,
+    NotRepo,
+    NoGit,
+    /// The version found.
+    OldGit(Option<String>),
+    NoAnswer,
+    /// Its git files lead out of the folder.
+    Outside,
+    Owner,
+    Untrusted {
+        root: String,
+    },
+    /// What git said instead.
+    Failed(String),
+}
+
+/// The one button beside the line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Help {
+    TryAgain,
+    Trust,
+}
+
+impl Off {
+    fn of(no: NoRepo, git: &Git, path: &str) -> Off {
+        match no {
+            NoRepo::No(NoRoot::NotRepo) => Off::NotRepo,
+            NoRepo::No(NoRoot::NoGit) => Off::NoGit,
+            NoRepo::No(NoRoot::Unknown) => Off::NoAnswer,
+            NoRepo::No(NoRoot::Unsafe) => Off::Outside,
+            NoRepo::No(NoRoot::Owner) => Off::Owner,
+            NoRepo::Untrusted { root } => Off::Untrusted { root },
+            NoRepo::OldGit => Off::OldGit(git.version(path)),
+        }
+    }
+
+    /// Whether the next look may well find something: what the tab shows stays until then.
+    pub(super) fn passes(&self) -> bool {
+        matches!(self, Off::NoAnswer | Off::Failed(_))
+    }
+
+    /// The line.
+    pub(super) fn line(&self) -> String {
+        match self {
+            Off::Nowhere => "No folder open".into(),
+            Off::Server => "This folder is on a server".into(),
+            Off::Gone => "This folder is gone".into(),
+            Off::NotRepo => "Not a git repository".into(),
+            Off::NoGit => "git not found".into(),
+            Off::OldGit(_) => "Git 2.31 or newer is needed".into(),
+            Off::NoAnswer => "git did not answer".into(),
+            Off::Owner => "This folder belongs to another user".into(),
+            Off::Share | Off::Outside | Off::Untrusted { .. } => "Git is off here".into(),
+            Off::Failed(line) => visible_name(line),
+        }
+    }
+
+    /// What its tooltip adds, for the folder `path`.
+    pub(super) fn tip(&self, path: &str) -> Option<String> {
+        let shown = || visible_name(path);
+        match self {
+            Off::Nowhere | Off::NoAnswer | Off::Failed(_) | Off::OldGit(None) => None,
+            Off::Server => Some("Changes show for folders on this PC".into()),
+            Off::Share => Some("This folder is on a network share".into()),
+            Off::Gone | Off::NotRepo => Some(shown()),
+            Off::NoGit => Some("Install git, then start Trunkr again".into()),
+            Off::OldGit(Some(found)) => Some(format!("Found {}", visible_name(found))),
+            Off::Outside => Some("Its git files name a path outside this folder".into()),
+            Off::Owner => Some(format!("git config --global --add safe.directory \"{}\"", shown())),
+            Off::Untrusted { root } => Some(format!(
+                "{}\nA repository can make git run its own commands",
+                visible_name(root)
+            )),
+        }
+    }
+
+    pub(super) fn help(&self) -> Option<Help> {
+        match self {
+            Off::NoAnswer | Off::Failed(_) => Some(Help::TryAgain),
+            Off::Untrusted { .. } => Some(Help::Trust),
+            _ => None,
+        }
+    }
+}
+
+/// One look at a checkout.
+pub(super) struct Found {
+    pub(super) at: RepoAt,
+    pub(super) changes: Arc<Changes>,
+    pub(super) operation: Option<Operation>,
+    /// The message git has for the merge that is open.
+    pub(super) merge_message: Option<String>,
+    /// When something was fetched last.
+    pub(super) fetched: Option<SystemTime>,
+    /// What git's files looked like before the look.
+    pub(super) stamp: Stamp,
+}
+
+/// Looks at `path`. `whole`: it is a checkout of its own, so what git finds above it is another one's
+/// (a worktree that was removed). `known` is the last look's answer: git is not asked again where the
+/// repository is, unless it fails there.
+pub(super) fn look(
+    git: &Git,
+    path: &str,
+    whole: bool,
+    known: Option<(RepoAt, RepoStatus)>,
+    watch: &Watch,
+) -> Result<Found, Off> {
+    // Windows logs in to a share whose folder it looks at.
+    if is_network_path(path) {
+        return Err(Off::Share);
+    }
+    if !Path::new(path).is_dir() {
+        return Err(Off::Gone);
+    }
+    if let Some((at, status)) = known
+        && let Ok(found) = look_in(git, at, &status, watch)
+    {
+        return Ok(found);
+    }
+    let at = git.repo_at(path).map_err(|no| Off::of(no, git, path))?;
+    let real = preflight::real(Path::new(path));
+    let own = [path, &real.to_string_lossy()].iter().any(|p| same_path(&at.root, p, cfg!(windows)));
+    if whole && !own {
+        return Err(Off::NotRepo);
+    }
+    look_in(git, at, &RepoStatus::default(), watch).map_err(Off::Failed)
+}
+
+fn look_in(git: &Git, at: RepoAt, last: &RepoStatus, watch: &Watch) -> Result<Found, String> {
+    let before = Stamp::read(&at, last);
+    let changes = git.changes(&at, watch)?;
+    // The stamp looks at the branch's own files, so one of another branch says nothing.
+    let status = &changes.status;
+    let same = status.branch == last.branch && status.upstream == last.upstream;
+    let stamp = if same { before } else { Stamp::read(&at, status) };
+    let operation = operation::read(&at.git_dir);
+    let merging = operation.as_ref().is_some_and(|open| open.kind == Kind::Merge);
+    let merge_message = merging.then(|| operation::merge_message(&at.git_dir)).flatten();
+    // A fetch in the main checkout brings its worktrees the same commits.
+    let when = |dir: &Path| fs::symlink_metadata(dir.join("FETCH_HEAD")).ok()?.modified().ok();
+    let fetched = when(&at.git_dir).max(when(&at.common_dir));
+    Ok(Found { changes: Arc::new(changes), at, operation, merge_message, fetched, stamp })
+}

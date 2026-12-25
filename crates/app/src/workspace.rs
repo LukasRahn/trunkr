@@ -47,9 +47,11 @@ mod tearoff;
 mod titlebar;
 mod worktrees;
 
+pub(crate) use git::{WriteCommit, branch_check, service as git_service};
 pub(crate) use memory::bindings as memory_bindings;
 pub use settings::{OpenSettings, bindings as settings_bindings};
 pub use side_panel::{ShowSideTab, ToggleSidePanel};
+pub(crate) use sidebar::{ROW, nav_button, swap};
 
 pub use block_pane::OpenBlockPane;
 pub(crate) use block_pane::pane_blocks;
@@ -79,6 +81,7 @@ use trunkr_config::store::Saver;
 use trunkr_core::agents::AgentDef;
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::dialog::{close_tab_question, quit_question};
+use trunkr_core::doc_tabs::DocKind;
 use trunkr_core::flags::Flags;
 use trunkr_core::frame_size::FrameSize;
 use trunkr_core::keep_terminals::KeepTerminals;
@@ -333,6 +336,8 @@ pub struct Workspace {
     /// The SFTP browser in this window, made the first time a pane shows it (#940); its own window
     /// is `open`'s.
     sftp_view: Option<Entity<crate::sftp::SftpWindow>>,
+    /// The Git tab, told when what it may read changed.
+    git_panel: Option<Entity<crate::git_panel::GitPanel>>,
     /// The Files tab, which a pane's clicked path opens in (#848).
     files: Option<Entity<crate::files_panel::FilesPanel>>,
     /// The Memory tab, whose unsaved note a quit names.
@@ -748,6 +753,7 @@ impl Workspace {
             prompt_column: prompts::PromptColumn::default(),
             forwards_scroll: gpui::ScrollHandle::new(),
             sftp_view: None,
+            git_panel: None,
             files: None,
             memory: None,
             overlay: {
@@ -866,15 +872,19 @@ impl Workspace {
         this
     }
 
-    /// The right panel's own tabs: Memory and Files.
+    /// The right panel's own tabs.
     fn mount_side_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = cx.weak_entity();
+        let git = cx.new(|cx| crate::git_panel::GitPanel::new(workspace.clone(), window, cx));
+        self.git_panel = Some(git.clone());
+        let told = crate::git_panel::GitPanel::set_context;
+        self.mount_plain_tab(side_panel::SideTab::Git, git, told, cx);
         let memory = cx.new(|cx| memory::MemoryPanel::new(workspace, cx));
         self.memory = Some(memory.clone());
-        self.mount_side_tab(side_panel::SideTab::Memory, memory, window, cx);
+        self.mount_side_tab(DocKind::Note, memory, window, cx);
         let files = cx.new(|cx| crate::files_panel::FilesPanel::new(window, cx));
         self.files = Some(files.clone());
-        self.mount_side_tab(side_panel::SideTab::Files, files, window, cx);
+        self.mount_side_tab(DocKind::File, files, window, cx);
     }
 
     /// What the window follows while it runs: the config, the account, sync, the updates, and
@@ -2669,6 +2679,7 @@ impl Workspace {
             .on_action(cx.listener(Self::swap_down))
             .on_action(cx.listener(Self::toggle_side_panel))
             .on_action(cx.listener(Self::show_side_tab))
+            .on_action(cx.listener(Self::write_commit))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::open_picker))
             .on_action(cx.listener(Self::reopen_tab))
@@ -2683,8 +2694,6 @@ impl Workspace {
                 let d = d
                     .on_action(cx.listener(Self::open_test_menu))
                     .on_action(cx.listener(Self::open_test_dialog))
-                    .on_action(cx.listener(Self::open_git_menu_here))
-                    .on_action(cx.listener(Self::trust_repo_here))
                     .on_action(cx.listener(Self::open_header_menu_here))
                     .on_action(cx.listener(Self::simulate_pulse))
                     .on_action(cx.listener(Self::open_inbox_here))
