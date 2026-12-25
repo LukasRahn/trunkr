@@ -415,8 +415,8 @@ struct CwdLook {
 /// How long after output it is looked what the pane's shell runs, and how long that must run on to
 /// name the pane: most commands are over before.
 const COMMAND_LOOK: Duration = Duration::from_secs(1);
-/// How often it is looked while the pane has its name from that and its shell had no prompt since:
-/// each look reads the system's list of processes, and a server may print without end.
+/// How often it is looked while the last look saw what names the pane and its shell had no prompt
+/// since: each look reads the system's list of processes, and a server may print without end.
 const COMMAND_KEEP: Duration = Duration::from_secs(5);
 /// How much sooner than the prompt was read a program can have started that was typed at it: one
 /// that started before runs beside the shell.
@@ -1031,7 +1031,9 @@ impl TerminalView {
                 }
                 let Ok((early, prompt)) = view.update(cx, |view, _| {
                     let prompt = view.terminal.prompt_at();
-                    let (look, named) = (&mut view.command_look, view.command.is_some());
+                    let look = &mut view.command_look;
+                    let named =
+                        view.command.is_some() && view.command.as_deref() == look.seen.as_deref();
                     let early = look.last.is_some_and(|(at, before)| {
                         named && prompt.is_some() && prompt == before && at.elapsed() < COMMAND_KEEP
                     });
