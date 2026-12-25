@@ -109,7 +109,7 @@ impl Workspace {
         let Some(place) = place else {
             // Without a project it is one in the home folder, which its first page changes.
             let act: Act = Box::new(|ws, window, cx| {
-                ws.new_workspace(&crate::workspace::NewWorkspace, window, cx)
+                ws.new_saved_tab(crate::workspace::saved::home_folder(), window, cx)
             });
             items.push(item("New saved tab\u{2026}", act, cx));
             return items;

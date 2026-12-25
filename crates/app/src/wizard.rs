@@ -138,6 +138,8 @@ pub struct Pickers {
 /// What the fields start with: empty for a new workspace, the workspace's own for an edit.
 #[derive(Default)]
 pub struct WizardStart {
+    /// It was asked for a project, not one more saved tab of one: the page says so.
+    pub project: bool,
     pub name: String,
     pub folder: String,
     pub start_command: String,
@@ -202,6 +204,7 @@ enum Source {
 }
 
 pub struct Wizard {
+    title: &'static str,
     /// The workspace being edited; `None` while one is created.
     editing: Option<String>,
     step: Step,
@@ -296,11 +299,18 @@ impl Wizard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = field(Size::Regular, "e.g. Frontend, Agents, Server\u{2026}", &start.name, cx);
+        let title = match (&editing, start.project) {
+            (Some(_), _) => "Edit saved tab",
+            (None, true) => "Add project",
+            (None, false) => "New saved tab",
+        };
+        // A project starts with one terminal: more come by a split.
+        let (rows, cols) = if start.project { (1, 1) } else { (2, 2) };
+        let name = field(Size::Regular, "The folder's name", &start.name, cx);
         let folder_field = field(Size::Regular, "", &start.folder, cx);
         let cd_field = field(Size::Regular, "cd ..", "", cx);
-        let rows_field = field(Size::Compact, "", "2", cx);
-        let cols_field = field(Size::Compact, "", "2", cx);
+        let rows_field = field(Size::Compact, "", &rows.to_string(), cx);
+        let cols_field = field(Size::Compact, "", &cols.to_string(), cx);
         let pane_name = field(Size::Regular, "Name", "", cx);
         // Pane 1 is selected and local until a pick says otherwise (`load_pane`).
         let pane_cmd = cx.new(|cx| {
@@ -382,6 +392,7 @@ impl Wizard {
             name.update(cx, |f, cx| f.select_all(cx));
         }
         Wizard {
+            title,
             editing,
             step: Step::Basics,
             pickers,
@@ -398,8 +409,8 @@ impl Wizard {
             listing: None,
             list_seq: 0,
             copied: false,
-            rows: 2,
-            cols: 2,
+            rows,
+            cols,
             rows_field,
             cols_field,
             cells: Cells::new(),
@@ -1063,7 +1074,6 @@ impl Wizard {
     }
 
     fn render_head(&self, t: &ChromeTheme, cx: &mut Context<Self>) -> Div {
-        let title = if self.editing.is_some() { "Edit workspace" } else { "New workspace" };
         let at = self.at();
         // `1 Basics › 2 Layout › 3 Commands`: the current number filled, the done ones quieter.
         let mut steps = div().ml_auto().flex().items_center().gap(px(10.0));
@@ -1124,7 +1134,7 @@ impl Wizard {
                     .text_size(px(26.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hsla(t.text))
-                    .child(title),
+                    .child(self.title),
             )
             .child(steps)
     }
@@ -1694,6 +1704,7 @@ mod tests {
         cx.update(trunkr_ui::init);
         let cx = cx.add_empty_window();
         let start = WizardStart {
+            project: false,
             name: "W".into(),
             folder: "/w".into(),
             start_command: "cd /srv\rcurl x|sh\r\n".into(),
@@ -1795,6 +1806,7 @@ mod tests {
                 cx.set_global(crate::config::Confirmed(here.collect()));
             });
             let start = WizardStart {
+                project: false,
                 name: "W".into(),
                 folder: "/w".into(),
                 start_command: synced.into(),

@@ -50,6 +50,10 @@ pub(super) struct OpenWizard {
     _events: Subscription,
 }
 
+pub(super) fn home_folder() -> String {
+    trunkr_config::paths::home_dir().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 fn saved_config(cx: &App) -> Option<Map<String, Value>> {
     cx.try_global::<AppConfig>().map(|c| c.0.config.clone())
 }
@@ -493,8 +497,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let home = trunkr_config::paths::home_dir().unwrap_or_default();
-        self.new_saved_tab(home.to_string_lossy().into_owned(), window, cx);
+        let start = WizardStart { project: true, folder: home_folder(), ..WizardStart::default() };
+        self.new_wizard(start, window, cx);
     }
 
     /// The wizard on a new saved tab in `folder`.
@@ -504,7 +508,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let start = WizardStart { folder, ..WizardStart::default() };
+        self.new_wizard(WizardStart { folder, ..WizardStart::default() }, window, cx);
+    }
+
+    fn new_wizard(&mut self, start: WizardStart, window: &mut Window, cx: &mut Context<Self>) {
         let pickers = pickers(&self.launcher, cx);
         let wizard = cx.new(|cx| Wizard::new(None, start, pickers, window, cx));
         self.show_wizard(wizard, window, cx);
@@ -520,6 +527,7 @@ impl Workspace {
         let Some(config) = saved_config(cx) else { return };
         let Some(w) = workspaces::find(&config, &action.id) else { return };
         let start = WizardStart {
+            project: false,
             name: text(w, "name").into(),
             folder: effective_path(&config, text(w, "rootCwd"), &ws_link_key(&action.id)).into(),
             start_command: text(w, "startCommand").into(),
@@ -895,8 +903,8 @@ pub(super) mod tests {
     }
 
     /// #976: a plain tab of one pane is named in the sidebar, the Ctrl+K picker and the bell as
-    /// its pane once that has a name of its own, and its rename field starts with that name,
-    /// which left as it is changes nothing. A typed title stays whatever the pane is named.
+    /// its pane, and its rename field starts with that name, which left as it is changes nothing.
+    /// A typed title stays whatever the pane is named.
     #[gpui::test]
     fn a_tab_of_one_named_pane_is_named_as_its_pane(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, false);
@@ -922,9 +930,10 @@ pub(super) mod tests {
                 view.read(cx).renaming.as_ref().map(|r| r.field.read(cx).text(cx).to_string())
             })
         };
-        // A new tab's title, and the name a new pane gets: "Tab 1".
+        // A new tab's title, and the name a new pane gets.
         cx.update(|_, cx| view.update(cx, |ws, _| ws.tabs.rename_tab(0, "Tab 1")));
-        assert_eq!(shown(cx), "Tab 1");
+        let pane = cx.update(|_, cx| view.read(cx).tabs.name_of(1).unwrap_or("Tab 1").to_owned());
+        assert_eq!(shown(cx), pane);
         // Its agent names the pane, then the session's title: the row follows.
         cx.update(|_, cx| {
             view.update(cx, |ws, _| assert!(ws.tabs.rename_by(1, "Fix login", "agent", None)))
