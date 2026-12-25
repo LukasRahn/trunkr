@@ -228,7 +228,7 @@ impl LibraryPage {
         let gets = shown.scope.for_agent(id);
         let says = agent_says(server, file, shown.online, shown.on != Some(false), gets, own);
         let button = file.filter(|_| says.asks).map(|file| {
-            let then = Some((mine.clone(), shown.scope.clone())).filter(|_| !file.allowed);
+            let then = (!file.allowed).then(|| (mine.clone(), shown.scope.clone()));
             self.file_button(file, then, format!("lib-agent-file-{id}"), cx)
         });
         // Trunkr's entries go from the agent's file, and the yes to it with them.
