@@ -18,7 +18,7 @@ use trunkr_ui::{
 };
 
 use super::changes::{Group, Later, NO_NAME, letter_mark, split};
-use super::{GitPanel, Job};
+use super::{GitPanel, Job, Shows};
 use crate::workspace::{Message, git_service, say};
 
 /// The list in the question.
@@ -161,9 +161,7 @@ impl GitPanel {
         if rows.is_empty() {
             return flash_refused(window, cx, why.unwrap_or("There is nothing to discard"));
         }
-        let agent =
-            self.workspace.upgrade().is_some_and(|ws| ws.read(cx).agent_works_in(&at.root, cx));
-        let (title, body) = question(&rows, &stay, agent);
+        let (title, body) = question(&rows, &stay, self.agent_works(&at.root, cx));
         let choices = vec![
             Choice::new("Cancel", ChoiceKind::Normal, false),
             Choice::new("Discard", ChoiceKind::Danger, true),
@@ -194,7 +192,8 @@ impl GitPanel {
         let shown = rows.clone();
         let work = move |git: &trunkr_git::service::Git, at: &RepoAt| git.discard(at, &shown);
         let back = at.clone();
-        self.run(at, Job::Discard, window, cx, work, move |this, done, here, window, cx| {
+        let job = Job::new(Shows::Line, "Discarding\u{2026}");
+        self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
             let done = match done {
                 Ok(done) => done,
                 Err(why) => return this.failed("Discard", why, here, window, cx),
@@ -225,7 +224,8 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) {
         let work = move |git: &trunkr_git::service::Git, at: &RepoAt| git.undo_discard(at, &id);
-        self.run(at, Job::Undo, window, cx, work, move |this, done, here, window, cx| {
+        let job = Job::new(Shows::Line, "Bringing back\u{2026}");
+        self.run(at, job, window, cx, work, move |this, done, here, window, cx| {
             let undone = match done {
                 Ok(undone) => undone,
                 Err(why) => return this.failed("Undo", why, here, window, cx),

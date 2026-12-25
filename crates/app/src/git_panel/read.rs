@@ -13,6 +13,7 @@ use trunkr_git::changes::Changes;
 use trunkr_git::operation::{self, Kind, Operation};
 use trunkr_git::preflight;
 use trunkr_git::refresh::Stamp;
+use trunkr_git::remote::Standing;
 use trunkr_git::run::Watch;
 use trunkr_git::service::{Git, NoRepo, NoRoot, RepoAt};
 use trunkr_git::status::RepoStatus;
@@ -121,6 +122,8 @@ pub(super) struct Found {
     pub(super) at: RepoAt,
     pub(super) changes: Arc<Changes>,
     pub(super) operation: Option<Operation>,
+    /// `None`: git did not say.
+    pub(super) standing: Option<Standing>,
     /// The message git has for the merge that is open.
     pub(super) merge_message: Option<String>,
     /// When something was fetched last.
@@ -167,13 +170,15 @@ fn look_in(git: &Git, at: RepoAt, last: &RepoStatus, watch: &Watch) -> Result<Fo
     let status = &changes.status;
     let same = status.branch == last.branch && status.upstream == last.upstream;
     let stamp = if same { before } else { Stamp::read(&at, status) };
+    let standing = git.standing(&at, status.branch.as_deref()).ok();
     let operation = operation::read(&at.git_dir);
     let merging = operation.as_ref().is_some_and(|open| open.kind == Kind::Merge);
     let merge_message = merging.then(|| operation::merge_message(&at.git_dir)).flatten();
     // A fetch in the main checkout brings its worktrees the same commits.
     let when = |dir: &Path| fs::symlink_metadata(dir.join("FETCH_HEAD")).ok()?.modified().ok();
     let fetched = when(&at.git_dir).max(when(&at.common_dir));
-    Ok(Found { changes: Arc::new(changes), at, operation, merge_message, fetched, stamp })
+    let changes = Arc::new(changes);
+    Ok(Found { changes, at, operation, standing, merge_message, fetched, stamp })
 }
 
 #[cfg(test)]

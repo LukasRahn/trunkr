@@ -327,6 +327,42 @@ impl Git {
     }
 }
 
+impl Git {
+    /// Puts the file at `path` into the store while `write` puts another in its place, or none
+    /// (`goes`). When that fails it goes back. A conflict's file is kept this way: it may hold the
+    /// better part of an hour's work, and git has no copy of it.
+    pub(crate) fn keep_while(
+        &self,
+        at: &RepoAt,
+        branch: Option<String>,
+        path: &str,
+        goes: bool,
+        write: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.gate(&at.root)?;
+        let _one = lock(&IN_USE);
+        let root = Path::new(&at.root);
+        if look(root, path)?.is_none() {
+            return write();
+        }
+        let mut item = Item::new(path, if goes { What::New } else { What::Changed });
+        let mut shelf = Shelf::make(at, branch, vec![item.clone()])
+            .map_err(|_| "Could not keep a copy, so nothing was changed".to_owned())?;
+        let done = shelf.keep(root, &item).and_then(|()| {
+            write().inspect_err(|_| {
+                let _ = shelf.bring_back(root, &item);
+            })
+        });
+        // Nothing to undo, unless it could not go back.
+        item.back = done.is_err() && fs::symlink_metadata(shelf.copy(path)).is_err();
+        item.wrote = fs::symlink_metadata(root.join(path)).ok().map(|meta| Written::of(&meta));
+        shelf.items = vec![item];
+        let _ = shelf.write();
+        clean(&at.common_dir.join(STORE), epoch_now_ms(), KEEP_BYTES);
+        done
+    }
+}
+
 /// What has to go and come for one row. `Err`: why it stays as it is.
 fn plan(root: &Path, row: &Entry) -> Result<Vec<Item>, &'static str> {
     if row.conflict.is_some() {
@@ -386,7 +422,7 @@ fn look(root: &Path, path: &str) -> Result<Option<fs::Metadata>, &'static str> {
 
 /// Whether a path from git, or from a list on the disk, names something below the checkout and not
 /// in a git folder, and is the same name to the system: Windows reads some characters its own way.
-fn is_plain_path(path: &str) -> bool {
+pub(crate) fn is_plain_path(path: &str) -> bool {
     let plain = |part: &str| {
         let git = [".git", "git~1"].iter().any(|name| part.eq_ignore_ascii_case(name));
         let odd = cfg!(windows) && (part.contains(['\\', ':']) || part.ends_with(['.', ' ']));

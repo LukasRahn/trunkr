@@ -341,7 +341,8 @@ impl TextInput {
         self.changed(false, cx);
     }
 
-    /// Selects `range` and brings it into view, also while another element has the focus.
+    /// Selects `range` and brings it into view with the lines around it, also while another element
+    /// has the focus.
     pub fn select_into_view(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         self.select(range, cx);
         self.reveal_unfocused = true;
@@ -1254,6 +1255,11 @@ impl Element for TextElement {
 
         let mut scroll = input.scroll;
         // An unfocused field shows its start, wherever its caret is.
+        let out = caret_y < scroll.y || caret_y + line_height > scroll.y + view.height;
+        if input.reveal && input.reveal_unfocused && input.multiline && out {
+            // Come to from elsewhere: what follows it shows too.
+            scroll.y = caret_y - view.height / 3.0;
+        }
         if input.reveal && (input.reveal_unfocused || input.focus.is_focused(window)) {
             if caret_x - scroll.x > view.width - px(1.0) {
                 scroll.x = caret_x - view.width + px(1.0);

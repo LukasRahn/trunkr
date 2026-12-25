@@ -188,13 +188,6 @@ pub struct NewWorktree {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Checkout {
-    pub branch: String,
-    /// The name was a tag or a commit after all: git checks those out with exit 0 too.
-    pub detached: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
 pub struct Removed {
     pub path: String,
     /// The branch deleted with the folder.
@@ -638,41 +631,6 @@ impl Git {
         let _ = self.run(&Call::new(&args, root, &WRITE));
     }
 
-    /// Fast-forwards the repository to its upstream: the one call that goes to the network.
-    /// `--ff-only`, because a click in a folder an agent may be working in must never start a merge
-    /// or a rebase: this moves HEAD forward or changes nothing and says why. Answers git's last
-    /// line, the diffstat after a fast-forward, "Already up to date." otherwise.
-    pub fn pull(&self, root: &str) -> Result<String, String> {
-        self.gate(root)?;
-        let opts = self.net(root);
-        let Ok(out) = self.write(&Call::new(&["pull", "--ff-only"], root, &opts)) else {
-            return Err("git pull did not finish".into());
-        };
-        if out.code != 0 {
-            return Err(failure(&out.stderr, "git pull failed"));
-        }
-        Ok(out.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("Pulled").into())
-    }
-
-    /// Switches to an existing branch. The trailing `--` means refs only: without it a name that
-    /// matches a FILE is a pathspec, and `git checkout README.md` silently reverts that file.
-    pub fn checkout_branch(&self, root: &str, branch: &str) -> Result<Checkout, String> {
-        self.gate(root)?;
-        let branch = branch.trim_matches(js_space);
-        if let Some(invalid) = validate_branch_name(branch) {
-            return Err(invalid.into());
-        }
-        let args = ["checkout", branch, "--"];
-        let out = self.write(&Call::new(&args, root, &WRITE)).map_err(not_run)?;
-        if out.code != 0 {
-            return Err(failure(&out.stderr, "git checkout failed"));
-        }
-        // HEAD itself is the only honest answer to "did that detach?". When it cannot be asked,
-        // say attached rather than claim something uncertain.
-        let head = self.run(&Call::new(&["symbolic-ref", "-q", "HEAD"], root, &LOCAL));
-        Ok(Checkout { branch: branch.to_owned(), detached: head.is_ok_and(|o| o.code != 0) })
-    }
-
     /// Every worktree of the repository. `panes` is (pane id, folder) for every pane in a repository,
     /// to tell which rows are in use ([`build_rows`]).
     pub fn list_worktrees(&self, root: &str, panes: &[(&str, &str)]) -> Result<Vec<Row>, String> {
@@ -958,6 +916,10 @@ fn gets_free(folder: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::changes::{self, Changes};
+    use crate::operation::{Choice, Go, Kind, Operation};
+    use crate::remote::{Apart, Overwrites, Pulled, Pushed, There};
+    use crate::stash::Stash;
     use crate::status::RepoStatus;
     use crate::trust::trust_key;
     use crate::worktrees::SHOW_UNTRACKED;
@@ -1032,6 +994,33 @@ mod tests {
 
     /// The commit every branch stands at.
     const ID: &str = "1111111111111111111111111111111111111111";
+
+    const FAR: &str = "refs/remotes/origin/far";
+
+    fn at_repo() -> RepoAt {
+        // No git folder is there: nothing is open.
+        RepoAt {
+            root: "/repo".into(),
+            git_dir: "/repo/.git".into(),
+            common_dir: "/repo/.git".into(),
+        }
+    }
+
+    /// A local branch.
+    fn branch(name: &str) -> Branch {
+        Branch {
+            full: format!("refs/heads/{name}"),
+            name: name.into(),
+            remote: None,
+            id: ID.into(),
+            upstream: None,
+            upstream_remote: None,
+            push: None,
+            push_remote: None,
+            worktree: None,
+            when: 0,
+        }
+    }
 
     /// A repository with three worktrees, of which `mani/done` is merged, and two branches of a
     /// remote.
@@ -1224,8 +1213,37 @@ mod tests {
         let (git, calls) = make(&[], repo);
         let refused = Some(UNTRUSTED_ACTION_MESSAGE.to_owned());
         assert_eq!(git.branches("/repo").err(), refused);
-        assert_eq!(git.checkout_branch("/repo", "main").err(), refused);
-        assert_eq!(git.pull("/repo").err(), refused);
+        let (at, watch) = (at_repo(), Watch::default());
+        assert_eq!(git.standing(&at, Some("main")).err(), refused);
+        assert_eq!(git.fetch(&at, None, &watch).err(), refused);
+        assert_eq!(git.pull(&at, "main", FAR).err(), refused);
+        assert_eq!(git.merge(&at, "main", FAR).err(), refused);
+        assert_eq!(git.rebase(&at, "main", FAR).err(), refused);
+        let to = There {
+            full: FAR.into(),
+            remote: Some("origin".into()),
+            name: "far".into(),
+            apart: None,
+        };
+        assert_eq!(git.push(&at, "main", &to, true, &watch).err(), refused);
+        assert_eq!(git.overwrites(&at, "main", &to).err(), refused);
+        let shown = Overwrites { id: ID.into(), commits: 1, subjects: Vec::new() };
+        assert_eq!(git.force_push(&at, "main", &to, false, &shown, &watch).err(), refused);
+        assert_eq!(git.switch(&at, &branch("main")).err(), refused);
+        assert_eq!(git.new_branch(&at, "feat").err(), refused);
+        assert_eq!(git.delete_branch(&at, "feat").err(), refused);
+        assert_eq!(git.is_adrift(&at).err(), refused);
+        let stash = Stash { id: ID.into(), place: 0, when: 0, text: "x".into() };
+        assert_eq!(git.stashes(&at).err(), refused);
+        assert_eq!(git.stash(&at, &Changes::default()).err(), refused);
+        assert_eq!(git.unstash(&at, &stash).err(), refused);
+        assert_eq!(git.drop_stash(&at, &stash).err(), refused);
+        assert_eq!(git.keep_stash(&at, &stash).err(), refused);
+        let merge = Operation { kind: Kind::Merge, id: ID.into(), branch: None, step: None };
+        assert_eq!(git.go(&at, &merge, Go::Back).err(), refused);
+        let row = "u UU N... 100644 100644 100644 100644 a b c a.txt\0";
+        let row = &changes::parse(row).entries[0];
+        assert_eq!(git.resolve(&at, row, Choice::Ours, true).err(), refused);
         let local = NewBranch::Local { name: "feat" };
         assert_eq!(git.add_worktree("/repo", &local, &Watch::default()).err(), refused);
         let check = git.removal_check("/repo", "/repo.worktrees/feat");
@@ -1323,7 +1341,8 @@ mod tests {
         let (git, calls) = make(&["/repo"], repo);
         let bad = NewBranch::Local { name: "-rf" };
         assert!(git.add_worktree("/repo", &bad, &Watch::default()).is_err());
-        assert!(git.checkout_branch("/repo", "-rf").is_err());
+        assert!(git.switch(&at_repo(), &branch("-rf")).is_err());
+        assert!(git.new_branch(&at_repo(), "a..b").is_err());
         assert!(lines(&calls).is_empty());
     }
 
@@ -1387,15 +1406,56 @@ mod tests {
     }
 
     #[test]
-    fn pull_fast_forwards_only_with_a_longer_timeout_and_no_prompt() {
-        let ff = "Updating 213633e..17a7b99\nFast-forward\n a.txt | 1 +\n \
-                  1 file changed, 1 insertion(+)\n";
-        let (git, calls) = make(&["/repo"], move |_, _| ok(ff));
-        assert_eq!(git.pull("/repo"), Ok("1 file changed, 1 insertion(+)".into()));
-        assert_eq!(lines(&calls), [r"config --get-regexp -z ^core\.sshcommand$", "pull --ff-only"]);
-        let opts = calls.lock().unwrap()[1].opts;
-        assert!(opts.timeout > LOCAL.timeout);
-        assert!(opts.env.contains(&("GIT_TERMINAL_PROMPT", "0")));
+    fn a_pull_takes_in_what_is_only_there_and_nothing_else() {
+        let pull = |counts: &'static str| {
+            let (git, calls) = make(&["/repo"], move |args, _| match args {
+                ["rev-list", ..] => ok(counts),
+                ["symbolic-ref", ..] => ok("refs/heads/main\n"),
+                _ => ok(""),
+            });
+            (git.pull(&at_repo(), "main", FAR), lines(&calls), calls)
+        };
+        let on = "symbolic-ref -q HEAD".to_owned();
+        let count = format!("rev-list --left-right --count HEAD...{FAR} --");
+        let (pulled, ran, calls) = pull("0\t3\n");
+        assert_eq!(pulled, Ok(Pulled::New(3)));
+        assert_eq!(ran, [on.clone(), count.clone(), format!("merge --ff-only {FAR}")]);
+        assert_eq!(calls.lock().unwrap()[2].opts, HOOKS);
+        assert_eq!(pull("2\t0\n").0, Ok(Pulled::UpToDate));
+        let (pulled, ran, _) = pull("2\t3\n");
+        assert_eq!(pulled, Ok(Pulled::Apart(Apart { ahead: 2, behind: 3 })));
+        assert_eq!(ran, [on, count]);
+        assert!(pull("").0.is_err(), "the branch is gone there");
+    }
+
+    #[test]
+    fn a_push_names_both_ends_and_forces_only_over_what_was_shown() {
+        let sent = |answer: &'static str| {
+            make(&["/repo"], move |args, _| match args {
+                ["push", ..] => ok(answer),
+                ["config" | "symbolic-ref", ..] => fail(1, ""),
+                _ => ok(""),
+            })
+        };
+        let to = |name: &str| There {
+            full: format!("refs/remotes/origin/{name}"),
+            remote: Some("origin".into()),
+            name: name.into(),
+            apart: Some(Apart::default()),
+        };
+        let (watch, at) = (Watch::default(), at_repo());
+        let (git, calls) = sent("*\trefs/heads/x:refs/heads/x\t[new branch]\nDone\n");
+        assert_eq!(git.push(&at, "x", &to("x"), true, &watch), Ok(Pushed::Sent));
+        let refs = "refs/heads/x:refs/heads/x";
+        let push = format!("push --porcelain --set-upstream -- origin {refs}");
+        assert_eq!(only(&calls, "push"), [push]);
+        let shown = Overwrites { id: ID.into(), commits: 2, subjects: Vec::new() };
+        git.force_push(&at, "x", &to("x"), false, &shown, &watch).unwrap();
+        let lease = format!("--force-with-lease=refs/heads/x:{ID}");
+        let push = format!("push --porcelain {lease} -- origin {refs}");
+        assert_eq!(only(&calls, "push")[1..], [push]);
+        assert!(git.force_push(&at, "main", &to("main"), false, &shown, &watch).is_err());
+        assert_eq!(only(&calls, "push").len(), 2, "never on the default branch");
     }
 
     #[test]
@@ -1421,20 +1481,21 @@ mod tests {
         let count = tries.clone();
         let (git, _) = make(&["/repo"], move |args, cwd| {
             if args[0] != "checkout" {
-                return attached(args, cwd);
+                return repo(args, cwd);
             }
             let mut tries = count.lock().unwrap();
             *tries += 1;
             if *tries < 2 { fail(128, held) } else { ok("") }
         });
-        assert!(git.checkout_branch("/repo", "feat/x").is_ok());
+        let switch = |git: &Git| git.switch(&at_repo(), &branch("feat/x"));
+        assert_eq!(switch(&git), Ok(()));
         assert_eq!(*tries.lock().unwrap(), 2);
         let (git, calls) = make(&["/repo"], move |_, _| fail(128, held));
-        assert_eq!(git.checkout_branch("/repo", "feat/x"), Err(LOCKED.into()));
+        assert_eq!(switch(&git), Err(LOCKED.into()));
         assert_eq!(lines(&calls).len(), 1 + LOCK_WAITS.len());
         // Any other refusal is final.
         let (git, calls) = make(&["/repo"], |_, _| fail(128, "fatal: Unable to create '/x': No"));
-        assert!(git.checkout_branch("/repo", "feat/x").is_err());
+        assert!(switch(&git).is_err());
         assert_eq!(lines(&calls).len(), 1);
     }
 
@@ -1465,38 +1526,19 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_pull_names_the_failure_and_a_dead_one_says_so() {
-        let stderr = "From github.com:me/repo\n * branch main -> FETCH_HEAD\n\
-                      fatal: Not possible to fast-forward, aborting.\n";
-        let (git, _) = make(&["/repo"], move |_, _| fail(1, stderr));
-        assert_eq!(git.pull("/repo"), Err("fatal: Not possible to fast-forward, aborting.".into()));
-        let (git, _) = make(&["/repo"], |_, _| Err(Failed::TimedOut));
-        assert_eq!(git.pull("/repo"), Err("git pull did not finish".into()));
-    }
-
-    fn attached(args: &[&str], _: &str) -> Result<Output, Failed> {
-        if args[0] == "symbolic-ref" { ok("refs/heads/feat/x\n") } else { ok("") }
-    }
-
-    fn detached(args: &[&str], _: &str) -> Result<Output, Failed> {
-        if args[0] == "symbolic-ref" {
-            fail(1, "fatal: ref HEAD is not a symbolic ref")
-        } else {
-            ok("")
-        }
-    }
-
-    #[test]
-    fn checkout_takes_refs_only_and_tells_a_detached_head() {
-        let (git, calls) = make(&["/repo"], attached);
-        let attached = Checkout { branch: "feat/x".into(), detached: false };
-        assert_eq!(git.checkout_branch("/repo", "feat/x"), Ok(attached));
-        assert_eq!(lines(&calls), ["checkout feat/x --", "symbolic-ref -q HEAD"]);
-        let (git, _) = make(&["/repo"], detached);
-        assert!(git.checkout_branch("/repo", "v1.2.3").unwrap().detached);
+    fn a_checkout_takes_refs_only() {
+        let (git, calls) = make(&["/repo"], repo);
+        let at = at_repo();
+        git.switch(&at, &branch("feat/x")).unwrap();
+        let far = Branch { full: FAR.into(), remote: Some("origin".into()), ..branch("far") };
+        git.switch(&at, &far).unwrap();
+        git.new_branch(&at, "new").unwrap();
+        let track = format!("checkout --track -b far {FAR} --");
+        assert_eq!(lines(&calls), ["checkout feat/x --", &track, "checkout -b new --"]);
         let dirty = "error: Your local changes would be overwritten by checkout.";
         let (git, _) = make(&["/repo"], move |_, _| fail(1, dirty));
-        assert_eq!(git.checkout_branch("/repo", "feat/x"), Err(dirty.into()));
+        let commit = "Commit or stash your changes first".to_owned();
+        assert_eq!(git.switch(&at, &branch("feat/x")), Err(commit));
     }
 
     #[test]
@@ -1618,21 +1660,21 @@ mod tests {
     #[test]
     fn calls_that_rewrite_the_tree_get_the_long_timeout_and_say_when_they_did_not_finish() {
         let (git, calls) = make(&["/repo"], worktrees);
-        git.checkout_branch("/repo", "main").unwrap();
+        git.switch(&at_repo(), &branch("main")).unwrap();
         git.remove_worktree("/repo", &[], "/repo.worktrees/done", false).unwrap();
         let calls = calls.lock().unwrap();
         for c in calls.iter() {
             let line = c.line();
             let is = |all: &[&str]| all.iter().any(|w| line.starts_with(w));
-            let long = is(&["worktree remove"]);
-            let want = if is(&["checkout", "branch -d"]) { WRITE } else { LOCAL };
+            let long = is(&["worktree remove", "checkout"]);
+            let want = if is(&["branch -d"]) { WRITE } else { LOCAL };
             assert_eq!(c.opts, if long { HOOKS } else { want }, "{line}");
         }
         assert!(HOOKS.timeout > WRITE.timeout && WRITE.timeout > LOCAL.timeout);
 
         let late = "git did not finish".to_owned();
         let (git, _) = make(&["/repo"], |_, _| Err(Failed::TimedOut));
-        assert_eq!(git.checkout_branch("/repo", "main"), Err(late.clone()));
+        assert_eq!(git.switch(&at_repo(), &branch("main")), Err(late.clone()));
         let feat = NewBranch::Local { name: "feat" };
         assert_eq!(git.add_worktree("/repo", &feat, &Watch::default()), Err(late.clone()));
         let (git, _) = make(&["/repo"], |args, cwd| match args {
@@ -1648,7 +1690,7 @@ mod tests {
         let removed = git.remove_worktree("/repo", &[], "/repo.worktrees/done", false).unwrap();
         assert_eq!(removed.branch_error, Some(late));
         let (git, _) = make(&["/repo"], |_, _| Err(Failed::Spawn));
-        assert_eq!(git.checkout_branch("/repo", "main"), Err(COULD_NOT_RUN.into()));
+        assert_eq!(git.switch(&at_repo(), &branch("main")), Err(COULD_NOT_RUN.into()));
     }
 
     #[test]
@@ -1656,19 +1698,17 @@ mod tests {
         let (git, calls) = make(&["/repo"], worktrees);
         git.resolve_root("/repo/sub").unwrap();
         git.status("/repo", None);
-        git.checkout_branch("/repo", "main").unwrap();
+        git.switch(&at_repo(), &branch("main")).unwrap();
         add(&git, "feat-x", "refs/remotes/origin/main").unwrap();
         git.removal_check("/repo", "/repo.worktrees/open").unwrap();
-        git.pull("/repo").unwrap();
+        git.fetch(&at_repo(), None, &Watch::default()).unwrap();
         git.list_worktrees("/repo", &[]).unwrap();
         git.adopt_linked("/repo", "/repo.worktrees/open");
         git.branches("/repo").unwrap();
         git.remove_worktree("/repo", &[], "/repo.worktrees/done", false).unwrap();
         git.distrust("/repo").unwrap();
         let calls = calls.lock().unwrap();
-        for sub in
-            ["rev-parse", "status", "for-each-ref", "checkout", "symbolic-ref", "pull", "fetch"]
-        {
+        for sub in ["rev-parse", "status", "for-each-ref", "checkout", "fetch"] {
             assert!(calls.iter().any(|c| c.argv.iter().any(|a| a == sub)), "{sub} never ran");
         }
         for sub in ["worktree add", "worktree list", "worktree remove", "branch -d"] {
@@ -1750,8 +1790,11 @@ mod tests {
     #[test]
     fn the_failure_line_is_cut_and_shows_no_control_character() {
         let hook = format!("remote: \x1b[31mno\x1b[0m \u{202e}exe.txt {}\n", "x".repeat(1000));
-        let (git, _) = make(&["/repo"], move |_, _| fail(1, &hook));
-        let shown = git.pull("/repo").unwrap_err();
+        let (git, _) = make(&["/repo"], move |args, _| match args {
+            ["symbolic-ref", ..] => ok("refs/heads/main\n"),
+            _ => fail(1, &hook),
+        });
+        let shown = git.merge(&at_repo(), "main", FAR).unwrap_err();
         assert!(shown.starts_with("remote: \u{241b}[31mno"), "{shown}");
         assert!(!shown.chars().any(|c| c.is_control() || c == '\u{202e}'), "{shown}");
         assert_eq!(shown.chars().count(), 301);

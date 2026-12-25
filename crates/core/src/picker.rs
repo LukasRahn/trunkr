@@ -580,7 +580,7 @@ const fn act(
 }
 
 /// In the order `>` lists them before anything is typed: the everyday ones first.
-pub static ACTIONS: [ActionDef; 21] = [
+pub static ACTIONS: [ActionDef; 25] = [
     act("new-tab", "New tab", "", Needs::Nothing, None),
     act("close-tab", "Close tab", "", Needs::Tab, None),
     act("reopen-tab", "Reopen closed tab", "", Needs::ClosedTab, None),
@@ -602,6 +602,10 @@ pub static ACTIONS: [ActionDef; 21] = [
     act("side-panel", "Toggle right sidebar", "side panel git files memory", Needs::Nothing, None),
     act("git", "Git", "changes stage branch side panel", Needs::Nothing, None),
     act("commit", "Commit", "git message changes", Needs::Nothing, None),
+    act("git-pull", "Pull", "git remote", Needs::Nothing, None),
+    act("git-push", "Push", "git remote publish branch", Needs::Nothing, None),
+    act("git-fetch", "Fetch", "git remote", Needs::Nothing, None),
+    act("git-switch", "Switch branch\u{2026}", "git checkout new branch", Needs::Nothing, None),
     act("memory", "Memory panel", "claude notes side panel", Needs::Nothing, None),
     act("files", "Files panel", "editor side panel", Needs::Nothing, None),
     act("settings", "Settings", "preferences options", Needs::Nothing, None),
@@ -1260,6 +1264,10 @@ mod tests {
             "side-panel",
             "git",
             "commit",
+            "git-pull",
+            "git-push",
+            "git-fetch",
+            "git-switch",
             "memory",
             "files",
         ] {
