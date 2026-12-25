@@ -1,7 +1,8 @@
 //! The Ctrl+K picker: one field over one list of folders and favorites, projects with their saved
-//! tabs and worktrees, SSH targets, agents and actions. What it lists and in which order is `trunkr_core::picker`; this is the card, the keys
-//! and the mouse. It lies over the window beside the workspace's content, so no workspace chord
-//! acts while it has the keys. A choice closes it and hands the workspace an action to run.
+//! tabs and worktrees, SSH targets, agents and actions. What it lists and in which order is
+//! `trunkr_core::picker`; this is the card, the keys and the mouse. It lies over the window beside
+//! the workspace's content, so no workspace chord acts while it has the keys. A choice closes it and
+//! hands the workspace an action to run.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

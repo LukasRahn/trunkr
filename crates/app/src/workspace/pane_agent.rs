@@ -68,7 +68,8 @@ impl Workspace {
     }
 
     /// Which agent pane `pane` is for: the one that reported, else Codex by the pane's title, else
-    /// the one its start command started. For its icon, name and account; whether it runs is [`Workspace::runs_agent`].
+    /// the one its start command started. For its icon, name and account; whether it runs is
+    /// [`Workspace::runs_agent`].
     pub(super) fn agent_of(&self, pane: PaneId, cx: &App) -> Option<&'static AgentDef> {
         let p = self.panes.get(&pane)?;
         let view = p.view.read(cx);

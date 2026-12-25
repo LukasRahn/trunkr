@@ -27,7 +27,7 @@ use trunkr_core::layout::Dir;
 use trunkr_core::projects::{Place, label};
 use trunkr_core::sidebar::{PanelDrag, clamp_panel_width};
 use trunkr_core::window_layout::Block;
-use trunkr_ui::{HoverLook, hovering, hsla};
+use trunkr_ui::{HoverLook, flash_refused, hovering, hsla};
 
 use super::{
     CARD_RADIUS, ClosePane, CloseTab, Drag, EvenPanes, FlipSplit, FocusDown, FocusLeft, FocusRight,
@@ -365,8 +365,27 @@ impl Workspace {
         if let Some(pane) = tab.block().and_then(|block| self.block_pane_of(block)) {
             self.activate(pane, window, cx);
         }
+        self.bring_tab(tab, window, cx);
+    }
+
+    /// `tab` in front, out of a page (Home, Settings), which covers the panel too. `false`: the page
+    /// stays, as there is nothing under it.
+    pub(super) fn bring_tab(
+        &mut self,
+        tab: SideTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.page.is_some() {
+            if self.tabs.count() == 0 && !self.on_empty_place() {
+                flash_refused(window, cx, "Choose a project first");
+                return false;
+            }
+            self.resume(window, cx);
+        }
         self.show_tab(tab);
         cx.notify();
+        true
     }
 
     /// What pane `id`'s files are under: its tab's checkout, else, in a loose tab, the folder its

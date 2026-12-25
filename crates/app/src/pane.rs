@@ -1080,7 +1080,8 @@ impl TerminalView {
         self.terminal.feed_output(bytes);
     }
 
-    /// The program reports its own status (an OSC 7501's payload; none that reads: not a word) and sets the window's title.
+    /// The program reports its own status (an OSC 7501's payload; none that reads: not a word) and
+    /// sets the window's title.
     #[cfg(test)]
     pub(crate) fn hear(&mut self, report: &str, title: &str, cx: &mut Context<Self>) {
         if let Some(program::Report::Status(info)) = program::parse(report)

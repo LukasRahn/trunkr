@@ -392,38 +392,46 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn write_commit(&mut self, _: &WriteCommit, _: &mut Window, cx: &mut Context<Self>) {
-        self.show_tab(SideTab::Git);
-        cx.notify();
+    pub(super) fn write_commit(
+        &mut self,
+        _: &WriteCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.bring_tab(SideTab::Git, window, cx) {
+            return;
+        }
         if let Some(panel) = self.git_panel.clone() {
             panel.update(cx, |panel, cx| panel.write_message(cx));
         }
     }
 
-    pub(super) fn git_pull(&mut self, _: &GitPull, _: &mut Window, cx: &mut Context<Self>) {
-        self.want_git(Wanted::Pull, cx);
+    pub(super) fn git_pull(&mut self, _: &GitPull, window: &mut Window, cx: &mut Context<Self>) {
+        self.want_git(Wanted::Pull, window, cx);
     }
 
-    pub(super) fn git_push(&mut self, _: &GitPush, _: &mut Window, cx: &mut Context<Self>) {
-        self.want_git(Wanted::Push, cx);
+    pub(super) fn git_push(&mut self, _: &GitPush, window: &mut Window, cx: &mut Context<Self>) {
+        self.want_git(Wanted::Push, window, cx);
     }
 
-    pub(super) fn git_fetch(&mut self, _: &GitFetch, _: &mut Window, cx: &mut Context<Self>) {
-        self.want_git(Wanted::Fetch, cx);
+    pub(super) fn git_fetch(&mut self, _: &GitFetch, window: &mut Window, cx: &mut Context<Self>) {
+        self.want_git(Wanted::Fetch, window, cx);
     }
 
     pub(super) fn switch_branch(
         &mut self,
         _: &SwitchBranch,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.want_git(Wanted::Branches, cx);
+        self.want_git(Wanted::Branches, window, cx);
     }
 
-    fn want_git(&mut self, wanted: Wanted, cx: &mut Context<Self>) {
-        self.show_tab(SideTab::Git);
-        cx.notify();
+    fn want_git(&mut self, wanted: Wanted, window: &mut Window, cx: &mut Context<Self>) {
+        // One that nobody sees would run once the page is left.
+        if !self.bring_tab(SideTab::Git, window, cx) {
+            return;
+        }
         if let Some(panel) = self.git_panel.clone() {
             panel.update(cx, |panel, cx| panel.want(wanted, cx));
         }
@@ -778,6 +786,31 @@ mod tests {
             ws.show_side_tab(&ShowSideTab { tab: "git".into() }, window, cx)
         });
         (view, cx)
+    }
+
+    /// A step of git asked for on Home brings the panel back, so that its answer shows.
+    #[gpui::test]
+    fn a_step_asked_for_on_home_shows(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [shop] = &folders(&dir, ["shop"]);
+        pretend(&[(shop, with(CHANGED))], cx);
+        let (view, cx) = tabs_in(&[shop], cx);
+        change(&view, cx, |ws, window, cx| ws.show_home(window, cx));
+        change(&view, cx, |ws, window, cx| ws.git_fetch(&GitFetch, window, cx));
+        assert_eq!(says(&view, cx), ["Changes 1", "src/app.rs"]);
+        cx.update(|_, cx| assert!(view.read(cx).page.is_none(), "Home covers the panel"));
+    }
+
+    /// With nothing under Home it stays, and no step waits for the user to leave it.
+    #[gpui::test]
+    fn a_step_asked_for_without_a_project_is_refused(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [plain] = &folders(&dir, ["plain"]);
+        let (view, cx) = window(json!([]), vec![tab(1, "x", plain, None)], cx);
+        change(&view, cx, |ws, window, cx| ws.close_tab_at(0, window, cx));
+        let brought = change(&view, cx, |ws, window, cx| ws.bring_tab(SideTab::Git, window, cx));
+        assert!(!brought);
+        cx.update(|_, cx| assert!(view.read(cx).on_home()));
     }
 
     /// Switching tabs switches the checkout, and an answer about the one before is dropped.
