@@ -5,6 +5,32 @@ use crate::js::js_space;
 use crate::sftp::is_device_name;
 use std::path::{Path, PathBuf};
 
+/// What git itself drops when it moves into another repository (`git rev-parse
+/// --local-env-vars`), and `GIT_NAMESPACE`, which picks the refs git reads. Started from a hook or
+/// a shell with `GIT_DIR` set, the root probe would answer for that, not the folder
+/// `trunkr_git::preflight` read. Without `GIT_CONFIG_COUNT` git reads no `GIT_CONFIG_KEY_<n>`. Kept:
+/// the user's own settings that name no repository (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
+/// `GIT_CEILING_DIRECTORIES`), which the git they type in a pane goes by too.
+pub const REPO_ENV: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_INTERNAL_SUPER_PREFIX",
+    "GIT_NAMESPACE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
+
 /// Why `name` cannot be a branch, or `None` when it can. A leading `-` would make git read the
 /// branch as an option (argv injection). The rest approximates git's own ref rules (no space or
 /// control character, none of `~^:?*[]\`, no `..` or `@{`, no leading, trailing or doubled `/`, no
@@ -139,11 +165,21 @@ pub fn worktree_path(root: &Path, branch: &str) -> PathBuf {
     worktrees_folder(root).join(worktree_slug(branch)).components().collect()
 }
 
+/// [`worktree_path`] on a server: a path of its system as text, whatever this one's separator is.
+pub fn worktree_path_there(root: &str, branch: &str) -> String {
+    format!("{}/{}", worktrees_folder_there(root), worktree_slug(branch))
+}
+
 /// The folder beside the repo at `root` that keeps the worktrees made here.
 pub fn worktrees_folder(root: &Path) -> PathBuf {
     let mut dir = root.file_name().unwrap_or_default().to_os_string();
     dir.push(".worktrees");
     root.with_file_name(dir)
+}
+
+/// [`worktrees_folder`] on a server.
+pub fn worktrees_folder_there(root: &str) -> String {
+    format!("{}.worktrees", root.trim_end_matches('/'))
 }
 
 #[cfg(test)]
@@ -235,6 +271,14 @@ mod tests {
         let path = worktree_path(Path::new("/home/u/./repo"), "x");
         let want = ["", "home", "u", "repo.worktrees", "x"].join(std::path::MAIN_SEPARATOR_STR);
         assert_eq!(path.to_str(), Some(want.as_str()));
+    }
+
+    /// The same rule on a server, with its separator on every system.
+    #[test]
+    fn a_worktree_on_a_server_sits_beside_its_repo() {
+        let path = worktree_path_there("/home/u/repo", "mani/fix-auth");
+        assert_eq!(path, "/home/u/repo.worktrees/mani-fix-auth");
+        assert_eq!(worktree_path_there("/srv/my repo/", "x"), "/srv/my repo.worktrees/x");
     }
 
     #[cfg(windows)]

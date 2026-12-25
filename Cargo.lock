@@ -6635,6 +6635,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "trunkr_remote"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "trunkr_core",
+ "trunkr_process",
+]
+
+[[package]]
 name = "trunkr_secrets"
 version = "0.0.0"
 dependencies = [

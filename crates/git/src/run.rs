@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use trunkr_core::git_names::REPO_ENV;
 use trunkr_core::sftp::visible_name;
 
 /// In front of every git call: switches off `core.fsmonitor`, a command `git status` would start.
@@ -157,7 +158,7 @@ impl Watch {
     }
 
     /// The last line git wrote to its stderr ("Receiving objects:  43% (3/7)"), fit to be shown
-    /// ([`one_line`]). Empty before the first.
+    /// ([`one_line`]). Empty before the first, and for a call on a server.
     pub fn line(&self) -> String {
         self.0.line.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -189,9 +190,13 @@ pub enum Failed {
     TimedOut,
     /// Killed because its [`Watch`] was cancelled.
     Cancelled,
+    /// The folder to run in is not there. Only a server's git says so: here it is [`Self::Spawn`].
+    NoFolder,
+    /// The connection to the server is gone, or was not there. What ran may have done its work.
+    Lost,
 }
 
-/// Runs one call of git ([`run_git`]) or of gh ([`run_gh`]), or a fake in tests.
+/// Runs one call of git ([`run_git`], or a server's) or of gh ([`run_gh`]), or a fake in tests.
 pub type Run = Box<dyn Fn(&Call) -> Result<Output, Failed> + Send + Sync>;
 
 /// The real [`Run`] of git: `git` by its absolute path ([`git_program`]). It repeats
@@ -261,32 +266,6 @@ fn finish(command: Option<Command>, call: &Call) -> Result<Output, Failed> {
     let (stdout, stderr) = drained.inspect_err(|_| tree.kill())?;
     Ok(Output { code, stdout: text(&stdout.bytes), stderr: text(&stderr.bytes), cut: stdout.cut })
 }
-
-/// What git itself drops when it moves into another repository (`git rev-parse
-/// --local-env-vars`), and `GIT_NAMESPACE`, which picks the refs git reads. Started from a hook or
-/// a shell with `GIT_DIR` set, the root probe would answer for that, not the folder
-/// [`crate::preflight`] read. Without `GIT_CONFIG_COUNT` git reads no `GIT_CONFIG_KEY_<n>`. Kept:
-/// the user's own settings that name no repository (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
-/// `GIT_CEILING_DIRECTORIES`), which the git they type in a pane goes by too.
-const REPO_ENV: &[&str] = &[
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_CONFIG",
-    "GIT_CONFIG_COUNT",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_DIR",
-    "GIT_GRAFT_FILE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_INTERNAL_SUPER_PREFIX",
-    "GIT_NAMESPACE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_PREFIX",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_SHALLOW_FILE",
-    "GIT_WORK_TREE",
-];
 
 /// git's messages are matched here and shown in an English app. A system without that locale falls
 /// back to its plain one, which is English too.
