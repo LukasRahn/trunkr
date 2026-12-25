@@ -41,6 +41,7 @@ const USERS_TASK: &str = "Not sent: the user gave that pane a task of their own 
 enum Ended {
     Done,
     NeedsYou(WaitKind),
+    AtLimit,
     Gone,
 }
 
@@ -70,6 +71,9 @@ fn state_text(name: &str, state: Ended) -> String {
         }
         Ended::NeedsYou(WaitKind::Input) => {
             format!("Pane \"{name}\" waits for the user's answer. That is theirs to give.")
+        }
+        Ended::AtLimit => {
+            format!("Pane \"{name}\" stopped at its plan's limit, not done. The user sees it.")
         }
         Ended::Gone => format!("Pane \"{name}\" has ended."),
     }
@@ -237,6 +241,9 @@ impl Workspace {
         let Some(p) = self.panes.get(&target).filter(|_| self.started_by_pane(pane, target)) else {
             return Some(Ended::Gone);
         };
+        if p.limit.is_met() && !self.failover.contains_key(&target) {
+            return Some(Ended::AtLimit);
+        }
         let sent = self.started.get(&target).filter(|s| s.by == pane).map_or(0, |s| s.sent);
         let view = p.view.read(cx);
         helper_state(view.pulse(), view.status_at(), sent)
@@ -285,7 +292,7 @@ mod tests {
         // Started, not yet heard from, or at its prompt with no turn done: it is not done.
         assert_eq!(helper_state(None, 0, 0), None);
         assert_eq!(helper_state(Some(&info(Status::Idle, Key::Ready)), 200, 100), None);
-        for state in [Ended::Done, Ended::NeedsYou(WaitKind::Input), Ended::Gone] {
+        for state in [Ended::Done, Ended::NeedsYou(WaitKind::Input), Ended::AtLimit, Ended::Gone] {
             assert!(state_text("Review", state).contains("\"Review\""));
         }
     }
