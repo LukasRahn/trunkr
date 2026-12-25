@@ -15,8 +15,9 @@ use crate::{clamp_field, clamp_pct};
 
 /// What Codex is started with. No turn runs in it, so what a sandbox would allow is all the same;
 /// but on Windows a Codex with one may set it up at a start, and then an administrator's prompt
-/// comes up out of nowhere.
-pub const ARGS: [&str; 3] = ["-c", "sandbox_mode=\"danger-full-access\"", "app-server"];
+/// comes up out of nowhere. Without quotes: Codex takes the bare word too, and from npm it is a
+/// script that would pass them on in its own way.
+pub const ARGS: [&str; 3] = ["-c", "sandbox_mode=danger-full-access", "app-server"];
 
 /// The ids of what it is asked.
 const HELLO: u64 = 1;

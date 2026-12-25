@@ -43,7 +43,7 @@ pub struct Mark {
     pub set: u64,
     /// Which limit.
     pub meter: Option<String>,
-    /// Nobody said when it resets: `until` is only when to try again.
+    /// Nobody knows when it resets: `until` is only when to try again.
     pub guess: bool,
 }
 
@@ -63,7 +63,7 @@ impl Marks {
             Some(until) => until.clamp(now + LEAST, now + MOST),
             None => now + UNKNOWN,
         };
-        let (meter, guess) = (hit.meter.clone(), hit.until.is_none());
+        let (meter, guess) = (hit.meter.clone(), hit.until.is_none_or(|until| until <= now));
         self.0.insert(key.to_owned(), Mark { until, set: now, meter, guess });
     }
 }
@@ -146,9 +146,10 @@ impl Memory {
     }
 }
 
-/// What a message says of `hit` at `now`: when the limit resets.
-pub fn reset_line(hit: &Hit, now: u64) -> String {
-    match hit.until.and_then(|until| time_label(until as f64, now as f64)) {
+/// What is said at `now` of a limit that resets at `until`. A time that has passed tells nothing.
+pub fn reset_line(until: Option<u64>, now: u64) -> String {
+    let until = until.filter(|&until| until > now);
+    match until.and_then(|until| time_label(until as f64, now as f64)) {
         Some(time) => format!("Resets at {time}"),
         None => "Reset time unknown".into(),
     }
@@ -190,7 +191,7 @@ mod tests {
         };
         let after = |until: Option<u64>| (mark(until).until - NOW, mark(until).guess);
         assert_eq!(after(Some(NOW + 3 * HOUR)), (3 * HOUR, false));
-        assert_eq!(after(Some(NOW - HOUR)), (10 * MINUTE, false), "a time that has passed");
+        assert_eq!(after(Some(NOW - HOUR)), (10 * MINUTE, true), "a time that has passed");
         assert_eq!(after(Some(NOW + 400 * 24 * HOUR)), (8 * 24 * HOUR, false));
         assert_eq!(after(None), (HOUR, true));
 
@@ -241,10 +242,12 @@ mod tests {
 
     #[test]
     fn a_reset_is_said_with_its_time() {
-        let line = |until| reset_line(&hit("e", until), NOW);
+        let line = |until| reset_line(until, NOW);
         let time = time_label((NOW + 9 * 24 * HOUR) as f64, NOW as f64).unwrap();
         assert_eq!(line(Some(NOW + 9 * 24 * HOUR)), format!("Resets at {time}"));
-        assert_eq!(line(None), "Reset time unknown");
+        for unknown in [None, Some(NOW - HOUR)] {
+            assert_eq!(line(unknown), "Reset time unknown");
+        }
         let mut memory = Memory::default();
         memory.take("a", &hit("e", Some(NOW + HOUR)), NOW);
         memory.take("b", &hit("f", None), NOW);
