@@ -120,15 +120,22 @@ impl Message {
 /// window, after the update that says it (it may run inside the workspace's own). Without a
 /// workspace (the gallery) its line is a flash in `window`.
 pub fn say(window: &Window, cx: &mut App, m: Message) {
+    match say_in_main(cx, m) {
+        Some(m) if m.kind == Kind::Failed => trunkr_ui::flash_refused(window, cx, m.line),
+        Some(m) => trunkr_ui::flash(window, cx, m.line),
+        None => {}
+    }
+}
+
+/// [`say`] where the window it is about may be closed. Without a workspace `m` comes back.
+pub fn say_in_main(cx: &mut App, m: Message) -> Option<Message> {
     let Some(main) = cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()) else {
-        return match m.kind {
-            Kind::Failed => trunkr_ui::flash_refused(window, cx, m.line),
-            _ => trunkr_ui::flash(window, cx, m.line),
-        };
+        return Some(m);
     };
     cx.defer(move |cx| {
         let _ = main.update(cx, |ws, _, cx| ws.say(m, cx));
     });
+    None
 }
 
 /// What the window keeps of its messages.
