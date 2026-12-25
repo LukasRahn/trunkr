@@ -19,11 +19,11 @@ use gpui::{
 };
 use trunkr_core::agent_tools::{
     ALLOW_ALONE, CLOSE_PANE, CLOSE_TAB, CREATE_WORKSPACE, ForwardAsk, HAND_OFF, NOTHING_STARTED,
-    OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, RUN_IN_PANE, SSH_RUN_SECS,
-    SSH_TEST_COMMAND, SSH_TEST_SECS, START_FORWARD, STILL_ASKING, STOP_FORWARD, SWITCH_FOLDER,
-    SshProfileAsk, UNKNOWN_PANE, allowed, context_list, output_text, ssh_command_whole,
-    ssh_host_user, ssh_login, ssh_profile_there, ssh_profiles_text, ssh_run_outcome,
-    ssh_run_status, ssh_test_outcome,
+    OPEN_FILE, OPEN_FOLDER, OPEN_URL, OPEN_WORKSPACE, Outcome, PAGE_PICTURE, READ_PAGE,
+    RUN_IN_PANE, SSH_RUN_SECS, SSH_TEST_COMMAND, SSH_TEST_SECS, START_FORWARD, STILL_ASKING,
+    STOP_FORWARD, SWITCH_FOLDER, SshProfileAsk, UNKNOWN_PANE, allowed, context_list,
+    opens_on_allow, output_text, ssh_command_whole, ssh_host_user, ssh_login, ssh_profile_there,
+    ssh_profiles_text, ssh_run_outcome, ssh_run_status, ssh_test_outcome,
 };
 use trunkr_core::browser_pane::MAX_BROWSER_PANES;
 use trunkr_core::chrome::{ChromeTheme, tokens};
@@ -284,6 +284,8 @@ enum Card {
     /// is typed there and Settings too, so it asks as a message to a pane the agent did not start
     /// does.
     WindowPicture,
+    /// The page of a browser pane for the asking agent: the user may be signed in there.
+    ShowPage(super::page_tools::PageAsk),
 }
 
 /// The held command's card, behind its ⓘ.
@@ -563,16 +565,18 @@ fn good_theme(id: &str, cx: &App) -> Option<trunkr_core::theme_file::Palette> {
 /// The tool card `card` asks for, where a setting can let it through without a click (#621).
 /// None for what always asks: `ssh_run`, which logs in over SSH with what Trunkr keeps (#510),
 /// a new port forward, which lasts, syncs to the user's other devices and logs in (#690), a new
-/// SSH profile, which lasts and syncs (#706), and a
-/// pane the agent did not start or the user typed into since (#627). What lasts with
-/// nothing on screen to show it, logs in, ends a tab, or shows the agent the whole window (#1025)
+/// SSH profile, which lasts and syncs (#706), a site of the web, whose address the agent wrote, and
+/// a pane the agent did not start or the user typed into since (#627). What lasts with nothing on
+/// screen to show it, logs in, ends a tab, or shows the agent the whole window (#1025) or a page
 /// goes through on its tool's own sealed Allow only ([`needs_seal`]). Every card is named, no
 /// `_`: a new one says here whether a setting may let it through (#865).
 fn allowable_tool(card: &Card) -> Option<&'static str> {
     Some(match card {
         Card::OpenFolder(_) => OPEN_FOLDER,
         Card::RunInPane { .. } | Card::ReplacePane { .. } | Card::RunOnServer { .. } => RUN_IN_PANE,
-        Card::OpenUrl(_) => OPEN_URL,
+        Card::OpenUrl(url) if opens_on_allow(url) => OPEN_URL,
+        Card::ShowPage(ask) if ask.picture => PAGE_PICTURE,
+        Card::ShowPage(_) => READ_PAGE,
         Card::ShowFile { .. } => OPEN_FILE,
         Card::HandOff { .. } => HAND_OFF,
         Card::OpenWorkspace { .. } => OPEN_WORKSPACE,
@@ -586,6 +590,7 @@ fn allowable_tool(card: &Card) -> Option<&'static str> {
         Card::WindowPicture => trunkr_core::agent_tools::WINDOW_PICTURE,
         Card::ClosePane { command: None, .. }
         | Card::StopForward { mine: false, .. }
+        | Card::OpenUrl(_)
         | Card::CodexTools
         | Card::AddForward { .. }
         | Card::SshRun(_)
@@ -621,11 +626,13 @@ fn tools_for_agent(cx: &App) -> serde_json::Value {
 /// What `get_context`'s `tools` cannot say per tool (#1101).
 const TOOLS_NOTE: &str = "Tools in without_card run at once, as the user allowed in Settings; \
     those in ask show the user a card first. Even an allowed call asks when it logs in over SSH \
-    (that needs the tool's own Allow and a server the user agreed to on a card), or when \
+    (that needs the tool's own Allow and a server the user agreed to on a card), when open_url \
+    names a site that is not on this computer (but a claude.ai artifact), or when \
     close_pane or stop_port_forward reaches a pane or forward you did not start, or a pane the \
     user typed into or kept. ssh_run asks once per server while this pane is open; \
     test_ssh_profile asks each time unless ssh_run is allowed there. send_to_pane asks for a pane \
-    you did not start, or one whose user gave it a task of their own. Tools in neither list need \
+    you did not start, or one whose user gave it a task of their own. read_page and page_picture need no card for an \
+    HTML file or a page of this computer the user opened on your card. Tools in neither list need \
     no answer.";
 
 /// Whether `card` goes through only on its tool's own Allow as Settings' confirm sealed it: a
@@ -687,6 +694,7 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
         | Card::RunInPane { .. }
         | Card::ReplacePane { .. }
         | Card::OpenUrl(_)
+        | Card::ShowPage(_)
         | Card::CodexTools
         | Card::ShowFile { .. }
         | Card::ClosePane { .. }
@@ -705,8 +713,8 @@ fn servers_of(card: &Card, cx: &App) -> Option<Vec<(String, serde_json::Value)>>
 
 /// Whether `card` goes when its pane starts again (`forget_started`): the old session's card for
 /// an SSH server, a pane it reads back or an entry it adds (#724), a saved tab it creates or opens
-/// or a forward it switches on (#740), whose click would hold for the new one, and a picture of
-/// the window nobody is left to look at (#1025). Every card is named, no `_`: a new one says here
+/// or a forward it switches on (#740), whose click would hold for the new one, and a page or a
+/// picture of the window nobody is left to look at (#1025). Every card is named, no `_`: a new one says here
 /// whether it stays (#865).
 fn session_bound(card: &Card) -> bool {
     match card {
@@ -719,6 +727,7 @@ fn session_bound(card: &Card) -> bool {
         | Card::CreateWorkspace { .. }
         | Card::PortForward { .. }
         | Card::SendToPane { .. }
+        | Card::ShowPage(_)
         | Card::WindowPicture => true,
         Card::OpenWorkspace { ssh, .. } => *ssh,
         Card::OpenFolder(_)
@@ -808,7 +817,7 @@ const KEPT_ON_SERVER: &str = " What ran on an SSH profile that keeps its session
 
 /// Which of `names` is `wanted`: exactly, else in any case. `Err`: none (`false`) or more than
 /// one (`true`), which is the user's to pick from. An empty name is nobody's.
-fn named(names: &[String], wanted: &str) -> Result<usize, bool> {
+pub(super) fn named(names: &[String], wanted: &str) -> Result<usize, bool> {
     let lower = wanted.to_lowercase();
     let at = |exact: bool| -> Vec<usize> {
         let same = |n: &str| if exact { n == wanted } else { n.to_lowercase() == lower };
@@ -961,10 +970,14 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         }
         // An HTML file (#691): its name, and the folder its page may read.
         Card::OpenUrl(url) => {
-            let lines = match trunkr_core::browser_pane::file_page_parts(url) {
+            let mut lines = match trunkr_core::browser_pane::file_page_parts(url) {
                 Some((name, folder)) => vec![name, folder],
                 None => vec![url.clone()],
             };
+            // This yes is one for `read_page` and `page_picture` too.
+            if trunkr_core::browser_pane::is_here(url) {
+                lines.push("The agent can see this page, too.".to_owned());
+            }
             ("Open in a browser pane?".to_owned(), plain(lines), "Open")
         }
         Card::CodexTools => {
@@ -1101,6 +1114,14 @@ fn card_text(card: &Card) -> (String, Vec<Line>, &'static str) {
         Card::SendToPane { name, line, .. } => {
             (format!("Send to pane {}?", visible_name(name)), plain(vec![line.clone()]), "Send")
         }
+        Card::ShowPage(ask) => {
+            let what = match ask.picture {
+                true => "A picture of what it shows now.",
+                false => "Its title, its address and its console's errors.",
+            };
+            let lines = vec![ask.address.clone(), what.to_owned()];
+            ("Show the agent this page?".to_owned(), plain(lines), "Show")
+        }
         // What the yes hands over: more than the asking pane.
         Card::WindowPicture => {
             let shows = "A picture of all it shows now: other panes and Settings too.".to_owned();
@@ -1164,6 +1185,12 @@ impl Workspace {
                     return self.refuse(pane, &reply, UNKNOWN_PANE);
                 }
                 return self.ask_window_picture(pane, reply, cx);
+            }
+            ToolRequest::SeePage { target, picture, reply, .. } => {
+                if gone {
+                    return self.refuse(pane, &reply, UNKNOWN_PANE);
+                }
+                return self.ask_page(pane, target.as_deref(), picture, reply, cx);
             }
             ToolRequest::GetContext { reply, .. } => {
                 let outcome =
@@ -1499,6 +1526,17 @@ impl Workspace {
             });
         }
         cx.notify();
+    }
+
+    /// The card that asks whether the agent in `pane` may see a page.
+    pub(super) fn ask_to_show(
+        &mut self,
+        pane: PaneId,
+        page: super::page_tools::PageAsk,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        self.put_card(pane, Card::ShowPage(page), Some(reply), cx);
     }
 
     /// Counts pane `pane`'s notice down from `left` (#951) until it is gone, answered or ran out.
@@ -1903,6 +1941,14 @@ impl Workspace {
             }
             return;
         }
+        // The call hears the page once it answered.
+        if let Card::ShowPage(page) = &ask.card {
+            let agreed = agreed_by(&ask);
+            if let Some(reply) = ask.reply {
+                self.show_page(page.clone(), Some(agreed), reply, cx);
+            }
+            return;
+        }
         // A profile pointed elsewhere since the card came up is not what the user agreed to
         // (#663): an agent can edit the config meanwhile.
         let done = match servers_of(&ask.card, cx) == ask.servers {
@@ -2021,7 +2067,7 @@ impl Workspace {
                 ))
             }
             Card::OpenUrl(url) => {
-                self.browser_beside(pane, url.clone(), cx)?;
+                self.browser_beside(pane, url.clone(), clicked, cx)?;
                 Ok("the page is open in a browser pane beside yours.".into())
             }
             Card::CodexTools => {
@@ -2241,8 +2287,9 @@ impl Workspace {
             Card::Held(_) => Ok(String::new()),
             // Answered in `answer`: what came of it is the send's, heard once it went.
             Card::SendToPane { .. } => Ok(String::new()),
-            // Answered in `answer`: the call hears the picture once it is written.
-            Card::WindowPicture => Ok(String::new()),
+            // Answered in `answer`: the call hears the picture once it is written, the page once it
+            // answered.
+            Card::WindowPicture | Card::ShowPage(_) => Ok(String::new()),
         }
     }
 
@@ -3303,6 +3350,8 @@ impl Workspace {
         self.ssh_once.remove(&id);
         // The user's No to a name was the old session's (#553): the new one may ask again.
         self.keeps_name.remove(&id);
+        // The pages it opened are no longer those of an agent that sees them.
+        self.browsers.by_agent.retain(|_, (by, _)| *by != id);
         let gone = self.asks.iter().position(|a| a.pane == id && session_bound(&a.card));
         if let Some(at) = gone {
             self.asks.remove(at);
@@ -3664,7 +3713,8 @@ impl Workspace {
     }
 
     /// `open_url` for `url` while a browser pane of `pane`'s tab shows it (#691): that pane
-    /// reloads. Whether one did.
+    /// reloads. Whether one did. One whose user went on from it goes back there only to what an
+    /// Allow opens too: a site asks again.
     fn reload_shown(
         &mut self,
         pane: PaneId,
@@ -3675,17 +3725,23 @@ impl Workspace {
         let Some(tab) = self.tab_index_of_pane(pane) else { return false };
         let browsers = self.panes_in_tab(tab).into_iter().filter(|p| self.is_browser(*p));
         let mut views = browsers.filter_map(|p| self.browser_view_of(p));
-        let Some(view) = views.find(|v| v.read(cx).url() == url) else { return false };
+        let shows = |b: &crate::browser_pane::BrowserPane| match opens_on_allow(url) {
+            true => b.url() == url,
+            false => b.is_on(url),
+        };
+        let Some(view) = views.find(|v| shows(v.read(cx))) else { return false };
         view.update(cx, |b, cx| b.reload_for_agent(window, cx));
         true
     }
 
     /// `open_url`'s Open: a browser pane on `url` beside `pane`, as "Browser pane" opens one
-    /// beside the active pane. The keyboard stays where it is.
+    /// beside the active pane. The keyboard stays where it is. `clicked`: the user's own yes, which
+    /// lets the agent see the page too, as the card said.
     fn browser_beside(
         &mut self,
         pane: PaneId,
         url: String,
+        clicked: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let open = self.tabs.iter().flat_map(layout::panes).filter(|p| self.is_browser(*p)).count();
@@ -3699,6 +3755,7 @@ impl Workspace {
         let stored = trunkr_core::browser_pane::stored_url(&url);
         self.tabs.set_browser(id, serde_json::json!({"url": stored}));
         self.browsers.first_url.insert(id, url);
+        self.browsers.by_agent.insert(id, (pane, clicked));
         self.unmaximize_tab_of(pane);
         cx.notify();
         Ok(())
@@ -6736,6 +6793,162 @@ pub(super) mod tests {
             ws.tabs.leaf(new).unwrap()["browser"]["url"].clone()
         });
         assert_eq!(stored, artifact);
+    }
+
+    /// A site's address is the agent's own words to its host: its card comes whatever the setting,
+    /// again once the user went on from it. A page of this computer opens on the Allow, and its
+    /// card says that a click lets the agent see it.
+    #[gpui::test]
+    fn open_url_asks_for_every_other_site(cx: &mut TestAppContext) {
+        if !trunkr_core::flags::Flags::this_build().browser_pane {
+            return;
+        }
+        let here = tempfile::tempdir().unwrap();
+        let (view, cx) = setup(cx, here.path());
+        let open = |url: &str| {
+            let url = url.to_owned();
+            move |reply| ToolRequest::OpenUrl { pane: 1, url, reply }
+        };
+        let (site, local) = ("https://example.com/a?b=c", "http://localhost:5173/");
+        assert_eq!(done(&view, open(local), cx), Outcome::ok(CARD_UP));
+        let card = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| card_text(&view.read(cx).asks[0].card).1)
+        };
+        assert_eq!(card(cx), [local, "The agent can see this page, too."]);
+        click("No", cx);
+        let allow = serde_json::json!({OPEN_URL: true});
+        cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, allow));
+        let heard = asked(&view, open(site), cx);
+        assert!(heard.try_recv().is_err(), "a site opened on the Allow for local pages");
+        assert_eq!(card(cx), [site], "its whole address");
+        click("Open", cx);
+        assert!(heard.try_recv().is_ok_and(|said| !said.is_error));
+        draw(cx);
+        // The page is on exactly that address: it loads again. Elsewhere, the card asks again.
+        assert_eq!(done(&view, open(site), cx), Outcome::ok(RELOADED));
+        let pane = cx.update(|_, cx| {
+            let ws = view.read(cx);
+            ws.browser_view(ws.pages_opened_by(1).last().expect("the page it opened"))
+        });
+        let feed = "https://www.youtube.com/shorts/";
+        pane.update(cx, |p, cx| p.on_test_page(&format!("{feed}a"), (&[], None), cx));
+        pane.update(cx, |p, cx| p.on_test_page(&format!("{feed}b"), (&[], None), cx));
+        assert_eq!(done(&view, open(site), cx), Outcome::ok(CARD_UP), "the user went on");
+        click("No", cx);
+        // A feed's leaf stays on the video it began with; the page does not.
+        assert_eq!(done(&view, open(&format!("{feed}a")), cx), Outcome::ok(CARD_UP));
+        click("No", cx);
+        let allowed =
+            "Allowed by the user's setting: the page is open in a browser pane beside yours.";
+        assert_eq!(done(&view, open(local), cx), Outcome::ok(allowed));
+    }
+
+    /// What a page says or shows goes to an agent on the user's yes: a click on the card, or the
+    /// tool's own sealed Allow. The page that agent opened on a click of the user needs no other
+    /// one while it stays on its site; it says what it says between marks.
+    #[gpui::test]
+    fn an_agent_sees_a_page_only_on_a_yes(cx: &mut TestAppContext) {
+        use trunkr_core::agent_tools::{PAGE_PICTURE, READ_PAGE};
+        if !trunkr_core::flags::Flags::this_build().browser_pane {
+            return;
+        }
+        let data = tempfile::tempdir().unwrap();
+        let (view, cx) = setup_with(cx, data.path(), 2, None);
+        let see = |pane: u64, target: Option<&str>, picture: bool| {
+            let target = target.map(str::to_owned);
+            move |reply| ToolRequest::SeePage { pane, target, picture, reply }
+        };
+        let none = Outcome::error("No browser pane in this tab.");
+        assert_eq!(done(&view, see(1, None, false), cx), none);
+        // One page opened on a click, one on an Allow.
+        let open = |url: &'static str| {
+            move |reply| ToolRequest::OpenUrl { pane: 1, url: url.into(), reply }
+        };
+        let (first, second) = ("http://localhost:5173/", "http://localhost:3000/");
+        assert_eq!(done(&view, open(first), cx), Outcome::ok(CARD_UP));
+        click("Open", cx);
+        let allow = serde_json::json!({OPEN_URL: true});
+        cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, allow));
+        assert!(!done(&view, open(second), cx).is_error);
+        draw(cx);
+        let ids: Vec<_> = cx.update(|_, cx| view.read(cx).pages_opened_by(1).collect());
+        let [clicked, allowed] = ids[..] else { panic!("two pages: {ids:?}") };
+        let of = |id, cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).browser_view(id));
+        let (clicked, allowed) = (of(clicked, cx), of(allowed, cx));
+        let names: Vec<String> = cx.update(|_, cx| {
+            ids.iter().map(|id| view.read(cx).pane_label(*id).to_string()).collect()
+        });
+        let named = |at: usize| Some(names[at].as_str());
+        let log = "error: GET http://localhost:5173/x?token=s3cret 404";
+        let says: (&[&str], _) = (&[log], Some(b"png".as_slice()));
+        clicked.update(cx, |p, cx| p.on_test_page(first, says, cx));
+        allowed.update(cx, |p, cx| p.on_test_page(second, says, cx));
+
+        // Its own page, at once, with its secrets left out.
+        let said = done(&view, see(1, named(0), false), cx);
+        assert!(!said.is_error && said.text.starts_with("State: loaded. "), "{said:?}");
+        let mark = said.text.split("[page content ").nth(1).and_then(|t| t.get(..8)).unwrap();
+        assert!(said.text.ends_with(&format!("[end of page content {mark}]")), "{said:?}");
+        assert!(said.text.contains("404") && !said.text.contains("s3cret"), "{said:?}");
+        assert!(!asking(&view, 1, cx));
+        // The one the Allow opened asks, and so does another agent for the first one; without a
+        // name the last one is meant, and with several the other agent hears which there are.
+        assert_eq!(done(&view, see(1, None, false), cx), Outcome::ok(CARD_UP));
+        let (title, lines, yes) = cx.update(|_, cx| card_text(&view.read(cx).asks[0].card));
+        assert_eq!((title.as_str(), yes), ("Show the agent this page?", "Show"));
+        assert_eq!(lines[0], second);
+        click("No", cx);
+        let several = done(&view, see(2, None, false), cx);
+        assert!(several.is_error && names.iter().all(|n| several.text.contains(n)), "{several:?}");
+        assert_eq!(done(&view, see(2, named(0), false), cx), Outcome::ok(CARD_UP));
+        click_of(2, "No", cx);
+        // On another site it is the user's, and it stays theirs back on the first.
+        clicked.update(cx, |p, cx| p.on_test_page("https://example.com/?code=s3cret", says, cx));
+        let heard = asked(&view, see(1, named(0), false), cx);
+        let (_, lines, _) = cx.update(|_, cx| card_text(&view.read(cx).asks[0].card));
+        assert_eq!(lines[0], "https://example.com/");
+        clicked.update(cx, |p, cx| p.on_test_page(first, says, cx));
+        click("Show", cx);
+        let changed = "The user agreed, but it did not happen: The page changed";
+        assert_eq!(heard.try_recv(), Ok(Outcome::error(changed)));
+        assert_eq!(done(&view, see(1, named(0), false), cx), Outcome::ok(CARD_UP));
+        click("No", cx);
+
+        // A picture: none without a folder for it, none of what the user cannot see.
+        let folder = data.path().join(crate::window_picture::FOLDER);
+        let nowhere = done(&view, see(1, named(0), true), cx);
+        assert_eq!(nowhere.text, "No picture: Trunkr runs without a data folder.");
+        cx.update(|_, cx| cx.set_global(AppConfig(crate::config::load_isolated(data.path()))));
+        clicked.update(cx, |p, _| p.covered = true);
+        let covered = done(&view, see(1, named(0), true), cx);
+        assert!(covered.is_error && covered.text.starts_with("Not on screen."), "{covered:?}");
+        clicked.update(cx, |p, _| p.covered = false);
+        let heard = asked(&view, see(1, named(0), true), cx);
+        assert!(heard.try_recv().is_err() && !folder.exists(), "a picture before the yes");
+        click("Show", cx);
+        let said = heard.recv_timeout(Duration::from_secs(5)).expect("an answer");
+        assert!(!said.is_error && said.text.starts_with("The user agreed: The page"), "{said:?}");
+        let png = said.picture.expect("the picture");
+        assert_eq!(std::fs::read(&png).unwrap(), b"png");
+        assert!(png.starts_with(&folder), "{png:?}");
+
+        // No setting an agent could write lets it through, only the tool's own sealed Allow.
+        let storage = std::sync::Arc::new(trunkr_secrets::SafeStorage::with_random_key());
+        cx.update(|_, cx| cx.set_global(crate::config::TestKeystore(storage)));
+        cx.update(|_, cx| crate::config::set_setting(cx, ALLOW_ALL, true.into()));
+        let picture = cx.update(|_, cx| super::super::settings::seal_allow(PAGE_PICTURE, cx));
+        for forged in [serde_json::json!(true), picture.expect("the test's key seals").into()] {
+            let own = serde_json::json!({READ_PAGE: forged});
+            cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, own));
+            let said = done(&view, see(1, None, false), cx);
+            assert_eq!(said, Outcome::ok(CARD_UP), "{forged}");
+            click("No", cx);
+        }
+        let sealed = cx.update(|_, cx| super::super::settings::seal_allow(READ_PAGE, cx));
+        let own = serde_json::json!({READ_PAGE: sealed.expect("the test's key seals")});
+        cx.update(|_, cx| crate::config::set_setting(cx, ALLOWED, own));
+        let said = done(&view, see(1, None, false), cx);
+        assert!(said.text.starts_with("Allowed by the user's setting: State: loaded."), "{said:?}");
     }
 
     /// #444: a forward found by its name (any case) goes on a card; an unknown name hears the

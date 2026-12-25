@@ -105,7 +105,7 @@ pub(super) fn script(act: &str) -> String {
 
 /// What `ask` hands its answer to, and how it comes; `None` once nobody will answer.
 #[cfg(page)]
-fn answer<T: 'static>() -> (guard::Done<T>, impl Future<Output = Option<T>>) {
+pub(super) fn answer<T: 'static>() -> (guard::Done<T>, impl Future<Output = Option<T>>) {
     let (tx, rx) = async_channel::bounded(1);
     let done = move |answer| {
         let _ = tx.try_send(answer);
@@ -620,7 +620,7 @@ mod tests {
             [(4, false), (4, true)]
         );
         for (_, text, _) in &got {
-            assert!(text.starts_with("Make it blue\n\nAn element picked on a web page."), "{text}");
+            assert!(text.starts_with("Make it blue\n\nAn element picked on a web page"), "{text}");
             assert!(text.contains("\nPage: http://localhost:5173/\n"), "{text}");
         }
         pane.update(cx, |p, _| assert!(p.pick.taken().is_some(), "it stays until it is there"));

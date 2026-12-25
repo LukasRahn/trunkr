@@ -10,6 +10,9 @@
 //! its `test-support` feature, which would ship test code. The picture through the system's own
 //! capture is #1089; once builds have it, All tools' tip (`settings_index::ALLOW_ALL_INFO`)
 //! names it among what only its own Allow lets through.
+//!
+//! The pictures of web pages (`page_picture`, `workspace/page_tools.rs`) are in the same folder:
+//! those come from the page's engine, so every build has them.
 
 use std::fs;
 use std::io;
@@ -119,40 +122,58 @@ fn said(image: &RgbaImage, path: &Path) -> String {
     )
 }
 
+/// The folder for the pictures of web pages; `Err`: what the agent hears where there is none.
+pub fn pages(cx: &App) -> Result<PathBuf, &'static str> {
+    crate::config::data_dir(cx).map(|data| data.join(FOLDER)).ok_or(NO_FOLDER)
+}
+
+/// What the names of the window's and of the pages' pictures start with.
+const OF_WINDOW: &str = "window-";
+const OF_PAGE: &str = "page-";
+
 /// `image` written as a PNG into `dir` (made when missing), named by `now` (ms since the epoch);
-/// all but the newest [`KEEP`] pictures there are deleted.
+/// all but the newest [`KEEP`] pictures of the window there are deleted.
 pub fn save(dir: &Path, image: &RgbaImage, now: u64) -> io::Result<PathBuf> {
     if image.width() == 0 || image.height() == 0 {
         return Err(io::Error::other("the window has no size now"));
     }
-    fs::create_dir_all(dir)?;
     let mut png = Vec::new();
     image
         .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(io::Error::other)?;
+    keep(dir, OF_WINDOW, &png, now)
+}
+
+/// `png`, a page's picture, written into `dir` as [`save`] writes the window's.
+pub fn save_page(dir: &Path, png: &[u8], now: u64) -> io::Result<PathBuf> {
+    keep(dir, OF_PAGE, png, now)
+}
+
+fn keep(dir: &Path, kind: &str, png: &[u8], now: u64) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
     // Two pictures within a millisecond: the second gets the next name.
     let mut at = now;
     let path = loop {
-        let path = dir.join(format!("window-{at}.png"));
+        let path = dir.join(format!("{kind}{at}.png"));
         if !path.exists() {
             break path;
         }
         at += 1;
     };
-    write_atomic(&path, &png)?;
-    sweep(dir, &path);
+    write_atomic(&path, png)?;
+    sweep(dir, kind, &path);
     Ok(path)
 }
 
-/// Deletes all but the newest [`KEEP`] pictures of `dir`: by name, which counts up. Never
+/// Deletes all but the newest [`KEEP`] pictures of `kind` in `dir`: by name, which counts up. Never
 /// `written`, the one just made: a clock set back gives it an older name than the rest.
-fn sweep(dir: &Path, written: &Path) {
+fn sweep(dir: &Path, kind: &str, written: &Path) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     let mut pictures: Vec<(u64, PathBuf)> = entries
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
-            let at = name.strip_prefix("window-")?.strip_suffix(".png")?.parse().ok()?;
+            let at = name.strip_prefix(kind)?.strip_suffix(".png")?.parse().ok()?;
             Some((at, e.path()))
         })
         .filter(|(_, path)| path != written)
@@ -195,13 +216,18 @@ mod tests {
             save(tmp.path(), &image, at).unwrap();
         }
         fs::write(tmp.path().join("notes.txt"), "kept").unwrap();
+        // The pages' pictures are counted on their own.
+        let page = save_page(tmp.path(), b"png", 1).unwrap();
+        assert_eq!(page, tmp.path().join("page-1.png"));
         let mut names: Vec<String> = fs::read_dir(tmp.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         names.sort();
-        let kept = ["notes.txt", "window-3.png", "window-4.png", "window-5.png", "window-6.png"];
-        assert_eq!(names, [&kept[..], &["window-7.png"]].concat());
+        let kept = (3..8).map(|at| format!("window-{at}.png"));
+        let kept: Vec<String> =
+            ["notes.txt", "page-1.png"].map(String::from).into_iter().chain(kept).collect();
+        assert_eq!(names, kept);
     }
 
     /// #1025: the picture just made stays, though a clock set back names it older than the rest.

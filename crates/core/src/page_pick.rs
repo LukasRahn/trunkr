@@ -267,8 +267,16 @@ pub fn without_secrets(text: &str) -> String {
 }
 
 /// What `read_page` answers: how the pane's page is (`state`, the app's own word), and between the
-/// marks its title, its address and its console's last errors and warnings, the newest last.
-pub fn page_answer(state: &str, title: &str, page: &str, console: &[String], mark: &str) -> String {
+/// marks its title, its address and its console's last lines, the newest last. `hears` is what of
+/// the console those are ("errors and warnings").
+pub fn page_answer(
+    state: &str,
+    title: &str,
+    page: &str,
+    hears: &str,
+    console: &[String],
+    mark: &str,
+) -> String {
     let mut left = CONSOLE_MAX;
     let last = console.iter().rev().take(LINES_MAX);
     let clean_line = |line: &String| clean(&without_secrets(line), LINE_MAX);
@@ -281,10 +289,10 @@ pub fn page_answer(state: &str, title: &str, page: &str, console: &[String], mar
             left > 0
         })
         .collect();
-    lines.push("Console, errors and warnings, the newest last:".into());
+    lines.push(format!("Console ({hears}), the newest last:"));
     lines.reverse();
     if lines.len() == 1 {
-        lines = vec!["Console: no errors or warnings".into()];
+        lines = vec![format!("Console ({hears}): none")];
     }
     let title = match clean(title, NAME_MAX) {
         title if title.is_empty() => title,
@@ -442,16 +450,16 @@ mod tests {
     fn a_page_is_read_with_its_last_errors() {
         let console: Vec<String> = (0..80).map(|n| format!("error: {n}\nsecond")).collect();
         let page = "https://example.com/a?code=1";
-        let text = page_answer("loaded", "Shop", page, &console, MARK);
+        let text = page_answer("loaded", "Shop", page, "errors", &console, MARK);
         assert!(text.starts_with("State: loaded. Everything between"), "{text}");
-        assert!(text.contains("\nTitle: Shop\nAddress: https://example.com/a\nConsole, "));
+        assert!(text.contains("\nTitle: Shop\nAddress: https://example.com/a\nConsole (errors), "));
         assert!(text.contains("error: 30 second\n") && !text.contains("error: 29 "));
         assert!(text.ends_with(&format!("error: 79 second\n[end of page content {MARK}]")));
         let long = vec!["x".repeat(5000); 50];
-        let text = page_answer("loaded", "", page, &long, MARK);
+        let text = page_answer("loaded", "", page, "errors", &long, MARK);
         assert!(text.chars().count() < CONSOLE_MAX + 400);
         assert!(!text.contains("Title:"));
-        let text = page_answer("loading", "", page, &[], MARK);
-        assert!(text.contains("\nConsole: no errors or warnings\n"));
+        let text = page_answer("loading", "", page, "errors", &[], MARK);
+        assert!(text.contains("\nConsole (errors): none\n"));
     }
 }

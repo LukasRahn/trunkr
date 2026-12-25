@@ -128,6 +128,8 @@ pub const LIES_UNDER: bool = true;
 pub const MAY_TRUST: bool = true;
 /// An element of a page can be picked.
 pub const PICKS: bool = true;
+/// What [`Page::console`] hears.
+pub const CONSOLE: &str = "errors and warnings";
 
 /// Deletes the profile claude.ai had for itself in older versions: its pages are in the shared one
 /// now. A folder that is in use or gone stays as it is.

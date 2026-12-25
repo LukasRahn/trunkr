@@ -25,6 +25,7 @@ mod downloads;
 #[cfg(page)]
 mod guard;
 mod history;
+pub(crate) mod look;
 #[cfg(windows)]
 mod page;
 #[cfg(target_os = "macos")]
@@ -261,6 +262,8 @@ pub struct BrowserPane {
     found: Option<Found>,
     /// The element the user picks.
     pick: pick::Picker,
+    /// What an agent may see of it.
+    seen: look::Seen,
     /// What the page asks.
     asking: Asking,
     card_scroll: ScrollHandle,
@@ -427,6 +430,7 @@ impl BrowserPane {
             find,
             found: None,
             pick,
+            seen: look::Seen::default(),
             asking: Asking::new(cx),
             card_scroll: ScrollHandle::new(),
             slot,
@@ -604,6 +608,7 @@ impl BrowserPane {
                     self.new_page_asks();
                 }
                 self.pick_lost_page();
+                self.seen.page_came();
                 self.set_found(None, cx);
                 self.page_there(window, cx);
             }
@@ -655,6 +660,7 @@ impl BrowserPane {
             PageEvent::Gone => {
                 self.lose_downloads(cx);
                 self.close_popup(window, cx);
+                self.seen.page_came();
                 self.page = None;
                 self.made = Made::Gone;
                 if let Some(asked) = &mut self.asked {
@@ -788,6 +794,7 @@ impl BrowserPane {
     /// is not written per swipe nor the tab reopened on an old video (#310); and an HTML file
     /// (#691), whose folder is the opened file's, which a page of a subfolder is not.
     pub(crate) fn page_went(&mut self, url: String, cx: &mut Context<Self>) {
+        self.seen.went(&url);
         self.shown.url = url.clone();
         let by_user = self.asked.as_ref().is_some_and(|asked| asked.begun);
         let swiped = is_feed_url(&url) && is_feed_url(&self.state.url);
@@ -1065,6 +1072,11 @@ impl BrowserPane {
         self.ask(self.url().to_owned(), None, false, window, cx);
     }
 
+    /// Whether the page is on exactly `url`, or on its way there.
+    pub(crate) fn is_on(&self, url: &str) -> bool {
+        self.bar_url() == url
+    }
+
     #[cfg(page)]
     fn with_page(&self, f: impl FnOnce(&page::Page)) {
         if let Some(page) = &self.page {
@@ -1240,6 +1252,7 @@ impl BrowserPane {
         #[cfg(not(page))]
         let held = None::<Store>;
         let fresh = held.is_some_and(|held| self.needs_new_page(&held, &url));
+        self.seen.users_own();
         self.close_popup(window, cx);
         self.ask(url, typed, fresh, window, cx);
     }
