@@ -823,22 +823,19 @@ impl Render for SftpWindow {
             .child(crate::icons::mark(16.0))
             .child("SFTP browser");
         // In a window of its own the two sides are cards on the ground, as the panes are; in a pane
-        // they are the pane's, with a line between them. Cached: a transfer's tick draws the transfer
+        // they are the pane's, the ground between them. Cached: a transfer's tick draws the transfer
         // rows again, not every row of both sides (#416).
         let stacked = (1.0..STACK_BELOW).contains(&f32::from(self.width.get()));
-        let side = |column: &Entity<Column>, second: bool| {
+        let side = |column: &Entity<Column>| {
             let cached = column.clone().cached(StyleRefinement::default().size_full());
-            let line = self.embedded && second;
             div()
                 .flex_1()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .border_color(hsla(t.border))
-                .when(line && stacked, |d| d.border_t_1())
-                .when(line && !stacked, |d| d.border_l_1())
+                .bg(hsla(t.bg))
                 .when(!self.embedded, |d| {
-                    d.bg(hsla(t.bg))
-                        .border(trunkr_ui::line())
+                    d.border(trunkr_ui::line())
+                        .border_color(hsla(t.border))
                         .rounded(trunkr_ui::rpx(tokens::RADIUS_MD))
                         .overflow_hidden()
                 })
@@ -850,13 +847,12 @@ impl Render for SftpWindow {
             .when(stacked, |d| d.flex_col())
             .flex_1()
             .min_h(px(0.0))
-            .when(self.embedded, |d| d.bg(hsla(t.bg)))
-            .when(!self.embedded, |d| {
-                d.gap(px(tokens::SPACE_SM)).px(px(tokens::SPACE_SM)).pb(px(tokens::SPACE_SM))
-            })
+            .gap(px(tokens::SPACE_SM))
+            .when(self.embedded, |d| d.bg(hsla(t.ground)))
+            .when(!self.embedded, |d| d.px(px(tokens::SPACE_SM)).pb(px(tokens::SPACE_SM)))
             .child(measured(&self.width, cx))
-            .child(side(&self.columns[0], false))
-            .child(side(&self.columns[1], true));
+            .child(side(&self.columns[0]))
+            .child(side(&self.columns[1]));
         // Everything under the title bar. The editor lies over all of it (`.sf-editor`, inset 0),
         // never over the title bar and the window's buttons in it.
         let body = div()
