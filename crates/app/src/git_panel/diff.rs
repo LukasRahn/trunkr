@@ -650,37 +650,38 @@ impl DiffDoc {
                         cx,
                     ))
             });
-        let hunks = sheet.filter(|sheet| sheet.hunks.len() > 1).map(|_| {
-            let up = self.step_button(
-                "diff-prev-hunk",
-                icons::UP,
-                "Previous change (Shift+F7)",
-                true,
-                |this, cx| this.step_hunk(false, cx),
-                t,
-                cx,
-            );
-            let down = self.step_button(
-                "diff-next-hunk",
-                icons::DOWN,
-                "Next change (F7)",
-                true,
-                |this, cx| this.step_hunk(true, cx),
-                t,
-                cx,
-            );
-            div().flex().flex_none().child(up).child(down)
-        });
-        let press = |id: &'static str, label: &'static str, out: fn() -> DiffOut| {
+        // What cannot be pressed now is off and not gone: the steps stay under the pointer.
+        let several = sheet.is_some_and(|sheet| sheet.hunks.len() > 1);
+        let up = self.step_button(
+            "diff-prev-hunk",
+            icons::UP,
+            "Previous change (Shift+F7)",
+            several,
+            |this, cx| this.step_hunk(false, cx),
+            t,
+            cx,
+        );
+        let down = self.step_button(
+            "diff-next-hunk",
+            icons::DOWN,
+            "Next change (F7)",
+            several,
+            |this, cx| this.step_hunk(true, cx),
+            t,
+            cx,
+        );
+        let hunks = div().flex().flex_none().child(up).child(down);
+        let press = |id: &'static str, label: &'static str, on: bool, out: fn() -> DiffOut| {
             Button::new(id, label)
                 .size(Size::Compact)
+                .disabled(!on)
                 .on_press(cx.listener(move |_, _: &Pressed, _, cx| cx.emit(out())))
         };
         let there = place.listed && why_not_open(&subject.entry, subject.group).is_none();
-        let open = (there && fits(ROOM_FOR_OPEN))
-            .then(|| press("diff-open-file", "Open file", || DiffOut::OpenFile));
+        let open = fits(ROOM_FOR_OPEN)
+            .then(|| press("diff-open-file", "Open file", there, || DiffOut::OpenFile));
         let label = if subject.group == Group::Staged { "Unstage" } else { "Stage" };
-        let stage = place.listed.then(|| press("diff-stage", label, || DiffOut::StageFile));
+        let stage = press("diff-stage", label, place.listed, || DiffOut::StageFile);
         let close = self.step_button(
             "diff-close",
             icons::CLOSE,
@@ -690,6 +691,20 @@ impl DiffDoc {
             t,
             cx,
         );
+        let path = visible_name(&subject.entry.path);
+        let shown = div()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis_start()
+            .text_color(hsla(t.text))
+            .child(path.clone());
+        let path = match subject.from() {
+            Some(from) => {
+                Tip::new("diff-path", format!("{path}\nwas {}", visible_name(from)), shown)
+            }
+            None => Tip::new("diff-path", path, shown).when_cut(),
+        }
+        .min_w(px(0.0));
         div()
             .relative()
             .flex()
@@ -707,18 +722,14 @@ impl DiffDoc {
                     .min_w(px(0.0))
                     .items_center()
                     .gap(px(tokens::SPACE_SM))
-                    .child(
-                        cut_text("diff-path", visible_name(&subject.entry.path))
-                            .text_ellipsis_start()
-                            .text_color(hsla(t.text)),
-                    )
+                    .child(path)
                     .children(fits(ROOM_FOR_OPEN).then(|| quiet(subject.word().into())))
                     .children(counts.filter(|_| fits(ROOM_FOR_COUNTS))),
             )
             .children(files)
-            .children(hunks)
+            .child(hunks)
             .children(open)
-            .children(stage)
+            .child(stage)
             .child(close)
     }
 
@@ -1077,12 +1088,11 @@ mod tests {
     fn a_colour_over_several_lines_is_cut_at_their_ends() {
         let text = "@@ -0,0 +1,4 @@\n+a /* one\n+\n+ü two */ b\n+c\n";
         let sheet = sheet(text, Lang::for_path("a.rs"));
-        let ranges: Vec<Vec<Range<usize>>> = sheet
-            .lines
-            .iter()
-            .map(|line| line.tokens.iter().map(|token| token.range.clone()).collect())
-            .collect();
-        assert_eq!(ranges, [vec![], vec![2..8], vec![], vec![0..9], vec![]]);
+        let mut ranges = Vec::new();
+        for (row, line) in sheet.lines.iter().enumerate() {
+            ranges.extend(line.tokens.iter().map(|token| (row, token.range.clone())));
+        }
+        assert_eq!(ranges, [(1, 2..8), (3, 0..9)]);
     }
 
     #[test]

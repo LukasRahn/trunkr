@@ -37,7 +37,7 @@ pub(super) fn why_not_discard(entry: &Entry) -> Option<&'static str> {
     }
 }
 
-const WHOLE: &str = "The whole file goes. You can bring it back for 7 days.";
+const WHOLE: &str = "The whole file is deleted. You can bring it back for 7 days.";
 const GONE: &str = "The file comes back. You can undo this for 7 days.";
 const UNDO: &str = "You can undo this for 7 days.";
 
@@ -52,7 +52,7 @@ fn files(n: usize) -> String {
 
 /// The question before `rows` are discarded: its title, and what goes and what comes back. `stay`:
 /// rows of the list that cannot be discarded.
-fn question(rows: &[Entry], stay: usize, agent: bool) -> (String, String) {
+fn question(rows: &[Entry], stay: &[Entry], agent: bool) -> (String, String) {
     let (title, goes) = match rows {
         [one] => {
             let name = name(&one.path);
@@ -78,6 +78,12 @@ fn question(rows: &[Entry], stay: usize, agent: bool) -> (String, String) {
                 |letters: &str| rows.iter().filter(|row| letters.contains(row.tree)).count();
             let (new, deleted, renamed) = (count("?AC"), count("D"), count("R"));
             let changed = rows.len() - new - deleted - renamed;
+            let edited = || rows.iter().filter(|row| !"?ACDR".contains(row.tree));
+            let to = match (edited().any(Entry::is_staged), edited().all(Entry::is_staged)) {
+                (false, _) => "the last commit",
+                (true, true) => "what is staged",
+                (true, false) => "what is staged or committed",
+            };
             let say = |n: usize, one: &str, more: &str| match n {
                 0 => None,
                 1 => Some(format!("1 {one}")),
@@ -86,10 +92,10 @@ fn question(rows: &[Entry], stay: usize, agent: bool) -> (String, String) {
             let goes = [
                 say(
                     changed,
-                    "changed file goes back to what git has",
-                    "changed files go back to what git has",
+                    &format!("changed file goes back to {to}"),
+                    &format!("changed files go back to {to}"),
                 ),
-                say(new, "new file goes", "new files go"),
+                say(new, "new file is deleted", "new files are deleted"),
                 say(deleted, "deleted file comes back", "deleted files come back"),
                 say(renamed, "file gets its old name back", "files get their old names back"),
             ];
@@ -99,9 +105,9 @@ fn question(rows: &[Entry], stay: usize, agent: bool) -> (String, String) {
         }
     };
     let stay = match stay {
-        0 => None,
-        1 => Some("1 of the list stays: it is no plain file.".to_owned()),
-        n => Some(format!("{n} of the list stay: they are no plain files.")),
+        [] => None,
+        [one] => Some(format!("{} stays as it is.", visible_name(&one.path))),
+        more => Some(format!("{} others stay as they are.", more.len())),
     };
     let agent = agent.then(|| "An agent is working here.".to_owned());
     let body = [Some(goes), stay, agent];
@@ -149,16 +155,15 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) {
         let Some(at) = self.open().map(|open| open.at.clone()) else { return };
-        let all = rows.len();
         let why = rows.iter().find_map(why_not_discard);
-        let rows: Vec<Entry> =
-            rows.into_iter().filter(|row| why_not_discard(row).is_none()).collect();
+        let (rows, stay): (Vec<_>, Vec<_>) =
+            rows.into_iter().partition(|row| why_not_discard(row).is_none());
         if rows.is_empty() {
             return flash_refused(window, cx, why.unwrap_or("There is nothing to discard"));
         }
         let agent =
             self.workspace.upgrade().is_some_and(|ws| ws.read(cx).agent_works_in(&at.root, cx));
-        let (title, body) = question(&rows, all - rows.len(), agent);
+        let (title, body) = question(&rows, &stay, agent);
         let choices = vec![
             Choice::new("Cancel", ChoiceKind::Normal, false),
             Choice::new("Discard", ChoiceKind::Danger, true),
@@ -328,7 +333,7 @@ mod tests {
 
     #[test]
     fn the_question_says_what_goes() {
-        let one = |record: &str| question(&entries(&[record]), 0, false);
+        let one = |record: &str| question(&entries(&[record]), &[], false);
         let said = |title: &str, body: &str| (title.to_owned(), body.to_owned());
         let changes = "You can bring your changes back for 7 days.";
         let committed = format!("The file goes back to the last commit. {changes}");
@@ -342,12 +347,12 @@ mod tests {
         assert_eq!(one(&changed(".D", "b.rs")), said("Discard the deletion of b.rs?", GONE));
 
         let many = [&*changed(".M", "a"), &changed("MM", "b"), &changed(".D", "c"), "? d", "? e"];
-        let (title, body) = question(&entries(&many), 1, true);
+        let (title, body) = question(&entries(&many), &entries(&["? kit/"]), true);
         assert_eq!(title, "Discard 5 files?");
         assert_eq!(
             body,
-            "2 changed files go back to what git has, 2 new files go, 1 deleted file comes back. \
-             You can bring them back for 7 days. 1 of the list stays: it is no plain file. \
+            "2 changed files go back to what is staged or committed, 2 new files are deleted, \
+             1 deleted file comes back. You can bring them back for 7 days. kit/ stays as it is. \
              An agent is working here."
         );
     }
