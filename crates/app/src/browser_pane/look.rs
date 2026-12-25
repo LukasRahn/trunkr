@@ -19,7 +19,7 @@ const NO_PICTURE: &str = "No picture: the page drew none in time";
 #[cfg(page)]
 const HEARS: &str = page::CONSOLE;
 #[cfg(not(page))]
-const HEARS: &str = "nothing";
+const HEARS: &str = "not read here";
 
 /// Where the pane's page is, as an agent is told.
 pub(crate) struct Look {

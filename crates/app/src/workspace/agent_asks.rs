@@ -6802,6 +6802,7 @@ pub(super) mod tests {
     /// A site's address is the agent's own words to its host: its card comes whatever the setting,
     /// again once the user went on from it. A page of this computer opens on the Allow, and its
     /// card says that a click lets the agent see it.
+    #[cfg(page)]
     #[gpui::test]
     fn open_url_asks_for_every_other_site(cx: &mut TestAppContext) {
         if !trunkr_core::flags::Flags::this_build().browser_pane {
@@ -6850,6 +6851,7 @@ pub(super) mod tests {
     /// What a page says or shows goes to an agent on the user's yes: a click on the card, or the
     /// tool's own sealed Allow. The page that agent opened on a click of the user needs no other
     /// one while it stays on its site; it says what it says between marks.
+    #[cfg(page)]
     #[gpui::test]
     fn an_agent_sees_a_page_only_on_a_yes(cx: &mut TestAppContext) {
         use trunkr_core::agent_tools::{PAGE_PICTURE, READ_PAGE};

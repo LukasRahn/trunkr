@@ -7,7 +7,9 @@ use std::ops::ControlFlow;
 
 use trunkr_core::browser_pane::{SECRET_NAMES, SECRET_PARTS, SECRET_STARTS};
 use trunkr_core::layout::PaneId;
-use trunkr_core::page_pick::{NOTE_MAX, Pick, label, new_mark, numbers, parse, prompt_text};
+#[cfg(page)]
+use trunkr_core::page_pick::numbers;
+use trunkr_core::page_pick::{NOTE_MAX, Pick, label, new_mark, parse, prompt_text};
 use trunkr_ui::{Align, ButtonVariant, Pressed, menu_anchor};
 
 use super::bar::bar_button;

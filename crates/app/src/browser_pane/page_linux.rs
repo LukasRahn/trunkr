@@ -290,7 +290,7 @@ pub const MAY_TRUST: bool = false;
 /// Picking an element needs a world of the app's own in the page.
 pub const PICKS: bool = false;
 /// What [`Page::console`] hears.
-pub const CONSOLE: &str = "only uncaught errors";
+pub const CONSOLE: &str = "not read here";
 
 /// Whether `url` shows past a certificate the user waved through ([`MAY_TRUST`]).
 pub fn is_unchecked(_store: &Store, _url: &str) -> bool {

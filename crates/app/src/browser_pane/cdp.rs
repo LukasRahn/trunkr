@@ -541,11 +541,10 @@ mod tests {
         real.page.run(later, Box::new(move |v| put.set(Some(v))));
         Real::rest(600);
         let lines = Real::answer(|done| real.page.console(done));
-        let heads: Vec<_> = lines.iter().map(|l| l.split(" (").next().unwrap()).collect();
-        assert_eq!(
-            heads[..3],
-            ["error: one Object", "warning: two", "error: Uncaught Error: four"]
-        );
+        // What did not load comes whenever its server answers.
+        let own = lines.iter().filter(|l| !l.contains(" 404 "));
+        let heads: Vec<_> = own.map(|l| l.split(" (").next().unwrap()).collect();
+        assert_eq!(heads, ["error: one Object", "warning: two", "error: Uncaught Error: four"]);
         assert!(lines.iter().any(|l| l.contains(" 404 ") && l.contains("/nope")), "{lines:?}");
         assert!(!lines.iter().any(|l| l.contains("three")));
         assert_eq!(Real::answer(|done| real.page.console(done)), lines, "it keeps them");
