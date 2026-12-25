@@ -12,8 +12,10 @@ use gpui::{
 use trunkr_askpass::Prompter;
 use trunkr_core::askpass::{question_body, question_title, relay_echo};
 use trunkr_ui::{
-    Choice, ChoiceKind, DialogOptions, TextField, TextFieldOptions, open_dialog, toast,
+    Choice, ChoiceKind, DialogOptions, TextField, TextFieldOptions, flash, open_dialog,
 };
+
+use crate::workspace::{Message, Workspace, say};
 
 /// One of ssh's questions, waiting for the user.
 pub struct SshQuestion {
@@ -66,10 +68,10 @@ pub(crate) fn answer_field(prompt: &str, cx: &mut App) -> Entity<TextField> {
     })
 }
 
-/// Shows `q` in `window`: a notice as a toast (`false`: nothing to wait for), a question as a
-/// dialog whose answer goes back to ssh, after which `done` runs (`true`). A notice here answers
-/// the user's own connect ("Confirm user presence for key …"): a toast in that window, not a
-/// lasting card in the main one (#394).
+/// Shows `q` in `window`: a notice as a message (`false`: nothing to wait for), a question as a
+/// dialog whose answer goes back to ssh, after which `done` runs (`true`). A notice may
+/// wait for the user's hand ("Confirm user presence for key …") while the main window is behind
+/// the one they connect in: it is said there too.
 pub fn ask(
     q: SshQuestion,
     window: &mut Window,
@@ -78,7 +80,10 @@ pub fn ask(
 ) -> bool {
     let SshQuestion { label, prompt, hint, answer } = q;
     if hint == "none" {
-        toast(window, cx, prompt);
+        if window.window_handle().downcast::<Workspace>().is_none() {
+            flash(window, cx, prompt.clone());
+        }
+        say(window, cx, Message::news("SSH", prompt));
         return false;
     }
     let yes_no = hint == "confirm" || prompt.to_lowercase().contains("(yes/no");

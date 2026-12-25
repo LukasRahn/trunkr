@@ -28,15 +28,15 @@ use trunkr_core::ssh::SshRef;
 use trunkr_core::window_layout::Block;
 use trunkr_sftp::engine::{Ask, ConflictAction, Endpoint, Engine, Snapshot, State};
 use trunkr_ui::{
-    Checkbox, Choice, ChoiceKind, DialogOptions, OverlayHost, Tip, chrome, hsla, open_dialog,
-    toast_refused, ui_font,
+    Checkbox, Choice, ChoiceKind, DialogOptions, OverlayHost, Tip, chrome, flash_refused, hsla,
+    open_dialog, ui_font,
 };
 
 pub use column::{Column, Place, bindings as column_bindings};
 pub use editor::bindings as editor_bindings;
 
 use crate::window_chrome;
-use crate::workspace::Workspace;
+use crate::workspace::{Message, Workspace};
 
 actions!(workspace, [OpenSftp]);
 
@@ -197,7 +197,7 @@ impl Workspace {
             Ok(handle) => self.set_sftp_window(Some(handle)),
             Err(e) => {
                 log::error!("the SFTP window did not open: {e:#}");
-                toast_refused(window, cx, "Could not open the SFTP browser window");
+                self.say(Message::failed("SFTP browser", "Its window did not open"), cx);
             }
         }
     }
@@ -363,7 +363,7 @@ impl SftpWindow {
         let Some(source) = self.columns[from].read(cx).place.clone() else { return };
         let target = self.columns[to].read(cx);
         let (Some(dest), true) = (target.place.clone(), target.can_receive()) else {
-            toast_refused(window, cx, "Open a folder on the other side first");
+            flash_refused(window, cx, "Open a folder on the other side first");
             return;
         };
         let dir = dir.unwrap_or_else(|| target.path.clone());
@@ -478,7 +478,12 @@ impl SftpWindow {
             this.editor = None;
             let (id, dir) = (event.location.clone(), event.dir.clone());
             for c in &this.columns {
-                c.update(cx, |c, cx| c.refresh_if_showing(&id, &dir, cx));
+                c.update(cx, |c, cx| {
+                    if let Some(why) = event.why.clone() {
+                        c.not_opened(&id, why, cx);
+                    }
+                    c.refresh_if_showing(&id, &dir, cx);
+                });
             }
             window.focus(&this.columns[0].read(cx).focus_handle(cx), cx);
             cx.notify();

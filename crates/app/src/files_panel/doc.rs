@@ -22,8 +22,8 @@ use trunkr_core::text_eol::Eol;
 use trunkr_core::theme_file::Palette;
 use trunkr_core::workspace_files::{BOM, FileError, FileText, read_file, write_file};
 use trunkr_ui::{
-    FieldLook, IconButton, IconKind, Size as UiSize, TextField, TextFieldEvent, TextFieldOptions,
-    TextInput, Tip, chrome, hsla, toast, toast_refused,
+    FieldLook, IconButton, IconKind, Pressed, Problem, Size as UiSize, TextField, TextFieldEvent,
+    TextFieldOptions, TextInput, Tip, chrome, hsla,
 };
 
 use crate::editor_dialogs::{Conflict, ask_conflict};
@@ -79,6 +79,8 @@ struct Open {
     lang: Lang,
     /// The terminator a save puts back.
     eol: Eol,
+    /// The file mixes line endings: a save writes `eol` throughout, which the footer says.
+    mixed_eol: bool,
     /// The file starts with a byte order mark, which the editor leaves out and a save puts back.
     bom: bool,
     /// The version the text came from, which a save asserts.
@@ -102,6 +104,8 @@ pub struct FileDoc {
     dirty: bool,
     /// A write is on its way to the disk.
     saving: bool,
+    /// What the last save or reload failed at, under the head until the next one.
+    problem: Problem,
     /// Runs once a write has put the text as it is now on disk; a refused save keeps it for the
     /// conflict dialog's Overwrite, Cancel and Reload drop it.
     after_save: Option<AfterSave>,
@@ -135,6 +139,7 @@ impl FileDoc {
             open: None,
             dirty: false,
             saving: false,
+            problem: Problem::default(),
             after_save: None,
             opened: 0,
             _input: events,
@@ -174,20 +179,7 @@ impl FileDoc {
     }
 
     /// Shows `file`, read from `path` under `root`, with the caret at its start.
-    pub fn show(
-        &mut self,
-        root: PathBuf,
-        path: String,
-        file: FileText,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // A file that mixes line endings cannot come back byte for byte: say so now rather than
-        // in the next `git diff`.
-        if file.mixed_eol {
-            let label = file.eol.label();
-            toast(window, cx, format!("Mixed line endings. Saving will use {label} throughout"));
-        }
+    pub fn show(&mut self, root: PathBuf, path: String, file: FileText, cx: &mut Context<Self>) {
         let (text, bom) = file.without_bom();
         self.input.update(cx, |input, cx| {
             input.set_text(text, cx);
@@ -198,8 +190,9 @@ impl FileDoc {
         self.after_save = None;
         let saved = self.input.read(cx).text();
         let lang = Lang::for_path(&path);
-        let (eol, stamp) = (file.eol, file.stamp);
-        self.open = Some(Open { root, path, lang, eol, bom, stamp, saved });
+        let FileText { eol, stamp, mixed_eol, .. } = file;
+        self.open = Some(Open { root, path, lang, eol, mixed_eol, bom, stamp, saved });
+        self.problem.clear();
         self.opened += 1;
         self.dirty = false;
         self.colour(cx);
@@ -243,6 +236,7 @@ impl FileDoc {
         self.open = None;
         self.find = None;
         self.after_save = None;
+        self.problem.clear();
         self.opened += 1;
         self.input.update(cx, |input, cx| input.set_text("", cx));
         self.dirty = false;
@@ -286,6 +280,7 @@ impl FileDoc {
         let saved = self.input.read(cx).text();
         if let Some(open) = &mut self.open {
             open.eol = file.eol;
+            open.mixed_eol = file.mixed_eol;
             open.bom = bom;
             open.stamp = file.stamp;
             open.saved = saved;
@@ -329,6 +324,8 @@ impl FileDoc {
         let content = if open.bom { format!("{BOM}{text}") } else { text.to_string() };
         let opened = self.opened;
         self.saving = true;
+        self.problem.clear();
+        cx.notify();
         let written = cx
             .background_executor()
             .spawn(async move { write_file(&root, &path, &content, eol, expect) });
@@ -342,6 +339,7 @@ impl FileDoc {
                     // what is shown now is not what it wrote.
                     if same && let Some(open) = &mut this.open {
                         open.stamp = stamp;
+                        open.mixed_eol = false;
                         open.saved = text.clone();
                         this.dirty = this.input.read(cx).content() != text.as_str();
                     }
@@ -381,8 +379,13 @@ impl FileDoc {
     fn refused(&mut self, e: FileError, window: &mut Window, cx: &mut Context<Self>) {
         match e {
             FileError::Conflict => self.ask_conflict(window, cx),
-            e => toast_refused(window, cx, e.to_string()),
+            e => self.failed(e.to_string(), cx),
         }
+    }
+
+    fn failed(&mut self, why: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.problem.set(why);
+        cx.notify();
     }
 
     /// Ctrl+S or Save: a refused save over a newer version asks what to do.
@@ -390,10 +393,7 @@ impl FileDoc {
         if !self.dirty {
             return;
         }
-        self.write(None, window, cx, |this, done, window, cx| match done {
-            Ok(()) => toast(window, cx, "Saved"),
-            Err(e) => this.refused(e, window, cx),
-        });
+        self.write(None, window, cx, Self::written);
     }
 
     /// Saves before the panel moves on; `then` runs once the text as it is now is on disk, after
@@ -411,11 +411,14 @@ impl FileDoc {
 
     /// A write for `after_save`, which runs when it lands; a write already on its way runs it.
     fn save_for_after(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.write(None, window, cx, |this, done, window, cx| {
-            if let Err(e) = done {
-                this.refused(e, window, cx);
-            }
-        });
+        self.write(None, window, cx, Self::written);
+    }
+
+    /// What a save came to: the head shows one that went through, its dot gone and Save faded.
+    fn written(&mut self, done: Written, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(e) = done {
+            self.refused(e, window, cx);
+        }
     }
 
     fn ask_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -440,42 +443,40 @@ impl FileDoc {
         match choice {
             Conflict::Cancel => {
                 self.after_save = None;
-                toast_refused(window, cx, format!("Not saved: “{path}” changed on disk"));
+                self.failed("Not saved: the file changed on disk", cx);
             }
             // The one place a save goes over whatever is there, and only by name.
             Conflict::Overwrite => {
                 let expect = Some(SaveExpect::Overwrite);
-                self.write(expect, window, cx, |_, done, window, cx| match done {
-                    Ok(()) => toast(window, cx, "Saved"),
-                    Err(e) => toast_refused(window, cx, e.to_string()),
+                self.write(expect, window, cx, |this, done, _, cx| {
+                    if let Err(e) = done {
+                        this.failed(e.to_string(), cx);
+                    }
                 });
             }
             Conflict::Reload => {
                 self.after_save = None;
-                self.reload(window, cx);
+                self.reload(cx);
             }
         }
     }
 
     /// The version on disk in place of the text, read off the UI thread.
-    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let (root, path, opened) = (open.root.clone(), open.path.clone(), self.opened);
-        let rel = path.clone();
-        let read = cx.background_executor().spawn(async move { read_file(&root, &rel) });
-        cx.spawn_in(window, async move |this, cx| {
+        self.problem.clear();
+        let read = cx.background_executor().spawn(async move { read_file(&root, &path) });
+        cx.spawn(async move |this, cx| {
             let read = read.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update(cx, |this, cx| {
                 if this.opened != opened {
                     return;
                 }
                 match read {
-                    Ok(file) => {
-                        this.take_disk(file, cx);
-                        toast(window, cx, format!("Reloaded “{path}”"));
-                    }
+                    Ok(file) => this.take_disk(file, cx),
                     // The text in the editor is the only copy left: it stays.
-                    Err(_) => toast_refused(window, cx, "Couldn’t reload the file"),
+                    Err(_) => this.failed("Couldn’t reload the file", cx),
                 }
             });
         })
@@ -667,6 +668,18 @@ pub(crate) fn save_button(id: &'static str, dirty: bool, t: &ChromeTheme) -> Sta
         .when(dirty, |d| d.cursor_pointer())
 }
 
+/// Under the text of a file that mixes line endings: it cannot come back byte for byte, said
+/// before the save rather than by the next `git diff`.
+pub(crate) fn mixed_eol_line(eol: Eol, t: &ChromeTheme) -> Div {
+    div()
+        .flex_none()
+        .px(px(10.0))
+        .py(px(4.0))
+        .text_size(px(tokens::UI_FONT_XS))
+        .text_color(hsla(t.text_faint))
+        .child(format!("Mixed line endings. Saving uses {}", eol.label()))
+}
+
 impl Render for FileDoc {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *chrome(cx);
@@ -712,6 +725,11 @@ impl Render for FileDoc {
             .child(Tip::new("file-rename-tip", "Change path (rename / move)", rename))
             .child(Tip::new("file-save-tip", "Save (Ctrl+S)", save))
             .child(Tip::new("file-close-tip", "Close file", close));
+        let clear = cx.listener(|this, _: &Pressed, _, cx| {
+            this.problem.clear();
+            cx.notify();
+        });
+        let mixed = self.open.as_ref().filter(|o| o.mixed_eol).map(|o| o.eol);
         let body = div()
             .relative()
             .flex_1()
@@ -742,7 +760,9 @@ impl Render for FileDoc {
             .flex()
             .flex_col()
             .child(head)
+            .children(self.problem.row("file-problem", &t, clear))
             .child(body)
+            .children(mixed.map(|eol| mixed_eol_line(eol, &t)))
     }
 }
 
@@ -772,7 +792,7 @@ mod doc_tests {
         cx.update(|window, cx| {
             window.activate_window();
             doc.update(cx, |d, cx| {
-                d.show(dir.path().to_owned(), "a.txt".into(), file, window, cx);
+                d.show(dir.path().to_owned(), "a.txt".into(), file, cx);
                 window.focus(&d.focus(), cx);
             });
         });
@@ -873,6 +893,41 @@ mod doc_tests {
         assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), b"xa\r\nb\r\n");
     }
 
+    /// A file that mixes line endings says so under its text until a save has written one of them.
+    #[gpui::test]
+    fn mixed_line_endings_are_said_until_saved(cx: &mut TestAppContext) {
+        let (doc, cx, _dir) = doc_showing("a\r\nb\nc\n", cx);
+        let mixed = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| doc.read(cx).open.as_ref().is_some_and(|o| o.mixed_eol))
+        };
+        assert!(mixed(cx));
+        type_at_start_and_save("x", &doc, cx);
+        assert!(!mixed(cx), "still said once one ending is written");
+    }
+
+    /// A save the disk refuses is said under the head until the next one; one that works says
+    /// nothing, the head shows it.
+    #[gpui::test]
+    fn a_refused_save_is_said_until_the_next_one(cx: &mut TestAppContext) {
+        let (doc, cx, dir) = doc_showing("one\n", cx);
+        let problem = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| doc.read(cx).problem.text().map(str::to_owned))
+        };
+        cx.update(|_, cx| doc.update(cx, |d, cx| d.type_text("x", cx)));
+        std::fs::write(dir.path().join("a.txt"), "theirs, longer\n").unwrap();
+        cx.update(|window, cx| {
+            doc.update(cx, |d, cx| d.resolve(Conflict::Cancel, "a.txt", window, cx))
+        });
+        assert_eq!(problem(cx).as_deref(), Some("Not saved: the file changed on disk"));
+        draw(cx);
+        cx.update(|window, cx| {
+            doc.update(cx, |d, cx| d.resolve(Conflict::Overwrite, "a.txt", window, cx))
+        });
+        cx.run_until_parked();
+        assert_eq!(problem(cx), None);
+        assert!(!cx.update(|_, cx| doc.read(cx).is_dirty()));
+    }
+
     /// A continuation for `save_then` and whether it ran.
     fn moved_on() -> (Rc<Cell<bool>>, impl FnOnce(&mut Window, &mut App) + 'static) {
         let moved = Rc::new(Cell::new(false));
@@ -932,7 +987,7 @@ mod doc_tests {
                 // a.txt's Ctrl+S is still writing when b.txt is shown, typed into, and the
                 // switch asks to save it.
                 d.save(window, cx);
-                d.show(dir.path().to_owned(), "b.txt".into(), b, window, cx);
+                d.show(dir.path().to_owned(), "b.txt".into(), b, cx);
                 d.type_text("y", cx);
                 d.save_then(window, cx, then);
             })

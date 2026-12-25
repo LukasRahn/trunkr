@@ -12,7 +12,7 @@ pub enum Eol {
 }
 
 impl Eol {
-    /// The name for a toast or status line.
+    /// The name for a line of the editor.
     pub fn label(self) -> &'static str {
         match self {
             Eol::Lf => "LF",

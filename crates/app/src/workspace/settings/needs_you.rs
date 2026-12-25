@@ -7,10 +7,10 @@ use serde_json::{Value, json};
 use trunkr_core::chrome::{ChromeTheme, tokens};
 use trunkr_core::settings_index::{self as index, row_of};
 use trunkr_core::sound::{self, Sound};
-use trunkr_ui::{Button, ButtonVariant, IconButton, IconKind, Size, Tip, hsla, toast_refused};
+use trunkr_ui::{Button, ButtonVariant, IconButton, IconKind, Size, Tip, hsla};
 
 use super::rows::{ROW_INDENT, card, heading, icheck, label_block, row_box, spot};
-use super::{SettingsPanel, config_of, set_setting, setting, setting_value};
+use super::{Cat, SettingsPanel, config_of, page_failed, set_setting, setting, setting_value};
 use crate::icons;
 
 /// `settings.pulse`'s switches; their words are the index's `set-pulse-<n>`.
@@ -74,7 +74,8 @@ fn set_pulse(window: &mut Window, cx: &mut App, key: &str, on: bool) {
             }
             save_pulse(cx, "enabled", failed.back_to);
             let _ = window.update(cx, |_, window, cx| {
-                toast_refused(window, cx, "Agent status could not change Claude Code's settings")
+                let why = "Agent status could not change Claude Code's settings";
+                page_failed(Cat::Agents.label(), why, window, cx)
             });
         });
     })
@@ -132,7 +133,7 @@ fn sound_row(which: Sound, enabled: bool, t: &ChromeTheme, cx: &App) -> AnyEleme
 }
 
 /// Choose… for `which` (#758): a WAV file on this device becomes its own, anything else is
-/// refused with a toast.
+/// refused.
 fn pick_sound(which: Sound, window: &mut Window, cx: &mut App) {
     let picked = cx.prompt_for_paths(PathPromptOptions {
         files: true,
@@ -155,7 +156,7 @@ fn pick_sound(which: Sound, window: &mut Window, cx: &mut App) {
                 set_sound_file(cx, which, Some(path.to_string_lossy().into_owned()));
             } else {
                 let _ = window.update(cx, |_, window, cx| {
-                    toast_refused(window, cx, "Not a WAV file on this device")
+                    page_failed(Cat::Agents.label(), "Not a WAV file on this device", window, cx)
                 });
             }
         });
